@@ -127,6 +127,9 @@ class TapSquelch:
     def feed(self, frame: np.ndarray):
         seg = self._sq.feed(frame)
         self._tap.frame(self._ch, frame, self._sq, seg is not None)
+        audio = getattr(self._tap, "audio", None)
+        if audio is not None:               # live audio (#986, radio/liveaudio.py): idle unless the hub wants it
+            audio.frame(self._ch.label, frame, self._sq, seg)
         return seg
 
     def flush(self, reason: str = "stopped"):
@@ -134,6 +137,9 @@ class TapSquelch:
         tap is told here (a live page would otherwise stay "going out" with nothing to end it, #116)."""
         seg = self._sq.flush(reason)
         self._tap.stopped(self._ch)
+        audio = getattr(self._tap, "audio", None)
+        if audio is not None:
+            audio.stopped(self._ch.label, seg)
         return seg
 
     def __getattr__(self, name):
@@ -153,6 +159,7 @@ class LiveTap:
         self.on_emergency: Callable[[str, float, list[tuple[str, bool]]], str] | None = None
         self._lock = threading.Lock()
         self._errors = 0
+        self.audio = None       # live audio (#986): radio/liveaudio.py LiveAudio, handed every frame after the squelch
 
     def attach(self, receiver) -> None:
         """On this receiver's squelch, and on every new one it makes (each rtl_fm start)."""

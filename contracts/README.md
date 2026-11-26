@@ -52,6 +52,8 @@ new key, or a new schema, behind a capability string.
 | `station-jobs` | as built | 1 | the hub's 200 answer to `GET /api/station/jobs?wait=`: `jobs`, each `{id, type, args}`; the arguments of `tts`, `sources_reset` and of each of the 19 functions of `call` |
 | `station-job-result` | as built | 1 | the body of `POST /api/station/jobs/<id>`: `ok`, `error`, `result`, `label`, `audio`; what `result` is per function |
 | `station-job-result-answer` | as built | 1 | the hub's 200 answer to a job's result: `ok` |
+| `station-live` | as built | 1 | the body of `POST /api/station/live` (#986): live audio chunks of the channels the hub wants, `{v, station, streams: [{sid, kind, key, source, system, channel, start, provisional, chunks: [{seq, t0, ms, codec, data}], end}]}` |
+| `station-live-answer` | as built | 1 | the hub's 200 answer to it: `ok`, and `live_want` (`{rev, lease_s, channels}`), which the hub puts in every answer to a station with `live_audio` |
 | `capture-spool-sidecar` | designed | 1 | the sidecar that completes a spool item: a segment, a P25 call, a minute of metrics |
 | `capture-spool-cursor` | designed | 1 | the spool reader's cursor |
 | `capture-urgent-item` | designed | 1 | an urgent item: an emergency alarm or a live page, `(key, rev)`, with its age |

@@ -1,0 +1,11 @@
+{
+ "ok": true,
+ "live_want": {
+  "rev": 1794990000123,
+  "lease_s": 8,
+  "channels": [
+   "fm:South 2",
+   "fm:FG1"
+  ]
+ }
+}

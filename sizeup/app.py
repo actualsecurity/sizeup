@@ -97,6 +97,7 @@ from sizeup.radio import groups as antenna
 from sizeup.radio import usbreset
 from sizeup.radio import replace as swap
 from sizeup.radio.page import Page, PageHold, assemble, decode_tones, page_from_dict, recording_note
+from sizeup.radio.liveaudio import LiveAudio, mark_clip
 from sizeup.radio.tap import LiveTap
 from sizeup.cad import tonelist
 from sizeup.radio.tones import ToneEvent, TonePlan, base_name
@@ -698,6 +699,11 @@ class App:
         self.tap = LiveTap(lambda label: self._kind.get(label, ""), self.paging, self.live, mdc=lambda a: self._mdc_at(a),
                            log=log)
         self.tap.on_emergency = self._fm_emergency      # the emergency button at the key-up (#128)
+        # live audio from the key-up (#986, radio/liveaudio.py): only while the hub link says someone listens to the
+        # channel (its live_want) and its Record switch is on; never the clip, which goes as always at the close
+        self.live_audio = LiveAudio(lambda label: self._kind.get(label, ""),
+                                    lambda label: self.channel_pref(label)["record"], log=log)
+        self.tap.audio = self.live_audio
         # each channel's finished transmissions, off its reader (radio/fm.py SegmentWorkers): one per channel, kept for
         # every receiver made of it (a dongle move), so they are handled in order and never two at once
         self._seg_workers: dict[str, SegmentWorkers] = {}
@@ -1456,6 +1462,13 @@ class App:
         except Exception:  # noqa: BLE001 - a metric, never the radio path's problem
             pass
 
+    def _segment_live(self, ch: Channel, seg: Segment) -> None:
+        """_segment, then its live stream (if it was streamed, #986) told it was handled: the clips it became, or none."""
+        try:
+            self._segment(ch, seg)
+        finally:
+            self.live_audio.settle(seg)
+
     def _segment(self, ch: Channel, seg: Segment) -> None:
         if self._kind.get(ch.label) == "paging":
             return self._page_segment(ch, seg)
@@ -1494,6 +1507,7 @@ class App:
         t = Traffic(f"{ch.label.replace(' ', '')}-{int(seg.start * 1000)}", ch.label, seg.start, seg.end,
                     "", status="pending", unit=", ".join(units), rig=self.radios.rig_mdc(ids), radio_id=", ".join(ids))
         t.low_energy = low_energy  # type: ignore[attr-defined]
+        mark_clip(seg, t.id, seg.start, seg.end)        # (#986: its live stream hands over to this clip)
         if (link := keyup_link(ch.label, seg)) is not None:
             t.keyup = link         # type: ignore[attr-defined]  (a piece of a recording cut at key-ups, radio/fm.py)
         if id_note:
@@ -1519,6 +1533,7 @@ class App:
         if not self.channel_pref(ch.label)["record"]:
             return
         t = Traffic(f"{ch.label.replace(' ', '')}-{int(seg.start * 1000)}", ch.label, seg.start, seg.end, "", status="pending")
+        mark_clip(seg, t.id, seg.start, seg.end)        # (#986: its live stream hands over to this clip)
         t.fm = False                                      # type: ignore[attr-defined]
         t.mhz = round(float(ch.mhz), 4)                   # type: ignore[attr-defined]  (the frequency it was heard on: #260)
         t.carrier_db = round(float(seg.quieting_db), 1)   # type: ignore[attr-defined]  (the tower's is steady: #252)
@@ -1574,6 +1589,7 @@ class App:
                     self._heard(fm_system(h), h, at=seg.end, channel=ch.label)
         finished = {id(p) for p in done}
         for page, joined in touched:
+            mark_clip(seg, page.id, page.start, page.end)   # (#986: its live stream hands over to the page)
             self._keep_clip(page.id, page.audio)        # joined: the clip grows with the page
             if joined:
                 continue
@@ -5975,7 +5991,7 @@ class App:
         self.tap.attach(r)
         label = r.channel.label
         if label not in self._seg_workers:
-            self._seg_workers[label] = SegmentWorkers(label, lambda ch, seg: self._segment(ch, seg), log)
+            self._seg_workers[label] = SegmentWorkers(label, lambda ch, seg: self._segment_live(ch, seg), log)
         r.workers = self._seg_workers[label]
 
     def _running(self, r) -> bool:

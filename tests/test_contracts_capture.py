@@ -1991,8 +1991,8 @@ def test_the_urgent_route_is_listed_as_designed_and_not_served_yet(tmp_path):
     sizeup/ is accepted by the wider net there, so capture's sender can merge with or after the hub's route."""
     table = c.routes()
     rows = table["designed"]
-    assert [(r["method"], r["path"]) for r in rows] == [("POST", "/api/station/urgent")]
-    row = rows[0]
+    assert [(r["method"], r["path"]) for r in rows] == [("POST", "/api/station/live"), ("POST", "/api/station/urgent")]
+    row = rows[1]                                              # (the live audio lane's, #986: tests/test_live_audio.py)
     assert set(row) - {"note", "designed"} == {"method", "path", "credential", "role", "request", "response"}
     assert row["credential"] == ["sz1"] and row["role"] == {"sz1": ["radio-receive"], "sw1": "never"}
     assert "shared" not in row["credential"] and "shared station token" in row["note"]        # it does not open the route
