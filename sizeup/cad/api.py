@@ -504,6 +504,7 @@ ADMIN_READS = {
     "/api/cad/comms/activity": "radio activity (which radios keyed) is for admins",   # #409: encrypted talkgroups
     "/api/cad/perf": "the hub's CPU and memory are for admins (Settings > Station > Health)",          # #425 (sizeup/perf.py)
     "/api/cad/perf/profile": "the hub's CPU profile is for admins (Settings > Station > Health)",
+    "/api/cad/perf/mem": "what grows in the hub's memory is for admins (sizeup/memdiag.py)",
     "/api/cad/search.csv": "the search export is for admins",                # #403: many calls at once, off the hub
     "/api/cad/preplan.csv": "the pre-plan export is for admins",              # #456: every Knox box at once
     "/api/cad/hydrants": "the hydrant list is for admins (Settings > Hydrants)",          # #799 (a card: anyone)
@@ -557,6 +558,7 @@ WRITES = (
     (re.compile(r"/api/cad/radios/range(?:/delete)?"), "admin"),           # ... another system's ID ranges (MRRS)
     (DATASOURCE, "admin"),                                                  # a data source's Refresh now (#186)
     (re.compile(r"/api/cad/perf/profile"), "admin"),                        # a CPU profile of the hub (#425, server.py)
+    (re.compile(r"/api/cad/perf/mem"), "admin"),                            # memory tracing of the hub (memdiag.py)
     (STT_CORRECTION, "admin"),                                              # a hand-corrected transcript (sttfix.py)
     (re.compile(r"/api/cad/adapter-password"), "admin"),                    # the station adapter's password (server.py)
     (re.compile(r"/api/cad/stations"), "admin"),                            # stations' tokens (sizeup/cloud/stations.py)
@@ -881,6 +883,7 @@ DOES = (
                                      _number(c, (o.get("attachment") or {}).get("incident_id")))),
     (DATASOURCE, lambda m, b, o, c: (f"Refreshed data source: {_clip((o.get('source') or {}).get('name') or unquote(m.group(1)), 60)}", "")),
     (re.compile(r"/api/cad/perf/profile"), lambda m, b, o, c: (f"Profiled the hub's CPU ({_clip(b.get('seconds'), 6)} s)", "")),
+    (re.compile(r"/api/cad/perf/mem"), lambda m, b, o, c: (f"Hub memory tracing: {_clip(b.get('do'), 8)}", "")),
     # never the body (it held the password): the version SSM gave, from the answer
     (re.compile(r"/api/cad/adapter-password"), lambda m, b, o, c: (f"Saved the station adapter password (v{int(o.get('version') or 0)})", "")),
     # the action and the id, never the answer (it holds the new token)
