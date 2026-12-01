@@ -670,15 +670,16 @@ def test_a_misheard_name_heard_once_is_added_at_once(placed):
 
 
 def test_the_weeks_transmissions_are_tried_quickly(placed):
-    """3,000 transmissions (the cap) in well under a second."""
+    """3,000 transmissions (the cap) tried cheaply: CPU time, not wall clock (a loaded machine or CI runner must not flake
+    it), with room to spare over the ~0.15 s it takes on an idle Mac."""
     import time
     cad, _clock, _gaz = placed
     many(cad, 3000, "port chester engine 60 respond to king street, units responding for a structure fire", "x")
     e = next(p for p in cad.local_places() if p["key"] == "sample diner")
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     n, read = cad.settings.traffic_matches("Sampel Diner", e)
-    took = time.perf_counter() - t0
-    assert (n, read) == (0, 3000) and took < 1.0, took
+    took = time.process_time() - t0
+    assert (n, read) == (0, 3000) and took < 3.0, took
     n, _read = cad.settings.traffic_matches("Blue Heron Diner", e)                # (and a name the rows never say)
     assert n == 0
 
