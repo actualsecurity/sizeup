@@ -249,21 +249,26 @@ static void pertx_case(const char *name, const char *mode, const std::vector<Tag
   std::vector<std::string> files = pertx_files();
   bool ok = !got.txs.empty() && files.size() == 2 * got.txs.size();
   std::string why;
-  // The call file's stem as the concluder names it: Call_Concluder::create_base_filename (5.2.0, the default
+  // Each part's call stem as the concluder names it: Call_Concluder::create_base_filename (5.2.0, the default
   // filenameFormat) from the stub call (talkgroup 9211, 770181250 Hz, TDMA slot 0, call 1) and Call's start, the
-  // earliest transmission's start_time_ms. Every part is named after it, from the first.
-  std::int64_t first = 0;
-  for (const Transmission &x : got.txs) {
-    if (x.start_time_ms > 0 && (first == 0 || x.start_time_ms < first)) {
-      first = x.start_time_ms;
+  // earliest transmission's start_time_ms: of those ended so far when the part is handed on. (In this harness a cut's
+  // start, set back by its held samples from a clock that ran no time, can come before the first one's; on air the
+  // held samples come after the first transmission's, so the stem never changes within a call.)
+  auto stem_of = [&](size_t upto) {
+    std::int64_t first = 0;
+    for (size_t i = 0; i <= upto && i < got.txs.size(); i++) {
+      const std::int64_t ms = got.txs[i].start_time_ms;
+      if (ms > 0 && (first == 0 || ms < first)) {
+        first = ms;
+      }
     }
-  }
-  std::ostringstream ts;
-  ts << (long long)(first / 1000) << '.' << std::setw(3) << std::setfill('0') << (int)(first % 1000);
-  const std::string stem = std::to_string(9211L) + "-" + ts.str() + "_" +
-                           std::to_string(static_cast<long>(std::llround(770181250.0))) + "." + std::to_string(0) +
-                           "-call_" + std::to_string(1L);
+    std::ostringstream ts;
+    ts << (long long)(first / 1000) << '.' << std::setw(3) << std::setfill('0') << (int)(first % 1000);
+    return std::to_string(9211L) + "-" + ts.str() + "_" + std::to_string(static_cast<long>(std::llround(770181250.0))) +
+           "." + std::to_string(0) + "-call_" + std::to_string(1L);
+  };
   for (size_t k = 0; ok && k < got.txs.size(); k++) {
+    const std::string stem = stem_of(k);
     std::string json = temp_dir + "/sizeup-tx/" + stem + "-t" + std::to_string(k) + ".json";
     std::string wav = json.substr(0, json.size() - 5) + ".wav";
     if (std::find(files.begin(), files.end(), json) == files.end()) {
