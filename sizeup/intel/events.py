@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS intel_events (
   note TEXT NOT NULL DEFAULT '',
   near_incident INTEGER, incident_id INTEGER,
   fd TEXT NOT NULL DEFAULT '',                       -- the FD at a fire-related event's place: on_scene | dispatched | there | cleared
+  handoff TEXT NOT NULL DEFAULT '[]',                -- [from console, to console, to town]: a call another console took over
   updated_at REAL NOT NULL,
   dismissed_by TEXT NOT NULL DEFAULT '',
   delivery TEXT NOT NULL DEFAULT ''                  -- the last push's outcome at ntfy (JSON; the module doc)
@@ -143,7 +144,7 @@ CREATE INDEX IF NOT EXISTS intel_correction_candidates_when ON intel_correction_
 CREATE INDEX IF NOT EXISTS intel_correction_candidates_note ON intel_correction_candidates(note_id);
 """
 
-JSON_COLS = ("rules", "alts", "traffic_ids")
+JSON_COLS = ("rules", "alts", "traffic_ids", "handoff")
 # intel_notes' picked place (sizeup/intel/notes.py), added to an older table at start
 NOTE_PLACE_COLS = (("corrected_lat", "REAL"), ("corrected_lon", "REAL"),
                    ("corrected_precision", "TEXT NOT NULL DEFAULT ''"), ("corrected_label", "TEXT NOT NULL DEFAULT ''"),
@@ -229,6 +230,8 @@ class SqlEvents:
                 store.db.execute("ALTER TABLE intel_events ADD COLUMN delivery TEXT NOT NULL DEFAULT ''")
             if "fd" not in cols:                    # a table from before the FD check (engine._fire)
                 store.db.execute("ALTER TABLE intel_events ADD COLUMN fd TEXT NOT NULL DEFAULT ''")
+            if "handoff" not in cols:               # a table from before the handoff (engine._handed)
+                store.db.execute("ALTER TABLE intel_events ADD COLUMN handoff TEXT NOT NULL DEFAULT '[]'")
             ncols = {r[1] for r in store.db.execute("PRAGMA table_info(intel_notes)")}
             for col, decl in NOTE_PLACE_COLS:       # a table from before the picked place: added, never dropped
                 if col not in ncols:
