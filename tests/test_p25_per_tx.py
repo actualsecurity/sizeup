@@ -32,11 +32,13 @@ def stem_of(tg: int, start: float, n: int, system_slot: str = ".1") -> str:
 
 
 def write_part(base: Path, stem: str, k: int, src: int, start: float, seconds: float, *, tg: int = PD,
-               system: str = "mrrs", n: int = 9, emergency: int = 0, encrypted: int = 0, rate: int = 8000) -> None:
-    """One transmission as the patch hands it on: its WAV (a tone of its own), then its JSON."""
+               system: str = "mrrs", n: int = 9, emergency: int = 0, encrypted: int = 0, rate: int = 8000,
+               silent: bool = False) -> None:
+    """One transmission as the patch hands it on: its WAV (its own tone; silent: digital silence), then its JSON."""
     d = base / PARTS_DIR
     d.mkdir(parents=True, exist_ok=True)
     x = 0.3 * np.sin(2 * np.pi * TONES[k % len(TONES)] * np.arange(int(round(seconds * rate))) / rate)
+    x = np.zeros_like(x) if silent else x
     with wave.open(str(d / f"{stem}-t{k}.wav"), "wb") as w:
         w.setnchannels(1), w.setsampwidth(2), w.setframerate(rate)
         w.writeframes((x * 32767).astype("<i2").tobytes())
@@ -313,6 +315,196 @@ def test_a_call_going_on_at_a_restart_makes_no_second_row_of_a_part_taken_before
     time.sleep(0.3)
     assert sorted(i for i, x in rows(app).items() if x["call_id"] == stem) == [f"{stem}-t{k}" for k in range(3)]
     assert len(said) == 3
+
+
+# -- review fixes ---------------------------------------------------------------------------------------------------
+
+
+def test_a_short_silent_key_up_with_no_id_is_held_and_joined_to_the_next_part(tmp_path):
+    """Never a row of its own (as split_call merges it at a call's end): held, then one clip with the next part, named
+    and numbered as that one; the call's last such key-up is dropped. Every transmission counted in Call.parts."""
+    base = tmp_path / "in"
+    d = day(base)
+    ing, parts, calls = ingest(base, "on")
+    at = time.time() - 10
+    stem = stem_of(PD, at, 9)
+    write_part(base, stem, 0, A, at, 2.0)
+    write_part(base, stem, 1, -1, at + 2.5, 0.2, silent=True)
+    ing.poll()
+    assert [c.part for c in parts] == [0]                                  # the key-up: held
+    write_part(base, stem, 2, C, at + 3.2, 1.8)
+    write_part(base, stem, 3, -1, at + 5.5, 0.2, silent=True)              # the last one: no ID, nothing said
+    ing.poll()
+    assert [c.part for c in parts] == [0, 2] and parts[1].part_tx == (1, 2)
+    p = split_call(parts[1])
+    assert [(x.id, x.turn, x.tx, x.pairs) for x in p] == [(f"{stem}-t2", 2, (1, 2), [(str(C), str(C))])]
+    assert round(p[0].end - p[0].start, 2) == 2.0 and abs(p[0].start - (at + 2.5)) < 0.01
+    assert near(tone(p[0].audio[int(0.3 * 16000):]), TONES[2])
+    tdma_call(d, stem, [(A, 2.0, 0.5), (-1, 0.2, 0.5), (C, 1.8, 0.5), (-1, 0.2, 0.0)], start=at, silent=(1, 3))
+    ing.poll()
+    assert calls[0].parts == {0, 1, 2, 3}
+    calls[0].audio = p25mod.read_wav_16k(Path(calls[0].wav_path))
+    assert split_call(calls[0]) == [] and len(parts) == 2
+
+
+def test_a_part_whose_files_cannot_be_removed_is_handed_on_once(tmp_path, monkeypatch):
+    base = tmp_path / "in"
+    day(base)
+    ing, parts, _calls = ingest(base, "on")
+    at = time.time() - 10
+    stem, _starts = three(base, at, upto=1)
+    real = Path.unlink
+    monkeypatch.setattr(Path, "unlink", lambda self, *a, **k: (_ for _ in ()).throw(PermissionError(13, "held"))
+                        if self.parent.name == PARTS_DIR else real(self, *a, **k))
+    for _ in range(4):
+        ing.poll()
+    assert len(list((base / PARTS_DIR).iterdir())) == 2 and [c.part for c in parts] == [0]
+
+
+def test_a_call_longer_than_part_keep_s_keeps_its_parts(tmp_path):
+    """Its entry is refreshed by each part: the minute sweep never forgets a call still sending them."""
+    base = tmp_path / "in"
+    d = day(base)
+    ing, parts, calls = ingest(base, "on")
+    at = time.time() - 10
+    stem, starts = three(base, at, upto=1)
+    ing.poll()
+    ing._calls[stem]["at"] -= p25mod.PART_KEEP_S + 60                   # its first part: over half an hour ago
+    write_part(base, stem, 1, B, starts[1], 1.4)
+    ing._part_swept = 0.0                                               # the minute sweep, due
+    ing.poll()
+    assert stem in ing._calls
+    write_part(base, stem, 2, C, starts[2], 1.8)
+    tdma_call(d, stem, THREE, start=at)
+    ing.poll()
+    assert len(parts) == 3 and calls[0].parts == {0, 1, 2}
+
+
+def test_parts_are_taken_in_air_order_not_name_order(tmp_path):
+    base = tmp_path / "in"
+    day(base)
+    ing, parts, _calls = ingest(base, "on")
+    at = time.time() - 60
+    stem, later = stem_of(PD, at, 9), stem_of(PD, at - 5, 8)
+    for k in (2, 10, 11):
+        write_part(base, stem, k, A, at + k * 2, 1.0)
+    write_part(base, later, 0, B, at - 5, 1.0, n=8)                     # another call, started before
+    ing.poll()
+    assert [(c.id, c.part) for c in parts] == [(later, 0), (stem, 2), (stem, 10), (stem, 11)]
+
+
+def test_a_calls_rows_not_taken_as_parts_start_as_its_parts_do_to_the_ms(tmp_path):
+    """One time basis: a turn whose part was seen keeps the sidecar's start (ms), not srcList's whole second."""
+    base = tmp_path / "in"
+    d = day(base)
+    ing, parts, calls = ingest(base, "on", took=lambda c: c.part != 1)
+    at = int(time.time()) - 10 + 0.537
+    stem, starts = three(base, at)
+    tdma_call(d, stem, THREE, start=at)
+    ing.poll()
+    calls[0].audio = p25mod.read_wav_16k(Path(calls[0].wav_path))
+    left = split_call(calls[0])
+    assert [x.id for x in left] == [f"{stem}-t1"] and abs(left[0].start - starts[1]) < 0.002
+    assert abs(split_call(parts[0])[0].start - starts[0]) < 0.002
+
+
+def test_a_cut_transmissions_pieces_share_a_turn_and_the_dispatcher_lookups_go_by_id(tmp_path):
+    """'-t<k>c<j>' (the second piece of transmission k, cut) is the same call at turn k: the feed's "answering" and the
+    dispatcher links look at the call's rows in air order, by id, never by (call, turn) alone."""
+    from sizeup.cad.comms import split_call as split_tid
+    from tests.test_radios import Clock, _event_with, cad, tx
+    assert split_tid("307-x-call_8-t1c1", True) == ("307-x-call_8", 1)
+    assert split_tid("307-x-call_8-t12", True) == ("307-x-call_8", 12)
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    t = clock.t
+    c.record_traffic(tx("307-x-call_8-t0", t, "Fire/EMS 15", "", "60 Ctrl OP 7", 307, "Go ahead."))
+    c.record_traffic(tx("307-x-call_8-t1", t + 2, "Fire/EMS 15", "E60", "E60", 307, "On location, investigating."))
+    c.record_traffic(tx("307-x-call_8-t1c1", t + 4, "Fire/EMS 15", "", "60 Ctrl OP 7", 307, "Received, 1504."))
+    pc = {r["id"]: r["pc"] for r in c.feed.rows(limit=20)}
+    assert pc == {"307-x-call_8-t0": "calling E60", "307-x-call_8-t1": "E60", "307-x-call_8-t1c1": "answering E60"}
+    ev = _event_with(c, ["R40"], clock)
+    clock.t += 1
+    c.record_traffic(tx("307-y-call_9-t0", clock.t, "Fire/EMS 15", "R40", "R40", 307))
+    c.record_traffic(tx("307-y-call_9-t0c1", clock.t + 2, "Fire/EMS 15", "", "60 Ctrl OP 1", 307))
+    assert {r["id"]: r["why"] for r in c.full(ev["id"])["radio"]} == {"307-y-call_9-t0": "unit",
+                                                                      "307-y-call_9-t0c1": "dispatcher"}
+
+
+def late_run(app, rt, base: Path, mark: Path) -> CallIngest:
+    """sizeup's MRRS ingest as the app starts it (resume, the mark and the journal beside it), polled by hand."""
+    ing = CallIngest(base, LABELS, on_call=lambda c: app._call_system(rt, c), mark_path=mark).resume()
+    ing.per_tx, ing.on_part = "on", (lambda c: app._part_system(rt, c))
+    ing._journal_load()
+    return ing
+
+
+def test_a_call_ending_while_sizeup_is_down_makes_the_rest_by_transmission(two, tmp_path):
+    """Review (#986): a call going on at a restart that ends while sizeup is down comes in late. Its rows from before
+    are named by transmission, its key-ups merged at the end are not: what is left is made by transmission (the
+    journal's parts), never by comparing ids. A, a short no-ID key-up, C: A was a row, C must be one too."""
+    app, said, _logs = two
+    rt = app.systems["mrrs"]
+    base, mark = tmp_path / "in", tmp_path / "state" / "mark.json"
+    d = day(base)
+    at = time.time() - 60
+    ing = late_run(app, rt, base, mark)
+    first = stem_of(PD, at - 30, 3)
+    tdma_call(d, first, [(B, 1.0, 0.0)], start=at - 30)
+    ing.poll()
+    assert wait(lambda: rows(app).get(first, {}).get("status") == "done")
+    stem = stem_of(PD, at, 9)
+    write_part(base, stem, 0, A, at, 2.0)
+    write_part(base, stem, 1, -1, at + 2.5, 0.2, silent=True)
+    ing.poll()
+    assert wait(lambda: rows(app).get(f"{stem}-t0", {}).get("status") == "done")
+    ing.stop()
+    # sizeup down: the last transmission, the call's JSON
+    tdma_call(d, stem, [(A, 2.0, 0.5), (-1, 0.2, 0.5), (C, 1.8, 0.0)], start=at, silent=(1,))
+    n = len(said)
+    ing = late_run(app, rt, base, mark)
+    ing.poll()
+    ing.poll()
+    assert wait(lambda: len([i for i, x in rows(app).items() if x["call_id"] == stem]) == 2)
+    got = {i: x for i, x in rows(app).items() if x["call_id"] == stem}
+    assert sorted(got) == [f"{stem}-t0", f"{stem}-t2"]                   # C (the key-up merged into A: in its part)
+    assert got[f"{stem}-t2"]["radio_id"] == str(C) and got[f"{stem}-t2"]["late"] == 1
+    assert wait(lambda: len(said) == n + 1)
+
+
+def test_a_crash_after_a_call_with_parts_never_makes_its_rows_again(two, tmp_path):
+    """The journal: a crash after the call's end but before the mark (and before the store's coalesced save) replays
+    the call late; every transmission is in the journal, so nothing is made twice."""
+    app, said, _logs = two
+    rt = app.systems["mrrs"]
+    base, mark = tmp_path / "in", tmp_path / "state" / "mark.json"
+    d = day(base)
+    at = time.time() - 60
+    ing = late_run(app, rt, base, mark)
+    first = stem_of(PD, at - 30, 3)
+    tdma_call(d, first, [(B, 1.0, 0.0)], start=at - 30)
+    ing.poll()
+    ing.stop()
+    before = mark.read_text()
+    stem, _starts = three(base, at, upto=2)
+    ing.poll()
+    tdma_call(d, stem, THREE, start=at)
+    ing.poll()
+    assert wait(lambda: all(rows(app).get(f"{stem}-t{k}", {}).get("status") == "done" for k in range(3)))
+    time.sleep(0.3)
+    n = len(said)
+    # the crash, before its files were dropped: the mark not written since, the store's loose rows not saved
+    tdma_call(d, stem, THREE, start=at)
+    mark.write_text(before)
+    with app.store._lock:
+        kept = [t for t in app.store.loose if not t.id.startswith(stem)]
+        app.store.loose.clear()
+        app.store.loose.extend(kept)
+    ing = late_run(app, rt, base, mark)
+    late = ing.poll() + ing.poll()
+    assert [c.id for c in late] == [stem] and late[0].late
+    time.sleep(0.5)
+    assert len(said) == n and not [t for t in app.store.loose if t.id.startswith(stem)]
 
 
 # -- the switch -----------------------------------------------------------------------------------------------------------

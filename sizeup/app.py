@@ -1747,8 +1747,16 @@ class App:
         call's key-ups is a row of its own (its id "<call id>-t<k>"; split "on" makes more of them, #647): one taken
         part way (a crash, or a handler that failed after its first parts) brings in only the parts not logged yet
         (call.late_taken: the ids left out). Rows of the call this cut doesn't make (cut otherwise before): all of it
-        taken, as before."""
+        taken, as before. (#986) A call some of whose transmissions were taken as parts before the restart (Call.parts,
+        from the ingest's journal and the store: _parts_before): its rows are named by transmission, so the rest is
+        made by transmission (split_call's part_rest), never by comparing these ids; all of them taken: dropped."""
         if not getattr(call, "late", False):
+            return False
+        if call.parts:                                  # (_parts_before has added the store's)
+            if call.turns and all(t.tx in call.parts for t in call.turns):
+                log(f"p25: {call.label} {call.id}: from while sizeup was down, but taken before the restart: not again")
+                self._drop_recorder_files(call, False)
+                return True
             return False
         have = {t.id for t in list(self.store.loose) + [t for i in self.store.incidents for t in i.traffic]
                 if t.id == call.id or t.id.startswith(f"{call.id}-t")}
@@ -1768,7 +1776,7 @@ class App:
         """(#986) A call that was going on when this sizeup started, with the per-transmission hand-off on
         (Call.straddles): its transmissions taken as parts before the restart, rows "<id>-t<k>" in the store, go with
         Call.parts, so its end never makes a second row of one."""
-        if not getattr(call, "straddles", False):
+        if not getattr(call, "straddles", False) and not (call.late and call.parts):
             return
         pre = f"{call.id}-t"
         have = {t.id[len(pre):] for t in list(self.store.loose) + [t for i in self.store.incidents for t in i.traffic]
@@ -1805,9 +1813,9 @@ class App:
         # (alarms.late_note), and deduped with an alarm the same call or radio raised live before the restart
         late = bool(getattr(call, "late", False))
         part = call.part is not None           # (#986) one transmission as it ended: the call's end counts the call
+        self._parts_before(call)
         if self._late_dup(call):
             return
-        self._parts_before(call)
         flagged = call.emergency or any(t.emergency for t in call.turns)    # trunk-recorder's flag on this call itself
         windows = self.cad.alarms.windows
         emergency, stuck, keep_record = flagged, "", flagged
@@ -1913,9 +1921,9 @@ class App:
         an ID's label, its range's, the alias, else "unknown MRRS radio"), each split part by its own radio ID."""
         name, tg = rt.system.name, call.talkgroup
         part = call.part is not None                 # (#986) one transmission as it ended (_part_system checked it)
+        self._parts_before(call)
         if self._late_dup(call):                     # (#747)
             return
-        self._parts_before(call)
         if not part and self.reception.on_call(rt, call):   # a reception test (#410): counted there, nothing of it kept
             return self._drop_recorder_files(call, False)
         tier = self.tg.tier(tg, name)

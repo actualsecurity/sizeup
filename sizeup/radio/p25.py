@@ -71,7 +71,11 @@ config.json "sizeup": {"per_tx": "off" | "log" | "on"}, off by default), links i
 "<call>-t<k>.wav" and writes "<call>-t<k>.json" beside it: <call> the call file's own stem, k its srcList index. With
 "on", CallIngest hands each to on_part as a Call of one turn (Call.part = k): its row "<call>-t<k>" (turn k) at once.
 The call's JSON still comes at its end; the transmissions taken as parts go with it (Call.parts) and split_call makes
-only the others, under the same ids (part_rest). "log" only notes them, for the hourly line. The capture dir is polled
+only the others, under the same ids (part_rest). As the call's end would: a key-up under SHORT_TURN_S with no ID and
+nothing said is held and joined to the next part (the last one dropped); parts go in air order; a turn whose part was
+seen starts at the sidecar's ms there too. The transmissions taken are journaled beside the mark (_journal_add), so a
+call going on at a restart, or ending while sizeup was down (late), or replayed after a crash, never makes a row of one
+twice. "log" only notes them, for the hourly line. The capture dir is polled
 every POLL_S (0.25 s, was 1 s), listed with os.scandir (half of Path.rglob's CPU). Measured on a dev Mac: 0.15-0.3 ms of
 CPU a look on a tree like the station's (the janitor removes empty day dirs: today's and a few more), about 0.1 % of a
 core per system; 60 day dirs 2 ms, 0.8 %. A call WAV whose header says it is whole (wav_complete) is taken at once,
@@ -150,6 +154,7 @@ class Call:
     # as parts (their rows are in: only the others are made)
     part: int | None = None
     parts: frozenset = frozenset()
+    part_tx: tuple = ()        # a part's transmissions: (k,), or a held no-ID silent key-up's and the next one's
 
     def __post_init__(self) -> None:
         self.turns = [t if isinstance(t, Turn) else Turn(float(t[0]), str(t[1])) for t in self.turns]
@@ -167,6 +172,8 @@ PER_TX_MODES = ("off", "log", "on")
 PART_KEEP_S = 1800.0       # a call's parts are kept in mind this long for its JSON (a call never concluded: dropped)
 PART_STALE_S = 600.0       # a part file this old is an orphan (its call long over): removed
 PART_REPORT_S = 3600.0     # the hourly per-tx line
+JOURNAL_KEEP_S = 7200.0    # a call's taken parts kept in the journal this long after its last change
+CUT_TURN = 1000            # (part_rest) a transmission's k's second piece and on: turn CUT_TURN * (k + 1) + j
 CALL_NUM = re.compile(r"-call_(\d+)$")
 PART_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,110}")
 # Calls written while sizeup was down (#747): ingested late at start back this far (older ones are primed as seen)
@@ -506,7 +513,7 @@ def split_call(call: Call, rate: int = RATE) -> list[Piece]:
         stt = n >= MIN_STT_S * rate and not (n < SHORT_TURN_S * rate and not has_voice(audio, rate))
         return [Piece(f"{call.id}-t{call.part}", call.start, call.start + n / rate, t.talker if t else "", audio,
                       pairs_of(t, [t.talker] if t else []), stt, t.via if t else "srclist", call.emergency,
-                      (call.part,), call.part)]
+                      tuple(call.part_tx) or (call.part,), call.part)]
     if not turns or (len(turns) > 1 and all(t.pos <= 0 for t in turns)):
         # No positions (an old JSON shape): the talkers can't be placed in the audio.
         names = list(call.units)
@@ -558,6 +565,18 @@ def split_call(call: Call, rate: int = RATE) -> list[Piece]:
         out.append(Piece(cid, start, start + (b - a) / rate, t.talker, clip, pairs_of(t, [t.talker]), stt, t.via, em,
                          tuple(dict.fromkeys(txs))))
     return part_rest(call, out)
+
+
+def _join(held: Call, nxt: Call) -> Call:
+    """(#986) A held part (a key-up with no ID and nothing said, too short for a row: split_call's one merge) joined to
+    the next part of its call: one clip from the held one's start, named and numbered as the next one (Call.part), both
+    its transmissions (Call.part_tx). Back to back, as trunk-recorder joins a call's transmissions."""
+    audio = np.concatenate([held.audio, nxt.audio])
+    t = nxt.turns[0]
+    t.pos, t.length, t.at = 0.0, round(len(audio) / RATE, 2), held.start
+    nxt.audio, nxt.start = audio, held.start
+    nxt.part_tx = tuple(held.part_tx) + tuple(nxt.part_tx)
+    return nxt
 
 
 def part_rest(call: Call, pieces: list[Piece]) -> list[Piece]:
@@ -864,6 +883,8 @@ class CallIngest:
         self._part_said = time.monotonic()
         self._part_swept = 0.0
         self.started_at = time.time()
+        self._journal: dict[str, dict] = {}                     # call id -> {tx: [k taken], at} (the journal, below)
+        self._journal_load()
 
     def prime(self) -> CallIngest:
         """Mark calls already on disk as seen: don't replay old calls as if they were live."""
@@ -915,6 +936,7 @@ class CallIngest:
 
     def start(self, skip_existing: bool = True) -> CallIngest:
         self.started_at = time.time()
+        self._journal_load()
         self._sweep_parts(0.0)     # (#986) parts from before this start: their calls' JSON brings them in
         if skip_existing:
             if self.mark_path is not None:
@@ -951,6 +973,7 @@ class CallIngest:
             return []
         out = []
         parts, mark = str(self.dir / PARTS_DIR), str(self.mark_path) if self.mark_path else ""
+        journal = str(self._journal_path() or "")
         stack = [str(self.dir)]
         while stack:               # (os.scandir, not Path.rglob: half the CPU, which a 0.25 s poll pays four times a second)
             d = stack.pop()
@@ -964,7 +987,7 @@ class CallIngest:
                         if e.is_dir(follow_symlinks=False):
                             if e.path != parts:      # (#986's parts)
                                 stack.append(e.path)
-                        elif e.name.endswith(".json") and e.path != mark:   # (a mark kept in it)
+                        elif e.name.endswith(".json") and e.path not in (mark, journal):   # (a mark kept in it)
                             p = Path(e.path)
                             out.append(((e.stat().st_mtime, self._rel(p)), p))
                     except OSError:                  # removed between listing and looking
@@ -1079,6 +1102,8 @@ class CallIngest:
                 self.on_event(f"p25 call handler error: {type(e).__name__}: {e}")
                 continue
             took.append(call)
+            if call.parts:             # (#986) every transmission of it is in now: none again, whatever comes
+                self._journal_add(call.id, set(call.parts) | {t.tx for t in call.turns if t.tx >= 0})
             self._late_n += call.late
             if key is not None:
                 with self._mark_lock:
@@ -1091,24 +1116,46 @@ class CallIngest:
     # -- per-transmission hand-off (#986, the module's doc) ----------------------------------------------------------
 
     def _parts(self) -> None:
-        """Each new part in the parts dir: noted for its call (log, on) and with "on" handed to on_part; its files then
-        removed (taken or not: a part not taken is its call's at the call's end). Orphans swept once a minute."""
+        """Each new part in the parts dir, in air order (its start, then k: never t10 before t2): noted for its call
+        (log, on) and with "on" handed to on_part; its files then removed (taken or not: a part not taken is its
+        call's at the call's end). Orphans swept once a minute."""
         d = self.dir / PARTS_DIR
         names = []
         if self.per_tx in ("log", "on"):                     # (off: only swept, should a trunk-recorder still write them)
             try:
-                names = sorted(n for n in os.listdir(d) if n.endswith(".json"))
+                names = [n for n in os.listdir(d) if n.endswith(".json")]
             except OSError:
                 pass
+        got = []
         for name in names:
-            self._part(d / name)
+            meta = d / name
+            got.append((self._read_part(meta), meta))
+        got.sort(key=lambda x: (x[0]["start_time_ms"], x[0]["call"], x[0]["k"]) if x[0] else (-1, "", -1))
+        for part, meta in got:
+            self._part(part, meta)
         self._sweep_parts(PART_STALE_S)
         self._say_parts()
 
-    def _part(self, meta: Path) -> None:
+    def _read_part(self, meta: Path) -> dict | None:
+        try:
+            d = json.loads(meta.read_text())
+            if not isinstance(d, dict) or d.get("v") != 1:
+                raise ValueError("not a part")
+            cid, k, tg, num = d["call"], d["k"], d["talkgroup"], d["call_num"]
+            float(d["start_time_ms"]), float(d["stop_time_ms"])
+            if not (isinstance(cid, str) and PART_NAME.fullmatch(cid) and all(
+                    isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in (k, tg, num))):
+                raise ValueError("fields")
+            return d
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            self.on_event(f"p25 {self.name}: per-tx: {meta.name} not read: {type(e).__name__} {e}")
+            return None
+
+    def _part(self, d: dict | None, meta: Path) -> None:
         wav = meta.with_suffix(".wav")
         try:
-            self._take_part(meta, wav)
+            if d is not None:
+                self._take_part(d, wav)
         finally:
             for f in (meta, wav):
                 try:
@@ -1116,19 +1163,9 @@ class CallIngest:
                 except OSError:
                     pass
 
-    def _take_part(self, meta: Path, wav: Path) -> None:
-        try:
-            d = json.loads(meta.read_text())
-            if not isinstance(d, dict) or d.get("v") != 1:
-                raise ValueError("not a part")
-            cid, k, tg, num = d["call"], d["k"], d["talkgroup"], d["call_num"]
-            start, stop = float(d["start_time_ms"]) / 1000.0, float(d["stop_time_ms"]) / 1000.0
-            if not (isinstance(cid, str) and PART_NAME.fullmatch(cid) and all(
-                    isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in (k, tg, num))):
-                raise ValueError("fields")
-        except (OSError, ValueError, KeyError, TypeError) as e:
-            self.on_event(f"p25 {self.name}: per-tx: {meta.name} not read: {type(e).__name__} {e}")
-            return
+    def _take_part(self, d: dict, wav: Path) -> None:
+        cid, k, tg, num = d["call"], d["k"], d["talkgroup"], d["call_num"]
+        start, stop = float(d["start_time_ms"]) / 1000.0, float(d["stop_time_ms"]) / 1000.0
         if cid in self._done or (tg not in self.labels and not self.record_all):
             return                                           # its call is in already; a talkgroup not taken at all
         now = time.time()
@@ -1137,25 +1174,39 @@ class CallIngest:
         if c is None:
             c = self._calls[cid] = {"start": start, "at": now, "key": (system, tg, num), "seen": {}, "taken": set()}
             self._by_num[(system, tg, num)] = cid
-        c["seen"][k] = (stop, now)
+        c["at"] = now                  # (kept in mind while its parts come: PART_KEEP_S after the last)
+        if k in c["seen"] or k in self._journal.get(cid, {}).get("tx", ()):
+            return                     # seen already (its file couldn't be removed), or taken before a restart
+        c["seen"][k] = (start, stop, now)
         if self.per_tx != "on" or self.on_part is None or _flag(d.get("emergency")) or _flag(d.get("encrypted")):
             return                     # log: noted only; an emergency or encrypted call is all taken at its end, as before
         call = self._part_call(d, cid, k, tg, system, start, stop, wav)
         if call is None:
             return
+        t = call.turns[0]
+        if not t.src and not t.talker and len(call.audio) < SHORT_TURN_S * RATE and not has_voice(call.audio):
+            # a key-up with no ID and nothing said, too short for a row of its own (split_call's one merge): held, and
+            # joined to the next part; at the call's end (the last one) dropped
+            held = c.get("held")
+            c["held"] = _join(held, call) if held is not None else call
+            return
+        held = c.pop("held", None)
+        if held is not None:
+            call = _join(held, call)
         try:
             took = bool(self.on_part(call))
         except Exception as e:                               # (left to its call's end)
             self.on_event(f"p25 {self.name}: per-tx handler error: {type(e).__name__}: {e}")
             took = False
         if took:
-            c["taken"].add(k)
+            c["taken"] |= set(call.part_tx or (k,))
+            self._journal_add(cid, c["taken"])               # (before a crash could lose it: never a second row)
             self.last_call = stop or now
 
     def _part_call(self, d: dict, cid: str, k: int, tg: int, system: str, start: float, stop: float,
                    wav: Path) -> Call | None:
         """One part as a Call of one turn (Call.part = k), named from the live grants when the voice channel gave no
-        radio ID (never cut: a part is one transmission)."""
+        radio ID (never cut: a part is one transmission). Its times are the sidecar's, to the ms."""
         try:
             audio = read_wav_16k(wav)
         except (OSError, ValueError, EOFError, wave.Error) as e:
@@ -1170,7 +1221,7 @@ class CallIngest:
         call = Call(cid, tg, self.labels.get(tg) or f"TG {tg}", start, max(stop, start + length),
                     [turn.talker] if turn.talker else [], audio, str(wav), [turn],
                     {turn.talker: (src, tag)} if turn.talker else {}, system, False, False, None, None,
-                    _num(d.get("freq")), part=k)
+                    _num(d.get("freq")), part=k, part_tx=(k,))
         if not src and self.grants is not None:
             try:
                 one = Call(cid, tg, call.label, start, call.end, [], None, "", [Turn(0.0, "", length=turn.length,
@@ -1187,7 +1238,9 @@ class CallIngest:
     def _join_parts(self, call: Call) -> None:
         """A call's JSON is in: the transmissions taken as parts go with it (Call.parts), counted for the hourly line;
         any part of it still on disk is taken first (trunk-recorder writes each before the call's JSON), and one
-        coming later is dropped (its call is in)."""
+        coming later is dropped (its call is in). The journal adds those taken before a restart of sizeup: a call going
+        on then, or one that ended while it was down (late). With "on", each turn whose part was seen keeps the
+        sidecar's start (to the ms), so the call's rows and its parts' share one time basis."""
         if self.per_tx in ("log", "on"):
             self._parts()
         now = time.time()
@@ -1204,15 +1257,66 @@ class CallIngest:
                 self._done.pop(x, None)
         if self.per_tx == "on" and call.start < self.started_at and not call.late:
             call.straddles = True      # type: ignore[attr-defined]  # (going on at this start: parts taken before?)
+        before = set(self._journal.get(call.id, {}).get("tx", ()))   # (taken before a restart: the journal)
         if c is None:
+            if before:
+                call.parts = frozenset(before)
             return
         self._by_num.pop(c["key"], None)
-        call.parts = frozenset(c["taken"])
+        held = c.get("held")
+        if held is not None and c["taken"] and not any(t.tx > max(held.part_tx) for t in call.turns):
+            c["taken"] |= set(held.part_tx)                  # the call's last key-up, no ID and nothing said: dropped
+            self._journal_add(call.id, c["taken"])
+        call.parts = frozenset(c["taken"] | before)
+        if self.per_tx == "on":
+            first = set()
+            for t in call.turns:       # (a cut's later pieces keep their own start, placed from the audio)
+                if t.tx in c["seen"] and t.tx not in first:
+                    first.add(t.tx)
+                    t.at = c["seen"][t.tx][0]
         self._part_calls += 1
         self._part_taken += len(c["taken"])
-        for release, at in c["seen"].values():
+        for _start, release, at in c["seen"].values():
             self._part_stats.append((max(0.0, at - release), max(0.0, now - at)))
         del self._part_stats[:-5000]
+
+    # The journal (#986): the transmissions taken as parts, per call, written (tmp + rename) as each is taken and once
+    # its call is in, so neither a restart nor a crash of sizeup makes a second row of one. Beside the ingest mark.
+
+    def _journal_path(self) -> Path | None:
+        return self.mark_path.with_name(self.mark_path.stem + ".parts.json") if self.mark_path else None
+
+    def _journal_load(self) -> None:
+        path = self._journal_path()
+        self._journal = {}
+        if path is None:
+            return
+        try:
+            d = json.loads(path.read_text())
+            calls = d.get("calls") if isinstance(d, dict) and d.get("v") == 1 else None
+            for cid, e in (calls or {}).items():
+                if isinstance(e, dict) and isinstance(e.get("tx"), list) and isinstance(e.get("at"), (int, float)):
+                    self._journal[str(cid)] = {"tx": sorted({int(x) for x in e["tx"] if isinstance(x, int)}),
+                                               "at": float(e["at"])}
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def _journal_add(self, cid: str, tx) -> None:
+        now = time.time()
+        e = self._journal.setdefault(cid, {"tx": [], "at": now})
+        e["tx"], e["at"] = sorted(set(e["tx"]) | set(tx)), now
+        for x in [x for x, v in self._journal.items() if now - v["at"] > JOURNAL_KEEP_S]:
+            self._journal.pop(x, None)
+        path = self._journal_path()
+        if path is None:
+            return
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps({"v": 1, "calls": self._journal}))
+            os.replace(tmp, path)
+        except OSError as e:
+            self.on_event(f"p25 {self.name}: per-tx journal not written: {type(e).__name__}: {e}")
 
     def _sweep_parts(self, older_s: float) -> None:
         """Part files older than older_s removed (0: all, at start); calls whose JSON never came forgotten."""

@@ -15,10 +15,12 @@
 #include <gnuradio/blocks/vector_source.h>
 #include <gnuradio/top_block.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -247,14 +249,25 @@ static void pertx_case(const char *name, const char *mode, const std::vector<Tag
   std::vector<std::string> files = pertx_files();
   bool ok = !got.txs.empty() && files.size() == 2 * got.txs.size();
   std::string why;
+  // The call file's stem as the concluder names it: Call_Concluder::create_base_filename (5.2.0, the default
+  // filenameFormat) from the stub call (talkgroup 9211, 770181250 Hz, TDMA slot 0, call 1) and Call's start, the
+  // earliest transmission's start_time_ms. Every part is named after it, from the first.
+  std::int64_t first = 0;
+  for (const Transmission &x : got.txs) {
+    if (x.start_time_ms > 0 && (first == 0 || x.start_time_ms < first)) {
+      first = x.start_time_ms;
+    }
+  }
+  std::ostringstream ts;
+  ts << (long long)(first / 1000) << '.' << std::setw(3) << std::setfill('0') << (int)(first % 1000);
+  const std::string stem = std::to_string(9211L) + "-" + ts.str() + "_" +
+                           std::to_string(static_cast<long>(std::llround(770181250.0))) + "." + std::to_string(0) +
+                           "-call_" + std::to_string(1L);
   for (size_t k = 0; ok && k < got.txs.size(); k++) {
-    std::string json, wav;
-    std::string suffix = "-t" + std::to_string(k) + ".json";
-    for (const std::string &f : files) {
-      if (f.size() > suffix.size() && f.compare(f.size() - suffix.size(), suffix.size(), suffix) == 0) {
-        json = f;
-        wav = f.substr(0, f.size() - 5) + ".wav";
-      }
+    std::string json = temp_dir + "/sizeup-tx/" + stem + "-t" + std::to_string(k) + ".json";
+    std::string wav = json.substr(0, json.size() - 5) + ".wav";
+    if (std::find(files.begin(), files.end(), json) == files.end()) {
+      json.clear();
     }
     std::string j = json.empty() ? "" : slurp(json);
     std::string b = wav.empty() ? "" : slurp(wav);
@@ -262,7 +275,8 @@ static void pertx_case(const char *name, const char *mode, const std::vector<Tag
     ok = !json.empty() && j.find("\"k\": " + std::to_string(k) + ",") != std::string::npos &&
          j.find("\"src\": " + std::to_string(t.source) + ",") != std::string::npos &&
          j.find("\"samples\": " + std::to_string(t.sample_count) + ",") != std::string::npos &&
-         j.find("\"talkgroup\": 9211,") != std::string::npos && j.find("-call_1\"") != std::string::npos &&
+         j.find("\"talkgroup\": 9211,") != std::string::npos &&
+         j.find("\"call\": \"" + stem + "\"") != std::string::npos &&
          j.find("\"start_time_ms\": " + std::to_string(t.start_time_ms) + ",") != std::string::npos;
     // the WAV: whole (header lengths final), the transmission's own bytes
     ok = ok && b.size() == 44 + 2 * (size_t)t.sample_count && le32(b, 40) == 2 * (unsigned)t.sample_count &&
@@ -270,7 +284,7 @@ static void pertx_case(const char *name, const char *mode, const std::vector<Tag
     struct stat a, c;
     ok = ok && stat(wav.c_str(), &a) == 0 && stat(t.filename.c_str(), &c) == 0 && a.st_ino == c.st_ino;
     if (!ok) {
-      why = "part " + std::to_string(k) + ": " + j;
+      why = "part " + std::to_string(k) + " (" + stem + "): " + j;
     }
   }
   std::cout << (ok ? "ok    " : "FAIL  ") << name << ": " << got.txs.size() << " transmission(s), " << files.size()

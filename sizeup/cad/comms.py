@@ -78,7 +78,7 @@ from sizeup.cad import airport
 from sizeup.cad.radios import audit as audit_row, is_dispatcher
 from sizeup.cad.store import TZ
 
-TURN = re.compile(r"^(?P<call>.+)-t(?P<k>\d+)$")
+TURN = re.compile(r"^(?P<call>.+)-t(?P<k>\d+)(?:c\d+)?$")    # (#986: "-t<k>c<j>", a transmission's cut piece: turn k)
 NOTES = "Notes"          # the /comms "channel" of event notes tagged with a unit
 ACTIVITY_RADIOS_S = 7 * 24 * 3600    # radio_activity: which radios keyed is kept this long (the counts longer)
 ACTIVITY_KEEP_S = 90 * 24 * 3600     # radio_activity: its per-minute counts kept this long
@@ -214,11 +214,31 @@ SURE_LINK = ("(l.why NOT IN ('mention', 'fireground', 'opchannel') OR EXISTS (SE
 
 
 def split_call(tid: str, p25: bool) -> tuple[str, int | None]:
-    """'307-1790954731.970_476112500.0-call_11-t2' -> (call id, 2); a one-talker call -> (its id, 0)."""
+    """'307-1790954731.970_476112500.0-call_11-t2' -> (call id, 2); '...-t2c1' (#986: the second piece of the call's
+    transmission 2, cut) -> (call id, 2); a one-talker call -> (its id, 0)."""
     if not p25:
         return "", None
     m = TURN.match(tid)
     return (m.group("call"), int(m.group("k"))) if m else (tid, 0)
+
+
+def call_order(rows) -> list:
+    """(#986) A call's rows in air order: by turn, then start (the pieces of one transmission cut share its turn)."""
+    return sorted((r for r in rows if r["turn"] is not None), key=lambda r: (r["turn"], r["start"], r["id"]))
+
+
+def call_neighbour(order: list, i: int, step: int):
+    """The row next to order[i] (step -1 before, 1 after) that names its radio (talker, radio ID or rig), looking past
+    unknown radios' key-ups; None at a turn not logged yet (a jump in turn: it may be the one that was answered)."""
+    at, j = order[i]["turn"], i + step
+    while 0 <= j < len(order):
+        r = order[j]
+        if abs(r["turn"] - at) > 1:
+            return None
+        if r["talker"] or r["radio_id"] or r["rig"]:
+            return r
+        at, j = r["turn"], j + step
+    return None
 
 
 class Comms:
@@ -688,20 +708,19 @@ class Comms:
         same call. Either side may be transcribed first, so both directions are checked. A turn of an
         unknown radio (no talker, no ID) in between is looked past; one not logged yet stops the look
         (it may be the unit that was really answered), and when it comes in unknown it bridges the two."""
-        rows = {r["turn"]: r for r in db.execute(
-            "SELECT id, turn, dispatcher, talker, radio_id, rig FROM radio_traffic WHERE call_id = ?", (call_id,))}
+        order = call_order(db.execute(
+            "SELECT id, turn, start, dispatcher, talker, radio_id, rig FROM radio_traffic WHERE call_id = ?",
+            (call_id,)).fetchall())
+        i = next((n for n, r in enumerate(order) if r["id"] == tid), None)   # (by id: a cut's pieces share a turn)
+        if i is None:
+            return
+        me = order[i]
 
         def near(step: int):
-            k = turn + step
-            while k in rows:
-                if rows[k]["talker"] or rows[k]["radio_id"] or rows[k]["rig"]:
-                    return rows[k]
-                k += step
-            return None
+            return call_neighbour(order, i, step)
 
         sib = [s for s in (near(-1), near(1)) if s is not None]
-        me = rows.get(turn)
-        if me is not None and not (me["talker"] or me["radio_id"] or me["rig"]):
+        if not (me["talker"] or me["radio_id"] or me["rig"]):
             # me: an unknown radio's key-up; the turns on either side may be 60 Control and a unit
             if len(sib) == 2 and sib[0]["dispatcher"] != sib[1]["dispatcher"]:
                 d, u = sib if sib[0]["dispatcher"] else sib[::-1]

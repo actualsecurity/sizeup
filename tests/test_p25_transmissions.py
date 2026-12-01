@@ -30,10 +30,10 @@ TONES = (500.0, 900.0, 1300.0, 1700.0, 2100.0)
 
 
 def tdma_call(d: Path, name: str, txs, *, tg=PD, system="mrrs", start=T0, rate=8000, tdma=True, encrypted=False,
-              wav=True) -> list[float]:
+              wav=True, silent=()) -> list[float]:
     """txs: (src, seconds, gap after) per transmission, as trunk-recorder 5.2.0 writes them (pos = the earlier ones'
-    lengths, srcList "time" whole seconds, freqList "len" per transmission). Each transmission a tone of its own.
-    Returns the wall-clock start of each."""
+    lengths, srcList "time" whole seconds, freqList "len" per transmission). Each transmission a tone of its own, but
+    those whose index is in `silent` (digital silence). Returns the wall-clock start of each."""
     src_list, freq_list, pcm, starts = [], [], [], []
     at, pos = start, 0.0
     for k, (src, sec, gap) in enumerate(txs):
@@ -43,7 +43,8 @@ def tdma_call(d: Path, name: str, txs, *, tg=PD, system="mrrs", start=T0, rate=8
         freq_list.append({"freq": 770181250, "time": int(at), "pos": round(pos, 2), "len": sec, "error_count": 0,
                           "spike_count": 0})
         n = int(round(sec * rate))
-        pcm.append(0.3 * np.sin(2 * np.pi * TONES[k % len(TONES)] * np.arange(n) / rate))
+        x = 0.3 * np.sin(2 * np.pi * TONES[k % len(TONES)] * np.arange(n) / rate)
+        pcm.append(np.zeros(n) if k in silent else x)
         pos += sec
         at += sec + gap
     stop = starts[-1] + txs[-1][1]

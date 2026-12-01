@@ -165,8 +165,28 @@ live grant that opened it, and the grant split (#819) still plans and counts its
 that was taken as a part. So the county, whose talker split is still `log` (two talkers in one transmission when a
 terminator is missed), should go `per_tx: on` only after its `split` does; MRRS (`split: on`) can go first. A part
 written after its call's JSON was taken is dropped; at a restart of sizeup the parts on disk are removed (their calls'
-JSON brings them in), and a call that was going on then looks for its rows taken before (`<call>-t<k>`) so none is made
-twice.
+JSON brings them in).
+
+What `on` does the way the call's end does:
+
+- A key-up under 0.3 s with no radio ID and nothing said is never a row of its own (the call's end merges it into a
+  neighbour): it is held and joined to the next part (one clip from its start, named and numbered as that one); the
+  call's last one is dropped.
+- Times: a part starts at its sidecar's `start_time_ms`. At the call's end, a turn whose part was seen starts there
+  too (not at `srcList`'s whole second), so a call's rows share one time basis. A call none of whose parts were seen
+  is placed as before.
+- Turns: a part's turn is its `k`, so is a row made at the call's end for a transmission not taken as a part. A
+  transmission cut in two (the grant split) makes `<call>-t<k>` and `<call>-t<k>c1`, both turn `k`: the radio log's
+  "answering" and dispatcher links look at a call's rows in air order (turn, then start) by id, never by turn alone.
+- Parts are taken in air order (start, then `k`; never `t10` before `t2`), across calls too.
+
+Restarts and crashes: the ingest keeps a journal beside its mark (`p25_ingest_mark.parts.json`, MRRS `p25_mrrs_ingest_mark.parts.json`; tmp + rename): each
+call's transmissions taken as parts, written as each is taken and again (all of them) once the call is in, kept 2 h.
+A call going on at a restart looks for its rows taken before (the journal and the store's `<call>-t<k>`); one that
+ended while sizeup was down comes in late (#747) with the same, and what is left is made by transmission (never by
+comparing ids, which a merged key-up shifts); all of it taken: dropped. So a crash (not a clean stop), which can lose
+the store's last coalesced save (1.5 s) and the mark's (5 s), still makes no second row of anything the journal holds.
+A clean stop flushes both. The one window left: a crash between a part's row and its journal line (one write).
 
 Rollout, as #647's: `off` → `log` on MRRS (a restart of only its trunk-recorder, between calls) to see the gain, then
 `on`; the county the same once its `split` is `on`. The capture dir is polled every 0.25 s (was 1 s); a call WAV whose
