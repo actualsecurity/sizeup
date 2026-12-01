@@ -22,9 +22,9 @@ GPU back at once (see [The local LLM](#the-local-llm-optional)).
 In an ordinary (not elevated) PowerShell window, as the user who games on the PC:
 
 ```powershell
-$u = 'https://raw.githubusercontent.com/actualsecurity/sizeup/a3975a75d83a620aea27f47ae79b4a12aa73cf3b/deploy/stt-worker/install.ps1'
+$u = 'https://raw.githubusercontent.com/actualsecurity/sizeup/85ebc89c016120ebe69eefc907e683f4cc361217/deploy/stt-worker/install.ps1'
 Invoke-WebRequest $u -UseBasicParsing -OutFile "$env:TEMP\sizeup-stt-install.ps1"
-(Get-FileHash "$env:TEMP\sizeup-stt-install.ps1").Hash -eq 'AD1715EC4470E06D012D6E363B31AB06C163F5CFF005B2815A9AA04725B49DC9'   # True
+(Get-FileHash "$env:TEMP\sizeup-stt-install.ps1").Hash -eq '07180AC04D9825EAF72AF0EAC7F029CC327FB53CFBFA71136166BC3AC750DF2D'   # True
 powershell -ExecutionPolicy Bypass -File "$env:TEMP\sizeup-stt-install.ps1"
 ```
 
@@ -209,13 +209,13 @@ http://127.0.0.1:8180`. With it running, `py -3 "$d\worker.py" check` also tries
 
 ### 5. The worker
 
-For the first install, `worker.py` is pinned to a commit (354,646 bytes). Check its hash after the download. From then on it
+For the first install, `worker.py` is pinned to a commit (356,931 bytes). Check its hash after the download. From then on it
 [updates itself](#updating). A worker installed from an older pin (before the self-update) needs this download once
 more to get it.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/actualsecurity/sizeup/df457e8e1506503fcac2106b3d9bfa997491b696/deploy/stt-worker/worker.py -OutFile "$d\worker.py"
-(Get-FileHash "$d\worker.py").Hash -eq '933A4CE5E4C9BE1B405C73C016205B687BC9D3922368983886777D62654F699C'   # True
+Invoke-WebRequest https://raw.githubusercontent.com/actualsecurity/sizeup/2e5cb9c3e96a99acb1e8bb8a686159a2fc0afacd/deploy/stt-worker/worker.py -OutFile "$d\worker.py"
+(Get-FileHash "$d\worker.py").Hash -eq '27841FC720B7A8C01CD5D64EC31BFA31226493A83D6C6E2DA51B0E762BFB88C3'   # True
 notepad "$d\worker.toml"
 ```
 
@@ -647,7 +647,11 @@ and SHA-256, the VRAM it holds, its services, and whether the channel's context 
   given way to the planned models, what they leave). A try model never counts in the plan, never takes the LLM's
   room from it, never stops a planned model. It is unloaded, while idle and never with a clip on it, when no longer
   in `try`, unused 10 minutes, or its room is needed: a planned model to start, or the LLM coming back (llama-server
-  waits until it is out). Meanwhile it takes no new clip and its challenger clip ends at once. `stt_state` says
+  waits until it is out). Meanwhile it takes no new clip and its challenger clip ends at once. When the hub comes
+  to want a try model, its server runs on as the live one if no clip is on it. If a challenger is running on it,
+  the server is never made live in place: it stays a try server with no new clip, and is stopped when that
+  challenger ends (at once if a preempt cuts the challenger, or if the live server needs its room). Then a fresh
+  live server starts. `stt_state` says
   `try: loading`, `try: ready`, `try: no room`, `try: unloaded (idle)`, `try: unloaded (preempted)`; `stt_try` (and
   `stt_loaded`, for a try model of its own) lists it only while it answers.
 - **A clip:** the hub names the model it wants for each clip. The worker decodes it there if that model answers, else
