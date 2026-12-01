@@ -173,7 +173,6 @@ PART_KEEP_S = 1800.0       # a call's parts are kept in mind this long for its J
 PART_STALE_S = 600.0       # a part file this old is an orphan (its call long over): removed
 PART_REPORT_S = 3600.0     # the hourly per-tx line
 JOURNAL_KEEP_S = 7200.0    # a call's taken parts kept in the journal this long after its last change
-CUT_TURN = 1000            # (part_rest) a transmission's k's second piece and on: turn CUT_TURN * (k + 1) + j
 CALL_NUM = re.compile(r"-call_(\d+)$")
 PART_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,110}")
 # Calls written while sizeup was down (#747): ingested late at start back this far (older ones are primed as seen)
@@ -569,12 +568,15 @@ def split_call(call: Call, rate: int = RATE) -> list[Piece]:
 
 def _join(held: Call, nxt: Call) -> Call:
     """(#986) A held part (a key-up with no ID and nothing said, too short for a row: split_call's one merge) joined to
-    the next part of its call: one clip from the held one's start, named and numbered as the next one (Call.part), both
-    its transmissions (Call.part_tx). Back to back, as trunk-recorder joins a call's transmissions."""
+    the next part of its call: one clip, named and numbered as the next one (Call.part), both its transmissions
+    (Call.part_tx). Back to back, as trunk-recorder joins a call's transmissions; placed as the call's end places a
+    merged piece: ending where the next one ends (its real stop), starting the clip's length before (the key-up's
+    length before the next one's start, not the key-up's own start: the gap between them is not in the audio)."""
     audio = np.concatenate([held.audio, nxt.audio])
+    start = nxt.end - len(audio) / RATE
     t = nxt.turns[0]
-    t.pos, t.length, t.at = 0.0, round(len(audio) / RATE, 2), held.start
-    nxt.audio, nxt.start = audio, held.start
+    t.pos, t.length, t.at = 0.0, round(len(audio) / RATE, 2), start
+    nxt.audio, nxt.start = audio, start
     nxt.part_tx = tuple(held.part_tx) + tuple(nxt.part_tx)
     return nxt
 
@@ -884,6 +886,7 @@ class CallIngest:
         self._part_swept = 0.0
         self.started_at = time.time()
         self._journal: dict[str, dict] = {}                     # call id -> {tx: [k taken], at} (the journal, below)
+        self._journal_said = False
         self._journal_load()
 
     def prime(self) -> CallIngest:
@@ -1255,8 +1258,12 @@ class CallIngest:
         if len(self._done) > 2000:
             for x in sorted(self._done, key=self._done.get)[:1000]:
                 self._done.pop(x, None)
-        if self.per_tx == "on" and call.start < self.started_at and not call.late:
-            call.straddles = True      # type: ignore[attr-defined]  # (going on at this start: parts taken before?)
+        if self.per_tx == "on" and call.start < self.started_at and not (
+                call.late and (call.emergency or call.encrypted)):
+            # going on at this start, or ended while sizeup was down (late): parts taken before? The store's
+            # "<call>-t<k>" rows say, journal or not (App._parts_before). (Never a late emergency or encrypted call:
+            # never taken as parts, its rows from before are its end's, numbered by piece: App._late_dup's.)
+            call.straddles = True      # type: ignore[attr-defined]
         before = set(self._journal.get(call.id, {}).get("tx", ()))   # (taken before a restart: the journal)
         if c is None:
             if before:
@@ -1287,19 +1294,44 @@ class CallIngest:
         return self.mark_path.with_name(self.mark_path.stem + ".parts.json") if self.mark_path else None
 
     def _journal_load(self) -> None:
+        """The journal from disk. Missing: empty. Any other shape than {"v": 1, "calls": {id: {"tx": [k], "at": t}}}
+        (corrupt, truncated, hand-edited): said once, and what can't be read of it is left out (the store's rows still
+        say which transmissions were taken: _join_parts)."""
         path = self._journal_path()
         self._journal = {}
         if path is None:
             return
         try:
-            d = json.loads(path.read_text())
-            calls = d.get("calls") if isinstance(d, dict) and d.get("v") == 1 else None
-            for cid, e in (calls or {}).items():
-                if isinstance(e, dict) and isinstance(e.get("tx"), list) and isinstance(e.get("at"), (int, float)):
-                    self._journal[str(cid)] = {"tx": sorted({int(x) for x in e["tx"] if isinstance(x, int)}),
-                                               "at": float(e["at"])}
-        except (OSError, ValueError, TypeError):
-            pass
+            text = path.read_text()
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            return self._journal_bad(f"{type(e).__name__}: {e}")
+        try:
+            d = json.loads(text)
+        except ValueError as e:
+            return self._journal_bad(f"not JSON ({e})")
+        calls = d.get("calls") if isinstance(d, dict) and d.get("v") == 1 else None
+        if not isinstance(calls, dict):
+            return self._journal_bad("not a journal")
+        bad = 0
+        for cid, e in calls.items():
+            tx = e.get("tx") if isinstance(e, dict) else None
+            at = e.get("at") if isinstance(e, dict) else None
+            if not isinstance(tx, list) or isinstance(at, bool) or not isinstance(at, (int, float)):
+                bad += 1
+                continue
+            ks = {x for x in tx if isinstance(x, int) and not isinstance(x, bool) and x >= 0}
+            bad += len(ks) != len(tx)
+            self._journal[str(cid)] = {"tx": sorted(ks), "at": float(at)}
+        if bad:
+            self._journal_bad(f"{bad} entries not read")
+
+    def _journal_bad(self, why: str) -> None:
+        if not self._journal_said:
+            self._journal_said = True
+            self.on_event(f"p25 {self.name}: per-tx journal {self._journal_path()} {why}: left out (the store's rows "
+                          f"still say what was taken)")
 
     def _journal_add(self, cid: str, tx) -> None:
         now = time.time()

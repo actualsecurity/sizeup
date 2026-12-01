@@ -13,6 +13,7 @@ import wave
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from sizeup.radio import p25 as p25mod
 from sizeup.radio import trunkrecd
@@ -338,7 +339,10 @@ def test_a_short_silent_key_up_with_no_id_is_held_and_joined_to_the_next_part(tm
     assert [c.part for c in parts] == [0, 2] and parts[1].part_tx == (1, 2)
     p = split_call(parts[1])
     assert [(x.id, x.turn, x.tx, x.pairs) for x in p] == [(f"{stem}-t2", 2, (1, 2), [(str(C), str(C))])]
-    assert round(p[0].end - p[0].start, 2) == 2.0 and abs(p[0].start - (at + 2.5)) < 0.01
+    # placed as the audio is: C's real stop (aired 3.2-5.0 s), the clip's 2.0 s before it; never from the key-up's
+    # start (2.5 s: the 0.5 s gap between them is not in the clip)
+    assert round(p[0].end - p[0].start, 2) == 2.0 and abs(p[0].end - (at + 5.0)) < 0.01
+    assert abs(p[0].start - (at + 3.0)) < 0.01 and abs(parts[1].turns[0].at - (at + 3.0)) < 0.01
     assert near(tone(p[0].audio[int(0.3 * 16000):]), TONES[2])
     tdma_call(d, stem, [(A, 2.0, 0.5), (-1, 0.2, 0.5), (C, 1.8, 0.5), (-1, 0.2, 0.0)], start=at, silent=(1, 3))
     ing.poll()
@@ -470,6 +474,72 @@ def test_a_call_ending_while_sizeup_is_down_makes_the_rest_by_transmission(two, 
     assert sorted(got) == [f"{stem}-t0", f"{stem}-t2"]                   # C (the key-up merged into A: in its part)
     assert got[f"{stem}-t2"]["radio_id"] == str(C) and got[f"{stem}-t2"]["late"] == 1
     assert wait(lambda: len(said) == n + 1)
+
+
+@pytest.mark.parametrize("journal", ["missing", "corrupt", "truncated"])
+def test_without_its_journal_a_late_call_still_makes_the_rest_by_transmission(two, tmp_path, journal):
+    """Re-review (#986): the journal gone, corrupt or cut short, a late call's rows from before still come from the
+    store ("<call>-t<k>"). A short silent no-ID key-up (tx 0, joined to tx 1: row -t1), A (tx 1), C (tx 2); A was
+    taken before the restart, the call ended while sizeup was down: C is made once, A never again."""
+    app, said, logs = two
+    rt = app.systems["mrrs"]
+    base, mark = tmp_path / "in", tmp_path / "state" / "mark.json"
+    d = day(base)
+    at = time.time() - 60
+    ing = late_run(app, rt, base, mark)
+    first = stem_of(PD, at - 30, 3)
+    tdma_call(d, first, [(B, 1.0, 0.0)], start=at - 30)
+    ing.poll()
+    assert wait(lambda: rows(app).get(first, {}).get("status") == "done")
+    stem = stem_of(PD, at, 9)
+    write_part(base, stem, 0, -1, at, 0.2, silent=True)
+    write_part(base, stem, 1, A, at + 0.7, 2.0)
+    ing.poll()
+    assert wait(lambda: rows(app).get(f"{stem}-t1", {}).get("status") == "done")
+    ing.stop()
+    jp = ing._journal_path()
+    assert json.loads(jp.read_text())["calls"][stem]["tx"] == [0, 1]
+    if journal == "missing":
+        jp.unlink()
+    elif journal == "corrupt":
+        jp.write_text("\x00\x00garbage")
+    else:
+        jp.write_text(jp.read_text()[:20])
+    tdma_call(d, stem, [(-1, 0.2, 0.5), (A, 2.0, 0.5), (C, 1.8, 0.0)], start=at, silent=(0,))
+    n = len(said)
+    ing = late_run(app, rt, base, mark)
+    late = ing.poll() + ing.poll()
+    assert [c.id for c in late] == [stem] and late[0].late
+    assert wait(lambda: len([i for i, x in rows(app).items() if x["call_id"] == stem]) == 2)
+    got = {i: x for i, x in rows(app).items() if x["call_id"] == stem}
+    assert sorted(got) == [f"{stem}-t1", f"{stem}-t2"]
+    assert got[f"{stem}-t1"]["radio_id"] == str(A) and got[f"{stem}-t2"]["radio_id"] == str(C)
+    assert wait(lambda: len(said) == n + 1)
+    time.sleep(0.3)
+    assert len(said) == n + 1                                              # C once; A never again
+
+
+@pytest.mark.parametrize("text", [
+    "[]", '"calls"', "null", "", "{", '{"v": 1, "calls": [["a", [0]]]}', '{"v": 2, "calls": {}}',
+    '{"v": 1, "calls": {"a": "b", "c": {"tx": "0", "at": 1}, "d": {"tx": [0], "at": true}, "e": {"tx": [1, "x", -1, '
+    'true], "at": 2.0}, "f": {"tx": [3], "at": 5}}}'])
+def test_a_journal_of_any_other_shape_is_said_once_and_left_out(tmp_path, text):
+    mark = tmp_path / "state" / "mark.json"
+    mark.parent.mkdir(parents=True)
+    mark.with_name("mark.parts.json").write_text(text)
+    events = []
+    ing = CallIngest(tmp_path / "in", LABELS, on_call=lambda c: None, on_event=events.append, mark_path=mark)
+    ing._journal_load()                                                    # (start() loads it again)
+    assert len(events) == 1 and "per-tx journal" in events[0]
+    want = {"e": {"tx": [1], "at": 2.0}, "f": {"tx": [3], "at": 5.0}} if '"f"' in text else {}
+    assert ing._journal == want
+
+
+def test_a_missing_journal_is_no_news(tmp_path):
+    events = []
+    ing = CallIngest(tmp_path / "in", LABELS, on_call=lambda c: None, on_event=events.append,
+                     mark_path=tmp_path / "state" / "mark.json")
+    assert ing._journal == {} and events == []
 
 
 def test_a_crash_after_a_call_with_parts_never_makes_its_rows_again(two, tmp_path):

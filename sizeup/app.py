@@ -1838,8 +1838,9 @@ class App:
 
     def _parts_before(self, call: Call) -> None:
         """(#986) A call that was going on when this sizeup started, with the per-transmission hand-off on
-        (Call.straddles): its transmissions taken as parts before the restart, rows "<id>-t<k>" in the store, go with
-        Call.parts, so its end never makes a second row of one."""
+        (Call.straddles: one ending while sizeup was down, late, too): its transmissions taken as parts before the
+        restart, rows "<id>-t<k>" in the store, go with Call.parts (as the ingest's journal's do), so its end never
+        makes a second row of one, journal or not."""
         if not getattr(call, "straddles", False) and not (call.late and call.parts):
             return
         pre = f"{call.id}-t"
