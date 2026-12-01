@@ -192,6 +192,15 @@
   .d-airport .ap-fact { display: inline-flex; gap: var(--s-1); align-items: baseline; white-space: nowrap; }
   .d-airport .ap-fact .dim { font-size: var(--fs-xs); line-height: var(--lh-xs); }
   .d-airport .ap-none { color: var(--dim); font-size: var(--fs-sm); line-height: var(--lh-sm); }
+  .d-notif { margin-block-start: var(--s-2); }
+  .d-notif[hidden] { display: none; }
+  .d-notif .nf-kind { max-inline-size: 14rem; }
+  .d-notif .nf-what { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; column-gap: var(--s-1);
+                     min-inline-size: 0; overflow-wrap: anywhere; }
+  .d-notif .nf-what > b, .d-notif .nf-st { white-space: nowrap; }
+  .d-notif .nf-cand { padding-inline-start: var(--s-5); }
+  .d-notif .nf-back, .d-notif .nf-done, .d-notif .nf-dismissed { color: var(--dim); }
+  .d-notif .nf-foot { gap: var(--s-2); flex-wrap: wrap; }
   /* road closures and projects in effect near the event (roadprojects.js, #185): a line each, the colour its state */
   .d-roads { display: flex; flex-direction: column; gap: var(--s-0); margin-block-start: var(--s-2); font-size: var(--fs-sm); line-height: var(--lh-sm); }
   .d-roads[hidden] { display: none; }
@@ -977,6 +986,7 @@
   .nt-note-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-2); min-inline-size: 0; }
   .nt-tag[aria-pressed="true"] { border-color: var(--accent-text); color: var(--accent-text); }
   .nt-done { color: var(--ok); }
+  .nt-ok { color: var(--ok); }
   .nt-text { overflow-wrap: anywhere; white-space: pre-wrap; }
   .nt-fix { overflow-wrap: anywhere; }
   .nt-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); }
@@ -986,6 +996,12 @@
   .nt-tags { flex-wrap: wrap; }
   .nt-fixrow { flex-wrap: wrap; gap: var(--s-2); }
   .nt-fixrow input { flex: 1 1 10rem; }
+  /* the corrected place: [qualifier ▾] [the location box (cad.js addressBox)] [heard as] */
+  .nt-place { flex-wrap: wrap; }
+  .nt-place > .nt-place-in { flex: 2 1 12rem; }
+  .nt-place > .nt-heard { flex: 1 1 8rem; }
+  .nt-sugg { margin-block-start: calc(-1 * var(--s-1)); }
+  .pi-fixed { color: var(--ok-text); }
   .d-intel { display: flex; flex-direction: column; gap: var(--s-1); margin-block: var(--s-2); }
 
   /* ---- the incident card's address notes and History here (addr-history.js, #403) ------------------------- */

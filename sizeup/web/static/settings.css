@@ -40,6 +40,9 @@
     padding-block: var(--s-1); border-block-end: var(--bw) solid var(--line);
   }
   .s-row:last-child { border-block-end: 0; }
+  /* a place's alias (Common places' Aliases): its "−" inside the chip */
+  .s-alias { display: inline-flex; align-items: center; gap: var(--s-1); }
+  .s-alias > button { min-block-size: auto; padding-block: 0; padding-inline: var(--s-1); }
   .s-row.retired > :not(.s-ord):not(button) { opacity: 0.62; }
   .s-row.deleted { opacity: 0.6; }
   .s-row.deleted :is(.s-code, .s-name) { text-decoration: line-through; }
@@ -60,6 +63,11 @@
   .s-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--s-1); }
   .s-add { margin-block-start: var(--s-2); padding-block-start: var(--s-3); border-block-start: var(--bw) solid var(--line); }
   .s-add .s-name { flex: 1 1 10rem; }
+  .nf-form { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
+  .nf-form input { flex: 1 1 12rem; min-inline-size: 0; }
+  .nf-test input { flex: 1 1 16rem; min-inline-size: 0; }
+  .nf-rule { flex-wrap: wrap; }
+  .nf-rule .nf-pat { flex: 1 1 16rem; overflow-wrap: anywhere; min-inline-size: 0; }
   /* Address points (settings.js sAddressPoints): the map the pin is put on */
   .s-addr-map { position: relative; block-size: calc(var(--map-h) * 0.8); margin-block-start: var(--s-2); border-radius: var(--radius);
     border: var(--bw) solid var(--line); overflow: hidden; }

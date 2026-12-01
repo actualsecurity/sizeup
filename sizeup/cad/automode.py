@@ -45,7 +45,9 @@ record (the hub, or all-in-one), on top of the incident sources (sizeup/cad/sour
                there (ever; units merely dispatched don't count), and never after a person freed it
       units    each unit the feed newly lists that is ours is dispatched at the feed's dispatched time: matched exactly
                against the board's codes and spoken names (spaces and dashes aside), or the data file's
-               "feed_unit_aliases" {feed code: board code}; codes that match none are listed on the timeline, never
+               "feed_unit_aliases" {feed code: board code}. Another department's are assigned as outside units
+               (mutual aid, sizeup/cad/outside.py: never board units, in either mode); the codes left (another
+               agency's, a request code, our own unknown) are "<feed> units not assigned: ..." once, never
                dispatched. Never a unit out of service (the store refuses it: a notice instead, sizeup/cad/oos.py), on
                another open call (noted), or that was on this incident before (a cleared assignment stays cleared)
       statuses per unit, only for a unit on this incident now: the feed's unit_times (responding, on location, in
@@ -429,6 +431,7 @@ class AutoDispatch:
                                              if at else "dispatched (named on the page)")
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
+        self.cad.outside.sync(iid)                       # accepted by the page: the feed's outside units (mutual aid)
 
     def _aliases(self) -> dict[str, str]:
         """The data file's "feed_unit_aliases": {feed code: board code} (optional), read where the incident sources read
@@ -519,7 +522,9 @@ class AutoDispatch:
         uts, outs = new.get("unit_times") or {}, old.get("unit_times") or {}
         had = set() if self._upgraded(iid, op) else set(old.get("units") or [])   # left off as a notification: new now
         fresh = [n for n in units if n not in had]
-        unknown = [n for n in fresh if _key(n) not in ours and _key(n) not in depts and not is_placeholder(n)]
+        oc = self.cad.outside.context()                  # another department's: assigned as outside units (outside.py)
+        unknown = [n for n in fresh if _key(n) not in ours and _key(n) not in depts and not is_placeholder(n)
+                   and not self.cad.outside.is_outside(n, oc)]
         for name in fresh:                               # a department entry: that department paged, never a unit
             if _key(name) in depts:
                 t = (uts.get(name) or {}).get("dispatched") or times.get("dispatched")
@@ -528,7 +533,7 @@ class AutoDispatch:
                                       op, at=t or self.clock())
         if unknown:
             with self.store.tx() as db:
-                self.store._event(db, iid, "auto", f"{label} units not on our boards (not dispatched): {', '.join(unknown)}", op)
+                self.store._event(db, iid, "auto", f"{label} units not assigned: {', '.join(unknown)}", op)
         L = self.store.lists
         kept = {n for d in others or [] if not self._over(d) for n in d.get("units") or []}   # another live run's
         held = {_key(n) for n in kept}                   # (a co-run's: never released while another run lists it)
@@ -617,6 +622,8 @@ class AutoDispatch:
         """The end of a report never seen open here: "close?" for a person (one click), never closed by itself."""
         if self._manual(iid, "close") or self.store.incident(iid)["status"] not in ("pending", "active"):
             return
+        if self._hydrants_hold(iid, t, op, label):
+            return
         ref = f"ask:{t}"
         if not self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'close?' AND ref = ?", (iid, ref)):
             self._step(iid, "close?", "county", f"{label} in service {_hm(t)}: close?", t, ref=ref, own_event=True,
@@ -632,6 +639,8 @@ class AutoDispatch:
                     return
                 if self.store.incident(iid)["status"] not in ("pending", "active") or self.close_pending(iid) is not None:
                     return                           # (a close already waiting for its units: it goes ahead as it was)
+                if self._hydrants_hold(iid, at, f"{label} · auto", label):
+                    return
                 ref = f"ask:gone:{at}"
                 if not self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'close?' AND ref = ?",
                                       (iid, ref)):
@@ -842,6 +851,8 @@ class AutoDispatch:
                 sid = self._unit_step(iid, self.store.unit(r["id"]), "free", t, op, "county", "in_service")
                 if sid:
                     released.append(sid)
+        if self._hydrants_hold(iid, t, op, label):      # the units it lists released; the call itself stays open
+            return
         blocking = self._blocking(iid)
         if blocking:
             if not self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'close?' AND ref = ?",
@@ -859,7 +870,7 @@ class AutoDispatch:
     def _do_close(self, iid: int, t: float, op: str, label: str, released=()) -> None:
         """Closed; the step remembers the units the close released and those this in service released (released: their
         steps), so one undo of the close puts them all back (round 3)."""
-        if self._manual(iid, "close"):
+        if self._manual(iid, "close") or self._hydrants_hold(iid, t, op, label):
             return
         codes = self.store.lists.disposition_codes
         disp = "COMPLETE" if "COMPLETE" in codes else codes[0]
@@ -868,6 +879,19 @@ class AutoDispatch:
         self.store.close(iid, disp, op)
         self._step(iid, "close", "county", f"Closed: {label} in service {_hm(t)}", t, event_kind="closed",
                    ref=json.dumps({"left": left, "released": list(released)}))
+
+    def _hydrants_hold(self, iid: int, t: float, op: str, label: str) -> bool:
+        """A notification holding hydrants out of service (sizeup/cad/notif.py): the county's in service never closes it
+        nor asks; one line, once ("kept open: 2 hydrants OOS"). Its hydrants back in service close it or ask then."""
+        notif = getattr(self.cad, "notif", None)
+        n = notif.held(iid) if notif is not None else 0
+        if not n:
+            return False
+        text = f"{label} in service {_hm(t)}: kept open ({n} hydrant{'' if n == 1 else 's'} OOS)"
+        if not self.store.one("SELECT 1 AS x FROM events WHERE incident_id = ? AND kind = 'auto' AND text = ?", (iid, text)):
+            with self.store.tx() as db:
+                self.store._event(db, iid, "auto", text, op, at=t)
+        return True
 
     def close_pending(self, iid: int) -> dict | None:
         """The latest "close?" on an open incident not closed by automation since: the step, else None."""

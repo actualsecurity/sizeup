@@ -79,6 +79,11 @@ POST /api/cad/hydrants                    {lat, lon, number?, fields...}: a hydr
 POST /api/cad/hydrants/<key>              {fields..., lat?, lon? (a move), action?: remove | restore | reset_position}
 POST /api/cad/hydrants/import             {action: preview | apply, csv}: by key; nothing applied with a row in error.
                                           All three: admins (WRITES), in the Settings audit log (section "hydrants")
+POST /api/cad/incident/<id>/notif         {kind}: a Notification's sub-type by hand ("" : the rules' again; sizeup/cad/
+                                          notif.py): dispatchers and admins
+POST /api/cad/incident/<id>/hydrants      {action: apply {items?: [{id, key?}]} | back {ids?} | link {key} | dismiss {id}}:
+                                          the hydrants a notification names, marked out of service / linked / back in
+                                          service (audited as hydrant edits): admins, as every hydrant edit
 GET  /api/cad/streetview                  {provider: "google", key} with a key set ([streetview] google_key: a browser
                                           key restricted by referrer), else {provider: ""}; no-store, never logged
 POST /api/cad/streetview/open             the page asks before it makes a panorama: {ok, used, limit, why?}. Counts one
@@ -222,6 +227,10 @@ POST /api/cad/radios/delete               {system, radio_id, operator?}
 POST /api/cad/radios/range                {system: mrrs, lo, hi, label, notes?, id? (edit), operator?}  another system's
                                           ID block -> a label (never overlapping another; an ID's own label wins)
 POST /api/cad/radios/range/delete         {id, operator?}
+POST /api/cad/outside-units              {id, name?, department?, operator?}  the name and department shown for another
+                                          department's unit on our calls (mutual aid, sizeup/cad/outside.py; '' = as
+                                          worked out); {assignment, remove: true, operator?}: a wrong one taken off
+                                          its call for good; admins
 POST /api/cad/radio-id                    {system: mdc | fleetsync, radio_id, unit? | label? | ignore?, operator?}  who a
                                           new FG1 radio is (#163, the state's radio_ids; sizeup/cad/newids.py): unit
                                           names it (its transmissions go on that unit's events), label just says who,
@@ -409,10 +418,15 @@ GET  /api/cad/intel/search?where=&text=&from=&to=
                                           words heard; anyone signed in
 GET  /api/cad/intel/<id>/notes            its notes (sizeup/intel/notes.py), oldest first; the audit for an admin;
                                           anyone signed in
-POST /api/cad/intel/<id>/notes            {text?, tags?: [...], corrected_category?, corrected_place?, corrected_level?}:
-                                          a note, anyone signed in (its author: who signed in)
+POST /api/cad/intel/<id>/notes            {text?, tags?: [...], corrected_category?, corrected_place?, corrected_level?,
+                                          corrected_pick?: {lat, lon, label, kind, place_key?} | null (the location
+                                          box's suggestion), corrected_qualifier?, heard?}: a note, anyone signed in (its
+                                          author: who signed in)
 POST /api/cad/intel/notes/<nid>           the same fields | {delete: true}: its author or an admin; audited
 POST /api/cad/intel/notes/<nid>/done      {done: "PR #123" | ""}: acted on (the review queue); admins
+POST /api/cad/intel/notes/<nid>/alias     {remove?}: its heard words another name of the common place it picked (Settings
+                                          > Lists > Place names: the place search and the radio read them), or taken off
+                                          again; admins; audited. 409: another place's name or alias already
 GET  /api/cad/intel/export.csv|.jsonl     ?from=&to= and the Intel page's filters: each event with its notes, tags,
                                           scores, rule hits, the model's record, verdicts and transcripts; admins
                                           (ADMIN_READS), in their activity (kind "search")
@@ -445,7 +459,7 @@ from sizeup.cad import airport
 from sizeup.cad import hydrants as hydrants_mod
 from sizeup.cad.activity import CSV_MAX_ROWS, KINDS, MAX_ROWS
 from sizeup.cad.service import Cad
-from sizeup.cad.settings import LastAdmin
+from sizeup.cad.settings import AliasNeedsConfirm, LastAdmin, PlaceNameTaken
 from sizeup.cad.store import TZ, CadError
 from sizeup.datasources import TooSoon
 from sizeup.intel.notes import Forbidden as NoteForbidden
@@ -466,6 +480,8 @@ PREMISE = re.compile(r"/api/cad/premise(?:/(\d{1,9})(?:/(ack))?)?")             
 PREPLAN = re.compile(r"/api/cad/preplan(?:/(\d{1,9}))?")                         # pre-plan points (#456)
 DOCS = re.compile(r"/api/cad/preplan/docs(?:/(\d{1,9}))?")                       # site documents (#459)
 DOC_FILE = re.compile(r"/api/cad/preplan/docs/(\d{1,9})/(file|plan)")
+NOTIF_KIND = re.compile(r"/api/cad/incident/(\d{1,9})/notif")                   # a notification's sub-type (notif.py)
+NOTIF_HYD = re.compile(r"/api/cad/incident/(\d{1,9})/hydrants")               # ... its hydrants out of service
 HYDRANT = re.compile(r"/api/cad/hydrants(?:/([ch][1-9]\d{0,9}(?:-[1-9]\d{0,3})?|import|search))?")   # hydrants (#799, #840)
 EXPORT = re.compile(r"/api/cad/export/([a-z-]{1,20}\.csv)")
 UNIT = re.compile(r"/api/cad/unit/(\d{1,9})/status")
@@ -480,7 +496,7 @@ OOS_NOTICE = re.compile(r"/api/cad/oos-notice/(\d{1,9})/(service|dismiss)")     
 INTEL_EVENT = re.compile(r"/api/cad/intel/(\d{1,9})/(dismiss|feedback)")        # radio pre-alerts (sizeup/intel)
 PREALERT_INFO = re.compile(r"/api/cad/prealerts/(airport|intel)/(\d{1,9})")      # a pre-alert's More info page
 INTEL_NOTES = re.compile(r"/api/cad/intel/(\d{1,9})/notes")                     # an intel event's notes (notes.py)
-INTEL_NOTE = re.compile(r"/api/cad/intel/notes/(\d{1,9})(/done)?")               # ... one note: edit, delete, done
+INTEL_NOTE = re.compile(r"/api/cad/intel/notes/(\d{1,9})(/done|/alias)?")        # ... one note: edit, delete, done, alias
 INTEL_EXPORT = re.compile(r"/api/cad/intel/export\.(csv|jsonl)")
 INCIDENT_INTEL = re.compile(r"/api/cad/incident/(\d{1,9})/intel")                # its linked intel events' notes
 ALARM_ACK = re.compile(r"/api/cad/alarm/(\d{1,9})/ack")
@@ -527,6 +543,8 @@ WRITES = (
     (re.compile(r"/api/cad/incident(?:/\d{1,9}(?:/(?:accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade"
                 r"|attach|link|unlink|keep|return|feed-use|auto-undo|merge))?)?"), "dispatch"),      # events, notes, dispatches, radio links
     (INCIDENT_CHANNEL, "dispatch"),                                         # an event's operating channel (opchannel.py)
+    (NOTIF_KIND, "dispatch"),                                               # a notification's sub-type (notif.py)
+    (NOTIF_HYD, "admin"),                                                   # ... its hydrants: hydrant edits are admins'
     (DISPATCH_MODE, "dispatch"),                                            # 60 Control / PCFD dispatching (#311)
     (UNIT, "dispatch"),                                                     # unit status on the board
     (PREALERT, "dispatch"),                                                 # a phone pre-alert that is nothing
@@ -537,6 +555,7 @@ WRITES = (
     (re.compile(r"/api/cad/intel/\d{1,9}/feedback"), "active"),              # ... a vote on it: anyone signed in, active
     (INTEL_NOTES, "active"),                                                # ... a note on it: the same
     (re.compile(r"/api/cad/intel/notes/\d{1,9}/done"), "admin"),             # ... a note acted on (the review queue)
+    (re.compile(r"/api/cad/intel/notes/\d{1,9}/alias"), "admin"),            # ... its heard words a common place's alias
     (re.compile(r"/api/cad/intel/notes/\d{1,9}"), "active"),                 # ... its edit: the author or an admin (notes.py)
     (ALARM_ACK, "dispatch"),                                                # an emergency alarm seen (#128)
     (ALARM_CLEAR, "dispatch"),                                              # ... and resolved: its window closed
@@ -555,6 +574,7 @@ WRITES = (
     (re.compile(r"/api/cad/runcards(?:/delete)?"), "admin"),
     (re.compile(r"/api/cad/radios(?:/delete)?"), "admin"),                 # the radio-ID registry
     (re.compile(r"/api/cad/radios/range(?:/delete)?"), "admin"),           # ... another system's ID ranges (MRRS)
+    (re.compile(r"/api/cad/outside-units"), "admin"),                       # another department's unit: its name shown
     (DATASOURCE, "admin"),                                                  # a data source's Refresh now (#186)
     (re.compile(r"/api/cad/perf/profile"), "admin"),                        # a CPU profile of the hub (#425, server.py)
     (STT_CORRECTION, "admin"),                                              # a hand-corrected transcript (sttfix.py)
@@ -676,7 +696,8 @@ def _unit_status(m, b, o, c):
 
 def _settings(m, b, o, c):
     sec, act = m.group(1), str(b.get("action") or "")
-    if (sec == "import" and act != "apply") or (sec == "dispatch" and act in ("preview", "voice_preview")):
+    if ((sec == "import" and act != "apply") or (sec == "dispatch" and act in ("preview", "voice_preview"))
+            or (sec == "notif_rules" and act == "test")):
         return None
     if sec == "import":
         return "Changed settings: imported a settings file", ""
@@ -811,6 +832,10 @@ def _intel_note(m, b, o, c):
     tags = ", ".join(n.get("tags") or [])
     if m.re is INTEL_NOTES:
         return (f"Added a note on radio pre-alert {m.group(1)}" + (f" ({tags})" if tags else ""), "")
+    if m.group(2) == "/alias":                 # (its common place and the words: in the settings audit)
+        if b.get("remove"):
+            return (f"Removed an alias of a common place from note {m.group(1)}", "") if (o or {}).get("removed") else None
+        return (f"Added an alias to a common place from note {m.group(1)}", "") if (o or {}).get("added") else None
     if m.group(2):
         return (f"Marked note {m.group(1)} done" + (f": {_clip(b.get('done'), 40)}" if b.get("done") else " (not yet)"), "")
     if b.get("delete"):
@@ -857,6 +882,11 @@ DOES = (
     (PREPLAN, _preplan),
     (DOCS, _docs),
     (HYDRANT, _hydrant),
+    (NOTIF_KIND, lambda m, b, o, c: (f"Notification sub-type: {_clip(b.get('kind'), 24) or 'from the rules'}",
+                                     _number(c, m.group(1)))),
+    (NOTIF_HYD, lambda m, b, o, c: (f"Notification hydrants: {_clip(b.get('action'), 12)}"
+                                    + (f" ({len(o.get('done') or [])})" if b.get("action") == "apply" else ""),
+                                    _number(c, m.group(1)))),
     (UNIT_STATION, lambda m, b, o, c: (f"Changed settings: {o.get('name', '')} station {_clip(b.get('station'), 40) or 'unset'}", "")),
     (re.compile(r"/api/cad/settings/channels"), _channels),
     (re.compile(r"/api/cad/settings/stt"), _stt),
@@ -872,6 +902,8 @@ DOES = (
                                                                f"{_clip(b.get('lo'), 12)}–{_clip(b.get('hi'), 12)}"
                                                                f" → {_clip(b.get('label'), 60)}", "")),
     (re.compile(r"/api/cad/radios/range/delete"), lambda m, b, o, c: ("Changed settings: radio range deleted", "")),
+    (re.compile(r"/api/cad/outside-units"), lambda m, b, o, c: (f"Changed settings: outside unit {_clip(o.get('code'), 32)}"
+                                                                f" → {_clip(o.get('name'), 40)} · {_clip(o.get('department'), 40)}", "")),
     (re.compile(r"/api/incident/([^/]{1,80})/close"), lambda m, b, o, c: (f"Closed monitor incident {m.group(1)}", "")),
     (DVR_PIN, lambda m, b, o, c: (f"{'Kept' if b.get('on') else 'Stopped keeping'} camera {m.group(1)} recording", "")),
     (DVR_CLIP, lambda m, b, o, c: (f"Saved a clip of camera {m.group(1)} to {_number(c, b.get('incident_id')) or 'an event'} "
@@ -1569,6 +1601,10 @@ class CadApi:
             if signed:
                 self.refused(path, who, str(e), client)
             return _json(403, {"error": str(e)})
+        except AliasNeedsConfirm as e:         # an alias that would place a few of the week's transmissions: asked
+            return _json(409, {"error": str(e), "confirm": True, "count": e.count})
+        except PlaceNameTaken as e:            # an alias that is another place's name already (settings.py)
+            return _json(409, {"error": str(e)})
         except NeedsConfirm as e:              # live: the page asks (the error is the question), then sends confirm
             return _json(409, {"error": str(e), "confirm": True})
         except TooSoon as e:                   # a data source's Refresh now, refused (#186): rate limit, running, resting
@@ -1620,6 +1656,10 @@ class CadApi:
             return c.create(body)
         if m := INCIDENT_CHANNEL.fullmatch(path):
             return c.incident_channel(int(m.group(1)), body)
+        if m := NOTIF_KIND.fullmatch(path):
+            return c.notif.set_kind(int(m.group(1)), body)
+        if m := NOTIF_HYD.fullmatch(path):
+            return c.notif.hydrants_op(int(m.group(1)), body)
         if m := INCIDENT.fullmatch(path):
             iid, action = int(m.group(1)), m.group(2)
             fn = {None: c.update, "accept": c.accept, "dismiss": c.dismiss, "close": c.close, "reopen": c.reopen, "note": c.note,
@@ -1647,7 +1687,7 @@ class CadApi:
             n = c.intel_admin.notes
             if m:
                 return n.add(int(m.group(1)), body)
-            return (n.done if mn.group(2) else n.edit)(int(mn.group(1)), body)
+            return {"/done": n.done, "/alias": n.alias}.get(mn.group(2) or "", n.edit)(int(mn.group(1)), body)
         if m := INTEL_EVENT.fullmatch(path):
             if not sourcekeys.may_see_context(c.comms.context_broadcast):
                 raise CadError("radio pre-alerts need a sign-in (Cloudflare Access)")
@@ -1675,6 +1715,8 @@ class CadApi:
             return c.delete_radio_range(body)
         if path == "/api/cad/radio-id":
             return c.name_radio(body)
+        if path == "/api/cad/outside-units":
+            return c.outside.edit(body)
         if m := PREMISE.fullmatch(path):
             if m.group(1) is None:
                 return c.premise.create(body)
