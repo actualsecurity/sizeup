@@ -84,6 +84,15 @@ TOWN_NEAR, TOWN_HOME, TOWN_IN = 0.18, 0.12, 0.08
 READ_BONUS, PLACE_BONUS = 0.04, 0.06
 LOCAL_TOWN_GAP = 3            # a department name's town said at most this many words before or after it
 LOCAL_FILL = {"the", "of", "a", "an", "at"}
+# A common place's official name carries words nobody says ("<Name> Wholesale Club", "Restaurant - <Name>", "<Name> Inc"):
+# taken off its ends, what is left is a short name, said as it is ("at <Name>").
+SHORT_STRIP = {"the", "wholesale", "club", "theater", "theatre", "theaters", "theatres", "cinema", "cinemas", "restaurant",
+               "inc", "incorporated", "llc", "corp", "corporation", "co", "company", "ltd", "store", "stores"}
+SHORT_SITE_M = 150            # entries sharing a short name this close are one site; farther: it names nothing
+SHORT_MIN = 4                 # a short name's letters, at least
+RADIO_WORDS = {"dispatch", "dispatcher", "headquarters", "hq", "base", "copy", "clear", "available", "respond",
+               "responding", "enroute", "scene", "arrived", "standby", "negative", "affirmative", "roger", "channel",
+               "tac", "main", "car", "cars", "unit", "units", "officer", "sergeant", "detective", "ambulance"}
 
 # Words that don't name a place on their own ("Corpus Christi School": "corpus christi" does).
 GENERIC = {
@@ -210,6 +219,8 @@ class PageLocator:
         self._town_index: dict[frozenset, dict[str, list[int]]] = {}
         self._like_cache: dict[tuple[frozenset | None, str], tuple[str, ...]] = {}
         self._local: tuple[tuple, list[dict], dict[str, list[int]]] = ((), [], {})
+        self._street_words: set[str] | None = None
+        self.short_stats = (0, 0)       # (places given a short name, short names dropped as ambiguous) at the last build
 
     # ------------------------------------------------------------------ the department's own names
 
@@ -235,8 +246,59 @@ class PageLocator:
         self._local = (sig, *self._build_local(rows))
         return self._local
 
-    @staticmethod
-    def _build_local(rows) -> tuple[list[dict], dict[str, list[int]]]:
+    def _streets_said(self) -> set[str]:
+        """Every word of a street's name (a short name is never one)."""
+        if self._street_words is None:
+            self._street_words = {w for names in self.aliases.values() for a, _t, _p in names
+                                  for w in tokenize(a) if w != BOUNDARY}
+        return self._street_words
+
+    def _short_names(self, rows, out: list[dict]) -> list[dict]:
+        """A short name for each place whose official name carries words nobody says (SHORT_STRIP at its ends): the
+        entries to add to out. Only one distinctive word or more (never GENERIC, COMMON_WORDS, a town, a street or a
+        radio word); only when it is unique among the places or all that share it are within SHORT_SITE_M (one
+        site); never one that is already a name or an alias (an admin's alias wins, a full name is never shadowed)."""
+        streets = self._streets_said()
+        taken = {tuple(p["core"]) for p in out}
+        cands: dict[tuple, list[dict]] = collections.defaultdict(list)
+        names: list[tuple[list[str], dict]] = []             # every name and alias, its words, its place
+        for r in rows:
+            for n in [r.get("name") or "", *(r.get("aliases") or [])]:
+                names.append(([w for w in tokenize(n) if w != BOUNDARY], r))
+        for r in rows:
+            words = [w for w in tokenize(r.get("name") or "") if w != BOUNDARY and w not in LOCAL_FILL]
+            while words and words[0] in SHORT_STRIP:
+                words.pop(0)
+            while words and words[-1] in SHORT_STRIP:
+                words.pop()
+            if not words or len(words) == len([w for w in tokenize(r.get("name") or "") if w != BOUNDARY
+                                               and w not in LOCAL_FILL]):
+                continue                                    # nothing left, or nothing was taken off
+            if not any(w not in GENERIC and w not in TOWN_WORDS and w not in COMMON_WORDS and w not in streets
+                       and w not in RADIO_WORDS and not w.isdigit() and len(w) >= SHORT_MIN for w in words):
+                continue
+            if any(w in TOWN_WORDS or w in streets or w in RADIO_WORDS for w in words):
+                continue
+            cands[tuple(words)].append(r)
+        added, dropped = [], 0
+        for core, group in cands.items():
+            if core in taken:
+                dropped += len(group)
+                continue
+            k = len(core)
+            sharing = group + [r for ws, r in names if r not in group
+                               and any(tuple(ws[i:i + k]) == core for i in range(len(ws) - k + 1))]   # said in another name
+            if any(_dist(a["lat"], a["lon"], b["lat"], b["lon"]) > SHORT_SITE_M for a in sharing for b in sharing):
+                dropped += len(group)
+                continue
+            for r in group:
+                added.append({"name": r.get("label") or r.get("name") or " ".join(core), "muni": r.get("muni") or "",
+                              "lat": r["lat"], "lon": r["lon"], "category": "local name", "core": list(core),
+                              "town": "", "generic": False, "short": True})
+        self.short_stats = (len(added), dropped)
+        return added
+
+    def _build_local(self, rows) -> tuple[list[dict], dict[str, list[int]]]:
         """(the names, a name's first word -> its names) of these rows: _local_state's, or a trial's (local_said rows=)."""
         out = []
         for r in rows:
@@ -257,6 +319,7 @@ class PageLocator:
                 out.append({"name": r.get("label") or r.get("name") or n, "muni": r.get("muni") or town,
                             "lat": r["lat"], "lon": r["lon"], "category": "local name", "core": core, "town": town,
                             "generic": not own or len(core) == 1})
+        out += self._short_names(rows, out)
         first: dict[str, list[int]] = collections.defaultdict(list)       # a name's first word -> the names
         for i, p in enumerate(out):
             first[p["core"][0]].append(i)
