@@ -601,6 +601,10 @@ class IntelEngine:
         """No more rows: the thread ends after the one in hand (at most STOP_JOIN_S waited for, so a push it was making
         never lands after a drain has begun, and a slow one never holds the drain up)."""
         self._stop.set()
+        if _live is self:
+            set_live(None)                     # (the module's reference kept the stopped app alive too, #984)
+        if self.backing is not None and hasattr(self.backing, "stop"):
+            self.backing.stop()                # its "intel-model" thread too (#984)
         t = self._thread
         if t is not None and t.is_alive() and t is not threading.current_thread():
             try:

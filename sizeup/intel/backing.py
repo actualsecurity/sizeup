@@ -424,6 +424,7 @@ class ModelBacking:
         self._pruned = 0.0
         self._q: queue.Queue = queue.Queue(maxsize=QUEUE_MAX)
         self._thread: threading.Thread | None = None
+        self._stopped = threading.Event()     # stop(): the model thread ends and never starts again
 
     # -- settings, backend, counts --------------------------------------------------------------------------------
 
@@ -618,16 +619,30 @@ class ModelBacking:
             return
         self._start()
 
+    def stop(self) -> None:
+        """The engine's stop: the model thread ends at its next wait (a question in hand is finished first). Left
+        waiting, it kept the whole app alive after its stop (#984)."""
+        self._stopped.set()
+        try:
+            self._q.put_nowait(None)           # wakes its wait at once
+        except queue.Full:
+            pass
+
     def _start(self) -> None:
         with self._lock:
+            if self._stopped.is_set():
+                return
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._run, name="intel-model", daemon=True)
                 self._thread.start()
 
     def _run(self) -> None:
-        while True:
+        while not self._stopped.is_set():
             try:
-                kind, engine, job, fut = self._q.get(timeout=REFRESH_S)
+                item = self._q.get(timeout=REFRESH_S)
+                if item is None:               # stop()'s wake-up
+                    continue
+                kind, engine, job, fut = item
             except queue.Empty:
                 try:
                     self.backend()             # the availability Health reads, kept fresh
