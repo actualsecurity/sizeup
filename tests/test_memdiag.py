@@ -51,7 +51,7 @@ def test_it_stops_itself_after_the_limit(diag, monkeypatch):
     diag.mono = lambda: t[0]
     diag.start()
     t[0] += memdiag.MAX_ON_S + 1
-    assert diag.running() is False and not tracemalloc.is_tracing()
+    assert diag.status()["tracing"] is False and not tracemalloc.is_tracing()      # a GET alone stops it
 
 
 def test_the_containers_memory_from_cgroup_v2_v1_or_none(tmp_path):
