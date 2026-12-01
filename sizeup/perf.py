@@ -530,6 +530,7 @@ LAG_CLIPS = 4000             # clips remembered (once per clip; the first fetch)
 LAG_LIVE_S = 120.0           # a first fetch this long after the clip was playable: a replay, not counted
 LAG_LATE_S = 600.0           # a lag over this: late (counted, never in the percentiles)
 LAG_WINDOW_S = 3600.0
+LAG_CID_MAX = 128           # a clip id kept at most this long (CLIP_ID allows 121)
 _ID_MS = re.compile(r"-(\d{12,13})$")
 
 
@@ -549,7 +550,7 @@ def lag_kind(page: bool, system: str = "", talkgroup=None, channel_kind: str = "
 
 def air_start(cid: str, start=None) -> float | None:
     """A clip's air start: its event's "start" (epoch s), else the epoch ms its id ends with ("<label>-<ms>")."""
-    if isinstance(start, (int, float)) and not isinstance(start, bool) and start > 0:
+    if isinstance(start, (int, float)) and not isinstance(start, bool) and math.isfinite(start) and start > 0:
         return float(start)
     m = _ID_MS.search(cid or "")
     return int(m.group(1)) / 1000.0 if m else None
@@ -579,8 +580,9 @@ class ClipLag:
               now: float | None = None) -> None:
         """A clip's event applied on the hub (traffic / page / alarm): recv and upload the first time, audio the first
         time it came with its audio."""
-        if start is None or kind not in LAG_KINDS:
+        if start is None or kind not in LAG_KINDS or not math.isfinite(start):
             return
+        cid = str(cid)[:LAG_CID_MAX]
         now = self.clock() if now is None else now
         with self._lock:
             c = self._clips.get(cid)
@@ -589,7 +591,8 @@ class ClipLag:
                 while len(self._clips) > LAG_CLIPS:
                     self._clips.popitem(last=False)
                 self._add(kind, "recv", now, now - start)
-                if isinstance(end, (int, float)) and not isinstance(end, bool) and end >= start:
+                if isinstance(end, (int, float)) and not isinstance(end, bool) \
+                        and math.isfinite(end) and end >= start:
                     self._add(kind, "upload", now, now - end)
             if audio and c[2] is None:
                 c[2] = now
@@ -597,6 +600,7 @@ class ClipLag:
 
     def fetched(self, cid: str, now: float | None = None) -> None:
         """A browser fetched the clip's audio (200): counted for its first fetch only, while it is live."""
+        cid = str(cid)[:LAG_CID_MAX]
         with self._lock:
             c = self._clips.get(cid)
             if c is None or c[3] or c[2] is None:

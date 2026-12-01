@@ -1,13 +1,16 @@
 """#986: the clips' lag from their air start on the hub (sizeup/perf.py ClipLag): reaching the hub, playable, the first
 browser fetch; p50 / p90 by source kind, bounded, a "lag 1h:" line next to the hourly perf line. Synthetic clips only."""
 
+import json
+import math
 import re
 import time
+import urllib.request
 
 import pytest
 
 from sizeup import perf as perf_mod
-from sizeup.perf import (HOUR_TICKS, LAG_CLIPS, LAG_KEEP, LAG_LATE_S, LAG_LIVE_S, ClipLag, Perf, air_start, lag_kind,
+from sizeup.perf import (HOUR_TICKS, LAG_CID_MAX, LAG_CLIPS, LAG_KEEP, LAG_LATE_S, LAG_LIVE_S, ClipLag, Perf, air_start, lag_kind,
                          quantile)
 from sizeup.radio.page import Page
 from tests.test_audio_store import tone
@@ -162,9 +165,18 @@ def test_the_hub_measures_its_clips_and_counts_a_browsers_first_fetch(tmp_path):
                     tone(0.2))
         page = Page("9c1d0e4b3f2a", "South 2", 470.2, now - 40, now - 6, "voice", [], 2.0, None, 20.0)
         h.app.apply("page", page.as_dict(), tone(0.2))
-        for _ in range(3):                                              # the player's fetch, then two more
-            code, wav = call(f"{h.url}/api/audio/{tid}.wav", token=None)
-            assert code == 200 and wav[:4] == b"RIFF"
+        url = f"{h.url}/api/audio/{tid}.wav"
+        for method, rng in (("HEAD", None), ("GET", "bytes=0-1"), ("GET", "bytes=100-")):   # probes: never the play
+            r = urllib.request.Request(url, method=method, headers={"Range": rng} if rng else {})
+            with urllib.request.urlopen(r, timeout=10) as resp:
+                assert resp.status == 200
+                resp.read()
+            assert "play" not in h.app.perf.lag.stats().get("county", {}), (method, rng)
+        for rng in ("bytes=0-", None, None):                           # the player's fetch, then two more
+            r = urllib.request.Request(url, headers={"Range": rng} if rng else {})
+            with urllib.request.urlopen(r, timeout=10) as resp:
+                assert resp.status == 200 and resp.read()[:4] == b"RIFF"
+            assert h.app.perf.lag.stats()["county"]["play"]["n"] == 1
         assert call(f"{h.url}/api/audio/{page.id}.wav", token=None)[0] == 200
         assert call(f"{h.url}/api/audio/nosuch-1790000000000.wav", token=None)[0] == 404
         st = h.app.perf.lag.stats()
@@ -187,5 +199,40 @@ def test_a_bad_event_is_never_held_up_by_the_measurement(tmp_path, monkeypatch):
         h.app.apply("traffic", {"id": f"FG1-{int(now * 1000)}", "source": "FG1", "start": now - 3, "end": now - 1,
                                 "text": "", "status": "done"}, tone(0.2))
         assert any(t.source == "FG1" for t in h.app.store.loose)
+    finally:
+        h.close()
+
+
+def test_a_non_finite_time_is_never_a_sample_and_the_json_stays_valid():
+    lag = ClipLag()
+    for bad in (math.inf, -math.inf, math.nan):
+        assert air_start("FG1-1790000000000", bad) == pytest.approx(1790000000.0)     # (the id's own time instead)
+        lag.event(f"s{bad}", "fm", bad, audio=True, now=T0)
+        lag.event(f"e{bad}", "county", T0 - 5, end=bad, audio=True, now=T0)
+    st = lag.stats(now=T0)
+    assert set(st) == {"county"} and "upload" not in st["county"] and st["county"]["recv"]["n"] == 3
+    json.loads(json.dumps(st, allow_nan=False))
+    assert "inf" not in lag.line(now=T0).lower() and "nan" not in lag.line(now=T0).lower()
+
+
+def test_a_long_id_is_kept_cut_short_and_still_found():
+    lag = ClipLag()
+    cid = "x" * 5000
+    lag.event(cid, "fm", T0, audio=True, now=T0 + 1)
+    assert all(len(k) <= LAG_CID_MAX for k in lag._clips)
+    lag.fetched(cid, now=T0 + 2)
+    assert lag.stats(now=T0 + 3)["fm"]["play"]["n"] == 1
+
+
+def test_a_broken_measurement_never_costs_the_audio(tmp_path, monkeypatch):
+    h = HubRun(hub_cfg(tmp_path))
+    try:
+        now = time.time()
+        cid = f"FG1-{int(now * 1000)}"
+        h.app.apply("traffic", {"id": cid, "source": "FG1", "start": now - 3, "end": now - 1, "text": "",
+                                "status": "done"}, tone(0.2))
+        monkeypatch.setattr(perf_mod.ClipLag, "fetched", lambda *a, **k: 1 / 0)
+        code, wav = call(f"{h.url}/api/audio/{cid}.wav", token=None)
+        assert code == 200 and wav[:4] == b"RIFF"
     finally:
         h.close()

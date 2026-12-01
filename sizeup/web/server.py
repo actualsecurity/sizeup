@@ -1007,8 +1007,12 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 with sourcekeys.request_context(self.who):
                     hidden = clip_context is not None and not sourcekeys.may_see_context() and clip_context(cid)
                 wav = None if hidden else clip(cid)     # another system's audio: a signed-in person only (#419)
-                if wav and perf is not None:            # (#986: its first fetch, from its air start)
-                    perf.lag.fetched(cid)
+                rng = (self.headers.get("Range") or "").strip().replace(" ", "")
+                if wav and perf is not None and self.command == "GET" and rng in ("", "bytes=0-"):
+                    try:                                # (#986: its first fetch, from its air start; never a HEAD
+                        perf.lag.fetched(cid)           # or a range probe such as Safari's bytes=0-1)
+                    except Exception:  # noqa: BLE001 - a measurement, never in the audio's way
+                        pass
                 return self._send(200, wav, "audio/wav") if wav else self._send(404, b"no such clip\n", "text/plain")
             if path == "/healthz":
                 if health_fn is not None:
