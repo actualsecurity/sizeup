@@ -487,6 +487,9 @@ def _when(at: float, now: float) -> str:
     return d.strftime("%H:%M" if d.date() == datetime.fromtimestamp(now, TZ).date() else "%m/%d %H:%M")
 
 
+BUSY_MS = 5000   # how long a write waits for another process (Litestream, a handoff) to let go of the file
+
+
 class Store:
     def __init__(self, path: str | Path = ":memory:", clock=time.time, lists: Lists | None = None):
         self.path, self.clock = str(path), clock
@@ -497,6 +500,7 @@ class Store:
         # fence, set by the App), whoever makes it: a GET's side effects on a fenced task are skipped, never written
         self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, factory=GuardedConnection)
         self.db.row_factory = sqlite3.Row
+        self.db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")   # explicit (python's default is the same 5 s): a write waits, not "locked"
         self.db.execute("PRAGMA foreign_keys = ON")
         if self.path != ":memory:":
             self.db.execute("PRAGMA journal_mode = WAL")

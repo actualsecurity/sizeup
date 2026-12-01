@@ -825,3 +825,37 @@ def test_another_p25_systems_transcript_is_never_searchable(calls):
     assert c.store.db.execute("SELECT COUNT(*) FROM fts_radio WHERE fts_radio MATCH 'giraffe OR okapi OR zebra'").fetchone()[0] == 0
     got = search(c, text='"heavy smoke"')                                             # ours, on the same call
     assert got["total"] == 1 and all("giraffe" not in (r.get("hit") or "") for r in got["rows"])
+
+
+def test_the_background_writer_waits_and_retries_a_locked_file_and_a_request_does_not(tmp_path):
+    """Another process holds the write lock while the thread keys a call: it waits (outside the store's lock), tries
+    again and keys it; a GET's own catch-up (no patience) raises at once and the call stays queued."""
+    import threading
+    c = make_cad(tmp_path)
+    c.store.db.execute("PRAGMA busy_timeout = 1")                       # (the store's own wait out of the way)
+    h = c.addrs
+    h.retry_waits = (0.05, 0.05, 0.1, 0.2, 0.4)
+    ids = [c.store.create_incident(type="ALARM", subtype="COMM", address="1 Example Ave")]
+    c.store.db.execute("INSERT OR IGNORE INTO addr_queue (id) VALUES (?)", (ids[0],))
+    holder = sqlite3.connect(c.store.path, isolation_level=None, timeout=0, check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")
+    with pytest.raises(sqlite3.OperationalError):                        # a request: one try
+        h._key_rows(ids)
+    h._local.patient = True
+    threading.Timer(0.3, lambda: holder.execute("ROLLBACK")).start()
+    assert h._key_rows(ids) == len(ids)                                  # the thread: waited, then wrote
+    assert not c.store.q("SELECT id FROM addr_queue WHERE id IN (%s)" % ",".join("?" * len(ids)), ids)
+    holder.close()
+
+
+def test_stop_joins_the_thread_and_closes_the_read_connections(tmp_path):
+    c = make_cad(tmp_path)
+    h = c.addrs
+    h.start(every_s=0.05, delay_s=0.0)
+    t = h._thread
+    h._rq("SELECT 1")
+    rq = h._local.db
+    h.stop()
+    assert not t.is_alive() and h._thread is None
+    with pytest.raises(sqlite3.ProgrammingError):
+        rq.execute("SELECT 1")

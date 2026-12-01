@@ -338,10 +338,31 @@ def test_another_process_holding_the_write_lock_never_holds_a_writer_for_the_cha
         slowest = max(slowest, clock_.perf_counter() - t0)
         assert stored(), f"{name} did not store its data"
     assert len(held) >= 20 and slowest < 1.0, f"a writer waited {slowest:.2f} s for the change log"
-    assert c.comms.changes_broken and len(c.said) == 1
+    # a lock is no fault of the log: its entries are kept (deferred), the log stays on, nothing is said
+    assert not c.comms.changes_broken and not c.said and c.comms._deferred
     assert c.store.db.execute("PRAGMA busy_timeout").fetchone()[0] >= 1000        # put back: the writes' own patience
-    c.store.after_commit = flush                                # the lock gone: written again, the gap a reload
-    c.comms._retry_at = 0.0
+    c.store.after_commit = flush                                # the lock gone: the kept entries written with the next
     c.comms.retext("fg-1", "written again", "done")
-    assert not c.comms.changes_broken and since(c, 0)[-1] == "fg-1"
+    assert not c.comms.changes_broken and not c.comms._deferred and since(c, 0)[-1] == "fg-1"
+    holder.close()
+
+
+def test_a_lock_held_for_longer_than_the_defer_window_turns_the_change_log_off(tmp_path, monkeypatch):
+    from sizeup.cad import comms as comms_mod
+    c = make(tmp_path)
+    holder = sqlite3.connect(c.store.path, isolation_level=None, timeout=0)
+    flush, ok = c.store.after_commit, []
+
+    def locked_flush():
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            flush()
+        finally:
+            holder.execute("ROLLBACK")
+    c.store.after_commit = locked_flush
+    c.comms.retext("fg-1", "one", "done")
+    assert not c.comms.changes_broken and c.comms._deferred
+    monkeypatch.setattr(comms_mod, "CHANGES_DEFER_S", -1.0)         # held "longer than the window"
+    c.comms.retext("fg-1", "two", "done")
+    assert c.comms.changes_broken and not c.comms._deferred and len(c.said) == 1
     holder.close()

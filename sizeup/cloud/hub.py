@@ -3947,7 +3947,9 @@ class HubApp(App):
         steps = [("catch-up", self.catchup.stop), ("perf", self.perf.stop)]
         if self.prealert is not None:
             steps.append(("pre-alert", self.prealert.stop))
-        steps += [("sources", self.cad.sources.stop), ("layers", self.stop_layers)]
+        # the writers to cad.sqlite that App.stop() stops too: their threads joined, none left writing at the handover
+        steps += [("sources", self.cad.sources.stop), ("radio log", self.cad.radiolog.stop),
+                  ("address history", self.cad.addrs.stop), ("layers", self.stop_layers)]
         late = _bounded(steps, STOP_LAYERS_S, self.hub.log)
         t.mark("layers")
         if late:                                       # (#546: a slow one never keeps the final sync from happening)

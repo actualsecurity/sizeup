@@ -150,6 +150,8 @@ INSERT_CHANGE = ("INSERT INTO radio_changes (traffic_id, system, gone, oseq) VAL
 # The triggers an earlier build of this branch hung on the tables: taken off at every start
 OLD_CHANGE_TRIGGERS = tuple(f"radio_changes_{t}_{w}" for t, ws in (("t", "ins upd del"), ("l", "ins upd del"), ("k", "ins del"),
                                                                     ("n", "ins upd del"), ("a", "ins upd del")) for w in ws.split())
+CHANGES_DEFER_S = 30.0                # entries that met a locked file are kept and written with the next, for up to this long
+CHANGES_DEFER_MAX = 5000              # ... and at most this many (more: the log goes off, readers reload)
 CHANGES_RETRY_S = 60.0                # a broken change log is tried again after this long
 CHANGES_BUSY_MS = 200                 # the change log waits this long for the database's write lock, no more
 CHANGES_TRIM_EVERY = 500              # the change log is trimmed to CHANGES_KEPT every this many transmissions logged
@@ -279,6 +281,8 @@ class Comms:
         self._run = os.urandom(4).hex()  # this run, in every change cursor (cursor())
         self._trimmed = self._trimmed_o = 0     # the newest seq / oseq trimmed from the log (a cursor below: reload)
         self._pending: list = []         # (id, system | None, gone) touched in the open transaction
+        self._deferred: list = []        # rows that met a locked file: tried again with the next flush (CHANGES_DEFER_S)
+        self._defer_since = 0.0
         self._retry_at = 0.0             # a broken log: when to try writing to it again
         self._said_broken = False
         self.ours_rev = 0                # changes every reader may know of (rev_for)
@@ -1463,6 +1467,7 @@ class Comms:
             except Exception:  # noqa: BLE001
                 pass
             return
+        rows: list = []
         try:
             db = self.store.db
             with self.store.lock:
@@ -1478,6 +1483,7 @@ class Comms:
                 if any(self._everyones(tid, system) for tid, system, _ in rows):
                     self.ours_rev += 1
                 rows = [(tid, system, gone, int(self._everyones(tid, system))) for tid, system, gone in rows]
+                rows = self._deferred + rows                 # (earlier ones that met a locked file, in order)
                 if self.changes_broken and time.monotonic() < self._retry_at:
                     return
                 if db.in_transaction:                   # (never from tx(); a caller's own transaction: with it)
@@ -1497,6 +1503,7 @@ class Comms:
                             except Exception:  # noqa: BLE001
                                 pass
                             raise
+                    self._deferred, self._defer_since = [], 0.0
                     if self.changes_broken or any(r[0] == "reset" for r in rows):
                         # written again after a gap, or a reset: what was missed can't be told: older cursors reload
                         # (in oseq only for a gap or every reader's reset: another system's is not the others' to know)
@@ -1505,12 +1512,29 @@ class Comms:
                             self.changes_floor_o = int(top_o or 0)
                         self.changes_broken = self._said_broken = False
         except Exception as e:  # noqa: BLE001 - never the writer's problem
+            if self._defer(rows, e):
+                return
+            self._deferred, self._defer_since = [], 0.0
             self._changes_off(f"an entry could not be written ({type(e).__name__}: {e})")
         finally:
             try:
                 self._tc = self.store.db.total_changes      # this transaction's (and the log's own) writes: told of
             except Exception:  # noqa: BLE001
                 pass
+
+    def _defer(self, rows, e: BaseException) -> bool:
+        """A write that met another process's lock is no fault of the log: its entries are kept and written with the
+        next flush (the writer is never kept waiting); only a lock held for CHANGES_DEFER_S, a pile over
+        CHANGES_DEFER_MAX or any other error turns the log off. True: kept."""
+        if not (isinstance(e, sqlite3.OperationalError) and any(w in str(e).lower() for w in ("locked", "busy"))):
+            return False
+        now = time.monotonic()
+        if not self._deferred:
+            self._defer_since = now
+        if not rows or any(len(r) != 4 for r in rows) or now - self._defer_since > CHANGES_DEFER_S or len(rows) > CHANGES_DEFER_MAX:
+            return False
+        self._deferred = list(rows)
+        return True
 
     @staticmethod
     @contextmanager

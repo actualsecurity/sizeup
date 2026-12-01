@@ -1084,3 +1084,26 @@ def test_the_pusher_refuses_a_backstop_topic_without_a_request_or_a_retry(ntfy, 
     assert p.on and p.push("task", "Hub takeover failed", "x") is False
     assert asked == [] and ntfy.got == [] and p.sent == [] and not any(BACKSTOP in m for m in logs)
     assert "pushed" not in (store_for(s3, "A").read() or {})
+
+
+def test_a_check_over_its_budget_skips_itself_and_is_no_fault(tmp_path):
+    db = make_db(tmp_path / "big.sqlite", 20000)
+    r = integrity(db, budget=0.0)                          # no time at all: aborted by the progress handler
+    assert r["ok"] is None and r["skipped"] is True and "too slow" in r["result"]
+    assert integrity(db)["ok"] is True                     # the default budget is ample
+    c = rw.run_check(db, full=False, timeout=60)
+    assert c["ok"] is True and not c.get("skipped")
+
+
+def test_a_skipped_check_resumes_the_follower_and_never_counts_as_unverifiable(tmp_path, ntfy):
+    s3, clock = FakeS3(), Clock()
+    FakeFollower.started.clear()
+    w, sup = leader(tmp_path, s3, ntfy, {db: make_db(tmp_path / f"{db}.sqlite", 50) for db in rw.DBS}, clock)
+    w.check = lambda path, full, cancel: {"ok": None, "skipped": True, "result": "skipped: too slow (over 90 s)"}
+    w.tend_followers(sup)
+    for _ in range(rw.ERRORS_ALERT + 1):
+        w.leader_round(sup)
+    doc = s3.doc(KEY)
+    assert doc["checks"]["cad"]["skipped"] is True and not doc.get("errors")
+    assert not [m for m in ntfy.got if "not verifiable" in m["title"]]
+    assert set(w.followers) == set(rw.DBS) and FakeFollower.started.count("cad.sqlite") >= 2   # paused, then resumed
