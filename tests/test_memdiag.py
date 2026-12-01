@@ -51,7 +51,7 @@ def test_it_stops_itself_after_the_limit(diag, monkeypatch):
     diag.mono = lambda: t[0]
     diag.start()
     t[0] += memdiag.MAX_ON_S + 1
-    assert diag.running() is False and not tracemalloc.is_tracing()
+    assert diag.status()["tracing"] is False and not tracemalloc.is_tracing()      # a GET alone stops it
 
 
 def test_the_containers_memory_from_cgroup_v2_v1_or_none(tmp_path):
@@ -78,8 +78,12 @@ def access_hub(tmp_path, jwks):  # noqa: F811
     memdiag.DIAG.stop()
 
 
-def test_only_an_admin_reads_or_runs_it_and_it_is_in_the_activity(keys, access_hub):  # noqa: F811
+def test_only_an_admin_reads_or_runs_it_and_it_is_in_the_activity(keys, access_hub, monkeypatch):  # noqa: F811
     h = access_hub
+    # the diff itself is tested above: here a quick one, since a real snapshot of a whole test worker (tracing on)
+    # can take longer than the request's 10 s
+    monkeypatch.setattr(memdiag.DIAG, "snap", lambda: setattr(memdiag.DIAG, "last", {"lines": [], "types": []})
+                        or memdiag.DIAG.last)
     people(h.app.cad)
     path = h.url + "/api/cad/perf/mem"
     assert req(path)[0] == 401

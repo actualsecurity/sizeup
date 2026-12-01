@@ -109,7 +109,8 @@ class MemDiag:
             return out
 
     def status(self) -> dict:
-        return {"tracing": tracemalloc.is_tracing(), "since": self._snap_at, "memory": self.cgroup(),
+        """GET's answer; it also enforces MAX_ON_S (tracing left on without a snapshot stops here too)."""
+        return {"tracing": self.running(), "traced": tracemalloc.get_traced_memory()[0] if tracemalloc.is_tracing() else 0, "since": self._snap_at, "memory": self.cgroup(),
                 "last": self.last}
 
 
