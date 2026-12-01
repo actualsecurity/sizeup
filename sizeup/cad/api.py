@@ -224,7 +224,8 @@ POST /api/cad/radios/range                {system: mrrs, lo, hi, label, notes?, 
 POST /api/cad/radios/range/delete         {id, operator?}
 POST /api/cad/outside-units              {id, name?, department?, operator?}  the name and department shown for another
                                           department's unit on our calls (mutual aid, sizeup/cad/outside.py; '' = as
-                                          worked out); admins
+                                          worked out); {assignment, remove: true, operator?}: a wrong one taken off
+                                          its call for good; admins
 POST /api/cad/radio-id                    {system: mdc | fleetsync, radio_id, unit? | label? | ignore?, operator?}  who a
                                           new FG1 radio is (#163, the state's radio_ids; sizeup/cad/newids.py): unit
                                           names it (its transmissions go on that unit's events), label just says who,

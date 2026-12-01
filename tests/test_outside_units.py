@@ -138,6 +138,18 @@ def test_a_wrong_one_taken_off_never_comes_back(rig):
     assert outside(rig) == {}
 
 
+def test_a_run_closed_with_no_time_clears_them_once_never_again_each_report(rig):
+    rig.created(units=("E60", "E61", "L9902"))
+    rig.put_on(rig.iid(), "E62")                         # a person's unit keeps the call open after the feed's close
+    rig.at(300)
+    rig.change(closed=True)
+    first = outside(rig)["L9902"]["cleared_at"]
+    assert first == T0 + 300
+    rig.at(400)
+    rig.change(closed=True, comments=((T0 + 390, "later remark"),))
+    assert outside(rig)["L9902"]["cleared_at"] == first
+
+
 def test_a_closed_calls_outside_units_show_cleared_at_its_close(rig):
     rig.created(units=("E60", "L9902"))
     rig.at(600)

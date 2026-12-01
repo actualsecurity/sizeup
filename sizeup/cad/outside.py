@@ -249,8 +249,8 @@ class OutsideUnits:
                     if isinstance(t, (int, float)) and t > 0 and col not in have["times"]:
                         have["times"][col] = float(t)
         for x in out.values():                           # listed only by runs that are over: cleared at their end
-            if not x["live"]:
-                x["times"].setdefault("cleared_at", x["end"])
+            if not x["live"] and "cleared_at" not in x["times"]:
+                x["times"]["cleared_at"], x["soft"] = x["end"], True   # (once: a closed run with no time says "now")
         return out, label
 
     def sync(self, iid: int | None) -> list[str]:
@@ -285,8 +285,10 @@ class OutsideUnits:
                 a = self._on(db, iid, code)
                 if a is not None and a["department"] != x["department"] and x["department"] and not a["department"]:
                     oid = self._unit_id(db, code, x["department"], x["unit"], now)   # whose, now known: the one row
-                    db.execute("UPDATE outside_assignments SET outside_id = ? WHERE id = ?", (oid, a["id"]))
-                    a = self._on(db, iid, code)
+                    if not db.execute("SELECT 1 FROM outside_assignments WHERE incident_id = ? AND outside_id = ?",
+                                      (iid, oid)).fetchone():
+                        db.execute("UPDATE outside_assignments SET outside_id = ? WHERE id = ?", (oid, a["id"]))
+                        a = self._on(db, iid, code)
                 oid = a["outside_id"] if a is not None else self._unit_id(db, code, x["department"], x["unit"], now)
                 seen.add(oid)
                 if a is not None and a["removed_at"] is not None:
@@ -302,7 +304,7 @@ class OutsideUnits:
                 for col in ("dispatched_at", "enroute_at", "onscene_at"):
                     if col in t and a[col] != t[col]:
                         cols[col] = t[col]
-                if "cleared_at" in t:
+                if "cleared_at" in t and not (x.get("soft") and a["cleared_at"] is not None and not a["unlisted"]):
                     cols.update(cleared_at=t["cleared_at"], unlisted=0)
                 elif a["unlisted"]:
                     cols.update(cleared_at=None, unlisted=0)      # listed again: back on
@@ -416,7 +418,8 @@ class OutsideUnits:
                 for intent in self._said(u, t):
                     col, words = SAID[intent]
                     for c in [col] + (["onscene_at"] if intent == "command" else []):
-                        if a[c] is None or t["start"] < a[c]:      # the first time it said so
+                        if a[c] is None or (a["via"] == "radio" and t["start"] < a[c]):   # the first time (the feed's
+                                                                                          # own time stands)
                             db.execute(f"UPDATE outside_assignments SET {c} = ? WHERE id = ?", (t["start"], a["id"]))
                     if a[col] is None:
                         self.store._event(db, iid, "auto", f"{code} {words} (radio)", "Radio · auto", at=t["start"])
