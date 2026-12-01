@@ -716,7 +716,7 @@ class Hub:
         d = wire.loads(raw or b"{}")
         if not isinstance(d, dict):
             raise ValueError("a JSON object")
-        sid = self._claim(p, d.get("station")) if d.get("station") is not None else (p.id or "")
+        sid = self._claim(p, d["station"]) if isinstance(d.get("station"), str) and d["station"] else (p.id or "")
         return _json(200, self.relay.ingest(d, sid))
 
     def station_of(self, bearer: str) -> str | None:

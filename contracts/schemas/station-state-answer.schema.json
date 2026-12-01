@@ -51,22 +51,8 @@
       "additionalProperties": {"type": "string", "description": "One of `fire`, `police`, `ems`, `transit`, `air`, `other` today."}
     },
     "live_want": {
-      "title": "What to stream live",
-      "description": "From #986 on, on a hub that relays live audio (its state answer's `caps` has `live_audio`): the channels the signed-in listeners want streamed now, in every 2xx answer to the state, events and live posts. An empty list is the explicit stop. The station keeps the set for `lease_s` after the last answer that carried it, then streams nothing; an equal `rev` renews the lease, a lower one is ignored, and the first `rev` after the station's own restart is taken. A hub without live audio sends no such key.",
-      "x-complete": true,
-      "type": "object",
-      "required": ["rev", "lease_s", "channels"],
-      "additionalProperties": true,
-      "properties": {
-        "rev": {"type": "integer", "minimum": 1, "description": "Moves on every change of the set: a millisecond epoch that only goes up (max(last + 1, now in ms)), so a new hub process after a handover never answers a lower one."},
-        "lease_s": {"type": "number", "minimum": 1, "maximum": 60, "description": "How long the set holds without another answer carrying it (8 s today)."},
-        "channels": {
-          "type": "array",
-          "uniqueItems": true,
-          "description": "Channel keys as the station names them: `fm:<label>` (FM traffic and paging), `airband:<label>`, `p25:<system>:<talkgroup>`. Never a channel with Record off.",
-          "items": {"type": "string", "maxLength": 64, "description": "One channel key."}
-        }
-      }
+      "$ref": "station-live-answer.schema.json#/$defs/live_want",
+      "description": "From #986 on, on a hub with live audio (its state answer's `caps` has `live_audio`): what to stream now, in every 2xx answer to the state, events and live posts, an empty list too (the explicit stop). The one definition is station-live-answer's. A hub without live audio sends no such key."
     },
     "station": {
       "type": "string",

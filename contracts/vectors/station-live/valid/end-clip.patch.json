@@ -1,0 +1,24 @@
+{
+ "base": "station-live/valid/chunk.json",
+ "patch": [
+  {
+   "op": "add",
+   "path": "/streams/0/end",
+   "value": {
+    "outcome": "clip",
+    "clips": [
+     {
+      "id": "FG1-1794990000000",
+      "offset_s": 0.0,
+      "dur_s": 3.2
+     },
+     {
+      "id": "FG1-1794990003350",
+      "offset_s": 3.35,
+      "dur_s": 1.9
+     }
+    ]
+   }
+  }
+ ]
+}

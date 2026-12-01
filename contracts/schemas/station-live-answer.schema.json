@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/actualsecurity/sizeup/main/contracts/schemas/station-live-answer.schema.json",
+  "title": "Station live audio answer",
+  "description": "As the station reads it (sizeup/cloud/livelane.py LiveWant, StationLink._take_want; #986, docs/cloud.md \"Live audio from the key-up\"): the hub's 200 answer to POST /api/station/live, and the `live_want` object the hub puts in every answer to a station that has the `live_audio` cap (the state post, the events post, the live post). The station reads `live_want` only; a 404 turns its lane off until the hub's caps change, and any other failure loses that post's chunks (never sent again).",
+  "x-status": "as-built",
+  "x-version": 1,
+  "type": "object",
+  "required": ["ok"],
+  "additionalProperties": true,
+  "properties": {
+    "ok": {"const": true, "description": "Always true. The station does not read it."},
+    "live_want": {"$ref": "#/$defs/live_want", "description": "What the hub wants streamed now."}
+  },
+  "$defs": {
+    "live_want": {
+      "title": "The channels someone is listening to",
+      "description": "The channels the global player's listeners want now (#986, the admin's rule). The station streams only these, only while the lease holds, and never a channel whose Record is off. Absent from an answer: the lease runs down. An empty list: nothing.",
+      "x-complete": true,
+      "type": "object",
+      "required": ["rev", "lease_s", "channels"],
+      "additionalProperties": true,
+      "properties": {
+        "rev": {"type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Goes up on every change, across hub handovers. The station ignores one strictly lower than the last it took in this process; an equal one renews the lease. Never kept on disk: after a restart the first one seen is taken."},
+        "lease_s": {"type": "number", "minimum": 0, "maximum": 60, "description": "How long the set holds after this answer, seconds (8 today). Expired: nothing is streamed."},
+        "channels": {"type": "array", "uniqueItems": true, "description": "The channels' keys: `fm:<label>` (traffic and paging), `airband:<label>`, `p25:<system>:<tg>` (later). A key the station does not have is ignored.", "items": {"type": "string", "minLength": 1, "description": "One channel key."}}
+      }
+    }
+  }
+}

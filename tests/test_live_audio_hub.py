@@ -34,7 +34,7 @@ def relay(clock=None, record_ok=lambda k: True) -> Relay:
 
 
 def body(sid="FG1-1800000000000", label="FG1", start=1_800_000_000.0, seqs=(0,), end=None, kind="fm"):
-    return {"v": 1, "streams": [stream(sid, label, start, [chunk(s, start + s * 0.25) for s in seqs], kind, end=end)]}
+    return {"v": 1, "station": "", "streams": [stream(sid, label, start, [chunk(s, start + s * 0.25) for s in seqs], kind, end=end)]}
 
 
 # -- demand --------------------------------------------------------------------------------------------------------
@@ -240,6 +240,26 @@ def _post(url, path, payload, token=None, headers=None):
         return e.code, json.loads(e.read() or b"{}")
 
 
+def test_the_bodies_here_and_the_hubs_answers_are_the_contracts():
+    """The station's lane (#1008) and this hub speak contracts/schemas/station-live and station-live-answer: the fake
+    station's bodies validate, and so does every answer, live_want included (also in the state and events answers)."""
+    from tests import contracts as c
+    sid = "South2-1800000000000"
+    for b in (body(sid=sid, label="South 2", seqs=[0, 1]),
+              body(sid=sid, label="South 2", seqs=[], end={"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 2.0}]}),
+              body(sid=sid, label="South 2", seqs=[], end={"outcome": "dropped", "clips": []})):
+        b["streams"][0]["kind"] = "paging"
+        assert c.errors("station-live", b) == [], c.errors("station-live", b)
+    r = relay()
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:South 2"], True)
+    ans = {**r.ingest(body(sid=sid, label="South 2", seqs=[0])), "live_want": r.want.signal()}
+    assert c.errors("station-live-answer", ans) == [] and ans["live_want"]["channels"] == ["fm:South 2"]
+    for name in ("station-state-answer", "station-events-answer"):
+        base = dict(c.vectors(name, "valid"))["answer.json"]
+        assert c.errors(name, {**base, "live_want": ans["live_want"]}) == []
+        assert c.errors(name, {**base, "live_want": {"rev": "7", "lease_s": 8, "channels": []}}) != []
+
+
 def test_the_hub_advertises_the_cap_and_live_want_in_every_answer(hub):
     code, st = _post(hub.url, "/api/station/state", {"at": time.time(), "talking": [], "paging": []})
     assert code == 200 and "live_audio" in st["caps"]
@@ -248,6 +268,9 @@ def test_the_hub_advertises_the_cap_and_live_want_in_every_answer(hub):
     assert code == 200 and ev["live_want"]["channels"] == []
     code, lv = _post(hub.url, "/api/station/live", body(seqs=[0]))
     assert code == 200 and lv["dropped"] == {"unwanted": 1} and lv["live_want"]["channels"] == []
+    from tests import contracts as c
+    assert c.errors("station-live-answer", lv) == [] and c.errors("station-state-answer", st) == []
+    assert c.errors("station-events-answer", ev) == []
     code, _ = _post(hub.url, "/api/live/want", {"id": "tab-0001", "sources": ["fm:FG1"]})
     assert code == 200
     code, st2 = _post(hub.url, "/api/station/state", {"at": time.time(), "talking": [], "paging": []})

@@ -32,6 +32,12 @@ ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "test-station-token-0123456789"
 CHANNELS = (ChannelCfg("South 2", 470.2, "paging"), ChannelCfg("FG1", 453.0375, "traffic"))
 
+def bare(answer):
+    """An events answer without `live_want` (#986: in every answer of a hub that relays live audio; its own tests are
+    tests/test_live_audio_hub.py)."""
+    return {k: v for k, v in answer.items() if k != "live_want"} if isinstance(answer, dict) else answer
+
+
 
 def base(**kw) -> Config:
     return Config(**{"station_id": "t", "station_name": "Test", "host": "127.0.0.1", "port": 0, "rtl_fm": "rtl_fm",
@@ -399,8 +405,8 @@ def test_a_retried_delivery_is_applied_once(tmp_path):
         batch = {"epoch": "e1", "events": [_traffic_event(1, "FG1-1", now),
                                            {"seq": 2, "at": now, "type": "heard",
                                             "data": {"system": "mdc", "radio_id": "6301", "alias": "", "at": now}}]}
-        assert call(hub.url + "/api/station/events", "POST", batch)[1] == {"ok": True, "acked": 2, "applied": 2}
-        assert call(hub.url + "/api/station/events", "POST", batch)[1] == {"ok": True, "acked": 2, "applied": 0}
+        assert bare(call(hub.url + "/api/station/events", "POST", batch)[1]) == {"ok": True, "acked": 2, "applied": 2}
+        assert bare(call(hub.url + "/api/station/events", "POST", batch)[1]) == {"ok": True, "acked": 2, "applied": 0}
         # A new outbox (deleted on the station) starts over at seq 1: the same transmission is still one row.
         again = dict(batch, epoch="e2")
         assert call(hub.url + "/api/station/events", "POST", again)[1]["acked"] == 2

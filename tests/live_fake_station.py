@@ -1,4 +1,4 @@
-"""A fake station's live lane (#986) for the hub and browser tests: synthetic tones as 8 kHz mu-law chunks, posted the
+"""A fake station's live lane (#986) for the hub and browser tests (its bodies are contracts/schemas/station-live's): synthetic tones as 8 kHz mu-law chunks, posted the
 way the station's lane posts them (POST /api/station/live, ~250 ms each, seq from 0, t0 the air time of each chunk's
 first sample). Everything here is generated; no captured audio."""
 
@@ -80,9 +80,9 @@ class FakeStation:
                 wait = t0 + CHUNK_MS / 1000 - time.time()
                 if wait > 0:
                     time.sleep(wait)
-                self.answers.append(self.ingest({"v": 1, "streams": [stream(sid, label, self.keyup_at, [chunk(seq, t0, hz=hz)], kind)]}))
+                self.answers.append(self.ingest({"v": 1, "station": "st-test", "streams": [stream(sid, label, self.keyup_at, [chunk(seq, t0, hz=hz)], kind)]}))
             if end is not None:
-                self.answers.append(self.ingest({"v": 1, "streams": [stream(sid, label, self.keyup_at, [], kind, end=end)]}))
+                self.answers.append(self.ingest({"v": 1, "station": "st-test", "streams": [stream(sid, label, self.keyup_at, [], kind, end=end)]}))
         self._t = threading.Thread(target=run, name="fake-station-live", daemon=True)
         self._t.start()
 
