@@ -209,13 +209,13 @@ http://127.0.0.1:8180`. With it running, `py -3 "$d\worker.py" check` also tries
 
 ### 5. The worker
 
-For the first install, `worker.py` is pinned to a commit (354,646 bytes). Check its hash after the download. From then on it
+For the first install, `worker.py` is pinned to a commit (388,704 bytes). Check its hash after the download. From then on it
 [updates itself](#updating). A worker installed from an older pin (before the self-update) needs this download once
 more to get it.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/actualsecurity/sizeup/df457e8e1506503fcac2106b3d9bfa997491b696/deploy/stt-worker/worker.py -OutFile "$d\worker.py"
-(Get-FileHash "$d\worker.py").Hash -eq '933A4CE5E4C9BE1B405C73C016205B687BC9D3922368983886777D62654F699C'   # True
+Invoke-WebRequest https://raw.githubusercontent.com/actualsecurity/sizeup/890e0558a58761f1fd4b2feb4128b4ee3ae079d0/deploy/stt-worker/worker.py -OutFile "$d\worker.py"
+(Get-FileHash "$d\worker.py").Hash -eq '4AFE1FCB137897E076C83132C64ED34DB1C0CFB2F05487C319FEFE06262B43F7'   # True
 notepad "$d\worker.toml"
 ```
 
