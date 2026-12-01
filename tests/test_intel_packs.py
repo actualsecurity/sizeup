@@ -1115,3 +1115,18 @@ def test_an_expression_is_at_most_re_max_characters():
     rules_mod.Phrase("re:" + "a" * rules_mod.RE_MAX)
     with pytest.raises(rules_mod.PhraseError, match="1 to 300 characters"):
         rules_mod.Phrase("re:" + "a" * (rules_mod.RE_MAX + 1))
+
+
+def test_the_map_only_settings_are_validated_and_an_empty_list_is_off(live):
+    cad, _n, api = live
+    post = lambda b: call(api, "/api/cad/settings/intel", {"action": "pack", "pack": "police", **b}, CASEY)      # noqa: E731
+    assert cad.intel.pack("police").map_only == ("rye",) and cad.intel.pack("police").map_only_near_m == 400.0
+    assert post({"map_only_towns": ["Nowhere"]})[0] == 400
+    assert post({"map_only_towns": "Rye"})[0] == 400
+    assert post({"map_only_near_m": -5})[0] == 400
+    assert post({"map_only_near_m": 99999})[0] == 400
+    assert post({"map_only_near_m": 250, "map_only_towns": ["Rye", "Rye Brook"]})[0] == 200
+    pack = cad.intel.pack("police")
+    assert pack.map_only == ("rye", "rye brook") and pack.map_only_near_m == 250.0
+    assert post({"map_only_towns": []})[0] == 200
+    assert cad.intel.pack("police").map_only == ()           # an empty list is off (not the file's own)

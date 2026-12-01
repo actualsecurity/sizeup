@@ -90,3 +90,62 @@ def test_another_pack_without_the_setting_is_unaffected():
 
 def test_the_label_exists():
     assert "town" in eventlog.SUPPRESSED and "town" in eventlog.ENGINE_HOLDS
+
+
+def pushes(sink):
+    return [ev.id for ev, d in sink.pushes if d.would_push]
+
+
+def test_a_policy_hold_is_replaced_by_the_town_hold():
+    """An event held by the push switch / quiet hours when it was raised, then placed in a map-only town: "town"
+    replaces the policy label, so putting the switch back on never pushes it."""
+    for held in ("off", "quiet", "rate", "merged", "unsent"):
+        e, _sink, ev = held_event()
+        ev.suppressed, ev.mode = held, "push"
+        e._hold(e.pack("police"), ev, "push")
+        assert ev.suppressed == "town" and ev.mode == "map", held
+    e, _sink, ev = held_event()
+    ev.suppressed = "fd_late"                               # an engine hold of its own is left as it is
+    e._town_hold(e.pack("police"), ev)
+    assert ev.suppressed == "fd_late"
+
+
+def held_event():
+    e, sink = engine(locate=locate)
+    e.district_m = district_m
+    [ev] = e.feed(row("t1", PUNCH.format(a=FAR), 1000))
+    return e, sink, e.events.get(ev.id)
+
+
+def test_a_later_move_near_the_district_releases_it_with_one_push():
+    e, sink, ev = held_event()
+    assert ev.suppressed == "town" and pushes(sink) == []
+    ev.set_place(locate(NEAR, None))
+    e._hold(e.pack("police"), ev, "push")
+    assert ev.suppressed == "" and ev.mode == "push"
+    e._after(e.pack("police"), ev, "updated", 1100, None, moved=True)
+    assert pushes(sink) == [ev.id] and ev.pushed_at == 1100
+    e._hold(e.pack("police"), ev, "push")
+    e._after(e.pack("police"), ev, "updated", 1130, None)
+    assert pushes(sink) == [ev.id]                           # once
+
+
+def test_a_safety_event_at_the_same_place_pushes_once_and_the_held_one_stays_held():
+    e, sink, ev = held_event()
+    got = e.feed(row("t2", MACHETE.format(a=FAR), 1030))
+    wp = next(x for x in got if x.category == "weapons")
+    assert pushes(sink) == [wp.id]
+    assert e.events.get(ev.id).suppressed == "town"
+
+
+def test_no_corridor_or_a_failing_district_is_never_held():
+    e, sink = engine(locate=locate)                          # no district_m, no corridor
+    [ev] = e.feed(row("t1", PUNCH.format(a=FAR), 1000))
+    assert ev.suppressed == "" and pushes(sink) == [ev.id]
+
+    def boom(lat, lon):
+        raise RuntimeError("no district")
+    e, sink = engine(locate=locate)
+    e.district_m = boom
+    [ev] = e.feed(row("t1", PUNCH.format(a=FAR), 1000))
+    assert ev.suppressed == "" and pushes(sink) == [ev.id]

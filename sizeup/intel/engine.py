@@ -1472,8 +1472,9 @@ class IntelEngine:
         """A pack's map_only_towns (data/intel/police.json; Settings): a non-safety event whose town is one of them
         stays at map ("town", no push), unless its point is within map_only_near_m of our district. Never a safety
         category, never an event already pushed or held for another reason; no town known: not held."""
-        if not pack.map_only or ev.suppressed or ev.pushed_at is not None or pack.category(ev.category).get("safety"):
-            return
+        if (not pack.map_only or (ev.suppressed and ev.suppressed not in POLICY_HELD) or ev.pushed_at is not None
+                or pack.category(ev.category).get("safety")):
+            return                            # (a policy hold, _after's, is replaced: it would let the push out later)
         if self._event_town(pack, ev) not in pack.map_only:
             return
         if ev.precision not in ("none", "town") and ev.lat is not None and ev.lon is not None:
@@ -2582,6 +2583,9 @@ LOCATION_BEFORE = frozenset({"in", "at", "on"})              # "... in White Pla
 AREA_WORDS = frozenset({"area", "vicinity", "village", "town", "city"})   # "the area of Harrison"
 NOT_LOCATION = frozenset({"units", "unit", "from", "to", "toward", "towards", "transporting", "transport", "transported",
                           "en", "route"})
+
+
+POLICY_HELD = ("off", "quiet", "rate", "merged", "scrub", "unsent")     # what _after writes (eventlog.POLICY_HOLDS)
 
 
 def towns_said(texts) -> set[str]:
