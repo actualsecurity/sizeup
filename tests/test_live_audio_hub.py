@@ -99,7 +99,7 @@ def test_a_stream_whose_last_listener_left_ends_and_its_ring_goes():
     r.sweep()
     st = r.streams["FG1-1800000000000"]
     assert st.end == {"outcome": "lost", "clips": []} and not st.chunks and r.total == 0
-    assert r.ingest(body(seqs=[5]))["dropped"] in ({"unwanted": 1}, {"after_end": 1})
+    assert r.ingest(body(seqs=[5]))["dropped"] in ({"unwanted": 1}, {"after_end": 1}, {"refused": 1})
 
 
 def test_rev_only_goes_up_even_from_a_new_hub_process_with_a_fresh_counter():
@@ -159,13 +159,15 @@ def test_record_off_is_never_wanted_nor_relayed_even_when_the_station_sends_it()
     assert r.want.signal()["channels"] == ["fm:FG2"]
     got = r.ingest(body(seqs=range(3)))
     assert got["dropped"] == {"record_off": 3} and r.streams == {}
-    off.clear()                                                # on again: relayed ...
+    assert r.ingest(body(seqs=[3]))["stop"] == ["FG1-1800000000000"]      # refused at its start: stays refused
+    off.clear()                                                # on again: a new stream is relayed ...
     r.want.channels()
-    assert r.ingest(body(seqs=[0]))["took"] == 1
+    assert r.ingest(body(sid="FG1-1800000009000", seqs=[0]))["took"] == 1
     off.add("FG1")                                             # ... and off mid-stream: the ring goes at once
-    assert r.ingest(body(seqs=[1]))["dropped"] == {"record_off": 1}
+    got = r.ingest(body(sid="FG1-1800000009000", seqs=[1]))
+    assert got["dropped"] == {"record_off": 1} and got["stop"] == ["FG1-1800000009000"]
     assert r.streams == {} and r.total == 0
-    assert r.counts["record_off"] == 4
+    assert r.counts["record_off"] == 5
 
 
 # -- the ring ------------------------------------------------------------------------------------------------------
@@ -461,3 +463,61 @@ def test_memory_stays_bounded_and_every_ring_is_freed_after_its_end():
     r.want.heartbeat("tab-a", "who:a@x", [f"fm:{x}" for x in labels], True)
     r.sweep()
     assert r.streams == {} and r.total == 0
+
+
+# -- a busy fireground (#1006 / #1008 review) ------------------------------------------------------------------------
+def test_a_busy_fireground_gets_every_stream_the_hold_never_blocks_a_new_one():
+    """8 short exchanges in 8 s, then a 5 s transmission: the ended streams in their END_KEEP_S hold don't count toward
+    MAX_STREAMS, so the last one is taken from its first chunk."""
+    clock = Clock()
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1"], True)
+    for k in range(8):
+        sid = f"FG1-{1800000000000 + k * 1000}"
+        got = r.ingest(body(sid=sid, start=clock.t, seqs=range(3), end={"outcome": "clip", "clips": [
+            {"id": sid, "offset_s": 0.0, "dur_s": 0.7}]}))
+        assert got["took"] == 3 and "stop" not in got, (k, got)
+        clock.t += 1.0
+    assert len(r.streams) == 8 and all(st.end for st in r.streams.values())
+    sid = "FG1-1800000008000"
+    got = r.ingest(body(sid=sid, start=clock.t, seqs=[0, 1]))
+    assert got["took"] == 2 and "stop" not in got
+    for k in range(2, 20):
+        assert r.ingest(body(sid=sid, start=clock.t, seqs=[k]))["took"] == 1
+    assert r.streams[sid].first_seq == 0 and r.counts.get("streams_cap", 0) == 0
+
+
+def test_a_refused_sid_gets_stop_and_is_never_created_mid_way(monkeypatch):
+    """A stream refused at its start (here: the cap of active streams) is named in the answer's "stop" and stays refused:
+    a later chunk never creates it with its start missing, even once there is room."""
+    monkeypatch.setattr(liveaudio, "MAX_STREAMS", 2)
+    clock = Clock()
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "fm:FG2", "fm:South 2"], True)
+    r.ingest(body(sid="FG1-1", seqs=[0]))
+    r.ingest(body(sid="FG2-1", label="FG2", seqs=[0]))
+    got = r.ingest(body(sid="South2-1", label="South 2", seqs=[0], kind="paging"))
+    assert got["took"] == 0 and got["dropped"] == {"streams_cap": 1} and got["stop"] == ["South2-1"]
+    r.ingest(body(sid="FG1-1", seqs=[], end={"outcome": "dropped", "clips": []}))     # room now
+    for seq in range(1, 15):
+        got = r.ingest(body(sid="South2-1", label="South 2", seqs=[seq], kind="paging"))
+        assert got["took"] == 0 and got["stop"] == ["South2-1"]
+    assert "South2-1" not in r.streams
+    clock.t += liveaudio.REFUSED_KEEP_S + 1                    # (a sid is never reused; the set only forgets)
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "fm:FG2", "fm:South 2"], True)
+    r.ingest(body(sid="South2-1", label="South 2", seqs=[15], kind="paging"))
+    assert "South2-1" not in r.refused or "South2-1" in r.streams
+    # unwanted at its start: "stop" too, and the answer validates against the station's contract
+    from tests import contracts as c
+    got = r.ingest(body(sid="FG3-1", label="FG3", seqs=[0]))
+    assert got["stop"] == ["FG3-1"] and c.errors("station-live-answer", {**got, "live_want": r.want.signal()}) == []
+
+
+def test_the_refused_set_and_the_held_streams_stay_bounded(monkeypatch):
+    clock = Clock()
+    r = relay(clock)
+    for k in range(liveaudio.MAX_REFUSED + 50):
+        r.ingest(body(sid=f"FG1-{k}", seqs=[0]))                # nobody wants it: each refused
+    assert len(r.refused) == liveaudio.MAX_REFUSED
+    got = r.ingest({"v": 1, "station": "", "streams": [body(sid=f"FG1-x{k}", seqs=[0])["streams"][0] for k in range(80)]})
+    assert len(got["stop"]) <= liveaudio.MAX_STOP

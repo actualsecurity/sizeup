@@ -24,7 +24,9 @@ The station's lane (sizeup/radio/*, the radio session):
 
     POST /api/station/live {v, station, streams: [{sid, kind: fm|paging|airband|p25, key, source, system, channel,
                             talkgroup?, start, provisional, emergency?, chunks: [{seq, t0, ms, codec, data}], end?}]}
-         -> {ok, took, dropped: {reason: n}, live_want}
+         -> {ok, took, dropped: {reason: n}, stop?: [sid], live_want}
+         stop: the sids this hub refused or no longer takes (unwanted, Record off, the stream cap): the station stops
+         sending them. A sid refused at its start stays refused REFUSED_KEEP_S (never created from a later chunk).
          chunks: 8 kHz mono mu-law ("mulaw8k"), ~250 ms, base64; seq contiguous from 0 (t0 may jump: a page's
          continuation); end: {outcome: clip | dropped | lost, clips: [{id, offset_s, dur_s}]}, sent again for a while
          (taken once). Dropped and counted, never relayed: a channel nobody wants (WANT_GRACE_S after it left the set),
@@ -69,7 +71,12 @@ WANT_GRACE_S = 3.0                   # chunks for a channel that left the set th
 RING_S = 120.0
 RING_BYTES = 1024 * 1024
 TOTAL_BYTES = 4 * 1024 * 1024        # every ring together (the hub has little memory to spare)
-MAX_STREAMS = 8                      # at once, every station (one station caps itself at 4)
+MAX_STREAMS = 8                      # active at once, every station (one station caps itself at 4); ended ones in
+                                     # their END_KEEP_S hold don't count (a busy fireground: many short exchanges)
+MAX_HELD = 32                        # all streams kept, ended ones included (a bound on memory, never reached in use)
+REFUSED_KEEP_S = 60.0                # a sid refused at its start stays refused this long (never created mid-way)
+MAX_REFUSED = 512
+MAX_STOP = 64                        # sids in one answer's "stop"
 END_KEEP_S = 10.0                    # an ended stream's ring, for a GET that is just starting; then all of it goes
 MAX_WANT_LISTENERS = 200             # heartbeating tabs counted at once (a runaway bound)
 IDLE_LOST_S = 10.0
@@ -258,6 +265,7 @@ class Relay:
         self.clock, self.log = clock, log
         self.cond = threading.Condition()
         self.streams: dict[str, Stream] = {}
+        self.refused: dict[str, float] = {}          # sid -> until when it stays refused (insertion order: oldest first)
         self.total = 0
         self.counts: dict[str, int] = {}
         self.listening: dict[str, int] = {}          # person -> GETs open
@@ -280,11 +288,24 @@ class Relay:
         if not isinstance(d, dict) or not isinstance(d.get("streams"), list):
             raise ValueError("{streams: [...]}")
         took, dropped, changed = 0, {}, False
+        stop: list[str] = []
 
         def drop(why: str, n: int = 1) -> None:
             dropped[why] = dropped.get(why, 0) + n
 
         now = self.clock()
+        for k in [k for k, t in self.refused.items() if t <= now]:
+            del self.refused[k]
+
+        def refuse(sid: str, why: str, n: int) -> None:
+            """Not taken, now or later: this sid is never created from a later chunk, and the answer's "stop" names it."""
+            drop(why, n)
+            self.refused.pop(sid, None)
+            self.refused[sid] = now + REFUSED_KEEP_S
+            while len(self.refused) > MAX_REFUSED:
+                del self.refused[next(iter(self.refused))]
+            if sid not in stop:
+                stop.append(sid)
         for s in d["streams"][:32]:
             if not isinstance(s, dict):
                 drop("bad")
@@ -303,33 +324,41 @@ class Relay:
             except Exception:  # noqa: BLE001 - unknown: never relayed
                 rec = False
             if not rec:                      # Record off: never relayed or served, whatever the station sends
-                drop("record_off", max(1, len(chunks)))
+                refuse(sid, "record_off", max(1, len(chunks)))
                 changed |= self._forget(sid)
                 continue
             with self.cond:
                 st = self.streams.get(sid)
+            if st is None and sid in self.refused:
+                if s.get("end") is None:     # (its end, re-sent: nothing to say)
+                    refuse(sid, "refused", max(1, len(chunks)))
+                continue
             if st is None and not self.want.wanted(channel):
-                drop("unwanted", max(1, len(chunks)))
+                refuse(sid, "unwanted", max(1, len(chunks)))
                 continue
             if st is None:
                 if s.get("end") is not None and not chunks:
                     drop("end_unknown")      # an end re-sent for a stream this hub never had (a handover)
                     continue
                 with self.cond:
-                    if len(self.streams) >= MAX_STREAMS:
-                        drop("streams_cap", max(1, len(chunks)))
-                        continue
-                    st = self.streams[sid] = Stream(sid, kind, channel, station)
-                    st.last_at = now
+                    active = sum(1 for x in self.streams.values() if x.end is None)
+                    full = active >= MAX_STREAMS or len(self.streams) >= MAX_HELD
+                    if not full:
+                        st = self.streams[sid] = Stream(sid, kind, channel, station)
+                        st.last_at = now
+                if full:
+                    refuse(sid, "streams_cap", max(1, len(chunks)))
+                    continue
                 changed = True
             if st.channel != channel:
-                drop("bad", max(1, len(chunks)))
+                refuse(sid, "bad", max(1, len(chunks)))
                 continue
             self._meta(st, s)
             if st.end is None and not self.want.wanted(channel):
-                drop("unwanted", max(1, len(chunks)))    # nobody wants it now: the ring goes, the player gets "lost"
+                refuse(sid, "unwanted", max(1, len(chunks)))   # nobody wants it now: the ring goes, the player gets "lost"
                 with self.cond:
                     self._end(st, {"outcome": "lost", "clips": []}, now)
+                    self._free(st)
                 changed = True
                 continue
             for ch in chunks:
@@ -356,7 +385,7 @@ class Relay:
             self.on_change()
         self.sweep()
         self.cpu_s += time.thread_time() - c0
-        return {"ok": True, "took": took, "dropped": dropped}
+        return {"ok": True, "took": took, "dropped": dropped, **({"stop": stop[:MAX_STOP]} if stop else {})}
 
     @staticmethod
     def _channel(s: dict, kind: str) -> str:
@@ -466,6 +495,12 @@ class Relay:
         self._count(f"end_{end['outcome']}")
         self.cond.notify_all()
 
+    def _free(self, st: Stream) -> None:
+        """(cond held) The ring's audio let go at once (the stream's row stays, ended, for the push)."""
+        st.chunks.clear()
+        self.total -= st.bytes
+        st.bytes, st.secs = 0, 0.0
+
     def _forget(self, sid: str) -> bool:
         with self.cond:
             st = self.streams.pop(sid, None)
@@ -486,9 +521,7 @@ class Relay:
             if st.end is None and not self.want.wanted(st.channel):
                 with self.cond:
                     self._end(st, {"outcome": "lost", "clips": []}, now)
-                    st.chunks.clear()
-                    self.total -= st.bytes
-                    st.bytes, st.secs = 0, 0.0
+                    self._free(st)
                 changed = True
             elif st.end is None and now - st.last_at > IDLE_LOST_S:
                 with self.cond:

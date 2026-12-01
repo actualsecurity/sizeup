@@ -233,3 +233,33 @@ def test_a_stream_cut_short_here_plays_its_clip_from_where_live_stopped(browser,
     wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0.5", timeout=8000)
     assert pg.evaluate("() => LivePlayer.debug.t") < 3.0          # from where live stopped (about 1.3 s), not the end
     assert not pg.errors, pg.errors
+
+
+def test_the_handover_follows_end_clips_not_the_sid(browser, site):  # noqa: F811
+    """On FG1 / FG2 a leading MDC burst is trimmed, so the clip's id (and start) differ from the stream's sid: the row
+    waits for the stream by its source and time, and end.clips alone says it was heard."""
+    air = Air()
+    fetched = []
+    pg = open_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    armed_and_wanting(pg, site)
+    sid = f"FG1-{int(time.time() * 1000)}"
+    site.station.key_up(sid, "FG1", 2.0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    site.station.join()
+    clip_at = site.station.keyup_at + 0.3
+    clip = f"FG1-{int(clip_at * 1000)}"
+    assert clip != sid
+    air.heard(clip, "fm:FG1", "fire", True, 2, "FG1", start=clip_at)      # the row comes before the stream's end
+    push(pg)
+    pg.wait_for_timeout(400)
+    assert pg.evaluate("() => LivePlayer.debug.waits") == 1              # it waits: it may be this stream's clip
+    site.relay.ingest({"v": 1, "station": "", "streams": [{"sid": sid, "kind": "fm", "key": "fm:FG1", "channel": "FG1",
+                       "start": site.station.keyup_at, "chunks": [],
+                       "end": {"outcome": "clip", "clips": [{"id": clip, "offset_s": 0.3, "dur_s": 1.6}]}}]})
+    wait(pg, f"() => LivePlayer.seen('{clip}')", timeout=8000)
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    pg.wait_for_timeout(500)
+    assert not any(clip in u for u in fetched), fetched
+    assert pg.evaluate("() => LivePlayer.debug.waits") == 0
+    assert not pg.errors, pg.errors

@@ -4591,8 +4591,8 @@ Best effort, beside the clip, never instead of it (`sizeup/cloud/liveaudio.py`; 
   station as `live_want {rev, lease_s: 8, channels}` in every answer to its state, events and live posts. `rev` is a
   millisecond epoch that only goes up, so a new leader after a handover never answers a lower one.
 - **The lane.** `POST /api/station/live`: ~250 ms chunks of 8 kHz mu-law per stream. The hub keeps them in memory only
-  (per stream 120 s or 1 MB, 4 MB in all, at most 8 streams; an ended stream's ring 10 s, then freed); a channel nobody wants (3 s grace), Record off, another
-  codec or a bad chunk is dropped and counted. Nothing of it is written to a store, a row, speech-to-text, intel,
+  (per stream 120 s or 1 MB, 4 MB in all, at most 8 active streams, ended ones in their hold not counted; an ended stream's ring 10 s, then freed); a channel nobody wants (3 s grace), Record off, another
+  codec or a bad chunk is dropped and counted. A stream refused at its start stays refused (60 s, never created from a later chunk), and the answer's `stop: [sid]` names every sid the hub refused or no longer takes. Nothing of it is written to a store, a row, speech-to-text, intel,
   search or an export: the clip that comes at the close stays the record.
 - **The console.** The CAD push carries `live_audio {on, streams}`; `GET /api/live/<sid>` streams a ring as NDJSON
   (chunked) behind Access and the same context gate as the clip (403), at most 2 per person and 40 in all (429: the
