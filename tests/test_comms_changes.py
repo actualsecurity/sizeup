@@ -396,3 +396,62 @@ def test_deferred_entries_are_written_by_the_timer_once_and_readers_see_them(tmp
     c.comms.flush_changes()                                  # a later flush never writes them again
     assert c.store.db.execute("SELECT COUNT(*) FROM radio_changes WHERE traffic_id = 'fg-1'").fetchone()[0] == rows
     holder.close()
+
+
+def test_a_writer_deferring_during_the_timers_write_loses_nothing(tmp_path, monkeypatch):
+    """Forced interleaving: while the timer writes the kept entries, a writer (another thread) comes in, meets the lock
+    and defers its own; the timer drops only what it wrote."""
+    import threading
+    from sizeup.cad.comms import Comms
+    c = make(tmp_path)
+    holder = sqlite3.connect(c.store.path, isolation_level=None, timeout=0, check_same_thread=False)
+    flush, locked = c.store.after_commit, [True]
+
+    def maybe_locked_flush():
+        if not locked[0]:
+            return flush()
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            flush()
+        finally:
+            holder.execute("ROLLBACK")
+    c.store.after_commit = maybe_locked_flush
+    c.comms.retext("fg-1", "first", "done")                     # deferred: the file is locked
+    assert c.comms._deferred
+    c.comms._defer_timer = threading.Timer(3600, lambda: None)    # (the real timer out of the way)
+    c.comms._defer_timer.daemon = True
+    c.comms._defer_timer.start()
+    real, fired, main = Comms._quick, [], threading.current_thread()
+
+    def hooked(db):
+        if not fired and threading.current_thread() is main:
+            t = threading.Thread(target=lambda: c.comms.retext("fg-2", "second", "done"))
+            fired.append(t)
+            t.start()                                           # waits for the store's lock the timer holds
+            time.sleep(0.2)
+        return real(db)
+    monkeypatch.setattr(Comms, "_quick", staticmethod(hooked))
+    locked[0] = False                                           # the timer's write goes through ...
+    t_done = threading.Event()
+
+    def timer_write():
+        c.comms._flush_deferred()
+        locked[0] = True                                        # ... and the other writer's flush meets the lock
+        t_done.set()
+    timer_write()
+    fired[0].join(10)
+    locked[0] = False
+    deadline = time.monotonic() + 5
+    while c.comms._deferred and time.monotonic() < deadline:
+        c.comms._flush_deferred()
+    n = lambda tid: c.store.db.execute("SELECT COUNT(*) FROM radio_changes WHERE traffic_id = ?", (tid,)).fetchone()[0]
+    assert n("fg-1") >= 1 and n("fg-2") >= 1 and not c.comms._deferred and not c.comms.changes_broken
+    holder.close()
+
+
+def test_a_fenced_task_never_turns_the_log_off_from_the_timer(tmp_path):
+    c = make(tmp_path)
+    c.comms._deferred = [("fg-1", "", 0, 1)]
+    c.store.may_write = lambda: False
+    c.comms._flush_deferred()
+    assert c.comms._deferred and not c.comms.changes_broken

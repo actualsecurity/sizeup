@@ -332,6 +332,7 @@ class AddressHistory:
                 except Exception:
                     db.execute("ROLLBACK")
                     raise
+
     def key_open(self) -> int:
         """The open incidents waiting for a key (Cad.state, before each push): a new address shows its notes at once."""
         try:

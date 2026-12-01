@@ -1471,6 +1471,7 @@ class Comms:
                 pass
             return
         rows: list = []
+        n_def = 0
         try:
             db = self.store.db
             with self.store.lock:
@@ -1486,14 +1487,18 @@ class Comms:
                 if any(self._everyones(tid, system) for tid, system, _ in rows):
                     self.ours_rev += 1
                 rows = [(tid, system, gone, int(self._everyones(tid, system))) for tid, system, gone in rows]
+                n_def = len(self._deferred)
                 rows = self._deferred + rows                 # (earlier ones that met a locked file, in order)
                 if self.changes_broken and time.monotonic() < self._retry_at:
                     return
-                self._write_log(db, rows)
-        except Exception as e:  # noqa: BLE001 - never the writer's problem
-            if self._defer(rows, e):
-                return
-            self._deferred, self._defer_since = [], 0.0
+                try:
+                    self._write_log(db, rows, n_def)
+                except Exception as e:  # noqa: BLE001 - never the writer's problem
+                    # (still under the store's lock: the timer's write shares _deferred, one at a time, no row lost)
+                    if not self._defer(rows, e):
+                        self._deferred, self._defer_since = [], 0.0
+                        self._changes_off(f"an entry could not be written ({type(e).__name__}: {e})")
+        except Exception as e:  # noqa: BLE001 - never the writer's problem (the reads before the write)
             self._changes_off(f"an entry could not be written ({type(e).__name__}: {e})")
         finally:
             try:
@@ -1501,9 +1506,10 @@ class Comms:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _write_log(self, db, rows) -> None:
+    def _write_log(self, db, rows, n_def: int = 0) -> None:
         """rows (deferred ones first) into the change log: with the caller's own transaction when one is open, else in
-        its own, short (CHANGES_BUSY_MS). Under the store's lock. Raises what the write raises."""
+        its own, short (CHANGES_BUSY_MS). Under the store's lock. rows: the first n_def are the deferred ones (the head of
+        self._deferred) and only those are dropped from it afterwards. Raises what the write raises."""
         if db.in_transaction:                   # (never from tx(); a caller's own transaction: with it)
             db.executemany(INSERT_CHANGE, rows)
         else:
@@ -1528,10 +1534,12 @@ class Comms:
                 if self.changes_broken or any(r[0] == "reset" and r[3] for r in rows):
                     self.changes_floor_o = int(top_o or 0)
                 self.changes_broken = self._said_broken = False
-        if self._deferred:                              # what had met a locked file is in now (both ways): once
-            if any(r[3] for r in self._deferred):
+        if n_def:                                       # what had met a locked file is in now (both ways): once
+            if any(r[3] for r in rows[:n_def]):
                 self.ours_rev += 1                     # (readers see what landed late)
-            self._deferred, self._defer_since = [], 0.0
+            self._deferred = self._deferred[n_def:]
+            if not self._deferred:
+                self._defer_since = 0.0
 
     def _flush_deferred(self) -> None:
         """Entries kept for a locked file (_defer), written now: on a timer, not only with the next flush that has notes.
@@ -1539,17 +1547,15 @@ class Comms:
         try:
             with self.store.lock:
                 db = self.store.db
-                if not self._deferred or db.in_transaction:
+                if not self._deferred or db.in_transaction or not self.store.may_write():
                     return
                 rows = list(self._deferred)
                 try:
-                    self._write_log(db, rows)
+                    self._write_log(db, rows, len(rows))
                 except Exception as e:  # noqa: BLE001
                     if not self._defer(rows, e):
                         self._deferred, self._defer_since = [], 0.0
                         self._changes_off(f"an entry could not be written ({type(e).__name__}: {e})")
-                    else:
-                        self._schedule_deferred()
         except Exception:  # noqa: BLE001
             pass
 

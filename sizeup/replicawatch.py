@@ -107,6 +107,7 @@ PUSH_EVERY_S = 1800.0       # at most one push per kind this often
 REFRESH_S = 60.0            # the leader mirrors the S3 object to the app this often
 CHECK_TIMEOUT_S = 420.0     # one check (a child process): the hard backstop behind the check's own time box
 QUICK_BUDGET_S = 90.0       # a quick_check's own time box (progress handler): over it, "skipped: too slow", follower resumed
+FULL_RETRY_S = 3600.0        # a skipped integrity_check is tried again this long after (quick_checks in between)
 SKIP_ALERT_S = 6 * 3600.0   # a file whose checks keep being skipped this long (no verdict since): pushed as "not verifiable"
 FULL_BUDGET_S = 300.0       # ... an integrity_check's (once a day)
 CONFIRM_TIMEOUT_S = 900.0   # a fresh restore that confirms a failing copy (a child process)
@@ -866,8 +867,9 @@ class ReplicaWatch:
         return pending
 
     def _result(self, db: str, res: dict, full: bool, by: str, pos: int | None, secs: float, how: str) -> dict:
-        if full and not res.get("skipped") and not res.get("cancelled"):
-            self.last_full[db] = self.wall()           # (a skipped integrity_check is looked at again next round)
+        if full and not res.get("cancelled"):
+            # done: a day to the next. Skipped (too slow): quick checks meanwhile, the full one again in FULL_RETRY_S
+            self.last_full[db] = self.wall() - ((self.full_s - FULL_RETRY_S) if res.get("skipped") else 0.0)
         r = {"at": self.wall(), "ok": res.get("ok"), "result": str(res.get("result") or "")[:400],
              "mode": "integrity_check" if full else "quick_check", "by": by, "task": leaderlock.short(self.holder),
              "txid": f"{pos:016x}" if isinstance(pos, int) else None, "secs": round(secs, 1)}

@@ -1136,6 +1136,8 @@ def test_a_skipped_full_check_is_not_marked_done(tmp_path, ntfy):
     w.last_full["cad"] = w.wall() - rw.FULL_S - 1
     assert w._full("cad") and w._full("cad")                   # asking changes nothing: only a finished one does
     w._result("cad", {"ok": None, "skipped": True, "result": "skipped"}, True, "leader", None, 1.0, "")
-    assert w._full("cad")
+    assert not w._full("cad")                                  # quick checks now ...
+    w.last_full["cad"] -= rw.FULL_RETRY_S + 1
+    assert w._full("cad")                                      # ... the full one again an hour on
     w._result("cad", {"ok": True, "result": "ok"}, True, "leader", None, 1.0, "")
     assert not w._full("cad")
