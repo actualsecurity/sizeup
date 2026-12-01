@@ -2410,7 +2410,7 @@ class HubApp(App):
         and how many listeners heard it), and passed to each listener in stt_champion_hooks (never in the way of the
         change). The audit entry is the caller's (Radios, by its operator)."""
         try:
-            channel = self._key_service(key)[0] or str(key)
+            channel = self.channel_source(key)
         except Exception:  # noqa: BLE001 - the hub's own key then
             channel = str(key)
         row = {"at": time.time(), "channel": str(channel)[:80], "key": str(key)[:60], "old": str(old or "")[:48],
@@ -2444,8 +2444,15 @@ class HubApp(App):
                 for r in self.mdb.champion_changes(since, until, channel)]
 
     def channel_source(self, key: str) -> str:
-        """A hub channel key ("FG1", "tg:307", "p25:mrrs:9211") as the radio log's source key (radio_traffic.source)."""
-        return self._key_service(key)[0] or str(key)
+        """A hub channel key ("FG1", "tg:307", "p25:mrrs:9211") as the radio log's source key (radio_traffic.source):
+        by App._source_key, the rule the rows are written by ("tg:<n>" is the county's talkgroup under the county
+        system's name as configured here, never a hard-coded one)."""
+        key = str(key or "")
+        got = sourcekeys.parse(key, self.tg.county) if channels.is_tg(key) else None
+        if got is not None:
+            return self._source_key("", got[1], "" if got[0] == self.tg.county else got[0])
+        label = key.split(":", 1)[1] if key.startswith(("fm:", "air:")) else key
+        return self._source_key(label) if label else key
 
     def stt_champion_log(self, since: float = 0.0) -> list[dict]:
         """Every field of the champion changes after `since` (newest last): {at, channel, key, old, new, why, by,

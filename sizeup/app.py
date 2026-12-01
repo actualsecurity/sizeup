@@ -1973,7 +1973,7 @@ class App:
                     t.cut = "grant"  # cut at a mid-call grant (#819): its talker is the granted radio  # type: ignore[attr-defined]
                 # the row's source (#415): its system, never a talkgroup number alone; context, so never "ours"
                 t.system, t.tier, t.ours = name, tier, False  # type: ignore[attr-defined]
-                t.source_key = sources.p25(name, tg)  # type: ignore[attr-defined]
+                t.source_key = self._source_key(call.label, tg, name)  # type: ignore[attr-defined]
                 # its service: the admins' for this source (Settings > Radios > Channels; its speech-to-text profile
                 # and this station's page), else its file's (#409); service_auto, the file's, goes to the hub with it
                 # (the hub applies the choice it has then: one put back to automatic meanwhile is not the row's)
@@ -2612,6 +2612,15 @@ class App:
         except Exception as e:  # the CAD must never stop the monitor
             log(f"CAD: could not log a transmission: {type(e).__name__}: {e}")
 
+    def _source_key(self, label: str, talkgroup: int | None = None, system: str = "") -> str:
+        """The radio log's source key of a transmission (radio_traffic.source, #409): a talkgroup's under its system
+        (system "": the county's, by the name this station's talkgroups go by: self.tg.county), an analog channel's
+        by its kind ("air:" an airband channel, else "fm:"). The one rule _row_source writes and channel_source reads
+        a hub channel key back by (intel joins the two)."""
+        if talkgroup is not None:
+            return sources.p25(system or self.tg.county, int(talkgroup))
+        return sources.fm(label, next((c.kind for c in self.cfg.channels if c.label == label), ""))
+
     def _row_source(self, t: Traffic) -> dict:
         """A transmission's source for the radio log (#409 / #415, sizeup/sourcekeys.py): {source_key, system, group,
         service, ours, dept, tier}. Another P25 system's row carries its own (App._call_system); the county's
@@ -2627,13 +2636,13 @@ class App:
         if t.talkgroup is None:
             kind = next((c.kind for c in self.cfg.channels if c.label == t.source), "")
             air = kind == "airband"
-            return {"source_key": sources.fm(t.source, kind), "system": "airband" if air else "analog",
+            return {"source_key": self._source_key(t.source), "system": "airband" if air else "analog",
                     "group": "Airband" if air else "Analog",
                     "service": sources.service(kind=kind or "traffic", key=sources.fm(t.source, kind)),
                     "service_auto": sources.service(kind=kind or "traffic"),
                     "ours": not air, "dept": "", "tier": ""}
         info = self.tg.info.get(t.talkgroup, {})
-        return {"source_key": sources.p25(self.tg.county, t.talkgroup), "system": self.tg.county,
+        return {"source_key": self._source_key(t.source, t.talkgroup), "system": self.tg.county,
                 "group": info.get("group") or "",
                 "service": sources.service(info.get("group") or "", key=sources.p25(self.tg.county, t.talkgroup)),
                 "service_auto": sources.service(info.get("group") or ""),

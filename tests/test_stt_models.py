@@ -563,3 +563,31 @@ def test_intels_read_of_the_champion_changes_its_keys_and_retention(tmp_path):
         assert "Engine" not in json.dumps(db.champion_changes())                    # (ids, keys, reasons: never words)
     finally:
         hub.close()
+
+
+def test_channel_source_is_the_source_the_radio_log_rows_are_written_with(tmp_path):
+    """Intel joins champion_changes' channel to radio_traffic.source: channel_source(key) must give what the ingest
+    path writes (App._to_cad -> Comms.record), not a key built from a hard-coded county name. The county's talkgroup
+    under a county system name other than the default, an FM traffic channel and a paging channel."""
+    from sizeup.incidents import Traffic
+    from tests.test_cloud import HubRun, hub_cfg
+    hub = HubRun(hub_cfg(tmp_path))
+    try:
+        app = hub.app
+        app.tg.county = "northco"                       # (a deployment whose county system goes by another name)
+        now = time.time()
+        for tid, label, tg in (("tg-1", "", 307), ("fg-1", "FG1", None), ("pg-1", "South 2", None)):
+            app._to_cad(Traffic(tid, label, now, now + 2.0, "", status="pending", talkgroup=tg))
+        src = {r["id"]: r["source"] for r in app.cad.store.q("SELECT id, source FROM radio_traffic")}
+        assert src["tg-1"] == "p25:northco:307" and app.channel_source("tg:307") == src["tg-1"]
+        assert app.channel_source("p25:northco:307") == src["tg-1"]
+        assert src["fg-1"] == app.channel_source("FG1") == app.channel_source("fm:FG1")
+        assert src["pg-1"] == app.channel_source("South 2")
+        assert app.channel_source("p25:mrrs:9211") == "p25:mrrs:9211"     # (another system's: as qualified)
+        # and the champion change is kept under that same source: intel's filter finds it
+        app.stt_champion_change("tg:307", "", QWEN, "Admin A", "settings")
+        app.stt_champion_change("South 2", "", QWEN, "Admin A", "settings")
+        assert [r["new"] for r in app.champion_changes(channel=src["tg-1"])] == [QWEN]
+        assert [r["new"] for r in app.champion_changes(channel=src["pg-1"])] == [QWEN]
+    finally:
+        hub.close()
