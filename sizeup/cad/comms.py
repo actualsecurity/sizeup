@@ -1533,7 +1533,7 @@ class Comms:
                 self.ours_rev += 1                     # (readers see what landed late)
             self._deferred, self._defer_since = [], 0.0
 
-    def flush_deferred(self) -> None:
+    def _flush_deferred(self) -> None:
         """Entries kept for a locked file (_defer), written now: on a timer, not only with the next flush that has notes.
         Never inside a transaction, never raises."""
         try:
@@ -1556,7 +1556,7 @@ class Comms:
     def _schedule_deferred(self) -> None:
         if self._defer_timer is not None and self._defer_timer.is_alive():
             return
-        t = threading.Timer(CHANGES_DEFER_EVERY_S, self.flush_deferred)
+        t = threading.Timer(CHANGES_DEFER_EVERY_S, self._flush_deferred)
         t.daemon = True
         self._defer_timer = t
         t.start()
