@@ -158,15 +158,20 @@ dongles plugged in:
   on a busy machine). Skips say why (`-rs`). On a clone with node installed, 13 to 45 skip: private replay data, and
   Litestream or Playwright if missing. Without node about 210 skip (the UI script tests). CI runs
   `python -m pytest -q -p no:cacheprovider -n auto --dist loadfile` on Ubuntu, Python 3.14, with node.
-- CI splits the test files into three parallel shards (`tools/ci_shard.py`, the `shard` job in `test.yml`): whole
+- CI splits the test files into four parallel shards (`tools/ci_shard.py`, the `shard` job in `test.yml`): whole
   files, so `--dist loadfile` behaves as before, dealt out longest first by the durations in
   `tools/ci_shard_durations.json`. The files are the ones pytest's own collection finds with the repo's config
   (subdirectories and `*_test.py` included). A new file with no recorded duration is still run (it counts as 2 s),
   and `tests/test_ci_shard.py` fails if any split drops or repeats a file or misses one `pytest --collect-only`
-  finds. The `pytest` check is green only when all three shards are. To run one shard locally:
-  `.venv/bin/python -m pytest -n auto -q $(python tools/ci_shard.py 2 3)`.
-  Refresh the durations when the suite has changed a lot: run it once with `--durations=0 > /tmp/d.txt`, then
-  `python tools/ci_shard.py --refresh /tmp/d.txt` (the shards only get uneven, never wrong, as it ages).
+  finds. The `pytest` check is green only when all four shards are. To run one shard locally:
+  `.venv/bin/python -m pytest -n 4 -q $(python tools/ci_shard.py 2 4)`.
+  Refresh the durations when the suite has changed a lot, from a CI run's own times (each shard keeps a junit report
+  in the run's artifacts): `gh run download RUN_ID -D /tmp/ci-run && python tools/ci_shard.py --refresh
+  /tmp/ci-run/*/junit.xml` (the shards only get uneven, never wrong, as it ages).
+- Each shard's tests run in a memory cgroup 2 GB under the runner's memory, with no swap, and
+  `tools/ci_resources.sh` samples memory, swap, load, disk and the tests' RSS every 10 s (one line a minute in the
+  log, every sample in the artifact). Out of memory, the kernel kills one test worker ("node down ... killed by
+  SIGKILL") instead of the runner dying with no log (#984: test apps that were never let go held GBs).
 - Run it in parallel: serially on macOS, two tests fail late in the run with `filedescriptor out of range in
   select()` (#457).
 - The only custom marker is `replay` (private captures; [below](#replay-tests)). Everything else is plain pytest.

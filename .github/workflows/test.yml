@@ -22,14 +22,16 @@ jobs:
   shard:
     # The suite in parallel shards (tools/ci_shard.py): whole test files, balanced by recorded durations, so the
     # same tests run under the same `--dist loadfile`. The shard count is the matrix's own size (strategy.job-total),
-    # and the `pytest` job below fails unless every shard passed.
-    name: pytest (${{ matrix.shard }}/3)
+    # and the `pytest` job below fails unless every shard passed. Four (#984): with three, one shard's workers held
+    # ~14 GB of the runner's 16 at times and the runner died; now each holds less, and the files balance by CI's own
+    # times (the junit reports below).
+    name: pytest (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - name: "The GPU worker as installed before its move (tests/test_stt_worker_move.py: its self-update across it)"
@@ -116,8 +118,8 @@ jobs:
           ps -eo pid,ppid,etime,rss,args | grep -E "[p]ython" || true
           if [ -s /tmp/ci/resources.txt ]; then
             echo "-- the tests' peaks: $(awk 'NR > 1 { if (min == "" || $2 < min) min = $2; if ($3 > sw) sw = $3;
-              if ($4 > ld) ld = $4; if ($8 > rss) rss = $8 } END {print "available memory down to " min " MB, swap " sw \
-              " MB, load " ld ", the tests " rss " MB"}' /tmp/ci/resources.txt)"
+              if ($4 > ld) ld = $4; if ($8 > rss) rss = $8 } END {print "available memory down to " min " MB, swap " sw + 0 \
+              " MB, load " ld + 0 ", the tests " rss + 0 " MB"}' /tmp/ci/resources.txt)"
           fi
       # The samples and the junit report (each test's time: `tools/ci_shard.py --refresh` balances the shards by them)
       - if: always()
