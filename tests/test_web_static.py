@@ -139,6 +139,7 @@ def test_every_admin_only_get_the_scripts_make_is_in_the_read_map():
     # (perf: #425; #403: the Search CSV; #456: the pre-plan CSV; + #409: which radios keyed an encrypted talkgroup,
     # which no script reads yet)
     assert set(ADMIN_READS) == {"/api/cad/notify", "/api/cad/health", "/api/cad/perf", "/api/cad/perf/profile",
+                                "/api/cad/perf/mem",
                                 "/api/cad/search.csv", "/api/cad/preplan.csv", "/api/cad/comms/activity", "/api/cad/intel",
                                 "/api/cad/hydrants", "/api/cad/hydrants.csv",       # the hydrant list and its CSV (#799)
                                 "/api/reception", "/api/reception/sample", "/api/cad/adapter-password",   # (+ #460)
