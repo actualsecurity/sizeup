@@ -1560,8 +1560,9 @@ class Comms:
             pass
 
     def _schedule_deferred(self) -> None:
-        if self._defer_timer is not None and self._defer_timer.is_alive():
-            return
+        t0 = self._defer_timer
+        if t0 is not None and t0.is_alive() and t0 is not threading.current_thread():
+            return                                       # (one pending; the timer's own run schedules the next)
         t = threading.Timer(CHANGES_DEFER_EVERY_S, self._flush_deferred)
         t.daemon = True
         self._defer_timer = t
