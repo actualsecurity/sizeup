@@ -9,7 +9,9 @@ recording path (the squelch, App._segment, the clip, STT, the outbox) is untouch
 Where it sits: the live tap's TapSquelch (radio/tap.py) hands each 50 ms frame here after the squelch has seen it,
 with the squelch's state and the transmission the frame finished (if any). On the reader thread, so it is cheap
 (about 0.1 ms of filter and encoding per 250 ms chunk on a fast PC) and never blocks: the lane takes a chunk into a
-bounded queue (drop-oldest) and sends it from its own thread.
+bounded queue (drop-oldest) and sends it from its own thread. The reader waits for no outbox and no network: the lane's
+lock is held for a few dict operations only, and each channel has a lock of its own, so one channel's work (an encode,
+a slow sink) never holds up another's reader.
 
 A stream:
 
@@ -50,6 +52,7 @@ PRE_FRAMES = 4              # 0.2 s before the open (the FM pre-roll: the start 
 HOLD_FRAMES = 20            # opened, not keyed yet: at most this much kept (a squelch keys within min_open_s or closes)
 SETTLE_MAX_S = 30.0         # closed, a transmission still not handled this long after: ended "lost"
 PREF_TTL_S = 1.0            # a channel's Record switch, looked at again this often (only while it is wanted)
+AIRBAND_MIN_S = 0.5         # the AM squelch has no `keyed`: an opening streams only once it has lasted this long
 KINDS = {"traffic": "fm", "paging": "paging", "airband": "airband"}    # the channel's kind -> the stream's
 TAPS = 127                  # the voice filter (16 kHz): 300-3300 Hz, eased off by 3.7 kHz, before 2:1
 TARGET = 10 ** (-16.0 / 20)  # the speech loudness (stt.radio_voice's TARGET_DBFS)
@@ -205,10 +208,18 @@ class LiveAudio:
         self._ch: dict[str, _Chan] = {}
         self._by_sid: dict[str, _Stream] = {}
         self._pref: dict[str, tuple[float, bool]] = {}
-        self._lock = threading.Lock()
+        self._locks: dict[str, threading.Lock] = {}     # one per channel: its frames, its stream, its end
+        self._locks_lock = threading.Lock()
         self._errors = 0
         self.chunks = 0             # encoded
         self.encode_s = 0.0         # ... the time it took (the reader thread's)
+
+    def _lock_of(self, label: str) -> threading.Lock:
+        lk = self._locks.get(label)
+        if lk is None:
+            with self._locks_lock:
+                lk = self._locks.setdefault(label, threading.Lock())
+        return lk
 
     # -- what may be streamed ----------------------------------------------------------------------------------------
 
@@ -244,7 +255,7 @@ class LiveAudio:
                     c.was_open = bool(sq.open)
                 return                                  # (the idle path: nothing kept, nothing encoded)
         try:
-            with self._lock:
+            with self._lock_of(label):
                 self._frame(label, frame, sq, seg)
         except Exception as e:  # noqa: BLE001 - the live lane never stops the receiver
             self._error(e)
@@ -252,7 +263,7 @@ class LiveAudio:
     def stopped(self, label: str, seg=None) -> None:
         """The receiver's audio stopped (TapSquelch.flush; seg: what the squelch held, delivered now). Never raises."""
         try:
-            with self._lock:
+            with self._lock_of(label):
                 c = self._ch.get(label)
                 if c is None:
                     return
@@ -315,7 +326,10 @@ class LiveAudio:
                 st.t0 = t
             st.frames.append(frame)
             if not st.started:
-                if not bool(getattr(sq, "keyed", True)):
+                ok = bool(getattr(sq, "keyed", True))
+                if st.kind == "airband":
+                    ok = ok and t - st.start >= AIRBAND_MIN_S   # (an AM opening is "keyed" only once it has lasted)
+                if not ok:
                     if len(st.frames) > HOLD_FRAMES:
                         del st.frames[0]
                         st.t0 += dt
@@ -379,7 +393,10 @@ class LiveAudio:
         if not sid:
             return
         try:
-            with self._lock:
+            st = self._by_sid.get(sid)
+            if st is None:
+                return
+            with self._lock_of(st.label):
                 st = self._by_sid.get(sid)
                 if st is None:
                     return
@@ -422,6 +439,5 @@ class LiveAudio:
             del self._by_sid[st.sid]
 
     def stats(self) -> dict:
-        with self._lock:
-            open_ = sum(1 for c in self._ch.values() if c.stream is not None and c.stream.started)
+        open_ = sum(1 for c in list(self._ch.values()) if c.stream is not None and c.stream.started)
         return {"streams": open_, "chunks": self.chunks, "encode_ms": round(self.encode_s * 1000, 1)}

@@ -731,3 +731,225 @@ def test_the_clip_and_the_events_are_byte_identical_with_the_lane_on_or_off(tmp_
     assert [c["id"] for c in sink.ends[sid]["clips"]] == [a[0]]
     live = b"".join(d["data"] for _t, d in chunks)
     assert live not in a[1] and live not in a[2]                    # live is never the clip
+
+
+# -- review fixes (#986): per-sid stop, locks, health, bounds, airband ---------------------------------------------------
+
+def test_a_stop_in_the_answer_cuts_the_stream_for_good():
+    from tests import contracts as k
+    clock = Clock(0.0)
+    ln = lane(clock, want=("fm:FG1", "fm:FG2"))
+    assert ln.admit(meta("FG1-1")) and ln.admit(meta("FG2-1", "fm", "FG2"))
+    for i in range(2):
+        ln.chunk("FG1-1", chunk(i))
+        ln.chunk("FG2-1", chunk(i))
+    ans = {"ok": True, "stop": ["FG1-1", "nope"]}
+    assert k.errors("station-live-answer", ans) == []
+    c = FakeClient(answer=ans)
+    assert ln.send_once(c)                                          # the post the hub refused it on
+    assert not ln.chunk("FG1-1", chunk(2))                          # the capture is told: it stops encoding
+    ln.chunk("FG2-1", chunk(2))
+    c2 = FakeClient()
+    assert ln.send_once(c2)                                         # at most one more post: the end, no chunks
+    got = {s["sid"]: s for s in c2.bodies[0]["streams"]}
+    assert got["FG1-1"]["chunks"] == [] and got["FG1-1"]["end"] == {"outcome": "dropped", "clips": []}
+    assert len(got["FG2-1"]["chunks"]) == 1                         # the other is untouched
+    assert not ln.chunk("FG1-1", chunk(3)) and "FG1-1" not in ln._streams
+    ln.chunk("FG2-1", chunk(3))
+    c3 = FakeClient()
+    ln.send_once(c3)
+    assert [s["sid"] for s in c3.bodies[0]["streams"]] == ["FG2-1"]  # never again
+    assert ln.counts["stopped"] == 1
+
+
+def test_an_answer_without_stop_changes_nothing_and_a_bad_one_is_ignored():
+    clock = Clock(0.0)
+    ln = lane(clock)
+    ln.admit(meta("FG1-1"))
+    ln.chunk("FG1-1", chunk(0))
+    for ans in ({"ok": True}, {"ok": True, "stop": "FG1-1"}, {"ok": True, "stop": [1, None]}):
+        ln.send_once(FakeClient(answer=ans))
+        assert ln.chunk("FG1-1", chunk(1))
+    assert ln.counts["stopped"] == 0
+
+
+def test_a_busy_outbox_never_holds_the_reader(tmp_path):
+    from sizeup.cloud.outbox import open_outbox
+    ob = open_outbox(str(tmp_path / "outbox.sqlite"), 10 * 1024 * 1024)
+    ob.add("traffic", {"id": "FG1-0"}, b"RIFF....clip")
+    clock = Clock(0.0)
+    ln = lane(clock, want=("fm:FG1", "fm:FG2"),
+              events_wait=lambda: (ob.pending()[0], 0.0)[1])        # (the station's: the outbox's lock and SQLite)
+    ln.clock = time.monotonic
+    ln.admit(meta("FG1-1"))
+    ln.chunk("FG1-1", chunk(0))
+    done = threading.Event()
+    holder = threading.Event()
+
+    def hold():
+        with ob._lock:
+            holder.set()
+            time.sleep(1.0)
+
+    def send():
+        ln.send_once(FakeClient())
+        done.set()
+
+    threading.Thread(target=hold).start()
+    holder.wait()
+    threading.Thread(target=send).start()
+    time.sleep(0.1)                                                  # the sender is now waiting on the outbox
+    worst = 0.0
+    for i in range(1, 30):
+        t = time.perf_counter()
+        ln.chunk("FG1-1", chunk(i))
+        ln.admit(meta(f"FG2-{i}", "fm", "FG2"))
+        worst = max(worst, time.perf_counter() - t)
+    assert worst < 0.02 and not done.is_set()
+    assert done.wait(3)
+
+
+def test_a_busy_outbox_never_holds_the_squelch_feed(tmp_path):
+    from sizeup.cloud.outbox import open_outbox
+    ob = open_outbox(str(tmp_path / "outbox.sqlite"), 10 * 1024 * 1024)
+    ln = lane(Clock(0.0), events_wait=lambda: (ob.pending()[0], 0.0)[1])
+    ln.clock = time.monotonic
+    rig = Rig()
+    rig.audio.sink, rig.audio.wanted = ln, ln.want.wants
+    holder = threading.Event()
+
+    def hold():
+        with ob._lock:
+            holder.set()
+            time.sleep(1.0)
+
+    threading.Thread(target=hold).start()
+    holder.wait()
+    stop = threading.Event()
+
+    def sender():
+        while not stop.is_set():
+            ln.send_once(FakeClient())
+            time.sleep(0.01)
+
+    th = threading.Thread(target=sender)
+    th.start()
+    worst = 0.0
+    try:
+        for f in frames(TX):
+            rig.clock.t += DT
+            t = time.perf_counter()
+            rig.sq.feed(f)
+            worst = max(worst, time.perf_counter() - t)
+    finally:
+        stop.set()
+        th.join()
+    assert ln.counts["posts"] + ln.counts["yielded"] >= 0 and worst < 0.05, worst
+
+
+def test_a_slow_sink_on_one_channel_never_stalls_another():
+    class Slow(Sink):
+        def chunk(self, sid, doc):
+            if sid.startswith("FG1-"):
+                time.sleep(0.4)
+            return super().chunk(sid, doc)
+
+    a, b = Rig("FG1"), Rig("FG2")
+    b.audio = a.audio
+    b.tap.audio = a.audio
+    a.audio.sink = b.sink = a.sink = Slow(a.clock)
+    a.audio.wanted = lambda key: True
+    th = threading.Thread(target=lambda: a.feed(TX))
+    th.start()
+    time.sleep(0.3)                                                  # A is inside its slow chunk
+    worst = 0.0
+    for f in frames(TX):
+        b.clock.t += DT
+        t = time.perf_counter()
+        b.sq.feed(f)
+        worst = max(worst, time.perf_counter() - t)
+        if not th.is_alive():
+            break
+    th.join()
+    assert worst < 0.02 and any(m["channel"] == "FG2" for m in a.sink.admits)
+
+
+def test_the_live_audio_docs_say_what_is_true():
+    assert "waits for no outbox and no network" in liveaudio.__doc__ and "lock of its own" in liveaudio.__doc__
+
+
+def test_the_station_health_shows_the_stt_lag(tmp_path):
+    from tests.test_stt_input import HubRun, call, hub_cfg
+    hub = HubRun(hub_cfg(tmp_path))
+    try:
+        def lag(v):
+            status = {"id": "t", "name": "Test", "radios": [], "outbox": {"pending": 0, "oldest": None, "dropped_audio": 0},
+                      "stt_input": {"lag_s": v}}
+            assert call(hub.url + "/api/station/state", "POST", {"at": time.time(), "status": status})[0] == 200
+            return hub.app.hub.health_.model()["outbox"]["stt_lag_s"]
+        assert lag(12.34) == 12.3 and lag(None) is None and lag("x") is None and lag(-1) is None
+    finally:
+        hub.close()
+
+
+def test_the_health_page_shows_the_lag_only_from_ten_seconds():
+    js = open("sizeup/web/static/health.js").read()
+    assert "ob.stt_lag_s >= 10" in js and "ob.stt_lag_s > 60" in js
+
+
+def test_the_want_is_bounded_as_the_schema_says():
+    w = LiveWant(clock=Clock(0.0))
+    assert w.update({"rev": 5, "lease_s": 8, "channels": ["fm:FG1"]})
+    for bad in (2 ** 70, -1, 2 ** 53, True, 1.5):
+        assert not w.update({"rev": bad, "lease_s": 8, "channels": ["fm:NEW"]})
+        assert w.rev == 5 and not w.wants("fm:NEW")
+    assert w.update({"rev": 2 ** 53 - 1, "lease_s": 8, "channels": ["fm:A"]}) and w.rev == 2 ** 53 - 1
+    w = LiveWant(clock=Clock(0.0))
+    big = [f"fm:C{i}" for i in range(100000)]
+    assert w.update({"rev": 1, "lease_s": 8, "channels": big})
+    assert len(w.state()["channels"]) == livelane.MAX_CHANNELS and w.wants("fm:C0") and not w.wants("fm:C256")
+
+
+def _airband(env):
+    from sizeup.radio.am import CarrierSquelch
+    clock = Clock()
+    audio = LiveAudio(lambda _l: "airband", lambda _l: True, clock=clock)
+    sink = Sink(clock)
+    audio.sink, audio.wanted = sink, lambda key: True
+    tap = LiveTap(lambda _l: "airband", None, None, clock=clock)
+    tap.audio = audio
+    sq = TapSquelch(CarrierSquelch(clock=clock), tap, Channel(118.575, "HPN Tower"))
+    for f in frames(env):
+        clock.t += DT
+        sq.feed(f)
+    return sink
+
+
+def test_an_airband_noise_opening_takes_no_stream_slot_but_a_real_one_does():
+    class AmSq:                                  # (the AM squelch: no `keyed`)
+        def __init__(self):
+            self.open, self._start, self._frames, self.holding = False, 0.0, [], False
+
+    def run(open_s):
+        clock = Clock()
+        audio = LiveAudio(lambda _l: "airband", lambda _l: True, clock=clock)
+        sink = Sink(clock)
+        audio.sink, audio.wanted = sink, lambda key: True
+        sq, f = AmSq(), voice(0.05)[:FRAME]
+        for i in range(int(open_s / DT)):
+            if not sq.open:
+                sq.open, sq._start = True, 5000.0
+            sq._frames.append(f)
+            audio.frame("HPN Tower", f, sq)
+        sq.open, sq._frames = False, []
+        audio.frame("HPN Tower", f, sq)
+        return sink
+
+    assert run(0.4).admits == []                                     # under AIRBAND_MIN_S: no slot taken, no chunk
+    sink = run(1.5)
+    [m] = sink.admits
+    first = sink.chunks[m["sid"]][0][1]
+    assert first["seq"] == 0 and abs(first["t0"] - (m["start"] - liveaudio.PRE_FRAMES * 0)) < 0.3   # the front is kept
+    talk = 0.4 * (1 + 0.5 * voice(2.0)) + 0.005 * rng.standard_normal(RATE * 2)
+    quiet = 0.05 + 0.005 * rng.standard_normal(RATE * 3)
+    assert len(_airband(np.concatenate([quiet, talk, quiet])).admits) == 1   # the real squelch still streams a call

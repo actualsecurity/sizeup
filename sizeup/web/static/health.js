@@ -258,6 +258,8 @@ const StationHealth = (() => {
       ["STT inputs dropped", (ob.dropped_stt || 0) + (ob.dropped_stt ? ` (${Object.entries(ob.dropped_stt_why || {}).map(([k, v]) => `${k.replace("_", " ")} ${v}`).join(" · ")})` : "")
         + (ob.dropped_stt_pre ? ` · ${ob.dropped_stt_pre} pre-alert` : "") + (ob.dropped_stt_fire ? ` · ${ob.dropped_stt_fire} fire` : ""),
         ob.dropped_stt_pre || ob.dropped_stt_fire ? "hl-warn" : ""],
+      // (#986) the oldest STT input waiting to go up: shown from 10 s, a warning past 60 s
+      ...(ob.stt_lag_s >= 10 ? [["STT lag", `${Math.round(ob.stt_lag_s)} s`, ob.stt_lag_s > 60 ? "hl-warn" : ""]] : []),
       // (#677) where the station's STT inputs are made, and the encoder service's state (a wedged one is seen here)
       ...(ob.stt_worker ? [["STT encoder", [ob.stt_worker.where.split(" (")[0], ob.stt_worker.state,
         ob.stt_worker.held ? "held" : ""].filter((x, i, a) => x && a.indexOf(x) === i).join(" · "),

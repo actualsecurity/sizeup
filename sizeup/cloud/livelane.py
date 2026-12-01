@@ -46,6 +46,9 @@ SLOW_POST_S = 1.0               # a POST this slow pauses new streams
 EVENT_YIELD_S = 1.0             # an event waiting this long in the outbox: live holds
 MAX_STREAMS = 4
 STREAM_CHUNKS = 8               # 2 s per stream
+REV_MAX = 2 ** 53 - 1           # the schema's bound on a rev
+MAX_CHANNELS = 256              # the schema's bound on a want's channels (the rest are ignored)
+MAX_STOP = 64                   # the schema's bound on an answer's stop list
 LEASE_MAX_S = 60.0              # a lease the hub sends longer than this is taken as this
 STT_MIN_EVERY_S = 1.0           # the STT lane's floor under a live backlog
 TIERS = {"paging": 3, "fm": 2, "airband": 1}
@@ -71,9 +74,10 @@ class LiveWant:
         if not isinstance(doc, dict):
             return False
         rev, lease, chans = doc.get("rev"), doc.get("lease_s"), doc.get("channels")
-        if not _is_int(rev) or not isinstance(lease, (int, float)) or isinstance(lease, bool) or lease < 0 \
+        if not _is_int(rev) or not 0 <= rev <= REV_MAX or not isinstance(lease, (int, float)) or isinstance(lease, bool) or lease < 0 \
                 or not isinstance(chans, list) or not all(isinstance(c, str) for c in chans):
             return False
+        chans = chans[:MAX_CHANNELS]
         with self._lock:
             if self.rev is not None and rev < self.rev:
                 self.ignored += 1
@@ -136,7 +140,7 @@ class LiveLane:
         self._slow = False
         self.off = False                # the hub answered 404: no route (until the caps change)
         self.counts = {"sent": 0, "late": 0, "failed": 0, "overflow": 0, "yielded": 0, "refused_cap": 0,
-                       "refused_paused": 0, "cut": 0, "posts": 0, "post_errors": 0, "bytes": 0}
+                       "refused_paused": 0, "cut": 0, "stopped": 0, "posts": 0, "post_errors": 0, "bytes": 0}
         self.last_post_s: float | None = None
 
     # -- the capture side (reader threads) -----------------------------------------------------------------------------
@@ -218,8 +222,11 @@ class LiveLane:
             stop.wait(max(0.0, POST_EVERY_S - (time.monotonic() - t)))
 
     def _body(self, now: float) -> tuple[dict | None, list]:
-        """What goes in the next POST (and the streams it carries the end of). Late chunks are dropped here."""
-        streams, ends = [], []
+        """What goes in the next POST (and the streams it carries the end of). Late chunks are dropped here. The outbox
+        is looked at before the lock is taken, and the base64 is made after it is let go: the capture's chunk() and
+        admit() (the reader threads) wait for nothing slower than a few dict operations."""
+        waited = self.events_wait()                 # (the outbox's lock and SQLite: never under the lane's lock)
+        take: list = []
         with self._lock:
             for sid, s in list(self._streams.items()):
                 while s.q and now - s.q[0][0] > CHUNK_MAX_AGE_S:
@@ -227,23 +234,40 @@ class LiveLane:
                     self.counts["late"] += 1
                 if s.end is not None and now - s.end_at > END_KEEP_S:
                     del self._streams[sid]
-                    continue
-            if self.events_wait() > EVENT_YIELD_S:
+            if waited > EVENT_YIELD_S:
                 self.counts["yielded"] += 1
                 return None, []
             for sid, s in self._streams.items():
-                chunks = [dict(d, data=base64.b64encode(d["data"]).decode()) for _at, d in s.q]
+                docs = [d for _at, d in s.q]
                 s.q.clear()
-                if not chunks and s.end is None:
+                if not docs and s.end is None:
                     continue
-                doc = dict(s.meta, chunks=chunks)
-                if s.end is not None:
-                    doc["end"] = s.end
-                    ends.append(sid)
-                streams.append(doc)
+                take.append((sid, dict(s.meta), docs, dict(s.end) if s.end is not None else None))
+        streams, ends = [], []
+        for sid, meta, docs, end in take:
+            doc = dict(meta, chunks=[dict(d, data=base64.b64encode(d["data"]).decode()) for d in docs])
+            if end is not None:
+                doc["end"] = end
+                ends.append(sid)
+            streams.append(doc)
         if not streams:
             return None, []
         return {"v": 1, "station": self.station(), "streams": streams}, ends
+
+    def stop(self, sids) -> int:
+        """The hub's `stop` list (its answer to a live POST): each stream listed is cut. Nothing more is taken for it
+        (chunk() says False), its queued chunks go, and it ends "dropped" (sent once). An unknown sid: nothing."""
+        n = 0
+        with self._lock:
+            for sid in list(sids)[:MAX_STOP]:
+                s = self._streams.get(sid) if isinstance(sid, str) else None
+                if s is None or s.end is not None:
+                    continue
+                s.cut, s.end, s.end_at = True, {"outcome": "dropped", "clips": []}, self.clock()
+                s.q.clear()
+                n += 1
+            self.counts["stopped"] += n
+        return n
 
     def send_once(self, client, now: float | None = None) -> bool:
         now = self.clock() if now is None else now
@@ -283,6 +307,8 @@ class LiveLane:
                 s = self._streams.get(sid)
                 if s is not None and s.end is not None:
                     del self._streams[sid]
+        if isinstance(r, dict) and isinstance(r.get("stop"), list):
+            self.stop(r["stop"])
         if isinstance(r, dict) and self.on_answer is not None:
             self.on_answer(r)
         return True

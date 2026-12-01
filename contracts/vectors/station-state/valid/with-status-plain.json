@@ -133,6 +133,7 @@
       "yielded": 0,
       "refused_cap": 0,
       "refused_paused": 0,
+      "stopped": 0,
       "cut": 0,
       "posts": 0,
       "post_errors": 0,

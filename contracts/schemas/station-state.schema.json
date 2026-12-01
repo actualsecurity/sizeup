@@ -840,6 +840,7 @@
             "yielded": {"type": "integer", "minimum": 0, "description": "POSTs held back while an event waited in the outbox."},
             "refused_cap": {"type": "integer", "minimum": 0, "description": "Streams refused for the concurrent cap."},
             "refused_paused": {"type": "integer", "minimum": 0, "description": "Streams refused while the uplink was slow."},
+            "stopped": {"type": "integer", "minimum": 0, "description": "Streams the hub cut with `stop` in its answer."},
             "cut": {"type": "integer", "minimum": 0, "description": "Streams cut for a higher tier's."},
             "posts": {"type": "integer", "minimum": 0, "description": "Live POSTs the hub answered."},
             "post_errors": {"type": "integer", "minimum": 0, "description": "Live POSTs that failed."},
