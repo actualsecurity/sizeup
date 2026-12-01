@@ -647,7 +647,11 @@ and SHA-256, the VRAM it holds, its services, and whether the channel's context 
   given way to the planned models, what they leave). A try model never counts in the plan, never takes the LLM's
   room from it, never stops a planned model. It is unloaded, while idle and never with a clip on it, when no longer
   in `try`, unused 10 minutes, or its room is needed: a planned model to start, or the LLM coming back (llama-server
-  waits until it is out). Meanwhile it takes no new clip and its challenger clip ends at once. `stt_state` says
+  waits until it is out). Meanwhile it takes no new clip and its challenger clip ends at once. When the hub comes
+  to want a try model, its server runs on as the live one if no clip is on it. If a challenger is running on it,
+  the server is never made live in place: it stays a try server with no new clip, and is stopped when that
+  challenger ends (at once if a preempt cuts the challenger, or if the live server needs its room). Then a fresh
+  live server starts. `stt_state` says
   `try: loading`, `try: ready`, `try: no room`, `try: unloaded (idle)`, `try: unloaded (preempted)`; `stt_try` (and
   `stt_loaded`, for a try model of its own) lists it only while it answers.
 - **A clip:** the hub names the model it wants for each clip. The worker decodes it there if that model answers, else
