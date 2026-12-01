@@ -1107,3 +1107,35 @@ def test_a_skipped_check_resumes_the_follower_and_never_counts_as_unverifiable(t
     assert doc["checks"]["cad"]["skipped"] is True and not doc.get("errors")
     assert not [m for m in ntfy.got if "not verifiable" in m["title"]]
     assert set(w.followers) == set(rw.DBS) and FakeFollower.started.count("cad.sqlite") >= 2   # paused, then resumed
+
+
+def test_skips_go_neutral_then_push_after_six_hours_and_never_rewrite_a_corrupt_verdict(tmp_path, ntfy):
+    s3, clock = FakeS3(), Clock()
+    w, sup = leader(tmp_path, s3, ntfy, {db: make_db(tmp_path / f"{db}.sqlite", 50) for db in rw.DBS}, clock)
+
+    def res(at, **kw):
+        return {"at": at, "ok": None, "result": "skipped: too slow (over 90 s)", "mode": "quick_check", "by": "leader",
+                "task": "t", "txid": None, "secs": 90.0, "skipped": True, **kw}
+    w.record({"cad": res(1000.0)})
+    doc = s3.doc(KEY)
+    assert doc["checks"]["cad"]["skipped"] and "cad" not in doc.get("failing", {}) and not ntfy.got
+    w.record({"cad": res(1000.0 + rw.SKIP_ALERT_S + 1)})                 # a file always too slow: surfaced
+    doc = s3.doc(KEY)
+    assert "cad" in doc["failing"] and [m["title"] for m in ntfy.got] == ["Replica not verifiable: cad.sqlite"]
+    w.record({"hub": {**res(5000.0), "ok": False, "skipped": False, "result": "corrupt page"}})
+    w.record({"hub": res(5100.0)})                                         # a skip never rewrites a corrupt verdict
+    c = s3.doc(KEY)["checks"]["hub"]
+    assert c["ok"] is False and c["result"] == "corrupt page"
+    w.record({"cad": {**res(9000.0), "skipped": False, "ok": True, "result": "ok"}})
+    assert "cad" not in s3.doc(KEY)["failing"] and "cad" not in s3.doc(KEY)["skips"]
+
+
+def test_a_skipped_full_check_is_not_marked_done(tmp_path, ntfy):
+    s3, clock = FakeS3(), Clock()
+    w, sup = leader(tmp_path, s3, ntfy, {db: make_db(tmp_path / f"{db}.sqlite", 50) for db in rw.DBS}, clock)
+    w.last_full["cad"] = w.wall() - rw.FULL_S - 1
+    assert w._full("cad") and w._full("cad")                   # asking changes nothing: only a finished one does
+    w._result("cad", {"ok": None, "skipped": True, "result": "skipped"}, True, "leader", None, 1.0, "")
+    assert w._full("cad")
+    w._result("cad", {"ok": True, "result": "ok"}, True, "leader", None, 1.0, "")
+    assert not w._full("cad")

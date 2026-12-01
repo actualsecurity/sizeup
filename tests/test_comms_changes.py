@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -365,4 +366,33 @@ def test_a_lock_held_for_longer_than_the_defer_window_turns_the_change_log_off(t
     monkeypatch.setattr(comms_mod, "CHANGES_DEFER_S", -1.0)         # held "longer than the window"
     c.comms.retext("fg-1", "two", "done")
     assert c.comms.changes_broken and not c.comms._deferred and len(c.said) == 1
+    holder.close()
+
+
+def test_deferred_entries_are_written_by_the_timer_once_and_readers_see_them(tmp_path, monkeypatch):
+    from sizeup.cad import comms as comms_mod
+    monkeypatch.setattr(comms_mod, "CHANGES_DEFER_EVERY_S", 0.05)
+    c = make(tmp_path)
+    holder = sqlite3.connect(c.store.path, isolation_level=None, timeout=0, check_same_thread=False)
+    flush = c.store.after_commit
+
+    def locked_flush():
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            flush()
+        finally:
+            holder.execute("ROLLBACK")
+    c.store.after_commit = locked_flush
+    c.comms.retext("fg-1", "kept for later", "done")
+    assert c.comms._deferred
+    before, n = c.comms.ours_rev, len(c.comms._deferred)
+    c.store.after_commit = flush
+    deadline = time.monotonic() + 5
+    while c.comms._deferred and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not c.comms._deferred and c.comms.ours_rev > before
+    rows = c.store.db.execute("SELECT COUNT(*) FROM radio_changes WHERE traffic_id = 'fg-1'").fetchone()[0]
+    c.comms.touch_reset()
+    c.comms.flush_changes()                                  # a later flush never writes them again
+    assert c.store.db.execute("SELECT COUNT(*) FROM radio_changes WHERE traffic_id = 'fg-1'").fetchone()[0] == rows
     holder.close()

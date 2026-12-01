@@ -35,6 +35,7 @@ schema versions, and doing it twice changes nothing).
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 import re
 import sqlite3
 import threading
@@ -70,6 +71,7 @@ CELL = "'c:' || CAST({r}.lat * " + str(CELL_PER_DEG) + " AS INTEGER) || ',' || C
 HITS_TTL_S = 30.0          # a search's free-text hits, reused this long (paging through them)
 PACE_S = 0.5               # the background backfill: at least this between batches,
 CPU_REST = 2.0             # ... and twice the batch's own CPU time (<= ~33% of a core)
+WRITE_BUSY_MS = 200       # a background write waits this long for the file inside the store's lock: the backoff is outside it
 RETRY_WAITS_S = (0.2, 0.5, 1.0, 2.0, 4.0)   # the thread's write meeting a locked file: waits before each retry
 LOCK_WAIT_S = 0.25         # a GET's own catch-up waits at most this for the store
 
@@ -271,6 +273,17 @@ class AddressHistory:
     def _is_locked(e: BaseException) -> bool:
         return isinstance(e, sqlite3.OperationalError) and any(w in str(e).lower() for w in ("locked", "busy"))
 
+    @contextmanager
+    def _quick(self, db):
+        """The connection's busy timeout held to WRITE_BUSY_MS while the store's lock is held (the lock blocks every
+        request's read: SQLite's own 5 s wait must never run under it), then put back. Under store.lock."""
+        was = db.execute("PRAGMA busy_timeout").fetchone()[0]
+        db.execute(f"PRAGMA busy_timeout = {WRITE_BUSY_MS}")
+        try:
+            yield
+        finally:
+            db.execute(f"PRAGMA busy_timeout = {int(was)}")
+
     def _retry(self, write):
         waits = self.retry_waits if getattr(self._local, "patient", False) else ()
         for wait in (*waits, None):
@@ -285,39 +298,40 @@ class AddressHistory:
     def _write_keys(self, keyed, ids, marks) -> None:
         with self.store.lock:
             db = self.store.db
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                for k, r in keyed:
-                    now = db.execute("SELECT address, place_address, geo_label, lat, lon FROM incidents WHERE id = ?",
-                                     (r["id"],)).fetchone()
-                    if now is None or tuple(now) != (r["address"], r["place_address"], r["geo_label"], r["lat"], r["lon"]):
-                        continue                         # moved meanwhile: queued again by its trigger
-                    db.execute(f"UPDATE incidents SET {', '.join(f'{c} = ?' for c in ADDR_COLUMNS)} WHERE id = ?",
-                               (*[k[c] for c in ADDR_COLUMNS], r["id"]))
-                    db.execute("DELETE FROM addr_queue WHERE id = ?", (r["id"],))
-                db.execute(f"DELETE FROM addr_queue WHERE id IN ({marks}) AND id NOT IN (SELECT id FROM incidents)", ids)
-                db.execute("COMMIT")
-            except Exception:
-                db.execute("ROLLBACK")
-                raise
+            with self._quick(db):
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    for k, r in keyed:
+                        now = db.execute("SELECT address, place_address, geo_label, lat, lon FROM incidents WHERE id = ?",
+                                         (r["id"],)).fetchone()
+                        if now is None or tuple(now) != (r["address"], r["place_address"], r["geo_label"], r["lat"], r["lon"]):
+                            continue                         # moved meanwhile: queued again by its trigger
+                        db.execute(f"UPDATE incidents SET {', '.join(f'{c} = ?' for c in ADDR_COLUMNS)} WHERE id = ?",
+                                   (*[k[c] for c in ADDR_COLUMNS], r["id"]))
+                        db.execute("DELETE FROM addr_queue WHERE id = ?", (r["id"],))
+                    db.execute(f"DELETE FROM addr_queue WHERE id IN ({marks}) AND id NOT IN (SELECT id FROM incidents)", ids)
+                    db.execute("COMMIT")
+                except Exception:
+                    db.execute("ROLLBACK")
+                    raise
 
     def _write_index(self, docs, gone) -> None:
         with self.store.lock:
             db = self.store.db
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                for rid, text in docs:
-                    db.execute("DELETE FROM fts_radio WHERE rowid = ?", (rid,))
-                    if text:
-                        db.execute("INSERT INTO fts_radio (rowid, text) VALUES (?, ?)", (rid, text))
-                    db.execute("DELETE FROM fts_radio_queue WHERE rid = ?", (rid,))
-                for rid in gone:
-                    db.execute("DELETE FROM fts_radio_queue WHERE rid = ?", (rid,))
-                db.execute("COMMIT")
-            except Exception:
-                db.execute("ROLLBACK")
-                raise
-
+            with self._quick(db):
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    for rid, text in docs:
+                        db.execute("DELETE FROM fts_radio WHERE rowid = ?", (rid,))
+                        if text:
+                            db.execute("INSERT INTO fts_radio (rowid, text) VALUES (?, ?)", (rid, text))
+                        db.execute("DELETE FROM fts_radio_queue WHERE rid = ?", (rid,))
+                    for rid in gone:
+                        db.execute("DELETE FROM fts_radio_queue WHERE rid = ?", (rid,))
+                    db.execute("COMMIT")
+                except Exception:
+                    db.execute("ROLLBACK")
+                    raise
     def key_open(self) -> int:
         """The open incidents waiting for a key (Cad.state, before each push): a new address shows its notes at once."""
         try:

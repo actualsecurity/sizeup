@@ -499,8 +499,8 @@ const StationHealth = (() => {
     }
     const rp = d.replicas;
     if (rp) {             // the replicas as the supervisor last verified them (sizeup/replicawatch.py)
-      const rcls = (s) => (s === "ok" ? "hl-ok" : s === "stale" || s === "none" ? "dim" : "hl-bad");
-      const word = { ok: "ok", corrupt: "corrupt", error: "not verifiable", stale: "stale", none: "not checked", suspect: "unverified" };
+      const rcls = (s) => (s === "ok" ? "hl-ok" : s === "stale" || s === "none" || s === "skipped" ? "dim" : "hl-bad");
+      const word = { ok: "ok", corrupt: "corrupt", error: "not verifiable", stale: "stale", skipped: "skipped (busy)", none: "not checked", suspect: "unverified" };
       const hd = el("h3", "hl-sub", "Replicas");
       hd.title = "Litestream's S3 copies, read-only: the standby checks a copy of what it follows; else the leader restores "
         + "one from S3 and checks it. quick_check, integrity_check (full) now and then. A failing check copy is checked "

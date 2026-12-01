@@ -107,6 +107,7 @@ PUSH_EVERY_S = 1800.0       # at most one push per kind this often
 REFRESH_S = 60.0            # the leader mirrors the S3 object to the app this often
 CHECK_TIMEOUT_S = 420.0     # one check (a child process): the hard backstop behind the check's own time box
 QUICK_BUDGET_S = 90.0       # a quick_check's own time box (progress handler): over it, "skipped: too slow", follower resumed
+SKIP_ALERT_S = 6 * 3600.0   # a file whose checks keep being skipped this long (no verdict since): pushed as "not verifiable"
 FULL_BUDGET_S = 300.0       # ... an integrity_check's (once a day)
 CONFIRM_TIMEOUT_S = 900.0   # a fresh restore that confirms a failing copy (a child process)
 SNAPSHOT_TRIES = 5          # copies of a followed file before giving up for this round (it kept moving)
@@ -525,10 +526,7 @@ class ReplicaWatch:
     def _full(self, db: str) -> bool:
         now = self.wall()
         last = self.last_full.setdefault(db, now)          # never the first round: a quick one first
-        if now - last >= self.full_s:
-            self.last_full[db] = now
-            return True
-        return False
+        return now - last >= self.full_s
 
     def _checked(self, path: Path, full: bool, cancel: Callable[[], bool]) -> dict:
         try:
@@ -868,6 +866,8 @@ class ReplicaWatch:
         return pending
 
     def _result(self, db: str, res: dict, full: bool, by: str, pos: int | None, secs: float, how: str) -> dict:
+        if full and not res.get("skipped") and not res.get("cancelled"):
+            self.last_full[db] = self.wall()           # (a skipped integrity_check is looked at again next round)
         r = {"at": self.wall(), "ok": res.get("ok"), "result": str(res.get("result") or "")[:400],
              "mode": "integrity_check" if full else "quick_check", "by": by, "task": leaderlock.short(self.holder),
              "txid": f"{pos:016x}" if isinstance(pos, int) else None, "secs": round(secs, 1)}
@@ -908,9 +908,21 @@ class ReplicaWatch:
                 x.clear()
             back.clear()
             for db, r in results.items():
-                if r.get("skipped"):                         # too slow to check this round: no verdict, no fault, no alert
-                    checks[db] = dict(r, errors=int(errors.get(db) or 0))
+                skips = d.setdefault("skips", {})
+                if r.get("skipped"):                         # too slow to check this round: no verdict, no fault ...
+                    since = float((skips.get(db) or {}).get("since") or r["at"])
+                    skips[db] = {"since": since, "n": int((skips.get(db) or {}).get("n") or 0) + 1}
+                    old = checks.get(db)
+                    if isinstance(old, dict) and (old.get("ok") is False or db in failing):
+                        old["last_skip"] = r["at"]           # (a standing failure keeps its verdict and wording)
+                        continue
+                    checks[db] = dict(r, errors=int(errors.get(db) or 0), skipped_since=since)
+                    if r["at"] - since >= SKIP_ALERT_S and db not in failing:   # ... until it has gone on SKIP_ALERT_S
+                        unverif[db] = dict(r, result=f"checks skipped (too slow) since {_hhmm(since)}")
+                        failing[db] = r["at"]
+                        checks[db]["result"] = unverif[db]["result"]
                     continue
+                skips.pop(db, None)
                 if r["ok"] is None:
                     errors[db] = int(errors.get(db) or 0) + 1
                     checks[db] = dict(r, errors=errors[db])

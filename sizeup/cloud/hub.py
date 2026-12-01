@@ -1058,6 +1058,7 @@ class BadEvent(ValueError):
 AUDIO_UPLOAD_S = 5.0        # the audio uploader's round (#414): the clips the ingest couldn't store, then the migration
 AUDIO_UPLOAD_ROWS = (20, 200)   # rows a round: in the day, off-peak
 SWEEP_LEADER_S = 24 * 3600   # the audio orphan sweep: only once this task has held the lease this long (#414)
+WRITERS_STOP_S = 3.0         # HubApp.stop(): the radio log and address history threads get this long, joined
 STOP_LAYERS_S = 5.0          # HubApp.stop(): the threads' stops get this long, then speech-to-text and the final sync
                              # go ahead anyway (#546: the 30 s drain once ran out before the sync)
 
@@ -3947,10 +3948,15 @@ class HubApp(App):
         steps = [("catch-up", self.catchup.stop), ("perf", self.perf.stop)]
         if self.prealert is not None:
             steps.append(("pre-alert", self.prealert.stop))
-        # the writers to cad.sqlite that App.stop() stops too: their threads joined, none left writing at the handover
-        steps += [("sources", self.cad.sources.stop), ("radio log", self.cad.radiolog.stop),
-                  ("address history", self.cad.addrs.stop), ("layers", self.stop_layers)]
+        steps += [("sources", self.cad.sources.stop), ("layers", self.stop_layers)]
         late = _bounded(steps, STOP_LAYERS_S, self.hub.log)
+        # the writers to cad.sqlite that App.stop() stops too, with a budget of their own (they don't eat the layers'):
+        # the radio log's worker and backfills joined (up to WRITERS_STOP_S), the address history's thread joined and its
+        # connections closed, so nothing is left writing at the handover
+        late_w = _bounded([("radio log", lambda: self.cad.radiolog.stop(WRITERS_STOP_S)),
+                           ("address history", self.cad.addrs.stop)], WRITERS_STOP_S + 1.0, self.hub.log)
+        if late_w:
+            self.hub.log(f"hub: stop: {late_w} still stopping: going on without it")
         t.mark("layers")
         if late:                                       # (#546: a slow one never keeps the final sync from happening)
             self.hub.log(f"hub: stop: {late} still stopping after {STOP_LAYERS_S:g} s: going on without it")

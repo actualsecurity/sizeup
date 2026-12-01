@@ -859,3 +859,39 @@ def test_stop_joins_the_thread_and_closes_the_read_connections(tmp_path):
     assert not t.is_alive() and h._thread is None
     with pytest.raises(sqlite3.ProgrammingError):
         rq.execute("SELECT 1")
+
+
+def test_a_locked_file_never_stalls_a_request_read_behind_the_history_writers_retry(tmp_path):
+    """The REAL store busy timeout (5 s) and another process holding the write lock: the background thread's retries
+    wait outside the store's lock, so a concurrent store.q never waits more than a moment."""
+    import threading
+    c = make_cad(tmp_path)
+    assert c.store.db.execute("PRAGMA busy_timeout").fetchone()[0] >= 5000
+    h = c.addrs
+    h.retry_waits = (0.3, 0.3, 0.3)
+    ids = [c.store.create_incident(type="ALARM", subtype="COMM", address="1 Example Ave")]
+    c.store.db.execute("INSERT OR IGNORE INTO addr_queue (id) VALUES (?)", (ids[0],))
+    holder = sqlite3.connect(c.store.path, isolation_level=None, timeout=0, check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")
+    res = {}
+
+    def writer():
+        h._local.patient = True
+        try:
+            h._key_rows(ids)
+        except sqlite3.OperationalError as e:
+            res["err"] = e
+    th = threading.Thread(target=writer)
+    th.start()
+    worst, t_end = 0.0, time.monotonic() + 1.5
+    while time.monotonic() < t_end and th.is_alive():
+        t0 = time.monotonic()
+        c.store.q("SELECT 1")
+        worst = max(worst, time.monotonic() - t0)
+        time.sleep(0.02)
+    th.join(10)
+    holder.execute("ROLLBACK")
+    holder.close()
+    assert worst < 0.5, f"a request read waited {worst:.2f} s behind the writer"
+    assert "err" in res                                        # (given up after its waits; the call stays queued)
+    assert c.store.q("SELECT id FROM addr_queue WHERE id = ?", (ids[0],))
