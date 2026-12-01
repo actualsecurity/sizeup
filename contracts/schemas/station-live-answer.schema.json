@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/actualsecurity/sizeup/main/contracts/schemas/station-live-answer.schema.json",
   "title": "Station live audio answer",
-  "description": "As the station reads it (sizeup/cloud/livelane.py LiveWant, StationLink._take_want; #986, docs/cloud.md \"Live audio from the key-up\"): the hub's 200 answer to POST /api/station/live, and the `live_want` object the hub puts in every answer to a station that has the `live_audio` cap (the state post, the events post, the live post). The station reads `live_want` only; a 404 turns its lane off until the hub's caps change, and any other failure loses that post's chunks (never sent again).",
+  "description": "As the station reads it (sizeup/cloud/livelane.py LiveWant, StationLink._take_want; #986, docs/cloud.md \"Live audio from the key-up\"): the hub's 200 answer to POST /api/station/live, and the `live_want` object the hub puts in every answer to a station that has the `live_audio` cap (the state post, the events post, the live post). The station reads `live_want` and `stop` only; a 404 turns its lane off until the hub's caps change, and any other failure loses that post's chunks (never sent again).",
   "x-status": "as-built",
   "x-version": 1,
   "type": "object",
@@ -10,7 +10,8 @@
   "additionalProperties": true,
   "properties": {
     "ok": {"const": true, "description": "Always true. The station does not read it."},
-    "live_want": {"$ref": "#/$defs/live_want", "description": "What the hub wants streamed now."}
+    "live_want": {"$ref": "#/$defs/live_want", "description": "What the hub wants streamed now."},
+    "stop": {"type": "array", "maxItems": 64, "uniqueItems": true, "description": "Optional, in the answer to POST /api/station/live: streams the hub will not take (refused, over a cap, unknown). The station cuts each at once: no more chunks are encoded or sent for it, its queued chunks are dropped, and it ends `dropped` (sent once, never again). A hub without it: nothing changes. The sid as in station-live.", "items": {"type": "string", "minLength": 1, "maxLength": 80, "description": "A stream's sid."}}
   },
   "$defs": {
     "live_want": {

@@ -4584,7 +4584,8 @@ supervisor ([Deploys](#deploys-the-hotcold-handoff)) the app runs only after a t
 
 Best effort, beside the clip, never instead of it (`sizeup/cloud/liveaudio.py`; the station's lane is the radio side).
 
-- **Demand first.** The console's Listen player, while on and armed with WebAudio, posts `POST /api/live/want {id,
+- **Demand first.** The console's Listen player, while on and armed with WebAudio (not paused, nor held for a clip
+  played by hand or a sign-in: then `[]` at once, and clips until the next transmission after it plays again), posts `POST /api/live/want {id,
   sources}` every 2 s (at once on a change, `[]` when Listen goes off or the tab closes): the sources its person's
   Listening holds at Priority or Normal. A listener counts for 6 s after its last heartbeat. The union, as the
   station's channel keys (`fm:<label>`, `airband:<label>`, `p25:<system>:<tg>`; Record off never in it), goes to the

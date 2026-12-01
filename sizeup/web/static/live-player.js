@@ -718,6 +718,7 @@ window.LivePlayer = (() => {
     if (!window.SessionWatch) { ended(el); return; }
     if (el === a) { st.cur = null; st.q.playing = null; } else st.over = null;
     st.held = true;
+    wantTick(true);                                // held: no live demand (the admin, #986 option b)
     paint();
     SessionWatch.check()
       .then((s) => {
@@ -726,7 +727,7 @@ window.LivePlayer = (() => {
         return SessionWatch.whenIn();
       })
       .catch(() => null)
-      .then(() => { st.held = false; levels(); if (el === b) overDone(); else resume(); });
+      .then(() => { st.held = false; wantTick(true); levels(); if (el === b) overDone(); else resume(); });
   }
   a.addEventListener("error", () => failed(a));
   b.addEventListener("error", () => failed(b));
@@ -747,6 +748,7 @@ window.LivePlayer = (() => {
   function manualHold(on) {
     if (on === st.manual) return;
     st.manual = on;
+    wantTick(true);
     if (on) {                                     // both paused where they are
       if (st.cur) a.pause();
       if (st.over) b.pause();
@@ -803,7 +805,8 @@ window.LivePlayer = (() => {
       here.add(s.sid);
       let L = st.live.get(s.sid);
       if (!L) {
-        if (s.ended || +s.start < st.since - NEW_SLACK_S || !liveOk()) continue;   // its clip, as before
+        // its clip, as before; paused or held here: clips until the next transmission after it goes on again
+        if (s.ended || +s.start < st.since - NEW_SLACK_S || !liveOk() || st.paused || st.held || st.manual) continue;
         L = { sid: s.sid, row: C.liveRow(s), started: false, played: 0, at: t0 };
         st.live.set(s.sid, L);
         const lvl = levelOf(L.row);
@@ -859,7 +862,8 @@ window.LivePlayer = (() => {
   // The heartbeat: what this tab hears now (Priority or Normal), while Listen is on and live audio can play here; at once
   // on a change, else every WANT_EVERY_MS; [] once when it stops. The hub asks the station for the union
   function wantTick(force) {
-    const on = st.on && st.armed && liveOk();
+    // paused, held for a clip played by hand, or signed out: no live demand (the admin, #986 option b)
+    const on = st.on && st.armed && liveOk() && !st.paused && !st.held && !st.manual;
     const keys = on ? C.wanted(st.sources || [], choices(), ruleViews(), ourView()) : [];
     const sig = keys.join("\n");
     if (!keys.length && !st.wantSent) { st.wantSig = sig; return; }
@@ -1001,6 +1005,7 @@ window.LivePlayer = (() => {
     if (!st.on) return setOn(true);
     if (!st.armed) return arm();
     st.paused = !st.paused;
+    wantTick(true);
     if (!st.paused) return resume();
     if (st.cur) a.pause();
     if (st.over) b.pause();

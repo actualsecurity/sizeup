@@ -263,3 +263,18 @@ def test_the_handover_follows_end_clips_not_the_sid(browser, site):  # noqa: F81
     assert not any(clip in u for u in fetched), fetched
     assert pg.evaluate("() => LivePlayer.debug.waits") == 0
     assert not pg.errors, pg.errors
+
+
+def test_a_paused_player_wants_nothing_live_and_wants_it_again_on_resume(browser, site):  # noqa: F811
+    """The admin's option (b) on #986: Listen on and armed but paused (or held) sends no live demand: [] at once, so the
+    channel leaves live_want; Play again: the demand comes back (live from the next transmission, clips until then)."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    pg.click("#lp-pp")                                            # pause
+    wait(pg, "() => LivePlayer.debug.wanted.length === 0")
+    assert until(lambda: site.wanted() == [], timeout=3), site.wanted()
+    pg.click("#lp-pp")                                            # play
+    wait(pg, "() => LivePlayer.debug.wanted.includes('fm:FG1')")
+    assert until(lambda: "fm:FG1" in site.wanted(), timeout=3), site.wanted()
+    assert not pg.errors, pg.errors

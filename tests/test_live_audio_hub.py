@@ -521,3 +521,35 @@ def test_the_refused_set_and_the_held_streams_stay_bounded(monkeypatch):
     assert len(r.refused) == liveaudio.MAX_REFUSED
     got = r.ingest({"v": 1, "station": "", "streams": [body(sid=f"FG1-x{k}", seqs=[0])["streams"][0] for k in range(80)]})
     assert len(got["stop"]) <= liveaudio.MAX_STOP
+
+
+def test_every_live_answer_validates_against_the_stations_contract(monkeypatch):
+    """Whatever happens to a post (taken, refused at its start, refused again, the cap, Record off, a bad sid, many
+    refused at once), the answer with its live_want is contracts/schemas/station-live-answer's, "stop" included: at
+    most 64 sids of at most 80 characters, each once."""
+    from tests import contracts as c
+    monkeypatch.setattr(liveaudio, "MAX_STREAMS", 2)
+    off = set()
+    r = relay(record_ok=lambda k: k not in off)
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "fm:FG2", "fm:South 2", "fm:FG4"], True)
+    long = "F" * 80
+    posts = [body(sid="FG1-1", seqs=[0]), body(sid="FG2-1", label="FG2", seqs=[0]),
+             body(sid="South2-1", label="South 2", seqs=[0], kind="paging"),          # the cap: stop
+             body(sid="South2-1", label="South 2", seqs=[1, 2], kind="paging"),       # again: stop, once
+             body(sid="FG3-1", label="FG3", seqs=[0]),                                # unwanted: stop
+             body(sid=long, label="FG4", seqs=[0]),                                   # 80 characters: a sid
+             body(sid=long + "1", label="FG4", seqs=[0]),                             # 81: refused as bad
+             {"v": 1, "station": "", "streams": [body(sid=f"FG3-{k}", label="FG3", seqs=[0])["streams"][0]
+                                                  for k in range(32)] * 3}]
+    answers = [r.ingest(b) for b in posts]
+    off.add("FG1")
+    answers.append(r.ingest(body(sid="FG1-1", seqs=[1])))                           # Record off mid-way: stop
+    for a in answers:
+        a = {**a, "live_want": r.want.signal()}
+        assert c.errors("station-live-answer", a) == [], (a, c.errors("station-live-answer", a))
+        stop = a.get("stop", [])
+        assert len(stop) == len(set(stop)) <= 64 and all(0 < len(x) <= 80 for x in stop)
+    assert answers[2]["stop"] == ["South2-1"] and answers[3]["stop"] == ["South2-1"]
+    assert answers[5]["took"] == 0 or answers[5]["took"] == 1
+    assert answers[6]["dropped"] == {"bad": 1} and "stop" not in answers[6]
+    assert answers[-1]["stop"] == ["FG1-1"]
