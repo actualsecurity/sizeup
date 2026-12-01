@@ -36,6 +36,7 @@ from sizeup.cad.premise import Premise
 from sizeup.cad.sttfix import SttCorrections
 from sizeup.cad.hydrants import KEY_RE as HYDRANT_KEY
 from sizeup.cad.hydrants import Hydrants
+from sizeup.cad.notif import Notif
 from sizeup.cad.footprints import Footprints
 from sizeup.cad.preplan import Preplan
 from sizeup.cad.preplan_docs import PreplanDocs
@@ -47,6 +48,7 @@ from sizeup.cad.statushints import StatusHints
 from sizeup.cad.sources import PAGING, PAGING_RANK, Sources, proper_case
 from sizeup.cad.radiolog import RadioLog
 from sizeup.cad.opchannel import OpChannels
+from sizeup.cad.outside import OutsideUnits
 from sizeup.cad import scope as scope_mod
 from sizeup.cad.scope import Scope
 from sizeup.cad import radios as radios_mod
@@ -319,6 +321,9 @@ class Cad:
         # both (sizeup/cad/radiolog.py): transmissions naming its units, address or place, or on its fireground channel.
         self.auto = AutoDispatch(self, clock=clock, log=log)
         self.sources.on_possibly = self.auto.possibly
+        # Another department's units on our calls (mutual aid, sizeup/cad/outside.py): from the feed's unit lists and the
+        # radio, assigned beside ours, never board units
+        self.outside = OutsideUnits(self, clock=clock)
         self.radiolog = RadioLog(self)
         # The county talkgroup an incident is worked on when it isn't ours (sizeup/cad/opchannel.py): from dispatch's
         # words, the feed, its units' radios or a person; its traffic goes on the incident, promoted in speech-to-text
@@ -468,6 +473,9 @@ class Cad:
         # Hydrants (#799, sizeup/cad/hydrants.py): the department's overlay on the county's hydrant layer (status, flow,
         # class ...): the gis serves the layer through it (the app sets gis.overlays), each open call gets its nearest
         self.hydrants = Hydrants(self)
+        # A notification's sub-type and the hydrants out of service it names (sizeup/cad/notif.py): the admins' rules
+        # over its comments; a hydrant linked to it keeps it open until back in service
+        self.notif = Notif(self)
         # A call's building (sizeup/cad/footprints.py): the county footprint(s) its address, range or place name is, lit
         # whole on its maps; .gaz the gazetteer's address points (the app sets it)
         self.footprints = Footprints(self)
@@ -507,6 +515,7 @@ class Cad:
             self.premise.decorate(incs)
             self.preplan.decorate(incs)                   # its building's pre-plan points (#456)
             self.hydrants.decorate(incs)                  # its nearest hydrants, the out-of-service ones (#799)
+            self.notif.decorate(incs)                     # a notification's sub-type and its hydrants OOS (notif.py)
             self.footprints.decorate(incs)                # its building's footprint(s), lit on its maps
             try:
                 self.sources.decorate(incs)               # a feed's jurisdiction and run numbers on the incident (#297)
@@ -604,6 +613,7 @@ class Cad:
             self.opchan.heard(tid)
         except Exception as e:  # noqa: BLE001 - the log never stops the transcript
             self.log(f"CAD: radio log: {type(e).__name__}")
+        self.outside.heard(tid)                           # a mutual-aid unit's radio on one of our calls
         try:
             self.auto.on_hints(self.hints.consider(tid))
         finally:
@@ -626,6 +636,7 @@ class Cad:
             self.opchan.heard(tid)
         except Exception as e:  # noqa: BLE001 - the log never stops the transcript
             self.log(f"CAD: radio log: {type(e).__name__}")
+        self.outside.heard(tid)                           # a mutual-aid unit's radio on one of our calls
 
     def _display_incs(self, incs: list[dict]) -> None:
         """A page's transcript in an event's remarks and timeline as shown: vocabulary phrases without AWS's hyphens
@@ -653,6 +664,10 @@ class Cad:
             self.scope.decorate(incs)                     # #370: full department or specific units
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: dispatch scope: {type(e).__name__}")
+        try:
+            self.outside.decorate(incs)                   # another department's units on it (mutual aid)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: outside units: {type(e).__name__}")
         return incs
 
     def source_event(self, d: dict) -> int | None:
@@ -663,6 +678,7 @@ class Cad:
         except Exception as e:  # noqa: BLE001 - the report stands whatever this does
             self.log(f"CAD: dispatch scope: {type(e).__name__}")
         self.auto.on_feed(iid)
+        self.outside.sync(iid)                            # another department's units it lists (mutual aid)
         try:
             self.opchan.scan_feed(iid)                    # the feed names the talkgroup it is worked on (opchannel.py)
         except Exception as e:  # noqa: BLE001
@@ -1098,11 +1114,14 @@ class Cad:
         Sample Market"; "@ Sample Market" when the data has no street address), and the place and its street
         address are kept on their own (place, place_address). place given: the address made from it (place_address,
         else what the address says before the "@", else the address typed). An edit of the address alone keeps the place
-        while the address still ends with "@ <place>" (the street address typed in front of it); else the place goes."""
+        while the address still ends with "@ <place>" (the street address typed in front of it), or is as it was (a
+        feed's "12 Example Ave (Sample Complex), Town"); else the place goes."""
         if "place" not in f and ("address" not in f or not (old or {}).get("place")):
             if old is None:                                 # a new event without one
                 f["place"] = f["place_address"] = ""
             return
+        if "place" not in f and f["address"] == old["address"]:
+            return                                          # the address as it was: its place stays
         place = f["place"] if "place" in f else old["place"]
         addr = f.get("address", old["address"] if old else "") or ""
         tail = f"@ {place}"
@@ -1124,6 +1143,7 @@ class Cad:
         airport.default_location(f)            # an Airport event with no location: the terminal (#87)
         self._auto_geo(f)
         iid = self.store.create_incident(**f, source="manual", status="pending", operator=_text(body, "operator", OPERATOR_MAX))
+        self.notif.scan(iid)                       # a notification typed in by hand: its remarks (notif.py)
         inc = self.store.incident(iid)
         self._prealert_match(inc)
         return inc
@@ -1162,9 +1182,12 @@ class Cad:
         # a person set these (#297): a CAD feed only notes its own type / location / pin from now on
         hand = [g for g, ks in (("type", ("type", "subtype")), ("location", ("address", "cross_street", "place")),
                                 ("pin", ("lat", "lon"))) if any(k in f and before[k] != after[k] for k in ks)]
-        if "pin" in hand and "lat" not in body:
-            hand.remove("pin")                       # re-placed from a typed address, not a pin a person put down
+        if "pin" in hand and ("lat" not in body or _bool(body, "geo_suggested")):
+            hand.remove("pin")                       # re-placed from a typed address, or the location box's one sure
+                                                     # reading saved (cad.js suggest): not a pin a person put down
         self.sources.mark_manual(iid, hand, op)
+        if any(before[k] != after[k] for k in ("type", "subtype", "remarks")):
+            self.notif.scan(iid)                   # made a notification, or its remarks changed (notif.py)
         return after
 
     def feed_use(self, iid: int, body: dict) -> dict:
@@ -1197,12 +1220,15 @@ class Cad:
                 self.sources.mark_manual(iid, ["type"], op)
         out = self.store.accept(iid, op)
         self.auto.accepted(iid)                               # #311: listed units dispatched, nothing replayed
+        self.outside.sync(iid)                                # another department's units its feeds list
         return out
 
     def dismiss(self, iid: int, body: dict) -> dict:
+        self.notif.close_check(iid, body)          # hydrants held OOS by it (an auto-applied rule): confirmed first
         return self.store.dismiss(iid, _text(body, "operator", OPERATOR_MAX), _text(body, "reason", 200))
 
     def close(self, iid: int, body: dict) -> dict:
+        self.notif.close_check(iid, body)          # hydrants still OOS on a notification: the person confirms
         return self.store.close(iid, _text(body, "disposition", 40), _text(body, "operator", OPERATOR_MAX))
 
     def settle_unstaffed(self, now: float | None = None) -> list[int]:
@@ -1225,7 +1251,8 @@ class Cad:
         for d in done:
             until = datetime.fromtimestamp(d["until_at"], TZ).strftime("%m/%d %H:%M")
             self.log(f"CAD: {d['number'] or d['id']}: until {until} passed: "
-                     + ("closed (Expired)" if d["closed"] else f"kept open, {', '.join(d['units'])} on it"))
+                     + ("closed (Expired)" if d["closed"] else f"kept open ({d['held']})" if d.get("held")
+                        else f"kept open, {', '.join(d['units'])} on it"))
         return done
 
     def reopen(self, iid: int, body: dict) -> dict:
@@ -1252,6 +1279,7 @@ class Cad:
             raise CadError(f"units: {bad[0]!r} is not on the boards")
         tags = list(dict.fromkeys(codes[u.strip().upper()] for u in units))
         self.store.note(iid, text, _text(body, "operator", OPERATOR_MAX), units=tags, places=places)
+        self.notif.scan(iid)                       # a notification's rules read the notes too (notif.py)
         return {"ok": True, "units": tags, "places": places}
 
     @staticmethod
@@ -2545,6 +2573,8 @@ class Cad:
         r = self.comms.link(_text(body, "traffic_id", 200, required=True), iid, _text(body, "operator", OPERATOR_MAX))
         if r.get("error"):
             raise CadError(r["error"])
+        if r.get("linked"):
+            self.outside.heard(_text(body, "traffic_id", 200, required=True))   # a mutual-aid unit's radio on it
         return dict(r, incident_id=iid, number=inc["number"])
 
     def keep_traffic(self, iid: int, body: dict) -> dict:

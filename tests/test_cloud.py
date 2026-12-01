@@ -693,3 +693,12 @@ def test_hub_logs_each_request_but_not_the_routine_ones():
         ws.shutdown()
     assert [ln.split()[1:4] for ln in lines] == [["GET", "/static/cad.js", "200"], ["GET", "/static/nope.css", "404"]]
     assert "ip=203.0.113.9" in lines[0] and "no-token" in lines[0] and "ua=probe" in lines[0]
+
+
+def test_stopping_the_hub_joins_the_address_history_thread_and_stops_the_radio_log(tmp_path):
+    app = make_app(hub_cfg(tmp_path)).start()
+    try:
+        assert app.cad.addrs._thread is not None and app.cad.addrs._thread.is_alive()   # (App.start's)
+    finally:
+        app.stop()
+    assert app.cad.addrs._thread is None and app.cad.radiolog._stopped

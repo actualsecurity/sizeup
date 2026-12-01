@@ -79,6 +79,11 @@ POST /api/cad/hydrants                    {lat, lon, number?, fields...}: a hydr
 POST /api/cad/hydrants/<key>              {fields..., lat?, lon? (a move), action?: remove | restore | reset_position}
 POST /api/cad/hydrants/import             {action: preview | apply, csv}: by key; nothing applied with a row in error.
                                           All three: admins (WRITES), in the Settings audit log (section "hydrants")
+POST /api/cad/incident/<id>/notif         {kind}: a Notification's sub-type by hand ("" : the rules' again; sizeup/cad/
+                                          notif.py): dispatchers and admins
+POST /api/cad/incident/<id>/hydrants      {action: apply {items?: [{id, key?}]} | back {ids?} | link {key} | dismiss {id}}:
+                                          the hydrants a notification names, marked out of service / linked / back in
+                                          service (audited as hydrant edits): admins, as every hydrant edit
 GET  /api/cad/streetview                  {provider: "google", key} with a key set ([streetview] google_key: a browser
                                           key restricted by referrer), else {provider: ""}; no-store, never logged
 POST /api/cad/streetview/open             the page asks before it makes a panorama: {ok, used, limit, why?}. Counts one
@@ -222,6 +227,10 @@ POST /api/cad/radios/delete               {system, radio_id, operator?}
 POST /api/cad/radios/range                {system: mrrs, lo, hi, label, notes?, id? (edit), operator?}  another system's
                                           ID block -> a label (never overlapping another; an ID's own label wins)
 POST /api/cad/radios/range/delete         {id, operator?}
+POST /api/cad/outside-units              {id, name?, department?, operator?}  the name and department shown for another
+                                          department's unit on our calls (mutual aid, sizeup/cad/outside.py; '' = as
+                                          worked out); {assignment, remove: true, operator?}: a wrong one taken off
+                                          its call for good; admins
 POST /api/cad/radio-id                    {system: mdc | fleetsync, radio_id, unit? | label? | ignore?, operator?}  who a
                                           new FG1 radio is (#163, the state's radio_ids; sizeup/cad/newids.py): unit
                                           names it (its transmissions go on that unit's events), label just says who,
@@ -317,7 +326,15 @@ GET  /api/cad/stt-workers                 Settings > Station > STT workers (size
                                           switches; never a hash. The hub's only; a signed-in admin only
 POST /api/cad/stt-workers                 {action: add {id, name?} | rename {id, name} | rotate {id} | revoke {id} |
                                           llm {id, on} | update {id, mode: auto|hold|pin, commit?, sha256?} (its
-                                          self-update) | pool {on?, classes?}}: a signed-in admin only. add / rotate answer {token}
+                                          self-update) | pool {on?, classes?} | channel_model {key, model?, context?
+                                          (on|off|default), callsigns?} (a channel's speech model, sizeup/sttmodels.py;
+                                          audited as Radios; a model change goes through HubApp.stt_champion_change
+                                          first: intel told; challenger?, pct?: its challenger, #869) | promote {key,
+                                          confirm?} (its challenger becomes its champion, only on evidence:
+                                          sttscore.promote_ok; without confirm: {confirm: the evidence}; intel told
+                                          first; audited as Radios) | llm_model {model?, priority?} (the workers' local LLM:
+                                          an llm_models id or "" for the default, and yield|keep; audited as System)}:
+                                          a signed-in admin only. add / rotate answer {token}
                                           (no-store), the one time it is shown. In the Settings audit (System) and the
                                           person's activity: the action and id, no token
 GET  /api/cad/metrics?subject=&station=&from=&to=&res=raw|hour|auto&kind=&metric=
@@ -471,6 +488,8 @@ PREMISE = re.compile(r"/api/cad/premise(?:/(\d{1,9})(?:/(ack))?)?")             
 PREPLAN = re.compile(r"/api/cad/preplan(?:/(\d{1,9}))?")                         # pre-plan points (#456)
 DOCS = re.compile(r"/api/cad/preplan/docs(?:/(\d{1,9}))?")                       # site documents (#459)
 DOC_FILE = re.compile(r"/api/cad/preplan/docs/(\d{1,9})/(file|plan)")
+NOTIF_KIND = re.compile(r"/api/cad/incident/(\d{1,9})/notif")                   # a notification's sub-type (notif.py)
+NOTIF_HYD = re.compile(r"/api/cad/incident/(\d{1,9})/hydrants")               # ... its hydrants out of service
 HYDRANT = re.compile(r"/api/cad/hydrants(?:/([ch][1-9]\d{0,9}(?:-[1-9]\d{0,3})?|import|search))?")   # hydrants (#799, #840)
 EXPORT = re.compile(r"/api/cad/export/([a-z-]{1,20}\.csv)")
 UNIT = re.compile(r"/api/cad/unit/(\d{1,9})/status")
@@ -509,6 +528,7 @@ ADMIN_READS = {
     "/api/cad/comms/activity": "radio activity (which radios keyed) is for admins",   # #409: encrypted talkgroups
     "/api/cad/perf": "the hub's CPU and memory are for admins (Settings > Station > Health)",          # #425 (sizeup/perf.py)
     "/api/cad/perf/profile": "the hub's CPU profile is for admins (Settings > Station > Health)",
+    "/api/cad/perf/mem": "what grows in the hub's memory is for admins (sizeup/memdiag.py)",
     "/api/cad/search.csv": "the search export is for admins",                # #403: many calls at once, off the hub
     "/api/cad/preplan.csv": "the pre-plan export is for admins",              # #456: every Knox box at once
     "/api/cad/hydrants": "the hydrant list is for admins (Settings > Hydrants)",          # #799 (a card: anyone)
@@ -532,6 +552,8 @@ WRITES = (
     (re.compile(r"/api/cad/incident(?:/\d{1,9}(?:/(?:accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade"
                 r"|attach|link|unlink|keep|return|feed-use|auto-undo|merge))?)?"), "dispatch"),      # events, notes, dispatches, radio links
     (INCIDENT_CHANNEL, "dispatch"),                                         # an event's operating channel (opchannel.py)
+    (NOTIF_KIND, "dispatch"),                                               # a notification's sub-type (notif.py)
+    (NOTIF_HYD, "admin"),                                                   # ... its hydrants: hydrant edits are admins'
     (DISPATCH_MODE, "dispatch"),                                            # 60 Control / PCFD dispatching (#311)
     (UNIT, "dispatch"),                                                     # unit status on the board
     (PREALERT, "dispatch"),                                                 # a phone pre-alert that is nothing
@@ -561,8 +583,10 @@ WRITES = (
     (re.compile(r"/api/cad/runcards(?:/delete)?"), "admin"),
     (re.compile(r"/api/cad/radios(?:/delete)?"), "admin"),                 # the radio-ID registry
     (re.compile(r"/api/cad/radios/range(?:/delete)?"), "admin"),           # ... another system's ID ranges (MRRS)
+    (re.compile(r"/api/cad/outside-units"), "admin"),                       # another department's unit: its name shown
     (DATASOURCE, "admin"),                                                  # a data source's Refresh now (#186)
     (re.compile(r"/api/cad/perf/profile"), "admin"),                        # a CPU profile of the hub (#425, server.py)
+    (re.compile(r"/api/cad/perf/mem"), "admin"),                            # memory tracing of the hub (memdiag.py)
     (STT_CORRECTION, "admin"),                                              # a hand-corrected transcript (sttfix.py)
     (re.compile(r"/api/cad/adapter-password"), "admin"),                    # the station adapter's password (server.py)
     (re.compile(r"/api/cad/stations"), "admin"),                            # stations' tokens (sizeup/cloud/stations.py)
@@ -682,7 +706,8 @@ def _unit_status(m, b, o, c):
 
 def _settings(m, b, o, c):
     sec, act = m.group(1), str(b.get("action") or "")
-    if (sec == "import" and act != "apply") or (sec == "dispatch" and act in ("preview", "voice_preview")):
+    if ((sec == "import" and act != "apply") or (sec == "dispatch" and act in ("preview", "voice_preview"))
+            or (sec == "notif_rules" and act == "test")):
         return None
     if sec == "import":
         return "Changed settings: imported a settings file", ""
@@ -867,6 +892,11 @@ DOES = (
     (PREPLAN, _preplan),
     (DOCS, _docs),
     (HYDRANT, _hydrant),
+    (NOTIF_KIND, lambda m, b, o, c: (f"Notification sub-type: {_clip(b.get('kind'), 24) or 'from the rules'}",
+                                     _number(c, m.group(1)))),
+    (NOTIF_HYD, lambda m, b, o, c: (f"Notification hydrants: {_clip(b.get('action'), 12)}"
+                                    + (f" ({len(o.get('done') or [])})" if b.get("action") == "apply" else ""),
+                                    _number(c, m.group(1)))),
     (UNIT_STATION, lambda m, b, o, c: (f"Changed settings: {o.get('name', '')} station {_clip(b.get('station'), 40) or 'unset'}", "")),
     (re.compile(r"/api/cad/settings/channels"), _channels),
     (re.compile(r"/api/cad/settings/stt"), _stt),
@@ -882,6 +912,8 @@ DOES = (
                                                                f"{_clip(b.get('lo'), 12)}–{_clip(b.get('hi'), 12)}"
                                                                f" → {_clip(b.get('label'), 60)}", "")),
     (re.compile(r"/api/cad/radios/range/delete"), lambda m, b, o, c: ("Changed settings: radio range deleted", "")),
+    (re.compile(r"/api/cad/outside-units"), lambda m, b, o, c: (f"Changed settings: outside unit {_clip(o.get('code'), 32)}"
+                                                                f" → {_clip(o.get('name'), 40)} · {_clip(o.get('department'), 40)}", "")),
     (re.compile(r"/api/incident/([^/]{1,80})/close"), lambda m, b, o, c: (f"Closed monitor incident {m.group(1)}", "")),
     (DVR_PIN, lambda m, b, o, c: (f"{'Kept' if b.get('on') else 'Stopped keeping'} camera {m.group(1)} recording", "")),
     (DVR_CLIP, lambda m, b, o, c: (f"Saved a clip of camera {m.group(1)} to {_number(c, b.get('incident_id')) or 'an event'} "
@@ -891,6 +923,7 @@ DOES = (
                                      _number(c, (o.get("attachment") or {}).get("incident_id")))),
     (DATASOURCE, lambda m, b, o, c: (f"Refreshed data source: {_clip((o.get('source') or {}).get('name') or unquote(m.group(1)), 60)}", "")),
     (re.compile(r"/api/cad/perf/profile"), lambda m, b, o, c: (f"Profiled the hub's CPU ({_clip(b.get('seconds'), 6)} s)", "")),
+    (re.compile(r"/api/cad/perf/mem"), lambda m, b, o, c: (f"Hub memory tracing: {_clip(b.get('do'), 8)}", "")),
     # never the body (it held the password): the version SSM gave, from the answer
     (re.compile(r"/api/cad/adapter-password"), lambda m, b, o, c: (f"Saved the station adapter password (v{int(o.get('version') or 0)})", "")),
     # the action and the id, never the answer (it holds the new token)
@@ -1339,6 +1372,25 @@ class CadApi:
         except LogsError as e:
             return _json(e.status, {"error": str(e)})
 
+    def _models_panel(self) -> dict:
+        """Settings' speech models panel (sizeup/sttmodels.py) with each channel's champion/challenger board (#869)."""
+        out = self.cad.stt_models.panel()
+        board = getattr(self.cad, "stt_challenges", None)
+        if board is not None:
+            out["challenges"] = board()
+        shadows = getattr(self.cad, "stt_shadows", None)           # (#878: AWS channels' GPU candidates vs AWS)
+        if shadows is not None:
+            out["shadows"] = shadows()
+        return out
+
+    def _models_audit(self, op: str, key: str, old: dict, new: dict) -> None:
+        """A channel's model fields changed, in the Settings audit (Radios)."""
+        for f in ("model", "context", "callsigns", "challenger", "pct", "shadow"):
+            if old.get(f) != new.get(f):
+                said = lambda v: (", ".join(v) if isinstance(v, list)                          # noqa: E731
+                                  else "default" if v in (None, "") else f"{v:g}" if isinstance(v, float) else str(v))
+                self.cad.settings.note(op, "radios", f"stt_models/{key}/{f}", said(old.get(f)), said(new.get(f)))
+
     def _signed_admin(self, who) -> str | None:
         """None when who is an admin with a verified sign-in; else why not (the 403's text)."""
         if who is None or not getattr(who, "email", ""):
@@ -1372,7 +1424,12 @@ class CadApi:
             return _json(404, {"error": "speech-to-text workers are the hub's"})
         if (why := self._signed_admin(who)) is not None:
             return _json(403, {"error": why})
-        return _json(200, reg.panel(getattr(self.cad, "stt_workers_live", None)))
+        out = reg.panel(getattr(self.cad, "stt_workers_live", None))
+        sm = getattr(self.cad, "stt_models", None)
+        if sm is not None:                                   # each channel's speech model (sizeup/sttmodels.py)
+            out["models"] = self._models_panel()
+            out["llm"] = sm.llm_panel()
+        return _json(200, out)
 
     def _metrics(self, query: str, who) -> tuple[int, bytes, str]:
         """GET /api/cad/metrics: the station's signal metrics (sizeup/cloud/metricstore.py). The hub's only, and only for
@@ -1621,6 +1678,46 @@ class CadApi:
                 raise NeedsConfirm(str(e)) from None
             except StationError as e:
                 raise CadError(str(e)) from None
+        if path == "/api/cad/stt-workers" and body.get("action") == "channel_model" \
+                and getattr(c, "stt_models", None) is not None:
+            op = str(body.get("operator") or "")
+            key = str(body.get("key") or "")
+            hook = getattr(c, "stt_champion_change", None)
+
+            def before(k: str, was: dict, now: dict) -> None:     # (a champion change: intel told before it applies)
+                if hook is not None and was.get("model") != now.get("model"):
+                    hook(k, was.get("model") or "", now.get("model") or "", op, "settings")
+            try:     # a channel's speech model, context, call signs and challenger, in the Settings audit (Radios)
+                old, new = c.stt_models.set(key, {k: body[k] for k in ("model", "context", "callsigns", "challenger",
+                                                                       "pct", "shadow") if k in body}, before=before)
+            except ValueError as e:
+                raise CadError(str(e)) from None
+            self._models_audit(op, key, old, new)
+            return {"ok": True, "key": key, "channel": new, "models": self._models_panel()}
+        if path == "/api/cad/stt-workers" and body.get("action") == "promote" \
+                and getattr(c, "stt_promote", None) is not None:
+            op = str(body.get("operator") or "")
+            key = str(body.get("key") or "")
+            try:     # an admin's promote: only on evidence, shown first (#869); intel told before it applies
+                got = c.stt_promote(key, op, confirm=body.get("confirm") is True)
+            except ValueError as e:
+                raise CadError(str(e)) from None
+            if "confirm" in got:
+                return {"ok": True, "key": key, "confirm": got["confirm"]}
+            self._models_audit(op, c.stt_models.key_of(key), got["old"], got["new"])
+            return {"ok": True, "key": key, "evidence": got["evidence"], "models": self._models_panel()}
+        if path == "/api/cad/stt-workers" and body.get("action") == "llm_model" \
+                and getattr(c, "stt_models", None) is not None:
+            op = str(body.get("operator") or "")
+            try:     # the workers' local LLM and its VRAM priority (sizeup/sttmodels.py), in the Settings audit (System)
+                old, new = c.stt_models.set_llm(body.get("model"), body.get("priority"))
+            except ValueError as e:
+                raise CadError(str(e)) from None
+            for f in ("model", "priority"):
+                if old.get(f) != new.get(f):
+                    c.settings.note(op, "system", f"stt workers/llm/{f}", old.get(f) or "worker.toml",
+                                    new.get(f) or "worker.toml")
+            return {"ok": True, "llm": c.stt_models.llm_panel()}
         if path == "/api/cad/stt-workers" and getattr(c, "stt_workers", None) is not None:
             from sizeup.cloud.sttworkers import WorkerError
             op = str(body.get("operator") or "")
@@ -1634,6 +1731,10 @@ class CadApi:
             return c.create(body)
         if m := INCIDENT_CHANNEL.fullmatch(path):
             return c.incident_channel(int(m.group(1)), body)
+        if m := NOTIF_KIND.fullmatch(path):
+            return c.notif.set_kind(int(m.group(1)), body)
+        if m := NOTIF_HYD.fullmatch(path):
+            return c.notif.hydrants_op(int(m.group(1)), body)
         if m := INCIDENT.fullmatch(path):
             iid, action = int(m.group(1)), m.group(2)
             fn = {None: c.update, "accept": c.accept, "dismiss": c.dismiss, "close": c.close, "reopen": c.reopen, "note": c.note,
@@ -1689,6 +1790,8 @@ class CadApi:
             return c.delete_radio_range(body)
         if path == "/api/cad/radio-id":
             return c.name_radio(body)
+        if path == "/api/cad/outside-units":
+            return c.outside.edit(body)
         if m := PREMISE.fullmatch(path):
             if m.group(1) is None:
                 return c.premise.create(body)

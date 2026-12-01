@@ -354,6 +354,11 @@ function typeLabel(t, s) {
   if (!t) return s ? `? / ${nameOf("event_subtypes", s)}` : "";
   return s ? `${nameOf("event_types", t)} / ${nameOf("event_subtypes", s)}` : nameOf("event_types", t);
 }
+// the type, and a notification's sub-type after it ("Notification / Fire · Hydrants OOS": notif.js)
+function typeText(inc) {
+  const base = typeLabel(inc.type, inc.subtype);
+  return globalThis.Notif ? Notif.label(inc, base) : base;
+}
 function typeColor(t) {
   const x = (L().event_types || []).find((i) => i.code === t);
   return x ? x.color : "";
@@ -667,7 +672,7 @@ function fillQueueItem(li, inc) {
   else right.textContent = fmtTime(inc.closed_at);
   head.append(el("b", "qn", incTitle(inc)), right);
   const type = el("div", "qtl");
-  const t = el("span", "qt", typeLabel(inc.type, inc.subtype) || "No type");
+  const t = el("span", "qt", typeText(inc) || "No type");
   if (inc.type) t.style.setProperty("--c", typeColor(inc.type) || "#9AA3AD");
   else t.classList.add("warn");
   type.append(t);
@@ -682,6 +687,8 @@ function fillQueueItem(li, inc) {
   li.replaceChildren(head, type, addr);
   const ap = airportLine(inc);
   if (ap) li.append(el("div", "qs ap-line", ap));       // the tower's facts on an airport event (#105)
+  const nl = globalThis.Notif && Notif.line(inc);           // a notification's hydrants OOS (notif.js)
+  if (nl) li.append(nl);
   const ask = globalThis.DispatchMode && isOpen(inc) && DispatchMode.closeRow(inc, autoDeps());   // County in service: close? (#311)
   if (ask) li.append(ask);
   if (inc.status === "queued") {
@@ -769,7 +776,8 @@ function renderQueue() {
   const sig = (i) => JSON.stringify([i.status, i.number, i.type, i.subtype, i.address, i.location_qualifier, i.id === cad.sel, i.emergency,
     i.until_at, untilInfo(i)?.text, i.disposition, i.type_note, unconfirmed(i), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name)]),
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
-    i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into, queueExtra(i)]);
+    i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
+    globalThis.Notif ? Notif.sig(i) : "", queueExtra(i)]);
   const opts = { key: (i) => String(i.id), sig, make: queueItem, fill: fillQueueItem };
   syncList($("#q-queued"), all.filter((i) => i.status === "queued").sort(byAge), { ...opts, empty: "None" });
   syncList($("#q-pending"), all.filter((i) => i.status === "pending" && i.emergency).sort(byAge),
@@ -924,7 +932,7 @@ function renderDetail() {
     }
   }
   const type = $("#d-type");
-  setText(type, typeLabel(inc.type, inc.subtype) || "No type");
+  setText(type, typeText(inc) || "No type");
   type.style.setProperty("--c", inc.type ? typeColor(inc.type) || "#ff7a5c" : "#E0A030");
   const addr = $("#d-addr");
   addr.className = "d-addr" + (inc.address ? "" : " dim");
@@ -956,6 +964,7 @@ function renderDetail() {
   const caller = [inc.caller_name, inc.phone, inc.caller_address].filter(Boolean).join(" / ");
   setText($("#d-caller"), caller ? `Caller: ${caller}` : "");
   renderAirport(inc, open);
+  if (window.Notif) Notif.card(inc, open);                 // a notification's sub-type and hydrants OOS (notif.js)
   renderSourcePages(inc);
   renderComments(inc);
   renderMap(inc);
@@ -1859,7 +1868,7 @@ function renderRadio(inc) {
   const items = [...rows.map((t) => ({ kind: "radio", at: t.start, key: `r:${t.id}`, units: (t.rig || "").split(/,\s*/).filter(Boolean), t })),
                  ...notes.map((e) => ({ kind: "note", at: e.at, key: `n:${e.id}`, units: tagsOf(e), e }))]
     .sort((a, b) => b.at - a.at);
-  const assigned = (inc.assignments || []).map((a) => a.name);
+  const assigned = [...(inc.assignments || []).map((a) => a.name), ...(inc.outside || []).map((o) => o.code)];
   const all = [...new Set([...assigned, ...items.flatMap((x) => x.units)])];
   const u = cad.radioUnit;
   renderChannels(inc);
@@ -2135,17 +2144,45 @@ function talkSig(name) {
   return t ? `${t.key}|${t.ended ? 1 : 0}` : "";
 }
 
+// Another department's unit on the call (mutual aid, sizeup/cad/outside.py), after ours: never one of ours (no status
+// buttons, reminders, map or follow). "MA · <department>"; "radio" when only heard, not on the county's list.
+function outsideRow(li, a) {
+  li.className = "ou other" + (a.cleared_at ? " cleared" : "");
+  li._rig = "";
+  delete li.dataset.remUnit; delete li.dataset.remChip; delete li.dataset.rem;
+  const head = el("div", "ouh");
+  head.append(el("b", "", a.name));
+  const ma = el("span", "chip dept", a.department ? `MA · ${a.department}` : "MA");
+  ma.title = `Mutual aid${a.department ? ` · ${a.department}` : ""}${a.name !== a.code ? ` (${a.code})` : ""}: not on our boards`;
+  head.append(ma);
+  if (a.via === "radio") {
+    const r = el("span", "chip radio", "radio");
+    r.title = `From radio ${fmtTime(a.assigned_at, true)}: heard on this call, not on the county's list`;
+    head.append(r);
+  }
+  const times = el("span", "dim small times");
+  times.append(...[["Disp", a.dispatched_at], ["Resp", a.enroute_at], ["OnLoc", a.onscene_at], ["Cmd", a.command_at],
+    ["Clr", a.cleared_at]].filter(([, t]) => t).map(([k, t]) => el("span", "", `${k} ${fmtTime(t, true)}`)));
+  head.append(times, el("span", "spacer"));
+  const talk = !a.cleared_at && Radio.talkingFor(a.code);
+  if (talk) head.append(el("span", "talk-badge", `${talk.ended ? "Ended" : "TX"} ${chName(talk)}`));
+  li.replaceChildren(head);
+}
 function renderOnUnits(inc) {
-  const rows = (inc.assignments || []).slice().sort((a, b) => (!!a.cleared_at - !!b.cleared_at));
-  const cmd = rows.filter((a) => !a.cleared_at && a.status === L().command_status).map((a) => a.name).join(", ");
+  const gone = (a, b) => (!!a.cleared_at - !!b.cleared_at);
+  const rows = [...(inc.assignments || []).slice().sort(gone),
+                ...(inc.outside || []).slice().sort(gone).map((o) => ({ ...o, outside: true }))];
+  const cmd = rows.filter((a) => !a.outside && !a.cleared_at && a.status === L().command_status).map((a) => a.name).join(", ");
   setText($("#d-cmd"), cmd ? `Command: ${cmd}` : "");
   syncList($("#d-units"), rows, {
-    key: (a) => String(a.id),
-    sig: (a) => JSON.stringify([a.status, a.dispatched_at, a.enroute_at, a.onscene_at, a.cleared_at, cad.listSig.length, cmd,
+    key: (a) => (a.outside ? `o${a.id}` : String(a.id)),
+    sig: (a) => (a.outside ? JSON.stringify(["o", a.name, a.department, a.via, a.dispatched_at, a.enroute_at, a.onscene_at,
+      a.command_at, a.cleared_at, talkSig(a.code)]) : JSON.stringify([a.status, a.dispatched_at, a.enroute_at, a.onscene_at, a.cleared_at, cad.listSig.length, cmd,
       (a.next || []).join(), (a.return || []).join(), talkSig(a.name), window.DispatchMode ? DispatchMode.sig(inc, a) : "",
-      cad.ask && cad.ask.uid === a.unit_id && cad.ask.where === "inc" ? cad.ask.status : null, !a.cleared_at && onMap(a.name)]),
+      cad.ask && cad.ask.uid === a.unit_id && cad.ask.where === "inc" ? cad.ask.status : null, !a.cleared_at && onMap(a.name)])),
     make: () => { const li = el("li", "ou"); hoverRig(li); return li; },
     fill: (li, a) => {
+      if (a.outside) { outsideRow(li, a); return; }
       li.className = "ou" + (a.cleared_at ? " cleared" : "");
       li._rig = a.cleared_at ? "" : a.name;
       if (a.cleared_at) { delete li.dataset.remUnit; delete li.dataset.remChip; delete li.dataset.rem; }
@@ -3051,7 +3088,9 @@ async function closeIncident(e) {
   flash($("#c-error"));
   const d = $("#c-disp").value;
   if (!d) return flash($("#c-error"), "Pick a disposition");
-  const r = await act("close", { disposition: d }, $("#c-error"));
+  const ok = window.Notif ? await Notif.confirmClose(selected()) : {};   // hydrants still OOS on it: asked first
+  if (!ok) return;
+  const r = await act("close", { disposition: d, ...ok }, $("#c-error"));
   if (r) { $("#c-disp").value = ""; show($("#close-form"), false); }
 }
 
@@ -3405,6 +3444,12 @@ function suggestionHead(m, meet) {
   }
   return [el("b", "", meet ? m.name : m.label)];
 }
+const SURE_MIN = 0.9, SURE_LEAD = 0.3;
+function sureReading(a, b) {          // the location box's best match is the one sure reading (box.suggest)
+  return !!a && a.kind === "address" && a.lat != null && (a.confidence || 0) >= SURE_MIN
+    && (a.confidence || 0) - ((b && b.confidence) || 0) >= SURE_LEAD;
+}
+
 function placeKept(box, value) {       // the picked place still named at the end of the field ("... @ Sample Market")?
   const p = box.picked && box.picked.place;
   return !!p && value.trim().toLowerCase().endsWith(`@ ${p}`.toLowerCase());
@@ -3420,6 +3465,7 @@ function addressBox(input, geoNote, list, opts = {}) {
     if (p) {
       let t = `Map: ${p.label} (${p.kind}${p.confidence != null ? `, ${Math.round(p.confidence * 100)}%` : ""})`;
       if (p.moved) t += " · point moved on the map";
+      if (p.suggested) t += " · suggested: Save to place it";
       if (p.place && !p.street_address && !input.value.trim().replace(/@.*$/, "").trim()) {
         t += ` · ${p.lat.toFixed(5)}, ${p.lon.toFixed(5)} · no street address: type one before the @`;
       }
@@ -3531,9 +3577,26 @@ function addressBox(input, geoNote, list, opts = {}) {
     box.picked = picked;
     box.items = [];
     box.autoCross = "";
+    ++box.seq;                          // (a suggestion still being looked up is for the old value)
     close();
     note();
     if (map()) map().chosen(picked && picked.lat != null ? picked : null, "set");
+  };
+  // An event with no map point: the gazetteer's one sure reading of its address pre-selected (an exact address, >= 90%,
+  // 30 points ahead of the next), so Save places it; the address as it is. None sure: nothing picked, as before.
+  box.suggest = async () => {
+    const q = input.value.trim();
+    const my = ++box.seq;
+    if (box.picked || q.length < 3) return;
+    try {
+      const ms = ((await api("GET", `/api/cad/geocode?q=${encodeURIComponent(q)}`)).matches || []);
+      if (my !== box.seq || box.picked || input.value.trim() !== q) return;
+      const [a, b] = ms;
+      if (!sureReading(a, b)) return;
+      box.picked = { ...a, suggested: true };
+      note();
+      if (map()) map().chosen(box.picked, "set");
+    } catch (e) { /* no suggestion */ }
   };
   box.move = (lat, lon) => {            // the pin dragged: the point moves, the address stays as typed
     const p = box.picked || { label: input.value.trim() || "Point on the map", kind: "point", confidence: null };
@@ -3544,6 +3607,7 @@ function addressBox(input, geoNote, list, opts = {}) {
     const p = box.picked;
     if (!p) return {};
     const out = { lat: p.lat, lon: p.lon, geo_label: p.moved ? `${p.label} (moved on the map)` : p.label };
+    if (p.suggested && !p.moved) out.geo_suggested = true;      // (a feed's point may still replace it)
     if (p.place && placeKept(box, input.value)) out.place = p.place;
     return out;
   };
@@ -3637,6 +3701,7 @@ function openEdit() {
   keepSubtype($("#e-subtype"), inc.type, inc.subtype);
   editAddr.set(inc.address, inc.lat != null ? { lat: inc.lat, lon: inc.lon, label: inc.geo_label || inc.address, kind: "current", confidence: 1,
                                                 place: inc.place || "", street_address: inc.place_address || "" } : null);
+  if (inc.lat == null && isOpen(inc)) editAddr.suggest();
   qualSelect($("#e-qual"), inc.location_qualifier || "");
   $("#e-cross").value = inc.cross_street || "";
   $("#e-name").value = inc.caller_name || "";
@@ -4234,7 +4299,9 @@ function accPicked() {
 $("#d-accept").addEventListener("click", () => act("accept", accPicked() ? { type: $("#d-acc-type").value, subtype: $("#d-acc-sub").value } : {}));
 $("#d-dismiss").addEventListener("click", () => {
   const why = prompt("Dismiss this page: why? (optional)");
-  if (why !== null) act("dismiss", { reason: why });
+  if (why === null) return;
+  const ok = window.Notif ? Notif.confirmClose(selected()) : Promise.resolve({});   // hydrants held OOS by it: asked
+  ok.then((c) => { if (c) act("dismiss", { reason: why, ...c }); });
 });
 $("#d-close").addEventListener("click", () => {
   const f = $("#close-form");
