@@ -5,7 +5,7 @@
       "op": "add",
       "path": "/config",
       "value": {
-        "rev": "35bd305b272cee4a",
+        "rev": "4b2b96b8da560924",
         "values": {
           "gate_dbfs": -50.0,
           "gaming_mem_mb": 2048.0,
@@ -14,9 +14,8 @@
           "whisper_flags": [
             "-t",
             "6",
-            "--vad",
-            "-vm",
-            "models/ggml-silero-v5.1.2.bin"
+            "-nth",
+            "0.6"
           ]
         }
       }

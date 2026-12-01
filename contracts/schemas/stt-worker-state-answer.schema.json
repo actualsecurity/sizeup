@@ -61,15 +61,15 @@
             "auto_update": {"type": "boolean", "description": "Applied at once."},
             "log_ship": {"type": "boolean", "description": "Applied at once."},
             "log_level": {"type": "string", "x-known": ["debug", "info", "warning"], "description": "Applied at once."},
-            "gate_dbfs": {"type": "number", "minimum": -120, "maximum": 0, "description": "Applied with no clip or LLM call in hand."},
+            "gate_dbfs": {"type": "number", "minimum": -90, "maximum": -20, "description": "Applied with no clip or LLM call in hand."},
             "llm_priority": {"type": "string", "x-known": ["keep", "yield"], "description": "Applied with no clip or LLM call in hand."},
             "managed_models": {"type": "boolean", "description": "Applied with no clip or LLM call in hand."},
             "vram_budget_mb": {"type": "number", "minimum": 0, "maximum": 262144, "description": "Applied with no clip or LLM call in hand. At most the GPU's memory as the worker said it."},
             "vram_reserve_mb": {"type": "number", "minimum": 0, "maximum": 65536, "description": "Applied with no clip or LLM call in hand. At most the GPU's memory as the worker said it."},
             "llm_vram_mb": {"type": "number", "minimum": 0, "maximum": 262144, "description": "Applied with no clip or LLM call in hand. At most the GPU's memory as the worker said it."},
             "primary_vram_mb": {"type": "number", "minimum": 0, "maximum": 65536, "description": "Applied with no clip or LLM call in hand. At most the GPU's memory as the worker said it."},
-            "whisper_flags": {"type": "array", "maxItems": 40, "items": {"type": "string", "minLength": 1, "maxLength": 200}, "description": "Its options after the program, less the ones the worker owns (-m, --model, --host, --port): only WHISPER_ARGS's. Restarts the whisper-server the worker runs, while idle, then its self-test."},
-            "llm_flags": {"type": "array", "maxItems": 40, "items": {"type": "string", "minLength": 1, "maxLength": 200}, "description": "Its options after the program, less the ones the worker owns (-m, --model, --host, --port): only LLM_ARGS's. Restarts the llama-server the worker runs, while idle, then its self-test."}
+            "whisper_flags": {"type": "array", "maxItems": 40, "items": {"type": "string", "minLength": 1, "maxLength": 200}, "description": "Its options after the program, less the ones the worker owns (-m, --model, --host, --port, -vm, --vad-model): only WHISPER_ARGS's, each value a number or a known word (never a path or an option). Restarts the whisper-server the worker runs, while idle, then its test."},
+            "llm_flags": {"type": "array", "maxItems": 40, "items": {"type": "string", "minLength": 1, "maxLength": 200}, "description": "Its options after the program, less the ones the worker owns (-m, --model, --host, --port, --reasoning, -rea): only LLM_ARGS's, each value a number or a known word (never a path or an option). Restarts the llama-server the worker runs, while idle, then its test."}
           }
         }
       }

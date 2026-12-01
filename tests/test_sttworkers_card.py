@@ -168,7 +168,7 @@ def test_health_shows_each_gpu_workers_settings_from_the_hub(site):
         pg.get_by_text("GPU workers (hub)").wait_for()
         panel = pg.locator("#s-station-health")
         heads = panel.locator("table", has=pg.locator("th", has_text="Config")).locator("th").all_inner_texts()
-        assert [h.lower() for h in heads[:5]] == ["worker", "state", "model", "version", "config"]   # (shown in capitals)
+        assert [h.lower() for h in heads[:6]] == ["worker", "state", "model", "version", "runtimes", "config"]   # (capitals)
         rows = {r: panel.locator("tr", has=pg.locator("td", has_text=r)).first
                 for r in ("gpu-1", "gpu-2", "gpu-3", "gpu-4", "st-north (station)")}
         ok = rows["gpu-1"].locator("td.hl-ok", has_text=f"{REV[:7]} ✓")
@@ -176,8 +176,8 @@ def test_health_shows_each_gpu_workers_settings_from_the_hub(site):
         assert rows["gpu-2"].locator("td.dim", has_text="pending").is_visible()
         bad = rows["gpu-4"].locator("td.hl-warn", has_text="✗ whisper_flags")
         assert bad.is_visible() and "self-test: whisper-server exited (1)" in bad.get_attribute("title")
-        assert rows["gpu-3"].locator("td").nth(4).inner_text() == "—"
-        assert rows["st-north (station)"].locator("td").nth(4).inner_text() == "—"
+        assert rows["gpu-3"].locator("td").nth(5).inner_text() == "—"
+        assert rows["st-north (station)"].locator("td").nth(5).inner_text() == "—"
         if SHOTS:
             head = panel.get_by_text("GPU workers (hub)")
             pg.evaluate("el => el.scrollIntoView({block: 'start'})", head.element_handle())

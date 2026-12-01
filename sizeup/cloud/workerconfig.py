@@ -15,8 +15,16 @@ LLM_ARGS less the options the worker owns): tests/test_stt_worker_config.py hold
 both sides: here before it is kept, and by the worker before it is applied (a key a worker doesn't know yet is reported
 "unknown" and left alone).
 
+The worker applies a rev in parts, each on its own: the "now" keys at once, the "idle" keys and each server's flags
+under its one idle-switch lock (a server restarted and tested). A failed test puts that key's value before back; the
+rev is tried again after 30, then 60 minutes, then it is "bad" until an admin changes the settings.
+
 Health (view()): "<rev> ✓" when the worker applied the hub's rev with every key taken, "pending" until it has, and
-"✗ <key>" when a key wasn't taken or the worker rolled the rev back (its self-test failed); the rest is in the hover.
+"✗ <key>" when a key wasn't taken or the worker rolled the rev back (its test failed); the rest is in the hover.
+
+warnings(): what an admin is told before keeping a value that can take the worker out of reach or off its models
+(keep_awake false: the PC may sleep and the worker go offline; managed_models false: the catalog's models stop). The
+settings UI (#968 PR 4) asks the admin to confirm these.
 """
 
 from __future__ import annotations
@@ -33,7 +41,23 @@ FLAGS_MAX = 40
 STT_LANGUAGE = "en"
 LOG_LEVELS = ("debug", "info", "warning")
 LLM_PRIORITIES = ("keep", "yield")
-SERVER_OWNED = ("-m", "--model", "--host", "--port")     # a server's options the worker owns: never the hub's
+# a server's options the worker owns, never the hub's: the model (and llama-server's --reasoning, set by the model),
+# where it listens, and a file path (-vm)
+SERVER_OWNED = {"whisper": ("-m", "--model", "--host", "--port", "-vm", "--vad-model"),
+                "llm": ("-m", "--model", "--host", "--port", "--reasoning", "-rea")}
+_N = r"[0-9]{1,6}"                         # a whole number
+_F = r"[0-9]{1,4}(\.[0-9]{1,6})?"          # a number
+_KV = "f32|f16|bf16|q8_0|q4_0|q4_1|iq4_nl|q5_0|q5_1"
+# the value each flag may take (a full match; worker.py HUB_FLAG_VALUES): numbers and words, never a path or an option
+FLAG_VALUES = {
+    "-t": _N, "--threads": _N, "-l": STT_LANGUAGE, "--language": STT_LANGUAGE, "-et": _F, "--entropy-thold": _F,
+    "-lpt": "-?" + _F, "--logprob-thold": "-?" + _F, "-nth": _F, "--no-speech-thold": _F, "-mc": _N,
+    "--max-context": _N, "-vt": _F, "--vad-threshold": _F,
+    "-c": _N, "--ctx-size": _N, "-ngl": _N + "|auto|all", "--gpu-layers": _N + "|auto|all",
+    "--n-gpu-layers": _N + "|auto|all", "-np": _N, "--parallel": _N, "-fa": "on|off|auto", "--flash-attn": "on|off|auto",
+    "-b": _N, "--batch-size": _N, "-ub": _N, "--ubatch-size": _N, "-ctk": _KV, "--cache-type-k": _KV,
+    "-ctv": _KV, "--cache-type-v": _KV,
+}
 # name: (type, low or the words or the server, high, when): the worker's HUB_KEYS (worker.py), key for key. when: "now"
 # (at once), "idle" (no clip or LLM call in hand), "whisper" / "llm" (that server restarted and self-tested)
 KEYS = {
@@ -57,7 +81,7 @@ KEYS = {
     "auto_update": ("bool", None, None, "now"),
     "log_ship": ("bool", None, None, "now"),
     "log_level": ("choice", LOG_LEVELS, None, "now"),
-    "gate_dbfs": ("float", -120, 0, "idle"),
+    "gate_dbfs": ("float", -90, -20, "idle"),
     "llm_priority": ("choice", LLM_PRIORITIES, None, "idle"),
     "managed_models": ("bool", None, None, "idle"),
     "vram_budget_mb": ("float", 0, 262144, "idle"),
@@ -73,15 +97,15 @@ VRAM_KEYS = ("vram_budget_mb", "vram_reserve_mb", "llm_vram_mb", "primary_vram_m
 FLAGS = {
     "whisper": {"-t": True, "--threads": True, "-l": True, "--language": True, "-sns": False, "--suppress-nst": False,
                 "-et": True, "--entropy-thold": True, "-lpt": True, "--logprob-thold": True, "-nth": True,
-                "--no-speech-thold": True, "-mc": True, "--max-context": True, "--vad": False, "-vm": True,
-                "--vad-model": True, "-vt": True, "--vad-threshold": True},
+                "--no-speech-thold": True, "-mc": True, "--max-context": True, "--vad": False, "-vt": True,
+                "--vad-threshold": True},
     "llm": {"-c": True, "--ctx-size": True, "-ngl": True, "--gpu-layers": True, "--n-gpu-layers": True, "-np": True,
             "--parallel": True, "--jinja": False, "--no-webui": False, "--no-ui": False, "--no-slots": False,
-            "--reasoning": True, "-rea": True, "-t": True, "--threads": True, "-fa": True, "--flash-attn": True,
-            "-b": True, "--batch-size": True, "-ub": True, "--ubatch-size": True, "--no-mmap": False, "-ctk": True,
-            "--cache-type-k": True, "-ctv": True, "--cache-type-v": True},
+            "-t": True, "--threads": True, "-fa": True, "--flash-attn": True, "-b": True, "--batch-size": True,
+            "-ub": True, "--ubatch-size": True, "--no-mmap": False, "-ctk": True, "--cache-type-k": True, "-ctv": True,
+            "--cache-type-v": True},
 }
-STATES = ("none", "applied", "pending", "rolled back")    # a worker's config.state
+STATES = ("none", "applied", "pending", "rolled back", "bad")    # a worker's config.state
 KEY_STATES = ("ok", "pending", "invalid", "unknown", "worker.toml only", "failed", "rolled back", "unused")
 NOT_TAKEN = ("invalid", "unknown", "worker.toml only", "failed")
 
@@ -97,28 +121,31 @@ def rev(values: dict) -> str:
 
 
 def _flags(key: str, server: str, v) -> list:
+    """A server's flags (worker.py check_hub_flags): only FLAGS[server], and every value, each time an option is given, a
+    full match of FLAG_VALUES (never a path, never another option)."""
     if not isinstance(v, list) or len(v) > FLAGS_MAX or not all(isinstance(x, str) and 0 < len(x) <= 200 for x in v):
         raise ConfigValueError(f"a list of options (at most {FLAGS_MAX})")
     allowed, i = FLAGS[server], 0
     while i < len(v):
-        name, eq, _value = v[i].partition("=")
+        name, eq, value = v[i].partition("=")
         if name not in allowed:
-            raise ConfigValueError(f"{key}: {v[i][:40]} not allowed (allowed: {', '.join(sorted(allowed))})")
-        if allowed[name] and not eq:
-            if i + 1 >= len(v):
-                raise ConfigValueError(f"{key}: {name} needs a value")
-            i += 1
-        elif eq and not allowed[name]:
+            what = "the worker's own" if name in SERVER_OWNED[server] else "not allowed"
+            raise ConfigValueError(f"{key}: {name[:40]} {what} (allowed: {', '.join(sorted(allowed))})")
+        if allowed[name]:
+            if not eq:
+                if i + 1 >= len(v):
+                    raise ConfigValueError(f"{key}: {name} needs a value")
+                i += 1
+                value = v[i]
+            if any(c in value for c in "\\/:") or ".." in value:
+                raise ConfigValueError(f"{key}: {name}: no paths")
+            if not re.fullmatch(FLAG_VALUES[name], value):
+                why = "a value, not an option" if value.startswith("-") and not re.fullmatch(r"-[0-9.]+", value) \
+                    else FLAG_VALUES[name].replace(_N, "a whole number").replace(_F, "a number")
+                raise ConfigValueError(f"{key}: {name}: {why}")
+        elif eq:
             raise ConfigValueError(f"{key}: {name} takes no value")
         i += 1
-    if server == "whisper":
-        for i, a in enumerate(v):
-            name, eq, value = a.partition("=")
-            if name in ("-l", "--language"):
-                lang = value if eq else (v[i + 1] if i + 1 < len(v) else "")
-                if lang != STT_LANGUAGE:
-                    raise ConfigValueError(f"{key}: English only (-l {STT_LANGUAGE})")
-                break
     return list(v)
 
 
@@ -137,6 +164,8 @@ def check_value(key: str, v, gpu_total: float | None = None):
             raise ConfigValueError(f"{'a whole number' if kind == 'int' else 'a number'} from {a} to {b}")
         if key in VRAM_KEYS and gpu_total and v > gpu_total:
             raise ConfigValueError(f"more than the GPU's {gpu_total:.0f} MB")
+        if key == "vram_reserve_mb" and gpu_total and v >= gpu_total:
+            raise ConfigValueError(f"all of the GPU's {gpu_total:.0f} MB")
         return int(v) if kind == "int" else float(v)
     if kind == "choice":
         if v not in a:
@@ -186,8 +215,27 @@ def changes(values: dict, sets, gpu_total: float | None = None) -> dict:
         try:
             new[k] = check_value(k, v, gpu_total)
         except ConfigValueError as e:
-            raise ConfigValueError(f"{k}: {e}") from None
+            raise ConfigValueError(str(e) if str(e).startswith(f"{k}: ") else f"{k}: {e}") from None
+    together(new)
     return new
+
+
+def together(values: dict) -> None:
+    """The keys checked together (worker.py check_hub_config): a VRAM budget (0: the GPU's total less the reserve) at
+    least the primary model's. ConfigValueError."""
+    budget, primary = values.get("vram_budget_mb", 0), values.get("primary_vram_mb")
+    if budget and primary is not None and budget < primary:
+        raise ConfigValueError("vram_budget_mb: under primary_vram_mb")
+
+
+def warnings(values: dict) -> list[str]:
+    """What an admin is told about these values (kept anyway; PR 4's settings UI asks to confirm them first)."""
+    out = []
+    if values.get("keep_awake") is False:
+        out.append("keep_awake off: Windows may put the PC to sleep and the worker goes offline until someone wakes it")
+    if values.get("managed_models") is False:
+        out.append("managed_models off: the catalog's speech models and the hub's LLM stop on this worker")
+    return out
 
 
 def said(v) -> str:
@@ -227,7 +275,7 @@ def view(want: dict, rep: dict | None) -> dict:
     bad = sorted(k for k, s in keys.items() if s in NOT_TAKEN)
     if rep.get("state") == "pending" and rep.get("rev") and not about:
         label, tone = "pending", "dim"                                 # (it still waits to apply another rev)
-    elif about and rep.get("state") == "rolled back":
+    elif about and rep.get("state") in ("rolled back", "bad"):
         label, tone = f"✗ {bad[0] if bad else 'rolled back'}", "warn"
     elif ar == r:
         label, tone = (f"✗ {bad[0]}", "warn") if bad else (f"{r[:7]} ✓", "ok")
@@ -236,8 +284,9 @@ def view(want: dict, rep: dict | None) -> dict:
     lines = [f"Hub {r[:7]} · applied {ar[:7] or 'none'}"]
     if rep.get("state") == "pending" and rep.get("why"):
         lines.append(f"Waiting: {rep['why']}")
-    if rep.get("state") == "rolled back" and about:
-        lines.append(f"Rolled back to {ar[:7] or 'worker.toml'}")
+    if rep.get("state") in ("rolled back", "bad") and about:
+        lines.append(f"Rolled back to {ar[:7] or 'worker.toml'}" + (": not tried again until the settings change"
+                                                                     if rep["state"] == "bad" else ""))
     values = want.get("values") or {}
     for k in sorted(set(values) | set(keys)):
         s = keys.get(k, "")
