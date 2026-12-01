@@ -10,7 +10,8 @@ GPU back at once (see [The local LLM](#the-local-llm-optional)).
 
 - **Connections:** the worker only connects out, to the hub over HTTPS through Cloudflare Access, to
   `whisper-server` (and `llama-server`) on 127.0.0.1, and, for its [self-update](#updating), to GitHub
-  (`api.github.com`, `raw.githubusercontent.com`; no token). Nothing on the PC listens on the network.
+  (`api.github.com`, `raw.githubusercontent.com`; no token), and for its pinned downloads (llama.cpp and whisper.cpp
+  builds, speech models) to ggml-org's GitHub releases and Hugging Face. Nothing on the PC listens on the network.
 - **Python:** standard library only, Python 3.10 or newer. `worker.toml` needs 3.11+. On 3.10, use `worker.json`
   with the same keys.
 - **Logs:** they hold job ids, timings and token counts. They never hold transcripts, prompts, the LLM's answers or
@@ -21,9 +22,9 @@ GPU back at once (see [The local LLM](#the-local-llm-optional)).
 In an ordinary (not elevated) PowerShell window, as the user who games on the PC:
 
 ```powershell
-$u = 'https://raw.githubusercontent.com/actualsecurity/sizeup/47f3bd147f19f5c6db561e855d87259e71e626aa/deploy/stt-worker/install.ps1'
+$u = 'https://raw.githubusercontent.com/actualsecurity/sizeup/a3975a75d83a620aea27f47ae79b4a12aa73cf3b/deploy/stt-worker/install.ps1'
 Invoke-WebRequest $u -UseBasicParsing -OutFile "$env:TEMP\sizeup-stt-install.ps1"
-(Get-FileHash "$env:TEMP\sizeup-stt-install.ps1").Hash -eq 'E86EF62DBA3F2FE7850BA382432B77148B4EEF502257CB549F47E4559FEDDB38'   # True
+(Get-FileHash "$env:TEMP\sizeup-stt-install.ps1").Hash -eq 'AD1715EC4470E06D012D6E363B31AB06C163F5CFF005B2815A9AA04725B49DC9'   # True
 powershell -ExecutionPolicy Bypass -File "$env:TEMP\sizeup-stt-install.ps1"
 ```
 
@@ -34,8 +35,10 @@ token and the Cloudflare client id and secret (read hidden, stored only as user 
 downloads, checks each file's size and SHA-256 against [`pins.json`](pins.json) before using it, writes `worker.toml`,
 runs `check` with whisper-server on 127.0.0.1, and registers and starts the task.
 
-- **Again:** safe to run again. It keeps what already matches its pin and asks before it replaces `worker.toml`, a
-  secret or the task. A `worker.py` that has updated itself is kept.
+- **First install only:** after it, `worker.py` updates itself and keeps llama.cpp and whisper.cpp at the builds it
+  pins ([Runtime updates](#runtime-updates-llamacpp-whispercpp)). Nothing to re-run for an upgrade.
+- **Again:** safe to run again (a repair). It keeps what already matches its pin and asks before it replaces
+  `worker.toml`, a secret or the task. A `worker.py` that has updated itself is kept.
 - **`-DryRun`:** prints what it would do, with no prompts, downloads or changes.
 - **`-Uninstall`:** removes the task, `%LOCALAPPDATA%\sizeup-stt` and the three variables, after you confirm. A copy
   of the script stays in that folder for this.
@@ -118,42 +121,50 @@ Leave it running for step 7, then stop it with Ctrl+C.
 
 Skip this step for speech-to-text only. What it is for: [The local LLM](#the-local-llm-optional).
 
-llama.cpp release **b12359** (the build of v1.0.0, commit `b1b770d9`), two assets for CUDA 12.4. Both unpack into
+llama.cpp release **b12728** (commit `ea722948`; Qwen3-ASR's audio needs b12643 or later), two assets for CUDA 12.4. Both unpack into
 the same folder (they are flat), and together they hold `llama-server.exe` with its DLLs and the CUDA runtime, so you
 don't need the CUDA Toolkit. The build covers the RTX 30 series (sm_86).
 
 | asset | bytes | SHA256 |
 |---|---|---|
-| `llama-b12359-bin-win-cuda-12.4-x64.zip` | 318,976,332 | `E9C0ABF442E8339C06728366C1AD2C711332F9939C0C00603FB75D85FD44C914` |
+| `llama-b12728-bin-win-cuda-12.4-x64.zip` | 358,626,875 | `85B6E332ED7B40FD7A240AC7F32C4F1A29E9DDF6B52853925A215FDA23EF24B3` |
 | `cudart-llama-bin-win-cuda-12.4-x64.zip` | 391,443,627 | `8C79A9B226DE4B3CACFD1F83D24F962D0773BE79F1E7B75C6AF4DED7E32AE1D6` |
 
 ```powershell
-$r = 'https://github.com/ggml-org/llama.cpp/releases/download/b12359'
-Invoke-WebRequest "$r/llama-b12359-bin-win-cuda-12.4-x64.zip" -OutFile "$d\llama-cuda.zip"
+$r = 'https://github.com/ggml-org/llama.cpp/releases/download/b12728'
+Invoke-WebRequest "$r/llama-b12728-bin-win-cuda-12.4-x64.zip" -OutFile "$d\llama-cuda.zip"
 Invoke-WebRequest "$r/cudart-llama-bin-win-cuda-12.4-x64.zip" -OutFile "$d\llama-cudart.zip"
-(Get-FileHash "$d\llama-cuda.zip").Hash -eq 'E9C0ABF442E8339C06728366C1AD2C711332F9939C0C00603FB75D85FD44C914'     # True
+(Get-FileHash "$d\llama-cuda.zip").Hash -eq '85B6E332ED7B40FD7A240AC7F32C4F1A29E9DDF6B52853925A215FDA23EF24B3'     # True
 (Get-FileHash "$d\llama-cudart.zip").Hash -eq '8C79A9B226DE4B3CACFD1F83D24F962D0773BE79F1E7B75C6AF4DED7E32AE1D6'   # True
 Expand-Archive "$d\llama-cuda.zip" "$d\llama"
 Expand-Archive "$d\llama-cudart.zip" "$d\llama" -Force     # -> $d\llama\llama-server.exe and its DLLs
 Remove-Item "$d\llama-cuda.zip", "$d\llama-cudart.zip"
 ```
 
+**Newer builds come by themselves:** this step (or the Quick install) is for the first install only. After it the
+worker keeps llama.cpp and whisper.cpp at the builds its `worker.py` pins, with nothing to do on the PC (see
+[Runtime updates](#runtime-updates-llamacpp-whispercpp)). Don't re-run the installer or this step to upgrade.
+
 The zip has llama.cpp's other tools too; the worker runs only `llama-server.exe` (which loads
 `llama-server-impl.dll` and the `ggml*.dll` beside it).
 
-**The model is a choice in `worker.toml`:** two are pinned, and switching is config only (download the other one,
-change three keys, restart the worker). Qwen3-8B is the default. Why these two: the PR that added the LLM compares
-them with Qwen2.5-7B and Llama-3.1-8B on synthetic dispatch traffic (`llm_eval/`).
+**The model is a choice in `worker.toml`, or the hub's:** three are pinned, and switching is config only (download
+the other one, change three keys, restart the worker). The hub can also name one of them for a worker that runs its
+own llama-server: the worker then downloads and switches by itself, and `worker.toml` stays as it is (see [The hub
+names the LLM](#the-hub-names-the-llm)). Qwen3-8B is the default. Why these: the PR that added the LLM compares
+Qwen3-8B and Gemma with Qwen2.5-7B and Llama-3.1-8B on synthetic dispatch traffic (`llm_eval/`). Qwen3-4B is the
+small one: it fits beside every speech model on a 12 GB card (see [Speech models](#speech-models), VRAM). It isn't
+the default yet: intel re-evaluates it first.
 
-| | Qwen3-8B Q4_K_M (default) | Gemma-3-12B-it Q4_K_M |
-|---|---|---|
-| repo, revision | `Qwen/Qwen3-8B-GGUF`, `7c41481f57cb95916b40956ab2f0b139b296d974` | `bartowski/google_gemma-3-12b-it-GGUF`, `648e3a36a77c8a9f12d86e741f9dcb9089c769c4` |
-| file, bytes | `Qwen3-8B-Q4_K_M.gguf`, 5,027,783,488 | `google_gemma-3-12b-it-Q4_K_M.gguf`, 7,300,575,264 |
-| SHA256 | `D98CDCBD03E17CE47681435B5150E34C1417F50B5C0019DD560E4882C5745785` | `FC57F67EFA46D711C346E587CBEF7D049E95F3DF8DB2EB2271153343EF0ACC7B` |
-| license | Apache-2.0 | Gemma Terms of Use |
-| VRAM (4k context) | about 6 GB | about 8.3 GB |
-| `llm_model` | `qwen3-8b-q4_k_m` | `gemma-3-12b-it-q4_k_m` |
-| `llm_server` | `-m models\Qwen3-8B-Q4_K_M.gguf ... --reasoning off` | `-m models\google_gemma-3-12b-it-Q4_K_M.gguf ...` (no `--reasoning off`: Qwen3's) |
+| | Qwen3-8B Q4_K_M (default) | Gemma-3-12B-it Q4_K_M | Qwen3-4B-Instruct-2507 Q4_K_M |
+|---|---|---|---|
+| repo, revision | `Qwen/Qwen3-8B-GGUF`, `7c41481f57cb95916b40956ab2f0b139b296d974` | `bartowski/google_gemma-3-12b-it-GGUF`, `648e3a36a77c8a9f12d86e741f9dcb9089c769c4` | `bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF`, `ae44f08e1392f39c0e474af10c3ff8355c8b6688` |
+| file, bytes | `Qwen3-8B-Q4_K_M.gguf`, 5,027,783,488 | `google_gemma-3-12b-it-Q4_K_M.gguf`, 7,300,575,264 | `Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf`, 2,497,280,736 |
+| SHA256 | `D98CDCBD03E17CE47681435B5150E34C1417F50B5C0019DD560E4882C5745785` | `FC57F67EFA46D711C346E587CBEF7D049E95F3DF8DB2EB2271153343EF0ACC7B` | `2FDE00CE69DD4899C70D020845E2638353015BBA0FDF161B3EB965F2BCA4464E` |
+| license | Apache-2.0 | Gemma Terms of Use | Apache-2.0 |
+| VRAM (4k context; the worker's estimate) | about 6 GB (6,179 MB) | about 8.6 GB (8,566 MB) | about 3.5 GB (3,522 MB) |
+| `llm_model`, the catalog id the hub names | `qwen3-8b-q4_k_m` | `gemma-3-12b-it-q4_k_m` | `qwen3-4b-instruct-2507-q4_k_m` |
+| `llm_server` | `-m models\Qwen3-8B-Q4_K_M.gguf ... --reasoning off` | `-m models\google_gemma-3-12b-it-Q4_K_M.gguf ...` (no `--reasoning off`: Qwen3's) | `-m models\Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf ... --reasoning off` |
 
 ```powershell
 # Qwen3-8B (the default)
@@ -164,6 +175,19 @@ Invoke-WebRequest https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb
 Invoke-WebRequest https://huggingface.co/bartowski/google_gemma-3-12b-it-GGUF/resolve/648e3a36a77c8a9f12d86e741f9dcb9089c769c4/google_gemma-3-12b-it-Q4_K_M.gguf `
   -OutFile "$d\models\google_gemma-3-12b-it-Q4_K_M.gguf"
 (Get-FileHash "$d\models\google_gemma-3-12b-it-Q4_K_M.gguf").Hash -eq 'FC57F67EFA46D711C346E587CBEF7D049E95F3DF8DB2EB2271153343EF0ACC7B'   # True
+# Qwen3-4B-Instruct-2507 (the small one)
+Invoke-WebRequest https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/ae44f08e1392f39c0e474af10c3ff8355c8b6688/Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf `
+  -OutFile "$d\models\Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+(Get-FileHash "$d\models\Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf").Hash -eq '2FDE00CE69DD4899C70D020845E2638353015BBA0FDF161B3EB965F2BCA4464E'   # True
+```
+
+To switch to Qwen3-4B, these three lines in `worker.toml` (the rest of `llm_server` stays as it is):
+
+```ini
+llm_model = "qwen3-4b-instruct-2507-q4_k_m"
+llm_model_sha256 = "2fde00ce69dd4899c70d020845e2638353015bba0fdf161b3eb965f2bca4464e"
+llm_server = ['llama\llama-server.exe', '-m', 'models\Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf', '--host', '127.0.0.1', '--port', '8180',
+              '-c', '4096', '-ngl', '99', '-np', '1', '--jinja', '--no-webui', '--no-slots', '--reasoning', 'off']
 ```
 
 To switch, set `llm_model`, `llm_model_sha256` (the SHA256 above, lower or upper case) and the `-m` file in
@@ -185,13 +209,13 @@ http://127.0.0.1:8180`. With it running, `py -3 "$d\worker.py" check` also tries
 
 ### 5. The worker
 
-For the first install, `worker.py` is pinned to a commit (176,983 bytes). Check its hash after the download. From then on it
+For the first install, `worker.py` is pinned to a commit (354,646 bytes). Check its hash after the download. From then on it
 [updates itself](#updating). A worker installed from an older pin (before the self-update) needs this download once
 more to get it.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/actualsecurity/sizeup/00c2b564a06a069be05c10e0cfd854356a9a504c/deploy/stt-worker/worker.py -OutFile "$d\worker.py"
-(Get-FileHash "$d\worker.py").Hash -eq 'DABE1646C7EA8F2FA6C2E9C7D7BE69B697B5865AAB4F090B68616015E1369F9C'   # True
+Invoke-WebRequest https://raw.githubusercontent.com/actualsecurity/sizeup/df457e8e1506503fcac2106b3d9bfa997491b696/deploy/stt-worker/worker.py -OutFile "$d\worker.py"
+(Get-FileHash "$d\worker.py").Hash -eq '933A4CE5E4C9BE1B405C73C016205B687BC9D3922368983886777D62654F699C'   # True
 notepad "$d\worker.toml"
 ```
 
@@ -364,6 +388,49 @@ py -3 "$d\worker.py" update retry         # the hashes marked bad may be tried a
 - **Update by hand** (with `auto_update = false`): download `worker.py` from the commit this README names and check its
   hash (step 5), then `schtasks /End` and `schtasks /Run` the task.
 
+### Runtime updates (llama.cpp, whisper.cpp)
+
+The programs the worker's servers run (`llama-server.exe` and `whisper-server.exe`) update themselves too: no
+installer run, nothing to do on the PC. `worker.py` pins one llama.cpp build and one whisper.cpp build (release tag,
+asset URLs, sizes and SHA-256s: the same as [`pins.json`](pins.json), a test checks), so a new build reaches the PC as
+a new `worker.py`, through the self-update's checks above.
+
+1. **Download:** when the build that runs isn't the pinned one, the worker downloads the pinned zips from the
+   ggml-org GitHub releases only (the same hosts and checks as the speech models: exact size and SHA-256). It checks
+   the free disk space first, never downloads while gaming or paused, and resumes a stopped download where it left
+   off.
+2. **Unpack beside the running build:** into `runtimes\llama\b12728\` (or `runtimes\whisper\b5454\`) next to
+   `worker.toml`, never over the folder in use. A zip with a path outside its folder, or a link, is refused whole.
+3. **Switch only when idle:** no clip, no LLM job, not gaming or paused, no gaming for 2 minutes, and no other switch
+   (one lock for every switch: a runtime, the LLM's model, the self-update). The worker takes no new jobs
+   (`paused: updating`), stops the servers that run that program and starts them from the new folder.
+   `worker.toml` keeps its paths (`llama\llama-server.exe`, `whisper\Release\whisper-server.exe`): the worker runs
+   the active build's program in their place.
+4. **Test:** whisper-server must decode a second of silence. For llama.cpp, `--version` must name the build, and
+   llama-server must give a 1-token completion on its own 1.2 MB test model (`stories260K.gguf`, pinned in
+   `worker.py`, in `runtimes\test\`), whatever the LLM and the speech models are doing. When the LLM runs, it must
+   also give its 1-token constrained answer. Then every wanted speech model of that kind whose files are there must
+   decode a second of silence; one that doesn't fit beside what is loaded (the LLM is never stopped for it), or
+   runs out of VRAM, is left untested and covered by the probation below. Each part has 3 minutes. A whisper.cpp build is downloaded only when `worker.toml` has
+   its own `whisper_server` to test it with.
+5. **Rollback:** any failure makes the build before active again (its folder is kept), restarts it and checks it.
+   While gaming or paused it only stops llama-server and the speech models' servers (whisper-server keeps running
+   as it always does while gaming, until `gaming_stop_whisper_min`); the worker starts them again once the PC is
+   free. The new
+   build is tried again after 30 minutes, then 60; after 3 failures in a row it is marked bad for a day. Gaming
+   during the test doesn't count as a failure. A worker stopped mid-switch goes back to the build before at its next
+   start. For 30 minutes after a switch, a speech model of that kind that fails to load rolls the build back (a
+   failure of the build, not of the model). Such failures add up across passing tests (30, then 60 minutes, then
+   bad for a day) until the build passes a whole probation.
+6. **Prune:** only the running build and the one before it stay in `runtimes\`. The installer's own `llama\` and
+   `whisper\` folders are never deleted.
+
+Health shows each worker's builds (`Runtimes`: `whisper b5454 · llama b12728`) with the update's state in the hover:
+`ok`, `downloading b12728`, `b12728: waiting (gaming)`, `b12728 ready, waiting: a clip`, `switching to b12728`,
+`rolled back: <why> (again in 30 min)`, `bad: <why>`. A program outside the installer's layout (your own build) is
+left alone (`not managed (own path)`), and so is everything with `auto_update = false`. `worker.py update retry`
+also clears the builds marked bad.
+
 **Linux (`systemd --user`):** the same `worker.py` updates itself the same way. Run it as a user service with
 `Restart=always` (for example `RestartSec=5`): systemd starts the new file right after the exit with code 75. Keep
 `worker.py` and `worker.toml` in a folder the user owns, such as `~/.local/share/sizeup-stt`. The swap is a rename in
@@ -394,6 +461,20 @@ that folder and keeps the file's mode. The state stays in `~/.local/state/sizeup
   the same tokens), one at a time, never while a pre-alert clip is held. The worker tells the hub its models with every
   heartbeat (`models: {stt, llm, llm_version}`); `llm` is empty while llama-server isn't answering, and the hub sends
   it no LLM job then. A hub without the infer lane answers 404: the worker asks again every 10 minutes.
+- **Models the hub names:** `stt_models {catalog, want, try, llm, llm_priority}` in every hello and state answer
+  ([Speech models](#speech-models), [The hub names the LLM](#the-hub-names-the-llm)). To such a hub, `models` also
+  carries `stt_loaded`, `stt_try` (the try ids whose try server answers now), `stt_state`, `stt_catalog` and, with an LLM, `llm_state` (`ok` or why not) and `llm_id` (the
+  catalog LLM in use, `""` for `worker.toml`'s).
+- **Challenger jobs** (`challenger: true`, `greedy: true`): a clip for a try model, decoded only on that model's try
+  server (`model not loaded` otherwise), never on a server that serves live traffic (`whisper_server`, a planned
+  model's: whisper-server can't cut a decode short), and never without a model (`model serves live traffic`). The
+  claim body says which try servers answer (`try_loaded`), and `caps` is `["challenger", "challenger_same_model"]`
+  in hello, state and claim. greedily (`temperature_inc=0`). It gives way to
+  the LLM (`busy: LLM`: an LLM job held or arriving) and never preempts it. While it decodes, the worker long-polls
+  `POST /api/station/stt/jobs/{lease}/watch` `{"wait": 20}` on a connection of its own: `{"live": true}` after the
+  wait; `{"live": false}`, 409 or 410 once the hub has taken the lease back, and the worker stops the decode at once
+  and sends nothing more for it (no complete, no release), then claims again. A hub without the route (404): the
+  worker extends every 0.5 s instead (409/410 there: taken back). Gaming or a pause hands it back at once.
 
 ## The local LLM (optional)
 
@@ -422,6 +503,28 @@ the worker starts, checks and stops. Nothing goes to a cloud model.
 - **No orphans:** on Windows the servers the worker starts join a job object that ends them when the worker ends,
   however it ends. Their pids are also kept in `children.json`: the next start ends one still running.
 
+### The hub names the LLM
+
+For a worker that runs its own llama-server (`llm_server`), the hub can name its LLM: `stt_models` `llm`, an id of
+[`models.json`](models.json) `llm_models` (the three GGUFs above, each with its URL, size, SHA-256, `vram_mb` and
+whether it needs `--reasoning off`). Nothing in `worker.toml` changes.
+
+- **Same file as `worker.toml`'s** (by SHA-256: the 8B today): nothing downloaded, no restart; the hub sees the id.
+- **Another one:** its GGUF is downloaded to `models\managed` through the same path as the speech models and the
+  [runtime builds](#runtime-updates-llamacpp-whispercpp) (allowed hosts, exact size and SHA-256, a disk-space check,
+  resumed, never while gaming or paused). Then, with no LLM job in hand or being claimed, not gaming, and no
+  other switch under way (the one lock every switch takes), llama-server is stopped and started again with that `-m` and its `--reasoning` (every
+  other option as `llm_server` says), its hash checked before its first start. It gets LLM jobs only after the same
+  1-token test answer a new llama.cpp build passes. Health shows its id and hash; its `vram_mb` is the LLM's share
+  in the VRAM plan.
+- **Nothing named, `""`, an id the catalog doesn't have, or an older hub:** `worker.toml`'s LLM, as before.
+- **A failure** (download, hash, an exit, no answer within 3 minutes, a failed test answer): `worker.toml`'s LLM again, the named one tried
+  again after 5 minutes, then 10, 20, 30. Out of VRAM three times in a row: parked `no room (VRAM)` until the budget,
+  the hub's models or the free VRAM change. Any other failure the third time in a row: marked bad for 6 hours.
+- **Health:** `llm_state` is `ok`, or why not: `downloading`, `failed: out of VRAM (again in 5 min)`, `no room
+  (VRAM)`, `model hash mismatch`, `unavailable: gave its VRAM to the speech models`. `llm` says which LLM answers
+  meanwhile. The choice is kept in `state\models.json`: after a restart the worker starts the named one directly.
+
 ### VRAM budget (12 GB, RTX 3080 Ti)
 
 | what | VRAM |
@@ -449,6 +552,117 @@ about 6 GB (Gemma: 8 GB) of VRAM back to the game
 (whisper-server keeps its own rule: 10 minutes). When gaming ends, it starts llama-server again; the model takes a few
 seconds to load, and the hub gets LLM jobs from the worker again once its health check passes. llama-server's own GPU
 memory never counts as "another process" in the gaming check.
+
+## Speech models
+
+Besides the whisper-server in `worker.toml` (the **primary**), the worker can run more speech-to-text models, one server
+each on its own loopback port (8181, 8182, ...), so each radio channel can have its own model (Settings > Radios, on
+the hub). The models are listed in [`models.json`](models.json) (`stt_models`; apart from `pins.json`, the installer's,
+so a model change never re-pins the installer): each one's files, their pinned URL, size
+and SHA-256, the VRAM it holds, its services, and whether the channel's context goes with each clip by default.
+
+| model | kind | VRAM | for |
+|---|---|---|---|
+| `large-v3-turbo-q5_0` | whisper-ggml | about 1 GB | today's model: the primary, and the control |
+| `large-v3-turbo-q8_0` | whisper-ggml | about 1.4 GB | the same, less quantised (digits) |
+| `qwen3-asr-1.7b-q8_0` | llama-asr (Qwen3-ASR, GGUF + mmproj) | about 3.8 GB | fire/EMS and police |
+| `large-v3-turbo-us-atc-v3-f16` | whisper-ggml | about 2.3 GB | airband (no prompt by default) |
+
+- **Two runtimes:** a `whisper-ggml` model runs in whisper-server (`whisper_bin`, default `whisper_server`'s
+  program); a `llama-asr` model runs in llama-server (`llama_bin`, default `llm_server`'s program) with its audio
+  projector (`--mmproj`), b12643 or later (the worker asks `llama-server --version` and says so in Health if it is
+  older). Each llama-server gets its own random API key, as the LLM's does.
+- **English, always:** every model is told the language, never left to detect one: whisper-server runs with `-l en`
+  and each request says `language=en`; Qwen3-ASR's answer is begun `language English<asr_text>` (its own way to force
+  a language). A catalog entry without `en` in `langs` is refused.
+- **What the hub names:** every hello and state answer carries `stt_models {catalog: {commit, sha256}, want}`: the
+  commit on main the hub was built from, the SHA-256 of `models.json` in it, and the models the channels use, most
+  important first (fire/EMS, then police, then airband). Also `try` (challengers, below) and `llm` ([The hub names the
+  LLM](#the-hub-names-the-llm)); `models.json`'s `llm_models` sit beside `stt_models`, which an older worker reads
+  alone.
+- **Where the list comes from:** the worker fetches `deploy/stt-worker/models.json` at that commit, only after GitHub's
+  API says it is main's own (the same check as the [self-update](#updating)), and only with exactly that hash. It keeps
+  it in `state\catalog.json`. One entry that breaks a rule (a URL not allowed, a bad hash, a missing file) refuses
+  the whole list.
+- **Where files come from:** `huggingface.co/<org>/<repo>/resolve/<40-digit revision>/...`, a `ggml-org` release
+  on GitHub, or a release asset of this repo; redirects only to their CDNs (`*.hf.co`,
+  `release-assets.githubusercontent.com`, `objects.githubusercontent.com`). These rules are written in `worker.py`:
+  the hub can't send the worker anywhere else. Each file is downloaded to `models\managed\<hash>-<file>.part`
+  (resumed after a stop), must be exactly its pinned size and SHA-256, then is renamed. Files in `models\managed`
+  that no model in the list uses are deleted; nothing else in `models` is touched.
+- **Built once, hosted here:** the airband model is a LoRA merged into whisper large-v3-turbo. Merging needs torch
+  and peft, which the worker doesn't have, so it was built once by the recipe in `models.json` (pinned inputs and their
+  hashes, [`recipes/merge_lora.py`](recipes/merge_lora.py), whisper.cpp's `convert-h5-to-ggml.py` at a pinned commit,
+  the package versions; two runs from scratch gave the same file) and is a release asset of this repo (`stt-models-1`).
+- **VRAM:** the budget is the GPU's total less `vram_reserve_mb` (1.5 GB for Windows and the desktop), or
+  `vram_budget_mb`. The primary comes first, then the wanted models in the hub's order while each fits. A model that
+  can't start on this PC (no program for it, or a llama-server older than it needs) isn't planned at all: nothing is
+  downloaded or stopped for it, and Health says why.
+- **The local LLM, `llm_priority`:** `yield` (the default: speech first). The LLM gets what the speech models leave.
+  Once a model that needs its room can start now (files downloaded and checked, no retry pending), the worker stops
+  llama-server between its jobs. Health shows `llm: gave its VRAM to the speech models`, the hub hears no LLM (intel
+  falls back to its rules), and llama-server starts again once there is room. `keep`: the LLM's share comes off the
+  budget first; a model that fits only without it isn't loaded, Health shows it `unavailable: no room beside the
+  LLM`, and the hub keeps that channel on its champion or route. The hub can set it for its workers (`stt_models`
+  `llm_priority`); worker.toml's is used otherwise.
+- **12 GB (RTX 3080 Ti), the worker's own numbers:** 12,288 MB less the 1,536 MB reserve is **10,752 MB**. Speech models
+  (catalog `vram_mb`): turbo q5_0 1,000, turbo q8_0 1,400, Qwen3-ASR 3,800, the airband model 2,300. The LLM (its
+  GGUF's size x 1.05 + 900 MB; the 900 MB is the KV cache at `-c 4096`, 576 MiB for both Qwen3s (36 layers, 8 KV
+  heads of 128, f16), and llama-server's buffers): Qwen3-8B Q4_K_M 6,179 MB, Qwen3-4B-Instruct-2507 Q4_K_M 3,522 MB.
+
+  | primary + speech models | speech | + Qwen3-4B (3,522) | + Qwen3-8B (6,179) |
+  |---|---|---|---|
+  | q5_0 + Qwen3-ASR + airband | 7,100 | 10,622: fits (130 left) | 13,279: no |
+  | q5_0 + Qwen3-ASR | 4,800 | 8,322: fits (2,430 left) | 10,979: no (227 over) |
+  | q5_0 + airband | 3,300 | 6,822: fits (3,930 left) | 9,479: fits (1,273 left) |
+  | q8_0 + Qwen3-ASR + airband | 7,500 | 11,022: no (270 over) | 13,679: no |
+  | q8_0 + Qwen3-ASR | 5,200 | 8,722: fits (2,030 left) | 11,379: no |
+  | q8_0 + airband | 3,700 | 7,222: fits (3,530 left) | 9,879: fits (873 left) |
+
+  So with Qwen3-8B, Qwen3-ASR alone doesn't fit beside the LLM on 12 GB: under `yield` the LLM stops for it. With
+  Qwen3-4B every speech model fits beside it with the q5_0 primary, only just (130 MB): with the q8_0 primary and all
+  three, the LLM yields.
+- **Only when idle:** downloads wait while gaming or paused (a stopped download resumes from its `.part`). A server
+  starts or stops only while the worker holds no clip, one at a time; a server a clip is being decoded on is never
+  stopped by the models thread. A new server must answer a test decode (a second of silence) within 3 minutes.
+- **A server that fails to load:** out of VRAM or on a port another program holds (its own log says which) is never
+  the model's fault: it is tried again in 5 minutes, then 10, 20, 30 (that port left alone for 30 minutes). Out of
+  VRAM three times in a row: parked `no room (VRAM)`, not planned (so the LLM never stops for it) until the budget,
+  the hub's models or `llm_priority` change, or the GPU has 1 GB more free than then (#940). Any other
+  exit, or no answer, is tried again in 5 minutes, then 10; the third time in a row with the same hash, it is marked
+  bad for 6 hours (`state\models.json`). A new version of a model that runs is downloaded beside it; once it is
+  ready it takes the old one's place, and the old files are kept: while the new one waits to be tried again, and
+  once it is marked bad, the old version runs. A ready server that exits is started again later (not marked bad).
+- **Ports:** 8181 on, never `whisper_url`'s or `llm_url`'s; one another program holds is skipped. Each model's server
+  output is in `state\model-<id>.log`. These servers listen on 127.0.0.1 only; whisper-server answers any web page
+  there, as the primary does (each llama-server has its own key).
+- **Gaming:** the LLM's rule, not whisper-server's longer one: after `llm_stop_gaming_s` of gaming (unset: 60 s, 20 s
+  when they hold more than 6 GB together) the worker stops them all, and starts them again when gaming ends. The
+  primary whisper-server keeps `gaming_stop_whisper_min` (10 minutes).
+- **Try (challenger) models:** `stt_models` `try`, ids of the catalog. One the worker also serves live (its primary, or
+  one in `want`) runs as a separate try instance of the same files on its own port, never on the live server; its
+  `stt_state` stays the live model's (`stt_try` says when the instance answers). One at a time, loaded on
+  demand only while the worker is idle (no clip, not gaming or paused) with every planned model settled, and only
+  into what the planned models and the LLM's share leave (the LLM's share counted whenever it may run; once it has
+  given way to the planned models, what they leave). A try model never counts in the plan, never takes the LLM's
+  room from it, never stops a planned model. It is unloaded, while idle and never with a clip on it, when no longer
+  in `try`, unused 10 minutes, or its room is needed: a planned model to start, or the LLM coming back (llama-server
+  waits until it is out). Meanwhile it takes no new clip and its challenger clip ends at once. `stt_state` says
+  `try: loading`, `try: ready`, `try: no room`, `try: unloaded (idle)`, `try: unloaded (preempted)`; `stt_try` (and
+  `stt_loaded`, for a try model of its own) lists it only while it answers.
+- **A clip:** the hub names the model it wants for each clip. The worker decodes it there if that model answers, else
+  on the primary, and says which model wrote the text. Context: the clip's `prompt` (whisper) or `context` (a short
+  list: a llama-asr model's system message), unless the hub says it is off for that model (`plain`).
+- **A llama-asr request:** `/v1/chat/completions` with the context list as the system message (a short comma list of
+  spoken forms), the WAV as an `input_audio` part and the answer begun `language English<asr_text>`, temperature 0.
+  On llama.cpp b12728 (checked on a real server with synthetic speech) the transcript comes as the content and
+  `language English` as `reasoning_content`; if a build ever leaves the content empty with the transcript after
+  `<asr_text>` in `reasoning_content`, the worker takes it from there. Not `/v1/audio/transcriptions`: its prompt
+  replaces the model's instruction and leaks into the text.
+- **Silence:** a clip whose speech level is under `gate_dbfs` (-55 dBFS) isn't decoded at all (every model makes words
+  up on silence; Qwen3-ASR, told English, answered a stray "The." on digital silence): the hub gets no text, which it
+  reads as no speech. This holds for the primary whisper-server's clips too.
+- `status` shows the models' states; Health on the hub shows each worker's.
 
 ## Gaming mode
 
@@ -520,10 +734,12 @@ These are in `%LOCALAPPDATA%\sizeup-stt\state` (`state_dir`):
 | `llm-key` | the API key llama-server was last started with (only you can read it; `check` uses it) |
 | `children.json` | the pids of the servers the worker started: the next start ends one a worker that died left running |
 | `update.json` | the self-update: hashes marked bad, the swap not confirmed yet, the last update or rollback |
+| `runtimes.json` | llama.cpp's and whisper.cpp's active build, the one before, a switch not finished yet, failures and builds marked bad |
 | `logspool\` | `worker.log`'s lines waiting for the hub, gzipped batches (5 MB at most, the oldest deleted first) |
 
 Next to `worker.py`: `worker.py.prev` (the version before the last self-update, for a rollback) and, for a moment,
-`worker.py.new` (the version being checked).
+`worker.py.new` (the version being checked); `runtimes\` (llama.cpp's and whisper.cpp's builds the worker installed
+itself, two of each at most, and their downloads in progress).
 
 ## Logs (CloudWatch)
 
@@ -559,6 +775,8 @@ names another group: the policy must name that one.)
 The config file is `worker.toml` (Python 3.11+) or `worker.json`. Keys go at the top level or under `[worker]`. The
 environment overrides the file. Paths may use `%LOCALAPPDATA%`, and relative ones are from the config file's folder.
 Without `-c`, the worker reads `SIZEUP_STT_WORKER_CONFIG`, else `worker.toml` or `worker.json` next to `worker.py`.
+A key the worker doesn't know is ignored and named in `worker.log` (and by `check`), so an older `worker.py` (a
+rollback) still starts with a newer one's keys; a known key with a bad value stops it with the reason.
 
 | key / env | default | what |
 |---|---|---|
@@ -585,8 +803,16 @@ Without `-c`, the worker reads `SIZEUP_STT_WORKER_CONFIG`, else `worker.toml` or
 | `llm_stop_gaming_s` | auto | seconds of gaming before the worker stops its llama-server (its VRAM back to the game); 0 at once; unset: 60 for a model up to 6 GB (Qwen3-8B), 20 for a bigger one (Gemma-3-12B) |
 | `llm_timeout_s`, `llm_check_s`, `llm_fail_max` | 30, 10, 3 | per answer; health checks; failures in a row before no LLM until healthy |
 | `llm_no_think` | `true` | sends `enable_thinking: false` to the chat template (Qwen3); other templates ignore it |
-| `auto_update` | `true` | updates itself to the version the hub names (see [Updating](#updating)); `false`: never |
+| `auto_update` | `true` | updates itself to the version the hub names (see [Updating](#updating)), and llama.cpp and whisper.cpp to the builds that version pins ([Runtime updates](#runtime-updates-llamacpp-whispercpp)); `false`: never |
 | `log_ship` | `true` | `worker.log`'s lines to the hub too (see [Logs](#logs-cloudwatch)); `false`: they stay on the PC |
+| `managed_models` | `true` | runs the hub's [speech models](#speech-models) beside `whisper_server`; `false`: only `whisper_server` |
+| `models_dir` | `models` | the models' files go in `<models_dir>\\managed` |
+| `whisper_bin`, `llama_bin` | `whisper_server`'s, `llm_server`'s program | the programs for whisper-ggml and llama-asr models |
+| `vram_budget_mb`, `vram_reserve_mb` | 0 (auto), 1536 | VRAM for all the servers: `vram_budget_mb`, else the GPU's total less the reserve |
+| `llm_vram_mb`, `primary_vram_mb` | auto, 1000 | the LLM's share (auto: its GGUF's size and a context's worth); `whisper_server`'s when its model isn't in the list |
+| `gate_dbfs` | -55 | clips quieter than this aren't decoded (no speech), on every model and the primary; -120 never |
+| `llm_priority` | `yield` | the local LLM vs a speech model that doesn't fit beside it: `yield` (the LLM stops for it) or `keep` (the model isn't loaded); the hub's word wins ([Speech models](#speech-models)) |
+| `catalog_file` | | a local `models.json` instead of the hub's (testing only) |
 | `keep_awake` | `true` | Windows: no idle sleep while the worker runs and isn't paused (see [Keeping the PC awake](#keeping-the-pc-awake)); `false`: Windows' own sleep settings. `true` or `false` only |
 
 ## Troubleshooting

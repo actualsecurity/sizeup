@@ -56,19 +56,19 @@ $PinsJson = @'
     },
     "worker_py": {
       "what": "worker.py (first install; it updates itself afterwards)",
-      "url": "https://raw.githubusercontent.com/actualsecurity/sizeup/00c2b564a06a069be05c10e0cfd854356a9a504c/deploy/stt-worker/worker.py",
-      "bytes": 176983,
-      "sha256": "DABE1646C7EA8F2FA6C2E9C7D7BE69B697B5865AAB4F090B68616015E1369F9C"
+      "url": "https://raw.githubusercontent.com/actualsecurity/sizeup/df457e8e1506503fcac2106b3d9bfa997491b696/deploy/stt-worker/worker.py",
+      "bytes": 354646,
+      "sha256": "933A4CE5E4C9BE1B405C73C016205B687BC9D3922368983886777D62654F699C"
     },
     "llama_zip": {
-      "what": "llama.cpp b12359, CUDA 12.4 (llama-server.exe)",
-      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-cuda-12.4-x64.zip",
-      "bytes": 318976332,
-      "sha256": "E9C0ABF442E8339C06728366C1AD2C711332F9939C0C00603FB75D85FD44C914"
+      "what": "llama.cpp b12728, CUDA 12.4 (llama-server.exe; Qwen3-ASR's audio needs b12643 or later)",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12728/llama-b12728-bin-win-cuda-12.4-x64.zip",
+      "bytes": 358626875,
+      "sha256": "85B6E332ED7B40FD7A240AC7F32C4F1A29E9DDF6B52853925A215FDA23EF24B3"
     },
     "llama_cudart_zip": {
-      "what": "llama.cpp b12359, the CUDA 12.4 runtime",
-      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12359/cudart-llama-bin-win-cuda-12.4-x64.zip",
+      "what": "llama.cpp b12728, the CUDA 12.4 runtime",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12728/cudart-llama-bin-win-cuda-12.4-x64.zip",
       "bytes": 391443627,
       "sha256": "8C79A9B226DE4B3CACFD1F83D24F962D0773BE79F1E7B75C6AF4DED7E32AE1D6"
     },
@@ -83,6 +83,12 @@ $PinsJson = @'
       "url": "https://huggingface.co/bartowski/google_gemma-3-12b-it-GGUF/resolve/648e3a36a77c8a9f12d86e741f9dcb9089c769c4/google_gemma-3-12b-it-Q4_K_M.gguf",
       "bytes": 7300575264,
       "sha256": "FC57F67EFA46D711C346E587CBEF7D049E95F3DF8DB2EB2271153343EF0ACC7B"
+    },
+    "qwen3_4b": {
+      "what": "Qwen3-4B-Instruct-2507 Q4_K_M GGUF (the small choice: beside every speech model on 12 GB; install.ps1 doesn't fetch it)",
+      "url": "https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/ae44f08e1392f39c0e474af10c3ff8355c8b6688/Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+      "bytes": 2497280736,
+      "sha256": "2FDE00CE69DD4899C70D020845E2638353015BBA0FDF161B3EB965F2BCA4464E"
     }
   }
 }
@@ -665,7 +671,7 @@ function Invoke-Install {
     Install-Zips 'whisper' @($Art.whisper_zip) (Join-Path $D 'whisper') 'Release\whisper-server.exe' $keepWhisper
     Save-Pinned $Art.whisper_model (Join-Path $D 'models\ggml-large-v3-turbo-q5_0.bin')
     if ($withLlm) {
-        Step '5b/9 llama.cpp b12359 (CUDA) and Qwen3-8B'
+        Step '5b/9 llama.cpp b12728 (CUDA) and Qwen3-8B'
         Install-Zips 'llama' @($Art.llama_zip, $Art.llama_cudart_zip) (Join-Path $D 'llama') 'llama-server.exe' $keepLlama
         Save-Pinned $Art.qwen3_8b (Join-Path $D 'models\Qwen3-8B-Q4_K_M.gguf')
     }
@@ -752,7 +758,7 @@ function Invoke-Install {
     Say "  whisper.cpp b5454 CUDA   whisper\Release\whisper-server.exe   zip SHA-256 $($Art.whisper_zip.sha256)"
     Say "  model                    models\ggml-large-v3-turbo-q5_0.bin   SHA-256 $($Art.whisper_model.sha256)"
     if ($withLlm) {
-        Say "  llama.cpp b12359 CUDA    llama\llama-server.exe                zip SHA-256 $($Art.llama_zip.sha256), $($Art.llama_cudart_zip.sha256)"
+        Say "  llama.cpp b12728 CUDA    llama\llama-server.exe                zip SHA-256 $($Art.llama_zip.sha256), $($Art.llama_cudart_zip.sha256)"
         Say "  Qwen3-8B Q4_K_M          models\Qwen3-8B-Q4_K_M.gguf          SHA-256 $($Art.qwen3_8b.sha256)"
     }
     if ($keepWorker) { Say '  worker.py                kept (self-updated)' }
