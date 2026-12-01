@@ -12,6 +12,8 @@
   "context_factor": 0.5,
   "mode": "push",
   "towns": {"p25:mrrs:9211": ["Port Chester", "Rye", "Rye Brook"]},
+  "map_only_towns": ["Rye"],
+  "map_only_near_m": 400,
   "categories": {
     "fire_report": {"label": "Smoke / fire reported", "describe": "Smoke or fire seen or reported: a building, vehicle, brush or dumpster burning, smoke showing from a structure.", "ttl_min": 45, "priority": 4, "mode": "push", "tag": "fire", "fire_related": true,
                     "model_cues": ["fire", "smoke", "flames", "burning", "on fire", "fully involved"]},

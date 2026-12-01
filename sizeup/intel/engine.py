@@ -423,6 +423,9 @@ class IntelEngine:
         # highway: a highway.Corridor, or a function returning one (the app's: the place search's markers and our
         # district's shapes), for a "highway": true category (_hw_*). None: such an event is never placed (held at log)
         self.highway = None
+        # district_m(lat, lon) -> metres to our district (0 inside), for a pack's map_only_towns (_town_hold); None: the
+        # highway corridor's own (live). Replay sets it from the district's box.
+        self.district_m = None
         # on_promote(): a source was promoted (a crash pre-alert live on it, promoted_since()): the app tells
         # speech-to-text at once (App.promoted_changed); called on a thread of its own, never under the engine's lock
         self.on_promote = None
@@ -1447,6 +1450,51 @@ class IntelEngine:
         return push_mod.fd_text(ev_fd, number, at, self.tz)
 
     def _hold(self, pack, ev: Event, mode: str | None = None) -> None:
+        """The gates below (_gate), then the map-only town's cap (_town_hold): "town" is let go first, so a move into
+        or near our district, or a safety category's rise, re-releases it through the usual path."""
+        if ev.suppressed == "town":
+            ev.suppressed = ""
+            ev.mode = max(ev.mode, mode if mode is not None else self._event_mode(pack, ev), key=mode_rank)
+        self._gate(pack, ev, mode)
+        self._town_hold(pack, ev)
+
+    def _event_town(self, pack, ev: Event) -> str:
+        """The event's town (lower case; "" when not known): its heard place's town (an address, intersection or
+        landmark), else the one town its words say. The one place that decides it (a resolved town can replace it)."""
+        if ev.precision not in ("none", "street", "town") and ev.town:
+            return ev.town.lower()
+        if ev.precision == "none":
+            named = towns_said(self._texts(pack, ev.source_key, ev.traffic_ids))
+            return next(iter(named)) if len(named) == 1 else ""
+        return ev.town.lower() if ev.town else ""
+
+    def _town_hold(self, pack, ev: Event) -> None:
+        """A pack's map_only_towns (data/intel/police.json; Settings): a non-safety event whose town is one of them
+        stays at map ("town", no push), unless its point is within map_only_near_m of our district. Never a safety
+        category, never an event already pushed or held for another reason; no town known: not held."""
+        if not pack.map_only or ev.suppressed or ev.pushed_at is not None or pack.category(ev.category).get("safety"):
+            return
+        if self._event_town(pack, ev) not in pack.map_only:
+            return
+        if ev.precision not in ("none", "town") and ev.lat is not None and ev.lon is not None:
+            d = self._district_m(ev.lat, ev.lon)
+            if d <= pack.map_only_near_m or d == math.inf:
+                return                        # near our district (or our district not known: never held blind)
+        ev.suppressed, ev.mode = "town", lowest(ev.mode, "map")
+
+    def _district_m(self, lat: float, lon: float) -> float:
+        """Metres from the point to our district (0 inside; inf: not known): district_m (replay's), else the highway
+        corridor's own area (the live app's: our fire districts' shapes)."""
+        try:
+            if self.district_m is not None:
+                return float(self.district_m(lat, lon))
+            cor = self._corridor()
+            return cor.dist(lat, lon) if cor is not None else math.inf
+        except Exception as e:  # noqa: BLE001 - our district not known now: nothing is held blind
+            self.log(f"intel: district: {type(e).__name__}")
+            return math.inf
+
+    def _gate(self, pack, ev: Event, mode: str | None = None) -> None:
         """Out of area, or our own incident's: held at log (the module's doc, step 6). Only a pack with an area (the
         county-wide packs): the police pack's events are linked only in a "fire_related" category (_fire), and held
         only there or in a "place": true category (unplaced, _unplaced). An event already pushed is never held

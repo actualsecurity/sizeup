@@ -1,0 +1,92 @@
+"""The police pack's map_only_towns (engine._town_hold): a non-safety pre-alert whose only town is a map-only town
+stays on the map ("town", no push) unless it is near our district. Every place and unit is invented."""
+
+from __future__ import annotations
+
+import json
+
+from sizeup.intel import eventlog
+from sizeup.intel import rules as rules_mod
+from sizeup.intel.model import Place
+from tests.test_intel import engine, row
+
+PUNCH = "Can you respond to {a}, the bartender says a patron was punched, the suspect is still inside."
+MACHETE = "Car 12, can you respond to {a}, a male waving a machete outside the deli."
+FAR, NEAR, PC = "12 Sample Rd", "14 Sample Rd", "16 Sample Rd"
+PLACES = {FAR.lower(): (41.05, "Rye"), NEAR.lower(): (41.002, "Rye"), PC.lower(): (40.99, "Port Chester")}
+
+
+def locate(text, scope):
+    low = text.lower()
+    for k, (lat, town) in PLACES.items():
+        if k in low:
+            return Place("address", lat, -73.66, 25.0, f"{k.title()}, {town}", town, True, 0.9)
+    return None
+
+
+def district_m(lat, lon):
+    return max(0.0, lat - 41.0) * 110_574.0          # the district ends at lat 41.0
+
+
+def run(text, settings=None, packs=None):
+    e, sink = engine(settings=settings, locate=locate, packs=packs)
+    e.district_m = district_m
+    evs = e.feed(row("t1", text, 1000))
+    pushed = [ev.id for ev, d in sink.pushes if d.would_push]
+    return e, evs, pushed
+
+
+def test_a_rye_only_non_safety_event_stays_on_the_map():
+    _e, [ev], pushed = run(PUNCH.format(a=FAR))
+    assert ev.town == "Rye" and ev.mode == "map" and ev.suppressed == "town" and pushed == []
+
+
+def test_a_rye_safety_event_pushes():
+    _e, [ev], pushed = run(MACHETE.format(a=FAR))
+    assert ev.category == "weapons" and ev.suppressed == "" and pushed == [ev.id]
+
+
+def test_a_rye_event_near_our_district_pushes():
+    _e, [ev], pushed = run(PUNCH.format(a=NEAR))
+    assert ev.suppressed == "" and pushed == [ev.id]
+
+
+def test_the_near_distance_is_the_packs_setting():
+    ov = {"intel_packs": {"police": {"map_only_near_m": 100}}}
+    _e, [ev], pushed = run(PUNCH.format(a=NEAR), ov)
+    assert ev.suppressed == "town" and pushed == []
+
+
+def test_a_port_chester_event_pushes():
+    _e, [ev], pushed = run(PUNCH.format(a=PC))
+    assert ev.town == "Port Chester" and ev.suppressed == "" and pushed == [ev.id]
+
+
+def test_no_town_known_is_never_held():
+    e, sink = engine(locate=lambda t, s: None)
+    e.district_m = district_m
+    [ev] = e.feed(row("t1", PUNCH.format(a="a bar on Elm St"), 1000))
+    assert ev.suppressed != "town"
+
+
+def test_an_empty_list_in_settings_turns_it_off():
+    _e, [ev], pushed = run(PUNCH.format(a=FAR), {"intel_packs": {"police": {"map_only_towns": []}}})
+    assert ev.suppressed == "" and pushed == [ev.id]
+
+
+def test_a_district_not_known_is_never_held_blind():
+    e, sink = engine(locate=locate)
+    e.district_m = lambda lat, lon: float("inf")
+    [ev] = e.feed(row("t1", PUNCH.format(a=FAR), 1000))
+    assert ev.suppressed == ""
+
+
+def test_another_pack_without_the_setting_is_unaffected():
+    raw = json.loads((rules_mod.DATA / "police.json").read_text())
+    raw.pop("map_only_towns")
+    _e, [ev], pushed = run(PUNCH.format(a=FAR), packs=rules_mod.load_packs([raw]))
+    assert ev.suppressed == "" and pushed == [ev.id]
+
+
+def test_the_label_exists():
+    assert "town" in eventlog.SUPPRESSED and "town" in eventlog.ENGINE_HOLDS
