@@ -1345,6 +1345,7 @@
   .lp-who { color: var(--text-2); }
   .lp-t { font-variant-numeric: tabular-nums; color: var(--dim); }
   .lp-p { --c: var(--warn); }
+  .lp-live { --c: var(--ok); }
   .lp-queue { font-variant-numeric: tabular-nums; }
   .lp-quick { flex: none; }
   /* the header's Listen: an icon (words only while it needs the click: Tap for sound) */

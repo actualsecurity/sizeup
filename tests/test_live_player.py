@@ -248,3 +248,70 @@ def test_the_page_loads_it_after_the_radio_scripts_and_the_board_has_none():
     assert "if (typeof BOARD !== \"undefined\" && BOARD) return null;" in js
     # its own feed rides the state push: no interval of its own
     assert "setInterval" not in js
+
+
+# ---- live streams from the key-up (#986): the pure part -----------------------------------------------------------------
+LIVE = {"sid": "FG1-1000000", "kind": "fm", "source": "fm:FG1", "system": "analog", "channel": "FG1", "service": "fire",
+        "ours": 1, "emergency": False, "start": 1000.0, "provisional": True, "ended": None}
+
+
+def test_a_stream_is_a_row_listening_reads_like_any_other():
+    got = run(rows() + VIEWS + f"""const L = C.liveRow({json.dumps(LIVE)}), PDL = C.liveRow({json.dumps({**LIVE, "sid": "p25:westchester:2222:1", "source": "p25:westchester:2222", "system": "westchester", "service": "police", "ours": 0})});
+        const d = p(null), pol = p({{ rules: {{ "view:ours": "priority", "view:police": "normal" }} }});
+        out([L.id, C.level(L, d, V, OURS), C.level(PDL, d, V, OURS), C.level(PDL, pol, V, OURS),
+             C.level({{ ...PDL, emergency: true }}, pol, V, OURS), C.level(PDL, {{ ...pol, ours_only: true }}, V, OURS)]);""")
+    assert got == ["live:FG1-1000000", "priority", "off", "normal", "priority", "off"]
+
+
+def test_wanted_is_every_source_at_priority_or_normal_and_nothing_when_all_is_off():
+    src = """const S = [{ key: "fm:FG1", system: "analog", service: "fire", ours: true },
+                     { key: "p25:westchester:2222", system: "westchester", service: "police", ours: false },
+                     { key: "p25:metro:3333", system: "metro", service: "transit", ours: false },
+                     { key: "air:Tower", system: "airband", service: "air", ours: false, mhz: 118.6 }];"""
+    got = run(rows() + VIEWS + src + """
+        out([C.wanted(S, p(null), V, OURS),
+             C.wanted(S, p({ rules: { "view:ours": "priority", "view:police": "normal", "mhz:118.6": "normal" } }), V, OURS),
+             C.wanted(S, p({ rules: { "view:ours": "off" } }), V, OURS),
+             C.wanted(S, p({ rules: { "view:ours": "priority", "sys:metro": "normal" }, ours_only: true }), V, OURS)]);""")
+    assert got == [["fm:FG1"], ["air:Tower", "fm:FG1", "p25:westchester:2222"], [], ["fm:FG1"]]
+
+
+def test_a_streams_end_clip_noise_or_lost():
+    clips = [{"id": "FG1-1000000", "offset_s": 0, "dur_s": 4.0}]
+    two = [{"id": "SOUTH2-1", "offset_s": 0, "dur_s": 30.0}, {"id": "SOUTH2-2", "offset_s": 33.0, "dur_s": 10.0}]
+    got = run(f"""const clip = {{ outcome: "clip", clips: {json.dumps(clips)} }}, pages = {{ outcome: "clip", clips: {json.dumps(two)} }};
+        out([
+          C.handoff({{ started: true, done: true, played: 4.1 }}, clip),          // heard whole: never again
+          C.handoff({{ started: true, skipped: true, played: 1 }}, clip),         // skipped: never again either
+          C.handoff({{ started: true, done: true, gap: true, played: 4.1 }}, clip),   // a gap: from where live stopped
+          C.handoff({{ started: true, done: true, gap: true, played: 2.5 }}, clip),
+          C.handoff({{ started: true, done: true, gap: true, played: 31 }}, pages),  // several clips: the first heard
+          C.handoff({{ started: true, done: true, played: 43.2 }}, pages),
+          C.handoff({{ started: false }}, clip),                                   // never started: its clip as any
+          C.handoff({{ started: true, played: 1 }}, {{ outcome: "dropped", clips: [] }}),   // noise: stop, no clip
+          C.handoff({{ started: false }}, {{ outcome: "dropped", clips: [] }}),
+          C.handoff({{ started: true, played: 2 }}, {{ outcome: "lost", clips: [] }}),     // lost: the clip when it comes
+          C.lostAt({{ source: "fm:FG1", start: 1000.2 }}, [{{ source: "fm:FG1", start: 1000, played: 2.7 }}]),
+          C.lostAt({{ source: "fm:FG2", start: 1000.2 }}, [{{ source: "fm:FG1", start: 1000, played: 2.7 }}]),
+        ]);""")
+    nothing = {"heard": [], "resume": {}, "stop": False, "dequeue": False}
+    assert got[0] == {**nothing, "heard": ["FG1-1000000"]}
+    assert got[1] == {**nothing, "heard": ["FG1-1000000"]}
+    assert got[2] == {**nothing, "heard": ["FG1-1000000"]}
+    assert got[3] == {**nothing, "resume": {"FG1-1000000": 2.0}}
+    assert got[4] == {**nothing, "heard": ["SOUTH2-1"]}
+    assert got[5] == {**nothing, "heard": ["SOUTH2-1", "SOUTH2-2"]}
+    assert got[6] == {**nothing, "dequeue": True}
+    assert got[7] == {**nothing, "stop": True, "dequeue": True}
+    assert got[8] == {**nothing, "stop": True, "dequeue": True}
+    assert got[9] == nothing
+    assert got[10] == pytest.approx(2.0) and got[11] == 0
+
+
+def test_a_row_waits_for_its_streams_end_only_when_it_may_be_its_clip():
+    got = run(f"""const L = {{ sid: "FG1-1000000", row: C.liveRow({json.dumps(LIVE)}) }};
+        out([C.holds({{ id: "FG1-1000000", source: "fm:FG1", start: 1000 }}, L),
+             C.holds({{ id: "FG1-1003000", source: "fm:FG1", start: 1003 }}, L),
+             C.holds({{ id: "FG1-0990000", source: "fm:FG1", start: 990 }}, L),
+             C.holds({{ id: "FG2-1000000", source: "fm:FG2", start: 1000 }}, L)]);""")
+    assert got == [True, True, False, False]

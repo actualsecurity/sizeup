@@ -9,6 +9,10 @@ GET  /api/state[?since=<id>]   current state (see STATE below); ?since=: only th
 GET  /api/stream[?since=<id>]  SSE: the whole state, then each second only the sections that changed (idle: the
                                clock); each event's id resumes a reconnect (Last-Event-ID); gzip when accepted
 GET  /api/audio/<id>.wav       a page or transmission clip
+GET  /api/live/<sid>?from=<seq>[&wait=0]  the hub only: a live stream from the key-up (#986, sizeup/cloud/liveaudio.py),
+                               NDJSON, chunked, as it comes; behind Access and the same context gate as the clip (403);
+                               at most 2 per person and 40 in all (429: the player plays the clip)
+POST /api/live/want {id, sources}  the hub only: the Listen player's heartbeat, what this listener wants live now
 POST /api/incident/<id>/close  close an incident by hand
 POST /api/talkgroup {"source": "p25:<system>:<tg>" | "tg": 307 (the county's), "record": bool?, "main": bool?, "tier": str?,
                      "transcribe": bool?, "alerts": bool?}
@@ -151,7 +155,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from sizeup import fence as fence_mod
 from sizeup import sourcekeys
@@ -538,8 +542,9 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                  airband_ab: Callable[..., str | None] | None = None, reception=None,
                  gate: Gate | None = None, health_fn: Callable[[], dict] | None = None, perf=None,
                  clip_context: Callable[[str], bool] | None = None, adapter_password=None, mobile=None,
-                 mobile_resolver=None):
-    """clip_context(id): the clip is another P25 system's (#419): served only to a signed-in person
+                 mobile_resolver=None, live=None):
+    """live: the hub's live-audio relay (sizeup/cloud/liveaudio.py Relay, #986): GET /api/live/<sid>, POST /api/live/want.
+    clip_context(id): the clip is another P25 system's (#419): served only to a signed-in person
     (sizeup/sourcekeys.py may_see_context), a 404 to anyone else. cad: a CadApi (sizeup/cad/api.py) and cad_b its own broadcaster (the console's state is
     small and separate from the monitor's, so neither page carries the other's). station: the hub's
     ingest (sizeup/cloud/hub.py Hub), which checks the station's token before reading any body.
@@ -621,7 +626,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 return
             path, code = urlsplit(self.path).path, int(code) if str(code).isdigit() else 0
             if path == "/healthz" or (code < 400 and (path in ("/api/state", "/api/cad/state", "/api/cad/whoami", "/api/cad/health",
-                                                                   "/api/cad/datasources", "/api/session")
+                                                                   "/api/cad/datasources", "/api/session", "/api/live/want")
                                                       or path.startswith("/api/station/"))):
                 return
             h = self.headers
@@ -738,6 +743,85 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                     self.connection.settimeout(before)
                 except OSError:
                     pass
+
+        def _person(self) -> str:
+            """Who a live listener is: the signed-in person, else (no Access: all-in-one, tests) the address."""
+            e = getattr(self.who, "email", None)
+            return f"who:{e}" if e else f"ip:{self._client()[0] or self.client_address[0]}"
+
+        def _live_get(self, path: str, query: str) -> None:
+            """GET /api/live/<sid> (#986): the stream as it comes, chunked NDJSON. The same gate as a clip: Access
+            (_admit), another P25 system's only for a reader who may see it (403); a listener slot (429 past the caps:
+            the player plays the clip). A client that takes nothing for WRITE_TIMEOUT_S is dropped."""
+            from sizeup.cloud import liveaudio
+            sid = unquote(path[len(liveaudio.STREAM_PREFIX):])
+            if not liveaudio.SID.fullmatch(sid):
+                return self._send(404, b'{"error":"no such stream"}', "application/json")
+            with sourcekeys.request_context(self.who):
+                context_ok = sourcekeys.may_see_context()
+            st = live.visible(sid, True)
+            if st is None:
+                return self._send(404, b'{"error":"no such stream"}', "application/json")
+            if live.is_context(st) and not context_ok:
+                return self._send(403, b'{"error":"sign in to hear this source"}', "application/json")
+            q = dict(parse_qsl(query))
+            try:
+                frm = max(0, int(q.get("from") or 0))
+            except ValueError:
+                frm = 0
+            wait = q.get("wait") != "0"
+            person = self._person()
+            if not live.admit(person):
+                return self._send(429, b'{"error":"too many live listeners: the clip plays"}', "application/json",
+                                  {"Retry-After": "5"})
+            body = live.listen(sid, frm, wait, stop=gate.draining.is_set)
+            try:
+                self.answered = True
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                if self.command == "HEAD":
+                    return
+                before = self.connection.gettimeout()
+                self.connection.settimeout(liveaudio.WRITE_TIMEOUT_S)
+                try:
+                    for piece in body:
+                        if piece:
+                            self.wfile.write(b"%x\r\n%b\r\n" % (len(piece), piece))
+                    self.wfile.write(b"0\r\n\r\n")
+                except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+                    self.close_connection = True     # the listener left (a closed tab, a skip)
+                finally:
+                    try:
+                        self.connection.settimeout(before)
+                    except OSError:
+                        pass
+            finally:
+                body.close()
+                live.release(person)
+
+        def _live_want(self) -> None:
+            """POST /api/live/want {id, sources} (#986): this listener's wanted sources now ([]: stopped)."""
+            from sizeup.cloud import liveaudio
+            raw = self._body(64 * 1024)
+            if raw is None:
+                self.close_connection = True
+                return self._send(413, b'{"error":"too large"}', "application/json")
+            try:
+                d = json.loads(raw or b"{}")
+            except ValueError:
+                d = None
+            if not isinstance(d, dict) or not isinstance(d.get("id"), str) or not liveaudio.LID.fullmatch(d["id"]) \
+                    or not isinstance(d.get("sources") or [], list):
+                return self._send(400, b'{"error":"{id, sources: [source key]}"}', "application/json")
+            with sourcekeys.request_context(self.who):
+                context_ok = sourcekeys.may_see_context()
+            got = live.want.heartbeat(d["id"], self._person(), d.get("sources") or [], context_ok)
+            return self._send(200, json.dumps({"ok": True, "channels": len(got), "lease_s": liveaudio.LISTENER_LEASE_S,
+                                               "every_s": liveaudio.WANT_EVERY_S}).encode(), "application/json")
 
         def _client(self) -> tuple[str, str]:
             """(ip, browser) for the activity log: the visitor's address as Cloudflare saw it."""
@@ -1001,6 +1085,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 wav = reception[1](dict(parse_qsl(url.query)).get("id", ""))
                 return (self._send(200, wav, "audio/wav", {"Cache-Control": "no-store"}) if wav
                         else self._send(404, b"no such sample\n", "text/plain"))
+            if path.startswith("/api/live/") and live is not None:
+                return self._live_get(path, url.query)
             if path.startswith("/api/audio/") and path.endswith(".wav"):
                 cid = path[len("/api/audio/"):-4]
                 with sourcekeys.request_context(self.who):
@@ -1105,6 +1191,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 if code >= 400:              # the body may be unread (a refused token): don't reuse the connection
                     self.close_connection = True
                 return self._send(code, body, ctype)
+            if path == "/api/live/want" and live is not None:
+                return self._live_want()
             if v1.handles(path):
                 self.close_connection = True     # no POST is served yet: the body is left unread
                 return self._v1(path, urlsplit(self.path).query)
@@ -1566,7 +1654,7 @@ class WebServer:
                  airband_ab=None, listener=None, vessels=None, perf=None, reception=None,
                  clip_context: Callable[[str], bool] | None = None, adapter_password=None, set_groups=None,
                  replace_sdr=None,
-                 mobile=None, mobile_resolver=None):
+                 mobile=None, mobile_resolver=None, live=None):
         """listener: a socket already bound and listening on (host, port) to serve from (sizeup/app.py run_gated: the
         hub's port answered "updating" while the app was built; the connections that came meanwhile are served)."""
         self.access = access
@@ -1597,7 +1685,7 @@ class WebServer:
             vessels=vessels, set_groups=set_groups, replace_sdr=replace_sdr,
             airband_ab=airband_ab, reception=reception, gate=self.gate, health_fn=health_fn, perf=perf,
             clip_context=clip_context, adapter_password=adapter_password, mobile=mobile,
-            mobile_resolver=mobile_resolver))
+            mobile_resolver=mobile_resolver, live=live))
         if listener is not None:
             self.httpd.socket.close()                 # (the one TCPServer made, never bound)
             self.httpd.socket = listener
