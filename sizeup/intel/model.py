@@ -14,6 +14,7 @@ the heard place only, so a heard place always wins and a later one replaces the 
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, dataclass, field
 
 MODES = ("off", "shadow", "log", "map", "push")      # the ladder: each step does everything the one before does
@@ -123,6 +124,8 @@ class Event:
     answered_by: str = ""
     answered_town: str = ""
     talker_town: str = ""              # the town of who said it ("" none known): a coarse place (shown())
+    handoff: list = field(default_factory=list)        # [from console, to console, to town]: another department's dispatch
+                                       # console took the call over (engine._handed; the labels Settings > Radios gives)
 
     def place(self) -> Place:
         return Place(self.precision, self.lat, self.lon, self.radius_m, self.label_full, self.town, self.confirmed,
@@ -185,6 +188,11 @@ def handoff_town(e, towns=()) -> str:
     third item is it; the last handoff when there are several), only when it is a known town (known_town); "" none.
     Read only when no place was heard."""
     h = _get(e, "handoff")
+    if isinstance(h, str):                # a stored row's column: JSON text
+        try:
+            h = json.loads(h or "[]")
+        except ValueError:
+            return ""
     if isinstance(h, list) and h and isinstance(h[-1], (list, dict)):
         h = h[-1]                         # several handoffs: the last
     if isinstance(h, dict):
@@ -194,6 +202,12 @@ def handoff_town(e, towns=()) -> str:
     return ""
 
 
+def _handed(e) -> bool:
+    """The event was handed to another console (a stored row's column is JSON text: "[]" none)."""
+    h = _get(e, "handoff")
+    return bool(h) and h not in ("[]", "null")
+
+
 def _unheard(e, towns=()) -> tuple[str, str]:
     """(town, basis) of an event with no place heard: the handoff's town or its own (a handed-off call: the console
     that took it), "handoff"; else, never handed off, its talker town, "talker"; ("", "") none. Known towns only
@@ -201,7 +215,7 @@ def _unheard(e, towns=()) -> tuple[str, str]:
     t = handoff_town(e, towns) or known_town(_get(e, "town"), towns)
     if t:
         return t, HANDOFF
-    if _get(e, "handoff"):
+    if _handed(e):
         return "", ""                     # handed off, its town not known: never the stater's town instead
     t = known_town(_get(e, "talker_town"), towns)
     return (t, TALKER) if t else ("", "")

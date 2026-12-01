@@ -399,3 +399,31 @@ def test_a_withdrawn_row_judges_the_area_gate_again():
     calls.clear()
     e.feed(row("t1", "", 1000, radio_id=OFFICER))              # the stater's row withdrawn: its town goes
     assert the_event(e).talker_town == "" and calls
+
+
+def test_an_unplaced_handed_off_call_is_one_town_everywhere(site):  # noqa: F811
+    """One console hands an unplaced call to another town's console: the push (title and body), the coarse place, the
+    area gate, the list API and Search all say the town that took it, from the engine's event and from its stored row
+    (the handoff column is JSON text there). Invented IDs and labels; public town names."""
+    from tests import test_intel_other_calls as oc
+    e, _sink, _out = oc.handoff("Testville, can you send a car to")
+    [ev] = oc.opened(e)
+    pack = next(p for p in e.packs if p.name == "police")
+    assert ev.handoff == ["Example PD dispatch", "Testville PD dispatch", PC] and ev.precision == "none"
+    assert ev.talker_town == RYE                              # the first console's town: never the one shown
+    msg = push_mod.compose(ev, pack.label, pack.category("weapons"))
+    assert msg["title"].endswith(f"· {PC}") and msg["body"].splitlines()[0] == f"{PC} (handoff)"
+    assert RYE not in msg["title"] + msg["body"]
+    assert shown_place(ev)["place"] == f"{PC} (handoff)" and resolved_town(ev) == PC
+    import dataclasses
+    held = dataclasses.replace(ev, category=next(c for c, d in pack.categories.items() if not d.get("safety")))
+    assert not e._outside(dataclasses.replace(pack, area=[PC]), held)     # the handoff's town is in the area ...
+    assert e._outside(dataclasses.replace(pack, area=[RYE]), held)        # ... and the stater's town is not what counts
+    cad, _clock = site
+    saved = save(cad, handoff=ev.handoff, town="", talker_town=ev.talker_town)      # the town only in the handoff
+    [row_] = cad.intel.events.rows("id = ?", (saved.id,), 1)
+    assert resolved_town(row_) == PC and shown_place(row_)["place"] == f"{PC} (handoff)"
+    [a] = [x for x in listing(cad)["events"] if x["id"] == saved.id]
+    assert (a["place"], a["precision"], a["town"]) == (f"{PC} (handoff)", "town", PC)
+    [b] = [x for x in cad.intel_admin.eventlog.search({})["events"] if x["id"] == saved.id]
+    assert (b["place"], b["precision"], b["town"]) == (f"{PC} (handoff)", "town", PC)

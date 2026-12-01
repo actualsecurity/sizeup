@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS intel_events (
   stated_by TEXT NOT NULL DEFAULT '', stated_town TEXT NOT NULL DEFAULT '',     -- who said it (engine.py _talkers)
   answered_by TEXT NOT NULL DEFAULT '', answered_town TEXT NOT NULL DEFAULT '',
   talker_town TEXT NOT NULL DEFAULT '',
+  handoff TEXT NOT NULL DEFAULT '[]',                -- [from console, to console, to town]: a call another console took over
   updated_at REAL NOT NULL,
   dismissed_by TEXT NOT NULL DEFAULT '',
   delivery TEXT NOT NULL DEFAULT ''                  -- the last push's outcome at ntfy (JSON; the module doc)
@@ -131,7 +132,7 @@ CREATE TABLE IF NOT EXISTS intel_note_audit (
 CREATE INDEX IF NOT EXISTS intel_note_audit_note ON intel_note_audit(note_id);
 """
 
-JSON_COLS = ("rules", "alts", "traffic_ids")
+JSON_COLS = ("rules", "alts", "traffic_ids", "handoff")
 TALKER_COLS = ("stated_by", "stated_town", "answered_by", "answered_town", "talker_town")     # added to an older table
 EVENT_COLS = tuple(f.name for f in fields(Event) if f.name != "id")
 
@@ -216,6 +217,8 @@ class SqlEvents:
             for c in TALKER_COLS:                   # ... and from before who said it (engine._talkers)
                 if c not in cols:
                     store.db.execute(f"ALTER TABLE intel_events ADD COLUMN {c} TEXT NOT NULL DEFAULT ''")
+            if "handoff" not in cols:               # a table from before the handoff (engine._handed)
+                store.db.execute("ALTER TABLE intel_events ADD COLUMN handoff TEXT NOT NULL DEFAULT '[]'")
             fcols = {r[1] for r in store.db.execute("PRAGMA table_info(intel_feedback)")}
             if "note_id" not in fcols:              # a note's tags as verdicts (sizeup/intel/notes.py)
                 store.db.execute("ALTER TABLE intel_feedback ADD COLUMN note_id INTEGER")
