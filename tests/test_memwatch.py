@@ -73,8 +73,10 @@ def test_an_error_in_a_check_never_stops_the_watchdog(monkeypatch):
     stop = threading.Event()
     t = threading.Thread(target=r.w.run, args=(stop,))
     t.start()
-    while len(calls) < 3:
-        pass
+    import time
+    deadline = time.monotonic() + 5
+    while len(calls) < 3 and time.monotonic() < deadline:
+        time.sleep(0.005)
     stop.set()
     t.join(2)
     assert not t.is_alive() and any("ZeroDivisionError" in line for line in r.logs)
