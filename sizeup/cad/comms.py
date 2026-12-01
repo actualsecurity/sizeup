@@ -75,7 +75,7 @@ from typing import Callable
 
 from sizeup import sourcekeys as sources
 from sizeup.cad import airport
-from sizeup.cad.radios import is_dispatcher
+from sizeup.cad.radios import audit as audit_row, is_dispatcher
 from sizeup.cad.store import TZ
 
 TURN = re.compile(r"^(?P<call>.+)-t(?P<k>\d+)$")
@@ -159,6 +159,8 @@ UNCLEAR_MAX = 20000                         # an unclear transcript's words kept
 CUTS = ("grant",)    # why a P25 key-up starts where it does when its talker is not the voice channel's (radio_traffic.cut, #819)
 ID_NOTES = ("none", "undecoded", "weak")    # why an FG1 key-up has no radio ID (radio_traffic.id_note, #163)
 RELINK_MAX = 2000                           # a radio just named: at most this many of its unnamed transmissions
+RERIG_DAYS = 30                             # a radio moved to another rig (#977): its rows of this many days back ...
+RERIG_MAX = 2000                            # ... at most this many of them, newest first
 EVIDENCE_MAX = 64 * 1024                    # an emergency's raw call record (radio_traffic.evidence), at most
 # A unit filter (or PCFD only, #284): the rows it matches are looked up once on the partial index radio_traffic_rig; up to
 # this many, each section asks for just those rows (a rare unit no longer reads the whole log to its end); more (a
@@ -235,6 +237,10 @@ class Comms:
         # text -> text as shown: a stored transcript's vocabulary phrases without AWS's hyphens (transcribe.Display),
         # at read time: the rows written before the hub did it on arrival are never rewritten
         self.display = None
+        # rows -> None: each row's talker label as Settings > Radios > Radio IDs names its radio IDs now
+        # (Registry.show_talkers), at read time like display: a label added, changed or removed shows on every row
+        # already logged. Set by the CAD; None: as stored
+        self.talkers = None
         self.names_ours = None  # text -> [our unit codes] (the feed's matcher, #115): a page not ours naming them
         self.on_text = None     # traffic id -> None: a transcript arrived or changed (status suggestions, #37)
         # {talkgroup, channel, system} -> whether the console's state shows such a row whatever its links (the 60 Control
@@ -762,6 +768,46 @@ class Comms:
                 self.rev += 1
         return sorted(got)
 
+    def rerig(self, system: str, radio_id: str, old_unit: str, new_unit: str, operator: str = "") -> dict:
+        """A radio ID moved to another rig, or taken off one, in Settings > Radios with "Also fix past transmissions"
+        (#977): its rows of the last RERIG_DAYS (newest RERIG_MAX) logged on the old rig alone (rig == old_unit: a row
+        that named two rigs is left as it is) take the new one ("" none); each one's automatic unit links follow (the
+        old unit's why='unit' links go, unless a person kept the link; the new unit's events at the time the row was
+        made are linked, as record() would have, unless a person took it off one). One audit row with the count
+        (section radios, key <system>:<id>/past). -> {rows, linked: event ids that got a transmission}."""
+        rid = str(radio_id or "").strip()
+        rid = rid.upper() if system == "mdc" else rid
+        old_unit, new_unit = str(old_unit or "").strip(), str(new_unit or "").strip()
+        if not rid or not old_unit or old_unit == new_unit or not re.fullmatch(r"[0-9A-Za-z-]{1,12}", rid):
+            return {"rows": 0, "linked": []}
+        fm = system in ("mdc", "fleetsync")
+        now = self.clock()
+        got: set[int] = set()
+        with self.store.tx() as db:
+            rows = db.execute("SELECT id, start FROM radio_traffic WHERE rig = ? AND start >= ? AND "
+                              + ("talkgroup IS NULL" if fm else "talkgroup IS NOT NULL AND system IN ('', ?)")
+                              + " AND (', ' || radio_id || ', ') LIKE ? ORDER BY start DESC LIMIT ?",
+                              (old_unit, now - RERIG_DAYS * 86400.0, *([] if fm else [sources.COUNTY]), f"%, {rid}, %",
+                               RERIG_MAX)).fetchall()
+            for r in rows:
+                db.execute("UPDATE radio_traffic SET rig = ?, updated_at = ? WHERE id = ?", (new_unit, now, r["id"]))
+                db.execute("DELETE FROM radio_links WHERE traffic_id = ? AND why = 'unit' AND unit = ? AND NOT EXISTS "
+                           "(SELECT 1 FROM radio_link_kept k WHERE k.traffic_id = radio_links.traffic_id AND "
+                           "k.incident_id = radio_links.incident_id)", (r["id"], old_unit))
+                self.touch(r["id"])
+                if new_unit:
+                    for e in db.execute(self.ON_EVENT_BY_UNIT, (new_unit, r["start"], r["start"])).fetchall():
+                        before = db.total_changes
+                        self._auto(db, r["id"], e["incident_id"], "unit", new_unit)
+                        if db.total_changes != before:
+                            got.add(e["incident_id"])
+            if rows:
+                audit_row(db, now, operator, "radios", f"{system}:{rid}/past", old_unit,
+                          f"{new_unit or 'no unit'}: {len(rows)} transmission{'s' if len(rows) != 1 else ''} "
+                          f"of the last {RERIG_DAYS} days")
+                self.rev += 1
+        return {"rows": len(rows), "linked": sorted(got)}
+
     def radio_tg_counts(self, system: str, since: float) -> list[dict]:
         """Another P25 system's rows since then, per radio ID and talkgroup: [{radio_id, talkgroup, channel, dept, n}]
         (the Radio IDs list's "likely agency" hint, radios.agency_hints). On radio_traffic_system_start; recorded
@@ -1268,7 +1314,7 @@ class Comms:
                  "events": [{"id": r["iid"], "number": r["number"], "type": r["type"], "subtype": r["subtype"],
                              "address": r["address"], "why": "note", "unit": r["units"]}]} for r in rows]
 
-    def split(self, main_tgs, not_main=(), unit: str = "", channel: str = "", event: str = "", pcfd: list[str] | None = None,
+    def split(self, main_tgs, not_main=(), ours_other=(), unit: str = "", channel: str = "", event: str = "", pcfd: list[str] | None = None,
               since: float | None = None, until: float | None = None, main_limit: int = MAIN_LIMIT, limit: int = OTHER_LIMIT,
               kind: str = "", text: str = "", emergency: bool = False) -> tuple[list[dict], list[dict]]:
         """The Radio view's two sections, each its own newest N with the same filters (#241: on a busy evening the
@@ -1281,6 +1327,7 @@ class Comms:
         limit = max(1, min(int(limit), MAX_ROWS))
         words = [w.lower() for w in text.split()][:8]
         main_tgs, not_main = sorted({int(t) for t in main_tgs}), tuple(dict.fromkeys(not_main))
+        ours_other = sorted({(str(s), int(t)) for s, t in ours_other})
         notes = (self._notes(unit, event, pcfd, since, until, main_limit, words)
                  if kind in ("", "notes") and channel in ("", NOTES) and not emergency else [])
         main, other = [], []
@@ -1290,7 +1337,8 @@ class Comms:
             where, args = w
             fm = "t.talkgroup IS NULL" + (f" AND t.channel NOT IN ({','.join('?' * len(not_main))})" if not_main else "")
             county = f"+t.system IN ('', '{sources.COUNTY}')"      # (as view=ours will: never another system's number)
-            for cond, extra in [(fm, list(not_main))] + [(f"t.talkgroup = ? AND {county}", [tg]) for tg in main_tgs]:
+            for cond, extra in ([(fm, list(not_main))] + [(f"t.talkgroup = ? AND {county}", [tg]) for tg in main_tgs]
+                                + [("t.talkgroup = ? AND t.system = ?", [tg, sy]) for sy, tg in ours_other]):
                 main += self._fetch(where + [cond], args + extra, main_limit)
             # +t.talkgroup: no index on it, so the newest-first walk stays on the start (or channel) index; never NULL
             # inside the NOT (NULL IN (...) is NULL, and NOT NULL would drop an airband row from both sections)
@@ -1298,7 +1346,11 @@ class Comms:
             if main_tgs:
                 mine = (f"({mine}) OR (+t.talkgroup IS NOT NULL AND +t.talkgroup IN ({','.join('?' * len(main_tgs))}) "
                         f"AND {county})")
-            other = self._fetch(where + [f"NOT ({mine})"], args + list(not_main) + main_tgs, limit)
+            extra_args = list(not_main) + main_tgs
+            for sy, tg in ours_other:
+                mine += " OR (+t.talkgroup = ? AND +t.system = ?)"
+                extra_args += [tg, sy]
+            other = self._fetch(where + [f"NOT ({mine})"], args + extra_args, limit)
         main = sorted(main, key=lambda r: -r["start"])[:main_limit]
         self._decorate(main + other)
         main = sorted(main + notes, key=lambda r: -r["start"])[:main_limit]
@@ -1306,12 +1358,14 @@ class Comms:
 
     # ---- the Radio page's views (#415): one page of one filter, older pages by a keyset, changes by a cursor --------
 
-    def _ours_branches(self, main_tgs, not_main) -> list[tuple[str, list]]:
+    def _ours_branches(self, main_tgs, not_main, ours_other=()) -> list[tuple[str, list]]:
         """"Our calls" as index walks (as split()'s Main, #241): the analog channels but the airband, and each talkgroup
-        marked Main, the county system's only (a talkgroup number alone is never read: #409)."""
+        marked Main, the county system's, and each (system, talkgroup) of another system's with Main on (its own Our-calls
+        switch: a talkgroup number alone is never read, #409)."""
         fm = "t.talkgroup IS NULL" + (f" AND t.channel NOT IN ({','.join('?' * len(not_main))})" if not_main else "")
         return [(fm, list(not_main))] + [("t.talkgroup = ? AND t.system IN ('', ?)", [int(tg), sources.COUNTY])
-                                         for tg in main_tgs]
+                                         for tg in main_tgs] + [("t.talkgroup = ? AND t.system = ?", [int(tg), str(sy)])
+                                                                for sy, tg in ours_other]
 
     # ---- the change log (radio_changes): told after the write, never part of it ----------------------------------
 
@@ -1514,7 +1568,7 @@ class Comms:
             return f"{self.rev}.{self.store.rev}"
         return f"o{self.ours_rev}"
 
-    def page(self, main_tgs, not_main=(), *, view: str = "", system: str = "", group: str = "", source=(),
+    def page(self, main_tgs, not_main=(), *, ours_other=(), view: str = "", system: str = "", group: str = "", source=(),
              service: str = "", tier: str = "", dept: str = "", safety: bool = False, mute=(),
              before: tuple[float, str] | None = None, changed: str | None = None, at: float | None = None,
              limit: int = PAGE, unit: str = "", channel: str = "", event: str = "", pcfd: list[str] | None = None,
@@ -1547,6 +1601,7 @@ class Comms:
         limit = max(1, min(int(limit), PAGE_MAX))
         words = [w.lower() for w in text.split()][:8]
         main_tgs, not_main = sorted({int(t) for t in main_tgs}), tuple(dict.fromkeys(not_main))
+        ours_other = sorted({(str(s), int(t)) for s, t in ours_other})
         srcs = list(dict.fromkeys(str(x) for x in source if x))[:SOURCES_MAX]
         muted = [] if srcs else list(dict.fromkeys(str(x) for x in mute if x))[:MUTE_MAX]
         sees = self._sees_context() if context is None else bool(context)
@@ -1600,7 +1655,7 @@ class Comms:
             # system (+: not that index)
             cond.append("t.dept != '' AND t.dept = ?" if sees else "+t.dept != '' AND +t.dept = ?")
             args.append(dept)
-        ours = self._ours_branches(main_tgs, not_main)
+        ours = self._ours_branches(main_tgs, not_main, ours_other)
         ours_sql = "(" + " OR ".join(f"({c})" for c, _ in ours) + ")"
         ours_args = [a for _, extra in ours for a in extra]
         if group or tier:
@@ -1717,10 +1772,11 @@ class Comms:
                 out["older"] = out["older"] or len(notes) > limit
                 notes = notes[:limit]
         self._decorate(radio)
-        mains = set(main_tgs)
+        mains, others_ours = set(main_tgs), set(ours_other)
         for r in radio:
             r["main"] = (r["channel"] not in not_main if r["talkgroup"] is None
-                         else r["talkgroup"] in mains and r["system"] in ("", sources.COUNTY))
+                         else (r["talkgroup"] in mains and r["system"] in ("", sources.COUNTY))
+                         or (r["system"], r["talkgroup"]) in others_ours)
         for r in notes:
             r["main"] = True
         rows = sorted(sorted(radio + notes, key=lambda r: r["id"], reverse=True), key=lambda r: -r["start"])
@@ -1882,7 +1938,13 @@ class Comms:
                 self.fix(rows)                  # status words put back after our callsigns (statusrepair.py)
 
     def _display(self, rows) -> None:
-        """Each row's text and alternative as shown (display; in place, the stored row untouched)."""
+        """Each row's text and alternative as shown (display), and its talker label as the Radio IDs table gives it now
+        (talkers); in place, the stored row untouched."""
+        if self.talkers is not None:
+            try:
+                self.talkers(rows)
+            except Exception:  # noqa: BLE001 - the labels as stored
+                pass
         if self.display is None:
             return
         for r in rows:

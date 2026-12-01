@@ -222,7 +222,11 @@ async function apiCall(method, path, body) {
       if (!(updating || unreached) || attempt >= API_RETRY_MS.length) {
         if (attempt) LiveConn.up();
         if ((r.status === 401 || r.status === 403) && cad.who) loadWho(true);   // signed out, or the role changed: who now?
-        if (!r.ok) throw new Error((data && data.error) || `${r.status} ${r.statusText}`);
+        if (!r.ok) {                     // a question the hub asks first (409 {error, confirm: true}): e.confirm
+          const err = new Error((data && data.error) || `${r.status} ${r.statusText}`);
+          if (data && data.confirm) err.confirm = true;
+          throw err;
+        }
         return data;
       }
     }
@@ -1882,6 +1886,7 @@ function renderRadio(inc) {
   const one = {
     key: (x) => x.key,
     sig: (x) => x.kind === "radio" ? JSON.stringify([x.t.text, x.t.fixed_text, x.t.atc_text, x.t.atc_weak, x.t.atc_snaps, x.t.status, x.t.rig, x.t.why, x.t.link_kept, x.t.has_audio, talkSig(x.t.rig),
+                                                     x.t.talker, x.t.radio_id,      // a Radio IDs label, as named now
                                                      x.t.alt_text, x.t.rerun_at, (x.t.events || []).map((e) => [e.id, e.why]), cad.txRev,
                                                      emSig(x.t), atcSig(x.t)])
       : JSON.stringify([x.e.text, x.e.units]),

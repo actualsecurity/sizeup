@@ -50,7 +50,7 @@ from sizeup.cad.opchannel import OpChannels
 from sizeup.cad import scope as scope_mod
 from sizeup.cad.scope import Scope
 from sizeup.cad import radios as radios_mod
-from sizeup.cad.radios import Registry, RadioError, is_pcfd
+from sizeup.cad.radios import OTHER_P25, Registry, RadioError, is_pcfd
 from sizeup.cad import settings as settings_mod
 from sizeup.cad import lists as lists_mod
 from sizeup.cad.dispatcher import AudioUnavailable
@@ -287,6 +287,11 @@ class Cad:
         self.comms = Comms(self.store, s.tactical, s.incident_talkgroups, clock=clock, paging=s.paging,
                            airport_tgs=s.airport_talkgroups)
         self.comms.log = self.log
+        # talker labels from Settings > Radios > Radio IDs as they are now, on every row read (radios.show_talkers); an
+        # edit there reloads the Radio pages' rows and rebuilds the state (_radio_labels_changed)
+        self.radios.say = self.log
+        self.comms.talkers = self.radios.show_talkers
+        self.radios.on_change(self._radio_labels_changed)
         self.comms.prune()
         self._comms_cache: dict = {}       # GET /api/cad/comms answers by (filters, revs), COMMS_CACHE_S (#284)
         self._sources_cache: dict = {}     # GET /api/cad/comms/sources: {may see context: (rev, the tree)}
@@ -344,6 +349,8 @@ class Cad:
         self.has_clip: Callable[[str], bool] = lambda cid: False
         # Is this talkgroup "Main" (the station's switch, Settings > Radios)? The app sets it; alone: the incident talkgroups.
         self.main_tg: Callable[[int], bool] = lambda tg: tg in s.incident_talkgroups
+        # Our calls = the county's Main (main_tg) + other systems' Main switches [(system, tg)]: nothing else reads these
+        self.ours_others: Callable[[], list] = lambda: []
         # The Radio page's source tree (#415, comms_sources): every known talkgroup as the monitor's state lists it
         # ([{source, system, name, group, service, tier, ours, encrypted, department, last}], App.talkgroups_state; the
         # hub: the station's), and each P25 system's label ({name: label}). Without them: what the log itself says.
@@ -491,7 +498,8 @@ class Cad:
         # returning rigs) is never more than a minute behind, with no write to move the rev (#446: no rev without one).
         # state_rev, not rev: a transmission on no incident and not in the feed moves rev (comms_rev) and rebuilds
         # nothing (Comms.record: quiet_for_state)
-        key = (self.store.state_rev, int(self.clock() // STATE_CLOCK_S))
+        # and the Radio IDs' labels (radios.labels_rev, #977): an edit there builds the incidents' Radio cards again
+        key = (self.store.state_rev, int(self.clock() // STATE_CLOCK_S), self.radios.labels_rev)
         if self._state is None or self._state[0] != key:
             cards = runcards.cards(self.store)
             self.addrs.key_open()                         # a new or moved address keyed first: its notes show (#403)
@@ -549,6 +557,9 @@ class Cad:
                 "radio_views": radioviews.rev(self.radio_views),
                 # one name per source (sizeup/radionames.py): only its rev ("" none); every page asks the names again
                 "radio_names": radionames.rev(),
+                # Settings > Radios > Radio IDs' edits (Registry.labels_rev): every row's talker label is read through
+                # the table as it is now; the rows themselves come again with comms_rev (_radio_labels_changed)
+                "radio_labels": self.radios.labels_rev,
                 # the admins' service per source: only their rev ("" none); both pages ask again when it moves
                 "radio_services": services_rev(self.radio_services),
                 # the FM / airband channels' Main switches (Our calls): their rev; the rail and the player ask again
@@ -1999,15 +2010,47 @@ class Cad:
             self._hints = (now, hints)
         return hints
 
+    def _radio_labels_changed(self, keys) -> None:
+        """Settings > Radios > Radio IDs changed a label shown (Registry.on_change: an entry, keys {(system, id)}; a
+        range or the seed, None). The rows already logged show it at read time (Comms.talkers); here the pages are told.
+        The state is built again by its key (labels_rev: moved before this is called). The Radio pages reload their
+        rows: one change-log reset per system, another P25 system's for the readers who may see it (never another
+        reader's rev), the county's and the fireground's for everyone; comms_rev moves. Under the store's lock, as
+        every writer of the change log (flush_changes swaps what is pending)."""
+        systems = set(OTHER_P25) if keys is None else {s for s, _rid in keys}
+        with self.store.lock:
+            for system in sorted(systems & set(OTHER_P25)):
+                self.comms.rev += 1
+                self.comms.note_change("reset", system)
+            if systems - set(OTHER_P25):
+                self.comms.rev += 1
+                self.comms.note_change("reset", None)
+
     def save_radio(self, body: dict) -> dict:
-        """Settings > Radios: add / edit one; a radio given a unit takes its unnamed transmissions with it (#163)."""
+        """Settings > Radios: add / edit one; a radio given a unit takes its unnamed transmissions with it (#163).
+        fix_past (#977: "Also fix past transmissions", asked each time, default false: the admins' choice): true, a
+        unit changed or cleared moves the rows of the last RERIG_DAYS logged on the old one, and their unit links, to
+        the new one (Comms.rerig, audited with the count); false or left out: those rows keep the unit they were
+        logged with (a radio that really moved rigs keeps its history). Labels follow the table either way. The row,
+        with "past": how many rows moved."""
+        fix_past = body.get("fix_past", False)
+        if not isinstance(fix_past, bool):
+            raise CadError("fix_past: true or false")
+        operator = _text(body, "operator", OPERATOR_MAX)
+        before = None
         try:
-            row = self.radios.save(body, _text(body, "operator", OPERATOR_MAX))
+            system = str(body.get("system") or "")
+            rid = str(body.get("radio_id") or "").strip()
+            before = self.radios.get(system, rid.upper() if system == "mdc" else rid)
+            row = self.radios.save(body, operator)
         except RadioError as e:
             raise CadError(str(e)) from None
+        past = 0
+        if row and "unit" in body and fix_past and before and before["unit"] and before["unit"] != row["unit"]:
+            past = self.comms.rerig(row["system"], row["radio_id"], before["unit"], row["unit"], operator)["rows"]
         if row and row["unit"] and "unit" in body:
             self.comms.relink(row["system"], row["radio_id"], row["unit"])
-        return row
+        return dict(row, past=past) if row else row
 
     def delete_radio(self, body: dict) -> dict:
         try:
@@ -2096,24 +2139,25 @@ class Cad:
         # made a moment ago, for COMMS_CACHE_S (#284). Only "talking" is live.
         pcfd = [u["name"] for u in self.radios.units if is_pcfd(u)]
         main_tgs = [tg for tg in self.comms.talkgroups() if self.main_tg(tg)]
+        others = sorted(map(tuple, self.ours_others()))
         # (+ whether this reader may be shown another P25 system's rows, #419: an answer is never another reader's)
         context = self.comms._sees_context()
         # (kept by the log's and the store's own counters, not the reader's rev: a setting changed is a new answer)
         mark = (self.comms.rev, self.store.rev)
-        key = (mark, context, tuple(pcfd), tuple(main_tgs),
+        key = (mark, context, tuple(pcfd), tuple(main_tgs), tuple(others),
                tuple(sorted((k, tuple(v)) for k, v in q.items() if k != "rev")))
         hit = self._comms_cache.get(key)
         if hit is not None and time.monotonic() - hit[0] < COMMS_CACHE_S:
             return {**hit[1], "talking": talking}
         if any((q.get(k) or [""])[0].strip() for k in COMMS_PAGE_PARAMS):
-            out = self._comms_page(q, one, when, pcfd, main_tgs, now_rev, context)
+            out = self._comms_page(q, one, when, pcfd, main_tgs, now_rev, context, others)
             return {**self._comms_keep(key, mark, out), "talking": talking}
         try:
             limit = max(1, min(int(one("limit") or OTHER_LIMIT), MAX_ROWS))
             main_limit = max(1, min(int(one("main_limit") or MAIN_LIMIT), MAX_ROWS))
         except ValueError:
             raise CadError("limit, main_limit: numbers") from None
-        main, other = self.comms.split(main_tgs, self.not_main(),
+        main, other = self.comms.split(main_tgs, self.not_main(), ours_other=others,
                                        unit=one("unit"), channel=one("channel"), event=one("event"),
                                        pcfd=pcfd if one("pcfd") in ("1", "true", "on") else None,
                                        since=when("since"), until=when("until"), main_limit=main_limit, limit=limit,
@@ -2165,6 +2209,10 @@ class Cad:
         Radio tree's rev (a switch changed: every rail asks the tree again)."""
         return ",".join(f"{k}={int(v)}" for k, v in sorted(self.fm_main_over.items()))
 
+    def ours_rev(self) -> str:
+        """Other systems' Main switches as a short string ("" none): part of the Radio tree's rev, as fm_main_rev."""
+        return "".join(f"+{s}:{t}" for s, t in sorted(map(tuple, self.ours_others())))
+
     def fm_main(self, label: str, kind: str = "") -> bool:
         """An FM / airband channel's Main switch: the admins' choice (settings radio_main), else its default."""
         return self.fm_main_over.get(label, self.fm_main_default(label, kind))
@@ -2173,6 +2221,13 @@ class Cad:
         """The FM / airband channels whose Main is off: Comms leaves them out of Main and Our calls (#241, #415)."""
         return tuple(sorted({*self.s.airband, *(k for k, v in self.fm_main_over.items() if not v)}
                             - {k for k, v in self.fm_main_over.items() if v}))
+
+    def ours_tg(self, tg: int, system: str = "") -> bool:
+        """Whether a talkgroup is part of Our calls: the county's Main, or another system's Main switch (which means
+        only this: the county's Main alone drives speech-to-text, automode and coverage, via main_tg)."""
+        if system in ("", sourcekeys.COUNTY):
+            return bool(self.main_tg(int(tg)))
+        return (str(system), int(tg)) in set(map(tuple, self.ours_others()))
 
     def row_ours(self, r: dict, not_main=None) -> bool:
         """Whether a row of the radio log is Our calls now: its channel's or (the county's) talkgroup's Main switch, as
@@ -2183,7 +2238,7 @@ class Cad:
         tg, system = r.get("talkgroup"), str(r.get("system") or "")
         if tg is None:
             return str(r.get("channel") or "") not in (self.not_main() if not_main is None else not_main)
-        return system in ("", sourcekeys.COUNTY) and bool(self.main_tg(int(tg)))
+        return self.ours_tg(int(tg), system)
 
     def _comms_rows(self, rows: list[dict]) -> None:
         """Each row as it is sent: whether its audio is here, whether it is Our calls now, without the columns nobody
@@ -2214,7 +2269,7 @@ class Cad:
                                       f"(SELECT l.incident_id FROM radio_links l {ours}) "
                                       "ORDER BY i.id DESC LIMIT 100")]
 
-    def _comms_page(self, q: dict, one, when, pcfd, main_tgs, now_rev: str, context: bool) -> dict:
+    def _comms_page(self, q: dict, one, when, pcfd, main_tgs, now_rev: str, context: bool, others=()) -> dict:
         """comms_query's answer for the Radio page's views (#415): one page (Comms.page)."""
         def keys(k: str, most: int) -> list[str]:
             out = [x.strip() for v in q.get(k) or [] for x in v.split(",") if x.strip()]
@@ -2246,7 +2301,7 @@ class Cad:
         if len(units) > UNITS_MAX or any(len(x) > 60 for x in units):
             raise CadError(f"unit: at most {UNITS_MAX} units")
         got = self.comms.page(
-            main_tgs, self.not_main(), view=view, system=one("system"), group=one("group"), source=keys("source", SOURCES_MAX),
+            main_tgs, self.not_main(), ours_other=others, view=view, system=one("system"), group=one("group"), source=keys("source", SOURCES_MAX),
             service=service, tier=one("tier").lower(), dept=one("dept"), safety=one("safety") in ("1", "true", "on"),
             mute=keys("mute", MUTE_MAX), before=before, changed=changed, at=at, limit=limit,
             unit=units[0] if len(units) == 1 else units, channel=one("channel"), event=one("event"),
@@ -2281,7 +2336,7 @@ class Cad:
         minute = int(now // 60)
         folders = self.radio_folders
         rev = (f"{self.comms.rev_for(context)}.{minute}.{int(bool(context))}.{services_rev(self.radio_services)}"
-               f".{self.fm_main_rev()}.{radioviews.rev(self.radio_views)}.{radiofolders.rev(folders)}")
+               f".{self.fm_main_rev()}{self.ours_rev()}.{radioviews.rev(self.radio_views)}.{radiofolders.rev(folders)}")
         live = set()
         for e in self._talking():
             if e.get("ended"):
@@ -2292,7 +2347,7 @@ class Cad:
                 live.add(sourcekeys.p25(str(e.get("p25_system") or sourcekeys.COUNTY), int(e["tg"])))
             elif e.get("channel"):
                 live.update((f"fm:{e['channel']}", f"air:{e['channel']}"))
-        mark = (self.comms.rev, self.store.rev, minute)
+        mark = (self.comms.rev, self.store.rev, minute, self.ours_rev())
         hit = self._sources_cache.get(bool(context))
         if hit is None or hit[0] != mark:
             county = sourcekeys.COUNTY
@@ -2319,7 +2374,7 @@ class Cad:
                     continue
                 name = str(i.get("name") or s.get("channel") or key.split(":", 1)[-1])
                 if got:
-                    ours = system == county and bool(self.main_tg(got[1]))
+                    ours = self.ours_tg(got[1], system)
                 else:
                     ours = self.fm_main(name, kind)
                 tier = str(i.get("tier") or s.get("tier") or "")
@@ -2777,6 +2832,8 @@ class Cad:
             # the department's own: none, or the county list's address (sizeup/cad/commonplaces.py)
             out["place_address"] = (proper_case(h.get("address") or "") if h.get("source") == "local"
                                     else (h.get("detail") or ""))
+            if h.get("place_key"):       # which of them (settings_overrides "places"): an intel note's pick keeps it
+                out["place_key"] = h["place_key"]
         return out
 
     def places_map(self) -> tuple[bytes, str]:
