@@ -2846,6 +2846,25 @@ lacks, and county hydrants removed from the maps.
 - **CSV.** The export has every overlay column, keyed by `key`. An import changes only the columns the file has
   (an empty cell clears that field) and shows a preview first. If any row is in error, nothing is applied.
 
+### Notifications: sub-type and hydrants out of service
+
+`sizeup/cad/notif.py`, `static/notif.js`. A Notification gets a sub-type (Settings > Lists > Notification sub-types:
+Hydrants OOS, Hydrants back in service, Road closure, Water main, Other), shown after its type as an Airport event
+shows its alert ("Notification / Fire · Hydrants OOS"). It comes from the admins' rules or is set by hand on the event.
+
+- **Rules.** Settings > Lists > Notification rules (admins, audited as Lists; settings section `notif_rules`). Each rule
+  is a regular expression over the notification's remarks, feed comments and notes, the sub-type it sets, and whether
+  the hydrant numbers it names are out of service or back in service. None ship in the repo: the department's
+  comment formats are entered there (a Test box shows what a text gives). The hub reads the comments the station's
+  adapter already sends; the adapter needs no change.
+- **Numbers to hydrants.** Each number is matched to the hydrant list (the number shown, the county number or the asset
+  id, leading zeros aside). One near the call: Mark OOS, or Link when it is already out of service. Only elsewhere: the
+  distance and where, and a person confirms. Not listed: an admin can add it. Admins apply (as every hydrant edit), and
+  it is audited as one; auto-apply per rule is off by default and never takes a number found elsewhere.
+- **Held open.** A linked hydrant keeps its notification open: the county's in service and an Until never close it,
+  and a person's Close asks first. Back in service (the event, the hydrant's card, a CSV, or a later "back in service"
+  notification) releases it; once all are back the notification asks to be closed, or closes (`auto_close`).
+
 ## Metro-North trains (the MTA)
 
 > "Metro-North New Haven Line runs through Port Chester and Rye (stations, grade crossings, catenary).
@@ -3210,7 +3229,7 @@ milepost every tenth, also laid along the recorded static feed's line); no Metro
 ## More P25 systems: MTA MRRS (#408, #409)
 
 A second trunked system beside the county's: Metro-25 / MTA MRRS, for Port Chester / Rye / Rye Brook PD, their EMS
-talkgroup, Metro-North and MTA PD. Its traffic is **pre-alert and safety context only**: never Main, never on our
+talkgroup, Metro-North and MTA PD. Its traffic is **pre-alert and safety context only**: its Main switch is Our calls only (never the county's Main), never on our
 incident by a rule, never an incident source.
 
 ### The system (as listed, community-maintained)
@@ -4208,6 +4227,14 @@ became a "voice" page: a Radio row, an AWS transcription.
 - **A line an hour** in the log (CloudWatch), and one 5 minutes after the start to compare with:
   `perf 1h: cpu=41.2% of 0.5 vCPU top[broadcast=12.3 http-stream=8.1 ...] gc=0.8% rss_mb=412 threads=53 fds=88 up_h=5.0`
   The top 8 thread groups, as shares of the task's CPU (ECS says how much that is; else of one core).
+- **Audio lag** (#986), a line after it whenever a clip came in the hour:
+  `lag 1h: county[n=120 upload=0.6/1.2 recv=8.2/13.6 audio=8.2/13.6 play=13.3/30.6 played=40] paging[...] ...`
+  Seconds, median/p90, by source kind (`county`, `mrrs`, `p25-other`, `paging`, `airband`, `fm`; never a channel,
+  talkgroup or id), from the clip's air start (its event's `start`, else the epoch ms its id ends with): `upload`
+  clip end → event applied, `recv` → event applied, `audio` → its audio stored (playable), `play` → the first
+  `GET /api/audio/<id>.wav` (once per clip, within 2 min of playable; includes the player's queue, so an upper bound).
+  Over 10 min (an outbox backlog) is `late`, never in the percentiles. The newest 512 per kind and stage, 4000 clips
+  remembered. Also `lag` in `GET /api/cad/perf` and the "Audio lag 1 h" table under Hub CPU.
 
 Admins only (`ADMIN_READS`, `WRITES`), on Settings > Station > Health ("Hub CPU": threads now / 1 h / since start,
 "Profile 30 s"). Nothing in any of it but thread groups, function names, file:line and path families.
