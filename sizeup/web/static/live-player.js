@@ -210,7 +210,8 @@ window.ListenCore = (() => {
   function holds(row, L) {
     return row.id === L.sid || (sourceOf(row) === L.row.source && +row.start >= L.row.start - 2.5);
   }
-  // What a stream's end means. L: {started, played (s of air from the stream's start), gap, failed, skipped, done}.
+  // What a stream's end means. L: {started, played (s of air from the stream's start), gap, missedStart, failed,
+  // skipped, done}.
   // heard: clip ids never to play (heard live); resume: {clip id: s into it} (live stopped there); dequeue: out of the
   // queue (it never started: its clip, if any, is played as any other); stop: playing now and must stop (dropped)
   function handoff(L, end) {
@@ -219,6 +220,7 @@ window.ListenCore = (() => {
     if (o === "dropped") { out.stop = out.dequeue = true; return out; }
     if (!L.started) { out.dequeue = true; return out; }
     if (o !== "clip") return out;                  // lost: its clip plays when it comes (lostAt)
+    if (L.missedStart && !L.skipped) return out;   // its beginning never played here: the clip, whole
     const clips = (end.clips || []).filter((c) => c && c.id);
     if (L.skipped || (L.done && !L.gap && !L.failed)) { out.heard = clips.map((c) => c.id); return out; }
     const at = +L.played || 0;
@@ -355,14 +357,26 @@ window.LivePlayer = (() => {
     }
     function take(m) {
       if (S.stopped) return;
-      if (m.sid !== undefined) { S.start = +m.start || 0; return; }
+      if (m.sid !== undefined) {                    // the header: the stream's start and the ring's first seq
+        if (S.expect !== null) return;               // (the poll fallback sends it with every answer: the first counts)
+        S.start = +m.start || 0;
+        S.expect = Number.isInteger(m.first) && m.first > 0 ? m.first : 0;
+        return;
+      }
       if (m.seq !== undefined) {
         if (S.expect !== null && m.seq !== S.expect) S.gap = true;
         S.expect = m.seq + 1;
         const raw = atob(m.data || ""), pcm = new Float32Array(raw.length);
         for (let i = 0; i < raw.length; i++) pcm[i] = ULAW[raw.charCodeAt(i)];
         if (!S.start) S.start = +m.t0 || 0;
-        S.chunks.push({ seq: m.seq, t0: +m.t0, pcm, dur: pcm.length / 8000, off: (+m.t0 || 0) - S.start });
+        const off = (+m.t0 || 0) - S.start;
+        if (!S.chunks.length) {
+          // the ring's front was trimmed (or the stream began after the key-up): from the start, the beginning was never
+          // heard (its clip plays whole); from a resume, what lies between is a gap
+          if (!(at > 0) && (m.seq > 0 || off > 0.05)) S.missedStart = true;
+          else if (at > 0 && off > at + 0.3) S.gap = true;
+        }
+        S.chunks.push({ seq: m.seq, t0: +m.t0, pcm, dur: pcm.length / 8000, off });
         S.arrived = Date.now();
         schedule();
         return;
@@ -606,7 +620,9 @@ window.LivePlayer = (() => {
           if (el.sink !== s) return;
           L.played = Math.max(L.played || 0, info.played || 0);
           L.gap = L.gap || !!s.state.gap;
+          L.missedStart = L.missedStart || !!s.state.missedStart;
           if (info.failed && !s.state.started) L.failed = true;
+          else if (info.outcome === "lost") L.gap = true;    // cut short here (its ring gone): never "heard whole"
           else L.done = true;
           el.fire("ended");
         },

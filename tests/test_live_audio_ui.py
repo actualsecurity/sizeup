@@ -181,3 +181,55 @@ def _console_without(browser, site, air, script):  # noqa: F811
         return open_console(browser, site, air)
     finally:
         browser.new_context = orig
+
+
+def test_a_ring_trimmed_at_its_front_never_marks_the_clip_heard(browser, site, monkeypatch):  # noqa: F811
+    """#1006 review: the player got the stream without its beginning (the ring's front trimmed: a late start, a long
+    transmission, the total cap): the beginning was never heard, so its clip plays when it comes."""
+    from sizeup.cloud import liveaudio
+    from tests.live_fake_station import chunk, stream
+    monkeypatch.setattr(liveaudio, "RING_S", 0.5)                 # two chunks of 250 ms
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    t0 = time.time()
+    sid = f"FG1-{int(t0 * 1000)}"
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [chunk(k, t0 - 0.2 + k * 0.25) for k in range(6)])]})
+    assert site.relay.streams[sid].first_seq == 4
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [], end={
+        "outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 1.3}]})]})
+    wait(pg, f"() => LivePlayer.debug.playing !== 'live:{sid}'", timeout=8000)
+    assert not pg.evaluate(f"() => LivePlayer.seen('{sid}')")
+    air.heard(sid, "fm:FG1", "fire", True, 2, "FG1", start=t0)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{sid}'", timeout=8000)
+    assert pg.evaluate("() => LivePlayer.debug.t") < 1.0           # whole: from its start
+    assert not pg.errors, pg.errors
+
+
+def test_a_stream_cut_short_here_plays_its_clip_from_where_live_stopped(browser, site):  # noqa: F811
+    """#1006 review: the push says the stream became clip X, but this player's own stream ended "lost" partway (its ring
+    went: a resume after the keep ran out, a dropped connection): never taken as heard; the clip plays from where live
+    stopped."""
+    from tests.live_fake_station import chunk, stream
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    t0 = time.time()
+    sid = f"FG1-{int(t0 * 1000)}"
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [chunk(k, t0 - 0.2 + k * 0.25) for k in range(16)])]})
+    # this player's GET: the first 2 s, then the connection ends without an end (lost); the hub has all 4 s
+    cut = b"".join(site.relay.listen(sid, 0, wait=False)).splitlines()[:9]
+    pg.route(lambda url: f"/api/live/" in url and "/want" not in url,
+             lambda route: route.fulfill(status=200, body=b"\n".join(cut) + b"\n", content_type="application/x-ndjson"))
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [], end={
+        "outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 3.8}]})]})     # the push: clip
+    wait(pg, f"() => LivePlayer.debug.playing !== 'live:{sid}'", timeout=8000)
+    assert not pg.evaluate(f"() => LivePlayer.seen('{sid}')")
+    air.heard(sid, "fm:FG1", "fire", True, 4, "FG1", start=t0)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0.5", timeout=8000)
+    assert pg.evaluate("() => LivePlayer.debug.t") < 3.0          # from where live stopped (about 1.3 s), not the end
+    assert not pg.errors, pg.errors

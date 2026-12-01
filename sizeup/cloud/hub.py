@@ -369,8 +369,23 @@ class Hub:
         # live audio from the key-up (#986): who wants what, the ring; off with SIZEUP_LIVE_AUDIO=0 (no cap, no route)
         self.relay: liveaudio.Relay | None = None
         if liveaudio.enabled():
-            self.relay = liveaudio.Relay(liveaudio.Want(record_ok=self._record_ok), log=log)
+            self.relay = liveaudio.Relay(liveaudio.Want(record_ok=self._record_ok, known=self._live_known), log=log)
             self.relay.station_live = lambda: self.connected() and liveaudio.station_has(self.status)
+
+    def _live_known(self, channel: str) -> bool:
+        """A live channel key this hub has: one of its FM (traffic, paging) or airband channels, or a talkgroup the
+        station lists. A made-up key never reaches live_want."""
+        kinds = getattr(getattr(self.app, "cad", None), "fm_kinds", None)
+        kinds = kinds() if kinds is not None else {}
+        if channel.startswith("fm:"):
+            return kinds.get(channel[3:]) in ("traffic", "paging")
+        if channel.startswith("airband:"):
+            return kinds.get(channel[8:]) == "airband"
+        got = sourcekeys.parse(channel)
+        if got is None:
+            return False
+        return any(isinstance(r, dict) and r.get("tg") == got[1] and (r.get("system") or sourcekeys.COUNTY) == got[0]
+                   for r in self.talkgroups or [])
 
     def _record_ok(self, key: str) -> bool:
         """Record on for this channel (Settings > Radios; a talkgroup's own switch): live audio only then."""

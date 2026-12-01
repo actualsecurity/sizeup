@@ -77,6 +77,7 @@ MAX_PER_PERSON = 2
 MAX_LISTENERS = 40
 MAX_LISTENERS_PER_PERSON_IDS = 8     # a person's heartbeating tabs counted for the want set (a runaway bound)
 MAX_WANT_SOURCES = 400
+MAX_WANT_CHANNELS = 64               # the union in live_want, at most
 LISTEN_MAX_S = 180.0                 # one GET at most this long
 KEEPALIVE_S = 5.0
 WRITE_TIMEOUT_S = 5.0
@@ -132,10 +133,14 @@ def record_key(channel: str) -> str:
 class Want:
     """The listeners' heartbeats and their union, the station's live_want."""
 
-    def __init__(self, record_ok: Callable[[str], bool] = lambda k: True, clock: Callable[[], float] = time.time):
+    def __init__(self, record_ok: Callable[[str], bool] = lambda k: True, clock: Callable[[], float] = time.time,
+                 known: Callable[[str], bool] | None = None):
         self.record_ok, self.clock = record_ok, clock
+        # known(channel): a channel this hub has (its FM / airband channels, the station's talkgroups); None: any (tests)
+        self.known = known
         self._lock = threading.Lock()
-        self._listeners: dict[str, tuple[str, frozenset, float]] = {}    # id -> (person, channels, expires)
+        # (person, tab id) -> (channels, expires): one person's tab never takes another's place
+        self._listeners: dict[tuple[str, str], tuple[frozenset, float]] = {}
         self._set: frozenset = frozenset()
         self._left: dict[str, float] = {}                                # channel -> when it left the set
         self.rev = 0
@@ -153,16 +158,22 @@ class Want:
                 continue
             if c.startswith("p25:") and sourcekeys.is_context({"system": c.split(":")[1]}) and not context_ok:
                 continue                   # another system's: only for a reader who may hear it (#419)
+            try:
+                if self.known is not None and not self.known(c):
+                    continue               # a channel this hub doesn't have: never asked of the station
+            except Exception:  # noqa: BLE001 - unknown: not asked
+                continue
             chans.add(c)
         now = self.clock()
+        key = (person, lid)
         with self._lock:
-            mine = [k for k, v in self._listeners.items() if v[0] == person and k != lid]
+            mine = [k for k in self._listeners if k[0] == person and k != key]
             for k in mine[:-(MAX_LISTENERS_PER_PERSON_IDS - 1)] if len(mine) >= MAX_LISTENERS_PER_PERSON_IDS else []:
                 self._listeners.pop(k, None)
-            if chans and (lid in self._listeners or len(self._listeners) < MAX_WANT_LISTENERS):
-                self._listeners[lid] = (person, frozenset(chans), now + LISTENER_LEASE_S)
+            if chans and (key in self._listeners or len(self._listeners) < MAX_WANT_LISTENERS):
+                self._listeners[key] = (frozenset(chans), now + LISTENER_LEASE_S)
             else:
-                self._listeners.pop(lid, None)
+                self._listeners.pop(key, None)
         self.channels()
         return frozenset(chans)
 
@@ -170,13 +181,14 @@ class Want:
         """The union now (listeners past their lease dropped, Record off left out); a change moves rev."""
         now = self.clock()
         with self._lock:
-            for k in [k for k, v in self._listeners.items() if v[2] <= now]:
+            for k in [k for k, v in self._listeners.items() if v[1] <= now]:
                 del self._listeners[k]
-            union = frozenset(c for v in self._listeners.values() for c in v[1])
+            union = frozenset(c for v in self._listeners.values() for c in v[0])
         try:
             union = frozenset(c for c in union if self.record_ok(record_key(c)))
         except Exception:  # noqa: BLE001 - a settings read never streams what may be off: nothing then
             union = frozenset()
+        union = frozenset(sorted(union)[:MAX_WANT_CHANNELS])     # (a bound: the station has far fewer)
         changed = False
         with self._lock:
             if union != self._set:

@@ -122,6 +122,36 @@ def test_rev_only_goes_up_even_from_a_new_hub_process_with_a_fresh_counter():
     assert revs == sorted(set(revs))
 
 
+def test_made_up_channels_never_reach_live_want_and_the_union_is_capped(monkeypatch):
+    have = {"fm:FG1", "airband:HPN Tower", "p25:westchester:307"}
+    r = Relay(Want(known=lambda c: c in have, clock=Clock()), log=lambda m: None)
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "fm:Nowhere", "air:HPN Tower", "fm:HPN Tower", "tg:307", "tg:99999",
+                                          "p25:other:1", "fm:" + "x" * 30], True)
+    assert r.want.signal()["channels"] == ["airband:HPN Tower", "fm:FG1", "p25:westchester:307"]
+    monkeypatch.setattr(liveaudio, "MAX_WANT_CHANNELS", 2)
+    many = Want(clock=Clock())
+    many.heartbeat("tab-a", "who:a@x", [f"fm:C{k}" for k in range(10)], True)
+    assert len(many.signal()["channels"]) == 2
+
+
+def test_one_persons_tab_never_takes_anothers_place():
+    """The listeners are keyed by (person, tab id): the same id from another person is another listener."""
+    clock = Clock()
+    w = Want(clock=clock)
+    w.heartbeat("tab-same", "who:a@x", ["fm:FG1"], True)
+    w.heartbeat("tab-same", "who:b@x", ["fm:FG2"], True)
+    assert w.signal()["channels"] == ["fm:FG1", "fm:FG2"]
+    w.heartbeat("tab-same", "who:b@x", [], True)                 # b stops: a's stays
+    assert w.signal()["channels"] == ["fm:FG1"] and w.listeners() == 1
+
+
+def test_the_hub_asks_only_for_channels_it_has(hub):
+    _post(hub.url, "/api/live/want", {"id": "tab-0001", "sources": ["fm:FG1", "fm:Nowhere", "air:FG1", "tg:99999",
+                                                                   "fm:South 2"]})
+    code, st = _post(hub.url, "/api/station/state", {"at": time.time(), "talking": [], "paging": []})
+    assert code == 200 and st["live_want"]["channels"] == ["fm:FG1", "fm:South 2"]
+
+
 def test_record_off_is_never_wanted_nor_relayed_even_when_the_station_sends_it():
     off = {"FG1"}
     r = relay(record_ok=lambda k: k not in off)

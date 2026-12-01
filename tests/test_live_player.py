@@ -315,3 +315,18 @@ def test_a_row_waits_for_its_streams_end_only_when_it_may_be_its_clip():
              C.holds({{ id: "FG1-0990000", source: "fm:FG1", start: 990 }}, L),
              C.holds({{ id: "FG2-1000000", source: "fm:FG2", start: 1000 }}, L)]);""")
     assert got == [True, True, False, False]
+
+
+def test_a_stream_whose_start_was_never_heard_or_was_cut_short_never_marks_its_clip_heard():
+    """#1006 review: a ring trimmed at its front (a late start) leaves the beginning unheard: the clip plays whole; a
+    stream cut short here (its ring gone: the sink's own end "lost", whatever the push said) is a gap: the clip plays
+    from where live stopped."""
+    clips = [{"id": "FG1-1000000", "offset_s": 0, "dur_s": 4.0}]
+    got = run(f"""const clip = {{ outcome: "clip", clips: {json.dumps(clips)} }};
+        out([C.handoff({{ started: true, done: true, missedStart: true, played: 4.1 }}, clip),
+             C.handoff({{ started: true, skipped: true, missedStart: true, played: 2 }}, clip),
+             C.handoff({{ started: true, gap: true, played: 2.5 }}, clip)]);""")
+    nothing = {"heard": [], "resume": {}, "stop": False, "dequeue": False}
+    assert got[0] == nothing
+    assert got[1] == {**nothing, "heard": ["FG1-1000000"]}
+    assert got[2] == {**nothing, "resume": {"FG1-1000000": 2.0}}
