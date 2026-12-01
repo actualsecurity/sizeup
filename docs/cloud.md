@@ -1794,6 +1794,141 @@ flag. It shows "Transcribing on the station (whisper)", and the text fills the s
 - **Volume:** one more event per whisper clip (about 7–10k a day), each a `retext` of about 350 bytes with no audio.
   The audio moves to the event at the close.
 
+### Per-channel speech models (#639)
+
+Each channel has its own speech-to-text model on the GPU workers (`sizeup/sttmodels.py`; the catalog is
+`deploy/stt-worker/models.json` `stt_models`, the worker side is `deploy/stt-worker/README.md`, Speech models).
+
+- **Which model:** Settings > Radios > Channels, per channel; else today's large-v3-turbo q5_0 on every channel. The
+  live model never changes by itself: an admin switches a channel once the evidence is there (challenger scores).
+  Settings recommends by service (fire, EMS and police: Qwen3-ASR-1.7B; airband: the ATC whisper, large-v3-turbo with
+  the US ATC LoRA), and the workers load a model only once a channel uses it (or trials it as a challenger).
+- **Which models a worker runs:** every hello and state answer names the catalog (the hub's build commit and
+  `models.json`'s SHA-256) and the models wanted, fire's first, then police, airband, then challengers. The worker loads
+  them in that order while they fit its VRAM.
+- **Routing:** a clip names its channel's model. A worker that has it loaded and is free takes it first; another
+  worker waits at most `MODEL_DEFER_S` (1 s) for it, then takes it on its own model. The classes stay strict, so a fire
+  clip never waits behind a model preference. Without any worker the clip goes the way it always did (AWS, then the
+  station's whisper). The run records the model asked for (`want`) and the one that wrote the text (`model`).
+- **Context, built on the hub as the station builds it:** whisper's prompt (`App._prompt_v`), and for a llama-asr model
+  a ranked list of at most 12 spoken forms: who keyed up by name, the channel's call signs (Settings: "908",
+  "Headquarters": a dispatch console's), the aircraft near the field at the clip's time (none for a clip older than 2
+  min; only to a model that takes a list: an airband whisper model never gets a prompt, its context switch on or not),
+  then the channel's top terms. Names that identify one unit only: fire/EMS units as said ("Engine 63", on by default
+  for an entry with a unit), aliases as said ("77 Alpha 4"); another P25 system's radio (MRRS: agencies' and roles'
+  labels, officers swap radios) only with its "use as hint" switch turned on by an admin (Settings > Radios > Radio
+  IDs: a dispatch console's exact name), off by default; never a range's label, an agency or a role; never a raw
+  radio ID. Another P25 system's clip gives only its
+  radios' exact names (its talker text can hold a range's label). The station's own whisper prompt uses the same rules
+  on its own radio registry: the hint switches and MRRS names set on the hub reach only what the hub builds. The hub's `[stt] talker_prompt` is `ids`
+  (never `ids+time` until every station runs #736). Context is on or off per model (the ATC whisper's is off by
+  default: a prompt raised its repetition loops) and per channel (an A/B). A run keeps its context's hash, length
+  and form (`prompt_v`, `prompt_n`, `ctx`), never the content.
+- **AWS:** Amazon Transcribe streaming takes no prompt and no per-request phrases: only a custom vocabulary (or a
+  vocabulary filter) by name per stream, made ahead of time (minutes to build, a few per account). sizeup already gives
+  each channel its own (sizeup-pcfd, sizeup-pd, sizeup-atc and the term lists'). Per-clip names, call signs and
+  aircraft can't reach it.
+- **Context read back:** every phrase of the text a context item, and 3 or more of them, or 2 that are too few words
+  for a long clip (8 s or more, under 0.3 a second: a 15 s clip "read" as two names). A real call-up of two names ("60 Control, Engine
+  63" in 2 s) is kept (`sttmodels.context_echo`).
+- **The workers' LLM (Settings > Station > Health, beside its status):** the hub names it (`stt_models.llm`, an
+  `llm_models` id of `models.json`; today's Qwen3-8B by default). Its VRAM priority (`llm_priority`: "yield", speech
+  first; "keep", the LLM first) has one source per worker: the worker's own per-worker hub setting (#968's config doc),
+  else the hub-wide default an admin set here (`stt_models.llm_priority`, never sent unless set), else worker.toml's
+  ("yield"). The worker downloads, checks and swaps the model; its state ("unavailable: gave its VRAM to the speech
+  models") shows in the GPU workers' LLM table. Audited as System.
+- **A champion change** (Settings' model "settings", a promote, an automatic rollback) goes through
+  `HubApp.stt_champion_change` BEFORE it applies (the same request, ms before it is stored). It is kept in hub.sqlite
+  (table `stt_champion`, replicated with the rest), said in the hub's log (the channel key, model ids and how many
+  listeners heard it), and passed to each listener in `stt_champion_hooks`. Intel reads it with
+  `HubApp.champion_changes(since=None, until=None, channel=None)`: `[{at, channel, old, new, why}]`, `at` epoch
+  seconds when it took effect, `channel` the radio log's source key (`radio_traffic.source`: `p25:<system>:<tg>`,
+  `fm:<label>`, `air:<label>`; `HubApp.channel_source(key)` maps a hub key to it), `why` one of `settings`, `promote`,
+  `rollback`. Kept at least 90 days, and each channel's last 20 whatever their age. Model ids, keys and reasons only.
+- **Logs:** no text, prompt or context in a log line on these paths: an error says its type only
+  (`tests/test_no_words_in_logs.py`).
+- **Discarded:** a repetition loop (`sizeup/stt_quality.py`, `repeated`), or a llama-asr model's context read back as the text, is kept as a run (role
+  `discarded`) and the clip goes to the next engine (a catch-up clip: a failed try). Never an urgent clip's text (a
+  page, the firegrounds: a "mayday" said again and again is real). A clip the worker finds near-silent isn't decoded
+  (no speech).
+
+### Champion and challenger (#639, #869)
+
+An admin can trial another catalog model on a channel (`sizeup/sttscore.py`): Settings > Radios > Channels, on the
+channel's row, beside its speech model ("vs <model>"; the evidence terse on the row, the rest in its hover; Promote
+only once the evidence is there). The live path uses only the champion (the channel's model).
+
+- **Sampled:** the channel's challenger and its share (10% by default, `pct`). A clip whose text of record came from the
+  champion itself on a GPU worker is sampled by its id's hash, so the choice is the same every time. Clips over 30 s
+  aren't sampled.
+- **Never slows live traffic** (`sttpool` `chall` jobs, the admin's rules):
+  - it ranks below everything, background and the catch-up too, and goes only to a GPU worker that has the model
+    loaded, holds nothing and finds nothing else waiting, never within 10 s of another clip coming in
+    (`CHALL_QUIET_S`), never while LLM work is held by that worker or queued (`infer.Lane.llm_busy`);
+  - at most 30 runs an hour per channel and 60 per worker (`CHALL_CAP_CHANNEL_H`, `CHALL_CAP_WORKER_H`);
+  - any other job (priority, normal, background) or LLM work takes it back at once (`preempt_challengers`): the
+    worker's long poll `POST /api/station/stt/jobs/<lease>/watch` answers `{live: false}` and it stops the decode. A
+    worker holding only a challenger counts as free for everything else (`_free`), so no clip ever waits behind one;
+  - its model is never in the worker's resident plan: the hub names it in `stt_models.try`, and the worker loads it
+    only while idle, beside the champions and the LLM, and unloads it under pressure (the worker side: #964);
+  - one greedy pass (`greedy`, never the pre-alert `fast`: the LLM's work is never preempted for it), never AWS,
+    never a worker's failure or cooldown, never its pre-alert speed record, never `_pool_submit`, `Routes` or the
+    EngineBook, never in the pool's numbers (Health: challengers done / skipped / taken back). A challenger that fails
+    on the worker 5 times in a row on a channel isn't sampled there for 30 min (taken back, not loaded, the LLM busy:
+    no failure). Its refs and scores are worked out on a thread of their own, never on a worker's request.
+- **The same input:** the same audio input the champion decoded (#918: the station's STT input at 16 kHz, or the 8 kHz
+  listening clip; never the other one) and the same prompt, context list and `plain`.
+- **Kept privately:** the challenger's words are a run in `stt_runs` (role `challenger`, with its `input` and `corr`),
+  pruned with the transcript, never on the radio log, in an API or for intel. Each holds its sample's scores (numbers
+  only, `score`).
+- **Scored per domain**, after the pinned folding `norm/2` (lower case, spelled numbers in digits, ten-codes, street
+  suffixes in full; its version carries a hash of its rules and number words, and the board compares one version's
+  samples only):
+  - fire/EMS: the dispatcher's trailing time (#727), and the county CAD feed's units and address found (only incidents
+    the feed made; read when the challenger's text comes);
+  - police: the channel's terms found;
+  - airband: the ADS-B aircraft near the field at the clip's time found;
+  - any domain: once a person corrects the clip, word error and identifier recall against the correction.
+  A ref that was in the context sent (the ADS-B list, a talker's name, a call sign) never scores (`drop_context`).
+  "Found" means of what either side found, and each side is averaged over the metrics both have. A loop or a read-back
+  context scores as no text. Agreement is shown, never ranked.
+- **The board:** per channel, n, each side's mean, the difference and its 95% interval. The verdict is "challenger
+  better" or "champion better" only with 20 samples or more and an interval clear of 0.
+- **Promote** (an admin's action, audited as Radios): only on evidence, at least 40 scored samples of the channel's
+  domain (30 for other channels, `MIN_N_PROMOTE`) and the verdict "challenger better" (`promote_ok`). The hub shows the
+  evidence before the admin confirms (`promote` without `confirm` answers `{confirm: <the evidence>}`). Intel is told
+  first (`HubApp.stt_champion_change`). The challenger becomes the channel's model, and the model it replaced becomes
+  the challenger at the same share.
+- **Automatic rollback:** the hub compares the two at checkpoints (n = 20, 40, 80, ...). When the replaced model scores
+  better and even the low end of a 99% interval of the difference is past 0.02, it rolls the promotion back: intel told
+  first, audited ("system: automatic rollback"), the admins notified (a push on the status topic) and said in the log.
+  Any other change of the channel's model or challenger ends the watch.
+
+### Shadow evidence against AWS (#878)
+
+A channel on Amazon Transcribe (pinned AWS, or Auto · normal when its clip fell to AWS) has AWS as its champion, so
+no challenger evidence comes from it. Its GPU candidates (`sttmodels.candidates`: the model it would run on a GPU, and
+its challenger) decode a sampled share of its clips in shadow, AWS's text the reference (`HubApp._maybe_shadow`).
+
+- **The same no-slowdown rules** as a challenger (`sttpool` `chall` jobs: last of all, an idle GPU with the model
+  loaded on demand, taken back by any other work or LLM work, the hourly caps, never AWS, never a worker's failure).
+  The candidates go to the workers in `stt_models.try` while the channel's clips come (an hour), never in `want`.
+- **The same input** AWS heard (the 8 kHz listening clip) and the context the pool would send the channel's clip. A
+  GPU live would get the station's 16 kHz input, so the evidence understates the GPU. An unconfigured channel's
+  candidate is today's whisper, every worker's primary: it runs on the worker's separate try instance of it (caps
+  `challenger_same_model`, `try_loaded`), never on the live server.
+- **Sampled:** 10% of its clips (`sttscore.SHADOW_PCT`), on by default; an admin turns it off per channel (`shadow`).
+- **Scored against AWS** (role `shadow` in `stt_runs`, numbers only, `sttscore.vs_reference`): identifier recall
+  (AWS's identifiers the candidate has; one that was in the context sent never counts for it), agreement (1 - word
+  error against AWS), the dispatcher's trailing time (each side's match), and edit-WER of each side once a person
+  corrected the clip.
+- **Settings:** on the channel's Radios row, "vs AWS n/40" (the best candidate's, a check once one matches), each
+  candidate's numbers with their sample counts in the hover; a click turns its shadow runs off or on (audited as
+  Radios). Agreement 0.8 or more means it matches AWS, not that it beats it. A recommendation, "model X matches or
+  beats AWS on N clips" (40 samples, identifier recall 0.9 or more,
+  agreement 0.8 or more, and no worse than AWS on the time and the edits where there are 10 of them), or "not yet".
+  Only an admin moves a channel off AWS: nothing here switches a channel.
+
 ## Phone pre-alert (Tapout)
 
 > "can we bake in the ntfy.sh feed from tapout into this? lets receive that feed as a possible

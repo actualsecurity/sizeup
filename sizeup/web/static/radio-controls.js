@@ -33,7 +33,8 @@ window.RadioControls = (() => {
                rerunBusy: false, rerunMsg: "", confirm: null, confirmTimer: 0, closing: null, closeTimer: 0, n: {},
                stt: null, sttTimer: 0, vocabMsg: "", vocabBusy: false, vocabDirty: false,
                names: null, shorts: {}, namesRev: null, namesBusy: false, renaming: "", namePending: new Map(), shortPending: new Map(),
-               services: null, servicesRev: null, servicesBusy: false, svcPending: new Map(), svcWaiting: new Set() };
+               services: null, servicesRev: null, servicesBusy: false, svcPending: new Map(), svcWaiting: new Set(),
+               models: null, modelsAt: 0, modPending: new Map() };
   // the engine selector (#875, sizeup/sttroute.py): the hub sends each option with its live state (channels.engines);
   // this list without one (a station's own page, all-in-one). "aws" is never stored since #896: shown as pinned AWS
   const ENGINES = [["auto", "Auto · priority"], ["auto_norm", "Auto · normal"], ["auto_bg", "Auto · background"], ["local", "Local"], ["pin:aws", "AWS"],
@@ -106,6 +107,10 @@ window.RadioControls = (() => {
       n.groups.addEventListener("click", onRename);
       n.groups.addEventListener("change", onEngine);
       n.groups.addEventListener("change", onService);
+      n.groups.addEventListener("change", onModel);
+      n.groups.addEventListener("change", onChallenger);
+      n.groups.addEventListener("click", onPromote);
+      n.groups.addEventListener("click", onShadow);
       n.systems = el("div", "dim small rc-systems");   // the other P25 systems: state, unknown talkgroups (#409)
       n.tiers = el("div", "dim small rc-tiers");       // each tier's audio retention and the expected storage
       n.sync = el("div", "small rc-sync");
@@ -161,6 +166,9 @@ window.RadioControls = (() => {
     st.servicesApi = opts.services || null;        // ... and the service per source (settings.js S_RC_SERVICES)
     st.mainApi = opts.main || null;                // ... and an FM channel's Main switch (settings.js S_RC_MAIN)
     if (st.servicesApi && st.tab === "channels") loadServices();
+    st.modelsApi = opts.models || null;            // ... and each channel's speech model, the hub's admins' (settings.js)
+    if (!st.modelsApi) st.models = null;
+    else if (st.tab === "channels" && Date.now() - st.modelsAt > 60000) loadModels();
     poll();
   }
 
@@ -1746,6 +1754,168 @@ window.RadioControls = (() => {
     return sel;
   }
 
+  // ---- a channel's speech model on the GPU workers (sizeup/sttmodels.py): the hub's admins only, else no select ----
+  async function loadModels() {
+    st.modelsAt = Date.now();
+    try {
+      st.models = (await st.modelsApi.load()) || null;     // null: not this person's or this place's (403 / 404)
+    } catch (_) { st.modelsAt = 0; }                       // not reached: asked again on the next open
+    renderTalkgroups();
+  }
+  // its model when none is chosen: its service's default (air: the ATC whisper), else the fallback
+  const modelAuto = (r) => { const m = st.models || {}, svc = chosenService(r) || autoService(r);
+                             return (m.defaults || {})[svc] || m.fallback || ""; };
+  const modelChosen = (r) => { const k = r.fm ? r.chan : r.ckey;
+                               return st.modPending.has(k) ? st.modPending.get(k) : (((st.models || {}).channels || {})[k] || {}).model || ""; };
+  async function onModel(e) {
+    const s = e.target.closest("select.tg-mod");
+    if (!s || s.disabled || ro() || !st.models) return;
+    const li = s.closest(".tg-row"), key = li.dataset.ckey;
+    st.modPending.set(key, s.value);
+    st.error = "";
+    renderTalkgroups();
+    try {
+      st.models = (await st.modelsApi.save(key, { model: s.value || null })) || st.models;
+    } catch (err) {
+      st.error = `Couldn't set the speech model of ${li.dataset.label || key}: ${err.message}`;
+    }
+    st.modPending.delete(key);
+    renderTalkgroups();
+  }
+  function modelSelect() {
+    const sel = el("select", "tg-mod sm");
+    sel.append(new Option("Auto", ""));
+    sel.setAttribute("aria-label", "Speech model");
+    return sel;
+  }
+  function fillModel(sel, r, lock) {
+    const m = st.models, auto = modelAuto(r), chosen = modelChosen(r), k = r.fm ? r.chan : r.ckey;
+    const ids = (m.catalog || []).map((c) => c.id);
+    if (sel.options.length !== ids.length + 1 || ids.some((id, i) => sel.options[i + 1].value !== id)) {
+      sel.replaceChildren(new Option("Auto", ""), ...ids.map((id) => new Option(id, id)));
+    }
+    sel.options[0].textContent = `Auto (${auto})`;
+    if (sel.value !== chosen) sel.value = chosen;
+    sel.disabled = lock || st.modPending.has(k);
+    const c = (m.catalog || []).find((x) => x.id === (chosen || auto));
+    const ch = (m.channels || {})[k] || {};
+    sel.title = c ? `Speech model: ${c.id}${chosen ? "" : " (auto)"}\n${c.kind} · ${(c.vram_mb / 1024).toFixed(1)} GB VRAM`
+      + `\nContext: ${ch.context || (c.context_default ? "on" : "off")}${ch.context ? "" : " (default)"}`
+      + (ch.callsigns && ch.callsigns.length ? `\nCall signs: ${ch.callsigns.join(", ")}` : "")
+      : "Speech model";
+  }
+
+  // ---- its challenger (#869, sizeup/sttscore.py): a model decoding a share of its clips in shadow on an idle GPU,
+  // scored against the champion, never the transcript; the evidence terse on the row (details in the hover) and
+  // Promote only once the evidence is there (the hub checks it again and shows it before the admin confirms)
+  const boardOf = (k) => ((st.models || {}).challenges || []).find((b) => b.key === k) || null;
+  // an AWS channel's GPU candidates in shadow (#878): its evidence against AWS, terse; a recommendation only
+  const shadowOf = (k) => ((st.models || {}).shadows || []).find((b) => b.key === k) || null;
+  async function onChallenger(e) {
+    const s = e.target.closest("select.tg-chall");
+    if (!s || s.disabled || ro() || !st.models) return;
+    const li = s.closest(".tg-row"), key = li.dataset.ckey;
+    st.error = "";
+    s.disabled = true;
+    try {
+      st.models = (await st.modelsApi.save(key, { challenger: s.value || null })) || st.models;
+    } catch (err) {
+      st.error = `Couldn't set the challenger of ${li.dataset.label || key}: ${err.message}`;
+    }
+    renderTalkgroups();
+  }
+  async function onPromote(e) {
+    const b = e.target.closest("button.tg-promote");
+    if (!b || b.disabled || ro() || !st.models) return;
+    const li = b.closest(".tg-row"), key = li.dataset.ckey;
+    st.error = "";
+    b.disabled = true;
+    try {
+      const ask = await st.modelsApi.promote(key, false);         // the evidence, as the hub sees it now
+      if (ask && ask.confirm && await UI.confirm(`${li.dataset.label || key}: promote? ${ask.confirm}`,
+                                                 { ok: "Promote", danger: false })) {
+        const d = await st.modelsApi.promote(key, true);
+        if (d && d.models) st.models = d.models;
+      }
+    } catch (err) {
+      st.error = `Couldn't promote on ${li.dataset.label || key}: ${err.message}`;
+    }
+    b.disabled = false;
+    renderTalkgroups();
+  }
+  function challengerBits() {
+    const sel = el("select", "tg-chall sm");
+    sel.append(new Option("vs —", ""));
+    sel.setAttribute("aria-label", "Challenger");
+    const ev = el("span", "tg-ev small");
+    const pb = el("button", "tg-promote sm", "Promote");
+    pb.type = "button";
+    const sh = el("button", "tg-shadow sm");                    // (#878: an AWS channel's shadow evidence, on/off)
+    sh.type = "button";
+    sh.setAttribute("aria-label", "Shadow vs AWS");
+    const box = el("span", "tg-challenger");
+    box.append(sel, ev, pb, sh);
+    return box;
+  }
+  function fillChallenger(box, r, lock) {
+    const [sel, ev, pb, sh] = box.children;
+    const m = st.models, k = r.fm ? r.chan : r.ckey, ch = (m.channels || {})[k] || {}, b = boardOf(k);
+    const champ = modelChosen(r) || modelAuto(r);
+    const ids = (m.catalog || []).map((c) => c.id).filter((id) => id !== champ);
+    if (sel.options.length !== ids.length + 1 || ids.some((id, i) => sel.options[i + 1].value !== id)) {
+      sel.replaceChildren(new Option("vs —", ""), ...ids.map((id) => new Option(`vs ${id}`, id)));
+    }
+    const v = ch.challenger || "";
+    if (sel.value !== v) sel.value = v;
+    sel.disabled = lock;
+    sel.title = "Challenger: decodes a share of this channel's clips after its model (same audio, same context), only on "
+      + `an idle GPU; scored, never the transcript${v ? ` · ${ch.pct || 10}% of its clips` : ""}`;
+    const f = (x) => (x == null ? "—" : x.toFixed(3));
+    // terse: n of the samples needed and the difference; the rest in the hover
+    setText(ev, b && b.challenger ? (b.paused ? "paused" : `${b.n}/${b.min_n}${b.diff == null ? "" : ` · ${b.diff > 0 ? "+" : ""}${b.diff.toFixed(2)}`}`) : "");
+    ev.className = "tg-ev small " + (b && b.verdict === "challenger better" ? "ok" : b && b.verdict === "champion better" ? "warn" : "dim");
+    ev.title = b ? `${b.champion} ${f(b.champ)} vs ${b.challenger || "—"} ${f(b.chall)} over ${b.n} clips`
+      + (b.diff == null ? "" : ` (Δ ${b.diff > 0 ? "+" : ""}${b.diff.toFixed(3)} ± ${(b.ci || 0).toFixed(3)})`)
+      + `\n${b.verdict || ""} · ${b.min_n} needed to promote · ${b.samples} sampled, ${b.edits} corrected`
+      + (b.promoted && b.promoted.at ? `\nPromoted ${fmtTime(b.promoted.at, true)}: watched, rolled back if it does worse` : "")
+      + (b.rolled_back && b.rolled_back.at ? `\nRolled back ${fmtTime(b.rolled_back.at, true)}: ${b.rolled_back.why || ""}` : "")
+      : "";
+    show(ev, !!(b && b.challenger));
+    show(pb, !!(b && b.promote_ok) && !lock);
+    pb.title = b && b.promote_ok ? `Make ${b.challenger} the model: ${b.evidence}` : "";
+    // #878: on an AWS channel, its GPU candidates against AWS: "vs AWS 34/40" (the best model's), ok when one matches
+    const sb = shadowOf(k);
+    show(sh, !!sb);
+    if (sb) {
+      const best = (sb.models || []).slice().sort((x, y) => (y.ok - x.ok) || (y.n - x.n))[0] || null;
+      setText(sh, !sb.on ? "vs AWS off" : best ? `vs AWS ${best.n}/${sb.min_n}${best.ok ? " ✓" : ""}` : "vs AWS —");
+      sh.className = "tg-shadow sm " + (best && best.ok ? "ok" : "dim");
+      const pct = (x) => (x == null ? "—" : `${Math.round(x * 100)}%`);
+      sh.title = (sb.on ? `GPU candidates decode ${sb.pct}% of its clips in shadow, AWS the reference (idle GPU only)`
+                          + "\nOn AWS's 8 kHz input: a GPU live would get the station's 16 kHz (this understates it)"
+                          + "\nAgreement 80%+ means it matches AWS, not that it beats it"
+                        : "Shadow off: no GPU candidate is tried on its clips")
+        + (sb.models || []).map((m) => `\n${m.model}: ${m.verdict} · ids ${pct(m.ids)} (${m.ids_n}) · agree ${pct(m.agree)}`
+          + (m.time.n ? ` · time ${pct(m.time.model)} vs ${pct(m.time.aws)} (${m.time.n})` : "")
+          + (m.edit.n ? ` · edits ${pct(m.edit.model)} vs ${pct(m.edit.aws)} (${m.edit.n})` : "")).join("")
+        + "\nOnly an admin moves a channel off AWS. Click: shadow " + (sb.on ? "off" : "on");
+      sh.disabled = lock;
+    }
+  }
+  async function onShadow(e) {
+    const b = e.target.closest("button.tg-shadow");
+    if (!b || b.disabled || ro() || !st.models) return;
+    const li = b.closest(".tg-row"), key = li.dataset.ckey, sb = shadowOf(key);
+    st.error = "";
+    b.disabled = true;
+    try {
+      st.models = (await st.modelsApi.save(key, { shadow: sb && sb.on ? "off" : "on" })) || st.models;
+    } catch (err) {
+      st.error = `Couldn't switch the shadow runs of ${li.dataset.label || key}: ${err.message}`;
+    }
+    renderTalkgroups();
+  }
+
   // ---- the Channels list, by radio system ------------------------------------------------------------------------
   // Analog FM (FG1, FG2, South 2, ...), Airband, County P25, then each other P25 system by its label; under a P25
   // system its groups (the talkgroups file's Tag). [{id, label, fm, list} | {id, label, groups: [{g, group, list}]}]
@@ -1809,11 +1979,14 @@ window.RadioControls = (() => {
     }
     const nameable = st.names !== null && !!st.namesApi && !lock;
     const servable = st.services !== null && !!st.servicesApi && !lock;
+    const modeled = !!st.models;
     const rowSig = (r) => JSON.stringify([shownName(r), shownShort(r), r.record, r.main, r.alerts, r.encrypted, r.count, r.last, r.dropped, !!r.pending, fmtTime(r.last),
                                          st.confirm === r.src, lock, r.transcribe, r.engine, r.effective, !!r.cpending, channelNote(r), r.tier,
                                          r.tier_set, (((st.state && st.state.channels) || {}).sync || {}).state,
                                          nameable, st.renaming === nameKey(r), servable, chosenService(r), autoService(r),
-                                         st.svcWaiting.has(nameKey(r)), engineOptions()]);
+                                         st.svcWaiting.has(nameKey(r)), engineOptions(), modeled && [modelChosen(r), modelAuto(r),
+                                         ((st.models.channels || {})[r.fm ? r.chan : r.ckey] || null), (st.models.catalog || []).length,
+                                         boardOf(r.fm ? r.chan : r.ckey), shadowOf(r.fm ? r.chan : r.ckey)]]);
     syncList(n.groups, items, {
       key: (x) => (x.head ? `s:${x.id}` : `g:${x.g}`),
       sig: (x) => (x.head ? JSON.stringify([x.label, x.n, x.heard])
@@ -1885,7 +2058,7 @@ window.RadioControls = (() => {
             // the same switches on every row (Record, Transcribe, Alerts, Main; Activity only: another system's
             // encrypted talkgroup), then the engine: its own slot
             sw.append(switchButton("record"), switchButton("transcribe"), switchButton("alerts"), switchButton("main"),
-                      switchButton("activity"), engineSelect());
+                      switchButton("activity"), engineSelect(), modelSelect(), challengerBits());
             li.append(id, info, sw);
             return li;
           },
@@ -1942,7 +2115,11 @@ window.RadioControls = (() => {
             setText(note, t);
             note.className = "tg-note" + (confirming ? " warn" : r.encrypted ? " enc" : "");
             show(note, !!t);
-            const [recB, sttB, alrB, mainB, actB, engS] = sw.children;
+            const [recB, sttB, alrB, mainB, actB, engS, modS, chS] = sw.children;
+            show(modS, modeled);                          // the hub's admins only (sttworkers.js models)
+            if (modeled) fillModel(modS, r, lock);
+            show(chS, modeled && !!(st.models.catalog || []).length);
+            if (modeled) fillChallenger(chS, r, lock);
             // another system's talkgroup: its tier shown as the switches (sizeup/tiers.py); encrypted: activity only
             const other = !r.fm && !!r.tier_set, sealed = other && !!r.encrypted;
             const tierName = other ? (TIERS.find(([v]) => v === r.tier) || [, r.tier])[1] : "";
