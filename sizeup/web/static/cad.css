@@ -192,6 +192,15 @@
   .d-airport .ap-fact { display: inline-flex; gap: var(--s-1); align-items: baseline; white-space: nowrap; }
   .d-airport .ap-fact .dim { font-size: var(--fs-xs); line-height: var(--lh-xs); }
   .d-airport .ap-none { color: var(--dim); font-size: var(--fs-sm); line-height: var(--lh-sm); }
+  .d-notif { margin-block-start: var(--s-2); }
+  .d-notif[hidden] { display: none; }
+  .d-notif .nf-kind { max-inline-size: 14rem; }
+  .d-notif .nf-what { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; column-gap: var(--s-1);
+                     min-inline-size: 0; overflow-wrap: anywhere; }
+  .d-notif .nf-what > b, .d-notif .nf-st { white-space: nowrap; }
+  .d-notif .nf-cand { padding-inline-start: var(--s-5); }
+  .d-notif .nf-back, .d-notif .nf-done, .d-notif .nf-dismissed { color: var(--dim); }
+  .d-notif .nf-foot { gap: var(--s-2); flex-wrap: wrap; }
   /* road closures and projects in effect near the event (roadprojects.js, #185): a line each, the colour its state */
   .d-roads { display: flex; flex-direction: column; gap: var(--s-0); margin-block-start: var(--s-2); font-size: var(--fs-sm); line-height: var(--lh-sm); }
   .d-roads[hidden] { display: none; }
@@ -912,6 +921,8 @@
   .pi-hit { color: var(--warn); overflow-wrap: anywhere; }
   .pi-rules, .pi-kept { overflow-wrap: anywhere; }
   .pi-word { font-family: var(--mono); }
+  .pi-sibs { margin-block-end: var(--s-1); overflow-wrap: anywhere; }
+  .pi-sib, .il-sib { white-space: nowrap; }
   .pi-calls, .pi-prior { margin: 0; }
   .pi-call { display: flex; flex-direction: column; gap: var(--s-0); padding-block: var(--s-1); }
   .pi-call-head, .pi-now-row { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-2); align-items: baseline; min-inline-size: 0; }
@@ -954,6 +965,7 @@
   .il-lv-map { color: var(--text); }
   .il-lv-log, .il-lv-shadow { color: var(--text-2); border-style: dashed; }
   .il-would { font-variant-numeric: tabular-nums; }
+  .il-sibs { font-variant-numeric: tabular-nums; }
   .il-held { color: var(--text-2); }
   .il-sl { white-space: nowrap; font-variant-numeric: tabular-nums; }
   .il-sl.high { color: var(--accent-text); font-weight: 700; }
@@ -987,6 +999,12 @@
   .nt-tags { flex-wrap: wrap; }
   .nt-fixrow { flex-wrap: wrap; gap: var(--s-2); }
   .nt-fixrow input { flex: 1 1 10rem; }
+  /* the corrected place: [qualifier ▾] [the location box (cad.js addressBox)] [heard as] */
+  .nt-place { flex-wrap: wrap; }
+  .nt-place > .nt-place-in { flex: 2 1 12rem; }
+  .nt-place > .nt-heard { flex: 1 1 8rem; }
+  .nt-sugg { margin-block-start: calc(-1 * var(--s-1)); }
+  .pi-fixed { color: var(--ok-text); }
   .d-intel { display: flex; flex-direction: column; gap: var(--s-1); margin-block: var(--s-2); }
 
   /* ---- the incident card's address notes and History here (addr-history.js, #403) ------------------------- */
@@ -1072,6 +1090,7 @@
   .rp-table td.rp-u { font-weight: 700; color: var(--ok-text); }
   .rp-table td.rp-u.dim { color: var(--dim); font-weight: 400; }
   .rp-table td.rp-act { white-space: nowrap; text-align: end; }
+  .rp-table td.rp-hint { white-space: nowrap; }   /* its name as speech-to-text context (radios.hint) */
   .rp-table .rp-past { margin-inline-end: 6px; color: var(--dim); cursor: pointer; }   /* "Past too" (#977) */
   .rp-table tr.guessed td:first-child { box-shadow: inset var(--bw-mark) 0 0 var(--warn); }
   .rp-table tr.confirmed td:first-child { box-shadow: inset var(--bw-mark) 0 0 var(--ok); }

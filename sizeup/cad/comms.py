@@ -67,6 +67,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime
@@ -150,6 +151,9 @@ INSERT_CHANGE = ("INSERT INTO radio_changes (traffic_id, system, gone, oseq) VAL
 # The triggers an earlier build of this branch hung on the tables: taken off at every start
 OLD_CHANGE_TRIGGERS = tuple(f"radio_changes_{t}_{w}" for t, ws in (("t", "ins upd del"), ("l", "ins upd del"), ("k", "ins del"),
                                                                     ("n", "ins upd del"), ("a", "ins upd del")) for w in ws.split())
+CHANGES_DEFER_S = 30.0                # entries that met a locked file are kept and written with the next, for up to this long
+CHANGES_DEFER_EVERY_S = 1.0           # ... tried on a timer this often
+CHANGES_DEFER_MAX = 5000              # ... and at most this many (more: the log goes off, readers reload)
 CHANGES_RETRY_S = 60.0                # a broken change log is tried again after this long
 CHANGES_BUSY_MS = 200                 # the change log waits this long for the database's write lock, no more
 CHANGES_TRIM_EVERY = 500              # the change log is trimmed to CHANGES_KEPT every this many transmissions logged
@@ -279,6 +283,9 @@ class Comms:
         self._run = os.urandom(4).hex()  # this run, in every change cursor (cursor())
         self._trimmed = self._trimmed_o = 0     # the newest seq / oseq trimmed from the log (a cursor below: reload)
         self._pending: list = []         # (id, system | None, gone) touched in the open transaction
+        self._deferred: list = []        # rows that met a locked file: tried again with the next flush (CHANGES_DEFER_S)
+        self._defer_since = 0.0
+        self._defer_timer: threading.Timer | None = None
         self._retry_at = 0.0             # a broken log: when to try writing to it again
         self._said_broken = False
         self.ours_rev = 0                # changes every reader may know of (rev_for)
@@ -1314,7 +1321,7 @@ class Comms:
                  "events": [{"id": r["iid"], "number": r["number"], "type": r["type"], "subtype": r["subtype"],
                              "address": r["address"], "why": "note", "unit": r["units"]}]} for r in rows]
 
-    def split(self, main_tgs, not_main=(), unit: str = "", channel: str = "", event: str = "", pcfd: list[str] | None = None,
+    def split(self, main_tgs, not_main=(), ours_other=(), unit: str = "", channel: str = "", event: str = "", pcfd: list[str] | None = None,
               since: float | None = None, until: float | None = None, main_limit: int = MAIN_LIMIT, limit: int = OTHER_LIMIT,
               kind: str = "", text: str = "", emergency: bool = False) -> tuple[list[dict], list[dict]]:
         """The Radio view's two sections, each its own newest N with the same filters (#241: on a busy evening the
@@ -1327,6 +1334,7 @@ class Comms:
         limit = max(1, min(int(limit), MAX_ROWS))
         words = [w.lower() for w in text.split()][:8]
         main_tgs, not_main = sorted({int(t) for t in main_tgs}), tuple(dict.fromkeys(not_main))
+        ours_other = sorted({(str(s), int(t)) for s, t in ours_other})
         notes = (self._notes(unit, event, pcfd, since, until, main_limit, words)
                  if kind in ("", "notes") and channel in ("", NOTES) and not emergency else [])
         main, other = [], []
@@ -1336,7 +1344,8 @@ class Comms:
             where, args = w
             fm = "t.talkgroup IS NULL" + (f" AND t.channel NOT IN ({','.join('?' * len(not_main))})" if not_main else "")
             county = f"+t.system IN ('', '{sources.COUNTY}')"      # (as view=ours will: never another system's number)
-            for cond, extra in [(fm, list(not_main))] + [(f"t.talkgroup = ? AND {county}", [tg]) for tg in main_tgs]:
+            for cond, extra in ([(fm, list(not_main))] + [(f"t.talkgroup = ? AND {county}", [tg]) for tg in main_tgs]
+                                + [("t.talkgroup = ? AND t.system = ?", [tg, sy]) for sy, tg in ours_other]):
                 main += self._fetch(where + [cond], args + extra, main_limit)
             # +t.talkgroup: no index on it, so the newest-first walk stays on the start (or channel) index; never NULL
             # inside the NOT (NULL IN (...) is NULL, and NOT NULL would drop an airband row from both sections)
@@ -1344,7 +1353,11 @@ class Comms:
             if main_tgs:
                 mine = (f"({mine}) OR (+t.talkgroup IS NOT NULL AND +t.talkgroup IN ({','.join('?' * len(main_tgs))}) "
                         f"AND {county})")
-            other = self._fetch(where + [f"NOT ({mine})"], args + list(not_main) + main_tgs, limit)
+            extra_args = list(not_main) + main_tgs
+            for sy, tg in ours_other:
+                mine += " OR (+t.talkgroup = ? AND +t.system = ?)"
+                extra_args += [tg, sy]
+            other = self._fetch(where + [f"NOT ({mine})"], args + extra_args, limit)
         main = sorted(main, key=lambda r: -r["start"])[:main_limit]
         self._decorate(main + other)
         main = sorted(main + notes, key=lambda r: -r["start"])[:main_limit]
@@ -1352,12 +1365,14 @@ class Comms:
 
     # ---- the Radio page's views (#415): one page of one filter, older pages by a keyset, changes by a cursor --------
 
-    def _ours_branches(self, main_tgs, not_main) -> list[tuple[str, list]]:
+    def _ours_branches(self, main_tgs, not_main, ours_other=()) -> list[tuple[str, list]]:
         """"Our calls" as index walks (as split()'s Main, #241): the analog channels but the airband, and each talkgroup
-        marked Main, the county system's only (a talkgroup number alone is never read: #409)."""
+        marked Main, the county system's, and each (system, talkgroup) of another system's with Main on (its own Our-calls
+        switch: a talkgroup number alone is never read, #409)."""
         fm = "t.talkgroup IS NULL" + (f" AND t.channel NOT IN ({','.join('?' * len(not_main))})" if not_main else "")
         return [(fm, list(not_main))] + [("t.talkgroup = ? AND t.system IN ('', ?)", [int(tg), sources.COUNTY])
-                                         for tg in main_tgs]
+                                         for tg in main_tgs] + [("t.talkgroup = ? AND t.system = ?", [int(tg), str(sy)])
+                                                                for sy, tg in ours_other]
 
     # ---- the change log (radio_changes): told after the write, never part of it ----------------------------------
 
@@ -1463,6 +1478,8 @@ class Comms:
             except Exception:  # noqa: BLE001
                 pass
             return
+        rows: list = []
+        n_def = 0
         try:
             db = self.store.db
             with self.store.lock:
@@ -1478,39 +1495,101 @@ class Comms:
                 if any(self._everyones(tid, system) for tid, system, _ in rows):
                     self.ours_rev += 1
                 rows = [(tid, system, gone, int(self._everyones(tid, system))) for tid, system, gone in rows]
+                n_def = len(self._deferred)
+                rows = self._deferred + rows                 # (earlier ones that met a locked file, in order)
                 if self.changes_broken and time.monotonic() < self._retry_at:
                     return
-                if db.in_transaction:                   # (never from tx(); a caller's own transaction: with it)
-                    db.executemany(INSERT_CHANGE, rows)
-                else:
-                    # Another process holding the write lock: give up at once (CHANGES_BUSY_MS, not the connection's
-                    # 5 s): the writer's thread, and the store's lock it holds, are never kept waiting for the log
-                    with self._quick(db):
-                        db.execute("BEGIN IMMEDIATE")
-                        try:
-                            db.executemany(INSERT_CHANGE, rows)
-                            top, top_o = db.execute(TOPS).fetchone()
-                            db.execute("COMMIT")
-                        except BaseException:
-                            try:
-                                db.execute("ROLLBACK")
-                            except Exception:  # noqa: BLE001
-                                pass
-                            raise
-                    if self.changes_broken or any(r[0] == "reset" for r in rows):
-                        # written again after a gap, or a reset: what was missed can't be told: older cursors reload
-                        # (in oseq only for a gap or every reader's reset: another system's is not the others' to know)
-                        self.changes_floor = int(top or 0)
-                        if self.changes_broken or any(r[0] == "reset" and r[3] for r in rows):
-                            self.changes_floor_o = int(top_o or 0)
-                        self.changes_broken = self._said_broken = False
-        except Exception as e:  # noqa: BLE001 - never the writer's problem
+                try:
+                    self._write_log(db, rows, n_def)
+                except Exception as e:  # noqa: BLE001 - never the writer's problem
+                    # (still under the store's lock: the timer's write shares _deferred, one at a time, no row lost)
+                    if not self._defer(rows, e):
+                        self._deferred, self._defer_since = [], 0.0
+                        self._changes_off(f"an entry could not be written ({type(e).__name__}: {e})")
+        except Exception as e:  # noqa: BLE001 - never the writer's problem (the reads before the write)
             self._changes_off(f"an entry could not be written ({type(e).__name__}: {e})")
         finally:
             try:
                 self._tc = self.store.db.total_changes      # this transaction's (and the log's own) writes: told of
             except Exception:  # noqa: BLE001
                 pass
+
+    def _write_log(self, db, rows, n_def: int = 0) -> None:
+        """rows (deferred ones first) into the change log: with the caller's own transaction when one is open, else in
+        its own, short (CHANGES_BUSY_MS). Under the store's lock. rows: the first n_def are the deferred ones (the head of
+        self._deferred) and only those are dropped from it afterwards. Raises what the write raises."""
+        if db.in_transaction:                   # (never from tx(); a caller's own transaction: with it)
+            db.executemany(INSERT_CHANGE, rows)
+        else:
+            # Another process holding the write lock: give up at once (CHANGES_BUSY_MS, not the connection's
+            # 5 s): the writer's thread, and the store's lock it holds, are never kept waiting for the log
+            with self._quick(db):
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    db.executemany(INSERT_CHANGE, rows)
+                    top, top_o = db.execute(TOPS).fetchone()
+                    db.execute("COMMIT")
+                except BaseException:
+                    try:
+                        db.execute("ROLLBACK")
+                    except Exception:  # noqa: BLE001
+                        pass
+                    raise
+            if self.changes_broken or any(r[0] == "reset" for r in rows):
+                # written again after a gap, or a reset: what was missed can't be told: older cursors reload
+                # (in oseq only for a gap or every reader's reset: another system's is not the others' to know)
+                self.changes_floor = int(top or 0)
+                if self.changes_broken or any(r[0] == "reset" and r[3] for r in rows):
+                    self.changes_floor_o = int(top_o or 0)
+                self.changes_broken = self._said_broken = False
+        if n_def:                                       # what had met a locked file is in now (both ways): once
+            if any(r[3] for r in rows[:n_def]):
+                self.ours_rev += 1                     # (readers see what landed late)
+            self._deferred = self._deferred[n_def:]
+            if not self._deferred:
+                self._defer_since = 0.0
+
+    def _flush_deferred(self) -> None:
+        """Entries kept for a locked file (_defer), written now: on a timer, not only with the next flush that has notes.
+        Never inside a transaction, never raises."""
+        try:
+            with self.store.lock:
+                db = self.store.db
+                if not self._deferred or db.in_transaction or not self.store.may_write():
+                    return
+                rows = list(self._deferred)
+                try:
+                    self._write_log(db, rows, len(rows))
+                except Exception as e:  # noqa: BLE001
+                    if not self._defer(rows, e):
+                        self._deferred, self._defer_since = [], 0.0
+                        self._changes_off(f"an entry could not be written ({type(e).__name__}: {e})")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _schedule_deferred(self) -> None:
+        t0 = self._defer_timer
+        if t0 is not None and t0.is_alive() and t0 is not threading.current_thread():
+            return                                       # (one pending; the timer's own run schedules the next)
+        t = threading.Timer(CHANGES_DEFER_EVERY_S, self._flush_deferred)
+        t.daemon = True
+        self._defer_timer = t
+        t.start()
+
+    def _defer(self, rows, e: BaseException) -> bool:
+        """A write that met another process's lock is no fault of the log: its entries are kept and written with the
+        next flush (the writer is never kept waiting); only a lock held for CHANGES_DEFER_S, a pile over
+        CHANGES_DEFER_MAX or any other error turns the log off. True: kept."""
+        if not (isinstance(e, sqlite3.OperationalError) and any(w in str(e).lower() for w in ("locked", "busy"))):
+            return False
+        now = time.monotonic()
+        if not self._deferred:
+            self._defer_since = now
+        if not rows or any(len(r) != 4 for r in rows) or now - self._defer_since > CHANGES_DEFER_S or len(rows) > CHANGES_DEFER_MAX:
+            return False
+        self._deferred = list(rows)
+        self._schedule_deferred()
+        return True
 
     @staticmethod
     @contextmanager
@@ -1560,7 +1639,7 @@ class Comms:
             return f"{self.rev}.{self.store.rev}"
         return f"o{self.ours_rev}"
 
-    def page(self, main_tgs, not_main=(), *, view: str = "", system: str = "", group: str = "", source=(),
+    def page(self, main_tgs, not_main=(), *, ours_other=(), view: str = "", system: str = "", group: str = "", source=(),
              service: str = "", tier: str = "", dept: str = "", safety: bool = False, mute=(),
              before: tuple[float, str] | None = None, changed: str | None = None, at: float | None = None,
              limit: int = PAGE, unit: str = "", channel: str = "", event: str = "", pcfd: list[str] | None = None,
@@ -1593,6 +1672,7 @@ class Comms:
         limit = max(1, min(int(limit), PAGE_MAX))
         words = [w.lower() for w in text.split()][:8]
         main_tgs, not_main = sorted({int(t) for t in main_tgs}), tuple(dict.fromkeys(not_main))
+        ours_other = sorted({(str(s), int(t)) for s, t in ours_other})
         srcs = list(dict.fromkeys(str(x) for x in source if x))[:SOURCES_MAX]
         muted = [] if srcs else list(dict.fromkeys(str(x) for x in mute if x))[:MUTE_MAX]
         sees = self._sees_context() if context is None else bool(context)
@@ -1646,7 +1726,7 @@ class Comms:
             # system (+: not that index)
             cond.append("t.dept != '' AND t.dept = ?" if sees else "+t.dept != '' AND +t.dept = ?")
             args.append(dept)
-        ours = self._ours_branches(main_tgs, not_main)
+        ours = self._ours_branches(main_tgs, not_main, ours_other)
         ours_sql = "(" + " OR ".join(f"({c})" for c, _ in ours) + ")"
         ours_args = [a for _, extra in ours for a in extra]
         if group or tier:
@@ -1763,10 +1843,11 @@ class Comms:
                 out["older"] = out["older"] or len(notes) > limit
                 notes = notes[:limit]
         self._decorate(radio)
-        mains = set(main_tgs)
+        mains, others_ours = set(main_tgs), set(ours_other)
         for r in radio:
             r["main"] = (r["channel"] not in not_main if r["talkgroup"] is None
-                         else r["talkgroup"] in mains and r["system"] in ("", sources.COUNTY))
+                         else (r["talkgroup"] in mains and r["system"] in ("", sources.COUNTY))
+                         or (r["system"], r["talkgroup"]) in others_ours)
         for r in notes:
             r["main"] = True
         rows = sorted(sorted(radio + notes, key=lambda r: r["id"], reverse=True), key=lambda r: -r["start"])

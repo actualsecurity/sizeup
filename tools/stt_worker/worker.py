@@ -2943,6 +2943,8 @@ class ModelServer:
                                            # serves live traffic here: id + TRY_SLOT (never the live server)
         self.draining = False              # a try model to unload: no new clip on it (acquire), not offered (ready)
         self.in_llm_room = False           # a try model loaded into the room the LLM gave the speech models
+        self.retire = False                # a try model the hub came to want while a challenger ran on it: its separate
+                                           # instance now, no new clip, stopped once that challenger ends
         self.last_used = 0.0               # its last clip (acquire): a try model unused TRY_IDLE_S is unloaded
 
     def call(self, wav: bytes, prompt: str, context: list, fast: bool,
@@ -3542,7 +3544,7 @@ class Models:
         """The try ids whose server (a try model's, or a separate instance) passed its test decode and isn't being
         unloaded: what a challenger may run on now (stt_try, try_loaded)."""
         with self._lock:
-            return [s.id for s in self.servers.values() if s.trial and s.ok and not s.draining]
+            return [s.id for s in self.servers.values() if s.trial and s.ok and not s.draining and not s.retire]
 
     def stop(self, mid: str, why: str, force: bool = True) -> bool:
         """Its server stopped. force False: not while a clip is being decoded on it (acquire()). True when it was."""
@@ -3705,14 +3707,14 @@ class Models:
     def server(self, mid: str) -> ModelServer | None:
         with self._lock:
             s = self.servers.get(mid)
-            return s if s is not None and s.ok and not s.draining else None
+            return s if s is not None and s.ok and not s.draining and not s.retire else None
 
     def acquire(self, mid: str) -> ModelServer | None:
         """The ready server of a model, held for a clip (release() after): never stopped by the models thread while
         held (gaming and the worker stopping still stop it: the clip is handed back then)."""
         with self._lock:
             s = self.servers.get(mid)
-            if s is None or not s.ok or s.draining:
+            if s is None or not s.ok or s.draining or s.retire:
                 return None
             s.inuse += 1
             s.last_used = self.clock()
@@ -3752,10 +3754,9 @@ class Models:
             self.check(s)
         t = self.servers.get(self.trial) if self.trial else None
         if self.trial and (t is None or (t.slot == t.id and t.id in self.want)):
-            if t is not None:                   # wanted now: a planned model like any other (it runs on)
-                t.trial = t.draining = t.in_llm_room = False
-                self.status[t.id] = "ready" if t.ok else "loading"
             self.trial = ""
+            if t is not None:                   # wanted now: a planned model (or, busy, a fresh one beside it)
+                self._try_goes_live(t)
         for k in [k for k, v in list(self.status.items()) if str(v).startswith("try:") and k not in self.try_
                   and k + TRY_SLOT != self.trial and k != self.trial]:
             self.status.pop(k, None)
@@ -3869,6 +3870,34 @@ class Models:
             return True
         return False
 
+    def _try_goes_live(self, t: ModelServer) -> None:
+        """A try model the hub now wants. Nothing in flight on it: a planned model like any other (it runs on). A
+        challenger in flight on it: never converted (a live clip would wait for the rest of its greedy decode, which a
+        preempt could no longer stop): it stays a try server, moved to its id's separate instance (<id>@try) and
+        retired: no new clip, stopped once its challenger ends (at once when its room is needed: _try_drop); the live
+        server is a fresh one, started by the plan."""
+        with self._lock:                        # (acquire's lock: no clip slips onto it between the look and the change)
+            if not t.inuse:
+                t.trial = t.draining = t.in_llm_room = False
+                self.status[t.id] = "ready" if t.ok else "loading"
+                return
+            slot = t.id + TRY_SLOT
+            self.servers.pop(t.slot, None)
+            t.slot, t.retire = slot, True
+            self.servers[slot] = t
+            self.trial = slot
+        if str(self.status.get(t.id, "")).startswith("try:"):
+            self.status.pop(t.id, None)         # (the id's state is the live server's from now on)
+        proc = t.proc
+        old = getattr(proc, "name", "")
+        if proc is not None and old and not old.endswith("-try"):
+            proc.name = old + "-try"            # (children.json: the fresh live server takes the id's own name)
+            if self.children is not None and proc.running():
+                self.children.set(proc.name, proc.pid)
+                self.children.set(old, None)
+        log.info("models: %s: wanted now, a challenger on its try server: a fresh server for it, the try one retired "
+                 "once that challenger ends", t.id)
+
     def _try_drop(self, idle: Callable[[], bool], gpu: dict | None) -> bool:
         """The try model unloaded (True) when it isn't wanted, unused TRY_IDLE_S, or its room is needed: the plan
         grew, or the LLM may run again (llm_room_ok) while it holds the LLM's room. Drained first: no new clip on
@@ -3877,15 +3906,20 @@ class Models:
         if s is None:
             return False
         why = ""
-        if s.id not in self.try_ or self.try_slot(s.id) != s.slot:
+        need = (s.in_llm_room and self._llm_may_run()) or \
+            s.vram_mb > self._try_room(gpu, self._llm_may_run() and not s.in_llm_room)
+        if s.retire:
+            why = "its model is served live now"
+        elif s.id not in self.try_ or self.try_slot(s.id) != s.slot:
             why = "not wanted"                    # (or no longer the right kind of instance: live now, or not)
         elif s.in_llm_room and self._llm_may_run():
             why = "the LLM comes back"
-        elif s.vram_mb > self._try_room(gpu, self._llm_may_run() and not s.in_llm_room):
+        elif need:
             why = "the plan needs its room"
         elif s.ok and not s.inuse and self.clock() - s.last_used >= TRY_IDLE_S:
             why = f"unused {TRY_IDLE_S / 60:.0f} min"
-        s.draining = bool(why)
+        # (retired: its challenger runs to its end, cut short only when its room is the plan's or the LLM's)
+        s.draining = bool(why) and (not s.retire or need or not s.inuse)
         if not why:
             return False
         if s.inuse or not idle():

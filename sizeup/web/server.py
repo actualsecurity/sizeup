@@ -83,7 +83,8 @@ GET  /api/cad/aircraft         aircraft near HPN, shortfinal's PCFD-focused pict
                                the page only while the layer is on; ETag (304), never in the state push
 GET  /api/cad/perf             the hub only: where its CPU goes (sizeup/perf.py, #425): by thread group over the last
                                minute, 5 min, 1 h and since the start, memory, threads, open files, the collector,
-                               path families, the hourly trend; admins only (ADMIN_READS)
+                               path families, the hourly trend, the clips' lag from their air start by source kind
+                               (lag, #986); admins only (ADMIN_READS)
 POST /api/cad/perf/profile {"seconds": 30, "hz": 25}  admins: sample every thread's stack for seconds (1-120), weighted
                                by the CPU each used; the answer is the summary and the folded stacks. One at a time
                                (409), a rest after each (429). Over PROFILE_WAIT_S (or "wait": false): 202 at once
@@ -154,6 +155,7 @@ from typing import Callable
 from urllib.parse import parse_qsl, urlsplit
 
 from sizeup import fence as fence_mod
+from sizeup import memdiag
 from sizeup import sourcekeys
 from sizeup.api.v1 import errors as v1_errors
 from sizeup.api.v1.handler import V1
@@ -942,10 +944,12 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                     return self._send(*no)
                 return self._send(200, json.dumps(station_health.panel(), separators=(",", ":"), default=str).encode(),
                                   "application/json")
-            if path in ("/api/cad/perf", "/api/cad/perf/profile") and perf is not None:     # #425, admins only
+            if path in ("/api/cad/perf", "/api/cad/perf/profile", MEM_PATH) and perf is not None:     # #425, admins only
                 if cad is not None and (no := cad.read_refused(path, self.who)) is not None:
                     return self._send(*no)
-                if path == "/api/cad/perf":
+                if path == MEM_PATH:                     # what grows in memory (sizeup/memdiag.py)
+                    out = memdiag.DIAG.status()
+                elif path == "/api/cad/perf":
                     out = perf.snapshot()
                 else:
                     out = perf.last_profile or {"error": "no profile yet"}
@@ -1006,6 +1010,12 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 with sourcekeys.request_context(self.who):
                     hidden = clip_context is not None and not sourcekeys.may_see_context() and clip_context(cid)
                 wav = None if hidden else clip(cid)     # another system's audio: a signed-in person only (#419)
+                rng = (self.headers.get("Range") or "").strip().replace(" ", "")
+                if wav and perf is not None and self.command == "GET" and rng in ("", "bytes=0-"):
+                    try:                                # (#986: its first fetch, from its air start; never a HEAD
+                        perf.lag.fetched(cid)           # or a range probe such as Safari's bytes=0-1)
+                    except Exception:  # noqa: BLE001 - a measurement, never in the audio's way
+                        pass
                 return self._send(200, wav, "audio/wav") if wav else self._send(404, b"no such clip\n", "text/plain")
             if path == "/healthz":
                 if health_fn is not None:
@@ -1113,6 +1123,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 return self._send(409, station_says(), "application/json")
             if path == "/api/cad/perf/profile" and perf is not None:
                 return self._profile(path)
+            if path == MEM_PATH and perf is not None:
+                return self._mem(path)
             if path == HEALTH_DISMISS and station is not None and cad is not None and hasattr(station, "dismiss_rejected"):
                 return self._health_dismiss(path)
             if path == ADAPTER_PASSWORD and adapter_password is not None and cad is not None:
@@ -1362,6 +1374,24 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                                   "application/json")
             self._send(404, b"not found\n", "text/plain")
 
+        def _mem(self, path: str) -> None:
+            """POST /api/cad/perf/mem {"do": "start"|"snap"|"stop"} (sizeup/memdiag.py): an admin's. snap answers with
+            the diff against the snapshot before it (file:line, type names and numbers only)."""
+            raw = self._body(1024)
+            try:
+                body = json.loads(raw or b"{}") if raw is not None else None
+                if not isinstance(body, dict) or body.get("do") not in ("start", "snap", "stop"):
+                    raise ValueError('{"do": "start", "snap" or "stop"}')
+            except (ValueError, TypeError) as e:
+                self.close_connection = True
+                return self._send(400, json.dumps({"error": f"bad request: {e}"}).encode(), "application/json")
+            if self.who is not None and cad is not None and (refused := cad.permit(path, self.who, body, client=self._client())):
+                return self._send(*refused)
+            self._did(path, {"do": body["do"]})
+            out = getattr(memdiag.DIAG, body["do"])()
+            return self._send(400 if "error" in out else 200, json.dumps(out, separators=(",", ":")).encode(),
+                              "application/json", {"Cache-Control": "no-store"})
+
         def _profile(self, path: str) -> None:
             """POST /api/cad/perf/profile (#425): an admin's, one at a time, a rest after each (sizeup/perf.py). The
             answer waits for it up to PROFILE_WAIT_S (a proxy in front gives up at 100 s); longer: 202, then GET."""
@@ -1551,6 +1581,7 @@ DROP_ACCESS_COOKIE = "CF_Authorization=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 
 ADAPTER_PASSWORD = "/api/cad/adapter-password"
 ADAPTER_PASSWORD_BODY = 65536   # two values of at most 4 KB each, JSON-escaped
 PROFILE_WAIT_S = 60.0   # POST /api/cad/perf/profile answers with the profile up to this long; longer: 202, then GET
+MEM_PATH = "/api/cad/perf/mem"   # what grows in the hub's memory (sizeup/memdiag.py): admins only
 
 
 class WebServer:

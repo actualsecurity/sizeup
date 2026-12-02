@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -338,10 +339,148 @@ def test_another_process_holding_the_write_lock_never_holds_a_writer_for_the_cha
         slowest = max(slowest, clock_.perf_counter() - t0)
         assert stored(), f"{name} did not store its data"
     assert len(held) >= 20 and slowest < 1.0, f"a writer waited {slowest:.2f} s for the change log"
-    assert c.comms.changes_broken and len(c.said) == 1
+    # a lock is no fault of the log: its entries are kept (deferred), the log stays on, nothing is said
+    assert not c.comms.changes_broken and not c.said and c.comms._deferred
     assert c.store.db.execute("PRAGMA busy_timeout").fetchone()[0] >= 1000        # put back: the writes' own patience
-    c.store.after_commit = flush                                # the lock gone: written again, the gap a reload
-    c.comms._retry_at = 0.0
+    c.store.after_commit = flush                                # the lock gone: the kept entries written with the next
     c.comms.retext("fg-1", "written again", "done")
-    assert not c.comms.changes_broken and since(c, 0)[-1] == "fg-1"
+    assert not c.comms.changes_broken and not c.comms._deferred and since(c, 0)[-1] == "fg-1"
     holder.close()
+
+
+def test_a_lock_held_for_longer_than_the_defer_window_turns_the_change_log_off(tmp_path, monkeypatch):
+    from sizeup.cad import comms as comms_mod
+    c = make(tmp_path)
+    holder = sqlite3.connect(c.store.path, isolation_level=None, timeout=0)
+    flush, ok = c.store.after_commit, []
+
+    def locked_flush():
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            flush()
+        finally:
+            holder.execute("ROLLBACK")
+    c.store.after_commit = locked_flush
+    c.comms.retext("fg-1", "one", "done")
+    assert not c.comms.changes_broken and c.comms._deferred
+    monkeypatch.setattr(comms_mod, "CHANGES_DEFER_S", -1.0)         # held "longer than the window"
+    c.comms.retext("fg-1", "two", "done")
+    assert c.comms.changes_broken and not c.comms._deferred and len(c.said) == 1
+    holder.close()
+
+
+def test_deferred_entries_are_written_by_the_timer_once_and_readers_see_them(tmp_path, monkeypatch):
+    from sizeup.cad import comms as comms_mod
+    monkeypatch.setattr(comms_mod, "CHANGES_DEFER_EVERY_S", 0.05)
+    c = make(tmp_path)
+    holder = sqlite3.connect(c.store.path, isolation_level=None, timeout=0, check_same_thread=False)
+    flush = c.store.after_commit
+
+    def locked_flush():
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            flush()
+        finally:
+            holder.execute("ROLLBACK")
+    c.store.after_commit = locked_flush
+    c.comms.retext("fg-1", "kept for later", "done")
+    assert c.comms._deferred
+    before, n = c.comms.ours_rev, len(c.comms._deferred)
+    c.store.after_commit = flush
+    deadline = time.monotonic() + 5
+    while c.comms._deferred and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not c.comms._deferred and c.comms.ours_rev > before
+    rows = c.store.db.execute("SELECT COUNT(*) FROM radio_changes WHERE traffic_id = 'fg-1'").fetchone()[0]
+    c.comms.touch_reset()
+    c.comms.flush_changes()                                  # a later flush never writes them again
+    assert c.store.db.execute("SELECT COUNT(*) FROM radio_changes WHERE traffic_id = 'fg-1'").fetchone()[0] == rows
+    holder.close()
+
+
+def test_a_writer_deferring_while_the_timer_runs_loses_and_repeats_nothing(tmp_path, monkeypatch):
+    """Deterministic interleaving (note_change: a writer outside the store's tx(), holding no lock of its own): its
+    flush meets the file lock and goes to defer; at that moment the lock is freed and the timer's flush starts. The
+    timer must wait for the store's lock the writer holds (the writer's _defer and the timer's write never overlap):
+    fg-1 is written exactly once, fg-2 is written or still kept."""
+    import threading
+    from sizeup.cad import comms as comms_mod
+    from sizeup.cad.comms import Comms
+    monkeypatch.setattr(comms_mod, "CHANGES_DEFER_EVERY_S", 3600.0)       # (the real timer never fires here)
+    c = make(tmp_path)
+    holder = sqlite3.connect(c.store.path, isolation_level=None, timeout=0, check_same_thread=False)
+    held = []
+
+    def note_locked(tid):
+        holder.execute("BEGIN IMMEDIATE")                                  # the file is another process's
+        held.append(1)
+        try:
+            c.comms.note_change(tid)
+        finally:
+            if held:
+                held.pop()
+                holder.execute("ROLLBACK")
+    n = lambda tid: c.store.db.execute("SELECT COUNT(*) FROM radio_changes WHERE traffic_id = ?", (tid,)).fetchone()[0]
+    base = n("fg-1")
+    note_locked("fg-1")                                                    # kept
+    kept = len(c.comms._deferred)
+    assert kept
+    real, seen, timer = Comms._defer, [], []
+
+    def defer(self, rows, e):
+        seen.append(c.store.lock._is_owned())                              # the writer is under the store's lock
+        if held:
+            held.pop()
+            holder.execute("ROLLBACK")                                     # the file is free now
+        t = threading.Thread(target=c.comms._flush_deferred)
+        timer.append(t)
+        t.start()
+        t.join(0.5)                                                        # (fixed code: it waits for the lock)
+        return real(self, rows, e)
+    monkeypatch.setattr(Comms, "_defer", defer)
+    note_locked("fg-2")
+    monkeypatch.setattr(Comms, "_defer", real)
+    timer[0].join(10)
+    assert seen == [True], "the writer deferred without the store's lock"
+    deadline = time.monotonic() + 5
+    while c.comms._deferred and time.monotonic() < deadline:
+        c.comms._flush_deferred()
+    assert n("fg-1") - base == kept, f"fg-1 written {n('fg-1') - base} times, kept {kept}"
+    assert n("fg-2") >= 1 and not c.comms._deferred and not c.comms.changes_broken
+    holder.close()
+
+
+def test_the_timer_goes_on_retrying_while_the_file_stays_locked_and_then_writes(tmp_path, monkeypatch):
+    import threading
+    from sizeup.cad import comms as comms_mod
+    monkeypatch.setattr(comms_mod, "CHANGES_DEFER_EVERY_S", 0.3)
+    c = make(tmp_path)
+    holder = sqlite3.connect(c.store.path, isolation_level=None, timeout=0, check_same_thread=False)
+    flush = c.store.after_commit
+
+    def locked_flush():
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            flush()
+        finally:
+            holder.execute("ROLLBACK")
+    c.store.after_commit = locked_flush
+    c.comms.retext("fg-1", "kept", "done")
+    c.store.after_commit = flush
+    assert c.comms._deferred
+    holder.execute("BEGIN IMMEDIATE")                                      # held ~1 s: several timer rounds fail
+    threading.Timer(1.0, lambda: holder.execute("ROLLBACK")).start()
+    deadline = time.monotonic() + 6
+    while c.comms._deferred and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not c.comms._deferred and not c.comms.changes_broken
+    assert c.store.db.execute("SELECT COUNT(*) FROM radio_changes WHERE traffic_id = 'fg-1'").fetchone()[0] >= 1
+    holder.close()
+
+
+def test_a_fenced_task_never_turns_the_log_off_from_the_timer(tmp_path):
+    c = make(tmp_path)
+    c.comms._deferred = [("fg-1", "", 0, 1)]
+    c.store.may_write = lambda: False
+    c.comms._flush_deferred()
+    assert c.comms._deferred and not c.comms.changes_broken

@@ -155,6 +155,7 @@ window.PrealertInfo = (() => {
           : w.matched_from ? `Phrases found again with the ${w.matched_from}` + (w.rules_changed ? `; the rules changed since it fired (rule set ${w.ruleset_hash})` : "")
           : "Words heard that the rules matched"],
       ["Score", score, d.event.kind === "intel" ? "WHAT: how sure it is this kind of call; WHERE: how sure the place is" : "The pre-alert's own confidence (not the aircraft match's)"],
+      ["Talkers", (w.talkers || {}).line || "", "Who said it and the dispatch that answered (Settings > Radios labels); their town is the place when none was heard"],
       ["Mode", s.mode || "", "off · shadow (counted only) · log · map · push"],
       ["Model", s.suggested ? `${s.suggested}?` : "", "The model's reading, not the rules': never pushed"],
       ["Local model", localModel(w.model), w.model ? `${w.model.backend}: ${w.model.model || "?"} ${w.model.model_version || ""}`.trim()
@@ -174,15 +175,39 @@ window.PrealertInfo = (() => {
       + ((b.related_channels || []).length ? ` + ${b.related_channels.join(", ")}` : "")
       + (b.capped && (b.capped.before || b.capped.after) ? " · nearest 30 each side" : "");
     return [head("Timeline", span, "Everything on the same channels (and their talkgroup group) around it; the ones that raised it marked"),
-      b.items.length ? txList(b.items, "pi-around") : none(b.empty)];
+      ...others(d.siblings), b.items.length ? txList(b.items, "pi-around") : none(b.empty)];
+  }
+  // the other calls on its source in its window (intel: context_bundle siblings): its events, each a link to its own
+  // More info, and the calls that are no event (a dispatch console's, in the Timeline below)
+  function others(sb) {
+    const items = (sb && sb.items) || [], calls = (sb && sb.calls) || [];
+    const n = items.length + calls.length;
+    if (!n) return [];
+    const line = el("div", "pi-sibs small", `${n}${sb.truncated ? "+" : ""} other call${n === 1 ? "" : "s"} in this window: `);
+    line.title = `Other calls on this channel within ±${Math.round((sb.window_s || 0) / 60)} min of this one`;
+    const parts = [...items.map((x) => [x.at, () => {
+      const a = el("a", "pi-sib", `${x.label || x.category} ${tm(x.at)}`);
+      a.href = href("intel", x.id);
+      a.title = `#${x.id}: its More info`;
+      return a;
+    }]), ...calls.map((c) => [c.at, () => {
+      const t = el("span", "pi-sib", `${c.consoles.join(" · ")} ${tm(c.at)}`);
+      t.title = `${c.n} console tx, no event (in the Timeline)`;
+      return t;
+    }])].sort((a, b) => a[0] - b[0]);
+    parts.forEach(([, make], i) => { if (i) line.append(" · "); line.append(make()); });
+    return [line];
   }
   function place(d) {
     const p = d.place;
     const kids = [head("Place")];
     if (!p.point) kids.push(none(p.empty));
     const pt = p.point;
+    const c = p.corrected;                            // a note's picked place (intel-notes.js): apart from the engine's
     kids.push(dl([
       ["Where", p.label ? `${p.label}${pt && pt.approx ? " ?" : ""}` : "", pt ? `${pt.lat}, ${pt.lon}${pt.radius_m ? ` within ${Math.round(pt.radius_m)} m` : ""}${pt.approx ? ": approximate" : ""}` : ""],
+      ["Corrected", c ? el("span", "pi-fixed", c.where || c.label) : "", c ? [`${c.lat}, ${c.lon} · ${c.precision}`,
+        c.heard ? `heard "${c.heard}"` : "", `note by ${c.by} ${tm(c.at)}`].filter(Boolean).join(" · ") : ""],
       ["Basis", p.basis && p.basis !== p.label ? p.basis : ""],
       ["Heard", (p.phrases || []).join("; ")],
       ["Or", (p.alts || []).map((a) => a.label).join("; "), "Other readings of the words"],
@@ -269,6 +294,8 @@ window.PrealertInfo = (() => {
       ["Ack", o.acknowledged ? `${o.acknowledged.by || ""} · ${tm(o.acknowledged.at)}` : ""],
       ["Event", o.incident ? incLink(o.incident) : ""],
       ["Near", o.near_incident ? incLink(o.near_incident, "Our call at its place (linked, never a radio link)") : ""],
+      ["Handoff", (o.handoff || []).length >= 2 ? `${o.handoff[0]} → ${o.handoff[1]}${o.handoff[2] ? ` · ${o.handoff[2]}` : ""}` : "",
+        "One call another department's console took over: its town is the one that took it"],
       ["FD", o.fd || "", o.fd_state === "cleared" ? `${(o.fd || "").split(" · ")[0]} (cleared): pre-alert`
         : "The FD was already there: no pre-alert (an FYI only when the words added something)"],
       ["Push", o.pushed_at ? tm(o.pushed_at) : o.held && o.held.key ? `held: ${o.held.label}` : o.suppressed ? `held: ${o.suppressed}`
@@ -286,7 +313,7 @@ window.PrealertInfo = (() => {
   }
   const BUILD = { "pi-why": why, "pi-trigger": trigger, "pi-around": around, "pi-site": site, "pi-place": place,
                   "pi-now": now, "pi-outcome": outcome };
-  const DATA = { "pi-why": (d) => [d.why, d.summary], "pi-trigger": (d) => d.trigger, "pi-around": (d) => d.before_after,
+  const DATA = { "pi-why": (d) => [d.why, d.summary], "pi-trigger": (d) => d.trigger, "pi-around": (d) => [d.before_after, d.siblings],
                  "pi-site": (d) => d.site_history, "pi-place": (d) => d.place,
                  "pi-now": (d) => ({ ...d.now, as_of: 0 }), "pi-outcome": (d) => d.outcome };
 
@@ -324,7 +351,9 @@ window.PrealertInfo = (() => {
     }
   }
 
-  // ---- the map: the place (its radius when approximate), other readings, the aircraft, the events -----------------
+  // ---- the map: the place (its radius when approximate), other readings, a note's corrected place, the aircraft, the
+  // events ------------------------------------------------------------------------------------------------------------
+  const FIX = (window.IntelMap && IntelMap.FIX) || "#3FB86B";     // a corrected place (intel-map.js: the same mark colour)
   function features(d) {
     const f = [];
     const pt = (lon, lat, k, props = {}) => f.push({ type: "Feature", properties: { k, ...props }, geometry: { type: "Point", coordinates: [lon, lat] } });
@@ -341,6 +370,8 @@ window.PrealertInfo = (() => {
       pt(p.lon, p.lat, p.approx ? "approx" : "place");
     }
     for (const a of d.place.alts || []) if (a.lat !== undefined && a.lat !== null) pt(a.lon, a.lat, "alt");
+    const c = d.place.corrected;                      // a note's picked place: its own mark
+    if (c && c.lat !== null && c.lat !== undefined) pt(c.lon, c.lat, "fix");
     for (const x of (d.now.aircraft || {}).items || []) if (x.lat !== undefined && x.lat !== null) pt(x.lon, x.lat, "acft");
     for (const i of [d.outcome.incident, d.outcome.near_incident, ...((d.now.calls || {}).items || [])]) {
       if (i && i.lat !== null && i.lat !== undefined) pt(i.lon, i.lat, "inc", { id: i.id });
@@ -364,10 +395,11 @@ window.PrealertInfo = (() => {
         st.map.addLayer({ id: "pi-area", type: "fill", source: "pi", filter: ["==", ["get", "k"], "area"],
                           paint: { "fill-color": "#F2B33D", "fill-opacity": 0.15, "fill-outline-color": "#F2B33D" } });
         st.map.addLayer({ id: "pi-pts", type: "circle", source: "pi", filter: ["!=", ["get", "k"], "area"], paint: {
-          "circle-radius": ["match", ["get", "k"], "place", 8, "approx", 8, "inc", 7, 6],
-          "circle-color": ["match", ["get", "k"], "place", "#EE6475", "approx", "#F2B33D", "acft", "#6AA6E8", "inc", "#9AA3AD", "rgba(0,0,0,0)"],
-          "circle-stroke-width": 2,
-          "circle-stroke-color": ["match", ["get", "k"], "alt", "#F2B33D", "#0B0F14"] } });
+          "circle-radius": ["match", ["get", "k"], "place", 8, "approx", 8, "inc", 7, "fix", 7, 6],
+          "circle-color": ["match", ["get", "k"], "place", "#EE6475", "approx", "#F2B33D", "acft", "#6AA6E8", "inc", "#9AA3AD",
+                           "fix", FIX, "rgba(0,0,0,0)"],
+          "circle-stroke-width": ["match", ["get", "k"], "fix", 3, 2],
+          "circle-stroke-color": ["match", ["get", "k"], "alt", "#F2B33D", "fix", "#F2F3F5", "#0B0F14"] } });
         st.map.on("click", "pi-pts", (e) => { const x = e.features && e.features[0]; if (x && x.properties.id && typeof openFromRecords === "function") openFromRecords(x.properties.id); });
         st.mapReady = true;
         if (st.data) mapPoints(st.data);

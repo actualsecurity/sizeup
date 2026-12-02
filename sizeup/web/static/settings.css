@@ -40,6 +40,9 @@
     padding-block: var(--s-1); border-block-end: var(--bw) solid var(--line);
   }
   .s-row:last-child { border-block-end: 0; }
+  /* a place's alias (Common places' Aliases): its "−" inside the chip */
+  .s-alias { display: inline-flex; align-items: center; gap: var(--s-1); }
+  .s-alias > button { min-block-size: auto; padding-block: 0; padding-inline: var(--s-1); }
   .s-row.retired > :not(.s-ord):not(button) { opacity: 0.62; }
   .s-row.deleted { opacity: 0.6; }
   .s-row.deleted :is(.s-code, .s-name) { text-decoration: line-through; }
@@ -60,6 +63,11 @@
   .s-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--s-1); }
   .s-add { margin-block-start: var(--s-2); padding-block-start: var(--s-3); border-block-start: var(--bw) solid var(--line); }
   .s-add .s-name { flex: 1 1 10rem; }
+  .nf-form { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
+  .nf-form input { flex: 1 1 12rem; min-inline-size: 0; }
+  .nf-test input { flex: 1 1 16rem; min-inline-size: 0; }
+  .nf-rule { flex-wrap: wrap; }
+  .nf-rule .nf-pat { flex: 1 1 16rem; overflow-wrap: anywhere; min-inline-size: 0; }
   /* Address points (settings.js sAddressPoints): the map the pin is put on */
   .s-addr-map { position: relative; block-size: calc(var(--map-h) * 0.8); margin-block-start: var(--s-2); border-radius: var(--radius);
     border: var(--bw) solid var(--line); overflow: hidden; }
@@ -324,6 +332,19 @@
   .tg-shortlbl { --c: var(--text-2); flex: none; }
   /* a source's service (radio_services): a small select beside the pencil */
   .tg-svc { flex: none; inline-size: auto; max-inline-size: 8.5rem; font-size: var(--fs-xs); padding-block: 0; }
+  /* a channel's speech model on the GPU workers (sizeup/sttmodels.py): beside the Engine, the hub's admins only */
+  .tg-mod { flex: none; inline-size: auto; max-inline-size: 14rem; }
+  /* its challenger (#869): the select, the evidence (n/needed · Δ; the rest in the hover), Promote when it is earned */
+  .tg-challenger { display: inline-flex; align-items: center; gap: var(--s-1); flex: none; }
+  .tg-chall { inline-size: auto; max-inline-size: 12rem; }
+  .tg-ev { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .tg-promote { flex: none; }
+  /* an AWS channel's GPU candidates in shadow (#878): "vs AWS n/40", the rest in its hover; a click: off / on */
+  .tg-shadow { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  /* Settings > Station > Speech models (sttworkers.js): a channel's context and call signs */
+  .stt-models td :is(input, select) { inline-size: 100%; min-inline-size: 6rem; }
+  .stt-models table + table { margin-block-start: var(--s-4); }
+  .stt-models { margin-block-start: var(--s-5); padding-block-start: var(--s-3); border-block-start: var(--bw) solid var(--line); }
   .tg-rows { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(25rem, 100%), 1fr)); gap: var(--s-1) var(--s-2); }
   .tg-row {
     display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "id sw" "info sw"; align-items: center; column-gap: var(--s-2);

@@ -32,14 +32,19 @@ The bundle (SCHEMA_VERSION; every section says why it is empty in "empty", "" wh
     place         the point (approximate when it is), the words or the gazetteer's label, other readings, and what is
                   near: pre-plan points (hydrants, Knox boxes ... as entered), cameras (when the app wired a lookup).
                   Only for a site (SITE_PRECISIONS): an intel place confirmed, or unconfirmed but sure with no other
-                  reading ("unconfirmed": true); never ATC's approximate point
+                  reading ("unconfirmed": true); never ATC's approximate point. An intel event's corrected: the place a
+                  note picked for it, the latest (sizeup/intel/notes.py; None: none), shown apart from the engine's
     site_history  strictly before the pre-alert: the calls at that address or site (the address key, as History here;
                   the airport: its AIRPORT events), newest first, with their comments, disposition, units and times;
                   the earlier pre-alerts there; the address notes (premise notes the reader may see). Rule hits a
                   non-admin sees: the rules the event fired on, or ones that map or push now
     now           open calls near it and the units on them; for the airport, the aircraft as recorded with the alert
                   (only those it names: the traffic around it is not kept)
-    outcome       accepted / dismissed / expired / ended, by whom and when; the event it made or is near; the verdicts
+    outcome       accepted / dismissed / expired / ended, by whom and when; the event it made or is near; the verdicts;
+                  an intel event's handoff ([from console, to console, to town]: another department's console took the call)
+    siblings      intel only: the other events on its source in its window ({items: [{id, at, category, label}],
+                  calls: [{at, n, consoles}], window_s}: sizeup/intel/eventlog.py neighbours), each
+                  event's own More info a link away; a call that is no event (a dispatch console's) in the Timeline
 
 Another P25 system's transmissions (an intel pre-alert's) are in it only for a reader who may see them: the caller
 sets sizeup.sourcekeys.request_context (the API does), else comms leaves them out, as everywhere."""
@@ -48,6 +53,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 from datetime import datetime
 
 from sizeup import radionames, sourcekeys
@@ -189,6 +195,27 @@ def _window(cad, found: list[dict], window_s: float, evidence: set[str]) -> dict
 
 
 # -- the place and what is there ------------------------------------------------------------------------------------
+
+def _corrected(cad, eid: int) -> dict | None:
+    """The place a note picked for an intel event (sizeup/intel/notes.py), the latest edited: {where (as written, its
+    qualifier in front), label, lat, lon, precision, place_key, heard, by, at, note_id}; None: none."""
+    try:
+        r = cad.store.one("SELECT id, corrected_lat, corrected_lon, corrected_precision, corrected_label, "
+                          "corrected_qualifier, corrected_place, corrected_place_key, heard, author, updated_at "
+                          "FROM intel_notes WHERE event_id = ? AND corrected_lat IS NOT NULL "
+                          "ORDER BY updated_at DESC, id DESC LIMIT 1", (int(eid),))
+    except sqlite3.OperationalError:          # (a store without the notes' columns: none)
+        return None
+    if r is None:
+        return None
+    from sizeup.intel.notes import _who
+    q = r["corrected_qualifier"] or ""
+    text = r["corrected_place"] or r["corrected_label"] or ""
+    where = cad.lists.qualified(q, text) if hasattr(cad.lists, "qualified") else " ".join(x for x in (q, text) if x)
+    return {"where": where, "label": r["corrected_label"], "lat": r["corrected_lat"], "lon": r["corrected_lon"],
+            "precision": r["corrected_precision"], "qualifier": q, "place_key": r["corrected_place_key"],
+            "heard": r["heard"], "by": _who(r["author"]), "at": r["updated_at"], "note_id": r["id"]}
+
 
 def _site(cad, label: str, lat, lon) -> dict:
     """The address keys of a place (as an incident at it would have), for History here's lookups."""
@@ -513,15 +540,20 @@ def _intel(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> t
                 "matched_from": "current rules",
                 "rules_changed": bool(raw.get("ruleset_hash")) and raw.get("ruleset_hash") != now_hash,
                 "empty": "" if e["rules"] else "no rules recorded",
+                # who said it and who answered (sizeup/intel/engine.py _talkers): Settings > Radios labels
+                "talkers": e.get("talkers") or {},
                 # the local model's answer when it raised (or noted) the event (sizeup/intel/backing.py)
                 "model": _model(cad, e["id"])},
         "trigger": _empty(trigger, why),
         "before_after": _window(cad, list(found.values()), float(windows.get("intel", 600.0)), set(ids)),
+        # the other calls on its source in its window (eventlog.siblings, console_calls: More info's ±10 min)
+        "siblings": _siblings(cad, raw),
         "place": {"point": ({"lat": lat, "lon": lon, "radius_m": e["radius_m"], "approx": not e["confirmed"],
                              "precision": e["precision"]} if placed else None),
                   "label": e["place"], "town": e["town"], "basis": e["basis"], "phrases": [], "alts": e["alts"] or [],
                   "key": key, "nearby": _nearby(cad, key, lat, lon, may) if exact else {}, "site_unconfirmed": unsure,
-                  "empty": "" if placed else "location not heard"},
+                  "corrected": _corrected(cad, e["id"]),
+                  "empty": "" if placed else "town only" if e["precision"] == "town" else "location not heard"},
         "site_history": {
             "site": e["place"] if exact else "", "key": key, "unconfirmed": unsure,
             "calls": (_site_calls(cad, key, lat, lon, False, e["place"] if e["precision"] == "landmark" else "", e["first_at"])
@@ -536,6 +568,7 @@ def _intel(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> t
                     "note": e["note"], "acknowledged": None, "incident": _incident(cad, raw.get("incident_id")),
                     "near_incident": _incident(cad, e.get("near_incident")), "fd": e.get("fd_shown") or "",
                     "fd_state": e.get("fd") or "",
+                    "handoff": e.get("handoff") or [],     # [from console, to console, to town]: another console took it over
                     "feedback": votes, "pushed": e["pushed_at"] is not None,
                     "pushed_at": e["pushed_at"], "suppressed": e["suppressed"], "delivery": e.get("delivery"),
                     # why it didn't push, as the Intel page says it (sizeup/intel/eventlog.py): {key, label, tip, detail}
@@ -545,6 +578,20 @@ def _intel(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> t
     rev = [raw["updated_at"], e["status"], len(feedback), feedback[0]["at"] if feedback else 0, raw.get("delivery") or "",
            sorted(note_tags.items())]
     return out, rev
+
+
+def _siblings(cad, raw: dict) -> dict:
+    """{items: [{id, at, category, label}], calls: [{at, n, consoles}], window_s, empty}: the other events on the
+    event's source in its window, and the calls in it that are no event (eventlog.console_calls)."""
+    try:
+        log = cad.intel_admin.eventlog
+        nb = log.neighbours([raw])[raw["id"]]
+        items, calls, cut = nb["siblings"], nb["calls"], bool(nb.get("truncated"))
+        span = log.span(raw["pack"])
+    except Exception:  # noqa: BLE001 - the bundle never fails on its neighbours
+        return {"items": [], "calls": [], "window_s": 0, "empty": "not read"}
+    return {"items": items, "calls": calls, "window_s": span, "truncated": cut,
+            "empty": "" if items or calls else "no other calls in this window"}
 
 
 def _held(cad, eid) -> dict | None:

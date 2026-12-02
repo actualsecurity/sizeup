@@ -767,7 +767,7 @@ def test_a_category_with_cues_is_raised_only_when_the_trigger_says_one_or_two_co
     assert e.events.all() == [] and e.backing.today["uncued"] == 1
     e, sink, b = setup(B.FakeBackend(water()))                               # two rows say it: a sequence
     e.feed(row("t1", WATERY, 1000, end=1002.5))
-    e.feed(row("t2", "Water up past the dock.", 1003, end=1005))          # (each short: never asked itself)
+    e.feed(row("t2", "Kayak launch past the dock.", 1003, end=1005))          # (each short: never asked itself)
     [ev] = e.feed(row("t3", NO_CUE, 1010))
     assert ev.category == "water_rescue" and ev.traffic_ids == ["t3"]
     e, sink, b = setup(B.FakeBackend(water()))                               # the trigger says it
@@ -780,7 +780,7 @@ def test_a_category_with_cues_is_raised_only_when_the_trigger_says_one_or_two_co
 YELLING = "the caller says two neighbors are yelling at each other about a parking space on Sample St"
 FIGHTING = "the caller says two neighbors are in a fight about a parking space on Sample St right now"
 EN_ROUTE = "copy that, two cars heading over now from the north end, show us on the way over there"
-CUED_CATS = ("dispute", "edp", "mva_injury", "pursuit", "barricade", "weapons", "assault", "hazmat", "fire_report",
+CUED_CATS = ("alarm", "water_rescue", "dispute", "edp", "mva_injury", "pursuit", "barricade", "weapons", "assault", "hazmat", "fire_report",
              "fire_call", "officer")
 
 
@@ -850,19 +850,38 @@ def test_a_dispatch_on_another_source_or_past_the_window_is_not_used():
     assert e.feed(row("t2", EN_ROUTE, 1000 + e.pack("police").window_s + 5)) == [] and e.backing.today["uncued"] == 1
 
 
-def test_aided_and_alarm_have_no_cues_an_answer_alone_raises_them():
-    for cat, text in (("aided", "the caller says her neighbor has not answered the door all day and she is worried"),
-                      ("alarm", "the company called about the building on Sample St, zone four in the back hallway")):
-        e, sink, b = setup(B.FakeBackend(answer(cat, 0.9, weapon="none")))
+def test_aided_has_no_cues_an_answer_alone_raises_it():
+    e, sink, b = setup(B.FakeBackend(answer("aided", 0.9, weapon="none")))
+    [ev] = e.feed(row("t1", "the caller says her neighbor has not answered the door all day and she is worried", 1000))
+    assert ev.category == "aided" and e.backing.today["uncued"] == 0
+
+
+def test_an_alarm_answer_needs_a_fire_or_co_alarm_word_a_burglar_or_motion_alarm_is_held():
+    for text in ("the burglar alarm is going off again at 12 Sample Rd, nothing going on",
+                 "second floor motion, no contact, the company wants a car to check it at 12 Sample Rd"):
+        e, sink, b = setup(B.FakeBackend(answer("alarm", 0.9, weapon="none")))
+        assert e.feed(row("t1", text, 1000)) == [] and e.backing.today["uncued"] == 1, text
+        assert e.events.all() == [] and sink.pushes == []
+    e, sink, b = setup(B.FakeBackend(answer("alarm", 0.9, weapon="none")))
+    [ev] = e.feed(row("t1", "fire alarm sounding at 12 Sample Rd", 1000))
+    assert ev.category == "alarm" and e.backing.today["uncued"] == 0
+
+
+def test_a_water_rescue_answer_needs_a_person_or_vessel_in_trouble_not_a_body_of_water():
+    e, sink, b = setup(B.FakeBackend(water()))
+    assert e.feed(row("t1", "check on it, the water is going down at the Sample Pond now", 1000)) == []
+    assert e.backing.today["uncued"] == 1 and e.events.all() == []
+    for text in ("man fell through the ice at the Sample Pond", "kayak capsized off the Sample Pier"):
+        e, sink, b = setup(B.FakeBackend(water()))
         [ev] = e.feed(row("t1", text, 1000))
-        assert ev.category == cat and e.backing.today["uncued"] == 0, cat
+        assert ev.category == "water_rescue" and e.backing.today["uncued"] == 0, text
 
 
-def test_every_police_category_but_aided_and_alarm_loads_its_cues_whole_words_only():
+def test_every_police_category_but_aided_loads_its_cues_whole_words_only():
     pack = next(p for p in full() if p.name == "police")
     for cat in pack.categories:
         cues = pack.category(cat).get("model_cues") or []
-        if cat in ("aided", "alarm"):
+        if cat == "aided":
             assert cues == [], cat
         elif cat in CUED_CATS:
             assert len(cues) >= 6, cat
@@ -909,7 +928,7 @@ def test_every_wording_of_a_categorys_rules_says_one_of_its_cues():
     for r in raw["rules"]:
         cat = r["category"]
         if not (raw["categories"].get(cat) or {}).get("model_cues"):
-            continue                                                            # no cues (aided, alarm, "*")
+            continue                                                            # no cues (aided, "*")
         exempt = rules_mod._phrases(list(CUE_EXEMPT.get(cat, ())), "exempt")
         for src in r.get("any") or []:
             if src.startswith("re:"):

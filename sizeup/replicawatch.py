@@ -105,7 +105,11 @@ FOLLOW_S = 60.0             # the leader's followers poll S3 this often
 FULL_S = 86400.0            # integrity_check once a day per file, else quick_check
 PUSH_EVERY_S = 1800.0       # at most one push per kind this often
 REFRESH_S = 60.0            # the leader mirrors the S3 object to the app this often
-CHECK_TIMEOUT_S = 900.0     # one check (a child process)
+CHECK_TIMEOUT_S = 420.0     # one check (a child process): the hard backstop behind the check's own time box
+QUICK_BUDGET_S = 90.0       # a quick_check's own time box (progress handler): over it, "skipped: too slow", follower resumed
+FULL_RETRY_S = 3600.0        # a skipped integrity_check is tried again this long after (quick_checks in between)
+SKIP_ALERT_S = 6 * 3600.0   # a file whose checks keep being skipped this long (no verdict since): pushed as "not verifiable"
+FULL_BUDGET_S = 300.0       # ... an integrity_check's (once a day)
 CONFIRM_TIMEOUT_S = 900.0   # a fresh restore that confirms a failing copy (a child process)
 SNAPSHOT_TRIES = 5          # copies of a followed file before giving up for this round (it kept moving)
 ERRORS_ALERT = 2            # rounds in a row a file couldn't be checked: "not verifiable"
@@ -135,17 +139,27 @@ def _hhmm(t: float | None) -> str:
 
 # -- one check -----------------------------------------------------------------------------------------------------
 
-def integrity(path: str | Path, full: bool = False) -> dict:
+def integrity(path: str | Path, full: bool = False, budget: float | None = None) -> dict:
     """{"ok": True | False | None, "result": text}: quick_check (full: integrity_check) of the file, opened read-only
-    (not immutable). ok None: it couldn't be opened or read (not verifiable, not proof of corruption)."""
+    (not immutable). ok None: it couldn't be opened or read (not verifiable, not proof of corruption).
+    budget (s; default QUICK_BUDGET_S / FULL_BUDGET_S): the check aborts itself past it (a progress handler) and
+    answers {"ok": None, "skipped": True}: too slow is no verdict and no fault, and the caller's follower resumes."""
     import sqlite3
+    if budget is None:
+        budget = FULL_BUDGET_S if full else QUICK_BUDGET_S
     try:
         uri = Path(path).resolve().as_uri() + "?mode=ro"
         con = sqlite3.connect(uri, uri=True, timeout=5.0)
+        end = time.monotonic() + budget
+        con.set_progress_handler(lambda: 1 if time.monotonic() > end else 0, 10000)   # nonzero: interrupts the query
         try:
             rows = con.execute(f"PRAGMA {'integrity_check' if full else 'quick_check'}(20)").fetchall()
         finally:
             con.close()
+    except sqlite3.OperationalError as e:
+        if "interrupted" in str(e).lower():
+            return {"ok": None, "skipped": True, "result": f"skipped: too slow (over {budget:g} s)"}
+        return {"ok": None, "result": f"{type(e).__name__}: {e}"[:400]}
     except sqlite3.DatabaseError as e:
         name = str(getattr(e, "sqlite_errorname", "") or "")
         corrupt = name.startswith(("SQLITE_CORRUPT", "SQLITE_NOTADB")) or (
@@ -191,7 +205,10 @@ def run_check(path: Path, full: bool, cancel: Callable[[], bool] = lambda: False
     try:
         d = json.loads(out.strip().splitlines()[-1])
         if isinstance(d, dict) and "ok" in d:
-            return {"ok": d["ok"], "result": str(d.get("result") or "")[:400]}
+            r = {"ok": d["ok"], "result": str(d.get("result") or "")[:400]}
+            if d.get("skipped"):
+                r["skipped"] = True
+            return r
     except (ValueError, IndexError):
         pass
     return {"ok": None, "result": f"the check exited {p.returncode}: {(err or out).strip()[-200:]}"}
@@ -510,10 +527,7 @@ class ReplicaWatch:
     def _full(self, db: str) -> bool:
         now = self.wall()
         last = self.last_full.setdefault(db, now)          # never the first round: a quick one first
-        if now - last >= self.full_s:
-            self.last_full[db] = now
-            return True
-        return False
+        return now - last >= self.full_s
 
     def _checked(self, path: Path, full: bool, cancel: Callable[[], bool]) -> dict:
         try:
@@ -853,16 +867,21 @@ class ReplicaWatch:
         return pending
 
     def _result(self, db: str, res: dict, full: bool, by: str, pos: int | None, secs: float, how: str) -> dict:
+        if full and not res.get("cancelled"):
+            # done: a day to the next. Skipped (too slow): quick checks meanwhile, the full one again in FULL_RETRY_S
+            self.last_full[db] = self.wall() - ((self.full_s - FULL_RETRY_S) if res.get("skipped") else 0.0)
         r = {"at": self.wall(), "ok": res.get("ok"), "result": str(res.get("result") or "")[:400],
              "mode": "integrity_check" if full else "quick_check", "by": by, "task": leaderlock.short(self.holder),
              "txid": f"{pos:016x}" if isinstance(pos, int) else None, "secs": round(secs, 1)}
-        for k in ("reseeded", "confirmed", "restore_failed", "follow_failed"):      # (_decide's: how the verdict was reached)
+        for k in ("reseeded", "confirmed", "restore_failed", "follow_failed", "skipped"):      # (_decide's: how the verdict was reached)
             if res.get(k):
                 r[k] = res[k]
         where = f"{db}.sqlite ({by}, {r['mode']}" + (f" at {r['txid']}" if r["txid"] else "") \
             + (f", {how}" if how else "") + f", {secs:.1f} s)"
         if r["ok"] is True:
             self.log(f"replica-watch: {where}: ok")
+        elif r.get("skipped"):
+            self.log(f"replica-watch: {where}: {r['result'][:200]}")
         elif r["ok"] is False:
             self.log(f"handoff: replica check FAILED: {where}: {r['result'][:300]}")
         elif r.get("restore_failed"):                     # (the CloudWatch metric filter's line, as for corrupt)
@@ -891,6 +910,21 @@ class ReplicaWatch:
                 x.clear()
             back.clear()
             for db, r in results.items():
+                skips = d.setdefault("skips", {})
+                if r.get("skipped"):                         # too slow to check this round: no verdict, no fault ...
+                    since = float((skips.get(db) or {}).get("since") or r["at"])
+                    skips[db] = {"since": since, "n": int((skips.get(db) or {}).get("n") or 0) + 1}
+                    old = checks.get(db)
+                    if isinstance(old, dict) and (old.get("ok") is False or db in failing):
+                        old["last_skip"] = r["at"]           # (a standing failure keeps its verdict and wording)
+                        continue
+                    checks[db] = dict(r, errors=int(errors.get(db) or 0), skipped_since=since)
+                    if r["at"] - since >= SKIP_ALERT_S and db not in failing:   # ... until it has gone on SKIP_ALERT_S
+                        unverif[db] = dict(r, result=f"checks skipped (too slow) since {_hhmm(since)}")
+                        failing[db] = r["at"]
+                        checks[db]["result"] = unverif[db]["result"]
+                    continue
+                skips.pop(db, None)
                 if r["ok"] is None:
                     errors[db] = int(errors.get(db) or 0) + 1
                     checks[db] = dict(r, errors=errors[db])
@@ -1160,9 +1194,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check", help="quick_check (--full: integrity_check) of one file, read-only: JSON {ok, result}")
     c.add_argument("--full", action="store_true")
+    c.add_argument("--budget", type=float, default=None, help="seconds before the check skips itself")
     c.add_argument("path")
     a = ap.parse_args(argv)
-    print(json.dumps(integrity(a.path, a.full)))
+    print(json.dumps(integrity(a.path, a.full, a.budget)))
     return 0
 
 
