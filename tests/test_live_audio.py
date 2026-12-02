@@ -723,8 +723,13 @@ def test_the_clip_and_the_events_are_byte_identical_with_the_lane_on_or_off(tmp_
     a = _run_app(tmp_path / "off", live=False)
     b = _run_app(tmp_path / "on", live=True)
     assert a[0] == b[0] and a[1] == b[1] and a[2] == b[2]           # the same row id, clip and WAV, byte for byte
-    norm = lambda evs: [(k, d, c) for k, d, c in evs]               # noqa: E731
-    assert norm(a[3]) == norm(b[3]) and a[3]                        # the same events
+    # the same events, but for what the fake speech-to-text measured of itself on the wall clock (its run and wait
+    # seconds, rounded to 0.01 s: 0.0 in one run, 0.01 in the next, the lane or not)
+    timing = ("stt_run_s", "stt_wait_s")
+    def norm(evs):
+        return [(k, json.dumps({x: v for x, v in json.loads(d).items() if x not in timing}, sort_keys=True), c)
+                for k, d, c in evs]
+    assert norm(a[3]) == norm(b[3]) and a[3]
     sink = b[4]
     [(sid, chunks)] = sink.chunks.items()
     assert chunks and sid == a[0] and sink.ends[sid]["outcome"] == "clip"

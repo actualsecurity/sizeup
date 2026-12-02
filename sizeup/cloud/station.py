@@ -229,6 +229,31 @@ def _cpu_pct() -> float | None:
         return None
 
 
+def _keep(path: Path | None, text: str) -> bool:
+    """A small state file beside the outbox (the hub's caps, its services), written whole or not at all: a temporary
+    file in the same directory, flushed to disk, then renamed over the old one. A failure leaves the old file as it was;
+    False then (best effort: the link runs on with what it has in memory)."""
+    if path is None:
+        return False
+    import os
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        return False
+
+
 class StationLink:
     def __init__(self, app, cfg, log: Callable[[str], None] = print,
                  client: Callable[[float], HubClient] | None = None, outbox: Outbox | None = None,
@@ -344,14 +369,13 @@ class StationLink:
             return self._wrong("caps")
         caps = frozenset(caps or [])
         if caps != self.hub_caps:
+            # kept first, then said: whoever sees the new set finds it on disk too, and a crash mid-write never leaves
+            # a torn file (read as no caps at the next start: another system's rows would not queue while the hub is
+            # away)
+            _keep(getattr(self, "_caps_file", None), json.dumps(sorted(caps)))
             if livelane.CAP in caps and livelane.CAP not in self.hub_caps and getattr(self, "live_lane", None):
                 self.live_lane.off = False          # (a hub that has the route now: the lane looks again)
             self.hub_caps = caps
-            try:
-                if getattr(self, "_caps_file", None) is not None:
-                    self._caps_file.write_text(json.dumps(sorted(caps)))
-            except OSError:
-                pass
 
     def _set_services(self, m, keep: bool = True) -> None:
         """The hub's service per source (its answer's "services"): every row tagged here from now on uses it, the
@@ -365,11 +389,8 @@ class StationLink:
             return
         sourcekeys.set_service_overrides(m, hub=True)
         f = getattr(self, "_services_file", None)
-        if keep and f is not None:
-            try:
-                f.write_text(json.dumps(m))
-            except OSError:
-                pass
+        if keep:
+            _keep(f, json.dumps(m))
         self.log(f"hub link: service per source from the hub: {len(m)} chosen")
 
     def _wrong(self, field: str) -> None:
