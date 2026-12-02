@@ -142,10 +142,12 @@ const SttWorkersCard = (() => {
     if (w.revoked) { td.append("—"); return td; }
     const u = w.update || {}, m = w.update_mode || { mode: "auto" };
     const bad = /^(refused|rolled back)/.test(u.state || "");
-    const run = el("span", w.update_current ? "mono hl-ok" : bad || w.update_current === false ? "mono hl-warn" : "mono",
-      u.sha256 ? u.sha256.slice(0, 12) : "—");
+    const bh = w.update_behind;      // differing from the hub's target for over an hour (#1019)
+    const run = el("span", w.update_current ? "mono hl-ok" : bh || bad || u.error || w.update_current === false ? "mono hl-warn" : "mono",
+      u.sha256 ? u.sha256.slice(0, 12) + (bh ? " · behind" : "") : "—");
     run.title = [u.commit ? `Commit ${u.commit.slice(0, 12)}` : "", u.state || "",
       w.update_wanted && !w.update_current ? `Hub: ${w.update_wanted.slice(0, 12)}` : "",
+      bh ? `Behind since ${new Date(bh.since * 1000).toLocaleString()}` : "", u.error ? `Update error: ${u.error}` : "",
       u.auto === false ? "auto_update off (worker.toml)" : ""].filter(Boolean).join("\n");
     const sel = el("select", "sm");
     for (const [v, label] of [["auto", "Auto"], ["hold", "Hold"], ["pin", m.mode === "pin" ? `Pin ${m.commit.slice(0, 7)}` : "Pin…"]]) {

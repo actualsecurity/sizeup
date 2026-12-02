@@ -3649,8 +3649,12 @@ class HubApp(App):
         if not update:
             return {}
         wanted = self.stt_api.wanted(wid).get("sha256", "")
-        return {"update": dict(update), "update_wanted": wanted,
-                "update_current": (update.get("sha256") == wanted) if wanted and update.get("sha256") else None}
+        out = {"update": dict(update), "update_wanted": wanted,
+               "update_current": (update.get("sha256") == wanted) if wanted and update.get("sha256") else None}
+        behind = self.hub.workers.behind_of(wid, update.get("sha256") or "", wanted)     # (#1019: differing > 1 h)
+        if behind:
+            out["update_behind"] = behind
+        return out
 
     def pool_health(self) -> dict | None:
         """Settings > Station > Health: the pool (its workers, queue, fallbacks, p50/p90) and every channel's latency.

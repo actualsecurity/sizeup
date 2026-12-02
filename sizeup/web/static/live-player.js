@@ -215,8 +215,8 @@ window.ListenCore = (() => {
   function holds(row, L) {
     return sourceOf(row) === L.row.source && +row.start >= L.row.start - 2.5;
   }
-  // What a stream's end means. L: {started, played (s of air from the stream's start), gap, missedStart, failed,
-  // skipped, done}.
+  // What a stream's end means. L: {started, played (s of air from the stream's start), gap, missedStart (the ring's
+  // front was trimmed), firstOff (the first sample this player got, s from the stream's start), failed, skipped, done}.
   // heard: clip ids never to play (heard live); resume: {clip id: s into it} (live stopped there); dequeue: out of the
   // queue (it never started: its clip, if any, is played as any other); stop: playing now and must stop (dropped)
   function handoff(L, end) {
@@ -227,21 +227,34 @@ window.ListenCore = (() => {
     if (o !== "clip") return out;                  // lost: its clip plays when it comes (lostAt)
     if (L.missedStart && !L.skipped) return out;   // its beginning never played here: the clip, whole
     const clips = (end.clips || []).filter((c) => c && c.id);
-    if (L.skipped || (L.done && !L.gap && !L.failed)) { out.heard = clips.map((c) => c.id); return out; }
+    // a clip that began before the first sample this player got was not heard from its start: it plays whole. The
+    // stream's first chunk may begin after its `start` (an AM opening: chunk 0 is where the carrier was taken from), so
+    // this is judged per clip, from its own offset, never from `start` (production, 2026-12-02: every AM stream's clip
+    // played again after it, its chunk 0 0.2 s after `start`)
+    // airband, 0.8 s of slack: an AM clip starts with its squelch's 0.4 s pre-roll, the stream's chunk 0 0.2 s before the open
+    // (0.2 s after start); a weak carrier's "sustained" opening (am.py _open, #270: weak aircraft, common at HPN) starts
+    // the clip up to 0.75 s before the open, chunk 0 at 0.55 s. Later: the station could say in the stream's header that it
+    // joined mid-carrier (#1026)
+    // FM and paging: chunk 0 sits 0.2 s before the open, P25 at its start (no pre-roll): 0.3 s, so a real mid-carrier
+    // join (speech lost, no clip) is never taken as heard
+    const slack = L.row && L.row.kind === "airband" ? 0.8 : 0.3;
+    const begun = (c) => !(+L.firstOff > +c.offset_s + slack);
+    if (L.skipped) { out.heard = clips.map((c) => c.id); return out; }
+    if (L.done && !L.gap && !L.failed) { out.heard = clips.filter(begun).map((c) => c.id); return out; }
     const at = +L.played || 0;
-    for (const c of clips) {
+    for (const c of clips.filter(begun)) {
       if (+c.offset_s + +c.dur_s <= at + 0.25) out.heard.push(c.id);
       else if (+c.offset_s < at) out.resume[c.id] = Math.max(0, at - c.offset_s - 0.5);
     }
     return out;
   }
   // A clip after a lost stream: from where live stopped (its source, heard within 3 s of the stream's start); 0: whole
+  // (a clip whose id is the stream's, as a P25 transmission's, matches it exactly: back-to-back transmissions on one
+  // talkgroup start within 3 s of each other)
   function lostAt(row, losts) {
-    for (const l of losts || []) {
-      if (sourceOf(row) !== l.source || Math.abs(+row.start - l.start) > 3) continue;
-      return Math.max(0, l.played - (+row.start - l.start) - 0.5);
-    }
-    return 0;
+    const by = (losts || []).find((l) => l.sid && l.sid === row.id)
+      || (losts || []).find((l) => sourceOf(row) === l.source && Math.abs(+row.start - l.start) <= 3);
+    return by ? Math.max(0, by.played - (+row.start - by.start) - 0.5) : 0;
   }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
            make, add, next, rejudge, waiting, liveRow, wanted, holds, handoff, lostAt };
@@ -275,7 +288,7 @@ window.LivePlayer = (() => {
     // live streams (#986): sid -> L {sid, row, started, played, gap, failed, skipped, done, finished, end, settled, at};
     // waits: radio log rows waiting for a stream's end; resumeAt: {clip id: s} (live stopped there); losts: streams lost
     // after they played some; firstAudible: {sid: ms}, the first sample out (the measurements)
-    live: new Map(), waits: [], resumeAt: {}, losts: [], firstAudible: {}, hubLive: false,
+    live: new Map(), waits: [], resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
     wantSig: "", wantAt: 0, wantSent: false,
   };
   // ---- live audio from the key-up (#986): WebAudio, a small adaptive jitter buffer ---------------------------------
@@ -283,7 +296,10 @@ window.LivePlayer = (() => {
   // JITTER_S after it arrives, more (up to JITTER_MAX_S) after each underrun. Without WebAudio, a hub or station without
   // live audio, or a stream the hub can't give (a cap, a handover): the clip, as before.
   const AC = window.AudioContext || window.webkitAudioContext;
-  const JITTER_S = 0.4, JITTER_MAX_S = 1.5, STALL_MS = 2000, WANT_EVERY_MS = 2000, HELD_MAX_S = 30, CLOSED_WAIT_S = 75;
+  const JITTER_S = 0.4, JITTER_MAX_S = 1.5, STALL_MS = 2000, WANT_EVERY_MS = 2000, CLOSED_WAIT_S = 75;
+  // a radio log row waits for its stream's end at most this long (tests may shorten it); a closed stream's rows wait
+  // CLOSED_WAIT_S (the hub's CLOSED_HOLD_S, 60 s, and a margin)
+  const HELD_MAX_S = +window.SIZEUP_LIVE_HELD_MAX_S > 0 ? +window.SIZEUP_LIVE_HELD_MAX_S : 30;
   const TAB = Math.random().toString(36).slice(2, 12).padEnd(8, "0");   // this tab, as a listener (its heartbeat)
   let actx = null;
   const ULAW = (() => {
@@ -376,10 +392,11 @@ window.LivePlayer = (() => {
         if (!S.start) S.start = +m.t0 || 0;
         const off = (+m.t0 || 0) - S.start;
         if (!S.chunks.length) {
-          // the ring's front was trimmed (or the stream began after the key-up): from the start, the beginning was never
-          // heard (its clip plays whole); from a resume, what lies between is a gap
-          if (!(at > 0) && (m.seq > 0 || off > 0.05)) S.missedStart = true;
+          // the ring's front was trimmed: from the start, the beginning was never heard (its clip plays whole); from a
+          // resume, what lies between is a gap. Where the first sample sits against the clips is the handoff's (firstOff)
+          if (!(at > 0) && m.seq > 0) S.missedStart = true;
           else if (at > 0 && off > at + 0.3) S.gap = true;
+          if (!(at > 0)) S.firstOff = off;
         }
         S.chunks.push({ seq: m.seq, t0: +m.t0, pcm, dur: pcm.length / 8000, off });
         S.arrived = Date.now();
@@ -629,6 +646,7 @@ window.LivePlayer = (() => {
           L.played = Math.max(L.played || 0, info.played || 0);
           L.gap = L.gap || !!s.state.gap;
           L.missedStart = L.missedStart || !!s.state.missedStart;
+          if (s.state.firstOff !== undefined && L.firstOff === undefined) L.firstOff = s.state.firstOff;
           if (info.failed && !s.state.started) L.failed = true;
           else if (info.outcome === "lost") L.gap = true;    // cut short here (its ring gone): never "heard whole"
           else L.done = true;
@@ -641,6 +659,8 @@ window.LivePlayer = (() => {
       play(el);
       return;
     }
+    st.played.push({ row: it.row, at: now() });   // (a stream that comes after its clip never plays it again)
+    if (st.played.length > 50) st.played.shift();
     el.setSrc(url(it.row));
     if (at > 0) el.el.addEventListener("loadedmetadata", () => { try { el.el.currentTime = at; } catch (_) { /* from the start */ } }, { once: true });
     it.at = 0;
@@ -790,6 +810,29 @@ window.LivePlayer = (() => {
     if (act === "interrupt" || act === "duck") priorityOver();
     pump();
   }
+  // A new stream whose clip is already here: one playing (or played in the last minute) means the stream is not played
+  // (the clip is what was heard); one waiting in the queue moves to the stream's waits (its end decides it)
+  function clipFirst(L, t0) {
+    // this transmission's own clip: its id is the stream's (airband, an FM clip with nothing cut), or, an MDC burst
+    // trimmed off an FM clip's front, it starts just after the stream on its source (fm.py: an APX pre-ID 0.3-0.8 s in,
+    // a ~0.18 s burst and a frame: up to ~1.1 s). An earlier exchange on the channel (a fast reply) started before the
+    // stream: never it
+    const same = (row) => row.id === L.sid
+      || (C.sourceOf(row) === L.row.source && +row.start >= L.row.start - 0.05 && +row.start <= L.row.start + 1.3);
+    const mine = (it) => it && !it.live && it.row && same(it.row);
+    // playing, paused partway (a Normal one a Priority one interrupted) or played: it was heard, the stream is not played
+    if (mine(st.cur) || mine(st.over) || mine(st.q.paused)
+        || st.played.some((p) => t0 - p.at < 60 && same(p.row))) return true;
+    const moved = [...st.q.pq, ...st.q.nq].filter(mine);
+    if (!moved.length) return false;
+    st.q.pq = st.q.pq.filter((it) => !moved.includes(it));
+    st.q.nq = st.q.nq.filter((it) => !moved.includes(it));
+    for (const it of moved) {
+      st.q.seen.delete(it.id);                     // (offered again at the stream's end)
+      st.waits.push({ row: it.row, L, at: t0 });
+    }
+    return false;
+  }
   // the live stream a radio log row waits for (it may be its clip): one this tab plays or queued, not settled yet
   function holder(t) {
     for (const L of st.live.values()) if (!L.settled && !L.off && C.holds(t, L)) return L;
@@ -819,6 +862,9 @@ window.LivePlayer = (() => {
         st.live.set(s.sid, L);
         const lvl = levelOf(L.row);
         if (lvl === "off") { L.off = true; continue; }
+        // its clip came first (a short transmission: the events lane goes before the live lane): playing or played,
+        // the stream is not played too; waiting in the queue, the clip waits for the stream's end instead
+        if (clipFirst(L, t0)) { L.off = true; continue; }
         const r = C.add(st.q, { id: L.row.id, start: L.row.start, lvl, row: L.row, live: L }, t0, st.p);
         if (r === "none") { L.off = true; continue; }
         if (r === "interrupt" || r === "duck" || (r === "play" && act === "none")) act = r;
@@ -830,10 +876,22 @@ window.LivePlayer = (() => {
       if (!here.has(L.sid) && !L.end) { L.end = { outcome: "lost", clips: [] }; settle(L); }
       if (L.settled && t0 - L.at > 180) st.live.delete(L.sid);
     }
-    // rows held too long (a stream whose end never came here): offered as any other
+    // rows held too long (a stream whose end never came here): offered as any other, and their stream, if it hasn't
+    // started, leaves the queue (only one of the two plays). One playing now keeps its rows waiting for its end.
     // (a closed stream's rows wait for its end as long as the hub does: CLOSED_HOLD_S, 60 s, and a margin)
-    const old = st.waits.filter((h) => t0 - h.at > (h.L.closed ? CLOSED_WAIT_S : HELD_MAX_S));
-    if (old.length) { st.waits = st.waits.filter((h) => !old.includes(h)); for (const h of old) h.L.settled = true; offer(old.map((h) => h.row)); }
+    const playingNow = (L) => L.started && !L.finished;
+    const old = st.waits.filter((h) => t0 - h.at > (h.L.closed ? CLOSED_WAIT_S : HELD_MAX_S) && !playingNow(h.L));
+    if (old.length) {
+      st.waits = st.waits.filter((h) => !old.includes(h));
+      for (const L of new Set(old.map((h) => h.L))) {
+        L.settled = true;
+        const keep = (it) => !(it && it.live === L);
+        st.q.pq = st.q.pq.filter(keep);
+        st.q.nq = st.q.nq.filter(keep);
+        if (st.q.paused && !keep(st.q.paused)) st.q.paused = null;
+      }
+      offer(old.map((h) => h.row));
+    }
     if (act === "interrupt" || act === "duck") priorityOver();
     pump();
   }
@@ -853,7 +911,7 @@ window.LivePlayer = (() => {
     for (const id of h.heard) st.q.seen.add(id);
     Object.assign(st.resumeAt, h.resume);
     if (L.end.outcome === "lost" && L.started && L.played > 0) {
-      st.losts.push({ source: L.row.source, start: L.row.start, played: L.played });
+      st.losts.push({ sid: L.sid, source: L.row.source, start: L.row.start, played: L.played });
       if (st.losts.length > 20) st.losts.shift();
     }
     if (h.dequeue) {

@@ -260,3 +260,25 @@ def test_a_dispatcher_never_sees_the_tab(site):
     finally:
         browser.close()
         pw.stop()
+
+
+def test_health_marks_a_worker_behind_with_its_hashes_and_since_when(site, monkeypatch):
+    since = time.time() - 5 * 3600
+    behind = {"running": RUNS, "wanted": WANTED, "since": since, "for_s": 5 * 3600}
+    monkeypatch.setitem(UPDATE, "update_behind", behind)
+    monkeypatch.setitem(UPDATE["update"], "error", "update check: certificate verify failed")
+    pw, browser, pg = browser_page(site, CASEY)
+    try:
+        pg.goto(site.base + "/cad#settings/station/health")
+        pg.get_by_text("GPU workers (hub)").wait_for()
+        row = pg.locator("#s-station-health").locator("tr", has=pg.locator("td", has_text="gpu-1")).first
+        cell = row.locator("td", has_text=f"{RUNS[:12]} · behind")
+        assert cell.is_visible() and "hl-warn" in cell.get_attribute("class")
+        tip = cell.get_attribute("title")
+        assert f"Hub: {WANTED[:12]}" in tip and "Behind since" in tip and "5h" in tip.replace(" ", "")
+        assert "Update error: update check: certificate verify failed" in tip
+        assert "behind" not in row.locator("xpath=following-sibling::tr").first.inner_text()
+        assert pg.errors == []
+    finally:
+        browser.close()
+        pw.stop()

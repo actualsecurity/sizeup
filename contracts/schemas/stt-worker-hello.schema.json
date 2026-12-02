@@ -87,6 +87,8 @@
         "why": {"type": "string", "maxLength": 40, "description": "Not held: why, in words (starting, paused, refused by Windows, stopped, error). Sent only with `on` true and `held` false; the hub keeps 40 characters and shows it in Health's hover."}
       }
     },
+    "update_error": {"type": "string", "description": "Optional, from a newer GPU worker: why its self-update last failed, in words (no URL, no secret). The hub keeps 120 characters and shows it on Health (#1019). Also accepted inside `self_update`.", "maxLength": 120},
+    "update_error_at": {"type": "number", "description": "With `update_error`: when it happened, Unix seconds.", "minimum": 0},
     "caps": {
       "type": "array",
       "maxItems": 16,
