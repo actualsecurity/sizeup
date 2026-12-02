@@ -1461,3 +1461,72 @@ def test_the_working_set_from_cgroup_v2_and_v1(tmp_path):
     (v1 / "memory.stat").write_text("cache 900\ninactive_file 1\ntotal_inactive_file 600\n")
     m = cgroup_memory(str(tmp_path / "v1"))
     assert m["working"] == 400 and m["pct"] == 20.0 and m["used"] == 1000
+
+
+# -- a slow first round never marks a good deploy failed (2026-12-02: audio "skipped: too slow" on a saturated new task,
+# the deploy red though the hub was fine) ----------------------------------------------------------------------------
+
+def _skipped(**kw):
+    d = record(**kw)
+    d["checks"]["audio"].update(ok=None, skipped=True, result="skipped: too slow (over 90 s)")
+    return d
+
+
+def test_the_deploy_check_passes_with_a_warning_when_a_file_was_only_skipped_after_the_whole_window():
+    v = dc.replica_verdict
+    assert v(_skipped(), BUILD)[0] == dc.SKIP and "audio.sqlite: skipped (skipped: too slow" in v(_skipped(), BUILD)[1]
+    c, warn = Clock(0.0), []
+    ok, msg = dc.wait_replicas(lambda: _skipped(), BUILD, timeout=600, every=20, clock=c,
+                               sleep=lambda s: setattr(c, "t", c.t + s), out=lambda m: None, warn=warn)
+    assert ok and c.t >= 600 and len(warn) == 1 and "audio.sqlite: skipped" in warn[0]   # waited the full window
+    c, warn = Clock(0.0), []
+    got = iter([_skipped()] * 5 + [record()] * 50)                       # a real verdict within the window: taken
+    ok, msg = dc.wait_replicas(lambda: next(got), BUILD, timeout=600, every=20, clock=c,
+                               sleep=lambda s: setattr(c, "t", c.t + s), out=lambda m: None, warn=warn)
+    assert ok and warn == [] and c.t < 600 and "audio.sqlite: ok" in msg
+    corrupt = _skipped()
+    corrupt["checks"]["cad"].update(ok=False, result="*** in database main ***")
+    restore = _skipped(failing={"hub": 1100.0})
+    restore["checks"]["hub"].update(ok=None, restore_failed=True, result="litestream restore failed: checksum")
+    still = _skipped(failing={"audio": 1100.0})                          # skipped, and already "not verifiable"
+    for bad in (corrupt, restore, still):
+        assert v(bad, BUILD)[0] == dc.FAIL
+        ok, _ = dc.wait_replicas(lambda: bad, BUILD, timeout=600, every=20, clock=Clock(0.0), sleep=lambda s: None,
+                                 out=lambda m: None)
+        assert not ok
+    none = _skipped()
+    del none["checks"]["hub"]                                             # no result at all for a file
+    c = Clock(0.0)
+    ok, msg = dc.wait_replicas(lambda: none, BUILD, timeout=600, every=20, clock=c,
+                               sleep=lambda s: setattr(c, "t", c.t + s), out=lambda m: None, warn=[])
+    assert not ok and "hasn't verified hub" in msg
+
+
+def test_the_deploy_jobs_summary_says_the_warning(tmp_path, monkeypatch, capsys):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setattr(dc, "fetch_watch", lambda bucket, key: _skipped())
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    assert dc.main(["replicas", "--build", BUILD, "--taskdef", str(ROOT / "deploy/aws/taskdef.json"),
+                    "--timeout", "0", "--every", "0"]) == 0
+    assert "::warning title=Replicas not all verified::" in capsys.readouterr().out
+    assert "passed with a warning" in summary.read_text() and "audio.sqlite: skipped" in summary.read_text()
+
+
+def test_the_first_round_gives_each_file_a_longer_time_box_later_rounds_the_usual(tmp_path, ntfy, monkeypatch):
+    budgets = []
+    monkeypatch.setattr(rw, "run_check", lambda path, full, cancel, budget=None: budgets.append(budget)
+                        or {"ok": True, "result": "ok"})
+    s3, clock = FakeS3(), Clock()
+    w, sup = leader(tmp_path, s3, ntfy, _files(tmp_path), clock, check=None)
+    assert w.urgent
+    w.leader_due(sup)
+    assert budgets == [rw.FIRST_BUDGET_S] * 3 and rw.FIRST_BUDGET_S == 240.0 and not w.urgent
+    w.leader_due(sup)
+    assert budgets[3:] == [None] * 3                                       # integrity()'s own: QUICK_BUDGET_S (90 s)
+    assert rw.QUICK_BUDGET_S == 90.0
+    monkeypatch.undo()                                                     # the real run_check from here
+    assert rw._check_argv(Path("/x.sqlite"), False, 240.0)[-3:] == ["--budget", "240", "/x.sqlite"]
+    assert "--budget" not in rw._check_argv(Path("/x.sqlite"), False)
+    r = rw.run_check(make_db(tmp_path / "big.sqlite", 20000), False, budget=0.0)   # the box reaches the child
+    assert r["ok"] is None and r.get("skipped") and "over 0 s" in r["result"]

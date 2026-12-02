@@ -130,6 +130,8 @@ PUSH_EVERY_S = 1800.0       # at most one push per kind this often
 REFRESH_S = 60.0            # the leader mirrors the S3 object to the app this often
 CHECK_TIMEOUT_S = 420.0     # one check (a child process): the hard backstop behind the check's own time box
 QUICK_BUDGET_S = 90.0       # a quick_check's own time box (progress handler): over it, "skipped: too slow", follower resumed
+FIRST_BUDGET_S = 240.0      # ... in the first round after the leader serves: the deploy waits 10 min for that verdict, and
+                            # a new task is busy (2026-12-02: audio "too slow" at 90 s on a saturated task, deploy red)
 FULL_RETRY_S = 3600.0        # a skipped integrity_check is tried again this long after (quick_checks in between)
 SKIP_ALERT_S = 24 * 3600.0  # a file with no verdict (ok or bad) this long, its checks skipped (too slow) or deferred
                             # (the hub busy) since: pushed as "not verifiable"
@@ -432,9 +434,10 @@ def _kill_now(p) -> None:
             pass
 
 
-def _check_argv(path: Path, full: bool) -> list[str]:
-    """The check child: nice 19, the idle IO class (it sets both itself too: main())."""
-    return [*_background(), sys.executable, "-m", "sizeup.replicawatch", "check", *(["--full"] if full else []), str(path)]
+def _check_argv(path: Path, full: bool, budget: float | None = None) -> list[str]:
+    """The check child: nice 19, the idle IO class (it sets both itself too: main()); budget: its own time box."""
+    return [*_background(), sys.executable, "-m", "sizeup.replicawatch", "check", *(["--full"] if full else []),
+            *(["--budget", f"{budget:g}"] if budget is not None else []), str(path)]
 
 
 class Cancelled(Exception):
@@ -442,11 +445,13 @@ class Cancelled(Exception):
 
 
 def run_check(path: Path, full: bool, cancel: Callable[[], bool] = lambda: False,
-              timeout: float = CHECK_TIMEOUT_S) -> dict:
+              timeout: float = CHECK_TIMEOUT_S, budget: float | None = None) -> dict:
     """integrity() in a child process at nice 19 (the hub's half vCPU stays the app's; a corrupt file can't take the
-    supervisor down), killed the moment cancel() says so (CANCELLED) or after timeout."""
+    supervisor down), killed the moment cancel() says so (CANCELLED) or after timeout. budget: the check's own time
+    box (None: integrity()'s default, QUICK_BUDGET_S / FULL_BUDGET_S)."""
+    argv = _check_argv(path, full, budget) if budget is not None else _check_argv(path, full)
     try:
-        p = subprocess.Popen(_check_argv(path, full), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                              start_new_session=True)
     except OSError as e:
         return {"ok": None, "result": f"{type(e).__name__}: {e}"}
@@ -719,7 +724,7 @@ class ReplicaWatch:
                  build: str = "", interval_s: float = INTERVAL_S, standby_first_s: float = STANDBY_FIRST_S,
                  leader_interval_s: float = LEADER_INTERVAL_S, leader_first_s: float = LEADER_FIRST_S,
                  follow_s: float = FOLLOW_S, full_s: float = FULL_S,
-                 check: Callable[..., dict] = run_check, follower: Callable | None = None,
+                 check: Callable[..., dict] | None = None, follower: Callable | None = None,
                  restorer: Callable | None = None,
                  wall: Callable[[], float] = time.time, mono: Callable[[], float] = time.monotonic,
                  log: Callable[[str], None] = log, poll_s: float = 1.0, pressure: Pressure | None = None,
@@ -729,7 +734,7 @@ class ReplicaWatch:
         self.ls_config = ls_config
         self.interval_s, self.standby_first_s = interval_s, standby_first_s
         self.leader_interval_s, self.leader_first_s, self.follow_s, self.full_s = leader_interval_s, leader_first_s, follow_s, full_s
-        self.check = check
+        self.check = check or self._run_check
         self.follower = follower or self._litestream_follower
         self.restorer = restorer or self._litestream_restore
         self.wall, self.mono, self.log, self.poll_s = wall, mono, log, poll_s
@@ -885,6 +890,12 @@ class ReplicaWatch:
         now = self.wall()
         last = self.last_full.setdefault(db, now)          # never the first round: a quick one first
         return now - last >= self.full_s
+
+    def _run_check(self, path: Path, full: bool, cancel: Callable[[], bool]) -> dict:
+        """The default check: run_check(), with FIRST_BUDGET_S for a quick_check in the leader's first round after it
+        serves (the deploy's verdict), else the check's own QUICK_BUDGET_S / FULL_BUDGET_S."""
+        first = self.urgent and not full and self.serving_at is not None
+        return run_check(path, full, cancel, budget=FIRST_BUDGET_S if first else None)
 
     def _checked(self, path: Path, full: bool, cancel: Callable[[], bool]) -> dict:
         try:
