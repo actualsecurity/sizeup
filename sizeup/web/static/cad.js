@@ -191,6 +191,8 @@ function store(key, value) {
   return null;
 }
 
+if (window.StaleTab) StaleTab.editing("response-config", () => !!cad.rcEditing);   // #1042: the run card being edited
+
 // Every call to the server. A write marks the button that started it busy until the answer (ui.js).
 function api(method, path, body) {
   const p = apiCall(method, path, body);

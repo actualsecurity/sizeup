@@ -300,6 +300,8 @@ def test_it_does_not_reload_with_a_registered_edit_open(site, browser):
 
 
 def test_the_modules_with_edit_modes_report_them():
+    assert 'StaleTab.editing("response-config", () => !!cad.rcEditing)' in (STATIC / "cad.js").read_text()
+    assert 'StaleTab.editing("intel-notes", () => st.editing !== null)' in (STATIC / "intel-notes.js").read_text()
     reg = {"radio-nav.js": "st.edit || st.vedit", "radios-panel.js": "p.editing || p.rangeEdit",
            "preplan.js": "!!st.edit", "radio-controls.js": "ag.edit"}
     for f, expr in reg.items():
@@ -348,3 +350,24 @@ def test_a_write_that_never_settles_stops_blocking(site, browser):
     time.sleep(0.8)
     assert pg.evaluate("window.__marker") == 1                    # in flight: blocked
     reloaded(pg, 10000)                                           # 2 s on: it no longer counts, never answered
+
+
+def test_a_left_build_is_offered_again_after_an_hour(site, browser):
+    """A deliberate rollback: the build this tab left long ago is news again; one left a minute ago is not."""
+    for age_s, shown in ((60, False), (7200, True)):
+        pg = open_page(browser, site, NOW)
+        pg.evaluate("([b, at]) => sessionStorage.setItem('sizeup.stale-tab.reload', JSON.stringify({left: [{b, at}]}))",
+                    [NEW, int((time.time() - age_s) * 1000)])
+        deploy(site)
+        time.sleep(2.5)
+        assert pg.locator("#new-ver").is_visible() is shown
+        deploy(site, OLD)
+        pg.close()
+
+
+def test_the_run_card_editor_blocks_it(site, browser):
+    pg = open_page(browser, site, FAST)
+    pg.evaluate("cad.rcEditing = 'STRU'")                         # a run card open in the editor
+    assert pg.evaluate("StaleTab.safe()") is False
+    pg.evaluate("cad.rcEditing = null")
+    assert pg.evaluate("StaleTab.safe()") is True

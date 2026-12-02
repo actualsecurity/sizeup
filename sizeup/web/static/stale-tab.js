@@ -20,6 +20,7 @@ window.StaleTab = (() => {
   const meta = document.querySelector('meta[name="sizeup-build"]');
   const mine = meta ? (meta.content || "").trim() : "";
   const STABLE_MS = num(window.SIZEUP_STALE_STABLE_MS, 30000); // a differing build seen this long before the chip
+  const LEFT_MS = num(window.SIZEUP_STALE_LEFT_MS, 3600000);   // how long a left build stays ignored
   const WRITE_MS = num(window.SIZEUP_STALE_WRITE_MS, 60000);   // a write counts as in flight at most this long
   let target = "", since = 0, timer = null, cand = "", candAt = 0;
   const flights = new Set();                                   // start times of the writes in flight
@@ -40,7 +41,9 @@ window.StaleTab = (() => {
     };
   }
 
-  const left = () => { const r = read(); return (r && r.left) || []; }
+  // builds this tab reloaded away from, for LEFT_MS (a deliberate rollback to one is offered again later): [{b, at}]
+  const lefts = () => { const r = read(); return ((r && r.left) || []).filter((x) => x && x.b && Date.now() - x.at < LEFT_MS); };
+  const left = () => lefts().map((x) => x.b);
   const read = () => { try { return JSON.parse(sessionStorage.getItem(KEY) || "null"); } catch (_) { return null; } };
   const remember = (v) => { try { sessionStorage.setItem(KEY, JSON.stringify(v)); } catch (_) { /* no guard: see allowed() */ } };
   const $ = (sel) => document.querySelector(sel);
@@ -85,7 +88,7 @@ window.StaleTab = (() => {
   // what this tab leaves is remembered: a push from a task of that build (a rolling deploy) is not news
   function leave(extra) {
     const r = read() || {};
-    remember({ ...r, ...extra, left: [...new Set([...left(), mine])].slice(-10) });
+    remember({ ...r, ...extra, left: [...lefts().filter((x) => x.b !== mine), { b: mine, at: Date.now() }].slice(-10) });
   }
   function reload() { leave({}); location.reload(); }
 
