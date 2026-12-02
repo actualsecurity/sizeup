@@ -136,6 +136,101 @@ def record_key(channel: str) -> str:
     return sourcekeys.channel_key(*got) if got else channel
 
 
+# -- the counters (#1027): what the relay did, bounded, no user ids, no content -------------------------------------
+STAT_KEYS = ("posts", "relayed", "created",
+             "drop_unwanted", "drop_record_off", "drop_cap", "drop_after_end", "drop_bad", "drop_other",
+             "end_clip", "end_dropped", "end_lost",
+             "stop_unwanted", "stop_record_off", "stop_cap", "stop_after_end", "stop_bad", "stop_other")
+DROP_WHY = {"unwanted": "unwanted", "record_off": "record_off", "streams_cap": "cap", "after_end": "after_end",
+            "bad": "bad", "bad_end": "bad", "codec": "bad"}      # anything else (duplicate, end_unknown, ...): other
+DROP_KEYS = ("unwanted", "record_off", "cap", "after_end", "bad", "other")
+STAT_MAX_STATIONS = 16               # stations counted apart (the rest: "other"); each keeps STAT_MINUTES buckets
+STAT_MINUTES = 61                    # per-minute buckets kept (an hour and the one running)
+STATION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,23}")
+LOG_BURST = 20                       # app-log lines of one kind per minute (stream start / end / stop); the rest counted
+LOG_WINDOW_S = 60.0
+LOG_KEYS = 64                        # kinds of line kept for the limiter (a bound)
+STOP_LOGGED = 256                    # sids whose `stop` was logged (once each)
+
+
+def why_key(why: str) -> str:
+    return DROP_WHY.get(why, why if why in DROP_KEYS else "other")
+
+
+class LiveStats:
+    """Per station: totals and per-minute buckets of the relay's counters (STAT_KEYS, a fixed set). At most
+    STAT_MAX_STATIONS stations x STAT_MINUTES buckets x len(STAT_KEYS) numbers, whatever arrives."""
+
+    def __init__(self, clock: Callable[[], float] = time.time):
+        self.clock = clock
+        self._lock = threading.Lock()
+        self.stations: dict[str, dict] = {}
+
+    def name(self, raw) -> str:
+        """The station's label as counted: its id when it is a plain name, "?" when none, "other" past the bound."""
+        raw = raw if isinstance(raw, str) and STATION_NAME.fullmatch(raw) else ("?" if not raw else "other")
+        with self._lock:
+            if raw in self.stations or len(self.stations) < STAT_MAX_STATIONS:
+                return raw
+        return "other"
+
+    def _row(self, name: str) -> dict:
+        row = self.stations.get(name)
+        if row is None:
+            if len(self.stations) >= STAT_MAX_STATIONS:
+                name = "other"
+                row = self.stations.get(name)
+            if row is None:
+                row = self.stations[name] = {"tot": dict.fromkeys(STAT_KEYS, 0), "min": deque(maxlen=STAT_MINUTES),
+                                             "last": 0.0}
+        return row
+
+    def add(self, name: str, key: str, n: int = 1) -> None:
+        if key not in STAT_KEYS or n <= 0:
+            return
+        now = self.clock()
+        m = int(now // 60)
+        with self._lock:
+            row = self._row(name)
+            row["tot"][key] += n
+            if key == "posts":
+                row["last"] = now
+            if not row["min"] or row["min"][-1][0] != m:
+                row["min"].append([m, dict.fromkeys(STAT_KEYS, 0)])
+            row["min"][-1][1][key] += n
+
+    def window(self, secs: float) -> dict[str, dict]:
+        """{station: {key: n}} over the last secs (whole minutes, the running one included)."""
+        first = int(self.clock() // 60) - max(1, int(-(-secs // 60))) + 1
+        out = {}
+        with self._lock:
+            for name, row in self.stations.items():
+                t = dict.fromkeys(STAT_KEYS, 0)
+                for m, b in row["min"]:
+                    if m >= first:
+                        for k, v in b.items():
+                            t[k] += v
+                out[name] = t
+        return out
+
+    def posts_per_min(self, name: str, n: int = 5) -> list[int]:
+        """POSTs in each of the last n minutes, the running one last."""
+        now_m = int(self.clock() // 60)
+        with self._lock:
+            row = self.stations.get(name)
+            by = {m: b["posts"] for m, b in row["min"]} if row else {}
+        return [by.get(now_m - i, 0) for i in range(n - 1, -1, -1)]
+
+    def totals(self) -> dict[str, dict]:
+        with self._lock:
+            return {n: dict(r["tot"]) for n, r in self.stations.items()}
+
+    def last_post(self, name: str) -> float:
+        with self._lock:
+            row = self.stations.get(name)
+            return row["last"] if row else 0.0
+
+
 # -- who wants what -----------------------------------------------------------------------------------------------
 class Want:
     """The listeners' heartbeats and their union, the station's live_want."""
@@ -151,7 +246,9 @@ class Want:
         self._set: frozenset = frozenset()
         self._left: dict[str, float] = {}                                # channel -> when it left the set
         self.rev = 0
+        self.changed_at = 0.0                                            # when the set last changed (#1027)
         self.on_change: Callable[[], None] = lambda: None
+        self.on_edge: Callable[[int, int], None] = lambda before, after: None   # (#1027) the set's size, before and after
 
     def _bump(self) -> None:
         self.rev = max(self.rev + 1, int(self.clock() * 1000))
@@ -198,9 +295,10 @@ class Want:
         # (a bound: the station has far fewer) FM and paging first, then airband, then P25 (which the station ignores today)
         rank = {"fm": 0, "airband": 1, "p25": 2}
         union = frozenset(sorted(union, key=lambda c: (rank.get(c.split(":", 1)[0], 3), c))[:MAX_WANT_CHANNELS])
-        changed = False
+        changed, before = False, 0
         with self._lock:
             if union != self._set:
+                before, self.changed_at = len(self._set), now
                 for c in self._set - union:
                     self._left[c] = now
                 for c in union:
@@ -212,6 +310,10 @@ class Want:
                 del self._left[c]
         if changed:
             self.on_change()
+            try:
+                self.on_edge(before, len(union))
+            except Exception:  # noqa: BLE001 - a log line is never in the way
+                pass
         return union
 
     def wanted(self, channel: str) -> bool:
@@ -230,12 +332,15 @@ class Want:
         with self._lock:
             return len(self._listeners)
 
+    def size(self) -> int:
+        return len(self.channels())
+
 
 # -- the ring -----------------------------------------------------------------------------------------------------
 class Stream:
     __slots__ = ("sid", "kind", "channel", "source", "system", "label", "talkgroup", "start", "provisional",
                  "emergency", "chunks", "bytes", "secs", "next_seq", "first_seq", "gaps", "end", "ended_at", "last_at",
-                 "station")
+                 "station", "born", "taken")
 
     def __init__(self, sid: str, kind: str, channel: str, station: str):
         self.sid, self.kind, self.channel, self.station = sid, kind, channel, station
@@ -255,6 +360,8 @@ class Stream:
         self.end: dict | None = None
         self.ended_at = 0.0
         self.last_at = 0.0
+        self.born = 0.0                  # when this hub first saw it (#1027)
+        self.taken = 0                   # chunks taken
 
 
 class Relay:
@@ -277,6 +384,13 @@ class Relay:
         self.on_change: Callable[[], None] = lambda: None
         self.cpu_s = 0.0                             # the ingest's own CPU (thread time), for the measurements
         self.want.on_change = self._want_changed
+        self.want.on_edge = self._want_edge
+        self.stats = LiveStats(clock)                # (#1027) per station: posts, chunks, streams, stops
+        self.refused_why: dict[str, str] = {}        # sid -> the drop reason it was refused for (stat key)
+        self._lg = threading.Lock()
+        self._lw: dict[str, list] = {}               # log kind -> [window start, lines, suppressed]
+        self._stop_logged: dict[str, None] = {}
+        self._unwanted_n: dict[str, int] = {}        # station -> unwanted chunks since its last log line
 
     def _count(self, why: str, n: int = 1) -> None:
         self.counts[why] = self.counts.get(why, 0) + n
@@ -284,28 +398,125 @@ class Relay:
     def _want_changed(self) -> None:
         self.sweep()
 
+    # -- what it did (#1027): counters and log lines, never a user, an address or content -------------------------------
+    def _say(self, kind: str, text: str, burst: int = LOG_BURST, note: bool = True) -> bool:
+        """One app-log line, at most `burst` of a kind per LOG_WINDOW_S; the rest are counted into the next window's
+        first line ("+N suppressed"), so a flood never spams the log. True: it was logged."""
+        now = self.clock()
+        with self._lg:
+            w = self._lw.get(kind)
+            skipped = 0
+            if w is None or now - w[0] >= LOG_WINDOW_S:
+                skipped = w[2] if w else 0
+                if w is None and len(self._lw) >= LOG_KEYS:
+                    return False
+                self._lw[kind] = [now, 1, 0]
+            elif w[1] < burst:
+                w[1] += 1
+            else:
+                w[2] += 1
+                return False
+        try:
+            self.log(f"live: {text}" + (f" (+{skipped} suppressed)" if skipped and note else ""))
+        except Exception:  # noqa: BLE001 - a log line is never in the way
+            pass
+        return True
+
+    def _want_edge(self, before: int, after: int) -> None:
+        if before == 0 and after > 0:
+            self._say("edge", f"wanted set empty -> {after} channel{'s' if after != 1 else ''} (a listener is on)", 6)
+        elif before > 0 and after == 0:
+            self._say("edge", "wanted set -> empty (no listener; the station stops within its lease)", 6)
+
+    def _started(self, st: Stream, now: float) -> None:
+        st.born = now
+        self.stats.add(self.stats.name(st.station), "created")
+        self._say("start", f"stream start sid={st.sid} kind={st.kind}")
+
+    def _unwanted_line(self, stn: str, n: int) -> None:
+        total = self._unwanted_n.get(stn, 0) + n
+        if self._say(f"unwanted:{stn}", f"station={stn} chunks dropped as unwanted n={total} (no listener wants the channel)", 1, False):
+            self._unwanted_n.pop(stn, None)
+        elif len(self._unwanted_n) < STAT_MAX_STATIONS + 1:
+            self._unwanted_n[stn] = total
+
+    def _stop_line(self, sid: str, reason: str) -> None:
+        with self._lg:
+            if sid in self._stop_logged:
+                return
+            self._stop_logged[sid] = None
+            while len(self._stop_logged) > STOP_LOGGED:
+                del self._stop_logged[next(iter(self._stop_logged))]
+        self._say("stop", f"stop sent sid={sid} reason={reason}")
+
+    @staticmethod
+    def _span(secs: float) -> str:
+        return f"{secs / 3600:.0f}h" if secs >= 3000 else f"{secs / 60:.0f}m"
+
+    def live_line(self, window_s: float) -> str | None:
+        """The hourly "live 1h:" line (and the first "live 5m:"): None when nothing happened and nothing is wanted."""
+        n, listeners, gets = self.want.size(), self.want.listeners(), sum(self.listening.values())
+        now = self.clock()
+        parts = []
+        for name, t in sorted(self.stats.window(window_s).items()):
+            if not any(t.values()):
+                continue
+            drops = " ".join(f"{k}={t['drop_' + k]}" for k in DROP_KEYS if t["drop_" + k])
+            stops = " ".join(f"{k}={t['stop_' + k]}" for k in DROP_KEYS if t["stop_" + k])
+            last = self.stats.last_post(name)
+            parts.append(f"{name}[posts={t['posts']} last={f'{now - last:.0f}s' if last else '-'} relayed={t['relayed']}"
+                         + (f" drop[{drops}]" if drops else "") + f" streams={t['created']} ended[clip={t['end_clip']} "
+                         f"dropped={t['end_dropped']} lost={t['end_lost']}]" + (f" stop[{stops}]" if stops else "") + "]")
+        if not parts and not (n or listeners or gets):
+            return None
+        return f"live {self._span(window_s)}: wanted={n} listeners={listeners} gets={gets} " + " ".join(parts)
+
+    def live_snapshot(self) -> dict:
+        """GET /api/cad/perf's "live": per station the counters (since the start, last 5 min, last hour), the POSTs of
+        each of the last 5 minutes and the last POST's age; the wanted set; the listeners and the open GETs."""
+        now = self.clock()
+        tot, m5, h1 = self.stats.totals(), self.stats.window(300), self.stats.window(3600)
+        stations = {}
+        for name in sorted(tot):
+            last = self.stats.last_post(name)
+            stations[name] = {"last_post_age_s": round(now - last, 1) if last else None,
+                              "posts_per_min": self.stats.posts_per_min(name), "total": tot[name], "m5": m5.get(name, {}),
+                              "h1": h1.get(name, {})}
+        n = self.want.size()
+        return {"wanted": n, "wanted_changed_age_s": round(now - self.want.changed_at, 1) if self.want.changed_at else None,
+                "listeners": self.want.listeners(), "gets_open": sum(self.listening.values()), "stations": stations}
+
     # -- the station's post ------------------------------------------------------------------------------------------
     def ingest(self, d, station: str = "") -> dict:
         c0 = time.thread_time()
+        stn = self.stats.name(station)
+        self.stats.add(stn, "posts")                 # (#1027) every post counts, whatever it holds
         if not isinstance(d, dict) or not isinstance(d.get("streams"), list):
             raise ValueError("{streams: [...]}")
         took, dropped, changed = 0, {}, False
         stop: list[str] = []
+        sdrop: dict[str, int] = {}                   # the drops by the stats' reasons (DROP_KEYS)
+        stop_why: dict[str, str] = {}                # sid -> why it is told to stop
 
-        def drop(why: str, n: int = 1) -> None:
+        def drop(why: str, n: int = 1, stat: str | None = None) -> None:
             dropped[why] = dropped.get(why, 0) + n
+            k = why_key(stat or why)
+            sdrop[k] = sdrop.get(k, 0) + n
 
         now = self.clock()
         with self.cond:
             for k in [k for k, t in self.refused.items() if t <= now]:
                 del self.refused[k]
+                self.refused_why.pop(k, None)
 
-        def refuse(sid: str, why: str, n: int) -> None:
-            """Not taken, now or later: this sid is never created from a later chunk, and the answer's "stop" names it."""
-            drop(why, n)
-            self._refuse_sid(sid, now)
+        def refuse(sid: str, why: str, n: int, stat: str | None = None) -> None:
+            """Not taken, now or later: this sid is never created from a later chunk, and the answer's "stop" names it.
+            stat: the reason as counted (a re-sent chunk of a refused sid counts under the reason it was refused for)."""
+            drop(why, n, stat)
+            self._refuse_sid(sid, now, None if stat else why)
             if sid not in stop:
                 stop.append(sid)
+                stop_why[sid] = why_key(stat or why)
         for s in d["streams"][:32]:
             if not isinstance(s, dict):
                 drop("bad")
@@ -332,7 +543,7 @@ class Relay:
                 was_refused = st is None and sid in self.refused
             if was_refused:
                 if s.get("end") is None:     # (its end, re-sent: nothing to say)
-                    refuse(sid, "refused", max(1, len(chunks)))
+                    refuse(sid, "refused", max(1, len(chunks)), self.refused_why.get(sid, "other"))
                 continue
             if st is None and not self.want.wanted(channel):
                 refuse(sid, "unwanted", max(1, len(chunks)))
@@ -350,6 +561,7 @@ class Relay:
                 if full:
                     refuse(sid, "streams_cap", max(1, len(chunks)))
                     continue
+                self._started(st, now)
                 changed = True
             if st.channel != channel:
                 refuse(sid, "bad", max(1, len(chunks)))
@@ -367,9 +579,11 @@ class Relay:
                 if why:
                     drop(why)
                     if why == "after_end" and sid not in stop:
-                        stop.append(sid)     # (ended here, e.g. lost after an uplink stall: the rest goes for nothing)
+                        stop.append(sid)
+                        stop_why[sid] = "after_end"     # (ended here, e.g. lost after an uplink stall: the rest goes for nothing)
                 else:
                     took += 1
+                    st.taken += 1
             if s.get("end") is not None and st.end is None:
                 end = self._clean_end(s.get("end"))
                 if end is None:
@@ -384,6 +598,14 @@ class Relay:
         for k, v in dropped.items():
             self._count(k, v)
         self._count("taken", took)
+        self.stats.add(stn, "relayed", took)
+        for k, v in sdrop.items():
+            self.stats.add(stn, "drop_" + k, v)
+        for sid in stop[:MAX_STOP]:
+            self.stats.add(stn, "stop_" + stop_why.get(sid, "other"))
+            self._stop_line(sid, stop_why.get(sid, "other"))
+        if sdrop.get("unwanted"):
+            self._unwanted_line(stn, sdrop["unwanted"])
         if changed:
             self.on_change()
         self.sweep()
@@ -496,6 +718,9 @@ class Relay:
             return
         st.end, st.ended_at = end, now
         self._count(f"end_{end['outcome']}")
+        self.stats.add(self.stats.name(st.station), f"end_{end['outcome']}")
+        self._say("end", f"stream end sid={st.sid} kind={st.kind} outcome={end['outcome']} "
+                         f"dur={max(0.0, now - (st.born or now)):.1f}s chunks={st.taken}")
         self.cond.notify_all()
 
     def _free(self, st: Stream) -> None:
@@ -504,13 +729,18 @@ class Relay:
         self.total -= st.bytes
         st.bytes, st.secs = 0, 0.0
 
-    def _refuse_sid(self, sid: str, now: float) -> None:
-        """This sid stays refused REFUSED_KEEP_S (at most MAX_REFUSED kept, the oldest go first)."""
+    def _refuse_sid(self, sid: str, now: float, why: str | None = None) -> None:
+        """This sid stays refused REFUSED_KEEP_S (at most MAX_REFUSED kept, the oldest go first). why: the reason, kept
+        for the stats (the first refusal's stays)."""
         with self.cond:
             self.refused.pop(sid, None)
             self.refused[sid] = now + REFUSED_KEEP_S
+            if why:
+                self.refused_why[sid] = why_key(why)
             while len(self.refused) > MAX_REFUSED:
-                del self.refused[next(iter(self.refused))]
+                old = next(iter(self.refused))
+                del self.refused[old]
+                self.refused_why.pop(old, None)
 
     def _forget(self, sid: str) -> bool:
         """The stream gone whole; its sid stays refused (a late chunk never makes it again, mid-way)."""
