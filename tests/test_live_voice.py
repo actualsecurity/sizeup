@@ -12,9 +12,10 @@ import numpy as np
 import pytest
 
 from sizeup.radio import liveaudio
+from sizeup.radio.am import agc
 from sizeup.radio.fm import FRAME, RATE
 from sizeup.radio.liveaudio import OUT_RATE, Voice
-from sizeup.stt import DEEMPH_TAU, TARGET_DBFS, radio_voice
+from sizeup.stt import DEEMPH_TAU, TARGET_DBFS, radio_voice, radio_voice_gain
 
 CHUNK = FRAME * liveaudio.CHUNK_FRAMES
 OCTAVES = ((250, 500), (500, 1000), (1000, 2000), (2000, 4000))
@@ -33,10 +34,26 @@ def speech(seconds=6.0, seed=1008):
     return 0.3 * x / np.abs(x).max()
 
 
-def live(x, am=False):
-    """As the lane runs it: one Voice per stream, a 250 ms chunk at a time."""
-    v = Voice(am)
+def live(x, am=False, gain=None, offset=None, voice=None):
+    """As the lane runs it: one Voice per stream (gain, offset: its seed; None: the kind's default), 250 ms at a time."""
+    v = voice or Voice(am, gain, offset)
     return np.concatenate([v(x[i:i + CHUNK]) for i in range(0, len(x), CHUNK)])
+
+
+def am_clip(env):
+    """An airband transmission's clip as App makes it: radio/am.py agc over the median carrier (its frames' means),
+    then radio_voice without de-emphasis; (clip, its gain, the carrier in dBFS: what LiveAudio.learn is given)."""
+    med = float(np.median([f.mean() for f in np.split(env[:len(env) // FRAME * FRAME], len(env) // FRAME)]))
+    z, g = radio_voice_gain(agc(env, med), deemph=False)
+    return z, g, 20 * np.log10(med)
+
+
+def learnt(clips, kind="traffic", label="X"):
+    """A LiveAudio that learnt these clips ((clip, gain, carrier dBFS or None)) as App does; its seed (gain, offset)."""
+    a = liveaudio.LiveAudio(lambda _l: kind, lambda _l: True)
+    for i, (z, g, c) in enumerate(clips):
+        a.learn(label, f"c{i}", g, z, carrier_dbfs=c)
+    return a.gains.seed(label, liveaudio.KINDS[kind])
 
 
 def lockin_db(y, hz, rate):
@@ -117,10 +134,12 @@ def test_the_live_voice_has_the_clips_tilt(am, sig):
 
 @pytest.mark.parametrize("am", [False, True], ids=["fm", "airband"])
 def test_the_live_voice_is_as_loud_as_the_clip(am):
-    x = speech(8.0)
-    if am:
-        x = 0.4 * (1 + x / 0.35)
-    y = live(x, am)[OUT_RATE // 2:]
+    """Seeded from the channel's clips (other transmissions of the same talker level), as the lane runs it."""
+    def tx(seed):
+        x = speech(8.0, seed)
+        return 0.4 * (1 + x / 0.35) if am else x
+    clips = [am_clip(tx(s)) if am else (*radio_voice_gain(tx(s).astype(np.float32)), None) for s in range(1, 9)]
+    y = live(tx(1008), am, *learnt(clips, "airband" if am else "traffic"))[OUT_RATE // 2:]
     assert abs(speech_dbfs(y, OUT_RATE) - TARGET_DBFS) < 1.5
 
 
@@ -174,13 +193,34 @@ def test_frame_by_frame_is_the_whole_signal(am):
     assert np.allclose(by_frame, whole, atol=1e-12) and np.allclose(uneven, whole, atol=1e-12)
 
 
+@pytest.mark.parametrize("am", [False, True], ids=["fm", "airband"])
+def test_the_gain_too_is_the_same_however_the_stream_is_cut(am):
+    """The gain is the stream's (it moves per 20 ms block, from the blocks before): frame by frame, uneven pieces and
+    250 ms chunks give the same voice, gain and drift included (6 s of speech: it drifts), to the last bit. (AM: the
+    carrier is followed per piece, so only FM is bit-exact; airband within 0.1 dB.)"""
+    x = speech(6.0) * 0.5 + 0.002 * np.random.default_rng(2).standard_normal(6 * RATE)     # (6 dB quiet: a drift)
+    if am:
+        x = 0.4 * (1 + x / 0.35)
+    whole = Voice(am, 10 ** (20 / 20) if not am else 1.0)(x)
+    v = Voice(am, 10 ** (20 / 20) if not am else 1.0)
+    by_frame = np.concatenate([v(x[i:i + FRAME]) for i in range(0, len(x), FRAME)])
+    assert abs(v.gain_db - v.seed_db) > 1.0                      # (it did drift)
+    v = Voice(am, 10 ** (20 / 20) if not am else 1.0)
+    cuts = [0, 1600, 2400, 8000, 8800, 24000, 50000, len(x)]
+    uneven = np.concatenate([v(x[a:b]) for a, b in zip(cuts, cuts[1:])])
+    if not am:
+        assert np.allclose(by_frame, whole, atol=1e-12) and np.allclose(uneven, whole, atol=1e-12)
+    else:
+        r = lambda y: 20 * np.log10(np.sqrt(np.mean(y[OUT_RATE:] ** 2)))   # noqa: E731
+        assert abs(r(by_frame) - r(whole)) < 0.1 and abs(r(uneven) - r(whole)) < 0.1
+
+
 def test_an_am_fading_carrier_does_not_click_at_the_chunk_edges():
     """The carrier taken out (an AM stream) moves smoothly across a chunk, not in a step at its edge (which clicked
     4 times a second on a fading carrier)."""
     t = np.arange(4 * RATE) / RATE
     env = 0.4 * (1 + 0.3 * np.sin(2 * np.pi * 0.8 * t))         # no voice: a carrier fading 30%
-    v = Voice(True)
-    v.speech = 10 ** (TARGET_DBFS / 20) * liveaudio.P90_OVER  # (the gain held at 1)
+    v = Voice(True, gain=1.0)
     y = np.concatenate([v(env[i:i + CHUNK]) for i in range(0, len(env), CHUNK)])[OUT_RATE // 4:]
     assert np.abs(y).max() < 10 ** (-40 / 20)                   # (a step per chunk: -26 dBFS)
 
@@ -201,3 +241,219 @@ def test_the_live_voice_is_cheap():
         best[am] = b
     print(f"\nlive voice: FM {best[False] * 1e3:.3f} ms, airband {best[True] * 1e3:.3f} ms per 50 ms frame")
     assert max(best.values()) < 0.3e-3
+
+
+# -- one gain per stream (#1050) ----------------------------------------------------------------------------------------
+# The clip (stt.radio_voice) sets ONE gain for a transmission. The live voice used to run an AGC (a P90 target, attack
+# and release per chunk): at a South 2 page's key-up the gain fell ~11 dB over the first second as the tones came in (a
+# compression turning on) and the voice played 3-4 dB louder than the clip. Now a stream starts at the gain its
+# channel's clips were given (GainBook) and only drifts slowly, by the speech it hears.
+
+def page_tx(seed=5):
+    """An S2-like page (FM discriminator units, keyed: CTCSS and noise on it): tone A 1 s, tone B 3 s, voice 4 s."""
+    t = lambda s: np.arange(int(s * RATE)) / RATE                       # noqa: E731
+    return np.concatenate([0.3 * np.sin(2 * np.pi * 707 * t(1.0)), 0.3 * np.sin(2 * np.pi * 953 * t(3.0)),
+                           speech(4.0, seed)])
+
+
+def traced(monkeypatch):
+    """Every Voice's per-sample gains, as they are applied (Voice -> list of arrays)."""
+    got = {}
+    real = Voice.gains
+
+    def gains(self, y):
+        g = real(self, y)
+        got.setdefault(self, []).append(g.copy())
+        return g
+    monkeypatch.setattr(Voice, "gains", gains)
+    return got
+
+
+def db(x):
+    return 20 * np.log10(np.sqrt(np.mean(np.asarray(x, float) ** 2)) + 1e-15)
+
+
+def test_a_s2_page_plays_at_one_gain_from_the_key_up(monkeypatch):
+    """The reference case, through the real squelch, tap and LiveAudio (paging) and the real radio_voice: 12 pages
+    are clipped as App does (learn), then a 13th is streamed. From its first sample the gain is flat within 1 dB (no
+    attack, no pumping through the tones; the pre-roll, hiss before the key-up the clip does not have, is held under
+    the voice); tone A, tone B and the voice are each within 1.5 dB of the clip; tone A is not soft-clipped.
+    main: 27.6 dB on the pre-roll, then down 11 dB over the first second (voice +3.7 dB over the clip); #1052: the
+    same 11 dB, as a 5 ms step at 0.25 s."""
+    from tests.test_live_audio import Rig, hiss, keyed
+    teach = Rig("South 2", kind="paging", want=False)
+    teach.feed(hiss(3.0))
+    for s in range(10, 22):
+        teach.feed(np.concatenate([keyed(page_tx(s)), hiss(1.5)]))
+    assert len(teach.segs) == 12
+    a = liveaudio.LiveAudio(lambda _l: "paging", lambda _l: True)
+    for seg in teach.segs:
+        z, g = radio_voice_gain(seg.audio)                             # (App._keep_clip, the page's clip)
+        a.learn("South 2", sid_of_seg(seg), g, z)
+    seed_g, seed_off = a.gains.seed("South 2", "paging")
+
+    got = traced(monkeypatch)
+    r = Rig("South 2", kind="paging")
+    r.audio.gains = a.gains
+    r.feed(hiss(3.0))
+    r.feed(np.concatenate([keyed(page_tx(5)), hiss(1.5)]))
+    [seg] = r.segs
+    [meta] = r.sink.admits
+    chunks = [d for _t, d in r.sink.chunks[meta["sid"]]]
+    y = np.concatenate([liveaudio.mulaw_decode(d["data"]) for d in chunks]).astype(float)
+    [v] = got
+    g = 20 * np.log10(np.concatenate(got[v]))
+    assert abs(v.seed_db - 20 * np.log10(seed_g)) < 1e-9
+    lead = v._lead + liveaudio.PRE_RAMP                                  # (the pre-roll and its 5 ms into the gain)
+    print(f"\nseed {v.seed_db:.1f} dB; gain after the pre-roll {g[lead:].min():.2f}..{g[lead:].max():.2f} dB; "
+          f"first 1.5 s every 50 ms: {' '.join(f'{x:.1f}' for x in g[:OUT_RATE * 3 // 2:OUT_RATE // 20])}")
+    assert g[lead:].max() - g[lead:].min() < 1.0                         # flat from the key-up: no attack, no pumping
+    assert np.all(g[:lead] <= v.seed_db + 1e-9)                          # (the pre-roll: never louder)
+    assert lead <= OUT_RATE * 0.25                                       # (the 0.2 s pre-roll and the filters' delay)
+
+    c = np.asarray(radio_voice(seg.audio), float)                        # its own clip
+    t_live = chunks[0]["t0"] - liveaudio.DELAY / OUT_RATE               # (air time of y[0])
+    parts = {"tone A": (0.15, 0.85), "tone B": (1.15, 3.85), "voice": (4.15, 7.85)}
+    for name, (s0, s1) in parts.items():
+        ly = y[int((seg.start + s0 - t_live) * OUT_RATE):int((seg.start + s1 - t_live) * OUT_RATE)]
+        lc = c[int(s0 * RATE):int(s1 * RATE)]
+        print(f"{name}: live {db(ly):+.1f} dBFS, clip {db(lc):+.1f}; live past the knee {np.mean(np.abs(ly) > 0.6):.2%}")
+        assert abs(db(ly) - db(lc)) < 1.5, name
+        if name == "tone A":
+            assert np.mean(np.abs(ly) > liveaudio.KNEE) < 0.005
+
+
+def sid_of_seg(seg):
+    return liveaudio.sid_of("South 2", seg.start)
+
+
+def test_airband_with_a_fading_carrier_plays_at_one_gain(monkeypatch):
+    """HPN Tower: AM speech on a carrier fading +/-30% (an aircraft turning). Learnt from 8 clips as App does
+    (radio/am.py agc, radio_voice, the gain x the median carrier: LiveAudio.learn carrier_dbfs), then streamed through
+    the real carrier squelch: the gain's std over the transmission under 1 dB, the level within 1.5 dB of its clip."""
+    from sizeup.radio.am import CarrierSquelch, finish
+    from sizeup.radio.fm import Channel
+    from sizeup.radio.tap import LiveTap, TapSquelch
+    from tests.test_live_audio import Clock, Sink, frames
+    rng = np.random.default_rng(233)
+
+    def tx(seed, s=6.0):
+        t = np.arange(int(s * RATE)) / RATE
+        carrier = 0.4 * (1 + 0.3 * np.sin(2 * np.pi * 0.4 * t + seed))
+        return carrier * (1 + speech(s, seed) / 0.35) + 0.004 * rng.standard_normal(len(t))
+
+    def run(clock, sq, x):
+        segs = []
+        for f in frames(x):
+            clock.t += FRAME / RATE
+            s = sq.feed(f)
+            if s is not None:
+                segs.append(s if s.audio.size or not getattr(s, "pending", None) else finish(s))
+        return segs
+
+    quiet = lambda s: 0.05 + 0.004 * rng.standard_normal(int(s * RATE))   # noqa: E731
+    clock = Clock()
+    sq = CarrierSquelch(clock=clock)
+    segs = run(clock, sq, np.concatenate([quiet(3.0)] + [np.concatenate([tx(s), quiet(1.5)]) for s in range(1, 9)]))
+    assert len(segs) == 8
+    a = liveaudio.LiveAudio(lambda _l: "airband", lambda _l: True, clock=clock)
+    for seg in segs:
+        z, g = radio_voice_gain(seg.audio, deemph=False)                 # (App._airband_segment)
+        a.learn("HPN Tower", liveaudio.sid_of("HPN Tower", seg.start), g, z, carrier_dbfs=seg.carrier_dbfs)
+
+    got = traced(monkeypatch)
+    sink = Sink(clock)
+    a.sink, a.wanted = sink, lambda key: True
+    tap = LiveTap(lambda _l: "airband", None, None, clock=clock)
+    tap.audio = a
+    sq2 = TapSquelch(CarrierSquelch(clock=clock), tap, Channel(118.575, "HPN Tower"))
+    [seg] = run(clock, sq2, np.concatenate([quiet(3.0), tx(1008, 8.0), quiet(1.5)]))
+    [meta] = sink.admits
+    y = np.concatenate([liveaudio.mulaw_decode(d["data"]) for _t, d in sink.chunks[meta["sid"]]]).astype(float)
+    [v] = got
+    g = 20 * np.log10(np.concatenate(got[v]))[v._lead:]
+    c = np.asarray(radio_voice(seg.audio, deemph=False), float)
+    print(f"\nairband: gain {g.mean():.1f} dB, std {g.std():.2f}; live {speech_dbfs(y, OUT_RATE):+.1f} dBFS, "
+          f"clip {speech_dbfs(c, RATE):+.1f}")
+    assert g.std() < 1.0
+    assert abs(speech_dbfs(y, OUT_RATE) - speech_dbfs(c, RATE)) < 1.5
+
+
+def test_with_no_history_the_kinds_default_then_a_slow_drift():
+    """A channel with no clips (a fresh station): the kind's default from the first sample; then, after 1 s of speech,
+    a drift toward the clip's level, at most 1 dB/s and at most 3 dB."""
+    x = 0.25 * speech(10.0)                                             # (12 dB under the default's talker)
+    v = Voice(False, *liveaudio.GainBook().seed("FG1", "fm"))
+    assert v.seed_db == liveaudio.SEED["fm"][0]
+    trace = []
+    for i in range(0, len(x), CHUNK):
+        v(x[i:i + CHUNK])
+        trace.append(v.gain_db)
+    trace = np.array(trace)
+    print(f"\nno history: {' '.join(f'{t:.2f}' for t in trace[::4])} dB (one a second)")
+    assert np.all(trace[:4] == v.seed_db)                                # (1 s: no speech counted yet)
+    step = liveaudio.DRIFT_DB_S * liveaudio.BLOCK / OUT_RATE            # (per 20 ms block: 0.02 dB)
+    assert np.all(np.diff(trace) <= step * np.ceil(CHUNK / 2 / liveaudio.BLOCK) + 1e-9) and np.all(np.diff(trace) >= -1e-9)
+    assert trace[-1] - trace[0] <= 1.0 * len(x) / RATE
+    assert trace[-1] == pytest.approx(v.seed_db + liveaudio.DRIFT_DB)  # up, slowly, to its bound
+    assert np.argmax(trace >= v.seed_db + 2.9) * CHUNK / RATE >= 3.0
+
+
+def test_a_stale_history_decays_to_the_default():
+    """A channel's clips weigh half as much every 3 h (the default: half a fresh clip): after a quiet night the kind's
+    default is back."""
+    clock = type("C", (), {"t": 1e6, "__call__": lambda s: s.t})()
+    book = liveaudio.GainBook(clock=clock)
+    d = liveaudio.SEED["fm"][0]
+    for i in range(10):
+        book.add("FG1", f"c{i}", d - 8.0, 0.5)
+    seed_db = lambda: 20 * np.log10(book.seed("FG1", "fm")[0])        # noqa: E731
+    assert seed_db() == pytest.approx(d - 8.0) and book.seed("FG1", "fm")[1] == pytest.approx(0.5)
+    clock.t += 6 * 3600
+    assert seed_db() == pytest.approx(d - 8.0)                          # (10 clips at a quarter: still them)
+    clock.t += 9 * 3600
+    assert seed_db() == pytest.approx(d)                                # (15 h: 10 x 1/32, under the default's 1/2)
+    clock.t += 40 * 3600
+    book.add("FG2", "x", 1.0, 0.0)
+    assert "FG1" not in book._h                                         # (48 h: gone)
+    assert book.seed("Other", "airband") == (1.0, 0.0)
+
+
+def test_the_history_is_kept_across_restarts(tmp_path):
+    p = tmp_path / "live_gains.json"
+    book = liveaudio.GainBook(p)
+    book.add("S2", "a", 12.0, -4.0)                                     # (written: the first in SAVE_S)
+    book.add("S2", "b", 12.5, -4.2)
+    book.flush()
+    again = liveaudio.GainBook(p)
+    assert again.seed("S2", "paging") == book.seed("S2", "paging")
+    p.write_text("{not json")
+    assert liveaudio.GainBook(p).seed("S2", "paging")[0] == pytest.approx(10 ** (liveaudio.SEED["paging"][0] / 20))
+
+
+def test_a_clip_with_no_voice_teaches_nothing():
+    """A tones-only page, a click: its gain is not the channel's speech gain."""
+    a = liveaudio.LiveAudio(lambda _l: "paging", lambda _l: True)
+    t = np.arange(3 * RATE) / RATE
+    z, g = radio_voice_gain(0.3 * np.sin(2 * np.pi * 1082 * t))
+    a.learn("S2", "tones", g, z)
+    z, g = radio_voice_gain(0.001 * np.random.default_rng(1).standard_normal(RATE))
+    a.learn("S2", "click", g, z)
+    assert not a.gains._h
+
+
+def test_the_s2_weak_990_hz_tone_passes():
+    """South 2's weak periodic 990 Hz tone (a real signal: the low "Page" dots) is neither gated nor notched: every
+    burst plays, at the stream's gain (the band and de-emphasis at 990 Hz), none of them turned down or up."""
+    t = np.arange(6 * RATE) / RATE
+    on = np.sin(2 * np.pi * 2 * t) > 0
+    x = 0.02 * np.sin(2 * np.pi * 990 * t) * on + 0.0005 * np.random.default_rng(9).standard_normal(len(t))
+    v = Voice(False, *liveaudio.GainBook().seed("South 2", "paging"))
+    y = live(x, voice=v)
+    band = Voice(False).band(np.sin(2 * np.pi * 990 * t[:RATE]))[OUT_RATE // 4:]
+    expect = 20 * np.log10(0.02) + db(band) + v.seed_db                 # (the tone x the band at 990 Hz x the gain)
+    bursts = [db(y[int((k / 2 + 0.06) * OUT_RATE):int((k / 2 + 0.2) * OUT_RATE)]) for k in range(1, 12, 1) if k % 2 == 0]
+    print(f"\n990 Hz bursts: {' '.join(f'{b:+.1f}' for b in bursts)} dBFS, expected {expect:+.1f}")
+    assert max(bursts) - min(bursts) < 0.5                               # (none gated, none pumped)
+    assert all(abs(b - expect) < 1.0 for b in bursts)                    # (none notched: the band's own response)
+    assert abs(v.gain_db - v.seed_db) < 1e-9                             # (a tone never moves the gain)

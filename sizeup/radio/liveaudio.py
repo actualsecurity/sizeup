@@ -35,6 +35,8 @@ the same page or the next page's tones: PageHold) stay in the same stream, each 
 
 from __future__ import annotations
 
+import json
+import os
 import threading
 import time
 from collections import deque
@@ -59,9 +61,24 @@ BAND_TAPS = 301             # the voice filter after it (8 kHz): stt.radio_voice
 LOW_EDGE = (225.0, 300.0)   # its bottom's raised cosine (stt.radio_voice: 200-300 Hz; see _band)
 BAND_TOP = (3300.0, 3700.0)  # its top's (stt.BAND_TOP)
 TARGET = 10 ** (-16.0 / 20)  # the speech loudness (stt.radio_voice's TARGET_DBFS)
-P90_OVER = 10 ** (4.5 / 20)  # the level followed (the 90th percentile of 20 ms blocks, held on peaks) over the clip's
-                            # speech RMS (its blocks 8 dB over the floor): 4.2-5.1 dB on synthetic speech, so live
-                            # plays as loud as the clip (#1008: it was 4-5 dB quieter)
+KNEE = 0.6                  # the soft limiter's (stt.radio_voice's)
+BLOCK = OUT_RATE // 50      # 20 ms: the level's block (stt.radio_voice's), and how often the gain may move
+SPEECH_OVER_DB = 8.0        # speech: blocks this far over the floor (stt.radio_voice's)
+TONAL_FRAC, TONAL_BINS = 0.95, 2   # a block with this much of its power within +/-2 bins (100 Hz) of one: a tone
+DRIFT_AFTER_S = 1.0         # a stream's gain moves only after this much speech (not tones) ...
+DRIFT_DB_S = 1.0            # ... at most this fast ...
+DRIFT_DB = 3.0              # ... and this far from its seed
+GAIN_DB = (-26.0, 52.0)     # a seed's bounds
+SEED = {"fm": (23.0, 0.0), "paging": (15.0, -5.0), "airband": (0.0, 0.0)}   # a channel with no clips: (gain, offset) dB
+HIST_N = 16                 # a channel's clips the seed is from
+HALF_LIFE_S = 3 * 3600.0    # ... each weighed half as much this much older ...
+DEFAULT_WEIGHT = 0.5        # ... against the kind's SEED (half a fresh clip's weight: one clip of the hour beats it)
+MAX_AGE_S = 48 * 3600.0     # ... none older
+SAVE_S = 60.0               # GainBook's file: written at most this often
+LEVEL_LO, LEVEL_BINS = -120.0, 240   # Voice's level histogram: 0.5 dB bins from -120 dBFS
+PRE_MAX = TARGET / 2        # a stream's pre-roll (the hiss before the key-up) at most this loud (RMS): 6 dB under speech
+PRE_RAMP = OUT_RATE // 200  # ... then into the stream's gain over 5 ms
+DELAY = (ALIAS_TAPS // 2) // 2 + BAND_TAPS // 2   # the filters' delay, samples out
 DEEMPH_TAU = 750e-6         # FM de-emphasis (stt.DEEMPH_TAU)
 
 
@@ -145,23 +162,55 @@ _BAND = {False: _band(False), True: _band(True)}
 
 
 class Voice:
-    """One stream's 16 kHz frames -> 8 kHz voice at a steady loudness: stt.radio_voice's band and de-emphasis as two
+    """One stream's 16 kHz frames -> 8 kHz voice at the clip's loudness: stt.radio_voice's band and de-emphasis as two
     linear-phase FIRs (the anti-alias at 16 kHz, 2:1, the band at 8 kHz; continuous across chunks: chunk by chunk is
-    the whole signal at once), then a slow AGC on the speech level (an AM envelope: over its own carrier first,
-    as radio/am.py agc). About 0.03 ms per 50 ms frame on the dev Mac (numpy's direct convolution). Not done live:
-    the clip's whole-transmission tone notches (stt.notch_lines: FM's whine, 1.5-5.5 kHz; radio/amtones.py: an
-    aircraft's heterodyne), found only over the whole transmission, each one its own pitch."""
+    the whole signal at once), then ONE gain for the stream, as the clip has one for the transmission (#1050: a running
+    AGC's attack at a page's key-up and its pumping through the tones played as a compression turning on). An AM
+    envelope is taken over its own carrier first, as radio/am.py agc.
 
-    def __init__(self, am: bool = False):
+    The gain: from the stream's first sample `gain`, the one its channel's clips were given (GainBook; a kind's default
+    with no history). It never moves fast: once the stream has had DRIFT_AFTER_S of speech it drifts at most
+    DRIFT_DB_S toward what the clip would set for the speech heard so far (radio_voice's measure: the RMS of the 20 ms
+    blocks 8 dB over the floor, plus the channel's `offset_db`, see clip_offset_db), never more than DRIFT_DB from the
+    seed. Blocks with one dominant frequency (a page's tones, a steady whine) are not speech: they never move it. The
+    gain moves per 20 ms block of the output, from what came before it, so it is the same however the stream is cut
+    into chunks (FM; AM's carrier is followed per chunk). The pre-roll (`lead`, the hiss before the key-up, which the
+    clip does not have) plays no louder than PRE_MAX. Peaks over the knee are soft-clipped as the clip's are (a key-up click, a too-loud tone): instant,
+    so nothing pumps. Nothing is gated or notched (South 2's weak periodic 990 Hz tone plays as it is).
+
+    About 0.03 ms per 50 ms frame on the dev Mac (numpy's direct convolution). Not done live: the clip's
+    whole-transmission tone notches (stt.notch_lines: FM's whine, 1.5-5.5 kHz; radio/amtones.py: an aircraft's
+    heterodyne), found only over the whole transmission, each one its own pitch."""
+
+    def __init__(self, am: bool = False, gain: float | None = None, offset_db: float | None = None, lead: int = 0):
         self.am, self.h = am, _BAND[am]
         self.hist: np.ndarray | None = None     # the last ALIAS_TAPS - 1 samples in (16 kHz)
         self.hist8: np.ndarray | None = None    # ... and BAND_TAPS - 1 after 2:1
-        self.speech: float | None = None    # the speech level followed (RMS of the louder 20 ms blocks)
-        self.gain: float | None = None
         self.carrier: float | None = None   # AM: the carrier's level
+        kind = "airband" if am else "fm"
+        g_db = SEED[kind][0] if gain is None or gain <= 0 else 20 * np.log10(gain)
+        self.seed_db = float(min(max(g_db, GAIN_DB[0]), GAIN_DB[1]))
+        self.offset_db = SEED[kind][1] if offset_db is None else float(offset_db)
+        self.gain_db = self.seed_db             # the gain at the end of the block now being played
+        self._g0 = self._g1 = 10 ** (self.seed_db / 20)   # ... its ramp (linear), from the block before's
+        self._part = np.zeros(0)                # the block now being played, so far
+        self._n = np.zeros(LEVEL_BINS)          # blocks per level bin (0.5 dB): every block (the floor)
+        self._ns = np.zeros(LEVEL_BINS)         # ... not tonal (speech)
+        self._e2 = np.zeros(LEVEL_BINS)         # ... their energy
+        self._blocks = 0                        # blocks counted
+        self._blocks_in = 0                     # ... and all blocks
+        self._out = 0                           # samples out so far
+        # the pre-roll (lead: its samples in, before the squelch's start): the clip has none (FM: no hiss before the
+        # key-up); played no louder than PRE_MAX, into the gain over PRE_RAMP at its end, and not counted as speech
+        self._lead = lead // (RATE // OUT_RATE) + DELAY if lead > 0 else 0
+
+    @property
+    def gain(self) -> float:
+        """The gain now (linear)."""
+        return float(self._g1)
 
     def band(self, x: np.ndarray) -> np.ndarray:
-        """16 kHz in -> 8 kHz voice band out (before the AGC). len(x) even (frames are)."""
+        """16 kHz in -> 8 kHz voice band out (before the gain). len(x) even (frames are)."""
         if not len(x):
             return np.zeros(0)
         if self.hist is None:
@@ -175,6 +224,54 @@ class Voice:
         self.hist8 = buf[len(y):]
         return np.convolve(buf, self.h, mode="valid")
 
+    def gains(self, y: np.ndarray) -> np.ndarray:
+        """The gain for each sample of y (the band's output, next in the stream): each 20 ms block ramps from the
+        block before's gain to its own, which the blocks before it set (so it is the same however y is cut)."""
+        j0 = len(self._part)
+        buf = np.concatenate((self._part, y)) if j0 else y
+        nb = len(buf) // BLOCK
+        e, tonal = block_levels(buf[:nb * BLOCK].reshape(nb, BLOCK)) if nb else (None, None)
+        ramp = np.arange(1, BLOCK + 1) / BLOCK
+        out = np.empty((nb + 1) * BLOCK)
+        for b in range(nb + 1):
+            out[b * BLOCK:(b + 1) * BLOCK] = self._g0 + (self._g1 - self._g0) * ramp
+            if b < nb:
+                self._step(float(e[b]), bool(tonal[b]))
+        self._part = buf[nb * BLOCK:].copy()
+        g = out[j0:len(buf)]
+        p0, self._out = self._out, self._out + len(y)
+        if p0 < self._lead:
+            m = min(len(y), self._lead - p0)
+            cap = PRE_MAX / max(float(np.sqrt(np.mean(y[:m] ** 2))), 1e-9)
+            g[:m] = np.minimum(g[:m], cap)
+            k = min(PRE_RAMP, len(y) - m)
+            if k > 0:
+                g[m:m + k] = np.minimum(g[m:m + k], cap + (g[m:m + k] - cap) * np.arange(1, k + 1) / k)
+        return g
+
+    def _step(self, e: float, tonal: bool) -> None:
+        """One 20 ms block heard: counted, and the next block's gain (a step of at most DRIFT_DB_S per second)."""
+        self._g0 = self._g1
+        self._blocks_in += 1
+        if self._blocks_in * BLOCK <= self._lead:
+            return                                              # (the pre-roll: not the transmission's)
+        i = min(max(int((20 * np.log10(e + 1e-12) - LEVEL_LO) * 2), 0), LEVEL_BINS - 1)
+        self._n[i] += 1
+        self._blocks += 1
+        if not tonal:
+            self._ns[i] += 1
+            self._e2[i] += e * e
+        floor = int(np.searchsorted(np.cumsum(self._n), 0.05 * self._blocks))
+        a = floor + int(SPEECH_OVER_DB * 2) + 1                  # (the bins over the floor + 8 dB)
+        n = self._ns[a:].sum()
+        if n < DRIFT_AFTER_S * 50:
+            return
+        want = 20 * np.log10(TARGET / np.sqrt(self._e2[a:].sum() / n)) + self.offset_db
+        want = min(max(want, self.seed_db - DRIFT_DB), self.seed_db + DRIFT_DB)
+        step = DRIFT_DB_S * BLOCK / OUT_RATE
+        self.gain_db += min(max(want - self.gain_db, -step), step)
+        self._g1 = 10 ** (self.gain_db / 20)
+
     def __call__(self, x: np.ndarray) -> np.ndarray:
         x = np.asarray(x, np.float64)
         if self.am and len(x):
@@ -184,24 +281,132 @@ class Voice:
             c = np.linspace(self.carrier if c0 is None else c0, self.carrier, len(x))   # (no step at a chunk's edge:
             x = (x - c) / np.maximum(np.abs(c), 1e-4)                                   # a fading carrier clicked)
         y = self.band(x)
-        blk = OUT_RATE // 50
-        n = len(y) // blk
-        if n:
-            e = np.sqrt((y[:n * blk].reshape(n, blk) ** 2).mean(axis=1))
-            lvl = float(np.percentile(e, 90))
-            if lvl > 1e-6:
-                s = self.speech
-                self.speech = lvl if s is None else (0.5 * s + 0.5 * lvl if lvl > s else 0.95 * s + 0.05 * lvl)
-        g = TARGET * P90_OVER / self.speech if self.speech else 1.0
-        g = float(min(max(g, 0.05), 400.0))
-        g0 = g if self.gain is None else self.gain
-        self.gain = g
-        z = y * np.linspace(g0, g, len(y)) if len(y) else y
-        knee = 0.6
-        a = np.abs(z)
-        over = a > knee
-        z[over] = np.sign(z[over]) * (knee + (1 - knee) * np.tanh((a[over] - knee) / (1 - knee)))
-        return z
+        if not len(y):
+            return y
+        z = y * self.gains(y)
+        return soft_clip(z)
+
+
+def soft_clip(z: np.ndarray, knee: float = KNEE) -> np.ndarray:
+    """stt.radio_voice's limiter: over the knee a peak is eased toward 1 (tanh), never the gain turned down."""
+    a = np.abs(z)
+    over = a > knee
+    z[over] = np.sign(z[over]) * (knee + (1 - knee) * np.tanh((a[over] - knee) / (1 - knee)))
+    return z
+
+
+def block_levels(blocks: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per 20 ms block (rows, at 8 kHz): its RMS, and whether it is a steady tone (TONAL_FRAC of its power within
+    +/-TONAL_BINS bins, 50 Hz each, of its strongest: a page's tone, a whine; a voice's harmonics spread wider)."""
+    e = np.sqrt((blocks ** 2).mean(axis=1))
+    p = np.abs(np.fft.rfft(blocks * _HANN, axis=1)) ** 2
+    k = np.argmax(p, axis=1)
+    cs = np.concatenate((np.zeros((len(p), 1)), np.cumsum(p, axis=1)), axis=1)
+    r = np.arange(len(p))
+    hi = np.minimum(k + TONAL_BINS + 1, p.shape[1])
+    lo = np.maximum(k - TONAL_BINS, 0)
+    peak = cs[r, hi] - cs[r, lo]
+    return e, peak > TONAL_FRAC * (cs[:, -1] + 1e-30)
+
+
+def speech_level(blocks: np.ndarray) -> float | None:
+    """radio_voice's speech level (the RMS of the blocks 8 dB over the floor, the 5th percentile) over the blocks that
+    are not a steady tone; None with under DRIFT_AFTER_S / 2 of them (no voice to go by)."""
+    if len(blocks) < 3:
+        return None
+    e, tonal = block_levels(blocks)
+    db = 20 * np.log10(e + 1e-12)
+    act = (db > np.percentile(db, 5) + SPEECH_OVER_DB) & ~tonal
+    if act.sum() < DRIFT_AFTER_S * 25:
+        return None
+    return float(np.sqrt(np.mean(e[act] ** 2)))
+
+
+def clip_offset_db(clip: np.ndarray, rate: int = RATE) -> float | None:
+    """A clip (stt.radio_voice's output) -> its voice's level by Voice's measure (tones left out), over TARGET: the
+    offset Voice drifts to (a page's clip is set by its tones and voice alike, so its voice sits under TARGET). None
+    without voice in it."""
+    z = np.asarray(clip, np.float64)[::max(1, rate // OUT_RATE)]
+    n = len(z) // BLOCK
+    lv = speech_level(z[:n * BLOCK].reshape(n, BLOCK)) if n else None
+    return None if not lv else float(20 * np.log10(lv / TARGET))
+
+
+class GainBook:
+    """Each channel's gain, from its clips (#1050): the live domain's gain each clip was given (stt.radio_voice's,
+    App: x the AM carrier its input was scaled by) and its offset (clip_offset_db), the last HIST_N clips. A stream's
+    seed is their median weighted by age (halved every HALF_LIFE_S) against the kind's SEED (DEFAULT_WEIGHT), so after
+    a quiet night (16 clips: 15 h) the default is back. Kept in `path` (JSON) when given, written at most every SAVE_S."""
+
+    def __init__(self, path=None, clock: Callable[[], float] = time.time):
+        self.path, self.clock = path, clock
+        self._lock = threading.Lock()
+        self._h: dict[str, dict[str, list]] = {}       # label -> clip id -> [time, gain dB, offset dB]
+        self._saved = 0.0
+        self._dirty = False
+        if path is not None:
+            try:
+                with open(path) as f:
+                    got = json.load(f)
+                self._h = {str(k): {str(c): [float(a), float(b), float(o)] for c, (a, b, o) in v.items()}
+                           for k, v in got.items() if isinstance(v, dict)}
+            except Exception:  # noqa: BLE001 - none yet or unreadable: the defaults
+                self._h = {}
+
+    def add(self, label: str, cid: str, gain_db: float, offset_db: float) -> None:
+        now = self.clock()
+        with self._lock:
+            h = self._h.setdefault(label, {})
+            h.pop(cid, None)                            # (a page's clip grows: its latest)
+            h[cid] = [now, float(gain_db), float(offset_db)]
+            while len(h) > HIST_N:
+                del h[next(iter(h))]
+            for k in [k for k, v in self._h.items() if all(now - e[0] > MAX_AGE_S for e in v.values())]:
+                del self._h[k]
+            self._dirty = True
+            save = self.path is not None and now - self._saved >= SAVE_S
+            if save:
+                self._saved, self._dirty = now, False
+                snap = {k: dict(v) for k, v in self._h.items()}
+        if save:
+            self._save(snap)
+
+    def flush(self) -> None:
+        with self._lock:
+            if self.path is None or not self._dirty:
+                return
+            self._saved, self._dirty = self.clock(), False
+            snap = {k: dict(v) for k, v in self._h.items()}
+        self._save(snap)
+
+    def _save(self, snap: dict) -> None:
+        try:
+            tmp = f"{self.path}.tmp"
+            with open(tmp, "w") as f:
+                json.dump(snap, f)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+    def seed(self, label: str, kind: str) -> tuple[float, float]:
+        """(gain, offset dB) for a new stream on this channel."""
+        d_gain, d_off = SEED.get(kind, SEED["fm"])
+        now = self.clock()
+        with self._lock:
+            got = [e for e in self._h.get(label, {}).values() if now - e[0] <= MAX_AGE_S]
+        w = [0.5 ** (max(now - t, 0.0) / HALF_LIFE_S) for t, _g, _o in got] + [DEFAULT_WEIGHT]
+        g = _wmedian([e[1] for e in got] + [d_gain], w)
+        o = _wmedian([e[2] for e in got] + [d_off], w)
+        return 10 ** (g / 20), o
+
+
+def _wmedian(v: list[float], w: list[float]) -> float:
+    o = np.argsort(v)
+    c = np.cumsum(np.asarray(w)[o])
+    return float(np.asarray(v)[o][int(np.searchsorted(c, c[-1] / 2))])
+
+
+_HANN = np.hanning(BLOCK)
 
 
 # -- the streams ---------------------------------------------------------------------------------------------------------
@@ -249,8 +454,9 @@ class LiveAudio:
     key -> the hub wants it now (LiveWant.wants)."""
 
     def __init__(self, kind: Callable[[str], str], record: Callable[[str], bool],
-                 clock: Callable[[], float] = time.time, log: Callable[[str], None] | None = None):
+                 clock: Callable[[], float] = time.time, log: Callable[[str], None] | None = None, gains_path=None):
         self.kind, self.record, self.clock, self.log = kind, record, clock, log
+        self.gains = GainBook(gains_path, clock)    # each channel's gain, from its clips (learn): a stream starts at it
         self.sink = None
         self.wanted: Callable[[str], bool] | None = None
         self._ch: dict[str, _Chan] = {}
@@ -359,8 +565,9 @@ class LiveAudio:
                 c.sids = {s: n for s, n in c.sids.items() if s == sid}
                 c.sids[sid] = k + 1
                 kind = self._kind(label)
-                st = c.stream = _Stream(sid if not k else f"{sid}.{k + 1}", label, kind, start, Voice(kind == "airband"))
                 lead = list(c.pre) if not c.was_open else []        # (joined mid-transmission: from this frame)
+                st = c.stream = _Stream(sid if not k else f"{sid}.{k + 1}", label, kind, start,
+                                        Voice(kind == "airband", *self.gains.seed(label, kind), lead=len(lead) * FRAME))
                 st.frames, st.t0 = lead, t - len(lead) * dt
                 c.pre.clear()
             elif st.closed:
@@ -436,6 +643,23 @@ class LiveAudio:
             st.refused, st.frames = True, []            # (the lane cut it: its end is the lane's "lost")
 
     # -- the worker's side ---------------------------------------------------------------------------------------------
+
+    def learn(self, label: str, cid: str, gain: float | None, clip: np.ndarray, rate: int = RATE,
+              carrier_dbfs: float | None = None) -> None:
+        """App: the clip cid on this channel was made with this gain (stt.radio_voice_gain's). An AM clip's input is
+        radio/am.py agc's, the envelope over its carrier x the transmission's median carrier (carrier_dbfs); the live
+        voice's is the envelope over its carrier: its gain in the live domain is the clip's x that carrier. Clips with
+        no voice in them (clip_offset_db None) teach nothing. Never raises."""
+        try:
+            if not gain or gain <= 0:
+                return
+            if carrier_dbfs is not None:
+                gain *= 10 ** (carrier_dbfs / 20)
+            off = clip_offset_db(clip, rate)
+            if off is not None:
+                self.gains.add(label, cid, 20 * np.log10(gain), off)
+        except Exception as e:  # noqa: BLE001
+            self._error(e)
 
     def settle(self, seg) -> None:
         """App: this transmission has been handled (its clips marked with mark_clip, or none). Never raises."""

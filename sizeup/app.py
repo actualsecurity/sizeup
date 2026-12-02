@@ -105,7 +105,7 @@ from sizeup.talkers import hint_names, talker_prompt
 from sizeup import channels, stt_quality, stt_terms
 from sizeup import stt_correct
 from sizeup.stt import (CATCHUP, CATCHUP_MAX_CLIP_S, CATCHUP_NOTE, CLASS_NAMES, CONTEXT, CONTEXT_FALLBACK, HIGH, LIVE, LOW,
-                        RERUN, SHED, URGENT, Transcriber, WhisperClient, radio_voice, wav_bytes)
+                        RERUN, SHED, URGENT, Transcriber, WhisperClient, radio_voice, radio_voice_gain, wav_bytes)
 from sizeup.talkgroups import TalkgroupPrefs
 from sizeup import sourcekeys as sources, tiers
 from sizeup.tts import TtsService
@@ -707,8 +707,10 @@ class App:
         self.tap.on_emergency = self._fm_emergency      # the emergency button at the key-up (#128)
         # live audio from the key-up (#986, radio/liveaudio.py): only while the hub link says someone listens to the
         # channel (its live_want) and its Record switch is on; never the clip, which goes as always at the close
+        # (each stream at the gain its channel's clips were given, #1050: learnt in _keep_clip, kept across restarts)
         self.live_audio = LiveAudio(lambda label: self._kind.get(label, ""),
-                                    lambda label: self.channel_pref(label)["record"], log=log)
+                                    lambda label: self.channel_pref(label)["record"], log=log,
+                                    gains_path=(self.clips_dir.parent / "live_gains.json") if self.clips_dir else None)
         self.tap.audio = self.live_audio
         # each channel's finished transmissions, off its reader (radio/fm.py SegmentWorkers): one per channel, kept for
         # every receiver made of it (a dongle move), so they are handled in order and never two at once
@@ -1181,10 +1183,17 @@ class App:
 
     # -- clips ----------------------------------------------------------------------------------
 
-    def _keep_clip(self, cid: str, audio: np.ndarray, processed: bool = False) -> None:
+    def _keep_clip(self, cid: str, audio: np.ndarray, processed: bool = False, live: str = "") -> None:
         # Stored as heard through a radio speaker (de-emphasis, voice band, steady loudness),
         # not the raw discriminator output, which is quiet and dominated by CTCSS + hiss.
-        pcm = (np.clip(audio if processed else radio_voice(audio), -1, 1) * 32767).astype(np.int16)
+        # live: the channel's label, its live voice learns the clip's gain (#1050; an FM clip: its input is the live's)
+        if processed:
+            z = audio
+        else:
+            z, g = radio_voice_gain(audio)
+            if live:
+                self.live_audio.learn(live, cid, g, z)
+        pcm = (np.clip(z, -1, 1) * 32767).astype(np.int16)
         with self._lock:
             self.clips[cid] = (pcm, time.time())
             while len(self.clips) > 400:
@@ -1586,7 +1595,7 @@ class App:
             t.id_note = id_note    # type: ignore[attr-defined]
         self._keep_bursts(t.id, seg)
         t.raw_audio = seg.audio    # type: ignore[attr-defined]  (saved if it turns out to be a click)
-        self._keep_clip(t.id, seg.audio)
+        self._keep_clip(t.id, seg.audio, live="" if low_energy else ch.label)
         self._keep_source(t.id, seg.audio)
         if emergency:
             t.emergency = True                                   # type: ignore[attr-defined]
@@ -1627,7 +1636,10 @@ class App:
             + (", opened on a sustained weak carrier" if getattr(seg, "opened", "") == "sustained" else "")
             + (f", tones notched {', '.join(f'{f:g}' for f in seg.tones)} Hz" if getattr(seg, "tones", None) else ""))
         t.low_energy = speech_seconds(seg.audio) < MIN_SPEECH_S   # type: ignore[attr-defined]
-        self._keep_clip(t.id, radio_voice(seg.audio, deemph=False), processed=True)
+        z, g = radio_voice_gain(seg.audio, deemph=False)
+        self._keep_clip(t.id, z, processed=True)
+        if not t.low_energy and not getattr(seg, "weak", False) and getattr(seg, "carrier_dbfs", None) is not None:
+            self.live_audio.learn(ch.label, t.id, g, z, carrier_dbfs=seg.carrier_dbfs)    # (#1050: its live gain)
         self._keep_source(t.id, seg.audio)
         if getattr(seg, "weak", False):
             t.stt = ""                                    # type: ignore[attr-defined]
@@ -1671,7 +1683,7 @@ class App:
         finished = {id(p) for p in done}
         for page, joined in touched:
             mark_clip(seg, page.id, page.start, page.end)   # (#986: its live stream hands over to the page)
-            self._keep_clip(page.id, page.audio)        # joined: the clip grows with the page
+            self._keep_clip(page.id, page.audio, live=ch.label)     # joined: the clip grows with the page
             if joined:
                 continue
             log(f"{ch.label}: {page.kind} " + (", ".join(t.describe() for t in page.tones) or "voice"))
@@ -6902,6 +6914,7 @@ class App:
                 self._page_done(page)
             except Exception as e:
                 log(f"page hold: {page.label} page not finalised: {type(e).__name__}: {e}")
+        self.live_audio.gains.flush()       # (#1050) each channel's live gain, learnt since the last write
         if self.recorder:
             self.recorder.shutdown()           # its own service (the station) keeps running: the next sizeup adopts it
         if self.p25:

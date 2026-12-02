@@ -590,6 +590,23 @@ def test_the_station_says_live_audio_and_is_wired_to_the_capture(station):
     assert app.live_audio.sink is None                              # no link: nothing streamed
 
 
+def test_the_apps_clips_teach_each_channels_live_gain(station):
+    """#1050: App._keep_clip (live=the channel) hands the clip's gain to the live voice: the channel's next stream
+    starts at it, and it is kept for the next start (live_gains.json beside the clips)."""
+    from sizeup.stt import radio_voice_gain
+    app, _fake = station
+    x = keyed(voice(4.0)).astype(np.float32)
+    app._keep_clip("FG1-1000", x, live="FG1")
+    app._keep_clip("FG2-1000", 0.001 * x, live="")                  # (a low-energy one: App passes no channel)
+    _z, g = radio_voice_gain(x)
+    assert app.live_audio.gains.seed("FG1", "fm")[0] == pytest.approx(g)
+    assert "FG2" not in app.live_audio.gains._h
+    path = app.clips_dir.parent / "live_gains.json"
+    assert json.loads(path.read_text())["FG1"]["FG1-1000"][1] == pytest.approx(20 * np.log10(g))
+    again = liveaudio.GainBook(path)
+    assert again.seed("FG1", "fm")[0] == pytest.approx(g)
+
+
 def test_the_first_listener_is_heard_within_one_poll(station, monkeypatch):
     from tests.test_app import wait
     app, fake = station

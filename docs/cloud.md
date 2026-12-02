@@ -1357,8 +1357,9 @@ intel and the archive come from the complete recording posted at the close, exac
 
 - **Capture** (`sizeup/radio/liveaudio.py`): on the live tap, after the squelch. A stream starts once the squelch has
   keyed, so a noise opening makes no stream, and its chunk 0 begins at the 0.2 s pre-roll. It runs in 250 ms chunks of
-  8 kHz G.711 mu-law (the clip's band filter and de-emphasis, a slow AGC). The sid is `<label>-<start ms>`, the row's
-  id. At the end it sends `clip` (the clips it became, with offsets), `dropped` (no row) or `lost` (stopped, the
+  8 kHz G.711 mu-law (the clip's band filter and de-emphasis, and one gain per stream: the gain the channel's last
+  clips were given, from the first sample, drifting at most 3 dB at 1 dB/s by the speech it hears, tones left out;
+  kept in `live_gains.json` beside the clips; #1050). The sid is `<label>-<start ms>`, the row's id. At the end it sends `clip` (the clips it became, with offsets), `dropped` (no row) or `lost` (stopped, the
   want lapsed, or cut for the cap). Key-up cuts and a paging continuation stay in one stream. It costs about 1.2 ms of
   one core per second of streamed audio on a current laptop, and about 0.01 ms with nothing wanted.
 - **Lane** (`sizeup/cloud/livelane.py`, thread `hub-live`): `POST /api/station/live` every 250 ms with every stream,

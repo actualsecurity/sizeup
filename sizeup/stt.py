@@ -142,6 +142,12 @@ def notch_lines(X: np.ndarray, f: np.ndarray) -> tuple[np.ndarray, list[float]]:
 
 
 def radio_voice(audio: np.ndarray, rate: int = 16000, deemph: bool = True, nr: bool = True) -> np.ndarray:
+    """FM discriminator output -> what a radio's speaker plays (radio_voice_gain's audio)."""
+    return radio_voice_gain(audio, rate, deemph, nr)[0]
+
+
+def radio_voice_gain(audio: np.ndarray, rate: int = 16000, deemph: bool = True,
+                     nr: bool = True) -> tuple[np.ndarray, float | None]:
     """FM discriminator output -> what a radio's speaker plays, at a steady loudness.
 
     De-emphasis (transmitters pre-emphasise voice), the whine's steady tones notched out (nr),
@@ -149,10 +155,12 @@ def radio_voice(audio: np.ndarray, rate: int = 16000, deemph: bool = True, nr: b
     otherwise dominate the level), then
     set the *speech* loudness: RMS of the louder half of 20 ms blocks to TARGET_DBFS, with
     a peak limit. Used for both the clips people play and the audio speech-to-text gets.
-    deemph=False for already-decoded digital voice (P25 calls from trunk-recorder)."""
+    deemph=False for already-decoded digital voice (P25 calls from trunk-recorder).
+    Returns (the audio, the one gain it set: None if none was). The live voice (radio/liveaudio.py) starts each stream
+    at the gain its channel's clips were given (#1050)."""
     x = audio.astype(np.float64)
     if len(x) < 64:
-        return x.astype(np.float32)
+        return x.astype(np.float32), None
     X = np.fft.rfft(x - x.mean())
     f = np.fft.rfftfreq(len(x), 1 / rate)
     if deemph:
@@ -181,7 +189,7 @@ def radio_voice(audio: np.ndarray, rate: int = 16000, deemph: bool = True, nr: b
     else:
         speech_rms = float(np.sqrt(np.mean(y ** 2)))
     if speech_rms <= 1e-9:
-        return np.zeros(len(y), np.float32)
+        return np.zeros(len(y), np.float32), None
     # Gain from the speech level; clicks (key-up, squelch crash) are soft-clipped instead of
     # being allowed to turn the whole clip down. Only real speech peaks limit the gain.
     g = 10 ** (TARGET_DBFS / 20) / speech_rms
@@ -192,7 +200,7 @@ def radio_voice(audio: np.ndarray, rate: int = 16000, deemph: bool = True, nr: b
     knee = 0.6
     over = np.abs(z) > knee
     z[over] = np.sign(z[over]) * (knee + (1 - knee) * np.tanh((np.abs(z[over]) - knee) / (1 - knee)))
-    return z.astype(np.float32)
+    return z.astype(np.float32), float(g)
 
 
 voice_band = radio_voice  # older name
