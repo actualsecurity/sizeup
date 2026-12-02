@@ -252,3 +252,24 @@ def test_a_closed_streams_listener_hears_it_whole_then_closed_and_the_answer_end
               "talkgroup": 307, "start": time.time(), "chunks": [], "end": {"outcome": "dropped", "clips": []}}]})
     msgs = [json.loads(x) for x in b"".join(r.listen("c307-t0", 0, wait=True, max_s=5)).splitlines() if x.strip()]
     assert msgs[-1] == {"end": {"outcome": "dropped", "clips": []}}
+
+
+def test_priority_is_always_within_channels_and_every_answer_is_the_contracts(monkeypatch):
+    """#1037: live_want.priority is a subset of channels (the schema says so; it can't check it): even when the cap on
+    channels cuts a Priority one. Closed streams' posts are the station's contract too."""
+    from tests import contracts as c
+    monkeypatch.setattr(liveaudio, "MAX_WANT_CHANNELS", 2)
+    r = relay()
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:301", "tg:302", "tg:303", "fm:FG1"], True,
+                     priority=["tg:301", "tg:302", "tg:303"])
+    sig = r.want.signal()
+    assert set(sig["priority"]) <= set(sig["channels"]) and len(sig["channels"]) == 2
+    t = 1_800_000_000.0
+    post_ = {"v": 1, "station": "", "streams": [{
+        "sid": "c301-t0", "kind": "p25", "key": "p25:westchester:301", "source": "x", "system": "westchester",
+        "channel": "x", "talkgroup": 301, "start": t, "provisional": False, "closed": True, "chunks": [chunk(0, t)]}]}
+    assert c.errors("station-live", post_) == []
+    for ans in (r.ingest(post_), p25(r, "c302-t0", 302, t), closed(r, "c303-t0", 303, t)):
+        full = {**ans, "live_want": r.want.signal()}
+        assert c.errors("station-live-answer", full) == [], c.errors("station-live-answer", full)
+        assert c.undeclared("station-live-answer", full) == []
