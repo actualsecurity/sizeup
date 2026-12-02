@@ -9,6 +9,7 @@ the fake key-up to the first audible sample (LIVE_LAG lines)."""
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -282,4 +283,72 @@ def test_a_paused_player_wants_nothing_live_and_wants_it_again_on_resume(browser
     pg.click("#lp-pp")                                            # play
     wait(pg, "() => LivePlayer.debug.wanted.includes('fm:FG1')")
     assert until(lambda: "fm:FG1" in site.wanted(), timeout=3), site.wanted()
+    assert not pg.errors, pg.errors
+
+
+# -- production, 2026-12-01: an airband transmission heard live, then its clip played again ------------------------------
+TOWER = {"key": "air:HPN Tower", "system": "airband", "system_label": "Airband", "group": "Airband", "name": "HPN Tower",
+         "service": "air", "tier": "", "ours": False, "mutable": False, "last": 0, "counts": [], "mhz": 118.575}
+
+
+def tower_console(browser, site, air):  # noqa: F811
+    """The console with HPN Tower in its sources and at Normal in this person's Listening."""
+    from tests.test_live_player_ui import SOURCES
+    air.prefs = {"signed_in": True, "id": 7, "prefs": {"listen": {"rules": {"view:ours": "priority",
+                                                                            "src:air:HPN Tower": "normal"}}}}
+    pg = open_console(browser, site, air)
+    srcs = {**SOURCES, "sources": SOURCES["sources"] + [TOWER]}
+    pg.route(lambda url: "/api/cad/comms/sources" in url, lambda route: route.fulfill(
+        status=200, body=json.dumps({**srcs, "now": time.time()}), content_type="application/json"))
+    listen_on(pg)
+    wait(pg, "() => LivePlayer.debug.wanted.includes('air:HPN Tower')")
+    assert until(lambda: "airband:HPN Tower" in site.wanted()), site.wanted()
+    return pg
+
+
+def test_an_am_stream_heard_live_never_plays_its_clip_again(browser, site):  # noqa: F811
+    """The real sequence: the AM squelch keeps 0.4 s before the open and the lane 0.2 s, so the stream's chunk 0 begins
+    0.2 s after its `start`, and the clip (offset 0) starts at `start`. Heard live in full: the clip is never fetched."""
+    air = Air()
+    fetched = []
+    pg = tower_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    t = time.time()
+    start = t - 0.2
+    sid = f"HPNTower-{int(start * 1000)}"
+    site.station.key_up(sid, "HPN Tower", 2.0, kind="airband", start=t, lead=0.2, end={
+        "outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 2.4}]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    site.station.join()
+    air.heard(sid, "air:HPN Tower", "air", False, 2, "HPN Tower", system="airband", mhz=118.575, start=start)
+    push(pg)
+    wait(pg, f"() => LivePlayer.seen('{sid}')", timeout=8000)
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    pg.wait_for_timeout(800)
+    assert not fetched, fetched
+    assert not pg.errors, pg.errors
+
+
+def test_a_clip_that_came_before_its_stream_is_not_played_twice(browser, site):  # noqa: F811
+    """A short transmission: its clip (the events lane) reaches the console before its stream (the live lane, after the
+    carrier has lasted 0.5 s): the clip plays, and the stream that shows up then is never played too."""
+    air = Air()
+    pg = tower_console(browser, site, air)
+    t = time.time()
+    start = t - 0.2
+    sid = f"HPNTower-{int(start * 1000)}"
+    air.heard(sid, "air:HPN Tower", "air", False, 0.6, "HPN Tower", system="airband", mhz=118.575, start=start)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{sid}'")
+    live_played = []
+    site.station.key_up(sid, "HPN Tower", 2.5, kind="airband", start=t, lead=0.2, end={
+        "outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 2.9}]})
+    deadline = time.time() + 4
+    while time.time() < deadline:
+        if pg.evaluate("() => LivePlayer.debug.playing") == f"live:{sid}":
+            live_played.append(1)
+        pg.wait_for_timeout(100)
+    site.station.join()
+    assert not live_played
+    assert pg.evaluate("() => LivePlayer.debug.streams") >= 1           # it was seen, and left alone
     assert not pg.errors, pg.errors

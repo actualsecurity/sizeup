@@ -211,8 +211,8 @@ window.ListenCore = (() => {
   function holds(row, L) {
     return sourceOf(row) === L.row.source && +row.start >= L.row.start - 2.5;
   }
-  // What a stream's end means. L: {started, played (s of air from the stream's start), gap, missedStart, failed,
-  // skipped, done}.
+  // What a stream's end means. L: {started, played (s of air from the stream's start), gap, missedStart (the ring's
+  // front was trimmed), firstOff (the first sample this player got, s from the stream's start), failed, skipped, done}.
   // heard: clip ids never to play (heard live); resume: {clip id: s into it} (live stopped there); dequeue: out of the
   // queue (it never started: its clip, if any, is played as any other); stop: playing now and must stop (dropped)
   function handoff(L, end) {
@@ -223,9 +223,16 @@ window.ListenCore = (() => {
     if (o !== "clip") return out;                  // lost: its clip plays when it comes (lostAt)
     if (L.missedStart && !L.skipped) return out;   // its beginning never played here: the clip, whole
     const clips = (end.clips || []).filter((c) => c && c.id);
-    if (L.skipped || (L.done && !L.gap && !L.failed)) { out.heard = clips.map((c) => c.id); return out; }
+    // a clip that began before the first sample this player got was not heard from its start: it plays whole. The
+    // stream's first chunk may begin after its `start` (an AM opening: chunk 0 is where the carrier was taken from), so
+    // this is judged per clip, from its own offset, never from `start` (production, 2026-12-01: every AM stream's clip
+    // played again after it, its chunk 0 0.2 s after `start`)
+    // (0.5 s of slack: an AM clip starts with its squelch's 0.4 s pre-roll, the stream's chunk 0 0.2 s before the open)
+    const begun = (c) => !(+L.firstOff > +c.offset_s + 0.5);
+    if (L.skipped) { out.heard = clips.map((c) => c.id); return out; }
+    if (L.done && !L.gap && !L.failed) { out.heard = clips.filter(begun).map((c) => c.id); return out; }
     const at = +L.played || 0;
-    for (const c of clips) {
+    for (const c of clips.filter(begun)) {
       if (+c.offset_s + +c.dur_s <= at + 0.25) out.heard.push(c.id);
       else if (+c.offset_s < at) out.resume[c.id] = Math.max(0, at - c.offset_s - 0.5);
     }
@@ -271,7 +278,7 @@ window.LivePlayer = (() => {
     // live streams (#986): sid -> L {sid, row, started, played, gap, failed, skipped, done, finished, end, settled, at};
     // waits: radio log rows waiting for a stream's end; resumeAt: {clip id: s} (live stopped there); losts: streams lost
     // after they played some; firstAudible: {sid: ms}, the first sample out (the measurements)
-    live: new Map(), waits: [], resumeAt: {}, losts: [], firstAudible: {}, hubLive: false,
+    live: new Map(), waits: [], resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
     wantSig: "", wantAt: 0, wantSent: false,
   };
   // ---- live audio from the key-up (#986): WebAudio, a small adaptive jitter buffer ---------------------------------
@@ -372,10 +379,11 @@ window.LivePlayer = (() => {
         if (!S.start) S.start = +m.t0 || 0;
         const off = (+m.t0 || 0) - S.start;
         if (!S.chunks.length) {
-          // the ring's front was trimmed (or the stream began after the key-up): from the start, the beginning was never
-          // heard (its clip plays whole); from a resume, what lies between is a gap
-          if (!(at > 0) && (m.seq > 0 || off > 0.05)) S.missedStart = true;
+          // the ring's front was trimmed: from the start, the beginning was never heard (its clip plays whole); from a
+          // resume, what lies between is a gap. Where the first sample sits against the clips is the handoff's (firstOff)
+          if (!(at > 0) && m.seq > 0) S.missedStart = true;
           else if (at > 0 && off > at + 0.3) S.gap = true;
+          if (!(at > 0)) S.firstOff = off;
         }
         S.chunks.push({ seq: m.seq, t0: +m.t0, pcm, dur: pcm.length / 8000, off });
         S.arrived = Date.now();
@@ -622,6 +630,7 @@ window.LivePlayer = (() => {
           L.played = Math.max(L.played || 0, info.played || 0);
           L.gap = L.gap || !!s.state.gap;
           L.missedStart = L.missedStart || !!s.state.missedStart;
+          if (s.state.firstOff !== undefined && L.firstOff === undefined) L.firstOff = s.state.firstOff;
           if (info.failed && !s.state.started) L.failed = true;
           else if (info.outcome === "lost") L.gap = true;    // cut short here (its ring gone): never "heard whole"
           else L.done = true;
@@ -634,6 +643,8 @@ window.LivePlayer = (() => {
       play(el);
       return;
     }
+    st.played.push({ row: it.row, at: now() });   // (a stream that comes after its clip never plays it again)
+    if (st.played.length > 50) st.played.shift();
     el.setSrc(url(it.row));
     if (at > 0) el.el.addEventListener("loadedmetadata", () => { try { el.el.currentTime = at; } catch (_) { /* from the start */ } }, { once: true });
     it.at = 0;
@@ -783,6 +794,25 @@ window.LivePlayer = (() => {
     if (act === "interrupt" || act === "duck") priorityOver();
     pump();
   }
+  // A new stream whose clip is already here: one playing (or played in the last minute) means the stream is not played
+  // (the clip is what was heard); one waiting in the queue moves to the stream's waits (its end decides it)
+  function clipFirst(L, t0) {
+    // (this transmission's own clip: its source, starting within a second before the stream to 2 s after, as an MDC
+    // burst trimmed off an FM clip's front moves it; an earlier exchange on the channel is not it)
+    const same = (row) => C.sourceOf(row) === L.row.source && +row.start >= L.row.start - 1 && +row.start <= L.row.start + 2;
+    const mine = (it) => it && !it.live && it.row && same(it.row);
+    if (mine(st.cur) || mine(st.over) || st.played.some((p) => t0 - p.at < 60 && same(p.row))) return true;
+    const moved = [...st.q.pq, ...st.q.nq, st.q.paused].filter(mine);
+    if (!moved.length) return false;
+    st.q.pq = st.q.pq.filter((it) => !moved.includes(it));
+    st.q.nq = st.q.nq.filter((it) => !moved.includes(it));
+    if (moved.includes(st.q.paused)) st.q.paused = null;
+    for (const it of moved) {
+      st.q.seen.delete(it.id);                     // (offered again at the stream's end)
+      st.waits.push({ row: it.row, L, at: t0 });
+    }
+    return false;
+  }
   // the live stream a radio log row waits for (it may be its clip): one this tab plays or queued, not settled yet
   function holder(t) {
     for (const L of st.live.values()) if (!L.settled && !L.off && C.holds(t, L)) return L;
@@ -812,6 +842,9 @@ window.LivePlayer = (() => {
         st.live.set(s.sid, L);
         const lvl = levelOf(L.row);
         if (lvl === "off") { L.off = true; continue; }
+        // its clip came first (a short transmission: the events lane goes before the live lane): playing or played,
+        // the stream is not played too; waiting in the queue, the clip waits for the stream's end instead
+        if (clipFirst(L, t0)) { L.off = true; continue; }
         const r = C.add(st.q, { id: L.row.id, start: L.row.start, lvl, row: L.row, live: L }, t0, st.p);
         if (r === "none") { L.off = true; continue; }
         if (r === "interrupt" || r === "duck" || (r === "play" && act === "none")) act = r;

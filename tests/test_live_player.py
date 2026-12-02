@@ -330,3 +330,19 @@ def test_a_stream_whose_start_was_never_heard_or_was_cut_short_never_marks_its_c
     assert got[0] == nothing
     assert got[1] == {**nothing, "heard": ["FG1-1000000"]}
     assert got[2] == {**nothing, "resume": {"FG1-1000000": 2.0}}
+
+
+def test_a_clip_is_heard_live_by_its_own_offset_not_the_streams_start():
+    """Production, 2026-12-01: an AM stream's chunk 0 begins 0.2 s after its `start` (the squelch keeps 0.4 s before the
+    open, the lane 0.2 s); its clip (offset 0) was heard whole. A clip that began well before the first sample this
+    player got (a stream joined mid-transmission) was not: it plays whole."""
+    one = [{"id": "HPNTower-1000000", "offset_s": 0.0, "dur_s": 2.4}]
+    two = [{"id": "A-1", "offset_s": 0.0, "dur_s": 3.0}, {"id": "A-2", "offset_s": 4.0, "dur_s": 2.0}]
+    got = run(f"""const one = {{ outcome: "clip", clips: {json.dumps(one)} }}, two = {{ outcome: "clip", clips: {json.dumps(two)} }};
+        out([C.handoff({{ started: true, done: true, played: 2.4, firstOff: 0.2 }}, one),
+             C.handoff({{ started: true, done: true, played: 6.0, firstOff: 2.0 }}, two),
+             C.handoff({{ started: true, done: true, gap: true, played: 5.0, firstOff: 2.0 }}, two)]);""")
+    nothing = {"heard": [], "resume": {}, "stop": False, "dequeue": False}
+    assert got[0] == {**nothing, "heard": ["HPNTower-1000000"]}
+    assert got[1] == {**nothing, "heard": ["A-2"]}
+    assert got[2] == {**nothing, "resume": {"A-2": 0.5}}
