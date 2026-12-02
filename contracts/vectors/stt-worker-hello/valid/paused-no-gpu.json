@@ -11,5 +11,6 @@
     "bad": []
   },
   "caps": ["challenger", "challenger_same_model"],
+  "config": {"applied_rev": "", "state": "none"},
   "worker": "gpu-1"
 }

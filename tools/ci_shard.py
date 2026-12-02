@@ -3,7 +3,7 @@
 
     python tools/ci_shard.py INDEX TOTAL        the test files of shard INDEX (1..TOTAL), one per line
     python tools/ci_shard.py --files            every test file pytest collects here, one per line
-    python tools/ci_shard.py --refresh REPORT   rewrite tools/ci_shard_durations.json from pytest's own report
+    python tools/ci_shard.py --refresh REPORT...   rewrite tools/ci_shard_durations.json from pytest's own reports
 
 The split is by whole file, so everything the suite relies on stays as it is under `--dist loadfile` (a file's module
 fixtures and its tests run on one worker). Files are dealt out longest first, each to the shard with the least work so
@@ -17,7 +17,11 @@ config (testpaths, python_files, norecursedirs, conftest ignores, subdirectories
 collector so no test module is imported (about a second). No test is ever left out: tests/test_ci_shard.py checks
 that the shards together hold every file a real `pytest --collect-only` collects, each exactly once.
 
-To refresh the durations after the suite has changed a lot (the whole suite, as CI runs it):
+To refresh the durations after the suite has changed a lot, best from CI's own times (the shards are balanced for
+CI's runner, whose times are about twice a Mac's, #984): every shard keeps a junit report (each test's setup, call and
+teardown, and its file) in the run's artifacts:
+    gh run download RUN_ID -D /tmp/ci-run && python tools/ci_shard.py --refresh /tmp/ci-run/*/junit.xml
+Or from a local run of the whole suite, as CI runs it:
     python -m pytest -q -p no:cacheprovider -n auto --dist loadfile --durations=0 --durations-min=0 > /tmp/durations.txt
     python tools/ci_shard.py --refresh /tmp/durations.txt
 `--durations-min=0` (or -vv) matters: by default pytest hides every phase under 0.005 s, so a file of fast tests
@@ -132,24 +136,45 @@ def stale(files: list[str], durations: dict[str, float]) -> str | None:
     return None
 
 
-def refresh(report: Path, out: Path = DURATIONS, files: list[str] | None = None) -> dict[str, float]:
-    """Sum pytest's `--durations` lines (setup, call and teardown) per test file, for every collected file.
-
-    `files` are the collected test files (collect_files() when None). Each one is written: a file the report gives
-    no time (its phases all hidden as too fast, or no test ran) gets FLOOR_S, so the next new file is the only one
-    missing. A reported file that is not collected any more is dropped. A report that covers too few of the files
-    (a partial run, or the hidden fast phases of a run without --durations-min=0) is refused."""
+def _report_times(report: Path) -> dict[str, float]:
+    """Seconds per test file in one report: a junit XML (`--junitxml` with `-o junit_family=xunit1`, which names each
+    test's file; its time is setup, call and teardown) or pytest's `--durations` lines."""
     per: dict[str, float] = {}
-    for m in re.finditer(r"^\s*([0-9.]+)s (?:setup|call|teardown)\s+([^:\s]+\.py)::", report.read_text(), re.M):
+    text = report.read_text()
+    if text.lstrip().startswith("<"):
+        import xml.etree.ElementTree as ET
+        for tc in ET.fromstring(text).iter("testcase"):
+            f = tc.get("file")
+            if f and f.endswith(".py"):
+                per[f] = per.get(f, 0.0) + float(tc.get("time") or 0.0)
+        return per
+    for m in re.finditer(r"^\s*([0-9.]+)s (?:setup|call|teardown)\s+([^:\s]+\.py)::", text, re.M):
         per[m.group(2)] = per.get(m.group(2), 0.0) + float(m.group(1))
+    return per
+
+
+def refresh(report: Path | list[Path], out: Path = DURATIONS, files: list[str] | None = None) -> dict[str, float]:
+    """Sum each test file's time over the reports (pytest's `--durations` lines, or CI's junit XML, one per shard),
+    for every collected file.
+
+    `files` are the collected test files (collect_files() when None). Each one is written: a file the reports give
+    no time (its phases all hidden as too fast, or no test ran) gets FLOOR_S, so the next new file is the only one
+    missing. A reported file that is not collected any more is dropped. Reports that cover too few of the files
+    (a partial run, one shard's alone, or the hidden fast phases of a run without --durations-min=0) are refused."""
+    reports = [report] if isinstance(report, Path) else list(report)
+    per: dict[str, float] = {}
+    for r in reports:
+        for f, t in _report_times(r).items():
+            per[f] = per.get(f, 0.0) + t
     if not per:
-        raise SystemExit("no pytest --durations lines found in " + str(report))
+        raise SystemExit("no pytest --durations lines or junit test cases found in " + ", ".join(map(str, reports)))
     if files is None:
         files = collect_files()
     reported = sum(1 for f in files if f in per)
     if reported <= STALE_SHARE * len(files):
-        raise SystemExit(f"{report} has durations for only {reported} of the {len(files)} collected test files: run "
-                         "the whole suite with --durations=0 --durations-min=0 (tools/ci_shard.py's docstring)")
+        raise SystemExit(f"{', '.join(map(str, reports))} has durations for only {reported} of the {len(files)} "
+                         "collected test files: give every shard's report, or run the whole suite with --durations=0 "
+                         "--durations-min=0 (tools/ci_shard.py's docstring)")
     data = {f: max(round(per.get(f, 0.0), 2), FLOOR_S) for f in sorted(files)}
     out.write_text(json.dumps(data, indent=1) + "\n")
     return data
@@ -159,8 +184,9 @@ def main(argv: list[str]) -> int:
     if argv == ["--files"]:
         print("\n".join(collect_files(Path.cwd())))
         return 0
-    if len(argv) == 2 and argv[0] == "--refresh":
-        print(f"{len(refresh(Path(argv[1])))} files written to {DURATIONS.relative_to(ROOT)}", file=sys.stderr)
+    if len(argv) >= 2 and argv[0] == "--refresh":
+        print(f"{len(refresh([Path(a) for a in argv[1:]]))} files written to {DURATIONS.relative_to(ROOT)}",
+              file=sys.stderr)
         return 0
     if len(argv) != 2 or not all(a.isdigit() for a in argv):
         print(__doc__, file=sys.stderr)

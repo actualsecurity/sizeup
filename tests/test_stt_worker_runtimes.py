@@ -502,7 +502,7 @@ def test_a_worker_from_before_says_none_and_bad_values_are_dropped(tmp_path):
 
 def test_health_shows_the_builds_with_the_state_in_the_hover():
     js = (Path(W.__file__).parents[2] / "sizeup" / "web" / "static" / "health.js").read_text()
-    assert '"Version", "Runtimes", "Load"' in js
+    assert '"Version", "Runtimes", "Config", "Load"' in js         # (#968: its Config column after it)
     assert "${k} ${r[k].build" in js and "${k}: ${st(k)" in js
 
 

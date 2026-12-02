@@ -1130,3 +1130,13 @@ def test_the_map_only_settings_are_validated_and_an_empty_list_is_off(live):
     assert pack.map_only == ("rye", "rye brook") and pack.map_only_near_m == 250.0
     assert post({"map_only_towns": []})[0] == 200
     assert cad.intel.pack("police").map_only == ()           # an empty list is off (not the file's own)
+
+
+def test_pd_aided_is_map_only_never_pushed():
+    """The admin (2026-12-01): a PD "aided" call (a sick or unresponsive person) is noise for the FD's pre-alerts. It
+    stays on the console and the Intel page (mode map) and is never pushed; Settings' intel_packs.police can still
+    raise it."""
+    from sizeup.intel import rules as rules_mod
+    pol = next(p for p in rules_mod.load_packs() if p.name == "police")
+    assert pol.category("aided")["mode"] == "map"
+    assert all(c["mode"] == "push" for k, c in pol.categories.items() if k != "aided")
