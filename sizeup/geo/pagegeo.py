@@ -89,7 +89,7 @@ LOCAL_FILL = {"the", "of", "a", "an", "at"}
 SHORT_STRIP = {"the", "wholesale", "club", "theater", "theatre", "theaters", "theatres", "cinema", "cinemas", "restaurant",
                "inc", "incorporated", "llc", "corp", "corporation", "co", "company", "ltd", "store", "stores"}
 SHORT_SITE_M = 150            # entries sharing a short name this close are one site; farther: it names nothing
-SHORT_CUES = (("at",), ("in", "front", "of"), ("outside",), ("behind",), ("near",), ("by",), ("across", "from"),
+SHORT_CUES = (("at",), ("in", "front", "of"), ("outside",), ("behind",), ("near",), ("across", "from"),
               ("next", "to"), ("inside",), ("out", "front", "of"), ("closer", "to"))
 SHORT_CUES_THE = (("to",), ("in",), ("at",))       # these only with "the"/"a" after them ("to the", "in the")
 SHORT_MIN = 4                 # a short name's letters, at least

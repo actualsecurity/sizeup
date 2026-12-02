@@ -111,3 +111,9 @@ def test_a_trial_build_leaves_the_stats(gaz):
     assert loc.short_stats == (1, 0)
     loc.local_said("at quillton", rows=[row("ZORBEL CLUB"), row("ZORBEL INC", lat=LAT + 0.02)])
     assert loc.short_stats == (1, 0)
+
+
+def test_by_is_no_cue_followed_by_a_name_never_places():
+    """"followed by <name> units" is no location: "by" is not a cue for a one-word short name (review of #1012)."""
+    from sizeup.geo import pagegeo
+    assert ("by",) not in pagegeo.SHORT_CUES
