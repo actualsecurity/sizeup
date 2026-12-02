@@ -1019,9 +1019,11 @@ class Relay:
                     end, closed = st.end, st.closed
             if lines:
                 yield b"".join(lines)
-            if closed and end is None and not said_closed:
+            if closed and not said_closed and (end is None or end.get("outcome") == "lost"):
                 # every chunk went above: the audio is complete. The answer ends here (its listener slot is let go at
-                # once, not after up to CLOSED_HOLD_S); the player learns the end from the push
+                # once, not after up to CLOSED_HOLD_S); the player learns the end from the push. Closed, then lost (its
+                # end never came: the hold ran out, a lost uplink): still complete, never a gap for a GET that starts
+                # after the end (a queued player: it would replay the clip's last 0.5 s)
                 yield b'{"closed":true}\n'
                 return
             if end is not None:             # (no chunk is taken after the end: all of them went above)

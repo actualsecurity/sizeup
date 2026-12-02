@@ -219,6 +219,10 @@ window.ListenCore = (() => {
   // front was trimmed), firstOff (the first sample this player got, s from the stream's start), failed, skipped, done}.
   // heard: clip ids never to play (heard live); resume: {clip id: s into it} (live stopped there); dequeue: out of the
   // queue (it never started: its clip, if any, is played as any other); stop: playing now and must stop (dropped)
+  const slackOf = (L) => (L.row && L.row.kind === "airband" ? 0.8 : 0.3);
+  // its beginning never played here: the ring's front trimmed, or joined mid-transmission (its first sample later than
+  // its kind's slack after `start`): its clip plays whole
+  const joinedLate = (L) => !!(L && (L.missedStart || +L.firstOff > slackOf(L)));
   function handoff(L, end) {
     const out = { heard: [], resume: {}, stop: false, dequeue: false };
     const o = end && end.outcome;
@@ -237,7 +241,7 @@ window.ListenCore = (() => {
     // joined mid-carrier (#1026)
     // FM and paging: chunk 0 sits 0.2 s before the open, P25 at its start (no pre-roll): 0.3 s, so a real mid-carrier
     // join (speech lost, no clip) is never taken as heard
-    const slack = L.row && L.row.kind === "airband" ? 0.8 : 0.3;
+    const slack = slackOf(L);
     const begun = (c) => !(+L.firstOff > +c.offset_s + slack);
     if (L.skipped) { out.heard = clips.map((c) => c.id); return out; }
     if (L.done && !L.gap && !L.failed) { out.heard = clips.filter(begun).map((c) => c.id); return out; }
@@ -268,7 +272,7 @@ window.ListenCore = (() => {
   // A stream heard whole here whose audio was complete before its end (closed): only such a one, ending lost, still
   // counts as heard (lostHeard). A stream not closed that ends lost was cut short: its clip plays
   function heardWhole(L) {
-    return !!(L && L.closed && L.done && !L.gap && !L.failed && !L.missedStart);
+    return !!(L && L.closed && L.done && !L.gap && !L.failed && !joinedLate(L));
   }
   function lostHeard(row, losts, sids = []) {
     return (losts || []).some((l) => {
@@ -281,7 +285,7 @@ window.ListenCore = (() => {
     });
   }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
-           make, add, next, rejudge, waiting, liveRow, wanted, holds, handoff, lostAt, lostHeard, heardWhole };
+           make, add, next, rejudge, waiting, liveRow, wanted, holds, handoff, lostAt, lostHeard, heardWhole, joinedLate };
 })();
 
 window.LivePlayer = (() => {
@@ -937,7 +941,8 @@ window.LivePlayer = (() => {
     for (const id of h.heard) st.q.seen.add(id);
     Object.assign(st.resumeAt, h.resume);
     if (L.end.outcome === "lost" && L.started && L.played > 0) {
-      st.losts.push({ sid: L.sid, source: L.row.source, start: L.row.start, played: L.played,
+      // (its beginning never played here: the clip whole, lostAt 0)
+      st.losts.push({ sid: L.sid, source: L.row.source, start: L.row.start, played: C.joinedLate(L) ? 0 : L.played,
                       whole: C.heardWhole(L) });
       if (st.losts.length > 20) st.losts.shift();
     }

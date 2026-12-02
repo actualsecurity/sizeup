@@ -454,3 +454,35 @@ def test_held_full_an_ended_stream_makes_room_before_a_closed_one(monkeypatch):
     p25(r, "c309-t0", 309, t + 2)
     assert p25(r, "c310-t0", 310, t + 3)["took"] == 1
     assert set(r.streams) == {"c307-t0", "c309-t0", "c310-t0"} and r.streams["c307-t0"].end is None
+
+
+@pytest.mark.parametrize("how", ["station", "hold"])
+def test_a_get_after_a_closed_stream_ended_lost_hears_it_whole_then_closed(how):
+    """#1045 review R1: closed, then lost (the station's lost end, or the hub's hold ran out); a GET that starts only then
+    (a queued player) gets every chunk and {"closed": true}, never {"end": lost} (a gap: its clip's last 0.5 s again)."""
+    clock = Clock()
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:307"], True)
+    closed(r, "c307-t0", 307, clock.t, n=3)
+    if how == "station":
+        r.ingest({"v": 1, "station": "", "streams": [{"sid": "c307-t0", "kind": "p25", "key": "p25:westchester:307",
+                  "talkgroup": 307, "start": clock.t, "chunks": [], "end": {"outcome": "lost", "clips": []}}]})
+    else:
+        clock.t += liveaudio.CLOSED_HOLD_S + 1
+        r.want.heartbeat("tab-a", "who:a@x", ["tg:307"], True)
+        r.sweep()
+    assert r.streams["c307-t0"].end == {"outcome": "lost", "clips": []}
+    msgs = [json.loads(x) for x in b"".join(r.listen("c307-t0", 0, wait=True, max_s=2)).splitlines() if x.strip()]
+    assert [m["seq"] for m in msgs if "seq" in m] == [0, 1, 2]
+    assert msgs[-1] == {"closed": True} and not any("end" in m for m in msgs), msgs
+
+
+def test_a_stream_that_was_never_closed_still_ends_lost():
+    clock = Clock()
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:308"], True)
+    p25(r, "c308-t0", 308, clock.t)
+    r.ingest({"v": 1, "station": "", "streams": [{"sid": "c308-t0", "kind": "p25", "key": "p25:westchester:308",
+              "talkgroup": 308, "start": clock.t, "chunks": [], "end": {"outcome": "lost", "clips": []}}]})
+    msgs = [json.loads(x) for x in b"".join(r.listen("c308-t0", 0, wait=True, max_s=2)).splitlines() if x.strip()]
+    assert msgs[-1] == {"end": {"outcome": "lost", "clips": []}}
