@@ -11,7 +11,8 @@ crash-looped for ~35 min until someone opened a browser). Run by the supervisor 
                  once, then only the new changes. SIZEUP_REPLICA_LEADER_FIRST_MIN (3) after it serves, then every
                  SIZEUP_REPLICA_LEADER_CHECK_MIN (360: 6 h, + up to 10 % at random), half a follow interval off its
                  polls, and never while the hub is busy (Pressure: the container's working set over
-                 SIZEUP_REPLICA_MAX_MEM_PCT (75) or its CPU over SIZEUP_REPLICA_MAX_CPU_PCT (60): deferred, said once,
+                 SIZEUP_REPLICA_MAX_MEM_PCT (85), memory.pressure some avg10 over SIZEUP_REPLICA_MAX_PSI (10) or its
+                 CPU over SIZEUP_REPLICA_MAX_CPU_PCT (60): deferred, said once,
                  looked at again every DEFER_S; no verdict for SKIP_ALERT_S (24 h): "not verifiable"; 2026-12-02: a
                  round every 15 min starved the serving app's page cache and disk): each follower stopped,
                  its file checked, the follower started again (it resumes from its -txid). This is what a takeover
@@ -112,7 +113,9 @@ LEADER_RETRY_S = 60.0       # ... a follower not restored yet: looked at again t
 JITTER = 0.1                # a round's interval stretched by up to this fraction at random
 DEFER_S = 300.0             # a round due while the hub is busy: looked at again this soon (+ jitter)
 DEFER_NOTE_S = 3600.0       # ... and while it stays busy, "deferred" written to the record this often (one S3 PUT)
-MAX_MEM_PCT = 75.0          # busy: the container's working set (cgroup) over this share of its limit ...
+MAX_MEM_PCT = 85.0          # busy: the container's working set (cgroup) over this share of its limit (prod runs 67-79 %
+                            # with the known leak: the memory-high alarm's level, below the 92 % watchdog) ...
+MAX_PSI = 10.0              # ... or real memory pressure: cgroup v2 memory.pressure "some avg10" over this (%) ...
 MAX_CPU_PCT = 60.0          # ... or the container's CPU over this share of its vCPUs, over the last CPU_WINDOW_S
 CPU_WINDOW_S = 60.0
 CHECK_CACHE_KIB = 2048      # the check's own SQLite page cache (no mmap): it never grows to compete with the app
@@ -297,6 +300,21 @@ def working_set(root: str = "/sys/fs/cgroup") -> dict | None:
     return {"used": used, "limit": m["limit"], "pct": round(100.0 * used / m["limit"], 1)}
 
 
+def memory_psi(root: str = "/sys/fs/cgroup") -> float | None:
+    """cgroup v2 memory.pressure "some avg10": the share (%) of the last 10 s some task waited on memory (reclaim,
+    refaults: the page cache squeezed). None without the file (cgroup v1, no PSI, a Mac): that gate is skipped."""
+    try:
+        for line in Path(root, "memory.pressure").read_text().splitlines():
+            if line.startswith("some "):
+                for part in line.split()[1:]:
+                    k, _, v = part.partition("=")
+                    if k == "avg10":
+                        return float(v)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def cgroup_cpu_s(root: str = "/sys/fs/cgroup") -> float | None:
     """CPU seconds the container has used (cgroup v2 cpu.stat usage_usec, v1 cpuacct.usage); None without a cgroup."""
     try:
@@ -314,15 +332,16 @@ def cgroup_cpu_s(root: str = "/sys/fs/cgroup") -> float | None:
 
 
 class Pressure:
-    """Is the hub busy? Its container's memory (working_set()) or CPU (cgroup_cpu_s() over the last window, of the
-    task's vCPUs: sizeup/perf.py task_vcpu()) over a threshold. sample() each poll; busy(): "" or why. The default
+    """Is the hub busy? Its container's memory (working_set()), memory pressure (memory_psi()) or CPU (cgroup_cpu_s()
+    over the last window, of the task's vCPUs: sizeup/perf.py task_vcpu()) over a threshold. sample() each poll; busy(): "" or why. The default
     (no thresholds) is never busy: the supervisor's (from_env) reads the cgroup."""
 
     def __init__(self, max_mem_pct: float | None = None, max_cpu_pct: float | None = None,
                  memory: Callable[[], dict | None] = working_set, cpu_s: Callable[[], float | None] = cgroup_cpu_s,
                  vcpu: Callable[[], float | None] | float | None = None, mono: Callable[[], float] = time.monotonic,
-                 window_s: float = CPU_WINDOW_S):
-        self.max_mem, self.max_cpu = max_mem_pct, max_cpu_pct
+                 window_s: float = CPU_WINDOW_S, max_psi: float | None = None,
+                 psi: Callable[[], float | None] = memory_psi):
+        self.max_mem, self.max_cpu, self.max_psi, self.psi = max_mem_pct, max_cpu_pct, max_psi, psi
         self.memory, self.cpu_s, self.mono, self.window_s = memory, cpu_s, mono, window_s
         self._vcpu = vcpu
         self.samples: list[tuple[float, float]] = []
@@ -368,6 +387,13 @@ class Pressure:
         m = self.mem_pct()
         if m is not None and m >= float(self.max_mem):
             return f"memory {m:.0f}% (over {self.max_mem:g}%)"
+        if self.max_psi is not None:
+            try:
+                ps = self.psi()
+            except Exception:  # noqa: BLE001
+                ps = None
+            if ps is not None and ps > float(self.max_psi):
+                return f"memory pressure {ps:g}% (some avg10, over {self.max_psi:g}%)"
         c = self.cpu_pct() if cpu else None
         if c is not None and c >= float(self.max_cpu):
             return f"CPU {c:.0f}% of {self.vcpu():g} vCPU (over {self.max_cpu:g}%)"
@@ -1508,7 +1534,7 @@ def from_env(holder: str, run_dir: Path, state_dir: Path, ls_config: str, config
 
     from sizeup.perf import task_vcpu
     pressure = Pressure(pct("SIZEUP_REPLICA_MAX_MEM_PCT", MAX_MEM_PCT), pct("SIZEUP_REPLICA_MAX_CPU_PCT", MAX_CPU_PCT),
-                        vcpu=lambda: task_vcpu(env))
+                        vcpu=lambda: task_vcpu(env), max_psi=pct("SIZEUP_REPLICA_MAX_PSI", MAX_PSI))
     w = ReplicaWatch(store, pusher, holder, run_dir, state_dir / ".replica-check", ls_config,
                      build=env.get("SIZEUP_BUILD", "").strip(),
                      interval_s=_minutes(env, "SIZEUP_REPLICA_CHECK_MIN", INTERVAL_S),
@@ -1519,7 +1545,8 @@ def from_env(holder: str, run_dir: Path, state_dir: Path, ls_config: str, config
     log(f"replica-watch: standby every {w.interval_s / 60:g} min, leader every {w.leader_interval_s / 60:g} min "
         f"(+ up to {w.jitter * 100:g}%; first {w.leader_first_s / 60:g} min after it serves; followers every "
         f"{w.follow_s:g} s; 0: off), integrity_check every {w.full_s / 3600:g} h; never while the hub is busy "
-        f"(memory over {pressure.max_mem or 'off'}%, CPU over {pressure.max_cpu or 'off'}%); pushes "
+        f"(memory over {pressure.max_mem or 'off'}%, memory pressure over {pressure.max_psi or 'off'}%, CPU over "
+        f"{pressure.max_cpu or 'off'}%); pushes "
         f"{'to the status topic' if pusher.on else 'off (no status topic)'}, one per kind per {pusher.every_s / 60:g} min")
     return w
 

@@ -1174,11 +1174,13 @@ def test_the_leader_checks_no_sooner_than_its_interval_and_the_defaults_are_hour
         w.thread.join(5)
     d = rw.from_env("A", tmp_path / "r", tmp_path / "s", "", env={})
     assert d.leader_interval_s == 6 * 3600.0 and d.leader_first_s == rw.LEADER_FIRST_S and d.jitter > 0
-    assert d.pressure.max_mem == 75.0 and d.pressure.max_cpu == 60.0
+    assert d.pressure.max_mem == 85.0 and d.pressure.max_cpu == 60.0 and d.pressure.max_psi == 10.0
     e = rw.from_env("A", tmp_path / "r", tmp_path / "s", "", env={"SIZEUP_REPLICA_LEADER_CHECK_MIN": "30",
                                                                   "SIZEUP_REPLICA_LEADER_FIRST_MIN": "10",
-                                                                  "SIZEUP_REPLICA_MAX_MEM_PCT": "0"})
+                                                                  "SIZEUP_REPLICA_MAX_MEM_PCT": "0",
+                                                                  "SIZEUP_REPLICA_MAX_PSI": "0"})
     assert e.leader_interval_s == 1800.0 and e.leader_first_s == 600.0 and e.pressure.max_mem is None
+    assert e.pressure.max_psi is None
 
 
 def _cgroup(root: Path, current: int, limit: int, inactive: int = 0) -> Path:
@@ -1190,12 +1192,13 @@ def _cgroup(root: Path, current: int, limit: int, inactive: int = 0) -> Path:
 
 
 def test_no_check_while_the_container_memory_is_high_said_once_then_unverifiable_after_a_day(tmp_path, ntfy):
-    cg = _cgroup(tmp_path / "cg", current=1_700_000_000, limit=2_000_000_000, inactive=50_000_000)
-    assert rw.working_set(str(cg))["pct"] == 82.5                    # the page cache nobody uses doesn't count
+    cg = _cgroup(tmp_path / "cg", current=1_800_000_000, limit=2_000_000_000, inactive=50_000_000)
+    assert rw.working_set(str(cg))["pct"] == 87.5                    # the page cache nobody uses doesn't count
     assert rw.working_set(str(_cgroup(tmp_path / "cg2", 1_700_000_000, 2_000_000_000, 600_000_000)))["pct"] == 55.0
     assert rw.working_set(str(tmp_path / "none")) is None              # no cgroup (a Mac): never busy
     s3, clock, logs = FakeS3(), Clock(), []
-    pressure = rw.Pressure(75.0, 60.0, memory=lambda: rw.working_set(str(cg)), cpu_s=lambda: None)
+    pressure = rw.Pressure(rw.MAX_MEM_PCT, 60.0, memory=lambda: rw.working_set(str(cg)), cpu_s=lambda: None)
+    assert rw.Pressure(rw.MAX_MEM_PCT, memory=lambda: {"pct": 79.0}).busy() == ""   # prod's normal (the leak): quiet
     w, sup = leader(tmp_path, s3, ntfy, _files(tmp_path), clock, logs, pressure=pressure)
     w.record({db: {"at": clock.t, "ok": True, "result": "ok", "mode": "quick_check", "by": "leader", "task": "A",
                    "txid": None, "secs": 1.0} for db in rw.DBS})       # verified now
@@ -1206,7 +1209,7 @@ def test_no_check_while_the_container_memory_is_high_said_once_then_unverifiable
         assert w.leader_due(sup) >= rw.DEFER_S
     assert ran == [] and len([m for m in logs if "deferred" in m]) == 1     # never checked; said once
     c = s3.doc(KEY)["checks"]["cad"]
-    assert c["skipped"] and c["deferred"] and "memory 82%" in c["result"] and not ntfy.got
+    assert c["skipped"] and c["deferred"] and "memory 88%" in c["result"] and not ntfy.got
     clock.t += rw.SKIP_ALERT_S + 1                                      # a day without a verdict: surfaced
     w.leader_due(sup)
     assert [m["title"] for m in ntfy.got] == ["Replica not verifiable: cad.sqlite, hub.sqlite, audio.sqlite"]
@@ -1327,3 +1330,20 @@ def test_a_drain_kills_a_check_in_flight_at_once(world, tmp_path, ntfy, monkeypa
     assert took < 10, took
     until(lambda: not rw._CHILDREN, what="the check reaped")
     assert not (world.s3.doc(KEY) or {}).get("checks")          # a killed check says nothing (no verdict, no fault)
+
+
+def test_real_memory_pressure_defers_and_a_missing_psi_file_is_skipped(tmp_path):
+    cg = tmp_path / "cg"
+    cg.mkdir()
+    assert rw.memory_psi(str(cg)) is None                                 # cgroup v1 / no PSI: gate skipped
+    p = rw.Pressure(rw.MAX_MEM_PCT, None, memory=lambda: {"pct": 60.0}, max_psi=rw.MAX_PSI,
+                    psi=lambda: rw.memory_psi(str(cg)))
+    assert p.busy() == ""
+    (cg / "memory.pressure").write_text("some avg10=3.50 avg60=1.00 avg300=0.20 total=1\n"
+                                        "full avg10=1.00 avg60=0.10 avg300=0.00 total=1\n")
+    assert rw.memory_psi(str(cg)) == 3.5 and p.busy() == ""
+    (cg / "memory.pressure").write_text("some avg10=24.10 avg60=9.00 avg300=2.00 total=9\n"
+                                        "full avg10=12.00 avg60=4.00 avg300=1.00 total=5\n")
+    assert "memory pressure 24.1%" in p.busy()
+    (cg / "memory.pressure").write_text("garbage\n")
+    assert rw.memory_psi(str(cg)) is None and p.busy() == ""
