@@ -131,7 +131,10 @@ REFRESH_S = 60.0            # the leader mirrors the S3 object to the app this o
 CHECK_TIMEOUT_S = 420.0     # one check (a child process): the hard backstop behind the check's own time box
 QUICK_BUDGET_S = 90.0       # a quick_check's own time box (progress handler): over it, "skipped: too slow", follower resumed
 FIRST_BUDGET_S = 240.0      # ... in the first round after the leader serves: the deploy waits 10 min for that verdict, and
-                            # a new task is busy (2026-12-02: audio "too slow" at 90 s on a saturated task, deploy red)
+                            # a new task is busy (2026-12-02: audio "too slow" at 90 s on a saturated task, deploy red) ...
+FIRST_DEADLINE_S = 540.0    # ... but that round's files share what is left until this long after it serves (each its
+FIRST_MIN_S = 30.0          # share, at least FIRST_MIN_S): the deploy check (600 s) sees every file's result or skip
+CHECK_ORDER = ("hub", "cad", "audio")   # the leader's round: the cheapest first (audio was the slow one)
 FULL_RETRY_S = 3600.0        # a skipped integrity_check is tried again this long after (quick_checks in between)
 SKIP_ALERT_S = 24 * 3600.0  # a file with no verdict (ok or bad) this long, its checks skipped (too slow) or deferred
                             # (the hub busy) since: pushed as "not verifiable"
@@ -759,6 +762,7 @@ class ReplicaWatch:
         self.urgent = True                                # the first round since it serves (and its not-restored-yet
                                                           # retries): only HARD_MEM_PCT holds it back (gate())
         self.serving_wall: float | None = None            # wall: this task serves since (the no-verdict alarm's base)
+        self.left = len(DBS)                              # leader_round: files left to check, this one included
         self.flock = threading.Lock()                     # self.followers: the loop's, and halt()'s (a drain's thread)
 
     # -- the loop ------------------------------------------------------------------------------------------------
@@ -891,11 +895,18 @@ class ReplicaWatch:
         last = self.last_full.setdefault(db, now)          # never the first round: a quick one first
         return now - last >= self.full_s
 
+    def first_budget(self, left: int) -> float:
+        """A quick_check's time box in the leader's first round after it serves: its share of what is left until
+        FIRST_DEADLINE_S after it serves (left: this file and those after it), between FIRST_MIN_S and FIRST_BUDGET_S.
+        So every file has a result (or a skip) by about FIRST_DEADLINE_S: inside the deploy check's 600 s."""
+        rest = (self.serving_at if self.serving_at is not None else self.mono()) + FIRST_DEADLINE_S - self.mono()
+        return max(FIRST_MIN_S, min(FIRST_BUDGET_S, rest / max(1, left)))
+
     def _run_check(self, path: Path, full: bool, cancel: Callable[[], bool]) -> dict:
-        """The default check: run_check(), with FIRST_BUDGET_S for a quick_check in the leader's first round after it
+        """The default check: run_check(), with first_budget() for a quick_check in the leader's first round after it
         serves (the deploy's verdict), else the check's own QUICK_BUDGET_S / FULL_BUDGET_S."""
         first = self.urgent and not full and self.serving_at is not None
-        return run_check(path, full, cancel, budget=FIRST_BUDGET_S if first else None)
+        return run_check(path, full, cancel, budget=self.first_budget(self.left) if first else None)
 
     def _checked(self, path: Path, full: bool, cancel: Callable[[], bool]) -> dict:
         try:
@@ -1187,24 +1198,31 @@ class ReplicaWatch:
             self.record({db: r})
 
     def leader_round(self, sup) -> bool:
-        """Each follower stopped, its file checked, the follower started again (it resumes from its -txid). True: a
-        file not restored yet (look again in a minute)."""
+        """Each follower stopped, its file checked, the follower started again (it resumes from its -txid), in
+        CHECK_ORDER. True: a file not restored yet (look again in a minute). In the first round after it serves each
+        file's result is recorded the moment it is known (the deploy check reads them as they land), else all at the
+        end of the round."""
         gone = lambda: self.stop.is_set() or self.halted.is_set() or sup.role != "active"     # noqa: E731
         out: dict[str, dict] = {}
         pending = False
         since = self.mono() - (self.serving_at or self.mono())
         self.cut = False
         checked = False
-        for db in DBS:
+        todo = [db for db in CHECK_ORDER if db not in self.round_done]   # (a retry of this round: only what is left)
+
+        def done(db: str) -> None:
+            self.round_done.add(db)
+            if self.urgent and db in out:                     # said at once: the deploy waits for it
+                self.record({db: out.pop(db)})
+        for i, db in enumerate(todo):
             if gone():
                 return False
-            if db in self.round_done:                         # (a retry of this round: only what is left)
-                continue
+            self.left = len(todo) - i
             st = self.fstate.get(db) or {}
             p, path = self.followers.get(db), self._out(db)
             if st.get("missing") and not path.exists():
                 out[db] = self._result(db, {"ok": None, "result": "no backup in S3"}, False, "leader", None, 0.0, "")
-                self.round_done.add(db)
+                done(db)
                 continue
             if self.applied(db) is None or not path.exists():
                 if since < RESTORE_S:
@@ -1212,7 +1230,7 @@ class ReplicaWatch:
                     continue
                 out[db] = self._result(db, {"ok": None, "result": f"not restored after {RESTORE_S / 60:g} min"}, False,
                                        "leader", None, 0.0, "")
-                self.round_done.add(db)
+                done(db)
                 continue
             why = self.gate(checked)                          # (applied again between files)
             if why:
@@ -1265,7 +1283,7 @@ class ReplicaWatch:
                 return False
             out[db] = self._result(db, res, full, "leader", pos, self.mono() - t0, how)
             self.checked.add(db)
-            self.round_done.add(db)
+            done(db)
             checked = True
         if out:
             self.record(out)
