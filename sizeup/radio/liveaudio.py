@@ -169,16 +169,17 @@ class Voice:
     envelope is taken over its own carrier first, as radio/am.py agc.
 
     The gain: from the stream's first sample `gain`, the one its channel's clips were given (GainBook; a kind's default
-    with no history). It never moves fast: once the stream has had DRIFT_AFTER_S of speech it drifts at most
-    DRIFT_DB_S toward what the clip would set for the speech heard so far (radio_voice's measure: the RMS of the 20 ms
-    blocks 8 dB over the floor, plus the channel's `offset_db`, see clip_offset_db), never more than DRIFT_DB from the
-    seed. Blocks with one dominant frequency (a page's tones, a steady whine) are not speech: they never move it. The
-    gain moves per 20 ms block of the output, from what came before it, so it is the same however the stream is cut
-    into chunks (FM; AM's carrier is followed per chunk). The pre-roll (`lead`, the hiss before the key-up, which the
-    clip does not have) plays no louder than PRE_MAX. Peaks over the knee are soft-clipped as the clip's are (a key-up click, a too-loud tone): instant,
-    so nothing pumps. Nothing is gated or notched (South 2's weak periodic 990 Hz tone plays as it is).
+    with no history). It never moves fast: once the stream has had DRIFT_AFTER_S of speech it drifts, only while
+    speech is heard, at most DRIFT_DB_S toward what the clip would set for the speech heard so far (radio_voice's
+    measure: the RMS of the 20 ms blocks 8 dB over the floor, plus the channel's `offset_db`, see clip_offset_db),
+    never more than DRIFT_DB from the seed. Blocks with one dominant frequency (a page's tones, a steady whine) are not
+    speech: they never move it. The gain moves per 20 ms block of the output, from what came before it, so it is the
+    same however the stream is cut into chunks (FM; AM's carrier is followed per chunk). The pre-roll (`lead`, the
+    hiss before the key-up, which the clip does not have) plays no louder than PRE_MAX. Peaks over the knee are
+    soft-clipped as the clip's are (a key-up click, a too-loud tone): instant, so nothing pumps. Nothing is gated or
+    notched (South 2's weak periodic 990 Hz tone plays as it is).
 
-    About 0.03 ms per 50 ms frame on the dev Mac (numpy's direct convolution). Not done live: the clip's
+    About 0.06 ms per 50 ms frame on the dev Mac (numpy's direct convolution). Not done live: the clip's
     whole-transmission tone notches (stt.notch_lines: FM's whine, 1.5-5.5 kHz; radio/amtones.py: an aircraft's
     heterodyne), found only over the whole transmission, each one its own pitch."""
 
@@ -264,8 +265,8 @@ class Voice:
         floor = int(np.searchsorted(np.cumsum(self._n), 0.05 * self._blocks))
         a = floor + int(SPEECH_OVER_DB * 2) + 1                  # (the bins over the floor + 8 dB)
         n = self._ns[a:].sum()
-        if n < DRIFT_AFTER_S * 50:
-            return
+        if tonal or i < a or n < DRIFT_AFTER_S * 50:
+            return                                              # (it moves only while speech is heard)
         want = 20 * np.log10(TARGET / np.sqrt(self._e2[a:].sum() / n)) + self.offset_db
         want = min(max(want, self.seed_db - DRIFT_DB), self.seed_db + DRIFT_DB)
         step = DRIFT_DB_S * BLOCK / OUT_RATE
