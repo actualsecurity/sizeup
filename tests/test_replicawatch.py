@@ -1109,7 +1109,7 @@ def test_a_skipped_check_resumes_the_follower_and_never_counts_as_unverifiable(t
     assert set(w.followers) == set(rw.DBS) and FakeFollower.started.count("cad.sqlite") >= 2   # paused, then resumed
 
 
-def test_skips_go_neutral_then_push_after_six_hours_and_never_rewrite_a_corrupt_verdict(tmp_path, ntfy):
+def test_skips_go_neutral_then_push_after_a_day_without_a_verdict_and_never_rewrite_a_corrupt_verdict(tmp_path, ntfy):
     s3, clock = FakeS3(), Clock()
     w, sup = leader(tmp_path, s3, ntfy, {db: make_db(tmp_path / f"{db}.sqlite", 50) for db in rw.DBS}, clock)
 
@@ -1141,3 +1141,189 @@ def test_a_skipped_full_check_is_not_marked_done(tmp_path, ntfy):
     assert w._full("cad")                                      # ... the full one again an hour on
     w._result("cad", {"ok": True, "result": "ok"}, True, "leader", None, 1.0, "")
     assert not w._full("cad")
+
+
+# -- never starving the serving leader (2026-12-02: checks every 15 min, ~75 s of full-file reads each; clients fell to
+# polling, CAD writes "database is locked", a drain of 14.9 s with a check in flight) ------------------------------------
+
+def _files(tmp_path):
+    return {db: make_db(tmp_path / f"{db}.sqlite", 50) for db in rw.DBS}
+
+
+def test_the_leader_checks_no_sooner_than_its_interval_and_the_defaults_are_hours(tmp_path, ntfy):
+    mono, rounds = Clock(1000.0), []
+    files = _files(tmp_path)
+    w = watch_for(FakeS3(), "A", tmp_path, ntfy, follower=lambda db, p, out: FakeFollower(files[db], out),
+                  leader_first_s=0.0, leader_interval_s=6 * 3600.0, mono=mono, rng=lambda: 1.0)
+    w.leader_round = lambda sup: rounds.append(mono.t) and False
+    sup = SimpleNamespace(role="active", env=SimpleNamespace(db_path=lambda db: tmp_path / "data" / f"{db}.sqlite"),
+                          follow_done=set(), followers={}, no_replica=set())
+    w.start(sup)
+    try:
+        time.sleep(0.2)
+        assert rounds == []                                   # not in its first minute (+ jitter)
+        mono.t += 61
+        until(lambda: len(rounds) == 1, what="the first round")
+        mono.t += 6 * 3600.0                                  # the interval, but not its jitter (rng 1.0: +10 %)
+        time.sleep(0.3)
+        assert len(rounds) == 1
+        mono.t += 0.1 * 6 * 3600.0 + 1
+        until(lambda: len(rounds) == 2, what="the second round")
+    finally:
+        w.stop.set()
+        w.thread.join(5)
+    d = rw.from_env("A", tmp_path / "r", tmp_path / "s", "", env={})
+    assert d.leader_interval_s == 6 * 3600.0 and d.leader_first_s == rw.LEADER_FIRST_S and d.jitter > 0
+    assert d.pressure.max_mem == 75.0 and d.pressure.max_cpu == 60.0
+    e = rw.from_env("A", tmp_path / "r", tmp_path / "s", "", env={"SIZEUP_REPLICA_LEADER_CHECK_MIN": "30",
+                                                                  "SIZEUP_REPLICA_LEADER_FIRST_MIN": "10",
+                                                                  "SIZEUP_REPLICA_MAX_MEM_PCT": "0"})
+    assert e.leader_interval_s == 1800.0 and e.leader_first_s == 600.0 and e.pressure.max_mem is None
+
+
+def _cgroup(root: Path, current: int, limit: int, inactive: int = 0) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "memory.current").write_text(f"{current}\n")
+    (root / "memory.max").write_text(f"{limit}\n")
+    (root / "memory.stat").write_text(f"anon {current - inactive}\nactive_file 0\ninactive_file {inactive}\n")
+    return root
+
+
+def test_no_check_while_the_container_memory_is_high_said_once_then_unverifiable_after_a_day(tmp_path, ntfy):
+    cg = _cgroup(tmp_path / "cg", current=1_700_000_000, limit=2_000_000_000, inactive=50_000_000)
+    assert rw.working_set(str(cg))["pct"] == 82.5                    # the page cache nobody uses doesn't count
+    assert rw.working_set(str(_cgroup(tmp_path / "cg2", 1_700_000_000, 2_000_000_000, 600_000_000)))["pct"] == 55.0
+    assert rw.working_set(str(tmp_path / "none")) is None              # no cgroup (a Mac): never busy
+    s3, clock, logs = FakeS3(), Clock(), []
+    pressure = rw.Pressure(75.0, 60.0, memory=lambda: rw.working_set(str(cg)), cpu_s=lambda: None)
+    w, sup = leader(tmp_path, s3, ntfy, _files(tmp_path), clock, logs, pressure=pressure)
+    w.record({db: {"at": clock.t, "ok": True, "result": "ok", "mode": "quick_check", "by": "leader", "task": "A",
+                   "txid": None, "secs": 1.0} for db in rw.DBS})       # verified now
+    ran = []
+    real = w.leader_round
+    w.leader_round = lambda s: ran.append(1) or real(s)
+    for _ in range(3):
+        assert w.leader_due(sup) >= rw.DEFER_S
+    assert ran == [] and len([m for m in logs if "deferred" in m]) == 1     # never checked; said once
+    c = s3.doc(KEY)["checks"]["cad"]
+    assert c["skipped"] and c["deferred"] and "memory 82%" in c["result"] and not ntfy.got
+    clock.t += rw.SKIP_ALERT_S + 1                                      # a day without a verdict: surfaced
+    w.leader_due(sup)
+    assert [m["title"] for m in ntfy.got] == ["Replica not verifiable: cad.sqlite, hub.sqlite, audio.sqlite"]
+    assert "deferred" in s3.doc(KEY)["checks"]["cad"]["result"]
+    _cgroup(cg, current=1_000_000_000, limit=2_000_000_000)             # quiet again: checked, and OK again
+    assert w.leader_due(sup) >= 6 * 3600.0 and ran == [1]
+    assert s3.doc(KEY)["checks"]["cad"]["ok"] is True and "cad" not in s3.doc(KEY)["failing"]
+    assert any("quiet again" in m for m in logs)
+
+
+def test_no_check_while_the_hub_cpu_is_high_and_a_busy_hub_cuts_a_round_short(tmp_path, ntfy):
+    mono, used = Clock(0.0), [0.0]
+    p = rw.Pressure(75.0, 60.0, memory=lambda: None, cpu_s=lambda: used[0], vcpu=0.5, mono=mono)
+    for _ in range(7):                                    # 0.4 CPU-s per 10 s of a 0.5 vCPU task: 80 %
+        p.sample()
+        mono.t += 10
+        used[0] += 4.0
+    p.sample()
+    assert p.cpu_pct() == 80.0 and "CPU 80%" in p.busy() and p.busy(cpu=False) == ""
+    used[0] += 0.5
+    mono.t += 61
+    p.sample()
+    mono.t += 30
+    used[0] += 1.5
+    p.sample()
+    assert p.busy() == ""                                 # 10 % now: quiet
+    s3, clock = FakeS3(), Clock()
+    busy = rw.Pressure(75.0, 60.0, memory=lambda: None, cpu_s=lambda: None)
+    w, sup = leader(tmp_path, s3, ntfy, _files(tmp_path), clock, pressure=busy)
+    w.pressure.busy = lambda cpu=True: "CPU 90% of 0.5 vCPU (over 60%)"
+    assert w.leader_due(sup) >= rw.DEFER_S and "checks" in s3.doc(KEY) and s3.doc(KEY)["checks"]["cad"]["deferred"]
+    # memory rising during a round: the files left wait (the ones done aren't checked again)
+    calls = []
+    w.pressure.busy = lambda cpu=True: "memory 80% (over 75%)" if calls else ""
+    w.check = lambda path, full, cancel: calls.append(Path(path).name) or {"ok": True, "result": "ok"}
+    assert w.leader_due(sup) >= rw.DEFER_S and calls == ["cad.sqlite"] and w.cut
+    w.pressure.busy = lambda cpu=True: ""
+    w.leader_due(sup)
+    assert calls == ["cad.sqlite", "hub.sqlite", "audio.sqlite"] and w.round_done == set()
+
+
+def test_every_child_runs_at_nice_19_in_the_idle_io_class(tmp_path, monkeypatch):
+    got = []
+
+    class FakePopen:
+        pid, returncode = None, 0
+
+        def __init__(self, argv, **kw):
+            got.append(argv)
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def communicate(self):
+            return '{"ok": true, "result": "ok"}\n', ""
+    monkeypatch.setattr(rw.shutil, "which", lambda n: f"/usr/bin/{n}" if n in ("nice", "ionice") else None)
+    monkeypatch.setattr(rw.subprocess, "Popen", FakePopen)
+    assert rw.run_check(tmp_path / "cad.sqlite", False) == {"ok": True, "result": "ok"}
+    assert got[0][:5] == ["/usr/bin/nice", "-n", "19", "/usr/bin/ionice", "-c"] and got[0][5] == "3"
+    w = ReplicaWatch(WatchStore(None), Pusher(WatchStore(None), "", ""), "A", tmp_path / "r", tmp_path / "w", "ls.yml")
+    w._litestream_follower("cad", tmp_path / "cad.sqlite", tmp_path / "w" / "cad.sqlite")
+    assert got[1][:6] == ["/usr/bin/nice", "-n", "19", "/usr/bin/ionice", "-c", "3"] and "litestream" in got[1]
+    monkeypatch.setattr(rw.shutil, "which", lambda n: None)          # no ionice in the image: the child does it itself
+    assert rw._check_argv(tmp_path / "x", False)[:3] == [rw.sys.executable, "-m", "sizeup.replicawatch"]
+    assert rw.idle_io() in (True, False)                             # best effort: never raises
+
+
+def test_the_check_never_locks_the_leaders_live_database(tmp_path, ntfy):
+    (tmp_path / "data").mkdir()
+    live = {db: make_db(tmp_path / "data" / f"{db}.sqlite", 50) for db in rw.DBS}     # what leader()'s db_path names
+    writer = sqlite3.connect(live["cad"], timeout=0, isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")                         # the app mid-write: holds the write lock throughout
+    writer.execute("INSERT INTO transmissions VALUES ('X', 1, 'FG1', 'made up')")
+    seen = []
+    s3 = FakeS3()
+    srcs = {db: make_db(tmp_path / f"src-{db}.sqlite", 50) for db in rw.DBS}
+
+    def check(path, full, cancel):
+        seen.append(Path(path).resolve())
+        return rw.run_check(path, full, cancel, timeout=60)
+    w, sup = leader(tmp_path, s3, ntfy, srcs, check=check)
+    w.tend_followers(sup)
+    assert w.leader_round(sup) is False
+    assert all(s3.doc(KEY)["checks"][db]["ok"] is True for db in rw.DBS)
+    work = w.work.resolve()
+    assert seen and all(work in p.parents for p in seen)          # only the copies, never /data/<db>.sqlite
+    assert integrity(live["cad"])["ok"] is True                  # read-only even on a busy file: no lock taken ...
+    writer.execute("COMMIT")                                     # ... and the writer was never in anyone's way
+    other = sqlite3.connect(live["cad"], timeout=0, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    other.execute("ROLLBACK")
+    other.close()
+    writer.close()
+
+
+def test_a_drain_kills_a_check_in_flight_at_once(world, tmp_path, ntfy, monkeypatch):
+    """2026-12-02: a check in flight at the SIGTERM; the drain took 14.9 s (~1 s normally). The drain kills it."""
+    files = _files(tmp_path)
+    monkeypatch.setattr(rw, "_check_argv", lambda path, full: [rw.sys.executable, "-c", "import time; time.sleep(60)"])
+    def check(path, full, cancel):                       # deaf to the role: only halt() can stop it
+        return rw.run_check(path, full, cancel=lambda: False, timeout=120)
+    a = Task(world, "A", tmp_path)
+    a.sup.watch = watch_for(world.s3, "A", tmp_path, ntfy, interval_s=0, leader_first_s=0.0,
+                            leader_interval_s=3600.0, check=check, rng=lambda: 0.0,
+                            follower=lambda db, p, out: FakeFollower(files[db], out))
+    a.start()
+    until(lambda: a.sup.role == "active")
+    until(lambda: bool(rw._CHILDREN), what="a check running")
+    with rw._CHILDREN_LOCK:
+        kids = list(rw._CHILDREN)
+    t0 = time.monotonic()
+    assert finish(a) == 0
+    took = time.monotonic() - t0
+    assert all(k.poll() is not None for k in kids), "the check outlived the drain"
+    assert took < 10, took
+    until(lambda: not rw._CHILDREN, what="the check reaped")
+    assert not (world.s3.doc(KEY) or {}).get("checks")          # a killed check says nothing (no verdict, no fault)
