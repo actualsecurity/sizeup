@@ -350,6 +350,8 @@ class Cad:
         self.pushes = None             # sizeup/notify.py Pushes (the app sets it): Settings > System > Push notifications
         # Set by the app: who is transmitting now (sizeup/radio/live.py) and whether a clip's audio is still kept.
         self.live: Callable[[], list[dict]] = lambda: []
+        # live audio from the key-up (#986, sizeup/cloud/liveaudio.py Relay.state): the hub's; None elsewhere (no section)
+        self.live_audio: Callable[[], dict] | None = None
         self.paging: Callable[[], list[dict]] = lambda: []      # a page going out now (sizeup/radio/livepage.py)
         self.has_clip: Callable[[str], bool] = lambda cid: False
         # Is this talkgroup "Main" (the station's switch, Settings > Radios)? The app sets it; alone: the incident talkgroups.
@@ -584,6 +586,7 @@ class Cad:
         # comms_rev: what GET /api/cad/comms calls its rev; the Radio view and the board ask again only when it moves (#137)
         return dict(st, units=units, map=self.map_slice(units, st["incidents"], pos, now), time=now, rev=rev,
                     comms_rev=self.comms.rev_for(),
+                    **({"live_audio": self._live_audio()} if self.live_audio is not None else {}),
                     talking=self._talking(), paging=self.paging(), cloud=self.cloud(), prealert=self.prealert_state(now),
                     airport_alerts=self.airport_alerts_state(now), intel=self.intel_state(now),
                     status_hints=self.status_hints(), oos_notices=self.oos_notices(), alarms=self.alarms_state(now), radio_ids=self.radio_ids(now),
@@ -2213,6 +2216,18 @@ class Cad:
             sourcekeys.is_context({"system": e.get("p25_system") or ""})
             or (sourcekeys.parse(str(e.get("source") or "")) or (sourcekeys.COUNTY, 0))[0] != sourcekeys.COUNTY
             or (e.get("tg") is not None and not e.get("p25_system") and int(e["tg"]) in theirs))]
+
+    def _live_audio(self) -> dict:
+        """The live streams (#986) as the push carries them: another P25 system's only where every reader may see its
+        traffic (#419's gate, as _talking)."""
+        try:
+            got = self.live_audio()
+        except Exception as e:  # noqa: BLE001 - never breaks the console
+            self.log(f"CAD: live audio: {type(e).__name__}")
+            return {"on": False, "streams": []}
+        if self.comms._sees_context():
+            return got
+        return {**got, "streams": [s for s in got.get("streams") or [] if not sourcekeys.is_context(s)]}
 
     def _comms_keep(self, key, mark, out: dict) -> dict:
         kept = {k: v for k, v in self._comms_cache.items() if k[0] == mark}     # an older rev's: never asked again

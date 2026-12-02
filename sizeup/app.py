@@ -7084,7 +7084,8 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
                        perf=getattr(app, "perf", None), clip_context=app.clip_is_context,
                        adapter_password=adapter_password(cfg),
                        mobile=Switches(lambda: cfg.mobile_enabled, max_requests=cfg.mobile_max_requests,
-                                       max_streams=cfg.mobile_max_streams))
+                                       max_streams=cfg.mobile_max_streams),
+                       live=getattr(getattr(app, "hub", None), "relay", None))
     # another system's traffic in the shared state only where every reader is verified (#419)
     app.access_enforced = app.cad.comms.context_broadcast = server.access_enforced
 
@@ -7103,6 +7104,9 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
     app.cad.retag_resume()                               # ... and a source's rows a restart left to re-tag (its service)
     app.cad.airport_alerts.on_change = server.poke       # and an airport pre-alert (#233)
     app.trains.on_change = server.poke                   # and Metro-North's trains, each TrainTime read (#362)
+    relay = getattr(getattr(app, "hub", None), "relay", None)
+    if relay is not None:
+        relay.on_change = server.poke                    # and a live stream's start and end (#986)
     return server
 
 

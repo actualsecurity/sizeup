@@ -17,10 +17,10 @@
     },
     "caps": {
       "type": "array",
-      "description": "Capability strings: what this hub understands. Each answer replaces the station's whole set, and the station keeps the last set on disk across restarts. An answer without `caps` clears the set. A station must ignore a string it does not know. Today: `p25_systems` (the hub files rows of other P25 systems: without it the station sends none), `stt_input` (the hub takes POST /api/station/stt), `stt_pool` (the hub takes clips handed to its speech-to-text pool), `traffic_pending` (#927: the hub takes a transmission waiting for the station's whisper at its close, `transcript_pending` `station`, and its text later as a `retext` with `fill`; without it the station sends one `traffic` after the text).",
+      "description": "Capability strings: what this hub understands. Each answer replaces the station's whole set, and the station keeps the last set on disk across restarts. An answer without `caps` clears the set. A station must ignore a string it does not know. Today: `p25_systems` (the hub files rows of other P25 systems: without it the station sends none), `stt_input` (the hub takes POST /api/station/stt), `stt_pool` (the hub takes clips handed to its speech-to-text pool), `traffic_pending` (#927: the hub takes a transmission waiting for the station's whisper at its close, `transcript_pending` `station`, and its text later as a `retext` with `fill`; without it the station sends one `traffic` after the text), `live_audio` (#986: the hub relays live audio from the key-up, POST /api/station/live, and its answers carry `live_want`).",
       "items": {"type": "string", "description": "One capability name, lower case with underscores."},
       "uniqueItems": true,
-      "x-known": ["p25_systems", "stt_input", "stt_pool", "traffic_pending"]
+      "x-known": ["p25_systems", "stt_input", "stt_pool", "traffic_pending", "live_audio"]
     },
     "pool": {
       "title": "The pool's word",
@@ -49,6 +49,10 @@
       "type": "object",
       "description": "The admins' service per radio source, {source key: service}; {} for none. The station tags its rows with it and keeps it on disk. A value the station does not know is dropped, never an error; a missing or non-object `services` leaves the station's as they were.",
       "additionalProperties": {"type": "string", "description": "One of `fire`, `police`, `ems`, `transit`, `air`, `other` today."}
+    },
+    "live_want": {
+      "$ref": "station-live-answer.schema.json#/$defs/live_want",
+      "description": "From #986 on, on a hub with live audio (its state answer's `caps` has `live_audio`): what to stream now, in every 2xx answer to the state, events and live posts, an empty list too (the explicit stop). The one definition is station-live-answer's. A hub without live audio sends no such key."
     },
     "station": {
       "type": "string",

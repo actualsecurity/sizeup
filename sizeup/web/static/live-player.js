@@ -191,8 +191,56 @@ window.ListenCore = (() => {
     }
   }
   const waiting = (q) => ({ priority: q.pq.length, normal: q.nq.length + (q.paused ? 1 : 0) });
+
+  // ---- live streams from the key-up (#986): pure ---------------------------------------------------------------------
+  // A stream of the push's live_audio as a row that level() reads (its id never a clip's: "live:<sid>")
+  function liveRow(s) {
+    return { id: `live:${s.sid}`, sid: s.sid, live: true, kind: s.kind, source: s.source, system: s.system,
+             channel: s.channel, talkgroup: s.talkgroup, service: s.service, ours: s.ours, emergency: !!s.emergency,
+             start: +s.start || 0 };
+  }
+  // The sources this person hears now (Priority or Normal): what the hub asks the station to stream (sources: GET
+  // /api/cad/comms/sources)
+  function wanted(sources, p, views = [], ours = null) {
+    return (sources || []).filter((s) => s && s.key && level({ source: s.key, system: s.system, service: s.service,
+      ours: s.ours, mhz: s.mhz }, p, views, ours) !== "off").map((s) => s.key).sort();
+  }
+  // A radio log row that waits for a live stream's end (it may be that stream's own clip): the same source, heard from
+  // the stream's start on. Never by the sid: the clips a stream became are its end.clips (an MDC burst trimmed off an
+  // FM clip's front gives it another id)
+  function holds(row, L) {
+    return sourceOf(row) === L.row.source && +row.start >= L.row.start - 2.5;
+  }
+  // What a stream's end means. L: {started, played (s of air from the stream's start), gap, missedStart, failed,
+  // skipped, done}.
+  // heard: clip ids never to play (heard live); resume: {clip id: s into it} (live stopped there); dequeue: out of the
+  // queue (it never started: its clip, if any, is played as any other); stop: playing now and must stop (dropped)
+  function handoff(L, end) {
+    const out = { heard: [], resume: {}, stop: false, dequeue: false };
+    const o = end && end.outcome;
+    if (o === "dropped") { out.stop = out.dequeue = true; return out; }
+    if (!L.started) { out.dequeue = true; return out; }
+    if (o !== "clip") return out;                  // lost: its clip plays when it comes (lostAt)
+    if (L.missedStart && !L.skipped) return out;   // its beginning never played here: the clip, whole
+    const clips = (end.clips || []).filter((c) => c && c.id);
+    if (L.skipped || (L.done && !L.gap && !L.failed)) { out.heard = clips.map((c) => c.id); return out; }
+    const at = +L.played || 0;
+    for (const c of clips) {
+      if (+c.offset_s + +c.dur_s <= at + 0.25) out.heard.push(c.id);
+      else if (+c.offset_s < at) out.resume[c.id] = Math.max(0, at - c.offset_s - 0.5);
+    }
+    return out;
+  }
+  // A clip after a lost stream: from where live stopped (its source, heard within 3 s of the stream's start); 0: whole
+  function lostAt(row, losts) {
+    for (const l of losts || []) {
+      if (sourceOf(row) !== l.source || Math.abs(+row.start - l.start) > 3) continue;
+      return Math.max(0, l.played - (+row.start - l.start) - 0.5);
+    }
+    return 0;
+  }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
-           make, add, next, rejudge, waiting };
+           make, add, next, rejudge, waiting, liveRow, wanted, holds, handoff, lostAt };
 })();
 
 window.LivePlayer = (() => {
@@ -220,8 +268,249 @@ window.LivePlayer = (() => {
     q: C.make(), cur: null, over: null,              // cur: on the main element; over: a Priority one ducking it
     oursSig: "", mainRev: undefined, viewsKnown: false, since: 0, cursor: null, rev: "", busy: false, again: false, gen: 0, sig: "", elapsed: "", sources: null, srcAt: 0, arming: false,
     panel: false,
+    // live streams (#986): sid -> L {sid, row, started, played, gap, failed, skipped, done, finished, end, settled, at};
+    // waits: radio log rows waiting for a stream's end; resumeAt: {clip id: s} (live stopped there); losts: streams lost
+    // after they played some; firstAudible: {sid: ms}, the first sample out (the measurements)
+    live: new Map(), waits: [], resumeAt: {}, losts: [], firstAudible: {}, hubLive: false,
+    wantSig: "", wantAt: 0, wantSent: false,
   };
-  const a = new Audio(), b = new Audio();          // a: the queue; b: a Priority one over a ducked Normal one
+  // ---- live audio from the key-up (#986): WebAudio, a small adaptive jitter buffer ---------------------------------
+  // A stream plays from the hub's ring (GET /api/live/<sid>: NDJSON, 8 kHz mu-law chunks) as it comes: the first sample
+  // JITTER_S after it arrives, more (up to JITTER_MAX_S) after each underrun. Without WebAudio, a hub or station without
+  // live audio, or a stream the hub can't give (a cap, a handover): the clip, as before.
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const JITTER_S = 0.4, JITTER_MAX_S = 1.5, STALL_MS = 2000, WANT_EVERY_MS = 2000, HELD_MAX_S = 30;
+  const TAB = Math.random().toString(36).slice(2, 12).padEnd(8, "0");   // this tab, as a listener (its heartbeat)
+  let actx = null;
+  const ULAW = (() => {
+    const t = new Float32Array(256);
+    for (let i = 0; i < 256; i++) {
+      const u = ~i & 0xff, exp = (u >> 4) & 7, mant = u & 0x0f;
+      const v = (((mant << 3) + 0x84) << exp) - 0x84;
+      t[i] = (u & 0x80 ? -v : v) / 32768;
+    }
+    return t;
+  })();
+  function audioCtx() {
+    if (!AC) return null;
+    if (!actx) { try { actx = new AC(); } catch (_) { actx = null; } }
+    return actx;
+  }
+  // One stream's playback. cb: {notify(ev), ended(info), first(atMs)}; at: s of air into the stream to start from
+  function LiveSink(sid, at, cb) {
+    const x = actx, g = x.createGain();
+    g.connect(x.destination);
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const S = { chunks: [], end: null, stopped: false, paused: true, sources: [], idx: 0, next: 0, fresh: true,
+                jitter: JITTER_S, underruns: 0, arrived: 0, gap: false, started: false, first: 0, skip: at || 0,
+                start: 0, expect: null, prev: null, played: at || 0, timer: 0, fin: 0, done: false, failed: false };
+    function position() {
+      const now = x.currentTime;
+      for (const s of S.sources) if (now >= s.at && now < s.at + s.dur) return (S.played = Math.max(S.played, s.off + (now - s.at)));
+      const past = S.sources.filter((s) => s.at + s.dur <= now);
+      if (past.length) { const l = past[past.length - 1]; S.played = Math.max(S.played, l.off + l.dur); }
+      return S.played;
+    }
+    function schedule() {
+      if (S.paused || S.stopped) return;
+      const now = x.currentTime;
+      while (S.idx < S.chunks.length) {
+        const c = S.chunks[S.idx];
+        if (S.skip > 0 && c.off + c.dur <= S.skip) { S.idx++; continue; }
+        if (S.next < now + 0.02) {                 // the first, a resume, or an underrun: the buffer built again
+          if (!S.fresh) { S.underruns++; S.jitter = Math.min(JITTER_MAX_S, S.jitter + 0.2); }
+          S.next = now + S.jitter;
+          S.fresh = false;
+        } else if (S.prev && c.t0 - (S.prev.t0 + S.prev.dur) > 0.05) {
+          S.next += Math.min(0.5, c.t0 - (S.prev.t0 + S.prev.dur));   // a jump in air time (a page's continuation)
+        }
+        const lead = S.skip > c.off ? Math.min(c.dur, S.skip - c.off) : 0;
+        S.skip = 0;
+        const buf = x.createBuffer(1, c.pcm.length, 8000);
+        buf.getChannelData(0).set(c.pcm);
+        const src = x.createBufferSource();
+        src.buffer = buf;
+        src.connect(g);
+        src.start(S.next, lead);
+        const dur = c.dur - lead;
+        S.sources.push({ src, at: S.next, dur, off: c.off + lead });
+        if (!S.started) {
+          S.started = true;
+          S.first = Date.now() + (S.next - now + (x.outputLatency || x.baseLatency || 0)) * 1000;
+          if (cb.first) cb.first(S.first);
+        }
+        S.next += dur;
+        S.prev = c;
+        S.idx++;
+      }
+      S.sources = S.sources.filter((s) => s.at + s.dur > now - 2);
+      if (S.end && S.idx >= S.chunks.length && !S.fin) {
+        S.fin = setTimeout(finish, Math.max(0, (S.next - x.currentTime) * 1000) + 60);
+      }
+    }
+    function finish() {
+      if (S.stopped || S.done) return;
+      if (S.paused) { S.fin = 0; return; }
+      S.done = true;
+      position();
+      stop(false);
+      cb.ended({ played: S.played, gap: S.gap, failed: S.failed, outcome: S.end && S.end.outcome, end: S.end });
+    }
+    function take(m) {
+      if (S.stopped) return;
+      if (m.sid !== undefined) {                    // the header: the stream's start and the ring's first seq
+        if (S.expect !== null) return;               // (the poll fallback sends it with every answer: the first counts)
+        S.start = +m.start || 0;
+        S.expect = Number.isInteger(m.first) && m.first > 0 ? m.first : 0;
+        return;
+      }
+      if (m.seq !== undefined) {
+        if (S.expect !== null && m.seq !== S.expect) S.gap = true;
+        S.expect = m.seq + 1;
+        const raw = atob(m.data || ""), pcm = new Float32Array(raw.length);
+        for (let i = 0; i < raw.length; i++) pcm[i] = ULAW[raw.charCodeAt(i)];
+        if (!S.start) S.start = +m.t0 || 0;
+        const off = (+m.t0 || 0) - S.start;
+        if (!S.chunks.length) {
+          // the ring's front was trimmed (or the stream began after the key-up): from the start, the beginning was never
+          // heard (its clip plays whole); from a resume, what lies between is a gap
+          if (!(at > 0) && (m.seq > 0 || off > 0.05)) S.missedStart = true;
+          else if (at > 0 && off > at + 0.3) S.gap = true;
+        }
+        S.chunks.push({ seq: m.seq, t0: +m.t0, pcm, dur: pcm.length / 8000, off });
+        S.arrived = Date.now();
+        schedule();
+        return;
+      }
+      if (m.end) { S.end = m.end; if (cb.endInfo) cb.endInfo(m.end); schedule(); }
+    }
+    function lost() { if (!S.end && !S.stopped) take({ end: { outcome: "lost", clips: [] } }); }
+    function fail(code) {
+      if (S.stopped) return;
+      S.failed = true;
+      if (!S.started) { stop(false); cb.ended({ played: 0, failed: true, code, outcome: "", end: null }); return; }
+      lost();
+    }
+    async function read() {
+      let res;
+      try {
+        res = await fetch(`/api/live/${encodeURIComponent(sid)}?from=0`, { credentials: "same-origin", cache: "no-store",
+                                                                           signal: ctrl ? ctrl.signal : undefined });
+      } catch (_) { fail(0); return; }
+      if (!res.ok) { fail(res.status); return; }
+      if (!res.body || !res.body.getReader || typeof TextDecoder === "undefined") { poll(); return; }
+      const rd = res.body.getReader(), dec = new TextDecoder();
+      let buf = "";
+      try {
+        for (;;) {
+          const { value, done } = await rd.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let i;
+          while ((i = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, i);
+            buf = buf.slice(i + 1);
+            if (line.trim()) take(JSON.parse(line));
+          }
+        }
+      } catch (_) { /* aborted, or the connection dropped */ }
+      lost();                                       // closed without its end (a handover, a drain): lost
+    }
+    async function poll() {                         // no streaming fetch: what there is, every 300 ms
+      let from = 0;
+      while (!S.stopped && !S.end) {
+        try {
+          const r = await fetch(`/api/live/${encodeURIComponent(sid)}?from=${from}&wait=0`, { credentials: "same-origin", cache: "no-store" });
+          if (!r.ok) { fail(r.status); return; }
+          for (const line of (await r.text()).split("\n")) {
+            if (!line.trim()) continue;
+            const m = JSON.parse(line);
+            take(m);
+            if (m.seq !== undefined) from = m.seq + 1;
+          }
+        } catch (_) { fail(0); return; }
+        await new Promise((ok) => setTimeout(ok, 300));
+      }
+    }
+    function stop(abort = true) {
+      if (S.stopped) return;
+      S.stopped = true;
+      clearTimeout(S.timer);
+      clearTimeout(S.fin);
+      for (const s of S.sources) { try { s.src.stop(); } catch (_) { /* not started */ } }
+      S.sources = [];
+      if (abort && ctrl) ctrl.abort();
+      try { g.disconnect(); } catch (_) { /* gone */ }
+    }
+    // while it plays (as an <audio>'s own timeupdate): the elapsed time, and a stall over STALL_MS (the clip covers it)
+    const tick = () => {
+      if (S.stopped) return;
+      if (!S.paused) {
+        if (!S.end && S.chunks.length && Date.now() - S.arrived > STALL_MS) S.gap = true;
+        cb.notify("timeupdate");
+      }
+      S.timer = setTimeout(tick, 250);
+    };
+    S.timer = setTimeout(tick, 250);
+    read();
+    return {
+      get state() { return S; },
+      position,
+      gain(v) { g.gain.value = v; },
+      pause() {
+        if (S.paused || S.stopped) return;
+        const at = position();
+        for (const s of S.sources) { try { s.src.stop(); } catch (_) { /* not started */ } }
+        S.sources = [];
+        clearTimeout(S.fin);
+        S.fin = 0;
+        S.paused = true;
+        S.skip = Math.max(at, 0.0001);
+        S.idx = Math.max(0, S.chunks.findIndex((c) => c.off + c.dur > at));
+        if (S.idx < 0) S.idx = S.chunks.length;
+        S.next = 0;
+        S.fresh = true;
+        S.prev = null;
+      },
+      resume() {
+        if (S.stopped) return Promise.resolve();
+        const go = () => { S.paused = false; S.fresh = true; schedule(); };
+        if (x.state === "running") { go(); return Promise.resolve(); }
+        return x.resume().then(() => {
+          if (x.state !== "running") throw Object.assign(new Error("not allowed"), { name: "NotAllowedError" });
+          go();
+        });
+      },
+      stop,
+    };
+  }
+  // One player's output: an <audio> element for a clip, or a LiveSink for a stream; the same events either way
+  function Slot() {
+    const el = new Audio(), hs = {};
+    let sink = null, vol = 1, mut = false;
+    const fire = (ev) => { for (const f of hs[ev] || []) f(); };
+    for (const ev of ["ended", "error", "timeupdate"]) el.addEventListener(ev, () => { if (!sink) fire(ev); });
+    const drop = () => { if (sink) { const s = sink; sink = null; s.stop(); } };
+    return {
+      el, fire,
+      addEventListener(ev, f) { (hs[ev] = hs[ev] || []).push(f); },
+      get sink() { return sink; },
+      get currentTime() { return sink ? sink.position() : el.currentTime; },
+      get volume() { return vol; },
+      set volume(v) { vol = v; el.volume = v; if (sink) sink.gain(mut ? 0 : v); },
+      get muted() { return mut; },
+      set muted(m) { mut = m; el.muted = m; if (sink) sink.gain(m ? 0 : vol); },
+      play() { return sink ? sink.resume() : el.play(); },
+      pause() { if (sink) sink.pause(); else el.pause(); },
+      loaded() { return !!sink || (!!el.getAttribute("src") && !el.src.startsWith("data:")); },
+      setSrc(u) { drop(); el.src = u; },
+      unlock() { drop(); el.src = SILENT; return el.play(); },
+      clear() { drop(); el.pause(); el.removeAttribute("src"); el.load(); },
+      attach(s) { drop(); el.pause(); sink = s; s.gain(mut ? 0 : vol); },
+      detach() { drop(); },
+    };
+  }
+  const a = Slot(), b = Slot();                    // a: the queue; b: a Priority one over a ducked Normal one
   const $id = (id) => document.getElementById(id);
   const now = () => (typeof serverNow === "function" ? serverNow() : Date.now() / 1000);
 
@@ -244,6 +533,7 @@ window.LivePlayer = (() => {
   // what waits and what plays judged again, the dock, the panel and the rail's marks drawn again
   function rejudged() {
     C.rejudge(st.q, st.p, levelOf);
+    wantTick(true);
     if (st.cur && levelOf(st.cur.row) === "off") skip();     // what plays now was just turned off
     paint(true);
     if (st.panel) renderPanel();
@@ -283,17 +573,18 @@ window.LivePlayer = (() => {
     const u = `/api/audio/${encodeURIComponent(t.id)}.wav`;
     return t.voice_at > 0 ? `${u}#t=${Number(t.voice_at).toFixed(2)}` : u;      // a page: from where the voice starts
   }
-  const loaded = (el) => !!el.getAttribute("src") && !el.src.startsWith("data:");      // a clip (not the unlock, not none)
+  const loaded = (el) => el.loaded();             // a clip or a stream (not the unlock, not none)
   const free = () => st.on && st.armed && !st.held && !st.manual && !st.paused;
   // Not allowed sound (a browser's autoplay rule, Safari after a long idle): what plays goes back in the queue where it
   // was (a Priority one first, a Normal one to resume), and it waits for the click (Tap for sound)
   function requeue() {
-    if (st.over) { const it = st.over; it.at = b.currentTime || 0; b.pause(); st.over = null; st.q.pq.unshift(it); }
+    if (st.over) { const it = st.over; it.at = b.currentTime || 0; b.pause(); b.detach(); st.over = null; st.q.pq.unshift(it); }
     if (st.cur) {
       const it = st.cur;
       it.at = a.currentTime || 0;
       it.stopped = false;
       a.pause();
+      a.detach();
       st.cur = null;
       st.q.playing = null;
       if (it.lvl === "priority") st.q.pq.unshift(it);
@@ -319,11 +610,46 @@ window.LivePlayer = (() => {
     });
   }
   function start(el, it, at = 0) {
-    el.src = url(it.row);
-    if (at > 0) el.addEventListener("loadedmetadata", () => { try { el.currentTime = at; } catch (_) { /* from the start */ } }, { once: true });
+    if (it.live) {
+      const L = it.live;
+      L.started = true;
+      const s = LiveSink(L.sid, at, {
+        notify: (ev) => { if (el.sink === s) el.fire(ev); },
+        first: (ms) => { if (!st.firstAudible[L.sid]) st.firstAudible[L.sid] = ms; },
+        endInfo: (end) => { if (!L.end) { L.end = end; } },
+        ended: (info) => {
+          if (el.sink !== s) return;
+          L.played = Math.max(L.played || 0, info.played || 0);
+          L.gap = L.gap || !!s.state.gap;
+          L.missedStart = L.missedStart || !!s.state.missedStart;
+          if (info.failed && !s.state.started) L.failed = true;
+          else if (info.outcome === "lost") L.gap = true;    // cut short here (its ring gone): never "heard whole"
+          else L.done = true;
+          el.fire("ended");
+        },
+      });
+      el.attach(s);
+      it.at = 0;
+      levels();
+      play(el);
+      return;
+    }
+    el.setSrc(url(it.row));
+    if (at > 0) el.el.addEventListener("loadedmetadata", () => { try { el.el.currentTime = at; } catch (_) { /* from the start */ } }, { once: true });
     it.at = 0;
     levels();
     play(el);
+  }
+  // A stream that stopped playing here (its end, a skip, a stop): what it covered, then its clips decided once its end
+  // is known (settle)
+  function liveStopped(el, it, how) {
+    const L = it && it.live;
+    if (!L) return;
+    if (el.sink) { L.played = Math.max(L.played || 0, el.currentTime || 0); L.gap = L.gap || !!el.sink.state.gap; }
+    if (how === "skip") L.skipped = true;
+    el.detach();
+    L.finished = true;
+    settle(L);
   }
   function pump() {
     if (!free() || st.cur || st.over) return paint();
@@ -346,6 +672,8 @@ window.LivePlayer = (() => {
   }
   function ended(el) {
     if (!loaded(el)) return;
+    const was = el === b ? st.over : st.cur;
+    if (was && was.live) liveStopped(el, was, "end");
     if (el === b) return overDone();
     st.cur = null;
     st.q.playing = null;
@@ -391,6 +719,7 @@ window.LivePlayer = (() => {
     if (!window.SessionWatch) { ended(el); return; }
     if (el === a) { st.cur = null; st.q.playing = null; } else st.over = null;
     st.held = true;
+    wantTick(true);                                // held: no live demand (the admin, #986 option b)
     paint();
     SessionWatch.check()
       .then((s) => {
@@ -399,7 +728,7 @@ window.LivePlayer = (() => {
         return SessionWatch.whenIn();
       })
       .catch(() => null)
-      .then(() => { st.held = false; levels(); if (el === b) overDone(); else resume(); });
+      .then(() => { st.held = false; wantTick(true); levels(); if (el === b) overDone(); else resume(); });
   }
   a.addEventListener("error", () => failed(a));
   b.addEventListener("error", () => failed(b));
@@ -420,6 +749,7 @@ window.LivePlayer = (() => {
   function manualHold(on) {
     if (on === st.manual) return;
     st.manual = on;
+    wantTick(true);
     if (on) {                                     // both paused where they are
       if (st.cur) a.pause();
       if (st.over) b.pause();
@@ -442,12 +772,122 @@ window.LivePlayer = (() => {
       if (t.start < st.since - NEW_SLACK_S) { st.q.seen.add(t.id); continue; }    // from before it was armed: never
       if (t.status === "no_speech") { st.q.seen.add(t.id); continue; }            // a key-up
       if (t.has_audio === false) continue;                                       // its audio isn't here yet: next time
-      const r = C.add(st.q, { id: t.id, start: t.start, lvl: levelOf(t), row: t }, t0, st.p);
+      if (st.q.seen.has(t.id)) continue;
+      const L = holder(t);
+      if (L) { if (!st.waits.some((h) => h.row.id === t.id)) st.waits.push({ row: t, L, at: t0 }); continue; }
+      const at = st.resumeAt[t.id] || C.lostAt(t, st.losts);
+      delete st.resumeAt[t.id];
+      const r = C.add(st.q, { id: t.id, start: t.start, lvl: levelOf(t), row: t, at }, t0, st.p);
       if (r === "interrupt" || r === "duck" || (r === "play" && act === "none")) act = r;
     }
     if (act === "interrupt" || act === "duck") priorityOver();
     pump();
   }
+  // the live stream a radio log row waits for (it may be its clip): one this tab plays or queued, not settled yet
+  function holder(t) {
+    for (const L of st.live.values()) if (!L.settled && !L.off && C.holds(t, L)) return L;
+    return null;
+  }
+
+  // ---- live streams (#986) ---------------------------------------------------------------------------------------------
+  const liveOk = () => !!(st.hubLive && actx && actx.state === "running" && window.fetch && typeof atob === "function");
+  // The push's live_audio: a new stream is a queue item at its key-up (Listening's levels as any row's); its end decides
+  // its clips (settle); one gone from the push without an end (a hub handover) is lost
+  function onLive() {
+    const la = (typeof cad !== "undefined" && cad.state && cad.state.live_audio) || null;
+    const was = st.hubLive;
+    st.hubLive = !!(la && la.on);
+    if (was !== st.hubLive) wantTick(true);
+    if (!st.on || !st.armed) return;
+    const t0 = now(), here = new Set();
+    let act = "none";
+    for (const s of (la && la.streams) || []) {
+      if (!s || !s.sid) continue;
+      here.add(s.sid);
+      let L = st.live.get(s.sid);
+      if (!L) {
+        // its clip, as before; paused or held here: clips until the next transmission after it goes on again
+        if (s.ended || +s.start < st.since - NEW_SLACK_S || !liveOk() || st.paused || st.held || st.manual) continue;
+        L = { sid: s.sid, row: C.liveRow(s), started: false, played: 0, at: t0 };
+        st.live.set(s.sid, L);
+        const lvl = levelOf(L.row);
+        if (lvl === "off") { L.off = true; continue; }
+        const r = C.add(st.q, { id: L.row.id, start: L.row.start, lvl, row: L.row, live: L }, t0, st.p);
+        if (r === "none") { L.off = true; continue; }
+        if (r === "interrupt" || r === "duck" || (r === "play" && act === "none")) act = r;
+      }
+      if (s.ended && !L.end) { L.end = s.ended; settle(L); }
+    }
+    for (const L of st.live.values()) {
+      if (!here.has(L.sid) && !L.end) { L.end = { outcome: "lost", clips: [] }; settle(L); }
+      if (L.settled && t0 - L.at > 180) st.live.delete(L.sid);
+    }
+    // rows held too long (a stream whose end never came here): offered as any other
+    const old = st.waits.filter((h) => t0 - h.at > HELD_MAX_S);
+    if (old.length) { st.waits = st.waits.filter((h) => !old.includes(h)); for (const h of old) h.L.settled = true; offer(old.map((h) => h.row)); }
+    if (act === "interrupt" || act === "duck") priorityOver();
+    pump();
+  }
+  // A stream's clips decided, once its end is known and it is not playing here any more: heard live (never played
+  // again), from where live stopped, or as any clip; dropped: out of the queue (and stopped), no clip
+  function settle(L) {
+    if (L.settled || !L.end) return;
+    const playing = !L.finished && ((st.cur && st.cur.live === L) || (st.over && st.over.live === L));
+    if (playing && L.end.outcome !== "dropped") return;      // its own end comes through the stream (liveStopped)
+    if (L.started && !L.finished && !playing && L.end.outcome !== "dropped") {
+      // queued after it started (interrupted, signed out): it resumes from the ring while that is kept
+      const waiting = [...st.q.pq, ...st.q.nq, st.q.paused].some((it) => it && it.live === L);
+      if (waiting) return;
+    }
+    const h = C.handoff(L, L.end);
+    L.settled = true;
+    for (const id of h.heard) st.q.seen.add(id);
+    Object.assign(st.resumeAt, h.resume);
+    if (L.end.outcome === "lost" && L.started && L.played > 0) {
+      st.losts.push({ source: L.row.source, start: L.row.start, played: L.played });
+      if (st.losts.length > 20) st.losts.shift();
+    }
+    if (h.dequeue) {
+      const keep = (it) => !(it && it.live === L);
+      st.q.pq = st.q.pq.filter(keep);
+      st.q.nq = st.q.nq.filter(keep);
+      if (st.q.paused && !keep(st.q.paused)) st.q.paused = null;
+    }
+    const mine = st.waits.filter((x) => x.L === L);
+    st.waits = st.waits.filter((x) => x.L !== L);
+    if (h.stop && st.over && st.over.live === L) { b.clear(); overDone(); }
+    else if (h.stop && st.cur && st.cur.live === L) { a.clear(); st.cur = null; st.q.playing = null; if (!st.over) pump(); }
+    if (mine.length) offer(mine.map((x) => x.row));
+    else paint();
+  }
+  // The heartbeat: what this tab hears now (Priority or Normal), while Listen is on and live audio can play here; at once
+  // on a change, else every WANT_EVERY_MS; [] once when it stops. The hub asks the station for the union
+  function wantTick(force) {
+    // paused, held for a clip played by hand, or signed out: no live demand (the admin, #986 option b)
+    const on = st.on && st.armed && liveOk() && !st.paused && !st.held && !st.manual;
+    const keys = on ? C.wanted(st.sources || [], choices(), ruleViews(), ourView()) : [];
+    const sig = keys.join("\n");
+    if (!keys.length && !st.wantSent) { st.wantSig = sig; return; }
+    if (sig === st.wantSig && Date.now() - st.wantAt < WANT_EVERY_MS && !force) return;
+    st.wantSig = sig;
+    st.wantAt = Date.now();
+    st.wantSent = keys.length > 0;
+    try {
+      fetch("/api/live/want", { method: "POST", credentials: "same-origin", keepalive: true,
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ id: TAB, sources: keys }) }).catch(() => null);
+    } catch (_) { /* the next tick */ }
+  }
+  // (no timer of its own: the push comes every second, and each one ticks it)
+  window.addEventListener("pagehide", () => {     // a closed tab: out of the set now, not at the end of its lease
+    if (!st.wantSent) return;
+    st.wantSent = false;
+    try {
+      fetch("/api/live/want", { method: "POST", credentials: "same-origin", keepalive: true,
+                                headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: TAB, sources: [] }) });
+    } catch (_) { /* its lease runs out */ }
+  });
+
   // A clip playing or waiting, come again (a label changed in Settings > Radios > Radio IDs: the hub's rows reload):
   // its talker as the hub names it now, on the now-playing line too
   function relabel(rows) {
@@ -505,6 +945,8 @@ window.LivePlayer = (() => {
     if (st.again) { st.again = false; pull(); }
   }
   function onPush() {
+    onLive();
+    wantTick(false);
     if (!st.on || !st.armed) return;
     const rev = (cad.state && cad.state.comms_rev) || "";
     if (rev && rev !== st.rev) { st.rev = rev; pull(); }
@@ -522,12 +964,13 @@ window.LivePlayer = (() => {
     requeue();
     st.arming = true;
     st.blocked = false;
-    a.src = SILENT;
-    b.src = SILENT;
-    Promise.all([a.play(), b.play()]).then(() => {
+    const x = audioCtx();                          // WebAudio for live streams: allowed by this click too
+    if (x && x.state !== "running") x.resume().catch(() => null);
+    Promise.all([a.unlock(), b.unlock()]).then(() => {
       st.arming = false;
       if (!st.on) return;
       st.armed = true;
+      wantTick(true);
       if (st.cursor === null) { st.gen++; prime().then(pump); } else resume();
     }).catch(() => { st.arming = false; st.blocked = true; st.armed = false; paint(); });
     paint();
@@ -538,8 +981,11 @@ window.LivePlayer = (() => {
     if (on) return arm();
     st.armed = false;
     st.gen++;
-    for (const el of [a, b]) { el.pause(); el.removeAttribute("src"); el.load(); }     // (load: let go of the clip)
+    for (const el of [a, b]) el.clear();          // (let go of the clip, the stream)
     st.q = C.make();
+    st.live = new Map();
+    st.waits = [];
+    wantTick(true);                                // nothing wanted from this tab now
     st.cur = st.over = null;
     st.cursor = null;                              // on again: from then, never what was heard while it was off
     st.paused = false;
@@ -552,14 +998,15 @@ window.LivePlayer = (() => {
     return setOn(!st.on);
   }
   function skip() {
-    if (st.over) { b.pause(); return overDone(); }
-    if (st.cur) { a.pause(); st.cur = null; st.q.playing = null; }
+    if (st.over) { b.pause(); liveStopped(b, st.over, "skip"); return overDone(); }
+    if (st.cur) { a.pause(); liveStopped(a, st.cur, "skip"); st.cur = null; st.q.playing = null; }
     return pump();
   }
   function playPause() {
     if (!st.on) return setOn(true);
     if (!st.armed) return arm();
     st.paused = !st.paused;
+    wantTick(true);
     if (!st.paused) return resume();
     if (st.cur) a.pause();
     if (st.over) b.pause();
@@ -627,6 +1074,7 @@ window.LivePlayer = (() => {
                          el("span", "lp-t", st.elapsed || "0:00"));
       np.lastChild.id = "lp-elapsed";
       if (it.lvl === "priority") np.prepend(el("span", "badge lp-p", "P"));
+      if (it.live) { const m = el("span", "badge lp-live", "Live"); m.title = "From the key-up"; np.prepend(m); }
       np.title = `${chTitle(t)}${who ? ` · ${who}` : ""} · ${typeof fmtTime === "function" ? fmtTime(t.start, true) : ""}`
         + (it.lvl === "priority" ? " · Priority" : "")
         + (st.over && st.cur ? (st.cur.stopped ? " · a Normal one paused under it" : " · over a Normal one, quieter") : "");
@@ -678,6 +1126,7 @@ window.LivePlayer = (() => {
     } catch (_) { st.sources = st.sources || []; }
     const sig = oursNames().join("\n");
     if (sig !== st.oursSig) { st.oursSig = sig; paint(true); if (st.panel) renderPanel(); }
+    wantTick(false);
   }
   function setLabel(n, text) { if (n.textContent !== text) n.textContent = text; }
   // A view's hover: what it holds; with Our calls in its filter, which channels those are (Main on) and where to change
@@ -968,6 +1417,9 @@ window.LivePlayer = (() => {
     toggle: toggleOn, setOn,
     // for tests/test_live_player_ui.py: the queue's state as numbers
     get debug() { const w = C.waiting(st.q); return { ...w, playing: (st.over || st.cur || {}).id || null, under: st.over && st.cur ? st.cur.id : null, paused: (st.cur && st.cur.stopped && st.cur.id) || (st.q.paused && st.q.paused.id), dropped: st.q.dropped, armed: st.armed, cursor: st.cursor, held: st.manual,
-                       t: st.over ? b.currentTime : a.currentTime, under_t: a.currentTime }; },
+                       t: st.over ? b.currentTime : a.currentTime, under_t: a.currentTime,
+                       live: !!((st.over || st.cur || {}).live), streams: st.live.size, waits: st.waits.length,
+                       firstAudible: { ...st.firstAudible }, wanted: st.wantSig ? st.wantSig.split("\n") : [] }; },
+    seen: (id) => st.q.seen.has(id),
   };
 })();

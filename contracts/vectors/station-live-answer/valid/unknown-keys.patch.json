@@ -1,0 +1,15 @@
+{
+ "base": "station-live-answer/valid/answer.json",
+ "patch": [
+  {
+   "op": "add",
+   "path": "/from_the_future",
+   "value": {}
+  },
+  {
+   "op": "add",
+   "path": "/live_want/channels/-",
+   "value": "p25:from-the-future:307"
+  }
+ ]
+}

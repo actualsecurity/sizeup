@@ -1,0 +1,9 @@
+{
+ "base": "station-live/valid/chunk.json",
+ "patch": [
+  {
+   "op": "remove",
+   "path": "/streams"
+  }
+ ]
+}

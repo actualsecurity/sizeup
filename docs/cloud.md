@@ -4744,6 +4744,29 @@ supervisor ([Deploys](#deploys-the-hotcold-handoff)) the app runs only after a t
   once warm, an active task once its app serves the CAD, whatever is still loading.
 * `tools/startup_bench.py --caches DIR` times a local start of the app with recorded caches (no network, no AWS).
 
+## Live audio from the key-up (#986)
+
+Best effort, beside the clip, never instead of it (`sizeup/cloud/liveaudio.py`; the station's lane is the radio side).
+
+- **Demand first.** The console's Listen player, while on and armed with WebAudio (not paused, nor held for a clip
+  played by hand or a sign-in: then `[]` at once, and clips until the next transmission after it plays again), posts `POST /api/live/want {id,
+  sources}` every 2 s (at once on a change, `[]` when Listen goes off or the tab closes): the sources its person's
+  Listening holds at Priority or Normal. A listener counts for 6 s after its last heartbeat. The union, as the
+  station's channel keys (`fm:<label>`, `airband:<label>`, `p25:<system>:<tg>`; Record off never in it), goes to the
+  station as `live_want {rev, lease_s: 8, channels}` in every answer to its state, events and live posts. `rev` is a
+  millisecond epoch that only goes up, so a new leader after a handover never answers a lower one.
+- **The lane.** `POST /api/station/live`: ~250 ms chunks of 8 kHz mu-law per stream. The hub keeps them in memory only
+  (per stream 120 s or 1 MB, 4 MB in all, at most 8 active streams, ended ones in their hold not counted; an ended stream's ring 10 s, then freed); a channel nobody wants (3 s grace), Record off, another
+  codec or a bad chunk is dropped and counted. A stream refused at its start stays refused (60 s, never created from a later chunk), and the answer's `stop: [sid]` names every sid the hub refused or no longer takes. Nothing of it is written to a store, a row, speech-to-text, intel,
+  search or an export: the clip that comes at the close stays the record.
+- **The console.** The CAD push carries `live_audio {on, streams}`; `GET /api/live/<sid>` streams a ring as NDJSON
+  (chunked) behind Access and the same context gate as the clip (403), at most 2 per person and 40 in all (429: the
+  clip plays). The player plays it through WebAudio with a 0.4 s jitter buffer (up to 1.5 s after underruns). At the
+  stream's end: `clip` marks its clips heard (a gap: the clip plays from where live stopped), `dropped` stops it with no
+  clip, `lost` (or a handover, which drops every ring) plays the clip when it comes.
+- **Off.** `SIZEUP_LIVE_AUDIO=0` on the hub: no `live_audio` cap, no route, no `live_want`. A station without the cap,
+  or a browser without WebAudio, keeps today's clip playback.
+
 ## Deploys: the hot/cold handoff
 
 GitHub #247. A deploy used to stop the hub, then start the new one (minimum healthy 0 %, maximum 100 %: two hubs

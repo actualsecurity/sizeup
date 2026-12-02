@@ -13,6 +13,10 @@
     "ok": {"const": true, "description": "Always true. The station does not read it."},
     "acked": {"type": "integer", "description": "The hub's cursor after this post: the highest `seq` of this post's epoch it has dealt with (applied, skipped as delivered before, or failed and given up on). 0 when it has none of this epoch. It may be lower than the last `seq` sent (the hub stopped at a `source_event` it will take again) and higher (an earlier post got further). The station takes an integer only (a boolean, a string of digits or a float is a failed post); the hub sends an integer.", "minimum": 0, "maximum": 9007199254740991},
     "applied": {"type": "integer", "description": "How many events of this post were applied now (not skipped, not failed). The station does not read it.", "minimum": 0},
+    "live_want": {
+      "$ref": "station-live-answer.schema.json#/$defs/live_want",
+      "description": "From #986 on, on a hub with live audio (its state answer's `caps` has `live_audio`): what to stream now, in every 2xx answer to the state, events and live posts, an empty list too (the explicit stop). The one definition is station-live-answer's. A hub without live audio sends no such key."
+    },
     "rejected": {
       "type": "array",
       "description": "Only when there is one (#762, merged 2026-11-18): the events of this post the hub did not take, each skipped without holding up the ones behind it. The cursor has moved past every one that has a `seq` of its own, so `acked` covers them: the station must not take `acked` alone as delivered. The station moves each listed row whose `seq` is at or under `acked` from its outbox to its quarantine (kept, counted in its status; a page, its text, an alarm and a source_event are sent again later as new events unless the reason is `malformed`). A retry of a post lists them again, as long as the hub has not restarted since. A hub from before #762 sends no such key; a station from before it ignores the key and deletes the rows.",

@@ -1,0 +1,13 @@
+{
+ "base": "station-live-answer/valid/answer.json",
+ "patch": [
+  {
+   "op": "add",
+   "path": "/stop",
+   "value": [
+    "FG1-1794990003000",
+    "South2-1794990004000.2"
+   ]
+  }
+ ]
+}
