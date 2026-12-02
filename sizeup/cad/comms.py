@@ -67,6 +67,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime
@@ -150,6 +151,9 @@ INSERT_CHANGE = ("INSERT INTO radio_changes (traffic_id, system, gone, oseq) VAL
 # The triggers an earlier build of this branch hung on the tables: taken off at every start
 OLD_CHANGE_TRIGGERS = tuple(f"radio_changes_{t}_{w}" for t, ws in (("t", "ins upd del"), ("l", "ins upd del"), ("k", "ins del"),
                                                                     ("n", "ins upd del"), ("a", "ins upd del")) for w in ws.split())
+CHANGES_DEFER_S = 30.0                # entries that met a locked file are kept and written with the next, for up to this long
+CHANGES_DEFER_EVERY_S = 1.0           # ... tried on a timer this often
+CHANGES_DEFER_MAX = 5000              # ... and at most this many (more: the log goes off, readers reload)
 CHANGES_RETRY_S = 60.0                # a broken change log is tried again after this long
 CHANGES_BUSY_MS = 200                 # the change log waits this long for the database's write lock, no more
 CHANGES_TRIM_EVERY = 500              # the change log is trimmed to CHANGES_KEPT every this many transmissions logged
@@ -279,6 +283,9 @@ class Comms:
         self._run = os.urandom(4).hex()  # this run, in every change cursor (cursor())
         self._trimmed = self._trimmed_o = 0     # the newest seq / oseq trimmed from the log (a cursor below: reload)
         self._pending: list = []         # (id, system | None, gone) touched in the open transaction
+        self._deferred: list = []        # rows that met a locked file: tried again with the next flush (CHANGES_DEFER_S)
+        self._defer_since = 0.0
+        self._defer_timer: threading.Timer | None = None
         self._retry_at = 0.0             # a broken log: when to try writing to it again
         self._said_broken = False
         self.ours_rev = 0                # changes every reader may know of (rev_for)
@@ -1471,6 +1478,8 @@ class Comms:
             except Exception:  # noqa: BLE001
                 pass
             return
+        rows: list = []
+        n_def = 0
         try:
             db = self.store.db
             with self.store.lock:
@@ -1486,39 +1495,101 @@ class Comms:
                 if any(self._everyones(tid, system) for tid, system, _ in rows):
                     self.ours_rev += 1
                 rows = [(tid, system, gone, int(self._everyones(tid, system))) for tid, system, gone in rows]
+                n_def = len(self._deferred)
+                rows = self._deferred + rows                 # (earlier ones that met a locked file, in order)
                 if self.changes_broken and time.monotonic() < self._retry_at:
                     return
-                if db.in_transaction:                   # (never from tx(); a caller's own transaction: with it)
-                    db.executemany(INSERT_CHANGE, rows)
-                else:
-                    # Another process holding the write lock: give up at once (CHANGES_BUSY_MS, not the connection's
-                    # 5 s): the writer's thread, and the store's lock it holds, are never kept waiting for the log
-                    with self._quick(db):
-                        db.execute("BEGIN IMMEDIATE")
-                        try:
-                            db.executemany(INSERT_CHANGE, rows)
-                            top, top_o = db.execute(TOPS).fetchone()
-                            db.execute("COMMIT")
-                        except BaseException:
-                            try:
-                                db.execute("ROLLBACK")
-                            except Exception:  # noqa: BLE001
-                                pass
-                            raise
-                    if self.changes_broken or any(r[0] == "reset" for r in rows):
-                        # written again after a gap, or a reset: what was missed can't be told: older cursors reload
-                        # (in oseq only for a gap or every reader's reset: another system's is not the others' to know)
-                        self.changes_floor = int(top or 0)
-                        if self.changes_broken or any(r[0] == "reset" and r[3] for r in rows):
-                            self.changes_floor_o = int(top_o or 0)
-                        self.changes_broken = self._said_broken = False
-        except Exception as e:  # noqa: BLE001 - never the writer's problem
+                try:
+                    self._write_log(db, rows, n_def)
+                except Exception as e:  # noqa: BLE001 - never the writer's problem
+                    # (still under the store's lock: the timer's write shares _deferred, one at a time, no row lost)
+                    if not self._defer(rows, e):
+                        self._deferred, self._defer_since = [], 0.0
+                        self._changes_off(f"an entry could not be written ({type(e).__name__}: {e})")
+        except Exception as e:  # noqa: BLE001 - never the writer's problem (the reads before the write)
             self._changes_off(f"an entry could not be written ({type(e).__name__}: {e})")
         finally:
             try:
                 self._tc = self.store.db.total_changes      # this transaction's (and the log's own) writes: told of
             except Exception:  # noqa: BLE001
                 pass
+
+    def _write_log(self, db, rows, n_def: int = 0) -> None:
+        """rows (deferred ones first) into the change log: with the caller's own transaction when one is open, else in
+        its own, short (CHANGES_BUSY_MS). Under the store's lock. rows: the first n_def are the deferred ones (the head of
+        self._deferred) and only those are dropped from it afterwards. Raises what the write raises."""
+        if db.in_transaction:                   # (never from tx(); a caller's own transaction: with it)
+            db.executemany(INSERT_CHANGE, rows)
+        else:
+            # Another process holding the write lock: give up at once (CHANGES_BUSY_MS, not the connection's
+            # 5 s): the writer's thread, and the store's lock it holds, are never kept waiting for the log
+            with self._quick(db):
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    db.executemany(INSERT_CHANGE, rows)
+                    top, top_o = db.execute(TOPS).fetchone()
+                    db.execute("COMMIT")
+                except BaseException:
+                    try:
+                        db.execute("ROLLBACK")
+                    except Exception:  # noqa: BLE001
+                        pass
+                    raise
+            if self.changes_broken or any(r[0] == "reset" for r in rows):
+                # written again after a gap, or a reset: what was missed can't be told: older cursors reload
+                # (in oseq only for a gap or every reader's reset: another system's is not the others' to know)
+                self.changes_floor = int(top or 0)
+                if self.changes_broken or any(r[0] == "reset" and r[3] for r in rows):
+                    self.changes_floor_o = int(top_o or 0)
+                self.changes_broken = self._said_broken = False
+        if n_def:                                       # what had met a locked file is in now (both ways): once
+            if any(r[3] for r in rows[:n_def]):
+                self.ours_rev += 1                     # (readers see what landed late)
+            self._deferred = self._deferred[n_def:]
+            if not self._deferred:
+                self._defer_since = 0.0
+
+    def _flush_deferred(self) -> None:
+        """Entries kept for a locked file (_defer), written now: on a timer, not only with the next flush that has notes.
+        Never inside a transaction, never raises."""
+        try:
+            with self.store.lock:
+                db = self.store.db
+                if not self._deferred or db.in_transaction or not self.store.may_write():
+                    return
+                rows = list(self._deferred)
+                try:
+                    self._write_log(db, rows, len(rows))
+                except Exception as e:  # noqa: BLE001
+                    if not self._defer(rows, e):
+                        self._deferred, self._defer_since = [], 0.0
+                        self._changes_off(f"an entry could not be written ({type(e).__name__}: {e})")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _schedule_deferred(self) -> None:
+        t0 = self._defer_timer
+        if t0 is not None and t0.is_alive() and t0 is not threading.current_thread():
+            return                                       # (one pending; the timer's own run schedules the next)
+        t = threading.Timer(CHANGES_DEFER_EVERY_S, self._flush_deferred)
+        t.daemon = True
+        self._defer_timer = t
+        t.start()
+
+    def _defer(self, rows, e: BaseException) -> bool:
+        """A write that met another process's lock is no fault of the log: its entries are kept and written with the
+        next flush (the writer is never kept waiting); only a lock held for CHANGES_DEFER_S, a pile over
+        CHANGES_DEFER_MAX or any other error turns the log off. True: kept."""
+        if not (isinstance(e, sqlite3.OperationalError) and any(w in str(e).lower() for w in ("locked", "busy"))):
+            return False
+        now = time.monotonic()
+        if not self._deferred:
+            self._defer_since = now
+        if not rows or any(len(r) != 4 for r in rows) or now - self._defer_since > CHANGES_DEFER_S or len(rows) > CHANGES_DEFER_MAX:
+            return False
+        self._deferred = list(rows)
+        self._schedule_deferred()
+        return True
 
     @staticmethod
     @contextmanager

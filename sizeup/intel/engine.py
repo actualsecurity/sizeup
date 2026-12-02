@@ -66,6 +66,19 @@ would have. The department's town (rules.py "agency_towns", else the source's to
 prior of step 4 (_town_prior: the row's own talker's town; else the window's consoles' when they all say one town and
 one of them is on this job; else none). The push says who it was heard from by the label (push.compose "heard"). No
 registry, or an unlabelled radio: as before.
+Stated by / answered by (_talkers, on every raise, place and withdrawal, and again when a console's row arrives): the
+event's first row that says its category is its stater; an officer's radio (no console) is answered by a console only
+in its own exchange (_answer): the first console transmission on the same source within ANSWER_S of it (window_s when
+shorter), with no other radio keyed up in between, naming no unit but the stater's and no other job. Their towns give
+the event's talker town (Event.talker_town): a console stater's own; an unlabelled radio's, the answering console's;
+a labelled radio's own, unless the pairing is backed by more than adjacency (the console names the stater's unit,
+reads back its street or place, or answers it straight after with nothing between): then the console's (the PD
+consoles are named one by one, the radios by department or range). The one town an event is in is model.resolved_town
+(a heard place's; else a handed-off call's, the console that took it; else the talker town): with no heard place it is
+the coarse place ("<Town> (talker)", precision town: model.shown_place, the push, the console, the Intel page, Search)
+and the area gate's town (_outside); a heard place always wins (the engine's place checks read the heard place only). A radio ID heard in two towns (its label's and its
+answers', or two answers'), or labelled for a town its talkgroup doesn't serve, is flagged for a day (talker_flags:
+Settings > Station > Health, talker_row), never pushed.
 
 The sink (no side effect happens in the engine itself):
 
@@ -85,6 +98,14 @@ How a row becomes an event, per pack whose scope it is in:
      (1 + w) for each damper (negative weight); at or over the threshold (the category's, else the pack's) it is an
      event: the open one of this pack, category and source still within the window, or the open one at the same place
      (subject = pack:category:place), else a new one;
+     ANOTHER CALL in an open one's window (_call): a row that says the category starts its own event when the
+     evidence says it is another call: another place, or a labelled dispatch console of another department
+     (talkers.py); units alone never split one; and it is scored on its own call's rows only (_own_window: never an
+     open event's it is apart from, nor a row set apart from it). The same place, a shared unit or talker, a read-back,
+     "another caller" (MORE_OF_SAME, after a console) still join; a row already in an open event stays in it. One
+     console passing THIS call to another (a relay tied to the call, RELAY, within RELAY_S, then the other's dispatch
+     at the same place or none) is ONE call (_handed): Event.handoff [from console, to console, to town], its town
+     the one that took it;
   4. WHERE: the window's words through locate() (only while not confirmed); on a source shared by several towns, the
      talker's department's town first (_town_prior, below), a preference that never confirms (place.py);
   5. mode = the lowest of the pack's, the category's and the rules' rung (off: no event; shadow: an event only in the
@@ -184,7 +205,7 @@ from sizeup.intel import policy as policy_mod
 from sizeup.intel import push as push_mod
 from sizeup.intel import rules as rules_mod
 from sizeup.intel import talkers as talkers_mod
-from sizeup.intel.model import Decision, Event, Hit, lowest, mode_rank
+from sizeup.intel.model import Decision, Event, Hit, lowest, mode_rank, resolved_town
 from sizeup.intel.policy import Policy, level
 from sizeup.radio.p25 import UNKNOWN_SRC
 
@@ -198,6 +219,18 @@ NEW_CALL = re.compile(r"\b(new call|second call|another call|different (call|loc
 MOVE_WORDS = re.compile(r"\b(now at|now on|last seen|fled|fleeing|heading|continuing|still|turned onto|turning onto)\b", re.I)
 # a dispatcher / HQ talker (they voice every job); never a unit's alias such as "RYE PD CAR 3"
 DISPATCH_WORDS = re.compile(r"\bdisp\b|dispatch|\bhq\b|headquarters|\bcontrol\b|console|\bdesk\b", re.I)
+# more of the open call in a caller's words (_call): another caller, the same address (a console of another department
+# still beats it)
+MORE_OF_SAME = re.compile(r"\b(another caller|other caller|second caller|more callers|additional callers?"
+                          r"|same (location|address))\b", re.I)
+# one dispatch console passing a call to another ("<town>, can you send a car to ..."; "we'll send one"): a handoff
+RELAY = re.compile(r"\b(can you (send|have|get|start|take)|could you (send|have)|send (a|one|somebody|someone) "
+                   r"(car|unit|officer)|relay|relaying|transfer|transferring|in your (town|village|jurisdiction|area)"
+                   r"|your (jurisdiction|side)|(it's|its|that's|thats) (yours|in your)|we('ll| will) (send|take)"
+                   r"|we're sending)\b", re.I)
+SPLITS = ("place", "console")      # _call: why a row is another call than an open one
+RELAY_S = 300.0                    # a relay counts for a handoff this long before the other console's dispatch
+DEPT_WORDS = frozenset({"pd", "police", "fd", "fire", "ems", "dept", "department", "village", "town", "city", "of"})
 PEOPLE = {"weapons", "edp", "dispute"}   # incidents about a person, who may move ("last seen at")
 SAFETY = {"weapons", "barricade", "water_rescue", "fire_report"}   # never ended by a disregard that names nothing; nor
                                                                     # is any category its pack marks "safety" (_safe)
@@ -215,6 +248,11 @@ FD_PAGED_S = 30 * 60.0                 # an open incident with no unit known yet
 FD_OPEN_S = 12 * 3600.0                # an open incident counts this long after it was made (a long fire); a closed one
                                        # only when closed within fd_window_min (a rekindle after: a pre-alert, linked)
 PLACED = ("address", "intersection", "block", "landmark")     # a place a crew can drive to ("place": true categories)
+ANSWER_S = 30.0                        # an officer's radio and the dispatch console that answers it (_talkers): within
+                                       # this long (or the pack's window_s when shorter)
+TALKER_FIELDS = ("stated_by", "stated_town", "answered_by", "answered_town", "talker_town")
+TALKER_IDS_MAX = 4096                  # radio IDs remembered with the towns they were heard in (_flag_talker)
+FLAG_S = 24 * 3600.0                   # a flagged radio ID is shown this long after it was last seen so (talker_flags)
 RELEASE_S = 300.0                      # an "unplaced" hold: a read-back this soon after the call-out places it, and a
                                        # place found later than this updates the event at log ("placed_late"), unpushed
 LATE_S = RELEASE_S                     # air-time order (FIFO): the default of a pack's late_s (rules.Pack.late_s; the
@@ -295,6 +333,24 @@ def late_row(snap: dict, now: float, packs=()) -> dict:
             "title": title, "late": n, "lost": lost}
 
 
+def talker_row(flags) -> dict | None:
+    """Settings > Station > Health's Intel line for the radio IDs heard in two towns or labelled off their talkgroup
+    within the last day (engine.talker_flags(): in memory, since start; the IDs in the hover, admins). None: none."""
+    flags = list(flags)
+    split = sum(f["kind"] == "talker_split" for f in flags)
+    off = sum(f["kind"] == "talker_off_tg" for f in flags)
+    if not (split or off):
+        return None
+    text = " · ".join(x for x in (f"two towns: {split}" if split else "", f"off talkgroup: {off}" if off else "") if x)
+    ids = "; ".join(f"{f['id']} ({', '.join(f['towns']) or '?'}{', off talkgroup' if f['kind'] == 'talker_off_tg' else ''})"
+                    for f in flags)
+    title = ("Radio IDs (24 h) heard in two towns (their label's and the answering dispatch's, or two dispatches'), or "
+             "labelled for a town their talkgroup doesn't serve: fix the label or range in Settings > Radios > Radio IDs."
+             + (f" {ids}" if ids else ""))
+    return {"pack": "talkers", "label": "Radio ID towns", "on": True, "level": "warn", "text": f"24 h: {text}",
+            "title": title, "split": split, "off_tg": off}
+
+
 def text_sql(columns) -> str:
     """The text column as intel reads it, given radio_traffic's columns: the corrected text when there is one."""
     return CORR_TEXT if "corr_text" in set(columns) else "text"
@@ -325,6 +381,8 @@ class Entry:
     end: float = 0.0                   # when its clip ended (lateness is measured from it)
     label: str = ""                    # its radio as Settings > Radios names it (talkers.py), "" none
     town: str = ""                     # ... that department's town, one of the source's ("" not known)
+    radio: str = ""                    # its radio ID (the one that gave its label, else the row's first): _answer, the
+                                       # talker flags (_flag_talker)
 
 
 @dataclass
@@ -458,6 +516,8 @@ class IntelEngine:
         self._pruned = self.clock() + PRUNE_FIRST_S - PRUNE_S      # the first prune hours after start (#492 review)
         self._catwords: dict[tuple[str, str], set] = {}
         self._who_of: dict = {}               # unplaced event id -> (talkers, units) of its own transmissions
+        self._heard_in: dict = {}             # "system:radio ID" -> {town: when last heard in it} (_flag_talker)
+        self._flagged: dict = {}              # (kind, "system:radio ID") -> when it was last seen so (_flag_talker)
         self.counters = counters_mod.Counters(self.clock)
         self._summed = self.clock()           # the hourly log line: the first an hour after start
         self._summed_at: dict = {}            # the overall totals at that line
@@ -788,7 +848,8 @@ class IntelEngine:
                                             here=here), "h24": c["h24"], "start": c["start"]})
         pushing = [p for p in packs if can_push(p)]
         late = late_row(snap["all"], now, pushing) if self.enabled and pushing else None     # nothing to lose: hidden
-        return {"started": snap["started"], "all": snap["all"], "packs": rows, "late": late}
+        talkers = talker_row(self.talker_flags(now)) if self.enabled else None
+        return {"started": snap["started"], "all": snap["all"], "packs": rows, "late": late, "talkers": talkers}
 
     def save_policy(self) -> None:
         if self.store is not None:
@@ -911,6 +972,7 @@ class IntelEngine:
         entry = Entry(at, hits, text, who, suppressed, talker, frozenset(units), disp, end=end,
                       ties=_talker_ties(row, talker),
                       label=tk.label if tk else "", town=self._talker_town(pack, key, tk),
+                      radio=tk.radio if tk else str(row.get("radio_id") or "").split(",")[0].strip(),
                       late=bool(row.get("late") or row.get("aged")) or self.clock() - end > pack.late_s,
                       read=self.clock())
         # a re-text (#901's correction, a re-ask, a catch-up): the categories its old words said
@@ -931,7 +993,11 @@ class IntelEngine:
         if suppressed:
             changed += self._end_window(pack, key, at, tid, win, ws)
             win = whole.around(at, pack.window_s)     # (what the window held is spent: _consume)
-        cats = self._scores(pack, win)
+        # a row that says a category is scored with its own call's rows only (_own_window: never another open event's,
+        # nor a row the new-call judgement sets apart): a second call's score is its own
+        swin = (self._own_window(pack, key, win, tid, at)
+                if not suppressed and any(w > 0 and r.category in pack.categories for r, w in hits) else win)
+        cats = self._scores(pack, swin)
         mine = {r.category for r, _w in hits}
         event_of: dict[str, Event] = {}
         over = False                          # a category this row speaks of reached its threshold
@@ -955,12 +1021,14 @@ class IntelEngine:
                 continue
             if dfr:
                 continue
-            ev = self._raise(pack, row, key, cat, cd, what, contrib, mode, win, at, tid)
+            ev = self._raise(pack, row, key, cat, cd, what, contrib, mode, swin, at, tid)
             if ev is not None:
                 event_of[cat] = ev
                 changed.append(ev)
         if not suppressed and pack.resolved and pack.resolves(text, ws):
             changed += [x for x in self._resolve(pack, key, at, tid) if not any(x is c for c in changed)]
+        if not suppressed and entry.dispatcher:   # a console's row: the answer to an officer's (_talkers)
+            changed += [x for x in self._answered(pack, key, at, tid, changed) if not any(x is c for c in changed)]
         if not suppressed and pack.calm:
             for x in (self._uncalm(pack, key, at, tid, ws, win.entries[tid], event_of)
                       + self._deescalate(pack, row, key, at, tid, text, ws, win.entries[tid])):
@@ -978,7 +1046,9 @@ class IntelEngine:
                 moving = self._moving(pack, ev, win.entries[tid])
                 if (ev.category not in event_of and (not ev.confirmed or moving) and self.locate is not None
                         and (self._may_place(pack, ev, win.entries[tid], False) if ev.suppressed == "unplaced"
-                             else self._same_job(pack, ev, win.entries[tid], ws, mine))):
+                             else self._same_job(pack, ev, win.entries[tid], ws, mine))
+                        # (another console's or other units' row never places this call: _call, its place aside)
+                        and self._split(pack, ev, win.entries[tid], with_place=False) not in SPLITS):
                     up = self._relocate(pack, ev, row, key, win, tid, at)
                     if up is not None:
                         changed.append(up)
@@ -1171,6 +1241,14 @@ class IntelEngine:
         thr = cd.get("threshold") if cd.get("threshold") is not None else pack.threshold
         if drop:
             ev.traffic_ids = rest
+        town = ev.talker_town
+        if drop and not rest:
+            for f in TALKER_FIELDS:           # it rested on this row alone: nobody said it any more
+                setattr(ev, f, "")
+        else:
+            self._talkers(pack, ev)           # who said it, without a withdrawn row (a re-text: its new words)
+        if ev.talker_town != town and ev.precision == "none" and ev.pushed_at is None and ev.status == "open":
+            self._hold(pack, ev, self._rules_mode(pack, ev))     # the area gate reads the talker town: judged again
         if got is not None and got[0] >= thr:
             ev.what_score, ev.level = got[0], level(got[0])
             ev.rules = [list(x) for x in sorted({(r.id, r.v, round(float(w), 4)) for _t, r, w in got[1]})]
@@ -1258,6 +1336,147 @@ class IntelEngine:
             return True
         return ev.category in PEOPLE and bool(MOVE_WORDS.search(entry.text))
 
+    # -- the new-call judgement: another call inside an open one's window -------------------------------------------
+
+    def _split(self, pack, ev: Event, entry, with_place: bool = True) -> str:
+        """_call of a row against an open event: its rows at hand (but this one), its place unless this row moves it
+        (a pursuit, "last seen at"). with_place False: a place is no evidence (a row that may place or correct the
+        event: the not-hits path)."""
+        rows = [e for e in self._event_entries(pack, ev) if e is not entry]
+        place = ev.place() if with_place and ev.precision in PLACED and not self._moving(pack, ev, entry) else None
+        return self._call(pack, entry, rows, place, ev.source_key, ev)
+
+    def _call(self, pack, entry, rows, place, key: str, ev: Event | None = None) -> str:
+        """Is this row (one that says a category) another call than the one these rows make (an open event's, or one
+        row of the window)? "" nothing says, "same" a tie, "handoff" one console passing the call to another (one
+        call: _relayed), else why it is another (SPLITS):
+          place    both name a place a crew can drive to (PLACED), and not the same one
+          console  a labelled dispatch console (talkers.py) of a department none of the call's consoles is
+        Before a console: the same place, an address-only read-back, a unit or a radio (_talker_ties: its radio IDs,
+        a talker text only without one and never a generic one; never a dispatcher) of the call's within window_s. After it (a console of another department beats them): more of the same in a
+        caller's words (MORE_OF_SAME: "another caller", "same address"). Units alone never split a call (a second car
+        sent, an officer joining, a lookout to other cars are the same call), nor does a fresh dispatch cue (#961
+        review). A "new call" (NEW_CALL) is _raise's own. No labels: as before."""
+        rp = entry.place if entry.place is not None and entry.place.precision in PLACED else None
+        if rp is not None and place is not None and place.precision in PLACED:
+            if same_place(rp, place):
+                return "same"
+            # the same address read in the town of the console that took the call over: a handoff, else another place
+            same_words = _street_part(rp.label) == _street_part(place.label) != ""
+            return "handoff" if same_words and self._console(pack, entry, rows, key, ev) == "handoff" else "place"
+        if self._address_only(entry):
+            return "same"
+        near = [e for e in rows if abs(e.at - entry.at) <= pack.window_s]
+        mine = frozenset(u for u in entry.units if not _unit_placeholder(u))
+        if mine & frozenset(u for e in near for u in e.units):
+            return "same"
+        if not entry.dispatcher and _ties_with(entry.ties, [e.ties for e in near if not e.dispatcher]):
+            return "same"                     # (the same radio: _talker_ties / _ties_with, never a shared talker text)
+        con = self._console(pack, entry, rows, key, ev)
+        if con:
+            return con
+        if MORE_OF_SAME.search(entry.text or ""):
+            return "same"
+        return ""
+
+    @staticmethod
+    def _consoles(rows) -> dict:
+        """{department: its first row}: the labelled dispatch consoles among these rows, by air time."""
+        out: dict = {}
+        for e in sorted(rows, key=lambda x: x.at):
+            if e.dispatcher and e.label:
+                out.setdefault(_agency(e.label), e)
+        return out
+
+    def _console(self, pack, entry, rows, key: str, ev: Event | None = None) -> str:
+        """"console": this row is a labelled dispatch console's of a department none of the call's consoles is;
+        "handoff" when one of them passed this call to the other just before (_relayed); "" otherwise."""
+        if not (entry.dispatcher and entry.label):
+            return ""
+        theirs = self._consoles(rows)
+        if not theirs or _agency(entry.label) in theirs:
+            return ""
+        return "handoff" if self._relayed(pack, entry, theirs, rows, key, ev) else "console"
+
+    def _relayed(self, pack, entry, theirs: dict, rows, key: str, ev: Event | None = None) -> bool:
+        """A relay of THIS call between its console and this row's: a labelled console of either side with relay words
+        (RELAY: "can you send a car", "we'll take it") naming the other side (its town, or its department's own name),
+        aired at most RELAY_S before this row, and tied to the call: one of the call's own rows, or naming its
+        category's words, its place or one of its units (never a relay about another matter, #961 review)."""
+        win = self.windows.get((pack.name, key))
+        if win is None:
+            return False
+        towns = pack.towns_for(key) or list(pack.area)
+        mine = _agency(entry.label)
+        own = {id(e) for e in rows}
+        words = self.category_words(pack, ev.category) if ev is not None else set()
+        street = _street_part(ev.label_full) if ev is not None and ev.precision != "none" else ""
+        units = frozenset(u for e in rows for u in e.units if not _unit_placeholder(u))
+        for tid, e in win.entries.items():
+            if (e.suppressed or not (e.dispatcher and e.label) or not entry.at - RELAY_S <= e.at <= entry.at
+                    or not RELAY.search(e.text or "")):
+                continue
+            a = _agency(e.label)
+            named = ((a in theirs and a != mine and _names_side(e.text, entry.label, entry.town, towns))
+                     or (a == mine and any(_names_side(e.text, x.label, x.town, towns) for x in theirs.values())))
+            if not named:
+                continue
+            ws = rules_mod.words(e.text)
+            low = f" {' '.join(ws)} "
+            if (id(e) in own or (ev is not None and tid in ev.traffic_ids) or (words & set(ws))
+                    or (street and f" {street} " in low) or (units & e.units)):
+                return True
+        return False
+
+    def _handed(self, pack, ev: Event, row: dict, key: str, entry) -> None:
+        """A handoff (_console): another department's console took this call over (one call that moved towns, never
+        two). Recorded (Event.handoff: [the call's first console, this one, this one's town], the consoles as
+        Settings > Radios labels them, the town "" when not known), and the call's town follows the console that
+        took it: an unplaced call takes its town; an unconfirmed place in another town is read again with that town
+        first (_town_prior: this row's talker); a confirmed one stays."""
+        if not (entry.dispatcher and entry.label) or (ev.handoff and ev.handoff[1:2] == [entry.label]):
+            return
+        rows = [e for e in self._event_entries(pack, ev) if e is not entry]
+        theirs = self._consoles(rows)
+        if not theirs or _agency(entry.label) in theirs or not self._relayed(pack, entry, theirs, rows, key, ev):
+            return
+        town = entry.town
+        ev.handoff = [next(iter(theirs.values())).label, entry.label, town]
+        if not town or ev.town == town:
+            return
+        if ev.precision == "none":
+            ev.town = town
+        elif not ev.confirmed:
+            p = self._where(pack, row, key, self._texts(pack, key, ev.traffic_ids), self._who(pack, ev))
+            if p is not None and p.town == town:
+                ev.set_place(p)
+
+    def _own_window(self, pack, key: str, win: Window, tid: str, at: float) -> Window:
+        """The rows a row that says a category is scored with: the window's, less the rows of an open event it is
+        another call than (_split), and less a row in no open event that it is another call than (_call, row against
+        row: a place, a console or units apart). The rows of an event it is already in always stay."""
+        entry = win.entries[tid]
+        drop, keep, owned, other = set(), {tid}, set(), set()
+        for ev in self._open_for(pack, None, key, at, self._merge_span(pack)):
+            owned |= set(ev.traffic_ids)
+            verdict = "same" if tid in ev.traffic_ids else self._split(pack, ev, entry)
+            if verdict == "same":
+                keep |= set(ev.traffic_ids)       # its own call's (it holds the row, or the row ties to it)
+            elif verdict in SPLITS:
+                drop |= set(ev.traffic_ids)
+            else:
+                other |= set(ev.traffic_ids)
+        if keep - {tid}:
+            drop |= other                         # tied to its own call: never another open event's rows
+        for t, e in win.entries.items():
+            if (t in owned or t == tid or e.suppressed
+                    or not any(w > 0 and r.category in pack.categories for r, w in e.hits)):
+                continue
+            if self._call(pack, entry, [e], e.place, key) in SPLITS:
+                drop.add(t)
+        drop = (drop - keep) & set(win.entries)
+        return Window({t: e for t, e in win.entries.items() if t not in drop}) if drop else win
+
     def _texts(self, pack, key: str, tids) -> list[str]:
         win = self.windows.get((pack.name, key))
         if win is None:
@@ -1319,7 +1538,8 @@ class IntelEngine:
 
     def _outside(self, pack, ev: Event) -> bool:
         """A pack with an area: the event is elsewhere (its place's town isn't one of the area's; or, with no place,
-        its transmissions name towns and none of the area's). No place and no town said: not known, so not outside."""
+        its transmissions name towns and none of the area's; or, with neither, its talker town isn't one of the
+        area's: _talkers). No place, no town said, no talker town: not known, so not outside."""
         if not pack.area:
             return False
         area = {t.lower() for t in pack.area}
@@ -1328,7 +1548,116 @@ class IntelEngine:
         if pack.category(ev.category).get("safety"):
             return False                      # unplaced: a town said is no reason to hold a hazard back
         named = towns_said(self._texts(pack, ev.source_key, ev.traffic_ids))
-        return bool(named) and not (named & area)
+        if named:
+            return not (named & area)
+        # (a town said beats who said it): a handoff's, else the talker town; a known town only (never a label)
+        town = resolved_town(ev, [*pack.area, *(pack.towns_for(ev.source_key) or ())])
+        return bool(town) and town.lower() not in area
+
+    def _talkers(self, pack, ev: Event) -> None:
+        """Who said it (the module's doc, "Stated by / answered by"): Event.stated_by / stated_town, answered_by /
+        answered_town and talker_town from the event's rows at hand; rows gone from the window leave them as they were."""
+        win = self.windows.get((pack.name, ev.source_key))
+        mine = sorted((win.entries[t] for t in ev.traffic_ids if t in win.entries), key=lambda e: e.at) if win else []
+        if not mine:
+            return
+        says = [e for e in mine if any(r.category == ev.category and w > 0 for r, w in e.hits)]
+        st = (says or mine)[0]
+        ans, backed = (None, False) if st.dispatcher else self._answer(pack, win, st, ev.category)
+        # an unlabelled radio: the console that answered it; a labelled one: its own town, unless the pairing is backed
+        # by more than adjacency (then the console: named one by one, the radios by department or range)
+        town = ans.town if ans is not None and ans.town and (backed or not st.town) else st.town
+        ev.stated_by, ev.stated_town = st.label, st.town
+        ev.answered_by, ev.answered_town = (ans.label, ans.town) if ans is not None else ("", "")
+        ev.talker_town = town
+        if not st.dispatcher:
+            self._flag_talker(pack, ev, st, ans if backed else None)     # (an answer only by adjacency: no flag)
+
+    def _answer(self, pack, win: Window, st, cat: str) -> tuple:
+        """(the console's row that answers this officer's row, backed), or (None, False): the first console
+        transmission on the source after it, within ANSWER_S (window_s when shorter), in the stater's own exchange: no
+        other radio keyed up in between (only the stater's own rows), naming no unit the stater didn't, and not another
+        job's words. backed: more than adjacency ties them: it names the stater's unit, reads back its street or place,
+        or comes straight after the stater's row with nothing between."""
+        span = min(ANSWER_S, pack.window_s)
+        between = False                       # the stater's own rows keyed up between
+        for _t, e in win.ordered():
+            if e.at <= st.at or e is st:
+                continue
+            if e.at - st.at > span:
+                return None, False
+            if not e.dispatcher:
+                if _ties_with(e.ties, [st.ties]):
+                    between = True            # the stater again: still its exchange
+                    continue
+                return None, False            # another radio keyed up: not this exchange's answer
+            if e.suppressed:
+                return None, False
+            if any(r.category != cat and r.category in pack.categories and w > 0 for r, w in e.hits):
+                return None, False            # the console's next words are another job's
+            named = frozenset(u for u in e.units if not _unit_placeholder(u))
+            if named - st.units:
+                return None, False            # it names a unit the stater didn't (or the stater named none): not this
+                                              # exchange's answer, or not one we can tell
+            backed = (bool(named & st.units) or bool(street_names(e.text) & street_names(st.text))
+                      or (e.place is not None and st.place is not None and same_place(e.place, st.place))
+                      or not between)
+            return e, backed
+        return None, False
+
+    def _flag_talker(self, pack, ev: Event, st, ans) -> None:
+        """A radio ID heard in two towns (its label's town and an answer's, or two answers'): talker_split; labelled
+        for a town its talkgroup doesn't serve: talker_off_tg. Kept a day from when it was last seen so (talker_flags,
+        Health's talker_row), never pushed."""
+        if not st.radio:
+            return
+        k = f"{ev.system}:{st.radio}"
+        now = self.clock()
+        towns = {t: at for t, at in self._heard_in.pop(k, {}).items() if now - at < FLAG_S}     # {town: last heard}
+        towns.update({t: now for t in (st.town, ans.town if ans is not None else "") if t})
+        self._heard_in[k] = towns
+        while len(self._heard_in) > TALKER_IDS_MAX:
+            self._heard_in.pop(next(iter(self._heard_in)))
+        own = pack.towns_for(ev.source_key) or list(pack.area)
+        wide = ""
+        if st.label and own:
+            every = sorted({t for p in self.packs for t in [*p.area, *(x for ts in (p.towns or {}).values() for x in ts)]})
+            wide = talkers_mod.town_of(talkers_mod.parse(st.label), every, pack.agency_towns)
+        for kind, bad in (("talker_split", len(towns) > 1), ("talker_off_tg", bool(wide) and wide not in own)):
+            if bad:
+                self._flagged.pop((kind, k), None)
+                self._flagged[(kind, k)] = now
+                while len(self._flagged) > TALKER_IDS_MAX:
+                    self._flagged.pop(next(iter(self._flagged)))
+
+    def talker_flags(self, now: float | None = None) -> list[dict]:
+        """The radio IDs flagged within the last day (Health's hover, admins): [{kind, id, towns}]."""
+        now = self.clock() if now is None else now
+        return [{"kind": kind, "id": k, "towns": sorted(t for t, at in self._heard_in.get(k, {}).items() if now - at < FLAG_S)}
+                for (kind, k), at in list(self._flagged.items()) if now - at < FLAG_S]
+
+    def _answered(self, pack, key: str, at: float, tid: str, changed: list) -> list[Event]:
+        """A console's row: the open events of this source it may answer get their talkers again (_talkers); one that
+        changed is saved, and judged again by the area gate when it has no heard place."""
+        out: list[Event] = []
+        span = min(ANSWER_S, pack.window_s)
+        for ev in self._open_for(pack, None, key, at, span):
+            if any(ev.id == c.id for c in changed) or at < ev.first_at:
+                continue
+            before = copy.deepcopy(ev)
+            self._talkers(pack, ev)
+            if all(getattr(ev, f) == getattr(before, f) for f in TALKER_FIELDS):
+                continue
+            if pack.area and ev.precision == "none" and ev.pushed_at is None:
+                self._hold(pack, ev, self._rules_mode(pack, ev, at))
+            ev.updated_at = self.clock()
+            if (ev.mode, ev.suppressed) != (before.mode, before.suppressed):
+                self._after(pack, ev, "updated", ev.updated_at, before, tid=tid, at=at)
+            else:
+                self.events.save(ev)
+                self.sink.event(ev, "updated")
+            out.append(ev)
+        return out
 
     def _incident(self, ev: Event) -> int | None:
         """Our own incident at the event's place, open around its time (same label, or within NEAR_INCIDENT_M)."""
@@ -1611,7 +1940,10 @@ class IntelEngine:
         to = pack.category(cat).get("defer_to")
         if not to:
             return False
+        speaks = any(r.category == cat and w > 0 for r, w in entry.hits)
         for e in self._open_for(pack, to, key, at, self._merge_span(pack)):
+            if speaks and self._split(pack, e, entry) in SPLITS:
+                continue                      # another call (_call): never deferred to this one, never its place
             if e.precision == "none":
                 return e if entry.place is not None and entry.place.precision in PLACED else True
             if entry.place is None or same_place(entry.place, e.place()):
@@ -1675,7 +2007,15 @@ class IntelEngine:
         span = self._merge_span(pack)
         under = [e for e in self._open_for(pack, None, key, at, span)               # a deferring category's call:
                  if e.category != cat and pack.category(e.category).get("defer_to") == cat]   # taken over (one per call)
-        for e in self._open_for(pack, cat, key, at, span) + under:
+        # the open event that already holds this row first (a re-feed after a restart, a corrected text, a late
+        # read: its own call's, whatever the window holds now; #961 review), then one it ties to (_call "same": a
+        # shared unit or talker, its place), then the rest in order
+        cands = self._open_for(pack, cat, key, at, span) + under
+        verdict = {id(e): self._split(pack, e, entry) for e in cands} if speaks else {}
+        for e in sorted(cands, key=lambda x: (tid not in x.traffic_ids, verdict.get(id(x)) != "same")):
+            if tid in e.traffic_ids:
+                ev = e
+                break
             if e.suppressed == "unplaced" and not self._may_place(pack, e, entry, speaks):
                 continue                      # a held call takes only its own words or its read-back
             ep = e.place() if e.precision != "none" else None
@@ -1683,13 +2023,18 @@ class IntelEngine:
                 ev = e                        # the same place again ("another caller ...": more of the same)
             elif fresh:
                 continue                      # "new call": another place, or none said: a new incident
+            elif (rp is not None and ep is not None and self._moving(pack, e, entry)
+                  and (cd.get("moves") or self._same_job(pack, e, entry, rules_mod.words(entry.text), {cat}))):
+                ev, moved = e, True           # a moving incident ("now at", a pursuit): its place moves
+            elif speaks and (why := verdict[id(e)]) in SPLITS:
+                continue                      # another call inside this one's window (another console, place, units,
+                                              # a fresh dispatch: _call): its own event
+            elif speaks and why == "handoff":
+                ev = e                        # another department's console took this call over: one call (_handed)
             elif rp is None and (speaks or self._same_job(pack, e, entry, rules_mod.words(entry.text), {cat})):
                 ev = e                        # no place said ("still smoke showing"): the open one (#492 re-check)
             elif rp is not None and ep is None and (e.last_at >= at - pack.window_s or e.suppressed == "unplaced"):
                 ev = e                        # the place, right after a call-out that had none (or held for one)
-            elif (rp is not None and ep is not None and self._moving(pack, e, entry)
-                  and (cd.get("moves") or self._same_job(pack, e, entry, rules_mod.words(entry.text), {cat}))):
-                ev, moved = e, True           # a moving incident ("now at", a pursuit): its place moves
             if ev is not None:
                 break
         after = ev is not None and at >= self._aired(pack, ev)    # aired after the disregard / de-escalation (FIFO)
@@ -1706,8 +2051,13 @@ class IntelEngine:
             return None                       # a cue alone (another job's "respond to ...") never makes an event
         if ev is None and hasattr(self.events, "bound") and self.events.bound(tid, pack.name, cat):
             return None                       # already an event's (one expired, a re-feed after a restart): never two
-        # its traffic: the rows that say this category (and this one when it ties), never another job's cue
-        tids = list(dict.fromkeys([*(t for t, r, _w in contrib if r.category == cat and _w > 0),
+        # its traffic: the rows that say this category (and this one when it ties), never another job's cue, never a
+        # row of another call's open event (#923): another of this category, or one this row is apart from (_call);
+        # one call's events of other categories may share a row (a crash and its car fire)
+        held = {t for e in self._open_for(pack, None, key, at, span) if (ev is None or e.id != ev.id)
+                and (e.category == cat or (speaks and self._split(pack, e, entry) in SPLITS))
+                for t in e.traffic_ids} - {tid}
+        tids = list(dict.fromkeys([*(t for t, r, _w in contrib if r.category == cat and _w > 0 and t not in held),
                                    *([tid] if speaks or (ev is not None and self._same_job(
                                        pack, ev, entry, rules_mod.words(entry.text), {cat})) else [])]))
         place = None
@@ -1761,7 +2111,10 @@ class IntelEngine:
             ev.set_place(place)
             if moved:
                 ev.note = "moved"
+        if change != "raised" and tid in tids:
+            self._handed(pack, ev, row, key, entry)     # another console took this call over: recorded, its town
         ev.subject = f"{pack.name}:{cat}:{ev.place().key or key}"
+        self._talkers(pack, ev)
         self._hold(pack, ev, mode)
         if entry.late and change == "raised":
             self._lost_now = self._lost_now or self._on_time_push(pack, ev, mode, now)
@@ -1794,6 +2147,7 @@ class IntelEngine:
         ev.last_at = max(ev.last_at, at)
         ev.traffic_ids = list(dict.fromkeys([*ev.traffic_ids, tid]))
         ev.subject = f"{pack.name}:{ev.category}:{place.key or key}"
+        self._talkers(pack, ev)
         self._hold(pack, ev, self._rules_mode(pack, ev, at))
         if _same(before, ev):
             return None
@@ -2481,9 +2835,36 @@ def _unit_placeholder(unit: str) -> bool:
         return False
 
 
+def _agency(label: str) -> str:
+    """A labelled radio's department ("example pd" of "Example PD dispatch"), else its label, as words."""
+    t = talkers_mod.parse(label)
+    return " ".join(rules_mod.words(t.agency or t.label))
+
+
+def _street_part(label: str) -> str:
+    """A place label without its town ("12 sample rd" of "12 Sample Rd, Port Chester"), as words."""
+    return " ".join(rules_mod.words(str(label or "").split(",")[0]))
+
+
+def _names_side(text: str, label: str, town: str, towns=()) -> bool:
+    """The words name this side of a relay: its town (never inside a longer town's name: "Rye" in "Rye Brook"), or
+    its department's own name ("Example" of "Example PD")."""
+    low = f" {' '.join(rules_mod.words(text))} "
+    if town:
+        tw = " ".join(rules_mod.words(town))
+        for other in towns:
+            ow = " ".join(rules_mod.words(other))
+            if ow != tw and f" {tw} " in f" {ow} ":
+                low = low.replace(f" {ow} ", "  ")
+        if f" {tw} " in low:
+            return True
+    head = " ".join(w for w in rules_mod.words(talkers_mod.parse(label).agency) if w not in DEPT_WORDS and len(w) > 2)
+    return bool(head) and f" {head} " in low
+
+
 def _same(a: Event, b: Event) -> bool:
     keys = ("what_score", "level", "rules", "traffic_ids", "mode", "priority", "precision", "lat", "lon", "label_full",
-            "confirmed", "status", "category", "near_incident", "suppressed", "fd")
+            "confirmed", "status", "category", "near_incident", "suppressed", "fd", "town", "handoff", *TALKER_FIELDS)
     return all(getattr(a, k) == getattr(b, k) for k in keys)
 
 

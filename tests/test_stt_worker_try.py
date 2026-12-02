@@ -229,6 +229,81 @@ def test_a_try_id_the_hub_now_wants_is_a_planned_model(tmp_path, monkeypatch):
     assert m.status["try-test"] == "ready"
 
 
+def busy_try_now_wanted(tmp_path, monkeypatch, budget=10752.0):
+    """try-test (1400) loaded and answering beside the plan (1000 + 3800 + 2300, no LLM), a challenger on it, then the
+    hub wants try-test: 8500 planned, so 2252 left beside them (budget 10752), or none (9000)."""
+    m, procs, clock = rig(tmp_path, monkeypatch, llm_mb=0.0, budget=budget)
+    m.cfg.llm_server = []
+    m.try_ = ["try-test"]
+    champions(m)
+    go(m)
+    answer(m, "try-test")
+    s = m.servers["try-test"]
+    ch = m.acquire(m.try_slot("try-test"))                           # the challenger, mid-decode
+    assert ch is s
+    m.offer({"stt_models": {"want": ["asr-test", "atc-test", "try-test"], "try": ["try-test"]}})
+    go(m, idle=False)                                                # (the challenger: a clip in hand)
+    return m, procs, clock, s
+
+
+def test_a_try_server_with_a_challenger_in_flight_is_never_made_live_in_place(tmp_path, monkeypatch):
+    """The hub comes to want a try model while a challenger decodes greedily on its server: that server is never
+    converted to live in place (a live clip would queue behind the rest of the greedy decode, and a preempt, which
+    stops only try servers, could no longer stop it). It stays a try server, moved to try-test@try and retired: no
+    live clip nor new challenger on it, not offered; its challenger runs on (room enough), it is stopped once that
+    challenger ends, and a fresh live server starts for try-test."""
+    m, procs, clock, s = busy_try_now_wanted(tmp_path, monkeypatch)
+    slot = "try-test" + W.TRY_SLOT
+    assert "try-test" not in m.servers and m.servers[slot] is s and s.slot == slot   # not converted in place
+    assert s.trial and s.retire and not s.draining and m.trial == slot               # (its challenger runs on)
+    assert m.acquire("try-test") is None and m.acquire(slot) is None and m.server(slot) is None   # no clip lands on it
+    assert "try-test" not in m.ready() and m.try_ready() == [] and m.report()["stt_try"] == []
+    assert "try-test" in m.plan and not str(m.status.get("try-test", "")).startswith("try:")
+    assert s.proc.name == "model-try-test-try"                       # (the live server takes the id's own name)
+    starts = len(procs)
+    go(m, idle=False)
+    assert m.servers[slot] is s and len(procs) == starts             # nothing starts while it decodes
+    m.release(s)                                                     # its challenger ends
+    go(m)
+    assert slot not in m.servers and not m.trial and not s.proc.running()   # retired: stopped
+    assert not m.bad(s.sha) and not m._fails and not m._retry.get("try-test")   # an unload, never a failure
+    go(m)
+    live = m.servers["try-test"]
+    assert live is not s and not live.trial and live.slot == "try-test" and len(procs) == starts + 1
+    answer(m, "try-test")
+    assert "try-test" in m.ready() and m.acquire("try-test") is live
+
+
+def test_a_busy_try_server_now_wanted_gives_its_room_at_once_when_the_live_server_needs_it(tmp_path, monkeypatch):
+    """No room for a fresh live server beside the busy try server: it drains (its challenger ends at once: the watch
+    hears "model unloading"), a whisper-ggml one is stopped by that cut (unload_try: still a try server), and only
+    then does the live server start."""
+    m, procs, clock, s = busy_try_now_wanted(tmp_path, monkeypatch, budget=9000.0)
+    slot = "try-test" + W.TRY_SLOT
+    assert m.servers[slot] is s and s.trial and s.retire and s.draining
+    go(m, idle=False)
+    assert "try-test" not in m.servers                               # the live server waits for its room
+    assert m.unload_try(s, "model unloading") and slot not in m.servers and not m.trial
+    m.release(s)
+    go(m)
+    assert m.servers["try-test"] is not s and not m.servers["try-test"].trial
+
+
+def test_a_try_id_wanted_with_nothing_in_flight_still_runs_on_as_live(tmp_path, monkeypatch):
+    m, procs, clock = rig(tmp_path, monkeypatch, llm_mb=0.0)
+    m.cfg.llm_server = []
+    m.try_ = ["try-test"]
+    champions(m)
+    go(m)
+    answer(m, "try-test")
+    s = m.servers["try-test"]
+    starts = len(procs)
+    m.offer({"stt_models": {"want": ["asr-test", "atc-test", "try-test"], "try": []}})
+    go(m, idle=False)                                                # (a clip on another model: nothing on it)
+    assert m.servers["try-test"] is s and not s.trial and not s.retire and len(procs) == starts
+    assert m.acquire("try-test") is s
+
+
 def test_gaming_stops_it_with_the_others(tmp_path, monkeypatch):
     m, procs, clock = rig(tmp_path, monkeypatch)
     m.try_ = ["try-test"]
@@ -564,6 +639,30 @@ def test_a_challenger_handed_back_for_gaming_stops_its_whisper_try_server_too(tm
         wait_for(lambda: whub.calls("/release"), what="handed back")
         wait_for(lambda: s.proc.stopped == 1, what="its server stopped")
     assert released(whub)[0].startswith("gaming") and not w.stt_models.bad(s.sha)
+
+
+def test_a_live_clip_never_waits_on_a_challenger_whose_model_the_hub_comes_to_want(tmp_path, whub, whisper):
+    """Mid-decode the hub comes to want the challenger's model, then preempts the challenger for a live clip: its
+    whisper-ggml server, still a try server (moved, never made live), is stopped at once, so the GPU is the live
+    clip's; never a failure."""
+    whisper.delay = 3.0
+    whub.watch_max = 5.0
+    w = worker(tmp_path, whub, whisper)
+    s = try_server(w, whisper)
+    m = w.stt_models
+
+    def before(f):
+        if len(f.get("file", b"")) > 40000:
+            m.want = ["atc-test"]
+            m._try_goes_live(s)                                      # (the models thread, mid-decode)
+            threading.Timer(0.2, whub.preempt_all).start()
+    whisper.before = before
+    challenger(whub, model="atc-test")
+    with running(w):
+        wait_for(lambda: w.counts.get("preempted") == 1, what="preempted")
+        wait_for(lambda: s.proc.stopped == 1, what="its server stopped")
+    assert s.trial and s.slot == "atc-test" + W.TRY_SLOT and not m.servers and m.trial == ""
+    assert not m.bad(s.sha) and not m._fails and not m._sha_retry
 
 
 def test_a_llama_asr_try_server_is_left_running(tmp_path, whisper):
