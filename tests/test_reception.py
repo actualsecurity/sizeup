@@ -1086,6 +1086,11 @@ def test_a_tests_calls_are_counted_never_transcribed_or_logged_and_the_sample_is
     enc = a_call(PD, name="enc", at=clock.t)
     enc.encrypted = True
     app._call_system(rt, enc)                                  # a call that says it was encrypted: the same
+    # trunk-recorder's own files: gone. The app's own "p25-ingest" thread may have taken the call before this test's
+    # scan did, and drops them on its own time: up to 10 s under a loaded CI runner (#984), never a fixed sleep
+    end = time.monotonic() + 10.0
+    while ((d / f"{name}.wav").exists() or (d / f"{name}.json").exists()) and time.monotonic() < end:
+        time.sleep(0.05)
     time.sleep(0.3)
     assert not app.said                                        # no speech-to-text
     assert not app.cad.store.q("SELECT * FROM radio_traffic") and not app.store.loose      # no row, no transmission

@@ -268,3 +268,24 @@ def test_the_workflow_hands_the_tool_a_one_based_shard_number():
     assert "tools/ci_shard.py" in wf and "strategy.job-total" in wf          # the count is the matrix's own size
     assert "$(( ${{ strategy.job-index }} + 1 ))" in wf                       # one-based
     assert 'ci_shard.py "${{ strategy.job-index }}"' not in wf                # never the raw zero-based index
+
+
+def test_refresh_sums_ci_junit_reports_of_every_shard(tmp_path):
+    """CI's own times (#984): each shard's junit report (xunit1 names the file; a test's time is its setup, call and
+    teardown), summed per file over all the shards; one shard's report alone is a partial run."""
+    def junit(name, cases):
+        rows = "".join(f'<testcase classname="x" name="t{i}" file="{f}" line="1" time="{t}" />'
+                       for i, (f, t) in enumerate(cases))
+        p = tmp_path / name
+        p.write_text(f'<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest">{rows}'
+                     "</testsuite></testsuites>")
+        return p
+    one = junit("1.xml", [("tests/test_a.py", 1.5), ("tests/test_a.py", 0.25)])
+    two = junit("2.xml", [("tests/test_b.py", 3.0), ("tests/test_c.py", 0.5)])
+    files = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
+    out = tmp_path / "out.json"
+    with pytest.raises(SystemExit, match="1 of the 3"):
+        ci.refresh(one, out, files=files)
+    assert ci.refresh([one, two], out, files=files) == {"tests/test_a.py": 1.75, "tests/test_b.py": 3.0,
+                                                        "tests/test_c.py": 0.5}
+    assert json.loads(out.read_text())["tests/test_b.py"] == 3.0

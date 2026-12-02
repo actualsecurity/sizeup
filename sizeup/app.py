@@ -1113,8 +1113,7 @@ class App:
                 f"{self.storage['bytes'] / 1e6:.1f} MB in captures/")
 
     def _janitor(self) -> None:
-        while True:
-            time.sleep(600)
+        while not self._stopping.wait(600):     # ends at stop(): left sleeping, it kept the whole app alive (#984)
             try:
                 self._clean()
             except Exception as e:  # cleanup must never take the display down
@@ -6869,6 +6868,7 @@ class App:
         self.cad.sources.stop()
         self.cad.radiolog.stop()
         self.cad.addrs.stop()
+        self.cad.intel.stop()                  # (its thread, left waiting for rows, kept the whole app alive: #984)
         self.stop_layers()
         self.store.flush()                     # (#927: a fill whisper finished while it stopped, on disk too)
 
