@@ -25,6 +25,7 @@ from sizeup.radio.livep25 import LiveP25, SystemLive
 from sizeup.radio.liveaudio import mulaw_decode
 from sizeup.talkgroups import TalkgroupPrefs
 from tests.test_app import wait
+from tests.test_live_audio import FakeClient
 
 COUNTY = sourcekeys.COUNTY
 ROOT = Path(__file__).resolve().parent.parent
@@ -315,10 +316,23 @@ def test_ends_closed_then_lost_encrypted_dropped_ignored_lost(run_dir):
     feed(rx, [d_start(sid=A_HI | 2, k=1), *blocks(A_HI | 2, voice(4000)), d_end(A_HI | 2, 4200, 1)])   # encrypted
     feed(rx, [d_start(sid=A_HI | 3, k=2), *blocks(A_HI | 3, voice(4000)), d_end(A_HI | 3, 4000, 2)])   # ignored
     s1, s2, s3 = (ln._streams[f"{STEM}-t{k}"] for k in range(3))
-    assert s1.meta.get("closed") is True and s1.end == {"outcome": "lost", "clips": []}   # (no hand-off yet: PR 3)
     assert "closed" not in s2.meta and s2.end == {"outcome": "dropped", "clips": []}     # never a clip
     assert "closed" not in s3.meta and s3.end == {"outcome": "lost", "clips": []}
     assert rx.counts["gaps"] == 0                                      # 4200 > 4000 sent: not a gap
+    # normal: closed now, its end (no hand-off yet, PR 3) only once a post has carried `closed` on its own
+    assert s1.meta.get("closed") is True and s1.end is None
+    rx.sweep()
+    assert s1.end is None                                              # not posted yet: never lost before `closed` went
+    c = FakeClient()
+    assert ln.send_once(c) and [x.get("closed") for x in c.bodies[0]["streams"]] == [True, None, None]
+    assert "end" not in c.bodies[0]["streams"][0]                      # closed alone, never with its end
+    rx.mono.t += livep25.CLOSE_LOST_S - 0.1
+    rx.sweep()
+    assert s1.end is None
+    rx.mono.t += 0.2
+    rx.sweep()
+    assert s1.end == {"outcome": "lost", "clips": []} and ln.send_once(c)
+    assert c.bodies[1]["streams"][0]["end"] == {"outcome": "lost", "clips": []}
     assert rx.ends["normal"] == rx.ends["encrypted"] == rx.ends["ignored"] == 1 and rx.outcomes == {"lost": 2, "dropped": 1}
     # a hook (PR 3) that takes the end: held, then lost after the hub's hold if it never comes
     rx.on_closed = lambda sid, info: True
@@ -362,19 +376,22 @@ def test_two_trunk_recorders_interleaved_stay_separate(run_dir):
 
 def test_a_real_p25_post_validates_against_the_contract(run_dir):
     from tests import contracts as k
-    from tests.test_live_audio import FakeClient
     rx, ln, w, *_ = rig(run_dir, want=[sourcekeys.p25("mrrs", 9001)])
     feed(rx, [d_start(tg=9001, system="mrrs", emergency=1), *blocks(A_HI | 1, voice(4000))])
     c = FakeClient()
     assert ln.send_once(c)
     feed(rx, [*blocks(A_HI | 1, voice(1000), at=4000), d_end(A_HI | 1, 5000)])
     assert ln.send_once(c)
+    rx.mono.t += livep25.CLOSE_LOST_S + 0.1
+    rx.sweep()
+    assert ln.send_once(c)
     for body in c.bodies:
         assert k.errors("station-live", body) == [] and k.undeclared("station-live", body) == []
-    first, last = (b["streams"][0] for b in c.bodies)
+    first, last, end = (b["streams"][0] for b in c.bodies)
     assert first["kind"] == "p25" and first["emergency"] is True and first["talkgroup"] == 9001
-    assert last["closed"] is True and last["end"] == {"outcome": "lost", "clips": []}
+    assert last["closed"] is True and "end" not in last
     assert base64.b64decode(last["chunks"][-1]["data"]) and last["chunks"][-1]["ms"] == 125
+    assert end["chunks"] == [] and end["end"] == {"outcome": "lost", "clips": []}
 
 
 # -- the socket and the reader thread ---------------------------------------------------------------------------------
@@ -405,7 +422,7 @@ def test_a_bad_datagram_never_stops_the_reader(run_dir):
         for d in [d_start(sid=A_HI | 1), *blocks(A_HI | 1, voice(4000)),
                   d_start(sid=A_HI | 2, k=1), *blocks(A_HI | 2, voice(4000)), d_end(A_HI | 2, 4000)]:
             c.sendto(d, path)
-        assert wait(lambda: f"{STEM}-t1" in ln._streams and ln._streams[f"{STEM}-t1"].end is not None, 5.0)
+        assert wait(lambda: f"{STEM}-t1" in ln._streams and ln._streams[f"{STEM}-t1"].meta.get("closed"), 5.0)
         assert rx.counts["bad"] == 5 and rx.counts["errors"] == 1 and all(t.is_alive() for t in rx._threads)
         st = rx.stats()      # (the stream whose admit raised is announced at its next datagram)
         assert st["datagrams"] == 5 + 4 + 5 and st["announced"] == 2 and st["ends"]["normal"] == 1
@@ -508,3 +525,129 @@ def test_the_hub_link_wires_starts_and_stops_the_receiver(tmp_path, run_dir):
         link.stop()
         app.link.stop()
     assert rx.sink is None and not (run_dir / livep25.SOCK).exists() and wanted_file(run_dir)["tgs"] == {}
+
+
+# -- review fixes ---------------------------------------------------------------------------------------------------------
+
+def test_the_gate_holds_by_itself_encrypted_unlisted_and_the_leases_own_until(run_dir):
+    p = prefs()
+    p.set(103, record=True)                                            # an encrypted county talkgroup, Record forced on
+    assert p.record(103) and not livep25.recorded(p, COUNTY, 103)
+    assert p.record(9999, "mrrs") and not livep25.recorded(p, "mrrs", 9999)   # not in its file: never (as CallIngest)
+    rx, ln, w, mono, wall = rig(run_dir, p=p)
+    w.set([sourcekeys.p25(COUNTY, 103), sourcekeys.p25("mrrs", 9999), sourcekeys.p25(COUNTY, 101)], 5.5)
+    assert rx.write_wanted() and wanted_file(run_dir) == {"until": round(wall.t + 5.5, 3), "tgs": {"westchester": [101]}}
+
+
+def test_a_lost_datagram_skips_a_seq_number_so_the_player_sees_the_gap(run_dir):
+    rx, ln, w, *_ = rig(run_dir, want=[sourcekeys.p25(COUNTY, 101)])
+    x = voice(5760)
+    b = blocks(A_HI | 1, x)
+    feed(rx, [d_start(), b[0], b[1], b[3]])                           # the third block's datagram lost
+    docs = sent(ln, f"{STEM}-t0")
+    assert [d["seq"] for d in docs] == [0, 1, 3] and rx.counts["gaps"] == 1
+    assert [round(d["t0"] - T0_MS / 1000, 2) for d in docs] == [0.0, 0.18, 0.54]
+
+
+def test_only_8_khz_is_streamed_and_a_transmission_streamed_again_gets_its_own_sid(run_dir):
+    rx, ln, w, *_ = rig(run_dir, want=[sourcekeys.p25(COUNTY, 101)])
+    feed(rx, [d_start(sid=A_HI | 1, rate=16000), *blocks(A_HI | 1, voice(8000))])
+    assert ln._streams == {} and rx.counts["other_rate"] == 1
+    # its want gone and back mid-way: trunk-recorder's second stream of the same transmission (the same stem and k)
+    feed(rx, [d_start(sid=A_HI | 2), *blocks(A_HI | 2, voice(4320)), d_end(A_HI | 2, 4320, 2)])
+    feed(rx, [d_start(sid=A_HI | 3, offset=8000), *blocks(A_HI | 3, voice(4320), at=8000)])
+    first, again = ln._streams[f"{STEM}-t0"], ln._streams[f"{STEM}-t0.2"]
+    assert first.end == {"outcome": "lost", "clips": []} and again.end is None      # the first's end still to post
+    assert livep25.SID.fullmatch(f"{STEM}-t0.2")
+
+
+def _lines(got: list) -> list[dict]:
+    return [json.loads(x) for x in b"".join(got).splitlines() if x.strip()]
+
+
+def test_through_the_real_hub_a_transmission_heard_live_is_heard_whole_never_replayed(run_dir):
+    """#1045 review F1: `closed` goes in a post of its own, the lost end only after it. The hub's GET then ends with
+    {"closed": true} (never `lost`), so the player's stream is done with no gap, heard whole, and its clip (id = sid)
+    counts as heard: nothing of it plays again. An end in the same post as `closed` (the old way) gives the GET `lost`:
+    a gap, its clip resumed 0.5 s back."""
+    import threading
+    from sizeup.cloud.liveaudio import Relay, Want
+    from tests.test_live_player import run as node
+    r = Relay(Want(clock=time.time), clock=time.time, log=lambda m: None)
+    r.want.heartbeat("tab-a", "who:a@x", ["p25:westchester:101"], True)
+    rx, ln, w, mono, _ = rig(run_dir, want=[sourcekeys.p25(COUNTY, 101)])
+
+    class Hub:
+        def request(self, method, path, body=None, timeout=None, **kw):
+            return r.ingest(json.loads(json.dumps(body)), "")
+    hub, ms = Hub(), int(time.time() * 1000) - 3000
+
+    def heard(sid: str, stem: str, sid_n: int, together: bool) -> tuple[list, dict]:
+        x = voice(8640)
+        feed(rx, [d_start(sid=sid_n, ms=ms, stem=stem), *blocks(sid_n, x[:4320])])
+        assert ln.send_once(hub)
+        got: list = []
+        t = threading.Thread(target=lambda: got.extend(r.listen(sid, 0, wait=True, max_s=10)))
+        t.start()
+        time.sleep(0.2)
+        feed(rx, [*blocks(sid_n, x[4320:], at=4320), d_end(sid_n, len(x))])
+        if together:                                                   # the old way: closed and lost in one post
+            ln.end(sid, {"outcome": "lost", "clips": []})
+            rx._closed.pop(sid, None)
+        assert ln.send_once(hub)
+        time.sleep(0.3)                                                # (real time: the hub's GET wakes; CLOSE_LOST_S is 1.5 s)
+        mono.t += livep25.CLOSE_LOST_S + 0.1
+        rx.sweep()
+        ln.send_once(hub)
+        t.join(5)
+        assert not t.is_alive()
+        [row] = [s for s in r.state()["streams"] if s["sid"] == sid]
+        return _lines(got), row
+
+    lines, row = heard(f"{STEM}-t0", STEM, A_HI | 1, together=False)
+    seqs = [m["seq"] for m in lines if "seq" in m]
+    assert seqs == list(range(len(seqs))) == [0, 1, 2, 3, 4, 5] and lines[-1] == {"closed": True}
+    assert not any("end" in m for m in lines)
+    assert row["closed"] is True and row["ended"] == {"outcome": "lost", "clips": []}
+    stem2 = STEM.replace("call_4", "call_5")
+    old, row2 = heard(f"{stem2}-t0", stem2, A_HI | 2, together=True)
+    assert old[-1] == {"end": {"outcome": "lost", "clips": []}} and row2["closed"] is True
+
+    def player(lines: list, row: dict) -> dict:
+        """The player's L as its LiveSink leaves it (live-player.js ended): a seq jump is a gap, an end `lost` in the
+        answer a gap too, an answer that ended at `closed` (its end from the push) done."""
+        seqs = [m["seq"] for m in lines if "seq" in m]
+        end = next((m["end"] for m in lines if "end" in m), None)
+        lost = bool(end and end["outcome"] == "lost")
+        return {"sid": row["sid"], "closed": bool(row.get("closed")), "done": not lost, "played": 1.08,
+                "gap": lost or seqs != list(range(len(seqs)))}
+    got = node(f"""const Ls = {json.dumps([player(lines, row), player(old, row2)])};
+        const R = {json.dumps([row, row2])};
+        out(Ls.map((L, i) => {{
+          const losts = [{{ sid: L.sid, source: R[i].source, start: R[i].start, played: L.played, whole: C.heardWhole(L) }}];
+          const clip = {{ id: L.sid, source: R[i].source, start: R[i].start }};
+          return [C.heardWhole(L), C.lostHeard(clip, losts), C.lostAt(clip, losts)];
+        }}));""")
+    assert got[0][:2] == [True, True]                                  # heard whole: its clip never plays again
+    assert got[1][:2] == [False, False] and got[1][2] > 0             # (the old way: resumed, its tail played twice)
+
+
+def test_the_state_post_with_the_receiver_built_is_the_contracts(tmp_path, run_dir):
+    from sizeup.app import make_app
+    from sizeup.cloud.station import StationLink
+    from tests import contracts as k
+    from tests.test_cloud import free_port, station_cfg
+    app = make_app(station_cfg(tmp_path, f"http://127.0.0.1:{free_port()}"))
+    p = prefs()
+    app.live_p25 = LiveP25(run_dir, SYSTEMS, lambda s, tg: livep25.recorded(p, s, tg), log=lambda m: None)
+    link = StationLink(app, app.link.cfg, log=lambda m: None, outbox=app.link.outbox)
+    try:
+        app.live_p25.feed(b"nope")
+        la = link.status(talkgroups=False)["live_audio"]
+        assert la["p25"]["bad"] == 1 and la["p25"]["systems"] == ["mrrs", COUNTY]
+        post = dict(k.vectors("station-state", "valid"))["with-status-plain.json"]
+        post["status"]["live_audio"] = json.loads(json.dumps(la))
+        assert k.errors("station-state", post) == [] and k.undeclared("station-state", post) == []
+    finally:
+        link.stop()
+        app.link.stop()

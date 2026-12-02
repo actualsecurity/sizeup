@@ -224,8 +224,10 @@ and the station feeds it to the same live lane as FM. Off by default. It is on w
 `live` is `off` (the default, and every shipped system's) or `on`. With `on` the supervisor (`trunkrecd.py
 sizeup_env`) starts that system's trunk-recorder with `SIZEUP_TR_LIVE=/run/sizeup/p25-live` (`LIVE_DIR`): one run dir
 for every system, in sizeup-station's own RuntimeDirectory (kept across its restarts; both services run as `sizeup`).
-A change to it is a change to `config.json`, so it restarts that trunk-recorder as `split` and `per_tx` do (MRRS between
-calls; the county's with the service). The station (`sizeup/radio/livep25.py`) binds the socket there and writes the
+A change to it is a change to `config.json`, so it restarts trunk-recorder as `split` and `per_tx` do: MRRS's own
+config restarts only MRRS's trunk-recorder, between calls (the supervisor); the county's config restarts the whole
+sizeup-trunk-recorder service at the update that installs it (the installer's `tr_sig`), MRRS's with it, not waiting
+for a call to end. The station (`sizeup/radio/livep25.py`) binds the socket there and writes the
 wanted file. It streams a system only with `live: on` **and** `per_tx: on`, because a stream's id is its part's
 (`<call>-t<k>`); a system with `live: on` and `per_tx` not `on` gets the env but is never in the wanted file.
 

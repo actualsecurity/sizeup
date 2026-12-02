@@ -13,10 +13,12 @@ a random per-process high half, so the trunk-recorders sharing the socket never 
                                 end, so a station that stops writing lapses there. Nothing wanted or the lease over: an
                                 empty tgs with `until` now. Written at once on a change of the set (LiveWant.on_change:
                                 poke) and again when the lease is renewed (at most every RENEW_S).
-    <run dir>/live.sock         bound here (a stale file removed first, SO_RCVBUF raised). ONE reader thread decodes
-                                each datagram (trlive.decode); any failure is counted and skipped, the thread never
-                                dies. trunk-recorder never waits: it sends with MSG_DONTWAIT, so a slow reader only
-                                makes the kernel drop (trunk-recorder counts them).
+    <run dir>/live.sock         bound here (a stale file removed first). ONE reader thread decodes each datagram
+                                (trlive.decode); any failure is counted and skipped, the thread never dies.
+                                trunk-recorder never waits: it sends with MSG_DONTWAIT, so a slow reader only makes the
+                                kernel drop (trunk-recorder counts them). On Linux what an AF_UNIX datagram socket queues
+                                is bounded by net.unix.max_dgram_qlen datagrams (the kernel's default 10; systemd's
+                                sysctl defaults set 512) more than by SO_RCVBUF, which is raised here all the same.
 
 System names: a key's <system> is sourcekeys' name (the county's COUNTY, "westchester"; another system's directory name,
 "mrrs", which systems.load holds equal to its shortName). trunk-recorder names a system by its config's shortName; the
@@ -34,13 +36,22 @@ Each trunk-recorder stream (one transmission of a wanted talkgroup, followed by 
     chunks      one per trunk-recorder audio datagram (at most 2000 samples, 250 ms): seq from 0, t0 = start +
                 offset / rate (no pre-roll: digital audio starts at the transmission's start; a want added
                 mid-transmission starts at its offset > 0), ms from the samples, mulaw8k as the FM lane makes it
-                (liveaudio.mulaw_encode) after a slow AGC for 8 kHz vocoder audio (Agc: no voice filter).
+                (liveaudio.mulaw_encode) after a slow AGC for 8 kHz vocoder audio (Agc: no voice filter). A datagram
+                lost before one (its offset jumps) skips a seq number, so the player sees the gap (never "heard
+                whole"). Only 8 kHz streams (P25 / DMR): another rate is never announced (no resampling here).
+    sid         unique per stream: the same transmission streamed again (its want gone and back mid-way) gets
+                "<stem>-t<k>.2", ".3" (as the FM lane does), so the lane never takes a new stream over one whose end
+                is still to be posted.
     ends        trunk-recorder's end datagram:
                     normal      `closed: true` (lane.close: with its last chunk, or alone), then its end is #1036 PR 3's
                                 (the pieces mark their streams' clips). Until that hook (on_closed) is wired the stream
-                                ends `lost` at once: the player counts a closed stream's clip whose id is its sid as
-                                heard (no double play) and plays every other clip. A stream the hook takes and never ends
-                                ends `lost` after CLOSED_HOLD_S (the hub's hold).
+                                ends `lost` once a post the hub answered has carried `closed` and CLOSE_LOST_S has gone
+                                by (the sweep, every TICK_S), never in the same post: the hub's GET then answers a
+                                listener with {"closed": true} (the audio complete, heard whole), not the end, and the
+                                player, its end `lost`, counts the clip whose id is its sid as heard (lostHeard: no
+                                replay) and plays every other clip. An end in the same post as `closed` would reach the
+                                GET as `lost`: a gap, and the clip's last 0.5 s played again. A stream the hook takes
+                                and never ends ends `lost` after CLOSED_HOLD_S (the hub's hold).
                     encrypted   `dropped` at once (never a clip). Its `samples` can exceed the last audio sent (the
                                 patch drops what it held): that is not a gap.
                     ignored     (the want left) `lost`; also `dropped` (no part follows: a new call on its recorder)
@@ -51,8 +62,8 @@ Where the encoding happens: in the reader thread, as the FM lane encodes on its 
 (about 0.1 ms for 2000 samples: an AGC over 20 ms blocks and the mu-law table, no filter) next to the ~180 ms of audio
 each datagram carries, so 8 streams take well under 1% of a core, and the lane's chunk() is a bounded deque under a lock
 held for a few dict operations (drop-oldest). The lane's own cap and pause decide admit(); a stream it refuses or cuts
-is never encoded again. trunk-recorder is never waited for: the kernel queue (SO_RCVBUF) takes bursts, and if the reader
-falls behind the patch's sendto fails and is counted there.
+is never encoded again. trunk-recorder is never waited for: the kernel's queue takes bursts (net.unix.max_dgram_qlen
+datagrams on Linux), and if the reader falls behind the patch's sendto fails and is counted there.
 
 Counts (stats(), the station's live_audio state; an hourly line, no talkgroup and no radio ID): datagrams, bad ones,
 streams announced, never announced (silent), refused, ended by reason.
@@ -81,7 +92,7 @@ from sizeup.radio.liveaudio import CODEC, TARGET, mulaw_encode
 
 SOCK = "live.sock"
 WANT = "live_want.json"
-RCVBUF = 1 << 20                # the kernel's queue for bursts (Linux caps it at rmem_max)
+RCVBUF = 1 << 20                # bytes (Linux caps it at rmem_max; the datagram count is net.unix.max_dgram_qlen's)
 RECV_TIMEOUT_S = 0.5            # the reader looks at its stop (and a socket file gone) this often
 ANNOUNCE_S = 0.16               # non-silent audio before a stream is announced (a kerchunk never is)
 BLOCK_S = 0.02                  # the level is judged per 20 ms
@@ -89,6 +100,9 @@ SILENT_DBFS = -50.0             # a block under this is silence (a vocoder's sil
 HOLD_S = 1.0                    # before it is announced, at most this much is held (the oldest goes)
 IDLE_S = 10.0                   # an announced stream with no datagram this long ends lost (its end datagram lost)
 CLOSED_HOLD_S = 180.0           # the hub's hold of a closed stream (cloud/liveaudio.py CLOSED_HOLD_S)
+CLOSE_LOST_S = 1.5              # (until #1036 PR 3) closed, posted, then this long before its end goes as lost
+RATE = 8000                     # the only rate streamed (the lane's mulaw8k; nothing resampled)
+SIDS_KEPT = 256                 # sids streamed, remembered (a transmission streamed again gets ".2")
 TICK_S = 0.5                    # the want thread: the wanted file, the sweeps
 RENEW_S = 1.0                   # the wanted file written again when its until moved this far (a renewed lease)
 PREF_TTL_S = 1.0                # a talkgroup's Record / tier looked at again this often
@@ -221,10 +235,8 @@ class _St:
     held: list = field(default_factory=list)       # [(offset, int16 array)] before it is announced
     seq: int = 0
     agc: Agc | None = None
-
-    @property
-    def sid(self) -> str:
-        return self.start.sid
+    sent_next: int | None = None    # the offset after the last audio sent (a jump: a seq number skipped)
+    sid: str = ""                   # start.sid, or start.sid + ".<n>" for the same transmission streamed again
 
 
 class LiveP25:
@@ -245,7 +257,8 @@ class LiveP25:
         self.on_closed: Callable[[str, dict], bool] | None = None   # #1036 PR 3: True = it ends the stream later
         self._lock = threading.Lock()
         self._streams: dict[int, _St] = {}
-        self._closed: dict[str, float] = {}     # sid -> (monotonic) closed, its end PR 3's
+        self._closed: dict[str, tuple[float, bool]] = {}   # sid -> ((monotonic) closed, its end PR 3's hook's)
+        self._sids: dict[str, int] = {}         # sid -> streams under it so far (SIDS_KEPT at most)
         self._pref: dict[tuple[str, int], tuple[float, bool]] = {}
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -257,7 +270,8 @@ class LiveP25:
         self._reported: dict = {}
         self.counts = {"datagrams": 0, "bad": 0, "errors": 0, "orphans": 0, "starts": 0, "unwanted": 0,
                        "announced": 0, "never_announced": 0, "refused": 0, "cut": 0, "chunks": 0, "gaps": 0,
-                       "overlaps": 0, "closed": 0, "closed_lost": 0, "want_writes": 0, "want_errors": 0}
+                       "overlaps": 0, "closed": 0, "closed_lost": 0, "want_writes": 0, "want_errors": 0,
+                       "other_rate": 0}
         self.ends = {"normal": 0, "encrypted": 0, "ignored": 0, "dropped": 0, "unwanted": 0, "idle": 0,
                      "replaced": 0, "stopped": 0}
         self.outcomes = {"lost": 0, "dropped": 0}
@@ -368,6 +382,9 @@ class LiveP25:
                 if st.announced and not st.refused and not st.done:
                     self._lane_end(st, "lost", "stopped")
             self._streams.clear()
+            for sid in self._closed:
+                if self.sink is not None:
+                    self.sink.end(sid, {"outcome": "lost", "clips": []})
             self._closed.clear()
         self._written = None
         try:
@@ -474,9 +491,18 @@ class LiveP25:
         key = sourcekeys.p25(s.key, d.tg) if s is not None else ""
         st = _St(d, key, s.key if s is not None else "", d.start_time_ms / 1000.0, d.offset, self.mono())
         self.counts["starts"] += 1
-        if s is None or d.rate <= 0 or not SID.fullmatch(d.sid) or not self._wanted(st):
+        if d.rate != RATE:
+            st.skip = True                           # (mulaw8k with nothing resampled: never another rate)
+            self.counts["other_rate"] += 1
+        elif s is None or not self._wanted(st):
             st.skip = True
             self.counts["unwanted"] += 1
+        else:
+            n = self._sids.get(d.sid, 0)
+            st.sid = d.sid if not n else f"{d.sid}.{n + 1}"
+            if not SID.fullmatch(st.sid):
+                st.skip = True
+                self.counts["unwanted"] += 1
         self._streams[d.id] = st
         if len(self._streams) > MAX_TRACKED:
             for x in sorted(self._streams.values(), key=lambda x: x.last)[:len(self._streams) - MAX_TRACKED]:
@@ -537,6 +563,9 @@ class LiveP25:
             return
         st.announced, st.agc = True, Agc(d.rate)
         self.counts["announced"] += 1
+        self._sids[d.sid] = self._sids.get(d.sid, 0) + 1
+        while len(self._sids) > SIDS_KEPT:
+            del self._sids[next(iter(self._sids))]
         for off, x in held:
             if st.refused:
                 break
@@ -544,6 +573,9 @@ class LiveP25:
 
     def _send(self, st: _St, offset: int, pcm: np.ndarray) -> None:
         rate = st.start.rate
+        if st.sent_next is not None and offset > st.sent_next:
+            st.seq += 1                              # audio lost before this (a datagram dropped): a gap in seq too
+        st.sent_next = offset + len(pcm)
         for i in range(0, len(pcm), trlive.MAX_SAMPLES):
             x = pcm[i:i + trlive.MAX_SAMPLES]
             t = time.perf_counter()
@@ -579,10 +611,8 @@ class LiveP25:
                     taken = bool(hook(st.sid, {"key": st.key, "start": st.t_start, "samples": e.samples}))
                 except Exception as x:  # noqa: BLE001
                     self._error(x)
-            if taken:
-                self._closed[st.sid] = self.mono()
-            else:
-                self._lane_end(st, "lost", None)      # (no hand-off yet, #1036 PR 3: its clip plays, never twice)
+            # held either way: the hook's end (PR 3), or, with none, lost once `closed` has gone out on its own (sweep)
+            self._closed[st.sid] = (self.mono(), taken)
         elif e.reason == "encrypted":
             self._lane_end(st, "dropped", "encrypted")   # never a clip (its samples may exceed what was sent)
         else:
@@ -603,20 +633,28 @@ class LiveP25:
             self.counts["never_announced"] += 1
 
     def sweep(self) -> None:
-        """Streams with no datagram for IDLE_S (their end lost), closed ones held past CLOSED_HOLD_S: ended lost."""
+        """Streams with no datagram for IDLE_S (their end lost): ended lost. A closed one: with no hand-off hook, ended
+        lost CLOSE_LOST_S after a post the hub answered carried its `closed` (never in that post); with one, lost after
+        CLOSED_HOLD_S if its end never came."""
         now = self.mono()
         with self._lock:
             for k, st in list(self._streams.items()):
                 if now - st.last > IDLE_S:
                     del self._streams[k]
                     self._let_go(st, "idle")
-            for sid, at in list(self._closed.items()):
-                if now - at > CLOSED_HOLD_S:
+            for sid, (at, hooked) in list(self._closed.items()):
+                age = self.sink.closed_age(sid) if self.sink is not None else None
+                if age is None:
+                    del self._closed[sid]            # not the lane's any more (cut, stopped, ended): nothing to send
+                elif not hooked and age >= CLOSE_LOST_S:
+                    del self._closed[sid]
+                    self.outcomes["lost"] += 1
+                    self.sink.end(sid, {"outcome": "lost", "clips": []})
+                elif now - at > CLOSED_HOLD_S:
                     del self._closed[sid]
                     self.counts["closed_lost"] += 1
                     self.outcomes["lost"] += 1
-                    if self.sink is not None:
-                        self.sink.end(sid, {"outcome": "lost", "clips": []})
+                    self.sink.end(sid, {"outcome": "lost", "clips": []})
 
     def closed_ended(self, sid: str) -> None:
         """#1036 PR 3: a closed stream's end went (clip / dropped / lost): no longer held here."""

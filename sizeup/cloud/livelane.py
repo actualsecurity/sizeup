@@ -127,7 +127,7 @@ class _S:
     end_at: float = 0.0
     cut: bool = False
     silent: bool = False            # the hub stopped it: kept (so chunk() says no), never sent again
-    closed_sent: bool = False       # (#1036) its meta says closed: true, and a post has carried it
+    closed_at: float | None = None  # (#1036) when a POST the hub answered carried its closed: true (None: not yet)
 
 
 class LiveLane:
@@ -206,6 +206,15 @@ class LiveLane:
         self._wake.set()
         return True
 
+    def closed_age(self, sid: str) -> float | None:
+        """(#1036) Seconds since a POST the hub answered carried this stream's `closed: true`; -1.0 not yet; None: not
+        the lane's (never admitted, cut, ended, gone)."""
+        with self._lock:
+            s = self._streams.get(sid)
+            if s is None or s.end is not None:
+                return None
+            return -1.0 if s.closed_at is None else max(0.0, self.clock() - s.closed_at)
+
     def end(self, sid: str, doc: dict) -> None:
         with self._lock:
             s = self._streams.get(sid)
@@ -261,10 +270,9 @@ class LiveLane:
                     continue
                 docs = [d for _at, d in s.q]
                 s.q.clear()
-                closing = s.meta.get("closed") is True and not s.closed_sent
+                closing = s.meta.get("closed") is True and s.closed_at is None     # (sent until a POST takes it)
                 if not docs and s.end is None and not closing:
                     continue
-                s.closed_sent = s.closed_sent or closing
                 take.append((sid, dict(s.meta), docs, dict(s.end) if s.end is not None else None))
         streams, ends = [], []
         for sid, meta, docs, end in take:
@@ -332,6 +340,10 @@ class LiveLane:
                 s = self._streams.get(sid)
                 if s is not None and s.end is not None:
                     del self._streams[sid]
+            for doc in body["streams"]:
+                s = self._streams.get(doc["sid"])
+                if s is not None and doc.get("closed") is True and s.closed_at is None:
+                    s.closed_at = self.clock()
         if isinstance(r, dict) and isinstance(r.get("stop"), list):
             self.stop(r["stop"])
         if isinstance(r, dict) and self.on_answer is not None:
