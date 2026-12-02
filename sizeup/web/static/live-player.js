@@ -614,12 +614,17 @@ window.LivePlayer = (() => {
     MePrefs.register(NS, {
       get: () => st.p,
       apply: (v) => { st.p = C.norm(v); write(LKEY, st.p); if (!migrated()) rejudged(); },
+      // on the hub: this browser's copy is ours again (another tab may have written an older one meanwhile, ignored
+      // here: its storage event then brings ours to it)
+      saved: () => write(LKEY, st.p),
       hadLocal: !!local,
     });
   }
-  // this browser's other tabs: a change there (a click, the hub's copy loaded) applies here at once
+  // this browser's other tabs: a change there (a click, the hub's copy loaded) applies here at once, unless a change
+  // of this tab's is not on the hub yet (a tab loading meanwhile writes the hub's older copy: never over this click)
   window.addEventListener("storage", (e) => {
     if (e.key !== LKEY || !e.newValue) return;
+    if (window.MePrefs && MePrefs.pending && MePrefs.pending(NS)) return;
     let v;
     try { v = JSON.parse(e.newValue); } catch (_) { return; }
     const p = C.norm(v);
@@ -743,7 +748,7 @@ window.LivePlayer = (() => {
     if (!free() || !st.cur || st.cur.lvl === "priority" || st.over || !st.q.pq.length || st.p.mode === "queue") return false;
     if (st.p.mode === "interrupt") { a.pause(); st.cur.stopped = true; }
     st.over = st.q.pq.shift();
-    start(b, st.over);
+    start(b, st.over, st.over.at || 0);
     paint();
     return true;
   }
@@ -763,7 +768,7 @@ window.LivePlayer = (() => {
     st.over = null;
     levels();
     if (!free()) return paint();
-    if (st.cur && st.q.pq.length) { st.over = st.q.pq.shift(); start(b, st.over); return paint(); }
+    if (st.cur && st.q.pq.length) { st.over = st.q.pq.shift(); start(b, st.over, st.over.at || 0); return paint(); }
     if (!st.cur) return pump();
     if (st.cur.stopped) {
       st.cur.stopped = false;

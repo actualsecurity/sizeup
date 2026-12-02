@@ -18,8 +18,11 @@
 //              signed in meanwhile (409: X-Sizeup-Person): the last person's pending change is dropped and the new
 //              person's choices loaded. Leaving the page: what is pending goes with it (keepalive).
 //   No sign-in all-in-one or local dev (GET says signed_in false): this browser only, as before.
-//   Other tabs and devices take a change on their next load (no live sync). /monitor, the wall board, is a profile
-//              of its own (the "overview" set) of whoever is signed in on that screen.
+//   Other tabs  other devices take a change on their next load. A script may follow this browser's other tabs at once
+//              (live-player.js: the storage event on its localStorage copy); while its own change is unsaved
+//              (pending(ns)) it ignores theirs (an older copy a tab just loaded never overwrites a newer click), and
+//              saved() (register's option) tells it once its change is on the hub. /monitor, the wall board, is a
+//              profile of its own (the "overview" set) of whoever is signed in on that screen.
 "use strict";
 
 window.MePrefs = (() => {
@@ -148,6 +151,7 @@ window.MePrefs = (() => {
           s.tries = 0;
           st.hub[ns] = v;
           s.base = copy(v);
+          if (s.saved && !s.dirty) { try { s.saved(); } catch (e) { console.error("prefs:", e); } }
           return;
         }
         if (r.status === 409) {                    // someone else signed in on this browser: theirs, not this change
@@ -185,8 +189,8 @@ window.MePrefs = (() => {
   // a script's namespace: get() its value now, apply(value | null) take the hub's (null: the defaults), hadLocal: this
   // browser had a copy of its own (sent once when the hub has none)
   function register(ns, opts) {
-    const s = { get: opts.get, apply: opts.apply, hadLocal: !!opts.hadLocal, base: undefined, dirty: false, timer: null,
-                inflight: null, tries: 0 };
+    const s = { get: opts.get, apply: opts.apply, saved: opts.saved || null, hadLocal: !!opts.hadLocal, base: undefined,
+                dirty: false, timer: null, inflight: null, tries: 0 };
     spaces.set(ns, s);
     s.base = value(s);
     if (st.mode === "idle") load();
@@ -201,6 +205,12 @@ window.MePrefs = (() => {
     if (st.mode !== "hub") return;                 // loading / retry: sent once the hub answers; local: never
     clearTimeout(s.timer);
     s.timer = later(DEBOUNCE_MS, () => flush(ns));
+  }
+
+  // a change of this page's not on the hub yet (waiting, being sent, or sent again later); nobody signed in: never
+  function pending(ns) {
+    const s = spaces.get(ns);
+    return !!s && st.mode !== "local" && (s.dirty || !!s.inflight || !!s.timer);
   }
 
   function flushAll(keepalive = false) {
@@ -222,5 +232,5 @@ window.MePrefs = (() => {
     window.addEventListener("pagehide", () => { flushAll(true); });     // a change in its last second still goes
   }
 
-  return { register, changed, load, flushAll, _st: st, OWNER_KEY, DEBOUNCE_MS };
+  return { register, changed, pending, load, flushAll, _st: st, OWNER_KEY, DEBOUNCE_MS };
 })();

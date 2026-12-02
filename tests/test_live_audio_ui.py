@@ -901,3 +901,63 @@ def test_live_on_again_from_the_next_key_up_not_one_on_the_air(browser, site):  
     assert any(w.get("sources") for w in wants)
     site.station.join()
     assert not pg.errors, pg.errors
+
+
+def test_live_off_while_a_live_priority_one_plays_over_a_normal_one(browser, site):  # noqa: F811
+    """The live one on the second element (Priority over an interrupted Normal clip): it stops at once, the Normal one
+    goes on, and its clip plays from where live stopped, once."""
+    air = Air()
+    fetched = []
+    pg = police_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    pd = f"PD-{int(time.time() * 1000)}"
+    air.heard(pd, "p25:westchester:2222", "police", False, 8, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{pd}' && LivePlayer.debug.t > 0.3")
+    sid = f"FG1-{int(time.time() * 1000)}"
+    site.station.key_up(sid, "FG1", 4.0, end={"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 4.0}]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.under === '{pd}' && LivePlayer.debug.t > 1.2",
+         timeout=8000)
+    at = pg.evaluate("() => LivePlayer.debug.t")
+    pg.click("#lp-live")
+    wait(pg, f"() => LivePlayer.debug.playing === '{pd}' && !LivePlayer.debug.under", timeout=1000)   # stopped at once
+    site.station.join()
+    air.heard(sid, "fm:FG1", "fire", True, 4, "FG1", start=site.station.keyup_at)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0.05", timeout=8000)
+    t = pg.evaluate("() => LivePlayer.debug.t")
+    assert at - 1.0 <= t < at + 1.0, (at, t)
+    wait(pg, f"() => LivePlayer.debug.playing !== '{sid}'", timeout=8000)
+    assert len([u for u in fetched if sid in u]) == 1, fetched
+    assert not pg.errors, pg.errors
+
+
+def test_live_off_with_a_started_stream_back_in_the_queue_resumes_its_clip_where_it_stopped(browser, site):  # noqa: F811
+    """A live Normal one interrupted, then the browser refused sound (both back in the queue, the live one as the paused
+    one, detached): Live off then cuts it where it stopped; after Tap for sound its clip plays from there."""
+    air = Air()
+    pg = police_console(browser, site, air)
+    s0 = time.time()
+    sid = f"p25:westchester:2222:{int(s0 * 1000)}"
+    pd_stream(site, sid, s0, 6.0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 1.5", timeout=8000)
+    pg.evaluate("""() => { const real = HTMLMediaElement.prototype.play; let once = true;
+        HTMLMediaElement.prototype.play = function () {
+          if (once) { once = false; return Promise.reject(Object.assign(new Error("no"), { name: "NotAllowedError" })); }
+          return real.call(this); }; }""")
+    at = pg.evaluate("() => LivePlayer.debug.t")
+    air.heard("fg-1", "fm:FG1", "fire", True, 0.5, "FG1")
+    push(pg)
+    wait(pg, f"() => !LivePlayer.armed && LivePlayer.debug.paused === 'live:{sid}'")
+    pg.click("#lp-live")
+    wait(pg, "() => LivePlayer.prefs.live === false && !LivePlayer.debug.paused")
+    clip = f"PD-{int(s0 * 1000)}"
+    pd_stream(site, sid, s0, 0, end={"outcome": "clip", "clips": [{"id": clip, "offset_s": 0.0, "dur_s": 6.0}]})
+    pg.click("#lp-on")                                            # Tap for sound
+    wait(pg, "() => LivePlayer.armed")
+    air.heard(clip, "p25:westchester:2222", "police", False, 6, "PD Main", talkgroup=2222, start=s0)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{clip}' && LivePlayer.debug.t > 0.05", timeout=10000)
+    t = pg.evaluate("() => LivePlayer.debug.t")
+    assert at - 1.0 <= t < at + 1.5, (at, t)                     # from where it stopped, not from the start
+    assert not pg.errors, pg.errors
