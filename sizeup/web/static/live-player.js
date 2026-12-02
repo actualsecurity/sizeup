@@ -315,7 +315,7 @@ window.LivePlayer = (() => {
     // live streams (#986): sid -> L {sid, row, started, played, gap, failed, skipped, done, finished, end, settled, at};
     // waits: radio log rows waiting for a stream's end; resumeAt: {clip id: s} (live stopped there); losts: streams lost
     // after they played some; firstAudible: {sid: ms}, the first sample out (the measurements)
-    live: new Map(), waits: [], resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
+    live: new Map(), waits: [], pend: [], clipsMissed: 0, resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
     wantSig: "", wantAt: 0, wantSent: false,
   };
   // ---- live audio from the key-up (#986): WebAudio, a small adaptive jitter buffer ---------------------------------
@@ -713,6 +713,7 @@ window.LivePlayer = (() => {
   }
   function pump() {
     if (!free() || st.cur || st.over) return paint();
+    if (pendBlocks()) return paint();
     const it = C.next(st.q, now(), st.p);
     if (!it) { st.q.playing = null; return paint(); }
     st.cur = it;
@@ -834,6 +835,8 @@ window.LivePlayer = (() => {
       if (t.has_audio === false) continue;                                       // its audio isn't here yet: next time
       if (st.q.seen.has(t.id)) continue;
       if (C.lostHeard(t, st.losts, [...st.live.keys()])) { st.q.seen.add(t.id); continue; }            // its closed stream was heard whole
+      const pend = pendOf(t);
+      if (pend) st.pend = st.pend.filter((x) => x !== pend);
       const L = holder(t);
       if (L) { if (!st.waits.some((h) => h.row.id === t.id)) st.waits.push({ row: t, L, at: t0 }); continue; }
       const at = st.resumeAt[t.id] || C.lostAt(t, st.losts);
@@ -897,7 +900,11 @@ window.LivePlayer = (() => {
         const lvl = levelOf(L.row);
         if (lvl === "off") { L.off = true; continue; }
         // the player busy at its level: its clip, never the stream late (LIVE_ONLY_WHEN_FREE)
-        if (LIVE_ONLY_WHEN_FREE && !liveNow(lvl, act)) { L.off = L.clipOnly = true; continue; }
+        if (LIVE_ONLY_WHEN_FREE && !liveNow(lvl, act)) {
+          L.off = L.clipOnly = true;
+          st.pend.push({ L, lvl, start: L.row.start });      // its clip's place, in air-time order, until it comes
+          continue;
+        }
         // its clip came first (a short transmission: the events lane goes before the live lane): playing or played,
         // the stream is not played too; waiting in the queue, the clip waits for the stream's end instead
         if (clipFirst(L, t0)) { L.off = true; continue; }
@@ -906,12 +913,13 @@ window.LivePlayer = (() => {
         if (r === "interrupt" || r === "duck" || (r === "play" && act === "none")) act = r;
       }
       if (s.closed) L.closed = true;
-      if (s.ended && !L.end) { L.end = s.ended; settle(L); }
+      if (s.ended && !L.end) { L.end = s.ended; L.endAt = t0; settle(L); }
     }
     for (const L of st.live.values()) {
       if (!here.has(L.sid) && !L.end) { L.end = { outcome: "lost", clips: [] }; settle(L); }
       if (L.settled && t0 - L.at > 180) st.live.delete(L.sid);
     }
+    pendSweep(t0);
     // rows held too long (a stream whose end never came here): offered as any other, and their stream, if it hasn't
     // started, leaves the queue (only one of the two plays). One playing now keeps its rows waiting for its end.
     // (a closed stream's rows wait for its end as long as the hub does: CLOSED_HOLD_S, 180 s, and a margin)
@@ -933,11 +941,47 @@ window.LivePlayer = (() => {
   }
   // A new stream of this level can play at once: nothing playing or waiting (nor a stream just taken in this push,
   // act), or a Priority one over a Normal one as chosen (interrupt / duck), nothing over it already
+  // A clip still on its way (a clip-only stream's, st.pend) counts as waiting: a Priority one's for every stream, a
+  // Normal one's for a Normal stream (a Priority stream goes ahead of Normal traffic)
   function liveNow(lvl, act) {
-    const waiting = st.q.pq.length || st.q.nq.length || st.q.paused;
+    const pendP = st.pend.some((x) => x.lvl === "priority"), pendN = st.pend.length > 0;
+    const waiting = st.q.pq.length || st.q.nq.length || st.q.paused || pendP || (lvl !== "priority" && pendN);
     if (!st.cur && !st.over) return !waiting && act === "none";
     return lvl === "priority" && !st.over && st.cur && st.cur.lvl !== "priority" && st.p.mode !== "queue"
-      && !st.q.pq.length && act === "none";
+      && !st.q.pq.length && !pendP && act === "none";
+  }
+  // A clip-only stream's clip came (its id among the stream's end.clips, or, its end not known yet, a row on its source
+  // starting with it: clipFirst's window), or none ever will (its end was noise): its place is let go. One that never
+  // comes is let go HELD_MAX_S after the stream's end (CLOSED_WAIT_S after its start without one: the station gone),
+  // counted (clipsMissed) and said in the console, so nothing waits for ever and nothing goes unnoticed
+  function pendOf(t) {
+    return st.pend.find((x) => {
+      const L = x.L, ids = L.end && (L.end.clips || []).map((c) => c && c.id);
+      if (ids && ids.length) return ids.includes(t.id);
+      return C.sourceOf(t) === L.row.source && +t.start >= L.row.start - 2.5 && +t.start <= L.row.start + 1.3;
+    }) || null;
+  }
+  function pendSweep(t0) {
+    const n = st.pend.length;
+    st.pend = st.pend.filter((x) => {
+      const L = x.L;
+      if (L.end && L.end.outcome === "dropped") return false;                // noise: no clip comes
+      const late = L.end ? t0 - (L.endAt || t0) > HELD_MAX_S : t0 - L.at > CLOSED_WAIT_S;
+      if (late) {
+        st.clipsMissed++;
+        console.info(`live: no clip came for ${L.sid} (${L.end ? L.end.outcome : "no end"}); its place let go`);
+      }
+      return !late;
+    });
+    if (st.pend.length !== n) pump();
+  }
+  // the queue's next waits for a clip on its way that came on air before it, at its level (air-time order)
+  function pendBlocks() {
+    if (!st.pend.length) return false;
+    const first = (lvl) => st.pend.filter((x) => x.lvl === lvl).reduce((m, x) => Math.min(m, x.start), Infinity);
+    if (st.q.pq.length) return first("priority") < st.q.pq[0].start;
+    if (st.q.paused) return false;                                             // (begun: it goes on)
+    return st.q.nq.length > 0 && first("normal") < st.q.nq[0].start;
   }
   // A stream's clips decided, once its end is known and it is not playing here any more: heard live (never played
   // again), from where live stopped, or as any clip; dropped: out of the queue (and stopped), no clip
@@ -1114,6 +1158,7 @@ window.LivePlayer = (() => {
     st.q = C.make();
     st.live = new Map();
     st.waits = [];
+    st.pend = [];
     wantTick(true);                                // nothing wanted from this tab now
     st.cur = st.over = null;
     st.cursor = null;                              // on again: from then, never what was heard while it was off
@@ -1545,7 +1590,7 @@ window.LivePlayer = (() => {
     sourceControl, get on() { return st.on; }, get armed() { return st.armed; }, get prefs() { return st.p; },
     toggle: toggleOn, setOn,
     // for tests/test_live_player_ui.py: the queue's state as numbers
-    get debug() { const w = C.waiting(st.q); return { ...w, playing: (st.over || st.cur || {}).id || null, under: st.over && st.cur ? st.cur.id : null, paused: (st.cur && st.cur.stopped && st.cur.id) || (st.q.paused && st.q.paused.id), dropped: st.q.dropped, armed: st.armed, cursor: st.cursor, held: st.manual,
+    get debug() { const w = C.waiting(st.q); return { ...w, playing: (st.over || st.cur || {}).id || null, under: st.over && st.cur ? st.cur.id : null, paused: (st.cur && st.cur.stopped && st.cur.id) || (st.q.paused && st.q.paused.id), dropped: st.q.dropped, armed: st.armed, pending: st.pend.length, clipsMissed: st.clipsMissed, cursor: st.cursor, held: st.manual,
                        t: st.over ? b.currentTime : a.currentTime, under_t: a.currentTime,
                        live: !!((st.over || st.cur || {}).live), streams: st.live.size, waits: st.waits.length,
                        gap: !!((((st.over ? b : a).sink) || {}).state || {}).gap,

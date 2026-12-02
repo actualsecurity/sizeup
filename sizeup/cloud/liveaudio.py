@@ -339,6 +339,7 @@ class Want:
             for v in self._listeners.values():
                 for c in v[1]:
                     levels[c] = PRIORITY
+        wanted_any = union                    # (a lapse is judged against what anyone still wants, before the filters)
         try:
             union = frozenset(c for c in union if self.record_ok(record_key(c)))
         except Exception:  # noqa: BLE001 - a settings read never streams what may be off: nothing then
@@ -373,7 +374,7 @@ class Want:
                 self.on_edge(before, len(union))
             except Exception:  # noqa: BLE001 - a log line is never in the way
                 pass
-        lapsed = expired - union
+        lapsed = expired - wanted_any
         if lapsed:
             try:
                 self.on_lapse(lapsed)

@@ -785,14 +785,14 @@ def pw_until(pg, fn, timeout=10.0):
     return False
 
 
-def overlap_console(browser, site, air):  # noqa: F811
+def overlap_console(browser, site, air, script=""):  # noqa: F811
     """FG1 and Fire Dispatch (p25 1111) Priority (Our calls); PD Main and HPN Tower Normal."""
     from tests.test_live_player_ui import SOURCES
     site.relay.ours_of = lambda row: row.get("source") in ("fm:FG1", "p25:westchester:1111")
     site.relay.service_of = lambda st: {"p25": "fire", "airband": "air"}.get(st.kind, "fire")
     air.prefs = {"signed_in": True, "id": 7, "prefs": {"listen": {"rules": {
         "view:ours": "priority", "src:p25:westchester:2222": "normal", "src:air:HPN Tower": "normal"}}}}
-    pg = open_console(browser, site, air)
+    pg = _console_without(browser, site, air, script) if script else open_console(browser, site, air)
     srcs = {**SOURCES, "sources": SOURCES["sources"] + [TOWER]}
     pg.route(lambda url: "/api/cad/comms/sources" in url, lambda route: route.fulfill(
         status=200, body=json.dumps({**srcs, "now": time.time()}), content_type="application/json"))
@@ -877,10 +877,34 @@ def test_two_normal_streams_overlapping_the_second_waits_for_its_clip_never_its_
 # here: Chrome's intensive throttling allows 1/min) and the state stream silent, as when it fell back to polling on
 # those clamped timers. A Worker's timers run on.
 THROTTLE = """(() => {
+  // every page timer goes through these from the start, so hiding clamps the ones already running too (as Chrome does)
   window.__throttle = false;
-  const st = window.setTimeout, si = window.setInterval;
-  window.setTimeout = function (f, ms, ...a) { return st.call(window, f, window.__throttle ? Math.max(+ms || 0, 60000) : ms, ...a); };
-  window.setInterval = function (f, ms, ...a) { return si.call(window, f, window.__throttle ? Math.max(+ms || 0, 60000) : ms, ...a); };
+  const ST = window.setTimeout.bind(window), SI = window.setInterval.bind(window);
+  const CT = window.clearTimeout.bind(window), CI = window.clearInterval.bind(window);
+  const MIN = 60000, ids = new Map();
+  let next = 1;
+  const call = (f, a) => (typeof f === "function" ? f(...a) : (0, eval)(String(f)));
+  window.setTimeout = function (f, ms, ...a) {
+    const id = next++, t0 = Date.now();
+    const run = () => {
+      if (window.__throttle && Date.now() - t0 < MIN) { ids.set(id, ST(run, 200)); return; }
+      ids.delete(id);
+      call(f, a);
+    };
+    ids.set(id, ST(run, ms));
+    return id;
+  };
+  window.clearTimeout = function (id) { if (ids.has(id)) { CT(ids.get(id)); ids.delete(id); } else CT(id); };
+  window.setInterval = function (f, ms, ...a) {
+    let last = Date.now();
+    return SI(() => {
+      const now = Date.now();
+      if (window.__throttle && now - last < MIN) return;
+      last = now;
+      call(f, a);
+    }, ms);
+  };
+  window.clearInterval = CI;
   const ES = window.EventSource;
   window.EventSource = function (u, o) {
     const es = new ES(u, o);
@@ -1054,4 +1078,60 @@ def test_a_priority_stream_goes_live_at_once_over_a_normal_backlog(browser, site
     wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'", timeout=5000)
     assert pg.evaluate("() => LivePlayer.debug.paused") == "PD-a"                  # interrupted, resumes after
     site.station.join()
+    assert not pg.errors, pg.errors
+
+
+
+def test_a_clip_still_on_its_way_is_waited_for_and_a_later_stream_is_not_live(browser, site):  # noqa: F811
+    """Review of #1051: Normal A live; B keys up during A (clip-only); both end; C keys up before B's clip is in: C is
+    not live (B's clip is still on its way, ahead of it in air time); B's clip plays when it comes, then C's."""
+    air = Air()
+    order = []
+    pg = overlap_console(browser, site, air)
+    pg.on("request", lambda r: order.append(unquote(r.url).rsplit("/", 1)[-1]) if "/api/audio/" in r.url else None)
+    s0 = time.time()
+    a = f"p25:westchester:2222:{int(s0 * 1000)}"
+    p25_stream(site, a, 2222, s0, 1.5)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{a}'")
+    tb = time.time()
+    b = f"HPNTower-{int(tb * 1000)}"
+    site.station.key_up(b, "HPN Tower", 1.0, kind="airband", start=tb, end={
+        "outcome": "clip", "clips": [{"id": b, "offset_s": 0.0, "dur_s": 1.0}]})
+    wait(pg, "() => LivePlayer.debug.pending === 1")
+    p25_stream(site, a, 2222, s0, 0, end={"outcome": "clip", "clips": [{"id": a, "offset_s": 0.0, "dur_s": 1.5}]})
+    site.station.join()
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)                    # A and B over; B's clip not in
+    tc = time.time()
+    c = f"p25:westchester:2222:{int(tc * 1000)}"
+    p25_stream(site, c, 2222, tc, 1.0)
+    wait(pg, f"() => (cad.state.live_audio.streams || []).some((s) => s.sid === '{c}')")
+    never(pg, f"() => LivePlayer.debug.playing === 'live:{c}'", seconds=1.5)
+    p25_stream(site, c, 2222, tc, 0, end={"outcome": "clip", "clips": [{"id": c, "offset_s": 0.0, "dur_s": 1.0}]})
+    air.heard(b, "air:HPN Tower", "air", False, 1, "HPN Tower", system="airband", mhz=118.575, start=tb)
+    air.heard(c, "p25:westchester:2222", "fire", False, 1, "PD Main", talkgroup=2222, start=tc)
+    push(pg)
+    wait(pg, f"() => LivePlayer.seen('{c}') && !LivePlayer.debug.playing && !LivePlayer.debug.normal", timeout=10000)
+    assert [x for x in order if x in (f"{b}.wav", f"{c}.wav")] == [f"{b}.wav", f"{c}.wav"], order
+    assert pg.evaluate("() => LivePlayer.debug.pending") == 0 and not pg.errors, pg.errors
+
+
+def test_a_clip_that_never_comes_lets_go_of_its_place_counted_and_the_next_stream_plays_live(browser, site):  # noqa: F811
+    air = Air()
+    pg = overlap_console(browser, site, air, "window.SIZEUP_LIVE_HELD_MAX_S = 2;")
+    s0 = time.time()
+    a = f"p25:westchester:2222:{int(s0 * 1000)}"
+    p25_stream(site, a, 2222, s0, 1.5)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{a}'")
+    tb = time.time()
+    b = f"HPNTower-{int(tb * 1000)}"
+    site.station.key_up(b, "HPN Tower", 1.0, kind="airband", start=tb, end={                 # its clip never posted
+        "outcome": "clip", "clips": [{"id": b, "offset_s": 0.0, "dur_s": 1.0}]})
+    wait(pg, "() => LivePlayer.debug.pending === 1")
+    p25_stream(site, a, 2222, s0, 0, end={"outcome": "clip", "clips": [{"id": a, "offset_s": 0.0, "dur_s": 1.5}]})
+    site.station.join()
+    wait(pg, "() => LivePlayer.debug.pending === 0 && LivePlayer.debug.clipsMissed === 1", timeout=10000)
+    tc = time.time()
+    c = f"p25:westchester:2222:{int(tc * 1000)}"
+    p25_stream(site, c, 2222, tc, 1.0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{c}'", timeout=5000)
     assert not pg.errors, pg.errors
