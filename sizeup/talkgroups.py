@@ -151,6 +151,10 @@ class TalkgroupPrefs:
     def known(self, tg: int, system: str = "") -> bool:
         return self._k(tg, system) in self.info
 
+    def encrypted(self, tg: int, system: str = "") -> bool:
+        """Its talkgroups file says it is encrypted (Mode "E")."""
+        return bool(self.info.get(self._k(tg, system), {}).get("encrypted"))
+
     def tier(self, tg: int, system: str = "") -> str | None:
         """Its tier (sizeup/tiers.py); None for a county talkgroup (its own switches)."""
         k = self._k(tg, system)

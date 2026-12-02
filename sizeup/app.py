@@ -560,6 +560,14 @@ class App:
             log(f"p25 systems: left out: {why}")
         self._sys_jobs: dict[str, tuple[p25_systems.Runtime, int]] = {
             x.job: (rt, x.index) for rt in self.systems.values() for x in rt.system.sources}
+        # live audio for P25 (#1036, radio/livep25.py): the station's receiver of its trunk-recorders' live tap, and the
+        # wanted file they read. Only on the station (trunk-recorder its own service, whose supervisor passes
+        # SIZEUP_TR_LIVE), only for a system whose config.json says live "on" and per_tx "on"; None otherwise. The hub
+        # link starts it (sizeup/cloud/station.py): with no link nothing is wanted.
+        self.live_p25 = None
+        if self.recorder is not None and os.environ.get(trunk_recorder.UNIT_ENV) == "1":
+            from sizeup.radio import livep25
+            self.live_p25 = livep25.make(cfg.p25_recorder_dir or ".", cfg.p25_systems, self.tg, log)
         self._booting = False                 # start(): each system's dongles are handed over together
         # The reception test (#410, sizeup/radio/reception.py): one dongle lent to one side of such a system for a
         # while, measured instead of kept; the job it paused comes back after (and at a restart: start()).
