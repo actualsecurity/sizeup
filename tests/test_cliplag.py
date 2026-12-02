@@ -17,7 +17,7 @@ from tests.test_audio_store import tone
 from tests.test_cloud import HubRun, call, hub_cfg
 
 T0 = 1_790_000_000.0
-LAG_LINE = re.compile(r"lag (?:\d+m|\d+h): (?:[a-z0-9-]+\[n=\d+ upload=\S+ recv=\S+ audio=\S+ play=\S+ played=\d+"
+LAG_LINE = re.compile(r"lag (?:\d+m|\d+h): (?:[a-z0-9-]+\[n=\d+ dur=\S+ air_hub=\S+ end_hub=\S+ audio=\S+ play=\S+ played=\d+"
                       r"(?: late=\d+)?\] ?)+")
 
 
@@ -39,28 +39,29 @@ def test_each_stage_is_measured_from_the_clips_air_start():
         lag.event(f"tg-{i}", "county", start, end=start + 3, audio=True, now=start + 5 + i)
         lag.fetched(f"tg-{i}", now=start + 10 + i)
     st = lag.stats(now=T0)["county"]
-    assert st["recv"] == {"n": 10, "late": 0, "p50": 9.0, "p90": 13.0}
-    assert st["audio"] == st["recv"] and st["play"] == {"n": 10, "late": 0, "p50": 14.0, "p90": 18.0}
-    assert st["upload"] == {"n": 10, "late": 0, "p50": 6.0, "p90": 10.0}           # (recv - end)
+    assert st["air_hub"] == {"n": 10, "late": 0, "p50": 9.0, "p90": 13.0}
+    assert st["audio"] == st["air_hub"] and st["play"] == {"n": 10, "late": 0, "p50": 14.0, "p90": 18.0}
+    assert st["end_hub"] == {"n": 10, "late": 0, "p50": 6.0, "p90": 10.0}          # (air_hub - length)
+    assert st["dur"] == {"n": 10, "late": 0, "p50": 3.0, "p90": 3.0}
 
 
 def test_a_backlog_is_late_and_never_in_the_percentiles():
     lag = ClipLag()
     lag.event("a", "fm", T0, audio=True, now=T0 + 2)
     lag.event("b", "fm", T0, audio=True, now=T0 + LAG_LATE_S + 1)       # an outbox backlog after an outage
-    st = lag.stats(now=T0 + LAG_LATE_S + 2)["fm"]["recv"]
+    st = lag.stats(now=T0 + LAG_LATE_S + 2)["fm"]["air_hub"]
     assert st == {"n": 1, "late": 1, "p50": 2.0, "p90": 2.0}
     lag2 = ClipLag()
     lag2.event("c", "fm", T0, now=T0 + LAG_LATE_S + 1)
-    assert lag2.stats(now=T0 + LAG_LATE_S + 2)["fm"]["recv"] == {"n": 0, "late": 1, "p50": None, "p90": None}
+    assert lag2.stats(now=T0 + LAG_LATE_S + 2)["fm"]["air_hub"] == {"n": 0, "late": 1, "p50": None, "p90": None}
 
 
 def test_the_window_rolls():
     lag = ClipLag()
     lag.event("old", "airband", T0, audio=True, now=T0 + 1)
     lag.event("new", "airband", T0 + 3000, audio=True, now=T0 + 3003)
-    assert lag.stats(now=T0 + 3500)["airband"]["recv"]["n"] == 2
-    assert lag.stats(now=T0 + 3602)["airband"]["recv"] == {"n": 1, "late": 0, "p50": 3.0, "p90": 3.0}
+    assert lag.stats(now=T0 + 3500)["airband"]["air_hub"]["n"] == 2
+    assert lag.stats(now=T0 + 3602)["airband"]["air_hub"] == {"n": 1, "late": 0, "p50": 3.0, "p90": 3.0}
     assert lag.stats(now=T0 + 9999) == {}
 
 
@@ -76,7 +77,7 @@ def test_a_clip_counts_once_and_only_its_first_fetch_while_live():
         lag.fetched("x", now=T0 + t)
     lag.fetched("unknown", now=T0 + 40)                                 # a clip it never saw (another leader's, older)
     st = lag.stats(now=T0 + 100)["paging"]
-    assert {k: (v["n"], v["p50"]) for k, v in st.items()} == {"upload": (1, 1.0), "recv": (1, 31.0), "audio": (1, 34.0),
+    assert {k: (v["n"], v["p50"]) for k, v in st.items()} == {"dur": (1, 30.0), "end_hub": (1, 1.0), "air_hub": (1, 31.0), "audio": (1, 34.0),
                                                              "play": (1, 36.0)}
     late = ClipLag()                                                    # first fetched long after it was playable: a replay
     late.event("y", "fm", T0, audio=True, now=T0 + 1)
@@ -96,9 +97,9 @@ def test_memory_is_bounded_however_many_clips():
     lag.event("junk", "not-a-kind", T0, now=T0)                         # an unknown kind: never a new series
     lag.event("nostart", "fm", None, now=T0)
     assert len(lag._clips) == LAG_CLIPS
-    assert len(lag._s) == 3 * 4 and all(len(q) == LAG_KEEP for q in lag._s.values())
+    assert len(lag._s) == 3 * 5 and all(len(q) == LAG_KEEP for q in lag._s.values())
     st = lag.stats(window=10 ** 9, now=T0 + 3 * LAG_CLIPS)
-    assert set(st) == {"county", "fm", "mrrs"} and st["fm"]["recv"]["n"] == LAG_KEEP and st["fm"]["play"]["p90"] == 3.0
+    assert set(st) == {"county", "fm", "mrrs"} and st["fm"]["air_hub"]["n"] == LAG_KEEP and st["fm"]["play"]["p90"] == 3.0
 
 
 # -- what a clip is, by kind only -------------------------------------------------------------------------------------------
@@ -126,9 +127,9 @@ def test_the_line_says_kinds_and_numbers_only():
     lag.event("FG1-1790000000000", "fm", T0, audio=True, now=T0 + LAG_LATE_S + 5)
     line = lag.line(now=T0 + 60)
     assert LAG_LINE.fullmatch(line), line
-    assert line == ("lag 1h: county[n=1 upload=1.0/1.0 recv=9.0/9.0 audio=9.0/9.0 play=13.2/13.2 played=1] "
-                    "paging[n=1 upload=n/a recv=40.0/40.0 audio=n/a play=n/a played=0] "
-                    "fm[n=0 upload=n/a recv=n/a audio=n/a play=n/a played=0 late=2]")
+    assert line == ("lag 1h: county[n=1 dur=8.0/8.0 air_hub=9.0/9.0 end_hub=1.0/1.0 audio=9.0/9.0 play=13.2/13.2 played=1] "
+                    "paging[n=1 dur=n/a air_hub=40.0/40.0 end_hub=n/a audio=n/a play=n/a played=0] "
+                    "fm[n=0 dur=n/a air_hub=n/a end_hub=n/a audio=n/a play=n/a played=0 late=2]")
     assert "Secret" not in line and "3f2a" not in line and "FG1" not in line and "\n" not in line
     assert lag.line(window=300, now=T0 + 60).startswith("lag 5m: ")
 
@@ -144,8 +145,8 @@ def test_the_lag_line_follows_the_hourly_perf_line(monkeypatch):
             now[0] += 60.0
             p.tick()
         assert [x.split(":")[0] for x in lines] == ["perf 5m", "lag 5m", "perf 1h", "lag 1h"]
-        assert lines[-1] == "lag 1h: fm[n=1 upload=n/a recv=2.0/2.0 audio=2.0/2.0 play=n/a played=0]"
-        assert p.snapshot()["lag"] == {"fm": {"recv": {"n": 1, "late": 0, "p50": 2.0, "p90": 2.0},
+        assert lines[-1] == "lag 1h: fm[n=1 dur=n/a air_hub=2.0/2.0 end_hub=n/a audio=2.0/2.0 play=n/a played=0]"
+        assert p.snapshot()["lag"] == {"fm": {"air_hub": {"n": 1, "late": 0, "p50": 2.0, "p90": 2.0},
                                              "audio": {"n": 1, "late": 0, "p50": 2.0, "p90": 2.0}}}
     finally:
         p.stop()
@@ -181,9 +182,9 @@ def test_the_hub_measures_its_clips_and_counts_a_browsers_first_fetch(tmp_path):
         assert call(f"{h.url}/api/audio/nosuch-1790000000000.wav", token=None)[0] == 404
         st = h.app.perf.lag.stats()
         assert set(st) == {"county", "fm", "paging"}
-        assert st["county"]["recv"]["n"] == 1 and 9 <= st["county"]["recv"]["p50"] < 30
+        assert st["county"]["air_hub"]["n"] == 1 and 9 <= st["county"]["air_hub"]["p50"] < 30
         assert st["county"]["play"]["n"] == 1 and st["county"]["play"]["p50"] >= st["county"]["audio"]["p50"]
-        assert st["paging"]["recv"]["n"] == 1 and 40 <= st["paging"]["recv"]["p50"] < 60
+        assert st["paging"]["air_hub"]["n"] == 1 and 40 <= st["paging"]["air_hub"]["p50"] < 60
         assert st["paging"]["play"]["n"] == 1 and "play" not in st["fm"]
         line = h.app.perf.lag.line()
         assert LAG_LINE.fullmatch(line) and "307" not in line and "South" not in line and "FG1" not in line
@@ -210,7 +211,7 @@ def test_a_non_finite_time_is_never_a_sample_and_the_json_stays_valid():
         lag.event(f"s{bad}", "fm", bad, audio=True, now=T0)
         lag.event(f"e{bad}", "county", T0 - 5, end=bad, audio=True, now=T0)
     st = lag.stats(now=T0)
-    assert set(st) == {"county"} and "upload" not in st["county"] and st["county"]["recv"]["n"] == 3
+    assert set(st) == {"county"} and "end_hub" not in st["county"] and "dur" not in st["county"] and st["county"]["air_hub"]["n"] == 3
     json.loads(json.dumps(st, allow_nan=False))
     assert "inf" not in lag.line(now=T0).lower() and "nan" not in lag.line(now=T0).lower()
 
