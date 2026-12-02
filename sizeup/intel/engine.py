@@ -124,7 +124,7 @@ How a row becomes an event, per pack whose scope it is in:
                       NEAR_INCIDENT_M) while that incident is open: the job we already have, linked
                       (Event.near_incident), never a new lead. A safety category is linked and NOT held: a hazard at
                       our own scene is what a crew most needs to hear.
-     A category with "fire_related": true (rules.py; the police pack's fire_report, fire_call, hazmat, alarm) is checked
+     A category with "fire_related": true (rules.py; the police pack's fire_report, fire_call, hazmat, wires_down, alarm) is checked
      for the FD already being there before it pushes (_fire; admin, 2026-11-17: a pre-alert is a jump on a call, and
      PD's dispatch of a fire the FD is already working is not one): our fire incident (the CAD's own and the incident
      sources', the county feed's included: fire_incidents; a type "fd_present" "types" allows for the category) at
