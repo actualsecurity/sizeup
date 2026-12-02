@@ -388,8 +388,8 @@ def test_another_p25_systems_rows_are_the_consoles_gate_and_never_carry_a_radio_
     assert {r["id"] for r in radio_rows(signed, True)} == {r["id"] for r in signed}
 
 
-CALLER = {"caller_name": "Zed Quill; Ray", "caller_address": "9 Quillmere Ct; Apt 4", "phone": "555-0147"}
-CALLER_BITS = ("Zed Quill", "Quill", "Ray", "9 Quillmere", "Quillmere", "Apt 4", "555-0147", "0147")
+CALLER = {"caller_name": "Zed Quill; Ray", "caller_address": "9 Quillmere Ct; Apt 4", "phone": "(555) 555-0147"}
+CALLER_BITS = ("Zed Quill", "Quill", "Ray", "9 Quillmere", "Quillmere", "Apt 4", "555-0147", "0147", "+15555550147")
 
 
 def whole_api(v1, c, who):

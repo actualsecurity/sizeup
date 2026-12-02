@@ -62,7 +62,7 @@ import time
 from datetime import datetime
 from typing import Callable
 
-from sizeup import logscrub, radionames
+from sizeup import addrunit, logscrub, radionames
 from sizeup.cad.store import OPERATOR_MAX, TZ, CadError
 
 SECTION = "alarms"                         # settings_overrides section (audited under "system")
@@ -981,7 +981,9 @@ class Alarms:
         if not address or not a.get("incident_id"):
             return address
         try:
-            return "" if self.cad.sources.feed_address(int(a["incident_id"]), address) else address
+            if self.cad.sources.feed_address(int(a["incident_id"]), address):
+                return ""
+            return addrunit.shown(address, a.get("incident_unit") or "")      # a person's: "12 Sample St, Apt 3B"
         except Exception as e:  # noqa: BLE001 - when in doubt, no address
             self.log(f"alarms: push address: {type(e).__name__}")
             return ""
@@ -1034,7 +1036,7 @@ class Alarms:
         return a
 
     def _rows(self, where: str, args=(), limit: int = 50) -> list[dict]:
-        rows = self.store.q("SELECT a.*, i.number AS incident_number, i.address AS incident_address, "
+        rows = self.store.q("SELECT a.*, i.number AS incident_number, i.address AS incident_address, i.unit AS incident_unit, "
                             "i.type AS incident_type FROM alarms a LEFT JOIN incidents i ON i.id = a.incident_id "
                             f"WHERE {where} ORDER BY a.at, a.id LIMIT ?", (*args, limit))
         out = []

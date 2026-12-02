@@ -203,6 +203,7 @@ from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, s
 from sizeup.cad.store import OPEN, TZ, CadError
 from sizeup.dispatch import highway, near_marker, same_marker, split_joined
 from sizeup.fence import FencedWrite
+from sizeup import addrunit
 from sizeup.geo import houserange
 from sizeup.sources import EXTRA_SHOWN, HEALTH_STATES, SOURCE_ID, TIME_KEYS, FeedEvent, SourceError
 
@@ -2017,6 +2018,7 @@ class Sources:
             geo = g["geo_label"]
         f["address"] = self.normal(loc, data, geo)
         f.update(self._named_at(f["address"], loc))
+        f["unit"] = addrunit.split_trailing(loc)[1]          # (the feed's own text stays in address_raw and the remarks)
         return f
 
     @staticmethod
@@ -2365,6 +2367,7 @@ class Sources:
                 f.update(self._named_point(loc, data))
             f.update(address=self.normal(loc, data, f.get("geo_label") or ""), address_raw=loc)
             f.update(self._named_at(f["address"], loc))      # the name at it kept as the place
+            f["unit"] = addrunit.split_trailing(loc)[1]      # an obvious apartment / suite, beside the text it is in
         # the remarks keep the feed's whole text (its unit, floor and named place), as they always have
         f["remarks"] = (f"{label} event {ref}: {data['type'] or 'type not given'} at {proper_case(loc) or '(no location)'}"
                         + (f"; units {', '.join(data['units'])}" if data["units"] else ""))[:4000]

@@ -298,8 +298,13 @@ function qualTitle(code, text) {
   const q = qualOf(code);
   return q ? `${q.name} ${(text || "").trim()}`.trim() : "";
 }
-function locText(inc) {                 // an event's location as shown: "IFO 12 Sample St"
-  return inc.address ? qualText(inc.location_qualifier, inc.address) : "";
+function addrUnit(inc) {                // the address with its apartment / suite after it: "12 Sample St, Apt 3B"
+  const a = (inc.address || "").trim(), u = (inc.unit || "").trim();
+  const flat = (x) => x.replace(/[\s,.]+/g, " ").toLowerCase();
+  return !u || !a || flat(a).endsWith(flat(u)) ? a : `${a}, ${u}`;
+}
+function locText(inc) {                 // an event's location as shown: "IFO 12 Sample St, Apt 3B"
+  return inc.address ? qualText(inc.location_qualifier, addrUnit(inc)) : "";
 }
 // The qualifier picker in front of a location box: none, the active ones, the record's own even retired.
 function qualSelect(sel, code) {
@@ -683,7 +688,7 @@ function fillQueueItem(li, inc) {
     type.append(sc);
   }
   const addr = el("div", "qa" + (inc.address ? "" : " dim"), locText(inc) || "No location");
-  if (inc.location_qualifier) addr.title = qualTitle(inc.location_qualifier, inc.address);
+  if (inc.location_qualifier) addr.title = qualTitle(inc.location_qualifier, addrUnit(inc));
   li.replaceChildren(head, type, addr);
   const ap = airportLine(inc);
   if (ap) li.append(el("div", "qs ap-line", ap));       // the tower's facts on an airport event (#105)
@@ -773,7 +778,7 @@ function queueExtra(i) {              // what the queue card shows from the call
 function renderQueue() {
   const all = incidents();
   const byAge = (a, b) => a.created_at - b.created_at;        // oldest first
-  const sig = (i) => JSON.stringify([i.status, i.number, i.type, i.subtype, i.address, i.location_qualifier, i.id === cad.sel, i.emergency,
+  const sig = (i) => JSON.stringify([i.status, i.number, i.type, i.subtype, i.address, i.unit, i.location_qualifier, i.id === cad.sel, i.emergency,
     i.until_at, untilInfo(i)?.text, i.disposition, i.type_note, unconfirmed(i), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name)]),
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
     i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
@@ -937,7 +942,7 @@ function renderDetail() {
   const addr = $("#d-addr");
   addr.className = "d-addr" + (inc.address ? "" : " dim");
   setText(addr, locText(inc) || "No location");
-  addr.title = inc.location_qualifier ? qualTitle(inc.location_qualifier, inc.address) : "";
+  addr.title = inc.location_qualifier ? qualTitle(inc.location_qualifier, addrUnit(inc)) : "";
   setText($("#d-cross"), inc.cross_street ? `Cross: ${inc.cross_street}` : "");
   setText($("#d-geo"), inc.lat != null ? `Map: ${inc.geo_label || `${inc.lat.toFixed(5)}, ${inc.lon.toFixed(5)}`}`
     : unconfirmed(inc) ? "Location unconfirmed: not on the map" : "No map point");
@@ -961,8 +966,10 @@ function renderDetail() {
   $("#d-until").title = until ? until.tip : "";
   show($("#d-disp-w"), !!inc.disposition);
   setText($("#d-disp"), inc.disposition ? nameOf("dispositions", inc.disposition) : "");
-  const caller = [inc.caller_name, inc.phone, inc.caller_address].filter(Boolean).join(" / ");
+  const ph = inc.phone ? (inc.phone_shown || inc.phone) + (inc.phone_error ? " ⚠" : "") : "";     // (an old one that fails: flagged)
+  const caller = [inc.caller_name, ph, inc.caller_address].filter(Boolean).join(" / ");
   setText($("#d-caller"), caller ? `Caller: ${caller}` : "");
+  $("#d-caller").title = inc.phone_error ? `Stored number fails the check (${inc.phone_error}): fix it with Edit` : "";
   renderAirport(inc, open);
   if (window.Notif) Notif.card(inc, open);                 // a notification's sub-type and hydrants OOS (notif.js)
   renderSourcePages(inc);
@@ -3659,6 +3666,7 @@ async function createIncident(e) {
   const body = {
     type: $("#f-type").value, subtype: $("#f-subtype").value,
     address: $("#f-address").value.trim(), cross_street: $("#f-cross").value.trim(),
+    ...($("#f-unit").value.trim() ? { unit: $("#f-unit").value.trim() } : {}),   // (none: one typed at the end of the address is taken)
     caller_name: $("#f-name").value.trim(), caller_address: $("#f-caddr").value.trim(), phone: $("#f-phone").value.trim(),
     received_via: $("#f-via").value, remarks: $("#f-remarks").value.trim(), emergency: $("#f-emergency").checked,
     until_at: $("#f-emergency").checked ? null : fromLocalInput($("#f-until").value),
@@ -3706,7 +3714,9 @@ function openEdit() {
   $("#e-cross").value = inc.cross_street || "";
   $("#e-name").value = inc.caller_name || "";
   $("#e-caddr").value = inc.caller_address || "";
-  $("#e-phone").value = inc.phone || "";
+  $("#e-phone").value = inc.phone ? inc.phone_shown || inc.phone : "";
+  $("#e-unit").value = inc.unit || "";
+  for (const id of ["#e-unit", "#e-phone"]) $(id).dispatchEvent(new Event("input"));    // (the check, for what was filled)
   $("#e-via").value = inc.received_via || "";
   $("#e-emergency").checked = !!inc.emergency;
   show($("#e-until-w"), !inc.emergency);               // an Until is a non-emergency event's (it closes it)
@@ -3733,6 +3743,7 @@ async function saveEdit(e) {
   airportBody("e", body);
   if ($("#e-emergency").checked !== !!inc.emergency) body.emergency = $("#e-emergency").checked;
   if ($("#e-qual").value !== (inc.location_qualifier || "")) body.location_qualifier = $("#e-qual").value;   // never the point
+  if ($("#e-unit").value.trim() !== (inc.unit || "")) body.unit = $("#e-unit").value.trim();
   const addr = $("#e-address").value.trim();
   if (addr !== (inc.address || "") || (editAddr.picked && editAddr.picked.kind !== "current")) {
     body.address = addr;
@@ -3964,7 +3975,7 @@ async function renderRecords() {
     const [h, a] = await Promise.all([api("GET", "/api/cad/history"), api("GET", "/api/cad/admin")]);
     syncList($("#db-rows"), h.incidents, {
       key: (i) => String(i.id),
-      sig: (i) => JSON.stringify([i.status, i.type, i.subtype, i.address, i.location_qualifier, i.disposition, i.units, i.closed_at, cad.listSig.length,
+      sig: (i) => JSON.stringify([i.status, i.type, i.subtype, i.address, i.unit, i.location_qualifier, i.disposition, i.units, i.closed_at, cad.listSig.length,
                                   canDo("dispatch")]),
       make: () => {
         const tr = el("tr", "ev");
@@ -4324,6 +4335,12 @@ $("#e-type").addEventListener("change", () => {     // a new type offers only it
 });
 $("#edit-cancel").addEventListener("click", () => show($("#edit-form"), false));
 $("#edit-form").addEventListener("submit", saveEdit);
+if (window.FieldCheck) {                              // as you type: aria-invalid, the reason on hover (the server checks again)
+  FieldCheck.watch($("#f-unit"), FieldCheck.unit);
+  FieldCheck.watch($("#f-phone"), FieldCheck.phone);
+  FieldCheck.watch($("#e-unit"), FieldCheck.unit);
+  FieldCheck.watch($("#e-phone"), FieldCheck.phone, () => { const i = selected(); return i ? i.phone_shown || i.phone : ""; });
+}
 $("#r-refresh").addEventListener("click", () => recommend());
 $("#r-preview").addEventListener("click", preview);
 $("#r-remarks").addEventListener("input", () => { if (cad.remarks) cad.remarks.edited = true; remarksNote(); });

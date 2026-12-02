@@ -2,7 +2,7 @@ type: object
 description: >
   An incident as a list shows it. Left out on purpose: the caller's name, address and phone, radio IDs, the console's
   draw hints. Additive within v1 (clients ignore fields they do not know).
-required: [id, number, status, type, subtype, emergency, received_via, priority, address, cross_street, place, lat, lon,
+required: [id, number, status, type, subtype, emergency, received_via, priority, address, unit, cross_street, place, lat, lon,
   remarks, disposition, source, created_at, accepted_at, closed_at, until_at, last_event_id, units, rev]
 properties:
   id: {type: string}
@@ -14,6 +14,7 @@ properties:
   received_via: {type: string}
   priority: {type: [integer, "null"]}
   address: {type: string}
+  unit: {type: string, description: "Apartment or suite at the address (Apt 3B); empty for none. Show it after the address."}
   cross_street: {type: string}
   place: {type: string}
   lat: {type: [number, "null"]}
