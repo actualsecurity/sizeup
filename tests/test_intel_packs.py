@@ -1115,3 +1115,26 @@ def test_an_expression_is_at_most_re_max_characters():
     rules_mod.Phrase("re:" + "a" * rules_mod.RE_MAX)
     with pytest.raises(rules_mod.PhraseError, match="1 to 300 characters"):
         rules_mod.Phrase("re:" + "a" * (rules_mod.RE_MAX + 1))
+
+
+# -- wires down is its own category; gas pressure is not lost water ------------------------------------------------------
+
+@pytest.mark.parametrize("text, want", [
+    ("wires down across Sample Rd", {("police", "wires_down")}),
+    ("power lines down at Elm St and Oak Ave", {("police", "wires_down")}),
+    ("arcing wires on Sample Rd", {("police", "wires_down")}),
+    ("odor of gas at 12 Sample Rd", {("police", "hazmat")}),
+])
+def test_wires_down_is_not_a_gas_event(text, want):
+    assert raised(text, "p25:mrrs:9211", "police")[0] == want
+
+
+@pytest.mark.parametrize("text, want", [
+    ("the low pressure gas leak has been stopped by the contractors", set()),
+    ("low pressure at the gas main on Sample Rd", set()),
+    ("we've lost our water, hydrant is dry", {("fire", "water_supply")}),
+    ("low water pressure from the hydrant at Sample Rd", {("fire", "water_supply")}),
+    ("we have low pressure on the line", set()),
+])
+def test_only_water_context_counts_as_lost_water(text, want):
+    assert raised(text, FIRE_TG, "fire")[0] == want
