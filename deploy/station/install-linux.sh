@@ -57,26 +57,303 @@ TR_COMMIT="7f9e21ecfa445e568371cef3153a07887c36b380"
 # transmission on as it ends: its WAV (whole then: closed, its header's lengths written) hard-linked into
 # <captureDir>/sizeup-tx/<call>-t<k>.wav, then <call>-t<k>.json beside it (tmp + rename), <call> the call file's own stem
 # and k its srcList index. Unset: nothing written (sizeup/radio/p25.py CallIngest reads them).
+# And (#1036), the live tap: SIZEUP_TR_LIVE=<run dir> (per system, from "sizeup": {"live": "on"}) sends each transmission
+# of a talkgroup listed in <run dir>/live_want.json, as its WAV is written, in datagrams to <run dir>/live.sock
+# (non-blocking: dropped and counted, never waited for). Every WAV sample goes through one write helper, so the WAV bytes
+# are the same with it on or off. Unset: off (deploy/trunk-recorder/README.md, "Live tap"; sizeup/radio/trlive.py).
 # .github/scripts/tr_split_test.cc tests it on the real sink (CI, station-update.sh). The build's name and its
 # .sizeup-build carry the patch's hash: a change to it is a new build (an older release keeps the one it ran with), made
 # in the same source tree (only what the patch touches is compiled again). An empty tr_patch builds stock 5.2.0.
 tr_patch() {
   cat <<'PATCH'
 diff --git a/trunk-recorder/gr_blocks/transmission_sink.cc b/trunk-recorder/gr_blocks/transmission_sink.cc
-index 4e8c2ba..e5b9783 100644
+index 4e8c2ba..c11bd25 100644
 --- a/trunk-recorder/gr_blocks/transmission_sink.cc
 +++ b/trunk-recorder/gr_blocks/transmission_sink.cc
-@@ -35,6 +35,9 @@
+@@ -35,6 +35,23 @@
  #include <stdexcept>
  #include <stdio.h>
  #include <chrono>
 +#include <algorithm>
 +#include <cstdio>
 +#include <cstdlib>
++#include <atomic>
++#include <cstddef>
++#include <cerrno>
++#include <memory>
++#include <mutex>
++#include <thread>
++#include <unordered_map>
++#include <unordered_set>
++#include <random>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/un.h>
++#include <unistd.h>
++#include <json.hpp>
  
  // win32 (mingw/msvc) specific
  #ifdef HAVE_IO_H
-@@ -77,6 +80,320 @@ transmission_sink::transmission_sink(int n_channels, unsigned int sample_rate, i
+@@ -55,6 +72,258 @@
+ 
+ namespace gr {
+ namespace blocks {
++// sizeup (#1036) the live tap. SIZEUP_TR_LIVE=<run dir> (sizeup's supervisor sets it for a system whose config.json
++// says "sizeup": {"live": "on"}): each transmission of a wanted talkgroup is sent, as it is written to its WAV, in
++// datagrams to the Unix datagram socket <run dir>/live.sock (deploy/trunk-recorder/README.md, "Live tap"). What is
++// wanted is <run dir>/live_want.json, {"until": <epoch s>, "tgs": {"<short_name>": [tg, ...]}}, which the station
++// writes (tmp + rename): one watcher thread reads it again when it changes and publishes it. An until that has passed,
++// no file or one that doesn't parse: nothing wanted. A datagram the socket won't take now (full, no receiver) is
++// dropped and counted: never waited for, never sent again. Unset: off, nothing of this runs.
++static const size_t LIVE_MAX = 2000;           // samples in one audio datagram: 24 + 4000 bytes (250 ms at 8 kHz)
++static const int LIVE_POLL_MS = 200;           // how often the watcher looks at live_want.json
++static const unsigned char LIVE_MAGIC[4] = {'S', 'Z', 'L', 'V'};
++static const unsigned char LIVE_VERSION = 1;
++static const size_t LIVE_HEAD = 16;            // magic, version, type, 2 reserved, the stream id (u64)
++enum { LIVE_START = 1, LIVE_AUDIO = 2, LIVE_END = 3 };
++enum { LIVE_NORMAL = 0, LIVE_ENCRYPTED = 1, LIVE_IGNORED = 2, LIVE_DROPPED = 3 };
++
++struct sizeup_live_want {
++  std::int64_t until_ms;
++  std::unordered_map<std::string, std::unordered_set<long>> tgs; // short_name -> talkgroups
++};
++
++namespace {
++typedef std::shared_ptr<const sizeup_live_want> LiveWantPtr;
++struct LiveTap {                               // made once, never freed (the watcher outlives every sink)
++  std::string dir;
++  std::string want_path;
++  int fd = -1;
++  sockaddr_un addr;
++  socklen_t addr_len = 0;
++  std::uint64_t nonce = 0;                     // this process's, the stream ids' high 32 bits
++  LiveWantPtr want;                            // the published one: std::atomic_store by the watcher, and
++  std::atomic<std::uint64_t> gen{0};           // bumped after: a sink loads `want` again only when this changed
++  std::atomic<bool> any{false};                // want is set: the sinks' first look, nothing else when false
++  std::mutex poll_mutex;                       // the watcher's own state, below
++  bool seen = false;
++  struct stat seen_st;
++  LiveWantPtr parsed;
++  std::vector<LiveWantPtr> retired;            // let go of here only once no sink holds it (use_count 1)
++  std::chrono::steady_clock::time_point report_at;
++  std::atomic<std::uint64_t> sent{0}, dropped{0}, streams{0}, encrypted{0}, ids{0};
++  std::uint64_t reported[4] = {0, 0, 0, 0};
++};
++LiveTap *g_live = nullptr;
++std::once_flag g_live_once;
++
++std::int64_t live_now_ms() {
++  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
++}
++
++bool live_same_file(const struct stat &a, const struct stat &b) {
++#ifdef __APPLE__
++  return a.st_ino == b.st_ino && a.st_size == b.st_size && a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec &&
++         a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec;
++#else
++  return a.st_ino == b.st_ino && a.st_size == b.st_size && a.st_mtim.tv_sec == b.st_mtim.tv_sec &&
++         a.st_mtim.tv_nsec == b.st_mtim.tv_nsec;
++#endif
++}
++
++// live_want.json: {"until": <epoch s>, "tgs": {"<short_name>": [tg, ...]}}; anything else, or anything thrown: null
++LiveWantPtr live_parse(const std::string &path) {
++  std::FILE *f = nullptr;
++  try {
++    f = std::fopen(path.c_str(), "rb");
++    if (!f) {
++      return nullptr;
++    }
++    std::string text;
++    char buf[4096];
++    size_t n;
++    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0 && text.size() < (1u << 20)) {
++      text.append(buf, n);
++    }
++    std::fclose(f);
++    f = nullptr;
++    nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
++    if (j.is_discarded() || !j.is_object() || !j.contains("until") || !j["until"].is_number() || !j.contains("tgs") ||
++        !j["tgs"].is_object()) {
++      return nullptr;
++    }
++    std::shared_ptr<sizeup_live_want> w = std::make_shared<sizeup_live_want>();
++    w->until_ms = (std::int64_t)std::llround(j["until"].get<double>() * 1000.0);
++    for (auto &sys : j["tgs"].items()) {
++      if (!sys.value().is_array()) {
++        return nullptr;
++      }
++      std::unordered_set<long> &tgs = w->tgs[sys.key()];
++      for (auto &tg : sys.value()) {
++        if (!tg.is_number_integer()) {
++          return nullptr;
++        }
++        tgs.insert(tg.get<long>());
++      }
++    }
++    return w;
++  } catch (...) {
++    if (f) {
++      std::fclose(f);
++    }
++    return nullptr;
++  }
++}
++
++void live_retire(LiveTap &g, const LiveWantPtr &old) {
++  if (old && std::find(g.retired.begin(), g.retired.end(), old) == g.retired.end()) {
++    g.retired.push_back(old);
++  }
++}
++
++void live_report() {
++  LiveTap &g = *g_live;
++  std::uint64_t now[4] = {g.sent.load(), g.dropped.load(), g.streams.load(), g.encrypted.load()};
++  BOOST_LOG_TRIVIAL(info) << "sizeup live: last hour: " << (now[0] - g.reported[0]) << " datagrams sent, "
++                          << (now[1] - g.reported[1]) << " dropped, " << (now[2] - g.reported[2]) << " streams ("
++                          << (now[3] - g.reported[3]) << " ended encrypted)";
++  std::copy(now, now + 4, g.reported);
++}
++
++void live_send(const unsigned char *buf, size_t n) {
++  int flags = MSG_DONTWAIT;
++#ifdef MSG_NOSIGNAL
++  flags |= MSG_NOSIGNAL;
++#endif
++  if (::sendto(g_live->fd, buf, n, flags, (const sockaddr *)&g_live->addr, g_live->addr_len) == (ssize_t)n) {
++    g_live->sent++;
++  } else {
++    g_live->dropped++; // EAGAIN (full), ENOENT / ECONNREFUSED (no receiver), anything else: dropped, never waited for
++  }
++}
++
++void live_le16(unsigned char *p, std::uint16_t v) {
++  p[0] = (unsigned char)v;
++  p[1] = (unsigned char)(v >> 8);
++}
++void live_le32(unsigned char *p, std::uint32_t v) {
++  live_le16(p, (std::uint16_t)v);
++  live_le16(p + 2, (std::uint16_t)(v >> 16));
++}
++void live_le64(unsigned char *p, std::uint64_t v) {
++  live_le32(p, (std::uint32_t)v);
++  live_le32(p + 4, (std::uint32_t)(v >> 32));
++}
++// the LIVE_HEAD bytes every datagram starts with: magic, version, type, 2 reserved, the stream id
++void live_head(unsigned char *p, int type, std::uint64_t id) {
++  std::memcpy(p, LIVE_MAGIC, 4);
++  p[4] = LIVE_VERSION;
++  p[5] = (unsigned char)type;
++  p[6] = 0;
++  p[7] = 0;
++  live_le64(p + 8, id);
++}
++
++// at most max bytes of s, cut where a UTF-8 character starts
++size_t live_utf8_cut(const char *s, size_t n, size_t max) {
++  if (n <= max) {
++    return n;
++  }
++  while (max > 0 && (((unsigned char)s[max]) & 0xC0) == 0x80) {
++    max--;
++  }
++  return max;
++}
++
++bool live_init(const char *dir) {
++  std::call_once(g_live_once, [dir]() {
++    LiveTap *g = new LiveTap();
++    g->dir = dir;
++    g->want_path = g->dir + "/live_want.json";
++    std::string sock = g->dir + "/live.sock";
++    std::memset(&g->addr, 0, sizeof g->addr);
++    g->addr.sun_family = AF_UNIX;
++    if (sock.size() >= sizeof g->addr.sun_path) {
++      BOOST_LOG_TRIVIAL(error) << "sizeup live: off: the socket path is too long: " << sock;
++      return;
++    }
++    std::memcpy(g->addr.sun_path, sock.c_str(), sock.size() + 1);
++    g->addr_len = (socklen_t)(offsetof(sockaddr_un, sun_path) + sock.size() + 1);
++    g->fd = ::socket(AF_UNIX, SOCK_DGRAM, 0);
++    if (g->fd < 0) {
++      BOOST_LOG_TRIVIAL(error) << "sizeup live: off: no socket (" << std::strerror(errno) << ")";
++      return;
++    }
++    ::fcntl(g->fd, F_SETFD, FD_CLOEXEC);
++    ::fcntl(g->fd, F_SETFL, ::fcntl(g->fd, F_GETFL) | O_NONBLOCK);
++    int sndbuf = 1 << 18;
++    ::setsockopt(g->fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof sndbuf);
++    // stream ids unique across the trunk-recorders sharing one socket (one per system): a random high half
++    try {
++      std::random_device rd;
++      g->nonce = (std::uint64_t)rd();
++    } catch (...) {
++      g->nonce = (std::uint64_t)::getpid() ^ (std::uint64_t)live_now_ms();
++    }
++    g->nonce &= 0xffffffffu;
++    g->report_at = std::chrono::steady_clock::now() + std::chrono::hours(1);
++    g_live = g;
++    BOOST_LOG_TRIVIAL(info) << "sizeup live: on: wanted " << g->want_path << ", datagrams to " << sock;
++    std::thread([]() {
++      for (;;) {
++        try {
++          transmission_sink::sizeup_live_poll();
++        } catch (...) {
++          // never dies: the next look tries again
++        }
++        std::this_thread::sleep_for(std::chrono::milliseconds(LIVE_POLL_MS));
++      }
++    }).detach();
++  });
++  return g_live != nullptr;
++}
++} // namespace
++
++// One look at live_want.json (the watcher thread's, every LIVE_POLL_MS): read again when it changed (inode, size or
++// mtime), and what is wanted now published (an until that has passed: nothing). A version no sink holds any more is
++// let go of here, never in a sink's work(). Hourly, the counts are logged.
++void transmission_sink::sizeup_live_poll() {
++  if (!g_live) {
++    return;
++  }
++  LiveTap &g = *g_live;
++  std::lock_guard<std::mutex> lock(g.poll_mutex);
++  struct stat st;
++  if (::stat(g.want_path.c_str(), &st) != 0) {
++    g.seen = false;
++    live_retire(g, g.parsed);
++    g.parsed.reset();
++  } else if (!g.seen || !live_same_file(st, g.seen_st)) {
++    g.seen = true;
++    g.seen_st = st;
++    live_retire(g, g.parsed);
++    g.parsed = live_parse(g.want_path);
++  }
++  LiveWantPtr now = (g.parsed && g.parsed->until_ms > live_now_ms() && !g.parsed->tgs.empty()) ? g.parsed : nullptr;
++  if (now != g.want) {
++    live_retire(g, g.want);
++    std::atomic_store(&g.want, now);
++    g.gen.fetch_add(1, std::memory_order_release);
++    g.any.store(now != nullptr, std::memory_order_release);
++  }
++  g.retired.erase(std::remove_if(g.retired.begin(), g.retired.end(), [](const LiveWantPtr &p) { return p.use_count() == 1; }),
++                  g.retired.end());
++  if (std::chrono::steady_clock::now() >= g.report_at) {
++    g.report_at += std::chrono::hours(1);
++    live_report();
++  }
++}
++
++void transmission_sink::sizeup_live_counts(std::uint64_t *sent, std::uint64_t *dropped, std::uint64_t *streams) {
++  *sent = g_live ? g_live->sent.load() : 0;
++  *dropped = g_live ? g_live->dropped.load() : 0;
++  *streams = g_live ? g_live->streams.load() : 0;
++}
++
+ transmission_sink::sptr
+ transmission_sink::make(int n_channels, unsigned int sample_rate, int bits_per_sample) {
+   return gnuradio::get_initial_sptr(new transmission_sink(n_channels, sample_rate, bits_per_sample));
+@@ -77,6 +346,462 @@ transmission_sink::transmission_sink(int n_channels, unsigned int sample_rate, i
    d_slot = -1;
    d_termination_flag = false;
    state = AVAILABLE;
@@ -90,6 +367,17 @@ index 4e8c2ba..e5b9783 100644
 +  d_conventional = false;
 +  const char *pertx = std::getenv("SIZEUP_TR_PERTX");
 +  d_pertx = pertx && !std::strcmp(pertx, "1");
++  d_live_want = false;
++  d_live_stream = false;
++  d_live_blocked = false;
++  d_live_id = 0;
++  d_live_off = 0;
++  d_live_gen = 0;
++  const char *live = std::getenv("SIZEUP_TR_LIVE");
++  d_live_enabled = live && *live && (n_channels == 1) && live_init(live);
++  if (d_live_enabled) {
++    d_live_buf.reserve(LIVE_MAX); // the one allocation: never grown (sent when full)
++  }
 +}
 +
 +// sizeup (#638). trunk-recorder ends a transmission only on a terminator (Phase 1 TDU; Phase 2 MAC_HANGTIME). When
@@ -159,8 +447,7 @@ index 4e8c2ba..e5b9783 100644
 +  d_talker_ids.assign(1, next);
 +  if (!held.empty() && begin_transmission((long)held.size())) {
 +    for (size_t k = 0; k < held.size(); k++) {
-+      wav_write_sample(d_fp, held[k], d_bytes_per_sample);
-+      d_sample_count++;
++      sizeup_write(held[k]);
 +    }
 +  }
 +}
@@ -169,8 +456,7 @@ index 4e8c2ba..e5b9783 100644
 +void transmission_sink::split_keep() {
 +  if (d_fp) {
 +    for (size_t k = 0; k < d_pending.size(); k++) {
-+      wav_write_sample(d_fp, d_pending[k], d_bytes_per_sample);
-+      d_sample_count++;
++      sizeup_write(d_pending[k]);
 +    }
 +  }
 +  d_pending.clear();
@@ -212,8 +498,7 @@ index 4e8c2ba..e5b9783 100644
 +      if (d_cand_src != -1) {
 +        d_pending.push_back(sample);
 +      } else {
-+        wav_write_sample(d_fp, sample, d_bytes_per_sample);
-+        d_sample_count++;
++        sizeup_write(sample);
 +      }
 +    }
 +    if ((d_cand_src != -1) && ((long)d_pending.size() >= hold)) {
@@ -245,6 +530,9 @@ index 4e8c2ba..e5b9783 100644
 +  std::string loghdr = log_header(d_current_call_short_name, d_current_call_num, d_current_call_talkgroup_display, d_current_call_freq);
 +  if (!d_current_call || (state == STOPPED) || (state == AVAILABLE)) {
 +    return noutput_items;
++  }
++  if (d_live_enabled) {
++    live_work(); // sizeup (#1036)
 +  }
 +  std::vector<gr::tag_t> tags;
 +  get_tags_in_window(tags, 0, 0, noutput_items);
@@ -326,6 +614,7 @@ index 4e8c2ba..e5b9783 100644
 +  if (term) {
 +    split_terminate();
 +  }
++  live_flush(); // sizeup (#1036): this work()'s audio
 +  return noutput_items;
 +}
 +
@@ -338,27 +627,35 @@ index 4e8c2ba..e5b9783 100644
 +// transmission's start, freq, TDMA slot, call number); k is the transmission's index in the call, which is its
 +// srcList / freqList index in the call JSON (minTransmissionDuration 0: none is dropped). Unset or anything else:
 +// stock, nothing written. A part that can't be written is left to the call's end (an error line says so).
-+void transmission_sink::sizeup_emit() {
-+  if (!d_current_call || transmission_list.empty()) {
-+    return;
-+  }
-+  const Transmission &t = transmission_list.back();
-+  const size_t k = transmission_list.size() - 1;
-+  std::int64_t first_ms = 0;
++// The call's file stem (sizeup_emit's <call>, the live tap's): the concluder's default filenameFormat from the call's
++// talkgroup, its start (the earliest transmission start: of those ended so far, and also_ms, the open one's, when > 0),
++// freq, TDMA slot and call number. One helper, so a live stream (#1036) names the very part (#986) it becomes.
++void transmission_sink::sizeup_stem(char *stem, size_t size, std::int64_t also_ms) {
++  std::int64_t first_ms = (also_ms > 0) ? also_ms : 0;
 +  for (const Transmission &x : transmission_list) {
 +    if (x.start_time_ms > 0 && (first_ms == 0 || x.start_time_ms < first_ms)) {
 +      first_ms = x.start_time_ms;
 +    }
 +  }
 +  int slot = d_current_call->get_tdma_slot();
-+  char stem[256];
 +  if (slot != -1) {
-+    snprintf(stem, sizeof stem, "%ld-%lld.%03d_%lld.%d-call_%ld", d_current_call_talkgroup, (long long)(first_ms / 1000),
++    snprintf(stem, size, "%ld-%lld.%03d_%lld.%d-call_%ld", d_current_call_talkgroup, (long long)(first_ms / 1000),
 +             (int)(first_ms % 1000), (long long)std::llround(d_current_call_freq), slot, d_current_call_num);
 +  } else {
-+    snprintf(stem, sizeof stem, "%ld-%lld.%03d_%lld-call_%ld", d_current_call_talkgroup, (long long)(first_ms / 1000),
++    snprintf(stem, size, "%ld-%lld.%03d_%lld-call_%ld", d_current_call_talkgroup, (long long)(first_ms / 1000),
 +             (int)(first_ms % 1000), (long long)std::llround(d_current_call_freq), d_current_call_num);
 +  }
++}
++
++void transmission_sink::sizeup_emit() {
++  if (!d_current_call || transmission_list.empty()) {
++    return;
++  }
++  const Transmission &t = transmission_list.back();
++  const size_t k = transmission_list.size() - 1;
++  int slot = d_current_call->get_tdma_slot();
++  char stem[256];
++  sizeup_stem(stem, sizeof stem, 0);
 +  std::string base = std::string(stem) + "-t" + std::to_string(k);
 +  boost::filesystem::path dir = boost::filesystem::path(d_current_call->get_capture_dir()) / "sizeup-tx";
 +  boost::system::error_code ec;
@@ -394,10 +691,140 @@ index 4e8c2ba..e5b9783 100644
 +    std::remove(tmp.c_str());
 +    boost::filesystem::remove(wav, ec);
 +  }
++}
++
++// The one write path: every sample a transmission's WAV gets (stock dowork, the patch's write_span, split_cut,
++// split_keep) is written here, the WAV exactly as before; with the tap on and the talkgroup wanted, it is the live
++// stream's too, so a stream's offsets are its WAV's.
++inline void transmission_sink::sizeup_write(int16_t sample) {
++  wav_write_sample(d_fp, sample, d_bytes_per_sample);
++  d_sample_count++;
++  if (d_live_want) {
++    live_put(sample);
++  }
++}
++
++// (each work(), the tap on) is the call's talkgroup wanted. Nothing wanted: one relaxed load. Something: a relaxed
++// load of the version (the published want is loaded again only when it changed: once per file change), the clock
++// (a want whose until has passed is nothing, even before the watcher says so) and one lookup. A call that turned
++// encrypted ends its stream at once (encrypted) and the rest of the transmission is never sent; a talkgroup no longer
++// wanted ends it (ignored), and wanted again later in the transmission, a new stream starts where it is then.
++void transmission_sink::live_work() {
++  bool want = false;
++  if (g_live->any.load(std::memory_order_relaxed)) {
++    std::uint64_t gen = g_live->gen.load(std::memory_order_acquire);
++    if (gen != d_live_gen) {
++      d_live_cache = std::atomic_load(&g_live->want);
++      d_live_gen = gen;
++    }
++    if (d_live_cache && d_live_cache->until_ms > live_now_ms()) {
++      auto sys = d_live_cache->tgs.find(d_current_call_short_name);
++      want = (sys != d_live_cache->tgs.end()) && (sys->second.count(d_current_call_talkgroup) > 0);
++    }
++  }
++  if ((want || d_live_stream) && d_current_call->get_encrypted()) {
++    d_live_blocked = true;
++    live_end(LIVE_ENCRYPTED);
++    want = false;
++  } else if (!want && d_live_stream) {
++    live_end(LIVE_IGNORED);
++  }
++  d_live_want = want && !d_live_blocked;
++}
++
++void transmission_sink::live_put(int16_t sample) {
++  if (!d_live_stream) {
++    // start: the call, the transmission (k: its index in the call, as sizeup_emit numbers it) and where this stream
++    // begins in it (> 0: wanted mid-transmission)
++    char stem[256];
++    sizeup_stem(stem, sizeof stem, d_start_time_ms);
++    size_t sys_n = live_utf8_cut(d_current_call_short_name.data(), d_current_call_short_name.size(), 255);
++    size_t stem_n = live_utf8_cut(stem, std::strlen(stem), 255);
++    unsigned char b[44 + 255 + 255];
++    d_live_id = (g_live->nonce << 32) | (++g_live->ids & 0xffffffffu);
++    live_head(b, LIVE_START, d_live_id);
++    live_le32(b + 16, (std::uint32_t)d_current_call_talkgroup);
++    live_le32(b + 20, (std::uint32_t)transmission_list.size());
++    live_le32(b + 24, (std::uint32_t)(d_sample_count - 1));
++    live_le64(b + 28, (std::uint64_t)d_start_time_ms);
++    live_le32(b + 36, d_sample_rate);
++    b[40] = (unsigned char)(signed char)d_current_call->get_tdma_slot();
++    b[41] = d_current_call->get_emergency() ? 1 : 0;
++    b[42] = (unsigned char)sys_n;
++    b[43] = (unsigned char)stem_n;
++    std::memcpy(b + 44, d_current_call_short_name.data(), sys_n);
++    std::memcpy(b + 44 + sys_n, stem, stem_n);
++    live_send(b, 44 + sys_n + stem_n);
++    g_live->streams++;
++    d_live_stream = true;
++    d_live_buf.clear();
++  }
++  if (d_live_buf.empty()) {
++    d_live_off = d_sample_count - 1;
++  }
++  d_live_buf.push_back(sample);
++  if (d_live_buf.size() >= LIVE_MAX) {
++    live_flush();
++  }
++}
++
++// audio: the samples since the last one sent, at their offset in the transmission. The call is looked at again first:
++// one turned encrypted since this work() began gets its end (encrypted) instead, and none of these samples.
++void transmission_sink::live_flush() {
++  if (!d_live_stream || d_live_buf.empty()) {
++    return;
++  }
++  if (d_current_call && d_current_call->get_encrypted()) {
++    d_live_buf.clear();
++    d_live_blocked = true;
++    d_live_want = false;
++    live_end(LIVE_ENCRYPTED);
++    return;
++  }
++  unsigned char b[LIVE_HEAD + 8 + 2 * LIVE_MAX];
++  size_t n = d_live_buf.size();
++  live_head(b, LIVE_AUDIO, d_live_id);
++  live_le32(b + 16, d_live_off);
++  live_le16(b + 20, (std::uint16_t)n);
++  live_le16(b + 22, 0);
++  for (size_t i = 0; i < n; i++) {
++    live_le16(b + 24 + 2 * i, (std::uint16_t)d_live_buf[i]);
++  }
++  live_send(b, 24 + 2 * n);
++  d_live_buf.clear();
++}
++
++// end: the rest of its audio, then the transmission's samples so far (normal: all of its WAV's) and why
++void transmission_sink::live_end(int reason) {
++  if (!d_live_stream) {
++    return;
++  }
++  live_flush();
++  if (!d_live_stream) {
++    return; // the flush found it encrypted: ended there
++  }
++  unsigned char b[LIVE_HEAD + 8];
++  live_head(b, LIVE_END, d_live_id);
++  live_le32(b + 16, d_sample_count);
++  b[20] = (unsigned char)reason;
++  b[21] = b[22] = b[23] = 0;
++  live_send(b, sizeof b);
++  if (reason == LIVE_ENCRYPTED) {
++    g_live->encrypted++;
++  }
++  d_live_stream = false;
  }
  
  void transmission_sink::create_filename() {
-@@ -170,6 +487,12 @@ bool transmission_sink::start_recording(Call *call) {
+@@ -135,6 +860,7 @@ bool transmission_sink::start_recording(Call *call, int slot) {
+ 
+ bool transmission_sink::start_recording(Call *call) {
+   gr::thread::scoped_lock guard(d_mutex);
++  live_end(LIVE_DROPPED); // sizeup (#1036): a new call while a stream is open (never stopped): no part of it follows
+   if (d_current_call && d_fp) {
+     BOOST_LOG_TRIVIAL(trace) << "Start() - Current_Call & fp are not null! current_filename is: " << current_filename << " Length: " << d_sample_count << std::endl;
+   }
+@@ -170,6 +896,15 @@ bool transmission_sink::start_recording(Call *call) {
    curr_src_id = d_current_call->get_current_source_id();
    cached_src_id = -1;
    d_sample_count = 0;
@@ -407,10 +834,22 @@ index 4e8c2ba..e5b9783 100644
 +  d_talker_start = 0;
 +  d_pending.clear();
 +  d_split_drop = false;
++  d_live_want = false; // sizeup (#1036)
++  d_live_stream = false;
++  d_live_blocked = false;
  
    // when a wav_sink first gets associated with a call, set its lifecycle to idle;
    state = IDLE;
-@@ -257,6 +580,13 @@ void transmission_sink::set_source(long src) {
+@@ -181,6 +916,8 @@ bool transmission_sink::start_recording(Call *call) {
+ }
+ 
+ bool transmission_sink::open_internal(const char *filename) {
++  live_end(LIVE_DROPPED); // sizeup (#1036): a new file while a stream is open: its transmission is never a part
++  d_live_blocked = false;
+   // we use the open system call to get access to the O_LARGEFILE flag.
+   //  O_APPEND|
+   int fd;
+@@ -257,9 +994,17 @@ void transmission_sink::set_source(long src) {
  }
  
  void transmission_sink::end_transmission() {
@@ -424,7 +863,11 @@ index 4e8c2ba..e5b9783 100644
    std::string loghdr = log_header(d_current_call_short_name,d_current_call_num,d_current_call_talkgroup_display,d_current_call_freq);
    
    if (d_sample_count > 0) {
-@@ -307,6 +637,9 @@ void transmission_sink::end_transmission() {
++    live_end(LIVE_NORMAL); // sizeup (#1036): its WAV is whole now
+     if (d_fp) {
+       close_wav(false);
+     } else {
+@@ -307,6 +1052,9 @@ void transmission_sink::end_transmission() {
  
      BOOST_LOG_TRIVIAL(debug) << "Adding transmission: " << transmission.filename << " Slot: " << transmission.slot << " Talkgroup: " << transmission.talkgroup << " Length: " << transmission.length << " Samples: " << d_sample_count;
      this->add_transmission(transmission);
@@ -434,7 +877,7 @@ index 4e8c2ba..e5b9783 100644
  
      // Reset the recorder to be ready to record the next Transmission
      state = IDLE;
-@@ -320,6 +653,11 @@ void transmission_sink::end_transmission() {
+@@ -320,6 +1068,11 @@ void transmission_sink::end_transmission() {
    } else {
      BOOST_LOG_TRIVIAL(error) << "Trying to end a Transmission, but the sample_count is 0" << std::endl;
    }
@@ -446,7 +889,7 @@ index 4e8c2ba..e5b9783 100644
  }
  
  void transmission_sink::stop_recording() {
-@@ -358,6 +696,9 @@ State transmission_sink::get_state() {
+@@ -358,6 +1111,9 @@ State transmission_sink::get_state() {
  }
  
  int transmission_sink::work(int noutput_items, gr_vector_const_void_star &input_items, gr_vector_void_star &output_items) {
@@ -456,7 +899,18 @@ index 4e8c2ba..e5b9783 100644
  
    gr::thread::scoped_lock guard(d_mutex); // hold mutex for duration of this function
    std::string loghdr = log_header(d_current_call_short_name,d_current_call_num,d_current_call_talkgroup_display,d_current_call_freq);
-@@ -450,6 +791,14 @@ int transmission_sink::work(int noutput_items, gr_vector_const_void_star &input_
+@@ -389,6 +1145,10 @@ int transmission_sink::work(int noutput_items, gr_vector_const_void_star &input_
+     return noutput_items;
+   }
+ 
++  if (d_live_enabled) {
++    live_work(); // sizeup (#1036)
++  }
++
+   std::vector<gr::tag_t> tags;
+   pmt::pmt_t src_id_key(pmt::intern("src_id")); // This is the src id from Phase 1, Phase 2 and DMR
+   pmt::pmt_t grp_id_key(pmt::intern("grp_id")); // This is the talkgroup id from Phase 1, Phase 2 and DMR
+@@ -450,6 +1210,14 @@ int transmission_sink::work(int noutput_items, gr_vector_const_void_star &input_
      if (pmt::eq(src_id_key, tags[i].key)) {
        long src_id = pmt::to_long(tags[i].value);
        pos = d_sample_count + (tags[i].offset - nitems_read(0));
@@ -471,19 +925,45 @@ index 4e8c2ba..e5b9783 100644
  
        if (curr_src_id == -1) {
          // BOOST_LOG_TRIVIAL(info) << "Updated Voice Channel source id: " << src_id << " pos: " << pos << " offset: " << tags[i].offset - nitems_read(0);
+@@ -504,6 +1272,7 @@ int transmission_sink::work(int noutput_items, gr_vector_const_void_star &input_
+ 
+   // if the System for this call is in Transmission Mode, and we have a recording and we got a flag that a Transmission ended...
+   int nwritten = dowork(noutput_items, input_items, output_items);
++  live_flush(); // sizeup (#1036): this work()'s audio
+ 
+   return nwritten;
+ }
+@@ -629,9 +1398,7 @@ int transmission_sink::dowork(int noutput_items, gr_vector_const_void_star &inpu
+           sample_buf_s = 0;
+         }
+ 
+-        wav_write_sample(d_fp, sample_buf_s, d_bytes_per_sample);
+-
+-        d_sample_count++;
++        sizeup_write(sample_buf_s); // sizeup (#1036): the WAV as before, and the live tap
+       }
+     }
+ 
 diff --git a/trunk-recorder/gr_blocks/transmission_sink.h b/trunk-recorder/gr_blocks/transmission_sink.h
-index e82819c..54e5a09 100644
+index e82819c..0fdbd39 100644
 --- a/trunk-recorder/gr_blocks/transmission_sink.h
 +++ b/trunk-recorder/gr_blocks/transmission_sink.h
-@@ -33,6 +33,7 @@
+@@ -33,11 +33,14 @@
  #include <gnuradio/blocks/api.h>
  #include <gnuradio/sync_block.h>
  #include <chrono>
++#include <memory>
 +#include <vector>
  
  class Call;
  struct Transmission;
-@@ -60,6 +61,25 @@ private:
+ namespace gr {
+ namespace blocks {
++struct sizeup_live_want; // sizeup (#1036)
+ 
+ class BLOCKS_API transmission_sink : virtual public sync_block {
+ private:
+@@ -60,6 +63,41 @@ private:
    long d_error_count;
    long curr_src_id;
    long cached_src_id;
@@ -498,6 +978,22 @@ index e82819c..54e5a09 100644
 +  bool d_split_drop;                // (on) a terminator with nothing recorded: the rest of its chunk is dropped
 +  bool d_pertx;                     // sizeup (#986) SIZEUP_TR_PERTX=1: each transmission handed on as it ends
 +  void sizeup_emit();
++  void sizeup_stem(char *stem, size_t size, std::int64_t also_ms);
++  // sizeup (#1036) the live tap: SIZEUP_TR_LIVE=<run dir>; every sample the WAV gets goes through sizeup_write
++  bool d_live_enabled;              // SIZEUP_TR_LIVE set (and the tap could start): off, nothing below runs
++  bool d_live_want;                 // (this work()) the call's talkgroup is wanted and the call isn't encrypted
++  bool d_live_stream;               // a stream is open for the current transmission
++  bool d_live_blocked;              // the current transmission turned encrypted: none of the rest of it
++  std::uint64_t d_live_id;          // the open stream's id (this process's random high half, then its count)
++  std::uint32_t d_live_off;         // the transmission's sample at d_live_buf[0]
++  std::vector<int16_t> d_live_buf;  // its samples not sent yet (sent at work()'s end, before an end, or when full)
++  std::shared_ptr<const sizeup_live_want> d_live_cache; // the published want, as of version d_live_gen
++  std::uint64_t d_live_gen;
++  inline void sizeup_write(int16_t sample);
++  void live_work();
++  void live_put(int16_t sample);
++  void live_flush();
++  void live_end(int reason);
 +  int split_on_src(long src, long pos);
 +  void split_cut();
 +  void split_keep();
@@ -509,6 +1005,17 @@ index e82819c..54e5a09 100644
    unsigned int d_current_color_code;
    std::string current_filename;
    Call *d_current_call;
+@@ -149,6 +187,10 @@ public:
+   time_t get_start_time();
+   time_t get_stop_time();
+   std::chrono::time_point<std::chrono::steady_clock> get_last_write_time();
++  // sizeup (#1036) the live tap: one look at <run dir>/live_want.json (the watcher thread does it every 200 ms), and
++  // the counts since the start (datagrams sent and dropped, streams)
++  static void sizeup_live_poll();
++  static void sizeup_live_counts(std::uint64_t *sent, std::uint64_t *dropped, std::uint64_t *streams);
+ };
+ 
+ } /* namespace blocks */
 PATCH
 }
 TR_PATCH_ID=""

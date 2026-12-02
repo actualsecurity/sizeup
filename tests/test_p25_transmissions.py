@@ -220,11 +220,16 @@ def test_the_patch_is_a_well_formed_diff_of_the_transmission_sink():
             old -= tag in " -"
             new -= tag in " +"
             assert old >= 0 and new >= 0
-    assert hunks == 10
-    assert not re.search(r"^-", patch.replace("--- a/", ""), re.M)       # it only adds: stock code paths stay as they are
+    assert hunks == 17
+    # it only adds, but for the stock write (#1036): its sample goes through the one write helper (the WAV as before)
+    assert re.findall(r"^-.*$", patch.replace("--- a/", ""), re.M) == [
+        "-        wav_write_sample(d_fp, sample_buf_s, d_bytes_per_sample);", "-", "-        d_sample_count++;"]
+    assert "+        sizeup_write(sample_buf_s); // sizeup (#1036)" in patch
     for want in ('std::getenv("SIZEUP_TR_SPLIT")', "Unit ID changed on Voice Channel, ext: ",
                  "would split: prev ", "if ((d_split_mode == 2) && !d_conventional)", "#638",
-                 'std::getenv("SIZEUP_TR_PERTX")', "if (d_pertx) {", '"sizeup-tx"', "create_hard_link", "#986"):
+                 'std::getenv("SIZEUP_TR_PERTX")', "if (d_pertx) {", '"sizeup-tx"', "create_hard_link", "#986",
+                 'std::getenv("SIZEUP_TR_LIVE")', "MSG_DONTWAIT", '"/live_want.json"', '"/live.sock"',
+                 '"sizeup live: last hour: "', "#1036"):
         assert want in patch, want
     assert "#397" not in patch
 
@@ -251,8 +256,16 @@ def test_ci_tests_the_patch_on_the_real_sink_and_switches_between_builds():
                  "same ID again", "grant-only ID replaced", "ID flip back", "group mismatch", "conventional: stock",
                  "log: stock, logged", "off: stock", "terminate and new ID at one offset", "log = off: terminators",
                  "log = off: group mismatch", "per-tx: terminators (log)", "per-tx: a cut (on)",
-                 "per-tx: no cut (off)"):
+                 "per-tx: no cut (off)", "live = off: stock", "live = off: split log",
+                 "live = off: split on, a hold and a cut", "live = off: group mismatch (on)", "live: terminators (log)",
+                 "live: two cuts (on)", "live: wanted mid-transmission, then not, then again", "live: encrypted mid-way",
+                 "live: 4000-sample blocks, 2000 a datagram", "live: a hold kept while streaming (on)",
+                 "live: the watcher thread: written, removed, lapsed", "live: encrypted at a flush",
+                 "live: a new call while streaming (dropped)"):
         assert f'"{case}"' in harness, case
+    assert '"no receiver", "a full socket"' in harness and '"expired"' in harness
+    script = (ROOT / ".github" / "scripts" / "tr-split-test.sh").read_text()
+    assert 'python3 -I "$here/../../sizeup/radio/trlive.py" check "$out/live.dump"' in script
 
 
 # -- which systems cut: SIZEUP_TR_SPLIT from each system's config.json ------------------------------------------------------
