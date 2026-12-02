@@ -8,7 +8,7 @@ recording path (the squelch, App._segment, the clip, STT, the outbox) is untouch
 
 Where it sits: the live tap's TapSquelch (radio/tap.py) hands each 50 ms frame here after the squelch has seen it,
 with the squelch's state and the transmission the frame finished (if any). On the reader thread, so it is cheap
-(about 0.1 ms of filter and encoding per 250 ms chunk on a fast PC) and never blocks: the lane takes a chunk into a
+(about 0.2 ms of filter and encoding per 250 ms chunk on a fast PC) and never blocks: the lane takes a chunk into a
 bounded queue (drop-oldest) and sends it from its own thread. The reader waits for no outbox and no network: the lane's
 lock is held for a few dict operations only, and each channel has a lock of its own, so one channel's work (an encode,
 a slow sink) never holds up another's reader.
@@ -54,8 +54,14 @@ SETTLE_MAX_S = 30.0         # closed, a transmission still not handled this long
 PREF_TTL_S = 1.0            # a channel's Record switch, looked at again this often (only while it is wanted)
 AIRBAND_MIN_S = 0.5         # the AM squelch has no `keyed`: an opening streams only once it has lasted this long
 KINDS = {"traffic": "fm", "paging": "paging", "airband": "airband"}    # the channel's kind -> the stream's
-TAPS = 127                  # the voice filter (16 kHz): 300-3300 Hz, eased off by 3.7 kHz, before 2:1
+ALIAS_TAPS = 63             # the anti-alias before 2:1 (16 kHz): flat to 3.5 kHz, out by 4.3 (see _alias)
+BAND_TAPS = 301             # the voice filter after it (8 kHz): stt.radio_voice's band and de-emphasis (see _band)
+LOW_EDGE = (225.0, 300.0)   # its bottom's raised cosine (stt.radio_voice: 200-300 Hz; see _band)
+BAND_TOP = (3300.0, 3700.0)  # its top's (stt.BAND_TOP)
 TARGET = 10 ** (-16.0 / 20)  # the speech loudness (stt.radio_voice's TARGET_DBFS)
+P90_OVER = 10 ** (4.5 / 20)  # the level followed (the 90th percentile of 20 ms blocks, held on peaks) over the clip's
+                            # speech RMS (its blocks 8 dB over the floor): 4.2-5.1 dB on synthetic speech, so live
+                            # plays as loud as the clip (#1008: it was 4-5 dB quieter)
 DEEMPH_TAU = 750e-6         # FM de-emphasis (stt.DEEMPH_TAU)
 
 
@@ -94,48 +100,90 @@ def mulaw_decode(data: bytes) -> np.ndarray:
 
 # -- the voice: what a radio's speaker plays, streamed ------------------------------------------------------------------
 
-def _design(am: bool) -> np.ndarray:
-    """A linear-phase FIR at 16 kHz with stt.radio_voice's band (200-300 Hz eased in, flat to 3.3 kHz, out by 3.7 kHz)
-    and, for FM, its de-emphasis: one filter, so a chunk costs one convolution."""
-    n = 2048
-    f = np.fft.rfftfreq(n, 1 / RATE)
+def _gain(f: np.ndarray, lo: tuple[float, float], top: tuple[float, float], am: bool = True) -> np.ndarray:
+    """stt.radio_voice's gain at f: raised-cosine edges (lo: eased in; top: eased off) and, not am, FM's de-emphasis."""
     g = np.ones_like(f)
-    g[f < 200] = 0.0
-    m = (f >= 200) & (f < 300)
-    g[m] = 0.5 - 0.5 * np.cos(np.pi * (f[m] - 200) / 100)
-    g[f > 3700] = 0.0
-    m = (f > 3300) & (f <= 3700)
-    g[m] = 0.5 + 0.5 * np.cos(np.pi * (f[m] - 3300) / 400)
+    a, b = lo
+    g[f < a] = 0.0
+    m = (f >= a) & (f < b)
+    g[m] = 0.5 - 0.5 * np.cos(np.pi * (f[m] - a) / (b - a))
+    a, b = top
+    g[f > b] = 0.0
+    m = (f > a) & (f <= b)
+    g[m] = 0.5 + 0.5 * np.cos(np.pi * (f[m] - a) / (b - a))
     if not am:
         g = g / np.sqrt(1 + (2 * np.pi * f * DEEMPH_TAU) ** 2)
-    h = np.fft.irfft(g, n)
-    h = np.roll(h, TAPS // 2)[:TAPS] * np.hanning(TAPS)
-    return h
+    return g
 
 
-_FIR = {False: _design(False), True: _design(True)}
+def _fir(g_of, rate: int, taps: int, beta: float) -> np.ndarray:
+    """A linear-phase FIR with gain g_of(f) (frequency sampling, Kaiser window)."""
+    n = 8192
+    h = np.fft.irfft(g_of(np.fft.rfftfreq(n, 1 / rate)), n)
+    return np.roll(h, taps // 2)[:taps] * np.kaiser(taps, beta)
+
+
+def _alias() -> np.ndarray:
+    """16 kHz, before 2:1: flat to 3.5 kHz, eased off 3.7-4.3 kHz. What it leaves at 4.0-4.3 kHz folds onto
+    3.7-4.0 kHz, which _band takes out: whatever is over 4 kHz comes out over 40 dB under the voice."""
+    return _fir(lambda f: _gain(f, (-1.0, 0.0), (3700.0, 4300.0)), RATE, ALIAS_TAPS, 5.0)
+
+
+def _band(am: bool) -> np.ndarray:
+    """8 kHz, after 2:1: stt.radio_voice's band (BAND_TOP: flat to 3.3 kHz, eased off by 3.7; its bottom) and for
+    FM its de-emphasis (the clip's: App._keep_clip de-emphasises FM traffic and paging, airband is deemph=False;
+    rtl_fm runs with no de-emphasis of its own, only -E dc, so this is the only one). The clip's FFT zeroes
+    everything under 200 Hz; a FIR resolves about rate / taps, so with 301 taps (37 ms: a delay of 19 ms) its edge
+    starts at 225 Hz and is over 40 dB down (to 1 kHz, de-emphasis and all) at 200 Hz and over 70 under 180 Hz: the
+    CTCSS tones (67-254 Hz) the old 127-tap filter at 16 kHz let through (#1008: 100 Hz only 15 dB down, a buzz under
+    the voice). 250 Hz is 4.5 dB under the clip's; from 300 Hz up it is the clip's."""
+    return _fir(lambda f: _gain(f, LOW_EDGE, BAND_TOP, am), OUT_RATE, BAND_TAPS, 5.0)
+
+
+_ALIAS = _alias()
+_BAND = {False: _band(False), True: _band(True)}
 
 
 class Voice:
-    """One stream's 16 kHz frames -> 8 kHz voice at a steady loudness: the band filter and 2:1 (continuous across
-    chunks), then a slow AGC on the speech level (an AM envelope: over its own carrier first, as radio/am.py agc)."""
+    """One stream's 16 kHz frames -> 8 kHz voice at a steady loudness: stt.radio_voice's band and de-emphasis as two
+    linear-phase FIRs (the anti-alias at 16 kHz, 2:1, the band at 8 kHz; continuous across chunks: chunk by chunk is
+    the whole signal at once), then a slow AGC on the speech level (an AM envelope: over its own carrier first,
+    as radio/am.py agc). About 0.03 ms per 50 ms frame on the dev Mac (numpy's direct convolution). Not done live:
+    the clip's whole-transmission tone notches (stt.notch_lines: FM's whine, 1.5-5.5 kHz; radio/amtones.py: an
+    aircraft's heterodyne), found only over the whole transmission, each one its own pitch."""
 
     def __init__(self, am: bool = False):
-        self.am, self.h = am, _FIR[am]
-        self.hist = np.zeros(TAPS - 1)
+        self.am, self.h = am, _BAND[am]
+        self.hist: np.ndarray | None = None     # the last ALIAS_TAPS - 1 samples in (16 kHz)
+        self.hist8: np.ndarray | None = None    # ... and BAND_TAPS - 1 after 2:1
         self.speech: float | None = None    # the speech level followed (RMS of the louder 20 ms blocks)
         self.gain: float | None = None
         self.carrier: float | None = None   # AM: the carrier's level
 
+    def band(self, x: np.ndarray) -> np.ndarray:
+        """16 kHz in -> 8 kHz voice band out (before the AGC). len(x) even (frames are)."""
+        if not len(x):
+            return np.zeros(0)
+        if self.hist is None:
+            self.hist = np.full(ALIAS_TAPS - 1, x[0])     # (from the first sample: no step into the filter)
+        buf = np.concatenate((self.hist, x))
+        self.hist = buf[len(x):]
+        y = np.convolve(buf, _ALIAS, mode="valid")[::RATE // OUT_RATE]
+        if self.hist8 is None:
+            self.hist8 = np.full(BAND_TAPS - 1, y[0])
+        buf = np.concatenate((self.hist8, y))
+        self.hist8 = buf[len(y):]
+        return np.convolve(buf, self.h, mode="valid")
+
     def __call__(self, x: np.ndarray) -> np.ndarray:
         x = np.asarray(x, np.float64)
-        if self.am:
+        if self.am and len(x):
             lvl = float(np.mean(x))
-            self.carrier = lvl if self.carrier is None else 0.7 * self.carrier + 0.3 * lvl
-            x = (x - self.carrier) / max(abs(self.carrier), 1e-4)
-        buf = np.concatenate((self.hist, x))
-        self.hist = buf[-(TAPS - 1):]
-        y = np.convolve(buf, self.h, mode="valid")[::RATE // OUT_RATE]
+            c0 = self.carrier
+            self.carrier = lvl if c0 is None else 0.7 * c0 + 0.3 * lvl
+            c = np.linspace(self.carrier if c0 is None else c0, self.carrier, len(x))   # (no step at a chunk's edge:
+            x = (x - c) / np.maximum(np.abs(c), 1e-4)                                   # a fading carrier clicked)
+        y = self.band(x)
         blk = OUT_RATE // 50
         n = len(y) // blk
         if n:
@@ -144,7 +192,7 @@ class Voice:
             if lvl > 1e-6:
                 s = self.speech
                 self.speech = lvl if s is None else (0.5 * s + 0.5 * lvl if lvl > s else 0.95 * s + 0.05 * lvl)
-        g = TARGET / self.speech if self.speech else 1.0
+        g = TARGET * P90_OVER / self.speech if self.speech else 1.0
         g = float(min(max(g, 0.05), 400.0))
         g0 = g if self.gain is None else self.gain
         self.gain = g
