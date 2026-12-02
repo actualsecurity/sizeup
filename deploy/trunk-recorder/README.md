@@ -212,6 +212,82 @@ Settings, kept as they are on purpose:
 - `callTimeout` stays 3 s: a shorter one splits a conversation into more calls but still puts a
   quick reply in the same call, and it ends calls on control-channel gaps.
 
+**Live tap (#1036).** Live audio for P25: the patch sends each transmission of a wanted talkgroup as it is written,
+and the station feeds it to the same live lane as FM. Off by default. It is on when trunk-recorder runs with
+`SIZEUP_TR_LIVE=<run dir>` in its environment. sizeup's supervisor will set that per system, like `split` and
+`per_tx`, from the system's `config.json`:
+
+```json
+"sizeup": {"live": "on"}
+```
+
+(the supervisor half and the station's receiver are #1036 PR 2; until then nothing sets it). It needs `per_tx: on`,
+because a stream's id is its part's (`<call>-t<k>`).
+
+- **One write path.** Every sample a transmission's WAV gets (stock, and the patch's cut and hold) is written by one
+  helper. The helper writes the WAV exactly as before and, when the talkgroup is wanted, adds the sample to the
+  stream. So a stream's offsets are its WAV's, and it never has what the WAV drops: a group mismatch's ignored
+  stretch, or samples held at a talker-change candidate until they are settled (up to 1 s late then). Audio is sent
+  at the end of each `work()` (one block, ~180 ms on air), and before an end. CI checks that the WAVs are the same
+  bytes with the tap on or off.
+- **What is wanted:** `<run dir>/live_want.json`, written by the station (tmp + rename):
+  `{"until": <epoch s>, "tgs": {"<system short_name>": [tg, ...]}}`. One thread looks at it every 200 ms, reads it
+  again when its inode, size or mtime changes, and swaps it in atomically. `until` passed, no file, or a file that
+  doesn't parse means nothing is wanted, so a station that stops writing lapses within 200 ms of its `until`. When
+  nothing is wanted, `work()` does one atomic load and nothing more; when something is, one set lookup. A talkgroup
+  that becomes wanted mid-transmission streams from there (offset > 0). One that stops being wanted gets an end
+  (`ignored`).
+- **Encrypted:** the call's `get_encrypted()` is checked at the start and at every block. A call that turns encrypted
+  gets an end (`encrypted`) at once, and none of the rest of that transmission is sent.
+- **Socket:** each datagram is one `sendto(MSG_DONTWAIT)` on a non-blocking Unix datagram socket to
+  `<run dir>/live.sock` (the station binds it). If it isn't taken at once (EAGAIN: full; ENOENT / ECONNREFUSED: no
+  receiver; anything else), the datagram is dropped and counted. It is never retried or waited for: capture never
+  waits. A receiver detects a lost audio datagram by its offset (a gap); a lost start or end loses that stream.
+  Linux queues at most `net.unix.max_dgram_qlen` datagrams (512 on Ubuntu), so the receiver reads on a thread of its
+  own.
+- **Counts:** hourly, in trunk-recorder's log, with no radio IDs: `sizeup live: last hour: 812 datagrams sent, 0
+  dropped, 14 streams (0 ended encrypted)`.
+
+The datagrams, all little-endian. Every datagram starts with the same 12 bytes:
+
+| Bytes | Field |
+|---|---|
+| 0-3 | magic `SZLV` |
+| 4 | version, `1` |
+| 5 | type: `1` start, `2` audio, `3` end |
+| 6-7 | reserved, 0 |
+| 8-11 | stream id, u32: this trunk-recorder's own count from 1. A restart starts it again, and a start with a known id replaces that stream |
+
+Then, by type:
+
+| Type | Bytes | Fields |
+|---|---|---|
+| start | 12-15 | talkgroup, u32 |
+| (40 + the two strings) | 16-19 | `k`, u32: the transmission's index in the call, as `per_tx` numbers it |
+| | 20-23 | offset, u32: the sample where this stream begins in the transmission (0, or more when wanted mid-way) |
+| | 24-31 | `start_time_ms`, i64: the transmission's start (its part's `start_time_ms`) |
+| | 32-35 | rate, u32: samples a second (8000 on P25) |
+| | 36 | TDMA slot, i8 (-1: none) |
+| | 37 | emergency, u8 (0 / 1) |
+| | 38, 39 | the lengths of the two strings, u8 each |
+| | 40- | the system's `short_name`, then the call's stem (`per_tx`'s `<call>`, made by the same helper, so `<stem>-t<k>` is the part's id) |
+| audio | 12-15 | offset, u32: the first sample's index in the transmission's WAV |
+| (20 + 2n, at most 4020) | 16-17 | n, u16: at most 2000 (250 ms); a longer block is sent in several datagrams |
+| | 18-19 | reserved, 0 |
+| | 20- | n samples, int16 PCM, mono |
+| end | 12-15 | samples, u32: the transmission's samples so far. For `normal` that is all of its WAV |
+| (20) | 16 | reason, u8: `0` normal (the transmission ended and its WAV is whole: its part follows with `per_tx`), `1` encrypted, `2` ignored (no longer wanted: its talkgroup left the file, or the file lapsed), `3` dropped (the transmission was discarded without becoming a part) |
+| | 17-19 | reserved, 0 |
+
+The reference decoder is `sizeup/radio/trlive.py` (standard library only; `python3 -I trlive.py check DUMP` checks a
+dump of datagrams). The harness on the real sink (`.github/scripts/tr_split_test.cc`) binds a spy at `live.sock`. It
+checks that the WAVs are the same bytes with the tap on or off (stock, split `log`, split `on` with a hold and a cut
+or a hold kept, a group mismatch), that nothing wanted (no file, expired, unparseable, another talkgroup or system)
+sends nothing, and that a wanted transmission's stream has the part's name and `k`, offsets from 0 with no gap, and
+the WAV's own samples. It also checks a want added and removed mid-transmission, a call that turns encrypted, and
+that with no receiver or a full socket `work()` goes on as before and the drops are counted. CI then runs the decoder
+over every datagram the spy got.
+
 ## Who is talking, live (sizeup's "talking" highlight)
 
 The talker is named at the keypress: trunk-recorder's unit_script plugin runs `unit-event.sh` for
