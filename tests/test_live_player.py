@@ -330,3 +330,42 @@ def test_a_stream_whose_start_was_never_heard_or_was_cut_short_never_marks_its_c
     assert got[0] == nothing
     assert got[1] == {**nothing, "heard": ["FG1-1000000"]}
     assert got[2] == {**nothing, "resume": {"FG1-1000000": 2.0}}
+
+
+def test_a_clip_is_heard_live_by_its_own_offset_not_the_streams_start():
+    """Production, 2026-12-02: an AM stream's chunk 0 begins 0.2 s after its `start` (the squelch keeps 0.4 s before the
+    open, the lane 0.2 s); its clip (offset 0) was heard whole. A clip that began well before the first sample this
+    player got (a stream joined mid-transmission) was not: it plays whole."""
+    one = [{"id": "HPNTower-1000000", "offset_s": 0.0, "dur_s": 2.4}]
+    two = [{"id": "A-1", "offset_s": 0.0, "dur_s": 3.0}, {"id": "A-2", "offset_s": 4.0, "dur_s": 2.0}]
+    got = run(f"""const one = {{ outcome: "clip", clips: {json.dumps(one)} }}, two = {{ outcome: "clip", clips: {json.dumps(two)} }};
+        out([C.handoff({{ started: true, done: true, played: 2.4, firstOff: 0.2 }}, one),
+             C.handoff({{ started: true, done: true, played: 6.0, firstOff: 2.0 }}, two),
+             C.handoff({{ started: true, done: true, gap: true, played: 5.0, firstOff: 2.0 }}, two)]);""")
+    nothing = {"heard": [], "resume": {}, "stop": False, "dequeue": False}
+    assert got[0] == {**nothing, "heard": ["HPNTower-1000000"]}
+    assert got[1] == {**nothing, "heard": ["A-2"]}
+    assert got[2] == {**nothing, "resume": {"A-2": 0.5}}
+
+
+def test_a_lost_p25_transmission_resumes_its_own_clip_not_its_neighbours():
+    """Back-to-back transmissions on one talkgroup start within 3 s of each other: a clip whose id is a lost stream's
+    sid (P25) takes that stream's place, never the neighbour's."""
+    got = run("""const L = [{ sid: "c1-t1", source: "p25:westchester:2222", start: 1000, played: 1.0 },
+                           { sid: "c1-t2", source: "p25:westchester:2222", start: 1002, played: 2.5 }];
+        out([C.lostAt({ id: "c1-t2", source: "p25:westchester:2222", start: 1002 }, L),
+             C.lostAt({ id: "c1-t1", source: "p25:westchester:2222", start: 1000 }, L),
+             C.lostAt({ id: "FG1-1", source: "fm:FG1", start: 1000 }, L)]);""")
+    assert got == [2.0, 0.5, 0]
+
+
+def test_the_slack_for_a_clips_start_is_the_streams_kinds():
+    """Airband 0.8 s (a weak AM carrier's sustained opening: chunk 0 0.55 s after the clip's start); FM, paging and P25
+    0.3 s (FM's chunk 0 is always 0.2 s before the open, P25's at the start): a join 0.5 s in lost speech, so the clip
+    plays."""
+    clip = [{"id": "X-1", "offset_s": 0.0, "dur_s": 3.0}]
+    got = run(f"""const e = {{ outcome: "clip", clips: {json.dumps(clip)} }};
+        const L = (kind, firstOff) => ({{ started: true, done: true, played: 3.0, firstOff, row: {{ kind }} }});
+        out([C.handoff(L("airband", 0.55), e).heard, C.handoff(L("fm", 0.5), e).heard, C.handoff(L("paging", 0.5), e).heard,
+             C.handoff(L("p25", 0.5), e).heard, C.handoff(L("fm", -0.2), e).heard, C.handoff(L("p25", 0.0), e).heard]);""")
+    assert got == [["X-1"], [], [], [], ["X-1"], ["X-1"]]

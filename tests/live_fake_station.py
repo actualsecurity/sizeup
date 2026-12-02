@@ -70,8 +70,11 @@ class FakeStation:
         self._t: threading.Thread | None = None
 
     def key_up(self, sid: str, label: str, seconds: float, end: dict | None = None, kind: str = "fm",
-               hz: float = 600.0, start: float | None = None) -> None:
+               hz: float = 600.0, start: float | None = None, lead: float = 0.0) -> None:
+        """lead: the stream's `start` this long before chunk 0 (an AM opening: the squelch's 0.4 s pre-roll against the
+        lane's 0.2 s, so chunk 0 begins 0.2 s after `start`)."""
         self.keyup_at = time.time() if start is None else start
+        self.stream_start = self.keyup_at - lead
 
         def run() -> None:
             n = int(seconds * 1000 // CHUNK_MS)
@@ -80,9 +83,9 @@ class FakeStation:
                 wait = t0 + CHUNK_MS / 1000 - time.time()
                 if wait > 0:
                     time.sleep(wait)
-                self.answers.append(self.ingest({"v": 1, "station": "st-test", "streams": [stream(sid, label, self.keyup_at, [chunk(seq, t0, hz=hz)], kind)]}))
+                self.answers.append(self.ingest({"v": 1, "station": "st-test", "streams": [stream(sid, label, self.stream_start, [chunk(seq, t0, hz=hz)], kind)]}))
             if end is not None:
-                self.answers.append(self.ingest({"v": 1, "station": "st-test", "streams": [stream(sid, label, self.keyup_at, [], kind, end=end)]}))
+                self.answers.append(self.ingest({"v": 1, "station": "st-test", "streams": [stream(sid, label, self.stream_start, [], kind, end=end)]}))
         self._t = threading.Thread(target=run, name="fake-station-live", daemon=True)
         self._t.start()
 
