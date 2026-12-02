@@ -1374,6 +1374,12 @@ intel and the archive come from the complete recording posted at the close, exac
   waits at most that long.
 - Contracts: `station-live`, `station-live-answer` (contracts/); the route is listed as `designed` until the hub
   serves it.
+- **Live vs clip, measured** (`sizeup/radio/liveab.py`, `[radio] live_ab`, on by default): at most one stream per
+  channel per 2 minutes, of those someone listened to, keeps the mu-law it sent in memory (60 s at most). At its end it is
+  compared with its clip (the PCM the clip's WAV got, from memory) on a worker thread, and both are dropped. One
+  `live A/B ...` line per stream (its longest clip) in the station log (level, gain pumping and attack, octave tilt, residual tones,
+  chunk-edge steps, the limiter, the floor), and a `live A/B hour ...` line of medians per channel. Nothing is stored.
+  Counts are in the status (`live_audio.ab`).
 
 ## Config
 

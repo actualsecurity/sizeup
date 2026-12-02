@@ -142,7 +142,8 @@
       "paused": false,
       "off": false,
       "want": {"rev": null, "channels": [], "left_s": 0.0},
-      "capture": {"streams": 0, "chunks": 0, "encode_ms": 0.0}
+      "capture": {"streams": 0, "chunks": 0, "encode_ms": 0.0},
+      "ab": {"on": true, "sampled": 0, "compared": 0, "no_clip": 0, "missing": 0, "busy": 0, "errors": 0, "held": 0, "held_kb": 0, "cpu_ms": 0.0}
     },
     "version": {
       "build": "",

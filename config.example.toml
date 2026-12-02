@@ -38,6 +38,7 @@ auto_assign_order = ["fg1", "p25", "south2", "fg2", "hpn tower"]
 # tones_file = "data/westchester_tones.csv"   # the county's tone list, read before [[tones]] below ("" = none)
 # shared_device = ""               # bench: one dongle (its serial) for everything, switched in the web app; `sdrs` wins
 # airband_multichannel = false     # true: the airband channels' `also` frequencies share a dongle (#275, see below)
+# live_ab = true                   # live audio measured against its clip, one log line per sampled transmission (nothing stored)
 
 # One rtl_fm per channel, one dongle each (serials set with `rtl_eeprom -s <serial>`).
 [[radio.channels]]

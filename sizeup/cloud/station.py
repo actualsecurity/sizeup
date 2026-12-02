@@ -585,6 +585,8 @@ class StationLink:
         capture = getattr(self.app, "live_audio", None)
         if capture is not None:
             out["capture"] = capture.stats()
+            ab = getattr(capture, "ab", None)
+            out["ab"] = ab.stats() if ab is not None else {"on": False}     # live vs clip (radio/liveab.py)
         return out
 
     def stt_stats(self) -> dict:
