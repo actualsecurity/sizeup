@@ -57,7 +57,11 @@ def test_it_stops_itself_after_the_limit(diag, monkeypatch):
 def test_the_containers_memory_from_cgroup_v2_v1_or_none(tmp_path):
     (tmp_path / "memory.current").write_text("1073741824\n")
     (tmp_path / "memory.max").write_text("2147483648\n")
-    assert cgroup_memory(str(tmp_path)) == {"used": 1 << 30, "limit": 1 << 31, "pct": 50.0}
+    assert cgroup_memory(str(tmp_path)) == {"used": 1 << 30, "working": 1 << 30, "limit": 1 << 31, "pct": 50.0}
+    (tmp_path / "memory.stat").write_text("anon 1\nactive_file 2\ninactive_file 536870912\nfile 3\n")
+    m = cgroup_memory(str(tmp_path))                     # the working set: inactive file cache doesn't count
+    assert m["used"] == 1 << 30 and m["working"] == 1 << 29 and m["pct"] == 25.0
+    (tmp_path / "memory.stat").unlink()
     (tmp_path / "memory.max").write_text("max\n")
     assert cgroup_memory(str(tmp_path))["limit"] is None
     v1 = tmp_path / "v1"
@@ -65,6 +69,8 @@ def test_the_containers_memory_from_cgroup_v2_v1_or_none(tmp_path):
     (v1 / "memory" / "memory.usage_in_bytes").write_text("512\n")
     (v1 / "memory" / "memory.limit_in_bytes").write_text("1024\n")
     assert cgroup_memory(str(v1))["pct"] == 50.0
+    (v1 / "memory" / "memory.stat").write_text("cache 400\ntotal_inactive_file 256\n")
+    assert cgroup_memory(str(v1)) == {"used": 512, "working": 256, "limit": 1024, "pct": 25.0}
     assert cgroup_memory(str(tmp_path / "nothing")) is None
 
 

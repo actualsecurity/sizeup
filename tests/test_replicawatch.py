@@ -1192,9 +1192,10 @@ def _cgroup(root: Path, current: int, limit: int, inactive: int = 0) -> Path:
 
 
 def test_no_check_while_the_container_memory_is_high_said_once_then_unverifiable_after_a_day(tmp_path, ntfy):
-    cg = _cgroup(tmp_path / "cg", current=1_800_000_000, limit=2_000_000_000, inactive=50_000_000)
-    assert rw.container_memory(str(cg))["pct"] == 90.0               # memory.current of memory.max, as memwatch (#1010)
-    assert rw.container_memory(str(_cgroup(tmp_path / "cg2", 1_700_000_000, 2_000_000_000, 600_000_000)))["pct"] == 85.0
+    cg = _cgroup(tmp_path / "cg", current=1_850_000_000, limit=2_000_000_000, inactive=50_000_000)
+    assert rw.container_memory(str(cg))["pct"] == 90.0               # the working set, as memwatch (#1010) counts it
+    cache = rw.container_memory(str(_cgroup(tmp_path / "cg2", 1_900_000_000, 2_000_000_000, 800_000_000)))
+    assert cache["pct"] == 55.0 and cache["used"] == 1_900_000_000      # raw 95 %, mostly cache: not busy
     assert rw.container_memory(str(tmp_path / "none")) is None         # no cgroup (a Mac): never busy
     s3, clock, logs = FakeS3(), Clock(), []
     pressure = rw.Pressure(rw.MAX_MEM_PCT, 60.0, memory=lambda: rw.container_memory(str(cg)), cpu_s=lambda: None)
@@ -1204,8 +1205,7 @@ def test_no_check_while_the_container_memory_is_high_said_once_then_unverifiable
     w.record({db: {"at": clock.t, "ok": True, "result": "ok", "mode": "quick_check", "by": "leader", "task": "A",
                    "txid": None, "secs": 1.0} for db in rw.DBS})       # verified now
     ran = []
-    real = w.leader_round
-    w.leader_round = lambda s: ran.append(1) or real(s)
+    w.check = lambda path, full, cancel: ran.append(1) or integrity(path, full)
     for _ in range(3):
         assert w.leader_due(sup) >= rw.DEFER_S
     assert ran == [] and len([m for m in logs if "deferred" in m]) == 1     # never checked; said once
@@ -1216,7 +1216,7 @@ def test_no_check_while_the_container_memory_is_high_said_once_then_unverifiable
     assert [m["title"] for m in ntfy.got] == ["Replica not verifiable: cad.sqlite, hub.sqlite, audio.sqlite"]
     assert "deferred" in s3.doc(KEY)["checks"]["cad"]["result"]
     _cgroup(cg, current=1_000_000_000, limit=2_000_000_000)             # quiet again: checked, and OK again
-    assert w.leader_due(sup) >= 6 * 3600.0 and ran == [1]
+    assert w.leader_due(sup) >= 6 * 3600.0 and len(ran) == 3
     assert s3.doc(KEY)["checks"]["cad"]["ok"] is True and "cad" not in s3.doc(KEY)["failing"]
     assert any("quiet again" in m for m in logs)
 
@@ -1247,8 +1247,9 @@ def test_no_check_while_the_hub_cpu_is_high_and_a_busy_hub_cuts_a_round_short(tm
     calls = []
     w.pressure.busy = lambda cpu=True, psi=True: "memory 88% (over 85%)" if calls else ""
     w.check = lambda path, full, cancel: calls.append(Path(path).name) or {"ok": True, "result": "ok"}
-    assert w.leader_due(sup) >= rw.DEFER_S and calls == ["cad.sqlite"] and w.cut and w.urgent
-    w.urgent = False                                      # (the retry held back by the full gate, not only 92 %)
+    assert w.leader_due(sup) >= rw.DEFER_S and calls == ["cad.sqlite"] and w.cut
+    assert not w.urgent                                   # a later round's remainder: the full gate, never only 92 %
+    assert w.leader_due(sup) >= rw.DEFER_S and calls == ["cad.sqlite"]   # 88 % < 92 %: still waits
     w.pressure.busy = lambda cpu=True, psi=True: ""
     w.leader_due(sup)
     assert calls == ["cad.sqlite", "hub.sqlite", "audio.sqlite"] and w.round_done == set()
@@ -1435,3 +1436,28 @@ def test_halt_kills_a_follower_started_while_it_ran_and_starts_none_after(tmp_pa
     assert made[0].killed
     w._start_follower(sup, "hub")                        # halted: nothing new starts
     assert len(made) == 1
+
+
+def test_a_look_that_finds_followers_not_restored_does_no_io_and_is_never_held_back(tmp_path, ntfy):
+    s3, clock = FakeS3(), Clock()
+    w, sup = leader(tmp_path, s3, ntfy, _files(tmp_path), clock)
+    w.urgent = False
+    w.pressure.busy = lambda cpu=True, psi=True: "CPU 95% of 0.5 vCPU (over 60%)"
+    for db in rw.DBS:
+        Path(f"{w._out(db)}-txid").unlink()                  # all three still restoring
+    assert w.leader_due(sup) == rw.LEADER_RETRY_S and not w.cut and w.deferred_since is None
+    assert not (s3.doc(KEY) or {}).get("checks")             # nothing deferred, nothing checked
+
+
+def test_the_working_set_from_cgroup_v2_and_v1(tmp_path):
+    from sizeup.memdiag import cgroup_memory
+    v2 = _cgroup(tmp_path / "v2", current=1_500_000_000, limit=2_000_000_000, inactive=500_000_000)
+    assert cgroup_memory(str(v2)) == {"used": 1_500_000_000, "working": 1_000_000_000, "limit": 2_000_000_000,
+                                      "pct": 50.0}
+    v1 = tmp_path / "v1" / "memory"
+    v1.mkdir(parents=True)
+    (v1 / "memory.usage_in_bytes").write_text("1000\n")
+    (v1 / "memory.limit_in_bytes").write_text("2000\n")
+    (v1 / "memory.stat").write_text("cache 900\ninactive_file 1\ntotal_inactive_file 600\n")
+    m = cgroup_memory(str(tmp_path / "v1"))
+    assert m["working"] == 400 and m["pct"] == 20.0 and m["used"] == 1000

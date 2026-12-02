@@ -95,3 +95,17 @@ def test_the_ecs_call_asks_a_new_deployment_of_this_service(monkeypatch):
         raise aws.AwsError("AccessDeniedException: not allowed", "AccessDenied")
     monkeypatch.setattr(aws, "json_call", deny)
     assert "AwsError" in mw.ecs_redeploy()
+
+
+def test_page_cache_never_forces_a_handover(tmp_path):
+    """Raw memory.current near the limit, mostly inactive file cache (a restore writing whole files): the working
+    set is what counts, so no notice and no handover (2026-12-02)."""
+    from sizeup.memdiag import cgroup_memory
+    (tmp_path / "memory.current").write_text("1960000000\n")          # raw 98 %
+    (tmp_path / "memory.max").write_text("2000000000\n")
+    (tmp_path / "memory.stat").write_text("anon 1100000000\ninactive_file 860000000\n")   # working 55 %
+    r = Rig()
+    r.w.read = lambda: cgroup_memory(str(tmp_path))
+    assert r.w.tick() == "" and not r.notes and r.handovers == 0
+    (tmp_path / "memory.stat").write_text("anon 1900000000\ninactive_file 60000000\n")    # working 95 %: real
+    assert r.w.tick() in ("wait", "handover") and r.notes

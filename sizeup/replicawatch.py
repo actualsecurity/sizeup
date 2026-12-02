@@ -10,7 +10,7 @@ crash-looped for ~35 min until someone opened a browser). Run by the supervisor 
                  SIZEUP_REPLICA_FOLLOW_S` (60 s), at nice 19) of all three into /data/.replica-check: the first restore
                  once, then only the new changes. SIZEUP_REPLICA_LEADER_FIRST_MIN (3) after it serves, then every
                  SIZEUP_REPLICA_LEADER_CHECK_MIN (360: 6 h, + up to 10 % at random), half a follow interval off its
-                 polls, and never while the hub is busy (Pressure: the container's memory.current/max over
+                 polls, and never while the hub is busy (Pressure: the container's working set of memory.max over
                  SIZEUP_REPLICA_MAX_MEM_PCT (85), memory.pressure some avg10 over SIZEUP_REPLICA_MAX_PSI (10) or its
                  CPU over SIZEUP_REPLICA_MAX_CPU_PCT (60); the first round after it serves and a round's retries
                  only over HARD_MEM_PCT (92) memory: the deploy waits for those): deferred, said once,
@@ -114,7 +114,7 @@ LEADER_RETRY_S = 60.0       # ... a follower not restored yet: looked at again t
 JITTER = 0.1                # a round's interval stretched by up to this fraction at random
 DEFER_S = 300.0             # a round due while the hub is busy: looked at again this soon (+ jitter)
 DEFER_NOTE_S = 3600.0       # ... and while it stays busy, "deferred" written to the record this often (one S3 PUT)
-MAX_MEM_PCT = 85.0          # busy: the container's memory (cgroup memory.current of memory.max, as #1010's memwatch)
+MAX_MEM_PCT = 85.0          # busy: the container's working set (cgroup, of memory.max: as #1010's memwatch)
                             # over this (prod runs 67-79 % with the known leak: the memory-high alarm's level) ...
 HARD_MEM_PCT = 92.0         # ... the first round after it serves and a retry of a round under way: only this (#1010's
                             # watchdog level): the deploy waits for that verdict, and our own restores load the CPU
@@ -282,9 +282,10 @@ def _lowest_cpu() -> None:
 # -- the hub's own load: no check while it is busy ------------------------------------------------------------------
 
 def container_memory(root: str = "/sys/fs/cgroup") -> dict | None:
-    """The container's memory as #1010's memwatch and the memory-high alarm count it: cgroup memory.current of
-    memory.max (sizeup/memdiag.py cgroup_memory(), page cache included), so 85 % here and there mean the same.
-    {"used", "limit", "pct"}; None without a cgroup limit (a Mac, a test). Real pressure: memory_psi()."""
+    """The container's memory as #1010's memwatch and the memory-high alarm count it: its working set (memory.current
+    less inactive file cache) of memory.max (sizeup/memdiag.py cgroup_memory()), so 85 % here and there mean the same
+    and our own restores' page cache never reads as "busy". {"used", "working", "limit", "pct"}; None without a cgroup
+    limit (a Mac, a test). Real pressure: memory_psi()."""
     from sizeup.memdiag import cgroup_memory
     m = cgroup_memory(root)
     return m if m and m.get("limit") and m.get("pct") is not None else None
@@ -750,8 +751,8 @@ class ReplicaWatch:
         self.deferred_since: float | None = None          # wall: the round due has waited for a quiet hub since
         self.deferred_noted = 0.0                         # ... "deferred" last written to the record (wall)
         self.cut = False                                  # the last leader_round stopped part way: the hub got busy
-        self.urgent = True                                # the first round since it serves, or a round's retry: only
-                                                          # HARD_MEM_PCT holds it back (the deploy waits for it)
+        self.urgent = True                                # the first round since it serves (and its not-restored-yet
+                                                          # retries): only HARD_MEM_PCT holds it back (gate())
         self.serving_wall: float | None = None            # wall: this task serves since (the no-verdict alarm's base)
         self.flock = threading.Lock()                     # self.followers: the loop's, and halt()'s (a drain's thread)
 
@@ -809,31 +810,29 @@ class ReplicaWatch:
         return max(0.0, span) * self.rng()
 
     def leader_due(self, sup) -> float:
-        """The leader's round is due: run it unless the hub is busy (then deferred: said once, noted in the record
-        each DEFER_NOTE_S, looked at again in defer_s). Seconds to the next look. The first round since it serves
-        and a round's retries: held back only by HARD_MEM_PCT (the deploy waits for that verdict; our own followers'
-        first restores load the CPU and the page cache). Every look also says a file without a verdict for
-        SKIP_ALERT_S (no_verdict())."""
+        """The leader's round is due: leader_round() checks each file unless the hub is busy (gate(): then deferred,
+        said once, noted in the record each DEFER_NOTE_S, looked at again in defer_s). Seconds to the next look.
+        Every look also says a file without a verdict for SKIP_ALERT_S (no_verdict())."""
         try:
-            why = self.pressure.hard() if self.urgent else self.pressure.busy()
-            if why:
-                self.defer(why, [db for db in DBS if db not in self.round_done])
-                return self.defer_s + self._jitter(self.defer_s * 0.2)
-            if self.deferred_since is not None:
-                self.log(f"replica-watch: the hub is quiet again: the leader's check runs "
-                         f"({(self.wall() - self.deferred_since) / 60:.0f} min deferred)")
-                self.deferred_since = None
             pending = self.leader_round(sup)
             if self.cut:
-                self.urgent = self.urgent or bool(self.round_done)
                 return self.defer_s + self._jitter(self.defer_s * 0.2)
-            if pending:
-                self.urgent = True                            # a retry of this round: never held back by load
+            if pending:                                   # (urgent as it was: the first round's retries stay so)
                 return LEADER_RETRY_S
-            self.urgent = False
+            self.urgent = False                           # the first round since it serves is done
         finally:
             self.no_verdict()
         return self.leader_interval_s + self._jitter(self.leader_interval_s * self.jitter)
+
+    def gate(self, after_check: bool) -> str:
+        """"" or why the next file's check waits, asked only before a check that reads a file (a look that finds
+        a follower not restored yet does no IO: never held back). The first round since it serves (and its retries):
+        only HARD_MEM_PCT (the deploy waits 10 min for it; our own followers' first restores load the CPU and the
+        page cache). Later rounds: memory, memory pressure and CPU; right after a check of ours, memory only (its
+        CPU and page-cache churn would count)."""
+        if self.urgent:
+            return self.pressure.hard()
+        return self.pressure.busy(cpu=False, psi=False) if after_check else self.pressure.busy()
 
     def no_verdict(self) -> None:
         """Each file without a verdict (ok or bad) for SKIP_ALERT_S, whatever kept it from one (skipped, deferred, a
@@ -1190,15 +1189,6 @@ class ReplicaWatch:
                 return False
             if db in self.round_done:                         # (a retry of this round: only what is left)
                 continue
-            why = ""                                          # the threshold applied again between files (memory
-            if checked:                                       # only: our own check's CPU and page cache just ran)
-                why = self.pressure.hard() if self.urgent else self.pressure.busy(cpu=False, psi=False)
-            if why:
-                self.cut = True
-                if out:
-                    self.record(out)
-                self.defer(why, [d for d in DBS if d not in self.round_done])
-                return pending
             st = self.fstate.get(db) or {}
             p, path = self.followers.get(db), self._out(db)
             if st.get("missing") and not path.exists():
@@ -1213,6 +1203,17 @@ class ReplicaWatch:
                                        "leader", None, 0.0, "")
                 self.round_done.add(db)
                 continue
+            why = self.gate(checked)                          # (applied again between files)
+            if why:
+                self.cut = True
+                if out:
+                    self.record(out)
+                self.defer(why, [d for d in DBS if d not in self.round_done])
+                return pending
+            if self.deferred_since is not None:
+                self.log(f"replica-watch: the hub is quiet again: the leader's check runs "
+                         f"({(self.wall() - self.deferred_since) / 60:.0f} min deferred)")
+                self.deferred_since = None
             if p is not None:
                 self._wait_phase(db, gone)                    # half a poll off its own polls
                 if gone():

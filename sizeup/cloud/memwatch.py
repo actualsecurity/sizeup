@@ -1,6 +1,7 @@
 """The hub's memory watchdog: a planned handover before the kernel kills the task (2026-11-30: OOM, exit -9).
 
-Every CHECK_S on the leader it reads the container's memory (cgroup: sizeup/memdiag.py cgroup_memory()):
+Every CHECK_S on the leader it reads the container's memory (cgroup: sizeup/memdiag.py cgroup_memory(); its working set:
+memory.current less inactive file cache, as ECS's MemoryUtilization counts it, so page cache never forces a handover):
 
 - at WARN_PCT and above: a notice on the status topic (at most one per NOTICE_EVERY_S), and in the log;
 - at CRIT_PCT and above, at a quiet moment (no page or transmission arrived for QUIET_S): a planned handover, the
@@ -64,7 +65,7 @@ class MemWatch:
         pct = (m or {}).get("pct")
         if pct is None or pct < self.warn:
             return ""
-        mb = round(m["used"] / 1e6)
+        mb = round(float(m.get("working", m["used"])) / 1e6)
         if self._ago(self._noticed) >= NOTICE_EVERY_S:
             self._noticed = self.clock()
             self.log(f"memwatch: memory at {pct:.0f}% ({mb} MB)")
