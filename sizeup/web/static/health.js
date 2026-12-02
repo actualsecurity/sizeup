@@ -820,14 +820,15 @@ const StationHealth = (() => {
     if (lag.length) {
       const cell2 = (x) => (x && x.p50 !== null ? [`${x.p50} / ${x.p90}`, "num", `${x.n} clips${x.late ? `, ${x.late} late` : ""}`]
         : ["—", "num dim", x && x.late ? `${x.late} late` : ""]);
-      const lt = table(["Audio lag 1 h", "Upload", "Received", "Playable", "First play"],
-        lag.map(([kind, r]) => [[kind, "mono"], cell2(r.upload), cell2(r.recv), cell2(r.audio), cell2(r.play)]), "");
+      const lt = table(["Audio lag 1 h", "Length", "Air→hub", "End→hub", "Air→playable", "Air→first play"],
+        lag.map(([kind, r]) => [[kind, "mono"], cell2(r.dur), cell2(r.air_hub), cell2(r.end_hub), cell2(r.audio), cell2(r.play)]), "");
       const lth = lt.querySelectorAll("th");
       lth[0].title = "Seconds, median / p90, over the last hour, by source. Over 10 min (a backlog): late, left out";
-      lth[1].title = "Clip end on the station → its event applied on the hub";
-      lth[2].title = "Air start → its event applied on the hub";
-      lth[3].title = "Air start → its audio stored (playable)";
-      lth[4].title = "Air start → the first browser fetch of its audio, within 2 min of playable (includes the player's queue)";
+      lth[1].title = "Clip length (end − air start): why Air→hub exceeds End→hub by about this";
+      lth[2].title = "From air start → its event applied on the hub";
+      lth[3].title = "From clip end (close on the station) → its event applied on the hub: the upload itself";
+      lth[4].title = "From air start → its audio stored (playable)";
+      lth[5].title = "From air start → the first browser fetch of its audio, within 2 min of playable (includes the player's queue)";
       kids.push(lt);
     }
     if (profileSaid) kids.push(el("p", "notice", profileSaid));
