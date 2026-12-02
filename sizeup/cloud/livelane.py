@@ -105,6 +105,12 @@ class LiveWant:
         keys, until = self._set
         return bool(keys) and self.clock() < until
 
+    def snapshot(self) -> tuple[frozenset, float]:
+        """(the keys wanted, seconds the lease has left): nothing once it ran out (the P25 wanted file, #1036)."""
+        keys, until = self._set
+        left = until - self.clock()
+        return (keys, left) if keys and left > 0 else (frozenset(), 0.0)
+
     def state(self) -> dict:
         keys, until = self._set
         left = max(0.0, until - self.clock())
@@ -121,6 +127,7 @@ class _S:
     end_at: float = 0.0
     cut: bool = False
     silent: bool = False            # the hub stopped it: kept (so chunk() says no), never sent again
+    closed_sent: bool = False       # (#1036) its meta says closed: true, and a post has carried it
 
 
 class LiveLane:
@@ -188,6 +195,17 @@ class LiveLane:
         self._wake.set()
         return True
 
+    def close(self, sid: str) -> bool:
+        """(#1036, contract #1037) The stream's audio is over, its end still to come: `closed: true` from now on in its
+        posts, with its last chunk (or alone). False: not the lane's (cut, ended, never admitted)."""
+        with self._lock:
+            s = self._streams.get(sid)
+            if s is None or s.end is not None:
+                return False
+            s.meta["closed"] = True
+        self._wake.set()
+        return True
+
     def end(self, sid: str, doc: dict) -> None:
         with self._lock:
             s = self._streams.get(sid)
@@ -243,8 +261,10 @@ class LiveLane:
                     continue
                 docs = [d for _at, d in s.q]
                 s.q.clear()
-                if not docs and s.end is None:
+                closing = s.meta.get("closed") is True and not s.closed_sent
+                if not docs and s.end is None and not closing:
                     continue
+                s.closed_sent = s.closed_sent or closing
                 take.append((sid, dict(s.meta), docs, dict(s.end) if s.end is not None else None))
         streams, ends = [], []
         for sid, meta, docs, end in take:

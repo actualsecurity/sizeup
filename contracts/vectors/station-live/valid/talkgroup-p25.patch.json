@@ -1,0 +1,10 @@
+{
+ "base": "station-live/valid/chunk.json",
+ "patch": [
+  {
+   "op": "add",
+   "path": "/streams/0/talkgroup",
+   "value": 101
+  }
+ ]
+}

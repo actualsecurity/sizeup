@@ -1,0 +1,659 @@
+"""Live audio for P25 (#1036): the station's receiver of the trunk-recorder live tap, and the wanted file it writes.
+
+The patched trunk-recorder (deploy/trunk-recorder/README.md, "Live tap"; sizeup/radio/trlive.py, the datagrams) runs
+with SIZEUP_TR_LIVE=<run dir> for a system whose config.json says "sizeup": {"live": "on"} (trunkrecd.sizeup_env). One
+run dir serves every system (trunkrecd.LIVE_DIR, in sizeup-station's own RuntimeDirectory): the stream ids are u64 with
+a random per-process high half, so the trunk-recorders sharing the socket never meet.
+
+    <run dir>/live_want.json    written here: {"until": <epoch s>, "tgs": {"<short_name>": [tg, ...]}} (mkstemp in the
+                                same dir, fsync, os.replace). What it lists (wanted_now): the hub's live_want keys
+                                "p25:<system>:<tg>" (LiveWant), with the lane on (the hub has the route), ∩ Record on ∩ a
+                                tier that records (never off / activity) ∩ not encrypted ∩ the system has live "on" AND
+                                per_tx "on" (a stream's sid is its part's id, <call>-t<k>). Its `until` is the lease's
+                                end, so a station that stops writing lapses there. Nothing wanted or the lease over: an
+                                empty tgs with `until` now. Written at once on a change of the set (LiveWant.on_change:
+                                poke) and again when the lease is renewed (at most every RENEW_S).
+    <run dir>/live.sock         bound here (a stale file removed first, SO_RCVBUF raised). ONE reader thread decodes
+                                each datagram (trlive.decode); any failure is counted and skipped, the thread never
+                                dies. trunk-recorder never waits: it sends with MSG_DONTWAIT, so a slow reader only
+                                makes the kernel drop (trunk-recorder counts them).
+
+System names: a key's <system> is sourcekeys' name (the county's COUNTY, "westchester"; another system's directory name,
+"mrrs", which systems.load holds equal to its shortName). trunk-recorder names a system by its config's shortName; the
+county's is read from its config.json (SystemLive.tr), so the two never have to be the same word.
+
+Each trunk-recorder stream (one transmission of a wanted talkgroup, followed by its u64 id) becomes one LiveLane stream:
+
+    sid         "<stem>-t<k>" (trlive.Start.sid): the id its per_tx part gets (#986), so #1028's no-double-play rule
+                holds. One that isn't a contract sid (SID) is never announced.
+    meta        kind "p25", key = source = "p25:<system>:<tg>", system, channel (the talkgroup's label), talkgroup,
+                start (start_time_ms / 1000), provisional false, emergency (from the first post, contract #1037)
+    announced   (lane.admit) only after ANNOUNCE_S of non-silent audio (20 ms blocks over SILENT_DBFS): a kerchunk or
+                a stream with no voice at all (an encrypted Phase 2 call decodes to silence) never is. What came before
+                is held (HOLD_S at most) and goes as the first chunks.
+    chunks      one per trunk-recorder audio datagram (at most 2000 samples, 250 ms): seq from 0, t0 = start +
+                offset / rate (no pre-roll: digital audio starts at the transmission's start; a want added
+                mid-transmission starts at its offset > 0), ms from the samples, mulaw8k as the FM lane makes it
+                (liveaudio.mulaw_encode) after a slow AGC for 8 kHz vocoder audio (Agc: no voice filter).
+    ends        trunk-recorder's end datagram:
+                    normal      `closed: true` (lane.close: with its last chunk, or alone), then its end is #1036 PR 3's
+                                (the pieces mark their streams' clips). Until that hook (on_closed) is wired the stream
+                                ends `lost` at once: the player counts a closed stream's clip whose id is its sid as
+                                heard (no double play) and plays every other clip. A stream the hook takes and never ends
+                                ends `lost` after CLOSED_HOLD_S (the hub's hold).
+                    encrypted   `dropped` at once (never a clip). Its `samples` can exceed the last audio sent (the
+                                patch drops what it held): that is not a gap.
+                    ignored     (the want left) `lost`; also `dropped` (no part follows: a new call on its recorder)
+                The station's own look: a stream whose key is no longer wanted ends `lost` at its next datagram; one
+                with no datagram for IDLE_S (its end datagram lost) ends `lost`.
+
+Where the encoding happens: in the reader thread, as the FM lane encodes on its receiver's reader thread. It is cheap
+(about 0.1 ms for 2000 samples: an AGC over 20 ms blocks and the mu-law table, no filter) next to the ~180 ms of audio
+each datagram carries, so 8 streams take well under 1% of a core, and the lane's chunk() is a bounded deque under a lock
+held for a few dict operations (drop-oldest). The lane's own cap and pause decide admit(); a stream it refuses or cuts
+is never encoded again. trunk-recorder is never waited for: the kernel queue (SO_RCVBUF) takes bursts, and if the reader
+falls behind the patch's sendto fails and is counted there.
+
+Counts (stats(), the station's live_audio state; an hourly line, no talkgroup and no radio ID): datagrams, bad ones,
+streams announced, never announced (silent), refused, ended by reason.
+
+Nothing here touches the recording path: CallIngest, the per_tx parts and the clips are the same with this on or off.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import socket
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+
+from sizeup import sourcekeys, tiers
+from sizeup.radio import trlive
+from sizeup.radio.liveaudio import CODEC, TARGET, mulaw_encode
+
+SOCK = "live.sock"
+WANT = "live_want.json"
+RCVBUF = 1 << 20                # the kernel's queue for bursts (Linux caps it at rmem_max)
+RECV_TIMEOUT_S = 0.5            # the reader looks at its stop (and a socket file gone) this often
+ANNOUNCE_S = 0.16               # non-silent audio before a stream is announced (a kerchunk never is)
+BLOCK_S = 0.02                  # the level is judged per 20 ms
+SILENT_DBFS = -50.0             # a block under this is silence (a vocoder's silence frames decode to ~0)
+HOLD_S = 1.0                    # before it is announced, at most this much is held (the oldest goes)
+IDLE_S = 10.0                   # an announced stream with no datagram this long ends lost (its end datagram lost)
+CLOSED_HOLD_S = 180.0           # the hub's hold of a closed stream (cloud/liveaudio.py CLOSED_HOLD_S)
+TICK_S = 0.5                    # the want thread: the wanted file, the sweeps
+RENEW_S = 1.0                   # the wanted file written again when its until moved this far (a renewed lease)
+PREF_TTL_S = 1.0                # a talkgroup's Record / tier looked at again this often
+REPORT_S = 3600.0
+MAX_TRACKED = 64                # streams followed at once (the oldest let go of first)
+GAIN_MIN, GAIN_MAX = 0.1, 8.0   # the AGC's range: vocoder audio is level-held by the radio already
+SID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._/-]{0,79}")    # contracts/schemas/station-live: a stream's sid
+_SILENT = 10 ** (SILENT_DBFS / 20)
+
+
+def recorded(prefs, system: str, tg: int) -> bool:
+    """The station's gate (R2): Record on, a tier that records (never off / activity), not encrypted. A county
+    talkgroup by its own Record switch; another system's only when its file lists it (as CallIngest records it)."""
+    s = "" if system in ("", prefs.county) else system
+    if prefs.encrypted(tg, s) or (s and not prefs.known(tg, s)) or not prefs.record(tg, s):
+        return False
+    t = prefs.tier(tg, s)
+    return t is None or t in tiers.RECORDED
+
+
+@dataclass(frozen=True)
+class SystemLive:
+    key: str            # its name in the keys (p25:<key>:<tg>)
+    tr: str             # trunk-recorder's shortName for it
+    live: str = "off"
+    per_tx: str = "off"
+
+    @property
+    def on(self) -> bool:
+        return self.live == "on" and self.per_tx == "on"
+
+
+def systems_of(recorder_dir: str | Path, p25_systems=(), county: str = sourcekeys.COUNTY) -> list[SystemLive]:
+    """Every P25 system's live and per_tx switches: the county's from the config.json in recorder_dir, each other's
+    from its own (systems.P25System)."""
+    from sizeup.radio.systems import live_of, per_tx_of
+    out = []
+    try:
+        conf = json.loads((Path(recorder_dir) / "config.json").read_text())
+    except (OSError, ValueError):
+        conf = None
+    if isinstance(conf, dict):
+        mine = conf.get("sizeup") if isinstance(conf.get("sizeup"), dict) else {}
+        sy = conf.get("systems") if isinstance(conf.get("systems"), list) else []
+        tr = sy[0].get("shortName") if sy and isinstance(sy[0], dict) else None
+        out.append(SystemLive(county, str(tr or county), live_of(mine), per_tx_of(mine)))
+    for x in p25_systems:
+        out.append(SystemLive(x.name, x.name, getattr(x, "live", "off"), getattr(x, "per_tx", "off")))
+    return out
+
+
+def voiced(pcm: np.ndarray, rate: int = trlive.RATE) -> int:
+    """Samples in 20 ms blocks (the last may be short) whose level is over SILENT_DBFS."""
+    if not len(pcm):
+        return 0
+    b = max(1, int(rate * BLOCK_S))
+    x = pcm.astype(np.float64) / 32768.0
+    n = 0
+    for i in range(0, len(x), b):
+        blk = x[i:i + b]
+        if np.sqrt(np.mean(blk * blk)) >= _SILENT:
+            n += len(blk)
+    return n
+
+
+class Agc:
+    """A slow AGC for 8 kHz vocoder audio (IMBE / AMBE+2: the voice band already, level-held by the radio): the speech
+    level followed over the louder 20 ms blocks (silence moves nothing), the gain held to GAIN_MIN..GAIN_MAX and ramped
+    across a chunk, a soft knee over 0.6. No filter."""
+
+    def __init__(self, rate: int = trlive.RATE):
+        self.block = max(1, int(rate * BLOCK_S))
+        self.speech: float | None = None
+        self.gain: float | None = None
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        x = np.asarray(x, np.float64)
+        n = len(x) // self.block
+        if n:
+            e = np.sqrt((x[:n * self.block].reshape(n, self.block) ** 2).mean(axis=1))
+            e = e[e >= _SILENT]
+            if len(e):
+                lvl = float(np.percentile(e, 90))
+                s = self.speech
+                self.speech = lvl if s is None else (0.5 * s + 0.5 * lvl if lvl > s else 0.95 * s + 0.05 * lvl)
+        g = float(min(max(TARGET / self.speech, GAIN_MIN), GAIN_MAX)) if self.speech else 1.0
+        g0 = g if self.gain is None else self.gain
+        self.gain = g
+        z = x * np.linspace(g0, g, len(x)) if len(x) else x
+        knee = 0.6
+        a = np.abs(z)
+        over = a > knee
+        z[over] = np.sign(z[over]) * (knee + (1 - knee) * np.tanh((a[over] - knee) / (1 - knee)))
+        return z
+
+
+def write_want(run_dir: str | Path, tgs: dict[str, list[int]], until: float) -> None:
+    """live_want.json, atomically: a temp file in the same directory, fsync, os.replace."""
+    d = Path(run_dir)
+    fd, tmp = tempfile.mkstemp(prefix=".live_want.", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump({"until": round(float(until), 3), "tgs": {k: sorted(v) for k, v in sorted(tgs.items())}}, f,
+                      separators=(",", ":"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, d / WANT)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+@dataclass
+class _St:
+    start: trlive.Start
+    key: str                        # p25:<system>:<tg> ("" for a system not streamed)
+    system: str                     # the key's system
+    t_start: float                  # the transmission's start, epoch s
+    next: int                       # the offset the next audio should have
+    last: float                     # (monotonic) its last datagram
+    skip: bool = False              # never streamed (not wanted, not allowed, not ours): followed only to count it
+    announced: bool = False
+    refused: bool = False           # the lane refused or cut it: nothing more encoded
+    done: bool = False              # ended by the station (no longer wanted): its later datagrams are ignored
+    voiced: int = 0                 # non-silent samples seen
+    held: list = field(default_factory=list)       # [(offset, int16 array)] before it is announced
+    seq: int = 0
+    agc: Agc | None = None
+
+    @property
+    def sid(self) -> str:
+        return self.start.sid
+
+
+class LiveP25:
+    """The receiver and the wanted file. sink: the LiveLane (admit / chunk / close / end, on() for the hub's route);
+    want: its LiveWant; allowed(system, tg): the gate (recorded); label(system, tg): the talkgroup's name. Both set by
+    the hub link (sizeup/cloud/station.py); None: nothing is wanted or streamed."""
+
+    def __init__(self, run_dir: str | Path, systems: list[SystemLive], allowed: Callable[[str, int], bool],
+                 label: Callable[[str, int], str] = lambda s, tg: f"TG {tg}", log: Callable[[str], None] = print,
+                 clock: Callable[[], float] = time.time, mono: Callable[[], float] = time.monotonic):
+        self.dir = Path(run_dir)
+        self.systems = list(systems)
+        self.by_key = {s.key: s for s in self.systems if s.on}
+        self.by_tr = {s.tr: s for s in self.systems if s.on}
+        self.allowed, self.label, self.log, self.clock, self.mono = allowed, label, log, clock, mono
+        self.sink = None
+        self.want = None
+        self.on_closed: Callable[[str, dict], bool] | None = None   # #1036 PR 3: True = it ends the stream later
+        self._lock = threading.Lock()
+        self._streams: dict[int, _St] = {}
+        self._closed: dict[str, float] = {}     # sid -> (monotonic) closed, its end PR 3's
+        self._pref: dict[tuple[str, int], tuple[float, bool]] = {}
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._sock: socket.socket | None = None
+        self._ino: int | None = None
+        self._written: tuple[dict, float] | None = None
+        self._report_at = 0.0
+        self._reported: dict = {}
+        self.counts = {"datagrams": 0, "bad": 0, "errors": 0, "orphans": 0, "starts": 0, "unwanted": 0,
+                       "announced": 0, "never_announced": 0, "refused": 0, "cut": 0, "chunks": 0, "gaps": 0,
+                       "overlaps": 0, "closed": 0, "closed_lost": 0, "want_writes": 0, "want_errors": 0}
+        self.ends = {"normal": 0, "encrypted": 0, "ignored": 0, "dropped": 0, "unwanted": 0, "idle": 0,
+                     "replaced": 0, "stopped": 0}
+        self.outcomes = {"lost": 0, "dropped": 0}
+        self.encode_s = 0.0
+
+    # -- the wanted file ---------------------------------------------------------------------------------------------
+
+    def _ok(self, system: str, tg: int) -> bool:
+        now = self.mono()
+        p = self._pref.get((system, tg))
+        if p is None or now - p[0] > PREF_TTL_S:
+            try:
+                ok = bool(self.allowed(system, tg))
+            except Exception:  # noqa: BLE001 - unknown: not streamed
+                ok = False
+            if len(self._pref) > 4096:
+                self._pref.clear()
+            p = self._pref[(system, tg)] = (now, ok)
+        return p[1]
+
+    def wanted_now(self) -> tuple[dict[str, list[int]], float]:
+        """({short_name: [tg]}, seconds the lease has left) to stream now: ({}, 0) for nothing."""
+        want, sink = self.want, self.sink
+        if want is None or sink is None or not sink.on():
+            return {}, 0.0
+        keys, left = want.snapshot()
+        out: dict[str, list[int]] = {}
+        for k in keys:
+            got = sourcekeys.P25_KEY.fullmatch(k)
+            if got is None:
+                continue
+            s, tg = self.by_key.get(got["system"]), int(got["tg"])
+            if s is not None and self._ok(s.key, tg):
+                out.setdefault(s.tr, []).append(tg)
+        return ({k: sorted(v) for k, v in out.items()}, left) if out else ({}, 0.0)
+
+    def write_wanted(self, force: bool = False) -> bool:
+        """live_want.json when what is wanted changed, or its lease was renewed (RENEW_S). True: written."""
+        tgs, left = self.wanted_now()
+        now = self.clock()
+        until = now + left if tgs else now
+        last = self._written
+        if not force and last is not None and last[0] == tgs and (not tgs or until - last[1] < RENEW_S):
+            return False
+        try:
+            write_want(self.dir, tgs, until)
+        except OSError as e:
+            self.counts["want_errors"] += 1
+            if self.counts["want_errors"] in (1, 10, 100):
+                self.log(f"p25 live: {WANT} not written ({self.counts['want_errors']}): {type(e).__name__}: {e}")
+            return False
+        self._written = (tgs, until)
+        self.counts["want_writes"] += 1
+        return True
+
+    def poke(self) -> None:
+        """LiveWant.on_change: the wanted file is looked at now."""
+        self._wake.set()
+
+    # -- the socket ---------------------------------------------------------------------------------------------------
+
+    def _bind(self) -> None:
+        path = self.dir / SOCK
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, RCVBUF)
+        except OSError:
+            pass
+        s.bind(str(path))
+        s.settimeout(RECV_TIMEOUT_S)
+        self._sock, self._ino = s, os.stat(path).st_ino
+
+    def _gone(self) -> bool:
+        """The socket file was removed or replaced under us (nothing could reach this socket now)."""
+        try:
+            return os.stat(self.dir / SOCK).st_ino != self._ino
+        except OSError:
+            return True
+
+    def start(self) -> LiveP25:
+        if self._threads:
+            return self
+        self._stop.clear()
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.write_wanted(force=True)               # (a crashed process's file: nothing wanted now)
+        self._bind()
+        self._report_at = self.mono() + REPORT_S
+        self._reported = self._totals()
+        self._threads = [threading.Thread(target=self._rx, name="p25-live-rx", daemon=True),
+                         threading.Thread(target=self._tick_loop, name="p25-live-want", daemon=True)]
+        for t in self._threads:
+            t.start()
+        self.log(f"p25 live: on for {', '.join(sorted(self.by_key))}: {self.dir / SOCK}")
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        for t in self._threads:
+            t.join(timeout=2.0)
+        self._threads = []
+        with self._lock:
+            for st in list(self._streams.values()):
+                if st.announced and not st.refused and not st.done:
+                    self._lane_end(st, "lost", "stopped")
+            self._streams.clear()
+            self._closed.clear()
+        self._written = None
+        try:
+            write_want(self.dir, {}, self.clock())
+        except OSError:
+            pass
+        s, self._sock = self._sock, None
+        if s is not None:
+            s.close()
+            try:
+                if os.stat(self.dir / SOCK).st_ino == self._ino:
+                    os.unlink(self.dir / SOCK)
+            except OSError:
+                pass
+
+    def _rx(self) -> None:
+        """The one reader: a datagram at a time, never dies."""
+        while not self._stop.is_set():
+            s = self._sock
+            try:
+                buf = s.recv(trlive.MAX_DATAGRAM + 1)
+            except socket.timeout:
+                if self._gone() and not self._stop.is_set():
+                    self._rebind()
+                continue
+            except Exception as e:  # noqa: BLE001 - a socket in a bad way: bound again
+                if self._stop.is_set():
+                    break
+                self._error(e)
+                self._stop.wait(0.2)
+                self._rebind()
+                continue
+            self.feed(buf)
+
+    def _rebind(self) -> None:
+        old = self._sock
+        try:
+            self._bind()
+            self.log("p25 live: the socket was bound again")
+        except OSError as e:
+            self._error(e)
+            return
+        if old is not None:
+            old.close()
+
+    def _tick_loop(self) -> None:
+        while not self._stop.is_set():
+            self._wake.wait(TICK_S)
+            self._wake.clear()
+            if self._stop.is_set():
+                break
+            try:
+                self.tick()
+            except Exception as e:  # noqa: BLE001 - the want thread never dies either
+                self._error(e)
+
+    def tick(self) -> None:
+        """The want thread's turn: the wanted file, the streams gone quiet, the closed ones held too long, the hour."""
+        self.write_wanted()
+        self.sweep()
+        if self.mono() >= self._report_at:
+            self._report_at = self.mono() + REPORT_S
+            self.report()
+
+    # -- the datagrams --------------------------------------------------------------------------------------------------
+
+    def feed(self, buf: bytes) -> None:
+        """One datagram (the reader's). Never raises."""
+        self.counts["datagrams"] += 1
+        try:
+            d = trlive.decode(buf)
+        except Exception:  # noqa: BLE001 - BadDatagram, or anything else: counted, skipped
+            self.counts["bad"] += 1
+            return
+        try:
+            with self._lock:
+                self._take(d)
+        except Exception as e:  # noqa: BLE001
+            self._error(e)
+
+    def _error(self, e: Exception) -> None:
+        self.counts["errors"] += 1
+        if self.counts["errors"] in (1, 10, 100, 1000):
+            self.log(f"p25 live: error ({self.counts['errors']}): {type(e).__name__}: {str(e)[:200]}")
+
+    def _take(self, d) -> None:
+        if isinstance(d, trlive.Start):
+            return self._start(d)
+        st = self._streams.get(d.id)
+        if st is None:
+            self.counts["orphans"] += 1
+            return
+        st.last = self.mono()
+        if isinstance(d, trlive.Audio):
+            self._audio(st, d)
+        else:
+            self._end(st, d)
+
+    def _start(self, d: trlive.Start) -> None:
+        old = self._streams.pop(d.id, None)
+        if old is not None:
+            self._let_go(old, "replaced")            # (the README: a start with a known id replaces that stream)
+        s = self.by_tr.get(d.system)
+        key = sourcekeys.p25(s.key, d.tg) if s is not None else ""
+        st = _St(d, key, s.key if s is not None else "", d.start_time_ms / 1000.0, d.offset, self.mono())
+        self.counts["starts"] += 1
+        if s is None or d.rate <= 0 or not SID.fullmatch(d.sid) or not self._wanted(st):
+            st.skip = True
+            self.counts["unwanted"] += 1
+        self._streams[d.id] = st
+        if len(self._streams) > MAX_TRACKED:
+            for x in sorted(self._streams.values(), key=lambda x: x.last)[:len(self._streams) - MAX_TRACKED]:
+                del self._streams[x.start.id]
+                self._let_go(x, "idle")
+
+    def _wanted(self, st: _St) -> bool:
+        want, sink = self.want, self.sink
+        return (want is not None and sink is not None and bool(st.key) and want.wants(st.key)
+                and self._ok(st.system, st.start.tg))
+
+    def _audio(self, st: _St, a: trlive.Audio) -> None:
+        if st.skip or st.refused or st.done:
+            return
+        if a.offset < st.next:
+            self.counts["overlaps"] += 1             # (audio it already has: never twice)
+            return
+        if a.offset > st.next:
+            self.counts["gaps"] += 1                 # a datagram lost before it: t0 says where this one is
+        st.next = a.offset + a.n
+        if not a.n:
+            return
+        pcm = np.frombuffer(a.pcm, "<i2")
+        if not st.announced:
+            st.voiced += voiced(pcm, st.start.rate)
+            st.held.append((a.offset, pcm))
+            excess = sum(len(x) for _o, x in st.held) - int(HOLD_S * st.start.rate)
+            while excess > 0 and st.held:
+                o, x = st.held[0]
+                if len(x) <= excess:
+                    st.held.pop(0)
+                    excess -= len(x)
+                else:
+                    st.held[0] = (o + excess, x[excess:])
+                    excess = 0
+            if st.voiced >= int(ANNOUNCE_S * st.start.rate):
+                self._announce(st)
+            return
+        if not self._wanted(st):
+            self._lane_end(st, "lost", "unwanted")   # no longer wanted (or its Record switched off): the clip plays
+            st.done = True
+            return
+        self._send(st, a.offset, pcm)
+
+    def _announce(self, st: _St) -> None:
+        held, st.held = st.held, []
+        if not self._wanted(st):
+            st.skip = True
+            self.counts["unwanted"] += 1
+            return
+        d = st.start
+        meta = {"sid": st.sid, "kind": "p25", "key": st.key, "source": st.key, "system": st.system,
+                "channel": str(self.label(st.system, d.tg) or f"TG {d.tg}")[:60], "talkgroup": d.tg,
+                "start": round(st.t_start, 3), "provisional": False, "emergency": bool(d.emergency)}
+        if self.sink is None or not self.sink.admit(meta):
+            st.refused = True
+            self.counts["refused"] += 1
+            return
+        st.announced, st.agc = True, Agc(d.rate)
+        self.counts["announced"] += 1
+        for off, x in held:
+            if st.refused:
+                break
+            self._send(st, off, x)
+
+    def _send(self, st: _St, offset: int, pcm: np.ndarray) -> None:
+        rate = st.start.rate
+        for i in range(0, len(pcm), trlive.MAX_SAMPLES):
+            x = pcm[i:i + trlive.MAX_SAMPLES]
+            t = time.perf_counter()
+            data = mulaw_encode(st.agc(x.astype(np.float64) / 32768.0))
+            self.encode_s += time.perf_counter() - t
+            doc = {"seq": st.seq, "t0": round(st.t_start + (offset + i) / rate, 3),
+                   "ms": max(1, int(round(len(x) * 1000 / rate))), "codec": CODEC, "data": data}
+            st.seq += 1
+            if self.sink is None or not self.sink.chunk(st.sid, doc):
+                st.refused = True                    # (the lane cut it, or the hub stopped it: its end is the lane's)
+                self.counts["cut"] += 1
+                return
+            self.counts["chunks"] += 1
+
+    def _end(self, st: _St, e: trlive.End) -> None:
+        del self._streams[e.id]
+        if st.skip or st.done:
+            return
+        if not st.announced:
+            if not st.refused:
+                self.counts["never_announced"] += 1  # a kerchunk, or no voice at all
+            return
+        if st.refused:
+            return
+        if e.reason == "normal":
+            self.ends["normal"] += 1
+            self.counts["closed"] += 1
+            self.sink.close(st.sid)
+            taken = False
+            hook = self.on_closed
+            if hook is not None:
+                try:
+                    taken = bool(hook(st.sid, {"key": st.key, "start": st.t_start, "samples": e.samples}))
+                except Exception as x:  # noqa: BLE001
+                    self._error(x)
+            if taken:
+                self._closed[st.sid] = self.mono()
+            else:
+                self._lane_end(st, "lost", None)      # (no hand-off yet, #1036 PR 3: its clip plays, never twice)
+        elif e.reason == "encrypted":
+            self._lane_end(st, "dropped", "encrypted")   # never a clip (its samples may exceed what was sent)
+        else:
+            self._lane_end(st, "lost", e.reason)
+
+    def _lane_end(self, st: _St, outcome: str, reason: str | None) -> None:
+        if reason is not None:
+            self.ends[reason] += 1
+        self.outcomes[outcome] += 1
+        if self.sink is not None:
+            self.sink.end(st.sid, {"outcome": outcome, "clips": []})
+
+    def _let_go(self, st: _St, reason: str) -> None:
+        """A stream no datagram will finish: ended lost if it was streaming, else counted."""
+        if st.announced and not st.refused and not st.done:
+            self._lane_end(st, "lost", reason)
+        elif not st.announced and not st.skip and not st.refused:
+            self.counts["never_announced"] += 1
+
+    def sweep(self) -> None:
+        """Streams with no datagram for IDLE_S (their end lost), closed ones held past CLOSED_HOLD_S: ended lost."""
+        now = self.mono()
+        with self._lock:
+            for k, st in list(self._streams.items()):
+                if now - st.last > IDLE_S:
+                    del self._streams[k]
+                    self._let_go(st, "idle")
+            for sid, at in list(self._closed.items()):
+                if now - at > CLOSED_HOLD_S:
+                    del self._closed[sid]
+                    self.counts["closed_lost"] += 1
+                    self.outcomes["lost"] += 1
+                    if self.sink is not None:
+                        self.sink.end(sid, {"outcome": "lost", "clips": []})
+
+    def closed_ended(self, sid: str) -> None:
+        """#1036 PR 3: a closed stream's end went (clip / dropped / lost): no longer held here."""
+        with self._lock:
+            self._closed.pop(sid, None)
+
+    # -- counts -------------------------------------------------------------------------------------------------------
+
+    def _totals(self) -> dict:
+        return {**self.counts, **{f"end_{k}": v for k, v in self.ends.items()}}
+
+    def report(self) -> None:
+        """The hourly line: counts only (no talkgroup, no radio ID); nothing in an hour with no datagram."""
+        now, was = self._totals(), self._reported
+        self._reported = now
+        d = {k: now[k] - was.get(k, 0) for k in now}
+        if not d["datagrams"]:
+            return
+        ends = ", ".join(f"{d[f'end_{k}']} {k}" for k in self.ends if d[f"end_{k}"]) or "none"
+        self.log(f"p25 live: last hour: {d['datagrams']} datagrams ({d['bad']} bad), {d['announced']} streams "
+                 f"announced, {d['never_announced']} never announced (silent), {d['refused']} refused; ended: {ends}")
+
+    def stats(self) -> dict:
+        with self._lock:
+            open_ = sum(1 for s in self._streams.values() if s.announced and not s.refused and not s.done)
+            held = len(self._closed)
+        return {**self.counts, "ends": dict(self.ends), "outcomes": dict(self.outcomes), "streams": open_,
+                "closed_held": held, "encode_ms": round(self.encode_s * 1000, 1),
+                "systems": sorted(self.by_key), "want": self._written[0] if self._written else {}}
+
+
+def make(recorder_dir: str | Path, p25_systems, prefs, log: Callable[[str], None] = print,
+         run_dir: str | Path | None = None) -> LiveP25 | None:
+    """The station's receiver, or None when no system has live "on" and per_tx "on" (nothing to stream)."""
+    from sizeup.radio.trunkrecd import LIVE_DIR
+    systems = systems_of(recorder_dir, p25_systems, prefs.county)
+    if not any(s.on for s in systems):
+        return None
+    return LiveP25(run_dir or LIVE_DIR, systems, lambda s, tg: recorded(prefs, s, tg),
+                   lambda s, tg: prefs.name(tg, "" if s == prefs.county else s), log)

@@ -221,8 +221,13 @@ and the station feeds it to the same live lane as FM. Off by default. It is on w
 "sizeup": {"live": "on"}
 ```
 
-(the supervisor half and the station's receiver are #1036 PR 2; until then nothing sets it). It needs `per_tx: on`,
-because a stream's id is its part's (`<call>-t<k>`).
+`live` is `off` (the default, and every shipped system's) or `on`. With `on` the supervisor (`trunkrecd.py
+sizeup_env`) starts that system's trunk-recorder with `SIZEUP_TR_LIVE=/run/sizeup/p25-live` (`LIVE_DIR`): one run dir
+for every system, in sizeup-station's own RuntimeDirectory (kept across its restarts; both services run as `sizeup`).
+A change to it is a change to `config.json`, so it restarts that trunk-recorder as `split` and `per_tx` do (MRRS between
+calls; the county's with the service). The station (`sizeup/radio/livep25.py`) binds the socket there and writes the
+wanted file. It streams a system only with `live: on` **and** `per_tx: on`, because a stream's id is its part's
+(`<call>-t<k>`); a system with `live: on` and `per_tx` not `on` gets the env but is never in the wanted file.
 
 - **One write path.** Every sample a transmission's WAV gets (stock, and the patch's cut and hold) is written by one
   helper. The helper writes the WAV exactly as before and, when the talkgroup is wanted, adds the sample to the
@@ -286,7 +291,7 @@ Then, by type:
 | | 22-23 | reserved, 0 |
 | | 24- | n samples, int16 PCM, mono |
 | end | 16-19 | samples, u32: the transmission's samples so far. For `normal` that is all of its WAV |
-| (24) | 20 | reason, u8: `0` normal (the transmission ended and its WAV is whole: its part follows with `per_tx`), `1` encrypted, `2` ignored (no longer wanted: its talkgroup left the file, or the file lapsed), `3` dropped (no part of it follows: a new call on the recorder while it was open, or its file replaced) |
+| (24) | 20 | reason, u8: `0` normal (the transmission ended and its WAV is whole: its part follows with `per_tx`), `1` encrypted, `2` ignored (no longer wanted: its talkgroup left the file, or the file lapsed), `3` dropped (no part of it follows: a new call on the recorder while it was open, or its file replaced). For `encrypted`, `samples` can exceed the last audio sent (the samples held when it turned encrypted are never sent): that is not a gap |
 | | 21-23 | reserved, 0 |
 
 The reference decoder is `sizeup/radio/trlive.py`: standard library only, and `python3 -I trlive.py check DUMP` checks
