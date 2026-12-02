@@ -1135,6 +1135,7 @@ def test_wires_down_is_not_a_gas_event(text, want):
     ("we've lost our water, hydrant is dry", {("fire", "water_supply")}),
     ("low water pressure from the hydrant at Sample Rd", {("fire", "water_supply")}),
     ("we have low pressure on the line", set()),
+    ("we've lost our water, the gas meter is burning too", {("fire", "water_supply")}),   # gas elsewhere: still lost water
 ])
 def test_only_water_context_counts_as_lost_water(text, want):
     assert raised(text, FIRE_TG, "fire")[0] == want
