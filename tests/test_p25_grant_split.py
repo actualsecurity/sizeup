@@ -409,7 +409,8 @@ def test_a_station_runtime_counts_beside_its_state_and_a_bench_does_not(tmp_path
     off = CallIngest(tmp_path, LABELS, on_call=lambda c: None)
     systems.wire_grant_split(off, LiveTalk(), {}, tmp_path, Rec.state_path, "mrrs", "mrrs")
     assert off.grant_split.mode == "off" and off.grant_count is None
-    assert systems.sizeup_block(TR) == {"split": "log"} and systems.sizeup_block(tmp_path / "none") == {}
+    shipped = json.loads((TR / "config.json").read_text())["sizeup"]            # the county's, whatever the rollout says
+    assert shipped.get("split") and systems.sizeup_block(TR) == shipped and systems.sizeup_block(tmp_path / "none") == {}
     from sizeup.radio.p25 import Call
     assert apply_grant_cuts(Call("x", PD, "PD Dispatch", T0, T0 + 1, [], None), []) is False
 

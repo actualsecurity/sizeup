@@ -1,7 +1,8 @@
 {
   "ver": 2,
   "sizeup": {
-    "split": "log"
+    "split": "log",
+    "per_tx": "log"
   },
   "sources": [
     {
