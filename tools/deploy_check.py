@@ -25,8 +25,10 @@ verifies its own replicas (sizeup/replicawatch.py: the new leader's followers, c
 the results in ONE object, s3://<LITESTREAM_BUCKET>/<LITESTREAM_PATH>/replica-watch.json. This reads only that object
 (`aws s3api get-object`: the deploy role may GetObject that one key and nothing else, sizeup-aws step 28; no database
 ever leaves AWS) until the leader of this build has said it serves and every file has a check after that. Exit 1 when a
-file's check since then is failing (corrupt, or not verifiable), or nothing was verified in time; an older leader's
-results in the record are waited past, never judged. It prints SQLite's check lines and the
+file's check since then is failing (corrupt, a failed restore, or not verifiable), or a file has no check at all in
+time; an older leader's results in the record are waited past, never judged. A file only "skipped" (too slow on a busy
+new task: no verdict, no fault) is waited past for the whole window, then passes with a warning (::warning and the job
+summary; 2026-12-02: audio skipped at 90 s on a saturated task marked a good deploy failed). It prints SQLite's check lines and the
 times, never anything of the files' contents.
 
     python3 tools/deploy_check.py pick --repo <owner/name> --sha <the tested commit> [--run-id <this run>]
@@ -61,6 +63,7 @@ from pathlib import Path
 from typing import Callable
 
 OK, WAIT, FAIL = "ok", "wait", "fail"
+SKIP = "skip"        # replicas: every file checked since the new leader serves, some only "skipped" (too slow, busy)
 
 
 def same_build(a, b) -> bool:
@@ -203,11 +206,15 @@ def replica_verdict(doc: dict | None, build: str) -> tuple[str, str]:
     if not same_build(lead.get("build"), build):
         return WAIT, f"the leader of {build[:7]} hasn't said it serves yet (now: {str(lead.get('build') or '?')[:7]})"
     since = float(lead.get("serving_at") or 0)
-    waiting, bad, good = [], [], []
+    waiting, bad, good, skipped = [], [], [], []
     for db in DBS:
         c = checks.get(db) if isinstance(checks.get(db), dict) else None
         if c is None or float(c.get("at") or 0) < since:
             waiting.append(db)
+        elif c.get("skipped") and c.get("ok") is None and db not in failing:
+            skipped.append(db)                        # no verdict, no fault (2026-12-02: too slow on a busy new task)
+            good.append(f"{db}.sqlite: skipped ({' · '.join(str(c.get('result') or '').splitlines()[:1])[:120]}, "
+                        f"by the {c.get('by') or '?'} at {_hm(c.get('at'))})")
         elif c.get("ok") is True:
             good.append(_what(db, c))
         elif c.get("ok") is False:
@@ -220,13 +227,18 @@ def replica_verdict(doc: dict | None, build: str) -> tuple[str, str]:
         return FAIL, "; ".join(bad)
     if waiting:
         return WAIT, f"the leader (serving since {_hm(since)}) hasn't verified {', '.join(waiting)} yet"
+    if skipped:                                       # waited for a verdict, accepted with a warning at the window's end
+        return SKIP, "; ".join(good)
     return OK, "; ".join(good)
 
 
 def wait_replicas(get: Callable[[], dict | None], build: str, timeout: float = 600.0, every: float = 20.0,
                   clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
-                  out: Callable[[str], None] = print) -> tuple[bool, str]:
-    t0, said, msg = clock(), "", ""
+                  out: Callable[[str], None] = print, warn: list | None = None) -> tuple[bool, str]:
+    """(passed, what to say). A file whose new-leader check was only "skipped" (too slow on a busy new task; no
+    verdict, no fault) is waited past for the whole window; if that is still all at its end, the deploy passes and
+    warn (a list) gets what to say. Corrupt, a failed restore, not verifiable (failing), or no check at all fail."""
+    t0, said, msg, last, last_msg = clock(), "", "", WAIT, ""
     while True:
         try:
             v, msg = replica_verdict(get(), build)
@@ -235,9 +247,15 @@ def wait_replicas(get: Callable[[], dict | None], build: str, timeout: float = 6
         if msg != said:
             out(f"[{int(clock() - t0):4d} s] {msg}")
             said = msg
-        if v != WAIT:
+        if v in (OK, FAIL):
             return v == OK, msg
+        if not (last == SKIP and v == WAIT and msg.startswith("can't read")):    # (S3 unreadable: keep what was)
+            last, last_msg = v, msg
         if clock() - t0 >= timeout:
+            if last == SKIP:
+                if warn is not None:
+                    warn.append(f"no verdict for every file within {timeout / 60:g} min, but nothing failed: {last_msg}")
+                return True, last_msg
             return False, f"not verified within {timeout / 60:g} min of the deploy (last: {msg})"
         sleep(min(every, max(0.0, timeout - (clock() - t0))))
 
@@ -256,8 +274,21 @@ def replicas_main(argv: list[str]) -> int:
         return 2
     gh = os.environ.get("GITHUB_ACTIONS") == "true"
     print(f"replica check: waiting up to {a.timeout / 60:g} min for the leader of {a.build[:7]} to verify the replicas "
-          f"({prefix}/{KEY}; the first check is 2 min after it serves)")
-    ok, msg = wait_replicas(lambda: fetch_watch(bucket, f"{prefix}/{KEY}"), a.build, a.timeout, a.every)
+          f"({prefix}/{KEY}; the first check is 3 min after it serves)")
+    warn: list[str] = []
+    ok, msg = wait_replicas(lambda: fetch_watch(bucket, f"{prefix}/{KEY}"), a.build, a.timeout, a.every, warn=warn)
+    if ok and warn:
+        print(f"::warning title=Replicas not all verified::{warn[0]}" if gh else f"replicas: WARNING: {warn[0]}")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            try:
+                with open(summary, "a") as f:
+                    f.write(f"### Replicas: passed with a warning\n\n{warn[0]}\n\nThe hub checks again at its next "
+                            "round (Settings > Station > Health > Replicas); a file without a verdict for 24 h is "
+                            "pushed \"Replica not verifiable\".\n")
+            except OSError:
+                pass
+        return 0
     if ok:
         print(f"::notice title=Replicas verified::{msg}" if gh else f"replicas verified: {msg}")
         return 0
