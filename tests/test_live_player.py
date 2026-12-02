@@ -346,3 +346,14 @@ def test_a_clip_is_heard_live_by_its_own_offset_not_the_streams_start():
     assert got[0] == {**nothing, "heard": ["HPNTower-1000000"]}
     assert got[1] == {**nothing, "heard": ["A-2"]}
     assert got[2] == {**nothing, "resume": {"A-2": 0.5}}
+
+
+def test_a_lost_p25_transmission_resumes_its_own_clip_not_its_neighbours():
+    """Back-to-back transmissions on one talkgroup start within 3 s of each other: a clip whose id is a lost stream's
+    sid (P25) takes that stream's place, never the neighbour's."""
+    got = run("""const L = [{ sid: "c1-t1", source: "p25:westchester:2222", start: 1000, played: 1.0 },
+                           { sid: "c1-t2", source: "p25:westchester:2222", start: 1002, played: 2.5 }];
+        out([C.lostAt({ id: "c1-t2", source: "p25:westchester:2222", start: 1002 }, L),
+             C.lostAt({ id: "c1-t1", source: "p25:westchester:2222", start: 1000 }, L),
+             C.lostAt({ id: "FG1-1", source: "fm:FG1", start: 1000 }, L)]);""")
+    assert got == [2.0, 0.5, 0]

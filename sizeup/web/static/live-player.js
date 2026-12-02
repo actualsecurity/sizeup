@@ -242,12 +242,12 @@ window.ListenCore = (() => {
     return out;
   }
   // A clip after a lost stream: from where live stopped (its source, heard within 3 s of the stream's start); 0: whole
+  // (a clip whose id is the stream's, as a P25 transmission's, matches it exactly: back-to-back transmissions on one
+  // talkgroup start within 3 s of each other)
   function lostAt(row, losts) {
-    for (const l of losts || []) {
-      if (sourceOf(row) !== l.source || Math.abs(+row.start - l.start) > 3) continue;
-      return Math.max(0, l.played - (+row.start - l.start) - 0.5);
-    }
-    return 0;
+    const by = (losts || []).find((l) => l.sid && l.sid === row.id)
+      || (losts || []).find((l) => sourceOf(row) === l.source && Math.abs(+row.start - l.start) <= 3);
+    return by ? Math.max(0, by.played - (+row.start - by.start) - 0.5) : 0;
   }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
            make, add, next, rejudge, waiting, liveRow, wanted, holds, handoff, lostAt };
@@ -897,7 +897,7 @@ window.LivePlayer = (() => {
     for (const id of h.heard) st.q.seen.add(id);
     Object.assign(st.resumeAt, h.resume);
     if (L.end.outcome === "lost" && L.started && L.played > 0) {
-      st.losts.push({ source: L.row.source, start: L.row.start, played: L.played });
+      st.losts.push({ sid: L.sid, source: L.row.source, start: L.row.start, played: L.played });
       if (st.losts.length > 20) st.losts.shift();
     }
     if (h.dequeue) {

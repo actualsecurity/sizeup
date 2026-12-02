@@ -510,3 +510,80 @@ def test_a_row_held_too_long_takes_its_streams_place_in_the_queue(browser, site)
         pg.wait_for_timeout(100)
     assert playing == clip
     assert not pg.errors, pg.errors
+
+
+# -- digital (P25) streams: no pre-roll, the clip's id is the stream's, a call split into transmissions -----------------
+def test_a_p25_stream_without_pre_roll_marks_its_clip_heard(browser, site):  # noqa: F811
+    """A P25 stream starts at the grant: chunk 0 at its `start` (no pre-roll), its clip's id is the stream's sid
+    (end.clips = [sid], offset 0). Heard live: the clip is never fetched."""
+    air = Air()
+    fetched = []
+    pg = police_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    s0 = time.time()
+    sid = f"p25:westchester:2222:{int(s0 * 1000)}"
+    pd_stream(site, sid, s0, 2.0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    air.heard(sid, "p25:westchester:2222", "police", False, 2, "PD Main", talkgroup=2222, start=s0)
+    push(pg)
+    pd_stream(site, sid, s0, 0, end={"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 2.0}]})
+    wait(pg, f"() => LivePlayer.seen('{sid}') && !LivePlayer.debug.playing", timeout=10000)
+    pg.wait_for_timeout(800)
+    assert not fetched, fetched
+    assert not pg.errors, pg.errors
+
+
+def test_a_p25_call_split_into_transmissions_plays_once(browser, site):  # noqa: F811
+    """One stream for a call, several clips (#647's turns) with increasing offsets, their rows coming before and after
+    the stream's end: each is marked heard, none is queued or fetched."""
+    air = Air()
+    fetched = []
+    pg = police_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    s0 = time.time()
+    sid = f"p25:westchester:2222:{int(s0 * 1000)}"
+    turns = [(f"PD-{int(s0 * 1000)}", 0.0, 1.5), (f"PD-{int(s0 * 1000) + 2000}", 2.0, 1.0),
+             (f"PD-{int(s0 * 1000) + 3500}", 3.5, 1.0)]
+    pd_stream(site, sid, s0, 4.5)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    for cid, off, dur in turns[:2]:                                      # two rows come while it plays
+        air.heard(cid, "p25:westchester:2222", "police", False, dur, "PD Main", talkgroup=2222, start=s0 + off)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.waits === 2")
+    pd_stream(site, sid, s0, 0, end={"outcome": "clip", "clips": [
+        {"id": cid, "offset_s": off, "dur_s": dur} for cid, off, dur in turns]})
+    wait(pg, f"() => LivePlayer.seen('{turns[0][0]}') && LivePlayer.seen('{turns[1][0]}') && !LivePlayer.debug.playing",
+         timeout=12000)
+    cid, off, dur = turns[2]                                             # the last row after the end
+    air.heard(cid, "p25:westchester:2222", "police", False, dur, "PD Main", talkgroup=2222, start=s0 + off)
+    push(pg)
+    pg.wait_for_timeout(1500)
+    d = pg.evaluate("() => LivePlayer.debug")
+    assert pg.evaluate(f"() => LivePlayer.seen('{cid}')") and d["normal"] == 0 and d["priority"] == 0 and not d["playing"]
+    assert not fetched, fetched
+    assert not pg.errors, pg.errors
+
+
+def test_a_p25_stream_cut_short_plays_its_clip_from_where_live_stopped(browser, site):  # noqa: F811
+    from tests.live_fake_station import chunk
+    air = Air()
+    pg = police_console(browser, site, air)
+    s0 = time.time()
+    sid = f"p25:westchester:2222:{int(s0 * 1000)}"
+    pd_stream(site, sid, s0, 4.0)
+    # this player's GET: held until the push has said "clip", then 2 s and the connection ends without an end (lost)
+    cut = b"".join(site.relay.listen(sid, 0, wait=False)).splitlines()[:9]
+    held = []
+    pg.route(lambda url: "/api/live/" in url and "/want" not in url, lambda route: held.append(route))
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    pd_stream(site, sid, s0, 0, end={"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 4.0}]})
+    wait(pg, f"() => (cad.state.live_audio.streams || []).some((s) => s.sid === '{sid}' && s.ended)")
+    pg.wait_for_timeout(200)
+    held[0].fulfill(status=200, body=b"\\n".join(cut) + b"\\n", content_type="application/x-ndjson")
+    wait(pg, f"() => LivePlayer.debug.playing !== 'live:{sid}'", timeout=8000)
+    assert not pg.evaluate(f"() => LivePlayer.seen('{sid}')")
+    air.heard(sid, "p25:westchester:2222", "police", False, 4, "PD Main", talkgroup=2222, start=s0)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0.5", timeout=8000)
+    assert pg.evaluate("() => LivePlayer.debug.t") < 3.0               # from where live stopped (about 1.5 s)
+    assert not pg.errors, pg.errors
