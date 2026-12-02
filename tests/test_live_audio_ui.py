@@ -799,6 +799,170 @@ def test_a_closed_stream_heard_whole_that_ends_lost_is_not_played_again(browser,
     assert not pg.errors, pg.errors
 
 
+# -- the dock's Live toggle: per person, off = finished clips only, no live demand ------------------------------------
+def live_traffic(pg):
+    """Every /api/live/want body and every GET /api/live/<sid> this page sends from now on."""
+    wants, gets = [], []
+
+    def seen(r):
+        if "/api/live/want" in r.url:
+            wants.append(json.loads(r.post_data or "{}"))
+        elif "/api/live/" in r.url:
+            gets.append(r.url)
+    pg.on("request", seen)
+    return wants, gets
+
+
+def live_off(pg, site):
+    pg.click("#lp-live")
+    wait(pg, "() => LivePlayer.prefs.live === false && LivePlayer.debug.wanted.length === 0")
+    assert pg.get_attribute("#lp-live", "aria-pressed") == "false"
+    assert until(lambda: site.wanted() == [], timeout=3), site.wanted()
+
+
+def test_live_off_sends_no_demand_fetches_no_stream_and_plays_the_clip_as_before(browser, site):  # noqa: F811
+    air = Air()
+    fetched = []
+    pg = open_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    armed_and_wanting(pg, site)
+    wants, gets = live_traffic(pg)
+    live_off(pg, site)
+    # another person still wants FG1: the stream exists and is in this console's push, and is left alone
+    site.relay.want.heartbeat("tab-other", "who:other@example.com", ["fm:FG1"], True)
+    sid = f"FG1-{int(time.time() * 1000)}"
+    site.station.key_up(sid, "FG1", 1.5, end={"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 1.5}]})
+    wait(pg, f"() => (cad.state.live_audio.streams || []).some((s) => s.sid === '{sid}')")
+    never(pg, "() => LivePlayer.debug.live || LivePlayer.debug.streams > 0", seconds=2.0)
+    site.station.join()
+    air.heard(sid, "fm:FG1", "fire", True, 1.5, "FG1", start=site.station.keyup_at)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{sid}'")
+    assert pg.evaluate("() => LivePlayer.debug.t") < 1.0          # the clip, whole, from its start
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    for _ in range(3):                                            # pushes go on: still nothing live
+        push(pg)
+        pg.wait_for_timeout(300)
+    assert all(w.get("sources") == [] for w in wants), wants      # at most the one "nothing" heartbeat
+    assert len(wants) <= 1, wants
+    assert gets == [], gets
+    assert len([u for u in fetched if sid in u]) == 1
+    assert not pg.errors, pg.errors
+
+
+def test_live_off_mid_stream_plays_its_clip_from_where_live_stopped_once(browser, site):  # noqa: F811
+    air = Air()
+    fetched = []
+    pg = open_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    armed_and_wanting(pg, site)
+    s0 = time.time()
+    sid = f"FG1-{int(s0 * 1000)}"
+    site.station.key_up(sid, "FG1", 4.0, end={"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 4.0}]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 1.2", timeout=8000)
+    at = pg.evaluate("() => LivePlayer.debug.t")
+    pg.click("#lp-live")
+    wait(pg, f"() => LivePlayer.debug.playing !== 'live:{sid}'", timeout=1000)      # stopped at once
+    wants, gets = live_traffic(pg)
+    site.station.join()
+    air.heard(sid, "fm:FG1", "fire", True, 4, "FG1", start=site.station.keyup_at)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0.05", timeout=8000)
+    t = pg.evaluate("() => LivePlayer.debug.t")
+    assert at - 1.0 <= t < at + 1.0, (at, t)                     # from where live stopped: not again, nothing missed
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    pg.wait_for_timeout(500)
+    assert len([u for u in fetched if sid in u]) == 1, fetched     # once
+    assert gets == [] and all(w.get("sources") == [] for w in wants), (gets, wants)
+    assert not pg.errors, pg.errors
+
+
+def test_live_on_again_from_the_next_key_up_not_one_on_the_air(browser, site):  # noqa: F811
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    live_off(pg, site)
+    site.relay.want.heartbeat("tab-other", "who:other@example.com", ["fm:FG1"], True)
+    wants, gets = live_traffic(pg)
+    s0 = time.time()
+    on_air = f"FG1-{int(s0 * 1000)}"
+    site.station.key_up(on_air, "FG1", 2.5, end={"outcome": "clip", "clips": [{"id": on_air, "offset_s": 0.0, "dur_s": 2.5}]})
+    wait(pg, f"() => (cad.state.live_audio.streams || []).some((s) => s.sid === '{on_air}')")
+    pg.click("#lp-live")                                          # on, while it is on the air
+    wait(pg, "() => LivePlayer.prefs.live === true && LivePlayer.debug.wanted.includes('fm:FG1')")
+    assert until(lambda: "fm:FG1" in site.wanted(), timeout=3), site.wanted()
+    never(pg, f"() => LivePlayer.debug.playing === 'live:{on_air}'", seconds=1.5)
+    site.station.join()
+    assert not any(on_air in u for u in gets), gets
+    nxt = f"FG1-{int(time.time() * 1000)}"
+    site.station.key_up(nxt, "FG1", 1.5, end={"outcome": "clip", "clips": [{"id": nxt, "offset_s": 0.0, "dur_s": 1.5}]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{nxt}' && LivePlayer.debug.live", timeout=8000)
+    assert any(nxt in u for u in gets), gets
+    assert any(w.get("sources") for w in wants)
+    site.station.join()
+    assert not pg.errors, pg.errors
+
+
+def test_live_off_while_a_live_priority_one_plays_over_a_normal_one(browser, site):  # noqa: F811
+    """The live one on the second element (Priority over an interrupted Normal clip): it stops at once, the Normal one
+    goes on, and its clip plays from where live stopped, once."""
+    air = Air()
+    fetched = []
+    pg = police_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    pd = f"PD-{int(time.time() * 1000)}"
+    air.heard(pd, "p25:westchester:2222", "police", False, 8, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{pd}' && LivePlayer.debug.t > 0.3")
+    sid = f"FG1-{int(time.time() * 1000)}"
+    site.station.key_up(sid, "FG1", 4.0, end={"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 4.0}]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.under === '{pd}' && LivePlayer.debug.t > 1.2",
+         timeout=8000)
+    at = pg.evaluate("() => LivePlayer.debug.t")
+    pg.click("#lp-live")
+    wait(pg, f"() => LivePlayer.debug.playing === '{pd}' && !LivePlayer.debug.under", timeout=1000)   # stopped at once
+    site.station.join()
+    air.heard(sid, "fm:FG1", "fire", True, 4, "FG1", start=site.station.keyup_at)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0.05", timeout=8000)
+    t = pg.evaluate("() => LivePlayer.debug.t")
+    assert at - 1.0 <= t < at + 1.0, (at, t)
+    wait(pg, f"() => LivePlayer.debug.playing !== '{sid}'", timeout=8000)
+    assert len([u for u in fetched if sid in u]) == 1, fetched
+    assert not pg.errors, pg.errors
+
+
+def test_live_off_with_a_started_stream_back_in_the_queue_resumes_its_clip_where_it_stopped(browser, site):  # noqa: F811
+    """A live Normal one interrupted, then the browser refused sound (both back in the queue, the live one as the paused
+    one, detached): Live off then cuts it where it stopped; after Tap for sound its clip plays from there."""
+    air = Air()
+    pg = police_console(browser, site, air)
+    s0 = time.time()
+    sid = f"p25:westchester:2222:{int(s0 * 1000)}"
+    pd_stream(site, sid, s0, 6.0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 1.5", timeout=8000)
+    pg.evaluate("""() => { const real = HTMLMediaElement.prototype.play; let once = true;
+        HTMLMediaElement.prototype.play = function () {
+          if (once) { once = false; return Promise.reject(Object.assign(new Error("no"), { name: "NotAllowedError" })); }
+          return real.call(this); }; }""")
+    at = pg.evaluate("() => LivePlayer.debug.t")
+    air.heard("fg-1", "fm:FG1", "fire", True, 0.5, "FG1")
+    push(pg)
+    wait(pg, f"() => !LivePlayer.armed && LivePlayer.debug.paused === 'live:{sid}'")
+    pg.click("#lp-live")
+    wait(pg, "() => LivePlayer.prefs.live === false && !LivePlayer.debug.paused")
+    clip = f"PD-{int(s0 * 1000)}"
+    pd_stream(site, sid, s0, 0, end={"outcome": "clip", "clips": [{"id": clip, "offset_s": 0.0, "dur_s": 6.0}]})
+    pg.click("#lp-on")                                            # Tap for sound
+    wait(pg, "() => LivePlayer.armed")
+    air.heard(clip, "p25:westchester:2222", "police", False, 6, "PD Main", talkgroup=2222, start=s0)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{clip}' && LivePlayer.debug.t > 0.05", timeout=10000)
+    t = pg.evaluate("() => LivePlayer.debug.t")
+    assert at - 1.0 <= t < at + 1.5, (at, t)                     # from where it stopped, not from the start
+    assert not pg.errors, pg.errors
+
+
 def test_a_closed_stream_whose_get_starts_after_its_lost_end_is_not_replayed(browser, site):  # noqa: F811
     """#1045 review R1: the player's GET reaches the hub only after the stream closed and then ended lost: it hears it
     whole, then closed (never a gap), so its clip is heard and never fetched (no 0.5 s replay)."""
