@@ -975,6 +975,11 @@ def test_an_end_that_raises_is_ended_again_and_stop_always_works(lab):
     tick, with the status it was ending with; it never sits there with its dongle."""
     app, clock = lab, Clock()
     rt = running(app, clock)
+    # the app's own "reception-tests" thread ticks every real second and would end the test between Stop and the
+    # asserts below, as the retry this test drives by hand; park it, so the only ticks are the test's own
+    app.reception._stop.set()
+    app.reception._thread.join(10)
+    assert not app.reception._thread.is_alive()
     assert start(app, "air", pause="HPN Tower") is None
     real, calls = app.reception._restore, []
 
