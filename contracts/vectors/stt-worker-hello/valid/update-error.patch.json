@@ -1,0 +1,15 @@
+{
+  "base": "stt-worker-hello/valid/online-with-gpu.json",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/update_error",
+      "value": "update check failed: certificate verify failed"
+    },
+    {
+      "op": "add",
+      "path": "/update_error_at",
+      "value": 1764000000
+    }
+  ]
+}
