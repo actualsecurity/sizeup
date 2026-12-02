@@ -283,3 +283,31 @@ def test_a_paused_player_wants_nothing_live_and_wants_it_again_on_resume(browser
     wait(pg, "() => LivePlayer.debug.wanted.includes('fm:FG1')")
     assert until(lambda: "fm:FG1" in site.wanted(), timeout=3), site.wanted()
     assert not pg.errors, pg.errors
+
+
+def test_a_player_fetches_only_the_streams_in_its_own_selection(browser, site):  # noqa: F811
+    """Per session: the push lists every stream (ids and metadata, no audio) to every signed-in console; a player GETs
+    only those its Listening holds at Priority or Normal. Here another listener wants PD Main; this one has it Off."""
+    from tests.live_fake_station import chunk, stream
+    air = Air()
+    gets = []
+    pg = open_console(browser, site, air)
+    pg.on("request", lambda r: gets.append(r.url) if "/api/live/" in r.url and "/want" not in r.url else None)
+    armed_and_wanting(pg, site)
+    assert pg.evaluate("() => LivePlayer.debug.wantedPriority") == ["fm:FG1", "p25:westchester:1111"]
+    site.relay.want.heartbeat("tab-other", "who:other@example.com", ["p25:westchester:2222"], True)
+    t = time.time()
+    pd = f"p25:westchester:2222:{int(t * 1000)}"
+    site.relay.ingest({"v": 1, "station": "", "streams": [{
+        "sid": pd, "kind": "p25", "key": "p25:westchester:2222", "source": "PD Main", "system": "westchester",
+        "channel": "PD Main", "talkgroup": 2222, "start": t, "provisional": False,
+        "chunks": [chunk(k, t + k * 0.25) for k in range(8)]}]})
+    fg = f"FG1-{int(t * 1000)}"
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(fg, "FG1", t, [chunk(k, t - 0.2 + k * 0.25) for k in range(8)])]})
+    wait(pg, f"() => (cad.state.live_audio.streams || []).length === 2")
+    pushed = pg.evaluate("() => JSON.stringify(cad.state.live_audio)")
+    assert pd in pushed and fg in pushed and '"data"' not in pushed and "chunks" not in pushed
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{fg}'")
+    pg.wait_for_timeout(1500)
+    assert any(fg in u for u in gets) and not any("2222" in u for u in gets), gets
+    assert not pg.errors, pg.errors

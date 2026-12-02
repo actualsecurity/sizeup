@@ -1,0 +1,179 @@
+"""Live audio, P25-ready (#986): the stream cap ranked by listeners' demand (Priority beats Normal, then the kind, then
+the earlier air time; a displaced stream gets "stop"), the want set's levels, who may hear a source (the clip's gate and a
+hook for role-limited sources), and per-session delivery (the push carries ids and metadata, never audio). Synthetic
+data only; every id and label is made up."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import pytest
+
+from sizeup.cloud import liveaudio
+from sizeup.cloud.access import Identity
+from sizeup.cloud.liveaudio import NORMAL, PRIORITY, Relay, Want
+from tests.live_fake_station import chunk, stream
+from tests.test_live_audio_hub import Clock
+
+
+def relay(clock=None):
+    clock = clock or Clock()
+    return Relay(Want(clock=clock), clock=clock, log=lambda m: None)
+
+
+def post(r, sid, label, start, kind="fm", station=""):
+    key = f"{'airband' if kind == 'airband' else 'fm'}:{label}"
+    s = stream(sid, label, start, [chunk(0, start)], kind)
+    s["key"] = key
+    return r.ingest({"v": 1, "station": station, "streams": [s]}, station)
+
+
+def p25(r, sid, tg, start, station=""):
+    return r.ingest({"v": 1, "station": station, "streams": [{
+        "sid": sid, "kind": "p25", "key": f"p25:westchester:{tg}", "source": "x", "system": "westchester",
+        "channel": "x", "talkgroup": tg, "start": start, "provisional": False, "chunks": [chunk(0, start)]}]}, station)
+
+
+# -- demand ----------------------------------------------------------------------------------------------------------
+def test_the_want_set_keeps_each_channels_highest_level():
+    w = Want(clock=Clock())
+    w.heartbeat("tab-a", "who:a@x", ["fm:FG1", "tg:307"], True, priority=["fm:FG1"])
+    w.heartbeat("tab-b", "who:b@x", ["fm:FG1", "tg:307", "air:Tower"], True, priority=["tg:307"])
+    assert [w.level(c) for c in ("fm:FG1", "p25:westchester:307", "airband:Tower", "fm:FG2")] == [PRIORITY, PRIORITY,
+                                                                                                    NORMAL, 0]
+    w.heartbeat("tab-b", "who:b@x", [], True)                     # b leaves: 307 only at a's Normal
+    assert w.level("p25:westchester:307") == NORMAL and w.level("airband:Tower") == 0
+
+
+def test_the_cap_on_live_want_keeps_the_priority_ones_first(monkeypatch):
+    monkeypatch.setattr(liveaudio, "MAX_WANT_CHANNELS", 2)
+    w = Want(clock=Clock())
+    w.heartbeat("tab-a", "who:a@x", ["fm:FG1", "fm:FG2", "tg:307", "tg:308"], True, priority=["tg:308"])
+    assert w.signal()["channels"] == ["fm:FG1", "p25:westchester:308"]
+
+
+# -- the stream cap, ranked ------------------------------------------------------------------------------------------
+def test_at_the_cap_a_priority_stream_displaces_a_normal_one_which_gets_stop(monkeypatch):
+    monkeypatch.setattr(liveaudio, "MAX_STREAMS", 2)
+    r = relay()
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "fm:FG2", "tg:307"], True)
+    r.want.heartbeat("tab-b", "who:b@x", ["tg:307"], True, priority=["tg:307"])
+    t = 1_800_000_000.0
+    post(r, "FG1-1", "FG1", t)
+    post(r, "FG2-1", "FG2", t + 1)
+    got = p25(r, "c1-t0", 307, t + 2)                                       # Priority (b's): room is made
+    assert got["took"] == 1 and got["stop"] == ["FG2-1"]                    # the weakest: the later Normal one
+    assert r.streams["FG2-1"].end == {"outcome": "lost", "clips": []} and not r.streams["FG2-1"].chunks
+    assert "FG2-1" in r.refused and r.counts["displaced"] == 1
+    assert post(r, "FG2-1", "FG2", t + 1)["stop"] == ["FG2-1"]             # its later chunks: stop again
+
+
+def test_at_the_cap_normal_demand_ranks_by_kind_then_air_time(monkeypatch):
+    monkeypatch.setattr(liveaudio, "MAX_STREAMS", 2)
+    r = relay()
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "fm:FG2", "fm:South 2", "air:Tower"], True)
+    t = 1_800_000_000.0
+    post(r, "Tower-1", "Tower", t, kind="airband")
+    post(r, "FG1-1", "FG1", t + 1)
+    got = post(r, "South2-1", "South 2", t + 2, kind="paging")             # paging beats airband
+    assert got["took"] == 1 and got["stop"] == ["Tower-1"]
+    got = post(r, "FG2-1", "FG2", t + 3)                                   # FM vs FM and paging: FIFO, it waits out
+    assert got["took"] == 0 and got["dropped"] == {"streams_cap": 1} and got["stop"] == ["FG2-1"]
+    assert set(x.sid for x in r.streams.values() if x.end is None) == {"FG1-1", "South2-1"}
+
+
+def test_a_stream_displaced_by_another_stations_gets_stop_in_its_own_next_answer(monkeypatch):
+    monkeypatch.setattr(liveaudio, "MAX_STREAMS", 1)
+    r = relay()
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "tg:307"], True, priority=["tg:307"])
+    t = 1_800_000_000.0
+    post(r, "FG1-1", "FG1", t, station="st-a")
+    got = p25(r, "c1-t0", 307, t + 1, station="st-b")
+    assert got["took"] == 1 and "stop" not in got                          # (st-b's answer: not its stream)
+    assert post(r, "FG1-1", "FG1", t, station="st-a")["stop"] == ["FG1-1"]
+
+
+def test_many_p25_talkgroups_at_once_fit_the_default_cap():
+    r = relay()
+    tgs = list(range(300, 300 + liveaudio.MAX_STREAMS))
+    r.want.heartbeat("tab-a", "who:a@x", [f"tg:{tg}" for tg in tgs], True)
+    t = 1_800_000_000.0
+    for k, tg in enumerate(tgs):
+        assert p25(r, f"c{tg}-t0", tg, t + k * 0.1)["took"] == 1
+    assert liveaudio.MAX_STREAMS >= 16 and liveaudio.TOTAL_BYTES >= 16 * 1024 * 1024
+
+
+# -- per session: the push carries metadata, never audio ------------------------------------------------------------
+def test_the_push_carries_ids_and_metadata_only():
+    r = relay()
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1"], True)
+    post(r, "FG1-1", "FG1", 1_800_000_000.0)
+    [s] = r.state()["streams"]
+    assert set(s) <= {"sid", "kind", "source", "system", "channel", "talkgroup", "start", "provisional", "emergency",
+                      "ended", "service", "ours"}
+    assert "data" not in json.dumps(r.state()) and "chunks" not in json.dumps(r.state())
+
+
+# -- who may hear a source ------------------------------------------------------------------------------------------
+class Access:
+    def identify(self, headers):
+        e = headers.get("X-Test-User")
+        return Identity(email=e) if e else None
+
+
+@pytest.fixture
+def served(tmp_path):
+    from sizeup.cad.api import CadApi
+    from sizeup.web.server import WebServer
+    from tests.test_cad import make_cad
+    from tests.test_roles import people
+    cad = make_cad(tmp_path)
+    people(cad)
+    r = relay(Clock(time.time()))
+    r.clock = r.want.clock = time.time
+    ws = WebServer("127.0.0.1", 0, {}, lambda: {"time": 0}, lambda cid: None, lambda iid: False, cad=CadApi(cad),
+                   access=Access(), role="hub", live=r)
+    threading.Thread(target=ws.serve_forever, daemon=True).start()
+    yield r, f"http://127.0.0.1:{ws.httpd.server_address[1]}"
+    ws.shutdown()
+
+
+def call(url, who, body=None):
+    req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
+                                 method="POST" if body is not None else "GET",
+                                 headers={"X-Test-User": who, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read()
+            return resp.status, (json.loads(raw) if body is not None else raw)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def test_a_source_the_user_may_not_hear_is_refused_in_want_and_on_get(served):
+    from tests.test_roles import CASEY, VAL
+    r, base = served
+    r.want.may_hear = lambda who, channel: not (channel == "p25:westchester:999"
+                                                and getattr(who, "email", "") == VAL)     # (a role-limited source)
+    code, got = call(base + "/api/live/want", VAL, {"id": "tab-0001", "sources": ["fm:FG1", "tg:999"]})
+    assert code == 200 and got["refused"] == ["tg:999"] and got["channels"] == 1
+    assert r.want.signal()["channels"] == ["fm:FG1"]
+    call(base + "/api/live/want", CASEY, {"id": "tab-0002", "sources": ["tg:999"]})
+    p25(r, "c999-t0", 999, time.time())
+    assert call(base + "/api/live/c999-t0?wait=0", VAL)[0] == 403
+    assert call(base + "/api/live/c999-t0?wait=0", CASEY)[0] == 200
+
+
+def test_a_viewer_hears_live_as_they_play_clips(served):
+    from tests.test_roles import VAL
+    r, base = served
+    code, got = call(base + "/api/live/want", VAL, {"id": "tab-0003", "sources": ["fm:FG1"], "priority": ["fm:FG1"]})
+    assert code == 200 and "refused" not in got and r.want.level("fm:FG1") == PRIORITY
+    post(r, "FG1-9", "FG1", time.time())
+    code, raw = call(base + "/api/live/FG1-9?wait=0", VAL)
+    assert code == 200 and b'"seq":0' in raw
+    assert call(base + "/api/live/FG1-9?wait=0", "")[0] == 401                 # not signed in

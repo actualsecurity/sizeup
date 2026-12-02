@@ -201,9 +201,13 @@ window.ListenCore = (() => {
   }
   // The sources this person hears now (Priority or Normal): what the hub asks the station to stream (sources: GET
   // /api/cad/comms/sources)
-  function wanted(sources, p, views = [], ours = null) {
-    return (sources || []).filter((s) => s && s.key && level({ source: s.key, system: s.system, service: s.service,
-      ours: s.ours, mhz: s.mhz }, p, views, ours) !== "off").map((s) => s.key).sort();
+  // at: "priority" for only the Priority ones (they win at the hub's stream cap)
+  function wanted(sources, p, views = [], ours = null, at = "") {
+    return (sources || []).filter((s) => {
+      if (!s || !s.key) return false;
+      const lv = level({ source: s.key, system: s.system, service: s.service, ours: s.ours, mhz: s.mhz }, p, views, ours);
+      return at ? lv === at : lv !== "off";
+    }).map((s) => s.key).sort();
   }
   // A radio log row that waits for a live stream's end (it may be that stream's own clip): the same source, heard from
   // the stream's start on. Never by the sid: the clips a stream became are its end.clips (an MDC burst trimmed off an
@@ -866,16 +870,19 @@ window.LivePlayer = (() => {
     // paused, held for a clip played by hand, or signed out: no live demand (the admin, #986 option b)
     const on = st.on && st.armed && liveOk() && !st.paused && !st.held && !st.manual;
     const keys = on ? C.wanted(st.sources || [], choices(), ruleViews(), ourView()) : [];
-    const sig = keys.join("\n");
-    if (!keys.length && !st.wantSent) { st.wantSig = sig; return; }
+    const prio = on ? C.wanted(st.sources || [], choices(), ruleViews(), ourView(), "priority") : [];
+    const sig = keys.join("\n") + "|" + prio.join("\n");
+    if (!keys.length && !st.wantSent) { st.wantSig = sig; st.wantKeys = keys; st.wantPrio = prio; return; }
     if (sig === st.wantSig && Date.now() - st.wantAt < WANT_EVERY_MS && !force) return;
     st.wantSig = sig;
+    st.wantKeys = keys;
+    st.wantPrio = prio;
     st.wantAt = Date.now();
     st.wantSent = keys.length > 0;
     try {
       fetch("/api/live/want", { method: "POST", credentials: "same-origin", keepalive: true,
                                 headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ id: TAB, sources: keys }) }).catch(() => null);
+                                body: JSON.stringify({ id: TAB, sources: keys, priority: prio }) }).catch(() => null);
     } catch (_) { /* the next tick */ }
   }
   // (no timer of its own: the push comes every second, and each one ticks it)
@@ -1419,7 +1426,7 @@ window.LivePlayer = (() => {
     get debug() { const w = C.waiting(st.q); return { ...w, playing: (st.over || st.cur || {}).id || null, under: st.over && st.cur ? st.cur.id : null, paused: (st.cur && st.cur.stopped && st.cur.id) || (st.q.paused && st.q.paused.id), dropped: st.q.dropped, armed: st.armed, cursor: st.cursor, held: st.manual,
                        t: st.over ? b.currentTime : a.currentTime, under_t: a.currentTime,
                        live: !!((st.over || st.cur || {}).live), streams: st.live.size, waits: st.waits.length,
-                       firstAudible: { ...st.firstAudible }, wanted: st.wantSig ? st.wantSig.split("\n") : [] }; },
+                       firstAudible: { ...st.firstAudible }, wanted: [...(st.wantKeys || [])], wantedPriority: [...(st.wantPrio || [])] }; },
     seen: (id) => st.q.seen.has(id),
   };
 })();

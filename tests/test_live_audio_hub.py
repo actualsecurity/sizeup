@@ -496,16 +496,16 @@ def test_a_refused_sid_gets_stop_and_is_never_created_mid_way(monkeypatch):
     r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "fm:FG2", "fm:South 2"], True)
     r.ingest(body(sid="FG1-1", seqs=[0]))
     r.ingest(body(sid="FG2-1", label="FG2", seqs=[0]))
-    got = r.ingest(body(sid="South2-1", label="South 2", seqs=[0], kind="paging"))
+    got = r.ingest(body(sid="South2-1", label="South 2", seqs=[0], kind="fm"))   # (as FM: no stronger than those taking the cap)
     assert got["took"] == 0 and got["dropped"] == {"streams_cap": 1} and got["stop"] == ["South2-1"]
     r.ingest(body(sid="FG1-1", seqs=[], end={"outcome": "dropped", "clips": []}))     # room now
     for seq in range(1, 15):
-        got = r.ingest(body(sid="South2-1", label="South 2", seqs=[seq], kind="paging"))
+        got = r.ingest(body(sid="South2-1", label="South 2", seqs=[seq], kind="fm"))
         assert got["took"] == 0 and got["stop"] == ["South2-1"]
     assert "South2-1" not in r.streams
     clock.t += liveaudio.REFUSED_KEEP_S + 1                    # (a sid is never reused; the set only forgets)
     r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "fm:FG2", "fm:South 2"], True)
-    r.ingest(body(sid="South2-1", label="South 2", seqs=[15], kind="paging"))
+    r.ingest(body(sid="South2-1", label="South 2", seqs=[15], kind="fm"))
     assert "South2-1" not in r.refused or "South2-1" in r.streams
     # unwanted at its start: "stop" too, and the answer validates against the station's contract
     from tests import contracts as c
@@ -534,8 +534,8 @@ def test_every_live_answer_validates_against_the_stations_contract(monkeypatch):
     r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "fm:FG2", "fm:South 2", "fm:FG4"], True)
     long = "F" * 80
     posts = [body(sid="FG1-1", seqs=[0]), body(sid="FG2-1", label="FG2", seqs=[0]),
-             body(sid="South2-1", label="South 2", seqs=[0], kind="paging"),          # the cap: stop
-             body(sid="South2-1", label="South 2", seqs=[1, 2], kind="paging"),       # again: stop, once
+             body(sid="South2-1", label="South 2", seqs=[0], kind="fm"),          # the cap: stop
+             body(sid="South2-1", label="South 2", seqs=[1, 2], kind="fm"),       # again: stop, once
              body(sid="FG3-1", label="FG3", seqs=[0]),                                # unwanted: stop
              body(sid=long, label="FG4", seqs=[0]),                                   # 80 characters: a sid
              body(sid=long + "1", label="FG4", seqs=[0]),                             # 81: refused as bad

@@ -70,10 +70,10 @@ WANT_EVERY_S = 2.0                   # the player's heartbeat
 WANT_GRACE_S = 3.0                   # chunks for a channel that left the set this recently are still taken
 RING_S = 120.0
 RING_BYTES = 1024 * 1024
-TOTAL_BYTES = 4 * 1024 * 1024        # every ring together (the hub has little memory to spare)
-MAX_STREAMS = 8                      # active at once, every station (one station caps itself at 4); ended ones in
+TOTAL_BYTES = 16 * 1024 * 1024       # every ring together: 16 streams x ~90 s of base64 (~11 KB/s each); 0.5 % of 3 GB
+MAX_STREAMS = 16                     # active at once, every station: county + MRRS P25 peak ~7-10 at once, plus FM; ended ones in
                                      # their END_KEEP_S hold don't count (a busy fireground: many short exchanges)
-MAX_HELD = 32                        # all streams kept, ended ones included (a bound on memory, never reached in use)
+MAX_HELD = 48                        # all streams kept, ended ones included (a bound on memory, never reached in use)
 REFUSED_KEEP_S = 60.0                # a sid refused at its start stays refused this long (never created mid-way)
 MAX_REFUSED = 512
 MAX_STOP = 64                        # sids in one answer's "stop"
@@ -84,7 +84,9 @@ MAX_PER_PERSON = 2
 MAX_LISTENERS = 40
 MAX_LISTENERS_PER_PERSON_IDS = 8     # a person's heartbeating tabs counted for the want set (a runaway bound)
 MAX_WANT_SOURCES = 400
-MAX_WANT_CHANNELS = 64               # the union in live_want, at most
+MAX_WANT_CHANNELS = 256              # the union in live_want, at most (Priority ones first: Want.channels)
+PRIORITY, NORMAL = 2, 1                 # a channel's demand: the highest level any listener holds it at
+KIND_RANK = {"paging": 3, "fm": 2, "p25": 2, "airband": 1}     # at the stream cap, after demand (the station's tiers)
 LISTEN_MAX_S = 180.0                 # one GET at most this long
 KEEPALIVE_S = 5.0
 WRITE_TIMEOUT_S = 5.0
@@ -146,8 +148,12 @@ class Want:
         # known(channel): a channel this hub has (its FM / airband channels, the station's talkgroups); None: any (tests)
         self.known = known
         self._lock = threading.Lock()
-        # (person, tab id) -> (channels, expires): one person's tab never takes another's place
-        self._listeners: dict[tuple[str, str], tuple[frozenset, float]] = {}
+        # (person, tab id) -> (channels, the Priority ones among them, expires): one person's tab never takes another's
+        self._listeners: dict[tuple[str, str], tuple[frozenset, frozenset, float]] = {}
+        self._levels: dict[str, int] = {}                                # channel -> PRIORITY | NORMAL (the union's)
+        # may_hear(who, channel): this signed-in person may hear this source (a hook for role-limited sources; the
+        # context gate of #419 is applied first, as for clips). None: everyone signed in may (today)
+        self.may_hear: Callable[[object, str], bool] | None = None
         self._set: frozenset = frozenset()
         self._left: dict[str, float] = {}                                # channel -> when it left the set
         self.rev = 0
@@ -156,21 +162,29 @@ class Want:
     def _bump(self) -> None:
         self.rev = max(self.rev + 1, int(self.clock() * 1000))
 
-    def heartbeat(self, lid: str, person: str, sources, context_ok: bool) -> frozenset:
-        """A listener's wanted sources now ([] or None: it stopped). Returns the channels it counts for."""
+    def heartbeat(self, lid: str, person: str, sources, context_ok: bool, priority=None, who=None,
+                  refused: list | None = None) -> frozenset:
+        """A listener's wanted sources now ([] or None: it stopped), `priority` the ones among them its Listening holds at
+        Priority. Returns the channels it counts for; a source this person may not hear is left out (in `refused`)."""
         chans = set()
+        prio_src = {x for x in (priority or [])[:MAX_WANT_SOURCES] if isinstance(x, str)} if isinstance(priority, list) else set()
+        prio = set()
         for s in list(sources or [])[:MAX_WANT_SOURCES]:
             c = channel_of_source(s) if isinstance(s, str) else ""
             if not c:
                 continue
-            if c.startswith("p25:") and sourcekeys.is_context({"system": c.split(":")[1]}) and not context_ok:
-                continue                   # another system's: only for a reader who may hear it (#419)
+            if not self.hears(c, context_ok, who):
+                if refused is not None and len(refused) < MAX_WANT_SOURCES:
+                    refused.append(s)
+                continue
             try:
                 if self.known is not None and not self.known(c):
                     continue               # a channel this hub doesn't have: never asked of the station
             except Exception:  # noqa: BLE001 - unknown: not asked
                 continue
             chans.add(c)
+            if s in prio_src:
+                prio.add(c)
         now = self.clock()
         key = (person, lid)
         with self._lock:
@@ -178,26 +192,46 @@ class Want:
             for k in mine[:-(MAX_LISTENERS_PER_PERSON_IDS - 1)] if len(mine) >= MAX_LISTENERS_PER_PERSON_IDS else []:
                 self._listeners.pop(k, None)
             if chans and (key in self._listeners or len(self._listeners) < MAX_WANT_LISTENERS):
-                self._listeners[key] = (frozenset(chans), now + LISTENER_LEASE_S)
+                self._listeners[key] = (frozenset(chans), frozenset(prio), now + LISTENER_LEASE_S)
             else:
                 self._listeners.pop(key, None)
         self.channels()
         return frozenset(chans)
 
+    def hears(self, channel: str, context_ok: bool, who=None) -> bool:
+        """This reader may hear this channel live: as its clips (#419: another P25 system's only for a verified reader),
+        then the may_hear hook (role-limited sources, later)."""
+        if channel.startswith("p25:") and sourcekeys.is_context({"system": channel.split(":")[1]}) and not context_ok:
+            return False
+        try:
+            return self.may_hear is None or bool(self.may_hear(who, channel))
+        except Exception:  # noqa: BLE001 - unknown: not heard
+            return False
+
+    def level(self, channel: str) -> int:
+        """PRIORITY when any listener holds the channel at Priority, NORMAL when only at Normal, 0 when nobody wants it."""
+        self.channels()
+        with self._lock:
+            return self._levels.get(channel, 0)
+
     def channels(self) -> frozenset:
         """The union now (listeners past their lease dropped, Record off left out); a change moves rev."""
         now = self.clock()
         with self._lock:
-            for k in [k for k, v in self._listeners.items() if v[1] <= now]:
+            for k in [k for k, v in self._listeners.items() if v[2] <= now]:
                 del self._listeners[k]
             union = frozenset(c for v in self._listeners.values() for c in v[0])
+            levels = {c: NORMAL for c in union}
+            for v in self._listeners.values():
+                for c in v[1]:
+                    levels[c] = PRIORITY
         try:
             union = frozenset(c for c in union if self.record_ok(record_key(c)))
         except Exception:  # noqa: BLE001 - a settings read never streams what may be off: nothing then
             union = frozenset()
-        # (a bound: the station has far fewer) FM and paging first, then airband, then P25 (which the station ignores today)
+        # (a bound): the Priority ones first, then FM and paging, airband, P25
         rank = {"fm": 0, "airband": 1, "p25": 2}
-        union = frozenset(sorted(union, key=lambda c: (rank.get(c.split(":", 1)[0], 3), c))[:MAX_WANT_CHANNELS])
+        union = frozenset(sorted(union, key=lambda c: (-levels.get(c, 0), rank.get(c.split(":", 1)[0], 3), c))[:MAX_WANT_CHANNELS])
         changed = False
         with self._lock:
             if union != self._set:
@@ -208,6 +242,7 @@ class Want:
                 self._set = union
                 self._bump()
                 changed = True
+            self._levels = {c: levels[c] for c in union}
             for c in [c for c, t in self._left.items() if now - t > WANT_GRACE_S]:
                 del self._left[c]
         if changed:
@@ -268,6 +303,7 @@ class Relay:
         self.cond = threading.Condition()
         self.streams: dict[str, Stream] = {}
         self.refused: dict[str, float] = {}          # sid -> until when it stays refused (insertion order: oldest first)
+        self.pending_stop: dict[str, list] = {}      # station -> sids displaced by another station's stream (its next answer)
         self.total = 0
         self.counts: dict[str, int] = {}
         self.listening: dict[str, int] = {}          # person -> GETs open
@@ -291,6 +327,8 @@ class Relay:
             raise ValueError("{streams: [...]}")
         took, dropped, changed = 0, {}, False
         stop: list[str] = []
+        with self.cond:
+            stop.extend(dict.fromkeys(self.pending_stop.pop(station, [])))
 
         def drop(why: str, n: int = 1) -> None:
             dropped[why] = dropped.get(why, 0) + n
@@ -341,15 +379,37 @@ class Relay:
                 if s.get("end") is not None and not chunks:
                     drop("end_unknown")      # an end re-sent for a stream this hub never had (a handover)
                     continue
+                start = s.get("start") if isinstance(s.get("start"), (int, float)) and not isinstance(s.get("start"), bool) else now
+                mine = self._rank(channel, kind, float(start))
+                displaced = None
                 with self.cond:
-                    active = sum(1 for x in self.streams.values() if x.end is None)
-                    full = active >= MAX_STREAMS or len(self.streams) >= MAX_HELD
+                    active = [x for x in self.streams.values() if x.end is None]
+                    full = len(self.streams) >= MAX_HELD
+                    if not full and len(active) >= MAX_STREAMS:
+                        # at the cap: demand first (wanted at Priority by anyone beats Normal only), then the kind,
+                        # then the earlier air time; the weakest active one makes room for a stronger new one
+                        weakest = min(active, key=lambda x: self._rank(x.channel, x.kind, x.start))
+                        if self._rank(weakest.channel, weakest.kind, weakest.start) < mine:
+                            displaced = weakest
+                            self._end(weakest, {"outcome": "lost", "clips": []}, now)
+                            self._free(weakest)
+                        else:
+                            full = True
                     if not full:
                         st = self.streams[sid] = Stream(sid, kind, channel, station)
                         st.last_at = now
                 if full:
                     refuse(sid, "streams_cap", max(1, len(chunks)))
                     continue
+                if displaced is not None:
+                    self._count("displaced")
+                    self._refuse_sid(displaced.sid, now)
+                    if displaced.station == station:
+                        if displaced.sid not in stop:
+                            stop.append(displaced.sid)
+                    else:
+                        with self.cond:
+                            self.pending_stop.setdefault(displaced.station, []).append(displaced.sid)
                 changed = True
             if st.channel != channel:
                 refuse(sid, "bad", max(1, len(chunks)))
@@ -497,6 +557,10 @@ class Relay:
         st.end, st.ended_at = end, now
         self._count(f"end_{end['outcome']}")
         self.cond.notify_all()
+
+    def _rank(self, channel: str, kind: str, start: float) -> tuple:
+        """A stream's place at the cap (higher stays): its demand (PRIORITY / NORMAL), its kind, then the earlier air time."""
+        return (self.want.level(channel), KIND_RANK.get(kind, 0), -start)
 
     def _free(self, st: Stream) -> None:
         """(cond held) The ring's audio let go at once (the stream's row stays, ended, for the push)."""
