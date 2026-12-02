@@ -114,7 +114,7 @@ def test_the_push_carries_ids_and_metadata_only():
     post(r, "FG1-1", "FG1", 1_800_000_000.0)
     [s] = r.state()["streams"]
     assert set(s) <= {"sid", "kind", "source", "system", "channel", "talkgroup", "start", "provisional", "emergency",
-                      "ended", "service", "ours"}
+                      "ended", "service", "ours", "closed"}
     assert "data" not in json.dumps(r.state()) and "chunks" not in json.dumps(r.state())
 
 
@@ -177,3 +177,78 @@ def test_a_viewer_hears_live_as_they_play_clips(served):
     code, raw = call(base + "/api/live/FG1-9?wait=0", VAL)
     assert code == 200 and b'"seq":0' in raw
     assert call(base + "/api/live/FG1-9?wait=0", "")[0] == 401                 # not signed in
+
+
+# -- C1: live_want's priority -----------------------------------------------------------------------------------------
+def test_live_want_names_the_priority_channels_and_a_change_of_level_is_a_new_rev():
+    clock = Clock()
+    w = Want(clock=clock)
+    w.heartbeat("tab-a", "who:a@x", ["fm:FG1", "tg:307"], True)
+    sig = w.signal()
+    assert sig["channels"] == ["fm:FG1", "p25:westchester:307"] and "priority" not in sig
+    clock.t += 0.01
+    w.heartbeat("tab-b", "who:b@x", ["tg:307"], True, priority=["tg:307"])     # the same channels, a new level
+    sig2 = w.signal()
+    assert sig2["priority"] == ["p25:westchester:307"] and sig2["channels"] == sig["channels"] and sig2["rev"] > sig["rev"]
+    from tests import contracts as c
+    assert c.errors("station-live-answer", {"ok": True, "live_want": sig2}) == []
+
+
+# -- C2: a closed stream ------------------------------------------------------------------------------------------------
+def closed(r, sid, tg, start, n=4, station=""):
+    return r.ingest({"v": 1, "station": station, "streams": [{
+        "sid": sid, "kind": "p25", "key": f"p25:westchester:{tg}", "source": "x", "system": "westchester", "channel": "x",
+        "talkgroup": tg, "start": start, "provisional": False, "closed": True,
+        "chunks": [chunk(k, start + k * 0.25) for k in range(n)]}]}, station)
+
+
+def test_a_closed_stream_is_off_the_cap_refuses_chunks_and_waits_for_its_end(monkeypatch):
+    monkeypatch.setattr(liveaudio, "MAX_STREAMS", 1)
+    clock = Clock()
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:307", "tg:308"], True)
+    t = clock.t
+    assert closed(r, "c307-t0", 307, t)["took"] == 4
+    assert r.state()["streams"][0]["closed"] is True
+    assert p25(r, "c308-t0", 308, t + 1)["took"] == 1                       # the closed one doesn't hold the cap
+    got = r.ingest({"v": 1, "station": "", "streams": [{"sid": "c307-t0", "kind": "p25", "key": "p25:westchester:307",
+                    "talkgroup": 307, "start": t, "chunks": [chunk(9, t + 3)]}]})
+    assert got["dropped"] == {"after_closed": 1}
+    clock.t += liveaudio.IDLE_LOST_S + 5                                     # past the idle limit: still waiting
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:307", "tg:308"], True)
+    r.sweep()
+    assert r.streams["c307-t0"].end is None
+    r.ingest({"v": 1, "station": "", "streams": [{"sid": "c307-t0", "kind": "p25", "key": "p25:westchester:307",
+              "talkgroup": 307, "start": t, "chunks": [],
+              "end": {"outcome": "clip", "clips": [{"id": "c307-t0", "offset_s": 0.0, "dur_s": 1.0}]}}]})
+    assert r.streams["c307-t0"].end["outcome"] == "clip"
+
+
+def test_a_closed_stream_without_its_end_ends_lost_after_the_hold():
+    clock = Clock()
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:307"], True)
+    closed(r, "c307-t0", 307, clock.t)
+    clock.t += liveaudio.CLOSED_HOLD_S + 1
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:307"], True)
+    r.sweep()
+    assert r.streams["c307-t0"].end == {"outcome": "lost", "clips": []}
+
+
+def test_a_closed_streams_listener_hears_it_whole_then_closed_and_the_answer_ends():
+    r = relay(Clock(time.time()))
+    r.clock = r.want.clock = time.time
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:307"], True)
+    closed(r, "c307-t0", 307, time.time(), n=3)
+    got: list = []
+    t = threading.Thread(target=lambda: got.extend(r.listen("c307-t0", 0, wait=True, max_s=10)))
+    t.start()
+    time.sleep(0.3)
+    msgs = [json.loads(x) for x in b"".join(got).splitlines() if x.strip()]
+    assert [m["seq"] for m in msgs if "seq" in m] == [0, 1, 2] and msgs[-1] == {"closed": True}
+    t.join(2)
+    assert not t.is_alive()                                     # the answer ends there: its listener slot is free
+    r.ingest({"v": 1, "station": "", "streams": [{"sid": "c307-t0", "kind": "p25", "key": "p25:westchester:307",
+              "talkgroup": 307, "start": time.time(), "chunks": [], "end": {"outcome": "dropped", "clips": []}}]})
+    msgs = [json.loads(x) for x in b"".join(r.listen("c307-t0", 0, wait=True, max_s=5)).splitlines() if x.strip()]
+    assert msgs[-1] == {"end": {"outcome": "dropped", "clips": []}}

@@ -311,3 +311,36 @@ def test_a_player_fetches_only_the_streams_in_its_own_selection(browser, site): 
     pg.wait_for_timeout(1500)
     assert any(fg in u for u in gets) and not any("2222" in u for u in gets), gets
     assert not pg.errors, pg.errors
+
+
+def test_a_closed_p25_stream_plays_whole_frees_the_player_and_hands_over_at_its_end(browser, site):  # noqa: F811
+    """C2: a P25 emergency call's transmission: its audio is complete (closed) long before its end (the call's end).
+    The player plays it whole and moves on; its clip row waits for the end; the end marks it heard."""
+    from tests.live_fake_station import chunk
+    air = Air()
+    fetched = []
+    air.prefs = {"signed_in": True, "id": 7, "prefs": {"listen": {"rules": {"view:ours": "priority", "view:police": "normal"}}}}
+    site.relay.service_of = lambda st: "police" if st.kind == "p25" else "fire"
+    pg = open_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    listen_on(pg)
+    wait(pg, "() => LivePlayer.debug.wanted.includes('p25:westchester:2222')")
+    assert until(lambda: "p25:westchester:2222" in site.wanted()), site.wanted()
+    s0 = time.time()
+    sid = f"c1-t{int(s0)}"
+    base = {"sid": sid, "kind": "p25", "key": "p25:westchester:2222", "source": "PD Main", "system": "westchester",
+            "channel": "PD Main", "talkgroup": 2222, "start": s0, "provisional": False}
+    site.relay.ingest({"v": 1, "station": "", "streams": [dict(base, closed=True,
+                                                               chunks=[chunk(k, s0 + k * 0.25) for k in range(6)])]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)         # played whole; the player is free (no end yet)
+    air.heard(sid, "p25:westchester:2222", "police", False, 1.5, "PD Main", talkgroup=2222, start=s0)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.waits === 1")                     # its row waits for the end
+    assert until(lambda: site.relay.listening == {}, timeout=3)        # its GET over (it ends at "closed")
+    site.relay.ingest({"v": 1, "station": "", "streams": [dict(base, chunks=[], end={
+        "outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 1.9}]})]})
+    wait(pg, f"() => LivePlayer.seen('{sid}') && LivePlayer.debug.waits === 0", timeout=8000)
+    pg.wait_for_timeout(500)
+    assert not fetched, fetched
+    assert not pg.errors, pg.errors

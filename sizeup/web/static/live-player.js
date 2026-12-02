@@ -283,7 +283,7 @@ window.LivePlayer = (() => {
   // JITTER_S after it arrives, more (up to JITTER_MAX_S) after each underrun. Without WebAudio, a hub or station without
   // live audio, or a stream the hub can't give (a cap, a handover): the clip, as before.
   const AC = window.AudioContext || window.webkitAudioContext;
-  const JITTER_S = 0.4, JITTER_MAX_S = 1.5, STALL_MS = 2000, WANT_EVERY_MS = 2000, HELD_MAX_S = 30;
+  const JITTER_S = 0.4, JITTER_MAX_S = 1.5, STALL_MS = 2000, WANT_EVERY_MS = 2000, HELD_MAX_S = 30, CLOSED_WAIT_S = 75;
   const TAB = Math.random().toString(36).slice(2, 12).padEnd(8, "0");   // this tab, as a listener (its heartbeat)
   let actx = null;
   const ULAW = (() => {
@@ -348,7 +348,7 @@ window.LivePlayer = (() => {
         S.idx++;
       }
       S.sources = S.sources.filter((s) => s.at + s.dur > now - 2);
-      if (S.end && S.idx >= S.chunks.length && !S.fin) {
+      if ((S.end || S.closed) && S.idx >= S.chunks.length && !S.fin) {
         S.fin = setTimeout(finish, Math.max(0, (S.next - x.currentTime) * 1000) + 60);
       }
     }
@@ -357,7 +357,7 @@ window.LivePlayer = (() => {
       if (S.paused) { S.fin = 0; return; }
       S.done = true;
       position();
-      stop(false);
+      stop(!S.end);                                 // closed, its end pending: its GET (a listener slot) let go now
       cb.ended({ played: S.played, gap: S.gap, failed: S.failed, outcome: S.end && S.end.outcome, end: S.end });
     }
     function take(m) {
@@ -386,9 +386,11 @@ window.LivePlayer = (() => {
         schedule();
         return;
       }
+      if (m.closed) { S.closed = true; schedule(); return; }     // its audio complete, its end later (P25 emergencies)
       if (m.end) { S.end = m.end; if (cb.endInfo) cb.endInfo(m.end); schedule(); }
     }
-    function lost() { if (!S.end && !S.stopped) take({ end: { outcome: "lost", clips: [] } }); }
+    // (a closed stream's answer ends after {"closed": true}: its end comes in the push, never "lost" here)
+    function lost() { if (!S.end && !S.stopped && !S.closed) take({ end: { outcome: "lost", clips: [] } }); }
     function fail(code) {
       if (S.stopped) return;
       S.failed = true;
@@ -450,7 +452,8 @@ window.LivePlayer = (() => {
     const tick = () => {
       if (S.stopped) return;
       if (!S.paused) {
-        if (!S.end && S.chunks.length && Date.now() - S.arrived > STALL_MS) S.gap = true;
+        if (!S.end && !S.closed && S.chunks.length && S.idx >= S.chunks.length && x.currentTime >= S.next
+            && Date.now() - S.arrived > STALL_MS) S.gap = true;      // ran dry for STALL_MS (never while audio is still buffered)
         cb.notify("timeupdate");
       }
       S.timer = setTimeout(tick, 250);
@@ -820,6 +823,7 @@ window.LivePlayer = (() => {
         if (r === "none") { L.off = true; continue; }
         if (r === "interrupt" || r === "duck" || (r === "play" && act === "none")) act = r;
       }
+      if (s.closed) L.closed = true;
       if (s.ended && !L.end) { L.end = s.ended; settle(L); }
     }
     for (const L of st.live.values()) {
@@ -827,7 +831,8 @@ window.LivePlayer = (() => {
       if (L.settled && t0 - L.at > 180) st.live.delete(L.sid);
     }
     // rows held too long (a stream whose end never came here): offered as any other
-    const old = st.waits.filter((h) => t0 - h.at > HELD_MAX_S);
+    // (a closed stream's rows wait for its end as long as the hub does: CLOSED_HOLD_S, 60 s, and a margin)
+    const old = st.waits.filter((h) => t0 - h.at > (h.L.closed ? CLOSED_WAIT_S : HELD_MAX_S));
     if (old.length) { st.waits = st.waits.filter((h) => !old.includes(h)); for (const h of old) h.L.settled = true; offer(old.map((h) => h.row)); }
     if (act === "interrupt" || act === "duck") priorityOver();
     pump();

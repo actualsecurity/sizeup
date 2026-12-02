@@ -80,6 +80,8 @@ MAX_STOP = 64                        # sids in one answer's "stop"
 END_KEEP_S = 10.0                    # an ended stream's ring, for a GET that is just starting; then all of it goes
 MAX_WANT_LISTENERS = 200             # heartbeating tabs counted at once (a runaway bound)
 IDLE_LOST_S = 10.0
+CLOSED_HOLD_S = 60.0                 # a stream "closed" (its audio over, its end pending: a P25 emergency call waits for the
+                                     # call's end) waits this long for its end, past IDLE_LOST_S, then ends lost
 MAX_PER_PERSON = 2
 MAX_LISTENERS = 40
 MAX_LISTENERS_PER_PERSON_IDS = 8     # a person's heartbeating tabs counted for the want set (a runaway bound)
@@ -151,6 +153,7 @@ class Want:
         # (person, tab id) -> (channels, the Priority ones among them, expires): one person's tab never takes another's
         self._listeners: dict[tuple[str, str], tuple[frozenset, frozenset, float]] = {}
         self._levels: dict[str, int] = {}                                # channel -> PRIORITY | NORMAL (the union's)
+        self._prio: frozenset = frozenset()                              # the union's Priority ones (live_want.priority)
         # may_hear(who, channel): this signed-in person may hear this source (a hook for role-limited sources; the
         # context gate of #419 is applied first, as for clips). None: everyone signed in may (today)
         self.may_hear: Callable[[object, str], bool] | None = None
@@ -243,6 +246,12 @@ class Want:
                 self._bump()
                 changed = True
             self._levels = {c: levels[c] for c in union}
+            prio = frozenset(c for c in union if levels[c] == PRIORITY)
+            if prio != self._prio:            # (the station lets Priority displace Normal: a change is a new rev)
+                self._prio = prio
+                if not changed:
+                    self._bump()
+                    changed = True
             for c in [c for c, t in self._left.items() if now - t > WANT_GRACE_S]:
                 del self._left[c]
         if changed:
@@ -258,7 +267,8 @@ class Want:
         with self._lock:
             if not self.rev:
                 self._bump()
-            return {"rev": self.rev, "lease_s": LEASE_S, "channels": sorted(chans)}
+            prio = sorted(c for c in chans if c in self._prio)
+            return {"rev": self.rev, "lease_s": LEASE_S, "channels": sorted(chans), **({"priority": prio} if prio else {})}
 
     def listeners(self) -> int:
         self.channels()
@@ -270,7 +280,7 @@ class Want:
 class Stream:
     __slots__ = ("sid", "kind", "channel", "source", "system", "label", "talkgroup", "start", "provisional",
                  "emergency", "chunks", "bytes", "secs", "next_seq", "first_seq", "gaps", "end", "ended_at", "last_at",
-                 "station")
+                 "station", "closed", "closed_at")
 
     def __init__(self, sid: str, kind: str, channel: str, station: str):
         self.sid, self.kind, self.channel, self.station = sid, kind, channel, station
@@ -290,6 +300,8 @@ class Stream:
         self.end: dict | None = None
         self.ended_at = 0.0
         self.last_at = 0.0
+        self.closed = False              # its audio is over, its end pending (CLOSED_HOLD_S)
+        self.closed_at = 0.0
 
 
 class Relay:
@@ -383,7 +395,7 @@ class Relay:
                 mine = self._rank(channel, kind, float(start))
                 displaced = None
                 with self.cond:
-                    active = [x for x in self.streams.values() if x.end is None]
+                    active = [x for x in self.streams.values() if x.end is None and not x.closed]
                     full = len(self.streams) >= MAX_HELD
                     if not full and len(active) >= MAX_STREAMS:
                         # at the cap: demand first (wanted at Priority by anyone beats Normal only), then the kind,
@@ -430,6 +442,11 @@ class Relay:
                         stop.append(sid)     # (ended here, e.g. lost after an uplink stall: the rest goes for nothing)
                 else:
                     took += 1
+            if s.get("closed") is True and not st.closed and st.end is None:
+                with self.cond:                  # its audio is complete; its end comes later (off the active cap)
+                    st.closed, st.closed_at = True, now
+                    self.cond.notify_all()
+                changed = True
             if s.get("end") is not None and st.end is None:
                 end = self._clean_end(s.get("end"))
                 if end is None:
@@ -487,6 +504,8 @@ class Relay:
     def _chunk(self, st: Stream, ch, now: float) -> str:
         if st.end is not None:
             return "after_end"
+        if st.closed:
+            return "after_closed"
         if not isinstance(ch, dict):
             return "bad"
         seq, t0, ms, data = ch.get("seq"), ch.get("t0"), ch.get("ms"), ch.get("data")
@@ -600,7 +619,11 @@ class Relay:
                     self._end(st, {"outcome": "lost", "clips": []}, now)
                     self._free(st)
                 changed = True
-            elif st.end is None and now - st.last_at > IDLE_LOST_S:
+            elif st.end is None and st.closed and now - st.closed_at > CLOSED_HOLD_S:
+                with self.cond:
+                    self._end(st, {"outcome": "lost", "clips": []}, now)
+                changed = True
+            elif st.end is None and not st.closed and now - st.last_at > IDLE_LOST_S:
                 with self.cond:
                     self._end(st, {"outcome": "lost", "clips": []}, now)
                 changed = True
@@ -619,6 +642,7 @@ class Relay:
         out = []
         for st in items:
             row = {"sid": st.sid, "kind": st.kind, "source": st.source, "system": st.system, "channel": st.label,
+                   **({"closed": True} if st.closed else {}),
                    "start": round(st.start, 3), "provisional": st.provisional, "emergency": st.emergency,
                    "ended": st.end}
             if st.talkgroup is not None:
@@ -676,22 +700,28 @@ class Relay:
             start = st.start if st is not None else 0.0
         yield json.dumps({"sid": sid, "start": round(start, 3), "first": first}, separators=(",", ":")).encode() + b"\n"
         nxt = max(0, int(from_seq))
+        said_closed = False              # (a closed stream's answer ends with {"closed": true}: below)
         while True:
             with self.cond:
                 st = self.streams.get(sid)
                 if (st is not None and wait and st.end is None and not (st.chunks and st.chunks[-1][0] >= nxt)
-                        and not stop()):
+                        and not (st.closed and not said_closed) and not stop()):
                     self.cond.wait(KEEPALIVE_S)
                     st = self.streams.get(sid)
                 if st is None:
-                    lines, end = [], {"outcome": "lost", "clips": []}
+                    lines, end, closed = [], {"outcome": "lost", "clips": []}, False
                 else:
                     lines = [ln for seq, ln, _, _ in st.chunks if seq >= nxt]
                     if lines:
                         nxt = st.chunks[-1][0] + 1
-                    end = st.end
+                    end, closed = st.end, st.closed
             if lines:
                 yield b"".join(lines)
+            if closed and end is None and not said_closed:
+                # every chunk went above: the audio is complete. The answer ends here (its listener slot is let go at
+                # once, not after up to CLOSED_HOLD_S); the player learns the end from the push
+                yield b'{"closed":true}\n'
+                return
             if end is not None:             # (no chunk is taken after the end: all of them went above)
                 yield json.dumps({"end": end}, separators=(",", ":")).encode() + b"\n"
                 return
