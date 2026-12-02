@@ -5,7 +5,10 @@
 // media playing, no dialog or modal open, no focus in a field, no write in flight. The URL and hash come back by
 // themselves, and the view, the incident and the map position are kept in the hash and localStorage.
 // Loop guard: one automatic reload per build (sessionStorage), and none within MIN_GAP_MS of the last; a chip click is
-// always honoured.
+// always honoured. A rolling deploy (the old task still pushing for a while) is not a new build: only a build seen
+// steadily for STABLE_MS (no push of this page's own build between) counts, and never one this tab reloaded away from.
+// Unsaved edits: modules register what they hold open (StaleTab.editing(name, () => bool)); open call/edit forms are
+// found in the page. A write that hasn't settled in WRITE_MS no longer blocks (the chip stays clickable).
 "use strict";
 
 window.StaleTab = (() => {
@@ -16,7 +19,11 @@ window.StaleTab = (() => {
   const MIN_GAP_MS = num(window.SIZEUP_STALE_GAP_MS, 120000);  // between two automatic reloads, whatever the build
   const meta = document.querySelector('meta[name="sizeup-build"]');
   const mine = meta ? (meta.content || "").trim() : "";
-  let target = "", since = 0, timer = null, writes = 0;
+  const STABLE_MS = num(window.SIZEUP_STALE_STABLE_MS, 30000); // a differing build seen this long before the chip
+  const WRITE_MS = num(window.SIZEUP_STALE_WRITE_MS, 60000);   // a write counts as in flight at most this long
+  let target = "", since = 0, timer = null, cand = "", candAt = 0;
+  const flights = new Set();                                   // start times of the writes in flight
+  const editors = new Map();                                   // name -> () => bool
 
   // writes in flight: any fetch that isn't a read, until it settles
   const realFetch = window.fetch;
@@ -25,13 +32,15 @@ window.StaleTab = (() => {
       const m = String((init && init.method) || (input && input.method) || "GET").toUpperCase();
       const p = realFetch.apply(this, arguments);
       if (m === "GET" || m === "HEAD") return p;
-      writes++;
-      const done = () => { writes = Math.max(0, writes - 1); };
+      const t = { at: Date.now() };
+      flights.add(t);
+      const done = () => flights.delete(t);
       p.then(done, done);
       return p;
     };
   }
 
+  const left = () => { const r = read(); return (r && r.left) || []; }
   const read = () => { try { return JSON.parse(sessionStorage.getItem(KEY) || "null"); } catch (_) { return null; } };
   const remember = (v) => { try { sessionStorage.setItem(KEY, JSON.stringify(v)); } catch (_) { /* no guard: see allowed() */ } };
   const $ = (sel) => document.querySelector(sel);
@@ -50,9 +59,20 @@ window.StaleTab = (() => {
   function mediaPlaying() {
     return [...document.querySelectorAll("audio, video")].some((m) => !m.paused && !m.ended);
   }
+  const writing = () => [...flights].some((t) => Date.now() - t.at < WRITE_MS);
+  function anyEditing() {
+    for (const f of editors.values()) { try { if (f()) return true; } catch (_) { /* a broken one doesn't block */ } }
+    const open = ["#new-form", "#edit-form", "#close-form", "#o-form", "#upgrade-form"].some((q) => {
+      const n = $(q);
+      return !!(n && !n.hidden && n.getClientRects().length);
+    });
+    const host = [...document.querySelectorAll(".pp-formhost, #d-premise-form")].some((n) => !n.hidden && n.childElementCount > 0);
+    const note = $("#note-form textarea, #note-form input[type=text]");
+    return open || host || !!(note && note.value.trim());
+  }
   function safe() {
     if (window.LivePlayer && LivePlayer.busy && LivePlayer.busy()) return false;
-    return !(mediaPlaying() || dialogOpen() || typing() || writes > 0);
+    return !(mediaPlaying() || dialogOpen() || typing() || writing() || anyEditing());
   }
   // at most one automatic reload per build, and not again at once
   function allowed(build) {
@@ -62,13 +82,18 @@ window.StaleTab = (() => {
     return Date.now() - (r.at || 0) >= MIN_GAP_MS;
   }
 
-  function reload() { location.reload(); }
+  // what this tab leaves is remembered: a push from a task of that build (a rolling deploy) is not news
+  function leave(extra) {
+    const r = read() || {};
+    remember({ ...r, ...extra, left: [...new Set([...left(), mine])].slice(-10) });
+  }
+  function reload() { leave({}); location.reload(); }
 
   function check() {
     if (!target || Date.now() - since < GRACE_MS) return;
     if (!allowed(target) || !safe()) return;
-    remember({ build: target, at: Date.now() });      // before: a reload that fails or lands on the old build is not tried again
-    reload();
+    leave({ build: target, at: Date.now() });         // before: a reload that fails or lands on the old build is not tried again
+    location.reload();
   }
 
   function show(on) {
@@ -85,15 +110,20 @@ window.StaleTab = (() => {
 
   function seen(build) {
     build = String(build || "").trim();
-    if (!mine || !build || build === mine) {
-      target = ""; show(false);
+    if (!mine || !build || build === mine) {            // this page's own build: whatever was building up is gone
+      cand = ""; target = ""; show(false);
       if (timer) { clearInterval(timer); timer = null; }
       return;
     }
+    if (left().includes(build)) return;                 // a build this tab reloaded away from: an old task still pushing
+    if (build !== cand) { cand = build; candAt = Date.now(); target = ""; show(false); }
+    if (Date.now() - candAt < STABLE_MS) return;        // not yet seen steadily
     if (build !== target) { target = build; since = Date.now(); }
     show(true);
     if (!timer) timer = setInterval(check, EVERY_MS);
   }
 
-  return { seen, safe, check, get writes() { return writes; }, get mine() { return mine; } };
+  function editing(name, fn) { editors.set(name, fn); }   // (what a module holds open)
+
+  return { seen, safe, check, editing, get writes() { return flights.size; }, get mine() { return mine; } };
 })();

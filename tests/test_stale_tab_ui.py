@@ -16,7 +16,8 @@ from tests.test_reminders_ui import browser  # noqa: F401  (fixture)
 from tests.test_settings_no_redraw import STATIC, Site
 
 OLD, NEW = "aaaa1111", "bbbb2222"
-FAST = "window.SIZEUP_STALE_GRACE_MS = 0; window.SIZEUP_STALE_EVERY_MS = 150; window.SIZEUP_STALE_GAP_MS = 0;"
+NOW = "window.SIZEUP_STALE_STABLE_MS = 0; "                       # (the 30 s a build is seen before it counts: not waited for here)
+FAST = NOW + "window.SIZEUP_STALE_GRACE_MS = 0; window.SIZEUP_STALE_EVERY_MS = 150; window.SIZEUP_STALE_GAP_MS = 0;"
 
 
 @pytest.fixture
@@ -87,7 +88,7 @@ def test_the_live_player_tells_if_it_is_busy_and_only_that():
 # ---- the chip ------------------------------------------------------------------------------------------------------
 
 def test_a_match_shows_no_chip_and_a_mismatch_shows_it(site, browser):
-    pg = open_page(browser, site)
+    pg = open_page(browser, site, NOW)
     time.sleep(2.5)                                               # a few pushes
     assert pg.locator("#new-ver").is_hidden()
     deploy(site)
@@ -99,7 +100,7 @@ def test_a_match_shows_no_chip_and_a_mismatch_shows_it(site, browser):
 
 
 def test_the_chip_click_reloads(site, browser):
-    pg = open_page(browser, site)
+    pg = open_page(browser, site, NOW)
     deploy(site)
     chip_shown(pg)
     pg.click("#new-ver")
@@ -111,7 +112,7 @@ def test_the_chip_click_reloads(site, browser):
 # ---- the automatic reload --------------------------------------------------------------------------------------------
 
 def test_it_waits_out_the_grace_period(site, browser):
-    pg = open_page(browser, site, "window.SIZEUP_STALE_GRACE_MS = 60000; window.SIZEUP_STALE_EVERY_MS = 150;")
+    pg = open_page(browser, site, NOW + "window.SIZEUP_STALE_GRACE_MS = 60000; window.SIZEUP_STALE_EVERY_MS = 150;")
     deploy(site)
     chip_shown(pg)
     not_reloaded(pg, 2.5)
@@ -246,3 +247,104 @@ def test_no_automatic_reload_right_after_another(site, browser):
     deploy(site)
     chip_shown(pg)
     not_reloaded(pg)
+
+
+# ---- a rolling deploy: not a new build until it is steady --------------------------------------------------------
+
+def test_an_old_task_pushing_during_a_handover_is_no_news(site, browser):
+    """A tab already on the new build gets a few pushes from the old task: no chip, no reload back."""
+    deploy(site)                                                  # the page is of NEW
+    pg = open_page(browser, site, "window.SIZEUP_STALE_STABLE_MS = 4000;" + FAST.split("; ", 1)[1])
+    assert pg.evaluate("StaleTab.mine") == NEW
+    deploy(site, OLD)                                             # the old task answers a while ...
+    time.sleep(2.0)
+    assert pg.locator("#new-ver").is_hidden()
+    deploy(site, NEW)                                             # ... then the new one again: what built up is gone
+    time.sleep(3.5)
+    deploy(site, OLD)
+    time.sleep(2.0)
+    assert pg.locator("#new-ver").is_hidden()
+    not_reloaded(pg, 1.0)
+
+
+def test_a_build_seen_steadily_gets_the_chip_and_then_the_reload(site, browser):
+    pg = open_page(browser, site, "window.SIZEUP_STALE_STABLE_MS = 2500;" + FAST.split("; ", 1)[1])
+    deploy(site)
+    time.sleep(1.2)
+    assert pg.locator("#new-ver").is_hidden()                     # not yet steady
+    chip_shown(pg)
+    reloaded(pg)
+
+
+def test_a_build_this_tab_left_is_never_offered_again(site, browser):
+    pg = open_page(browser, site, FAST)
+    deploy(site)
+    reloaded(pg)                                                  # OLD -> NEW
+    pg.evaluate("window.__marker = 1")
+    deploy(site, OLD)                                             # an old task pushes, steadily
+    time.sleep(2.5)
+    assert pg.locator("#new-ver").is_hidden()
+    not_reloaded(pg, 0.5)
+
+
+# ---- unsaved edits ---------------------------------------------------------------------------------------------------
+
+def test_it_does_not_reload_with_a_registered_edit_open(site, browser):
+    pg = open_page(browser, site, FAST)
+    pg.evaluate("window.__edit = true; StaleTab.editing('test', () => window.__edit)")
+    deploy(site)
+    chip_shown(pg)
+    not_reloaded(pg)
+    pg.evaluate("window.__edit = false")
+    reloaded(pg)
+
+
+def test_the_modules_with_edit_modes_report_them():
+    reg = {"radio-nav.js": "st.edit || st.vedit", "radios-panel.js": "p.editing || p.rangeEdit",
+           "preplan.js": "!!st.edit", "radio-controls.js": "ag.edit"}
+    for f, expr in reg.items():
+        assert re.search(r"StaleTab\.editing\([^\n]*" + re.escape(expr), (STATIC / f).read_text()), f
+    assert 'StaleTab.editing("radio-notes"' in (STATIC / "radio-controls.js").read_text()
+
+
+def test_it_does_not_reload_with_the_new_call_form_open(site, browser):
+    pg = open_page(browser, site, FAST)
+    pg.click("#new-incident")
+    pg.wait_for_function("!document.getElementById('new-form').hidden")
+    pg.evaluate("document.activeElement.blur()")                  # (not the focus that holds it: the form)
+    deploy(site)
+    chip_shown(pg)
+    not_reloaded(pg)
+    pg.click("#new-cancel")
+    pg.wait_for_function("document.getElementById('new-form').hidden")
+    reloaded(pg)
+
+
+def test_it_does_not_reload_with_a_note_typed(site, browser):
+    pg = open_page(browser, site, FAST)
+    assert pg.evaluate("!!document.querySelector('#note-form textarea, #note-form input[type=text]')")
+    pg.evaluate("document.querySelector('#note-form textarea, #note-form input[type=text]').value = 'half a note'")
+    deploy(site)
+    chip_shown(pg)
+    not_reloaded(pg)
+    pg.evaluate("document.querySelector('#note-form textarea, #note-form input[type=text]').value = ''")
+    reloaded(pg)
+
+
+# ---- a write that never settles --------------------------------------------------------------------------------------
+
+def test_a_write_that_never_settles_stops_blocking(site, browser):
+    pg = open_page(browser, site, FAST + "window.SIZEUP_STALE_WRITE_MS = 2000;")
+    held = []
+    pg.route(site.base + "/api/cad/test-write", lambda route: held.append(route))
+    pg.evaluate("() => { fetch('/api/cad/test-write', {method: 'POST', body: '{}'}).catch(() => {}); }")
+    for _ in range(100):
+        if held:
+            break
+        pg.wait_for_timeout(50)
+    assert held
+    deploy(site)
+    chip_shown(pg)
+    time.sleep(0.8)
+    assert pg.evaluate("window.__marker") == 1                    # in flight: blocked
+    reloaded(pg, 10000)                                           # 2 s on: it no longer counts, never answered
