@@ -357,3 +357,15 @@ def test_a_lost_p25_transmission_resumes_its_own_clip_not_its_neighbours():
              C.lostAt({ id: "c1-t1", source: "p25:westchester:2222", start: 1000 }, L),
              C.lostAt({ id: "FG1-1", source: "fm:FG1", start: 1000 }, L)]);""")
     assert got == [2.0, 0.5, 0]
+
+
+def test_the_slack_for_a_clips_start_is_the_streams_kinds():
+    """Airband 0.8 s (a weak AM carrier's sustained opening: chunk 0 0.55 s after the clip's start); FM, paging and P25
+    0.3 s (FM's chunk 0 is always 0.2 s before the open, P25's at the start): a join 0.5 s in lost speech, so the clip
+    plays."""
+    clip = [{"id": "X-1", "offset_s": 0.0, "dur_s": 3.0}]
+    got = run(f"""const e = {{ outcome: "clip", clips: {json.dumps(clip)} }};
+        const L = (kind, firstOff) => ({{ started: true, done: true, played: 3.0, firstOff, row: {{ kind }} }});
+        out([C.handoff(L("airband", 0.55), e).heard, C.handoff(L("fm", 0.5), e).heard, C.handoff(L("paging", 0.5), e).heard,
+             C.handoff(L("p25", 0.5), e).heard, C.handoff(L("fm", -0.2), e).heard, C.handoff(L("p25", 0.0), e).heard]);""")
+    assert got == [["X-1"], [], [], [], ["X-1"], ["X-1"]]

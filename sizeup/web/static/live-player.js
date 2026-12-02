@@ -227,11 +227,14 @@ window.ListenCore = (() => {
     // stream's first chunk may begin after its `start` (an AM opening: chunk 0 is where the carrier was taken from), so
     // this is judged per clip, from its own offset, never from `start` (production, 2026-12-02: every AM stream's clip
     // played again after it, its chunk 0 0.2 s after `start`)
-    // 0.8 s of slack: an AM clip starts with its squelch's 0.4 s pre-roll, the stream's chunk 0 0.2 s before the open
+    // airband, 0.8 s of slack: an AM clip starts with its squelch's 0.4 s pre-roll, the stream's chunk 0 0.2 s before the open
     // (0.2 s after start); a weak carrier's "sustained" opening (am.py _open, #270: weak aircraft, common at HPN) starts
     // the clip up to 0.75 s before the open, chunk 0 at 0.55 s. Later: the station could say in the stream's header that it
     // joined mid-carrier (#1026)
-    const begun = (c) => !(+L.firstOff > +c.offset_s + 0.8);
+    // FM and paging: chunk 0 sits 0.2 s before the open, P25 at its start (no pre-roll): 0.3 s, so a real mid-carrier
+    // join (speech lost, no clip) is never taken as heard
+    const slack = L.row && L.row.kind === "airband" ? 0.8 : 0.3;
+    const begun = (c) => !(+L.firstOff > +c.offset_s + slack);
     if (L.skipped) { out.heard = clips.map((c) => c.id); return out; }
     if (L.done && !L.gap && !L.failed) { out.heard = clips.filter(begun).map((c) => c.id); return out; }
     const at = +L.played || 0;
@@ -803,10 +806,11 @@ window.LivePlayer = (() => {
   // (the clip is what was heard); one waiting in the queue moves to the stream's waits (its end decides it)
   function clipFirst(L, t0) {
     // this transmission's own clip: its id is the stream's (airband, an FM clip with nothing cut), or, an MDC burst
-    // trimmed off an FM clip's front, it starts just after the stream on its source. An earlier exchange on the channel
-    // (a fast reply) started before the stream: never it
+    // trimmed off an FM clip's front, it starts just after the stream on its source (fm.py: an APX pre-ID 0.3-0.8 s in,
+    // a ~0.18 s burst and a frame: up to ~1.1 s). An earlier exchange on the channel (a fast reply) started before the
+    // stream: never it
     const same = (row) => row.id === L.sid
-      || (C.sourceOf(row) === L.row.source && +row.start >= L.row.start - 0.05 && +row.start <= L.row.start + 0.8);
+      || (C.sourceOf(row) === L.row.source && +row.start >= L.row.start - 0.05 && +row.start <= L.row.start + 1.3);
     const mine = (it) => it && !it.live && it.row && same(it.row);
     // playing, paused partway (a Normal one a Priority one interrupted) or played: it was heard, the stream is not played
     if (mine(st.cur) || mine(st.over) || mine(st.q.paused)
