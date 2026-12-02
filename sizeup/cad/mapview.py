@@ -72,6 +72,7 @@ import json
 import re
 from pathlib import Path
 
+from sizeup import addrunit
 from sizeup.cad import eta
 from sizeup.cad.lists import ROOT
 from sizeup.cad import airport
@@ -478,7 +479,7 @@ def map_slice(units: list[dict], incidents: list[dict], role, firehouses: list[d
             for k, m in enumerate(members):
                 m["slot"], m["of"] = k, len(members)
     pins = [{"id": i["id"], "number": i.get("number") or "", "status": i["status"], "emergency": bool(i.get("emergency")),
-             "type": i.get("type") or "", "subtype": i.get("subtype") or "", "address": i.get("address") or "",
+             "type": i.get("type") or "", "subtype": i.get("subtype") or "", "address": addrunit.shown(i.get("address") or "", i.get("unit") or ""),
              "lat": i["lat"], "lon": i["lon"]}
             for i in open_incs.values() if i.get("lat") is not None and i.get("lon") is not None]
     return {"stations": firehouses, "markers": markers, "unset": unset, "incidents": pins,
@@ -520,7 +521,7 @@ def overview(incidents: list[dict], tactical=("FG1",)) -> list[dict]:
                           (set(tactical) if on else set()))
         out.append({
             "id": i["id"], "number": i.get("number") or "", "status": i["status"], "emergency": bool(i.get("emergency")),
-            "type": i.get("type") or "", "subtype": i.get("subtype") or "", "address": i.get("address") or "",
+            "type": i.get("type") or "", "subtype": i.get("subtype") or "", "address": addrunit.shown(i.get("address") or "", i.get("unit") or ""),
             "created_at": i["created_at"], "joint_call": i.get("joint_call") or "", "lat": i.get("lat"), "lon": i.get("lon"),
             "units": [{"name": a["name"], "status": a["status"], "kind": a.get("kind", "")} for a in on],
             "radio": {"rig": radio.get("rig") or "", "talker": radio.get("talker") or "", "channel": radio.get("channel") or "",

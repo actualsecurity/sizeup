@@ -317,9 +317,9 @@ def test_event_info_fields_and_chronology_wording():
                       "received_via": "PHONE", "operator": "JD"})
     assert (inc["type"], inc["subtype"], inc["caller_name"], inc["caller_address"], inc["phone"], inc["remarks"],
             inc["received_via"], inc["status"], inc["emergency"]) == (
-        "SERVICE", "LIFT", "CASEY", "1 Main St", "914-555-0100", "boat taking on water", "PHONE", "pending", 1)
+        "SERVICE", "LIFT", "CASEY", "1 Main St", "+19145550100", "boat taking on water", "PHONE", "pending", 1)
     assert texts(cad, inc["id"]) == ["Event created (pending): Service / Lift at 209 Westchester Ave; received via Phone",
-                                     "Caller info: CASEY · 1 Main St · 914-555-0100"]
+                                     "Caller info: CASEY · 1 Main St · +19145550100"]
     for bad, msg in (({"type": "FIRE"}, "not an event type"), ({"type": "SERVICE", "subtype": "NOPE"}, "subtype"),
                      ({"type": ""}, "Pick a type"), ({"type": "SERVICE", "received_via": "FAX"}, "received_via"),
                      ({"type": "SERVICE", "emergency": "yes"}, "true or false")):

@@ -1390,6 +1390,7 @@ class HubApp(App):
         # where the hub's CPU goes (#425, sizeup/perf.py): by thread, always on; a profile on demand; a log line an hour
         from sizeup.perf import Perf
         self.perf = Perf(log=log)
+        self.perf.live_src = getattr(self.hub, "relay", None)       # the live-audio relay's counters (#1027)
         self._perf_sizes()
         # the station's logs into CloudWatch, and Settings > Station > Logs (sizeup/cloud/cwlogs.py): no AWS call until
         # the station sends a batch or an admin opens Logs; "not configured" until sizeup-aws step 25 has run

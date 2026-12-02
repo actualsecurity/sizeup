@@ -767,6 +767,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if st is None:
                 return self._send(404, b'{"error":"no such stream"}', "application/json")
             if not live.want.hears(st.channel, context_ok, self.who):     # as the clip: #419's gate, then the hook
+                live.denied("get", station=st.station)
                 return self._send(403, b'{"error":"sign in to hear this source"}', "application/json")
             q = dict(parse_qsl(query))
             try:
@@ -827,6 +828,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             got = live.want.heartbeat(d["id"], self._person(), d.get("sources") or [], context_ok,
                                       priority=d.get("priority") if isinstance(d.get("priority"), list) else None,
                                       who=self.who, refused=refused)
+            live.denied("want", len(refused))      # (each heartbeat: the count is beats x sources, never who or which)
             return self._send(200, json.dumps({"ok": True, "channels": len(got), "lease_s": liveaudio.LISTENER_LEASE_S,
                                                "every_s": liveaudio.WANT_EVERY_S,
                                                **({"refused": refused[:64]} if refused else {})}).encode(),

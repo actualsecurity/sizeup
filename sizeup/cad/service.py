@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from sizeup import polly, radionames, sourcekeys, tiers
+from sizeup import addrunit, phone as phones, polly, radionames, sourcekeys, tiers
 from sizeup.cad import airport, commonplaces, dispatcher, eta, export, feedtypes, mapview, radiofolders, radioviews, runcards
 from sizeup.cad.activity import Activity
 from sizeup.cad.prefs import Prefs
@@ -655,6 +655,9 @@ class Cad:
                     e["text"] = fn(e["text"])
 
     def _decorate_auto(self, incs: list[dict]) -> list[dict]:
+        for inc in incs:                                  # the caller's number as shown; an old stored one that fails
+            p = inc.get("phone") or ""                    # the checks stays as it is, flagged (phone_error) for the admin
+            inc["phone_shown"], inc["phone_error"] = phones.display(p), phones.check(p)
         try:
             self._display_incs(incs)
         except Exception as e:  # noqa: BLE001 - as stored
@@ -1000,9 +1003,19 @@ class Cad:
             if not partial or k in body:
                 out[k] = _text(body, k, n)
         for k, n in (("address", 200), ("cross_street", 200), ("caller_name", 120), ("caller_address", 200),
-                     ("phone", 40), ("remarks", 4000), ("geo_label", 200)):
+                     ("remarks", 4000), ("geo_label", 200)):
             if not partial or k in body:
                 out[k] = _text(body, k, n)
+        if not partial or "phone" in body:             # the caller's call-back number: E.164, never a short code
+            try:
+                out["phone"] = phones.normalize(_text(body, "phone", 60))
+            except phones.PhoneError as e:
+                raise CadError(str(e)) from None
+        if "unit" in body:
+            try:
+                out["unit"] = addrunit.normalize(_text(body, "unit", 60))
+            except addrunit.UnitError as e:
+                raise CadError(str(e)) from None
         for k, n in (("place", 120), ("place_address", 200)):
             if k in body:
                 out[k] = _text(body, k, n)
@@ -1112,6 +1125,22 @@ class Cad:
             f["location_qualifier"] = ""               # no location: nothing to be in front of
 
     @staticmethod
+    def _unit(body: dict, f: dict, old: dict | None = None) -> None:
+        """The apartment / suite (incidents.unit, sizeup/addrunit.py): as given (f["unit"], validated by _fields), else an
+        obvious one typed at the end of the address ("12 Sample St Apt 3B", "12 Sample St #5") taken off it: the street
+        address alone is geocoded. Never without an address; the address cleared takes it with it."""
+        if "unit" not in body and f.get("address"):
+            street, unit = addrunit.split_trailing(f["address"])
+            if unit:
+                f["address"], f["unit"] = street, unit
+        if old and "unit" not in f and f.get("address") and f["address"] != old.get("address") and old.get("unit"):
+            f["unit"] = ""                              # another address: the old building's apartment goes
+        if f.get("unit") and not (f["address"] if "address" in f else (old or {}).get("address")):
+            raise CadError("unit: needs an address")
+        if "address" in f and not f["address"]:
+            f["unit"] = ""
+
+    @staticmethod
     def _place(f: dict, old: dict | None = None) -> None:
         """A named place's location (#204): the address is shown "<street address> @ <place>" ("40 Example Rd @
         Sample Market"; "@ Sample Market" when the data has no street address), and the place and its street
@@ -1142,6 +1171,7 @@ class Cad:
         if f.get("until_at") is not None and f["until_at"] < self.clock() - UNTIL_GRACE_S:
             raise CadError("Until is in the past: check the day (or leave it empty)")   # it would expire at once
         self._qualifier(body, f)
+        self._unit(body, f)
         self._place(f)
         airport.default_location(f)            # an Airport event with no location: the terminal (#87)
         self._auto_geo(f)
@@ -1155,6 +1185,9 @@ class Cad:
         """POST /api/cad/incident/<id>: an edit of its facts, never its status (Store.update_incident). quiet: true:
         the record put right, labelled "quiet edit" (a closed event: only so, "after close", and it stays closed)."""
         quiet = bool(_bool(body, "quiet"))
+        if "phone" in body and isinstance(body["phone"], str):     # the console sends it back with every edit: what is
+            if phones.same(body["phone"], self.store.incident(iid).get("phone")):    # stored (even an old one that fails
+                body = {k: v for k, v in body.items() if k != "phone"}           # the checks) is no change
         f = self._fields(body, partial=True)
         if f.get("until_at") is not None:          # a past Until would close it within seconds: a wrong day, or Close
             old = self.store.incident(iid)           # (the console sends the Until with every edit: an unchanged one stays)
@@ -1165,8 +1198,11 @@ class Cad:
         if "location_qualifier" in body or f.get("address"):
             old = self.store.incident(iid)
             self._qualifier(body, f, old)
+            self._unit(body, f, old)
             if "address" in f and "lat" not in f and f["address"] == old["address"] and "place" not in f:
                 del f["address"]                       # "IFO" typed in front of the same address: the point stays
+        elif "unit" in f or "address" in f:            # a unit alone, or the address cleared (its unit goes)
+            self._unit(body, f, self.store.incident(iid))
         if "place" in f or "address" in f:
             self._place(f, self.store.incident(iid))
         if "address" in f and "lat" not in f:      # moved without a picked point: re-place or unpin
@@ -3015,7 +3051,8 @@ class Cad:
                 sub, note = named[0], ""
         raw = (address or "")[:200]                    # matched as it is (sources.match_address); stored normalised
         f = {"type": typ, "subtype": sub, "type_note": note, "address": self._page_address(raw, geo if sure else {}, towns),
-             "address_raw": raw, "cross_street": cross[:200], "remarks": remarks,
+             "address_raw": raw, "unit": addrunit.split_trailing(raw)[1],    # (an obvious one, beside the heard words: kept)
+             "cross_street": cross[:200], "remarks": remarks,
              "lat": geo.get("lat") if sure else None, "lon": geo.get("lon") if sure else None,
              "geo_label": (geo.get("label") or "")[:200] if sure else "", "geo_alts": json.dumps(alts) if alts else ""}
         q = getattr(inc, "qualifier", "") or ""        # where at it, as heard ("across from"): an active one of the list
@@ -3076,6 +3113,7 @@ class Cad:
         if "address" not in fill:                      # the text an address came from goes only with that address
             fill.pop("address_raw", None)
             fill.pop("location_qualifier", None)       # ... and where at it (as heard with it)
+            fill.pop("unit", None)                     # ... and its apartment
         if old["geo_alts"] and sure:                   # the repeat confirmed what the first reading couldn't (#176)
             fill.update(address=f["address"], address_raw=f["address_raw"], cross_street=f["cross_street"], lat=f["lat"], lon=f["lon"],
                         location_qualifier=f.get("location_qualifier", ""),

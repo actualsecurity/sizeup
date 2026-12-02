@@ -45,6 +45,7 @@ from datetime import datetime
 from pathlib import Path
 
 from sizeup import sourcekeys
+from sizeup.addrunit import shown as shown_address
 from sizeup.cad import addrkey
 from sizeup.cad.store import TZ, CadError
 from sizeup.geo import houserange
@@ -556,7 +557,7 @@ class AddressHistory:
         for i in range(0, len(ids), 500):
             part = ids[i:i + 500]
             marks = ",".join("?" * len(part))
-            out += read(f"SELECT id, number, created_at, closed_at, type, subtype, disposition, status, address, "
+            out += read(f"SELECT id, number, created_at, closed_at, type, subtype, disposition, status, address, unit, "
                         f"addr_label, lat, lon FROM incidents WHERE id IN ({marks})", part)
         self._units(out, read)
         out.sort(key=lambda r: (-r["created_at"], -r["id"]))
@@ -832,7 +833,7 @@ class AddressHistory:
         total = self._rq(f"SELECT COUNT(*) AS n FROM incidents WHERE {where}", args)[0]["n"]
         size = CSV_MAX if csv else f["size"]
         off = 0 if csv else f["page"] * size
-        rows = self._rq(f"SELECT id, number, created_at, closed_at, type, subtype, address, addr_label, disposition, "
+        rows = self._rq(f"SELECT id, number, created_at, closed_at, type, subtype, address, unit, addr_label, disposition, "
                         f"status, lat, lon FROM incidents WHERE {where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
                         (*args, size, off))
         self._units(rows, self._rq)
@@ -872,7 +873,7 @@ def csv_rows(rows: list[dict], lists) -> bytes:
     out = [["Number", "Received", "Closed", "Type", "Subtype", "Location", "Disposition", "Units"]]
     for r in rows:
         out.append([r["number"] or "", ts(r["created_at"]), ts(r["closed_at"]), r["type"], r["subtype"],
-                    r["address"], lists.name("dispositions", r["disposition"]) if r["disposition"] else "",
+                    shown_address(r["address"], r.get("unit") or ""), lists.name("dispositions", r["disposition"]) if r["disposition"] else "",
                     ", ".join(r.get("units") or [])])
     return _csv(out[0], out[1:])
 

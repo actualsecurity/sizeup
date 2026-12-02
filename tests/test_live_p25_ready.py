@@ -273,3 +273,39 @@ def test_priority_is_always_within_channels_and_every_answer_is_the_contracts(mo
         full = {**ans, "live_want": r.want.signal()}
         assert c.errors("station-live-answer", full) == [], c.errors("station-live-answer", full)
         assert c.undeclared("station-live-answer", full) == []
+
+
+# -- the counters (#1027): each new event under its own reason, never "other" --------------------------------------------
+def test_displaced_after_closed_closed_lost_and_denied_each_count_under_their_own_reason(monkeypatch):
+    monkeypatch.setattr(liveaudio, "MAX_STREAMS", 2)
+    clock = Clock()
+    lines: list[str] = []
+    r = Relay(Want(clock=clock), clock=clock, log=lines.append)
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "fm:FG2", "tg:307", "tg:308"], True)
+    r.want.heartbeat("tab-b", "who:b@x", ["tg:307"], True, priority=["tg:307"])
+    t = clock.t
+    post(r, "FG1-1", "FG1", t, station="st-a")
+    post(r, "FG2-1", "FG2", t + 1, station="st-b")
+    p25(r, "c1-t0", 307, t + 2, station="st-a")                             # displaces st-b's FG2-1 (Priority)
+    assert post(r, "FG2-1", "FG2", t + 1, station="st-b")["stop"] == ["FG2-1"]
+    monkeypatch.setattr(liveaudio, "MAX_STREAMS", 3)                       # (room for the closed one)
+    assert closed(r, "c308-t0", 308, t + 3, station="st-a")["took"] == 4
+    got = r.ingest({"v": 1, "station": "st-a", "streams": [{"sid": "c308-t0", "kind": "p25", "key": "p25:westchester:308",
+                    "talkgroup": 308, "start": t + 3, "chunks": [chunk(9, t + 6)]}]}, "st-a")
+    assert got["dropped"] == {"after_closed": 1} and "stop" not in got   # (its end is still to come: never told to stop)
+    clock.t += liveaudio.CLOSED_HOLD_S + 1
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "tg:307", "tg:308"], True)
+    r.sweep()
+    r.denied("want", 2)
+    r.denied("get", station="st-a")
+    tot = r.stats.totals()
+    a, b, hub = tot["st-a"], tot["st-b"], tot["hub"]
+    assert b["displaced"] == 1 and b["end_lost"] >= 1
+    assert b["stop_displaced"] == 1 and b["drop_displaced"] == 1 and b["stop_other"] == 0 and b["drop_other"] == 0
+    assert a["closed"] == 1 and a["drop_after_closed"] == 1 and a["closed_lost"] == 1 and a["drop_other"] == 0
+    assert a["denied_get"] == 1 and hub["denied_want"] == 2
+    assert {"displaced", "after_closed"} <= set(liveaudio.DROP_KEYS)
+    line = r.live_line(3600)
+    assert "stop[displaced=1]" in line and "drop[after_closed=1]" in line and "closed_lost=1" in line
+    assert any("stream displaced sid=FG2-1" in x for x in lines) and any("closed stream never ended" in x for x in lines)
+    assert all("who:" not in x for x in lines)

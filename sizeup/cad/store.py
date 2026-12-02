@@ -54,6 +54,7 @@ from datetime import datetime
 from pathlib import Path
 
 from sizeup import tz
+from sizeup.addrunit import shown as shown_address
 from sizeup.cad import lists as lists_mod
 from sizeup.cad import oos as oos_mod
 from sizeup.cad import prefs as prefs_mod
@@ -136,6 +137,8 @@ CREATE TABLE incidents (
   geo_alts TEXT NOT NULL DEFAULT '',    -- a page's location not confirmed (#176): JSON [{label, lat, lon, town, confidence, why}] to pick from
   address_raw TEXT NOT NULL DEFAULT '', -- the text a feed or page gave that address was made from (sources.normal_location):
                                         -- what matching reads (sources.match_address); '' when a person set the address
+  unit TEXT NOT NULL DEFAULT '',        -- apartment / suite at the address, normalised ("Apt 3B", sizeup/addrunit.py); never
+                                        -- part of address (that alone is geocoded, keyed and matched); '' = none
   caller_name TEXT NOT NULL DEFAULT '', -- NAME
   caller_address TEXT NOT NULL DEFAULT '',   -- ADDRESS (the caller's)
   phone TEXT NOT NULL DEFAULT '',
@@ -596,6 +599,8 @@ class Store:
             self.db.execute("ALTER TABLE incidents ADD COLUMN address_raw TEXT NOT NULL DEFAULT ''")
         if icols and "location_qualifier" not in icols:  # where at the location ("IFO"), 2026-11-20: old rows ''
             self.db.execute("ALTER TABLE incidents ADD COLUMN location_qualifier TEXT NOT NULL DEFAULT ''")
+        if icols and "unit" not in icols:                # the apartment / suite at the address (addrunit.py): old rows ''
+            self.db.execute("ALTER TABLE incidents ADD COLUMN unit TEXT NOT NULL DEFAULT ''")
         tcols = {r["name"] for r in self.db.execute("PRAGMA table_info(radio_traffic)")}
         for col in ("alt_text", "alt_model"):            # the second transcript ("both": whisper next to AWS), 2026-10-08
             if tcols and col not in tcols:
@@ -1511,7 +1516,7 @@ class Store:
                         acft_eta: int | None = None, acft_runway: str = "", acft_souls: int | None = None,
                         acft_level: int | None = None, acft_fuel: str = "", acft_cargo: str = "", geo_alts: str = "",
                         place: str = "", place_address: str = "", address_raw: str = "",
-                        location_qualifier: str = "") -> int:
+                        location_qualifier: str = "", unit: str = "") -> int:
         """ACCEPT EVENT: entered by a person, numbered at once, PENDING until units go (or, a
         non-emergency one, listed under NON-EMERGENCY EVENTS until closed). One from a 60 Control
         page waits as queued, with no number, until someone accepts it. emergency None = from the
@@ -1535,17 +1540,17 @@ class Store:
                 "INSERT INTO incidents (number, type, subtype, type_note, emergency, received_via, until_at, priority, "
                 "address, cross_street, lat, lon, geo_label, caller_name, caller_address, phone, remarks, source, "
                 "source_ref, status, created_at, accepted_at, acft_type, acft_nature, acft_eta, acft_runway, acft_souls, "
-                "acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw, location_qualifier) VALUES (?, ?, "
-                "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw, location_qualifier, unit) VALUES (?, ?, "
+                "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (number, type, subtype, type_note, int(bool(emergency)), received_via, until_at, priority, address,
                  cross_street, lat, lon, geo_label, caller_name, caller_address, phone, remarks, source, source_ref,
                  status, now, now if number else None, acft_type, acft_nature, acft_eta, acft_runway, acft_souls,
                  acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw if address else "",
-                 location_qualifier))
+                 location_qualifier, unit))
             iid = cur.lastrowid
             L = self.lists
             what = (L.type_label(type, subtype) or "type not set") + (
-                f" at {L.qualified(location_qualifier, address)}" if address else "")
+                f" at {L.qualified(location_qualifier, shown_address(address, unit))}" if address else "")
             if type_note:
                 what += f" ({type_note})"
             if received_via:
@@ -1570,7 +1575,7 @@ class Store:
     EDITABLE = ("type", "subtype", "type_note", "emergency", "received_via", "until_at", "priority", "address",
                 "cross_street", "lat", "lon", "geo_label", "caller_name", "caller_address", "phone", "remarks",
                 *(c for c, _ in AIRPORT_COLUMNS), "map_layers", "geo_alts", "place", "place_address", "address_raw",
-                "location_qualifier")
+                "location_qualifier", "unit")
     # changed, not spelled out in the log (place / place_address: the location's own line says them, #204; the
     # qualifier: said with the location, "location: IFO 12 Sample St")
     QUIET = ("lat", "lon", "geo_label", "remarks", "type_note", "until_at", "map_layers", "geo_alts", "place", "place_address",
