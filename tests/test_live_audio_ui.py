@@ -1135,3 +1135,77 @@ def test_a_clip_that_never_comes_lets_go_of_its_place_counted_and_the_next_strea
     p25_stream(site, c, 2222, tc, 1.0)
     wait(pg, f"() => LivePlayer.debug.playing === 'live:{c}'", timeout=5000)
     assert not pg.errors, pg.errors
+
+
+@pytest.mark.parametrize("how", ["dropped", "gone"])
+def test_a_stream_whose_get_stalls_mid_way_ends_here_and_the_player_moves_on(browser, site, how):  # noqa: F811
+    """Production 2026-12-02 ~23:38Z: a page's stream joined 6 s late, its GET stalled part way (the connection went
+    quiet), then the stream ended (dropped; or it was gone, a handover): the player sat on "Live · 0:11" for good. Now
+    it moves on within a few seconds of the end, and a clip that comes later for that transmission plays from where
+    live stopped."""
+    from tests.live_fake_station import chunk, stream
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    t0 = time.time() - 6.0                                         # on air 6 s before this player joins
+    sid = f"FG1-{int(t0 * 1000)}"
+    released = threading.Event()
+    orig = site.relay.listen
+
+    def stalling(s, from_seq=0, wait=True, stop=lambda: False, max_s=60.0):
+        n = 0
+        for blob in orig(s, from_seq, wait, stop, max_s):
+            for line in blob.splitlines(keepends=True):
+                if s == sid and n >= 12:                           # the header and 11 chunks (2.75 s), then quiet
+                    released.wait(30)
+                    return
+                n += 1
+                yield line
+    site.relay.listen = stalling
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [chunk(k, t0 + k * 0.25) for k in range(40)])]})
+    try:
+        wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 1.0")
+        pg.wait_for_timeout(2500)                                  # played out what came; the GET stays open, quiet
+        assert pg.evaluate("() => LivePlayer.debug.playing") == f"live:{sid}"
+        if how == "dropped":
+            site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [], end={"outcome": "dropped",
+                                                                                               "clips": []})]})
+        else:
+            site.relay._forget(sid)
+            site.relay.on_change()
+        ended_at = time.time()
+        wait(pg, f"() => LivePlayer.debug.playing !== 'live:{sid}'", timeout=8000)
+        assert time.time() - ended_at < 6.0
+        air.heard(sid, "fm:FG1", "fire", True, 10, "FG1", start=t0)   # a clip of it after all
+        push(pg)
+        wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0.2", timeout=8000)
+        t = pg.evaluate("() => LivePlayer.debug.t")
+        assert 1.5 < t < 9.0, t                                     # from where live stopped (about 2.75 s)
+        assert not pg.errors, pg.errors
+    finally:
+        released.set()
+        site.relay.listen = orig
+
+
+def test_a_get_that_never_brings_a_chunk_is_given_up_and_the_clip_plays_whole(browser, site):  # noqa: F811
+    air = Air()
+    pg = _console_without(browser, site, air, "window.SIZEUP_LIVE_GIVEUP_MS = 2000;")
+    armed_and_wanting(pg, site)
+    held = []
+    pg.route(lambda url: "/api/live/" in url and "/want" not in url, lambda route: held.append(route))   # never answered
+    s0 = time.time()
+    sid = f"FG1-{int(s0 * 1000)}"
+    fg1_stream(site, sid, s0, 6.0, clip=sid)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    wait(pg, f"() => LivePlayer.debug.playing !== 'live:{sid}'", timeout=6000)
+    site.station.join()
+    air.heard(sid, "fm:FG1", "fire", True, 6, "FG1", start=s0)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0.2", timeout=8000)
+    assert pg.evaluate("() => LivePlayer.debug.t") < 1.0           # nothing was heard: whole
+    for r in held:
+        try:
+            r.abort()
+        except Exception:  # noqa: BLE001 - the page already let go of it
+            pass
+    assert not pg.errors, pg.errors
