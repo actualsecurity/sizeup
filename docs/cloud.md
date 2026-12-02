@@ -4787,11 +4787,11 @@ Best effort, beside the clip, never instead of it (`sizeup/cloud/liveaudio.py`; 
   station as `live_want {rev, lease_s: 8, channels}` in every answer to its state, events and live posts. `rev` is a
   millisecond epoch that only goes up, so a new leader after a handover never answers a lower one.
 - **The lane.** `POST /api/station/live`: ~250 ms chunks of 8 kHz mu-law per stream. The hub keeps them in memory only
-  (per stream 120 s or 1 MB, 4 MB in all, at most 8 active streams, ended ones in their hold not counted; an ended stream's ring 10 s, then freed); a channel nobody wants (3 s grace), Record off, another
+  (per stream 120 s or 1 MB, 16 MB in all, ended and closed streams' audio going first; at most 16 active streams, ended and closed ones not counted, at most 32 closed ones (the oldest ends lost), 64 kept in all (an ended one, then a closed one makes room, never an active one); an ended stream's ring 10 s, then freed; a closed stream (its audio complete, its end pending: a P25 emergency call's) waits 180 s for its end, then ends lost, and the player counts its clip heard if it played it whole; at the cap a stream wanted at Priority by anyone, or an emergency on a channel someone hears, beats one wanted only at Normal, then the kind (paging, FM and P25, airband); on a tie the active stream stays; a displaced stream gets `stop`, and an emergency nobody wants is refused as any unwanted stream); a channel nobody wants (3 s grace), Record off, another
   codec or a bad chunk is dropped and counted. A stream refused at its start stays refused (60 s, never created from a later chunk), and the answer's `stop: [sid]` names every sid the hub refused or no longer takes. Nothing of it is written to a store, a row, speech-to-text, intel,
   search or an export: the clip that comes at the close stays the record.
 - **The console.** The CAD push carries `live_audio {on, streams}`; `GET /api/live/<sid>` streams a ring as NDJSON
-  (chunked) behind Access and the same context gate as the clip (403), at most 2 per person and 40 in all (429: the
+  (chunked) behind Access and the same context gate as the clip (403; `Want.may_hear` is the hook for role-limited sources later; the want heartbeat leaves such a source out and lists it in `refused`), at most 2 per person and 40 in all (429: the
   clip plays). The player plays it through WebAudio with a 0.4 s jitter buffer (up to 1.5 s after underruns). At the
   stream's end: `clip` marks its clips heard (a gap: the clip plays from where live stopped), `dropped` stops it with no
   clip, `lost` (or a handover, which drops every ring) plays the clip when it comes.

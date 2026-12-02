@@ -12,7 +12,9 @@ GET  /api/audio/<id>.wav       a page or transmission clip
 GET  /api/live/<sid>?from=<seq>[&wait=0]  the hub only: a live stream from the key-up (#986, sizeup/cloud/liveaudio.py),
                                NDJSON, chunked, as it comes; behind Access and the same context gate as the clip (403);
                                at most 2 per person and 40 in all (429: the player plays the clip)
-POST /api/live/want {id, sources}  the hub only: the Listen player's heartbeat, what this listener wants live now
+POST /api/live/want {id, sources, priority?}  the hub only: the Listen player's heartbeat, what this listener wants live
+                               now (priority: those it holds at Priority, which win at the stream cap); a source this
+                               person may not hear is left out and listed in the answer's "refused"
 POST /api/incident/<id>/close  close an incident by hand
 POST /api/talkgroup {"source": "p25:<system>:<tg>" | "tg": 307 (the county's), "record": bool?, "main": bool?, "tier": str?,
                      "transcribe": bool?, "alerts": bool?}
@@ -764,7 +766,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             st = live.visible(sid, True)
             if st is None:
                 return self._send(404, b'{"error":"no such stream"}', "application/json")
-            if live.is_context(st) and not context_ok:
+            if not live.want.hears(st.channel, context_ok, self.who):     # as the clip: #419's gate, then the hook
+                live.denied("get", station=st.station)
                 return self._send(403, b'{"error":"sign in to hear this source"}', "application/json")
             q = dict(parse_qsl(query))
             try:
@@ -821,9 +824,15 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 return self._send(400, b'{"error":"{id, sources: [source key]}"}', "application/json")
             with sourcekeys.request_context(self.who):
                 context_ok = sourcekeys.may_see_context()
-            got = live.want.heartbeat(d["id"], self._person(), d.get("sources") or [], context_ok)
+            refused: list = []
+            got = live.want.heartbeat(d["id"], self._person(), d.get("sources") or [], context_ok,
+                                      priority=d.get("priority") if isinstance(d.get("priority"), list) else None,
+                                      who=self.who, refused=refused)
+            live.denied("want", len(refused))      # (each heartbeat: the count is beats x sources, never who or which)
             return self._send(200, json.dumps({"ok": True, "channels": len(got), "lease_s": liveaudio.LISTENER_LEASE_S,
-                                               "every_s": liveaudio.WANT_EVERY_S}).encode(), "application/json")
+                                               "every_s": liveaudio.WANT_EVERY_S,
+                                               **({"refused": refused[:64]} if refused else {})}).encode(),
+                              "application/json")
 
         def _client(self) -> tuple[str, str]:
             """(ip, browser) for the activity log: the visitor's address as Cloudflare saw it."""

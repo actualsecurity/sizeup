@@ -286,6 +286,67 @@ def test_a_paused_player_wants_nothing_live_and_wants_it_again_on_resume(browser
     assert not pg.errors, pg.errors
 
 
+def test_a_player_fetches_only_the_streams_in_its_own_selection(browser, site):  # noqa: F811
+    """Per session: the push lists every stream (ids and metadata, no audio) to every signed-in console; a player GETs
+    only those its Listening holds at Priority or Normal. Here another listener wants PD Main; this one has it Off."""
+    from tests.live_fake_station import chunk, stream
+    air = Air()
+    gets = []
+    pg = open_console(browser, site, air)
+    pg.on("request", lambda r: gets.append(r.url) if "/api/live/" in r.url and "/want" not in r.url else None)
+    armed_and_wanting(pg, site)
+    assert pg.evaluate("() => LivePlayer.debug.wantedPriority") == ["fm:FG1", "p25:westchester:1111"]
+    site.relay.want.heartbeat("tab-other", "who:other@example.com", ["p25:westchester:2222"], True)
+    t = time.time()
+    pd = f"p25:westchester:2222:{int(t * 1000)}"
+    site.relay.ingest({"v": 1, "station": "", "streams": [{
+        "sid": pd, "kind": "p25", "key": "p25:westchester:2222", "source": "PD Main", "system": "westchester",
+        "channel": "PD Main", "talkgroup": 2222, "start": t, "provisional": False,
+        "chunks": [chunk(k, t + k * 0.25) for k in range(8)]}]})
+    fg = f"FG1-{int(t * 1000)}"
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(fg, "FG1", t, [chunk(k, t - 0.2 + k * 0.25) for k in range(8)])]})
+    wait(pg, f"() => (cad.state.live_audio.streams || []).length === 2")
+    pushed = pg.evaluate("() => JSON.stringify(cad.state.live_audio)")
+    assert pd in pushed and fg in pushed and '"data"' not in pushed and "chunks" not in pushed
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{fg}'")
+    pg.wait_for_timeout(1500)
+    assert any(fg in u for u in gets) and not any("2222" in u for u in gets), gets
+    assert not pg.errors, pg.errors
+
+
+def test_a_closed_p25_stream_plays_whole_frees_the_player_and_hands_over_at_its_end(browser, site):  # noqa: F811
+    """C2: a P25 emergency call's transmission: its audio is complete (closed) long before its end (the call's end).
+    The player plays it whole and moves on; its clip row waits for the end; the end marks it heard."""
+    from tests.live_fake_station import chunk
+    air = Air()
+    fetched = []
+    air.prefs = {"signed_in": True, "id": 7, "prefs": {"listen": {"rules": {"view:ours": "priority", "view:police": "normal"}}}}
+    site.relay.service_of = lambda st: "police" if st.kind == "p25" else "fire"
+    pg = open_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    listen_on(pg)
+    wait(pg, "() => LivePlayer.debug.wanted.includes('p25:westchester:2222')")
+    assert until(lambda: "p25:westchester:2222" in site.wanted()), site.wanted()
+    s0 = time.time()
+    sid = f"c1-t{int(s0)}"
+    base = {"sid": sid, "kind": "p25", "key": "p25:westchester:2222", "source": "PD Main", "system": "westchester",
+            "channel": "PD Main", "talkgroup": 2222, "start": s0, "provisional": False}
+    site.relay.ingest({"v": 1, "station": "", "streams": [dict(base, closed=True,
+                                                               chunks=[chunk(k, s0 + k * 0.25) for k in range(6)])]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)         # played whole; the player is free (no end yet)
+    air.heard(sid, "p25:westchester:2222", "police", False, 1.5, "PD Main", talkgroup=2222, start=s0)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.waits === 1")                     # its row waits for the end
+    assert until(lambda: site.relay.listening == {}, timeout=3)        # its GET over (it ends at "closed")
+    site.relay.ingest({"v": 1, "station": "", "streams": [dict(base, chunks=[], end={
+        "outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 1.9}]})]})
+    wait(pg, f"() => LivePlayer.seen('{sid}') && LivePlayer.debug.waits === 0", timeout=8000)
+    pg.wait_for_timeout(500)
+    assert not fetched, fetched
+    assert not pg.errors, pg.errors
+
+
 # -- production, 2026-12-02: an airband transmission heard live, then its clip played again ------------------------------
 TOWER = {"key": "air:HPN Tower", "system": "airband", "system_label": "Airband", "group": "Airband", "name": "HPN Tower",
          "service": "air", "tier": "", "ours": False, "mutable": False, "last": 0, "counts": [], "mhz": 118.575}
@@ -652,4 +713,87 @@ def test_a_short_p25_transmissions_clip_before_its_stream_plays_once(browser, si
     pd_stream(site, sid, s0, 3.0)
     never(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'", seconds=4.0)
     assert pg.evaluate("() => LivePlayer.debug.streams") >= 1
+    assert not pg.errors, pg.errors
+
+
+# -- #1035 review: the stall rule, a closed stream's hold and its lost end ----------------------------------------------
+def test_audio_still_buffered_is_never_a_stall_only_running_dry_is(browser, site):  # noqa: F811
+    """A stream's chunks all arrive at once (a burst after an uplink hiccup): no chunk comes for more than STALL_MS
+    while 6 s of audio still plays: never a gap. Once the buffer has run dry for STALL_MS (no end), it is."""
+    air = Air()
+    pg = police_console(browser, site, air)
+    s0 = time.time()
+    sid = f"p25:westchester:2222:{int(s0 * 1000)}"
+    pd_stream(site, sid, s0, 6.0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    never(pg, "() => LivePlayer.debug.gap", seconds=3.5)
+    assert pg.evaluate("() => LivePlayer.debug.playing") == f"live:{sid}"
+    wait(pg, "() => LivePlayer.debug.gap", timeout=10000)
+    assert not pg.errors, pg.errors
+
+
+def closed_pd(site, sid, s0, n=6, end=None):
+    from tests.live_fake_station import chunk
+    base = {"sid": sid, "kind": "p25", "key": "p25:westchester:2222", "source": "PD Main", "system": "westchester",
+            "channel": "PD Main", "talkgroup": 2222, "start": s0, "provisional": False}
+    if end is None:
+        site.relay.ingest({"v": 1, "station": "", "streams": [dict(base, closed=True,
+                                                                   chunks=[chunk(k, s0 + k * 0.25) for k in range(n)])]})
+    else:
+        site.relay.ingest({"v": 1, "station": "", "streams": [dict(base, chunks=[], end=end)]})
+
+
+def test_a_closed_streams_rows_wait_closed_wait_s_not_held_max_s(browser, site):  # noqa: F811
+    """The push says the stream is closed: its rows wait CLOSED_WAIT_S (the hub's 180 s hold and a margin), not
+    HELD_MAX_S; then they are offered as any other. (Shortened here: 1 s and 5 s.)"""
+    air = Air()
+    fetched = []
+    pg = police_console(browser, site, air, "window.SIZEUP_LIVE_HELD_MAX_S = 1; window.SIZEUP_LIVE_CLOSED_WAIT_S = 5;")
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    s0 = time.time()
+    sid = f"c1-t{int(s0)}"
+    closed_pd(site, sid, s0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    clip = f"PD-{int(s0 * 1000)}"                                     # (not its sid: only the end would say)
+    air.heard(clip, "p25:westchester:2222", "police", False, 1.5, "PD Main", talkgroup=2222, start=s0 + 5)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.waits === 1")
+    t = time.time()
+    while time.time() - t < 2.5:                                      # past HELD_MAX_S: still waiting
+        push(pg)
+        assert pg.evaluate("() => LivePlayer.debug.waits") == 1
+        pg.wait_for_timeout(250)
+    deadline = time.time() + 8
+    while pg.evaluate("() => LivePlayer.debug.waits") and time.time() < deadline:
+        push(pg)
+        pg.wait_for_timeout(250)
+    assert pg.evaluate("() => LivePlayer.debug.waits") == 0
+    wait(pg, f"() => LivePlayer.debug.playing === '{clip}'", timeout=8000)
+    assert any(clip in u for u in fetched)
+    assert not pg.errors, pg.errors
+
+
+@pytest.mark.parametrize("by", ["sid", "time"])
+def test_a_closed_stream_heard_whole_that_ends_lost_is_not_played_again(browser, site, by):  # noqa: F811
+    """A P25 emergency call's transmission: closed, played whole; the call's end never came (the hub's hold ran out:
+    lost). Its clip (by its sid, or a one-piece call's bare id by source and start) counts as heard: never played."""
+    air = Air()
+    fetched = []
+    pg = police_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    s0 = time.time()
+    sid = f"c{int(s0)}-t1"
+    clip = sid if by == "sid" else f"c{int(s0)}"                      # (a one-piece call keeps the bare call id)
+    closed_pd(site, sid, s0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    air.heard(clip, "p25:westchester:2222", "police", False, 1.5, "PD Main", talkgroup=2222, start=s0)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.waits === 1")
+    closed_pd(site, sid, s0, end={"outcome": "lost", "clips": []})
+    push(pg)
+    wait(pg, f"() => LivePlayer.seen('{clip}') && LivePlayer.debug.waits === 0", timeout=8000)
+    pg.wait_for_timeout(800)
+    assert not fetched and not pg.evaluate("() => LivePlayer.debug.playing"), fetched
     assert not pg.errors, pg.errors
