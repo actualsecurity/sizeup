@@ -709,7 +709,16 @@ def test_a_gaming_worker_takes_nothing_and_the_clip_goes_straight_to_aws(tmp_pat
         fake.close()
 
 
-def test_a_worker_handing_back_goes_to_aws_at_once(tmp_path, quick):
+def patient_budgets(monkeypatch):
+    """Long waits and leases (not `quick`'s 1 s, nor URGENT's 2.5 s claim wait): on a loaded box the fake worker's thread
+    can claim late, and the clip then fell back as "unclaimed"/"lease" before any worker engine ever saw it."""
+    for cls, (w_, lease, cap) in list(BUDGETS.items()):
+        monkeypatch.setitem(BUDGETS, cls, (max(w_, 30.0), max(lease, 30.0), max(cap, 60.0)))
+    monkeypatch.setattr(sttpool, "PER_AUDIO_S", 0.0)
+
+
+def test_a_worker_handing_back_goes_to_aws_at_once(tmp_path, monkeypatch):
+    patient_budgets(monkeypatch)
     fake = FakeTranscribe(phrases={500: AWS_TEXT})
     hub = HubRun(hub_cfg(tmp_path, **aws_cfg(fake)))
     token = hub.app.hub.workers.add("gpu-1")
@@ -718,12 +727,11 @@ def test_a_worker_handing_back_goes_to_aws_at_once(tmp_path, quick):
         auto(hub, "FG1")
         assert wait(lambda: hub.app.sttpool.ready_forced(URGENT)[0], 5)
         send(hub, pending_event("FG1-5"))
-        assert wait(lambda: row(hub, "FG1-5").get("text") == AWS_TEXT + ".", 20)
-        assert wait(lambda: w.answers, 5)                        # (its release's answer: just after the text)
+        assert wait(lambda: w.answers, 30)                       # claimed, then handed back (its release's answer)
+        assert wait(lambda: row(hub, "FG1-5").get("text") == AWS_TEXT + ".", 30)
         fb = hub.app.sttpool.stats()["fallbacks"]
-        # (handed back in time: "released"; under a loaded test box its 1 s lease may run out first: "lease", the same
-        # way on to AWS)
-        assert (w.answers[0][0], fb["released"]) == (200, 1) or (w.answers[0][0], fb["lease"]) == (409, 1)
+        assert w.answers[0][0] == 200 and fb["released"] == 1    # the hand-back is what sent it to AWS
+        assert fb["unclaimed"] == 0 and fb["lease"] == 0
     finally:
         w.close()
         hub.close()

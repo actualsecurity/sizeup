@@ -435,7 +435,8 @@ def test_a_challenger_for_the_primarys_model_runs_on_its_separate_instance(tmp_p
             wait_for(lambda: len(whub.accepted()) == 2, what="both results")
         assert len(other.jobs()) == 1 and len(whisper.jobs()) == 1         # each on its own server
         assert other.jobs()[0]["fields"]["temperature_inc"] == b"0.0"      # (the challenger: greedy, there)
-        claims = whub.calls("/claim")
+        # (a claim cut off by the worker stopping reaches the fake hub with no body: not one the worker made whole)
+        claims = [r for r in whub.calls("/claim") if r[3]]
         assert claims and all(r[3]["try_loaded"] == [w.cfg.model] for r in claims)
     finally:
         other.stop()
