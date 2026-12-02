@@ -18,7 +18,7 @@ One codebase, one entry point: `python -m sizeup --config <file>` (`sizeup/app.p
 
 | role | where | what it runs |
 |---|---|---|
-| `hub` | AWS ECS Fargate, one arm64 task (0.5 vCPU, 2 GB) | The CAD of record, the web UI, Amazon Transcribe and Polly clients, the map data providers, pushes. No radios. |
+| `hub` | AWS ECS Fargate, one arm64 task (1 vCPU, 3 GB) | The CAD of record, the web UI, Amazon Transcribe and Polly clients, the map data providers, pushes. No radios. |
 | `station` | A PC at a firehouse (Windows + WSL2 + Ubuntu 24.04, systemd) | RTL-SDR receivers, trunk-recorder, decoders, whisper.cpp, the incident-source adapters, a local status page. No CAD. |
 | none (no `[cloud]`) | A dev machine | All-in-one: both halves in one process. JSON files and WAVs under `captures/` instead of the hub's databases. |
 
@@ -514,7 +514,7 @@ In rough order of how much each can move. No figures here beyond the limits the 
 
 | driver | what bounds it |
 |---|---|
-| Fargate | One task (0.5 vCPU, 2 GB arm64) all the time; two for a few minutes per deploy |
+| Fargate | One task (1 vCPU, 3 GB arm64) all the time; two for a few minutes per deploy |
 | Amazon Transcribe | Billed per second of audio sent. Two monthly limits in code (fire and context pools), a meter per channel, 80 % and 100 % pushes, fallback to whisper |
 | S3 audio | Uncompressed WAV. Bounded by retention per channel, talkgroup and tier, and a size cap for context audio |
 | S3 attachments | Camera clips and transmissions attached to an incident, kept a year. The camera DVR itself is not in S3 (next row). |

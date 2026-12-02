@@ -26,7 +26,7 @@ doesn't replace it.
 
 | Part | State |
 |---|---|
-| Hub | AWS ECS Fargate, 0.5 vCPU (PR #298), behind a Cloudflare Tunnel and Access. Sign-in by email one-time PIN; roles admin, dispatcher, viewer. A merge to main deploys it, hot/cold with a standby task and an S3 single-writer lock (PR #254, #292). Litestream replicas in S3, replicating before any migration (PR #507) and checked continuously (PR #506). |
+| Hub | AWS ECS Fargate, 1 vCPU / 3 GB (0.5 vCPU / 2 GB until 2026-12; PR #298), behind a Cloudflare Tunnel and Access. Sign-in by email one-time PIN; roles admin, dispatcher, viewer. A merge to main deploys it, hot/cold with a standby task and an S3 single-writer lock (PR #254, #292). Litestream replicas in S3, replicating before any migration (PR #507) and checked continuously (PR #506). |
 | Station | The PC with the RTL-SDRs, at the South End firehouse (PR #273). Outbound HTTPS only; buffers while the hub is unreachable; follows the hub's build. Installer for Windows (WSL2) and Linux / Raspberry Pi (PR #28). The move to the Windows PC is still an open issue (#32). |
 | Radio | South 2 paging, Fire/EMS 15 (P25), FG1, FG2, HPN Tower / NY Approach / HPN Ground (AM), and a second P25 system (MTA MRRS: police and Metro-North, context only, PR #419). Audio in S3 with retention per channel and talkgroup (PR #422, #454). |
 | Speech-to-text | Amazon Transcribe on the main channels, HPN ATC and PD dispatch, each with its own vocabulary ([stt-vocabulary.md](stt-vocabulary.md)); whisper on the station elsewhere and as the fallback. Clips skipped while busy are caught up later (PR #515). |

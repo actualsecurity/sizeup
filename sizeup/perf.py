@@ -1,6 +1,6 @@
 """Where the hub's CPU goes (#425): per-thread CPU accounting that is always on, and a sampling profiler on demand.
 
-The hub is one process with ~50 named background threads on half a vCPU; requests are fast, so its CPU is the threads',
+The hub is one process with ~50 named background threads on 1 vCPU (0.5 before 2026-12); requests are fast, so its CPU is the threads',
 and nothing said which. Three parts, all standard library:
 
 - **Accounting** (Perf.tick, every TICK_S): each thread's CPU time, read from the kernel (Linux:
@@ -866,7 +866,7 @@ class Perf:
 
     def hour_line(self, h: dict) -> str:
         """The trend line: one line, thread groups and numbers only. Shares are of the task's CPU when that is known
-        (the Fargate task's 0.5 vCPU), else of one core."""
+        (the Fargate task's vCPUs, from ECS or the cgroup), else of one core."""
         v = self._vcpu()
         k = 1.0 / v if v else 1.0
         span = f"{h['s'] / 3600:.0f}h" if h["s"] >= 3000 else f"{h['s'] / 60:.0f}m"

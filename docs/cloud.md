@@ -35,7 +35,7 @@ No `[cloud]` section = today's all-in-one, unchanged.
 | | |
 |---|---|
 | Roles | `[cloud] role`: `station`, `hub`, or no `[cloud]` section (all-in-one) |
-| Hub | one Fargate task (0.5 vCPU, 2 GB, arm64), desired count 1; containers `hub` (the supervisor, Litestream, the app) and `cloudflared`. Reached only through Cloudflare Tunnel, behind Cloudflare Access |
+| Hub | one Fargate task (1 vCPU, 3 GB, arm64), desired count 1; containers `hub` (the supervisor, Litestream, the app) and `cloudflared`. Reached only through Cloudflare Tunnel, behind Cloudflare Access |
 | Station → hub | outbound HTTPS with a bearer token (and an Access service token): events through a durable outbox, state every 5 s, jobs by a 25 s long poll, aircraft / vessels live, logs in batches |
 | Data | `cad.sqlite`, `hub.sqlite`, `audio.sqlite` under `/data`, replicated by Litestream 0.5.18 to S3. Clip and dispatch audio bytes in the audio bucket, incident attachments in their own locked bucket, the camera DVR on EFS, the map caches gzipped in the backups bucket |
 | One writer | the S3 lock `leader.json`: lease 30 s, renewed every 10 s; the holder stops writing 20 s after its last renew, anyone else may take it at 35 s. The app's fence refuses writes without it |
@@ -2445,7 +2445,7 @@ through the proxy (a client polling each chunklist every 6 s and fetching each n
 hls.js): 13 segments, 1.15 MB served, 18.7 KB/s; the hub process used 2.7 s of CPU over the 95 s run
 including its feed refreshes and health sweep, about 3% of one core; memory steady around 300 MB
 RSS. Each stream is at most ~26 KB/s (205 kbit/s) each way, so the 4-stream cap is ~105 KB/s out
-and in, well within a 0.25 vCPU Fargate task (the hub's size then; it is 0.5 vCPU now); the pass-through does no
+and in, well within a 0.25 vCPU Fargate task (the hub's size then; it is 1 vCPU now); the pass-through does no
 decoding. One stream origin
 answered 502 at open during the run: that is the fallback path (snapshots) working.
 
@@ -2598,7 +2598,7 @@ origins (21 KB/s per stream, the first minute's prefetch included), 56 KB/s out 
 camera in our bbox** (15 listed, 11 answering; 4 dead at the source got 503 and held no slot): 3.2 % of a core, 608
 KB/s in during the first minute (the pump's start-up prefetch; ~26 KB/s per stream steady), 308 KB/s out. The earlier
 #101 figure, a whole hub process with its feeds, sweep and HTTP serving, was ~1.4 % of a core per stream; on the hub's
-0.25 vCPU Fargate task of that time (0.5 vCPU now) that makes 16 streams ~90 % of the task, which is too much, so the
+0.25 vCPU Fargate task of that time (1 vCPU now) that makes 16 streams ~90 % of the task, which is too much, so the
 cap is **8** (~45 % of the task at worst; the area's 3 streams are ~17 %, about 80 KB/s in and 80 KB/s out per page
 watching). Several pages watching the same cameras (the console and the wall board) share the streams: one origin
 session each, the output scales with the pages (~26 KB/s per stream per page).
@@ -4361,10 +4361,10 @@ became a "voice" page: a Radio row, an AWS transcription.
   after each (429), at most 4000 stacks of 48 frames. Over 60 s the answer is 202 at once and
   `GET /api/cad/perf/profile` has the result (`?format=folded`: the stacks as text). **It is not free**: every sample
   reads every thread's clock twice, about 3.7% of one core at 50 Hz on a laptop, so expect around a tenth of the task's
-  0.5 vCPU while it runs at the default 25 Hz (twice that at 50). Its real cost is in each answer (`overhead`) and in
+  1 vCPU while it runs at the default 25 Hz (twice that at 50). Its real cost is in each answer (`overhead`) and in
   the log (`perf profile: ... overhead=1.9% of 1 core`).
 - **A line an hour** in the log (CloudWatch), and one 5 minutes after the start to compare with:
-  `perf 1h: cpu=41.2% of 0.5 vCPU top[broadcast=12.3 http-stream=8.1 ...] gc=0.8% rss_mb=412 threads=53 fds=88 up_h=5.0`
+  `perf 1h: cpu=41.2% of 1 vCPU top[broadcast=12.3 http-stream=8.1 ...] gc=0.8% rss_mb=412 threads=53 fds=88 up_h=5.0`
   The top 8 thread groups, as shares of the task's CPU (ECS says how much that is; else of one core).
 - **Audio lag** (#986), a line after it whenever a clip came in the hour:
   `lag 1h: county[n=120 dur=4.1/9.0 air_hub=8.2/13.6 end_hub=0.6/1.2 audio=8.2/13.6 play=13.3/30.6 played=40] paging[...] ...`
@@ -5002,7 +5002,7 @@ checkpoints from running under Litestream could be dropped after a `litestream s
 **What it costs.** Litestream snapshotted the promoted files at every takeover before too, only after `run`, beside
 the app's start; now that snapshot comes before `init`. Measured with a local file replica (an M-series Mac, NVMe),
 cad 900 MB + audio 275 MB + hub: **~9 s** until Litestream has all three synced locally, ~9.5 s with the upload.
-The snapshot is the whole file (2.2 GB of LTX for two of them: barely compressed). On Fargate (0.5 vCPU, its
+The snapshot is the whole file (2.2 GB of LTX for two of them: barely compressed). On Fargate (1 vCPU now, its
 ephemeral disk, S3 at tens of MB/s) expect **~15–30 s** before `init` (an estimate: not measured there), within the
 old connector's overlap (it stays until the new leader serves, at most until 3 s before ECS's SIGKILL at 120 s;
 the drain takes ~20 s and a takeover ~50 s).
@@ -5184,7 +5184,7 @@ may read the record: `python3 tools/deploy_check.py replicas --build <sha>`. A m
   * `sizeup-hub-task-churn`: more than 3 task starts in 10 min.
 
   The same script lets the deploy role GetObject the record (that one key).
-* **Budget on the leader** (0.5 vCPU, 2 GB, 20 GB ephemeral disk):
+* **Budget on the leader** (1 vCPU, 3 GB, 20 GB ephemeral disk):
   * **Disk:** a second copy of each file in `/data/.replica-check`, as big as the files.
   * **Memory:** three `litestream restore -f` processes, tens of MB each.
   * **CPU:** following costs almost nothing after the first restore. Each `quick_check` reads the whole file at nice
@@ -5243,7 +5243,7 @@ curl). `/healthz` answers 200 with `{ok, version, build, role, station, public_u
 doesn't depend on the station). Build with `--build-arg SIZEUP_BUILD=$(git rev-parse HEAD)`: the full sha (the deploy
 workflow passes it); stations follow it.
 
-One task (0.5 vCPU, 2 GB, arm64, Fargate's default 20 GB ephemeral disk: `deploy/aws/taskdef.json`), desired count 1:
+One task (1 vCPU, 3 GB, arm64, Fargate's default 20 GB ephemeral disk: `deploy/aws/taskdef.json`), desired count 1:
 
 * **hub** container (this image); its task role may call `polly:SynthesizeSpeech` (`11-polly.sh`). Entrypoint `deploy/hub/entrypoint.sh`:
   * `LITESTREAM_BUCKET` set: `python -m sizeup.handoff`, the supervisor ([Deploys](#deploys-the-hotcold-handoff)):
