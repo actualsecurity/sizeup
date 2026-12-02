@@ -684,6 +684,7 @@ class Perf:
         self._next_ok = 0.0
         self.last_profile: dict | None = None
         self.lag = ClipLag(clock)                  # (#986) the clips' lag from their air start, by source kind
+        self.live_src = None                       # (#1027) the live-audio relay (cloud/liveaudio.py Relay): live_line(), live_snapshot()
 
     # -- registered sizes: how many things a cache holds (cheap, a len()) ---------------------------------------------
 
@@ -836,7 +837,17 @@ class Perf:
             lag = self.lag.line(min(LAG_WINDOW_S, max(60.0, hour["s"])))
             if lag:
                 self.log(lag)
+            live = self._live_line(max(60.0, hour["s"]))
+            if live:
+                self.log(live)
         return rec
+
+    def _live_line(self, window_s: float) -> str | None:
+        """(#1027) the live-audio relay's "live 1h:" line, when it did or was asked anything."""
+        try:
+            return self.live_src.live_line(window_s) if self.live_src is not None else None
+        except Exception:  # noqa: BLE001 - never in the way
+            return None
 
     def _window(self, n: int | None) -> tuple[float, dict[str, float], float, float]:
         """(seconds, {group: CPU s}, process CPU s, collector s) over the last n ticks (None: since the start)."""
@@ -917,7 +928,13 @@ class Perf:
                             "fds": open_fds(self.proc), "blocks": sys.getallocatedblocks(),
                             "gc": {"collections": list(self.gc_n), "s": round(self.gc_s, 3), "max_ms": round(self.gc_max * 1000, 1)}},
                 "gauges": (last or {}).get("gauges") or self._gauges(), "routes": routes, "hours": list(self.hours),
-                "lag": self.lag.stats(), "profile": prof}
+                "lag": self.lag.stats(), "live": self._live_snapshot(), "profile": prof}
+
+    def _live_snapshot(self) -> dict | None:
+        try:
+            return self.live_src.live_snapshot() if self.live_src is not None else None
+        except Exception:  # noqa: BLE001 - never in the way
+            return None
 
     # -- the profiler --------------------------------------------------------------------------------------------------
 
