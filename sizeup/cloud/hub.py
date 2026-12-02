@@ -1391,6 +1391,7 @@ class HubApp(App):
             # transmissions are the renamed channel's here (airband, the pre-alerts, AWS); the id stays the station's
             d = {**d, "source": RENAMED[d["source"]]}
         if kind in ("page", "traffic"):
+            self.traffic_at = time.monotonic()       # the memory watchdog's quiet moment (sizeup/cloud/memwatch.py)
             (self._apply_page if kind == "page" else self._apply_traffic)(d, audio)
             arrival = getattr(self, "stt_arrival", None)
             if arrival is not None:                  # (#677: its STT input's arrival is measured from now)
@@ -4502,6 +4503,21 @@ class HubApp(App):
                                 "key IN (?, ?) AND at >= ? AND at < ? ORDER BY at LIMIT 500",
                                 (f"squelch/{subject}", f"channel/{subject}", t0, t1))
 
+    def _memwatch(self):
+        """The memory watchdog (sizeup/cloud/memwatch.py): notices on the status topic, a planned handover when high."""
+        from sizeup.cloud.memwatch import MemWatch
+        n = getattr(self.health, "notifier", None)
+
+        def notify(title: str, body: str, priority: int) -> None:
+            if n is not None:
+                n.send(title, body, priority)
+
+        def since_traffic() -> float | None:
+            t = getattr(self, "traffic_at", None)
+            return None if t is None else time.monotonic() - t
+        self.memwatch = MemWatch(notify, since_traffic, self.hub.log)
+        return self.memwatch
+
     def apply_station_renames(self) -> int:
         """The shared token's renames (hub.sqlite meta "station_renames", StationRegistry.moves) applied to the station's
         signal metrics: each former id's rows from before its rename moved to the id it is now (a later row under it is
@@ -4587,6 +4603,7 @@ class HubApp(App):
         threading.Thread(target=self.health.run, args=(self._stopping,), name="station-health", daemon=True).start()
         threading.Thread(target=self.swaps.run, args=(self._stopping,), name="dongle-swap", daemon=True).start()
         threading.Thread(target=self.error_watch.run, args=(self._stopping,), name="hub-errors", daemon=True).start()
+        threading.Thread(target=self._memwatch().run, args=(self._stopping,), name="memwatch", daemon=True).start()
         threading.Thread(target=self._aws_watch, name="aws-sweep", daemon=True).start()
         self.sttpool.start()                      # the GPU workers' queue (#639): empty, nothing written
         infer_mod.install(self.infer_lane.start())  # the LLM lane: sizeup.cloud.infer.submit() asks it from now on
