@@ -35,20 +35,33 @@ def _where(filename: str) -> str:
 
 
 def cgroup_memory(root: str = "/sys/fs/cgroup") -> dict | None:
-    """{"used": bytes, "limit": bytes or None, "pct": float or None} from cgroup v2 (memory.current, memory.max) or v1
-    (memory/memory.usage_in_bytes, memory.limit_in_bytes); None without a cgroup (a Mac, a test)."""
+    """{"used": bytes (raw), "working": bytes, "limit": bytes or None, "pct": float or None} from cgroup v2
+    (memory.current, memory.max, memory.stat inactive_file) or v1 (memory/memory.usage_in_bytes, limit_in_bytes,
+    memory.stat total_inactive_file); None without a cgroup (a Mac, a test).
+
+    pct is of the WORKING SET (used less inactive file cache), as ECS's MemoryUtilization and the kubelet count it:
+    the raw figure includes page cache the kernel grows toward the limit before it reclaims any (a restore writing a
+    whole file pushes it up), so a raw percentage would read "high" on a healthy task."""
     def read(p: str) -> str | None:
         try:
             return Path(root, p).read_text().strip()
         except OSError:
             return None
-    used, limit = read("memory.current"), read("memory.max")
+    used, limit, stat, key = read("memory.current"), read("memory.max"), read("memory.stat"), "inactive_file"
     if used is None:
         used, limit = read("memory/memory.usage_in_bytes"), read("memory/memory.limit_in_bytes")
+        stat, key = read("memory/memory.stat"), "total_inactive_file"
     if used is None or not used.isdigit():
         return None
+    inactive = 0
+    for line in (stat or "").splitlines():
+        k, _, v = line.partition(" ")
+        if k == key and v.strip().isdigit():
+            inactive = int(v)
+            break
+    working = max(0, int(used) - inactive)
     lim = int(limit) if limit and limit.isdigit() and int(limit) < 1 << 60 else None
-    return {"used": int(used), "limit": lim, "pct": round(100.0 * int(used) / lim, 1) if lim else None}
+    return {"used": int(used), "working": working, "limit": lim, "pct": round(100.0 * working / lim, 1) if lim else None}
 
 
 class MemDiag:

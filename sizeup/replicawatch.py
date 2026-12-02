@@ -8,8 +8,14 @@ crash-looped for ~35 min until someone opened a browser). Run by the supervisor 
                  paused), checked. A copy or check in flight is stopped the moment the role changes (a takeover).
     the leader   (role active) its own low-rate followers (`litestream restore -f -follow-interval
                  SIZEUP_REPLICA_FOLLOW_S` (60 s), at nice 19) of all three into /data/.replica-check: the first restore
-                 once, then only the new changes. LEADER_FIRST_S (2 min) after it serves, then every
-                 SIZEUP_REPLICA_LEADER_CHECK_MIN (15), half a follow interval off its polls: each follower stopped,
+                 once, then only the new changes. SIZEUP_REPLICA_LEADER_FIRST_MIN (3) after it serves, then every
+                 SIZEUP_REPLICA_LEADER_CHECK_MIN (360: 6 h, + up to 10 % at random), half a follow interval off its
+                 polls, and never while the hub is busy (Pressure: the container's working set of memory.max over
+                 SIZEUP_REPLICA_MAX_MEM_PCT (85), memory.pressure some avg10 over SIZEUP_REPLICA_MAX_PSI (10) or its
+                 CPU over SIZEUP_REPLICA_MAX_CPU_PCT (60); the first round after it serves and a round's retries
+                 only over HARD_MEM_PCT (92) memory: the deploy waits for those): deferred, said once,
+                 looked at again every DEFER_S; no verdict for SKIP_ALERT_S (24 h): "not verifiable"; 2026-12-02: a
+                 round every 15 min starved the serving app's page cache and disk): each follower stopped,
                  its file checked, the follower started again (it resumes from its -txid). This is what a takeover
                  depends on: a follower's catch-up.
                  A follower that exits with an error (an LTX checksum mismatch, ...) is "replica restore failed
@@ -25,8 +31,10 @@ crash-looped for ~35 min until someone opened a browser). Run by the supervisor 
                  own) failing: "Replica follower failing". Each follower is stopped half a poll past its own last
                  poll; the first round after a deploy only looks again at a copy stopped mid-apply (no full restore
                  in the deploy's minutes). A takeover never uses the leader's copies.
-    the check    read-only (not immutable) in a child process at nice 19, killed when the role changes or the task
-                 stops: quick_check, integrity_check once each SIZEUP_REPLICA_FULL_H (24) hours per file.
+    the check    read-only (not immutable) on a copy, never the live file, in a child process at nice 19 and in the
+                 idle IO class, its copy's pages dropped from the page cache as it reads; killed when the role changes,
+                 a drain starts (halt()) or the task stops: quick_check, integrity_check once each SIZEUP_REPLICA_FULL_H
+                 (24) hours per file.
 
 The results go to s3://<bucket>/<prefix>/replica-watch.json (conditional writes, like the lock): each file's last check,
 the files failing, the last task events, push times, and the leader serving now (its task, build, since when; the
@@ -78,6 +86,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import shutil
 import signal
 import subprocess
@@ -97,9 +106,23 @@ STATE_FILE = "replica-watch.json"        # in the run dir: what the app's Settin
 
 INTERVAL_S = 600.0          # the standby: a check of each followed file this often
 STANDBY_FIRST_S = 180.0     # ... the first this long after its followers restored (never in the deploy's busy minute)
-LEADER_INTERVAL_S = 900.0   # the leader: its followers' files checked this often
-LEADER_FIRST_S = 120.0      # ... the first this long after it serves (a bad start shows in minutes)
+# The leader's checks read every page of each copy (~75 s of full-file reads a round): every 15 min they starved the
+# serving app's page cache and disk on a 2 GB / 0.5 vCPU task (2026-12-02: clients fell to polling, CAD writes "locked").
+LEADER_INTERVAL_S = 6 * 3600.0   # the leader: its followers' files checked this often (+ up to JITTER of it)
+LEADER_FIRST_S = 180.0      # ... the first this long after it serves (never the start's busy minutes; the deploy waits 10)
 LEADER_RETRY_S = 60.0       # ... a follower not restored yet: looked at again this soon
+JITTER = 0.1                # a round's interval stretched by up to this fraction at random
+DEFER_S = 300.0             # a round due while the hub is busy: looked at again this soon (+ jitter)
+DEFER_NOTE_S = 3600.0       # ... and while it stays busy, "deferred" written to the record this often (one S3 PUT)
+MAX_MEM_PCT = 85.0          # busy: the container's working set (cgroup, of memory.max: as #1010's memwatch)
+                            # over this (prod runs 67-79 % with the known leak: the memory-high alarm's level) ...
+HARD_MEM_PCT = 92.0         # ... the first round after it serves and a retry of a round under way: only this (#1010's
+                            # watchdog level): the deploy waits for that verdict, and our own restores load the CPU
+MAX_PSI = 10.0              # ... or real memory pressure: cgroup v2 memory.pressure "some avg10" over this (%) ...
+MAX_CPU_PCT = 60.0          # ... or the container's CPU over this share of its vCPUs, over the last CPU_WINDOW_S
+CPU_WINDOW_S = 60.0
+CHECK_CACHE_KIB = 2048      # the check's own SQLite page cache (no mmap): it never grows to compete with the app
+DROP_EVERY_S = 2.0          # the check drops the copy's pages from the OS page cache this often (posix_fadvise)
 RESTORE_S = 600.0           # ... and not restored after this long: not verifiable
 FOLLOW_S = 60.0             # the leader's followers poll S3 this often
 FULL_S = 86400.0            # integrity_check once a day per file, else quick_check
@@ -108,7 +131,8 @@ REFRESH_S = 60.0            # the leader mirrors the S3 object to the app this o
 CHECK_TIMEOUT_S = 420.0     # one check (a child process): the hard backstop behind the check's own time box
 QUICK_BUDGET_S = 90.0       # a quick_check's own time box (progress handler): over it, "skipped: too slow", follower resumed
 FULL_RETRY_S = 3600.0        # a skipped integrity_check is tried again this long after (quick_checks in between)
-SKIP_ALERT_S = 6 * 3600.0   # a file whose checks keep being skipped this long (no verdict since): pushed as "not verifiable"
+SKIP_ALERT_S = 24 * 3600.0  # a file with no verdict (ok or bad) this long, its checks skipped (too slow) or deferred
+                            # (the hub busy) since: pushed as "not verifiable"
 FULL_BUDGET_S = 300.0       # ... an integrity_check's (once a day)
 CONFIRM_TIMEOUT_S = 900.0   # a fresh restore that confirms a failing copy (a child process)
 SNAPSHOT_TRIES = 5          # copies of a followed file before giving up for this round (it kept moving)
@@ -150,12 +174,21 @@ def integrity(path: str | Path, full: bool = False, budget: float | None = None)
     try:
         uri = Path(path).resolve().as_uri() + "?mode=ro"
         con = sqlite3.connect(uri, uri=True, timeout=5.0)
+        # small and unmapped: the check's memory never competes with the app's (the copy's pages are dropped below)
+        con.execute(f"PRAGMA cache_size = -{CHECK_CACHE_KIB}")
+        con.execute("PRAGMA mmap_size = 0")
         end = time.monotonic() + budget
-        con.set_progress_handler(lambda: 1 if time.monotonic() > end else 0, 10000)   # nonzero: interrupts the query
+        drop = _CacheDrop(path)
+
+        def progress() -> int:
+            drop.maybe()
+            return 1 if time.monotonic() > end else 0          # nonzero: interrupts the query
+        con.set_progress_handler(progress, 10000)
         try:
             rows = con.execute(f"PRAGMA {'integrity_check' if full else 'quick_check'}(20)").fetchall()
         finally:
             con.close()
+            drop.now()
     except sqlite3.OperationalError as e:
         if "interrupted" in str(e).lower():
             return {"ok": None, "skipped": True, "result": f"skipped: too slow (over {budget:g} s)"}
@@ -171,12 +204,237 @@ def integrity(path: str | Path, full: bool = False, budget: float | None = None)
     return {"ok": text == "ok", "result": text[:400]}
 
 
+class _CacheDrop:
+    """The checked copy's pages out of the OS page cache (posix_fadvise DONTNEED; Linux), now and then while the check
+    reads it and once after: a full read of a copy otherwise pushes the serving app's own pages out of a squeezed cache.
+    Clean pages only (the copy is opened read-only): nothing is lost. Best effort: a Mac has no posix_fadvise."""
+
+    def __init__(self, path: str | Path, every: float = DROP_EVERY_S):
+        self.paths = [Path(path), Path(f"{path}-wal")]
+        self.every, self.at = every, time.monotonic()
+
+    def maybe(self) -> None:
+        if time.monotonic() - self.at >= self.every:
+            self.now()
+
+    def now(self) -> None:
+        self.at = time.monotonic()
+        if not hasattr(os, "posix_fadvise"):
+            return
+        for p in self.paths:
+            try:
+                fd = os.open(p, os.O_RDONLY)
+            except OSError:
+                continue
+            try:
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+
+
 def _nice() -> list[str]:
     n = shutil.which("nice")
     return [n, "-n", "19"] if n else []
 
 
+def _ionice() -> list[str]:
+    """The idle IO class (`ionice -c3`: disk time only when nobody else wants it; util-linux, in the image) for the
+    check and the followers; [] without it (the check child also sets it itself: idle_io())."""
+    n = shutil.which("ionice")
+    return [n, "-c", "3"] if n else []
+
+
+def _background() -> list[str]:
+    """What every child of ours that reads or writes a whole file runs under: nice 19 and the idle IO class."""
+    return [*_nice(), *_ionice()]
+
+
+# ioprio_set(2): no os.* for it. The syscall's number by machine (the hub is ARM64 Fargate).
+_IOPRIO_SET = {"x86_64": 251, "amd64": 251, "aarch64": 30, "arm64": 30, "i386": 289, "i686": 289, "armv7l": 314}
+IOPRIO_CLASS_IDLE, IOPRIO_WHO_PROCESS, IOPRIO_CLASS_SHIFT = 3, 1, 13
+
+
+def idle_io() -> bool:
+    """This process in the idle IO class (Linux, best effort, as `ionice -c3` would): True if the kernel took it."""
+    if not sys.platform.startswith("linux"):
+        return False
+    nr = _IOPRIO_SET.get(os.uname().machine)
+    if nr is None:
+        return False
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.syscall(nr, IOPRIO_WHO_PROCESS, 0, IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT) == 0
+    except (OSError, AttributeError):
+        return False
+
+
+def _lowest_cpu() -> None:
+    """nice 19 for this process (best effort: `nice` missing from the image)."""
+    try:
+        os.setpriority(os.PRIO_PROCESS, 0, 19)
+    except (OSError, AttributeError):
+        pass
+
+
+# -- the hub's own load: no check while it is busy ------------------------------------------------------------------
+
+def container_memory(root: str = "/sys/fs/cgroup") -> dict | None:
+    """The container's memory as #1010's memwatch and the memory-high alarm count it: its working set (memory.current
+    less inactive file cache) of memory.max (sizeup/memdiag.py cgroup_memory()), so 85 % here and there mean the same
+    and our own restores' page cache never reads as "busy". {"used", "working", "limit", "pct"}; None without a cgroup
+    limit (a Mac, a test). Real pressure: memory_psi()."""
+    from sizeup.memdiag import cgroup_memory
+    m = cgroup_memory(root)
+    return m if m and m.get("limit") and m.get("pct") is not None else None
+
+
+def memory_psi(root: str = "/sys/fs/cgroup") -> float | None:
+    """cgroup v2 memory.pressure "some avg10": the share (%) of the last 10 s some task waited on memory (reclaim,
+    refaults: the page cache squeezed). None without the file (cgroup v1, no PSI, a Mac): that gate is skipped."""
+    try:
+        for line in Path(root, "memory.pressure").read_text().splitlines():
+            if line.startswith("some "):
+                for part in line.split()[1:]:
+                    k, _, v = part.partition("=")
+                    if k == "avg10":
+                        return float(v)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def cgroup_cpu_s(root: str = "/sys/fs/cgroup") -> float | None:
+    """CPU seconds the container has used (cgroup v2 cpu.stat usage_usec, v1 cpuacct.usage); None without a cgroup."""
+    try:
+        for line in Path(root, "cpu.stat").read_text().splitlines():
+            if line.startswith("usage_usec "):
+                return int(line.split()[1]) / 1e6
+    except (OSError, ValueError, IndexError):
+        pass
+    for name in ("cpuacct/cpuacct.usage", "cpu,cpuacct/cpuacct.usage"):
+        try:
+            return int(Path(root, name).read_text().strip()) / 1e9
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+class Pressure:
+    """Is the hub busy? Its container's memory (container_memory()), memory pressure (memory_psi()) or CPU (cgroup_cpu_s()
+    over the last window, of the task's vCPUs: sizeup/perf.py task_vcpu()) over a threshold. sample() each poll; busy(): "" or why. The default
+    (no thresholds) is never busy: the supervisor's (from_env) reads the cgroup."""
+
+    def __init__(self, max_mem_pct: float | None = None, max_cpu_pct: float | None = None,
+                 memory: Callable[[], dict | None] = container_memory, cpu_s: Callable[[], float | None] = cgroup_cpu_s,
+                 vcpu: Callable[[], float | None] | float | None = None, mono: Callable[[], float] = time.monotonic,
+                 window_s: float = CPU_WINDOW_S, max_psi: float | None = None,
+                 psi: Callable[[], float | None] = memory_psi):
+        self.max_mem, self.max_cpu, self.max_psi, self.psi = max_mem_pct, max_cpu_pct, max_psi, psi
+        self.memory, self.cpu_s, self.mono, self.window_s = memory, cpu_s, mono, window_s
+        self._vcpu = vcpu
+        self.samples: list[tuple[float, float]] = []
+
+    def vcpu(self) -> float | None:
+        if callable(self._vcpu):
+            try:
+                self._vcpu = self._vcpu()                 # asked once (perf.task_vcpu may ask ECS)
+            except Exception:  # noqa: BLE001
+                self._vcpu = None
+        return self._vcpu or None
+
+    def sample(self) -> None:
+        if self.max_cpu is None:
+            return
+        u = self.cpu_s()
+        if u is None:
+            return
+        now = self.mono()
+        self.samples = [s for s in self.samples if now - s[0] <= self.window_s] + [(now, u)]
+
+    def mem_pct(self) -> float | None:
+        if self.max_mem is None:
+            return None
+        try:
+            m = self.memory()
+        except Exception:  # noqa: BLE001
+            return None
+        return float(m["pct"]) if m and m.get("pct") is not None else None
+
+    def cpu_pct(self) -> float | None:
+        """Over the samples of the last window (at least half of it covered); None: not known yet."""
+        if self.max_cpu is None or len(self.samples) < 2:
+            return None
+        (t0, u0), (t1, u1) = self.samples[0], self.samples[-1]
+        v = self.vcpu()
+        if t1 - t0 < self.window_s / 2 or not v:
+            return None
+        return round(100.0 * max(0.0, u1 - u0) / (t1 - t0) / v, 1)
+
+    def hard(self) -> str:
+        """"" or the memory over HARD_MEM_PCT: all that holds back the first round and a round's retries."""
+        if self.max_mem is None:
+            return ""
+        m = self.mem_pct()
+        return f"memory {m:.0f}% (over {HARD_MEM_PCT:g}%)" if m is not None and m >= HARD_MEM_PCT else ""
+
+    def busy(self, cpu: bool = True, psi: bool = True) -> str:
+        """"" or why the hub is busy now (cpu / psi False: those not asked, e.g. right after our own check, whose
+        CPU and page-cache churn they would count)."""
+        m = self.mem_pct()
+        if m is not None and m >= float(self.max_mem):
+            return f"memory {m:.0f}% (over {self.max_mem:g}%)"
+        if psi and self.max_psi is not None:
+            try:
+                ps = self.psi()
+            except Exception:  # noqa: BLE001
+                ps = None
+            if ps is not None and ps > float(self.max_psi):
+                return f"memory pressure {ps:g}% (some avg10, over {self.max_psi:g}%)"
+        c = self.cpu_pct() if cpu else None
+        if c is not None and c >= float(self.max_cpu):
+            return f"CPU {c:.0f}% of {self.vcpu():g} vCPU (over {self.max_cpu:g}%)"
+        return ""
+
+
 CANCELLED = {"ok": None, "result": "cancelled", "cancelled": True}
+
+# Our children that read or write whole files (a check, a confirming restore): halt() kills them at once (a drain).
+_CHILDREN: set = set()
+_CHILDREN_LOCK = threading.Lock()
+
+
+def _track(p) -> None:
+    with _CHILDREN_LOCK:
+        _CHILDREN.add(p)
+
+
+def _untrack(p) -> None:
+    with _CHILDREN_LOCK:
+        _CHILDREN.discard(p)
+
+
+def _kill_now(p) -> None:
+    """SIGKILL to a child's process group, no wait (its owner reaps it): a drain never waits for our IO."""
+    try:
+        if p.poll() is not None:
+            return
+        if _group(p) is not None:
+            os.killpg(_group(p), signal.SIGKILL)
+        else:
+            p.kill()
+    except Exception:  # noqa: BLE001 - a drain is never held up by one of ours
+        try:
+            p.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _check_argv(path: Path, full: bool) -> list[str]:
+    """The check child: nice 19, the idle IO class (it sets both itself too: main())."""
+    return [*_background(), sys.executable, "-m", "sizeup.replicawatch", "check", *(["--full"] if full else []), str(path)]
 
 
 class Cancelled(Exception):
@@ -187,21 +445,27 @@ def run_check(path: Path, full: bool, cancel: Callable[[], bool] = lambda: False
               timeout: float = CHECK_TIMEOUT_S) -> dict:
     """integrity() in a child process at nice 19 (the hub's half vCPU stays the app's; a corrupt file can't take the
     supervisor down), killed the moment cancel() says so (CANCELLED) or after timeout."""
-    argv = [*_nice(), sys.executable, "-m", "sizeup.replicawatch", "check", *(["--full"] if full else []), str(path)]
     try:
-        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        p = subprocess.Popen(_check_argv(path, full), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             start_new_session=True)
     except OSError as e:
         return {"ok": None, "result": f"{type(e).__name__}: {e}"}
-    end = time.monotonic() + timeout
-    while p.poll() is None:
-        if cancel() or time.monotonic() > end:
-            _kill(p)
-            return dict(CANCELLED) if cancel() else {"ok": None, "result": f"the check took over {timeout:.0f} s"}
-        try:
-            p.wait(0.25)
-        except subprocess.TimeoutExpired:
-            pass
-    out, err = p.communicate()
+    _track(p)
+    try:
+        end = time.monotonic() + timeout
+        while p.poll() is None:
+            if cancel() or time.monotonic() > end:
+                _kill(p)
+                return dict(CANCELLED) if cancel() else {"ok": None, "result": f"the check took over {timeout:.0f} s"}
+            try:
+                p.wait(0.25)
+            except subprocess.TimeoutExpired:
+                pass
+        out, err = p.communicate()
+    finally:
+        _untrack(p)
+    if p.returncode is not None and p.returncode < 0 and cancel():
+        return dict(CANCELLED)                           # killed under us (halt(): a drain): nothing to say
     try:
         d = json.loads(out.strip().splitlines()[-1])
         if isinstance(d, dict) and "ok" in d:
@@ -458,7 +722,8 @@ class ReplicaWatch:
                  check: Callable[..., dict] = run_check, follower: Callable | None = None,
                  restorer: Callable | None = None,
                  wall: Callable[[], float] = time.time, mono: Callable[[], float] = time.monotonic,
-                 log: Callable[[str], None] = log, poll_s: float = 1.0):
+                 log: Callable[[str], None] = log, poll_s: float = 1.0, pressure: Pressure | None = None,
+                 jitter: float = JITTER, rng: Callable[[], float] | None = None, defer_s: float = DEFER_S):
         self.store, self.pusher, self.holder, self.build = store, pusher, holder, build
         self.run_dir, self.work = run_dir, work_dir
         self.ls_config = ls_config
@@ -478,6 +743,18 @@ class ReplicaWatch:
         self.serving_at: float | None = None              # monotonic: this task serves since
         self.to_start: list[str] = []                     # the leader's followers not started yet (one at a time)
         self.start_at = 0.0                               # ... from then (monotonic)
+        self.pressure = pressure or Pressure()            # (the default: never busy; from_env's reads the cgroup)
+        self.jitter, self.defer_s = jitter, defer_s
+        self.rng = rng or random.random
+        self.halted = threading.Event()                   # halt(): a drain; our children killed, nothing started
+        self.round_done: set[str] = set()                 # files the leader's round due now has a result for
+        self.deferred_since: float | None = None          # wall: the round due has waited for a quiet hub since
+        self.deferred_noted = 0.0                         # ... "deferred" last written to the record (wall)
+        self.cut = False                                  # the last leader_round stopped part way: the hub got busy
+        self.urgent = True                                # the first round since it serves (and its not-restored-yet
+                                                          # retries): only HARD_MEM_PCT holds it back (gate())
+        self.serving_wall: float | None = None            # wall: this task serves since (the no-verdict alarm's base)
+        self.flock = threading.Lock()                     # self.followers: the loop's, and halt()'s (a drain's thread)
 
     # -- the loop ------------------------------------------------------------------------------------------------
 
@@ -502,16 +779,21 @@ class ReplicaWatch:
                             nxt_standby = self.mono() + self.interval_s
                     elif sup.role == "active":
                         if prev != "active":                       # serving: first, or again after a retake
+                            self.halted.clear()
                             self.serving()
                             self.serving_at = now
+                            self.serving_wall = self.wall()
+                            self.round_done.clear()
+                            self.deferred_since = None
+                            self.urgent = True
                             if self.leader_interval_s > 0:
                                 self.start_followers(sup, at=now + self.leader_first_s)
-                            nxt_leader = now + self.leader_first_s
+                            nxt_leader = now + self.leader_first_s + self._jitter(60.0)
                         if self.leader_interval_s > 0:
+                            self.pressure.sample()
                             self.tend_followers(sup)
                             if nxt_leader is not None and now >= nxt_leader:
-                                pending = self.leader_round(sup)
-                                nxt_leader = self.mono() + (LEADER_RETRY_S if pending else self.leader_interval_s)
+                                nxt_leader = self.mono() + self.leader_due(sup)
                         if now >= nxt_refresh:
                             self.refresh()
                             nxt_refresh = self.mono() + REFRESH_S
@@ -523,6 +805,81 @@ class ReplicaWatch:
                 self.stop.wait(self.poll_s)
         finally:
             self.stop_followers()
+
+    def _jitter(self, span: float) -> float:
+        return max(0.0, span) * self.rng()
+
+    def leader_due(self, sup) -> float:
+        """The leader's round is due: leader_round() checks each file unless the hub is busy (gate(): then deferred,
+        said once, noted in the record each DEFER_NOTE_S, looked at again in defer_s). Seconds to the next look.
+        Every look also says a file without a verdict for SKIP_ALERT_S (no_verdict())."""
+        try:
+            pending = self.leader_round(sup)
+            if self.cut:
+                return self.defer_s + self._jitter(self.defer_s * 0.2)
+            if pending:                                   # (urgent as it was: the first round's retries stay so)
+                return LEADER_RETRY_S
+            self.urgent = False                           # the first round since it serves is done
+        finally:
+            self.no_verdict()
+        return self.leader_interval_s + self._jitter(self.leader_interval_s * self.jitter)
+
+    def gate(self, after_check: bool) -> str:
+        """"" or why the next file's check waits, asked only before a check that reads a file (a look that finds
+        a follower not restored yet does no IO: never held back). The first round since it serves (and its retries):
+        only HARD_MEM_PCT (the deploy waits 10 min for it; our own followers' first restores load the CPU and the
+        page cache). Later rounds: memory, memory pressure and CPU; right after a check of ours, memory only (its
+        CPU and page-cache churn would count)."""
+        if self.urgent:
+            return self.pressure.hard()
+        return self.pressure.busy(cpu=False, psi=False) if after_check else self.pressure.busy()
+
+    def no_verdict(self) -> None:
+        """Each file without a verdict (ok or bad) for SKIP_ALERT_S, whatever kept it from one (skipped, deferred, a
+        round that ended without a word): said now ("not verifiable", pushed), once (record(): failing)."""
+        doc = self.store.last or {}
+        verified = doc.get("verified") if isinstance(doc.get("verified"), dict) else {}
+        failing = doc.get("failing") if isinstance(doc.get("failing"), dict) else {}
+        now = self.wall()
+        stale = {}
+        for db in DBS:
+            base = verified.get(db) or self.serving_wall
+            if db in failing or not isinstance(base, (int, float)) or now - float(base) < SKIP_ALERT_S:
+                continue
+            stale[db] = self._result(db, {"ok": None, "skipped": True, "stale_since": float(base),
+                                          "result": f"no verdict for {(now - float(base)) / 3600:.0f} h"},
+                                     False, "leader", None, 0.0, "", quiet=True)
+        if stale:
+            self.record(stale)
+
+    def defer(self, why: str, dbs: list[str]) -> None:
+        """No check now: the hub is busy. Logged once per busy spell; each file's "deferred" (a skip: neutral, then
+        "not verifiable" once it has had no verdict for SKIP_ALERT_S) written now and each DEFER_NOTE_S."""
+        now = self.wall()
+        if self.deferred_since is None:
+            self.deferred_since = now
+            self.deferred_noted = 0.0
+            self.log(f"replica-watch: the leader's check deferred: the hub is busy ({why}); looked at again every "
+                     f"{self.defer_s / 60:g} min")
+        if dbs and now - self.deferred_noted >= DEFER_NOTE_S:
+            self.deferred_noted = now
+            self.record({db: self._result(db, {"ok": None, "skipped": True, "deferred": True,
+                                               "result": f"deferred: the hub is busy ({why})"},
+                                          False, "leader", None, 0.0, "", quiet=True) for db in dbs})
+
+    def halt(self) -> float:
+        """A drain (Supervisor.step_down) starts: every check or restore of ours killed at once (SIGKILL, no wait)
+        and the leader's followers too: their disk is the drain's. Nothing new starts until the task serves again
+        (a retake starts the followers afresh). Seconds it took (never a wait on a child)."""
+        t0 = time.monotonic()
+        self.halted.set()
+        with _CHILDREN_LOCK:
+            kids = list(_CHILDREN)
+        with self.flock:
+            kids += list(self.followers.values())
+        for p in kids:
+            _kill_now(p)
+        return time.monotonic() - t0
 
     def _full(self, db: str) -> bool:
         now = self.wall()
@@ -563,10 +920,11 @@ class ReplicaWatch:
         clean(out)
         errlog = Path(f"{out}.log")
         with open(errlog, "wb") as err:
-            p = subprocess.Popen([*_nice(), "litestream", "restore", "-json", "-if-replica-exists", "-config", self.ls_config,
+            p = subprocess.Popen([*_background(), "litestream", "restore", "-json", "-if-replica-exists", "-config", self.ls_config,
                                   "-o", str(out), str(db_path)], stdout=subprocess.PIPE, stderr=err, text=True,
                                  start_new_session=True)
         end = time.monotonic() + CONFIRM_TIMEOUT_S
+        _track(p)
         try:
             while p.poll() is None:
                 if cancel() or time.monotonic() > end:
@@ -579,9 +937,12 @@ class ReplicaWatch:
                 except subprocess.TimeoutExpired:
                     pass
             stdout = p.stdout.read() if p.stdout else ""
+            if cancel():                                 # killed under us (halt(): a drain)
+                raise Cancelled()
             if p.returncode != 0:
                 raise RuntimeError(f"litestream restore exited {p.returncode}: {_tail(errlog) or stdout.strip()[-300:]}")
         finally:
+            _untrack(p)
             if p.stdout:
                 p.stdout.close()
             errlog.unlink(missing_ok=True)
@@ -681,7 +1042,7 @@ class ReplicaWatch:
 
     def standby_round(self, sup) -> dict:
         """A consistent copy of each followed file, checked. Stopped (nothing recorded) the moment the role changes."""
-        gone = lambda: self.stop.is_set() or sup.role != "standby"   # noqa: E731
+        gone = lambda: self.stop.is_set() or self.halted.is_set() or sup.role != "standby"   # noqa: E731
         out: dict[str, dict] = {}
         for db in DBS:
             if gone():
@@ -724,7 +1085,7 @@ class ReplicaWatch:
         out.parent.mkdir(parents=True, exist_ok=True)
         errlog = open(Path(f"{out}.log"), "ab")
         try:
-            return subprocess.Popen([*_nice(), "litestream", "restore", "-f", "-follow-interval", f"{int(self.follow_s)}s",
+            return subprocess.Popen([*_background(), "litestream", "restore", "-f", "-follow-interval", f"{int(self.follow_s)}s",
                                      "-if-replica-exists", "-config", self.ls_config, "-o", str(out), str(db_path)],
                                     stdout=subprocess.DEVNULL, stderr=errlog, start_new_session=True)
         finally:
@@ -745,17 +1106,27 @@ class ReplicaWatch:
 
     def _restoring(self) -> bool:
         """A follower still doing its first restore."""
-        return any(p.poll() is None and self.applied(db) is None for db, p in self.followers.items())
+        with self.flock:
+            items = list(self.followers.items())
+        return any(p.poll() is None and self.applied(db) is None for db, p in items)
 
     def _start_follower(self, sup, db: str) -> None:
+        if self.halted.is_set():
+            return
         Path(f"{self._out(db)}.log").unlink(missing_ok=True)
-        self.followers[db] = self.follower(db, sup.env.db_path(db), self._out(db))
+        p = self.follower(db, sup.env.db_path(db), self._out(db))
+        with self.flock:
+            self.followers[db] = p
+        if self.halted.is_set():                          # halt() came between: it may not have seen this one
+            _kill_now(p)
         self.fstate.setdefault(db, {"fails": 0, "restart_at": None, "missing": False})["started"] = time.time()
 
     def stop_followers(self) -> None:
-        for p in list(self.followers.values()):
+        with self.flock:
+            ps = list(self.followers.values())
+            self.followers.clear()
+        for p in ps:
             _stop(p)
-        self.followers.clear()
 
     def applied(self, db: str) -> int | None:
         try:
@@ -766,6 +1137,8 @@ class ReplicaWatch:
     def tend_followers(self, sup) -> None:
         """A follower that exited: with no file (-if-replica-exists) the replica has no backup; with an error, the
         restore failed (an LTX checksum mismatch, ...): said at once, started again after a backoff."""
+        if self.halted.is_set():                             # a drain killed them: nothing to say, nothing to start
+            return
         now = self.mono()
         if self.to_start and now >= self.start_at and not self._restoring() and sup.role == "active":
             self._start_follower(sup, self.to_start.pop(0))
@@ -782,7 +1155,8 @@ class ReplicaWatch:
             code = p.poll()
             if code is None:
                 continue
-            self.followers.pop(db, None)
+            with self.flock:
+                self.followers.pop(db, None)
             if code == 0 and not self._out(db).exists():
                 st["missing"] = True                         # no backup: the round says "not verifiable"
                 st["restart_at"] = now + FOLLOWER_BACKOFF[0]
@@ -804,17 +1178,22 @@ class ReplicaWatch:
     def leader_round(self, sup) -> bool:
         """Each follower stopped, its file checked, the follower started again (it resumes from its -txid). True: a
         file not restored yet (look again in a minute)."""
-        gone = lambda: self.stop.is_set() or sup.role != "active"     # noqa: E731
+        gone = lambda: self.stop.is_set() or self.halted.is_set() or sup.role != "active"     # noqa: E731
         out: dict[str, dict] = {}
         pending = False
         since = self.mono() - (self.serving_at or self.mono())
+        self.cut = False
+        checked = False
         for db in DBS:
             if gone():
                 return False
+            if db in self.round_done:                         # (a retry of this round: only what is left)
+                continue
             st = self.fstate.get(db) or {}
             p, path = self.followers.get(db), self._out(db)
             if st.get("missing") and not path.exists():
                 out[db] = self._result(db, {"ok": None, "result": "no backup in S3"}, False, "leader", None, 0.0, "")
+                self.round_done.add(db)
                 continue
             if self.applied(db) is None or not path.exists():
                 if since < RESTORE_S:
@@ -822,7 +1201,19 @@ class ReplicaWatch:
                     continue
                 out[db] = self._result(db, {"ok": None, "result": f"not restored after {RESTORE_S / 60:g} min"}, False,
                                        "leader", None, 0.0, "")
+                self.round_done.add(db)
                 continue
+            why = self.gate(checked)                          # (applied again between files)
+            if why:
+                self.cut = True
+                if out:
+                    self.record(out)
+                self.defer(why, [d for d in DBS if d not in self.round_done])
+                return pending
+            if self.deferred_since is not None:
+                self.log(f"replica-watch: the hub is quiet again: the leader's check runs "
+                         f"({(self.wall() - self.deferred_since) / 60:.0f} min deferred)")
+                self.deferred_since = None
             if p is not None:
                 self._wait_phase(db, gone)                    # half a poll off its own polls
                 if gone():
@@ -830,7 +1221,8 @@ class ReplicaWatch:
             t0, full = self.mono(), self._full(db)
             if p is not None:
                 _stop(p)                                      # (SIGTERM: it stops between two LTX files, or in one)
-                self.followers.pop(db, None)
+                with self.flock:
+                    self.followers.pop(db, None)
             pos, how = self.applied(db), "follower paused"
             err = self.apply_errors(db)
             if not settled(path) and not err and db not in self.checked and since < RESTORE_S:
@@ -862,23 +1254,30 @@ class ReplicaWatch:
                 return False
             out[db] = self._result(db, res, full, "leader", pos, self.mono() - t0, how)
             self.checked.add(db)
+            self.round_done.add(db)
+            checked = True
         if out:
             self.record(out)
+        if not pending:
+            self.round_done.clear()                       # the round is complete: the next one checks every file
         return pending
 
-    def _result(self, db: str, res: dict, full: bool, by: str, pos: int | None, secs: float, how: str) -> dict:
+    def _result(self, db: str, res: dict, full: bool, by: str, pos: int | None, secs: float, how: str,
+                quiet: bool = False) -> dict:
         if full and not res.get("cancelled"):
             # done: a day to the next. Skipped (too slow): quick checks meanwhile, the full one again in FULL_RETRY_S
             self.last_full[db] = self.wall() - ((self.full_s - FULL_RETRY_S) if res.get("skipped") else 0.0)
         r = {"at": self.wall(), "ok": res.get("ok"), "result": str(res.get("result") or "")[:400],
              "mode": "integrity_check" if full else "quick_check", "by": by, "task": leaderlock.short(self.holder),
              "txid": f"{pos:016x}" if isinstance(pos, int) else None, "secs": round(secs, 1)}
-        for k in ("reseeded", "confirmed", "restore_failed", "follow_failed", "skipped"):      # (_decide's: how the verdict was reached)
+        for k in ("reseeded", "confirmed", "restore_failed", "follow_failed", "skipped", "deferred", "stale_since"):      # (_decide's: how the verdict was reached)
             if res.get(k):
                 r[k] = res[k]
         where = f"{db}.sqlite ({by}, {r['mode']}" + (f" at {r['txid']}" if r["txid"] else "") \
             + (f", {how}" if how else "") + f", {secs:.1f} s)"
-        if r["ok"] is True:
+        if quiet:
+            pass
+        elif r["ok"] is True:
             self.log(f"replica-watch: {where}: ok")
         elif r.get("skipped"):
             self.log(f"replica-watch: {where}: {r['result'][:200]}")
@@ -909,9 +1308,10 @@ class ReplicaWatch:
             for x in (corrupt, restore, unverif, follow, drift):
                 x.clear()
             back.clear()
+            verified = d.setdefault("verified", {})          # db -> when it last had a verdict (ok or bad)
             for db, r in results.items():
                 skips = d.setdefault("skips", {})
-                if r.get("skipped"):                         # too slow to check this round: no verdict, no fault ...
+                if r.get("skipped"):                         # too slow, or the hub busy: no verdict, no fault ...
                     since = float((skips.get(db) or {}).get("since") or r["at"])
                     skips[db] = {"since": since, "n": int((skips.get(db) or {}).get("n") or 0) + 1}
                     old = checks.get(db)
@@ -919,12 +1319,18 @@ class ReplicaWatch:
                         old["last_skip"] = r["at"]           # (a standing failure keeps its verdict and wording)
                         continue
                     checks[db] = dict(r, errors=int(errors.get(db) or 0), skipped_since=since)
-                    if r["at"] - since >= SKIP_ALERT_S and db not in failing:   # ... until it has gone on SKIP_ALERT_S
-                        unverif[db] = dict(r, result=f"checks skipped (too slow) since {_hhmm(since)}")
+                    last = float(verified.get(db) or r.get("stale_since") or since)
+                    if r["at"] - last >= SKIP_ALERT_S and db not in failing:   # ... until no verdict for SKIP_ALERT_S
+                        what = ("skipped, deferred or not finished" if r.get("stale_since")
+                                else "deferred (the hub busy)" if r.get("deferred") else "skipped (too slow)")
+                        unverif[db] = dict(r, result=f"no verdict since {_hhmm(last)}: checks {what} since {_hhmm(since)}"
+                                                     + (f" · {r['result'][:120]}" if r.get("deferred") else ""))
                         failing[db] = r["at"]
                         checks[db]["result"] = unverif[db]["result"]
                     continue
                 skips.pop(db, None)
+                if r["ok"] is not None:
+                    verified[db] = r["at"]
                 if r["ok"] is None:
                     errors[db] = int(errors.get(db) or 0) + 1
                     checks[db] = dict(r, errors=errors[db])
@@ -1168,14 +1574,28 @@ def from_env(holder: str, run_dir: Path, state_dir: Path, ls_config: str, config
     store = WatchStore(obj)
     server, topic, forbid = status_topic(config, env, log)
     pusher = Pusher(store, server, topic, forbid, every_s=_minutes(env, "SIZEUP_REPLICA_PUSH_MIN", PUSH_EVERY_S), log=log)
+    def pct(name: str, default: float) -> float | None:
+        try:
+            v = float(env.get(name, "") or default)
+        except ValueError:
+            return default
+        return v if v > 0 else None                  # 0: that gate off
+
+    from sizeup.perf import task_vcpu
+    pressure = Pressure(pct("SIZEUP_REPLICA_MAX_MEM_PCT", MAX_MEM_PCT), pct("SIZEUP_REPLICA_MAX_CPU_PCT", MAX_CPU_PCT),
+                        vcpu=lambda: task_vcpu(env), max_psi=pct("SIZEUP_REPLICA_MAX_PSI", MAX_PSI))
     w = ReplicaWatch(store, pusher, holder, run_dir, state_dir / ".replica-check", ls_config,
                      build=env.get("SIZEUP_BUILD", "").strip(),
                      interval_s=_minutes(env, "SIZEUP_REPLICA_CHECK_MIN", INTERVAL_S),
                      leader_interval_s=_minutes(env, "SIZEUP_REPLICA_LEADER_CHECK_MIN", LEADER_INTERVAL_S),
+                     leader_first_s=_minutes(env, "SIZEUP_REPLICA_LEADER_FIRST_MIN", LEADER_FIRST_S), pressure=pressure,
                      follow_s=max(10.0, _minutes(env, "SIZEUP_REPLICA_FOLLOW_S", FOLLOW_S, 1.0)),
                      full_s=_minutes(env, "SIZEUP_REPLICA_FULL_H", FULL_S, 3600.0) or FULL_S, log=log)
     log(f"replica-watch: standby every {w.interval_s / 60:g} min, leader every {w.leader_interval_s / 60:g} min "
-        f"(followers every {w.follow_s:g} s; 0: off), integrity_check every {w.full_s / 3600:g} h; pushes "
+        f"(+ up to {w.jitter * 100:g}%; first {w.leader_first_s / 60:g} min after it serves; followers every "
+        f"{w.follow_s:g} s; 0: off), integrity_check every {w.full_s / 3600:g} h; never while the hub is busy "
+        f"(memory over {pressure.max_mem or 'off'}%, memory pressure over {pressure.max_psi or 'off'}%, CPU over "
+        f"{pressure.max_cpu or 'off'}%); pushes "
         f"{'to the status topic' if pusher.on else 'off (no status topic)'}, one per kind per {pusher.every_s / 60:g} min")
     return w
 
@@ -1197,6 +1617,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--budget", type=float, default=None, help="seconds before the check skips itself")
     c.add_argument("path")
     a = ap.parse_args(argv)
+    _lowest_cpu()                     # (also under `nice -n 19` / `ionice -c3`: these hold when those are missing)
+    idle_io()
     print(json.dumps(integrity(a.path, a.full, a.budget)))
     return 0
 

@@ -1463,6 +1463,7 @@ class Supervisor:
     def step_down(self, code: int, overlap: bool, retake: bool) -> int:
         self.role = "draining"
         t = Phases("drain", clock=self.mono)
+        self._halt_watch()
         self.note("draining: the app finishes what's in flight")
         self.say("draining")
         self.take_port()                          # "updating" on the port the moment the app lets go of it
@@ -1523,6 +1524,18 @@ class Supervisor:
         self.note("leader file removed: the connector stops")
         self.role = "done"
         return code
+
+    def _halt_watch(self) -> None:
+        """The replica checks' children (a check reading a whole copy, a restore, the leader's followers) killed at once:
+        the drain's app and sync get the disk (2026-12-02: a check in flight at the SIGTERM, drain 14.9 s, ~1 s
+        normally). Never waits on them (sizeup/replicawatch.py ReplicaWatch.halt)."""
+        halt = getattr(self.watch, "halt", None)
+        if halt is None:
+            return
+        try:
+            halt()
+        except Exception as e:  # noqa: BLE001 - never in the drain's way
+            log(f"handoff: replica watch halt: {type(e).__name__}: {e}")
 
     def _heal_at_drain(self) -> None:
         """A file still suspect at the drain: the app is gone, so nothing is in a checkpoint's way. Litestream
