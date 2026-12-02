@@ -14,6 +14,7 @@ POST /api/cad/settings/intel {action, ...}:
     pack      {pack, mode?, threshold?, window_s?, late_s?, area?: [town, ...] ([]: the pack file's own), highway?: {buffer_m?,
               merge_m?, merge_min?, link_m?, link_min?, promote_min?} (a pack with a "highway": true category;
               rules.highway_cfg), stt_high?: true | false (its sources transcribed at HIGH: engine.py push sources),
+              map_only_towns?: [town, ...] ([]: off; non-safety events there stay on the map), map_only_near_m?,
               agency_towns?: {agency: town} ({}: the file's; a talker's department's town, rules.py),
               console_cue?: off | shadow | on (a labelled console's call-out as a dispatch cue, rules.py)}
     category  {pack, category, mode?, priority?, ttl_min?}
@@ -375,6 +376,13 @@ class IntelAdmin:
                         cur["area"] = towns
                     else:
                         cur.pop("area", None)           # empty: the pack file's own area
+                if "map_only_towns" in body:
+                    try:
+                        cur["map_only_towns"] = list(rules_mod.area(body["map_only_towns"], "map_only_towns"))
+                    except ValueError as e:
+                        raise CadError(str(e)) from None   # (kept even when empty: an empty list is off)
+                if "map_only_near_m" in body:
+                    cur["map_only_near_m"] = _f(body["map_only_near_m"], 0, 20000, "map_only_near_m")
                 if "agency_towns" in body:
                     try:
                         at = rules_mod.agency_towns(body["agency_towns"], "agency_towns")
