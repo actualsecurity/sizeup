@@ -398,7 +398,7 @@ elif page >= 1:
 out(clean, png)
 """
 
-# One render at a time: the hub task has 2 GB and half a vCPU, and its dispatch comes first.
+# One render at a time: the hub task has 3 GB and 1 vCPU, and its dispatch comes first.
 _RENDER = threading.BoundedSemaphore(1)
 RENDER_WAIT_S = 20.0
 

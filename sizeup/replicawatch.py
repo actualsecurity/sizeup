@@ -107,7 +107,7 @@ STATE_FILE = "replica-watch.json"        # in the run dir: what the app's Settin
 INTERVAL_S = 600.0          # the standby: a check of each followed file this often
 STANDBY_FIRST_S = 180.0     # ... the first this long after its followers restored (never in the deploy's busy minute)
 # The leader's checks read every page of each copy (~75 s of full-file reads a round): every 15 min they starved the
-# serving app's page cache and disk on a 2 GB / 0.5 vCPU task (2026-12-02: clients fell to polling, CAD writes "locked").
+# serving app's page cache and disk on a 2 GB / 0.5 vCPU task (then; now 3 GB / 1 vCPU) (2026-12-02: clients fell to polling, CAD writes "locked").
 LEADER_INTERVAL_S = 6 * 3600.0   # the leader: its followers' files checked this often (+ up to JITTER of it)
 LEADER_FIRST_S = 180.0      # ... the first this long after it serves (never the start's busy minutes; the deploy waits 10)
 LEADER_RETRY_S = 60.0       # ... a follower not restored yet: looked at again this soon
