@@ -5,12 +5,13 @@ environment, sends each transmission of a wanted talkgroup as it is written to i
 datagram socket <run dir>/live.sock; what is wanted is <run dir>/live_want.json. The format is
 deploy/trunk-recorder/README.md, "Live tap". All little-endian:
 
-    header (8)  magic b"SZLV", version u8 (1), type u8 (1 start, 2 audio, 3 end), 2 bytes reserved (0)
-    then, every type, the stream id u32 (one per stream, this trunk-recorder's own count)
+    header (16) magic b"SZLV", version u8 (1), type u8 (1 start, 2 audio, 3 end), 2 bytes reserved (0),
+                the stream id u64 (a random 32-bit number per trunk-recorder process, then its own count: unique
+                across the trunk-recorders, one per system, that share the socket)
     start       tg u32, k u32, offset u32, start_time_ms i64, rate u32, slot i8, emergency u8,
-                len(system) u8, len(stem) u8, system, stem (ASCII)                          40 + the two strings
-    audio       offset u32, n u16, 2 bytes reserved, n samples int16                         20 + 2n (n <= 2000)
-    end         samples u32, reason u8 (0 normal, 1 encrypted, 2 ignored, 3 dropped), 3 bytes reserved   20
+                len(system) u8, len(stem) u8, system, stem (UTF-8)                          44 + the two strings
+    audio       offset u32, n u16, 2 bytes reserved, n samples int16                         24 + 2n (n <= 2000)
+    end         samples u32, reason u8 (0 normal, 1 encrypted, 2 ignored, 3 dropped), 3 bytes reserved   24
 
 Standard library only, so it also runs as a script (CI, after the patch's harness on the real sink):
 
@@ -33,7 +34,7 @@ RATE = 8000                                               # P25 / DMR: 8 kHz (st
 MAX_SAMPLES = 2000                                        # in one audio datagram
 MAX_DATAGRAM = 4096
 
-_HEAD = struct.Struct("<4sBBHI")                          # magic, version, type, reserved, stream id
+_HEAD = struct.Struct("<4sBBHQ")                          # magic, version, type, reserved, stream id
 _START = struct.Struct("<IIIqIbBBB")                      # tg, k, offset, start_time_ms, rate, slot, emergency, two lengths
 _AUDIO = struct.Struct("<IHH")                            # offset, n, reserved
 _END = struct.Struct("<IB3x")                             # samples, reason
@@ -93,8 +94,8 @@ def decode(buf: bytes) -> Start | Audio | End:
         if len(body) != _START.size + n_sys + n_stem:
             raise BadDatagram("start: its strings")
         text = body[_START.size:]
-        return Start(sid, text[:n_sys].decode("ascii"), tg, text[n_sys:].decode("ascii"), k, offset, start_ms, rate,
-                     slot, bool(emergency))
+        return Start(sid, text[:n_sys].decode("utf-8", "replace"), tg, text[n_sys:].decode("utf-8", "replace"), k,
+                     offset, start_ms, rate, slot, bool(emergency))
     if kind == AUDIO and len(body) >= _AUDIO.size:
         offset, n, _ = _AUDIO.unpack_from(body)
         if n > MAX_SAMPLES or len(body) != _AUDIO.size + 2 * n:
@@ -119,7 +120,8 @@ class Stream:
 
 class Streams:
     """Datagrams followed per stream, as a receiver would: audio appended where it follows on, a gap counted where it
-    doesn't (a dropped datagram), audio or an end with no start (its start dropped) counted as orphans."""
+    doesn't (a dropped datagram), audio or an end with no open stream (its start dropped, or after its end) counted as
+    orphans. A stream is let go of (by_id) at its end; `order` keeps them all."""
 
     def __init__(self) -> None:
         self.by_id: dict[int, Stream] = {}
@@ -133,7 +135,7 @@ class Streams:
             self.order.append(s)
             return
         s = self.by_id.get(d.id)
-        if s is None or s.end is not None:
+        if s is None:
             self.orphans += 1
         elif isinstance(d, Audio):
             s.gaps += d.offset != s.next
@@ -141,6 +143,7 @@ class Streams:
             s.next = d.offset + d.n
         else:
             s.end = d
+            del self.by_id[d.id]
 
 
 def read_dump(path: str | Path) -> list[bytes]:
@@ -182,7 +185,7 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         got = check(argv[1])
-    except (BadDatagram, UnicodeDecodeError, OSError) as e:
+    except (BadDatagram, OSError) as e:
         print(f"trlive: {e}", file=sys.stderr)
         return 1
     print(json.dumps(got, sort_keys=True))

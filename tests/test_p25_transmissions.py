@@ -220,7 +220,7 @@ def test_the_patch_is_a_well_formed_diff_of_the_transmission_sink():
             old -= tag in " -"
             new -= tag in " +"
             assert old >= 0 and new >= 0
-    assert hunks == 16
+    assert hunks == 17
     # it only adds, but for the stock write (#1036): its sample goes through the one write helper (the WAV as before)
     assert re.findall(r"^-.*$", patch.replace("--- a/", ""), re.M) == [
         "-        wav_write_sample(d_fp, sample_buf_s, d_bytes_per_sample);", "-", "-        d_sample_count++;"]
@@ -259,7 +259,9 @@ def test_ci_tests_the_patch_on_the_real_sink_and_switches_between_builds():
                  "per-tx: no cut (off)", "live = off: stock", "live = off: split log",
                  "live = off: split on, a hold and a cut", "live = off: group mismatch (on)", "live: terminators (log)",
                  "live: two cuts (on)", "live: wanted mid-transmission, then not, then again", "live: encrypted mid-way",
-                 "live: 4000-sample blocks, 2000 a datagram"):
+                 "live: 4000-sample blocks, 2000 a datagram", "live: a hold kept while streaming (on)",
+                 "live: the watcher thread: written, removed, lapsed", "live: encrypted at a flush",
+                 "live: a new call while streaming (dropped)"):
         assert f'"{case}"' in harness, case
     assert '"no receiver", "a full socket"' in harness and '"expired"' in harness
     script = (ROOT / ".github" / "scripts" / "tr-split-test.sh").read_text()

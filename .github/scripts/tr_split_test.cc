@@ -32,6 +32,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -43,6 +44,8 @@ public:
   bool conventional;
   long grant_src;
   bool encrypted = false; // (#1036) a test turns it on mid-way
+  long encrypt_at_call = 0; // (#1036) or from this call of get_encrypted() on (0: never)
+  long encrypted_calls = 0;
   StubCall(bool c, long g) : conventional(c), grant_src(g) {}
   long get_call_num() override { return 1; }
   void restart_call() override {  }
@@ -89,7 +92,10 @@ public:
   std::int64_t get_start_time_ms() override { return {}; }
   bool is_conventional() override { return conventional; }
   void set_encrypted(bool m) override {  }
-  bool get_encrypted() override { return encrypted; }
+  bool get_encrypted() override {
+    encrypted_calls++;
+    return encrypted || (encrypt_at_call > 0 && encrypted_calls >= encrypt_at_call);
+  }
   void set_emergency(bool m) override {  }
   bool get_emergency() override { return {}; }
   int get_priority() override { return {}; }
@@ -145,7 +151,8 @@ public:
   }
 };
 
-static Got run(const char *mode, bool conventional, long grant, int n, const std::vector<Tag> &tags, Hook hook = nullptr) {
+static Got run(const char *mode, bool conventional, long grant, int n, const std::vector<Tag> &tags, Hook hook = nullptr,
+               StubCall *again = nullptr) {
   setenv("SIZEUP_TR_SPLIT", mode, 1);
   logged.str("");
   StubCall call(conventional, grant);
@@ -155,8 +162,10 @@ static Got run(const char *mode, bool conventional, long grant, int n, const std
   gr::blocks::transmission_sink::sptr sink = hs;
   sink->start_recording(&call);
   std::vector<short> data(n);
+  unsigned lcg = 12345;
   for (int i = 0; i < n; i++) {
-    data[i] = (short)(1000 + i % 100); // never silent: every sample counts
+    lcg = lcg * 1103515245u + 12345u; // never silent, never periodic: a sample shifted anywhere shows
+    data[i] = (short)(1000 + (lcg >> 16) % 30000);
   }
   std::vector<gr::tag_t> gtags;
   for (const Tag &t : tags) {
@@ -173,6 +182,9 @@ static Got run(const char *mode, bool conventional, long grant, int n, const std
   gr::top_block_sptr tb = gr::make_top_block("tr_split_test");
   tb->connect(src, 0, sink, 0);
   tb->run(W);
+  if (again) {
+    sink->start_recording(again); // (#1036) a new call on the sink, the old one never stopped
+  }
   sink->stop_recording();
   Got got;
   got.txs = sink->get_transmission_list();
@@ -372,6 +384,21 @@ static void want(const char *sys, long tg, double ahead = 60) {
   want_raw(o.str());
 }
 
+// the file only, as the station writes it: nothing calls sizeup_live_poll, the watcher thread must see it
+static void want_file(const char *sys, long tg, double ahead) {
+  std::ostringstream o;
+  o << std::fixed << std::setprecision(3) << "{\"until\": " << now_s() + ahead << ", \"tgs\": {\"" << sys << "\": [" << tg << "]}}";
+  std::string path = temp_dir + "/live_want.json", tmp = path + ".tmp";
+  std::FILE *f = std::fopen(tmp.c_str(), "w");
+  std::fputs(o.str().c_str(), f);
+  std::fclose(f);
+  std::rename(tmp.c_str(), path.c_str());
+}
+
+static void nap(double s) {
+  std::this_thread::sleep_for(std::chrono::milliseconds((long)(s * 1000)));
+}
+
 static void unwant() {
   std::remove((temp_dir + "/live_want.json").c_str());
   gr::blocks::transmission_sink::sizeup_live_poll();
@@ -428,7 +455,8 @@ static unsigned le16(const std::string &b, size_t at) {
 }
 
 struct Stream {
-  unsigned id = 0, tg = 0, k = 0, offset = 0, rate = 0, next = 0, total = 0;
+  unsigned long long id = 0;
+  unsigned tg = 0, k = 0, offset = 0, rate = 0, next = 0, total = 0;
   long long start_ms = 0;
   int slot = 0, emergency = 0, reason = -1;
   std::string sys, stem, pcm;
@@ -439,37 +467,37 @@ struct Stream {
 // doesn't parse or doesn't follow its stream
 static std::vector<Stream> streams_of(const std::vector<std::string> &dgs, std::string &why) {
   std::vector<Stream> out;
-  std::map<unsigned, size_t> at;
+  std::map<unsigned long long, size_t> at;
   for (const std::string &d : dgs) {
-    if (d.size() < 12 || d.compare(0, 4, "SZLV") != 0 || d[4] != 1 || d.size() > 4096) {
+    if (d.size() < 16 || d.compare(0, 4, "SZLV") != 0 || d[4] != 1 || d.size() > 4096) {
       why = "a datagram that isn't ours (or over 4096 bytes)";
       return out;
     }
-    unsigned id = le32(d, 8);
+    unsigned long long id = (unsigned long long)le32(d, 8) | ((unsigned long long)le32(d, 12) << 32);
     int type = d[5];
-    if (type == 1 && d.size() >= 40 && d.size() == 40u + (unsigned char)d[38] + (unsigned char)d[39]) {
+    if (type == 1 && d.size() >= 44 && d.size() == 44u + (unsigned char)d[42] + (unsigned char)d[43]) {
       Stream s;
       s.id = id;
-      s.tg = le32(d, 12);
-      s.k = le32(d, 16);
-      s.offset = s.next = le32(d, 20);
-      s.start_ms = (long long)le32(d, 24) | ((long long)le32(d, 28) << 32);
-      s.rate = le32(d, 32);
-      s.slot = (signed char)d[36];
-      s.emergency = d[37];
-      s.sys = d.substr(40, (unsigned char)d[38]);
-      s.stem = d.substr(40 + (unsigned char)d[38], (unsigned char)d[39]);
+      s.tg = le32(d, 16);
+      s.k = le32(d, 20);
+      s.offset = s.next = le32(d, 24);
+      s.start_ms = (long long)le32(d, 28) | ((long long)le32(d, 32) << 32);
+      s.rate = le32(d, 36);
+      s.slot = (signed char)d[40];
+      s.emergency = d[41];
+      s.sys = d.substr(44, (unsigned char)d[42]);
+      s.stem = d.substr(44 + (unsigned char)d[42], (unsigned char)d[43]);
       at[id] = out.size();
       out.push_back(s);
-    } else if (type == 2 && d.size() >= 20 && at.count(id) && d.size() == 20 + 2 * le16(d, 16)) {
+    } else if (type == 2 && d.size() >= 24 && at.count(id) && d.size() == 24 + 2 * le16(d, 20)) {
       Stream &s = out[at[id]];
-      s.contiguous = s.contiguous && le32(d, 12) == s.next && s.reason == -1;
-      s.next = le32(d, 12) + le16(d, 16);
-      s.pcm += d.substr(20);
-    } else if (type == 3 && d.size() == 20 && at.count(id)) {
+      s.contiguous = s.contiguous && le32(d, 16) == s.next && s.reason == -1;
+      s.next = le32(d, 16) + le16(d, 20);
+      s.pcm += d.substr(24);
+    } else if (type == 3 && d.size() == 24 && at.count(id)) {
       Stream &s = out[at[id]];
-      s.total = le32(d, 12);
-      s.reason = d[16];
+      s.total = le32(d, 16);
+      s.reason = d[20];
     } else {
       why = "a datagram that doesn't parse, or not of a stream that started (type " + std::to_string(type) + ")";
       return out;
@@ -639,6 +667,9 @@ int live_main() {
   live_parts("live: group mismatch (on)", "on", t, 16000);
   t.clear(); every(t, RA, 0, 20000);
   live_parts("live: one transmission (off)", "off", t, 20000);
+  t.clear(); every(t, RA, 0, 10000); t.push_back({10050, "src_id", RA2}); t.push_back({10500, "src_id", RA});
+  t.push_back({13000, "src_id", RA2}); t.push_back({15000, "src_id", RA});
+  live_parts("live: a hold kept while streaming (on)", "on", t, 20000);
 
   // a block bigger than one datagram holds (2000 samples): sent in pieces, each at most 4096 bytes
   {
@@ -660,7 +691,7 @@ int live_main() {
       biggest = std::max(biggest, d.size());
     }
     bool ok = why.empty() && got.txs.size() == 1 && ss.size() == 1 && ss[0].contiguous && ss[0].next == 20000 &&
-              ss[0].reason == 0 && ss[0].pcm == wav.substr(44) && audio == 10 && biggest == 20 + 2 * 2000;
+              ss[0].reason == 0 && ss[0].pcm == wav.substr(44) && audio == 10 && biggest == 24 + 2 * 2000;
     live_result("live: 4000-sample blocks, 2000 a datagram", ok, why, got, ss);
   }
 
@@ -689,7 +720,8 @@ int live_main() {
               ss[0].k == 0 && ss[0].offset == 6000 && ss[0].next == 12000 && ss[0].reason == 2 && ss[0].total == 12000 &&
               ss[0].contiguous && ss[0].pcm == wav.substr(44 + 2 * 6000, 2 * 6000) &&
               ss[1].k == 0 && ss[1].offset == 16000 && ss[1].next == 20000 && ss[1].reason == 0 && ss[1].total == 20000 &&
-              ss[1].contiguous && ss[1].pcm == wav.substr(44 + 2 * 16000) && ss[0].stem == ss[1].stem && ss[0].id != ss[1].id;
+              ss[1].contiguous && ss[1].pcm == wav.substr(44 + 2 * 16000) && ss[0].stem == ss[1].stem && ss[1].id == ss[0].id + 1 &&
+              (ss[0].id >> 32) == (ss[1].id >> 32);
     live_result("live: wanted mid-transmission, then not, then again", ok, why, got, ss);
   }
 
@@ -711,7 +743,7 @@ int live_main() {
     std::string wav = got.txs.empty() ? "" : slurp(got.txs[0].filename);
     bool ok = why.empty() && got.txs.size() == 1 && got.txs[0].sample_count == 20000 && ss.size() == 1 &&
               ss[0].offset == 0 && ss[0].next == 8000 && ss[0].reason == 1 && ss[0].total == 8000 && ss[0].contiguous &&
-              ss[0].pcm == wav.substr(44, 2 * 8000) && spy.got.back().size() == 20 && spy.got.back()[5] == 3;
+              ss[0].pcm == wav.substr(44, 2 * 8000) && spy.got.back().size() == 24 && spy.got.back()[5] == 3;
     live_result("live: encrypted mid-way", ok, why, got, ss);
     // encrypted from the start: nothing at all
     Spy none;
@@ -725,6 +757,84 @@ int live_main() {
     ok = none.got.empty() && enc.txs.size() == 1 && enc.txs[0].sample_count == 20000;
     std::cout << (ok ? "ok    " : "FAIL  ") << "live: encrypted from the start: " << none.got.size() << " datagram(s)" << std::endl;
     failures += ok ? 0 : 1;
+  }
+
+  // the watcher thread alone (no sizeup_live_poll from here): a file written is streamed within its 200 ms; removed,
+  // the stream ends (ignored); written again with an until that then passes, it lapses (ignored) and nothing follows
+  {
+    unwant();
+    Spy spy;
+    spy.bind_at();
+    t.clear(); every(t, RA, 0, 20000);
+    double until = 0;
+    Got got = run("off", false, RA, 20000, t, [&](long at, StubCall &) {
+      spy.drain();
+      if (at == 4000) {
+        want_file("test", 9211, 60);
+        nap(0.5);
+      } else if (at == 8000) {
+        std::remove((temp_dir + "/live_want.json").c_str());
+        nap(0.5);
+      } else if (at == 12000) {
+        until = now_s() + 0.8;
+        want_file("test", 9211, 0.8);
+        nap(0.5);
+      } else if (at == 16000) {
+        nap(std::max(0.0, until - now_s()) + 0.5);
+      }
+    });
+    spy.close_it();
+    std::string why;
+    std::vector<Stream> ss = streams_of(spy.got, why);
+    std::string wav = got.txs.empty() ? "" : slurp(got.txs[0].filename);
+    bool ok = why.empty() && got.txs.size() == 1 && ss.size() == 2 && ss[0].offset == 4000 && ss[0].next == 8000 &&
+              ss[0].reason == 2 && ss[0].total == 8000 && ss[0].contiguous &&
+              ss[0].pcm == wav.substr(44 + 2 * 4000, 2 * 4000) && ss[1].offset == 12000 && ss[1].next == 16000 &&
+              ss[1].reason == 2 && ss[1].total == 16000 && ss[1].contiguous &&
+              ss[1].pcm == wav.substr(44 + 2 * 12000, 2 * 4000) && spy.got.back().size() == 24 && spy.got.back()[5] == 3;
+    live_result("live: the watcher thread: written, removed, lapsed", ok, why, got, ss);
+    unwant();
+  }
+
+  // encrypted while a block is written (seen at its flush, not at the work()'s start): that block is never sent
+  {
+    want("test", 9211);
+    Spy spy;
+    spy.bind_at();
+    t.clear(); every(t, RA, 0, 20000);
+    // get_encrypted() is called twice a work() here (its start, its flush): the 82nd is the flush of the block at 8000
+    Got got = run("off", false, RA, 20000, t, [&](long at, StubCall &call) {
+      spy.drain();
+      if (at == 0) {
+        call.encrypt_at_call = 82;
+      }
+    });
+    spy.close_it();
+    unwant();
+    std::string why;
+    std::vector<Stream> ss = streams_of(spy.got, why);
+    std::string wav = got.txs.empty() ? "" : slurp(got.txs[0].filename);
+    bool ok = why.empty() && got.txs.size() == 1 && got.txs[0].sample_count == 20000 && ss.size() == 1 &&
+              ss[0].offset == 0 && ss[0].next == 8000 && ss[0].reason == 1 && ss[0].total == 8200 && ss[0].contiguous &&
+              ss[0].pcm == wav.substr(44, 2 * 8000) && spy.got.back()[5] == 3;
+    live_result("live: encrypted at a flush", ok, why, got, ss);
+  }
+
+  // a new call on the sink while a stream is open (the old one never stopped): end (dropped)
+  {
+    want("test", 9211);
+    Spy spy;
+    spy.bind_at();
+    t.clear(); every(t, RA, 0, 20000);
+    StubCall next(false, RA);
+    Got got = run("off", false, RA, 20000, t, [&](long, StubCall &) { spy.drain(); }, &next);
+    spy.close_it();
+    unwant();
+    std::string why;
+    std::vector<Stream> ss = streams_of(spy.got, why);
+    bool ok = why.empty() && ss.size() == 1 && ss[0].offset == 0 && ss[0].next == 20000 && ss[0].reason == 3 &&
+              ss[0].total == 20000 && ss[0].contiguous;
+    live_result("live: a new call while streaming (dropped)", ok, why, got, ss);
   }
 
   // no receiver, a receiver that never reads: work() goes on as ever (never waits), the WAV the same, drops counted
@@ -859,6 +969,9 @@ int main() {
   // the live tap (#1036)
   const char *dump = std::getenv("SIZEUP_TR_LIVE_DUMP");
   live_dump = dump ? dump : "";
+  if (!live_dump.empty()) {
+    std::fclose(std::fopen(live_dump.c_str(), "wb")); // this run's datagrams only
+  }
   live_main();
 
   std::cout << (failures ? "FAILED" : "all ok") << " (" << failures << " failed)" << std::endl;
