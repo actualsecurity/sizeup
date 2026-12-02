@@ -234,7 +234,7 @@ const STT_SAID = { no_speech: "Key-up, no speech", pending: "Transcribing", remo
 const said = (x) => STT_SAID[x.status] || "—";
 const player = new Audio();
 let playing = null;                  // the play button of what is playing now
-player.addEventListener("ended", () => stopPlay());
+for (const ev of ["ended", "pause", "error"]) player.addEventListener(ev, () => stopPlay());
 function stopPlay() {
   if (playing) Icon.play(playing, "play");
   playing = null;

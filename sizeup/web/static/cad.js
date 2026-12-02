@@ -472,7 +472,15 @@ function fillListSelects() {
 // One player. A play button toggles: press it again (or another one) to stop. Rows are redrawn as the state
 // changes, so the playing button is found again by its URL (playBtn) and keeps its stop icon.
 const player = new Audio();
-const nowPlaying = { url: "", btn: null };
+const nowPlaying = { url: "", btn: null, on: false };      // on: the clip is sounding (its buttons show stop)
+// Every play button wired by playBtn carries its clip (data-clip); all of them are set from the player's state at once,
+// so a second button for the same clip (the aircraft popup's, a redrawn row's) never keeps a stale stop icon.
+function syncPlayBtns() {
+  for (const b of document.querySelectorAll("button[data-clip]")) {
+    if (b.dataset.icon === "none") continue;
+    Icon.play(b, nowPlaying.on && b.dataset.clip === nowPlaying.url ? "stop" : "play");
+  }
+}
 // sizeup:playing {url}: what plays now ("" stopped): the map rings an aircraft whose transmission it is (aircraft.js, #252)
 const playing = (url) => window.dispatchEvent(new CustomEvent("sizeup:playing", { detail: { url } }));
 function stopPlay() {
@@ -480,9 +488,13 @@ function stopPlay() {
   const was = nowPlaying.url;
   nowPlaying.url = "";
   nowPlaying.btn = null;
+  nowPlaying.on = false;
+  syncPlayBtns();
   if (was) playing("");
 }
 player.addEventListener("ended", stopPlay);
+// paused from outside (a media key, the live player taking the audio): the clip is no longer playing
+player.addEventListener("pause", () => { if (nowPlaying.url && !player.ended && nowPlaying.on) stopPlay(); });
 // A clip that failed because the sign-in ended is played again once signed in (session.js, #818), unless something
 // else was played meanwhile.
 let playFailed = null;
@@ -504,14 +516,15 @@ function play(url, btn = null) {
   nowPlaying.btn = btn;
   player.src = url;
   playing(url);
-  player.play().then(() => { if (nowPlaying.url === url && nowPlaying.btn) Icon.play(nowPlaying.btn, "stop"); })
+  player.play().then(() => { if (nowPlaying.url === url) { nowPlaying.on = true; syncPlayBtns(); } })
     .catch((e) => { console.warn("audio:", e); if (nowPlaying.url === url) stopPlay(); });
 }
 window.play = play;
 // Wire a play button for url: a click toggles it; a redrawn button for what is playing shows stop.
 function playBtn(b, url) {
   b.addEventListener("click", () => play(url, b));
-  if (url && nowPlaying.url === url && !player.paused) { nowPlaying.btn = b; Icon.play(b, "stop"); }
+  b.dataset.clip = url || "";
+  if (url && nowPlaying.url === url && nowPlaying.on && !player.paused) { nowPlaying.btn = b; Icon.play(b, "stop"); }
   return b;
 }
 window.playBtn = playBtn;
