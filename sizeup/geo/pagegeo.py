@@ -84,6 +84,19 @@ TOWN_NEAR, TOWN_HOME, TOWN_IN = 0.18, 0.12, 0.08
 READ_BONUS, PLACE_BONUS = 0.04, 0.06
 LOCAL_TOWN_GAP = 3            # a department name's town said at most this many words before or after it
 LOCAL_FILL = {"the", "of", "a", "an", "at"}
+# A common place's official name carries words nobody says ("<Name> Wholesale Club", "Restaurant - <Name>", "<Name> Inc"):
+# taken off its ends, what is left is a short name, said as it is ("at <Name>").
+SHORT_STRIP = {"the", "wholesale", "club", "theater", "theatre", "theaters", "theatres", "cinema", "cinemas", "restaurant",
+               "inc", "incorporated", "llc", "corp", "corporation", "co", "company", "ltd", "store", "stores"}
+SHORT_SITE_M = 150            # entries sharing a short name this close are one site; farther: it names nothing
+SHORT_CUES = (("at",), ("in", "front", "of"), ("outside",), ("behind",), ("near",), ("across", "from"),
+              ("next", "to"), ("inside",), ("out", "front", "of"), ("closer", "to"))
+SHORT_CUES_THE = (("to",), ("in",), ("at",))       # these only with "the"/"a" after them ("to the", "in the")
+SHORT_MIN = 4                 # a short name's letters, at least
+RADIO_WORDS = {"patrol", "alert", "medic", "strike", "current", "engine", "ladder", "rescue", "truck", "tower", "squad",
+               "chief", "battalion", "central", "control", "page", "respond", "dispatch", "copy", "unit", "dispatch", "dispatcher", "headquarters", "hq", "base", "copy", "clear", "available", "respond",
+               "responding", "enroute", "scene", "arrived", "standby", "negative", "affirmative", "roger", "channel",
+               "tac", "main", "car", "cars", "unit", "units", "officer", "sergeant", "detective", "ambulance"}
 
 # Words that don't name a place on their own ("Corpus Christi School": "corpus christi" does).
 GENERIC = {
@@ -187,6 +200,28 @@ def _word_match(heard: str, name: str) -> bool:
     return len(heard) >= 5 and abs(len(heard) - len(name)) <= 2 and _ratio(heard, name) >= 0.85
 
 
+RADIO_WORDS_STEM = {w for w in RADIO_WORDS if len(w) > 4} | {w[:-1] for w in RADIO_WORDS if w.endswith("s")}
+
+
+def _stem(w: str) -> str:
+    """A word without its plural or possessive s ("quilltons" -> "quillton"): a short name is said both ways."""
+    return w[:-1] if len(w) >= 5 and w.endswith("s") and not w.endswith("ss") else w
+
+
+def _cued(tokens: list[str], i: int) -> bool:
+    """A locative cue ends right before tokens[i] ("at", "in front of", "near the", "to the" ...): a one-word short name
+    is a place only where it is said to be one."""
+    j = i
+    the = False
+    if j > 0 and tokens[j - 1] in ("the", "a", "an"):
+        j -= 1
+        the = True
+    for cue in SHORT_CUES + (SHORT_CUES_THE if the else ()):
+        if j >= len(cue) and tuple(tokens[j - len(cue):j]) == cue:
+            return True
+    return False
+
+
 class PageLocator:
     """Built once per gazetteer (``locator(gaz)``); ``locate`` is pure."""
 
@@ -210,6 +245,9 @@ class PageLocator:
         self._town_index: dict[frozenset, dict[str, list[int]]] = {}
         self._like_cache: dict[tuple[frozenset | None, str], tuple[str, ...]] = {}
         self._local: tuple[tuple, list[dict], dict[str, list[int]]] = ((), [], {})
+        self._street_words: set[str] | None = None
+        self._landmark_names: dict | None = None
+        self.short_stats = (0, 0)       # (places given a short name, short names dropped as ambiguous) at the last build
 
     # ------------------------------------------------------------------ the department's own names
 
@@ -232,11 +270,80 @@ class PageLocator:
         got = self._local
         if sig == got[0]:
             return got
-        self._local = (sig, *self._build_local(rows))
+        self._local = (sig, *self._build_local(rows, True))
         return self._local
 
-    @staticmethod
-    def _build_local(rows) -> tuple[list[dict], dict[str, list[int]]]:
+    def _streets_said(self) -> set[str]:
+        """Every word of a street's name (a short name is never one)."""
+        if self._street_words is None:
+            self._street_words = {w for names in self.aliases.values() for a, _t, _p in names
+                                  for w in tokenize(a) if w != BOUNDARY}
+        return self._street_words
+
+    def _place_names(self) -> dict[tuple, list[tuple[float, float]]]:
+        """The gazetteer's landmark and place names, as words -> their points (a short name is never one elsewhere)."""
+        if self._landmark_names is None:
+            names: dict[tuple, list[tuple[float, float]]] = collections.defaultdict(list)
+            for p in self.places:
+                names[tuple(_stem(w) for w in p["words"])].append((p["lat"], p["lon"]))
+            self._landmark_names = dict(names)
+        return self._landmark_names
+
+    def _short_names(self, rows, out: list[dict], live: bool = False) -> list[dict]:
+        """A short name for each place whose official name carries words nobody says (SHORT_STRIP at its ends): the
+        entries to add to out. Only one distinctive word or more (never GENERIC, COMMON_WORDS, a town, a street, a
+        radio word, a landmark or place name); only when it is unique among the places or all that share it are within
+        SHORT_SITE_M (one site); never one that is already a name or an alias (an admin's alias wins, a full name is
+        never shadowed). Words are compared without a possessive or plural s (_stem). One pass over the names' word
+        n-grams, indexed once."""
+        streets = self._streets_said()
+        taken = {tuple(_stem(w) for w in p["core"]) for p in out}
+        landmarks = self._place_names()
+        grams: dict[tuple, set[int]] = collections.defaultdict(set)    # a run of words -> the rows whose name or alias has it
+        cands: dict[tuple, list[int]] = collections.defaultdict(list)
+        for ri, r in enumerate(rows):
+            for n in [r.get("name") or "", *(r.get("aliases") or [])]:
+                ws = [_stem(w) for w in tokenize(n) if w != BOUNDARY]
+                for i in range(len(ws)):
+                    for j in range(i + 1, min(len(ws), i + 6) + 1):
+                        grams[tuple(ws[i:j])].add(ri)
+            full = [w for w in tokenize(r.get("name") or "") if w != BOUNDARY and w not in LOCAL_FILL]
+            words = list(full)
+            while words and words[0] in SHORT_STRIP:
+                words.pop(0)
+            while words and words[-1] in SHORT_STRIP:
+                words.pop()
+            if not words or len(words) == len(full):
+                continue                                    # nothing left, or nothing was taken off
+            stems = [_stem(w) for w in words]
+            if any(w in TOWN_WORDS or w in streets or w in RADIO_WORDS or w in RADIO_WORDS_STEM for w in words + stems):
+                continue
+            if not any(w not in GENERIC and w not in COMMON_WORDS and not w.isdigit() and len(w) >= SHORT_MIN
+                       for w in words):
+                continue
+            if any(_dist(lat, lon, r["lat"], r["lon"]) > SHORT_SITE_M for lat, lon in landmarks.get(tuple(stems), ())):
+                continue                                    # a landmark or place of that name elsewhere: not ours alone
+            cands[tuple(stems)].append(ri)
+        added, dropped = [], 0
+        for core, group in cands.items():
+            if core in taken:
+                dropped += len(group)
+                continue
+            sharing = grams.get(core, set()) | set(group)             # said in another name too
+            pts = [rows[i] for i in sharing]
+            if any(_dist(a["lat"], a["lon"], b["lat"], b["lon"]) > SHORT_SITE_M for a in pts for b in pts):
+                dropped += len(group)
+                continue
+            for ri in group:
+                r = rows[ri]
+                added.append({"name": r.get("label") or r.get("name") or " ".join(core), "muni": r.get("muni") or "",
+                              "lat": r["lat"], "lon": r["lon"], "category": "local name", "core": list(core),
+                              "town": "", "generic": False, "short": True})
+        if live:
+            self.short_stats = (len(added), dropped)
+        return added
+
+    def _build_local(self, rows, live: bool = False) -> tuple[list[dict], dict[str, list[int]]]:
         """(the names, a name's first word -> its names) of these rows: _local_state's, or a trial's (local_said rows=)."""
         out = []
         for r in rows:
@@ -257,13 +364,14 @@ class PageLocator:
                 out.append({"name": r.get("label") or r.get("name") or n, "muni": r.get("muni") or town,
                             "lat": r["lat"], "lon": r["lon"], "category": "local name", "core": core, "town": town,
                             "generic": not own or len(core) == 1})
+        out += self._short_names(rows, out, live)
         first: dict[str, list[int]] = collections.defaultdict(list)       # a name's first word -> the names
         for i, p in enumerate(out):
             first[p["core"][0]].append(i)
         return out, dict(first)
 
     def _local_hits(self, tokens: list[str], skip: set[int], named, towns=None,
-                    state=None) -> list[tuple[int, int, dict, float]]:
+                    state=None, scope=None) -> list[tuple[int, int, dict, float]]:
         """The department's names said: every word of a name but its town, in order (speech-to-text's spellings:
         _word_match); a generic one with its town (the name's, else its own) said within LOCAL_TOWN_GAP words."""
         found = []
@@ -275,18 +383,30 @@ class PageLocator:
             if i in skip or tokens[i] == BOUNDARY:
                 continue
             t = tokens[i]
-            for pi in (pi for w in self._first_words(t, first) for pi in first[w]):
+            stem = _stem(t)
+            cand = [pi for w in self._first_words(t, first) for pi in first[w]]
+            if stem in first:
+                cand += [pi for pi in first[stem] if loc[pi].get("short") and pi not in cand]
+            for pi in cand:
                 p = loc[pi]
                 if towns is not None and p["muni"] not in towns:
                     continue
                 core, k = p["core"], len(p["core"])
                 if i + k > n or any(x in skip or tokens[x] == BOUNDARY for x in range(i, i + k)):
                     continue
-                if not all(_word_match(tokens[i + x], core[x]) for x in range(k)):
-                    continue
-                exact = all(tokens[i + x] == core[x] for x in range(k))
-                if k == 1 and not exact:
-                    continue                                # one word: as it is spelled
+                short = p.get("short")
+                if short:                                   # said with or without its plural / possessive s
+                    if not all(_stem(tokens[i + x]) == core[x] for x in range(k)):
+                        continue
+                    exact = True
+                    if k == 1 and not (_cued(tokens, i) and (scope is None or p["muni"] in scope)):
+                        continue                            # one word: only after "at", "near the" ... and in scope
+                else:
+                    if not all(_word_match(tokens[i + x], core[x]) for x in range(k)):
+                        continue
+                    exact = all(tokens[i + x] == core[x] for x in range(k))
+                    if k == 1 and not exact:
+                        continue                            # one word: as it is spelled
                 said = {m for s, e, m, _near in named
                         if 0 <= s - (i + k) <= LOCAL_TOWN_GAP or 0 <= i - e <= LOCAL_TOWN_GAP}
                 mine = {p["town"] or p["muni"], p["muni"]}
@@ -313,7 +433,7 @@ class PageLocator:
         if not loc:
             return False
         tokens = tokenize(text or "")
-        if not any(self._first_words(t, first) for t in set(tokens) if t != BOUNDARY):
+        if not any(self._first_words(t, first) or _stem(t) in first for t in set(tokens) if t != BOUNDARY):
             return False
         named = self.gaz._muni_mentions(tokens, self.gaz._street_mentions(tokens))
         return bool(self._local_hits(tokens, set(), named, state=state))
@@ -767,7 +887,7 @@ class PageLocator:
         street_tokens = {k for m in mentions if m.strong for k in range(m.start, m.end)}
         places = [h for h in self._place_hits(tokens, skip | cross_tokens, allowed if only else None)
                   if any(k not in street_tokens for k in range(h[0], h[1]))]     # "King Street" is not King Street School
-        ours = [h for h in self._local_hits(tokens, skip | cross_tokens, named, allowed if only else None)
+        ours = [h for h in self._local_hits(tokens, skip | cross_tokens, named, allowed if only else None, scope=allowed)
                 if any(k not in street_tokens for k in range(h[0], h[1]))]     # the department's own names
         for i, j, p, cov in places + ([] if addrs else ours):     # an address said: ours only back it (below)
             checked, names = self._place_check(p["lat"], p["lon"], groups)
