@@ -16,7 +16,7 @@ from tests.fake_transcribe import FakeTranscribe
 from tests.test_app import wait
 from tests.test_channels import AWS_TEXT, aws_cfg, fake_aws  # noqa: F401 (the fixture: test credentials only)
 from tests.test_cloud import HubRun, hub_cfg
-from tests.test_stt_pool import FakeWorker, auto, pending_event, send
+from tests.test_stt_pool import FakeWorker, auto, patient_budgets, pending_event, send
 
 # whisper's decoder stuck on a phrase: a few words, then the same three again and again (a 2 s clip)
 LOOP = "So then we were" + " out of the" * 60
@@ -133,7 +133,8 @@ def row(hub, tid):
                                  "WHERE id = ?", (tid,)) or {}
 
 
-def test_a_gpu_workers_loop_is_unclear_never_the_text_and_aws_is_asked_once(tmp_path):
+def test_a_gpu_workers_loop_is_unclear_never_the_text_and_aws_is_asked_once(tmp_path, monkeypatch):
+    patient_budgets(monkeypatch)             # (a loaded box: the worker claims late, never "unclaimed" first)
     fake = FakeTranscribe(phrases={500: AWS_TEXT})
     hub = HubRun(hub_cfg(tmp_path, **aws_cfg(fake)))
     token = hub.app.hub.workers.add("gpu-1", "Test box")
