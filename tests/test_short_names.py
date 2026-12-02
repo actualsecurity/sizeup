@@ -66,3 +66,48 @@ def test_an_alias_or_a_full_name_is_never_shadowed(gaz):
     assert not [p for p in locator(gaz_rows(gaz, rows)).locals() if p.get("short")]
     rows = [row("QUILLTON THEATER"), row("QUILLTON", lat=LAT + 0.0141)]       # another place's full name
     assert not [p for p in locator(gaz_rows(gaz, rows)).locals() if p.get("short")]
+
+
+def test_one_word_short_names_need_a_locative_cue_and_scope(gaz):
+    rows = [row("JORDAN STORE"), row("MEDIC RESTAURANT", lat=LAT + 0.0061), row("QUILLTON THEATER", lat=LAT + 0.0081)]
+    assert said(gaz, rows, "michael jordan copy that, on the radio") is None
+    assert said(gaz, rows, "medic 5 responding to the call") is None
+    assert said(gaz, rows, "I'm at Quillton, front exit") is not None
+    assert said(gaz, rows, "closer to the Quillton, report of a fight") is not None
+    assert said(gaz, rows, "the Quillton is a mess, report of a fight") is None          # no cue
+
+
+def test_a_short_name_is_said_with_a_possessive_or_plural(gaz):
+    rows = [row("QUILLTON'S WHOLESALE CLUB")]
+    for text in ("units at Quillton's for a fight", "units at Quillton for a fight", "units near the Quilltons"):
+        assert "Wholesale Club" in (said(gaz, rows, text) or ""), text
+
+
+def test_a_short_name_that_is_a_landmark_elsewhere_is_none(gaz):
+    def shorts(rows):
+        loc = locator(gaz_rows(gaz, rows))
+        loc.places = [*loc.places, {"name": "Quillton", "muni": PC, "lat": LAT + 0.0041, "lon": SAMPLE + 0.0002,
+                                    "category": "park", "words": ["quillton"], "key": ["quillton"]}]
+        loc._landmark_names = None
+        return [p for p in loc.locals() if p.get("short")]
+    assert shorts([row("QUILLTON THEATER")])                                  # the landmark is this very place
+    assert not shorts([row("QUILLTON THEATER", lat=LAT + 0.0141)])           # a landmark of the name ~1 km away
+
+
+def test_the_short_names_build_is_not_quadratic(gaz):
+    import time
+    rows = [row(f"ZQ{chr(97 + i % 26)}{chr(97 + i // 26 % 26)}{chr(97 + i // 676)}ton THEATER", lat=LAT + 0.001 * (i % 70),
+                lon=SAMPLE + 0.001 * (i // 70)) for i in range(5000)]
+    loc = locator(gaz_rows(gaz, rows))
+    t = time.process_time()
+    loc.locals()
+    assert time.process_time() - t < 1.0
+    assert loc.short_stats[0] > 4000
+
+
+def test_a_trial_build_leaves_the_stats(gaz):
+    loc = locator(gaz_rows(gaz, [row("QUILLTON THEATER")]))
+    loc.locals()
+    assert loc.short_stats == (1, 0)
+    loc.local_said("at quillton", rows=[row("ZORBEL CLUB"), row("ZORBEL INC", lat=LAT + 0.02)])
+    assert loc.short_stats == (1, 0)
