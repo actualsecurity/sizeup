@@ -101,7 +101,8 @@ def test_packs_load_pure_with_overrides_and_the_hash_follows_them():
     assert [p.name for p in base] == ["police", "county_police", "ems", "fire", "neighbor_police",
                                        "highway"]   # by "order"
     pol = base[0]
-    assert pol.accept is False and all(c["mode"] == "push" for c in pol.categories.values())    # user: push from day one
+    assert pol.accept is False and all(c["mode"] == "push" for k, c in pol.categories.items() if k != "aided")   # push
+    assert pol.categories["aided"]["mode"] == "map"     # from day one; the admin (2026-12-01): PD "aided" is map only, never pushed
     h0 = rules_mod.ruleset_hash(base)
     ov = {"intel_packs": {"police": {"threshold": 0.7, "categories": {"alarm": {"mode": "shadow"}}}},
           "intel_rules": {"pd.smoke_seen": {"w": 0.9}}}

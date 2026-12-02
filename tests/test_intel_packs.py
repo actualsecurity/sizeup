@@ -1115,3 +1115,13 @@ def test_an_expression_is_at_most_re_max_characters():
     rules_mod.Phrase("re:" + "a" * rules_mod.RE_MAX)
     with pytest.raises(rules_mod.PhraseError, match="1 to 300 characters"):
         rules_mod.Phrase("re:" + "a" * (rules_mod.RE_MAX + 1))
+
+
+def test_pd_aided_is_map_only_never_pushed():
+    """The admin (2026-12-01): a PD "aided" call (a sick or unresponsive person) is noise for the FD's pre-alerts. It
+    stays on the console and the Intel page (mode map) and is never pushed; Settings' intel_packs.police can still
+    raise it."""
+    from sizeup.intel import rules as rules_mod
+    pol = next(p for p in rules_mod.load_packs() if p.name == "police")
+    assert pol.category("aided")["mode"] == "map"
+    assert all(c["mode"] == "push" for k, c in pol.categories.items() if k != "aided")
