@@ -583,11 +583,15 @@ def test_a_crash_after_a_call_with_parts_never_makes_its_rows_again(two, tmp_pat
 def test_the_switch_is_per_system_off_unless_it_says_and_sets_the_patchs_env(tmp_path):
     from sizeup.radio import systems
     tr = ROOT / "deploy" / "trunk-recorder"
-    for conf in [tr / "config.json", *sorted((tr / "systems").glob("*/config.json"))]:
-        assert "per_tx" not in json.loads(conf.read_text())["sizeup"], conf      # off everywhere at first
-        assert trunkrecd.per_tx_mode(["trunk-recorder", "--config=config.json"], conf.parent) == "off"
+    # the shipped rollout (#1036): `log` on both systems, then `on` system by system; a change here is a rollout step
+    shipped = {tr / "config.json": "log", tr / "systems" / "mrrs" / "config.json": "log"}
+    assert sorted(shipped) == sorted([tr / "config.json", *(tr / "systems").glob("*/config.json")])
+    for conf, mode in shipped.items():
+        assert json.loads(conf.read_text())["sizeup"].get("per_tx", "off") == mode, conf
+        assert trunkrecd.per_tx_mode(["trunk-recorder", "--config=config.json"], conf.parent) == mode
     assert systems.per_tx_of({"per_tx": "on"}) == "on" and systems.per_tx_of({"per_tx": "yes"}) == "off"
-    assert systems.per_tx_of(None) == "off" and systems.load(tr / "systems" / "mrrs").per_tx == "off"
+    assert systems.per_tx_of(None) == "off" and systems.per_tx_of({}) == "off"
+    assert systems.load(tr / "systems" / "mrrs").per_tx == shipped[tr / "systems" / "mrrs" / "config.json"]
     d = tmp_path / "x"
     d.mkdir()
     for mode, want in (("log", "log"), ("on", "on"), ("off", "off"), ("maybe", "off")):
@@ -601,6 +605,9 @@ def test_each_system_starts_its_trunk_recorder_with_its_own_per_tx_env(tmp_path)
     c = json.loads((d / "config.json").read_text())
     c["sizeup"]["per_tx"] = "log"
     (d / "config.json").write_text(json.dumps(c))
+    c0 = json.loads((d.parent.parent / "config.json").read_text())      # the county's: says none (off), whatever ships
+    c0["sizeup"].pop("per_tx", None)
+    (d.parent.parent / "config.json").write_text(json.dumps(c0))
     ask_county(tmp_path)
     county.step(100.0)
     ask_system(tmp_path, {0: "pd-a"})
