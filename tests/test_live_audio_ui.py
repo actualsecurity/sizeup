@@ -286,7 +286,7 @@ def test_a_paused_player_wants_nothing_live_and_wants_it_again_on_resume(browser
     assert not pg.errors, pg.errors
 
 
-# -- production, 2026-12-01: an airband transmission heard live, then its clip played again ------------------------------
+# -- production, 2026-12-02: an airband transmission heard live, then its clip played again ------------------------------
 TOWER = {"key": "air:HPN Tower", "system": "airband", "system_label": "Airband", "group": "Airband", "name": "HPN Tower",
          "service": "air", "tier": "", "ours": False, "mutable": False, "last": 0, "counts": [], "mhz": 118.575}
 

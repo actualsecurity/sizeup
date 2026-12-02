@@ -333,7 +333,7 @@ def test_a_stream_whose_start_was_never_heard_or_was_cut_short_never_marks_its_c
 
 
 def test_a_clip_is_heard_live_by_its_own_offset_not_the_streams_start():
-    """Production, 2026-12-01: an AM stream's chunk 0 begins 0.2 s after its `start` (the squelch keeps 0.4 s before the
+    """Production, 2026-12-02: an AM stream's chunk 0 begins 0.2 s after its `start` (the squelch keeps 0.4 s before the
     open, the lane 0.2 s); its clip (offset 0) was heard whole. A clip that began well before the first sample this
     player got (a stream joined mid-transmission) was not: it plays whole."""
     one = [{"id": "HPNTower-1000000", "offset_s": 0.0, "dur_s": 2.4}]

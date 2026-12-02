@@ -225,7 +225,7 @@ window.ListenCore = (() => {
     const clips = (end.clips || []).filter((c) => c && c.id);
     // a clip that began before the first sample this player got was not heard from its start: it plays whole. The
     // stream's first chunk may begin after its `start` (an AM opening: chunk 0 is where the carrier was taken from), so
-    // this is judged per clip, from its own offset, never from `start` (production, 2026-12-01: every AM stream's clip
+    // this is judged per clip, from its own offset, never from `start` (production, 2026-12-02: every AM stream's clip
     // played again after it, its chunk 0 0.2 s after `start`)
     // 0.8 s of slack: an AM clip starts with its squelch's 0.4 s pre-roll, the stream's chunk 0 0.2 s before the open
     // (0.2 s after start); a weak carrier's "sustained" opening (am.py _open, #270: weak aircraft, common at HPN) starts
