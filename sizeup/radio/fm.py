@@ -76,6 +76,7 @@ from typing import Callable
 
 import numpy as np
 
+from sizeup.channels import static_db
 from sizeup.procenv import child_env
 
 RATE = 16000
@@ -133,7 +134,9 @@ CHAIN_S = MAX_FRAMES * FRAME / RATE   # a page and its continuations: no window 
 # (a hiss level learned high, a weak unmodulated carrier or a PC spur on the antenna, noise after a page
 # had opened the long hang) held the squelch open with the reference frozen: split every 2 minutes and
 # reopened at once. An open squelch with nothing in the voice band over the hiss band for STEADY_FRAMES is
-# not a transmission: it ends where the content did, and the hiss reference is relearned from what held it.
+# not a transmission: it ends where the content did, and the hiss reference is relearned from what held it. On a
+# paging channel a strong keyed carrier with nothing on it (over the static line, sizeup/channels.py) is kept as a
+# recording of its own (its first 30 s), never thrown away unheard; every hold is logged by the receiver.
 STEADY_FRAMES = 20 * 30        # 30 s with no tones, speech or data
 STEADY_DB = 3.0                # content: voice-band energy this far over the frame's own 4-7.5 kHz energy.
                                # Hiss is flat or falls toward the voice band (0 dB or under); voice under a
@@ -446,6 +449,8 @@ class NoiseSquelch:
         self.open_since: float | None = None   # wall clock: open continuously since (brief closes bridged)
         self._closed_n = 0                  # frame count when the squelch last closed
         self.relearned = 0                  # times the hiss reference was relearned from a steady hold (#116)
+        # ... the last one: (seconds open, median quieting dB, content before it, a carrier with nothing on it kept)
+        self.steady: tuple[float, float, bool, bool] | None = None
 
     @property
     def keyed(self) -> bool:
@@ -869,10 +874,21 @@ class NoiseSquelch:
         """The squelch has been open STEADY_FRAMES with nothing on it (#116): not a carrier anyone is using.
         The transmission, if it had tones, speech or data, ended at frame n (the last of them + the hang);
         the rest is dropped. The hiss reference is relearned from what held it open, so that level can't
-        open the squelch again (it comes back up by itself, as the idle level is learned, once that goes)."""
+        open the squelch again (it comes back up by itself, as the idle level is learned, once that goes).
+        Nothing at all on it: dropped, except a strong keyed carrier on a paging channel, kept whole ("carrier").
+        Either way self.steady says what it was (the receiver logs it: a hold never ends unseen)."""
         hold = [self.hiss * 10 ** (-v / 10) for v in self._qs[n:]]
+        held_s, q = len(self._frames) * FRAME / RATE, float(np.median(self._qs))
+        kept = False
         if self._last_content >= 0:
             seg = self._close(n, "steady")
+        elif self._paging and self.keyed and q >= static_db(self.open_db):
+            # A paging channel keyed by a strong carrier (a transmitter, not a spur or a hiss learned high: the
+            # static line, sizeup/channels.py) with nothing heard on it: a recording all the same, never thrown
+            # away unheard (a page with no audio is still something on the air someone may want to play back;
+            # 29 s of it was a row already, 30 s left nothing at all)
+            seg = self._close(len(self._frames), "carrier")
+            kept = seg is not None
         else:                                       # nothing at all since it opened
             self._frames, self._qs, self.open, self.continuing = [], [], False, False
             self._closed_n, self._cont_left, self._cont_run = self._n, 0, []
@@ -880,6 +896,7 @@ class NoiseSquelch:
         self.levels = deque(hold, maxlen=HISTORY_FRAMES)
         self.hiss = float(np.percentile(np.fromiter(self.levels, float), 80))
         self.relearned += 1
+        self.steady = (held_s, q, self._last_content >= 0, kept)
         return seg
 
     def _set_floor(self, q: float | None) -> None:
@@ -1146,6 +1163,7 @@ class NfmReceiver:
         self._proc: subprocess.Popen | None = None
         self.clock: Callable[[], float] = time.time
         self._stuck: float | None = None        # busy_since of the open spell logged as stuck
+        self._steady_seen: tuple | None = None  # the squelch's last steady hold, logged (_watch_open)
         self._gone: float | None = None         # when its dongle went absent (logged once; once again when back, #547)
         # (#703) the app's: a stall with no audio at all since its rtl_fm started (on_stall), and audio (on_audio:
         # the first of each start). Each called from this receiver's own thread; one that raises is ignored.
@@ -1402,8 +1420,18 @@ class NfmReceiver:
 
     def _watch_open(self) -> None:
         """Log once when the squelch has been open continuously for STUCK_S (#116), and once when it
-        closes after that, with what held it: enough to tell a long page from a squelch held by noise."""
+        closes after that, with what held it: enough to tell a long page from a squelch held by noise. And a line
+        for each steady hold (NoiseSquelch._steady): what it was and whether anything of it was kept."""
         sq = self.squelch
+        st = getattr(sq, "steady", None)
+        if st is not None and st is not self._steady_seen:
+            self._steady_seen = st
+            held_s, q, content, kept = st
+            self.on_event(f"{self.channel.label}: squelch held {held_s:.0f} s at {q:.1f} dB quieting, "
+                          + ("nothing heard for the last 30 s: the recording ends at its last sound" if content else
+                             "no tones or speech on it: kept as a recording" if kept else
+                             "no tones or speech on it: dropped, not a transmission")
+                          + "; hiss reference relearned")
         since = sq.busy_since
         if since is None:
             if self._stuck is not None:

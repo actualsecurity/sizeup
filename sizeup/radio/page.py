@@ -82,6 +82,7 @@ REASONS = {"quiet": "quiet after hang", "max length": "max length", "stall": "st
            "stopped": "receiver stopped", "rtl_fm ended": "rtl_fm ended", "tones": "new page's tones",
            "drop": "dropped to a weaker carrier", "background": "background carrier",
            "steady": "nothing on the carrier for 30 s (noise held the squelch)",
+           "carrier": "a strong carrier with nothing on it for 30 s (kept)",
            "key-up": "the next key-up cut it off"}
 TONES_ONLY = "tones only, no message"
 
