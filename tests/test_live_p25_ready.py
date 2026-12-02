@@ -486,3 +486,23 @@ def test_a_stream_that_was_never_closed_still_ends_lost():
               "talkgroup": 308, "start": clock.t, "chunks": [], "end": {"outcome": "lost", "clips": []}}]})
     msgs = [json.loads(x) for x in b"".join(r.listen("c308-t0", 0, wait=True, max_s=2)).splitlines() if x.strip()]
     assert msgs[-1] == {"end": {"outcome": "lost", "clips": []}}
+
+
+def test_the_contracts_talkgroup_is_taken_and_passed_through_to_the_push():
+    """#1045's station-live `talkgroup` (optional, integer >= 0): its valid vector, made a P25 stream, is the contract's
+    and the hub takes it, the push's row carrying the talkgroup; the invalid vector is refused by the contract."""
+    from tests import contracts as c
+    vecs = dict(c.vectors("station-live", "valid"))
+    body = json.loads(json.dumps(vecs["talkgroup-p25.json"]))
+    s = body["streams"][0]
+    s.update({"kind": "p25", "key": "p25:westchester:101", "system": "westchester", "channel": "PD Main",
+              "sid": "c101-t0", "provisional": False})
+    assert s["talkgroup"] == 101 and c.errors("station-live", body) == []
+    assert c.errors("station-live", dict(c.vectors("station-live", "invalid"))["talkgroup-not-integer.json"])
+    clock = Clock(s["start"])
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["p25:westchester:101"], True)
+    got = r.ingest(body)
+    assert got["took"] == 1, got
+    row = next(x for x in r.state()["streams"] if x["sid"] == "c101-t0")
+    assert row["talkgroup"] == 101 and row["system"] == "westchester"
