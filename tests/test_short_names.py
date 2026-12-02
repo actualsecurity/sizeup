@@ -95,14 +95,28 @@ def test_a_short_name_that_is_a_landmark_elsewhere_is_none(gaz):
 
 
 def test_the_short_names_build_is_not_quadratic(gaz):
+    """The build scales about linearly: 4x the places costs well under 9x the CPU (quadratic would be ~16x). A ratio, best
+    of 3 each, never a wall-clock bound: a loaded CI runner slows both sizes alike (main's CI, 1.12 s against 1.0 s)."""
     import time
-    rows = [row(f"ZQ{chr(97 + i % 26)}{chr(97 + i // 26 % 26)}{chr(97 + i // 676)}ton THEATER", lat=LAT + 0.001 * (i % 70),
-                lon=SAMPLE + 0.001 * (i // 70)) for i in range(5000)]
-    loc = locator(gaz_rows(gaz, rows))
-    t = time.process_time()
-    loc.locals()
-    assert time.process_time() - t < 1.0
-    assert loc.short_stats[0] > 4000
+
+    def rows(n):
+        return [row(f"ZQ{chr(97 + i % 26)}{chr(97 + i // 26 % 26)}{chr(97 + i // 676)}ton THEATER",
+                    lat=LAT + 0.001 * (i % 70), lon=SAMPLE + 0.001 * (i // 70)) for i in range(n)]
+
+    def cost(n):
+        best, loc = None, None
+        for _ in range(3):
+            loc = locator(gaz_rows(gaz, rows(n)))
+            t = time.process_time()
+            loc.locals()
+            took = time.process_time() - t
+            best = took if best is None else min(best, took)
+        return max(best, 0.005), loc            # (a floor: a too-fast small build never makes the ratio noise)
+
+    small, _ = cost(1000)
+    big, loc = cost(4000)
+    assert big / small < 9.0, (small, big)
+    assert loc.short_stats[0] > 3000
 
 
 def test_a_trial_build_leaves_the_stats(gaz):
