@@ -231,7 +231,7 @@ window.Radio = (() => {
     } catch (_) { return null; }
   }
   for (const ev of ["pointerdown", "keydown"]) {         // sound needs a gesture first: the context is woken by the first
-    document.addEventListener(ev, () => { if (st.alerts.feedTone) feedCtx(); }, { capture: true, passive: true });
+    if (typeof document.addEventListener === "function") document.addEventListener(ev, () => { if (st.alerts.feedTone) feedCtx(); }, { capture: true, passive: true });
   }
   function feedTone() {
     const ctx = feedCtx();
