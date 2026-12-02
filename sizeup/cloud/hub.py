@@ -123,9 +123,10 @@ from sizeup.cloud.sttworkers import API as STT_API, STATION_PREFIX, WorkerApi, W
 from sizeup.incidents import Traffic
 from sizeup.radio.page import page_from_dict
 from sizeup.sources import SourceError
-from sizeup import stt_time, sttpool, sttroute, sttruns
+from sizeup import stt_time, sttmodels, sttpool, sttroute, sttruns, sttscore
 from sizeup.cloud import infer as infer_mod
-from sizeup.stt import CATCHUP, CATCHUP_NOTE, LIVE as LIVE_CLS, MAX_WAIT_S, RERUN as RERUN_CLS, SHED, judge, wav_bytes
+from sizeup.stt import (CATCHUP, CATCHUP_NOTE, LIVE as LIVE_CLS, MAX_WAIT_S, RERUN as RERUN_CLS, SHED, URGENT, judge,
+                        wav_bytes)
 from sizeup.transcribe import RESERVE_CHANNELS, deadline_for
 
 JSON = "application/json"
@@ -1058,6 +1059,7 @@ class BadEvent(ValueError):
 AUDIO_UPLOAD_S = 5.0        # the audio uploader's round (#414): the clips the ingest couldn't store, then the migration
 AUDIO_UPLOAD_ROWS = (20, 200)   # rows a round: in the day, off-peak
 SWEEP_LEADER_S = 24 * 3600   # the audio orphan sweep: only once this task has held the lease this long (#414)
+WRITERS_STOP_S = 3.0         # HubApp.stop(): the radio log and address history threads get this long, joined
 STOP_LAYERS_S = 5.0          # HubApp.stop(): the threads' stops get this long, then speech-to-text and the final sync
                              # go ahead anyway (#546: the 30 s drain once ran out before the sync)
 
@@ -1192,6 +1194,22 @@ class HubApp(App):
         # rotate or revoke; revoking the station ends its worker too
         self.stt_api = WorkerApi(reg, self.sttpool, self._may_write_audio, log, station=self.hub.station_of,
                                  src_fast=self._station_stt_fast)
+        # each channel's speech model on the GPU workers (sizeup/sttmodels.py): the catalog in this build's models.json,
+        # the choices in Settings > Radios; the workers hear which models to run in their hello and state answers
+        self.stt_choices = sttmodels.Choices(self.mdb)
+        self.stt_choices.is_airband = lambda key: self._kind.get(key) == "airband"
+        if not self.stt_choices.catalog:
+            log("hub: no speech model catalog (deploy/stt-worker/models.json): every clip goes to the workers' own model")
+        self.stt_api.stt_models = self._stt_models_word
+        self.cad.stt_models = self.stt_choices
+        self.stt_champion_hooks: list = []         # intel's listeners on a champion change (stt_champion_change)
+        self.cad.stt_champion_change = self.stt_champion_change
+        # champion and challenger (#869, sizeup/sttscore.py): a channel's service as its clips are tagged (the admins'
+        # choice over its own), the boards for Settings, the promote with its evidence
+        self.stt_choices.service_of = lambda key: sourcekeys.overridden(*self._key_service(key)[:2])
+        self.cad.stt_challenges = self._challenge_boards
+        self.cad.stt_shadows = self._shadow_boards                 # (#878: AWS channels' GPU candidates vs AWS)
+        self.cad.stt_promote = self.stt_promote
         from sizeup.cloud.metricsbackup import S3Copies
         self.stt_runs = sttruns.Runs(state / "stt.sqlite" if state else ":memory:", may_write=self._may_write_audio,
                                      backup=S3Copies.from_env("stt") if state else None, exists=self._clips_logged,
@@ -1203,6 +1221,10 @@ class HubApp(App):
                                          enabled=lambda: bool(self.hub.workers.pool_settings()["on"]),
                                          llm_on=self.hub.workers.llm_on)
         self.stt_api.infer = self.infer_lane
+        # (#869: a challenger never holds nor preempts the LLM's work: none while LLM work is held or queued, and any
+        # LLM work queued takes the challengers' GPUs back at once)
+        self.sttpool.llm_busy = self.infer_lane.llm_busy
+        self.infer_lane.on_queued = lambda: self.sttpool.preempt_challengers("LLM work came")
         self.hub.workers.listeners.append(self.infer_lane.switched)     # (a switch holds at once, not a second later)
         self.cad.stt_workers = self.hub.workers        # Settings > Station > STT workers (sizeup/cad/api.py; admins)
         self.cad.stt_workers_live = self._worker_live
@@ -1228,11 +1250,13 @@ class HubApp(App):
         # police rules (sizeup/intel/backing.py): PC worker ok / rules only
         lk = lambda: getattr(self.cad.intel, "listen", None)      # noqa: E731
         bk = lambda: getattr(self.cad.intel, "backing", None)     # noqa: E731
-        # (then the push sources' text read late, by cause: engine.late_row)
+        # (then the push sources' text read late, by cause: engine.late_row; the radio IDs heard in two towns:
+        # engine.talker_row)
 
         def intel_rows():
             c = self.cad.intel.counts()
-            return ([r for r in (self.pushes.intel_health(), lk() and lk().health()) if r] + c["packs"] + ([c["late"]] if c["late"] else [])
+            return ([r for r in (self.pushes.intel_health(), lk() and lk().health()) if r] + c["packs"]
+                    + [r for r in (c["late"], c.get("talkers")) if r]
                     + ([bk().health_row()] if bk() is not None else []))
         self.health.intel = intel_rows
         # MTA TrainTime or its fallback (#362); Tapout's phone pre-alert (not configured until an admin sets the topic)
@@ -1751,6 +1775,11 @@ class HubApp(App):
             self._aws_since.pop(job.id, None)
             self._aws_asked.pop(job.id, None)
         self.sync()
+        if text and not job.catchup and not job.rerun and job.alt is None:
+            try:                                    # (#878: its GPU candidates in shadow, AWS the reference)
+                self._maybe_shadow(job, text)
+            except Exception as e:  # noqa: BLE001 - a sample less, never the transcript's trouble
+                self.hub.log(f"stt shadow: {type(e).__name__}")
 
     def _unclear(self, item, key: str, quiet: bool = False) -> None:
         """An unclear transcript (sizeup/stt_quality.py): said (App._unclear), then the clip asked ONCE of another engine
@@ -2224,6 +2253,7 @@ class HubApp(App):
         job = sttpool.Job(f"{item.id}~probe", RERUN_CLS, key, "page" if page is not None else "traffic", len(pcm) / 8000.0,
                           audio_wait=True, audio=self._pool_audio_of(item.id, page, pcm), on_done=self._probe_done,
                           on_fallback=self._probe_fell, pin=due, forced=True, extra={"probe": due, "shadow": True})
+        self._pool_models(job, item, key)          # (timed on the channel's own model: what its clips would get)
         if self.sttpool.submit(job):
             self.stt_engines.probe(due)
             self.hub.log(f"stt guard: {due}: a probe (a shadow copy of {item.id})")
@@ -2304,11 +2334,153 @@ class HubApp(App):
         else:
             self._save_page(item)
             self._stt_row(item.id, "pending", sttpool.PENDING_MODEL)
+        self._pool_models(job, item, key)
         if not self.sttpool.submit(job):
             return False
         self.stt_routes.choose(item.id, kw.get("pin") or ("pool" if kw.get("bg") else "GPU"))
         self.sync()
         return True
+
+    def _pool_models(self, job: sttpool.Job, item, key: str) -> None:
+        """A pool job's model and context (sizeup/sttmodels.py): the model its channel uses (a worker that has it loaded
+        first), the list a llama-asr model gets (who keyed up by name, the channel's call signs, the aircraft near the
+        field at the clip's time, the channel's top terms), the channel's call signs in whisper's prompt too, and the
+        models its context is off for. Never in the way of the clip: no models named, as before."""
+        ch = getattr(self, "stt_choices", None)
+        if ch is None or not ch.catalog:
+            return
+        try:
+            service = "fire" if job.kind == "page" else str(self._row_source(item).get("service") or "") \
+                if isinstance(item, Traffic) else ""
+            job.model = ch.model_for(key, service)
+            calls = ch.callsigns(key)
+            names = self._talker_names(item) if self.cfg.stt_talker_prompt != "off" else []
+            planes: list[str] = []
+            if self._kind.get(getattr(item, "source", "")) == "airband":
+                from sizeup import atc
+                planes = atc.spoken_callsigns(self._atc_planes(getattr(item, "source", ""),
+                                                               self._hub_time(getattr(item, "end", None))),
+                                              atc.telephony_words())
+            ts = self._terms_for_item(item)
+            terms = stt_terms.prompt_terms(ts.terms)[:sttmodels.CONTEXT_MAX] if ts is not None and ts.terms else []
+            job.context = sttmodels.context_list(names, calls, planes, terms)
+            # (#869: what of the context names a unit or an aircraft: a ref among them never scores for a model)
+            job.extra["ctx_names"] = [*names, *calls, *planes]
+            if terms and any(t in job.context for t in terms):
+                job.extra["list_vocab_v"] = ts.vocab_v
+            job.plain = ch.plain(key)
+        except Exception as e:  # noqa: BLE001 - the channel's model and context are a help, never a must
+            self.hub.log(f"stt pool: {job.id}: its model and context: {type(e).__name__}")
+
+    def _extra_prompt(self, item) -> str:
+        """The channel's call signs (Settings: a dispatch console's "908"), in whisper's prompt with the rest (its
+        budget counts them)."""
+        ch = getattr(self, "stt_choices", None)
+        if ch is None or item is None:
+            return ""
+        key = traffic_key(item) if isinstance(item, Traffic) else str(getattr(item, "label", "") or "")
+        calls = ch.callsigns(key)
+        return ", ".join(calls) + "." if calls else ""
+
+    def _stt_models_word(self) -> dict | None:
+        """What a GPU worker hears in its hello and state answers (sizeup/sttmodels.py): the catalog in this build (its
+        commit on main and models.json's SHA-256: the worker fetches that file from GitHub itself) and the models the
+        channels use, most important first (want: the champions, the resident plan); the LLM it should run (llm: an
+        llm_models id, the admin's or today's 8B) and llm_priority, only as a hub-wide default an admin set (a worker's
+        own per-worker setting wins over it, and it over worker.toml's: sttmodels.LLM_PRIORITIES). Without a build commit
+        (a local run): only that default (the workers keep their own models and worker.toml's LLM)."""
+        ch = self.stt_choices
+        word: dict = {"llm_priority": ch.llm_priority()} if ch.llm_priority() else {}
+        build = (self.stt_api.build or {}).get("commit", "")
+        if not build or not ch.digest or not ch.catalog:
+            return word or None
+        services: dict = {}
+        off_gpu: set = set()
+        for key in ch.settings():
+            try:
+                services[key] = self._key_service(key)[1]
+                if self._hub_engine(key) in (sttroute.PIN_AWS, "local", "both"):
+                    off_gpu.add(key)              # (its model never decodes live on a GPU: not resident)
+            except Exception:  # noqa: BLE001 - a channel the hub can't place: after the rest
+                services[key] = ""
+        want = ch.want(services, off_gpu)
+        self.sttpool.resident = frozenset(want)   # (#869: a challenger never on a model live traffic decodes on)
+        tries = ch.tries(services, want)          # (#869: the challengers, on demand only: never resident)
+        now = time.time()
+        for key, at in list(self.__dict__.get("_shadow_seen", {}).items()):   # (#878: an AWS channel's candidates,
+            if now - at <= 3600.0:                                              # while its clips come)
+                for m in ch.candidates(key, ch.service_of(key)):
+                    if m in ch.catalog and m not in tries:   # (one served live: a separate try instance)
+                        tries.append(m)
+        word.update({"catalog": {"commit": build, "sha256": ch.digest}, "want": want,
+                     "try": tries[:sttmodels.WANT_MAX]})
+        if ch.llm():
+            word["llm"] = ch.llm()
+        return word
+
+    def prealert_channel(self, key: str) -> bool:
+        """A channel the radio pre-alerts push alerts from (sizeup/intel: is_push_source) or one they promote now: its
+        champion changes only once intel is told (stt_champion_change)."""
+        try:
+            return bool(self.is_push_source(key, self._kind.get(key, ""))) or key in self.promoted_keys()
+        except Exception:  # noqa: BLE001 - can't tell: treated as one (intel told for nothing, never missed)
+            return True
+
+    def stt_champion_change(self, key: str, old: str, new: str, operator: str, why: str) -> dict:
+        """The hook every champion change goes through (Settings' channel model "settings", a promote, an automatic
+        rollback: #728), called BEFORE it applies (the same request, ms before it is stored). Kept in hub.sqlite (table
+        stt_champion: what intel reads, champion_changes), said in the hub's log (the channel key and model ids only,
+        and how many listeners heard it), and passed to each listener in stt_champion_hooks (never in the way of the
+        change). The audit entry is the caller's (Radios, by its operator)."""
+        try:
+            channel = self.channel_source(key)
+        except Exception:  # noqa: BLE001 - the hub's own key then
+            channel = str(key)
+        row = {"at": time.time(), "channel": str(channel)[:80], "key": str(key)[:60], "old": str(old or "")[:48],
+               "new": str(new or "")[:48], "why": str(why or "")[:20], "by": str(operator or "")[:60],
+               "prealert": self.prealert_channel(key)}
+        try:
+            self.mdb.champion_add(**row)
+        except Exception as e:  # noqa: BLE001 - said; the change still goes through the audit
+            self.hub.log(f"stt models: a champion change not kept ({type(e).__name__})")
+        told = 0
+        for fn in list(self.stt_champion_hooks):
+            try:
+                fn(dict(row))
+                told += 1
+            except Exception as e:  # noqa: BLE001 - a listener's trouble is its own
+                self.hub.log(f"stt models: a champion listener failed ({type(e).__name__})")
+        self.hub.log(f"stt models: {row['key']}: champion {row['old'] or 'default'} -> {row['new'] or 'default'} "
+                     f"({row['why']})" + (" on a pre-alert channel" if row["prealert"] else "")
+                     + f"; kept for intel, {told} listener(s) told")
+        return row
+
+    def champion_changes(self, since: float | None = None, until: float | None = None,
+                         channel: str | None = None) -> list[dict]:
+        """Intel's read of the champion changes, oldest first: [{at, channel, old, new, why}]. at: epoch seconds when
+        it took effect (stored in the same request, just after the hook); channel: the radio log's source key
+        (radio_traffic.source: "p25:county:307", "fm:FG1", "air:HPN Tower": channel_source() maps a hub key to it);
+        old/new: model ids ("" the default); why: "settings" (an admin's choice), "promote" or "rollback". since/until
+        filter on at. Kept in hub.sqlite (litestream) at least 90 days, and each channel's last 20 whatever their age.
+        Never words."""
+        return [{k: r[k] for k in ("at", "channel", "old", "new", "why")}
+                for r in self.mdb.champion_changes(since, until, channel)]
+
+    def channel_source(self, key: str) -> str:
+        """A hub channel key ("FG1", "tg:307", "p25:mrrs:9211") as the radio log's source key (radio_traffic.source):
+        by App._source_key, the rule the rows are written by ("tg:<n>" is the county's talkgroup under the county
+        system's name as configured here, never a hard-coded one)."""
+        key = str(key or "")
+        got = sourcekeys.parse(key, self.tg.county) if channels.is_tg(key) else None
+        if got is not None:
+            return self._source_key("", got[1], "" if got[0] == self.tg.county else got[0])
+        label = key.split(":", 1)[1] if key.startswith(("fm:", "air:")) else key
+        return self._source_key(label) if label else key
+
+    def stt_champion_log(self, since: float = 0.0) -> list[dict]:
+        """Every field of the champion changes after `since` (newest last): {at, channel, key, old, new, why, by,
+        prealert} (Settings' audit-like view; intel reads champion_changes)."""
+        return [r for r in self.mdb.champion_changes(None, None, None) if r["at"] > since]
 
     def stt_chosen(self, cid: str) -> str:
         """The engine the route chose for this clip now (sizeup/sttroute.py Routes.chosen): "GPU" (any GPU worker), a
@@ -2446,6 +2618,8 @@ class HubApp(App):
                                  **self._log_item(item),
                                  **({"station_only": True, "claim_wait": budget} if place[0] == "station" else {}),
                                  **({"overflow": True} if place[0] == "gpu" else {})})
+        if place[0] != "station":
+            self._pool_models(job, item, key)
         if not self.sttpool.submit(job):
             return self._pool_elsewhere(job, "busy with priority work" if bg else "no pool worker could take it now")
         if place[0]:
@@ -2611,7 +2785,10 @@ class HubApp(App):
                     again = sttpool.Job(job.id, job.cls, job.channel, job.kind, job.seconds, audio_wait=True,
                                         audio=job.audio, on_done=self._pool_done, on_fallback=self._pool_fallback,
                                         prompt=job.prompt, clip_end=job.clip_end, forced=True, bg=True, gpu_only=True,
+                                        model=job.model, context=list(job.context), plain=list(job.plain),
                                         extra={**extra, "overflow": True})
+                    if not job.model:
+                        self._pool_models(again, item, job.channel)
                     if self.sttpool.submit(again):
                         self._bg_count(job.id, "gpu")
                         self.stt_routes.choose(job.id, "GPU")
@@ -2659,8 +2836,29 @@ class HubApp(App):
                  if isinstance(w[1], (int, float)) and math.isfinite(w[1]) and 0.0 <= w[1] <= 1.0]
         conf = round(sum(probs) / len(probs), 2) if probs else None
         vocab_v = str(job.extra.get("vocab_v") or "")       # a term list in its prompt: the read-back guard too
-        text, status = judge(raw, job.seconds, prompt=job.prompt, vocab_v=vocab_v)
+        if str(res.get("context") or "") == "list":
+            vocab_v = str(job.extra.get("list_vocab_v") or "")   # (the list's own terms, when it had some)
         kind = str(job.extra.get("kind") or "gpu")
+        # the context it was decoded with (the worker says which form; an older worker's: the prompt it was sent)
+        ctx = str(res.get("context") or "") or ("prompt" if job.prompt else "none")
+        prompt_v, prompt_n = sttmodels.context_version(ctx, job.prompt, job.context)
+        echo = ctx == "list" and sttmodels.context_echo(raw, job.context, job.seconds)   # (its context list read back)
+        # a model stuck on a phrase (sizeup/stt_quality.py's loop): discarded, the next engine takes it (never a page or
+        # an urgent clip: its words, whatever they are, go now; a "mayday" said again and again is real)
+        if raw and job.cls != URGENT and (echo or stt_quality.assess(raw, job.seconds) == "repeated"):
+            self._stt_ran(job.id, "station-whisper" if kind == "station" else "gpu-worker", str(res.get("model") or ""),
+                          raw, "echo" if echo else "loop", None, key=job.channel, item=job.extra.get("page"),
+                          role="discarded",
+                          queued_at=job.queued_at, engine_start=job.claimed_at, worker=job.worker, cls=job.cls,
+                          clip_end=job.clip_end, prompt_v=prompt_v, prompt_n=prompt_n, ctx=ctx, want=job.model)
+            what = "its context read back" if echo else "a repetition loop"
+            self.hub.log(f"stt pool: {job.kind} {job.id}: {what} from {job.worker}: the next engine")
+            self.sttpool.discard(job, f"{what} (discarded)")      # (the next engine on the pool's fallback thread)
+            return
+        # (the read-back guard on the context it had: whisper's prompt, or a llama-asr model's list, which it can echo)
+        sent = job.prompt if ctx == "prompt" else ", ".join(job.context) if ctx == "list" else ""
+        text, status = judge(raw, job.seconds, prompt=sent, vocab_v=(vocab_v or "list") if ctx == "list" and sent
+                             else vocab_v if ctx == "prompt" else "")
         model = sttpool.model_label(str(res.get("model") or ""), job.worker, kind)
         catchup = bool(job.extra.get("catchup"))
         done_at = time.time()
@@ -2684,19 +2882,22 @@ class HubApp(App):
                       raw, status, conf, key=job.channel,                                                      # (after
                       item=job.extra.get("page"), role="catchup" if catchup else "text", words=res.get("words"),  # the text)
                       queued_at=job.queued_at, engine_start=job.claimed_at, worker=job.worker,
-                      prompted=stt_time.prompted(job.prompt, job.clip_end),     # (#727)
+                      prompted=stt_time.prompted(job.prompt, job.clip_end) if ctx == "prompt" else False,   # (#727)
                       wait_s=job.claimed_at - job.queued_at if job.claimed_at else None,
                       run_s=done_at - job.claimed_at if job.claimed_at else None,
-                      prompt_v=sttruns.prompt_version(job.prompt), cls=job.cls, clip_end=job.clip_end, vocab_v=vocab_v,
+                      prompt_v=prompt_v, prompt_n=prompt_n, ctx=ctx, gate=str(res.get("gate") or ""), want=job.model,
+                      cls=job.cls, clip_end=job.clip_end, vocab_v=vocab_v if ctx != "none" else "",
                       bg=job.bg or job.norm, stt_input=str(getattr(job.audio, "input", "") or ""),
                       language=str(res.get("language") or ""))
+        if not catchup and kind == "gpu" and status == "done" and text:
+            self._maybe_challenge(job, res, text)  # (#869: the champion's own text: its challenger, maybe, in shadow)
 
     def _pool_fallback(self, job: sttpool.Job, why: str) -> None:
         """No text from the pool in time: an AWS-channel clip the AWS way (and the station's whisper if AWS can't). A
         catch-up clip: back to the catch-up, no try burnt, when nobody took it (no worker, unclaimed, handed back); a
         lease lost or a result that couldn't be applied is a failed try on its row (a clip that kills workers ends)."""
         if job.extra.get("catchup"):
-            if job.extra.get("fell") in ("lease", "error"):
+            if job.extra.get("fell") in ("lease", "error", "discarded"):
                 self.hub.log(f"stt pool: catch-up {job.id}: {why}: a failed try")
                 self._rerun_finish(job.id, f"failed: GPU worker: {why[:80]}")     # ("; catch-up try N": its note)
                 return self.sync()
@@ -2780,6 +2981,8 @@ class HubApp(App):
                           if isinstance(end, (int, float)) else None,
                           bg=True,       # (#878: on a GPU only while no priority work is there)
                           extra={"pcm": pcm, "catchup": True, "origin": self.clip_origin, "vocab_v": vocab_v})
+        if item is not None:
+            self._pool_models(job, item, key)
         self._rerun_note[cid] = CATCHUP_NOTE
         if not self.sttpool.submit(job):
             self._rerun_note.pop(cid, None)
@@ -2790,7 +2993,8 @@ class HubApp(App):
                  prompted: bool | None = None,
                  role: str = "text", words=None, queued_at=None, engine_start=None, worker: str = "", prompt_v: str = "",
                  cls=None, clip_end=None, wait_s=None, run_s=None, vocab_v: str | None = None, bg: bool = False,
-                 stt_input: str | None = None, language: str = "") -> None:
+                 stt_input: str | None = None, prompt_n: int | None = None, ctx: str = "", gate: str = "",
+                 want: str = "", language: str = "") -> None:
         """A transcript as an engine wrote it, kept (sizeup/sttruns.py), and its latency (transmission end -> text
         here) counted for Health when it is the text of record, per channel and per engine (the GPU workers' latency
         guard: sizeup/sttroute.py; bg: background work, never the guard's). The text of record's way (its route:
@@ -2836,18 +3040,456 @@ class HubApp(App):
                               keyup=getattr(item, "keyup", None),     # (a cut transmission's piece, the radio's split)
                               call_id=str(getattr(item, "call_id", "") or ""), turn=getattr(item, "turn", None),
                               check=check, corr=corr,
-                              input=sttruns.engine_input(engine) if stt_input is None else stt_input)
+                              input=sttruns.engine_input(engine) if stt_input is None else stt_input,
+                              prompt_n=prompt_n, ctx=ctx, gate=gate, want=want)
             if role == "text" and clip_end is not None:
                 self.stt_latency.add(key, engine, now - clip_end, target=cls in sttruns.TARGET_CLASSES)
         except Exception as e:  # noqa: BLE001 - bookkeeping
-            self.hub.log(f"stt runs: {cid}: {type(e).__name__}: {e}")
+            self.hub.log(f"stt runs: {cid}: {type(e).__name__}")
 
     def _stt_route_row(self, cid: str, route: str) -> None:
         """Its route on its log row (the transcript's hover); never in the way of the transcript."""
         try:
             self.cad.comms.set_route(cid, route)
         except Exception as e:  # noqa: BLE001 - bookkeeping
-            self.hub.log(f"stt route: {cid}: {type(e).__name__}: {e}")
+            self.hub.log(f"stt route: {cid}: {type(e).__name__}")
+
+    # -- champion and challenger (#869, sizeup/sttscore.py) -------------------------------------------------------------
+    #
+    # The live path uses only the champion (the channel's model). A sampled clip's champion text, once it is the text of
+    # record from the champion itself on a GPU worker, gets a challenger run: the SAME audio input and the SAME context
+    # (prompt, list, plain), on the challenger model, as a pool job that ranks below everything (sttpool chall): an idle
+    # GPU that has the model loaded on demand (the worker's stt_models.try, never its resident plan), no LLM work, taken
+    # back at once by any other work, capped per hour per channel and per worker, never AWS, never a worker's failure,
+    # never _pool_submit's show path, Routes or the EngineBook. Its text never reaches the row, the API or intel: a run
+    # (role "challenger") with numbers-only scores against the champion's (refs in the context sent left out).
+
+    CHALLENGE_FAILS = 5              # a channel's challenger failing this many times in a row: not sampled for ...
+    CHALLENGE_PAUSE_S = 1800.0       # ... this long
+
+    def _chall_exec(self, fn, *args) -> None:
+        """Challenger work (refs, scores, the watch) on a thread of its own, never a worker's request thread."""
+        ex = self.__dict__.get("_chall_ex")
+        if ex is None:
+            from concurrent.futures import ThreadPoolExecutor
+            ex = self.__dict__.setdefault("_chall_ex", ThreadPoolExecutor(1, thread_name_prefix="stt-challenger"))
+
+        def run():
+            try:
+                fn(*args)
+            except Exception as e:  # noqa: BLE001 - a sample less, never the hub's trouble (its type only: no words)
+                self.hub.log(f"stt challenger: {type(e).__name__}")
+        ex.submit(run)
+
+    @staticmethod
+    def _model_id(model: str) -> str:
+        """A worker's model as a catalog id ("ggml-large-v3-turbo-q5_0.bin" -> "large-v3-turbo-q5_0")."""
+        return str(model or "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1].removeprefix("ggml-").removesuffix(".bin")
+
+    def _maybe_challenge(self, job: sttpool.Job, res: dict, text: str) -> bool:
+        """The champion's text of record just came from a GPU worker: when its channel has a challenger and this clip is
+        one of its share (sttscore.sampled), the challenger is queued (on the challenger thread). True when one was."""
+        ch = getattr(self, "stt_choices", None)
+        c = ch.challenger_for(job.channel) if ch is not None else None
+        if c is None or not job.model or self._model_id(res.get("model")) != job.model:
+            return False                            # (only the champion's own decode: a fallback compares nothing)
+        chall, pct = c
+        if chall == job.model or not sttscore.sampled(job.id, chall, pct):
+            return False
+        if time.time() < self.__dict__.setdefault("_chall_pause", {}).get(job.channel, 0.0):
+            return False
+        ok, _why = self.sttpool.chall_ready(job.channel, chall, job.seconds)
+        if not ok:
+            return False
+        self._chall_exec(self._challenge_queue, job, chall, text)
+        return True
+
+    def _chall_audio(self, cid: str, page, pcm, want: str):
+        """A challenger's audio: exactly the input the champion decoded (#918's input: the station's STT input at 16 kHz,
+        or the 8 kHz listening clip), never the other one; None when it can't be had (a sample less)."""
+        def audio(wait_s: float = 0.0) -> bytes | None:
+            import numpy as np
+            if want == sttinput.INPUT_SRC:
+                try:
+                    sa = self.read_stt_audio(cid, float(getattr(page, "voice_offset_s", 0.0) or 0.0) if page is not None
+                                             else 0.0, wait_s=0.0)
+                except Exception:  # noqa: BLE001 - none: a sample less
+                    return None
+                if sa is None or sa.input != sttinput.INPUT_SRC or sa.rate != 16000:
+                    return None
+                pad = np.zeros(8000, dtype=np.float32)
+                return wav_bytes(np.concatenate([pad, np.asarray(sa.pcm, dtype=np.float32) / 32768.0, pad]), 16000)
+            if want == sttinput.INPUT_LISTENING and pcm is not None:
+                return self._pool_wav(pcm)
+            return None
+        audio.input = want
+        return audio
+
+    def _challenge_queue(self, champ: sttpool.Job, chall: str, text: str) -> None:
+        """The challenger's job: the champion's clip, input and context, on the challenger model (sttpool chall)."""
+        page = champ.extra.get("page")
+        item = page if page is not None else self._find(champ.id)[0]
+        if item is None:
+            return
+        service = "fire" if page is not None else str(self._row_source(item).get("service") or "") \
+            if isinstance(item, Traffic) else ""
+        want = str(getattr(champ.audio, "input", "") or "")
+        job = sttpool.Job(f"{champ.id}~ch", champ.cls, champ.channel, champ.kind, champ.seconds,
+                          audio=self._chall_audio(champ.id, page, champ.extra.get("pcm"), want),
+                          on_done=self._challenge_done, on_fallback=self._challenge_fell, prompt=champ.prompt,
+                          clip_end=champ.clip_end, model=chall, context=list(champ.context), plain=list(champ.plain),
+                          chall=True, bg=True, forced=True, gpu_only=True, avoid=frozenset(self._guard_avoid()),
+                          extra={"clip": champ.id, "page": page, "vocab_v": champ.extra.get("vocab_v") or "",
+                                 "list_vocab_v": champ.extra.get("list_vocab_v") or "", "champ_text": text,
+                                 "champ_model": champ.model, "champ_prompted": stt_time.prompted(champ.prompt,
+                                                                                                 champ.clip_end),
+                                 "service": service, "input": want,
+                                 "ctx_names": list(champ.extra.get("ctx_names") or ()),
+                                 "refs": self._challenge_refs(item, champ.channel, service, champ.clip_end)})
+        self.sttpool.submit(job)
+
+    def _challenge_refs(self, item, key: str, service: str, clip_end) -> dict:
+        """What is known about a clip when it is sampled, for its scores (never kept: only the scores are): the
+        aircraft near the field (airband), the channel's terms (police). The CAD's: _cad_refs, when its text comes."""
+        refs: dict = {}
+        if service == "air" or self._kind.get(getattr(item, "source", "")) == "airband":
+            from sizeup import atc
+            refs["aircraft"] = atc.spoken_callsigns(self._atc_planes(getattr(item, "source", ""), clip_end),
+                                                    atc.telephony_words(), cap=30)
+        if service == "police":
+            ts = self._terms_for_item(item)
+            refs["terms"] = list(ts.terms[:300]) if ts is not None else []
+        return refs
+
+    def _cad_refs(self, at: float, window_s: float = 900.0) -> list[str]:
+        """The county CAD feed's incidents open around a time (never one a page or the radio made: those come from the
+        champion's own words): their units as said ("Engine 60") and their address's number and street words."""
+        rows = self.cad.store.q(
+            "SELECT i.id, i.address, u.name, u.spoken FROM incidents i LEFT JOIN assignments a ON a.incident_id = i.id "
+            "LEFT JOIN units u ON u.id = a.unit_id WHERE i.source = 'CAD feed' AND i.created_at <= ? AND "
+            "i.created_at >= ? AND (i.closed_at IS NULL OR i.closed_at >= ?) AND "
+            "i.status IN ('queued', 'pending', 'active', 'closed') LIMIT 400",
+            (at + window_s, at - 12 * 3600.0, at - window_s))
+        out: list[str] = []
+        for r in rows:
+            for v in (r.get("spoken") or r.get("name"), " ".join(str(r.get("address") or "").split("@")[0].split()[:3])):
+                if v and v not in out:
+                    out.append(v)
+        return out[:200]
+
+    def _challenge_done(self, job: sttpool.Job, res: dict) -> None:
+        self._chall_exec(self._challenge_score, job, dict(res))
+
+    def _challenge_score(self, job: sttpool.Job, res: dict) -> None:
+        """A challenger's words: kept as a run (role challenger: never the row, the API or intel; pruned with its
+        transcript) with the input it heard, its vocabulary correction and its sample's scores against the champion's.
+        A loop or its context read back is scored as no text; a text from another model isn't scored. Then the
+        channel's promotion is watched (_challenge_watch)."""
+        cid, raw = str(job.extra.get("clip") or ""), str(res.get("text") or "")
+        used = self._model_id(res.get("model"))
+        ctx = str(res.get("context") or "") or ("prompt" if job.prompt else "none")
+        prompt_v, prompt_n = sttmodels.context_version(ctx, job.prompt, job.context)
+        if raw and (stt_quality.assess(raw, job.seconds) == "repeated"
+                    or (ctx == "list" and sttmodels.context_echo(raw, job.context, job.seconds))):
+            text, status = "", "loop"
+        else:
+            sent = job.prompt if ctx == "prompt" else ", ".join(job.context) if ctx == "list" else ""
+            vv = str(job.extra.get("list_vocab_v") or "") if ctx == "list" else str(job.extra.get("vocab_v") or "")
+            text, status = judge(raw, job.seconds, prompt=sent,
+                                 vocab_v=(vv or "list") if ctx == "list" and sent else vv if ctx == "prompt" else "")
+        score = None
+        self.__dict__.setdefault("_chall_fails", {})[job.channel] = 0
+        item = job.extra.get("page") or self._find(cid)[0]
+        if used == job.model:
+            # (refs that were in the context sent never score: the ADS-B list, a talker's name, a call sign)
+            sent = list(job.extra.get("ctx_names") or ())
+            refs = sttscore.drop_context(dict(job.extra.get("refs") or {}), sent)
+            if job.extra.get("service") in ("fire", "ems", "police") and isinstance(job.clip_end, (int, float)):
+                refs["cad"] = sttscore.drop_context({"cad": self._cad_refs(float(job.clip_end))}, sent)["cad"]
+            champ_text = str(job.extra.get("champ_text") or "")
+            prompted = stt_time.prompted(job.prompt, job.clip_end) if ctx == "prompt" else False
+            checks = (self._time_check(job.channel, item, champ_text, job.clip_end, "gpu-worker",
+                                       bool(job.extra.get("champ_prompted"))) if champ_text else None,
+                      self._time_check(job.channel, item, text, job.clip_end, "gpu-worker", prompted) if text else None)
+            score = sttscore.sample(str(job.extra.get("service") or ""), champ_text, text, refs, checks)
+            score.update(champion=str(job.extra.get("champ_model") or ""), challenger=job.model)
+        done_at = time.time()
+        self.stt_runs.add(cid, "gpu-worker", text=raw, status=status, model=used, worker=job.worker,
+                          prompt_v=prompt_v, prompt_n=prompt_n, ctx=ctx, want=job.model, role="challenger",
+                          channel=job.channel, cls="challenger", clip_end=job.clip_end, queued_at=job.queued_at,
+                          engine_start=job.claimed_at, done_at=done_at, score=score, gate=str(res.get("gate") or ""),
+                          run_s=done_at - job.claimed_at if job.claimed_at else None,
+                          input=str(job.extra.get("input") or ""), corr=self._vocab_fix(job.channel, text))
+        if score is not None:
+            self._challenge_watch(job.channel)
+
+    def _challenge_fell(self, job: sttpool.Job, why: str) -> None:
+        """A challenger's run that didn't happen: a sample less (never AWS, never the station). One that failed on a
+        worker (a lease lost, an error) counts toward the channel's pause: CHALLENGE_FAILS in a row and it isn't sampled
+        for CHALLENGE_PAUSE_S. Taken back (preempted), not loaded, the LLM busy: no failure."""
+        if job.extra.get("fell") in ("lease", "error"):
+            fails = self.__dict__.setdefault("_chall_fails", {})
+            fails[job.channel] = fails.get(job.channel, 0) + 1
+            if fails[job.channel] >= self.CHALLENGE_FAILS:
+                fails[job.channel] = 0
+                self.__dict__.setdefault("_chall_pause", {})[job.channel] = time.time() + self.CHALLENGE_PAUSE_S
+                self.hub.log(f"stt challenger: {job.channel}: {self.CHALLENGE_FAILS} failed in a row: not sampled for "
+                             f"{self.CHALLENGE_PAUSE_S / 60:.0f} min")
+
+    def challenge_board(self, key: str) -> dict:
+        """A channel's champion and challenger: the current pair's samples (this NORM's) compared (sttscore.compare),
+        people's edits scored in, the promotion being watched, and whether a promote has its evidence (promote_ok)."""
+        ch = self.stt_choices
+        c = ch.challenger_for(key)
+        service = ch.service_of(key)
+        champ = ch.model_for(key, service)
+        promoted = ch.promoted(key)
+        rolled = (ch.settings().get(key) or {}).get("rolled_back") or {}
+        # (the current pair's samples only: since its promotion, and never the evidence a rollback reversed)
+        since = max(float(promoted.get("at") or 0.0), float(rolled.get("at") or 0.0) if isinstance(rolled, dict) else 0.0)
+        rows = [r for r in self.stt_runs.challenges(key, since)
+                if c is not None and r["want"] == c[0] and r["score"].get("champion") == champ
+                and r["score"].get("norm") == sttscore.NORM]
+        edits = self._corrections([r["clip_id"] for r in rows])
+        samples = []
+        for r in rows:
+            s = r["score"]
+            if r["clip_id"] in edits:           # (the champion's text of record by its catalog id; a loop: no text)
+                champ_text = next((str(x.get("text") or "") for x in reversed(self.stt_runs.of(r["clip_id"]))
+                                   if x.get("role") == "text" and self._model_id(x.get("model")) == champ), "")
+                s = sttscore.with_edit(s, champ_text, "" if r.get("status") == "loop" else r["text"],
+                                       edits[r["clip_id"]])
+            samples.append(s)
+        out = sttscore.compare(samples)
+        out.update(key=key, champion=champ, challenger=c[0] if c else "", pct=c[1] if c else 0.0,
+                   domain=sttscore.DOMAINS.get(service, "other"),
+                   promoted=promoted, rolled_back=(ch.settings().get(key) or {}).get("rolled_back") or {},
+                   edits=sum(1 for r in rows if r["clip_id"] in edits), norm=sttscore.NORM,
+                   paused=self.__dict__.get("_chall_pause", {}).get(key, 0.0) > time.time())
+        ok, said = sttscore.promote_ok(out)
+        out.update(promote_ok=ok, evidence=said,
+                   min_n=sttscore.MIN_N_PROMOTE.get(out["domain"], sttscore.MIN_N_PROMOTE["other"]))
+        return out
+
+    def _challenge_boards(self) -> list[dict]:
+        """Every channel with a challenger, or a promotion being watched: its board (challenge_board)."""
+        out = []
+        for key, v in sorted(self.stt_choices.settings().items()):
+            if v.get("challenger") or v.get("promoted") or v.get("rolled_back"):
+                try:
+                    out.append(self.challenge_board(key))
+                except Exception as e:  # noqa: BLE001 - one channel's board never hides the others
+                    self.hub.log(f"stt challenger: {key}: board: {type(e).__name__}")
+        return out
+
+    def _corrections(self, ids: list[str]) -> dict[str, str]:
+        """People's corrections (sizeup/cad/sttfix.py) of these clips: {clip id: the words as said}."""
+        out: dict[str, str] = {}
+        for i in range(0, len(ids), 400):
+            part = ids[i:i + 400]
+            try:
+                rows = self.cad.store.q(f"SELECT traffic_id, corrected FROM stt_corrections WHERE traffic_id IN "
+                                        f"({', '.join('?' * len(part))})", tuple(part))
+            except Exception:  # noqa: BLE001 - no corrections table yet: none
+                return out
+            out.update({r["traffic_id"]: r["corrected"] for r in rows if r.get("corrected")})
+        return out
+
+    def stt_promote(self, key: str, operator: str, confirm: bool = False) -> dict:
+        """An admin's promote (#869): the channel's challenger becomes its champion, only on evidence (sttscore.promote_ok:
+        enough samples of its domain and the verdict "challenger better"), shown before it is confirmed ({confirm:
+        evidence} without confirm). Intel is told first (stt_champion_change); the API audits it. ValueError."""
+        key = self.stt_choices.key_of(key)
+        board = self.challenge_board(key)
+        ok, said = sttscore.promote_ok(board)
+        if not ok:
+            raise ValueError(f"not enough evidence to promote: {said}")
+        if not confirm:
+            return {"confirm": said, "board": board}
+        old, new = self.stt_choices.promote(       # (the pair the evidence was for; intel told before it is stored)
+            key, why=f"by {operator}" if operator else "", expect=(board["champion"], board["challenger"]),
+            before=lambda k, was, to: self.stt_champion_change(k, was, to, operator, "promote"))
+        return {"old": old, "new": new, "evidence": said}
+
+    def _challenge_watch(self, key: str) -> None:
+        """After a promotion the model it replaced runs as the challenger: the two are compared at checkpoints (n = 20,
+        40, 80 ...), and when the replaced one scores better (sttscore.should_roll_back) the promotion is undone:
+        intel told first (stt_champion_change), audited (System: automatic rollback), the admins notified (a push on
+        the status topic) and said in the log. Only while the pair is still the promotion's."""
+        ch = self.stt_choices
+        p = ch.promoted(key)
+        c = ch.challenger_for(key)
+        if not p or c is None or c[0] != p.get("from") or ch.model_for(key, ch.service_of(key)) != p.get("to"):
+            return
+        nxt = self.__dict__.setdefault("_watch_next", {})
+        b = self.challenge_board(key)
+        if b["n"] < nxt.get((key, p.get("at")), sttscore.MIN_N):
+            return
+        nxt[(key, p.get("at"))] = 2 * max(b["n"], sttscore.MIN_N)
+        if not sttscore.should_roll_back(b):
+            return
+        why = (f"{b['challenger']} scored {b['chall']:.3f} against {b['champion']}'s {b['champ']:.3f} over {b['n']} "
+               f"clips since the promotion")
+        got = ch.roll_back(key, why, expect_to=str(p.get("to") or ""),   # (intel told before it is stored)
+                           before=lambda k, was, to: self.stt_champion_change(k, was, to, "system: automatic rollback",
+                                                                              "rollback"))
+        if got is None:
+            return
+        old, new = got
+        self.hub.log(f"stt challenger: {key}: promotion rolled back: {why}")
+        try:
+            self.cad.settings.note("system: automatic rollback", "radios", f"stt_models/{key}/model",
+                                   old.get("model") or "", new.get("model") or "")
+        except Exception as e:  # noqa: BLE001 - the rollback stands; the audit is said in the log
+            self.hub.log(f"stt challenger: {key}: audit: {type(e).__name__}")
+        n = getattr(getattr(self, "health", None), "notifier", None)
+        try:
+            if n is not None and n.enabled:
+                n.send(f"STT rollback: {key}", f"{key}: back to {new.get('model') or 'default'}: {why}.", priority=3,
+                       tags=("warning", "sizeup"))
+        except Exception as e:  # noqa: BLE001 - the rollback stands; said in the log
+            self.hub.log(f"stt challenger: {key}: notify: {type(e).__name__}")
+
+    # -- shadow evidence against AWS (#878) -------------------------------------------------------------------------
+    #
+    # A channel on Amazon Transcribe (pinned AWS, or Auto · normal when its clip fell to AWS) has AWS as its champion,
+    # so no challenger evidence comes from it. Its GPU candidates (sttmodels.candidates: the model it would run on a GPU,
+    # and its challenger) decode a sampled share of its clips in shadow, with AWS's text as the reference: the very
+    # input AWS heard (the 8 kHz listening clip) and the context the pool would send. The same rules as a challenger
+    # (sttpool chall: last of all, an idle GPU with the model loaded on demand, taken back by any other work, the hourly
+    # caps, never AWS); a run with role "shadow" and numbers-only scores. Settings shows the evidence on the channel's
+    # Radios row and a recommendation; only an admin moves a channel off AWS.
+
+    def _maybe_shadow(self, job, text: str) -> int:
+        """AWS's text of record on an AWS channel: its candidates queued in shadow for a sampled clip. How many."""
+        key = job.channel
+        ch = getattr(self, "stt_choices", None)
+        if ch is None or not ch.catalog or getattr(self, "sttpool", None) is None:
+            return 0
+        if self._hub_engine(key) not in (sttroute.PIN_AWS, sttroute.AUTO_NORM) or not ch.shadow_on(key):
+            return 0
+        self.__dict__.setdefault("_shadow_seen", {})[key] = time.time()   # (the workers load its candidates: try)
+        page = job.page if job.kind == "page" else None
+        item = page if page is not None else self._find(job.id)[0]
+        if item is None:
+            return 0
+        service = ch.service_of(key)
+        if time.time() < self.__dict__.setdefault("_shadow_pause", {}).get(key, 0.0):
+            return 0
+        seconds = max(0.0, float(getattr(item, "end", 0.0) or 0.0) - float(getattr(item, "start", 0.0) or 0.0))
+        n = 0
+        for model in ch.candidates(key, service):
+            if not sttscore.sampled(job.id, f"aws|{model}", sttscore.SHADOW_PCT):
+                continue
+            if not self.sttpool.chall_ready(key, model, seconds)[0]:
+                continue                           # (checked before any audio is read: on the AWS thread, cheap)
+            self._chall_exec(self._shadow_queue, item, page, key, model, text, service)
+            n += 1
+        return n
+
+    def _shadow_queue(self, item, page, key: str, model: str, text: str, service: str) -> None:
+        cid = str(getattr(item, "id", "") or "")
+        pcm = self._rerun_pcm(item)                 # (the listening clip AWS heard: read here, never on AWS's thread)
+        if pcm is None:
+            return
+        sj = sttpool.Job(f"{cid}~sh~{model}", self._pool_class(item, key), key, "page" if page is not None else "traffic",
+                         len(pcm) / 8000.0, audio=self._chall_audio(cid, page, pcm, sttinput.INPUT_LISTENING),
+                         on_done=self._shadow_done, on_fallback=self._shadow_fell,
+                         clip_end=self._hub_time(getattr(item, "end", None)), chall=True, bg=True, forced=True,
+                         gpu_only=True, avoid=frozenset(self._guard_avoid()),
+                         extra={"clip": cid, "page": page, "ref_text": text, "service": service, "shadow": True,
+                                "input": sttinput.INPUT_LISTENING})
+        try:                                        # (the context the pool would send this channel's clip)
+            sj.prompt, sj.extra["vocab_v"] = self._pool_prompt_v(item)
+        except Exception:  # noqa: BLE001 - no prompt is still a run
+            sj.prompt = ""
+        self._pool_models(sj, item, key)
+        sj.model = model
+        self.sttpool.submit(sj)
+
+    def _shadow_fell(self, job: sttpool.Job, why: str) -> None:
+        """A shadow run that didn't happen: a sample less. Failures on the worker count toward the channel's own shadow
+        pause (never its challenger's)."""
+        if job.extra.get("fell") in ("lease", "error"):
+            fails = self.__dict__.setdefault("_shadow_fails", {})
+            fails[job.channel] = fails.get(job.channel, 0) + 1
+            if fails[job.channel] >= self.CHALLENGE_FAILS:
+                fails[job.channel] = 0
+                self.__dict__.setdefault("_shadow_pause", {})[job.channel] = time.time() + self.CHALLENGE_PAUSE_S
+                self.hub.log(f"stt shadow: {job.channel}: {self.CHALLENGE_FAILS} failed in a row: not sampled for "
+                             f"{self.CHALLENGE_PAUSE_S / 60:.0f} min")
+
+    def _shadow_done(self, job: sttpool.Job, res: dict) -> None:
+        self._chall_exec(self._shadow_score, job, dict(res))
+
+    def _shadow_score(self, job: sttpool.Job, res: dict) -> None:
+        """A GPU candidate's words on an AWS channel's clip: a run (role shadow: never the row, the API or intel) with
+        the input it heard, its correction and its sample's scores against AWS's text."""
+        cid, raw = str(job.extra.get("clip") or ""), str(res.get("text") or "")
+        used = self._model_id(res.get("model"))
+        ctx = str(res.get("context") or "") or ("prompt" if job.prompt else "none")
+        prompt_v, prompt_n = sttmodels.context_version(ctx, job.prompt, job.context)
+        if raw and (stt_quality.assess(raw, job.seconds) == "repeated"
+                    or (ctx == "list" and sttmodels.context_echo(raw, job.context, job.seconds))):
+            text, status = "", "loop"
+        else:
+            sent = job.prompt if ctx == "prompt" else ", ".join(job.context) if ctx == "list" else ""
+            text, status = judge(raw, job.seconds, prompt=sent, vocab_v="list" if ctx == "list" and sent else
+                                 str(job.extra.get("vocab_v") or "") if ctx == "prompt" else "")
+        score = None
+        self.__dict__.setdefault("_shadow_fails", {})[job.channel] = 0
+        item = job.extra.get("page") or self._find(cid)[0]
+        if used == job.model:
+            ref = str(job.extra.get("ref_text") or "")
+            prompted = stt_time.prompted(job.prompt, job.clip_end) if ctx == "prompt" else False
+            checks = (self._time_check(job.channel, item, ref, job.clip_end, "aws", False) if ref else None,
+                      self._time_check(job.channel, item, text, job.clip_end, "gpu-worker", prompted) if text else None)
+            score = sttscore.vs_reference(str(job.extra.get("service") or ""), ref, text, checks, job.context,
+                                          job.prompt)
+            score.update(model=job.model)
+        done_at = time.time()
+        self.stt_runs.add(cid, "gpu-worker", text=raw, status=status, model=used, worker=job.worker,
+                          prompt_v=prompt_v, prompt_n=prompt_n, ctx=ctx, want=job.model, role="shadow",
+                          channel=job.channel, cls="shadow", clip_end=job.clip_end, queued_at=job.queued_at,
+                          engine_start=job.claimed_at, done_at=done_at, score=score, gate=str(res.get("gate") or ""),
+                          run_s=done_at - job.claimed_at if job.claimed_at else None,
+                          input=str(job.extra.get("input") or ""), corr=self._vocab_fix(job.channel, text))
+
+    def shadow_board(self, key: str, days: float = 30.0) -> dict:
+        """An AWS channel's shadow evidence (#878): per GPU candidate, its samples against AWS (sttscore.shadow_summary,
+        people's corrections scored in for both sides), and whether shadowing is on."""
+        ch = self.stt_choices
+        rows = [r for r in self.stt_runs.challenges(key, time.time() - days * 86400.0, role="shadow")
+                if r["score"].get("norm") == sttscore.NORM]
+        edits = self._corrections(sorted({r["clip_id"] for r in rows}))
+        models: dict = {}
+        for r in rows:
+            models.setdefault(r["want"], []).append(r)
+        out = []
+        for m, rs in sorted(models.items()):
+            pairs = []
+            for r in rs:
+                e = edits.get(r["clip_id"])
+                if e:
+                    a = sttscore.wer(e, self.stt_runs.text_of(r["clip_id"], channels_model()))
+                    c = sttscore.wer(e, r["text"])
+                    if a is not None and c is not None:
+                        pairs.append((min(1.0, a), min(1.0, c)))
+            out.append(dict(sttscore.shadow_summary([r["score"] for r in rs], pairs), model=m))
+        return {"key": key, "on": ch.shadow_on(key), "models": out, "pct": sttscore.SHADOW_PCT,
+                "min_n": sttscore.MIN_N_SHADOW}
+
+    def _shadow_boards(self) -> list[dict]:
+        """Every channel with shadow runs in the last 30 days, or AWS clips sampled in the last hour: its board."""
+        keys = set(self.stt_runs.shadow_channels(time.time() - 30 * 86400.0))
+        keys |= {k for k, at in self.__dict__.get("_shadow_seen", {}).items() if time.time() - at <= 3600.0}
+        out = []
+        for key in sorted(keys):
+            try:
+                out.append(self.shadow_board(key))
+            except Exception as e:  # noqa: BLE001 - one channel's board never hides the others
+                self.hub.log(f"stt shadow: {key}: board: {type(e).__name__}")
+        return out
 
     def _time_check(self, key: str, item, text: str, clip_end, engine: str = "",
                     prompted: bool | None = None) -> stt_time.Check | None:
@@ -2864,7 +3506,7 @@ class HubApp(App):
                 prompted = engine == "station-whisper" and bool(getattr(item, "stt_prompt_time", False))
             return stt_time.check(text, clip_end, prompted=bool(prompted))
         except Exception as e:  # noqa: BLE001 - bookkeeping
-            self.hub.log(f"stt runs: trailing time: {type(e).__name__}: {e}")
+            self.hub.log(f"stt runs: trailing time: {type(e).__name__}")
             return None
 
     def _vocab_fix(self, key: str, text: str):
@@ -2908,14 +3550,16 @@ class HubApp(App):
         return out
 
     def _worker_live(self, wid: str) -> dict:
-        """A worker's live state for Settings > Station > STT workers."""
+        """A worker's live state for Settings > Station > STT workers: with the speech models it has loaded (models) and
+        each one it was asked for: ready, downloading, no room ... (stt_state; sizeup/sttmodels.py)."""
         w = self.sttpool.workers.get(wid)
         if w is None:
             return {"state": "offline"}
         now = self.sttpool.clock()
         lw = self.infer_lane.workers.get(wid)
         return {"state": self.sttpool.state_of(w, now), "model": w.model, "seen": w.seen, "gpu": dict(w.gpu),
-                "version": w.version, "llm": lw.llm if lw is not None else "", **self._update_view(wid, w.update)}
+                "version": w.version, "llm": lw.llm if lw is not None else "", "models": list(w.models),
+                "stt_state": dict(w.stt_state), **self._update_view(wid, w.update)}
 
     def _update_view(self, wid: str, update: dict) -> dict:
         """A GPU worker's self-update for Settings and Health: what it runs (update), what the hub wants it on
@@ -2943,6 +3587,7 @@ class HubApp(App):
                 "engines": self.stt_engines.table(),          # (#878: each engine's live latency, the GPU guard)
                 "bg": self.bg_health(),                        # (#896: background hand-overs, the stations' waits)
                 "infer": self.infer_lane.stats() if self.infer_lane.any_llm() else None,
+                "llm_setting": self.stt_choices.llm_panel() if self.stt_choices.llms else None,
                 "latency": lat, "target": {"p50_s": sttruns.TARGET_P50_S, "p95_s": sttruns.TARGET_P95_S},
                 "copies": self.stt_runs.health()}      # (stt.sqlite's copies in the bucket: unsettled since, last copy)
 
@@ -3973,6 +4618,13 @@ class HubApp(App):
             steps.append(("pre-alert", self.prealert.stop))
         steps += [("sources", self.cad.sources.stop), ("layers", self.stop_layers)]
         late = _bounded(steps, STOP_LAYERS_S, self.hub.log)
+        # the writers to cad.sqlite that App.stop() stops too, with a budget of their own (they don't eat the layers'):
+        # the radio log's worker and backfills joined (up to WRITERS_STOP_S), the address history's thread joined and its
+        # connections closed, so nothing is left writing at the handover
+        late_w = _bounded([("radio log", lambda: self.cad.radiolog.stop(WRITERS_STOP_S)),
+                           ("address history", self.cad.addrs.stop)], WRITERS_STOP_S + 1.0, self.hub.log)
+        if late_w:
+            self.hub.log(f"hub: stop: {late_w} still stopping: going on without it")
         t.mark("layers")
         if late:                                       # (#546: a slow one never keeps the final sync from happening)
             self.hub.log(f"hub: stop: {late} still stopping after {STOP_LAYERS_S:g} s: going on without it")

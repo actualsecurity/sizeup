@@ -1644,6 +1644,8 @@ class StationHealth:
                 continue
             ok = c.get("ok")
             state = "ok" if ok is True else "corrupt" if ok is False else "error"
+            if state == "error" and c.get("skipped") and db not in (d.get("failing") or {}):
+                state = "skipped"                              # too slow this round: neutral until replicawatch.SKIP_ALERT_S
             if state == "ok" and now - float(c.get("at") or 0) > REPLICA_STALE * every * (4 if db == "audio" else 1):
                 state = "stale"
             le = c.get("last_error") if isinstance(c.get("last_error"), dict) else None

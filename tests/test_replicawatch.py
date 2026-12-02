@@ -1084,3 +1084,60 @@ def test_the_pusher_refuses_a_backstop_topic_without_a_request_or_a_retry(ntfy, 
     assert p.on and p.push("task", "Hub takeover failed", "x") is False
     assert asked == [] and ntfy.got == [] and p.sent == [] and not any(BACKSTOP in m for m in logs)
     assert "pushed" not in (store_for(s3, "A").read() or {})
+
+
+def test_a_check_over_its_budget_skips_itself_and_is_no_fault(tmp_path):
+    db = make_db(tmp_path / "big.sqlite", 20000)
+    r = integrity(db, budget=0.0)                          # no time at all: aborted by the progress handler
+    assert r["ok"] is None and r["skipped"] is True and "too slow" in r["result"]
+    assert integrity(db)["ok"] is True                     # the default budget is ample
+    c = rw.run_check(db, full=False, timeout=60)
+    assert c["ok"] is True and not c.get("skipped")
+
+
+def test_a_skipped_check_resumes_the_follower_and_never_counts_as_unverifiable(tmp_path, ntfy):
+    s3, clock = FakeS3(), Clock()
+    FakeFollower.started.clear()
+    w, sup = leader(tmp_path, s3, ntfy, {db: make_db(tmp_path / f"{db}.sqlite", 50) for db in rw.DBS}, clock)
+    w.check = lambda path, full, cancel: {"ok": None, "skipped": True, "result": "skipped: too slow (over 90 s)"}
+    w.tend_followers(sup)
+    for _ in range(rw.ERRORS_ALERT + 1):
+        w.leader_round(sup)
+    doc = s3.doc(KEY)
+    assert doc["checks"]["cad"]["skipped"] is True and not doc.get("errors")
+    assert not [m for m in ntfy.got if "not verifiable" in m["title"]]
+    assert set(w.followers) == set(rw.DBS) and FakeFollower.started.count("cad.sqlite") >= 2   # paused, then resumed
+
+
+def test_skips_go_neutral_then_push_after_six_hours_and_never_rewrite_a_corrupt_verdict(tmp_path, ntfy):
+    s3, clock = FakeS3(), Clock()
+    w, sup = leader(tmp_path, s3, ntfy, {db: make_db(tmp_path / f"{db}.sqlite", 50) for db in rw.DBS}, clock)
+
+    def res(at, **kw):
+        return {"at": at, "ok": None, "result": "skipped: too slow (over 90 s)", "mode": "quick_check", "by": "leader",
+                "task": "t", "txid": None, "secs": 90.0, "skipped": True, **kw}
+    w.record({"cad": res(1000.0)})
+    doc = s3.doc(KEY)
+    assert doc["checks"]["cad"]["skipped"] and "cad" not in doc.get("failing", {}) and not ntfy.got
+    w.record({"cad": res(1000.0 + rw.SKIP_ALERT_S + 1)})                 # a file always too slow: surfaced
+    doc = s3.doc(KEY)
+    assert "cad" in doc["failing"] and [m["title"] for m in ntfy.got] == ["Replica not verifiable: cad.sqlite"]
+    w.record({"hub": {**res(5000.0), "ok": False, "skipped": False, "result": "corrupt page"}})
+    w.record({"hub": res(5100.0)})                                         # a skip never rewrites a corrupt verdict
+    c = s3.doc(KEY)["checks"]["hub"]
+    assert c["ok"] is False and c["result"] == "corrupt page"
+    w.record({"cad": {**res(9000.0), "skipped": False, "ok": True, "result": "ok"}})
+    assert "cad" not in s3.doc(KEY)["failing"] and "cad" not in s3.doc(KEY)["skips"]
+
+
+def test_a_skipped_full_check_is_not_marked_done(tmp_path, ntfy):
+    s3, clock = FakeS3(), Clock()
+    w, sup = leader(tmp_path, s3, ntfy, {db: make_db(tmp_path / f"{db}.sqlite", 50) for db in rw.DBS}, clock)
+    w.last_full["cad"] = w.wall() - rw.FULL_S - 1
+    assert w._full("cad") and w._full("cad")                   # asking changes nothing: only a finished one does
+    w._result("cad", {"ok": None, "skipped": True, "result": "skipped"}, True, "leader", None, 1.0, "")
+    assert not w._full("cad")                                  # quick checks now ...
+    w.last_full["cad"] -= rw.FULL_RETRY_S + 1
+    assert w._full("cad")                                      # ... the full one again an hour on
+    w._result("cad", {"ok": True, "result": "ok"}, True, "leader", None, 1.0, "")
+    assert not w._full("cad")
