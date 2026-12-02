@@ -156,7 +156,7 @@ window.SearchView = (() => {
       const t = el("span", "qt", typeLabel(r.type, r.subtype) || "—");
       if (r.type) t.style.setProperty("--c", typeColor(r.type) || "#9AA3AD");
       type.append(t);
-      const loc = el("td", "loc", r.address || "—");
+      const loc = el("td", "loc", r.address ? (r.unit && !r.address.toLowerCase().endsWith(r.unit.toLowerCase()) ? `${r.address}, ${r.unit}` : r.address) : "—");
       if (r.addr_label && r.addr_label !== r.address) loc.title = r.addr_label;
       if (r.hit) loc.append(hit(r.hit));
       tr.append(el("td", "t", when(r.created_at)), el("td", "num", r.number), type, loc,

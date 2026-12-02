@@ -17,6 +17,7 @@ import io
 from datetime import datetime
 
 from sizeup.cad import airport
+from sizeup.addrunit import shown as shown_address
 from sizeup.cad.store import TZ, Store, event_number, local_year
 
 # The sheet's columns, then "Airport" (#105): an Airport event's facts in one line, "" on any other event.
@@ -92,7 +93,7 @@ def _incidents(store: Store, closed_only: bool) -> list[dict]:
 
 
 def incidents_csv(store: Store) -> bytes:
-    rows = [[r["number"], "", r["type"], r["subtype"], r["address"], municipality(r["geo_label"]), ts(r["created_at"]),
+    rows = [[r["number"], "", r["type"], r["subtype"], shown_address(r["address"], r["unit"]), municipality(r["geo_label"]), ts(r["created_at"]),
              r["status"].upper(), ", ".join(r["units"]), ts(r["t_dispatch"]), ts(r["t_enroute"]), ts(r["t_onscene"]),
              ts(r["closed_at"]), r["duration"], r["disposition"], r["cross_street"], r["remarks"],
              "TRUE" if r["status"] == "closed" else "FALSE",
@@ -102,7 +103,7 @@ def incidents_csv(store: Store) -> bytes:
 
 
 def calls_csv(store: Store) -> bytes:
-    rows = [[r["number"], r["type"], r["subtype"], r["address"], ts(r["created_at"]), ts(r["closed_at"]), r["duration"],
+    rows = [[r["number"], r["type"], r["subtype"], shown_address(r["address"], r["unit"]), ts(r["created_at"]), ts(r["closed_at"]), r["duration"],
              r["disposition"], ", ".join(r["units"])] for r in _incidents(store, closed_only=True)]
     return _csv(CALL_COLUMNS, rows)
 

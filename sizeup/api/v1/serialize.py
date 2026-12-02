@@ -128,7 +128,7 @@ def incident_summary(i: dict) -> dict:
     return {"id": sid(i["id"]), "number": i.get("number"), "status": i.get("status") or "", "type": i.get("type") or "",
             "subtype": i.get("subtype") or "", "emergency": bool(i.get("emergency")),
             "received_via": i.get("received_via") or "", "priority": i.get("priority"),
-            "address": scrub(i.get("address")), "cross_street": scrub(i.get("cross_street")),
+            "address": scrub(i.get("address")), "unit": scrub(i.get("unit")), "cross_street": scrub(i.get("cross_street")),
             "place": scrub(i.get("place")), "lat": i.get("lat"), "lon": i.get("lon"),
             "remarks": scrub(i.get("remarks")), "disposition": scrub(i.get("disposition")),
             "source": i.get("source") or "", "created_at": i.get("created_at"), "accepted_at": i.get("accepted_at"),
