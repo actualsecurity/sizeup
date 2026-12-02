@@ -456,8 +456,9 @@ def test_sdr_rows_follow_the_dongles_plugged_in(tmp_path, monkeypatch):
         assert app.set_mode("Fire/EMS 15", "v4") is None and app.set_mode("FG1", "adsb") is None
         assert {r.channel.label: r.argv(r.device())[-2] for r in app.receivers if r.channel.label == "FG1"} == {"FG1": "2"}
         assert app.recorder.device_fn() == "0"                              # trunk-recorder on the V4, by index
-        radios = {r["label"]: r for r in app.state()["radios"]}
-        assert radios["FG1"]["state"] != "off" and radios["Fire/EMS 15"]["state"] != "off"   # both at once
+        # both at once: each program's thread leaves "off" a moment after set_mode starts it (it is not instant), so wait
+        radios = lambda: {r["label"]: r for r in app.state()["radios"]}
+        assert wait(lambda: radios()["FG1"]["state"] != "off" and radios()["Fire/EMS 15"]["state"] != "off")
         assert app.set_mode("FG1", "v4") is None                            # moves: V3 goes Off, P25 stops
         assert app.assign["adsb"] == "Off" and app.assign["v4"] == "FG1"
         assert app.set_mode("South 2", "adsb") is None
