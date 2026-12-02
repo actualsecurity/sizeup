@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -723,3 +724,81 @@ def test_no_claim_once_the_drain_began(tmp_path):
     w.step()
     w.llm_step()
     assert sent == []
+
+
+# -- #1019: Health says "behind" when a worker's worker.py has differed from the hub's target for over an hour --------
+
+def _behind_hub(tmp_path, monkeypatch, clock):
+    from tests import contracts as c
+    monkeypatch.setenv("SIZEUP_BUILD", COMMIT)
+    lv = c.Live(tmp_path)
+    lv.hub.app.hub.workers.clock = clock
+    return lv, c
+
+
+def _says(lv, su, **top):
+    body = {"state": "paused", "model": "m", "version": "2", "self_update": su, **top}
+    code, _ = lv.call("POST", "/api/station/stt/state", body, token="sw1")
+    assert code == 200
+
+
+def test_an_old_worker_behind_the_hub_for_over_an_hour_is_marked_behind(tmp_path, monkeypatch):
+    t = [1_000_000.0]
+    lv, c = _behind_hub(tmp_path, monkeypatch, lambda: t[0])
+    try:
+        old = {"sha256": OLD_SHA, "commit": "", "auto": True, "state": "refused: GitHub: certificate", "bad": []}
+        app = lv.hub.app
+        view = lambda: [x for x in app.pool_health()["workers"] if x["id"] == c.WORKER][0]   # noqa: E731
+        _says(lv, old)
+        assert "update_behind" not in view()                       # just seen
+        t[0] += 3000
+        _says(lv, old)
+        assert "update_behind" not in view()                       # under an hour: nothing
+        t[0] += 700
+        _says(lv, old)
+        b = view()["update_behind"]
+        assert b["running"] == OLD_SHA and b["wanted"] == NEW_SHA and b["since"] == 1_000_000.0 and b["for_s"] == 3700
+        assert app._worker_live(c.WORKER)["update_behind"]["since"] == 1_000_000.0       # the same in /api/cad/stt-workers
+        assert view()["update"]["state"].startswith("refused")      # its own state is there for the hover
+        # it runs what the hub wants: nothing, and the clock starts again when it differs again
+        _says(lv, dict(old, sha256=NEW_SHA))
+        assert "update_behind" not in view()
+        t[0] += 10
+        _says(lv, old)
+        t[0] += 3000
+        _says(lv, old)
+        assert "update_behind" not in view()
+    finally:
+        lv.close()
+
+
+def test_the_first_seen_time_survives_a_hub_restart(tmp_path, monkeypatch):
+    from sizeup.cloud.hubstore import MonitorDb
+    from sizeup.cloud.sttworkers import WorkerRegistry
+    t = [5_000.0]
+    db = tmp_path / "hub.sqlite"
+    reg = WorkerRegistry(MonitorDb(db), clock=lambda: t[0], log=lambda m: None)
+    reg.track_behind("gpu-pc", OLD_SHA, NEW_SHA)
+    t[0] += 4000
+    again = WorkerRegistry(MonitorDb(db), clock=lambda: t[0], log=lambda m: None)    # the hub restarted
+    again.track_behind("gpu-pc", OLD_SHA, NEW_SHA)                                   # its next word: same first-seen
+    assert again.behind_of("gpu-pc", OLD_SHA, NEW_SHA) == {"running": OLD_SHA, "wanted": NEW_SHA, "since": 5_000.0,
+                                                           "for_s": 4000}
+    assert again.behind_of("gpu-pc", NEW_SHA, NEW_SHA) is None
+
+
+def test_an_optional_update_error_is_kept_bounded_and_shown(tmp_path, monkeypatch):
+    from sizeup.cloud.sttworkers import clean_self_update
+    su = {"sha256": OLD_SHA, "commit": "", "auto": True, "state": "current", "bad": []}
+    assert "error" not in clean_self_update(su)                                      # not required
+    got = clean_self_update(su, {"update_error": "certificate verify failed " + "x" * 200, "update_error_at": 1764000000})
+    assert got["error"].startswith("certificate verify failed") and len(got["error"]) == 120
+    assert got["error_at"] == 1764000000.0
+    assert clean_self_update(dict(su, update_error="boom"))["error"] == "boom"       # inside self_update too
+    lv, c = _behind_hub(tmp_path, monkeypatch, time.time)
+    try:
+        _says(lv, su, update_error="update check: certificate verify failed", update_error_at=1764000000)
+        (w,) = [x for x in lv.hub.app.pool_health()["workers"] if x["id"] == c.WORKER]
+        assert w["update"]["error"] == "update check: certificate verify failed" and w["update"]["error_at"] == 1764000000.0
+    finally:
+        lv.close()

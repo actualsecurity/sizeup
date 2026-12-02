@@ -399,9 +399,13 @@ const StationHealth = (() => {
         const u = w.update;
         if (!u || !u.sha256) return "—";
         const bad = /^(refused|rolled back)/.test(u.state || "");
-        return [u.sha256.slice(0, 12), w.update_current ? "mono hl-ok" : bad || w.update_current === false ? "mono hl-warn" : "mono",
+        const b = w.update_behind;      // differing from the hub's target for over an hour (#1019)
+        return [u.sha256.slice(0, 12) + (b ? " · behind" : ""),
+          b || bad || u.error || w.update_current === false ? "mono hl-warn" : w.update_current ? "mono hl-ok" : "mono",
           [u.commit ? `Commit ${u.commit.slice(0, 12)}` : "", u.state || "", w.update_wanted && !w.update_current
-            ? `Hub: ${w.update_wanted.slice(0, 12)}` : "", u.auto === false ? "auto_update off" : ""].filter(Boolean).join("\n")];
+            ? `Hub: ${w.update_wanted.slice(0, 12)}` : "", b ? `Behind since ${when(b.since)} (${longDur(serverNow() - b.since)})` : "",
+          u.error ? `Update error: ${u.error}${u.error_at ? ` (${when(u.error_at)})` : ""}` : "",
+          u.auto === false ? "auto_update off" : ""].filter(Boolean).join("\n")];
       };
       // a GPU worker's settings from the hub (#968, sizeup/cloud/workerconfig.py view): "<rev> ✓", pending, "✗ <key>"
       const conf = (w) => {

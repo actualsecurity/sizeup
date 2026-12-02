@@ -109,6 +109,8 @@ TOUCH_S = 300.0
 META_POOL = "stt_pool"
 META_LLM = "stt_llm"            # per GPU worker: its "LLM jobs" switch (JSON {id: bool}; absent: on)
 META_UPDATE = "stt_update"      # per GPU worker: its self-update (JSON {id: {mode, commit?, sha256?}}; absent: auto)
+META_BEHIND = "stt_behind"      # per GPU worker: since when its worker.py has differed from the hub's target (#1019)
+BEHIND_AFTER_S = 3600.0         # differing this long: Health says "behind"
 UPDATE_MODES = ("auto", "hold", "pin")
 UPDATE_REPO = "actualsecurity/sizeup"
 WORKER_PATH = "deploy/stt-worker/worker.py"     # in this repo (worker.py UPDATE_FILE); tools/stt_worker/worker.py is a
@@ -188,18 +190,30 @@ def worker_build(build: str | None = None, path: Path = WORKER_FILE) -> dict:
     return {"commit": build, "sha256": sha, "url": worker_url(build)}
 
 
-def clean_self_update(v) -> dict | None:
+def clean_self_update(v, top: dict | None = None) -> dict | None:
     """A worker's self_update, checked and bounded: {sha256, commit, auto, state, bad}; None when it sent none (a worker
     from before the self-update: never told a version)."""
     if not isinstance(v, dict):
         return None
     sha, commit = v.get("sha256"), v.get("commit")
     bad = v.get("bad") if isinstance(v.get("bad"), list) else []
-    return {"sha256": sha if isinstance(sha, str) and SHA256.fullmatch(sha) else "",
+    # an optional update_error (+ update_error_at) from a newer worker: in self_update or at the top of hello / state
+    err, err_at = None, None
+    for src in (v, top or {}):
+        e = src.get("update_error")
+        if isinstance(e, str) and e.strip():
+            err, err_at = " ".join(e.split())[:120], src.get("update_error_at")
+            break
+    out = {"sha256": sha if isinstance(sha, str) and SHA256.fullmatch(sha) else "",
             "commit": commit if isinstance(commit, str) and COMMIT.fullmatch(commit) else "",
             "auto": v.get("auto") if isinstance(v.get("auto"), bool) else None,
             "state": " ".join(str(v.get("state") or "").split())[:80],
             "bad": [b for b in bad[:5] if isinstance(b, str) and SHA256.fullmatch(b)]}
+    if err:
+        out["error"] = err
+        if isinstance(err_at, (int, float)) and not isinstance(err_at, bool) and 0 < err_at < 4e9:
+            out["error_at"] = float(err_at)
+    return out
 
 
 def clean_keep_awake(v) -> dict:
@@ -379,6 +393,48 @@ class WorkerRegistry:
                 out[str(k)] = {"mode": v["mode"], **({"commit": v["commit"], "sha256": v["sha256"]}
                                                      if v["mode"] == "pin" else {})}
         return out
+
+    def track_behind(self, wid: str, running: str, wanted: str) -> None:
+        """A GPU worker's word (hello, state): note since when its worker.py has differed from the hub's target. The
+        first-seen time is kept in meta "stt_behind" (written only on a change: it survives a restart); reset when
+        it runs what the hub wants, or runs another file."""
+        with self._config_lock:
+            try:
+                saved = json.loads(self.mdb.get(META_BEHIND, "") or "{}")
+            except ValueError:
+                saved = {}
+            if not isinstance(saved, dict):
+                saved = {}
+            old = saved.get(wid)
+            if not (running and wanted and running != wanted):
+                new = None
+            elif isinstance(old, dict) and old.get("run") == running and isinstance(old.get("since"), (int, float)):
+                new = {"run": running, "want": wanted, "since": old["since"]}
+            else:
+                new = {"run": running, "want": wanted, "since": self.clock()}
+            if new == old:
+                return
+            if new is None:
+                saved.pop(wid, None)
+            else:
+                saved[wid] = new
+            self.mdb.put(META_BEHIND, json.dumps(saved, sort_keys=True))
+
+    def behind_of(self, wid: str, running: str, wanted: str) -> dict | None:
+        """{running, wanted, since, for_s} while its worker.py has differed from the target for over BEHIND_AFTER_S."""
+        if not (running and wanted and running != wanted):
+            return None
+        try:
+            saved = json.loads(self.mdb.get(META_BEHIND, "") or "{}")
+        except ValueError:
+            return None
+        e = saved.get(wid) if isinstance(saved, dict) else None
+        if not isinstance(e, dict) or e.get("run") != running or not isinstance(e.get("since"), (int, float)):
+            return None
+        for_s = self.clock() - e["since"]
+        if for_s <= BEHIND_AFTER_S:
+            return None
+        return {"running": running, "wanted": wanted, "since": e["since"], "for_s": round(for_s)}
 
     def update_of(self, wid: str) -> dict:
         return self.update_settings().get(wid, {"mode": "auto"})
@@ -773,8 +829,10 @@ class WorkerApi:
             model = str(model)[:80] if isinstance(model, str) else None
             load = d.get("load") if isinstance(d.get("load"), dict) else None
             # the self-update: a GPU worker that says its version is told the one it should run (never a station's)
-            su = clean_self_update(d.get("self_update")) if gpu else None
+            su = clean_self_update(d.get("self_update"), d) if gpu else None
             told = {"worker_update": self.wanted(wid)} if su is not None else {}
+            if su is not None and path in (API + "hello", API + "state"):
+                self.reg.track_behind(wid, su["sha256"], told["worker_update"].get("sha256", ""))
             # its settings (#968): a GPU worker that says config is sent the hub's while it hasn't applied them
             cr = workerconfig.clean_report(d.get("config")) if gpu else None
             if cr is not None and path in (API + "hello", API + "state"):
