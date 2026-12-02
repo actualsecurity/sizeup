@@ -88,13 +88,13 @@ def clip_db(f, am):
 @pytest.mark.parametrize("hz", [67.0, 100.0, 123.0, 151.4, 192.8])
 def test_a_ctcss_tone_is_gone_from_the_live_voice(hz):
     """A CTCSS tone at 12% of the voice's peak (a realistic deviation), through live (FM: traffic, paging) and the
-    clip. The old live filter left it 10-32 dB under the voice (a buzz); the clip and the new one 80+."""
+    clip. The old live filter left it 10-32 dB under the voice (a buzz); the clip and the new one 60+ up to 186 Hz."""
     x = speech()
     x = x + 0.12 * 0.3 * np.sin(2 * np.pi * hz * np.arange(len(x)) / RATE)
     y = live(x)[OUT_RATE // 2:]
     c = np.asarray(radio_voice(x.astype(np.float32)), float)[RATE // 2:]
     print(f"\n{hz} Hz CTCSS: live {lockin_db(y, hz, OUT_RATE):+.1f} dB, clip {lockin_db(c, hz, RATE):+.1f} dB re the voice")
-    assert lockin_db(y, hz, OUT_RATE) < -30
+    assert lockin_db(y, hz, OUT_RATE) < (-60 if hz <= 186 else -30)      # (the old filter: 67 Hz -31.6 dB)
 
 
 @pytest.mark.parametrize("am", [False, True], ids=["fm", "airband"])
@@ -201,3 +201,31 @@ def test_the_live_voice_is_cheap():
         best[am] = b
     print(f"\nlive voice: FM {best[False] * 1e3:.3f} ms, airband {best[True] * 1e3:.3f} ms per 50 ms frame")
     assert max(best.values()) < 0.3e-3
+
+
+def test_a_pages_key_up_is_not_soft_clipped():
+    """#1050: loud pre-roll noise, then tone A (1 s), tone B (3 s), then voice. The AGC's slow attack plus its +4.5 dB
+    target drove 11% of tone A past the tanh knee (peak -0.1 dBFS; the clip's is -7). Now tone A is under the knee
+    (< 0.5% over, peak within 3 dB of the clip's)."""
+    rng = np.random.default_rng(5)
+    t = lambda s: np.arange(int(s * RATE)) / RATE
+    x = np.concatenate([rng.normal(0, 0.08, 2 * RATE), 0.3 * np.sin(2 * np.pi * 1082 * t(1.0)),
+                        0.3 * np.sin(2 * np.pi * 1433 * t(3.0)), speech(3.0)])
+    y = live(x)
+    c = np.asarray(radio_voice(x.astype(np.float32)), float)
+    a = y[OUT_RATE * 2:OUT_RATE * 3]
+    ca = c[RATE * 2:RATE * 3]
+    print(f"\ntone A: live peak {20 * np.log10(np.abs(a).max()):+.1f} dBFS, clip {20 * np.log10(np.abs(ca).max()):+.1f}; "
+          f"{np.mean(np.abs(a) > 0.6):.2%} past the knee")
+    assert np.mean(np.abs(a) > 0.6) < 0.005
+    assert 20 * np.log10(np.abs(a).max()) <= 20 * np.log10(np.abs(ca).max()) + 3
+    b = y[OUT_RATE * 4:OUT_RATE * 6]                            # tone B, settled: it is not left quiet
+    assert 20 * np.log10(np.abs(b).max()) > -16
+
+
+def test_a_weak_periodic_tone_is_kept():
+    """South 2's weak 990 Hz periodic tone (a real signal, not static) is neither gated nor notched."""
+    t = np.arange(4 * RATE) / RATE
+    x = 0.02 * np.sin(2 * np.pi * 990 * t) * (np.sin(2 * np.pi * 2 * t) > 0)
+    y = live(x)[OUT_RATE // 2:]
+    assert lockin_db(y, 990.0, OUT_RATE) > -12 and np.abs(y).max() > 0.05

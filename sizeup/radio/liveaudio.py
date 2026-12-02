@@ -59,6 +59,7 @@ BAND_TAPS = 301             # the voice filter after it (8 kHz): stt.radio_voice
 LOW_EDGE = (225.0, 300.0)   # its bottom's raised cosine (stt.radio_voice: 200-300 Hz; see _band)
 BAND_TOP = (3300.0, 3700.0)  # its top's (stt.BAND_TOP)
 TARGET = 10 ** (-16.0 / 20)  # the speech loudness (stt.radio_voice's TARGET_DBFS)
+ATTACK_MS = 5  # a chunk's gain comes down to its peak limit over this long (no step at the edge)
 P90_OVER = 10 ** (4.5 / 20)  # the level followed (the 90th percentile of 20 ms blocks, held on peaks) over the clip's
                             # speech RMS (its blocks 8 dB over the floor): 4.2-5.1 dB on synthetic speech, so live
                             # plays as loud as the clip (#1008: it was 4-5 dB quieter)
@@ -148,7 +149,10 @@ class Voice:
     """One stream's 16 kHz frames -> 8 kHz voice at a steady loudness: stt.radio_voice's band and de-emphasis as two
     linear-phase FIRs (the anti-alias at 16 kHz, 2:1, the band at 8 kHz; continuous across chunks: chunk by chunk is
     the whole signal at once), then a slow AGC on the speech level (an AM envelope: over its own carrier first,
-    as radio/am.py agc). About 0.03 ms per 50 ms frame on the dev Mac (numpy's direct convolution). Not done live:
+    as radio/am.py agc; its gain never takes a chunk's 99.5th-percentile peak past the soft limiter's knee: a page's
+    key-up, a loud tone after quiet noise, is not soft-clipped). CTCSS: more than 70 dB down below ~186 Hz (the clip's
+    zeroed); there is no blanket 80 dB: 189.9-199.5 Hz is 43-69 dB down, and 203.5 Hz and up pass, in the clip and live
+    alike (our analog channels use 156.7 Hz, South 2, and 100.0 Hz, FG1/FG2). About 0.03 ms per 50 ms frame on the dev Mac (numpy's direct convolution). Not done live:
     the clip's whole-transmission tone notches (stt.notch_lines: FM's whine, 1.5-5.5 kHz; radio/amtones.py: an
     aircraft's heterodyne), found only over the whole transmission, each one its own pitch."""
 
@@ -194,10 +198,24 @@ class Voice:
                 self.speech = lvl if s is None else (0.5 * s + 0.5 * lvl if lvl > s else 0.95 * s + 0.05 * lvl)
         g = TARGET * P90_OVER / self.speech if self.speech else 1.0
         g = float(min(max(g, 0.05), 400.0))
-        g0 = g if self.gain is None else self.gain
-        self.gain = g
-        z = y * np.linspace(g0, g, len(y)) if len(y) else y
         knee = 0.6
+        g0 = g if self.gain is None else self.gain
+        env = np.linspace(g0, g, len(y))
+        if len(y):
+            # Look-ahead: the gain never takes the chunk's own 99.5th-percentile peak past 85% of the knee (as radio_voice
+            # limits by its body), so a page's key-up (loud tone after quiet noise: the level followed has not caught
+            # up) is not soft-clipped. It comes down within ATTACK_MS (no step at the chunk's edge) and the next
+            # chunk's ramp is the release, unchanged.
+            cap = 0.85 * knee / max(float(np.percentile(np.abs(y), 99.5)), 1e-9)
+            if n and lvl > 1e-6:
+                cap = max(cap, TARGET * P90_OVER / lvl)   # (never under the gain the chunk's own level asks: speech keeps its loudness)
+            if cap < max(g, g0):
+                n = min(len(y), ATTACK_MS * OUT_RATE // 1000)
+                lim = np.full(len(y), cap)
+                lim[:n] += (max(g0, cap) - cap) * np.linspace(1.0, 0.0, n)
+                env = np.minimum(env, lim)
+        self.gain = float(env[-1]) if len(y) else g
+        z = y * env if len(y) else y
         a = np.abs(z)
         over = a > knee
         z[over] = np.sign(z[over]) * (knee + (1 - knee) * np.tanh((a[over] - knee) / (1 - knee)))
