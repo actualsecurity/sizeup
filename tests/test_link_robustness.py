@@ -613,3 +613,43 @@ def test_a_left_out_status_still_gives_its_good_talkgroups_and_the_station_sends
         assert not all(sent[n + 1:n + 3])            # taken once: not sent again until they change or 30 s
     finally:
         app.link.stop()
+
+
+def test_the_hubs_caps_and_services_are_kept_whole_and_on_disk_before_they_are_said(tmp_path, monkeypatch):
+    """A torn hub_caps.json reads as no caps at the next start (another system's rows then don't queue while the hub
+    is away): the file is written whole (a temporary file renamed over it) and before the new set is said."""
+    import json
+    import os
+    from sizeup.cloud import station as stmod
+    from sizeup.cloud.station import StationLink
+    caps = tmp_path / "hub_caps.json"
+    caps.write_text('["p25_systems"]')
+    # a write that fails at the rename: the old file stays whole, no temporary file is left
+    real = os.replace
+    monkeypatch.setattr(os, "replace", lambda a, b: (_ for _ in ()).throw(OSError("disk full")))
+    assert stmod._keep(caps, '["p25_systems", "live_audio"]') is False
+    monkeypatch.setattr(os, "replace", real)
+    assert json.loads(caps.read_text()) == ["p25_systems"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["hub_caps.json"]
+    assert stmod._keep(None, "[]") is False
+    # the new set is on disk before anyone can see it in memory
+    link = StationLink.__new__(StationLink)
+    link._caps_file, link.hub_caps = caps, frozenset({"p25_systems"})
+    seen = []
+    keep = stmod._keep
+    monkeypatch.setattr(stmod, "_keep", lambda p, text: (seen.append((set(link.hub_caps), text)), keep(p, text))[1])
+    link._set_caps([])
+    assert seen == [({"p25_systems"}, "[]")] and link.hub_caps == frozenset()
+    assert json.loads(caps.read_text()) == [] and sorted(p.name for p in tmp_path.iterdir()) == ["hub_caps.json"]
+    # the services file the same way
+    from sizeup import sourcekeys
+    was = (sourcekeys._service_over, sourcekeys._service_from_hub)
+    try:
+        sourcekeys._service_over, sourcekeys._service_from_hub = {}, False
+        link.log = lambda m: None
+        link._services_file = tmp_path / "hub_services.json"
+        link._set_services({"fm:Fireground 1": "fire"})
+        assert json.loads(link._services_file.read_text()) == {"fm:Fireground 1": "fire"}
+        assert seen[-1][1] == json.dumps({"fm:Fireground 1": "fire"})
+    finally:
+        sourcekeys._service_over, sourcekeys._service_from_hub = was
