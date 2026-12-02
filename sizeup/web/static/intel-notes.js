@@ -32,6 +32,7 @@ window.IntelNotes = (() => {
   const STALE_MS = 120000;
   const st = { id: null, seq: 0, data: null, sig: "", editing: null, boxes: 0,
                inc: { id: null, at: 0, data: null, sig: "", open: false } };
+  if (window.StaleTab) StaleTab.editing("intel-notes", () => st.editing !== null);      // #1042: a note being added or edited
   const when = (u) => (u ? (typeof fmtTime === "function" ? fmtTime(u) : new Date(u * 1000).toISOString().slice(5, 16)) : "");
 
   function tagChip(t) {
