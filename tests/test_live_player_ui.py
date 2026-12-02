@@ -64,7 +64,15 @@ class Air:
 
     def audio(self, route):
         rid = urlparse(route.request.url).path.rsplit("/", 1)[-1].removesuffix(".wav")
-        route.fulfill(status=200, body=tone(self.secs.get(rid, 1.0)), content_type="audio/wav")
+        body = tone(self.secs.get(rid, 1.0))
+        rng = route.request.headers.get("range", "")
+        if rng.startswith("bytes="):                       # ranges, as the hub's /api/audio: a seek (a resume) works
+            a, _, b = rng[6:].partition("-")
+            a, b = int(a or 0), min(int(b) if b else len(body) - 1, len(body) - 1)
+            route.fulfill(status=206, body=body[a:b + 1], headers={
+                "Content-Type": "audio/wav", "Accept-Ranges": "bytes", "Content-Range": f"bytes {a}-{b}/{len(body)}"})
+            return
+        route.fulfill(status=200, body=body, headers={"Content-Type": "audio/wav", "Accept-Ranges": "bytes"})
 
     def me(self, route):
         if route.request.method == "PUT":
@@ -224,7 +232,7 @@ def test_listening_choices_go_to_the_hub_and_come_back(browser, site):  # noqa: 
     assert ns == "listen"
     # (the rule from before the views, "ours", moved to the Our calls view's)
     assert body == {"rules": {"view:ours": "priority", "sys:metro": "normal", "view:police": "normal"}, "mode": "duck",
-                    "max_age": 90, "ours_only": True}
+                    "max_age": 90, "ours_only": True, "live": True}
     assert len(air.puts) <= 2                                      # a burst of clicks: one write (two at most)
     if SHOTS:
         pg.screenshot(path=f"{SHOTS}/live-player-listening.png")
@@ -310,3 +318,43 @@ def test_listening_is_the_rails_views_and_a_rename_follows_at_once(browser, site
     pg.evaluate("() => RadioViews.setMine({ ...RadioViews.mine(), hidden: ['all', 'police'] })")
     wait(pg, "() => [...document.querySelectorAll('#lp-panel .lp-hid .trunc')].some((n) => n.textContent === 'Police (hidden)')")
     assert not pg.errors, pg.errors
+
+
+def test_live_is_on_by_default_kept_on_the_hub_and_follows_the_person(browser, site):  # noqa: F811
+    """The dock's Live: on for a new person; off goes to the hub (listen.live) and comes back on a reload, in another
+    browser, and in this browser's other tabs at once. Its explanation is the hover only: the dock's words never change."""
+    air = Air()
+    air.prefs = {"signed_in": True, "id": 7, "prefs": {}}
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    assert pg.evaluate("() => LivePlayer.prefs.live") is True
+    assert pg.get_attribute("#lp-live", "aria-pressed") == "true"
+    assert pg.evaluate("() => document.getElementById('lp-live').tagName") == "BUTTON"
+    on_title = pg.get_attribute("#lp-live", "title")
+    text_on = pg.inner_text("#lp")
+    tab2 = pg.context.new_page()                                  # this browser's other tab
+    tab2.route(lambda url: "/api/me/prefs" in url, air.me)
+    tab2.route(lambda url: "/api/cad/comms" in url, air.comms)
+    tab2.route(lambda url: "/api/cad/whoami" in url, lambda route: route.fulfill(
+        status=200, body=json.dumps(WHO), content_type="application/json"))
+    tab2.goto(site.base + "/cad")
+    tab2.wait_for_function("typeof cad !== 'undefined' && window.LivePlayer && LivePlayer.prefs.live === true")
+    pg.focus("#lp-live")
+    pg.keyboard.press("Enter")                                    # keyboard: a button
+    wait(pg, "() => LivePlayer.prefs.live === false")
+    assert pg.get_attribute("#lp-live", "aria-pressed") == "false"
+    off_title = pg.get_attribute("#lp-live", "title")
+    assert on_title and off_title and on_title != off_title
+    assert pg.inner_text("#lp") == text_on                        # no new on-screen text: the hover says it
+    assert pg.inner_text("#lp-live").strip() == "Live"
+    tab2.wait_for_function("() => LivePlayer.prefs.live === false", timeout=3000)
+    deadline = time.time() + 6
+    while time.time() < deadline and not air.puts:
+        pg.wait_for_timeout(200)
+    assert air.puts and air.puts[-1][0] == "listen" and air.puts[-1][1]["live"] is False
+    pg2 = open_console(browser, site, air)                         # another device: the hub's copy
+    pg2.wait_for_function("() => LivePlayer.prefs.live === false")
+    assert pg2.get_attribute("#lp-live", "aria-pressed") == "false"
+    pg.reload()
+    pg.wait_for_function("typeof cad !== 'undefined' && window.LivePlayer && LivePlayer.prefs.live === false")
+    assert not pg.errors and not pg2.errors
