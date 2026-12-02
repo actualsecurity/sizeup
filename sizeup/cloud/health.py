@@ -899,6 +899,9 @@ class StationHealth:
         out["outbox"]["stt_worker"] = {"where": str(wk.get("where") or si.get("encoder") or "")[:120],
                                        "state": str(wk.get("state") or "")[:20], "detail": str(wk.get("detail") or "")[:300],
                                        "held": bool(si.get("held"))} if wk or si.get("encoder") else None
+        lag = si.get("lag_s")                                       # (#986) the oldest STT input waiting, seconds
+        out["outbox"]["stt_lag_s"] = round(float(lag), 1) if isinstance(lag, (int, float)) and not isinstance(lag, bool) \
+            and 0 <= lag < 1e7 else None
         out["outbox"]["quarantine"] = _quarantine(ob.get("quarantine"), hub.skew)   # the events the hub refused
         fire = si.get("dropped_fire")                               # ... and fire traffic's
         out["outbox"]["dropped_stt_fire"] = fire if isinstance(fire, int) and not isinstance(fire, bool) and fire > 0 else 0

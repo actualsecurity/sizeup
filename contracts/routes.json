@@ -66,6 +66,9 @@
      "note": "Designed for later (docs/nodes.md 3): nothing is served under it today. A route added there needs its rows above first."}
   ],
   "designed": [
+    {"method": "POST", "path": "/api/station/live", "credential": ["sz1", "shared"],
+     "role": {"sz1": "always", "sw1": "never"}, "request": "station-live", "response": "station-live-answer",
+     "note": "Designed, NOT served yet: the hub's side is #986 PR 4 (the performance session). The station's live audio lane (sizeup/cloud/livelane.py) posts here only to a hub whose caps have `live_audio`, and a 404 turns its lane off. Move this row to `routes` when the hub serves it."},
     {"method": "POST", "path": "/api/station/urgent", "credential": ["sz1"],
      "role": {"sz1": ["radio-receive"], "sw1": "never"}, "request": "capture-urgent-request", "response": "capture-urgent-response",
      "designed": {"design": "docs/native/capture-split.md 4.3, 7.5, 10, 11 (#773)", "body_max_bytes": 65536, "items_max": 32,

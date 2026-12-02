@@ -1345,6 +1345,36 @@ Radio view). The page never reloads between views, so a clip is never restarted.
   `GET /api/cad/comms?view=all&type=radio&changed=<cursor>` (what changed since; the hub's #419 gate decides what this
   person may hear), only while it is on. A clip played by hand holds it until that clip ends or is paused.
 
+### Live audio from the key-up (#986): the station's side
+
+FM traffic (FG1, FG2), South 2 paging and airband can be heard from the key-up, not only once the clip is whole (a page
+is ~36 s to first audio as a clip, ~2 s live). The admin's rule: **only for someone listening**. The hub works out the
+channels its listeners want (the global player on, a Listening level of Priority or Normal) and says so in every
+answer to the station (`live_want`: `{rev, lease_s, channels: ["fm:FG1", "fm:South 2", ...]}`). The station streams
+those, and only those, while the lease holds. With nothing wanted, an expired lease or no hub, it encodes nothing and
+sends nothing. A channel with Record off is never streamed. **Live chunks are never the clip.** The clip, the row, STT,
+intel and the archive come from the complete recording posted at the close, exactly as before.
+
+- **Capture** (`sizeup/radio/liveaudio.py`): on the live tap, after the squelch. A stream starts once the squelch has
+  keyed, so a noise opening makes no stream, and its chunk 0 begins at the 0.2 s pre-roll. It runs in 250 ms chunks of
+  8 kHz G.711 mu-law (the clip's band filter and de-emphasis, a slow AGC). The sid is `<label>-<start ms>`, the row's
+  id. At the end it sends `clip` (the clips it became, with offsets), `dropped` (no row) or `lost` (stopped, the
+  want lapsed, or cut for the cap). Key-up cuts and a paging continuation stay in one stream. It costs about 1.2 ms of
+  one core per second of streamed audio on a current laptop, and about 0.01 ms with nothing wanted.
+- **Lane** (`sizeup/cloud/livelane.py`, thread `hub-live`): `POST /api/station/live` every 250 ms with every stream,
+  one POST in flight, a 2 s timeout. It is best effort: a chunk is never resent and never sent after 2 s, and an end is
+  resent for up to 10 s. The cap is 4 streams (4 x 64 kbit/s), paging > fire traffic > airband. A POST over 1 s
+  pauses new streams. It holds while an event has waited 1 s in the outbox. The STT lane waits for live, except a
+  pre-alert or fireground input, which waits only for the POST in flight, and it still gets a POST every second.
+  Counts are in the status (`live_audio`), and so is the STT lane's lag (`stt_input.lag_s`).
+- **Stop**: the answer to a live POST may carry `stop: [sid, ...]` (at most 64): streams the hub will not take. The station
+  cuts each at once (nothing more encoded, queued chunks dropped) and sends nothing more for it, not even an end. A
+  hub without `stop` changes nothing.
+- **Poll**: while the hub has `live_audio` the state post goes at least every 3 s (about 0.2 KB), so the first listener
+  waits at most that long.
+- Contracts: `station-live`, `station-live-answer` (contracts/); the route is listed as `designed` until the hub
+  serves it.
+
 ## Config
 
 Station (optional: the station page's Settings does the same; see `deploy/station/README.md`):

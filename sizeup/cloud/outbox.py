@@ -495,6 +495,12 @@ class Outbox:
             self.stt_bytes = max(0, self.stt_bytes - int(gone))
             return k
 
+    def stt_head(self) -> tuple[int | None, float | None]:
+        """(the highest priority waiting, when the oldest was queued) of the STT inputs; (None, None): none (#986)."""
+        with self._lock:
+            top, oldest = self.db.execute("SELECT MAX(prio), MIN(at) FROM stt_inputs").fetchone()
+        return (None if top is None else int(top)), oldest
+
     def stt_pending(self) -> tuple[int, int]:
         """(STT inputs waiting, their bytes): the count from the index, the bytes as kept."""
         with self._lock:
