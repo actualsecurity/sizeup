@@ -245,6 +245,16 @@ const edge = () => (url, init) => init.redirect === "manual" ? res(0, null, "opa
 (async () => {
   const out = {};
 
+  // 0. when an end is: the time today, "tomorrow" + time, else weekday, date, time (local, 24 h)
+  {
+    const env = makeEnv();
+    env.run(SESSION);
+    const base = new Date(2026, 11, 2, 9, 5).getTime();            // Wed Dec 2, 09:05 local
+    const w = (...a) => env.ctx.SessionWatch.when(new Date(...a).getTime(), base);
+    out.when = { today: w(2026, 11, 2, 15, 9), late: w(2026, 11, 2, 23, 59), tomorrow: w(2026, 11, 3, 0, 1),
+                 twoDays: w(2026, 11, 4, 8, 0), twoWeeks: w(2026, 11, 16, 15, 9) };
+  }
+
   // 1. the warning: 10 min before exp, the minutes as they go; a skewed clock doesn't matter
   for (const skew of [0, 3600]) {
     const env = makeEnv();
@@ -581,7 +591,7 @@ def test_the_warning_shows_ten_minutes_before_and_counts_down(page, skew):
     assert o["at16"] == "Sign-in ends in 9 min"
     assert {k: o["state16"][k] for k in ("level", "left", "access")} == {"level": "warn", "left": 9, "access": True}
     assert o["state16"]["until"] > 0
-    assert o["tip16"].startswith("Cloudflare Access sign-in ends at ")
+    assert o["tip16"].startswith("Cloudflare Access sign-in ends ")
     assert o["href16"] == "/reauth/start"                          # still signed in: renew
     assert o["renew"] == {"opened": True, "prevented": True}
     # opened in the click, straight at its address, a new window each time (#826: never a blank one navigated later)
@@ -594,6 +604,11 @@ def test_the_warning_shows_ten_minutes_before_and_counts_down(page, skew):
     assert o["afterHref"] == "/reauth"
     assert o["check"] == {"redirect": "manual", "cache": "no-store", "credentials": "same-origin"}
     assert o["checkUrl"].startswith("/api/session?t=")             # cache-busting
+
+
+def test_the_end_carries_its_date_unless_it_is_today(page):
+    assert page["when"] == {"today": "15:09", "late": "23:59", "tomorrow": "tomorrow 00:01",
+                            "twoDays": "Fri Dec 4, 08:00", "twoWeeks": "Wed Dec 16, 15:09"}
 
 
 def test_a_redirected_fetch_is_signed_out_and_then_nothing_goes_out(page):
@@ -714,7 +729,7 @@ def test_in_a_browser_warned_signed_out_and_back_without_a_reload(console, keys)
     assert pg.locator("label.operator").is_hidden()                       # who it is: the profile's now
     assert chip.get_attribute("href") == "/reauth/start"
     assert "warn" in me.get_attribute("class").split() and text(me.locator(".me-av")) == "C"
-    assert "Cloudflare Access sign-in ends at" in me.get_attribute("title")
+    assert "Cloudflare Access sign-in ends " in me.get_attribute("title")
     box, hdr = me.bounding_box(), pg.locator("body > header").bounding_box()
     assert box["x"] + box["width"] > hdr["width"] - 60                   # at the right end of the header
     assert pg.locator(".session-pill").count() == 0                       # no bottom-centre pill any more
