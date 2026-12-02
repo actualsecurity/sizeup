@@ -120,6 +120,7 @@ class _S:
     end: dict | None = None
     end_at: float = 0.0
     cut: bool = False
+    silent: bool = False            # the hub stopped it: kept (so chunk() says no), never sent again
 
 
 class LiveLane:
@@ -238,6 +239,8 @@ class LiveLane:
                 self.counts["yielded"] += 1
                 return None, []
             for sid, s in self._streams.items():
+                if s.silent:
+                    continue
                 docs = [d for _at, d in s.q]
                 s.q.clear()
                 if not docs and s.end is None:
@@ -256,14 +259,16 @@ class LiveLane:
 
     def stop(self, sids) -> int:
         """The hub's `stop` list (its answer to a live POST): each stream listed is cut. Nothing more is taken for it
-        (chunk() says False), its queued chunks go, and it ends "dropped" (sent once). An unknown sid: nothing."""
+        (chunk() says False), its queued chunks go, and nothing more is sent for it, not even an end (`dropped` would
+        say no clip follows, and a stopped stream may still become one). An unknown sid: nothing."""
         n = 0
         with self._lock:
             for sid in list(sids)[:MAX_STOP]:
                 s = self._streams.get(sid) if isinstance(sid, str) else None
                 if s is None or s.end is not None:
                     continue
-                s.cut, s.end, s.end_at = True, {"outcome": "dropped", "clips": []}, self.clock()
+                s.cut, s.end, s.end_at = True, {"outcome": "lost", "clips": []}, self.clock()
+                s.silent = True
                 s.q.clear()
                 n += 1
             self.counts["stopped"] += n

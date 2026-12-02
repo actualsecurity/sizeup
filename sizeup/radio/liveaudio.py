@@ -328,7 +328,9 @@ class LiveAudio:
             if not st.started:
                 ok = bool(getattr(sq, "keyed", True))
                 if st.kind == "airband":
-                    ok = ok and t - st.start >= AIRBAND_MIN_S   # (an AM opening is "keyed" only once it has lasted)
+                    lv = getattr(sq, "_levels", None)           # (the carrier's own frames: not the pre-roll, not the hang)
+                    carrier = len(lv) * dt if lv is not None else t - st.start
+                    ok = ok and carrier >= AIRBAND_MIN_S        # (an AM opening is "keyed" only once the carrier lasted)
                 if not ok:
                     if len(st.frames) > HOLD_FRAMES:
                         del st.frames[0]

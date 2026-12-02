@@ -1368,8 +1368,8 @@ intel and the archive come from the complete recording posted at the close, exac
   pre-alert or fireground input, which waits only for the POST in flight, and it still gets a POST every second.
   Counts are in the status (`live_audio`), and so is the STT lane's lag (`stt_input.lag_s`).
 - **Stop**: the answer to a live POST may carry `stop: [sid, ...]` (at most 64): streams the hub will not take. The station
-  cuts each at once (nothing more encoded or sent, queued chunks dropped), ends it `dropped` once, and never sends it
-  again. A hub without `stop` changes nothing.
+  cuts each at once (nothing more encoded, queued chunks dropped) and sends nothing more for it, not even an end. A
+  hub without `stop` changes nothing.
 - **Poll**: while the hub has `live_audio` the state post goes at least every 3 s (about 0.2 KB), so the first listener
   waits at most that long.
 - Contracts: `station-live`, `station-live-answer` (contracts/); the route is listed as `designed` until the hub

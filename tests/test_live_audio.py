@@ -750,15 +750,17 @@ def test_a_stop_in_the_answer_cuts_the_stream_for_good():
     assert not ln.chunk("FG1-1", chunk(2))                          # the capture is told: it stops encoding
     ln.chunk("FG2-1", chunk(2))
     c2 = FakeClient()
-    assert ln.send_once(c2)                                         # at most one more post: the end, no chunks
+    assert ln.send_once(c2)
     got = {s["sid"]: s for s in c2.bodies[0]["streams"]}
-    assert got["FG1-1"]["chunks"] == [] and got["FG1-1"]["end"] == {"outcome": "dropped", "clips": []}
+    assert "FG1-1" not in got                                       # nothing more for it: not even an end
     assert len(got["FG2-1"]["chunks"]) == 1                         # the other is untouched
-    assert not ln.chunk("FG1-1", chunk(3)) and "FG1-1" not in ln._streams
+    assert not ln.chunk("FG1-1", chunk(3))
+    ln.end("FG1-1", {"outcome": "clip", "clips": []})               # (the capture's own end later: nothing goes)
     ln.chunk("FG2-1", chunk(3))
     c3 = FakeClient()
     ln.send_once(c3)
     assert [s["sid"] for s in c3.bodies[0]["streams"]] == ["FG2-1"]  # never again
+    assert ln.paused() is False and sum(1 for s in ln._streams.values() if s.end is None) == 1   # its slot is free
     assert ln.counts["stopped"] == 1
 
 
@@ -926,30 +928,34 @@ def _airband(env):
 
 
 def test_an_airband_noise_opening_takes_no_stream_slot_but_a_real_one_does():
-    class AmSq:                                  # (the AM squelch: no `keyed`)
-        def __init__(self):
-            self.open, self._start, self._frames, self.holding = False, 0.0, [], False
+    """The REAL CarrierSquelch: its _start includes the 0.4 s pre-roll and `open` runs through the 0.4 s hang, so the
+    hold counts the carrier's own frames (sq._levels)."""
+    from sizeup.radio.am import CarrierSquelch
 
-    def run(open_s):
+    def run(carrier_s):
         clock = Clock()
         audio = LiveAudio(lambda _l: "airband", lambda _l: True, clock=clock)
         sink = Sink(clock)
         audio.sink, audio.wanted = sink, lambda key: True
-        sq, f = AmSq(), voice(0.05)[:FRAME]
-        for i in range(int(open_s / DT)):
-            if not sq.open:
-                sq.open, sq._start = True, 5000.0
-            sq._frames.append(f)
-            audio.frame("HPN Tower", f, sq)
-        sq.open, sq._frames = False, []
-        audio.frame("HPN Tower", f, sq)
+        tap = LiveTap(lambda _l: "airband", None, None, clock=clock)
+        tap.audio = audio
+        sq = TapSquelch(CarrierSquelch(clock=clock), tap, Channel(118.575, "HPN Tower"))
+        quiet = 0.05 + 0.005 * rng.standard_normal(RATE * 4)
+        talk = 0.4 * (1 + 0.5 * voice(carrier_s + 0.05))[:int(RATE * carrier_s)] + 0.005 * rng.standard_normal(int(RATE * carrier_s))
+        for f in frames(np.concatenate([quiet, talk, quiet, quiet])):
+            clock.t += DT
+            seg = sq.feed(f)
+            if seg is not None:
+                mark_clip(seg, "x", seg.start, seg.end)
+                audio.settle(seg)
         return sink
 
-    assert run(0.4).admits == []                                     # under AIRBAND_MIN_S: no slot taken, no chunk
-    sink = run(1.5)
+    for s_ in (0.05, 0.2, 0.45):
+        sink = run(s_)
+        assert sink.admits == [] and sink.chunks == {} and sink.ends == {}, s_
+    sink = run(0.7)
     [m] = sink.admits
     first = sink.chunks[m["sid"]][0][1]
-    assert first["seq"] == 0 and abs(first["t0"] - (m["start"] - liveaudio.PRE_FRAMES * 0)) < 0.3   # the front is kept
-    talk = 0.4 * (1 + 0.5 * voice(2.0)) + 0.005 * rng.standard_normal(RATE * 2)
-    quiet = 0.05 + 0.005 * rng.standard_normal(RATE * 3)
-    assert len(_airband(np.concatenate([quiet, talk, quiet])).admits) == 1   # the real squelch still streams a call
+    assert first["seq"] == 0 and first["t0"] <= m["start"] + liveaudio.PRE_FRAMES * DT + 0.5   # from the front
+    n = sum(d["ms"] for _t, d in sink.chunks[m["sid"]])
+    assert n >= 700                                                  # the whole carrier plus the lead-in, nothing lost
