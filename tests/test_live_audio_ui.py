@@ -714,3 +714,86 @@ def test_a_short_p25_transmissions_clip_before_its_stream_plays_once(browser, si
     never(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'", seconds=4.0)
     assert pg.evaluate("() => LivePlayer.debug.streams") >= 1
     assert not pg.errors, pg.errors
+
+
+# -- #1035 review: the stall rule, a closed stream's hold and its lost end ----------------------------------------------
+def test_audio_still_buffered_is_never_a_stall_only_running_dry_is(browser, site):  # noqa: F811
+    """A stream's chunks all arrive at once (a burst after an uplink hiccup): no chunk comes for more than STALL_MS
+    while 6 s of audio still plays: never a gap. Once the buffer has run dry for STALL_MS (no end), it is."""
+    air = Air()
+    pg = police_console(browser, site, air)
+    s0 = time.time()
+    sid = f"p25:westchester:2222:{int(s0 * 1000)}"
+    pd_stream(site, sid, s0, 6.0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    never(pg, "() => LivePlayer.debug.gap", seconds=3.5)
+    assert pg.evaluate("() => LivePlayer.debug.playing") == f"live:{sid}"
+    wait(pg, "() => LivePlayer.debug.gap", timeout=10000)
+    assert not pg.errors, pg.errors
+
+
+def closed_pd(site, sid, s0, n=6, end=None):
+    from tests.live_fake_station import chunk
+    base = {"sid": sid, "kind": "p25", "key": "p25:westchester:2222", "source": "PD Main", "system": "westchester",
+            "channel": "PD Main", "talkgroup": 2222, "start": s0, "provisional": False}
+    if end is None:
+        site.relay.ingest({"v": 1, "station": "", "streams": [dict(base, closed=True,
+                                                                   chunks=[chunk(k, s0 + k * 0.25) for k in range(n)])]})
+    else:
+        site.relay.ingest({"v": 1, "station": "", "streams": [dict(base, chunks=[], end=end)]})
+
+
+def test_a_closed_streams_rows_wait_closed_wait_s_not_held_max_s(browser, site):  # noqa: F811
+    """The push says the stream is closed: its rows wait CLOSED_WAIT_S (the hub's 180 s hold and a margin), not
+    HELD_MAX_S; then they are offered as any other. (Shortened here: 1 s and 5 s.)"""
+    air = Air()
+    fetched = []
+    pg = police_console(browser, site, air, "window.SIZEUP_LIVE_HELD_MAX_S = 1; window.SIZEUP_LIVE_CLOSED_WAIT_S = 5;")
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    s0 = time.time()
+    sid = f"c1-t{int(s0)}"
+    closed_pd(site, sid, s0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    clip = f"PD-{int(s0 * 1000)}"                                     # (not its sid: only the end would say)
+    air.heard(clip, "p25:westchester:2222", "police", False, 1.5, "PD Main", talkgroup=2222, start=s0 + 5)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.waits === 1")
+    t = time.time()
+    while time.time() - t < 2.5:                                      # past HELD_MAX_S: still waiting
+        push(pg)
+        assert pg.evaluate("() => LivePlayer.debug.waits") == 1
+        pg.wait_for_timeout(250)
+    deadline = time.time() + 8
+    while pg.evaluate("() => LivePlayer.debug.waits") and time.time() < deadline:
+        push(pg)
+        pg.wait_for_timeout(250)
+    assert pg.evaluate("() => LivePlayer.debug.waits") == 0
+    wait(pg, f"() => LivePlayer.debug.playing === '{clip}'", timeout=8000)
+    assert any(clip in u for u in fetched)
+    assert not pg.errors, pg.errors
+
+
+@pytest.mark.parametrize("by", ["sid", "time"])
+def test_a_closed_stream_heard_whole_that_ends_lost_is_not_played_again(browser, site, by):  # noqa: F811
+    """A P25 emergency call's transmission: closed, played whole; the call's end never came (the hub's hold ran out:
+    lost). Its clip (by its sid, or a one-piece call's bare id by source and start) counts as heard: never played."""
+    air = Air()
+    fetched = []
+    pg = police_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    s0 = time.time()
+    sid = f"c1-t{int(s0)}"
+    clip = sid if by == "sid" else f"c1-{int(s0)}"
+    closed_pd(site, sid, s0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    air.heard(clip, "p25:westchester:2222", "police", False, 1.5, "PD Main", talkgroup=2222, start=s0)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.waits === 1")
+    closed_pd(site, sid, s0, end={"outcome": "lost", "clips": []})
+    push(pg)
+    wait(pg, f"() => LivePlayer.seen('{clip}') && LivePlayer.debug.waits === 0", timeout=8000)
+    pg.wait_for_timeout(800)
+    assert not fetched and not pg.evaluate("() => LivePlayer.debug.playing"), fetched
+    assert not pg.errors, pg.errors

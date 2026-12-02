@@ -309,3 +309,132 @@ def test_displaced_after_closed_closed_lost_and_denied_each_count_under_their_ow
     assert "stop[displaced=1]" in line and "drop[after_closed=1]" in line and "closed_lost=1" in line
     assert any("stream displaced sid=FG2-1" in x for x in lines) and any("closed stream never ended" in x for x in lines)
     assert all("who:" not in x for x in lines)
+
+
+# -- #1035 review -------------------------------------------------------------------------------------------------------
+def test_a_stream_closed_in_its_first_post_skips_the_cap(monkeypatch):
+    monkeypatch.setattr(liveaudio, "MAX_STREAMS", 1)
+    r = relay()
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "tg:307", "tg:308"], True)
+    r.want.heartbeat("tab-b", "who:b@x", ["tg:308"], True, priority=["tg:308"])
+    t = 1_800_000_000.0
+    post(r, "FG1-1", "FG1", t)
+    got = closed(r, "c307-t0", 307, t + 1)                                   # Normal: not refused at the cap
+    assert got["took"] == 4 and "stop" not in got
+    got = closed(r, "c308-t0", 308, t + 2)                                   # Priority: displaces nobody
+    assert got["took"] == 4 and "stop" not in got
+    assert r.streams["FG1-1"].end is None and r.counts.get("displaced", 0) == 0
+
+
+def test_on_a_tie_of_level_and_kind_the_active_stream_stays_whatever_the_air_times(monkeypatch):
+    """Two stations' clocks: a newcomer whose `start` is earlier (skew) never takes the place of one being heard."""
+    monkeypatch.setattr(liveaudio, "MAX_STREAMS", 1)
+    r = relay()
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:307", "tg:308"], True)
+    t = 1_800_000_000.0
+    p25(r, "c307-t0", 307, t, station="st-a")
+    got = p25(r, "c308-t0", 308, t - 5, station="st-b")                     # earlier by its station's clock
+    assert got["took"] == 0 and got["stop"] == ["c308-t0"] and got["dropped"] == {"streams_cap": 1}
+    assert r.streams["c307-t0"].end is None and "stop" not in p25(r, "c307-t0", 307, t, station="st-a")
+
+
+def test_pending_stops_for_another_station_are_bounded_the_oldest_going_first(monkeypatch):
+    monkeypatch.setattr(liveaudio, "MAX_STREAMS", 6)
+    monkeypatch.setattr(liveaudio, "MAX_STOP", 3)
+    r = relay()
+    tgs = list(range(300, 306))
+    fgs = [f"FG{k}" for k in range(1, 7)]
+    r.want.heartbeat("tab-a", "who:a@x", [f"tg:{tg}" for tg in tgs], True)
+    r.want.heartbeat("tab-c", "who:c@x", [f"fm:{x}" for x in fgs], True, priority=[f"fm:{x}" for x in fgs])
+    t = 1_800_000_000.0
+    for k, tg in enumerate(tgs):
+        p25(r, f"c{tg}-t0", tg, t + k, station="st-a")
+    for k, fg in enumerate(fgs):                                            # st-b's Priority ones displace them all
+        post(r, f"{fg}-1", fg, t + 10 + k, station="st-b")
+    assert r.counts["displaced"] == 6
+    assert r.pending_stop["st-a"] == ["c302-t0", "c301-t0", "c300-t0"]     # (displaced latest first: the 3 newest kept)
+
+
+def test_at_most_max_closed_are_held_the_oldest_ending_lost(monkeypatch):
+    monkeypatch.setattr(liveaudio, "MAX_CLOSED", 2)
+    clock = Clock()
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:307", "tg:308", "tg:309"], True)
+    for k, tg in enumerate((307, 308, 309)):
+        closed(r, f"c{tg}-t0", tg, clock.t + k, station="st-a")
+        clock.t += 1
+    assert r.streams["c307-t0"].end == {"outcome": "lost", "clips": []}
+    assert r.streams["c308-t0"].end is None and r.streams["c309-t0"].end is None
+    assert r.stats.totals()["st-a"]["closed_lost"] == 1
+    assert liveaudio.CLOSED_HOLD_S == 180
+
+
+def test_closed_streams_never_push_out_an_active_one(monkeypatch):
+    """Held full (MAX_HELD) of closed and ended streams: a new active one takes the oldest ended one's place, then the
+    oldest closed one's; past TOTAL_BYTES the ended and closed ones' audio goes before an active one's."""
+    monkeypatch.setattr(liveaudio, "MAX_HELD", 3)
+    clock = Clock()
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:307", "tg:308", "tg:309", "tg:310", "tg:311", "tg:312"], True)
+    t = clock.t
+    closed(r, "c307-t0", 307, t)
+    closed(r, "c308-t0", 308, t + 1)
+    p25(r, "c309-t0", 309, t + 2)
+    assert p25(r, "c310-t0", 310, t + 3)["took"] == 1                       # the oldest closed one makes room
+    assert "c307-t0" not in r.streams and "c308-t0" in r.streams
+    assert p25(r, "c311-t0", 311, t + 4)["took"] == 1                       # then the next closed one
+    assert set(r.streams) == {"c309-t0", "c310-t0", "c311-t0"}
+    got = p25(r, "c312-t0", 312, t + 5)                                     # all active: refused, none pushed out
+    assert got["took"] == 0 and got["dropped"] == {"streams_cap": 1}
+    assert set(r.streams) == {"c309-t0", "c310-t0", "c311-t0"}
+
+
+def test_past_total_bytes_closed_audio_goes_before_active_audio(monkeypatch):
+    clock = Clock()
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:307", "tg:308"], True)
+    t = clock.t
+    p25(r, "c307-t0", 307, t - 100)                                         # the active one is the older
+    closed(r, "c308-t0", 308, t, n=8)
+    monkeypatch.setattr(liveaudio, "TOTAL_BYTES", r.total - 1)
+    with r.cond:
+        r._trim_total()
+    assert len(r.streams["c307-t0"].chunks) == 1 and len(r.streams["c308-t0"].chunks) == 7
+
+
+def emergency(r, sid, tg, start, station=""):
+    return r.ingest({"v": 1, "station": station, "streams": [{
+        "sid": sid, "kind": "p25", "key": f"p25:westchester:{tg}", "source": "x", "system": "westchester",
+        "channel": "x", "talkgroup": tg, "start": start, "provisional": False, "emergency": True,
+        "chunks": [chunk(0, start)]}]}, station)
+
+
+def test_an_emergency_on_a_wanted_channel_ranks_as_priority_at_the_cap(monkeypatch):
+    """The admin: "emergency = priority when its on a talkgroup freq or channel we are listening to". At Normal it
+    displaces a Normal stream; against a Priority one it ties, and the active one stays."""
+    monkeypatch.setattr(liveaudio, "MAX_STREAMS", 1)
+    r = relay()
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "tg:307", "tg:308"], True)
+    t = 1_800_000_000.0
+    post(r, "FG1-1", "FG1", t)
+    got = emergency(r, "c307-t0", 307, t + 1)                               # Normal-wanted, emergency: room is made
+    assert got["took"] == 1 and got["stop"] == ["FG1-1"]
+    r2 = relay()
+    r2.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "tg:307"], True, priority=["fm:FG1"])
+    post(r2, "FG1-1", "FG1", t)
+    got = emergency(r2, "c307-t0", 307, t - 5)                              # vs Priority: a tie, the active one stays
+    assert got["took"] == 0 and got["stop"] == ["c307-t0"] and r2.streams["FG1-1"].end is None
+    r3 = relay()                                                            # (without the flag: Normal, refused)
+    r3.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "tg:307"], True)
+    post(r3, "FG1-1", "FG1", t)
+    assert p25(r3, "c307-t0", 307, t + 1)["took"] == 0
+
+
+def test_an_emergency_on_a_channel_nobody_wants_is_refused_as_unwanted():
+    r = relay()
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1"], True)
+    got = emergency(r, "c307-t0", 307, 1_800_000_000.0, station="st-a")
+    assert got["took"] == 0 and got["dropped"] == {"unwanted": 1} and got["stop"] == ["c307-t0"]
+    assert "c307-t0" not in r.streams
+    tot = r.stats.totals()["st-a"]
+    assert tot["drop_unwanted"] == 1 and tot["stop_unwanted"] == 1 and tot["created"] == 0

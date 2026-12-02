@@ -73,15 +73,19 @@ RING_BYTES = 1024 * 1024
 TOTAL_BYTES = 16 * 1024 * 1024       # every ring together: 16 streams x ~90 s of base64 (~11 KB/s each); 0.5 % of 3 GB
 MAX_STREAMS = 16                     # active at once, every station: county + MRRS P25 peak ~7-10 at once, plus FM; ended ones in
                                      # their END_KEEP_S hold don't count (a busy fireground: many short exchanges)
-MAX_HELD = 48                        # all streams kept, ended ones included (a bound on memory, never reached in use)
+MAX_CLOSED = 32                      # closed streams held at once (their end pending); past it the oldest ends lost
+MAX_HELD = 64                        # all streams kept: MAX_STREAMS active + MAX_CLOSED closed + ended ones in their
+                                     # END_KEEP_S; full, the oldest ended one goes first, then the oldest closed one (never an
+                                     # active one)
 REFUSED_KEEP_S = 60.0                # a sid refused at its start stays refused this long (never created mid-way)
 MAX_REFUSED = 512
 MAX_STOP = 64                        # sids in one answer's "stop"
 END_KEEP_S = 10.0                    # an ended stream's ring, for a GET that is just starting; then all of it goes
 MAX_WANT_LISTENERS = 200             # heartbeating tabs counted at once (a runaway bound)
 IDLE_LOST_S = 10.0
-CLOSED_HOLD_S = 60.0                 # a stream "closed" (its audio over, its end pending: a P25 emergency call waits for the
-                                     # call's end) waits this long for its end, past IDLE_LOST_S, then ends lost
+CLOSED_HOLD_S = 180.0                # a stream "closed" (its audio over, its end pending: a P25 emergency call waits for the
+                                     # WHOLE call's end; later turns come a median 26 s, p90 53 s on, emergencies run longer)
+                                     # waits this long for its end, past IDLE_LOST_S, then ends lost
 MAX_PER_PERSON = 2
 MAX_LISTENERS = 40
 MAX_LISTENERS_PER_PERSON_IDS = 8     # a person's heartbeating tabs counted for the want set (a runaway bound)
@@ -621,16 +625,19 @@ class Relay:
                     drop("end_unknown")      # an end re-sent for a stream this hub never had (a handover)
                     continue
                 start = s.get("start") if isinstance(s.get("start"), (int, float)) and not isinstance(s.get("start"), bool) else now
-                mine = self._rank(channel, kind, float(start))
+                mine = self._rank(channel, kind, float(start), s.get("emergency") is True)
                 displaced = None
                 with self.cond:
                     active = [x for x in self.streams.values() if x.end is None and not x.closed]
-                    full = len(self.streams) >= MAX_HELD
-                    if not full and len(active) >= MAX_STREAMS:
-                        # at the cap: demand first (wanted at Priority by anyone beats Normal only), then the kind,
-                        # then the earlier air time; the weakest active one makes room for a stronger new one
-                        weakest = min(active, key=lambda x: self._rank(x.channel, x.kind, x.start))
-                        if self._rank(weakest.channel, weakest.kind, weakest.start) < mine:
+                    full = len(self.streams) >= MAX_HELD and not self._make_room(now)
+                    # a stream closed in its first post (its audio complete already) is off the cap, as any closed one
+                    if not full and len(active) >= MAX_STREAMS and s.get("closed") is not True:
+                        # at the cap: demand first (wanted at Priority by anyone beats Normal only), then the kind;
+                        # the weakest active one (the latest air time among its equals) makes room only for a new one
+                        # of a higher level or kind: on a tie the active one stays (a listener may be hearing it, and
+                        # air times from two stations' clocks are never compared to take it away)
+                        weakest = min(active, key=lambda x: self._rank(x.channel, x.kind, x.start, x.emergency))
+                        if self._rank(weakest.channel, weakest.kind, weakest.start, weakest.emergency)[:2] < mine[:2]:
                             displaced = weakest
                             self._end(weakest, {"outcome": "lost", "clips": []}, now)
                             self._free(weakest)
@@ -654,7 +661,12 @@ class Relay:
                             stop_why[displaced.sid] = "displaced"
                     else:
                         with self.cond:
-                            self.pending_stop.setdefault(displaced.station, []).append(displaced.sid)
+                            q = self.pending_stop.get(displaced.station)
+                            if q is None and len(self.pending_stop) < STAT_MAX_STATIONS:
+                                q = self.pending_stop[displaced.station] = []
+                            if q is not None:
+                                q.append(displaced.sid)
+                                del q[:-MAX_STOP]        # (the oldest go first: its refusal still answers a later chunk)
                 self._started(st, now)
                 changed = True
             if st.channel != channel:
@@ -685,6 +697,7 @@ class Relay:
                     st.closed, st.closed_at = True, now
                     self.cond.notify_all()
                 self.stats.add(self.stats.name(st.station), "closed")
+                self._cap_closed(now)
                 changed = True
             if s.get("end") is not None and st.end is None:
                 end = self._clean_end(s.get("end"))
@@ -798,8 +811,11 @@ class Relay:
         self._count("trimmed")
 
     def _trim_total(self) -> None:
+        """(cond held) Past TOTAL_BYTES the oldest audio goes: an ended stream's first, then a closed one's, an active
+        one's last (closed streams never push out an active one)."""
+        tier = lambda s: 0 if s.end is not None else 1 if s.closed else 2   # noqa: E731
         while self.total > TOTAL_BYTES:
-            oldest = min((s for s in self.streams.values() if s.chunks), key=lambda s: s.start, default=None)
+            oldest = min((s for s in self.streams.values() if s.chunks), key=lambda s: (tier(s), s.start), default=None)
             if oldest is None:
                 break
             self._pop(oldest)
@@ -827,9 +843,40 @@ class Relay:
                          f"dur={max(0.0, now - (st.born or now)):.1f}s chunks={st.taken}")
         self.cond.notify_all()
 
-    def _rank(self, channel: str, kind: str, start: float) -> tuple:
-        """A stream's place at the cap (higher stays): its demand (PRIORITY / NORMAL), its kind, then the earlier air time."""
-        return (self.want.level(channel), KIND_RANK.get(kind, 0), -start)
+    def _rank(self, channel: str, kind: str, start: float, emergency: bool = False) -> tuple:
+        """A stream's place at the cap (higher stays): its demand (PRIORITY / NORMAL), its kind, then the earlier air time.
+        An emergency on a channel someone hears ranks as Priority (the admin, #1035: "emergency = priority when its on a
+        talkgroup freq or channel we are listening to"); nobody wanting it, it is never taken at all (ingest)."""
+        level = self.want.level(channel)
+        return (PRIORITY if emergency and level else level, KIND_RANK.get(kind, 0), -start)
+
+    def _end_closed(self, st: Stream, now: float, why: str) -> None:
+        """(cond held) A closed stream given up: ended lost, counted and logged."""
+        self._end(st, {"outcome": "lost", "clips": []}, now)
+        self.stats.add(self.stats.name(st.station), "closed_lost")
+        self._say("closed_lost", f"closed stream never ended sid={st.sid} kind={st.kind} ({why}: lost)")
+
+    def _cap_closed(self, now: float) -> None:
+        """At most MAX_CLOSED closed streams held: past it the oldest closed one ends lost."""
+        with self.cond:
+            held = sorted((x for x in self.streams.values() if x.closed and x.end is None), key=lambda x: x.closed_at)
+            for x in held[:max(0, len(held) - MAX_CLOSED)]:
+                self._end_closed(x, now, f"more than {MAX_CLOSED} closed")
+
+    def _make_room(self, now: float) -> bool:
+        """(cond held) MAX_HELD reached: the oldest ended stream goes (past or within its END_KEEP_S), else the oldest
+        closed one ends lost and goes. Never an active one: False then."""
+        ended = [x for x in self.streams.values() if x.end is not None]
+        if ended:
+            self._forget(min(ended, key=lambda x: x.ended_at).sid)
+            return True
+        shut = [x for x in self.streams.values() if x.closed]
+        if shut:
+            x = min(shut, key=lambda x: x.closed_at)
+            self._end_closed(x, now, "the held streams full")
+            self._forget(x.sid)
+            return True
+        return False
 
     def _free(self, st: Stream) -> None:
         """(cond held) The ring's audio let go at once (the stream's row stays, ended, for the push)."""
@@ -876,10 +923,7 @@ class Relay:
                 changed = True
             elif st.end is None and st.closed and now - st.closed_at > CLOSED_HOLD_S:
                 with self.cond:
-                    self._end(st, {"outcome": "lost", "clips": []}, now)
-                self.stats.add(self.stats.name(st.station), "closed_lost")
-                self._say("closed_lost", f"closed stream never ended sid={st.sid} kind={st.kind} "
-                                         f"(no end within {CLOSED_HOLD_S:.0f}s: lost)")
+                    self._end_closed(st, now, f"no end within {CLOSED_HOLD_S:.0f}s")
                 changed = True
             elif st.end is None and not st.closed and now - st.last_at > IDLE_LOST_S:
                 with self.cond:

@@ -369,3 +369,16 @@ def test_the_slack_for_a_clips_start_is_the_streams_kinds():
         out([C.handoff(L("airband", 0.55), e).heard, C.handoff(L("fm", 0.5), e).heard, C.handoff(L("paging", 0.5), e).heard,
              C.handoff(L("p25", 0.5), e).heard, C.handoff(L("fm", -0.2), e).heard, C.handoff(L("p25", 0.0), e).heard]);""")
     assert got == [["X-1"], [], [], [], ["X-1"], ["X-1"]]
+
+
+def test_a_closed_stream_heard_whole_that_ended_lost_counts_its_matching_clips_heard():
+    """#1035 review: a closed stream's audio was complete; heard whole, a lost end (its call's end never came) is no
+    reason to play it again. A clip matched by sid or by source and start (as lostAt) is heard; one matching neither, or
+    a stream not heard whole, is never guessed."""
+    got = run("""const L = [{ sid: "c1-t1", source: "p25:westchester:2222", start: 1000, played: 2.0, whole: true },
+                           { sid: "c2-t1", source: "p25:westchester:3333", start: 1000, played: 2.0, whole: false }];
+        out([C.lostHeard({ id: "c1-t1", source: "p25:westchester:2222", start: 1000.1 }, L),
+             C.lostHeard({ id: "c1", source: "p25:westchester:2222", start: 1000.0 }, L),
+             C.lostHeard({ id: "c1-t2", source: "p25:westchester:2222", start: 1040 }, L),
+             C.lostHeard({ id: "c2-t1", source: "p25:westchester:3333", start: 1000 }, L)]);""")
+    assert got == [True, True, False, False]
