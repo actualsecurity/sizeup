@@ -1344,6 +1344,11 @@ Radio view). The page never reloads between views, so a clip is never restarted.
 - **Load**: no timer of its own. When the state push's `comms_rev` moves, one
   `GET /api/cad/comms?view=all&type=radio&changed=<cursor>` (what changed since; the hub's #419 gate decides what this
   person may hear), only while it is on. A clip played by hand holds it until that clip ends or is paused.
+- **Live** (the dock's quick toggle, the person's own: `listen.live`, default on, kept on the hub with the rest of
+  Listening): off, the player plays finished clips only, as before #1006, and sends no live demand (`/api/live/want`
+  with `sources: []` once, then nothing) and no `GET /api/live/<sid>`. Off mid-stream: the stream stops at once and its
+  clip plays from where live stopped. On again: from the next key-up, never a transmission already on the air. The same
+  browser's other tabs follow at once (the storage event); other devices on their next load.
 
 ### Live audio from the key-up (#986): the station's side
 
