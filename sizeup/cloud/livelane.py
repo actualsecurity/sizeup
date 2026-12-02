@@ -20,7 +20,8 @@ Priority on the uplink: events > live > STT inputs.
                 live POST go first. A pre-alert / fireground input (PRE, FIRE) waits for the one POST in flight only;
                 the others yield, but still get a POST every STT_MIN_EVERY_S
 
-The cap: MAX_STREAMS concurrent streams (4 x 64 kbit/s of mu-law = 256 kbit/s, ~32 KB/s), the highest tier first
+The cap: MAX_STREAMS concurrent streams (4 x 128 kbit/s of 16-bit PCM = 512 kbit/s, 64 KB/s raw, ~85 KB/s in JSON;
+8 streams ~170 KB/s; mu-law, for a hub without live_pcm16, is half that), the highest tier first
 (paging > fire traffic > airband): a new stream of a higher tier takes the place of the newest of the lowest tier (its
 end goes as "lost": the listener falls back to the clip); otherwise a new one is refused. A live POST that took over
 SLOW_POST_S (or one in flight that long) pauses new streams until a POST is quick again.
@@ -36,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 CAP = "live_audio"              # the hub takes POST /api/station/live and sends live_want (its caps; the station's too)
+PCM16_CAP = "live_pcm16"        # the hub takes chunks of codec "pcm16_8k" (16-bit PCM, like the clips); without it: mulaw8k
 PATH = "/api/station/live"
 POLL_S = 3.0                    # with the cap, the state post at least this often (the first listener's wait)
 POST_EVERY_S = 0.25

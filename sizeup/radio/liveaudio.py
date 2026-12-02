@@ -1,5 +1,5 @@
 """Live audio from the key-up (#986): an in-process channel's (FG1 / FG2 traffic, South 2 paging, airband) audio, as
-it is read, in 250 ms chunks of 8 kHz mu-law, for the global player's Listen mode only.
+it is read, in 250 ms chunks of 8 kHz audio (16-bit PCM like the clips, or mu-law for a hub without live_pcm16), for the global player's Listen mode only.
 
 The admin's rule (#986, 2026-11-26) first: a channel is streamed only while the hub says someone is listening to it
 (sizeup/cloud/livelane.py LiveWant: the hub's `live_want`, a lease) and its Record switch is on (#912). With nothing
@@ -46,7 +46,8 @@ import numpy as np
 from sizeup.radio.fm import FRAME, RATE
 
 OUT_RATE = 8000
-CODEC = "mulaw8k"
+CODEC = "mulaw8k"           # the old hub's (and the default): 8-bit G.711
+CODEC_PCM16 = "pcm16_8k"    # the clip's format: 16-bit little-endian PCM, mono, 8 kHz (sent only to a hub with live_pcm16)
 CHUNK_FRAMES = 5            # 250 ms
 PRE_FRAMES = 4              # 0.2 s before the open (the FM pre-roll: the start of a key-up)
 HOLD_FRAMES = 20            # opened, not keyed yet: at most this much kept (a squelch keys within min_open_s or closes)
@@ -88,6 +89,23 @@ def mulaw_encode(x: np.ndarray) -> bytes:
     exp = np.clip(np.frexp(mag.astype(np.float64))[1] - 8, 0, 7)          # (bit length - 8)
     mant = (mag >> (exp + 3)) & 0x0F
     return (~(sign | (exp << 4) | mant) & 0xFF).astype(np.uint8).tobytes()
+
+
+def pcm16_encode(x: np.ndarray) -> bytes:
+    """float -1..1 -> 16-bit little-endian PCM bytes (clipped to int16, like the clips)."""
+    return np.clip(np.round(np.asarray(x, np.float64) * 32767.0), -32768, 32767).astype("<i2").tobytes()
+
+
+def pcm16_decode(data: bytes) -> np.ndarray:
+    """16-bit little-endian PCM bytes -> float -1..1 (an odd length is refused)."""
+    if len(data) % 2:
+        raise ValueError("pcm16 data of odd length")
+    return (np.frombuffer(data, "<i2").astype(np.float32) / 32768.0)
+
+
+def encode(x: np.ndarray, codec: str = CODEC) -> bytes:
+    """The one encode: the voice's float samples as `codec` ("pcm16_8k", else "mulaw8k")."""
+    return pcm16_encode(x) if codec == CODEC_PCM16 else mulaw_encode(x)
 
 
 def mulaw_decode(data: bytes) -> np.ndarray:
@@ -224,6 +242,7 @@ class _Stream:
     waiting: set = field(default_factory=set)       # id() of its transmissions not handled yet
     clips: dict = field(default_factory=dict)       # clip id -> [start, end]
     ended: bool = False
+    codec: str = CODEC              # fixed at the stream's start (a hub's caps changing never mixes codecs in one stream)
 
 
 @dataclass
@@ -253,6 +272,7 @@ class LiveAudio:
         self.kind, self.record, self.clock, self.log = kind, record, clock, log
         self.sink = None
         self.wanted: Callable[[str], bool] | None = None
+        self.codec: Callable[[], str] = lambda: CODEC     # the station: pcm16_8k once the hub has live_pcm16
         self._ch: dict[str, _Chan] = {}
         self._by_sid: dict[str, _Stream] = {}
         self._pref: dict[str, tuple[float, bool]] = {}
@@ -261,6 +281,12 @@ class LiveAudio:
         self._errors = 0
         self.chunks = 0             # encoded
         self.encode_s = 0.0         # ... the time it took (the reader thread's)
+
+    def _codec(self) -> str:
+        try:
+            return CODEC_PCM16 if self.codec() == CODEC_PCM16 else CODEC
+        except Exception:  # noqa: BLE001 - never breaks the reader
+            return CODEC
 
     def _lock_of(self, label: str) -> threading.Lock:
         lk = self._locks.get(label)
@@ -360,6 +386,7 @@ class LiveAudio:
                 c.sids[sid] = k + 1
                 kind = self._kind(label)
                 st = c.stream = _Stream(sid if not k else f"{sid}.{k + 1}", label, kind, start, Voice(kind == "airband"))
+                st.codec = self._codec()
                 lead = list(c.pre) if not c.was_open else []        # (joined mid-transmission: from this frame)
                 st.frames, st.t0 = lead, t - len(lead) * dt
                 c.pre.clear()
@@ -426,10 +453,10 @@ class LiveAudio:
         if not frames or st.refused:
             return
         a = time.perf_counter()
-        data = mulaw_encode(st.voice(np.concatenate(frames)))
+        data = encode(st.voice(np.concatenate(frames)), st.codec)
         self.encode_s += time.perf_counter() - a
         self.chunks += 1
-        doc = {"seq": st.seq, "t0": round(t0, 3), "ms": int(round(len(frames) * FRAME * 1000 / RATE)), "codec": CODEC,
+        doc = {"seq": st.seq, "t0": round(t0, 3), "ms": int(round(len(frames) * FRAME * 1000 / RATE)), "codec": st.codec,
                "data": data}
         st.seq += 1
         if self.sink is None or not self.sink.chunk(st.sid, doc):

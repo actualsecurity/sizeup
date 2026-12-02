@@ -340,6 +340,7 @@ class StationLink:
         capture = getattr(app, "live_audio", None)
         if capture is not None:
             capture.sink, capture.wanted = self.live_lane, self.live_want.wants
+            capture.codec = self.live_codec
         self.stt_sent = 0
         app.events, app.link = self.emit, self
         app.cad.cloud = self.cad_cloud
@@ -361,6 +362,10 @@ class StationLink:
         ob.notes = (list(getattr(ob, "notes", None) or []) + [{"at": time.time(), "text": text[:120]}])[-NOTES_KEPT:]
 
     hub_caps: frozenset = frozenset()       # what the hub says it knows ("caps" in its answers): "p25_systems" (#409)
+
+    def live_codec(self) -> str:
+        """The live chunks' codec: 16-bit PCM like the clips once the hub says live_pcm16, else mu-law (an older hub)."""
+        return "pcm16_8k" if livelane.PCM16_CAP in self.hub_caps else "mulaw8k"
 
     def _set_caps(self, caps) -> None:
         """What the hub says it knows: a list of strings (none: a hub without any). Anything else is never taken."""

@@ -44,8 +44,8 @@
                 "seq": {"type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "From 0 per stream, contiguous as made."},
                 "t0": {"type": "number", "description": "Air time of the chunk's first sample, Unix seconds with ms. Chunk 0 of a stream from its key-up begins 0.2 s before `start` (the pre-roll); a stream that began mid-transmission (the want came later) begins later. A paging continuation jumps forward."},
                 "ms": {"type": "integer", "minimum": 1, "maximum": 500, "description": "The chunk's length, ms: 250, shorter where the audio jumps or the carrier ends."},
-                "codec": {"type": "string", "description": "`mulaw8k`: 8 kHz mono G.711 mu-law, 8 bytes per ms. `opus` is kept for v2.", "x-known": ["mulaw8k"]},
-                "data": {"type": "string", "contentEncoding": "base64", "description": "The audio, base64."}
+                "codec": {"type": "string", "description": "`pcm16_8k`: 8 kHz mono 16-bit little-endian PCM (the clips' format), 16 bytes per ms, so an even byte count; sent only to a hub whose caps have `live_pcm16`. `mulaw8k`: 8 kHz mono G.711 mu-law, 8 bytes per ms (a hub without that cap). `opus` is kept for v2.", "x-known": ["pcm16_8k", "mulaw8k"]},
+                "data": {"type": "string", "contentEncoding": "base64", "description": "The audio, base64 of the codec's bytes (pcm16_8k: int16 LE samples; an odd byte count is invalid, not expressible here)."}
               }
             }
           },
