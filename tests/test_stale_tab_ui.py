@@ -1,0 +1,248 @@
+"""A tab on an old build offers a reload, and reloads itself at a safe moment (#1042: sizeup/web/static/stale-tab.js).
+
+The page carries the build it was served as (<meta name="sizeup-build">), every state push the hub's (SIZEUP_BUILD).
+Without a browser: both are rendered. In headless Chromium against a real WebServer and CAD (skipped where Playwright
+isn't installed, as on CI): the chip, its click, the automatic reload, what blocks it (sound, a dialog, a field, a write
+in flight), what a reload keeps, and the loop guard. Builds here are invented."""
+import json
+import re
+import time
+import urllib.request
+
+import pytest
+
+from tests.test_live_player_ui import tone
+from tests.test_reminders_ui import browser  # noqa: F401  (fixture)
+from tests.test_settings_no_redraw import STATIC, Site
+
+OLD, NEW = "aaaa1111", "bbbb2222"
+FAST = "window.SIZEUP_STALE_GRACE_MS = 0; window.SIZEUP_STALE_EVERY_MS = 150; window.SIZEUP_STALE_GAP_MS = 0;"
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    from sizeup.cad.automode import AutoDispatch
+    monkeypatch.setattr(AutoDispatch, "hand_dispatch", lambda self: None)
+    monkeypatch.setenv("SIZEUP_BUILD", OLD)
+    s = Site(tmp_path, monkeypatch)
+    s.setenv = monkeypatch.setenv
+    yield s
+    s.ws.shutdown()
+
+
+def get(site, path):
+    with urllib.request.urlopen(site.base + path, timeout=10) as r:
+        return r.read().decode()
+
+
+def deploy(site, build=NEW):
+    """The hub is now on another build: its state says so; a page loaded from now on is of it."""
+    site.setenv("SIZEUP_BUILD", build)
+
+
+def open_page(browser, site, init="", path="/cad"):
+    ctx = browser.new_context(viewport={"width": 1600, "height": 1000})
+    pg = ctx.new_page()
+    pg.set_default_timeout(15000)
+    pg.route(lambda url: not url.startswith(site.base), lambda route: route.abort())
+    pg.errors, pg.loads = [], []
+    pg.on("pageerror", lambda e: pg.errors.append(str(e)))
+    pg.on("request", lambda r: pg.loads.append(r.url) if r.resource_type == "document" else None)
+    pg.add_init_script("try { localStorage.setItem('sizeup.cad.operator', 'JD'); } catch (e) {}" + init)
+    pg.goto(site.base + path)
+    pg.wait_for_function("typeof cad !== 'undefined' && cad.state && window.StaleTab")
+    pg.evaluate("window.__marker = 1")
+    return pg
+
+
+def reloaded(pg, timeout=8000):
+    pg.wait_for_function("window.__marker === undefined", timeout=timeout)
+    pg.wait_for_function("typeof cad !== 'undefined' && cad.state && window.StaleTab")
+
+
+def not_reloaded(pg, seconds=2.0):
+    time.sleep(seconds)
+    assert pg.evaluate("window.__marker") == 1
+
+
+def chip_shown(pg):
+    pg.wait_for_function("!document.getElementById('new-ver').hidden")
+    return pg.locator("#new-ver").inner_text()
+
+
+# ---- without a browser ---------------------------------------------------------------------------------------------
+
+def test_the_page_and_the_state_carry_the_build(site):
+    assert re.search(r'<meta name="sizeup-build" content="aaaa1111">', get(site, "/cad"))
+    assert json.loads(get(site, "/api/cad/state"))["build"] == OLD
+    deploy(site)
+    assert 'content="bbbb2222"' in get(site, "/cad") and json.loads(get(site, "/api/cad/state"))["build"] == NEW
+
+
+def test_the_live_player_tells_if_it_is_busy_and_only_that():
+    src = (STATIC / "live-player.js").read_text()
+    assert re.search(r"busy: \(\) => !!\(st\.cur \|\| st\.over \|\| st\.live\.size \|\| st\.held", src)
+
+
+# ---- the chip ------------------------------------------------------------------------------------------------------
+
+def test_a_match_shows_no_chip_and_a_mismatch_shows_it(site, browser):
+    pg = open_page(browser, site)
+    time.sleep(2.5)                                               # a few pushes
+    assert pg.locator("#new-ver").is_hidden()
+    deploy(site)
+    assert chip_shown(pg) == "New version · Reload"
+    assert "tap" in pg.locator("#new-ver").get_attribute("title")          # the reason on hover only
+    deploy(site, OLD)                                             # back on the page's own build: the chip goes
+    pg.wait_for_function("document.getElementById('new-ver').hidden")
+    assert pg.errors == []
+
+
+def test_the_chip_click_reloads(site, browser):
+    pg = open_page(browser, site)
+    deploy(site)
+    chip_shown(pg)
+    pg.click("#new-ver")
+    reloaded(pg)
+    assert pg.evaluate("document.querySelector('meta[name=sizeup-build]').content") == NEW
+    assert pg.locator("#new-ver").is_hidden()
+
+
+# ---- the automatic reload --------------------------------------------------------------------------------------------
+
+def test_it_waits_out_the_grace_period(site, browser):
+    pg = open_page(browser, site, "window.SIZEUP_STALE_GRACE_MS = 60000; window.SIZEUP_STALE_EVERY_MS = 150;")
+    deploy(site)
+    chip_shown(pg)
+    not_reloaded(pg, 2.5)
+
+
+def test_it_reloads_at_a_safe_moment_and_keeps_the_view(site, browser):
+    pg = open_page(browser, site, FAST, path="/cad#radio")
+    pg.evaluate("localStorage.setItem('sizeup.test.view', 'kept')")
+    url = pg.url
+    assert url.endswith("/cad#radio")
+    deploy(site)
+    reloaded(pg)
+    assert pg.url == url                                          # URL and hash
+    assert pg.evaluate("localStorage.getItem('sizeup.test.view')") == "kept"
+    assert pg.evaluate("document.querySelector('meta[name=sizeup-build]').content") == NEW
+    assert len([u for u in pg.loads if u.endswith("/cad")]) >= 2
+    assert pg.errors == []
+
+
+def test_it_keeps_the_view_the_incident_and_the_map(site, browser):
+    code, inc = site.j("POST", "/api/cad/incident", {"type": "SERVICE", "subtype": "LIFT", "address": "1 Example Street",
+                                                      "received_via": "PHONE", "operator": "JD"})
+    assert code == 200, inc
+    pg = open_page(browser, site, FAST, path=f"/cad#dispatch/{inc['id']}")
+    pg.wait_for_function("document.querySelector('#dispatch-open')?.classList.contains('active') || location.hash.includes('dispatch')")
+    before = pg.evaluate("({hash: location.hash, ls: Object.entries(localStorage).sort().map(String).join('|')})")
+    deploy(site)
+    reloaded(pg)
+    pg.wait_for_function("typeof cad !== 'undefined' && cad.state")
+    after = pg.evaluate("({hash: location.hash, ls: Object.entries(localStorage).sort().map(String).join('|')})")
+    assert after["hash"] == before["hash"] and str(inc["id"]) in after["hash"]
+    assert after["ls"] == before["ls"]                            # the map position and the folds live here
+
+
+def test_it_does_not_reload_while_audio_plays(site, browser):
+    import base64
+    pg = open_page(browser, site, FAST)
+    uri = "data:audio/wav;base64," + base64.b64encode(tone(30.0)).decode()
+    pg.evaluate("""(u) => { const a = new Audio(u); a.muted = true; a.loop = true; window.__a = a; document.body.append(a); return a.play(); }""", uri)
+    pg.wait_for_function("!window.__a.paused")
+    deploy(site)
+    chip_shown(pg)
+    not_reloaded(pg)
+    pg.evaluate("window.__a.pause()")
+    reloaded(pg)
+
+
+def test_it_does_not_reload_while_the_live_player_is_busy(site, browser):
+    pg = open_page(browser, site, FAST)
+    assert pg.evaluate("LivePlayer.busy()") is False              # idle: not busy
+    pg.evaluate("window.__realBusy = LivePlayer.busy; LivePlayer.busy = () => true")      # live streaming, held, or waiting
+    deploy(site)
+    chip_shown(pg)
+    not_reloaded(pg)
+    pg.evaluate("LivePlayer.busy = window.__realBusy")
+    reloaded(pg)
+
+
+def test_it_does_not_reload_with_a_dialog_open(site, browser):
+    pg = open_page(browser, site, FAST)
+    pg.evaluate("UI.dialog.open(document.getElementById('peek-overlay'))")
+    deploy(site)
+    chip_shown(pg)
+    not_reloaded(pg)
+    pg.evaluate("UI.dialog.close(document.getElementById('peek-overlay'))")
+    reloaded(pg)
+
+
+def test_it_does_not_reload_while_typing_in_a_field(site, browser):
+    pg = open_page(browser, site, FAST)
+    pg.focus("#operator")
+    pg.keyboard.type("K")
+    deploy(site)
+    chip_shown(pg)
+    not_reloaded(pg)
+    pg.evaluate("document.activeElement.blur()")
+    reloaded(pg)
+
+
+def test_it_does_not_reload_while_a_write_is_in_flight(site, browser):
+    pg = open_page(browser, site, FAST)
+    held = []
+
+    def hold(route):
+        held.append(route)
+    pg.route(site.base + "/api/cad/test-write", hold)
+    pg.evaluate("() => { fetch('/api/cad/test-write', {method: 'POST', body: '{}'}).catch(() => {}); }")
+    for _ in range(100):                                          # (the handler runs while the page's events are pumped)
+        if held:
+            break
+        pg.wait_for_timeout(50)
+    assert held
+    deploy(site)
+    chip_shown(pg)
+    not_reloaded(pg)
+    held[0].fulfill(status=200, body="{}", content_type="application/json")
+    reloaded(pg)
+
+
+# ---- the loop guard ----------------------------------------------------------------------------------------------------
+
+def test_one_automatic_reload_per_build(site, browser):
+    """The reloaded page still says the old build (a cached page, an image that didn't change): no second automatic
+    reload for that build; the chip stays. Another build is one more."""
+    pg = open_page(browser, site, FAST)
+    stale = {"on": True}
+
+    def page(route):
+        r = route.fetch()
+        body = r.text()
+        if stale["on"]:
+            body = body.replace(f'content="{NEW}"', f'content="{OLD}"')
+        route.fulfill(response=r, body=body)
+    pg.route(site.base + "/cad", page)
+    deploy(site)
+    reloaded(pg)                                                  # the one
+    pg.evaluate("window.__marker = 1")
+    chip_shown(pg)                                                # still the old build's page: the chip
+    n = len(pg.loads)
+    time.sleep(3)
+    assert pg.evaluate("window.__marker") == 1 and len(pg.loads) == n
+    stale["on"] = False
+    deploy(site, "cccc3333")                                      # a newer build: one more
+    reloaded(pg)
+    assert pg.evaluate("document.querySelector('meta[name=sizeup-build]').content") == "cccc3333"
+    assert pg.locator("#new-ver").is_hidden()
+
+
+def test_no_automatic_reload_right_after_another(site, browser):
+    pg = open_page(browser, site, FAST.replace("GAP_MS = 0", "GAP_MS = 600000"))
+    pg.evaluate("sessionStorage.setItem('sizeup.stale-tab.reload', JSON.stringify({build: 'older', at: Date.now()}))")
+    deploy(site)
+    chip_shown(pg)
+    not_reloaded(pg)

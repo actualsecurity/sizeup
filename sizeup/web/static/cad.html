@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PCFD CAD</title>
+<meta name="sizeup-build" content="{{build}}">
 <script>/* /monitor: the same page as a read-only wall board (cad.js BOARD), set before the first paint */
 if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentElement.classList.add("board");</script>
 <link rel="icon" type="image/svg+xml" href="/static/brand/pcfd-mark.svg">
@@ -33,6 +34,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
     <a id="settings-open" class="tab" href="#settings" title="Settings"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-settings"/></svg><span class="lbl">Settings</span></a>
   </nav>
   <span id="conn" class="pill warn">Connecting</span>
+  <button id="new-ver" class="pill warn" type="button" hidden>New version · Reload</button>
   <span id="prealert" class="pill pa-badge" hidden></span>
   <span id="src-pill" class="pill" hidden></span>
   <!-- the dispatch mode (#311, dispatchmode.js): 60 Control dispatching or PCFD dispatching, department-wide -->
@@ -903,6 +905,7 @@ Slots go in order. A kind takes the next available unit of that kind (regular ap
 <!-- bundle js cad -->
 <script src="/static/session.js"></script>
 <script src="/static/hdrfit.js"></script>
+<script src="/static/stale-tab.js"></script>
 <script src="/static/fieldcheck.js"></script>
 <script src="/static/map-style.js"></script>
 <script src="/static/airport.js"></script>

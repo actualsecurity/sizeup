@@ -4205,6 +4205,7 @@ function onState(data) {
   if (data.error) { console.warn("CAD state error:", data.error); renderConn(); return; }
   const changed = !cad.state || cad.state.rev !== data.rev;
   cad.state = data;
+  if (window.StaleTab) StaleTab.seen(data.build);        // #1042
   if (typeof data.time === "number") cad.skew = data.time - Date.now() / 1000;
   const tx = data.transmit || {};
   const pill = $("#tx-pill");
