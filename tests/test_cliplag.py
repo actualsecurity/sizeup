@@ -246,5 +246,7 @@ def test_a_clip_is_answered_by_byte_range_so_a_browser_can_seek_in_it():
     assert byte_range("", 100) is None and byte_range("items=0-1", 100) is None and byte_range("bytes=0-1,5-6", 100) is None
     assert byte_range("bytes=0-", 100) == (0, 99) and byte_range("bytes=0-1", 100) == (0, 1)
     assert byte_range("bytes=40-500", 100) == (40, 99) and byte_range("bytes=-10", 100) == (90, 99)
-    assert byte_range("bytes=100-", 100) == () and byte_range("bytes=5-2", 100) == () and byte_range("bytes=-0", 100) == ()
+    assert byte_range("bytes=100-", 100) == () and byte_range("bytes=-0", 100) == ()
+    assert byte_range("bytes=5-2", 100) is None and byte_range("BYTES=0-1", 100) == (0, 1)
     assert byte_range("bytes=x-1", 100) is None and byte_range("bytes=-", 100) is None
+    assert byte_range("bytes=²-", 100) is None and byte_range("bytes=" + "9" * 5000 + "-", 100) is None   # never raises
