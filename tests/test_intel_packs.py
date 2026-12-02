@@ -1138,3 +1138,13 @@ def test_wires_down_is_not_a_gas_event(text, want):
 ])
 def test_only_water_context_counts_as_lost_water(text, want):
     assert raised(text, FIRE_TG, "fire")[0] == want
+
+
+def test_pd_aided_is_map_only_never_pushed():
+    """The admin (2026-12-01): a PD "aided" call (a sick or unresponsive person) is noise for the FD's pre-alerts. It
+    stays on the console and the Intel page (mode map) and is never pushed; Settings' intel_packs.police can still
+    raise it."""
+    from sizeup.intel import rules as rules_mod
+    pol = next(p for p in rules_mod.load_packs() if p.name == "police")
+    assert pol.category("aided")["mode"] == "map"
+    assert all(c["mode"] == "push" for k, c in pol.categories.items() if k != "aided")

@@ -22,9 +22,9 @@ GPU back at once (see [The local LLM](#the-local-llm-optional)).
 In an ordinary (not elevated) PowerShell window, as the user who games on the PC:
 
 ```powershell
-$u = 'https://raw.githubusercontent.com/actualsecurity/sizeup/85ebc89c016120ebe69eefc907e683f4cc361217/deploy/stt-worker/install.ps1'
+$u = 'https://raw.githubusercontent.com/actualsecurity/sizeup/649b309abb139c5cbaa1eff175be2797e5d1b92b/deploy/stt-worker/install.ps1'
 Invoke-WebRequest $u -UseBasicParsing -OutFile "$env:TEMP\sizeup-stt-install.ps1"
-(Get-FileHash "$env:TEMP\sizeup-stt-install.ps1").Hash -eq '07180AC04D9825EAF72AF0EAC7F029CC327FB53CFBFA71136166BC3AC750DF2D'   # True
+(Get-FileHash "$env:TEMP\sizeup-stt-install.ps1").Hash -eq '9125C54437E8192A23F96B21B87A57472C5A3DE816F2A2EC0DCD7597B5B86E54'   # True
 powershell -ExecutionPolicy Bypass -File "$env:TEMP\sizeup-stt-install.ps1"
 ```
 
@@ -209,13 +209,13 @@ http://127.0.0.1:8180`. With it running, `py -3 "$d\worker.py" check` also tries
 
 ### 5. The worker
 
-For the first install, `worker.py` is pinned to a commit (356,931 bytes). Check its hash after the download. From then on it
+For the first install, `worker.py` is pinned to a commit (390,989 bytes). Check its hash after the download. From then on it
 [updates itself](#updating). A worker installed from an older pin (before the self-update) needs this download once
 more to get it.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/actualsecurity/sizeup/2e5cb9c3e96a99acb1e8bb8a686159a2fc0afacd/deploy/stt-worker/worker.py -OutFile "$d\worker.py"
-(Get-FileHash "$d\worker.py").Hash -eq '27841FC720B7A8C01CD5D64EC31BFA31226493A83D6C6E2DA51B0E762BFB88C3'   # True
+Invoke-WebRequest https://raw.githubusercontent.com/actualsecurity/sizeup/f7dc05a87cd0e63944318414a9c359b763d7670d/deploy/stt-worker/worker.py -OutFile "$d\worker.py"
+(Get-FileHash "$d\worker.py").Hash -eq 'C73D1184E8E60CCEC38AFEA998D8C03CB8FD32599858F322F2A80A87E830D32C'   # True
 notepad "$d\worker.toml"
 ```
 
@@ -603,8 +603,9 @@ and SHA-256, the VRAM it holds, its services, and whether the channel's context 
   llama-server between its jobs. Health shows `llm: gave its VRAM to the speech models`, the hub hears no LLM (intel
   falls back to its rules), and llama-server starts again once there is room. `keep`: the LLM's share comes off the
   budget first; a model that fits only without it isn't loaded, Health shows it `unavailable: no room beside the
-  LLM`, and the hub keeps that channel on its champion or route. The hub can set it for its workers (`stt_models`
-  `llm_priority`); worker.toml's is used otherwise.
+  LLM`, and the hub keeps that channel on its champion or route. Which word counts: this worker's own setting from the
+  hub ([Settings from the hub](#settings-from-the-hub)), else the hub-wide default (`stt_models` `llm_priority`), else
+  worker.toml's.
 - **12 GB (RTX 3080 Ti), the worker's own numbers:** 12,288 MB less the 1,536 MB reserve is **10,752 MB**. Speech models
   (catalog `vram_mb`): turbo q5_0 1,000, turbo q8_0 1,400, Qwen3-ASR 3,800, the airband model 2,300. The LLM (its
   GGUF's size x 1.05 + 900 MB; the 900 MB is the KV cache at `-c 4096`, 576 MiB for both Qwen3s (36 layers, 8 KV
@@ -818,6 +819,31 @@ rollback) still starts with a newer one's keys; a known key with a bad value sto
 | `llm_priority` | `yield` | the local LLM vs a speech model that doesn't fit beside it: `yield` (the LLM stops for it) or `keep` (the model isn't loaded); the hub's word wins ([Speech models](#speech-models)) |
 | `catalog_file` | | a local `models.json` instead of the hub's (testing only) |
 | `keep_awake` | `true` | Windows: no idle sleep while the worker runs and isn't paused (see [Keeping the PC awake](#keeping-the-pc-awake)); `false`: Windows' own sleep settings. `true` or `false` only |
+| `log_level` | `info` | `worker.log`'s level: `debug`, `info` or `warning` |
+
+### Settings from the hub
+
+An admin can set most of these keys for each worker on the hub (#968); the hub sends them in its answers, and the
+worker applies them without a restart of `worker.py`. For those keys **the hub wins**: the `worker.toml` value is used
+only while the hub sends none (an older hub, or the admin cleared it), and `worker.log` says once when the hub overrides
+a value `worker.toml` sets. The hub never sends, and the worker never takes from it, `hub_url`, the tokens, the paths,
+`whisper_url`, `llm_url`, the model files or the protocol timings.
+
+- The hub's keys: the gaming thresholds, `gpu_poll_s`, `busy_grace_s`, `gaming_stop_whisper_min`, `llm_stop_gaming_s`,
+  the timeouts, checks and fail counts, `keep_awake`, `auto_update`, `log_ship`, `log_level` (at once, whatever the
+  rest waits for); `gate_dbfs` (-90 to -20; off only in `worker.toml`), `llm_priority`, `managed_models` and the VRAM
+  keys (idle: no clip, LLM job or claim in hand); and `whisper_flags` / `llm_flags`: the servers' options after the
+  program, from the same allow-lists, each value a number or a known word. The worker keeps its own `-m`, `--host`,
+  `--port`, whisper-server's `-vm` (a file) and llama-server's `--reasoning` (the model's).
+- New flags restart that server while the worker is idle and not gaming, under the same lock as a runtime update (no
+  new jobs meanwhile; one switch at a time), and it must pass the same test: a 1 s decode (whisper-server) or the
+  1-token answer (llama-server). If it doesn't, that key's value before is put back (the program and the model stay as
+  they are), the key is reported (Health: `✗ whisper_flags`) and that version is tried again after 30 minutes, then
+  60; after 3 failures it is bad until the admin changes the settings.
+- The values in effect are kept in `state\hub-config.json` and used from the next start on, before any server starts.
+- `auto_update = false` stops code updates only: the hub's settings still arrive.
+- A hub from before this never sends settings, so a worker keeps the last ones it has; delete
+  `state\hub-config.json` (then restart the worker) to go back to `worker.toml` alone.
 
 ## Troubleshooting
 

@@ -737,9 +737,8 @@ class Transcriber:
     def _run(self) -> None:
         while True:
             self._working = False
-            if self._stopping:
-                time.sleep(0.2)
-                continue
+            if self._stopping:                    # stopped for good (nothing restarts it): the thread ends, so it
+                return                            # never keeps the app alive after its stop (#984)
             try:
                 prio, _n, item, audio = self._q.get(timeout=0.5)
             except queue.Empty:

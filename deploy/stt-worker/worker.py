@@ -161,8 +161,10 @@ class Config:
                                            # model isn't loaded, the hub hears it unavailable and the channel keeps its
                                            # champion/route). The hub's stt_models llm_priority, when it sends one, wins
     keep_awake: bool = True                # Windows: no idle sleep while running and not paused by hand (KeepAwake)
+    log_level: str = "info"                # worker.log's: debug, info or warning (LOG_LEVEL_NAMES)
     base_dir: str = dataclasses.field(default="", repr=False)  # the config file's folder (not a key)
     ignored_keys: list = dataclasses.field(default_factory=list, repr=False)  # keys this file doesn't know (not a key)
+    local_keys: list = dataclasses.field(default_factory=list, repr=False)    # keys this file sets (not a key: HubConfig)
 
     @property
     def worker_id(self) -> str:
@@ -226,11 +228,11 @@ def load_config(path: str | os.PathLike | None, env: dict | None = None) -> Conf
         if not isinstance(doc, dict):
             raise ConfigError(f"{p.name}: not a table")
         doc = doc.get("worker", doc)
-    keys = {f.name for f in dataclasses.fields(Config)} - {"base_dir", "ignored_keys"}
+    keys = {f.name for f in dataclasses.fields(Config)} - {"base_dir", "ignored_keys", "local_keys"}
     # a key this file doesn't know is warned of and ignored, never refused: a worker.py rolled back (or not yet
     # updated) still starts with a worker.toml that a newer one's key was added to. A known key's bad value is refused.
     unknown = sorted(str(k)[:40] for k in set(doc) - keys)
-    cfg = Config(base_dir=base, ignored_keys=unknown)
+    cfg = Config(base_dir=base, ignored_keys=unknown, local_keys=sorted(str(k) for k in doc if k in keys))
     for key, value in doc.items():
         if key not in keys:
             continue
@@ -241,6 +243,9 @@ def load_config(path: str | os.PathLike | None, env: dict | None = None) -> Conf
     cfg.llm_priority = str(cfg.llm_priority).strip().lower()
     if cfg.llm_priority not in LLM_PRIORITIES:
         raise ConfigError(f"llm_priority: {cfg.llm_priority[:20]}: one of {', '.join(LLM_PRIORITIES)}")
+    cfg.log_level = str(cfg.log_level).strip().lower()
+    if cfg.log_level not in LOG_LEVEL_NAMES:
+        raise ConfigError(f"log_level: {cfg.log_level[:20]}: one of {', '.join(LOG_LEVEL_NAMES)}")
     for key, var in ENV.items():
         if env.get(var):
             setattr(cfg, key, env[var].strip())
@@ -456,7 +461,7 @@ class Redact(logging.Filter):
 def setup_logging(cfg: Config) -> None:
     """worker.log in state_dir (rotated: 1 MB, 3 old copies), and stderr when there is one (pythonw.exe has none).
     An uncaught exception anywhere is logged there too."""
-    log.setLevel(logging.INFO)
+    log.setLevel(LOG_LEVEL_NAMES.get(cfg.log_level, logging.INFO))
     for f in list(log.filters):
         if isinstance(f, Redact):
             log.removeFilter(f)
@@ -3020,7 +3025,9 @@ class Models:
         self._sha_retry: dict[str, float] = {}   # model hash -> not started before (after a failure)
         self._short_fails: dict[str, int] = {}   # model id -> loads failed out of VRAM or on a taken port in a row
         self._port_busy: dict[int, float] = {}   # port -> not used before (another program held it)
-        self.hub_llm_priority = ""               # the hub's llm_priority ("" none: worker.toml's)
+        self.hub_llm_priority = ""               # the hub-wide default llm_priority ("" none)
+        self.worker_llm_priority = ""            # this worker's own from the hub (HubConfig, "" none): first
+        self.whisper_argv: Callable[[], list] = lambda: self.cfg.whisper_server   # (Worker.server_argv: its -t)
         self.prev: dict = {}                     # model id -> the version a new one replaced (its rollback)
         self._final_fails: dict = {}             # file sha256 -> final download failures (marked bad at the second)
         self._dl_retry: dict = {}                # model id -> no download before (a failure that may pass later)
@@ -3115,8 +3122,9 @@ class Models:
             log.info("models: the hub names the LLM %s", mid or "(none: worker.toml's)")
 
     def llm_priority(self) -> str:
-        """"yield" (speech first) or "keep" (the LLM first): the hub's when it says, else worker.toml's."""
-        return self.hub_llm_priority or self.cfg.llm_priority
+        """"yield" (speech first) or "keep" (the LLM first): this worker's own setting from the hub (HubConfig), else
+        the hub-wide default (stt_models.llm_priority), else worker.toml's."""
+        return self.worker_llm_priority or self.hub_llm_priority or self.cfg.llm_priority
 
     def forget_offer(self, ans) -> None:
         """An answer without stt_models (the hub turned them off, or an older one): no model wanted any more."""
@@ -3457,7 +3465,7 @@ class Models:
         p = self.paths(e)
         prog = self._prog(e["kind"])
         if e["kind"] == "whisper-ggml":
-            t = _arg(self.cfg.whisper_server, ("-t", "--threads")) or "4"
+            t = _arg(self.whisper_argv() or [], ("-t", "--threads")) or "4"
             return whisper_command([prog, "-m", str(p["model"]), "--host", "127.0.0.1", "--port", str(port), "-t",
                                     str(t)]) if prog else None
         return [prog, "-m", str(p["model"]), "--mmproj", str(p["mmproj"]), "--host", "127.0.0.1", "--port", str(port),
@@ -4798,6 +4806,566 @@ def _resolve(prog: str, base: str) -> str:
     return str(Path(base) / prog) if base and not Path(prog).is_absolute() and (Path(base) / prog).exists() else prog
 
 
+# --- the hub's settings (#968): a desired-config document per worker ------------------------------------------------
+# An admin sets this worker's settings on the hub (Settings audit); the hub sends them as config {rev, values} in a hello
+# or state answer when the rev this worker applied (config.applied_rev, in every hello and state: the capability) isn't
+# the hub's. Only HUB_KEYS: worker.toml keeps the bootstrap (hub_url, the token and Cloudflare's, the paths), which the
+# hub never sends and is never taken from it. For a key in HUB_KEYS the hub wins; worker.toml's value (or the default)
+# is the fallback while the hub sends none for it (an older hub, or an admin cleared it), with one warning when the hub
+# overrides a value worker.toml sets. Applied in three parts, each on its own: the "now" keys at once (in the answer's
+# thread); the "idle" keys, then each server's flags ("whisper", "llm"), under the one idle-switch lock
+# (Worker.idle_switch): no clip, LLM job or claim in hand, not gaming. New flags restart that server, built by its one
+# argv builder (Worker.server_argv), and it must pass the runtimes' own test of it (Worker._test_primary). A failed test
+# puts that key's last good value back (only this layer: the runtime's program and the catalog LLM's model args stay as
+# they are), restarts it and is reported; the rev is tried again after HUB_CONFIG_RETRY_S, then HUB_CONFIG_RETRY_MAX_S
+# (retry_wait), and after HUB_CONFIG_BAD_TRIES failures it is bad: never tried again until the admin changes it. The
+# values in effect are kept in state_dir/hub-config.json (what the next start begins with). The hub checks the same
+# rules (sizeup/cloud/workerconfig.py; a test holds the two equal). Values are never logged: only key names.
+HUB_CONFIG_FILE = "hub-config.json"
+HUB_CONFIG_REV = re.compile(r"[0-9a-f]{16}")
+HUB_CONFIG_OWNER = "hub settings"          # its idle_switch owner (state: paused, "applying settings")
+HUB_CONFIG_RETRY_S = 1800.0                # a rev that failed (rolled back) is tried again after this, then
+HUB_CONFIG_RETRY_MAX_S = 3600.0            # after this (retry_wait)
+HUB_CONFIG_BAD_TRIES = 3                   # failed this many times in a row: bad until the admin changes it
+HUB_CONFIG_MAX_KEYS = 64
+HUB_FLAGS_MAX = 40
+LOG_LEVEL_NAMES = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING}
+# a server's options the worker owns, never the hub's flags: the model (and its --reasoning: llm_argv_with), where it
+# listens, and a file path (-vm: a VAD model's path from the hub could name a network share)
+SERVER_OWNED = {"whisper": ("-m", "--model", "--host", "--port", "-vm", "--vad-model"),
+                "llm": ("-m", "--model", "--host", "--port", "--reasoning", "-rea")}
+_HN = r"[0-9]{1,6}"                         # a whole number
+_HF = r"[0-9]{1,4}(\.[0-9]{1,6})?"          # a number
+_HKV = "f32|f16|bf16|q8_0|q4_0|q4_1|iq4_nl|q5_0|q5_1"
+# the value each of the hub's flags may take (a full match): numbers and words, never a path or another option
+HUB_FLAG_VALUES = {
+    "-t": _HN, "--threads": _HN, "-l": STT_LANGUAGE, "--language": STT_LANGUAGE, "-et": _HF, "--entropy-thold": _HF,
+    "-lpt": "-?" + _HF, "--logprob-thold": "-?" + _HF, "-nth": _HF, "--no-speech-thold": _HF, "-mc": _HN,
+    "--max-context": _HN, "-vt": _HF, "--vad-threshold": _HF,
+    "-c": _HN, "--ctx-size": _HN, "-ngl": _HN + "|auto|all", "--gpu-layers": _HN + "|auto|all",
+    "--n-gpu-layers": _HN + "|auto|all", "-np": _HN, "--parallel": _HN, "-fa": "on|off|auto", "--flash-attn": "on|off|auto",
+    "-b": _HN, "--batch-size": _HN, "-ub": _HN, "--ubatch-size": _HN, "-ctk": _HKV, "--cache-type-k": _HKV,
+    "-ctv": _HKV, "--cache-type-v": _HKV,
+}
+# name: (type, low or the words or the server, high, when)
+HUB_KEYS = {
+    "auto_gaming": ("bool", None, None, "now"),
+    "fullscreen_gaming": ("bool", None, None, "now"),
+    "gaming_mem_mb": ("float", 0, 65536, "now"),
+    "gaming_util_pct": ("float", 0, 100, "now"),
+    "gaming_samples": ("int", 1, 60, "now"),
+    "gaming_clear_s": ("float", 0, 3600, "now"),
+    "gpu_poll_s": ("float", 1, 60, "now"),
+    "busy_grace_s": ("float", 0, 60, "now"),
+    "gaming_stop_whisper_min": ("float", 0, 1440, "now"),
+    "llm_stop_gaming_s": ("float", -1, 3600, "now"),
+    "whisper_timeout_s": ("float", 5, 600, "now"),
+    "whisper_check_s": ("float", 1, 600, "now"),
+    "whisper_fail_max": ("int", 1, 100, "now"),
+    "llm_timeout_s": ("float", 5, 600, "now"),
+    "llm_check_s": ("float", 1, 600, "now"),
+    "llm_fail_max": ("int", 1, 100, "now"),
+    "keep_awake": ("bool", None, None, "now"),
+    "auto_update": ("bool", None, None, "now"),
+    "log_ship": ("bool", None, None, "now"),
+    "log_level": ("choice", tuple(LOG_LEVEL_NAMES), None, "now"),
+    "gate_dbfs": ("float", -90, -20, "idle"),     # (off, -120, is worker.toml's only)
+    "llm_priority": ("choice", LLM_PRIORITIES, None, "idle"),
+    "managed_models": ("bool", None, None, "idle"),
+    "vram_budget_mb": ("float", 0, 262144, "idle"),
+    "vram_reserve_mb": ("float", 0, 65536, "idle"),
+    "llm_vram_mb": ("float", 0, 262144, "idle"),
+    "primary_vram_mb": ("float", 0, 65536, "idle"),
+    "whisper_flags": ("flags", "whisper", None, "whisper"),
+    "llm_flags": ("flags", "llm", None, "llm"),
+}
+HUB_VRAM_KEYS = ("vram_budget_mb", "vram_reserve_mb", "llm_vram_mb", "primary_vram_mb")   # at most the GPU's total
+HUB_SERVERS = {"whisper": ("whisper_server", "proc"), "llm": ("llm_server", "llm_proc")}   # its argv, its process
+_UNSET = object()                          # a key the hub doesn't set: worker.toml's
+
+
+def hub_flags_allowed(server: str) -> dict:
+    """A server's options the hub may set: its allow-list (WHISPER_ARGS, LLM_ARGS) less the ones the worker owns."""
+    owned = SERVER_OWNED[server]
+    return {k: v for k, v in (WHISPER_ARGS if server == "whisper" else LLM_ARGS).items() if k not in owned}
+
+
+def check_hub_flags(key: str, server: str, v) -> list:
+    """A server's flags from the hub: only its allowed options, and every value (each time an option is given) a number
+    or one of its words (HUB_FLAG_VALUES): never a path, never another option. ConfigError (never the value)."""
+    if not isinstance(v, list) or len(v) > HUB_FLAGS_MAX or \
+            not all(isinstance(x, str) and 0 < len(x) <= 200 for x in v):
+        raise ConfigError(f"a list of options (at most {HUB_FLAGS_MAX})")
+    allowed, i = hub_flags_allowed(server), 0
+    while i < len(v):
+        name, eq, value = v[i].partition("=")
+        if name not in allowed:
+            what = "the worker's own" if name in SERVER_OWNED[server] else "not allowed"
+            raise ConfigError(f"{key}: {name[:40]} {what} (allowed: {', '.join(sorted(allowed))})")
+        if allowed[name]:
+            if not eq:
+                if i + 1 >= len(v):
+                    raise ConfigError(f"{key}: {name} needs a value")
+                i += 1
+                value = v[i]
+            if any(c in value for c in "\\/:") or ".." in value:
+                raise ConfigError(f"{key}: {name}: no paths")
+            if not re.fullmatch(HUB_FLAG_VALUES[name], value):
+                why = "a value, not an option" if value.startswith("-") and not re.fullmatch(r"-[0-9.]+", value) \
+                    else HUB_FLAG_VALUES[name].replace(_HN, "a whole number").replace(_HF, "a number")
+                raise ConfigError(f"{key}: {name}: {why}")
+        elif eq:
+            raise ConfigError(f"{key}: {name} takes no value")
+        i += 1
+    return list(v)
+
+
+def check_hub_value(key: str, v, gpu_total: float | None = None):
+    """One of the hub's values, checked as the hub checks it: the value, or ConfigError (no value in its text)."""
+    kind, a, b, _when = HUB_KEYS[key]
+    if kind == "bool":
+        if not isinstance(v, bool):
+            raise ConfigError("true or false")
+        return v
+    if kind in ("int", "float"):
+        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and a <= v <= b
+        if not ok or (kind == "int" and v != int(v)):
+            raise ConfigError(f"{'a whole number' if kind == 'int' else 'a number'} from {a} to {b}")
+        if key in HUB_VRAM_KEYS and gpu_total and v > gpu_total:
+            raise ConfigError(f"more than the GPU's {gpu_total:.0f} MB")
+        if key == "vram_reserve_mb" and gpu_total and v >= gpu_total:
+            raise ConfigError(f"all of the GPU's {gpu_total:.0f} MB")
+        return int(v) if kind == "int" else float(v)
+    if kind == "choice":
+        if v not in a:
+            raise ConfigError(f"one of {', '.join(a)}")
+        return v
+    return check_hub_flags(key, a, v)
+
+
+def check_hub_config(values: dict, gpu_total: float | None = None) -> tuple[dict, dict]:
+    """The hub's values: (the good ones, {key: why not}). A key the worker owns (worker.toml) or doesn't know is never
+    taken; then the keys checked together (a VRAM budget under the primary model's)."""
+    clean, errors = {}, {}
+    local = {f.name for f in dataclasses.fields(Config)}
+    for k, v in list(values.items())[:HUB_CONFIG_MAX_KEYS]:
+        k = str(k)[:40]
+        if k not in HUB_KEYS:
+            errors[k] = "worker.toml only" if k in local else "unknown"
+            continue
+        try:
+            clean[k] = check_hub_value(k, v, gpu_total)
+        except ConfigError as e:
+            errors[k] = str(e)[:120]
+    budget, primary = clean.get("vram_budget_mb", 0), clean.get("primary_vram_mb")
+    if budget and primary is not None and budget < primary:
+        errors["vram_budget_mb"] = "under primary_vram_mb"
+        clean.pop("vram_budget_mb")
+    return clean, errors
+
+
+def _split_server(argv: list, server: str) -> tuple[list, list]:
+    """A server's argv: (its program and the options the worker owns, with their values; the rest, its flags)."""
+    allowed, owned = (WHISPER_ARGS if server == "whisper" else LLM_ARGS), SERVER_OWNED[server]
+    argv = [str(a) for a in argv]
+    own, rest, i = argv[:1], [], 1
+    while i < len(argv):
+        name, eq, _value = argv[i].partition("=")
+        n = 2 if allowed.get(name) and not eq and i + 1 < len(argv) else 1
+        (own if name in owned else rest).extend(argv[i:i + n])
+        i += n
+    return own, rest
+
+
+class HubConfig:
+    """This worker's settings from the hub: what it was sent, the hub's values in effect (kept in
+    state_dir/hub-config.json and taken at the start, before any server is), and what the hub is told (report)."""
+
+    def __init__(self, cfg: Config, clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time):
+        self.cfg, self.clock, self.wall = cfg, clock, wall
+        self.path = Path(cfg.state_dir) / HUB_CONFIG_FILE
+        self.local = {k: self._value(k) for k in HUB_KEYS}       # worker.toml's (or the default): the fallback
+        mine = set(getattr(cfg, "local_keys", ()) or ())
+        self.local_set = {k for k in HUB_KEYS if (HUB_SERVERS[HUB_KEYS[k][1]][0] if HUB_KEYS[k][0] == "flags" else k)
+                          in mine and self.local[k] not in ([], "")}
+        self.values: dict = {}             # the hub's values in effect, key by key (the rest: worker.toml's)
+        self.applied_rev = ""              # the last rev in effect whole
+        self.rev = ""                      # the last rev the hub sent
+        self.state = "none"                # none | applied | pending | rolled back | bad
+        self.why = ""
+        self.status: dict[str, str] = {}   # key -> ok, pending, invalid, unknown, worker.toml only, failed, unused
+        self.errors: dict[str, str] = {}
+        self.offered: tuple[str, dict, dict] | None = None   # (rev, its good values, its errors) until all in effect
+        self.last: tuple[str, dict, dict] | None = None      # the last one the hub sent (offered again: _again)
+        self.failed: dict[str, dict] = {}  # rev -> {at, key, why, n}: n failures in a row; tried again after retry_wait
+        self._warned: set = set()
+        self._mu = threading.RLock()
+        self._apply = threading.Lock()
+        kept = read_json(self.path)
+        f = kept.get("failed")
+        if isinstance(f, dict) and isinstance(f.get("rev"), str) and HUB_CONFIG_REV.fullmatch(f["rev"]) \
+                and isinstance(f.get("at"), (int, float)):
+            n = f.get("n") if isinstance(f.get("n"), int) and not isinstance(f.get("n"), bool) else 1
+            self.failed[f["rev"]] = {"at": self.clock() - max(0.0, self.wall() - f["at"]),   # (not again at once)
+                                     "key": str(f.get("key") or "")[:40], "why": str(f.get("why") or "")[:120],
+                                     "n": max(1, min(n, HUB_CONFIG_BAD_TRIES))}
+        last = kept.get("last_good")
+        if isinstance(last, dict) and isinstance(last.get("rev"), str) and \
+                (last["rev"] == "" or HUB_CONFIG_REV.fullmatch(last["rev"])) and isinstance(last.get("values"), dict):
+            clean, errors = check_hub_config(last["values"])
+            for k, v in clean.items():
+                self._put(None, k, v)
+            self.applied_rev = self.rev = last["rev"]
+            self.state = "applied" if last["rev"] else "none"
+            self.status = {k: "ok" for k in clean}
+            if clean:
+                log.info("hub settings: kept from the last start (%s)", ", ".join(sorted(clean)))
+
+    # -- values
+
+    def _value(self, key: str):
+        kind, server = HUB_KEYS[key][0], HUB_KEYS[key][1]
+        if kind == "flags":
+            return _split_server(getattr(self.cfg, HUB_SERVERS[server][0]) or [], server)[1]
+        return getattr(self.cfg, key)
+
+    def current(self, key: str):
+        return self.values.get(key, self.local[key])
+
+    def changes(self, clean: dict) -> dict:
+        """{key: the hub's value, or _UNSET (back to worker.toml's)} for every key whose hub value changes (the layer:
+        the hub's llm_priority "yield" isn't worker.toml's "yield", it outranks the hub-wide default)."""
+        with self._mu:
+            return {k: clean.get(k, _UNSET) for k in HUB_KEYS if clean.get(k, _UNSET) != self.values.get(k, _UNSET)}
+
+    def _put(self, w: "Worker | None", key: str, v) -> None:
+        """A hub value in effect (_UNSET: worker.toml's again), then what is built from it: the config, the worker's
+        objects, the server's argv (its one builder)."""
+        with self._mu:
+            if v is _UNSET:
+                self.values.pop(key, None)
+            else:
+                self.values[key] = v
+                if key in self.local_set and v != self.local[key] and key not in self._warned:
+                    self._warned.add(key)
+                    log.warning("worker.toml: %s is set on the hub: worker.toml's value isn't used", key)
+        v = self.current(key)
+        kind, server = HUB_KEYS[key][0], HUB_KEYS[key][1]
+        if kind == "flags":
+            proc = getattr(w, HUB_SERVERS[server][1], None) if w is not None else None
+            if proc is not None:
+                proc.argv = w.server_argv(server, w.llm_running() if server == "llm" else None)
+            return
+        if key == "llm_priority":          # (its own slot: the worker's > the hub-wide default > worker.toml's)
+            if w is not None:
+                w.stt_models.worker_llm_priority = self.values.get(key, "")
+            return
+        setattr(self.cfg, key, v)
+        if key == "log_level":
+            log.setLevel(LOG_LEVEL_NAMES[v])
+        if w is None:
+            return
+        if key == "whisper_timeout_s":     # (worker.toml's server and the catalog's running ones; new ones: the config)
+            w.whisper.timeout_s = v
+            for s in list(w.stt_models.servers.values()):
+                s.timeout_s = s.whisper.timeout_s = v
+        elif key == "llm_timeout_s" and w.llm is not None:
+            w.llm.timeout_s = v
+        elif key == "keep_awake":
+            ka = w.keep_awake
+            ka.on = bool(v)                # (first: a heartbeat's want(True) after this is a no-op)
+            if not v:
+                with ka._cv:               # its thread clears the flag
+                    ka._want = False
+                    ka._cv.notify_all()
+        elif key == "managed_models":
+            w.stt_models.enabled = bool(v)
+            if not v:
+                log.warning("hub settings: managed_models off: the catalog's models stop")
+                w.stt_models.stop_all("off (hub settings)")
+        elif key == "log_ship":
+            ship = w.logship
+            if v and ship is None:
+                ship = w.logship = LogShip(self.cfg)
+                threading.Thread(target=ship.loop, args=(lambda: w.stopped, w._stop.wait), name="logs",
+                                 daemon=True).start()
+            if ship is not None and v and ship not in log.handlers:
+                log.addHandler(ship)
+            elif ship is not None and not v and ship in log.handlers:
+                log.removeHandler(ship)            # (what is spooled still goes)
+
+    # -- the hub's answer
+
+    def offer(self, ans, w: "Worker | None" = None) -> None:
+        """A hello or state answer: config {rev, values}, or none (the hub has nothing new, or is older). A new rev
+        replaces the one waiting; its "now" keys are applied here at once, whatever its other keys wait for; the rest by
+        the config thread (step). A rev that failed: nothing until its wait is over (bad: never)."""
+        doc = ans.get("config") if isinstance(ans, dict) else None
+        if not isinstance(doc, dict):
+            return
+        rev, values = doc.get("rev"), doc.get("values")
+        if not isinstance(rev, str) or not HUB_CONFIG_REV.fullmatch(rev) or not isinstance(values, dict):
+            return
+        now: dict = {}
+        with self._mu:
+            if self.offered is not None and self.offered[0] == rev:
+                return
+            was = (self.applied_rev, self.state)
+            gpu = (getattr(w, "gpu", None) and w.gpu.info) or {}
+            clean, errors = check_hub_config(values, _num(gpu.get("mem_total_mb")))
+            new = rev != self.rev
+            self.rev, self.offered, self.last = rev, None, (rev, clean, errors)
+            f = self.failed.get(rev)
+            if f is not None and not self._due(f):
+                self._tell(clean, errors, f)
+            else:
+                now = {k: v for k, v in self.changes(clean).items() if HUB_KEYS[k][3] == "now"}
+                for k, v in now.items():
+                    before = self.values.get(k, _UNSET)
+                    try:
+                        self._put(w, k, v)
+                    except Exception as e:  # noqa: BLE001 - its value before back, the rev failed
+                        log.exception("hub settings: %s: applying %s failed", rev, k)
+                        with contextlib.suppress(Exception):
+                            self._put(w, k, before)
+                        self._fail(rev, clean, errors, k, f"error: {type(e).__name__}")
+                        return
+                if self.changes(clean):
+                    self.offered, self.why = (rev, clean, errors), ""
+                    self._tell(clean, errors)
+                else:
+                    self._done(rev, clean, errors)
+        if new:
+            log.info("hub settings: %s received (%d key(s))", rev, len(values))
+        if now:
+            log.info("hub settings: %s: %s applied", rev, ", ".join(sorted(now)))
+        if now or was != (self.applied_rev, self.state):
+            self._keep_good()
+
+    @staticmethod
+    def _not_taken(errors: dict) -> dict:
+        return {k: (v if v in ("unknown", "worker.toml only") else "invalid") for k, v in errors.items()}
+
+    def _due(self, f: dict) -> bool:
+        """A failed rev may be tried again: not bad, and its wait (retry_wait: 30 min, then 60) over."""
+        return f["n"] < HUB_CONFIG_BAD_TRIES and \
+            self.clock() - f["at"] >= retry_wait(f["n"], HUB_CONFIG_RETRY_S, HUB_CONFIG_RETRY_MAX_S)
+
+    def _tell(self, clean: dict, errors: dict, f: dict | None = None) -> None:
+        """The state, each key's status and the errors told for the rev offered (under _mu): ok when its value is in
+        effect; f: the rev failed (its key's test), rolled back or, after HUB_CONFIG_BAD_TRIES, bad."""
+        unused = {f"{s}_flags" for s, (attr, _p) in HUB_SERVERS.items() if not getattr(self.cfg, attr)}
+        status = {k: "unused" if k in unused else "ok" if self.values.get(k, _UNSET) == v else "pending"
+                  for k, v in clean.items()}
+        errs = {k: v for k, v in errors.items() if v not in ("unknown", "worker.toml only")}
+        if f is not None:
+            status[f["key"]] = "failed"
+            errs[f["key"]] = f"self-test: {f['why']}"[:120]
+            self.state = "bad" if f["n"] >= HUB_CONFIG_BAD_TRIES else "rolled back"
+        else:
+            self.state = "pending"
+        self.status, self.errors = {**status, **self._not_taken(errors)}, errs
+
+    def _done(self, rev: str, clean: dict, errors: dict) -> None:
+        """Every key of rev in effect (under _mu): it is the applied rev, unless another came meanwhile."""
+        self.failed.pop(rev, None)
+        if self._newer(rev):
+            return
+        self.applied_rev, self.offered, self.state, self.why = rev, None, "applied", ""
+        self._tell(clean, errors)
+        self.state = "applied"
+
+    def _newer(self, rev: str) -> bool:
+        """Another rev came while this one was applied (under _mu): its state is the one told."""
+        return self.rev != rev or (self.offered is not None and self.offered[0] != rev)
+
+    # -- applying (the config thread; "now" keys from offer)
+
+    def loop(self, w: "Worker") -> None:
+        while not w.stopped:
+            try:
+                self.step(w)
+            except Exception:  # noqa: BLE001 - the settings never take the worker down
+                log.exception("hub settings: unexpected error (carrying on)")
+                w._stop.wait(30)
+            w._stop.wait(1.0)
+
+    def restarts(self, w: "Worker", changed: dict) -> list:
+        """The servers to restart (and test) for these changes: every one the worker runs itself, stopped now or not
+        (a stopped one would start on flags never tested)."""
+        return [server for server, (_attr, proc_attr) in HUB_SERVERS.items()
+                if f"{server}_flags" in changed and getattr(w, proc_attr, None) is not None]
+
+    def busy(self, w: "Worker", restart: list) -> str:
+        """Why the rest can't be applied now ("" it may try: idle_switch then drains the clips, LLM jobs and claims in
+        hand, and says NotIdle when it can't): the runtimes' own reasons (Worker.runtime_busy), and llama-server's."""
+        why = w.runtime_busy()
+        if not why and "llm" in restart and not (w.llm_proc.running() or (w.llm_verified and w.stt_models.llm_room_ok)):
+            why = "llama-server not running"           # (its own reasons: the model's check, the VRAM)
+        return why
+
+    def step(self, w: "Worker") -> bool:
+        """The rev offered: its "idle" keys, then each server's flags (restarted and tested), under the one idle-switch
+        lock (scope "all": the monitors leave the servers to it, as for a runtime's switch). True when something was
+        applied (or rolled back)."""
+        if not self._apply.acquire(blocking=False):
+            return False                   # (applying on another thread now)
+        try:
+            with self._mu:
+                off = self.offered
+            if off is None:
+                return False
+            rev, clean, errors = off
+            rest = self.changes(clean)
+            if not rest:
+                with self._mu:
+                    self._done(rev, clean, errors)
+                self._keep_good()
+                return True
+            restart = self.restarts(w, rest)
+            why = self.busy(w, restart)
+            if not why:
+                try:
+                    with w.idle_switch(HUB_CONFIG_OWNER):
+                        return self._apply_rest(w, rev, clean, errors, rest, restart)
+                except NotIdle as e:
+                    why = str(e)
+                finally:
+                    self._again()
+            with self._mu:
+                if self.offered is not None and self.offered[0] == rev:
+                    self.why = why[:80]
+            return False
+        finally:
+            self._apply.release()
+
+    def _again(self) -> None:
+        """After applying: the last rev the hub sent offered again when the values in effect aren't its own (it came,
+        found nothing to do, while this one was being applied), unless it failed and waits."""
+        with self._mu:
+            last = self.last
+            if self.offered is not None or last is None or not self.changes(last[1]):
+                return
+            f = self.failed.get(last[0])
+            if f is None or self._due(f):
+                self.offered, self.why = last, ""
+                self._tell(last[1], last[2])
+
+    def _apply_rest(self, w: "Worker", rev: str, clean: dict, errors: dict, rest: dict, restart: list) -> bool:
+        """Inside idle_switch: the idle keys (and a flags key with no server of the worker's own), then each server's
+        flags on its own: restarted and tested; a failure puts that key's value before back (its layer only)."""
+        plain = {k: v for k, v in rest.items() if HUB_KEYS[k][0] != "flags" or HUB_KEYS[k][1] not in restart}
+        before = {k: self.values.get(k, _UNSET) for k in plain}
+        doing = ""
+        try:
+            for doing, v in plain.items():
+                self._put(w, doing, v)
+        except Exception as e:  # noqa: BLE001 - the idle keys' values before back, all of them
+            log.exception("hub settings: %s: applying %s failed", rev, doing)
+            for k, v in before.items():
+                with contextlib.suppress(Exception):
+                    self._put(w, k, v)
+            self._fail(rev, clean, errors, doing, f"error: {type(e).__name__}")
+            return True
+        if plain:
+            log.info("hub settings: %s: %s applied", rev, ", ".join(sorted(plain)))
+            self._keep_good()
+        for server in restart:
+            key = f"{server}_flags"
+            before = self.values.get(key, _UNSET)
+            held = [False]
+            try:
+                self._put(w, key, rest[key])
+                why = self._restart(w, server, held)
+            except Exception as e:  # noqa: BLE001 - whatever went wrong: the value before back
+                log.exception("hub settings: %s: applying %s failed", rev, key)
+                why = f"error: {type(e).__name__}"
+            held[0] = held[0] or w.held() is not None
+            if not why:
+                log.info("hub settings: %s: %s applied, %s answers", rev, key, server)
+                self._keep_good()
+                continue
+            self._put(w, key, before)          # (only this layer: argv rebuilt with the runtime's and model's as now)
+            if held[0] or w.stopped:
+                # gaming, a pause or the worker stopping during the test: no verdict on this rev; stopped on the value
+                # before (the monitors start it again when they may) and tried again later
+                if not w.stopped:
+                    getattr(w, HUB_SERVERS[server][1]).stop()
+                with self._mu:
+                    self.why = "stopping" if w.stopped else "gaming or paused during the test"
+                return False
+            again = self._restart(w, server, [False])
+            if again:
+                log.error("hub settings: %s doesn't answer on its settings before either: %s", server, again)
+            self._fail(rev, clean, errors, key, why)
+            return True
+        with self._mu:
+            self._done(rev, clean, errors)
+        self._keep_good()
+        return True
+
+    def _restart(self, w: "Worker", server: str, held: list) -> str:
+        """That server restarted on its argv now, then the runtimes' test of it (Worker._test_primary: whisper-server
+        decodes a second of silence; llama-server answers /v1/models and its 1-token answer). "" passed, else why
+        (held[0]: gaming or paused, no verdict)."""
+        if server == "whisper":
+            w._whisper_down("restarting (hub settings)")
+            w.proc.stop()
+            w.proc.started = -1e9
+            w.proc.ensure(False)
+            return w._test_primary("whisper", True, held, w.clock() + RUNTIME_TEST_S)
+        w._llm_down("restarting (hub settings)")
+        w.llm_proc.stop()
+        w.llm_proc.started = w._llm_started_at = -1e9
+        if not (w.llm_verified and w.stt_models.llm_room_ok):
+            held[0] = True                 # (the LLM's VRAM went to the speech models meanwhile: no verdict)
+            return "llama-server can't start now"
+        w.llm_proc.ensure(False)
+        return w._test_primary("llama", True, held, w.clock() + RUNTIME_TEST_S)
+
+    def _fail(self, rev: str, clean: dict, errors: dict, key: str, why: str) -> None:
+        with self._mu:
+            n = self.failed[rev]["n"] + 1 if rev in self.failed else 1
+            f = self.failed[rev] = {"at": self.clock(), "key": key, "why": why[:120], "n": min(n, HUB_CONFIG_BAD_TRIES)}
+            if not self._newer(rev):
+                self.offered, self.why = None, ""
+                self._tell(clean, errors, f)
+        bad = f["n"] >= HUB_CONFIG_BAD_TRIES
+        log.warning("hub settings: %s: %s failed its test (%s): back to its value before; %s", rev, key, why,
+                    "bad: not tried again until the hub's settings change" if bad else
+                    f"tried again in {retry_wait(f['n'], HUB_CONFIG_RETRY_S, HUB_CONFIG_RETRY_MAX_S) / 60:.0f} min")
+        self._keep({"failed": {"rev": rev, "key": key, "why": why[:120], "at": self.wall(), "n": f["n"]}})
+        self._keep_good()
+
+    def _keep_good(self) -> None:
+        with self._mu:
+            part = {"last_good": {"rev": self.applied_rev, "values": dict(self.values)}}
+        self._keep(part)
+
+    def _keep(self, part: dict) -> None:
+        try:
+            doc = read_json(self.path)
+            doc.update(part)
+            write_json(self.path, doc)
+        except OSError as e:
+            log.warning("hub settings: %s not written: %s", self.path.name, e.strerror or e)
+
+    def report(self) -> dict:
+        """config in hello and state: the rev applied ("" none), the last one sent, the state, each key's status and
+        why a key wasn't taken (never a value)."""
+        with self._mu:
+            out = {"applied_rev": self.applied_rev, "state": self.state}
+            if self.rev:
+                out["rev"] = self.rev
+            if self.why:
+                out["why"] = self.why[:80]
+            if self.status:
+                out["keys"] = dict(list(self.status.items())[:HUB_CONFIG_MAX_KEYS])
+            if self.errors:
+                out["errors"] = {k: str(v)[:120] for k, v in list(self.errors.items())[:HUB_CONFIG_MAX_KEYS]}
+        return out
+
+
 # --- the worker ----------------------------------------------------------------------------------------------------
 
 class Worker:
@@ -4808,9 +5376,12 @@ class Worker:
     def __init__(self, cfg: Config, run: Callable[[list], str] = run_cmd, clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], object] | None = None, popen: Callable = subprocess.Popen,
                  fullscreen: Callable[[], str] = windows_fullscreen, updater: Updater | None = None,
-                 logship: LogShip | None = None, keep_awake: KeepAwake | None = None):
-        """logship: the log shipper `run` made (its handler on the log since the start); its thread runs here."""
+                 logship: LogShip | None = None, keep_awake: KeepAwake | None = None,
+                 hub_config: HubConfig | None = None):
+        """logship: the log shipper `run` made (its handler on the log since the start); its thread runs here.
+        hub_config: the hub's settings (HubConfig; made here when not given): first, so every server is built on them."""
         self.cfg, self.run_cmd, self.clock = cfg, run, clock
+        self.hub_config = hub_config if hub_config is not None else HubConfig(cfg, clock=clock)
         self.keep_awake = keep_awake if keep_awake is not None else KeepAwake(cfg.keep_awake)  # (started by run())
         self.logship = logship
         self._stop = threading.Event()
@@ -4827,7 +5398,7 @@ class Worker:
         self._switch_mx = threading.Lock()  # idle_switch: one switch at a time, whatever its owner
         self._rollback_req: dict = {}      # rt -> why: a kept build its catalog models failed on (probation)
         self.popen = popen
-        self.proc = WhisperProcess(cfg.whisper_server, Path(cfg.state_dir) / "whisper-server.log", popen, clock,
+        self.proc = WhisperProcess(self.server_argv("whisper"), Path(cfg.state_dir) / "whisper-server.log", popen, clock,
                                    cfg.base_dir, command=whisper_command, program=self.runtimes.program) \
             if cfg.whisper_server else None
         self.gpu = GpuMonitor(cfg, run, clock, busy=self._busy, ours=self._our_pids, fullscreen=fullscreen)
@@ -4845,8 +5416,10 @@ class Worker:
         self.stt_models = Models(cfg, popen, clock, run=run_out_err if run is run_cmd else run, job=self.kill_job,
                                  children=self.children)
         self.stt_models.program = self.runtimes.program
+        self.stt_models.whisper_argv = lambda: self.server_argv("whisper")
+        self.stt_models.worker_llm_priority = self.hub_config.values.get("llm_priority", "")
         self.stt_models.blame = self._blame_runtime
-        self.llm_proc = WhisperProcess(cfg.llm_server, Path(cfg.state_dir) / "llama-server.log", popen, clock,
+        self.llm_proc = WhisperProcess(self.server_argv("llm"), Path(cfg.state_dir) / "llama-server.log", popen, clock,
                                        cfg.base_dir, name="llama-server", env=self._llm_start_env, job=self.kill_job,
                                        children=self.children, command=llm_command, program=self.runtimes.program) \
             if self.llm is not None and cfg.llm_server else None
@@ -4914,7 +5487,7 @@ class Worker:
 
     def state(self) -> tuple[str, str]:
         if self.draining or self.switching:
-            return "paused", "updating"
+            return "paused", "applying settings" if self.switching == HUB_CONFIG_OWNER else "updating"
         held = self.held()
         if held:
             return held
@@ -4963,7 +5536,7 @@ class Worker:
     def _state_body(self) -> dict:
         state, reason = self.state()
         body = {"state": state, "model": self.cfg.model, "version": VERSION, "models": self.models(),
-                "self_update": self.updater.report(), "caps": list(CAPS)}
+                "self_update": self.updater.report(), "caps": list(CAPS), "config": self.hub_config.report()}
         if reason:
             body["reason"] = reason
         rts = self.runtimes.report()
@@ -5022,6 +5595,7 @@ class Worker:
         self.updater.confirm()
         self.stt_models.offer(ans)
         self.stt_models.forget_offer(ans)
+        self.hub_config.offer(ans, self)
         if not self.connected:
             classes = ans.get("classes") if isinstance(ans.get("classes"), list) else []
             log.info("hub: connected as %s (%s); classes %s", self.cfg.worker_id, body["state"],
@@ -5034,6 +5608,7 @@ class Worker:
         self.updater.confirm()
         self.stt_models.offer(ans)
         self.stt_models.forget_offer(ans)
+        self.hub_config.offer(ans, self)
         if "pool_on" in ans:
             if self.pool_on is not None and bool(ans["pool_on"]) != self.pool_on:
                 log.info("hub: the pool is %s", "on" if ans["pool_on"] else "off")
@@ -5286,11 +5861,30 @@ class Worker:
         """(the catalog entry, llama-server's argv, the GGUF's pinned hash) for the LLM to run now: the hub's (llm_target)
         with its GGUF, its --reasoning; worker.toml's own when it is the same file (by hash) or none is named."""
         e = self.stt_models.llm_choice()
-        toml = ([str(a) for a in self.cfg.llm_server], self.cfg.llm_model_sha256.lower())
         if e is None or self.stt_models.llm_same(e):
-            return (e, *toml)
-        path = self.stt_models.path_of(e["files"]["model"])
-        return e, llm_argv_with(self.cfg.llm_server, str(path), e["reasoning_off"]), e["sha256"]
+            return e, self.server_argv("llm"), self.cfg.llm_model_sha256.lower()
+        return e, self.server_argv("llm", e), e["sha256"]
+
+    def server_argv(self, server: str, entry: dict | None = None) -> list:
+        """The one argv builder of worker.toml's own servers ("whisper", "llm"): every start and restart goes through
+        it. worker.toml's program (the runtime's active build replaces it at each start: Runtimes.program) and the
+        options the worker owns (SERVER_OWNED), then the flags: the hub's (whisper_flags / llm_flags, HubConfig) else
+        worker.toml's as written; then for llama-server a catalog LLM's model args (entry: its GGUF and --reasoning,
+        llm_argv_with)."""
+        base = (self.cfg.whisper_server if server == "whisper" else self.cfg.llm_server) or []
+        flags = self.hub_config.values.get(f"{server}_flags")
+        argv = list(base) if flags is None or not base else _split_server(base, server)[0] + list(flags)
+        if server == "llm":
+            argv = [str(a) for a in argv]
+            if entry is not None:
+                argv = llm_argv_with(argv, str(self.stt_models.path_of(entry["files"]["model"])), entry["reasoning_off"])
+        return argv
+
+    def llm_running(self) -> dict | None:
+        """The catalog LLM llama-server is set up with now (None: worker.toml's own file): server_argv's entry for a
+        restart that changes nothing else."""
+        e = self.llm_entry
+        return None if e is None or self.stt_models.llm_same(e) else e
 
     def _llm_switch(self, now: float, held) -> bool:
         """llama-server on the LLM the hub names (or back on worker.toml's), under the one idle-switch lock (scope
@@ -5425,6 +6019,7 @@ class Worker:
                "pool_on": self.pool_on, "model": self.cfg.model, "gpu": self.gpu.info, "jobs": dict(self.counts),
                "last_job_at": self.last_job_at, "started": self.started_at, "updated": time.time(),
                "version": VERSION, "update": self.updater.report(), "keep_awake": self.keep_awake.report(),
+               "config": self.hub_config.report(),
                "runtimes": self.runtimes.report(),
                "models": {**self.stt_models.report(), "catalog": self.stt_models.cat_status,
                           "llm_room": self.stt_models.llm_room_ok}}
@@ -5882,7 +6477,8 @@ class Worker:
         self.reap_leftovers()                      # what a worker that died left running (no job object elsewhere)
         self.runtimes.boot()                       # a runtime switch cut short: the build before it (nothing started yet)
         loops = [(self._heartbeat_loop, "heartbeat"), (self._monitor_loop, "monitor"), (self._update_loop, "update"),
-                 (self._models_loop, "models"), (self._runtimes_loop, "runtimes")]
+                 (self._models_loop, "models"), (self._runtimes_loop, "runtimes"),
+                 (lambda: self.hub_config.loop(self), "config")]
         if self.logship is not None:
             loops.append((lambda: self.logship.loop(lambda: self.stopped, self._stop.wait), "logs"))
         if self.llm_verified is None:
@@ -6708,6 +7304,7 @@ def main(argv: list | None = None) -> int:
             log.error("another worker (pid %s) is running on %s: not starting a second one", lock.holder(),
                       cfg.state_dir)
             return 3
+        hub_config = HubConfig(cfg)        # the hub's last good settings, before anything is built on the config
         ship = None
         if cfg.log_ship:                   # from the first line on: the update's own (a rollback's why) shipped too
             ship = LogShip(cfg)
@@ -6718,7 +7315,7 @@ def main(argv: list | None = None) -> int:
                 ship.close_spool()
             lock.release()
             return UPDATE_EXIT
-        worker = Worker(cfg, updater=updater, logship=ship)
+        worker = Worker(cfg, updater=updater, logship=ship, hub_config=hub_config)
 
         def _term(signum, frame):
             raise KeyboardInterrupt
