@@ -2304,6 +2304,8 @@ class Sources:
             if disp is not None and now - disp > MATCH_WINDOW_S:  # still open, first seen late (an outage, a first run)
                 with self.store.tx() as db:
                     self.store._event(db, iid, "feed", f"{label}: first seen {_dur(now - disp)} after its dispatch", at=now)
+            elif self.on_new_feed is not None:               # new and not a late first sight: the content-free ntfy ping
+                self.on_new_feed()                           # (feedping.py): no argument, by design
             others = list(similar)
             for o in maybe:                              # one call in two of our towns, perhaps: a person decides
                 if all(x["id"] != o["id"] for x in others):
@@ -2388,8 +2390,6 @@ class Sources:
         rep = self._report(source, ref)
         self._apply(iid, None, data, label, rep["rank"] if rep else 1, created=True)
         self.cad._prealert_match(self.store.incident(iid))      # the phone pre-alert and the notices it answers
-        if self.on_new_feed is not None:                     # the content-free ntfy ping (feedping.py): no argument
-            self.on_new_feed()
         return iid
 
     def _move_units(self, db, old: int, iid: int, label: str, now: float) -> list[str]:

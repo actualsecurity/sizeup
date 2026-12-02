@@ -102,8 +102,9 @@ def test_a_new_feed_incident_pings_once_with_none_of_its_fields_and_an_update_ne
     for s in SECRETS:
         assert s not in blob, s
     inc = rig.incidents()[0]
-    for v in (inc["type"], inc["address"], str(inc["id"]), inc["source_ref"]):
-        assert v not in blob.replace(feedping.BODY, "")
+    for v in (inc["type"], inc["address"], inc["source_ref"]):
+        assert v not in blob
+    assert str(inc["id"]) not in (n.sent[0]["title"] + n.sent[0]["body"] + n.sent[0]["click"])
     rig.at(60)
     clock[0] = rig.clock()
     rig.feed.change("ZQ-9917", units=("E60", "L31", "E62"))
@@ -130,3 +131,20 @@ def test_the_app_wires_the_ping_to_the_sources(tmp_path):
         assert app.cad.sources.on_new_feed.__self__.__class__ is FeedPing
     finally:
         getattr(app, "close", lambda: None)()
+
+
+def test_a_failed_schedule_does_not_stop_later_collapsed_pings():
+    clock = [1000.0]
+    n = FakeNotifier()
+    calls = []
+
+    def bad(delay, fn):
+        calls.append(delay)
+        if len(calls) == 1:
+            raise RuntimeError("can't start new thread")
+    p = FeedPing(n, "", clock=lambda: clock[0], log=lambda m: None, schedule=bad)
+    p.ping()
+    clock[0] += 5
+    p.ping()                                   # the schedule fails: logged, not stuck
+    p.ping()
+    assert len(calls) == 2 and p.waiting

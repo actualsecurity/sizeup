@@ -100,7 +100,6 @@ def test_the_tone_plays_over_the_live_player_and_ducks_it(site, browser):
     feed(site, "5 Invented Way")
     pg.wait_for_function("window.__d.length === 1")
     assert pg.evaluate("window.__d[0]") > 0 and tones(pg) == 1
-    assert pg.evaluate("LivePlayer.on") in (True, False)       # ducked, never switched off by it
 
 
 def test_speech_is_off_by_default_and_says_type_and_place_once_when_on(site, browser):
@@ -141,3 +140,11 @@ def test_the_panel_shows_both_controls_with_their_defaults(site, browser):
     assert tone.get_attribute("title") and speak.get_attribute("title")
     tone.locator("input").uncheck()
     assert pg.evaluate("JSON.parse(localStorage.getItem('sizeup.alerts')).feedTone") is False
+
+
+def test_a_suspended_audio_context_queues_no_late_tone(site, browser):
+    pg = open_console(browser, site, "window.AudioContext = class extends AudioContext { constructor() { super(); this.state = 'suspended'; } resume() { return Promise.resolve(); } };")
+    push(pg)
+    feed(site, "7 Quiet Lane")
+    push(pg); push(pg)
+    assert pg.evaluate("window.__osc") == 0

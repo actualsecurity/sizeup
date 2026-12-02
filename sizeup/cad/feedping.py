@@ -22,7 +22,7 @@ MIN_GAP_S = 30.0
 
 
 class FeedPing:
-    def __init__(self, notifier=None, public_url: str = "", clock: Callable[[], float] = time.time,
+    def __init__(self, notifier=None, public_url: str = "", clock: Callable[[], float] = time.monotonic,
                  log: Callable[[str], None] = print, schedule: Callable | None = None, gap_s: float = MIN_GAP_S):
         self.notifier, self.public_url, self.clock, self.log = notifier, public_url, clock, log
         self.gap_s = gap_s
@@ -45,8 +45,8 @@ class FeedPing:
                 wait = self.last + self.gap_s - now
                 if wait > 0:
                     if not self.waiting:
-                        self.waiting = True
                         self.schedule(wait, self._later)
+                        self.waiting = True
                     return
                 self.last = now
             self._send()
@@ -67,5 +67,4 @@ class FeedPing:
         if n is None or not n.enabled:
             return
         click = f"{self.public_url.rstrip('/')}/cad" if self.public_url else ""
-        n.send(TITLE, BODY, PRIORITY, TAGS, click)
-        self.log("feed ping: sent")
+        self.log("feed ping: sent" if n.send(TITLE, BODY, PRIORITY, TAGS, click) else "feed ping: not queued")

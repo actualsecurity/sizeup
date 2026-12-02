@@ -235,7 +235,7 @@ window.Radio = (() => {
   }
   function feedTone() {
     const ctx = feedCtx();
-    if (!ctx) return false;
+    if (!ctx || ctx.state !== "running") return false;      // no gesture yet: never queue a tone to play late
     if (window.LivePlayer && LivePlayer.duck) LivePlayer.duck(FEED_DUCK_MS);
     const t0 = ctx.currentTime + 0.02;
     [[784, 0], [523, 0.16], [784, 0.32], [523, 0.48]].forEach(([hz, at]) => {        // a warble: unlike the chimes
@@ -268,6 +268,7 @@ window.Radio = (() => {
   }
   // incs: the state's incidents; now: the hub's clock. Returns the incidents that sounded (for tests).
   function feedIncidents(incs, now) {
+    if (!Array.isArray(incs)) return [];                  // no state yet: nothing is seeded
     const feed = (incs || []).filter((i) => i && i.source === FEED_SOURCE);
     const first = st.feedSeen === null;
     if (first) st.feedSeen = new Set();
@@ -278,8 +279,7 @@ window.Radio = (() => {
       if (!first && !(now - (i.created_at || 0) > FEED_FRESH_S)) fresh.push(i);
     }
     if (!fresh.length || !st.alerts.feedTone) return [];
-    feedTone();
-    if (st.alerts.feedSpeak) feedSpeak(fresh);
+    if (feedTone() && st.alerts.feedSpeak) feedSpeak(fresh);
     return fresh;
   }
 
