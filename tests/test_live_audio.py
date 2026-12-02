@@ -917,6 +917,13 @@ def test_the_want_is_bounded_as_the_schema_says():
     assert len(w.state()["channels"]) == livelane.MAX_CHANNELS and w.wants("fm:C0") and not w.wants("fm:C256")
 
 
+def test_an_answer_carrying_priority_still_parses_and_priority_is_ignored():
+    w = LiveWant(clock=Clock(0.0))
+    assert w.update({"rev": 1, "lease_s": 8, "channels": ["fm:FG1", "fm:South 2"], "priority": ["fm:FG1"]})
+    assert w.wants("fm:FG1") and w.wants("fm:South 2")
+    assert w.state()["channels"] == ["fm:FG1", "fm:South 2"]
+
+
 def _airband(env):
     from sizeup.radio.am import CarrierSquelch
     clock = Clock()
