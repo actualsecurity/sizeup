@@ -1449,6 +1449,9 @@ class Sources:
         # on_page_swept(card, incident id, page record): a page's card a feed's event took (_sweep_pages): the CAD
         # enriches the incident as for a page that joined it (transcript, cross streets, 60 Control mode's units)
         self.on_page_swept: Callable[[dict, int, dict], None] | None = None
+        # on_new_feed(): a feed's NEW event just made an incident (never an update); no argument, by design: the ntfy
+        # ping (sizeup/cad/feedping.py) must carry nothing of the event
+        self.on_new_feed: Callable[[], None] | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._backfill_thread: threading.Thread | None = None
@@ -2385,6 +2388,8 @@ class Sources:
         rep = self._report(source, ref)
         self._apply(iid, None, data, label, rep["rank"] if rep else 1, created=True)
         self.cad._prealert_match(self.store.incident(iid))      # the phone pre-alert and the notices it answers
+        if self.on_new_feed is not None:                     # the content-free ntfy ping (feedping.py): no argument
+            self.on_new_feed()
         return iid
 
     def _move_units(self, db, old: int, iid: int, label: str, now: float) -> list[str]:
