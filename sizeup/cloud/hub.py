@@ -3029,7 +3029,8 @@ class HubApp(App):
                 route = self.stt_routes.finish(cid, name)
                 if clip_end is not None:
                     self.stt_engines.add(name, now - clip_end, ok=True, gpu=engine == "gpu-worker",
-                                         priority=not bg and cls is not None and cls in sttruns.TARGET_CLASSES + (LIVE_CLS,))
+                                         priority=not bg and cls is not None and cls in sttruns.TARGET_CLASSES + (LIVE_CLS,),
+                                         engine_s=now - queued_at if queued_at else None)   # (the guard's: queued -> text)
                 if route:
                     self._stt_route_row(cid, route)
             self.stt_runs.add(cid, engine, text=text, status=status, model=model, worker=worker, prompt_v=prompt_v,

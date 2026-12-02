@@ -1730,7 +1730,7 @@ Settings > Radios > Channels picks each channel's engine (a group heading's "Eng
   while it holds nothing and no other job waits. A pre-alert clip never queues behind them: with the GPU busy it goes
   to AWS at once, and its route says "busy (background)".
 - **Latency guard (#878):** Health lists each engine's live latency (transmission end to text) and failures. A GPU
-  worker trips when its priority clips' p50 is over 5 s, or a third of its priority jobs fail (at least 4 clips in
+  worker trips when its priority clips' median queued-to-text time (its own: not the clip close or transit to the hub) is over 4 s, or a third of its priority jobs fail (at least 4 clips in
   10 min; RERUN, LOW and background failures never count). Every Auto and pinned channel (a channel pinned to it too)
   then goes to AWS and says so on the route, and the dropdown shows "guard". After the hold (5 min, doubling for each
   trip within an hour, up to 1 h) it gets one probe a minute: a shadow copy of a priority clip, pinned to it, its text

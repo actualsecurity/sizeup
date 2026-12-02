@@ -183,19 +183,19 @@ def test_the_latency_guard_trips_on_slow_or_failing_and_recovers_on_probes_by_it
     clk, said = Clock(), []
     b = EngineBook(clock=clk, log=said.append)
     for _ in range(3):
-        b.add("gpu-pc", 2.0, gpu=True)
+        b.add("gpu-pc", 2.0, gpu=True, engine_s=2.0)
     assert b.tripped("gpu-pc") == ""
     for _ in range(4):
-        b.add("gpu-pc", 9.0, gpu=True)                      # median over 5 s now
+        b.add("gpu-pc", 9.0, gpu=True, engine_s=9.0)                      # median over 4 s now
     assert b.tripped("gpu-pc") == "latency guard: p50 9.0 s" and "its priority clips go to AWS" in said[-1]
     b.add("AWS", 3.0)
     assert {r["engine"]: r["guard"] for r in b.table()} == {"gpu-pc": "tripped: p50 9.0 s", "AWS": ""}
-    b.add("gpu-pc", 9.0, gpu=True)                          # (one in flight when it tripped: no probe's answer)
+    b.add("gpu-pc", 9.0, gpu=True, engine_s=9.0)                          # (one in flight when it tripped: no probe's answer)
     assert b.guard()["gpu-pc"]["why"] == "p50 9.0 s"
     clk.t += sttroute.GUARD_HOLD_S                          # held, then a probe is due
     assert b.due("gpu-pc") and b.probe("gpu-pc") and b.tripped("gpu-pc").startswith("latency guard")
     assert not b.due("gpu-pc")                              # (the next one GUARD_PROBE_S on)
-    b.add("gpu-pc", 1.0, gpu=True)                          # (not the probe's answer: counts for nothing)
+    b.add("gpu-pc", 1.0, gpu=True, engine_s=1.0)                          # (not the probe's answer: counts for nothing)
     assert b.guard()["gpu-pc"]["good"] == 0
     b.add("gpu-pc", 8.0, gpu=True, probe=True)              # a slow probe: held again
     assert b.guard()["gpu-pc"]["why"] == "probe 8.0 s"
@@ -205,12 +205,12 @@ def test_the_latency_guard_trips_on_slow_or_failing_and_recovers_on_probes_by_it
         b.add("gpu-pc", 1.5, gpu=True, probe=True)
         clk.t += sttroute.GUARD_PROBE_S
     assert b.tripped("gpu-pc") == "" and not b.guard() and "probes in time" in said[-1]
-    b.add("gpu-pc", 1.5, gpu=True)                          # the old slow ones no longer count
+    b.add("gpu-pc", 1.5, gpu=True, engine_s=1.5)                          # the old slow ones no longer count
     assert b.tripped("gpu-pc") == ""
     # failures: leases lost, handed back
     clk.t += 10
     for ok in (False, True, False, True):
-        b.add("gpu-2", None if not ok else 1.0, ok=ok, gpu=True)
+        b.add("gpu-2", None if not ok else 1.0, ok=ok, gpu=True, engine_s=None if not ok else 1.0)
     assert b.tripped("gpu-2") == "latency guard: 2 of 4 failed"
     # background samples never trip it
     for _ in range(6):
@@ -443,7 +443,7 @@ def test_the_guard_sends_a_slow_gpus_priority_clips_to_aws_and_says_so(tmp_path)
         _set(hub, "FG1", "auto")
         assert wait(lambda: hub.app.sttpool.ready_forced(URGENT)[0], 5)
         for _ in range(sttroute.GUARD_MIN_N):
-            hub.app.stt_engines.add("gpu-1", 12.0, gpu=True)
+            hub.app.stt_engines.add("gpu-1", 12.0, gpu=True, engine_s=12.0)
         assert hub.app.pool_word("")["gpu_ready"] == 0            # (the station hears it: no GPU for priority now)
         send(hub, pending_event("FG1-8"))
         assert wait(lambda: _row(hub, "FG1-8").get("text") == AWS_TEXT + ".", 30), _row(hub, "FG1-8")
@@ -537,7 +537,7 @@ def test_a_tripped_gpu_is_probed_with_shadow_copies_never_live_clips(tmp_path):
         _set(hub, "FG1", "auto")
         assert wait(lambda: hub.app.sttpool.ready_forced(URGENT)[0], 5)
         for _ in range(sttroute.GUARD_MIN_N):
-            hub.app.stt_engines.add("gpu-1", 12.0, gpu=True)
+            hub.app.stt_engines.add("gpu-1", 12.0, gpu=True, engine_s=12.0)
         for i in range(3):                                    # steady Auto traffic while it is held: AWS each time
             send(hub, pending_event(f"FG1-h{i}", seq=i + 1))
             assert wait(lambda i=i: _row(hub, f"FG1-h{i}").get("text") == AWS_TEXT + ".", 30)
@@ -565,7 +565,7 @@ def test_a_channel_pinned_to_a_tripped_gpu_goes_to_aws_and_says_why(tmp_path):
         _set(hub, "FG1", "pin:gpu-1")
         assert wait(lambda: hub.app.sttpool.ready_forced(URGENT)[0], 5)
         for _ in range(sttroute.GUARD_MIN_N):
-            hub.app.stt_engines.add("gpu-1", 12.0, gpu=True)
+            hub.app.stt_engines.add("gpu-1", 12.0, gpu=True, engine_s=12.0)
         send(hub, pending_event("FG1-p1"))
         assert wait(lambda: _row(hub, "FG1-p1").get("text") == AWS_TEXT + ".", 30), _row(hub, "FG1-p1")
         assert not w.jobs
@@ -584,7 +584,7 @@ def test_the_guard_backs_off_counts_priority_failures_only_and_survives_a_restar
         b.add("gpu-1", None, ok=False, gpu=True, priority=False)    # (RERUN, LOW failures: never the guard's)
     assert b.tripped("gpu-1") == ""
     for _ in range(4):
-        b.add("gpu-1", 9.0, gpu=True)
+        b.add("gpu-1", 9.0, gpu=True, engine_s=9.0)
     assert b._trip["gpu-1"]["hold"] == sttroute.GUARD_HOLD_S
     clk.t += sttroute.GUARD_HOLD_S
     for _ in range(sttroute.GUARD_RECOVER_N):
@@ -594,7 +594,7 @@ def test_the_guard_backs_off_counts_priority_failures_only_and_survives_a_restar
     assert b.tripped("gpu-1") == ""
     clk.t += 60
     for _ in range(4):
-        b.add("gpu-1", 9.0, gpu=True)                               # tripped again within the hour: twice as long
+        b.add("gpu-1", 9.0, gpu=True, engine_s=9.0)                               # tripped again within the hour: twice as long
     assert b._trip["gpu-1"]["hold"] == 2 * sttroute.GUARD_HOLD_S
     clk.t += sttroute.GUARD_HOLD_S
     assert not b.due("gpu-1")
@@ -603,7 +603,7 @@ def test_the_guard_backs_off_counts_priority_failures_only_and_survives_a_restar
     hub = _hub(tmp_path, fake)
     try:
         for _ in range(4):
-            hub.app.stt_engines.add("gpu-9", 9.0, gpu=True)
+            hub.app.stt_engines.add("gpu-9", 9.0, gpu=True, engine_s=9.0)
         assert hub.app.stt_engines.tripped("gpu-9")
     finally:
         hub.close()
@@ -937,3 +937,19 @@ def test_the_hub_reads_the_main_it_serves_for_our_calls(tmp_path):
     finally:
         hub.close()
         fake.close()
+
+
+def test_the_guard_judges_the_engines_own_time_not_the_transit_to_the_hub():
+    clk = Clock()
+    b = EngineBook(clock=clk, log=lambda s: None)
+    for _ in range(6):
+        b.add("gpu-a", 9.0, gpu=True, engine_s=1.5)         # end -> text 9 s (a slow transit), the engine 1.5 s
+    assert b.tripped("gpu-a") == ""
+    for _ in range(6):
+        b.add("gpu-b", 9.0, gpu=True, engine_s=5.0)         # the engine itself 5 s
+    assert b.tripped("gpu-b") == "latency guard: p50 5.0 s"
+    for _ in range(6):
+        b.add("gpu-c", 9.0, gpu=True)                       # no queued_at: Health only
+    assert b.tripped("gpu-c") == ""
+    assert next(r for r in b.table() if r["engine"] == "gpu-c")["n"] == 6
+    assert next(r for r in b.table() if r["engine"] == "gpu-a")["p50_s"] == 9.0   # Health: still end -> text
