@@ -783,6 +783,7 @@
             "dropped_fire": {"type": "integer", "minimum": 0, "description": "Of the dropped, those of fire channels."},
             "encoder": {"type": "string", "description": "Where inputs are encoded: \"\" before the first, else `scope`, `process` or `thread (<why>)`."},
             "held": {"type": "boolean", "description": "Lower-priority inputs are held now because whisper is behind on live traffic."},
+            "lag_s": {"type": ["number", "null"], "minimum": 0, "description": "From #986 on: how long the oldest input waiting to go up has waited, seconds; null when none waits."},
             "worker": {
               "title": "Encoder worker",
               "description": "The encoder worker's state.",
@@ -820,10 +821,36 @@
         },
         "caps": {
           "type": "array",
-          "description": "Capability strings: what this station takes from the hub (StationLink.status, STATION_CAPS in sizeup/cloud/station.py). The hub reads them only while the station is connected, and asks nothing of a station without the string. Today: `stt_withdraw` (the `stt_withdraw` call: the hub's pool takes clips back from this station's whisper, #927), `stt_held` (the `stt_held` call: which waiting clips a new process still has, #927).",
+          "description": "Capability strings: what this station takes from the hub (StationLink.status, STATION_CAPS in sizeup/cloud/station.py). The hub reads them only while the station is connected, and asks nothing of a station without the string. Today: `stt_withdraw` (the `stt_withdraw` call: the hub's pool takes clips back from this station's whisper, #927), `stt_held` (the `stt_held` call: which waiting clips a new process still has, #927), `live_audio` (#986: the station streams the channels named in the hub's `live_want` to POST /api/station/live, sizeup/cloud/livelane.py).",
           "items": {"type": "string", "description": "One capability name, lower case with underscores."},
           "uniqueItems": true,
-          "x-known": ["stt_withdraw", "stt_held"]
+          "x-known": ["stt_withdraw", "stt_held", "live_audio"]
+        },
+        "live_audio": {
+          "title": "Live audio lane",
+          "description": "From #986 on: the live audio lane (sizeup/cloud/livelane.py LiveLane.stats, the capture's sizeup/radio/liveaudio.py). Counts are since the link started. A station before it sends none.",
+          "x-complete": true,
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "sent": {"type": "integer", "minimum": 0, "description": "Chunks the hub took."},
+            "late": {"type": "integer", "minimum": 0, "description": "Chunks dropped for being over 2 s old."},
+            "failed": {"type": "integer", "minimum": 0, "description": "Chunks in a POST that failed (never sent again)."},
+            "overflow": {"type": "integer", "minimum": 0, "description": "Chunks pushed out of a full stream queue (drop-oldest)."},
+            "yielded": {"type": "integer", "minimum": 0, "description": "POSTs held back while an event waited in the outbox."},
+            "refused_cap": {"type": "integer", "minimum": 0, "description": "Streams refused for the concurrent cap."},
+            "refused_paused": {"type": "integer", "minimum": 0, "description": "Streams refused while the uplink was slow."},
+            "stopped": {"type": "integer", "minimum": 0, "description": "Streams the hub cut with `stop` in its answer."},
+            "cut": {"type": "integer", "minimum": 0, "description": "Streams cut for a higher tier's."},
+            "posts": {"type": "integer", "minimum": 0, "description": "Live POSTs the hub answered."},
+            "post_errors": {"type": "integer", "minimum": 0, "description": "Live POSTs that failed."},
+            "bytes": {"type": "integer", "minimum": 0, "description": "Audio bytes sent."},
+            "streams": {"type": "integer", "minimum": 0, "description": "Streams open now."},
+            "paused": {"type": "boolean", "description": "New streams are paused (a live POST over 1 s)."},
+            "off": {"type": "boolean", "description": "The hub answered 404: the lane is off until its caps change."},
+            "want": {"type": "object", "description": "The hub's live_want as held: {rev, channels, left_s}.", "additionalProperties": true},
+            "capture": {"type": "object", "description": "The capture: {streams, chunks, encode_ms} (the reader threads' time spent encoding).", "additionalProperties": true}
+          }
         },
         "stt_alert_rev": {
           "type": "integer",

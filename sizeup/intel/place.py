@@ -16,7 +16,7 @@ What comes out first (strip()):
     times       "14:32", "1430 hours"
 
 Then a cheap pre-filter: an address-like phrase (sizeup/cad/radiolog.py addresses_in), an intersection cue ("X and
-Y", "corner of"), or a "block of": no cue, no gazetteer work (the hub has half a vCPU).
+Y", "corner of"), or a "block of": no cue, no gazetteer work (the hub has 1 vCPU).
 
 The reading's precision: address | intersection | block | landmark | street (pagegeo's kinds), confirmed when the page
 locator confirms it (cross streets, read-back). Unconfirmed readings are never exact: the map draws them hollow (PR 5),

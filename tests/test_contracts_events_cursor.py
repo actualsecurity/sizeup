@@ -43,6 +43,12 @@ _RUN_MINUTE = int(time.time() // 60)      # this run's "now", read once: a clock
                                          # between a post and its check must not move the minute being looked up
 
 
+def bare(answer):
+    """An events answer without `live_want` (#986: in every answer of a hub that relays live audio; its own tests are
+    tests/test_live_audio_hub.py)."""
+    return {k: v for k, v in answer.items() if k != "live_want"} if isinstance(answer, dict) else answer
+
+
 def minute(m: int) -> int:
     """... and are replayed in the minutes of half an hour ago: the hub drops activity older than its retention when
     it starts, so a fixed minute would fail the restart sequence some weeks after the file was written. Half an hour
@@ -336,8 +342,8 @@ def test_the_stations_client_sends_a_post_once_more_without_a_word_when_the_conn
         stub.close()
     lv = lane.Lane(tmp_path)                                  # the same double delivery on a real hub: applied once
     try:
-        assert lv.post(post)[1] == {"ok": True, "acked": 1, "applied": 1}
-        assert lv.post(post)[1] == {"ok": True, "acked": 1, "applied": 0}
+        assert bare(lv.post(post)[1]) == {"ok": True, "acked": 1, "applied": 1}
+        assert bare(lv.post(post)[1]) == {"ok": True, "acked": 1, "applied": 0}
     finally:
         lv.close()
 
@@ -547,18 +553,18 @@ def test_known_deviation_one_cursor_for_every_sender(tmp_path):
         for k in (1, 2):
             one.add("activity", act(k))
         two.add("activity", act(3))
-        assert send(one) == {"ok": True, "acked": 2, "applied": 2}
-        assert send(two) == {"ok": True, "acked": 1, "applied": 1}
+        assert bare(send(one)) == {"ok": True, "acked": 2, "applied": 2}
+        assert bare(send(two)) == {"ok": True, "acked": 1, "applied": 1}
         again = send(one)                                     # one's answer was lost: it sends the batch again
         counts = {r["minute"] - base: r["calls"] for r in lv.hub.app.cad.store.q("SELECT minute, calls FROM radio_activity")}
         if E3_ONE_CURSOR_FOR_EVERY_SENDER:
-            assert again == {"ok": True, "acked": 2, "applied": 2} and counts == {1: 2, 2: 2, 3: 1}
+            assert bare(again) == {"ok": True, "acked": 2, "applied": 2} and counts == {1: 2, 2: 2, 3: 1}
         else:
-            assert again == {"ok": True, "acked": 2, "applied": 0} and counts == {1: 1, 2: 1, 3: 1}
+            assert bare(again) == {"ok": True, "acked": 2, "applied": 0} and counts == {1: 1, 2: 1, 3: 1}
         # the same epoch in two files: the second file's first rows are taken for the first one's, and acked
         twin = {"epoch": one.epoch, "station": c.STATION, "events": [
             {"seq": 1, "at": c.T0, "type": "activity", "data": act(9), "audio": None, "audio_dropped": False}]}
-        assert lv.post(twin)[1] == {"ok": True, "acked": 2, "applied": 0}
+        assert bare(lv.post(twin)[1]) == {"ok": True, "acked": 2, "applied": 0}
         assert not lv.hub.app.cad.store.q("SELECT 1 FROM radio_activity WHERE minute = ?", (base + 9,))
         one.close()
         two.close()

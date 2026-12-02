@@ -135,6 +135,67 @@ Known limit, to tune from the `log` data before `on`: when a terminator is misse
 keys is not in the WAV, so its grant maps late in the audio by that pause. With a pause of 1.5 s or more the cut lands
 1.2-2.2 s into the next talker, and past about 3.5 s it is missed. `before_s` (up to 3.0) widens the search back.
 
+**Each transmission as it ends (#986).** Without it a transmission's row waits for its whole call: trunk-recorder writes
+the call WAV and JSON only at the call's end (every later turn, plus `callTimeout`'s 3 s of quiet), so a first turn
+waits for all the others. Measured on the hub (from air start, median / p90): county first turn 13.3 / 30.6 s, later
+turns 26.4 / 52.6 s, MRRS 9.4 / 22.5 s. Yet the sink closes each transmission's own WAV when it ends (its header's
+lengths written, `close_wav`; the call WAV is a new file ffmpeg makes from them, so nothing rewrites it). The patch
+can hand that file on there and then, per system:
+
+```json
+"sizeup": {"per_tx": "log"}
+```
+
+| `per_tx` | trunk-recorder (`SIZEUP_TR_PERTX`) | sizeup |
+|---|---|---|
+| `off` (the default) | stock: nothing written | as before |
+| `log` | `1`: each transmission's WAV hard-linked into `<captureDir>/sizeup-tx/<call>-t<k>.wav`, then `<call>-t<k>.json` beside it (tmp + rename) | notes each one and removes it; an hourly line says what it would gain (`p25 MRRS: per-tx (log) last hour: 40 transmissions in 12 calls; ready 0.21 s after the release (p90 0.30), 9.8 s before the call's file (p90 24.0)`) |
+| `on` | the same | each one is its row at once: id `<call>-t<k>`, its radio ID, clip, speech-to-text, radio log row and pre-alert hooks, as the call's end would make it (#931's pending row comes with it). The call's JSON still comes at its end: a transmission taken already makes no second row, any other is made then under the same id |
+
+`<call>` is the call file's own stem (talkgroup, the first transmission's start to the ms, frequency, TDMA slot, call
+number: the default `filenameFormat`) and `k` the transmission's index in the call, which is its `srcList` index in the
+call JSON (`minTransmissionDuration` 0: none is dropped). The JSON holds the system, talkgroup, call number, `k`, `src`,
+the start and stop in ms, the sample count and rate, the error counts, the frequency and slot, and the call's
+`emergency` / `encrypted` flags. A part that can't be linked or written is left to the call's end (an error line).
+
+What sizeup leaves to the call's end, as before: an emergency call (its alarm, window and evidence come from the whole
+call), an encrypted one, a talkgroup whose Record switch is off (or tier doesn't record), and another system's call
+while a reception test could claim it. A part is never cut: `apply_grants` only names one with no radio ID from the
+live grant that opened it, and the grant split (#819) still plans and counts its cuts on the whole call but cuts nothing
+that was taken as a part. So the county, whose talker split is still `log` (two talkers in one transmission when a
+terminator is missed), should go `per_tx: on` only after its `split` does; MRRS (`split: on`) can go first. A part
+written after its call's JSON was taken is dropped; at a restart of sizeup the parts on disk are removed (their calls'
+JSON brings them in).
+
+What `on` does the way the call's end does:
+
+- A key-up under 0.3 s with no radio ID and nothing said is never a row of its own (the call's end merges it into a
+  neighbour): it is held and joined to the next part (one clip from its start, named and numbered as that one); the
+  call's last one is dropped.
+- Times: a part starts at its sidecar's `start_time_ms` (a joined key-up's: the next part's real stop, less the clip's
+  length, as the call's end places a merged piece). At the call's end, a turn whose part was seen starts there
+  too (not at `srcList`'s whole second), so a call's rows share one time basis. A call none of whose parts were seen
+  is placed as before.
+- Turns: a part's turn is its `k`, so is a row made at the call's end for a transmission not taken as a part. A
+  transmission cut in two (the grant split) makes `<call>-t<k>` and `<call>-t<k>c1`, both turn `k`: the radio log's
+  "answering" and dispatcher links look at a call's rows in air order (turn, then start) by id, never by turn alone.
+- Parts are taken in air order (start, then `k`; never `t10` before `t2`), across calls too.
+
+Restarts and crashes: the ingest keeps a journal beside its mark (`p25_ingest_mark.parts.json`, MRRS `p25_mrrs_ingest_mark.parts.json`; tmp + rename): each
+call's transmissions taken as parts, written as each is taken and again (all of them) once the call is in, kept 2 h.
+A call going on at a restart looks for its rows taken before (the journal and the store's `<call>-t<k>`); one that
+ended while sizeup was down comes in late (#747) with the same, and what is left is made by transmission (never by
+comparing ids, which a merged key-up shifts); all of it taken: dropped. A journal that is missing, corrupt or cut short
+is said once and left out: the store's rows still say what was taken (a late emergency or encrypted call, never taken
+as parts, is matched by its ids as before). So a crash (not a clean stop), which can lose
+the store's last coalesced save (1.5 s) and the mark's (5 s), still makes no second row of anything the journal holds.
+A clean stop flushes both. The one window left: a crash between a part's row and its journal line (one write).
+
+Rollout, as #647's: `off` → `log` on MRRS (a restart of only its trunk-recorder, between calls) to see the gain, then
+`on`; the county the same once its `split` is `on`. The capture dir is polled every 0.25 s (was 1 s); a call WAV whose
+header says it is whole is taken at once (else once its size held 1 s, as before), so every P25 clip gains about a
+second whatever `per_tx` says.
+
 `pos` (both lists) is the sum of the earlier transmissions' lengths, each from its sample count: exactly where the
 transmission starts in the call WAV, which ffmpeg makes by concatenating them. 5.2.0 runs the call WAV through
 loudnorm by default (a short call then comes out at 192 kHz); that changes its level, never its length. sizeup cuts

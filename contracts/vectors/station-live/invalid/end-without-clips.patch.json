@@ -1,0 +1,12 @@
+{
+ "base": "station-live/valid/chunk.json",
+ "patch": [
+  {
+   "op": "add",
+   "path": "/streams/0/end",
+   "value": {
+    "outcome": "dropped"
+   }
+  }
+ ]
+}

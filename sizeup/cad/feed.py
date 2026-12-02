@@ -48,7 +48,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from sizeup.sourcekeys import COUNTY
-from sizeup.cad.comms import _tones, events_of, with_alarms
+from sizeup.cad.comms import _tones, call_neighbour, call_order, events_of, with_alarms
 from sizeup.cad.lists import HOME_DEPARTMENT, Lists, ListsError
 from sizeup.cad.radios import PCFD_KINDS
 
@@ -533,12 +533,12 @@ class Feed:
         if not rows:
             return rows
         calls = sorted({r["call_id"] for r in rows if r["call_id"]})
-        turns: dict[tuple[str, int], dict] = {}
+        turns: dict[str, list[dict]] = {}       # call id -> its rows in air order (call_order)
         if calls:
-            for s in self.store.q(f"SELECT id, call_id, turn, talker, rig, radio_id, dispatcher, text FROM radio_traffic "
-                                  f"WHERE call_id IN ({','.join('?' * len(calls))})", calls):
-                if s["turn"] is not None:
-                    turns[(s["call_id"], s["turn"])] = s
+            for s in self.store.q(f"SELECT id, call_id, turn, start, talker, rig, radio_id, dispatcher, text "
+                                  f"FROM radio_traffic WHERE call_id IN ({','.join('?' * len(calls))})", calls):
+                turns.setdefault(s["call_id"], []).append(s)
+            turns = {c: call_order(v) for c, v in turns.items()}
         ev = events_of(self.store, [r["id"] for r in rows])
         for r in rows:
             _tones(r, pg, self.matcher.units_named)
@@ -559,20 +559,20 @@ class Feed:
                                            for n in t.get("names") or []))
         return ""
 
-    def pc(self, r: dict, turns: dict[tuple[str, int], dict]) -> str:
+    def pc(self, r: dict, turns: dict[str, list[dict]]) -> str:
         why = self.matcher.match(r["text"], r["talker"], r["rig"])
         if why or not r["dispatcher"] or not r["call_id"] or r["turn"] is None:
             return why
+        order = turns.get(r["call_id"]) or []
+        i = next((n for n, s in enumerate(order) if s["id"] == r["id"]), None)   # (by id: a cut's pieces share a turn)
+        if i is None:
+            return ""
         for step in (-1, 1):                                  # 60 Control answering (or calling) one of ours
-            k = r["turn"] + step
-            s = turns.get((r["call_id"], k))
-            while s and not (s["talker"] or s["radio_id"] or s["rig"]):   # an unknown radio's key-up: look past it
-                k += step
-                s = turns.get((r["call_id"], k))
+            s = call_neighbour(order, i, step)                # (an unknown radio's key-up looked past)
             if s and not s["dispatcher"]:
                 w = self.matcher.match(s["text"], s["talker"], s["rig"])
                 if w:
-                    return f"answering {w}" if k < r["turn"] else f"calling {w}"
+                    return f"answering {w}" if step < 0 else f"calling {w}"
         return ""
 
     def state(self) -> dict:

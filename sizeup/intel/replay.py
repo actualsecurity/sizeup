@@ -128,6 +128,9 @@ def core_pipeline(sink: Recorder, rules: Path | None, clock: Callable[[], float]
     e = IntelEngine(packs=packs, settings=snap, events=events.MemoryEvents(), sink=sink, locate=locate, clock=clock,
                     thread=False, store=None, log=lambda m: None)
     e.talkers.radios = radios
+    from sizeup.roads import AREA_BBOX, bbox_polygon, polygon_m
+    box = bbox_polygon(AREA_BBOX)         # (no district shapes offline: the box around Port Chester and Rye Brook)
+    e.district_m = lambda lat, lon: polygon_m(box, lat, lon)
     return e
 
 

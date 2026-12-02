@@ -42,6 +42,11 @@ runs on a bare Linux box with Python + numpy.
                                   metrics.sqlite (sizeup/cloud/metricstore.py), keyed by the authenticated station id.
                                   Taken from any station (like its logs), never through the events' cursor, never
                                   "seen" (a second station's metrics don't make the station look connected)
+    POST /api/station/live        live audio from the key-up (#986, sizeup/cloud/liveaudio.py): the station's best-effort
+                                  lane, {v, station, streams: [{sid, kind, key, ..., chunks: [{seq, t0, ms, codec, data}],
+                                  end?}]} -> {ok, took, dropped, live_want}: into the in-memory ring only (never a store,
+                                  a row, speech-to-text). Every answer to it, to /state and to /events carries live_want
+                                  {rev, lease_s, channels}: what the signed-in listeners want streamed now
     GET  /api/station/hello      {ok}: the token works (the station's Test connection; not counted as "seen")
     /api/station/stt/...         the GPU speech-to-text workers (#639, sizeup/cloud/sttworkers.py): their own tokens
                                  (sw1...), never a station's; claim / audio / extend / complete / release; logs
@@ -113,7 +118,7 @@ from sizeup.app import (AIRBAND_FIRST, CLIP_ID, PENDING_CAP, RENAMED, STATION_AW
 from sizeup.cad.dispatcher import AudioUnavailable
 from sizeup.cad.radios import OTHER_P25, fm_system
 from sizeup.audiostore import STT_SRC
-from sizeup.cloud import client as wire, statusshape, sttinput
+from sizeup.cloud import client as wire, liveaudio, statusshape, sttinput
 from sizeup.cloud.autoupdate import describe
 from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
@@ -362,6 +367,31 @@ class Hub:
         # the events it couldn't apply lately, {(epoch, seq): {seq, type, reason, error}}: listed again on a retry
         self._rejections: OrderedDict[tuple[str, int], dict] = OrderedDict()
         self._wrong_results: set[tuple[str, str]] = set()     # (job, key) said once (_wrong_result)
+        # live audio from the key-up (#986): who wants what, the ring; off with SIZEUP_LIVE_AUDIO=0 (no cap, no route)
+        self.relay: liveaudio.Relay | None = None
+        if liveaudio.enabled():
+            self.relay = liveaudio.Relay(liveaudio.Want(record_ok=self._record_ok, known=self._live_known), log=log)
+            self.relay.station_live = lambda: self.connected() and liveaudio.station_has(self.status)
+
+    def _live_known(self, channel: str) -> bool:
+        """A live channel key this hub has: one of its FM (traffic, paging) or airband channels, or a talkgroup the
+        station lists. A made-up key never reaches live_want."""
+        kinds = getattr(getattr(self.app, "cad", None), "fm_kinds", None)
+        kinds = kinds() if kinds is not None else {}
+        if channel.startswith("fm:"):
+            return kinds.get(channel[3:]) in ("traffic", "paging")
+        if channel.startswith("airband:"):
+            return kinds.get(channel[8:]) == "airband"
+        got = sourcekeys.parse(channel)
+        if got is None:
+            return False
+        return any(isinstance(r, dict) and r.get("tg") == got[1] and (r.get("system") or sourcekeys.COUNTY) == got[0]
+                   for r in self.talkgroups or [])
+
+    def _record_ok(self, key: str) -> bool:
+        """Record on for this channel (Settings > Radios; a talkgroup's own switch): live audio only then."""
+        pref = getattr(self.app, "channel_pref", None)
+        return True if pref is None else bool(pref(key).get("record", True))
 
     # -- health --------------------------------------------------------------------------------------
 
@@ -641,9 +671,9 @@ class Hub:
             if method == "GET" and path == "/api/station/jobs":
                 return self._jobs(query)
             if method == "POST" and path == "/api/station/events":
-                return self._events(body(MAX_EVENTS_BODY), p)
+                return self._with_want(self._events(body(MAX_EVENTS_BODY), p))
             if method == "POST" and path == "/api/station/state":
-                return self._state(body(MAX_STATE_BODY), p)
+                return self._with_want(self._state(body(MAX_STATE_BODY), p))
             if method == "POST" and path == "/api/station/aircraft":
                 return self._aircraft(body(MAX_AIRCRAFT_BODY), headers)
             if method == "POST" and path == "/api/station/vessels":
@@ -654,6 +684,8 @@ class Hub:
                 return self._metrics(body(MAX_METRICS_BODY), headers, p)
             if method == "POST" and path == "/api/station/stt":           # (sttinput.PATH)
                 return self._stt_inputs(body(MAX_STT_BODY), headers, p)
+            if method == "POST" and path == liveaudio.PATH and self.relay is not None:
+                return self._with_want(self._live(body(liveaudio.MAX_BODY), headers, p))
             if method == "POST" and (m := JOB_PATH.fullmatch(path)):
                 raw = body(MAX_RESULT_BODY)
                 if raw is None:
@@ -668,6 +700,40 @@ class Hub:
         except ValueError as e:
             return _json(400, {"error": f"bad request: {e}"})
         return _json(404, {"error": "not found"})
+
+    def _with_want(self, resp: tuple[int, bytes, str]) -> tuple[int, bytes, str]:
+        """live_want in every 2xx answer to the station's state, events and live posts (#986): an empty list is the
+        explicit stop, so it always goes (never on a hub with live audio off)."""
+        code, body, ctype = resp
+        if self.relay is None or not 200 <= code < 300:
+            return resp
+        try:
+            d = json.loads(body)
+        except ValueError:
+            return resp
+        if not isinstance(d, dict):
+            return resp
+        d["live_want"] = self.relay.want.signal()
+        return _json(code, d)
+
+    def _live(self, raw: bytes | None, headers, p: Principal) -> tuple[int, bytes, str]:
+        """POST /api/station/live (#986): chunks into the ring, nothing else (never a store, a row or STT)."""
+        if raw is None:
+            return _json(413, {"error": "too large"})
+        if (headers.get("Content-Encoding") or "").strip().lower() == "gzip":
+            import zlib
+            z = zlib.decompressobj(wbits=31)
+            try:
+                raw = z.decompress(raw, liveaudio.MAX_BODY * 2)
+            except zlib.error as e:
+                return _json(400, {"error": f"bad gzip: {e}"})
+            if z.unconsumed_tail:
+                return _json(413, {"error": "too large"})
+        d = wire.loads(raw or b"{}")
+        if not isinstance(d, dict):
+            raise ValueError("a JSON object")
+        sid = self._claim(p, d["station"]) if isinstance(d.get("station"), str) and d["station"] else (p.id or "")
+        return _json(200, self.relay.ingest(d, sid))
 
     def station_of(self, bearer: str) -> str | None:
         """The station id a station's own token (or the shared one) proves, None when it proves none: a station's
@@ -772,7 +838,8 @@ class Hub:
         # services: the admins' service per source (settings radio_services, sizeup/sourcekeys.py): the station tags
         # its rows (and picks its speech-to-text profile) as the hub does; a station before this ignores it
         # traffic_pending (#927): a transmission waiting for the station's whisper comes at its close, its text later
-        return _json(200, {"ok": True, "build": self.build, "caps": ["p25_systems", sttinput.CAP, POOL_CAP, PENDING_CAP],
+        return _json(200, {"ok": True, "build": self.build, "caps": ["p25_systems", sttinput.CAP, POOL_CAP, PENDING_CAP]
+                           + ([liveaudio.CAP] if self.relay is not None else []),
                            "pool": self.app.pool_word(sid or (p.id if p is not None else "")),
                            "services": dict(getattr(getattr(self.app, "cad", None), "radio_services", None) or {}),
                            **({"station": sid or p.id} if p is not None and (sid or p.id) else {}),
@@ -1285,6 +1352,10 @@ class HubApp(App):
             log("health: no push for station alerts (no status or alerts topic in effect): Settings > Station > Health and log only")
         self.live = self.hub.live                      # main() sets on_change to push the display
         self.cad.live = self.live.state
+        if self.hub.relay is not None:                 # live audio from the key-up (#986): the push's live_audio
+            self.hub.relay.service_of = self._live_service
+            self.hub.relay.ours_of = self.cad.row_ours
+            self.cad.live_audio = self.hub.relay.state
         # the Radio page's source tree (#415): the station's talkgroups and systems, as its state says them
         self.cad.source_rows = lambda: self.hub.talkgroups or []
         # Our calls: another system's talkgroups with Main on, as the station's rows say (the county's Main is main_tg)
@@ -1319,6 +1390,7 @@ class HubApp(App):
         # where the hub's CPU goes (#425, sizeup/perf.py): by thread, always on; a profile on demand; a log line an hour
         from sizeup.perf import Perf
         self.perf = Perf(log=log)
+        self.perf.live_src = getattr(self.hub, "relay", None)       # the live-audio relay's counters (#1027)
         self._perf_sizes()
         # the station's logs into CloudWatch, and Settings > Station > Logs (sizeup/cloud/cwlogs.py): no AWS call until
         # the station sends a batch or an admin opens Logs; "not configured" until sizeup-aws step 25 has run
@@ -1391,6 +1463,7 @@ class HubApp(App):
             # transmissions are the renamed channel's here (airband, the pre-alerts, AWS); the id stays the station's
             d = {**d, "source": RENAMED[d["source"]]}
         if kind in ("page", "traffic"):
+            self.traffic_at = time.monotonic()       # the memory watchdog's quiet moment (sizeup/cloud/memwatch.py)
             (self._apply_page if kind == "page" else self._apply_traffic)(d, audio)
             arrival = getattr(self, "stt_arrival", None)
             if arrival is not None:                  # (#677: its STT input's arrival is measured from now)
@@ -3029,7 +3102,8 @@ class HubApp(App):
                 route = self.stt_routes.finish(cid, name)
                 if clip_end is not None:
                     self.stt_engines.add(name, now - clip_end, ok=True, gpu=engine == "gpu-worker",
-                                         priority=not bg and cls is not None and cls in sttruns.TARGET_CLASSES + (LIVE_CLS,))
+                                         priority=not bg and cls is not None and cls in sttruns.TARGET_CLASSES + (LIVE_CLS,),
+                                         engine_s=now - queued_at if queued_at else None)   # (the guard's: queued -> text)
                 if route:
                     self._stt_route_row(cid, route)
             self.stt_runs.add(cid, engine, text=text, status=status, model=model, worker=worker, prompt_v=prompt_v,
@@ -4312,6 +4386,18 @@ class HubApp(App):
         wav = self.audio.get(item.id)
         return wav_pcm(wav, 0.0 if isinstance(item, Traffic) else getattr(item, "voice_offset_s", 0.0)) if wav else None
 
+    def _live_service(self, st) -> str:
+        """A live stream's service (#986), as its rows get it: a talkgroup's from the station's list, a channel's by its
+        kind; the admins' choice wins."""
+        if st.kind != "p25":
+            return sourcekeys.service(kind={"airband": "airband", "paging": "paging"}.get(st.kind, "traffic"), key=st.source)
+        for r in self.hub.talkgroups or []:
+            if isinstance(r, dict) and r.get("tg") == st.talkgroup and (r.get("system") or sourcekeys.COUNTY) == st.system:
+                if r.get("service"):
+                    return sourcekeys.overridden(st.source, str(r["service"]))
+                return sourcekeys.service(str(r.get("group") or ""), key=st.source)
+        return sourcekeys.service(key=st.source)
+
     def _clean_hub(self, background: bool = False, now: float | None = None) -> None:
         now = time.time() if now is None else now
         self.store.prune(now - self.keep_s)
@@ -4501,6 +4587,21 @@ class HubApp(App):
                                 "key IN (?, ?) AND at >= ? AND at < ? ORDER BY at LIMIT 500",
                                 (f"squelch/{subject}", f"channel/{subject}", t0, t1))
 
+    def _memwatch(self):
+        """The memory watchdog (sizeup/cloud/memwatch.py): notices on the status topic, a planned handover when high."""
+        from sizeup.cloud.memwatch import MemWatch
+        n = getattr(self.health, "notifier", None)
+
+        def notify(title: str, body: str, priority: int) -> None:
+            if n is not None:
+                n.send(title, body, priority)
+
+        def since_traffic() -> float | None:
+            t = getattr(self, "traffic_at", None)
+            return None if t is None else time.monotonic() - t
+        self.memwatch = MemWatch(notify, since_traffic, self.hub.log)
+        return self.memwatch
+
     def apply_station_renames(self) -> int:
         """The shared token's renames (hub.sqlite meta "station_renames", StationRegistry.moves) applied to the station's
         signal metrics: each former id's rows from before its rename moved to the id it is now (a later row under it is
@@ -4586,6 +4687,7 @@ class HubApp(App):
         threading.Thread(target=self.health.run, args=(self._stopping,), name="station-health", daemon=True).start()
         threading.Thread(target=self.swaps.run, args=(self._stopping,), name="dongle-swap", daemon=True).start()
         threading.Thread(target=self.error_watch.run, args=(self._stopping,), name="hub-errors", daemon=True).start()
+        threading.Thread(target=self._memwatch().run, args=(self._stopping,), name="memwatch", daemon=True).start()
         threading.Thread(target=self._aws_watch, name="aws-sweep", daemon=True).start()
         self.sttpool.start()                      # the GPU workers' queue (#639): empty, nothing written
         infer_mod.install(self.infer_lane.start())  # the LLM lane: sizeup.cloud.infer.submit() asks it from now on

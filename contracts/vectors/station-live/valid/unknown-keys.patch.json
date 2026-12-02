@@ -1,0 +1,20 @@
+{
+ "base": "station-live/valid/chunk.json",
+ "patch": [
+  {
+   "op": "add",
+   "path": "/from_the_future",
+   "value": 1
+  },
+  {
+   "op": "add",
+   "path": "/streams/0/from_the_future",
+   "value": true
+  },
+  {
+   "op": "replace",
+   "path": "/streams/0/chunks/0/codec",
+   "value": "codec-from-the-future"
+  }
+ ]
+}

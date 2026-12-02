@@ -170,7 +170,7 @@ every viewer (one shared `Broadcaster`), so they cannot be filtered per role or 
 
 ### 1.7 Capacity
 
-- The task is 512 CPU units with 2048 MB (`deploy/aws/taskdef.json`), plus the cloudflared sidecar. CPU is estimated at
+- The task is 1024 CPU units with 3072 MB (512 / 2048 until 2026-12) (`deploy/aws/taskdef.json`), plus the cloudflared sidecar. CPU is estimated at
   about 50% of 0.5 vCPU, mostly the DVR (**not re-measured here**; `perf.py`, #425, has the real numbers). Open CPU
   items: #446.
 - Writes go to the leader only: the `Gate`/fence answers a write on a non-leader with 503 + Retry-After

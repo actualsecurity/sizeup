@@ -1992,7 +1992,7 @@ def test_the_urgent_route_is_listed_as_designed_and_not_served_yet(tmp_path):
     table = c.routes()
     rows = table["designed"]
     assert [(r["method"], r["path"]) for r in rows] == [("POST", "/api/station/urgent")]
-    row = rows[0]
+    row = rows[0]              # (the live audio lane's row moved to `routes` when the hub served it: #986, #1006)
     assert set(row) - {"note", "designed"} == {"method", "path", "credential", "role", "request", "response"}
     assert row["credential"] == ["sz1"] and row["role"] == {"sz1": ["radio-receive"], "sw1": "never"}
     assert "shared" not in row["credential"] and "shared station token" in row["note"]        # it does not open the route

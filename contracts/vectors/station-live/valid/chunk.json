@@ -1,0 +1,25 @@
+{
+ "v": 1,
+ "station": "st-north",
+ "streams": [
+  {
+   "sid": "FG1-1794990000000",
+   "kind": "fm",
+   "key": "fm:FG1",
+   "source": "FG1",
+   "system": "fm",
+   "channel": "FG1",
+   "start": 1794990000.0,
+   "provisional": true,
+   "chunks": [
+    {
+     "seq": 0,
+     "t0": 1794989999.8,
+     "ms": 50,
+     "codec": "mulaw8k",
+     "data": "//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gP/+foD//n6A//5+gA=="
+    }
+   ]
+  }
+ ]
+}

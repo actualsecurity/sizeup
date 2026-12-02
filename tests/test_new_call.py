@@ -187,12 +187,12 @@ def test_the_caller_is_stored_logged_and_shown(tmp_path):
                 phone="914-555-0100", remarks="smoke from the loading dock")
     full = cad.full(inc["id"])
     assert (full["caller_name"], full["caller_address"], full["phone"], full["remarks"]) == \
-        ("JANE DOE", "135 S Regent St", "914-555-0100", "smoke from the loading dock")
+        ("JANE DOE", "135 S Regent St", "+19145550100", "smoke from the loading dock")
     texts = [e["text"] for e in cad.store.q("SELECT text FROM events WHERE incident_id = ?", (inc["id"],))]
-    assert "Caller info: JANE DOE · 135 S Regent St · 914-555-0100" in texts
+    assert "Caller info: JANE DOE · 135 S Regent St · +19145550100" in texts
     cad.update(inc["id"], {"phone": "914-555-0199", "operator": "JD"})
     texts = [e["text"] for e in cad.store.q("SELECT text FROM events WHERE incident_id = ?", (inc["id"],))]
-    assert any("phone: 914-555-0199" in t for t in texts)
+    assert any("phone: +19145550199" in t for t in texts)
     js = (STATIC / "cad.js").read_text()
     assert 'setText($("#d-caller"), caller ? `Caller: ${caller}` : "")' in js            # shown in the incident
 
@@ -298,7 +298,7 @@ def test_the_seven_fields_come_first_in_the_tab_order_with_nothing_between():
     assert not any(x["tabindex"] and x["tabindex"] not in ("-1", "0") for x in every)   # no positive tabindex
     first, last = [x["id"] for x in every].index("f-address"), [x["id"] for x in every].index("f-remarks")
     between = [x["id"] for x in every[first:last + 1] if x["id"] not in ORDER]
-    assert between == ["f-cross", "f-caddr-same"]                  # the cross streets and the shortcut: tabindex -1
+    assert between == ["f-unit", "f-cross", "f-caddr-same"]         # the apt / suite, the cross streets and the shortcut: tabindex -1
     assert all(x["tabindex"] == "-1" for x in every if x["id"] in between)
     cancel = next(x for x in every if x["id"] == "new-cancel")
     assert cancel["tabindex"] == "-1"                              # before Location, out of the way

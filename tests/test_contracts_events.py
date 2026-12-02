@@ -123,6 +123,12 @@ def ran_close(tmp_path_factory, monkeypatch):
     return _RUN["close"]
 
 
+def bare(answer: dict) -> dict:
+    """An events answer without `live_want` (#986: in every answer of a hub that relays live audio; its own tests are
+    tests/test_live_audio.py)."""
+    return {k: v for k, v in answer.items() if k != "live_want"}
+
+
 def picked(ran, name: str) -> dict:
     """The post of the run that carried the event a recorded vector stands for, cut to that event."""
     kind, pick = RECORDED[name] if name in RECORDED else RECORDED_AT_CLOSE[name]
@@ -360,7 +366,7 @@ def test_what_is_and_is_not_checked_about_a_clip(tmp_path):
         assert post(3, "clip-3", "")["applied"] == 1 and not hub.has_clip("clip-3")  # "": no clip
         listed = {} if E1_A_FAILED_EVENT_IS_ACKED_AND_GONE else {"rejected": [                # (#762 lists it)
             {"i": 0, "seq": 4, "type": "traffic", "reason": "apply_failed", "error": "Error: Incorrect padding"}]}
-        assert post(4, "clip-4", "abc") == {"ok": True, "acked": 4, "applied": 0, **listed}   # not base64: it fails
+        assert bare(post(4, "clip-4", "abc")) == {"ok": True, "acked": 4, "applied": 0, **listed}   # not base64: it fails
         assert hub.hub.errors == 1 and hub.hub.last_error.startswith("traffic #4: Error")
         assert c.errors(lane.EVENTS, dict(base, events=[dict(base["events"][0], audio="abc")])) != []
     finally:
@@ -542,7 +548,7 @@ def test_the_hub_acks_a_type_it_does_not_know_and_applies_nothing(tmp_path):
         lv.hub.app.hub.log = said.append
         post = dict(c.vectors(lane.EVENTS, "valid"))["a-type-from-the-future.json"]
         assert c.errors(lane.EVENTS, post) == [] and post["events"][0]["type"] not in KINDS
-        assert lv.post(post)[1] == {"ok": True, "acked": 1, "applied": 1}
+        assert bare(lv.post(post)[1]) == {"ok": True, "acked": 1, "applied": 1}
         assert lv.hub.app.hub.errors == 0 and any("ignoring event type" in m for m in said)
     finally:
         lv.close()
@@ -599,7 +605,7 @@ def test_known_deviation_the_hub_keeps_a_key_it_does_not_know_on_a_transmission(
                   "_private": 1, "a" * 32: 1, "with-a-dash": 1})
         heard = dict(c.vectors(lane.EVENTS, "valid"))["heard.json"]["events"][0]
         post["events"].append(dict(heard, seq=2, data=dict(heard["data"], from_the_future=1)))
-        assert lv.post(post)[1] == {"ok": True, "acked": 2, "applied": 2}
+        assert bare(lv.post(post)[1]) == {"ok": True, "acked": 2, "applied": 2}
         t = next(x for x in hub.store.loose if x.id == d["id"])
         rows = lambda: [x for x in lv.call("GET", "/api/state", token=None)[1]["loose_traffic"] if x["id"] == d["id"]]   # noqa: E731
         assert wait(lambda: bool(rows()), 15)                           # (the consoles' state is pushed once a second)
@@ -782,7 +788,7 @@ def test_the_hub_reads_neither_at_nor_audio_dropped_and_writes_raw_over_text(tmp
         ev = base["events"][0]
         a = dict(ev, data=dict(ev["data"], id="one", text="words the hub never shows"))
         b = dict(ev, seq=2, at="yesterday", audio_dropped="perhaps", data=dict(ev["data"], id="two"))
-        assert lv.post(dict(base, events=[a, b]))[1] == {"ok": True, "acked": 2, "applied": 2}
+        assert bare(lv.post(dict(base, events=[a, b]))[1]) == {"ok": True, "acked": 2, "applied": 2}
         rows = {t.id: t for t in lv.hub.app.store.loose}
         assert rows["one"].text == rows["two"].text == ev["data"]["raw"]
         src = inspect.getsource(hub_mod.Hub._events)

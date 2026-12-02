@@ -1,6 +1,6 @@
 """Where the hub's CPU goes (#425): per-thread CPU accounting that is always on, and a sampling profiler on demand.
 
-The hub is one process with ~50 named background threads on half a vCPU; requests are fast, so its CPU is the threads',
+The hub is one process with ~50 named background threads on 1 vCPU (0.5 before 2026-12); requests are fast, so its CPU is the threads',
 and nothing said which. Three parts, all standard library:
 
 - **Accounting** (Perf.tick, every TICK_S): each thread's CPU time, read from the kernel (Linux:
@@ -22,7 +22,7 @@ and nothing said which. Three parts, all standard library:
 - **Trend** (Perf.hour_line): one log line an hour with the top threads' shares, memory and thread count, so what grows
   with uptime shows in the log without anyone asking.
 - **Audio lag** (ClipLag, #986): per source kind, how long after its air start a clip reached the hub, was playable and
-  was first fetched by a browser; p50 / p90 over the last hour, a "lag 1h:" line next to the trend line.
+  was first fetched by a browser (plus the clip's own length); p50 / p90 over the last hour, a "lag 1h:" line next to the trend line.
 
 Nothing here reads a request, a body, a query string or a local variable: thread groups, function names, file:line and
 path families only. GET /api/cad/perf and POST /api/cad/perf/profile are admins' (sizeup/cad/api.py ADMIN_READS, WRITES).
@@ -513,8 +513,9 @@ def summarize(agg: dict, lines: dict, meta: dict) -> dict:
 # How long after its air start (the clip's own "start", the station's clock; else the epoch ms its id ends with) a clip
 # got to each point on the hub, per source *kind* (never a channel, a talkgroup or an id):
 #
-#   upload  its event applied  -  the clip's end      (close on the station -> row on the hub: the upload itself)
-#   recv    its event applied  -  its air start       (the clip / event reached the hub)
+#   dur      its end - its air start                   (the clip's length; why air_hub exceeds end_hub by about this)
+#   air_hub  its event applied  -  its air start       (the clip / event reached the hub)
+#   end_hub  its event applied  -  the clip's end      (close on the station -> row on the hub: the upload itself)
 #   audio   its audio stored   -  its air start       (playable: GET /api/audio/<id>.wav answers)
 #   play    first fetch        -  its air start       (the first browser GET of its audio, once per clip, and only within
 #                                                      LAG_LIVE_S of it being playable: the live player, not a replay)
@@ -524,7 +525,7 @@ def summarize(agg: dict, lines: dict, meta: dict) -> dict:
 # in the percentiles. The first fetch includes any wait in the player's queue behind other clips: an upper bound.
 
 LAG_KINDS = ("county", "mrrs", "p25-other", "paging", "airband", "fm")
-LAG_STAGES = ("upload", "recv", "audio", "play")
+LAG_STAGES = ("dur", "air_hub", "end_hub", "audio", "play")
 LAG_KEEP = 512               # samples kept per (kind, stage): the newest
 LAG_CLIPS = 4000             # clips remembered (once per clip; the first fetch)
 LAG_LIVE_S = 120.0           # a first fetch this long after the clip was playable: a replay, not counted
@@ -578,7 +579,7 @@ class ClipLag:
 
     def event(self, cid: str, kind: str, start: float | None, end=None, audio: bool = False,
               now: float | None = None) -> None:
-        """A clip's event applied on the hub (traffic / page / alarm): recv and upload the first time, audio the first
+        """A clip's event applied on the hub (traffic / page / alarm): air_hub, end_hub and dur the first time, audio the first
         time it came with its audio."""
         if start is None or kind not in LAG_KINDS or not math.isfinite(start):
             return
@@ -590,10 +591,11 @@ class ClipLag:
                 c = self._clips[cid] = [start, kind, None, False]
                 while len(self._clips) > LAG_CLIPS:
                     self._clips.popitem(last=False)
-                self._add(kind, "recv", now, now - start)
+                self._add(kind, "air_hub", now, now - start)
                 if isinstance(end, (int, float)) and not isinstance(end, bool) \
                         and math.isfinite(end) and end >= start:
-                    self._add(kind, "upload", now, now - end)
+                    self._add(kind, "end_hub", now, now - end)
+                    self._add(kind, "dur", now, end - start)
             if audio and c[2] is None:
                 c[2] = now
                 self._add(c[1], "audio", now, now - c[0])
@@ -630,7 +632,7 @@ class ClipLag:
         return out
 
     def line(self, window: float = LAG_WINDOW_S, now: float | None = None) -> str | None:
-        """The log line: "lag 1h: county[n=40 upload=0.6/1.2 recv=8.2/13.6 audio=8.2/13.6 play=13.3/30.6 played=12]
+        """The log line: "lag 1h: county[n=40 dur=4.1/9.0 air_hub=8.2/13.6 end_hub=0.6/1.2 audio=8.2/13.6 play=13.3/30.6 played=12]
         paging[...]"; seconds p50/p90, n/a for a stage with none. None with no clip at all."""
         st = self.stats(window, now)
         if not st:
@@ -642,7 +644,7 @@ class ClipLag:
                 x = row.get(stage)
                 return f"{x['p50']:.1f}/{x['p90']:.1f}" if x and x["p50"] is not None else "n/a"
             late = sum(x["late"] for x in row.values())
-            parts.append(f"{kind}[n={(row.get('recv') or {}).get('n', 0)} " + " ".join(f"{s}={pq(s)}" for s in LAG_STAGES)
+            parts.append(f"{kind}[n={(row.get('air_hub') or {}).get('n', 0)} " + " ".join(f"{s}={pq(s)}" for s in LAG_STAGES)
                          + f" played={(row.get('play') or {}).get('n', 0)}" + (f" late={late}" if late else "") + "]")
         return f"lag {span}: " + " ".join(parts)
 
@@ -682,6 +684,7 @@ class Perf:
         self._next_ok = 0.0
         self.last_profile: dict | None = None
         self.lag = ClipLag(clock)                  # (#986) the clips' lag from their air start, by source kind
+        self.live_src = None                       # (#1027) the live-audio relay (cloud/liveaudio.py Relay): live_line(), live_snapshot()
 
     # -- registered sizes: how many things a cache holds (cheap, a len()) ---------------------------------------------
 
@@ -834,7 +837,17 @@ class Perf:
             lag = self.lag.line(min(LAG_WINDOW_S, max(60.0, hour["s"])))
             if lag:
                 self.log(lag)
+            live = self._live_line(max(60.0, hour["s"]))
+            if live:
+                self.log(live)
         return rec
+
+    def _live_line(self, window_s: float) -> str | None:
+        """(#1027) the live-audio relay's "live 1h:" line, when it did or was asked anything."""
+        try:
+            return self.live_src.live_line(window_s) if self.live_src is not None else None
+        except Exception:  # noqa: BLE001 - never in the way
+            return None
 
     def _window(self, n: int | None) -> tuple[float, dict[str, float], float, float]:
         """(seconds, {group: CPU s}, process CPU s, collector s) over the last n ticks (None: since the start)."""
@@ -864,7 +877,7 @@ class Perf:
 
     def hour_line(self, h: dict) -> str:
         """The trend line: one line, thread groups and numbers only. Shares are of the task's CPU when that is known
-        (the Fargate task's 0.5 vCPU), else of one core."""
+        (the Fargate task's vCPUs, from ECS or the cgroup), else of one core."""
         v = self._vcpu()
         k = 1.0 / v if v else 1.0
         span = f"{h['s'] / 3600:.0f}h" if h["s"] >= 3000 else f"{h['s'] / 60:.0f}m"
@@ -915,7 +928,13 @@ class Perf:
                             "fds": open_fds(self.proc), "blocks": sys.getallocatedblocks(),
                             "gc": {"collections": list(self.gc_n), "s": round(self.gc_s, 3), "max_ms": round(self.gc_max * 1000, 1)}},
                 "gauges": (last or {}).get("gauges") or self._gauges(), "routes": routes, "hours": list(self.hours),
-                "lag": self.lag.stats(), "profile": prof}
+                "lag": self.lag.stats(), "live": self._live_snapshot(), "profile": prof}
+
+    def _live_snapshot(self) -> dict | None:
+        try:
+            return self.live_src.live_snapshot() if self.live_src is not None else None
+        except Exception:  # noqa: BLE001 - never in the way
+            return None
 
     # -- the profiler --------------------------------------------------------------------------------------------------
 

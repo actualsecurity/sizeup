@@ -333,6 +333,10 @@ def test_a_probes_captures_are_capped_while_it_runs_and_wiped_after(lab, monkeyp
     monkeypatch.setattr(reception, "PROBE_MAX_BYTES", 10_000)
     assert app.reception_post({"action": "start", "system": COUNTY, "job": "County probe", "sdr": "spare",
                                "minutes": 0}) is None
+    # the reception thread ticks every second on this fake clock, which is far past the files' real mtimes: a clean
+    # between a write and its utime below would take the file first. Count the probes as just cleaned, so the next
+    # clean is the one this test's clock step below asks for.
+    app.reception._probes_cleaned = clock.t
     cap = Path(pr.system.capture_dir)
     tmp = cap.with_name(cap.name + "-tmp")
     day = cap / "2027" / "1" / "15"

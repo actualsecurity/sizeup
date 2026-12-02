@@ -42,6 +42,10 @@ the file's). With an area, the address lookup searches those towns (and the town
 them, or whose words name only towns outside them, is out of area: kept at log, never raised (engine.py). No area
 (the police pack, whose sources are local): every place counts, as before.
 
+"map_only_towns": [town, ...] and "map_only_near_m" (default 400) (Settings: intel_packs.<pack>.map_only_towns /
+map_only_near_m over the file's; an empty list there is off): a non-safety event whose only town is one of these stays
+on the map (suppressed "town", no push) unless its point is within map_only_near_m of our district (engine.py _town_hold).
+
 "agency_towns": {agency: town} (Settings: intel_packs.<pack>.agency_towns over the file's; the public files have none):
 the town of a talker's department, its agency as Settings > Radios labels its radios (sizeup/intel/talkers.py). On a
 source shared by several towns, the address lookup prefers the dispatching department's town (engine.py _town_prior).
@@ -338,6 +342,8 @@ class Pack:
     src: dict = field(default_factory=dict)
     norm: Normalizer | None = None
     area: tuple = ()                  # the towns its events belong to (empty: anywhere)
+    map_only: tuple = ()              # towns (lower case) whose non-safety events stay on the map (engine._town_hold)
+    map_only_near_m: float = 400.0    # ... unless the point is this near our district
     calm: dict = field(default_factory=dict)    # category -> its "deescalate" phrases, compiled
     rise: dict = field(default_factory=dict)    # category -> ("escalate", "escalate_not", "escalate_always"), compiled
     resolved: list = field(default_factory=list)   # phrases that end a "possibly cancelled" call with "cancel_ttl_min"
@@ -609,6 +615,10 @@ def compile_pack(d: dict, packs_ov: dict | None = None, rules_ov: dict | None = 
                 towns=dict(d.get("towns") or {}), categories=cats, rules=rules,
                 suppress=_phrases(d.get("suppress") or [], f"{name}.suppress"), src=dict(d), norm=norm,
                 area=area(po.get("area") or d.get("area"), f"{name}.area"),
+                map_only=tuple(t.lower() for t in area(po["map_only_towns"] if "map_only_towns" in po
+                                                       else d.get("map_only_towns"), f"{name}.map_only_towns")),
+                map_only_near_m=_num(po.get("map_only_near_m", d.get("map_only_near_m", 400.0)), 0, 20000,
+                                     f"{name}.map_only_near_m"),
                 agency_towns={**agency_towns(d.get("agency_towns"), f"{name}.agency_towns"),
                               **agency_towns(po.get("agency_towns"), f"{name}.agency_towns")},
                 console_cue=console_cue(po.get("console_cue", d.get("console_cue")), f"{name}.console_cue"),

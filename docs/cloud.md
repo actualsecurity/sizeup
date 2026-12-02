@@ -35,7 +35,7 @@ No `[cloud]` section = today's all-in-one, unchanged.
 | | |
 |---|---|
 | Roles | `[cloud] role`: `station`, `hub`, or no `[cloud]` section (all-in-one) |
-| Hub | one Fargate task (0.5 vCPU, 2 GB, arm64), desired count 1; containers `hub` (the supervisor, Litestream, the app) and `cloudflared`. Reached only through Cloudflare Tunnel, behind Cloudflare Access |
+| Hub | one Fargate task (1 vCPU, 3 GB, arm64), desired count 1; containers `hub` (the supervisor, Litestream, the app) and `cloudflared`. Reached only through Cloudflare Tunnel, behind Cloudflare Access |
 | Station → hub | outbound HTTPS with a bearer token (and an Access service token): events through a durable outbox, state every 5 s, jobs by a 25 s long poll, aircraft / vessels live, logs in batches |
 | Data | `cad.sqlite`, `hub.sqlite`, `audio.sqlite` under `/data`, replicated by Litestream 0.5.18 to S3. Clip and dispatch audio bytes in the audio bucket, incident attachments in their own locked bucket, the camera DVR on EFS, the map caches gzipped in the backups bucket |
 | One writer | the S3 lock `leader.json`: lease 30 s, renewed every 10 s; the holder stops writing 20 s after its last renew, anyone else may take it at 35 s. The app's fence refuses writes without it |
@@ -1345,6 +1345,36 @@ Radio view). The page never reloads between views, so a clip is never restarted.
   `GET /api/cad/comms?view=all&type=radio&changed=<cursor>` (what changed since; the hub's #419 gate decides what this
   person may hear), only while it is on. A clip played by hand holds it until that clip ends or is paused.
 
+### Live audio from the key-up (#986): the station's side
+
+FM traffic (FG1, FG2), South 2 paging and airband can be heard from the key-up, not only once the clip is whole (a page
+is ~36 s to first audio as a clip, ~2 s live). The admin's rule: **only for someone listening**. The hub works out the
+channels its listeners want (the global player on, a Listening level of Priority or Normal) and says so in every
+answer to the station (`live_want`: `{rev, lease_s, channels: ["fm:FG1", "fm:South 2", ...]}`). The station streams
+those, and only those, while the lease holds. With nothing wanted, an expired lease or no hub, it encodes nothing and
+sends nothing. A channel with Record off is never streamed. **Live chunks are never the clip.** The clip, the row, STT,
+intel and the archive come from the complete recording posted at the close, exactly as before.
+
+- **Capture** (`sizeup/radio/liveaudio.py`): on the live tap, after the squelch. A stream starts once the squelch has
+  keyed, so a noise opening makes no stream, and its chunk 0 begins at the 0.2 s pre-roll. It runs in 250 ms chunks of
+  8 kHz G.711 mu-law (the clip's band filter and de-emphasis, a slow AGC). The sid is `<label>-<start ms>`, the row's
+  id. At the end it sends `clip` (the clips it became, with offsets), `dropped` (no row) or `lost` (stopped, the
+  want lapsed, or cut for the cap). Key-up cuts and a paging continuation stay in one stream. It costs about 1.2 ms of
+  one core per second of streamed audio on a current laptop, and about 0.01 ms with nothing wanted.
+- **Lane** (`sizeup/cloud/livelane.py`, thread `hub-live`): `POST /api/station/live` every 250 ms with every stream,
+  one POST in flight, a 2 s timeout. It is best effort: a chunk is never resent and never sent after 2 s, and an end is
+  resent for up to 10 s. The cap is 4 streams (4 x 64 kbit/s), paging > fire traffic > airband. A POST over 1 s
+  pauses new streams. It holds while an event has waited 1 s in the outbox. The STT lane waits for live, except a
+  pre-alert or fireground input, which waits only for the POST in flight, and it still gets a POST every second.
+  Counts are in the status (`live_audio`), and so is the STT lane's lag (`stt_input.lag_s`).
+- **Stop**: the answer to a live POST may carry `stop: [sid, ...]` (at most 64): streams the hub will not take. The station
+  cuts each at once (nothing more encoded, queued chunks dropped) and sends nothing more for it, not even an end. A
+  hub without `stop` changes nothing.
+- **Poll**: while the hub has `live_audio` the state post goes at least every 3 s (about 0.2 KB), so the first listener
+  waits at most that long.
+- Contracts: `station-live`, `station-live-answer` (contracts/); the route is listed as `designed` until the hub
+  serves it.
+
 ## Config
 
 Station (optional: the station page's Settings does the same; see `deploy/station/README.md`):
@@ -1730,7 +1760,7 @@ Settings > Radios > Channels picks each channel's engine (a group heading's "Eng
   while it holds nothing and no other job waits. A pre-alert clip never queues behind them: with the GPU busy it goes
   to AWS at once, and its route says "busy (background)".
 - **Latency guard (#878):** Health lists each engine's live latency (transmission end to text) and failures. A GPU
-  worker trips when its priority clips' p50 is over 5 s, or a third of its priority jobs fail (at least 4 clips in
+  worker trips when its priority clips' median queued-to-text time (its own: not the clip close or transit to the hub) is over 4 s, or a third of its priority jobs fail (at least 4 clips in
   10 min; RERUN, LOW and background failures never count). Every Auto and pinned channel (a channel pinned to it too)
   then goes to AWS and says so on the route, and the dropdown shows "guard". After the hold (5 min, doubling for each
   trip within an hour, up to 1 h) it gets one probe a minute: a shadow copy of a priority clip, pinned to it, its text
@@ -2415,7 +2445,7 @@ through the proxy (a client polling each chunklist every 6 s and fetching each n
 hls.js): 13 segments, 1.15 MB served, 18.7 KB/s; the hub process used 2.7 s of CPU over the 95 s run
 including its feed refreshes and health sweep, about 3% of one core; memory steady around 300 MB
 RSS. Each stream is at most ~26 KB/s (205 kbit/s) each way, so the 4-stream cap is ~105 KB/s out
-and in, well within a 0.25 vCPU Fargate task (the hub's size then; it is 0.5 vCPU now); the pass-through does no
+and in, well within a 0.25 vCPU Fargate task (the hub's size then; it is 1 vCPU now); the pass-through does no
 decoding. One stream origin
 answered 502 at open during the run: that is the fallback path (snapshots) working.
 
@@ -2568,7 +2598,7 @@ origins (21 KB/s per stream, the first minute's prefetch included), 56 KB/s out 
 camera in our bbox** (15 listed, 11 answering; 4 dead at the source got 503 and held no slot): 3.2 % of a core, 608
 KB/s in during the first minute (the pump's start-up prefetch; ~26 KB/s per stream steady), 308 KB/s out. The earlier
 #101 figure, a whole hub process with its feeds, sweep and HTTP serving, was ~1.4 % of a core per stream; on the hub's
-0.25 vCPU Fargate task of that time (0.5 vCPU now) that makes 16 streams ~90 % of the task, which is too much, so the
+0.25 vCPU Fargate task of that time (1 vCPU now) that makes 16 streams ~90 % of the task, which is too much, so the
 cap is **8** (~45 % of the task at worst; the area's 3 streams are ~17 %, about 80 KB/s in and 80 KB/s out per page
 watching). Several pages watching the same cameras (the console and the wall board) share the streams: one origin
 session each, the output scales with the pages (~26 KB/s per stream per page).
@@ -4073,6 +4103,7 @@ event gets back the mode its rules give.
 | Why | When |
 |---|---|
 | `out_of_area` | a pack with an `area` (the three above: Port Chester, Rye Brook, Rye, Harrison with Purchase and West Harrison, Greenwich with Byram; Settings `intel_packs.<pack>.area`, an empty list = the file's): the event is placed in another town, or, with no place, its words say it is in towns and none of the area's: a town after "in", "at", "on" or "the area of", never after "to", "from", "transporting" or "units from" (the hospital, the units coming), and a town before a street word is a street. No place and no such town: not held. A safety category with no place is never held for a town said. The gazetteer holds our area only, so a county-wide source's street read UNCONFIRMED into one of our towns is no place at all (a replay found most such readings were a same-named street elsewhere); a confirmed one places it |
+| `town` | a pack with `map_only_towns` (the `police` pack: `["Rye"]`; Settings `intel_packs.<pack>.map_only_towns`, an empty list = off; `map_only_near_m`, default 400): a non-safety event whose only town is one of them (its place's town, else the one town its words say) stays at map: no push, still on the console, the map and the Intel page. Never a safety category, never an event with no known town or one already pushed, and never one whose point is within `map_only_near_m` of our district (or when our district isn't known). Replaces a policy hold (`off`, `quiet`, ...) so it can't push later. A later move near the district or a safety rise lets it go through the usual path |
 | `near_incident` | its place is one of our own incidents' (the same gazetteer label, or within 150 m plus half the reading's radius): an emergency incident (never a notification or closure), accepted (never a queued page), opened up to 6 hours before the event or 30 minutes after it, and not closed before it. Linked (`near_incident`), never a new lead. A safety category is linked and NOT held: `county_police` weapons and barricade, `ems` weapons (scene not safe), `fire` mayday, evacuate and collapse. Whether a mayday, evacuation or collapse at our own fireground should be held instead is the user's call; they are not held for now |
 | `fd_on_scene` | a `"fire_related"` category (admin, 2026-11-17: a pre-alert is a jump on a call; PD's dispatch of a fire the FD is already working is not one), with one of our fire incidents at its place: the CAD's own or an incident source's (the county feed's too, queued ones included; never a dismissed one or a notification), of a type the pack's `fd_present.types` allows for the category (STRU, ALARM, BRUSH, MVF, HAZARD, INVEST, MA, or none yet; gas: HAZARD, INVEST; alarms: ALARM, STRU, INVEST; never an aided, MVA, service call, rescue, drill or airport event), open and made up to 12 hours before the event (a long fire) or closed within `fd_window_min` (60), at the same address or the same block of the same street (and within the radius when both have a point), or, for a confirmed address or intersection, within `fd_radius_m` (150 m) plus half the reading's radius; never two known towns. With no place, an open one whose street (name and suffix) the words say, in its town (named, or the source's own; never with another town named). A unit on scene (ours on scene and not cleared, or the feed's on location and not in service): held, unless the words are a safety change (the pack's `fd_present.safety`: a weapon on scene, violence, an explosion or collapse, an officer or firefighter down): then an FYI at `safety_priority` (4). Linked either way (`near_incident`, `fd`) |
 | `fd_dispatched` | as above, units assigned or en route and not cleared, or no unit known yet on an open incident made at most 30 minutes before (a page's own card: the FD already toned out): held, unless the words add something (`fd_present.add_info`: people inside or trapped, injuries, spread or exposure, hazmat): then an FYI at `fyi_priority` (2); a safety change: at `safety_priority`. An FYI's title starts "FYI", its body ends "FD on scene · #26-000123"; the console row and the More info page say the same. A pushed FYI keeps its FYI priority on later updates |
@@ -4330,17 +4361,19 @@ became a "voice" page: a Radio row, an AWS transcription.
   after each (429), at most 4000 stacks of 48 frames. Over 60 s the answer is 202 at once and
   `GET /api/cad/perf/profile` has the result (`?format=folded`: the stacks as text). **It is not free**: every sample
   reads every thread's clock twice, about 3.7% of one core at 50 Hz on a laptop, so expect around a tenth of the task's
-  0.5 vCPU while it runs at the default 25 Hz (twice that at 50). Its real cost is in each answer (`overhead`) and in
+  1 vCPU while it runs at the default 25 Hz (twice that at 50). Its real cost is in each answer (`overhead`) and in
   the log (`perf profile: ... overhead=1.9% of 1 core`).
 - **A line an hour** in the log (CloudWatch), and one 5 minutes after the start to compare with:
-  `perf 1h: cpu=41.2% of 0.5 vCPU top[broadcast=12.3 http-stream=8.1 ...] gc=0.8% rss_mb=412 threads=53 fds=88 up_h=5.0`
+  `perf 1h: cpu=41.2% of 1 vCPU top[broadcast=12.3 http-stream=8.1 ...] gc=0.8% rss_mb=412 threads=53 fds=88 up_h=5.0`
   The top 8 thread groups, as shares of the task's CPU (ECS says how much that is; else of one core).
 - **Audio lag** (#986), a line after it whenever a clip came in the hour:
-  `lag 1h: county[n=120 upload=0.6/1.2 recv=8.2/13.6 audio=8.2/13.6 play=13.3/30.6 played=40] paging[...] ...`
+  `lag 1h: county[n=120 dur=4.1/9.0 air_hub=8.2/13.6 end_hub=0.6/1.2 audio=8.2/13.6 play=13.3/30.6 played=40] paging[...] ...`
   Seconds, median/p90, by source kind (`county`, `mrrs`, `p25-other`, `paging`, `airband`, `fm`; never a channel,
-  talkgroup or id), from the clip's air start (its event's `start`, else the epoch ms its id ends with): `upload`
-  clip end → event applied, `recv` → event applied, `audio` → its audio stored (playable), `play` → the first
-  `GET /api/audio/<id>.wav` (once per clip, within 2 min of playable; includes the player's queue, so an upper bound).
+  talkgroup or id): `dur` the clip's length (end - air start), `air_hub` air start → event applied on the hub,
+  `end_hub` clip end → event applied (the upload itself), so `air_hub` is `end_hub` plus about `dur`, not a transit
+  gap; `audio` air start → its audio stored (playable), `play` air start → the first `GET /api/audio/<id>.wav` (once
+  per clip, within 2 min of playable; includes the player's queue, so an upper bound). The air start is the event's
+  `start`, else the epoch ms its id ends with. The card's columns: Length, Air→hub, End→hub, Air→playable, Air→first play.
   Over 10 min (an outbox backlog) is `late`, never in the percentiles. The newest 512 per kind and stage, 4000 clips
   remembered. Also `lag` in `GET /api/cad/perf` and the "Audio lag 1 h" table under Hub CPU.
 
@@ -4742,6 +4775,29 @@ supervisor ([Deploys](#deploys-the-hotcold-handoff)) the app runs only after a t
   once warm, an active task once its app serves the CAD, whatever is still loading.
 * `tools/startup_bench.py --caches DIR` times a local start of the app with recorded caches (no network, no AWS).
 
+## Live audio from the key-up (#986)
+
+Best effort, beside the clip, never instead of it (`sizeup/cloud/liveaudio.py`; the station's lane is the radio side).
+
+- **Demand first.** The console's Listen player, while on and armed with WebAudio (not paused, nor held for a clip
+  played by hand or a sign-in: then `[]` at once, and clips until the next transmission after it plays again), posts `POST /api/live/want {id,
+  sources}` every 2 s (at once on a change, `[]` when Listen goes off or the tab closes): the sources its person's
+  Listening holds at Priority or Normal. A listener counts for 6 s after its last heartbeat. The union, as the
+  station's channel keys (`fm:<label>`, `airband:<label>`, `p25:<system>:<tg>`; Record off never in it), goes to the
+  station as `live_want {rev, lease_s: 8, channels}` in every answer to its state, events and live posts. `rev` is a
+  millisecond epoch that only goes up, so a new leader after a handover never answers a lower one.
+- **The lane.** `POST /api/station/live`: ~250 ms chunks of 8 kHz mu-law per stream. The hub keeps them in memory only
+  (per stream 120 s or 1 MB, 4 MB in all, at most 8 active streams, ended ones in their hold not counted; an ended stream's ring 10 s, then freed); a channel nobody wants (3 s grace), Record off, another
+  codec or a bad chunk is dropped and counted. A stream refused at its start stays refused (60 s, never created from a later chunk), and the answer's `stop: [sid]` names every sid the hub refused or no longer takes. Nothing of it is written to a store, a row, speech-to-text, intel,
+  search or an export: the clip that comes at the close stays the record.
+- **The console.** The CAD push carries `live_audio {on, streams}`; `GET /api/live/<sid>` streams a ring as NDJSON
+  (chunked) behind Access and the same context gate as the clip (403), at most 2 per person and 40 in all (429: the
+  clip plays). The player plays it through WebAudio with a 0.4 s jitter buffer (up to 1.5 s after underruns). At the
+  stream's end: `clip` marks its clips heard (a gap: the clip plays from where live stopped), `dropped` stops it with no
+  clip, `lost` (or a handover, which drops every ring) plays the clip when it comes.
+- **Off.** `SIZEUP_LIVE_AUDIO=0` on the hub: no `live_audio` cap, no route, no `live_want`. A station without the cap,
+  or a browser without WebAudio, keeps today's clip playback.
+
 ## Deploys: the hot/cold handoff
 
 GitHub #247. A deploy used to stop the hub, then start the new one (minimum healthy 0 %, maximum 100 %: two hubs
@@ -4946,7 +5002,7 @@ checkpoints from running under Litestream could be dropped after a `litestream s
 **What it costs.** Litestream snapshotted the promoted files at every takeover before too, only after `run`, beside
 the app's start; now that snapshot comes before `init`. Measured with a local file replica (an M-series Mac, NVMe),
 cad 900 MB + audio 275 MB + hub: **~9 s** until Litestream has all three synced locally, ~9.5 s with the upload.
-The snapshot is the whole file (2.2 GB of LTX for two of them: barely compressed). On Fargate (0.5 vCPU, its
+The snapshot is the whole file (2.2 GB of LTX for two of them: barely compressed). On Fargate (1 vCPU now, its
 ephemeral disk, S3 at tens of MB/s) expect **~15–30 s** before `init` (an estimate: not measured there), within the
 old connector's overlap (it stays until the new leader serves, at most until 3 s before ECS's SIGKILL at 120 s;
 the drain takes ~20 s and a takeover ~50 s).
@@ -5060,10 +5116,10 @@ failed its quick_check. Then every new task crash-looped for ~35 min (Cloudflare
 
 | what | when | how |
 |---|---|---|
-| **Leader check** (the main one: desired count 1, so normally no standby runs) | 2 min after the leader serves, then every `SIZEUP_REPLICA_LEADER_CHECK_MIN` (15); a file not restored yet is looked at again each minute | The leader runs its own low-rate followers of all three files into `/data/.replica-check`, at nice 19: `litestream restore -f -follow-interval SIZEUP_REPLICA_FOLLOW_S` (60 s). They start 2 min after it serves, out of its busiest minute, and one at a time (cad, then hub, then audio): each starts once the one before has done its first restore. Only the first restore is full; after that they apply only new changes. After a retake (the role back to active), they start again from scratch. For each check, a follower is stopped, its file checked and the follower started again (it resumes from its `-txid`), which is the same path a takeover depends on. Each follower is stopped half a follow interval past its own last poll (see [A drifted check copy](#a-drifted-check-copy-2026-11-15)), and a failing check copy is confirmed from a fresh restore before anything is said; in the first round after a deploy a copy stopped mid-apply is only looked at again a minute later. A follower that exits non-zero with Litestream error output (an LTX checksum mismatch, ...) is reported at once as "restore failed (possible corruption)". One killed by a signal (OOM, a SIGTERM from elsewhere) or exiting silently is "not verifiable". A follower with no file means there is no backup: not verifiable. A file not restored after 10 min is also not verifiable. |
+| **Leader check** (the main one: desired count 1, so normally no standby runs) | `SIZEUP_REPLICA_LEADER_FIRST_MIN` (3) after the leader serves, then every `SIZEUP_REPLICA_LEADER_CHECK_MIN` (360: 6 h) plus up to 10 % at random; a file not restored yet is looked at again each minute. **Never while the hub is busy** (2026-12-02: checks every 15 min, ~75 s of full-file reads each, starved the serving app: clients fell to polling, CAD writes "database is locked"): the container's working set (cgroup `memory.current` less `inactive_file` of `memory.max`, as ECS's MemoryUtilization and #1010's memory watchdog count it: page cache from our own restores never counts) over `SIZEUP_REPLICA_MAX_MEM_PCT` (85: the memory-high alarm's level, below the 92 % watchdog; prod runs 67–79 % with the known leak), real memory pressure (cgroup v2 `memory.pressure` "some avg10" over `SIZEUP_REPLICA_MAX_PSI` (10); skipped where the file is missing), or its CPU over the last minute over `SIZEUP_REPLICA_MAX_CPU_PCT` (60) of its vCPUs (0 turns a gate off). A round due then is deferred: said once in the log, "deferred" in the record (Health: skipped), looked at again every 5 min; the threshold is applied again between files (memory only), and the files left wait. The first round after it serves (and its retries) is held back only by a working set over 92 %: the deploy waits for that verdict, and the leader's own first restores load the CPU and page cache. A look that only finds a follower not restored yet reads nothing and is never held back. Every look also checks for a file without a verdict for 24 h, whatever kept it from one. A file with no verdict for 24 h (skipped or deferred since) is pushed "Replica not verifiable". A drain kills a check, restore or follower in flight at once (`ReplicaWatch.halt()`). | The leader runs its own low-rate followers of all three files into `/data/.replica-check`, at nice 19 in the idle IO class: `litestream restore -f -follow-interval SIZEUP_REPLICA_FOLLOW_S` (60 s). They start 3 min after it serves, out of its busiest minute, and one at a time (cad, then hub, then audio): each starts once the one before has done its first restore. Only the first restore is full; after that they apply only new changes. After a retake (the role back to active), they start again from scratch. For each check, a follower is stopped, its file checked and the follower started again (it resumes from its `-txid`), which is the same path a takeover depends on. Each follower is stopped half a follow interval past its own last poll (see [A drifted check copy](#a-drifted-check-copy-2026-11-15)), and a failing check copy is confirmed from a fresh restore before anything is said; in the first round after a deploy a copy stopped mid-apply is only looked at again a minute later. A follower that exits non-zero with Litestream error output (an LTX checksum mismatch, ...) is reported at once as "restore failed (possible corruption)". One killed by a signal (OOM, a SIGTERM from elsewhere) or exiting silently is "not verifiable". A follower with no file means there is no backup: not verifiable. A file not restored after 10 min is also not verifiable. |
 | **Standby check** (while one runs) | 3 min after its followers restored, then every `SIZEUP_REPLICA_CHECK_MIN` (10); never during a takeover or a drain | It copies each followed file in 8 MB pieces. The copy counts only if the `-txid` sidecar, size and mtime don't change while it is made, so the follow the takeover needs never pauses. The copy stops the moment the role changes. A file the standby's follower found no backup of is not verifiable. |
 | **Confirm** (leader and standby) | a check copy that fails its check, or (leader) one written after its `-txid` (its follower stopped part way through applying) | A fresh `litestream restore` from S3 into the work dir, at nice 19, checked the same way. Fresh ok: the copy drifted, the replica is fine: the result is ok, counted in the record (`reseeds`), no push, no "replica check FAILED" line; on the leader the fresh file becomes the follower's copy (it resumes from its txid). Unless its follower logged apply errors, or (standby) the copy is the takeover's own: then "Replica follower failing", with the FAILED line. Re-seeded 2 rounds running or more than 4 times a day: "keeps drifting". Fresh fails the check: "Replica corrupt" (the push says a fresh restore fails it too). The restore itself fails: "restore failed (possible corruption)". |
-| **The check** | | It runs read-only (not immutable) in a child process at nice 19 and is killed when the role changes or the task stops. It runs `quick_check`, and `integrity_check` once every `SIZEUP_REPLICA_FULL_H` (24) hours per file. |
+| **The check** | | It runs read-only (not immutable) on a copy, never the live file, in a child process at nice 19 and in the idle IO class (`ionice -c3`, else `ioprio_set` itself), with a 2 MB page cache, no mmap, and the copy's pages dropped from the OS page cache every 2 s and after (`posix_fadvise DONTNEED`). It is killed when the role changes, a drain starts or the task stops. It runs `quick_check`, and `integrity_check` once every `SIZEUP_REPLICA_FULL_H` (24) hours per file. |
 | **Task failure** | a takeover fails, the app exits, the task is fenced, a release is unclean, the supervisor crashes | The event goes into S3 and is pushed before the task exits, all within 20 s (DNS included). Three or more failures in 10 min send a separate push, "Hub crash-looping". The next task that serves pushes "Hub serving again". |
 | **Deploy check** | after each deploy (`deploy.yml`) | `tools/deploy_check.py replicas` reads **only** `replica-watch.json`; no database ever reaches a GitHub runner. It waits until the leader of this build has recorded that it serves and every file has a check after that. The job fails if one of those checks is failing (corrupt or not verifiable), or if nothing was verified within 10 min. An older leader's results still in the record are waited past, never judged (2026-11-15: the old leader's "corrupt" failed a deploy in 0 s while the new leader's first check passed). |
 
@@ -5085,7 +5141,7 @@ from S3 into `/data/standby`, and the takeover stops them only once they reached
 to apply), refuses one that didn't exit 0 and quick_checks what it promotes.
 
 **A red replica check that may be spurious.** The deploy check allows 10 min from the end of the ECS step. The
-leader's followers start 2 min after it serves and restore one at a time, so if the first restore of `cad.sqlite`
+leader's followers start 3 min after it serves and restore one at a time, so if the first restore of `cad.sqlite`
 takes longer than ~8 min (a big file, slow S3), the check times out with "not verified within 10 min … hasn't verified
 cad yet" although nothing is wrong. That message is not a failure of the replica. Look at Settings > Station > Health
 > Replicas: `ok` for all three with a time after the deploy settles it. Don't re-run the deploy job for this: GitHub
@@ -5128,7 +5184,7 @@ may read the record: `python3 tools/deploy_check.py replicas --build <sha>`. A m
   * `sizeup-hub-task-churn`: more than 3 task starts in 10 min.
 
   The same script lets the deploy role GetObject the record (that one key).
-* **Budget on the leader** (0.5 vCPU, 2 GB, 20 GB ephemeral disk):
+* **Budget on the leader** (1 vCPU, 3 GB, 20 GB ephemeral disk):
   * **Disk:** a second copy of each file in `/data/.replica-check`, as big as the files.
   * **Memory:** three `litestream restore -f` processes, tens of MB each.
   * **CPU:** following costs almost nothing after the first restore. Each `quick_check` reads the whole file at nice
@@ -5187,7 +5243,7 @@ curl). `/healthz` answers 200 with `{ok, version, build, role, station, public_u
 doesn't depend on the station). Build with `--build-arg SIZEUP_BUILD=$(git rev-parse HEAD)`: the full sha (the deploy
 workflow passes it); stations follow it.
 
-One task (0.5 vCPU, 2 GB, arm64, Fargate's default 20 GB ephemeral disk: `deploy/aws/taskdef.json`), desired count 1:
+One task (1 vCPU, 3 GB, arm64, Fargate's default 20 GB ephemeral disk: `deploy/aws/taskdef.json`), desired count 1:
 
 * **hub** container (this image); its task role may call `polly:SynthesizeSpeech` (`11-polly.sh`). Entrypoint `deploy/hub/entrypoint.sh`:
   * `LITESTREAM_BUCKET` set: `python -m sizeup.handoff`, the supervisor ([Deploys](#deploys-the-hotcold-handoff)):
@@ -5232,7 +5288,7 @@ What `deploy/aws/taskdef.json` sets (values and SSM names are in that file), and
 | `SIZEUP_ACCESS_TEAM`, `SIZEUP_ACCESS_AUD` | optional (the config file has both) | Cloudflare Access identity |
 | `SIZEUP_INTEL_TOPIC`, `SIZEUP_MTA_KEY`, `SIZEUP_STATUS_TOKEN` | optional, not set today | a topic for intel alone; an MTA key; another status token |
 | `SIZEUP_HANDOFF_SKIP_REPLICATION_CHECKS` | optional, an operator's override | [the override](#the-operators-override) |
-| `SIZEUP_REPLICA_CHECK_MIN`, `_LEADER_CHECK_MIN`, `_FOLLOW_S`, `_FULL_H`, `_PUSH_MIN` | optional | [Replica checks](#replica-checks): 10, 15, 60, 24, 30 |
+| `SIZEUP_REPLICA_CHECK_MIN`, `_LEADER_CHECK_MIN`, `_LEADER_FIRST_MIN`, `_FOLLOW_S`, `_FULL_H`, `_PUSH_MIN`, `_MAX_MEM_PCT`, `_MAX_PSI`, `_MAX_CPU_PCT` | optional | [Replica checks](#replica-checks): 10, 360, 3, 60, 24, 30, 85, 10, 60 |
 | `SIZEUP_STATION_LOG_GROUP`, `SIZEUP_HUB_LOG_GROUP` | optional | [station logs](#station-logs-cloudwatch): `/sizeup/station`, `/ecs/sizeup-hub` |
 | `SIZEUP_CACHE_S3=off` | optional | the map caches local only |
 | `SIZEUP_LEASE_FILE`, `SIZEUP_APP_GATE`, `SIZEUP_RUN_DIR`, `SIZEUP_CONTROL_PORT`, `LITESTREAM_SOCKET` | the supervisor and the entrypoint | the fence, the warm app's gate, the run dir (`/tmp/sizeup-run`), the control port (8089) |

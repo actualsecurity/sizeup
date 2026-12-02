@@ -38,7 +38,8 @@ pool's own on/off switch holds for all of it.
 
 Every transcript the hub routes records the way it went (Route): "auto·priority: gpu-pc → AWS (gpu-pc: gaming)".
 
-Guard (#878): a GPU worker whose live latency (transmission end -> text, priority clips) or failure rate (its priority
+Guard (#878): a GPU worker whose own time (queued -> text, priority clips: the clip handed
+to the pool until its text, never the station's clip close or the transit to the hub) or failure rate (its priority
 jobs' leases lost, handed back, results refused) crosses GUARD_P50_S / GUARD_FAIL_RATE over GUARD_WINDOW_S is skipped by
 every Auto and pinned channel (they go to AWS and say why) until GUARD_RECOVER_N probes in a row come back quick: after
 GUARD_HOLD_S (doubling on each trip within GUARD_RESET_S), one per GUARD_PROBE_S, each a shadow copy of a priority clip
@@ -85,7 +86,8 @@ BG_GPU_MAX_S = 30.0       # ... and only one this short (the GPU is back for pri
 
 GUARD_WINDOW_S = 600.0    # a GPU worker's live samples looked at over this long
 GUARD_MIN_N = 4           # ... at least this many before it can trip
-GUARD_P50_S = 5.0         # its median transmission end -> text over this (sttruns.TARGET_P50_S): tripped
+GUARD_P50_S = 4.0         # its median queued -> text over this: tripped (a priority clip waits at most one decode, then
+                          # claim + fetch ~0.5 s + decode ~0.4 s; Health's end -> text also holds the transit no engine controls)
 GUARD_FAIL_RATE = 0.34    # ... or this share of its priority jobs failed (at least GUARD_FAIL_MIN of them)
 GUARD_FAIL_MIN = 2
 GUARD_HOLD_S = 300.0      # tripped: no priority clip for this long (doubling each trip within GUARD_RESET_S, up to
@@ -260,33 +262,39 @@ def _pct(xs: list[float], p: float) -> float | None:
 class EngineBook:
     """Live latency and failures per engine ("gpu-pc", "AWS", "station north"), and the guard on the GPU workers.
 
-    add(engine, latency_s, ok, priority): a live transcript (latency: transmission end -> text on the hub) or a failure
-    (ok False: no latency). Only priority samples count for the guard; every one counts for Health."""
+    add(engine, latency_s, ok, priority, engine_s): a live transcript (latency: transmission end -> text on the hub,
+    what Health shows; engine_s: queued -> text, the engine's own time, what the guard judges) or a failure (ok False:
+    no latency). Only priority samples count for the guard, and a transcript without engine_s counts for Health only;
+    every sample counts for Health."""
 
     def __init__(self, clock: Callable[[], float] = time.time, log: Callable[[str], None] = print,
                  on_change: Callable[[dict], None] | None = None):
         """on_change(state): the guard tripped, held again or cleared (the hub keeps it across a restart)."""
         self.clock, self.log, self.on_change = clock, log, on_change
-        self._rows: dict[str, deque] = {}          # engine -> (at, latency_s | None, ok, priority)
+        self._rows: dict[str, deque] = {}          # engine -> (at, latency_s | None, ok, priority, engine_s | None)
         self._trip: dict[str, dict] = {}           # GPU worker -> {at, why, probe_at, good, hold}
         self._trips: dict[str, list] = {}          # GPU worker -> [trips in a row, the last one's time] (the backoff)
         self._cleared: dict[str, float] = {}       # GPU worker -> when it recovered (older samples no longer count)
         self._lock = threading.Lock()
 
     def add(self, engine: str, latency_s: float | None, ok: bool = True, priority: bool = True,
-            gpu: bool = False, at: float | None = None, probe: bool = False) -> None:
+            gpu: bool = False, at: float | None = None, probe: bool = False,
+            engine_s: float | None = None) -> None:
         if not engine:
             return
         if latency_s is not None and (not isinstance(latency_s, (int, float)) or latency_s < -30 or latency_s > 86400):
             return
         at = self.clock() if at is None else at
         lat = max(0.0, float(latency_s)) if latency_s is not None else None
+        if engine_s is not None and (not isinstance(engine_s, (int, float)) or engine_s < -30 or engine_s > 86400):
+            engine_s = None
+        eng = max(0.0, float(engine_s)) if engine_s is not None else None
         with self._lock:
             q = self._rows.setdefault(engine, deque())
-            q.append((at, lat, bool(ok), bool(priority)))
+            q.append((at, lat, bool(ok), bool(priority), eng))
             while q and at - q[0][0] > LATENCY_WINDOW_S:
                 q.popleft()
-            changed = self._judge(engine, at, lat, bool(ok), probe) if gpu and (priority or probe) else False
+            changed = self._judge(engine, at, lat, bool(ok), probe, eng) if gpu and (priority or probe) else False
         if changed:
             self._changed()
 
@@ -316,8 +324,10 @@ class EngineBook:
                 if isinstance(v, list) and len(v) == 2 and all(isinstance(x, (int, float)) for x in v):
                     self._trips[str(w)] = [int(v[0]), float(v[1])]
 
-    def _judge(self, wid: str, now: float, lat: float | None, ok: bool, probe: bool = False) -> bool:
-        """(lock held) A priority sample on a GPU worker: trip the guard; a probe's (lat: its decode, claim -> text)
+    def _judge(self, wid: str, now: float, lat: float | None, ok: bool, probe: bool = False,
+               engine_s: float | None = None) -> bool:
+        """(lock held) A priority sample on a GPU worker: trip the guard on its own time
+        (engine_s, queued -> text; a transcript without one is not judged, a failure always is); a probe's (lat: its decode, claim -> text)
         counts towards its recovery. True when the guard's state changed."""
         t = self._trip.get(wid)
         if t is not None:
@@ -336,11 +346,11 @@ class EngineBook:
             return True
         if probe:
             return False
-        live = [x for x in self._rows.get(wid, ()) if x[3] and now - x[0] <= GUARD_WINDOW_S
+        live = [x for x in self._rows.get(wid, ()) if x[3] and (x[4] is not None or not x[2]) and now - x[0] <= GUARD_WINDOW_S
                 and now - x[0] >= 0 and x[0] >= self._cleared.get(wid, 0.0)]
         if len(live) < GUARD_MIN_N:
             return
-        lats = [x[1] for x in live if x[1] is not None]
+        lats = [x[4] for x in live if x[4] is not None]
         fails = sum(1 for x in live if not x[2])
         p50 = _pct(lats, 50)
         why = ""

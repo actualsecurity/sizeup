@@ -1069,15 +1069,20 @@ def test_a_tests_calls_are_counted_never_transcribed_or_logged_and_the_sample_is
     rt = running(app, clock)
     d = Path(rt.system.capture_dir) / "mrrs" / "2026" / "11" / "10"
     d.mkdir(parents=True)
+    # the call is made beside the capture directory and moved in once the test runs: the app's own "p25-ingest" thread
+    # polls every 0.25 s (#986), and a call it found before the start would be no test's (traffic, as it should be)
+    staged = Path(rt.system.capture_dir).with_name("staged-call")
+    staged.mkdir()
     name = "9211-1790954731.970_770181250.1-call_5"
-    tr_call(d, name, [(4100002, 1.5, 0.3, ""), (4100003, 1.0, 0.0, "")], tg=PD)
-    meta = json.loads((d / f"{name}.json").read_text())
+    tr_call(staged, name, [(4100002, 1.5, 0.3, ""), (4100003, 1.0, 0.0, "")], tg=PD)
+    meta = json.loads((staged / f"{name}.json").read_text())
     meta.update(short_name="mrrs", talkgroup_tag="PD Dispatch", freq=770181250, signal=-40, noise=-60)
-    (d / f"{name}.json").write_text(json.dumps(meta))
+    (staged / f"{name}.json").write_text(json.dumps(meta))
     assert app.set_talkgroup_tier(9563, "off", "mrrs") is None     # a talkgroup a person switched Off
     assert start(app, keep_min=10) is None
-    rt.ingest.scan()
-    for c in rt.ingest.scan():                                 # the call as its ingest hands it over
+    for ext in (".wav", ".json"):                              # the JSON last, as trunk-recorder's own rename
+        os.replace(staged / f"{name}{ext}", d / f"{name}{ext}")
+    for c in rt.ingest.scan() + rt.ingest.scan():              # the call as its ingest hands it over
         rt.ingest.on_call(c)
     for line in ("SIZEUP-UNIT mrrs 4100009 call 9213", "SIZEUP-UNIT mrrs 4100004 call 31999", "SIZEUP-UNIT mrrs 4100002 call 9211"):
         rt.recorder.on_line(line)

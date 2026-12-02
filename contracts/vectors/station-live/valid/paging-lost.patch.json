@@ -1,0 +1,38 @@
+{
+ "base": "station-live/valid/chunk.json",
+ "patch": [
+  {
+   "op": "replace",
+   "path": "/streams/0/kind",
+   "value": "paging"
+  },
+  {
+   "op": "replace",
+   "path": "/streams/0/sid",
+   "value": "South2-1794990000000"
+  },
+  {
+   "op": "replace",
+   "path": "/streams/0/key",
+   "value": "fm:South 2"
+  },
+  {
+   "op": "replace",
+   "path": "/streams/0/source",
+   "value": "South 2"
+  },
+  {
+   "op": "replace",
+   "path": "/streams/0/channel",
+   "value": "South 2"
+  },
+  {
+   "op": "add",
+   "path": "/streams/0/end",
+   "value": {
+    "outcome": "lost",
+    "clips": []
+   }
+  }
+ ]
+}

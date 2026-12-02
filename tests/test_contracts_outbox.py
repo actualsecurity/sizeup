@@ -430,7 +430,8 @@ def test_the_sequences_cover_every_operation_and_the_checks_on_them_fail_when_th
                   "release", "resume"}
     assert ops == {"open", "close", "remove", "add", "batch", "ack", "add_stt", "stt_batch", "stt_ack", "sql"} | quarantine
     public = {n for n, f in vars(Outbox).items() if callable(f) and not n.startswith("_")}
-    assert public == {"add", "batch", "ack", "pending", "add_stt", "stt_batch", "stt_ack", "stt_pending", "close"} \
+    assert public == {"add", "batch", "ack", "pending", "add_stt", "stt_batch", "stt_ack", "stt_pending", "stt_head",
+                      "close"} \
         | quarantine
     doc = sequence("add-batch-ack")
     doc["steps"][-1]["returns"] = 1                       # "after everything was acked, seq starts again"

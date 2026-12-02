@@ -58,6 +58,9 @@ halving the rate halves the upload and changes nothing you can hear.
                        ("hub-stt-input") off the radio path, kept in the outbox's own lane, and sent by "hub-stt"
                        to POST /api/station/stt, gzipped, only while no event waits and only to a hub that takes them;
                        the pre-alerts first (pages, alert-tier talkgroups), then fire traffic (#677)
+    live thread        POST /api/station/live (#986, sizeup/cloud/livelane.py): live audio of the channels the hub's
+                       live_want names (someone listens now), best effort, never the outbox; under the events, over the
+                       STT inputs (a pre-alert's input waits only for the live POST in flight)
 """
 
 from __future__ import annotations
@@ -87,7 +90,7 @@ from sizeup.cloud.client import REJECTED, Backoff, HubClient, HubError
 from sizeup.cloud.health import Metrics, station_metrics
 from sizeup.cloud.logship import LogShipper
 from sizeup.cloud.metrics import MetricsLink
-from sizeup.cloud import sttinput
+from sizeup.cloud import livelane, sttinput
 from sizeup.cloud.outbox import NOTES_KEPT, Outbox, open_outbox
 from sizeup.cloud.vessellink import VesselForwarder
 from sizeup.cloud.wallclock import FILE as WALL_FILE, WallSteps
@@ -181,7 +184,8 @@ def source_rows(runner) -> list[dict]:
 POOL_CAP = "stt_pool"      # the hub takes clips handed to its pool (sizeup/cloud/hub.py POOL_CAP, #639 phase 2)
 # what this station takes from the hub (its status' "caps", station-state status.caps): the hub's pool withdrawing clips
 # from its whisper (the stt_withdraw call, App.stt_withdraw), and the hub asking which it still has (stt_held), #927
-STATION_CAPS = ("stt_withdraw", "stt_held")
+STATION_CAPS = ("stt_withdraw", "stt_held",
+                "live_audio")      # (#986) it streams the channels the hub's live_want names (sizeup/cloud/livelane.py)
 # this process's own id (#927): a new one in the state post tells the hub sizeup started again (boot_id says only the
 # machine's boot), so it asks which clips still waiting for their text this process has (stt_held)
 PROC_ID = uuid.uuid4().hex
@@ -205,6 +209,7 @@ ANSWER = {
     "services": (lambda v: isinstance(v, dict), "an object"),
     "pool": (lambda v: isinstance(v, dict), "an object"),
     "station": (lambda v: isinstance(v, str), "a string"),
+    "live_want": (lambda v: isinstance(v, dict), "an object"),     # (#986) the channels someone is listening to now
 }
 # the rest of what the hub answers, as said when it isn't so
 OTHER = {"answer": (None, "an object"), "jobs": (None, "a list of objects"), "jobs[]": (None, "an object")}
@@ -222,6 +227,31 @@ def _cpu_pct() -> float | None:
         return 100.0 * os.getloadavg()[0] / max(1, os.cpu_count() or 1)
     except (OSError, AttributeError):
         return None
+
+
+def _keep(path: Path | None, text: str) -> bool:
+    """A small state file beside the outbox (the hub's caps, its services), written whole or not at all: a temporary
+    file in the same directory, flushed to disk, then renamed over the old one. A failure leaves the old file as it was;
+    False then (best effort: the link runs on with what it has in memory)."""
+    if path is None:
+        return False
+    import os
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        return False
 
 
 class StationLink:
@@ -300,6 +330,16 @@ class StationLink:
         from sizeup.cloud.stationworker import StationWorker
         self.pool_worker = StationWorker(app, self, self._client, log, cpu=_cpu_pct)
         self.stt_refused = 0                    # the hub refused them for good (a bad one: never sent again)
+        # live audio (#986, sizeup/cloud/livelane.py): only the channels the hub says someone listens to now, best
+        # effort, never the outbox; the app's capture (sizeup/radio/liveaudio.py) streams into it while the link runs
+        self.live_want = livelane.LiveWant()
+        self.live_lane = livelane.LiveLane(self._client, lambda: self.station_id, self.live_want,
+                                           enabled=lambda: livelane.CAP in self.hub_caps, events_wait=self._events_wait,
+                                           on_answer=self._take_want, log=log)
+        self._stt_last_post = 0.0
+        capture = getattr(app, "live_audio", None)
+        if capture is not None:
+            capture.sink, capture.wanted = self.live_lane, self.live_want.wants
         self.stt_sent = 0
         app.events, app.link = self.emit, self
         app.cad.cloud = self.cad_cloud
@@ -329,12 +369,13 @@ class StationLink:
             return self._wrong("caps")
         caps = frozenset(caps or [])
         if caps != self.hub_caps:
+            # kept first, then said: whoever sees the new set finds it on disk too, and a crash mid-write never leaves
+            # a torn file (read as no caps at the next start: another system's rows would not queue while the hub is
+            # away)
+            _keep(getattr(self, "_caps_file", None), json.dumps(sorted(caps)))
+            if livelane.CAP in caps and livelane.CAP not in self.hub_caps and getattr(self, "live_lane", None):
+                self.live_lane.off = False          # (a hub that has the route now: the lane looks again)
             self.hub_caps = caps
-            try:
-                if getattr(self, "_caps_file", None) is not None:
-                    self._caps_file.write_text(json.dumps(sorted(caps)))
-            except OSError:
-                pass
 
     def _set_services(self, m, keep: bool = True) -> None:
         """The hub's service per source (its answer's "services"): every row tagged here from now on uses it, the
@@ -348,11 +389,8 @@ class StationLink:
             return
         sourcekeys.set_service_overrides(m, hub=True)
         f = getattr(self, "_services_file", None)
-        if keep and f is not None:
-            try:
-                f.write_text(json.dumps(m))
-            except OSError:
-                pass
+        if keep:
+            _keep(f, json.dumps(m))
         self.log(f"hub link: service per source from the hub: {len(m)} chosen")
 
     def _wrong(self, field: str) -> None:
@@ -398,7 +436,8 @@ class StationLink:
         for field, apply in (("build", self.updates.hub), ("caps", self._set_caps),
                              ("services", self._set_services),     # (a hub before this sends none: kept as they were)
                              ("pool", self._set_pool),             # (#639 phase 2; older: none)
-                             ("station", self.adopt)):
+                             ("station", self.adopt),
+                             ("live_want", self._take_want_doc)):  # (#986; absent: the lease runs down)
             v = r.get(field)
             if v is not None and not ANSWER[field][0](v):
                 self._wrong(field)
@@ -439,6 +478,20 @@ class StationLink:
         self.station_id = sid
         self.logs.station = sid
         self.metrics_link.station = sid
+
+    def _take_want_doc(self, doc) -> None:
+        if doc is not None and getattr(self, "live_want", None) is not None:
+            self.live_want.update(doc)
+
+    def _take_want(self, r) -> None:
+        """live_want in any of the hub's answers (state, events, live): the channels to stream, a lease (#986)."""
+        if isinstance(r, dict) and isinstance(r.get("live_want"), dict):
+            self._take_want_doc(r["live_want"])
+
+    def _events_wait(self) -> float:
+        """How long the oldest event has waited in the outbox (0: none): live holds while it is over 1 s."""
+        n, oldest = self.outbox.pending()
+        return max(0.0, time.time() - oldest) if n and isinstance(oldest, (int, float)) else 0.0
 
     def emit(self, kind: str, data: dict, clip: str | None = None) -> None:
         # Another P25 system's (#409): a hub from before it would file the row as the county's talkgroup of that
@@ -526,13 +579,25 @@ class StationLink:
         self.outbox.add_stt(data, flac, meta, prio=prio)
         self._wake_stt()
 
+    def live_stats(self) -> dict:
+        """The live lane's counts and the capture's (#986)."""
+        out = self.live_lane.stats() if getattr(self, "live_lane", None) is not None else {}
+        capture = getattr(self.app, "live_audio", None)
+        if capture is not None:
+            out["capture"] = capture.stats()
+        return out
+
     def stt_stats(self) -> dict:
         """The STT inputs: waiting (to be made, to go up), sent, and dropped by reason."""
         enc = self.stt_encoder.stats()
         n, b = self.outbox.stt_pending()
+        head = getattr(self.outbox, "stt_head", None)
+        _top, oldest = head() if n and callable(head) else (None, None)
         dropped = dict(enc["dropped"], outbox=self.outbox.dropped_stt, refused=self.stt_refused)
         return {"queued": enc["queued"], "waiting": n, "bytes": b, "made": enc["made"], "sent": self.stt_sent,
                 "dropped": dropped, "hub_takes": sttinput.CAP in self.hub_caps,
+                # (#986) the age of the oldest STT input waiting to go up (s; null: none): the lane under live audio
+                "lag_s": round(max(0.0, time.time() - oldest), 1) if isinstance(oldest, (int, float)) else None,
                 # (#677) of the dropped, the pre-alert channels' (only once nothing of a lower priority was left)
                 "dropped_pre": self.stt_encoder.dropped_pre + self.outbox.dropped_stt_pre,
                 "dropped_fire": self.stt_encoder.dropped_fire + self.outbox.dropped_stt_fire,
@@ -560,7 +625,8 @@ class StationLink:
         return (("hub-forward", lambda: self._spawn("hub-forward", self._forward)),
                 ("hub-state", lambda: self._spawn("hub-state", self._state)),
                 ("hub-jobs", lambda: self._spawn("hub-jobs", self._jobs)),
-                ("hub-stt", lambda: self._spawn("hub-stt", self._stt_forward)))
+                ("hub-stt", lambda: self._spawn("hub-stt", self._stt_forward)),
+                ("hub-live", lambda: self._spawn("hub-live", lambda: self.live_lane.run(self._stop))))
 
     def _spawn(self, name: str, fn) -> threading.Thread:
         t = threading.Thread(target=self._supervised, args=(name, fn), name=name, daemon=True)
@@ -657,6 +723,9 @@ class StationLink:
         self.logs.stop()
         self.metrics_link.stop()
         self.pool_worker.stop()
+        capture = getattr(self.app, "live_audio", None)
+        if capture is not None and capture.sink is getattr(self, "live_lane", None):
+            capture.sink = capture.wanted = None    # (nothing streamed without a link)
         self.wall.stop()                      # (the step count saved: a restart carries it on)
 
     # -- health -------------------------------------------------------------------------------------
@@ -809,6 +878,7 @@ class StationLink:
             acked = r["acked"]
             if not _is_int(acked):                  # (true would ack seq 1; "7" or 7.5 is no hub's answer)
                 raise ValueError(f"the hub's acked is not an integer ({type(acked).__name__})")
+            self._take_want(r)
         except (HubError, KeyError, TypeError, ValueError) as e:
             if isinstance(e, HubError) and e.status in REJECTED:
                 wait = self._rejected(client, rows, e, now)
@@ -935,6 +1005,8 @@ class StationLink:
                 self._stt_wake.wait(STT_LANE_LOOK_S)
                 self._stt_wake.clear()
                 continue
+            if self._live_first():
+                continue
             rows = self.outbox.stt_batch()
             if self.outbox.pending()[0]:            # an event queued meanwhile: it goes first (then the lane is woken)
                 continue
@@ -950,11 +1022,28 @@ class StationLink:
                     self._set_caps(self.hub_caps - {sttinput.CAP})
                 self._stop.wait(backoff.fail(e))
                 continue
+            self._stt_last_post = time.monotonic()
             sent = {r["n"] for r in rows}
             self.outbox.stt_ack([n for n in stored + refused if n in sent])
             self.stt_sent += sum(1 for n in stored if n in sent)
             self.stt_refused += sum(1 for n in refused if n in sent)
             backoff.ok()
+
+    def _live_first(self) -> bool:
+        """The live lane before the STT inputs (#986: events > live > STT). A pre-alert or fireground input (PRE, FIRE)
+        waits for the one live POST in flight at most; the others wait while live has a backlog, but still go once
+        every STT_MIN_EVERY_S. True: wait now (looked at again shortly)."""
+        lane = getattr(self, "live_lane", None)
+        if lane is None or not lane.backlog():
+            return False
+        top, _oldest = self.outbox.stt_head()
+        if top is not None and top >= sttinput.FIRE:
+            lane.wait_idle(livelane.POST_TIMEOUT_S)
+            return False
+        if time.monotonic() - self._stt_last_post >= livelane.STT_MIN_EVERY_S:
+            return False
+        self._stop.wait(0.1)
+        return True
 
     # -- talking now + status (latest wins) ------------------------------------------------------------
 
@@ -975,6 +1064,7 @@ class StationLink:
                "pool_worker": dict(self.pool_worker.stats),  # (its whisper as a pool worker, #639 phase 2)
                "stt_alert_rev": app.stt_alert_rev,           # (the alert sources' revision it has: the hub resends on a change)
                "caps": list(STATION_CAPS),                   # (what it takes from the hub: stt_withdraw, #927)
+               "live_audio": self.live_stats(),              # (#986) the live lane: streams, chunks sent / dropped
                "version": self.version()}
         try:
             out["logship"] = self.logs.stats()
@@ -1029,7 +1119,10 @@ class StationLink:
             except HubError as e:
                 self._fail(e)
                 self._stop.wait(backoff.fail(e))
-            self._live_wake.wait(LIVE_REFRESH_S if talking or paging else STATUS_S)
+            wait = LIVE_REFRESH_S if talking or paging else STATUS_S
+            if livelane.CAP in self.hub_caps:
+                wait = min(wait, livelane.POLL_S)       # (#986) the first listener's live_want within one post
+            self._live_wake.wait(wait)
             self._live_wake.clear()
             self._stop.wait(0.05)           # a burst of changes goes up as one update
 

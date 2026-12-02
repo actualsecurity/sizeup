@@ -33,6 +33,12 @@ PAGE = ("Port Chester Fire Department, Engine 60, Ladder 31, respond to an activ
 OTHER_PAGE = ("Port Chester Fire Department, Engine 62, respond to an activated fire alarm. 400 Sample Street. "
               "Time out 1450.")
 
+def bare(answer):
+    """An events answer without `live_want` (#986: in every answer of a hub that relays live audio; its own tests are
+    tests/test_live_audio_hub.py)."""
+    return {k: v for k, v in answer.items() if k != "live_want"} if isinstance(answer, dict) else answer
+
+
 
 class Clock:
     def __init__(self, t: float = T0):
@@ -1649,7 +1655,7 @@ def test_the_hub_retries_a_source_event_that_failed_and_logs_its_type_only(tmp_p
                                                      "first_seen": now, "event": ev}}]}
         assert call(hub.url + "/api/station/events", "POST", batch)[1]["acked"] == 0
         assert call(hub.url + "/api/station/events", "POST", batch)[1]["acked"] == 0
-        assert call(hub.url + "/api/station/events", "POST", batch)[1] == {"ok": True, "acked": 1, "applied": 1}
+        assert bare(call(hub.url + "/api/station/events", "POST", batch)[1]) == {"ok": True, "acked": 1, "applied": 1}
         assert hub.app.cad.store.one("SELECT 1 AS x FROM source_reports WHERE ref = 'Q1'") is not None
         assert SOURCE_RETRIES == 3 and "SECRET" not in hub.app.hub.last_error
         assert lines and not any("SECRET" in m for m in lines)

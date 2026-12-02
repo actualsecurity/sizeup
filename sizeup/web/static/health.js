@@ -290,6 +290,8 @@ const StationHealth = (() => {
       ["STT inputs dropped", (ob.dropped_stt || 0) + (ob.dropped_stt ? ` (${Object.entries(ob.dropped_stt_why || {}).map(([k, v]) => `${k.replace("_", " ")} ${v}`).join(" · ")})` : "")
         + (ob.dropped_stt_pre ? ` · ${ob.dropped_stt_pre} pre-alert` : "") + (ob.dropped_stt_fire ? ` · ${ob.dropped_stt_fire} fire` : ""),
         ob.dropped_stt_pre || ob.dropped_stt_fire ? "hl-warn" : ""],
+      // (#986) the oldest STT input waiting to go up: shown from 10 s, a warning past 60 s
+      ...(ob.stt_lag_s >= 10 ? [["STT lag", `${Math.round(ob.stt_lag_s)} s`, ob.stt_lag_s > 60 ? "hl-warn" : ""]] : []),
       // (#677) where the station's STT inputs are made, and the encoder service's state (a wedged one is seen here)
       ...(ob.stt_worker ? [["STT encoder", [ob.stt_worker.where.split(" (")[0], ob.stt_worker.state,
         ob.stt_worker.held ? "held" : ""].filter((x, i, a) => x && a.indexOf(x) === i).join(" · "),
@@ -826,15 +828,44 @@ const StationHealth = (() => {
     if (lag.length) {
       const cell2 = (x) => (x && x.p50 !== null ? [`${x.p50} / ${x.p90}`, "num", `${x.n} clips${x.late ? `, ${x.late} late` : ""}`]
         : ["—", "num dim", x && x.late ? `${x.late} late` : ""]);
-      const lt = table(["Audio lag 1 h", "Upload", "Received", "Playable", "First play"],
-        lag.map(([kind, r]) => [[kind, "mono"], cell2(r.upload), cell2(r.recv), cell2(r.audio), cell2(r.play)]), "");
+      const lt = table(["Audio lag 1 h", "Length", "Air→hub", "End→hub", "Air→playable", "Air→first play"],
+        lag.map(([kind, r]) => [[kind, "mono"], cell2(r.dur), cell2(r.air_hub), cell2(r.end_hub), cell2(r.audio), cell2(r.play)]), "");
       const lth = lt.querySelectorAll("th");
       lth[0].title = "Seconds, median / p90, over the last hour, by source. Over 10 min (a backlog): late, left out";
-      lth[1].title = "Clip end on the station → its event applied on the hub";
-      lth[2].title = "Air start → its event applied on the hub";
-      lth[3].title = "Air start → its audio stored (playable)";
-      lth[4].title = "Air start → the first browser fetch of its audio, within 2 min of playable (includes the player's queue)";
+      lth[1].title = "Clip length (end − air start): why Air→hub exceeds End→hub by about this";
+      lth[2].title = "From air start → its event applied on the hub";
+      lth[3].title = "From clip end (close on the station) → its event applied on the hub: the upload itself";
+      lth[4].title = "From air start → its audio stored (playable)";
+      lth[5].title = "From air start → the first browser fetch of its audio, within 2 min of playable (includes the player's queue)";
       kids.push(lt);
+    }
+    const lv = d.live;       // #1027: the live-audio relay (sizeup/cloud/liveaudio.py): posts, chunks, streams, stops
+    if (lv && (lv.wanted || lv.listeners || lv.gets_open || Object.keys(lv.stations || {}).length)) {
+      const sum = (o, ks) => ks.reduce((n, k) => n + ((o || {})[k] || 0), 0);
+      const drops = ["unwanted", "record_off", "cap", "after_end", "bad", "other"].map((k) => "drop_" + k);
+      const stops = ["unwanted", "record_off", "cap", "after_end", "bad", "other"].map((k) => "stop_" + k);
+      const ago = (x) => (x === null || x === undefined ? "—" : longDur(Math.round(x)));
+      const lrows = Object.entries(lv.stations || {}).map(([name, r]) => {
+        const h = r.h1 || {}, last = r.posts_per_min[r.posts_per_min.length - 1];
+        const hot = r.last_post_age_s !== null && r.last_post_age_s < 15 && !lv.wanted;     // posting with nobody listening
+        return [[name, "mono"], [String(last), hot ? "num hl-warn" : "num", `Posts per minute, last 5: ${r.posts_per_min.join(", ")}`],
+          [ago(r.last_post_age_s), hot ? "num hl-warn" : "num dim", ""],
+          [String(h.relayed || 0), "num", ""],
+          [String(sum(h, drops)), "num dim", drops.map((k) => `${k.slice(5)} ${h[k] || 0}`).join(", ")],
+          [`${h.created || 0} / ${h.end_clip || 0}·${h.end_dropped || 0}·${h.end_lost || 0}`, "num", "Created / ended: clip · dropped · lost"],
+          [String(sum(h, stops)), "num dim", stops.map((k) => `${k.slice(5)} ${h[k] || 0}`).join(", ")]];
+      });
+      const ltab = table(["Live 1 h", "Posts/min", "Last post", "Relayed", "Dropped", "Streams", "Stop"], lrows, "No live posts");
+      const lth = ltab.querySelectorAll("th");
+      lth[0].title = `Wanted channels ${lv.wanted}${lv.wanted_changed_age_s === null ? "" : `, changed ${ago(lv.wanted_changed_age_s)} ago`}; `
+        + `${lv.listeners} listening, ${lv.gets_open} streams open. With none wanted a station should post nothing`;
+      lth[1].title = "POST /api/station/live in the last minute (amber: posting with no channel wanted)";
+      lth[2].title = "Since the station's last live post";
+      lth[3].title = "Chunks relayed, last hour";
+      lth[4].title = "Chunks dropped, last hour; hover a value for the reasons";
+      lth[5].title = "Streams created / ended as clip · dropped · lost, last hour";
+      lth[6].title = "Streams the hub told the station to stop, last hour";
+      kids.push(el("p", "dim small", `Live: ${lv.wanted} wanted · ${lv.listeners} listening · ${lv.gets_open} open`), ltab);
     }
     if (profileSaid) kids.push(el("p", "notice", profileSaid));
     if (profile && !profile.error) {

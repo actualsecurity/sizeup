@@ -30,10 +30,10 @@ TONES = (500.0, 900.0, 1300.0, 1700.0, 2100.0)
 
 
 def tdma_call(d: Path, name: str, txs, *, tg=PD, system="mrrs", start=T0, rate=8000, tdma=True, encrypted=False,
-              wav=True) -> list[float]:
+              wav=True, silent=()) -> list[float]:
     """txs: (src, seconds, gap after) per transmission, as trunk-recorder 5.2.0 writes them (pos = the earlier ones'
-    lengths, srcList "time" whole seconds, freqList "len" per transmission). Each transmission a tone of its own.
-    Returns the wall-clock start of each."""
+    lengths, srcList "time" whole seconds, freqList "len" per transmission). Each transmission a tone of its own, but
+    those whose index is in `silent` (digital silence). Returns the wall-clock start of each."""
     src_list, freq_list, pcm, starts = [], [], [], []
     at, pos = start, 0.0
     for k, (src, sec, gap) in enumerate(txs):
@@ -43,7 +43,8 @@ def tdma_call(d: Path, name: str, txs, *, tg=PD, system="mrrs", start=T0, rate=8
         freq_list.append({"freq": 770181250, "time": int(at), "pos": round(pos, 2), "len": sec, "error_count": 0,
                           "spike_count": 0})
         n = int(round(sec * rate))
-        pcm.append(0.3 * np.sin(2 * np.pi * TONES[k % len(TONES)] * np.arange(n) / rate))
+        x = 0.3 * np.sin(2 * np.pi * TONES[k % len(TONES)] * np.arange(n) / rate)
+        pcm.append(np.zeros(n) if k in silent else x)
         pos += sec
         at += sec + gap
     stop = starts[-1] + txs[-1][1]
@@ -219,10 +220,11 @@ def test_the_patch_is_a_well_formed_diff_of_the_transmission_sink():
             old -= tag in " -"
             new -= tag in " +"
             assert old >= 0 and new >= 0
-    assert hunks == 9
+    assert hunks == 10
     assert not re.search(r"^-", patch.replace("--- a/", ""), re.M)       # it only adds: stock code paths stay as they are
     for want in ('std::getenv("SIZEUP_TR_SPLIT")', "Unit ID changed on Voice Channel, ext: ",
-                 "would split: prev ", "if ((d_split_mode == 2) && !d_conventional)", "#638"):
+                 "would split: prev ", "if ((d_split_mode == 2) && !d_conventional)", "#638",
+                 'std::getenv("SIZEUP_TR_PERTX")', "if (d_pertx) {", '"sizeup-tx"', "create_hard_link", "#986"):
         assert want in patch, want
     assert "#397" not in patch
 
@@ -248,7 +250,8 @@ def test_ci_tests_the_patch_on_the_real_sink_and_switches_between_builds():
     for case in ("split mid-window", "new ID then terminate, one window", "terminate then new ID, one window",
                  "same ID again", "grant-only ID replaced", "ID flip back", "group mismatch", "conventional: stock",
                  "log: stock, logged", "off: stock", "terminate and new ID at one offset", "log = off: terminators",
-                 "log = off: group mismatch"):
+                 "log = off: group mismatch", "per-tx: terminators (log)", "per-tx: a cut (on)",
+                 "per-tx: no cut (off)"):
         assert f'"{case}"' in harness, case
 
 

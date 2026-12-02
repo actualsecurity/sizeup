@@ -121,6 +121,8 @@ SUPPRESSED = {
                              "exit, marker or route)"),
     "out_of_area": ("out of area", "Its place, or the towns its words name, outside the source's towns, the pack's area "
                                    "or (a highway crash) our district's stretch"),
+    "town": ("map only", "Its town is one the pack keeps on the map (map_only_towns), not near our district, and not a "
+                         "safety category: no push"),
     "near_incident": ("our call", "At one of our own open incidents: the job we already have, linked"),
     "placed_late": ("placed late", "Its place came more than 5 min after the call-out: too late for a pre-alert"),
     "fd_on_scene": ("FD on scene", "A fire-related call the FD was already on scene at"),
@@ -152,7 +154,7 @@ DERIVED = {
     "not_pushed": ("not pushed", "At push, not pushed (yet)"),
 }
 HELD = {**SUPPRESSED, **DERIVED}
-ENGINE_HOLDS = ("unplaced", "out_of_area", "near_incident", "placed_late", "late", "fd_on_scene", "fd_dispatched", "fd_there",
+ENGINE_HOLDS = ("unplaced", "out_of_area", "town", "near_incident", "placed_late", "late", "fd_on_scene", "fd_dispatched", "fd_there",
                 "fd_late")
 POLICY_HOLDS = ("off", "quiet", "rate", "merged", "scrub", "unsent")
 HELD_KEY = re.compile(r"[a-z][a-z_]{0,39}")

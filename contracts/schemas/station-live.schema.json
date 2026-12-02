@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/actualsecurity/sizeup/main/contracts/schemas/station-live.schema.json",
+  "title": "Station live audio post",
+  "description": "The body of POST /api/station/live (#986, docs/cloud.md \"Live audio from the key-up\"), as the station sends it (sizeup/cloud/livelane.py LiveLane, sizeup/radio/liveaudio.py; tests/test_live_audio.py validates the real body). The hub's route is #986 PR 4 (contracts/routes.json `designed` until it is served). Sent only to a hub whose caps have `live_audio`, and only for the channels its `live_want` names. One POST about every 250 ms carries every stream's new chunks and ends, one POST in flight. Best effort: a chunk is never sent again and never after 2 s; an end is sent again for up to 10 s. Live chunks are never the stored clip: the clip goes in its `traffic` / `page` event as always.",
+  "x-status": "as-built",
+  "x-version": 1,
+  "x-complete": true,
+  "type": "object",
+  "required": ["v", "station", "streams"],
+  "additionalProperties": true,
+  "properties": {
+    "v": {"const": 1, "description": "The body's version: 1."},
+    "station": {"type": "string", "description": "The station's id, as in its events (the token proves it; this is for the log)."},
+    "streams": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Each stream with something new: chunks, an end, or both. A stream's metadata comes again with every post that carries it.",
+      "items": {
+        "title": "One stream",
+        "x-complete": true,
+        "type": "object",
+        "required": ["sid", "kind", "key", "source", "system", "channel", "start", "provisional", "chunks"],
+        "additionalProperties": true,
+        "properties": {
+          "sid": {"type": "string", "minLength": 1, "maxLength": 80, "description": "The stream's id. FM, paging and airband: `<label without spaces>-<squelch start ms>`, the id the transmission's row gets when nothing is cut off its front (a stream started again on the same carrier gets `.2`, `.3`). `end.clips` names the real clip ids either way."},
+          "kind": {"type": "string", "description": "The kind of channel.", "x-known": ["fm", "paging", "airband", "p25"]},
+          "key": {"type": "string", "description": "The channel's key in the hub's `live_want` (`fm:<label>`, `airband:<label>`)."},
+          "source": {"type": "string", "description": "The channel's label, as its rows' `source`."},
+          "system": {"type": "string", "description": "`fm` (traffic and paging) or `airband`; a P25 system's name later."},
+          "channel": {"type": "string", "description": "The channel's label (a P25 stream will carry `talkgroup` instead)."},
+          "start": {"type": "number", "description": "The squelch's start (air time of the key-up), Unix seconds with ms, on the station's wall clock (its skew: the state post's `boot_id` / `wall_steps`, #795)."},
+          "provisional": {"type": "boolean", "description": "True for FM and paging: whether it becomes a row is known only at its end (noise, static, under the minimum end `dropped`)."},
+          "chunks": {
+            "type": "array",
+            "description": "The stream's new chunks, in seq order; [] for a post that carries only its end. A chunk the lane dropped (late, a failed post, a full queue) leaves a gap in seq.",
+            "items": {
+              "title": "One chunk",
+              "x-complete": true,
+              "type": "object",
+              "required": ["seq", "t0", "ms", "codec", "data"],
+              "additionalProperties": true,
+              "properties": {
+                "seq": {"type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "From 0 per stream, contiguous as made."},
+                "t0": {"type": "number", "description": "Air time of the chunk's first sample, Unix seconds with ms. Chunk 0 of a stream from its key-up begins 0.2 s before `start` (the pre-roll); a stream that began mid-transmission (the want came later) begins later. A paging continuation jumps forward."},
+                "ms": {"type": "integer", "minimum": 1, "maximum": 500, "description": "The chunk's length, ms: 250, shorter where the audio jumps or the carrier ends."},
+                "codec": {"type": "string", "description": "`mulaw8k`: 8 kHz mono G.711 mu-law, 8 bytes per ms. `opus` is kept for v2.", "x-known": ["mulaw8k"]},
+                "data": {"type": "string", "contentEncoding": "base64", "description": "The audio, base64."}
+              }
+            }
+          },
+          "end": {
+            "title": "The stream's end",
+            "x-complete": true,
+            "type": "object",
+            "required": ["outcome", "clips"],
+            "additionalProperties": true,
+            "description": "Once the squelch is closed for good (a paging channel: its continuation window has passed too) and every transmission it made has been handled. No chunk follows it.",
+            "properties": {
+              "outcome": {"type": "string", "description": "`clip`: it became the clips listed (their events go as always). `dropped`: no row came of it (noise, under the minimum, static, Record off). `lost`: the receiver stopped, the want lapsed mid-transmission, or the lane's cap took it for a higher tier: the clip, if any, comes as always.", "x-known": ["clip", "dropped", "lost"]},
+              "clips": {
+                "type": "array",
+                "description": "With `clip`: each clip it became, in air-time order ([] otherwise). Key-up cuts and a page with the next page's tones make several.",
+                "items": {
+                  "title": "One clip",
+                  "x-complete": true,
+                  "type": "object",
+                  "required": ["id", "offset_s", "dur_s"],
+                  "additionalProperties": true,
+                  "properties": {
+                    "id": {"type": "string", "minLength": 1, "description": "The clip's id: the transmission's or the page's."},
+                    "offset_s": {"type": "number", "description": "Its air start minus the stream's `start`, seconds."},
+                    "dur_s": {"type": "number", "minimum": 0, "description": "Its length, seconds."}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

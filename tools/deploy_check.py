@@ -21,7 +21,7 @@ out. Exit 2: bad arguments or no token (the workflow skips the step with a warni
     python3 tools/deploy_check.py replicas --build <sha> [--timeout 600] [--every 20] [--taskdef deploy/aws/taskdef.json]
 
 After the deploy serves (2026-11-13: a corrupt cad.sqlite replica sat unnoticed until the next takeover failed): the hub
-verifies its own replicas (sizeup/replicawatch.py: the new leader's followers, checked 2 min after it serves) and keeps
+verifies its own replicas (sizeup/replicawatch.py: the new leader's followers, checked 3 min after it serves) and keeps
 the results in ONE object, s3://<LITESTREAM_BUCKET>/<LITESTREAM_PATH>/replica-watch.json. This reads only that object
 (`aws s3api get-object`: the deploy role may GetObject that one key and nothing else, sizeup-aws step 28; no database
 ever leaves AWS) until the leader of this build has said it serves and every file has a check after that. Exit 1 when a
