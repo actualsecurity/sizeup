@@ -19,6 +19,9 @@
 //              after, unless it got too old), ducks it (plays over it, the Normal one quieter), or waits for it. Normal
 //              ones queue, oldest first, and are dropped once older than max_age (60 s) or when more than
 //              MAX_NORMAL wait. An emergency on a channel you listen to plays as Priority. Key-ups (no speech) never play.
+//   Live       a stream plays live only when it can start at once (the player idle, or Priority over a Normal one);
+//              any other waits for its finished clip, whole, in air-time order: never live late (LIVE_ONLY_WHEN_FREE).
+//              The want heartbeat rides the push and a Worker's timer (a hidden tab's own timers are throttled).
 //   Feed       the transmissions come from the state push, never a timer of its own: when the push's comms_rev moves,
 //              one GET /api/cad/comms?view=all&type=radio&changed=<cursor> (only what changed since; the hub decides
 //              what this person may hear, #419), only while it is on and armed. Nothing from before it was armed.
@@ -321,6 +324,11 @@ window.LivePlayer = (() => {
   // live audio, or a stream the hub can't give (a cap, a handover): the clip, as before.
   const AC = window.AudioContext || window.webkitAudioContext;
   const JITTER_S = 0.4, JITTER_MAX_S = 1.5, STALL_MS = 2000, WANT_EVERY_MS = 2000;
+  // Live only for a stream that can start now: the player idle, or a Priority one over a Normal one (interrupt or
+  // duck). Any other stream waits for its finished clip, which plays whole in air-time order: a stream is never played
+  // late from the hub's ring (the admin, 2026-12-02: "the second should play the recorded/posted/finished audio clip
+  // not the live"). false: such a stream waits in the queue and plays from its ring if still on air at its turn
+  const LIVE_ONLY_WHEN_FREE = true;
   // a radio log row waits for its stream's end at most this long (tests may shorten them); a closed stream's rows wait
   // CLOSED_WAIT_S (the hub's CLOSED_HOLD_S, 180 s, and a margin)
   const HELD_MAX_S = +window.SIZEUP_LIVE_HELD_MAX_S > 0 ? +window.SIZEUP_LIVE_HELD_MAX_S : 30;
@@ -888,6 +896,8 @@ window.LivePlayer = (() => {
         st.live.set(s.sid, L);
         const lvl = levelOf(L.row);
         if (lvl === "off") { L.off = true; continue; }
+        // the player busy at its level: its clip, never the stream late (LIVE_ONLY_WHEN_FREE)
+        if (LIVE_ONLY_WHEN_FREE && !liveNow(lvl, act)) { L.off = L.clipOnly = true; continue; }
         // its clip came first (a short transmission: the events lane goes before the live lane): playing or played,
         // the stream is not played too; waiting in the queue, the clip waits for the stream's end instead
         if (clipFirst(L, t0)) { L.off = true; continue; }
@@ -920,6 +930,14 @@ window.LivePlayer = (() => {
     }
     if (act === "interrupt" || act === "duck") priorityOver();
     pump();
+  }
+  // A new stream of this level can play at once: nothing playing or waiting (nor a stream just taken in this push,
+  // act), or a Priority one over a Normal one as chosen (interrupt / duck), nothing over it already
+  function liveNow(lvl, act) {
+    const waiting = st.q.pq.length || st.q.nq.length || st.q.paused;
+    if (!st.cur && !st.over) return !waiting && act === "none";
+    return lvl === "priority" && !st.over && st.cur && st.cur.lvl !== "priority" && st.p.mode !== "queue"
+      && !st.q.pq.length && act === "none";
   }
   // A stream's clips decided, once its end is known and it is not playing here any more: heard live (never played
   // again), from where live stopped, or as any clip; dropped: out of the queue (and stopped), no clip
@@ -975,7 +993,21 @@ window.LivePlayer = (() => {
                                 body: JSON.stringify({ id: TAB, sources: keys, priority: prio }) }).catch(() => null);
     } catch (_) { /* the next tick */ }
   }
-  // (no timer of its own: the push comes every second, and each one ticks it)
+  // Every push ticks it, and so does a timer in a Worker: a page's own timers are throttled while its window is hidden
+  // or covered (Chrome: 1/s, then 1/min after 5 min with no sound), a Worker's are not, so the lease holds between
+  // transmissions however the state arrives (the stream, or the polling fallback). No Worker: the page's own timer
+  st.wantTimer = (() => {
+    const fallback = () => setInterval(() => wantTick(false), WANT_EVERY_MS / 2);
+    try {
+      const u = URL.createObjectURL(new Blob([`setInterval(() => postMessage(0), ${WANT_EVERY_MS / 2});`],
+                                             { type: "text/javascript" }));
+      const w = new Worker(u);
+      let ok = false;
+      w.onmessage = () => { ok = true; wantTick(false); };
+      w.onerror = () => { if (!ok) { w.terminate(); st.wantTimer = fallback(); } };
+      return w;
+    } catch (_) { return fallback(); }
+  })();
   window.addEventListener("pagehide", () => {     // a closed tab: out of the set now, not at the end of its lease
     if (!st.wantSent) return;
     st.wantSent = false;

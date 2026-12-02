@@ -63,8 +63,18 @@ class Air:
         route.fulfill(status=200, body=json.dumps(body), content_type="application/json")
 
     def audio(self, route):
+        """As the hub answers (sizeup/web/server.py byte_range): the whole clip, or the byte range asked for (a browser
+        seeks in a clip only when it is answered ranges)."""
+        from sizeup.web.server import byte_range
         rid = urlparse(route.request.url).path.rsplit("/", 1)[-1].removesuffix(".wav")
-        route.fulfill(status=200, body=tone(self.secs.get(rid, 1.0)), content_type="audio/wav")
+        wav = tone(self.secs.get(rid, 1.0))
+        part = byte_range((route.request.headers.get("range") or "").replace(" ", ""), len(wav))
+        if not part:
+            route.fulfill(status=200, body=wav, content_type="audio/wav", headers={"Accept-Ranges": "bytes"})
+        else:
+            lo, hi = part
+            route.fulfill(status=206, body=wav[lo:hi + 1], content_type="audio/wav", headers={
+                "Accept-Ranges": "bytes", "Content-Range": f"bytes {lo}-{hi}/{len(wav)}"})
 
     def me(self, route):
         if route.request.method == "PUT":
