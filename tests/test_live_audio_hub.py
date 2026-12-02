@@ -553,3 +553,32 @@ def test_every_live_answer_validates_against_the_stations_contract(monkeypatch):
     assert answers[5]["took"] == 0 or answers[5]["took"] == 1
     assert answers[6]["dropped"] == {"bad": 1} and "stop" not in answers[6]
     assert answers[-1]["stop"] == ["FG1-1"]
+
+
+def test_a_stream_ended_here_tells_the_station_to_stop_and_a_swept_sid_never_comes_back():
+    """An uplink stall: no chunk for IDLE_LOST_S, the hub ends the stream lost; the station's later chunks are named in
+    "stop" (never uploaded for nothing). Once swept, the sid stays refused: a late chunk never makes it again mid-way."""
+    clock = Clock()
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1"], True)
+    sid = "FG1-1800000000000"
+    r.ingest(body(sid=sid, seqs=[0, 1]))
+    clock.t += liveaudio.IDLE_LOST_S + 0.5
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1"], True)
+    r.sweep()
+    assert r.streams[sid].end == {"outcome": "lost", "clips": []}
+    got = r.ingest(body(sid=sid, seqs=[2, 3]))
+    assert got["dropped"] == {"after_end": 2} and got["stop"] == [sid]
+    clock.t += liveaudio.END_KEEP_S + 1
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1"], True)
+    r.sweep()
+    assert sid not in r.streams and sid in r.refused
+    got = r.ingest(body(sid=sid, seqs=[4]))
+    assert got["took"] == 0 and got["stop"] == [sid] and sid not in r.streams
+
+
+def test_the_cap_on_live_want_keeps_fm_and_airband_before_p25(monkeypatch):
+    monkeypatch.setattr(liveaudio, "MAX_WANT_CHANNELS", 2)
+    w = Want(clock=Clock())
+    w.heartbeat("tab-a", "who:a@x", ["tg:1", "tg:2", "air:Tower", "fm:FG1"], True)
+    assert w.signal()["channels"] == ["airband:Tower", "fm:FG1"]

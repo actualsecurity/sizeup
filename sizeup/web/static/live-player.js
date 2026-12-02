@@ -205,10 +205,11 @@ window.ListenCore = (() => {
     return (sources || []).filter((s) => s && s.key && level({ source: s.key, system: s.system, service: s.service,
       ours: s.ours, mhz: s.mhz }, p, views, ours) !== "off").map((s) => s.key).sort();
   }
-  // A radio log row that waits for a live stream's end (it may be that stream's own clip): the stream's id (an FM
-  // clip's id is its stream's), or the same source heard from the stream's start on
+  // A radio log row that waits for a live stream's end (it may be that stream's own clip): the same source, heard from
+  // the stream's start on. Never by the sid: the clips a stream became are its end.clips (an MDC burst trimmed off an
+  // FM clip's front gives it another id)
   function holds(row, L) {
-    return row.id === L.sid || (sourceOf(row) === L.row.source && +row.start >= L.row.start - 2.5);
+    return sourceOf(row) === L.row.source && +row.start >= L.row.start - 2.5;
   }
   // What a stream's end means. L: {started, played (s of air from the stream's start), gap, missedStart, failed,
   // skipped, done}.

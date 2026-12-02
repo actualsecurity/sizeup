@@ -219,13 +219,18 @@ def test_a_stream_cut_short_here_plays_its_clip_from_where_live_stopped(browser,
     t0 = time.time()
     sid = f"FG1-{int(t0 * 1000)}"
     site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [chunk(k, t0 - 0.2 + k * 0.25) for k in range(16)])]})
-    # this player's GET: the first 2 s, then the connection ends without an end (lost); the hub has all 4 s
+    # this player's GET: held until the push has said "clip"; then the first 2 s, and the connection ends without an end
+    # (lost) while the hub has all 4 s
     cut = b"".join(site.relay.listen(sid, 0, wait=False)).splitlines()[:9]
-    pg.route(lambda url: f"/api/live/" in url and "/want" not in url,
-             lambda route: route.fulfill(status=200, body=b"\n".join(cut) + b"\n", content_type="application/x-ndjson"))
+    held = []
+    pg.route(lambda url: "/api/live/" in url and "/want" not in url, lambda route: held.append(route))
     wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
     site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [], end={
         "outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 3.8}]})]})     # the push: clip
+    wait(pg, f"() => (cad.state.live_audio.streams || []).some((s) => s.sid === '{sid}' && s.ended && s.ended.outcome === 'clip')")
+    pg.wait_for_timeout(200)                                      # (the player has taken it: its stream's end is "clip")
+    assert len(held) == 1
+    held[0].fulfill(status=200, body=b"\n".join(cut) + b"\n", content_type="application/x-ndjson")
     wait(pg, f"() => LivePlayer.debug.playing !== 'live:{sid}'", timeout=8000)
     assert not pg.evaluate(f"() => LivePlayer.seen('{sid}')")
     air.heard(sid, "fm:FG1", "fire", True, 4, "FG1", start=t0)

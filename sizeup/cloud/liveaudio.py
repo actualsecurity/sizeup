@@ -195,7 +195,9 @@ class Want:
             union = frozenset(c for c in union if self.record_ok(record_key(c)))
         except Exception:  # noqa: BLE001 - a settings read never streams what may be off: nothing then
             union = frozenset()
-        union = frozenset(sorted(union)[:MAX_WANT_CHANNELS])     # (a bound: the station has far fewer)
+        # (a bound: the station has far fewer) FM and paging first, then airband, then P25 (which the station ignores today)
+        rank = {"fm": 0, "airband": 1, "p25": 2}
+        union = frozenset(sorted(union, key=lambda c: (rank.get(c.split(":", 1)[0], 3), c))[:MAX_WANT_CHANNELS])
         changed = False
         with self._lock:
             if union != self._set:
@@ -294,16 +296,14 @@ class Relay:
             dropped[why] = dropped.get(why, 0) + n
 
         now = self.clock()
-        for k in [k for k, t in self.refused.items() if t <= now]:
-            del self.refused[k]
+        with self.cond:
+            for k in [k for k, t in self.refused.items() if t <= now]:
+                del self.refused[k]
 
         def refuse(sid: str, why: str, n: int) -> None:
             """Not taken, now or later: this sid is never created from a later chunk, and the answer's "stop" names it."""
             drop(why, n)
-            self.refused.pop(sid, None)
-            self.refused[sid] = now + REFUSED_KEEP_S
-            while len(self.refused) > MAX_REFUSED:
-                del self.refused[next(iter(self.refused))]
+            self._refuse_sid(sid, now)
             if sid not in stop:
                 stop.append(sid)
         for s in d["streams"][:32]:
@@ -329,7 +329,8 @@ class Relay:
                 continue
             with self.cond:
                 st = self.streams.get(sid)
-            if st is None and sid in self.refused:
+                was_refused = st is None and sid in self.refused
+            if was_refused:
                 if s.get("end") is None:     # (its end, re-sent: nothing to say)
                     refuse(sid, "refused", max(1, len(chunks)))
                 continue
@@ -365,6 +366,8 @@ class Relay:
                 why = self._chunk(st, ch, now)
                 if why:
                     drop(why)
+                    if why == "after_end" and sid not in stop:
+                        stop.append(sid)     # (ended here, e.g. lost after an uplink stall: the rest goes for nothing)
                 else:
                     took += 1
             if s.get("end") is not None and st.end is None:
@@ -501,12 +504,22 @@ class Relay:
         self.total -= st.bytes
         st.bytes, st.secs = 0, 0.0
 
+    def _refuse_sid(self, sid: str, now: float) -> None:
+        """This sid stays refused REFUSED_KEEP_S (at most MAX_REFUSED kept, the oldest go first)."""
+        with self.cond:
+            self.refused.pop(sid, None)
+            self.refused[sid] = now + REFUSED_KEEP_S
+            while len(self.refused) > MAX_REFUSED:
+                del self.refused[next(iter(self.refused))]
+
     def _forget(self, sid: str) -> bool:
+        """The stream gone whole; its sid stays refused (a late chunk never makes it again, mid-way)."""
         with self.cond:
             st = self.streams.pop(sid, None)
             if st is None:
                 return False
             self.total -= st.bytes
+            self._refuse_sid(sid, self.clock())
             self.cond.notify_all()
             return True
 
