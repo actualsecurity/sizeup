@@ -1133,6 +1133,8 @@ class Cad:
             street, unit = addrunit.split_trailing(f["address"])
             if unit:
                 f["address"], f["unit"] = street, unit
+        if old and "unit" not in f and f.get("address") and f["address"] != old.get("address") and old.get("unit"):
+            f["unit"] = ""                              # another address: the old building's apartment goes
         if f.get("unit") and not (f["address"] if "address" in f else (old or {}).get("address")):
             raise CadError("unit: needs an address")
         if "address" in f and not f["address"]:
@@ -1184,7 +1186,7 @@ class Cad:
         the record put right, labelled "quiet edit" (a closed event: only so, "after close", and it stays closed)."""
         quiet = bool(_bool(body, "quiet"))
         if "phone" in body and isinstance(body["phone"], str):     # the console sends it back with every edit: what is
-            if phones.same(body["phone"], self.store.incident(iid)["phone"]):    # stored (even an old one that fails
+            if phones.same(body["phone"], self.store.incident(iid).get("phone")):    # stored (even an old one that fails
                 body = {k: v for k, v in body.items() if k != "phone"}           # the checks) is no change
         f = self._fields(body, partial=True)
         if f.get("until_at") is not None:          # a past Until would close it within seconds: a wrong day, or Close
@@ -1217,7 +1219,7 @@ class Cad:
         before = self.store.incident(iid)
         after = self.store.update_incident(iid, f, op, quiet=quiet)
         # a person set these (#297): a CAD feed only notes its own type / location / pin from now on
-        hand = [g for g, ks in (("type", ("type", "subtype")), ("location", ("address", "cross_street", "place", "unit")),
+        hand = [g for g, ks in (("type", ("type", "subtype")), ("location", ("address", "cross_street", "place")),
                                 ("pin", ("lat", "lon"))) if any(k in f and before[k] != after[k] for k in ks)]
         if "pin" in hand and ("lat" not in body or _bool(body, "geo_suggested")):
             hand.remove("pin")                       # re-placed from a typed address, or the location box's one sure

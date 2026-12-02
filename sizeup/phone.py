@@ -21,8 +21,8 @@ import re
 
 SHORT_CODES = frozenset({"911", "211", "311", "411", "511", "611", "711", "811"})
 EXT_MAX = 6
-_EXT = re.compile(r"\s*(?:extension|ext\.?|x(?=\s*\d))(?![A-Za-z])\s*[:#.-]?\s*(\d+)\s*$", re.I)
-_CANON = re.compile(r"^(\+1\d{10}|\d{3})(?: x(\d{1,%d}))?$" % EXT_MAX)
+_EXT = re.compile(r"\s*(?:extension|ext\.?|x(?=\s*\d))(?![A-Za-z])\s*[:#.-]?\s*(\d+)\s*$", re.I | re.ASCII)
+_CANON = re.compile(r"^(\+1[0-9]{10}|[0-9]{3})(?: x([0-9]{1,%d}))?$" % EXT_MAX)
 FORMAT = "e.g. (555) 555-0123"
 
 
@@ -46,11 +46,11 @@ def normalize(text, *, short: bool = False, ext: bool = True) -> str:
             raise PhoneError("phone: no extension here")
         if len(extension) > EXT_MAX:
             raise PhoneError(f"phone: extension {EXT_MAX} digits at most")
-    if re.search(r"[^\d\s().+-]", t):
+    if re.search(r"[^0-9\s().+-]", t, re.ASCII):
         raise PhoneError(f"phone: digits only, with ( ) - . and x for an extension")
     if "+" in t and not t.startswith("+"):
         raise PhoneError(f"phone: + only at the start, {FORMAT}")
-    digits = re.sub(r"\D", "", t)
+    digits = re.sub(r"[^0-9]", "", t)
     if short and digits in SHORT_CODES and not extension and not t.startswith("+"):
         return digits
     plus = t.startswith("+")

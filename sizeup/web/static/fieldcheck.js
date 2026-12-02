@@ -60,7 +60,7 @@ window.FieldCheck = (() => {
     }
     if (/[^\d\s().+-]/.test(t)) throw new Error("phone: digits only, with ( ) - . and x for an extension");
     if (t.includes("+") && !t.startsWith("+")) throw new Error(`phone: + only at the start, ${FORMAT}`);
-    let digits = t.replace(/\D/g, "");
+    let digits = t.replace(/[^0-9]/g, "");
     const plus = t.startsWith("+");
     if (plus && !digits.startsWith("1")) throw new Error(`phone: a US or Canada number, ${FORMAT}`);
     if (digits.length === 11 && digits.startsWith("1")) digits = digits.slice(1);

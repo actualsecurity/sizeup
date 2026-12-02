@@ -37,6 +37,8 @@ def test_shown_joins_once():
     assert addrunit.shown("", "Apt 3B") == "Apt 3B"
     assert addrunit.shown("12 Sample St Apt 3B", "Apt 3B") == "12 Sample St Apt 3B"           # already says it
     assert addrunit.shown("12 Sample St, Apt. 3B", "Apt 3B") == "12 Sample St, Apt. 3B"
+    assert addrunit.shown("12 Sample Farm 5", "Rm 5") == "12 Sample Farm 5, Rm 5"                  # a word boundary
+    assert addrunit.shown("12 Sample St Apartment 3B", "Apt 3B") == "12 Sample St Apartment 3B"
     assert addrunit.shown("12 Sample St Apt 13B", "Apt 3B") == "12 Sample St Apt 13B, Apt 3B"  # not a suffix match of a word
 
 
@@ -349,7 +351,8 @@ def test_a_page_s_obvious_unit_is_kept_beside_the_heard_words():
     _, inc = monitor_incident("Port Chester Fire Department, respond to an activated fire alarm, 40 Example Avenue apartment 3b, "
                               "cross of Sample Street. Time out 1432.", geo=geo)
     p = cad.from_monitor(inc)
-    assert p["address_raw"] and "3b" in (p["address_raw"] + p["remarks"]).lower() or p["unit"] == ""    # (heard words kept)
+    assert p["address_raw"].lower().startswith("40 example ave")                                  # (the heard location is untouched)
+    assert p["unit"] in ("", "Apt 3B")
 
 
 def test_history_keys_the_street_address_so_a_unit_never_splits_a_building():
@@ -398,3 +401,23 @@ def test_the_console_has_the_unit_and_phone_fields_and_loads_the_checks_first():
     assert "unit: $(\"#f-unit\").value.trim()" in js and 'body.unit = $("#e-unit")' in js
     # the new-call tab order is untouched: the unit is reached by a click, never a Tab stop
     assert 'id="f-unit" type="text" maxlength="40" spellcheck="false" tabindex="-1"' in html
+
+
+def test_another_address_drops_the_old_buildings_unit_and_a_unit_edit_never_moves_a_feed_location():
+    cad = mk()
+    iid = make(cad, address="12 Sample St", unit="Apt 3B")["id"]
+    cad.update(iid, {"address": "40 Example Ave", "operator": "JD"})
+    assert cad.store.incident(iid)["unit"] == ""
+    iid = make(cad, address="12 Sample St", unit="Apt 3B")["id"]
+    cad.update(iid, {"address": "12 Sample St", "cross_street": "Example Ave", "operator": "JD"})
+    assert cad.store.incident(iid)["unit"] == "Apt 3B"                       # the same address: kept
+    with pytest.raises(CadError, match="No such|no event"):
+        cad.update(99999, {"phone": "(555) 555-0123", "operator": "JD"})
+
+
+def test_only_ascii_digits_count():
+    for text in ("\uff15\uff15\uff15-\uff15\uff15\uff15-\uff10\uff11\uff12\uff13", "\u0665\u0665\u0665\u0665\u0665\u0665\u0660\u0661\u0662\u0663"):
+        with pytest.raises(phone.PhoneError):
+            phone.normalize(text)
+    with pytest.raises(addrunit.UnitError):
+        addrunit.normalize("Apt \uff13B")

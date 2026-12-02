@@ -54,7 +54,8 @@
     ["Apt 3B, ", "Apt 3B"],
     ["apt\t3b", "Apt 3B"],
     ["1st floor", "Fl 1"],
-    ["apt 3b; drop table", null]
+    ["apt 3b; drop table", null],
+    ["apt \uff13b", null]
   ],
   "phone": [
     ["", ""],
@@ -90,6 +91,7 @@
     ["555-555-0123 ext", null],
     ["x45", null],
     ["12345678901234567890123456789012345678901234567890", null],
-    ["  (555)555-0123  ", "+15555550123"]
+    ["  (555)555-0123  ", "+15555550123"],
+    ["\uff15\uff15\uff15\uff15\uff15\uff15\uff10\uff11\uff12\uff13", null]
   ]
 }

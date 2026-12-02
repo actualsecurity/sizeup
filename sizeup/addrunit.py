@@ -46,9 +46,9 @@ DESIGNATORS = {
 NO_ID = frozenset({"Bsmt", "Frnt", "Lbby", "Lowr", "Ofc", "Ph", "Rear", "Side", "Uppr"})
 MAX_ID = 10
 HINT = "Apt 3B, Unit 4, Ste 200, Fl 2, #5"
-_ID = re.compile(r"[A-Z0-9]+(?:-[A-Z0-9]+)*")
+_ID = re.compile(r"[A-Z0-9]+(?:-[A-Z0-9]+)*", re.ASCII)
 _WORD = re.compile(r"([A-Za-z]+)\.?(?![A-Za-z])")
-_ORDINAL_FLOOR = re.compile(r"(\d{1,3})(?:st|nd|rd|th)\s+(?:fl|flr|floor)\.?", re.I)
+_ORDINAL_FLOOR = re.compile(r"([0-9]{1,3})(?:st|nd|rd|th)\s+(?:fl|flr|floor)\.?", re.I | re.ASCII)
 
 
 class UnitError(ValueError):
@@ -97,7 +97,8 @@ def shown(address: str, unit: str) -> str:
         return a
     if not a:
         return u
-    if re.sub(r"[\s,.]+", " ", a).lower().endswith(re.sub(r"[\s,.]+", " ", u).lower()):
+    flat = lambda x: " " + re.sub(r"[\s,.]+", " ", x).strip().lower()
+    if flat(a).endswith(flat(u)) or split_trailing(a)[1] == u:      # (on a word: "Farm 5" does not say "Rm 5")
         return a
     return f"{a}, {u}"
 

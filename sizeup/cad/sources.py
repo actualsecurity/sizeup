@@ -2018,7 +2018,9 @@ class Sources:
             geo = g["geo_label"]
         f["address"] = self.normal(loc, data, geo)
         f.update(self._named_at(f["address"], loc))
-        f["unit"] = addrunit.split_trailing(loc)[1]          # (the feed's own text stays in address_raw and the remarks)
+        unit = addrunit.split_trailing(loc)[1]               # (the feed's own text stays in address_raw and the remarks)
+        if unit:
+            f["unit"] = unit                                 # (none read: a person's unit is left)
         return f
 
     @staticmethod

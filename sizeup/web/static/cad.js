@@ -301,7 +301,7 @@ function qualTitle(code, text) {
 function addrUnit(inc) {                // the address with its apartment / suite after it: "12 Sample St, Apt 3B"
   const a = (inc.address || "").trim(), u = (inc.unit || "").trim();
   const flat = (x) => x.replace(/[\s,.]+/g, " ").toLowerCase();
-  return !u || !a || flat(a).endsWith(flat(u)) ? a : `${a}, ${u}`;
+  return !u || !a || (" " + flat(a)).endsWith(" " + flat(u)) ? a : `${a}, ${u}`;
 }
 function locText(inc) {                 // an event's location as shown: "IFO 12 Sample St, Apt 3B"
   return inc.address ? qualText(inc.location_qualifier, addrUnit(inc)) : "";
