@@ -438,3 +438,19 @@ def test_an_emergency_on_a_channel_nobody_wants_is_refused_as_unwanted():
     assert "c307-t0" not in r.streams
     tot = r.stats.totals()["st-a"]
     assert tot["drop_unwanted"] == 1 and tot["stop_unwanted"] == 1 and tot["created"] == 0
+
+
+def test_held_full_an_ended_stream_makes_room_before_a_closed_one(monkeypatch):
+    monkeypatch.setattr(liveaudio, "MAX_HELD", 3)
+    clock = Clock()
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:307", "tg:308", "tg:309", "tg:310"], True)
+    t = clock.t
+    closed(r, "c307-t0", 307, t)                                            # the oldest: closed
+    p25(r, "c308-t0", 308, t + 1)
+    r.ingest({"v": 1, "station": "", "streams": [{"sid": "c308-t0", "kind": "p25", "key": "p25:westchester:308",
+              "talkgroup": 308, "start": t + 1, "chunks": [],
+              "end": {"outcome": "clip", "clips": [{"id": "c308-t0", "offset_s": 0.0, "dur_s": 1.0}]}}]})
+    p25(r, "c309-t0", 309, t + 2)
+    assert p25(r, "c310-t0", 310, t + 3)["took"] == 1
+    assert set(r.streams) == {"c307-t0", "c309-t0", "c310-t0"} and r.streams["c307-t0"].end is None

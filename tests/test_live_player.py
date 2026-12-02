@@ -371,14 +371,26 @@ def test_the_slack_for_a_clips_start_is_the_streams_kinds():
     assert got == [["X-1"], [], [], [], ["X-1"], ["X-1"]]
 
 
-def test_a_closed_stream_heard_whole_that_ended_lost_counts_its_matching_clips_heard():
+def test_a_closed_stream_heard_whole_that_ended_lost_counts_only_its_own_clip_heard():
     """#1035 review: a closed stream's audio was complete; heard whole, a lost end (its call's end never came) is no
-    reason to play it again. A clip matched by sid or by source and start (as lostAt) is heard; one matching neither, or
-    a stream not heard whole, is never guessed."""
-    got = run("""const L = [{ sid: "c1-t1", source: "p25:westchester:2222", start: 1000, played: 2.0, whole: true },
-                           { sid: "c2-t1", source: "p25:westchester:3333", start: 1000, played: 2.0, whole: false }];
-        out([C.lostHeard({ id: "c1-t1", source: "p25:westchester:2222", start: 1000.1 }, L),
-             C.lostHeard({ id: "c1", source: "p25:westchester:2222", start: 1000.0 }, L),
-             C.lostHeard({ id: "c1-t2", source: "p25:westchester:2222", start: 1040 }, L),
-             C.lostHeard({ id: "c2-t1", source: "p25:westchester:3333", start: 1000 }, L)]);""")
-    assert got == [True, True, False, False]
+    reason to play it again. Its own clip is heard: the sid, or a one-piece call's bare id within 0.5 s when no other
+    stream of the call is known. Never by time alone: the turns before and after it on the talkgroup play."""
+    got = run("""const L = [{ sid: "c1-t1", source: "p25:westchester:2222", start: 1000, played: 1.5, whole: true }];
+        const L2 = [...L, { sid: "c1-t2", source: "p25:westchester:2222", start: 1002, played: 1.0, whole: false }];
+        const P = "p25:westchester:2222";
+        out([C.lostHeard({ id: "c1-t1", source: P, start: 1000.1 }, L),
+             C.lostHeard({ id: "c1-t2", source: P, start: 1002 }, L),                 // the next turn
+             C.lostHeard({ id: "c1-t0", source: P, start: 997.5 }, L),                // the one before
+             C.lostHeard({ id: "c1", source: P, start: 1000.2 }, L),                  // a one-piece call's bare id
+             C.lostHeard({ id: "c1", source: P, start: 1000.8 }, L),                  // (too far)
+             C.lostHeard({ id: "c1", source: P, start: 1000.2 }, L2),                 // the call had two streams
+             C.lostHeard({ id: "c1", source: P, start: 1000.2 }, L, ["c1-t1", "c1-t3"]),   // (one known live)
+             C.lostHeard({ id: "c1-t1", source: P, start: 1000 }, [{ ...L[0], whole: false }])]);""")
+    assert got == [True, False, False, True, False, False, False, False]
+
+
+def test_only_a_closed_stream_heard_whole_counts_as_heard_whole():
+    got = run("""const W = { closed: true, done: true, played: 2 };
+        out([C.heardWhole(W), C.heardWhole({ ...W, closed: false }), C.heardWhole({ ...W, done: false }),
+             C.heardWhole({ ...W, gap: true }), C.heardWhole({ ...W, missedStart: true }), C.heardWhole({ ...W, failed: true })]);""")
+    assert got == [True, False, False, False, False, False]

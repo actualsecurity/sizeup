@@ -783,8 +783,8 @@ def test_a_closed_stream_heard_whole_that_ends_lost_is_not_played_again(browser,
     pg = police_console(browser, site, air)
     pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
     s0 = time.time()
-    sid = f"c1-t{int(s0)}"
-    clip = sid if by == "sid" else f"c1-{int(s0)}"
+    sid = f"c{int(s0)}-t1"
+    clip = sid if by == "sid" else f"c{int(s0)}"                      # (a one-piece call keeps the bare call id)
     closed_pd(site, sid, s0)
     wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
     wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)

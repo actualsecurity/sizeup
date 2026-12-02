@@ -260,14 +260,28 @@ window.ListenCore = (() => {
     return by ? Math.max(0, by.played - (+row.start - by.start) - 0.5) : 0;
   }
   // A clip of a closed stream heard whole that then ended lost (its end never came: a P25 emergency call's): its audio
-  // was complete and played, so a clip matched to it (by its sid, or its source and start, as lostAt) is heard. Only
-  // end.clips would say which clips it became: one matching neither is never guessed (it plays)
-  function lostHeard(row, losts) {
-    const by = lostOf(row, losts);
-    return !!(by && by.whole);
+  // was complete and played, so its own clip is heard. Never guessed by time alone (back-to-back turns on a talkgroup
+  // start within seconds; a wrong guess loses a clip): only (a) the clip whose id is the stream's sid, or (b) a one-piece
+  // call's bare call id (the sid's part before "-t<k>"), starting within 0.5 s of the stream, when no other stream of
+  // that call is known (sids: every stream sid this player knows). A merge-renumbered id plays (a rare double play
+  // beats a lost clip)
+  // A stream heard whole here whose audio was complete before its end (closed): only such a one, ending lost, still
+  // counts as heard (lostHeard). A stream not closed that ends lost was cut short: its clip plays
+  function heardWhole(L) {
+    return !!(L && L.closed && L.done && !L.gap && !L.failed && !L.missedStart);
+  }
+  function lostHeard(row, losts, sids = []) {
+    return (losts || []).some((l) => {
+      if (!l.whole || !l.sid) return false;
+      if (row.id === l.sid) return true;
+      const m = /^(.+)-t\d+$/.exec(l.sid);
+      if (!m || row.id !== m[1] || sourceOf(row) !== l.source || Math.abs(+row.start - l.start) > 0.5) return false;
+      const call = m[1] + "-t";
+      return ![...(sids || []), ...(losts || []).map((x) => x.sid)].some((x) => x && x !== l.sid && x.startsWith(call));
+    });
   }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
-           make, add, next, rejudge, waiting, liveRow, wanted, holds, handoff, lostAt, lostHeard };
+           make, add, next, rejudge, waiting, liveRow, wanted, holds, handoff, lostAt, lostHeard, heardWhole };
 })();
 
 window.LivePlayer = (() => {
@@ -811,7 +825,7 @@ window.LivePlayer = (() => {
       if (t.status === "no_speech") { st.q.seen.add(t.id); continue; }            // a key-up
       if (t.has_audio === false) continue;                                       // its audio isn't here yet: next time
       if (st.q.seen.has(t.id)) continue;
-      if (C.lostHeard(t, st.losts)) { st.q.seen.add(t.id); continue; }            // its closed stream was heard whole
+      if (C.lostHeard(t, st.losts, [...st.live.keys()])) { st.q.seen.add(t.id); continue; }            // its closed stream was heard whole
       const L = holder(t);
       if (L) { if (!st.waits.some((h) => h.row.id === t.id)) st.waits.push({ row: t, L, at: t0 }); continue; }
       const at = st.resumeAt[t.id] || C.lostAt(t, st.losts);
@@ -924,7 +938,7 @@ window.LivePlayer = (() => {
     Object.assign(st.resumeAt, h.resume);
     if (L.end.outcome === "lost" && L.started && L.played > 0) {
       st.losts.push({ sid: L.sid, source: L.row.source, start: L.row.start, played: L.played,
-                      whole: !!(L.closed && L.done && !L.gap && !L.failed && !L.missedStart) });
+                      whole: C.heardWhole(L) });
       if (st.losts.length > 20) st.losts.shift();
     }
     if (h.dequeue) {
