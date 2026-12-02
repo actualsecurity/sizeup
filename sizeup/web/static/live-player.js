@@ -38,8 +38,9 @@ window.ListenCore = (() => {
   const MODES = ["interrupt", "duck", "queue"];
   const SERVICES = ["fire", "police", "ems", "transit", "air", "other"];
   // a new person: the Our calls view (the seeded "ours": its id never changes, whatever its name now) Priority
+  // live: streams from the key-up (#986); off: finished clips only (the dock's Live)
   const DEFAULTS = Object.freeze({ rules: Object.freeze({ "view:ours": "priority" }), mode: "interrupt", max_age: 60,
-                                   ours_only: false });
+                                   ours_only: false, live: true });
   const MAX_NORMAL = 15;              // Normal ones waiting: more, and the oldest goes
   const MAX_PRIORITY = 100;           // (never dropped for age; this only bounds a runaway)
   const AGE = [10, 600];
@@ -53,7 +54,7 @@ window.ListenCore = (() => {
     for (const [k, lvl] of Object.entries(src)) if (typeof k === "string" && LEVELS.includes(lvl)) rules[k] = lvl;
     const age = Number.isInteger(o.max_age) && o.max_age >= AGE[0] && o.max_age <= AGE[1] ? o.max_age : DEFAULTS.max_age;
     return { rules, mode: MODES.includes(o.mode) ? o.mode : DEFAULTS.mode, max_age: age,
-             ours_only: o.ours_only === true };          // (an old copy's mute_police: dropped)
+             ours_only: o.ours_only === true, live: o.live !== false };     // (an old copy's mute_police: dropped)
   }
   // Rules from before the views (#895: "ours", "svc:<service>") moved to the view they were: the seeded view of that
   // id where it still exists (Our calls, Police, EMS, Transit, Air). One without (svc:fire, svc:other, a seeded view
@@ -314,7 +315,9 @@ window.LivePlayer = (() => {
     // after they played some; firstAudible: {sid: ms}, the first sample out (the measurements)
     live: new Map(), waits: [], resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
     wantSig: "", wantAt: 0, wantSent: false,
+    liveWas: true, liveSince: 0,                   // Live (st.p.live) as last applied; on again: streams from then only
   };
+  st.liveWas = st.p.live;
   // ---- live audio from the key-up (#986): WebAudio, a small adaptive jitter buffer ---------------------------------
   // A stream plays from the hub's ring (GET /api/live/<sid>: NDJSON, 8 kHz mu-law chunks) as it comes: the first sample
   // JITTER_S after it arrives, more (up to JITTER_MAX_S) after each underrun. Without WebAudio, a hub or station without
@@ -581,6 +584,11 @@ window.LivePlayer = (() => {
   const levelOf = (row) => C.level(row, choices(), ruleViews(), ourView());
   // what waits and what plays judged again, the dock, the panel and the rail's marks drawn again
   function rejudged() {
+    if (st.p.live !== st.liveWas) {               // Live switched (here, the hub, another tab)
+      st.liveWas = st.p.live;
+      if (st.p.live) st.liveSince = now();         // from the next key-up: never one already on the air
+      else liveCut();
+    }
     C.rejudge(st.q, st.p, levelOf);
     wantTick(true);
     if (st.cur && levelOf(st.cur.row) === "off") skip();     // what plays now was just turned off
@@ -606,9 +614,24 @@ window.LivePlayer = (() => {
     MePrefs.register(NS, {
       get: () => st.p,
       apply: (v) => { st.p = C.norm(v); write(LKEY, st.p); if (!migrated()) rejudged(); },
+      // on the hub: this browser's copy is ours again (another tab may have written an older one meanwhile, ignored
+      // here: its storage event then brings ours to it)
+      saved: () => write(LKEY, st.p),
       hadLocal: !!local,
     });
   }
+  // this browser's other tabs: a change there (a click, the hub's copy loaded) applies here at once, unless a change
+  // of this tab's is not on the hub yet (a tab loading meanwhile writes the hub's older copy: never over this click)
+  window.addEventListener("storage", (e) => {
+    if (e.key !== LKEY || !e.newValue) return;
+    if (window.MePrefs && MePrefs.pending && MePrefs.pending(NS)) return;
+    let v;
+    try { v = JSON.parse(e.newValue); } catch (_) { return; }
+    const p = C.norm(v);
+    if (JSON.stringify(p) === JSON.stringify(st.p)) return;
+    st.p = p;
+    rejudged();
+  });
   // a view renamed, added, reordered, hidden (the rail's ✎, Settings > Radios > Views): Listening follows at once
   if (RV()) RV().onChange(() => { if (!migrated()) rejudged(); });
 
@@ -697,8 +720,15 @@ window.LivePlayer = (() => {
   function liveStopped(el, it, how) {
     const L = it && it.live;
     if (!L) return;
-    if (el.sink) { L.played = Math.max(L.played || 0, el.currentTime || 0); L.gap = L.gap || !!el.sink.state.gap; }
+    if (el.sink) {
+      const S = el.sink.state;
+      L.played = Math.max(L.played || 0, el.currentTime || 0);
+      L.gap = L.gap || !!S.gap;
+      L.missedStart = L.missedStart || !!S.missedStart;
+      if (S.firstOff !== undefined && L.firstOff === undefined) L.firstOff = S.firstOff;
+    }
     if (how === "skip") L.skipped = true;
+    if (how === "cut") L.gap = true;               // Live off: cut short here, its clips from where it stopped
     el.detach();
     L.finished = true;
     settle(L);
@@ -718,7 +748,7 @@ window.LivePlayer = (() => {
     if (!free() || !st.cur || st.cur.lvl === "priority" || st.over || !st.q.pq.length || st.p.mode === "queue") return false;
     if (st.p.mode === "interrupt") { a.pause(); st.cur.stopped = true; }
     st.over = st.q.pq.shift();
-    start(b, st.over);
+    start(b, st.over, st.over.at || 0);
     paint();
     return true;
   }
@@ -738,7 +768,7 @@ window.LivePlayer = (() => {
     st.over = null;
     levels();
     if (!free()) return paint();
-    if (st.cur && st.q.pq.length) { st.over = st.q.pq.shift(); start(b, st.over); return paint(); }
+    if (st.cur && st.q.pq.length) { st.over = st.q.pq.shift(); start(b, st.over, st.over.at || 0); return paint(); }
     if (!st.cur) return pump();
     if (st.cur.stopped) {
       st.cur.stopped = false;
@@ -883,7 +913,9 @@ window.LivePlayer = (() => {
       let L = st.live.get(s.sid);
       if (!L) {
         // its clip, as before; paused or held here: clips until the next transmission after it goes on again
-        if (s.ended || +s.start < st.since - NEW_SLACK_S || !liveOk() || st.paused || st.held || st.manual) continue;
+        // Live off: clips only; on again: from the next key-up
+        if (s.ended || +s.start < st.since - NEW_SLACK_S || !liveOk() || st.paused || st.held || st.manual
+            || !st.p.live || +s.start < st.liveSince) continue;
         L = { sid: s.sid, row: C.liveRow(s), started: false, played: 0, at: t0 };
         st.live.set(s.sid, L);
         const lvl = levelOf(L.row);
@@ -954,11 +986,40 @@ window.LivePlayer = (() => {
     if (mine.length) offer(mine.map((x) => x.row));
     else paint();
   }
+  // Live off: every stream here stops at once; its clips play from where live stopped (settle: its end's clips, or
+  // lostAt when it ends lost), one never started leaves the queue (its clip plays whole). Nothing more is fetched live
+  function liveCut() {
+    const isLive = (it) => !!(it && it.live);
+    const q = st.q, queued = [...q.pq, ...q.nq, q.paused].filter(isLive);
+    q.pq = q.pq.filter((it) => !isLive(it));
+    q.nq = q.nq.filter((it) => !isLive(it));
+    if (isLive(q.paused)) q.paused = null;
+    let cur = false, over = false;
+    if (isLive(st.cur)) { a.pause(); liveStopped(a, st.cur, "cut"); st.cur = null; st.q.playing = null; cur = true; }
+    if (isLive(st.over)) { b.pause(); liveStopped(b, st.over, "cut"); over = true; }
+    const rows = [];
+    for (const it of queued) {
+      const L = it.live;
+      if (L.started) {                               // interrupted partway: cut where it stopped
+        L.played = Math.max(L.played || 0, it.at || 0);
+        L.gap = true;
+        L.finished = true;
+        settle(L);
+      } else {
+        L.off = L.settled = true;
+        rows.push(...st.waits.filter((h) => h.L === L).map((h) => h.row));
+        st.waits = st.waits.filter((h) => h.L !== L);
+      }
+    }
+    if (rows.length) offer(rows);
+    if (over) overDone();
+    else if (cur) pump();
+  }
   // The heartbeat: what this tab hears now (Priority or Normal), while Listen is on and live audio can play here; at once
   // on a change, else every WANT_EVERY_MS; [] once when it stops. The hub asks the station for the union
   function wantTick(force) {
     // paused, held for a clip played by hand, or signed out: no live demand (the admin, #986 option b)
-    const on = st.on && st.armed && liveOk() && !st.paused && !st.held && !st.manual;
+    const on = st.on && st.armed && liveOk() && st.p.live && !st.paused && !st.held && !st.manual;     // (Live off: none)
     const keys = on ? C.wanted(st.sources || [], choices(), ruleViews(), ourView()) : [];
     const prio = on ? C.wanted(st.sources || [], choices(), ruleViews(), ourView(), "priority") : [];
     const sig = keys.join("\n") + "|" + prio.join("\n");
@@ -1146,7 +1207,7 @@ window.LivePlayer = (() => {
     const w = C.waiting(st.q);
     if (st.over && st.cur) w.normal++;             // the Normal one under a Priority one waits too
     const sig = JSON.stringify([st.on, st.armed, st.blocked, st.held, st.manual, st.paused, st.muted, st.volume, it && it.id,
-                                it && it.lvl, w, st.q.dropped, st.p.ours_only, st.panel, st.oursSig]);
+                                it && it.lvl, w, st.q.dropped, st.p.ours_only, st.p.live, st.panel, st.oursSig]);
     if (!force && sig === st.sig) return;
     st.sig = sig;
     for (const head of [$id("lp-on")]) {                          // the header's: the one Listen
@@ -1159,6 +1220,12 @@ window.LivePlayer = (() => {
       const lbl = head.querySelector(".lbl");      // the header's: an icon, words only while it needs the click
       if (lbl) { lbl.textContent = st.on && !st.armed ? "Tap for sound" : ""; lbl.hidden = !lbl.textContent; }
       else head.textContent = st.on && !st.armed ? "Tap for sound" : "Listen";
+    }
+    const lv = $id("lp-live");                         // Live: streams from the key-up, or finished clips only
+    if (lv) {
+      lv.setAttribute("aria-pressed", String(st.p.live));
+      lv.title = st.p.live ? "Live: plays from the key-up, before the clip is done. Click for finished clips only"
+        : "Live off: finished clips only. Click to play from the key-up (from the next transmission)";
     }
     if (dock.hidden === st.on) dock.hidden = !st.on;
     if (!st.on) { closePanel(); return; }
@@ -1437,6 +1504,7 @@ window.LivePlayer = (() => {
   $("#lp-skip").addEventListener("click", skip);
   $("#lp-mute").addEventListener("click", () => mute());
   $("#lp-ours").addEventListener("click", () => { st.p = { ...st.p, ours_only: !st.p.ours_only }; choicesChanged(); });
+  $("#lp-live").addEventListener("click", () => { st.p = { ...st.p, live: !st.p.live }; choicesChanged(); });
   $("#lp-set").addEventListener("click", () => { if (st.panel) closePanel(); else openPanel(); });
   $("#lp-off").addEventListener("click", () => setOn(false));
   $("#lp-go").addEventListener("click", goToRow);
@@ -1519,5 +1587,7 @@ window.LivePlayer = (() => {
                        gap: !!((((st.over ? b : a).sink) || {}).state || {}).gap,
                        firstAudible: { ...st.firstAudible }, wanted: [...(st.wantKeys || [])], wantedPriority: [...(st.wantPrio || [])] }; },
     seen: (id) => st.q.seen.has(id),
+    // read-only (#1042, stale-tab.js): sound is playing, streaming, held or waiting: a reload would cut it
+    busy: () => !!(st.cur || st.over || st.live.size || st.held || st.paused || st.manual || st.q.pq.length || st.q.nq.length),
   };
 })();

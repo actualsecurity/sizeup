@@ -159,6 +159,7 @@ window.Preplan = (() => {
 
   // ---- the call's points ----------------------------------------------------------------------------------------------
   const st = { inc: null, readonly: true, fetched: null, fetching: "", edit: null, layerOn: prefOn(), search: null };
+  if (window.StaleTab) StaleTab.editing("preplan", () => !!st.edit);                 // #1042
   function prefOn() {
     try { return localStorage.getItem(PREF_KEY) === "1"; } catch (_) { return false; }
   }

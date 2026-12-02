@@ -19,6 +19,7 @@ window.RadiosPanel = (() => {
   const SYS_TEXT = { mdc: "MDC (fireground)", fleetsync: "FleetSync (fireground, Kenwood)", p25: "P25 (county)" };
   const p = { box: null, opts: {}, data: null, filter: "", show: "mapped", sys: "", sort: "last", editing: null,
               rangeEdit: null, error: "", drafts: {} };
+  if (window.StaleTab) StaleTab.editing("radios-panel", () => !!(p.editing || p.rangeEdit || Object.keys(p.drafts).length));   // #1042
   // a form's typed values kept across a redraw (an error redraws the panel): key -> {field: value}; gone once saved
   function keep(key, fields) {
     const d = p.drafts[key] || {};

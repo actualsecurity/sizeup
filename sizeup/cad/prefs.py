@@ -16,7 +16,8 @@ Namespaces, each a known shape (anything else is refused, not trimmed):
     preplan      {layer: bool} (static/preplan.js: the Pre-plan layer on every map)
     reminders    {sound: bool, board_sound: bool} (static/reminders.js: a short chime when a reminder starts flashing,
                  on the console; board_sound: on /monitor, the wall board. Both off unless turned on)
-    listen       {rules: {target: priority | normal | off}, mode: interrupt | duck | queue, max_age: s, ours_only: bool}
+    listen       {rules: {target: priority | normal | off}, mode: interrupt | duck | queue, max_age: s, ours_only: bool,
+                 live: bool (streams from the key-up, #986; false: finished clips only, no live demand; missing: true)}
                  (static/live-player.js: what the console's live player plays, and how). A target: "view:<id>" (a
                  Radio view, the department's or the person's own: its filter), "sys:<system>", "src:<source key>",
                  "mhz:<frequency>"; from before the views, "ours" and "svc:<service>" (moved to the matching view's
@@ -168,9 +169,9 @@ def _listen_target(k) -> bool:
 def _listen(v) -> dict:
     if not isinstance(v, dict):
         raise PrefsError("listen: an object")
-    extra = set(v) - {"rules", "mode", "max_age", "ours_only"} - LISTEN_GONE
+    extra = set(v) - {"rules", "mode", "max_age", "ours_only", "live"} - LISTEN_GONE
     if extra:
-        raise PrefsError("listen: rules, mode, max_age and ours_only only")
+        raise PrefsError("listen: rules, mode, max_age, ours_only and live only")
     out: dict = {}
     if "rules" in v:
         r = v["rules"]
@@ -193,7 +194,7 @@ def _listen(v) -> dict:
         if isinstance(a, bool) or not isinstance(a, int) or not LISTEN_AGE[0] <= a <= LISTEN_AGE[1]:
             raise PrefsError(f"listen.max_age: whole seconds, {LISTEN_AGE[0]} to {LISTEN_AGE[1]}")
         out["max_age"] = a
-    for b in ("ours_only",):
+    for b in ("ours_only", "live"):
         if b in v:
             if not isinstance(v[b], bool):
                 raise PrefsError(f"listen.{b}: true or false")

@@ -229,15 +229,20 @@ SPLIT_MODES = ("off", "log", "on")
 SPLIT_DEFAULT = "log"
 
 
-def split_mode(argv: list[str], workdir: str | Path) -> str:
-    """SIZEUP_TR_SPLIT for the trunk-recorder argv runs in workdir: its config's "sizeup": {"split"} (#638), SPLIT_DEFAULT
-    when it says none (or something else)."""
+def _sizeup_key(argv: list[str], workdir: str | Path, key: str):
+    """One key of the "sizeup" block of the config.json the trunk-recorder argv runs in workdir (None: none readable)."""
     k = next((i for i, a in enumerate(argv) if a.startswith("--config")), None)
     name = (argv[k].split("=", 1)[1] if "=" in argv[k] else argv[k + 1]) if k is not None else "config.json"
     try:
-        mode = (json.loads((Path(workdir) / name).read_text()).get("sizeup") or {}).get("split")
+        return (json.loads((Path(workdir) / name).read_text()).get("sizeup") or {}).get(key)
     except (OSError, ValueError, AttributeError):
-        mode = None
+        return None
+
+
+def split_mode(argv: list[str], workdir: str | Path) -> str:
+    """SIZEUP_TR_SPLIT for the trunk-recorder argv runs in workdir: its config's "sizeup": {"split"} (#638), SPLIT_DEFAULT
+    when it says none (or something else)."""
+    mode = _sizeup_key(argv, workdir, "split")
     return mode if mode in SPLIT_MODES else SPLIT_DEFAULT
 
 
@@ -249,13 +254,37 @@ PERTX_ENV = "SIZEUP_TR_PERTX"
 def per_tx_mode(argv: list[str], workdir: str | Path) -> str:
     """The per-transmission hand-off's mode (#986) for the trunk-recorder argv runs in workdir: its config's "sizeup":
     {"per_tx"}, "off" when it says none (or something else)."""
-    k = next((i for i, a in enumerate(argv) if a.startswith("--config")), None)
-    name = (argv[k].split("=", 1)[1] if "=" in argv[k] else argv[k + 1]) if k is not None else "config.json"
-    try:
-        mode = (json.loads((Path(workdir) / name).read_text()).get("sizeup") or {}).get("per_tx")
-    except (OSError, ValueError, AttributeError):
-        mode = None
+    mode = _sizeup_key(argv, workdir, "per_tx")
     return mode if mode in ("off", "log", "on") else "off"
+
+
+# (#1036) The same patch's live tap (deploy/trunk-recorder/README.md, "Live tap"): SIZEUP_TR_LIVE=<run dir>, per system
+# from its config.json "sizeup": {"live": "off" | "on"} (off when it says none), only when it says "on". One run dir for
+# every system's trunk-recorder: they share its socket (stream ids are unique across processes) and its wanted file
+# (keyed by short_name). It is in sizeup-station's own RuntimeDirectory (/run/sizeup, kept across its restarts), which
+# the station binds the socket in and writes the wanted file to (sizeup/radio/livep25.py); both services run as sizeup.
+# A restart of this service never removes it. No station there: no file, so nothing is wanted and nothing is sent.
+LIVE_ENV = "SIZEUP_TR_LIVE"
+LIVE_DIR = "/run/sizeup/p25-live"
+LIVE_MODES = ("off", "on")
+
+
+def live_mode(argv: list[str], workdir: str | Path) -> str:
+    """The live tap's mode (#1036) for the trunk-recorder argv runs in workdir: its config's "sizeup": {"live"}, "off"
+    when it says none (or something else)."""
+    mode = _sizeup_key(argv, workdir, "live")
+    return mode if mode in LIVE_MODES else "off"
+
+
+def sizeup_env(env: dict, argv: list[str], workdir: str | Path, live_dir: str = LIVE_DIR) -> dict:
+    """env with the patch's per-system switches from the config.json (split, per_tx, live): SIZEUP_TR_LIVE only for a
+    system whose config says live "on" (never inherited from this service's own environment)."""
+    env[SPLIT_ENV] = split_mode(argv, workdir)
+    env[PERTX_ENV] = "1" if per_tx_mode(argv, workdir) in ("log", "on") else "0"
+    env.pop(LIVE_ENV, None)
+    if live_mode(argv, workdir) == "on" and live_dir:
+        env[LIVE_ENV] = live_dir
+    return env
 
 
 def runtime_argv(argv: list[str], workdir: str | Path, dev: int | str | None = None,
@@ -1088,6 +1117,7 @@ class Supervisor:
         self.calls_open = OpenCalls()               # the calls it records now (a config change waits for them, #647)
         self._wcfg: dict | None = None              # the watchdog's limits ([p25] watchdog_*), as last read
         self.shipper.grant_path = grant_cuts_path("", state)    # (#819) the county's grant split count
+        self.live_dir = LIVE_DIR                    # (#1036) SIZEUP_TR_LIVE for a system with "live": "on"
 
     tag = "p25"                 # its lines in the journal
 
@@ -1183,8 +1213,7 @@ class Supervisor:
         # trunk-recorder runs ffmpeg / sox by name for call audio
         env = dict(os.environ)
         env["PATH"] = ":".join(["/opt/homebrew/bin", "/usr/local/bin", env.get("PATH", "") or "/usr/bin:/bin"])
-        env[SPLIT_ENV] = split_mode(r["argv"], r["workdir"])
-        env[PERTX_ENV] = "1" if per_tx_mode(r["argv"], r["workdir"]) in ("log", "on") else "0"
+        sizeup_env(env, r["argv"], r["workdir"], self.live_dir)
         try:
             self.proc = self.popen(argv, cwd=r["workdir"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, start_new_session=True, env=env)
@@ -1842,8 +1871,7 @@ class SystemSupervisor(Supervisor):
             return
         env = dict(os.environ)
         env["PATH"] = ":".join(["/opt/homebrew/bin", "/usr/local/bin", env.get("PATH", "") or "/usr/bin:/bin"])
-        env[SPLIT_ENV] = split_mode(r["argv"], r["workdir"])
-        env[PERTX_ENV] = "1" if per_tx_mode(r["argv"], r["workdir"]) in ("log", "on") else "0"
+        sizeup_env(env, r["argv"], r["workdir"], self.live_dir)
         try:
             self.proc = self.popen(argv, cwd=r["workdir"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, start_new_session=True, env=env)

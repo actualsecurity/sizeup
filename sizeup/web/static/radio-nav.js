@@ -271,6 +271,7 @@ window.RadioNav = (() => {
                older: false, deep: false, rev: "", busy: false, want: "", timer: 0, error: "", f: BLANK(), ours: [], railSig: "",
                flagSig: "", sheet: false, qTimer: 0, facets: "", shown: null, hash: null, offered: [],
                layout: null, layoutAsked: null, edit: null, drag: null, sizer: null, moved: false };
+  if (window.StaleTab) StaleTab.editing("radio-nav", () => !!(st.edit || st.vedit));      // #1042: no reload mid-edit
   const dom = typeof document !== "undefined" && typeof $ === "function";
   const load = () => { try { st.p = prefs(localStorage.getItem(KEY)); } catch (_) { st.p = prefs(null); } };
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st.p)); } catch (_) { /* not remembered */ } };
