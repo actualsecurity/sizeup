@@ -1,0 +1,10 @@
+{
+ "base": "station-live-answer/valid/answer.json",
+ "patch": [
+  {
+   "op": "add",
+   "path": "/live_want/priority",
+   "value": []
+  }
+ ]
+}

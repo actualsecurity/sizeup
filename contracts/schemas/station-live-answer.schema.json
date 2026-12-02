@@ -24,7 +24,8 @@
       "properties": {
         "rev": {"type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Goes up on every change, across hub handovers. The station ignores one strictly lower than the last it took in this process; an equal one renews the lease. Never kept on disk: after a restart the first one seen is taken."},
         "lease_s": {"type": "number", "minimum": 0, "maximum": 60, "description": "How long the set holds after this answer, seconds (8 today). Expired: nothing is streamed."},
-        "channels": {"type": "array", "uniqueItems": true, "description": "The channels' keys: `fm:<label>` (traffic and paging), `airband:<label>`, `p25:<system>:<tg>` (later). A key the station does not have is ignored.", "items": {"type": "string", "minLength": 1, "description": "One channel key."}}
+        "channels": {"type": "array", "uniqueItems": true, "description": "The channels' keys: `fm:<label>` (traffic and paging), `airband:<label>`, `p25:<system>:<tg>` (later). A key the station does not have is ignored.", "items": {"type": "string", "minLength": 1, "description": "One channel key."}},
+        "priority": {"type": "array", "maxItems": 256, "uniqueItems": true, "description": "Optional: a subset of `channels` (JSON Schema cannot say so; the hub sends only keys it also lists in `channels`). A key is listed if any active listener has that channel at Priority. A station without it ignores it.", "items": {"type": "string", "minLength": 1, "description": "One channel key."}}
       }
     }
   }
