@@ -502,3 +502,32 @@ def test_the_push_has_each_tag_once():
     feed(e, clock, ["mayday mayday mayday"])
     [(_c, msg)] = pushed(sink)
     assert sorted(msg["tags"]) == sorted(set(msg["tags"])) and "airplane" in msg["tags"]
+
+
+def test_the_old_watch_pushes_whenever_intel_cannot():
+    """#1070 review (no coverage lost against the old path): in "intel" mode the old watch leaves the push to the pack
+    only while the engine can push (intel on, the kill switch off, an intel topic, the leader); else it pushes itself."""
+    from sizeup.atc import AtcWatch
+    from tests.test_intel import FakeNotifier
+    e, _sink, clock = engine()
+    n = FakeNotifier()
+    n.enabled = True
+    e.notifier = n
+    assert e.airport_pushing() == "intel"
+    cases = [("no topic", lambda: setattr(n, "enabled", False)), ("no notifier", lambda: setattr(e, "notifier", None)),
+             ("not the leader", lambda: setattr(e, "leader", lambda: False)),
+             ("kill switch", lambda: e.policy.cfg.update(push=False)), ("intel off", lambda: e.policy.cfg.update(enabled=False))]
+    for _why, breaks in cases:
+        e, _sink, clock = engine()
+        n = FakeNotifier()
+        n.enabled = True
+        e.notifier = n
+        breaks()
+        assert e.airport_pushing() == "legacy", _why
+        alerts = Alerts()
+        w = AtcWatch(alerts, ["HPN Tower"], clock=clock, log=lambda m: None, prealerts=e.airport_pushing)
+        w.heard({"id": "x1", "source": "HPN Tower", "start": clock.t - 5, "end": clock.t - 2, "text": "mayday mayday"})
+        assert [a.push for a in alerts.raised] == [True], _why
+    e, _sink, _clock = engine(mode="legacy")
+    e.notifier = n
+    assert e.airport_pushing() == "legacy"
