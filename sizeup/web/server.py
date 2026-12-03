@@ -650,6 +650,14 @@ def swap_audit(cad, missing: str) -> dict:
     return {"jobs": [str(j)[:40] for j in jobs][:4], "group": str(o.get("group") or "")[:40]}
 
 
+BODY_READ_S = 30.0       # a request body that stops coming for this long is incomplete (408)
+
+
+class _Incomplete(BaseException):
+    """A request body shorter than its Content-Length: already answered 408 (Handler._read). A BaseException, so no
+    `except Exception` in a handler (the hub's _other_status) swallows it and answers a second time."""
+
+
 def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | None],
                  close_incident: Callable[[str], bool], set_mode: Callable[[str], str | None] | None = None,
                  set_talkgroup: Callable[..., str | None] | None = None,
@@ -1071,6 +1079,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             self.refused0, self.answered = fence_mod.refused(), False
             try:
                 call()
+            except _Incomplete:                  # (_read answered 408 already)
+                self.close_connection = True
             except fence_mod.FencedWrite:
                 if not self.answered:
                     return self._updating()
@@ -1267,12 +1277,44 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             self._send(404, b"not found\n", "text/plain")
 
         def _body(self, limit: int) -> bytes | None:
-            """The request body, or None when it's missing a length or bigger than limit."""
+            """The request body, or None when it's missing a length or bigger than limit. Fewer bytes than its
+            Content-Length (the client went away, or stalled): never handed on, answered 408 (_Incomplete)."""
             try:
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 return None
-            return self.rfile.read(n) if 0 <= n <= limit else None
+            return self._read(n) if 0 <= n <= limit else None
+
+        def _read(self, n: int) -> bytes:
+            """n bytes of the body (n <= what the caller allows): all of them, or 408 {error: incomplete_body} and a
+            line in the log (the path and the byte counts only), never a short body for a handler to call bad JSON (a
+            400 is a refusal for good to a station: it would set its event aside, sizeup/cloud/station.py _rejected;
+            408 it sends again unchanged). A caller that reads less than the Content-Length passes what it wants."""
+            before = self.connection.gettimeout()
+            parts, got = [], 0
+            try:
+                self.connection.settimeout(BODY_READ_S)
+                while got < n:                     # (a read that times out keeps what came before it, to be counted)
+                    b = self.rfile.read1(min(65536, n - got))
+                    if not b:
+                        break
+                    parts.append(b)
+                    got += len(b)
+            except (TimeoutError, OSError):
+                pass
+            finally:
+                try:
+                    self.connection.settimeout(before)
+                except OSError:
+                    pass
+            data = b"".join(parts)
+            if len(data) < n:
+                msg = f"incomplete upload: {urlsplit(self.path).path} got {len(data)} of {n} bytes"
+                (access_log or (lambda m: print(m, flush=True)))(msg)
+                self.close_connection = True
+                self._send(408, b'{"error":"incomplete_body"}', "application/json")
+                raise _Incomplete
+            return data
 
         def do_HEAD(self) -> None:
             """What GET would answer, without the body. Netskope's browser isolation checks a page with HEAD before
@@ -1378,7 +1420,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 if not 0 <= n <= limit:
                     return self._send(400, b'{"error":"bad or too large body (%d KB max)"}' % (limit // 1024),
                                       "application/json")
-                return self._send(*cad.post(path, self.rfile.read(n), self.who, self._client()),
+                return self._send(*cad.post(path, self._read(n), self.who, self._client()),
                                   {"Cache-Control": "no-store"} if path in ("/api/cad/stations", "/api/cad/stt-workers")
                                   else None)   # a new token
             if self.who is not None and cad is not None and (refused := cad.permit(path, self.who, client=self._client())):
@@ -1387,7 +1429,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if path == "/api/talkgroup" and set_talkgroup is not None:
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
-                    body = json.loads(self.rfile.read(min(n, 1024)) or b"{}")
+                    body = json.loads(self._read(min(n, 1024)) or b"{}")
                     # the switches beside the tier (only when sent: a setter from before them takes five arguments)
                     sw = {k: body[k] for k in ("transcribe", "alerts") if body.get(k) is not None}
                     if any(not isinstance(v, bool) for v in sw.values()):
@@ -1419,7 +1461,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if path == "/api/talkgroup-group" and set_talkgroup_group is not None:
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
-                    body = json.loads(self.rfile.read(min(n, 1024)) or b"{}")
+                    body = json.loads(self._read(min(n, 1024)) or b"{}")
                     err = set_talkgroup_group(str(body["group"]), body.get("record"), body.get("main"))
                 except (ValueError, KeyError, TypeError) as e:
                     err = f"bad request: {e}"
@@ -1430,7 +1472,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if path == "/api/mode" and set_mode is not None:
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
-                    body = json.loads(self.rfile.read(min(n, 1024)) or b"{}")
+                    body = json.loads(self._read(min(n, 1024)) or b"{}")
                     sdr_arg = str(body["sdr"]) if body.get("sdr") else None
                     # "confirm": a fire job's dongle given to another P25 system's job, said twice (#409)
                     err = (set_mode(str(body["mode"]), sdr_arg, confirm=True) if body.get("confirm") is True
@@ -1445,7 +1487,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 # #275: an on-air A/B of an airband dongle, rtl_fm against the channelizer (tools/airband_ab.py)
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
-                    body = json.loads(self.rfile.read(min(n, 1024)) or b"{}")
+                    body = json.loads(self._read(min(n, 1024)) or b"{}")
                     err = airband_ab(str(body["channel"]), float(body.get("minutes", 60)), float(body.get("phase_s", 300)))
                 except (ValueError, KeyError, TypeError) as e:
                     err = f"bad request: {e}"
@@ -1456,7 +1498,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if path == "/api/reception" and reception is not None:
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
-                    body = json.loads(self.rfile.read(min(n, 2048)) or b"{}")
+                    body = json.loads(self._read(min(n, 2048)) or b"{}")
                     err = reception[0](body, getattr(self.who, "email", "") or "")
                 except (ValueError, KeyError, TypeError) as e:
                     err = f"bad request: {e}"
@@ -1469,7 +1511,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if path == "/api/adsb-receiver" and set_adsb is not None:
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
-                    body = json.loads(self.rfile.read(min(n, 1024)) or b"{}")
+                    body = json.loads(self._read(min(n, 1024)) or b"{}")
                     if not isinstance(body, dict) or not isinstance(body.get("sdr", ""), str):
                         raise ValueError("{sdr: the dongle's serial, or \"\" for none, confirm: true}")
                     err = None if body.get("confirm") is True else \
@@ -1484,7 +1526,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if path == "/api/antenna-groups" and set_groups is not None:
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
-                    body = json.loads(self.rfile.read(min(n, 16384)) or b"{}")
+                    body = json.loads(self._read(min(n, 16384)) or b"{}")
                     if not isinstance(body, dict) or not isinstance(body.get("groups"), list):
                         raise ValueError("{groups: [{name, sdrs, jobs}]}")
                     # "confirm": the station's ask as the person confirmed it, word for word (a changed one is refused)
@@ -1503,7 +1545,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 # or a gone dongle out of its antenna group
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
-                    body = json.loads(self.rfile.read(min(n, 1024)) or b"{}")
+                    body = json.loads(self._read(min(n, 1024)) or b"{}")
                     if not isinstance(body, dict) or not isinstance(body.get("missing"), str) \
                             or not isinstance(body.get("new", ""), str) or body.get("action", "use") not in ("use", "not_now", "drop"):
                         raise ValueError("{missing: serial, new?: serial, action?: use | not_now | drop}")
@@ -1523,7 +1565,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 # {"ids": ["307-...", ...]} re-runs those; {"all": true} every recording still on disk
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
-                    body = json.loads(self.rfile.read(min(n, 65536)) or b"{}")
+                    body = json.loads(self._read(min(n, 65536)) or b"{}")
                     ids = None if body.get("all") else [str(i) for i in body["ids"]][:2000]
                     with sourcekeys.request_context(self.who):
                         hidden = (ids is not None and clip_context is not None and not sourcekeys.may_see_context()
