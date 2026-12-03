@@ -491,7 +491,7 @@ def test_the_new_token_answer_is_not_cached(tmp_path):
         def identify(self, headers):
             e = headers.get("X-Test-User")
             return Identity(email=e) if e else None
-    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, lambda i: False, cad=CadApi(cad), access=Access(),
+    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, cad=CadApi(cad), access=Access(),
                     role="hub")
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:

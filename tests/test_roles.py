@@ -262,12 +262,12 @@ def test_the_hub_enforces_roles_for_who_signed_in(keys, hub):  # noqa: F811
     assert code == 200
     code, out = req(hub.url + "/api/cad/settings/users", "POST", {"action": "add", "name": "Pat", "operator": "Casey"}, as_(JORDAN))
     assert (code, out) == (403, {"error": "Admins only (you: dispatcher)"})
-    # the radio switches forwarded to the station are settings too; the monitor's close is a call
+    # the radio switches forwarded to the station are settings too; the monitor's close is a call, removed: 410
     for path, body in (("/api/talkgroup", {"tg": 307, "record": True}), ("/api/talkgroup-group", {"group": "Fire", "main": True}),
                        ("/api/mode", {"mode": "trunk"}), ("/api/retranscribe", {"all": True})):
         assert req(hub.url + path, "POST", body, as_(JORDAN))[0] == 403, path
         assert req(hub.url + path, "POST", body, as_(CASEY))[0] != 403, path
-    assert req(hub.url + "/api/incident/nope/close", "POST", {}, as_(JORDAN))[0] == 404     # allowed: no such incident
+    assert req(hub.url + "/api/incident/nope/close", "POST", {}, as_(JORDAN)) == (410, {"error": "removed; nothing to close"})
     assert req(hub.url + "/api/incident/nope/close", "POST", {}, as_(VAL))[0] == 403
     # the admin
     assert req(hub.url + "/api/cad/settings/users", "POST", {"action": "add", "name": "Pat"}, as_(CASEY))[0] == 200

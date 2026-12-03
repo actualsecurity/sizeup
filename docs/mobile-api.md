@@ -89,7 +89,7 @@ roughly 175. Auth is Cloudflare Access for people. GET routes are open to anyone
 | Domain | Main routes | Auth | Shape |
 |---|---|---|---|
 | Live console | `GET /api/cad/state`, `GET /api/cad/stream` (SSE) | signed in | **UI blob** (`Cad.state`, `cad/service.py:415-468`): about 30 top-level sections (lists, units, incidents, unit_log, run_cards, map, overview, talking, paging, prealert, airport_alerts, intel, status_hints, alarms, radio_ids, sources, revs) |
-| Monitor (legacy) | `GET /api/state`, `/api/stream`, `/api/scene`, `POST /api/incident/<id>/close` | signed in / dispatch | UI blob |
+| Monitor (legacy) | `GET /api/state`, `/api/stream`, `/api/scene` (`POST /api/incident/<id>/close` is removed: 410) | signed in / dispatch | UI blob |
 | Incidents | `GET /api/cad/incident/<id>`, `/history`, `/search` (paged), `/incident/<id>/here`; `POST /api/cad/incident` plus actions `/<id>/{accept,dismiss,close,reopen,note,recommend,preview,dispatch,upgrade,attach,link,unlink,keep,feed-use,auto-undo}` | read / dispatch | resource reads; **RPC-style action POSTs** (fine for mobile) |
 | Units | `POST /api/cad/unit/<id>/status`, `/station`; `GET /api/cad/incident/<id>/units?q=`, `/api/cad/rigs` | dispatch / admin | units have no standalone GET; they come only in the blob |
 | Dispatch | `POST /api/cad/dispatch-mode`; `GET /api/cad/dispatch/<id>.wav`, `/api/cad/audio/<key>.wav`, `/tts/voices` | dispatch | actions + WAV |

@@ -4183,11 +4183,6 @@ class HubApp(App):
         if self.hub.connected():
             threading.Thread(target=send, name="sources-poll-now", daemon=True).start()
 
-    def close_incident(self, iid: str) -> bool:
-        ok = super().close_incident(iid)
-        self.sync()
-        return ok
-
     def _switch(self, fn: str, *args) -> str | None:
         try:
             return self.hub.remote(fn, *args)

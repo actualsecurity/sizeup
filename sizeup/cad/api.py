@@ -590,7 +590,7 @@ WRITES = (
     (DOCS, "dispatch"),                                                     # site documents: upload, edit, align, delete (#459)
     (HYDRANT, "admin"),                                                     # hydrants: add, edit, move, remove, import (#799)
     (re.compile(r"/api/cad/streetview/open"), "read"),                      # a panorama opened: counted against the month's limit
-    (re.compile(r"/api/incident/[^/]{1,80}/close"), "dispatch"),            # the monitor's incident list (server.py)
+    (re.compile(r"/api/incident/[^/]{1,80}/close"), "dispatch"),            # removed: answers 410 (server.py); the permission check still runs first
     (UNIT_STATION, "admin"),                                                # a unit's home station: Settings > Units
     (re.compile(r"/api/cad/settings/(?:channels|stt)"), "admin"),           # Settings > Radios: record / transcribe /
                                                                             # engine per channel, the AWS vocabulary + limit
@@ -931,7 +931,6 @@ DOES = (
     (re.compile(r"/api/cad/radios/range/delete"), lambda m, b, o, c: ("Changed settings: radio range deleted", "")),
     (re.compile(r"/api/cad/outside-units"), lambda m, b, o, c: (f"Changed settings: outside unit {_clip(o.get('code'), 32)}"
                                                                 f" → {_clip(o.get('name'), 40)} · {_clip(o.get('department'), 40)}", "")),
-    (re.compile(r"/api/incident/([^/]{1,80})/close"), lambda m, b, o, c: (f"Closed monitor incident {m.group(1)}", "")),
     (DVR_PIN, lambda m, b, o, c: (f"{'Kept' if b.get('on') else 'Stopped keeping'} camera {m.group(1)} recording", "")),
     (DVR_CLIP, lambda m, b, o, c: (f"Saved a clip of camera {m.group(1)} to {_number(c, b.get('incident_id')) or 'an event'} "
                                    f"({_span(b)})", _number(c, b.get("incident_id")))),

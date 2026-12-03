@@ -692,7 +692,7 @@ def console(tmp_path, keys, jwks):
     from sizeup.web.server import WebServer
     from tests.test_cad import make_cad
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                   lambda iid: False, cad=CadApi(make_cad(tmp_path)), access=verifier(jwks))
+                   cad=CadApi(make_cad(tmp_path)), access=verifier(jwks))
     import threading
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
@@ -980,7 +980,7 @@ def _edged(param, tmp_path, keys, jwks, slow=0.0):
     from tests.test_cad import make_cad
     engine, _, coop = param.partition("+")
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                   lambda iid: False, cad=CadApi(make_cad(tmp_path)), access=verifier(jwks))
+                   cad=CadApi(make_cad(tmp_path)), access=verifier(jwks))
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     edge = FakeEdge(ws.httpd.server_address[1], lambda: jwt(keys[0], exp=int(time.time()) + 24 * 3600),
                     "same-origin" if coop else "", slow)

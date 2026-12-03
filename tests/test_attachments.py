@@ -438,7 +438,7 @@ def test_the_server_streams_a_download_and_closes_it(tmp_path):
         s._on_close = lambda: closed.append(x)
         return s, name, ctype
     a.download = download
-    srv = WebServer("127.0.0.1", 0, {}, dict, lambda cid: None, lambda i: False, cad=api)
+    srv = WebServer("127.0.0.1", 0, {}, dict, lambda cid: None, cad=api)
     threading.Thread(target=srv.httpd.serve_forever, daemon=True).start()
     try:
         conn = http.client.HTTPConnection("127.0.0.1", srv.httpd.server_address[1], timeout=10)
@@ -586,7 +586,7 @@ def test_a_transcript_only_download_over_http_is_not_gzipped_and_an_export_strea
     clock.t += att_mod.SETTLE_S + 30
     assert a.sync_radio() == 1
     aid = a.list(inc["id"])[0]["id"]
-    srv = WebServer("127.0.0.1", 0, {}, dict, lambda cid: None, lambda i: False, cad=CadApi(c))
+    srv = WebServer("127.0.0.1", 0, {}, dict, lambda cid: None, cad=CadApi(c))
     threading.Thread(target=srv.httpd.serve_forever, daemon=True).start()
     try:
         port = srv.httpd.server_address[1]

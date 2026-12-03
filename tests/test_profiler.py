@@ -820,7 +820,7 @@ def test_one_profile_at_a_time_over_http(access_hub, keys):  # noqa: F811
 def test_no_perf_off_the_hub(tmp_path):
     """Only the hub has it: the all-in-one app (and so the station) answers as for any path it doesn't know."""
     from sizeup.web.server import WebServer
-    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda i: None, lambda i: False)
+    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda i: None)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         url = f"http://127.0.0.1:{srv.httpd.server_address[1]}"
