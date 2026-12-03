@@ -84,13 +84,13 @@ def p(browser, site):
 
 def test_a_blip_shows_and_disables_nothing(p):
     x = p()
-    x.pg.evaluate("window.__seen = 0; new MutationObserver(() => { if (document.querySelector('.conn-banner')) window.__seen++; })"
+    x.pg.evaluate("window.__seen = 0; new MutationObserver(() => { if (document.querySelector('.conn-banner, .reconnect-pill')) window.__seen++; })"
                   ".observe(document.body, { childList: true, subtree: true })")
     x.mode = "net"
     x.pg.wait_for_timeout(3500)                       # under 5 s
     x.mode = "ok"
     x.pg.wait_for_timeout(2500)
-    assert x.pg.evaluate("window.__seen") == 0 and x.banner().count() == 0
+    assert x.pg.evaluate("window.__seen") == 0 and x.banner().count() == 0 and x.pg.locator('.reconnect-pill').count() == 0
     assert not x.pg.evaluate("document.documentElement.classList.contains('conn-lost')")
     assert x.pg.locator("[data-conn-off]").count() == 0 and x.pg.locator("button:disabled[title='Waiting for connection']").count() == 0
 
