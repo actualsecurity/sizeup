@@ -42,7 +42,7 @@ INCIDENT_TYPES: list[tuple[str, str, tuple[str, ...]]] = [
     # A CO detector said with the words of a fire alarm's ("carbon monoxide smoke detector activation", #365): before
     # "Fire alarm". A plural ("smoke and carbon monoxide detectors sounding") is still a fire alarm's
     ("CO alarm", "hazard", ("carbon monoxide smoke detector", "carbon monoxide detector", "co detector activation",
-                            "c o detector activation")),
+                            "c o detector activation", "residential co", "commercial co")),
     ("Fire alarm", "fire", ("activated fire alarm", "fire alarm", "automatic alarm", "alarm activation",
                             "commercial alarm", "residential alarm", "commercial line",  # ASR of "commercial alarm"
                             "smoke detector", "smoke alarm", "pull station", "water flow alarm", "waterflow")),
@@ -78,6 +78,20 @@ RESPOND = re.compile(r"\b(respond(?:ing)? to|for (?:an?|the)|report(?:ed|s)? of|
 TIME_OUT = re.compile(r"\btime\s*(?:out)?\s*(?:is\s*)?(\d{1,2})[:\s]?(\d{2})\b", re.I)
 WORD_NUM = {"zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
             "six": "6", "seven": "7", "eight": "8", "nine": "9"}
+
+# "CO" as speech-to-text hears it on a page ("a residential seal on", "see oh alarm"): only beside the words a CO call
+# is said with (CO_HEARD_AFTER / CO_HEARD_BEFORE), so a seal or a "see" anywhere else stays as heard. heard_co().
+CO_SAID = r"(?:seal\s+on|sealon|see\s+oh|sea\s+oh|c\s+oh|seal\s+o|ceo)"
+CO_HEARD_AFTER = re.compile(rf"\b(residential|residence|commercial)\s+{CO_SAID}\b")
+CO_HEARD_BEFORE = re.compile(rf"\b{CO_SAID}\s+(alarm|alarms|detector|detectors|activation|condition)\b")
+
+
+def heard_co(text: str) -> str:
+    """A page's (normalised, lower case) text with "CO" put back where speech-to-text wrote it as words: "a residential
+    seal on" -> "a residential co", "see oh alarm" -> "co alarm". Anything else as it is."""
+    t = CO_HEARD_AFTER.sub(r"\1 co", text or "")
+    return CO_HEARD_BEFORE.sub(r"co \1", t)
+
 
 # Apparatus as dispatched: "Engine 25", "Tower Ladder 2", "Rescue 40", chiefs "2391".
 UNIT = re.compile(r"\b(tower ladder|engine|ladder|tower|rescue|squad|truck|battalion|car|chief|"
@@ -582,6 +596,8 @@ def parse(text: str, known=None, qualifiers=None) -> Dispatch:
             d.incident_type, d.category, d.type_phrase = f"Fire call {d.code}", "fire", e.group(0)
     # "carbon dioxide": STT's reading of "carbon monoxide" (#365), unless a CO2 system is meant
     tt = t if re.search(r"\b(?:system|discharge|suppression)\b", t) else re.sub(r"\bcarbon dioxide\b", "carbon monoxide", t)
+    # the type is read with the apparatus taken out: "Rescue 7" / "Squad 5" named on a page is a unit, never the call
+    tt = heard_co(UNIT.sub(" , ", tt))
     if d.incident_type == "Unknown" or d.category == "fire" and d.incident_type.startswith("Fire call"):
         for label, cat, phrases in INCIDENT_TYPES:
             hit = next((p for p in phrases if re.search(rf"\b{re.escape(p)}\b", tt)), None)

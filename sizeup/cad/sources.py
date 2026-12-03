@@ -1315,6 +1315,19 @@ def cross_as_mapped(name: frozenset):
     return _CROSS[name]
 
 
+def _town_near(towns, street: tuple, ours=()) -> bool:
+    """Two (or more) towns one call may be named by (pagematch "units"): all of them our tones' towns (ours, lower
+    case), or the street ((pre, suffix, name, post)) on every one's street list (a border street: the county types one
+    town, 60 Control says the other). Unknown towns or no street lists: never."""
+    towns = {str(t).lower() for t in towns or () if t}
+    ours = {str(t).lower() for t in ours or () if t}
+    if len(towns) < 2:
+        return False
+    if ours and towns <= ours:
+        return True
+    return all(t in STREETS and any(_same_street(st, street) for _, st, _ in STREETS[t]) for t in towns)
+
+
 def _towns_agree(a: str, b: str) -> bool:
     ta, tb = _town(a), _town(b)
     return not (ta and tb and ta != tb)
@@ -1842,6 +1855,12 @@ class Sources:
                 same = any(same_marker(hw, h) for h in hws)
             heard = inc["source"] == PAGE_SOURCE and not self._has_feed(inc["id"])   # its location is a page's
             half = here and not same and any(same_place_halved(location, x, source == PAGING, heard) for x in theirs)
+            # another type: a page's type is a guess (a unit's name, a cross street, a misheard word), so between a page
+            # and a feed's incident it never keeps them apart while they share pagematch.UNITS_MIN apparatus (the
+            # feed's type wins after); one unit in common is not enough (one engine, two calls minutes apart)
+            guessed = (source != PAGING and heard) or (source == PAGING and self._has_feed(inc["id"]))
+            kinds_differ = bool(typ and inc["type"] and typ != inc["type"]) and not (
+                guessed and len(common) >= pagematch.UNITS_MIN)
             if inc["id"] in taken:                           # this source has it already: another call there, noted
                 if not same:
                     continue
@@ -1857,7 +1876,7 @@ class Sources:
                 else:
                     continue
             elif half:                                       # a doubled house number against its half (#365)
-                if exact or abs(inc["created_at"] - at) > SAME_CALL_S or (typ and inc["type"] and typ != inc["type"]):
+                if exact or abs(inc["created_at"] - at) > SAME_CALL_S or kinds_differ:
                     score = -1                               # that number exists too, too far apart, another type
                 elif units and on and not common and not (typ and typ == inc["type"]):
                     score = -1                               # other units: maybe another call there, noted
@@ -1866,8 +1885,9 @@ class Sources:
             elif not same and street.get(inc["id"]):         # street only against a numbered address on it (#365)
                 if len(street) > 1:
                     score = -1                               # two or more calls on that street: a person picks, noted
-                elif typ and inc["type"] and typ != inc["type"]:
-                    score = -1                               # another kind of call on that street, whatever the units
+                elif kinds_differ:
+                    score = -1                               # another kind of call on that street (a page's guess:
+                    #                                          unless they share UNITS_MIN apparatus)
                 elif units and on and not common and not (
                         typ and typ == inc["type"] and abs(inc["created_at"] - at) <= SAME_CALL_S):
                     score = -1                               # other units: maybe another call there, noted
@@ -3222,9 +3242,11 @@ class Sources:
         e = self._evidence(inc, json.loads(r["data"] or "{}"), location, rec, cross=False)
         # mutual aid: never over our own number, nor when the county lists a unit the page names (it may keep the
         # other town's type when it adds ours)
-        if e.town == "differ" and not (e.town_ours and e.number in ("exact", "doubled")):
+        if e.town == "differ" and not (e.town_ours and e.number in pagematch.PLACE_NUMBER) and not (
+                e.town_near and e.number in pagematch.FITS and e.corroborated_units()):
             return True                                      # another town said: whatever else matches (two of our
-        #                                                      own towns for our exact number: the same building)
+        #                                                      own towns for our exact number: the same building; a
+        #                                                      border street with the page's units dispatched there)
         proof = e.number == "exact" or e.units == "common"   # (a unit of ours on both proves nothing: "own")
         return not proof and (e.mutual == "differ" or bool(e.other_place) or e.elsewhere_near)
 
@@ -3256,6 +3278,9 @@ class Sources:
         if kp is None or kp[0] != "addr":
             return e
         mine = [place_key(x) for x in theirs if _towns_agree(location, x)]
+        if not mine and _town(location):                     # the page's address in another town: only our other
+            mine = [place_key(x) for x in theirs if _town_near({_town(location), _town(x)}, place_key(x)[2:], ours)]
+            #                                                  town, or a border street's other side (_town_near)
         on = [kt for kt in mine if pagematch.exact_street(kp[2:], kt[2:])]
         where_t = tuple(dict.fromkeys(t for t in (_town(location), *towns, *(_town(x) for x in theirs)) if t))
         if on:
@@ -3268,11 +3293,17 @@ class Sources:
                 e.street, e.one_letter = "snapped", bool(one)
         if not e.street:
             return e
+        if e.town == "differ":                               # both ours, or the feed's street runs in both: a border
+            e.town_near = e.town_ours or _town_near({*said, *home}, on[0][2:], ours)
+        # the feed's town one this page may be in (pagematch "units"): its tones', one it says, or a border street's
+        # other side; and a misheard street's directions as said ("Sample Ave" is not "S Sample Ave")
+        e.feed_town_ok = not ft or not ours or ft in ours | said or any(_town_near({ft, t}, on[0][2:]) for t in ours)
+        e.dirs_same = any(kp[2] == kt[2] and kp[5] == kt[5] for kt in on)
         e.feed_numbered = any(kt[1] for kt in on)
         half = halved(location)
         hn = (place_key(half) or ("", ""))[1] if half else ""
         fits = {pagematch.number_fit(kp[1], kt[1], hn) for kt in on}
-        e.number = next((x for x in ("exact", "doubled", "misread", "near", "other") if x in fits), "")
+        e.number = next((x for x in ("exact", "doubled", "range", "misread", "near", "other") if x in fits), "")
         # the named place: the feed's own ("@NAME"), the department's common place at its address (and its aliases)
         words = pagematch.name_words(text)
         street = kp if e.street == "same" else (*kp[:2], *on[0][2:])   # misheard: the places on the feed's street
@@ -3280,7 +3311,7 @@ class Sources:
         e.place = next((n for n in ours if pagematch.says_name(words, n)), "")
         if not e.place:
             e.other_place = next((n for n in other if pagematch.says_name(words, n)), "")
-        if not e.place and not e.other_place and e.number not in ("exact", "doubled"):
+        if not e.place and not e.other_place and e.number not in pagematch.PLACE_NUMBER:
             e.elsewhere = next((n for n in ambiguous if pagematch.says_name(words, n)), "")
             e.elsewhere_near = bool(e.elsewhere) and any(pagematch.says_name(words, n) for n in near)
         mine_x = self._cross_names(f.get("cross_street") or "") if cross else set()
@@ -3297,6 +3328,7 @@ class Sources:
         if mu and fu:
             common = units_match(mu, fu)                     # differ: one building, two calls; own: only ours shared
             e.units = "common" if common - self._own_units() else "own" if common else "differ"
+            e.shared, e.page_units = len(common), len({_unit(x) for x in mu if _unit(x)})
         return e
 
     WHO = {"fire", "department", "departments", "fd", "police", "pd", "ambulance", "ems", "volunteer", "vac"}

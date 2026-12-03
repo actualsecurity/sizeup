@@ -48,6 +48,8 @@ works on day one, NOT PCFD policy: the page says so until each card has been edi
 
 from __future__ import annotations
 
+import re
+
 from sizeup.cad import airport, eta
 from sizeup.cad.lists import ANY_KIND, key
 from sizeup.cad.store import CadError, Store
@@ -407,7 +409,9 @@ def from_page(incident_type: str, category: str, text: str) -> tuple[str, str, s
     """A 60 Control page's parsed type (sizeup/dispatch.py vocabulary) -> (TYPE, SUBTYPE, note).
     Only the obvious ones are mapped; where the page doesn't say (commercial or residential? ALS
     or BLS?) the subtype or type is left blank with a note for the operator, never guessed."""
-    t = " " + " ".join((text or "").lower().replace(",", " ").replace(".", " ").split()) + " "
+    from sizeup.dispatch import SUFFIX, UNIT
+    t = " ".join((text or "").lower().replace(",", " ").replace(".", " ").split())
+    t = " " + " ".join(UNIT.sub(" ", t).split()) + " "     # a unit's name ("Rescue 7") says nothing of the call
     has = lambda *ws: any(f" {w} " in t for w in ws)
     heard = f"page: {incident_type.lower()}" if incident_type and incident_type != "Unknown" else "page"
     ap = airport.heard(text)                   # the airport or an alert level named (#87): an Airport event
@@ -441,7 +445,8 @@ def from_page(incident_type: str, category: str, text: str) -> tuple[str, str, s
         if has("entrapment", "pin job", "trapped", "pinned", "extrication"):
             return "MVA", "EXTRI", ""
         return "MVA", "", ""
-    if incident_type == "Rescue":
+    if incident_type == "Rescue":                # (a street's name is no water: "... near Sample River Road")
+        t = re.sub(rf"\b[a-z]+\s+{SUFFIX}\b", " ", t)
         if has("water", "marine", "boat", "river", "harbor", "sound", "drowning"):
             return "RESCUE", "WATER", ""
         return "RESCUE", "", ""

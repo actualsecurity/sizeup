@@ -838,12 +838,17 @@ class PageLocator:
                         offer(sid, s, "between the cross streets")
             digits = int("".join(c for c in num if c.isdigit()))
             suffix = "".join(c for c in num if c.isalpha())
+            half = halved_number(num)
             for sid, (sim, how) in cands.items():
                 st = gaz.streets[sid]
                 placed_all = False
                 for muni in gaz.address_towns(sid, local):
                     res = gaz.locate_at(sid, muni, digits, suffix, fraction_of(fracs, digits, sid), local,
                                         range_of(ranges, digits, sid) if not suffix else None)
+                    if half and (res is None or res[3] != "exact"):     # "2424" not there, 24 is: said twice
+                        alt = gaz.locate_at(sid, muni, half, "", "", local, None)
+                        if alt is not None and alt[3] == "exact":
+                            res = (alt[0], alt[1], alt[2] * HALF_Q, *alt[3:])
                     if res is None:
                         continue
                     lat, lon, q, precision, label_num, _source = res
@@ -988,6 +993,19 @@ def set_local_source(gaz: Gazetteer, source) -> None:
     source() -> [{name, aliases?, label?, lat, lon, muni?}] (the CAD's Settings, Cad.local_places; a name without a point
     is skipped). Read at each page, its index built again only when the names change."""
     gaz._local_source = source
+
+
+HALF_Q = 0.95                 # a house number read as its half (halved_number): a little less sure than as said
+
+
+def halved_number(num: str) -> int | None:
+    """A four-digit house number that is a shorter one said twice and run together ("2424" for 24, "1717" for 17; the
+    longer doubles are undone before, sizeup/dispatch.py undouble): its half, read only where the number as heard has
+    no address point on that street and the half has one. None for anything else (11 is never 1, "0505" never 5)."""
+    n = str(num or "")
+    if len(n) != 4 or not n.isdigit() or n[:2] != n[2:] or n[0] == "0":
+        return None
+    return int(n[:2])
 
 
 def locate_page(gaz: Gazetteer, text: str, departments=()) -> PageGeo:
