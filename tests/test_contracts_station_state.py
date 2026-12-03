@@ -117,6 +117,7 @@ def test_a_plain_station_posts_what_the_schema_says_and_the_hub_answers_what_its
     st = next(p["status"] for p in posts if "talkgroups" in p.get("status", {}))
     assert (st["sdr"], st["reception"], st["p25_systems"], st["talkgroups"]) == (None, None, [], [])
     assert [r["label"] for r in st["radios"]] == ["Paging 1", "Fireground 1", "STT", "Voice"]
+    assert all(isinstance(p["clock"], dict) and "synced" in p["clock"] for p in posts)   # (#1071 S2) on every post
 
 
 def test_a_station_with_everything_posts_what_the_schema_says(live, monkeypatch):

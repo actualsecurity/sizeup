@@ -32,7 +32,7 @@ new key, or a new schema, behind a capability string.
 
 | schema | status | version | what |
 |---|---|---|---|
-| `station-state` | as built | 1 | the body of `POST /api/station/state`: who is talking, the page going out, and about every 5 s the station's status |
+| `station-state` | as built | 2 | the body of `POST /api/station/state`: who is talking, the page going out, and about every 5 s the station's status |
 | `station-state-answer` | as built | 1 | the hub's 200 answer: `ok`, `build`, `caps`, `pool`, `services`, `station` |
 | `station-hello-answer` | as built | 1 | the hub's 200 answer to `GET /api/station/hello` |
 | `station-error` | as built | 2 | the body of a 4xx / 5xx for a station's token: `error`, `reason` (and the events post's `max_bytes`) |

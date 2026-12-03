@@ -86,6 +86,7 @@ from sizeup.cad.dispatcher import AudioUnavailable
 from sizeup.cloud.aircraftlink import AircraftForwarder
 from sizeup.cloud.adapters import request_reset
 from sizeup.cloud.autoupdate import Watch
+from sizeup.cloud.clockreport import ClockReport
 from sizeup.cloud.client import REJECTED, Backoff, HubClient, HubError
 from sizeup.cloud.health import Metrics, station_metrics
 from sizeup.cloud.logship import LogShipper
@@ -318,6 +319,7 @@ class StationLink:
             app.wall_clock = WallSteps(log, path=self._caps_file.with_name(WALL_FILE) if self._caps_file else None,
                                        note=lambda text: self._outbox_note(text))
         self.wall: WallSteps = app.wall_clock
+        self.clock = ClockReport()                  # the state post's `clock` (#1071 S2; never raises)
         # the signal metrics (sizeup/cloud/metrics.py): sampled here, to the hub on their own thread, never the outbox
         self.metrics_link = MetricsLink(app, cfg, self._client, log, tick=self.wall.sample)
         # each transmission's / page's speech-to-text input: made off the radio path, into the outbox's own lane
@@ -1118,7 +1120,7 @@ class StationLink:
             talking = self.app.live.state()
             paging = self.app.paging_state()            # a page going out now (a hub before #63 ignores it)
             body: dict = {"at": now, "boot_id": self.wall.post_boot_id, "wall_steps": steps, "proc": PROC_ID,
-                          "talking": talking, "paging": paging}
+                          "talking": talking, "paging": paging, "clock": self.clock.get()}
             if self._status_now or now - last_status >= STATUS_S:
                 tgs = self.app.tg.state() if self.app.p25 else []
                 sig = [(r["tg"], r["record"], r["main"], r.get("system"), r.get("tier")) for r in tgs]

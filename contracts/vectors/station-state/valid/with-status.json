@@ -5,6 +5,15 @@
   "proc": "6d1e2f3a4b5c6d7e8f90a1b2c3d4e5f6",
   "talking": [],
   "paging": [],
+  "clock": {
+    "synced": true,
+    "method": "chrony",
+    "source": "ntp1.example.net",
+    "offset_ms": -0.012,
+    "stratum": 3,
+    "last_sync_age_s": 41.5,
+    "back_steps_1h": 0
+  },
   "status": {
     "id": "st-north",
     "config_id": "st-north",
@@ -382,10 +391,10 @@
       "sent": 0,
       "dropped": {"queue": 0, "too_big": 0, "failed": 0, "outbox": 0, "refused": 0},
       "hub_takes": false,
-      "wake_on_ack": true,
       "lag_s": null,
       "dropped_pre": 0,
       "dropped_fire": 0,
+      "wake_on_ack": true,
       "encoder": "",
       "held": false,
       "worker": {"where": "", "state": "", "detail": "", "unhealthy": false, "in_flight": false}
@@ -410,8 +419,8 @@
       "yielded": 0,
       "refused_cap": 0,
       "refused_paused": 0,
-      "stopped": 0,
       "cut": 0,
+      "stopped": 0,
       "posts": 0,
       "post_errors": 0,
       "bytes": 0,
@@ -420,7 +429,19 @@
       "off": false,
       "want": {"rev": null, "channels": [], "left_s": 0.0},
       "capture": {"streams": 0, "chunks": 0, "encode_ms": 0.0},
-      "ab": {"on": true, "sampled": 0, "compared": 0, "no_clip": 0, "missing": 0, "unaligned": 0, "busy": 0, "errors": 0, "held": 0, "held_kb": 0, "cpu_ms": 0.0}
+      "ab": {
+        "on": true,
+        "sampled": 0,
+        "compared": 0,
+        "no_clip": 0,
+        "missing": 0,
+        "unaligned": 0,
+        "busy": 0,
+        "errors": 0,
+        "held": 0,
+        "held_kb": 0,
+        "cpu_ms": 0.0
+      }
     },
     "version": {
       "build": "",

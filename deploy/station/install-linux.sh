@@ -1465,6 +1465,35 @@ packages() {
   done
 }
 
+# -- time sync: chrony (#1071 S2) ---------------------------------------------------------------------
+# Several stations match copies of one transmission by time, so a station's clock must be disciplined, not
+# stepped back by ~2 s now and then (#788). Installs and enables chrony with the distro's own config (an existing
+# one is kept; no other system setting changes) and, only once chrony is running, disables systemd-timesyncd so the
+# two don't fight. Safe to repeat; never fatal (a station without chrony still works, the clock report says so).
+# No systemd (CI, a WSL2 distro before its restart) is a no-op with a message.
+time_sync() {
+  step "time sync (chrony)"
+  if [ "$CI_MODE" -eq 1 ] || [ "$HAVE_SYSTEMD" -eq 0 ]; then
+    say "time sync: skipped ($([ "$CI_MODE" -eq 1 ] && echo 'CI mode' || echo 'systemd is not running'))$(is_wsl && echo '; WSL2: turn systemd on in /etc/wsl.conf, then run this again')"
+    return 0
+  fi
+  if ! dpkg-query -W -f '${db:Status-Status}' chrony 2>/dev/null | grep -qx installed; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends chrony \
+      || { warn "time sync: chrony did not install: the clock stays as it is (sizeup-station doctor shows it)"; return 0; }
+  fi
+  systemctl enable --quiet chrony.service 2>/dev/null || warn "time sync: could not enable chrony"
+  systemctl is-active --quiet chrony.service || systemctl start chrony.service 2>/dev/null || true
+  if ! systemctl is-active --quiet chrony.service; then
+    warn "time sync: chrony is not running$(is_wsl && echo ' (WSL2)'): systemd-timesyncd, if any, is left as it is"
+    return 0
+  fi
+  if systemctl is-active --quiet systemd-timesyncd.service 2>/dev/null || systemctl is-enabled --quiet systemd-timesyncd.service 2>/dev/null; then
+    systemctl disable --now systemd-timesyncd.service 2>/dev/null && say "time sync: systemd-timesyncd disabled (chrony runs)" \
+      || warn "time sync: could not disable systemd-timesyncd"
+  fi
+  say "time sync: chrony running"
+}
+
 # -- user and directories --------------------------------------------------------------------------
 user_and_dirs() {
   step "user $SVC_USER and directories"
@@ -2070,6 +2099,7 @@ fi
 
 # -- install / repair / update ----------------------------------------------------------------------
 packages
+time_sync
 user_and_dirs
 save_install_conf
 builds
