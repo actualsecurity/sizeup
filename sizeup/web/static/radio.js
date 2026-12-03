@@ -219,23 +219,55 @@ window.Radio = (() => {
   const FEED_FRESH_S = 180;                            // an incident older than this when first seen is not "new"
   const FEED_DUCK_MS = 1400;
   const FEED_MAX_SPOKEN = 3;
+  // The tone's context runs only while it sounds: FEED_IDLE_MS after its last tone (or the gesture that woke it) it is
+  // suspended (a running AudioContext keeps the OS's audio engine busy however silent: the admin's Mac's coreaudiod
+  // at ~216 % CPU with consoles open). Once a gesture let it run (feedOk) a tone resumes it first and plays when it
+  // runs, if that takes at most FEED_RESUME_MS (never a tone played late)
+  const FEED_IDLE_MS = 1500;
+  const FEED_RESUME_MS = 300;
   st.feedSeen = null;
   st.feedCtx = null;
+  st.feedOk = false;
   function feedCtx() {
     try {
       const C = window.AudioContext || window.webkitAudioContext;
       if (!C) return null;
       st.feedCtx = st.feedCtx || new C();
-      if (st.feedCtx.state === "suspended") st.feedCtx.resume().catch(() => {});
+      if (st.feedCtx.state === "running") st.feedOk = true;
       return st.feedCtx;
     } catch (_) { return null; }
   }
-  for (const ev of ["pointerdown", "keydown"]) {         // sound needs a gesture first: the context is woken by the first
-    if (typeof document.addEventListener === "function") document.addEventListener(ev, () => { if (st.alerts.feedTone) feedCtx(); }, { capture: true, passive: true });
+  function feedIdle() {
+    clearTimeout(st.feedIdleT);
+    st.feedIdleT = setTimeout(() => {
+      const c = st.feedCtx;
+      if (c && c.state === "running" && c.suspend) c.suspend().catch(() => {});
+    }, FEED_IDLE_MS);
   }
-  function feedTone() {
+  function feedWake() {                                // a gesture: the browser lets it run (unlocked), then it idles
+    const c = feedCtx();
+    if (!c) return;
+    if (c.state === "suspended") c.resume().then(() => { if (c.state === "running") st.feedOk = true; feedIdle(); }, () => {});
+    else feedIdle();
+  }
+  for (const ev of ["pointerdown", "keydown"]) {         // sound needs a gesture first: the context is woken by the first
+    if (typeof document.addEventListener === "function") document.addEventListener(ev, () => { if (st.alerts.feedTone) feedWake(); }, { capture: true, passive: true });
+  }
+  // after(): once it sounds (the speech follows the tone). Returns true when it sounds or will (its context resuming)
+  function feedTone(after) {
     const ctx = feedCtx();
-    if (!ctx || ctx.state !== "running") return false;      // no gesture yet: never queue a tone to play late
+    if (!ctx) return false;
+    if (ctx.state === "running") { feedWarble(ctx); if (after) after(); return true; }
+    if (!st.feedOk || ctx.state !== "suspended") return false;   // no gesture yet: never queue a tone to play late
+    const asked = Date.now();
+    ctx.resume().then(() => {
+      if (ctx.state !== "running" || Date.now() - asked > FEED_RESUME_MS) { feedIdle(); return; }
+      feedWarble(ctx);
+      if (after) after();
+    }, () => {});
+    return true;
+  }
+  function feedWarble(ctx) {
     if (window.LivePlayer && LivePlayer.duck) LivePlayer.duck(FEED_DUCK_MS);
     const t0 = ctx.currentTime + 0.02;
     [[784, 0], [523, 0.16], [784, 0.32], [523, 0.48]].forEach(([hz, at]) => {        // a warble: unlike the chimes
@@ -250,7 +282,7 @@ window.Radio = (() => {
       o.start(t0 + at);
       o.stop(t0 + at + 0.15);
     });
-    return true;
+    feedIdle();
   }
   function feedWords(inc) {
     const t = typeof typeLabel === "function" ? String(typeLabel(inc.type, inc.subtype) || "").split(" / ").pop() : "";
@@ -279,7 +311,7 @@ window.Radio = (() => {
       if (!first && !(now - (i.created_at || 0) > FEED_FRESH_S)) fresh.push(i);
     }
     if (!fresh.length || !st.alerts.feedTone) return [];
-    if (feedTone() && st.alerts.feedSpeak) feedSpeak(fresh);
+    feedTone(() => { if (st.alerts.feedSpeak) feedSpeak(fresh); });
     return fresh;
   }
 

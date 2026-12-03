@@ -205,14 +205,25 @@ window.Reminders = (() => {
     MePrefs.register("reminders", { get: () => ({ ...st.prefs }), apply: (v) => keepPrefs(v), hadLocal: had });
   }
   // Browsers allow sound only after a gesture: the context is made (and woken) on the first one, so an unattended
-  // screen with the sound on can chime later
+  // screen with the sound on can chime later. It runs only while it chimes: IDLE_MS after its last chime (or the
+  // gesture) it is suspended (a running AudioContext keeps the OS's audio engine busy however silent: the admin's
+  // Mac's coreaudiod at ~216 % CPU with consoles open); a chime resumes it first, then plays
+  const IDLE_MS = 1500;
+  function idle() {
+    clearTimeout(st.idleT);
+    st.idleT = setTimeout(() => {
+      const c = st.audio;
+      if (c && c.state === "running" && c.suspend) c.suspend().catch(() => {});
+    }, IDLE_MS);
+  }
   function unlock() {
     if (!soundOn()) return;
     try {
       const C = window.AudioContext || window.webkitAudioContext;
       if (!C) return;
       st.audio = st.audio || new C();
-      if (st.audio.state === "suspended") st.audio.resume().catch(() => {});
+      if (st.audio.state === "suspended") st.audio.resume().then(idle, () => {});
+      else idle();
     } catch (_) { /* no sound here */ }
   }
   for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, unlock, { capture: true, passive: true });
@@ -221,7 +232,14 @@ window.Reminders = (() => {
       const C = window.AudioContext || window.webkitAudioContext;
       if (!C) return;
       const ctx = st.audio || (st.audio = new C());
-      if (ctx.state === "suspended") ctx.resume().catch(() => {});
+      // resumed first, then played (its notes timed from a running clock); a resume refused: played as before (it
+      // sounds once the context runs)
+      if (ctx.state === "suspended") ctx.resume().then(() => notes(ctx), () => notes(ctx));
+      else notes(ctx);
+    } catch (_) { /* no sound here */ }
+  }
+  function notes(ctx) {
+    try {
       const t0 = ctx.currentTime + 0.02;
       [[660, 0], [880, 0.22]].forEach(([hz, at]) => {
         const o = ctx.createOscillator(), g = ctx.createGain();
@@ -234,6 +252,7 @@ window.Reminders = (() => {
         o.start(t0 + at);
         o.stop(t0 + at + 0.22);
       });
+      idle();
     } catch (_) { /* no sound here */ }
   }
   if (window.Profile) {

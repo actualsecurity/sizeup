@@ -148,3 +148,52 @@ def test_a_suspended_audio_context_queues_no_late_tone(site, browser):
     feed(site, "7 Quiet Lane")
     push(pg); push(pg)
     assert pg.evaluate("window.__osc") == 0
+
+
+# -- an idle console never keeps the audio engine running (the admin's Mac, 2026-12-03: coreaudiod at ~216 % CPU) --------
+# a context with the browser's states: suspended until a gesture resumes it (window.__resumeMs later), suspend() at once
+SM_CTX = """
+window.__ctxs = []; window.__oscStates = []; window.__resumeMs = 10;
+window.AudioContext = class {
+  constructor() { this.state = 'suspended'; this.currentTime = 0; this.destination = {};
+                  if (String(new Error().stack).includes('radio.js')) window.__ctxs.push(this); }   // (the tone's own)
+  resume() { const ms = window.__resumeMs; return new Promise((ok) => setTimeout(() => { this.state = 'running'; ok(); }, ms)); }
+  suspend() { this.state = 'suspended'; return Promise.resolve(); }
+  createGain() { return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect(x) { return x; } }; }
+  createOscillator() { if (!window.__ctxs.includes(this)) return { frequency: {}, connect(x) { return x; }, start() {}, stop() {} };
+                       window.__osc++; window.__oscStates.push(this.state); return { frequency: {}, connect(x) { return x; }, start() {}, stop() {} }; }
+};
+"""
+
+
+def idle_console(browser, site):
+    pg = open_console(browser, site, SM_CTX)
+    push(pg)
+    pg.mouse.click(5, 5)                                       # the gesture that lets it run
+    pg.wait_for_function("window.__ctxs.length === 1 && window.__ctxs[0].state === 'running'")
+    pg.wait_for_function("window.__ctxs[0].state === 'suspended'", timeout=5000)       # idle: suspended again
+    return pg
+
+
+def test_an_idle_tone_context_is_suspended_and_a_new_incident_resumes_it_then_plays(site, browser):
+    """Unlocked by a gesture, then idle: the tone's context is suspended. A new feed incident resumes it and plays the
+    warble on a running clock (all its notes), the speech after it; then it is suspended again."""
+    pg = idle_console(browser, site)
+    feed(site, "3 Resume Way")
+    pg.wait_for_function(f"window.__osc >= {NOTES}")
+    assert pg.evaluate("window.__oscStates") == ["running"] * NOTES
+    pg.wait_for_function("window.__ctxs[0].state === 'suspended'", timeout=5000)
+    assert tones(pg) == 1 and pg.evaluate("window.__ctxs.length") == 1
+    assert pg.errors == []
+
+
+def test_a_tone_whose_resume_is_slow_is_dropped_never_played_late(site, browser):
+    """The suspended context takes over FEED_RESUME_MS (0.3 s) to run again: no tone (never a warble late), as a
+    context the browser would not let run."""
+    pg = idle_console(browser, site)
+    pg.evaluate("() => { window.__resumeMs = 1200; }")
+    feed(site, "4 Slow Resume Rd")
+    push(pg); push(pg)
+    pg.wait_for_timeout(1500)
+    assert pg.evaluate("window.__osc") == 0 and pg.evaluate("window.__said") == []
+    assert pg.errors == []

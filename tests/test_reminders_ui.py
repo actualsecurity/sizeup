@@ -223,3 +223,41 @@ def test_keyboard_ok_keeps_the_focus_and_a_closed_call_stops_flashing(site, brow
     pg.wait_for_function('!("rem" in document.querySelector(\'#d-card > .card-head\').dataset)'
                          ' && !document.querySelector("#d-rem .rem-chip")')
     assert pg.errors == []
+
+
+# -- an idle console never keeps the audio engine running (the admin's Mac, 2026-12-03: coreaudiod at ~216 % CPU) --------
+CHIME_CTX = """
+try { localStorage.setItem('sizeup.reminders', JSON.stringify({ sound: true })); } catch (e) {}
+window.__ctxs = []; window.__osc = []; window.__resumeMs = 10;
+window.AudioContext = class {
+  constructor() { this.state = 'suspended'; this.currentTime = 0; this.destination = {};
+                  if (String(new Error().stack).includes('reminders.js')) window.__ctxs.push(this); }   // (the chime's own)
+  resume() { const ms = window.__resumeMs; return new Promise((ok) => setTimeout(() => { this.state = 'running'; ok(); }, ms)); }
+  suspend() { this.state = 'suspended'; return Promise.resolve(); }
+  createGain() { return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect(x) { return x; } }; }
+  createOscillator() { if (window.__ctxs.includes(this)) window.__osc.push(this.state);
+                       return { frequency: {}, connect(x) { return x; }, start() {}, stop() {} }; }
+};
+"""
+
+
+def test_the_chime_context_is_suspended_when_idle_and_a_new_reminder_resumes_it_then_chimes(site, browser):
+    """Sound on, unlocked by a gesture, then idle: the chime's context is suspended. A new reminder resumes it and
+    chimes on a running clock (both notes); then it is suspended again."""
+    ctx = browser.new_context(viewport={"width": 1600, "height": 1000})
+    ctx.add_init_script(CHIME_CTX)
+    orig = browser.new_context
+    browser.new_context = lambda **kw: ctx
+    try:
+        pg = page(browser, site)
+    finally:
+        browser.new_context = orig
+    pg.mouse.click(5, 5)                                       # the gesture that lets it run
+    pg.wait_for_function("window.__ctxs.length === 1 && window.__ctxs[0].state === 'running'")
+    pg.wait_for_function("window.__ctxs[0].state === 'suspended'", timeout=5000)       # idle
+    assert pg.evaluate("window.__osc") == []
+    calls(site)                                                # two reminders come due
+    pg.wait_for_function("window.__osc.length >= 2", timeout=15000)
+    assert pg.evaluate("window.__osc") == ["running", "running"]
+    pg.wait_for_function("window.__ctxs[0].state === 'suspended'", timeout=5000)
+    assert pg.errors == []
