@@ -348,6 +348,7 @@ class Broadcaster:
         self.boot = secrets.token_hex(4)
         self._wake = threading.Event()
         self._cond = threading.Condition()
+        self._building = threading.Lock()     # one publish at a time (publish())
         self._seq = 0
         self._sections: dict[str, tuple[bytes, int]] = {}     # key -> (JSON, the seq it last changed at)
         self._gone: dict[str, int] = {}                      # key -> the seq it went away at
@@ -378,22 +379,24 @@ class Broadcaster:
             self._wake.clear()
 
     def publish(self, st: dict | None = None) -> int:
-        """Build the state now (or take st) and push it; returns its seq."""
-        try:
-            st = self.state_fn() if st is None else st
-            if not isinstance(st, dict):
-                raise TypeError(f"state is a {type(st).__name__}, not a dict")
-            parts = self._serialize(st)
-        except Exception as e:  # never let one bad state kill the display
-            parts = {"time": json.dumps(time.time()).encode(), "error": json.dumps(f"{type(e).__name__}: {e}").encode()}
-        with self._cond:
-            seq, prev = self._seq + 1, self._sections
-            sections = {k: (b, prev[k][1]) if k in prev and prev[k][0] == b else (b, seq) for k, b in parts.items()}
-            gone = {k: n for k, n in self._gone.items() if k not in sections}
-            gone.update({k: seq for k in prev if k not in sections})
-            self._seq, self._sections, self._gone = seq, sections, gone
-            self._cond.notify_all()
-        return seq
+        """Build the state now (or take st) and push it; returns its seq. One at a time (the broadcast thread's and a
+        GET's, _state): a state built before something changed never lands after one built since."""
+        with self._building:
+            try:
+                st = self.state_fn() if st is None else st
+                if not isinstance(st, dict):
+                    raise TypeError(f"state is a {type(st).__name__}, not a dict")
+                parts = self._serialize(st)
+            except Exception as e:  # never let one bad state kill the display
+                parts = {"time": json.dumps(time.time()).encode(), "error": json.dumps(f"{type(e).__name__}: {e}").encode()}
+            with self._cond:
+                seq, prev = self._seq + 1, self._sections
+                sections = {k: (b, prev[k][1]) if k in prev and prev[k][0] == b else (b, seq) for k, b in parts.items()}
+                gone = {k: n for k, n in self._gone.items() if k not in sections}
+                gone.update({k: seq for k in prev if k not in sections})
+                self._seq, self._sections, self._gone = seq, sections, gone
+                self._cond.notify_all()
+            return seq
 
     def _serialize(self, st: dict) -> dict[str, bytes]:
         if not self.reuse:
@@ -945,17 +948,17 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 h["Cache-Control"] += ", must-revalidate"      # a GIS layer: its ETag, max-age its refresh
             return code, body, ctype, h
 
-        def _state(self, bc: Broadcaster, query: str, fresh) -> None:
+        def _state(self, bc: Broadcaster, query: str, fresh: bool = False) -> None:
             """GET the state: ?since=<id> (the polling fallback, live.js): only what changed since that push,
-            as on the stream; else the whole state (fresh(): built now, else the latest push). X-State-Id:
-            the push it is as of, for the next ?since=."""
+            as on the stream; else the whole state (fresh: built now, as a push of its own, else the latest push).
+            X-State-Id: the push it is, for the next ?since=. The body is always exactly that push (#1096: a state
+            built apart from the pushes, under the id of the push before it, left the page on a value that changed
+            and changed back between two pushes: the stream's next delta, since that id, never carried it again)."""
             since = bc.since(next((v for k, v in parse_qsl(query) if k == "since"), None))
+            if since is None and fresh:
+                bc.publish()          # outside any request_context: the state every stream shares (#419)
             snap = bc.snapshot()
-            h = {"X-State-Id": bc.ident(snap[0])}
-            if since is not None or fresh is None:
-                return self._send(200, bc.body(snap, since), "application/json", h)
-            code, body, ctype = fresh()[:3]
-            return self._send(code, body, ctype, h)
+            return self._send(200, bc.body(snap, since), "application/json", {"X-State-Id": bc.ident(snap[0])})
 
         def _redirect(self, where: str, headers: dict | None = None) -> None:
             self.answered = True
@@ -1050,7 +1053,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if path == "/api/cad/stream" and cad_b is not None:
                 return self._stream(cad_b)
             if path == "/api/cad/state" and cad_b is not None and cad is not None:
-                return self._state(cad_b, url.query, lambda: cad.get(path, "", self.who))
+                return self._state(cad_b, url.query, fresh=True)
             if roads is not None and roads.handles(path):        # the highway layers, camera snapshots (#73)
                 return self._send(*self._data(path, url.query, roads.get(path, url.query, self.headers)))
             if gis is not None and gis.handles(path):            # the county GIS layers (#91)
@@ -1102,7 +1105,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if path == "/api/scene":
                 return self._send(200, scene, "application/json", {"ETag": etag_of(scene), "Cache-Control": REVALIDATE})
             if path == "/api/state":
-                return self._state(b, url.query, None)
+                return self._state(b, url.query)
             if path == "/api/stream":
                 return self._stream(b)
             if path == "/api/reception" and reception is not None:
