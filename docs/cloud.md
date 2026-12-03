@@ -1094,6 +1094,14 @@ restart starts with the config's, which the alias still takes, and is told again
 from the next post) drops the aliases. The CLI (`reset-shared-id --id ... [--force]`) does the same; it never writes
 `metrics.sqlite` (the hub moves them at its next turn).
 
+**Its own token takes the former ids too.** The station adopts the hub's id at runtime only, so the first post of a
+station moved to its own token (it restarts) names its config's id: a former one, after a rename. The station's own
+token **for the current id** takes the former ids as that id, so enrolling the id the card shows works without
+touching the station's config (and the station adopts the id again). Safe because the token alone proves the id: the
+former ids are only ever an admin's rename (Set id, the CLI), never learned from a claim; one that is another
+station's own (not revoked) id is never taken; and any other token (another id's, or one for the former id itself)
+takes no former id. The aliases still go once the station posts as the current id from its config for an hour.
+
 A station only adopts an id from a post the hub **took**. One refused as another id (`id_mismatch`) is never told
 the id to post as: otherwise a second machine given the shared token would quietly become the station. Health raises
 **Station rejected: id mismatch (station says X, token is Y)** instead (from the second refusal, pushed once it has
@@ -1106,8 +1114,12 @@ Nothing breaks at any step; the station is never refused in between.
 1. **Deploy this.** Nothing else to do: the station keeps posting on the shared token. Settings > Station > Stations
    shows the shared token's row with the station's id, `online` and `shared · now`. If it shows the station refused
    instead (`id_mismatch`: the configured id is wrong), use **Set id** ([above](#the-tokens-and-where-each-lives)).
-2. **Add** a station with **exactly that id** (the station's `[station] id`; never change that id). Copy the token,
-   then the status token. (An id must be lower case letters, digits, `-` and `_`.)
+2. **Add** a station with **exactly the Id column's id** (the hub's id for it: the shared row's ⋯ > Add its token
+   fills it in; never the display name). Copy the token, then the status token. (An id must be lower case letters,
+   digits, `-` and `_`.) When the station was renamed with Set id, its `[station] id` (the chip by its name) is a
+   former id: enrol the Id column's id all the same (its own token takes the former ids too, see below), then set
+   `[station] id` to it on the station. A token for the config's former id is refused (`multi_station_off`); the
+   form warns before making one.
 3. **On the station:** `sudo sizeup-station secrets`, paste the new token as the station token, Enter to keep the
    Access pair. It restarts. Check: the station's row says `online` and Token `own` (not `own · on shared`), and the
    shared row's last use stops moving; the station page's Hub row is connected.

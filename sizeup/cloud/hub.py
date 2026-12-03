@@ -607,6 +607,8 @@ class Hub:
         id_mismatch once a minute with the two ids (Health's "Station rejected" too: StationRegistry.mismatch)."""
         now = time.time()
         every = MISMATCH_LOG_S if e.reason == "id_mismatch" else REFUSAL_LOG_S
+        if sid and e.reason != "id_mismatch":
+            self.stations.refused(sid, e.reason)      # its row on the Stations card (an id mismatch: counted in _claim)
         if now - self._refused_said.get((e.reason, sid), 0.0) >= every:
             self._refused_said[(e.reason, sid)] = now
             m = self.stations.mismatch() if e.reason == "id_mismatch" else None
@@ -614,10 +616,15 @@ class Hub:
                      + (f": the station says {m['said'] or '?'}, the token is {m['token']}" if m else ""))
         return _json(401, {"error": str(e), "reason": e.reason})
 
-    def _other_station(self, p: Principal) -> tuple[int, bytes, str]:
+    def _other_station(self, p: Principal, said: str = "") -> tuple[int, bytes, str]:
         """409 {error, reason: multi_station_off}: a station other than the one this hub takes (sizeup/cloud/stations.py
-        primary), logged once an hour per station and shown on the Station row (Health)."""
+        primary), logged once an hour per station and shown on the Station row (Health). said: the id its status names
+        when that isn't its token's (_other_status): an id mismatch, counted and raised as one (Health's "Station
+        rejected"), so a token added under the wrong id is never only "another station"."""
         self.stations.refused_other(p.id)
+        if said:
+            self.stations.mismatched(said, p.id)
+        self.stations.refused(p.id, "id_mismatch" if said else "multi_station_off", said)
         e = Refused("multi_station_off", f"it takes {self.stations.legacy_id()}, not {p.id}")
         now = time.time()
         if now - self._refused_said.get((e.reason, p.id), 0.0) >= REFUSAL_LOG_S:
@@ -625,16 +632,23 @@ class Hub:
             self.log(f"hub: station request refused: {e.reason} (station {p.id})")
         return _json(409, {"error": str(e), "reason": e.reason})
 
-    def _other_status(self, sid: str, body) -> None:
+    def _other_status(self, sid: str, body) -> str:
         """A second station's state post (refused, multi_station_off): its status read for its row on the Stations
         card (sizeup/cloud/stationview.py) and nothing else: no "seen", no talkers, no jobs. Its own id only (the
-        token's): a status naming another is ignored. Never in the way of the 409."""
+        token's): of a status naming another only the id its config says goes on the token's row, and the id it named
+        is returned, so the refusal is said as the id mismatch it is. Never in the way of the 409."""
+        said = ""
         try:
             raw = body(MAX_STATE_BODY) if body is not None else None
             d = wire.loads(raw or b"{}") if raw is not None else None
             st = d.get("status") if isinstance(d, dict) else None
-            if not isinstance(st, dict) or statusshape.problem(st) or st.get("id") not in (None, "", sid):
-                return
+            if not isinstance(st, dict) or statusshape.problem(st):
+                return ""
+            if isinstance(st.get("id"), str) and st["id"] not in ("", sid):
+                said = re.sub(r"[^A-Za-z0-9_.-]", "?", st["id"][:40])
+                cfg = st.get("config_id")
+                self.view.claimed(sid, re.sub(r"[^A-Za-z0-9_.-]", "?", (cfg if isinstance(cfg, str) and cfg else said)[:40]))
+                return said
             at = d.get("at")
             skew = time.time() - float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) \
                 and math.isfinite(at) else 0.0
@@ -644,6 +658,7 @@ class Hub:
             if now - self._refused_said.get(("status_unread", sid), 0.0) >= REFUSAL_LOG_S:
                 self._refused_said[("status_unread", sid)] = now
                 self.log(f"hub: station {sid}: status not read for its row: {type(e).__name__}")
+        return said
 
     def stations_view(self) -> dict[str, dict]:
         """Every station the hub knows now: id -> its row (station_live). The one read accessor for the Stations card
@@ -664,8 +679,12 @@ class Hub:
         else:
             up = out.get("accepted") is not False and (out.get("seen") or 0) > now - self.offline_s
         recent = (out.get("seen") or 0) > now - self.offline_s
-        out["state"] = "online" if up else "refused" if recent and out.get("accepted") is False else \
-            "offline" if out.get("seen") else "never"
+        # its token's requests refused right now (any reason: an id mismatch, revoked, another station): said on its row
+        rf = self.stations.refusals().get(sid)
+        if rf is not None:
+            out["refusal"] = rf
+        out["state"] = "online" if up else "refused" if rf is not None or (
+            recent and out.get("accepted") is False) else "offline" if out.get("seen") else "never"
         return out
 
     def _claim(self, p: Principal, claimed) -> str:
@@ -676,6 +695,7 @@ class Hub:
             said = re.sub(r"[^A-Za-z0-9_.-]", "?", claimed[:40]) if isinstance(claimed, str) else ""
             if e.reason == "id_mismatch":
                 self.stations.mismatched(said, p.id or "the shared one")
+                self.stations.refused(p.id, "id_mismatch", said)      # its row on the Stations card, counted
             raise Refused(e.reason, f"the token is {p.id or 'the shared one'}, the request says {said}") from None
 
     def _station_renamed(self, old: str, new: str) -> None:
@@ -715,9 +735,8 @@ class Hub:
             # one station until multi-station (per-station state, cursors, jobs: design A2-A4): a second one would
             # reset the outbox cursor, overwrite the status and take the first one's jobs. Not "seen"; on Health
             self.view.seen(p.id, p.via, accepted=False)
-            if method == "POST" and path == "/api/station/state":
-                self._other_status(p.id, body)      # its row on Settings > Station > Stations, nothing else of it
-            return self._other_station(p)
+            said = self._other_status(p.id, body) if method == "POST" and path == "/api/station/state" else ""
+            return self._other_station(p, said)  # (its status: its row on Settings > Station > Stations, nothing else)
         if path not in ("/api/station/logs", "/api/station/metrics"):
             # (its logs and metrics come from a thread of their own, and from any station: neither says the station's
             # link works, so a second station or a wedged primary never keeps "connected" up)
@@ -876,7 +895,7 @@ class Hub:
                     self.view.observe(who, st, self.skew, self.build)     # its row on the Stations card (#1069)
                 except Exception as e:  # noqa: BLE001 - a display row, never in the way of the station's post
                     self.log(f"hub: station {who}: row not updated: {type(e).__name__}")
-            if p is not None and p.via == "shared":
+            if p is not None and (p.via == "shared" or (p.via == "own" and p.id == self.stations.legacy_id())):
                 self.stations.reconfigured(claimed, st.get("config_id"))   # posting as the current id from its config
             tgs = st.pop("talkgroups", None)
             if isinstance(tgs, list):

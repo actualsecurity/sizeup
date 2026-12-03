@@ -8,12 +8,21 @@
 // Each row also shows the station as the STT workers' rows show a worker (#1069, the hub's Hub.station_live under
 // "live"): state, build vs the hub's (behind), uptime, CPU · mem · disk, dongles, outbox, live lane, error lines in
 // the last hour, and the token it came on. One fact per cell; the details on hover.
+// The id to enrol is the hub's (until multi-station: the shared token's station, "the slot"), never the station's
+// display name: each row shows the [station] id the station's config says (a chip, red when it isn't the slot's), the
+// Add form starts from the slot's id and warns before a token for another id is made, and a station whose requests are
+// being refused gets an alarm line under its row (why, both ids, how many) with the fix.
 "use strict";
 const StationsCard = (() => {
   const POLL_MS = 15000;
   const LIVE_S = 30;                       // used this recently: "now"
   let card = null, status = null, form = null, reveal = null, timer = null, busy = false, last = null, said = "";
-  let idIn = null, nameIn = null, addBtn = null, hint = null, fresh = null, editing = "";
+  let idIn = null, nameIn = null, addBtn = null, hint = null, warnP = null, fresh = null, editing = "", prefilled = "";
+  const ID_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+  const REASON = {
+    id_mismatch: "id mismatch", multi_station_off: "not the hub's station", token_revoked: "token revoked",
+    token_unknown: "token unknown", token_retired: "shared token retired", read_only: "status token",
+  };
 
   const when = (t) => (t ? fmtTime(t, true) : "—");
   const isOpen = () => !!card && card.isConnected && !(card.parentNode && card.parentNode.closest("[hidden]")) && !document.hidden;
@@ -33,6 +42,53 @@ const StationsCard = (() => {
     if (title) td.title = title;
     return td;
   }
+  // the hub's station (the slot) and what its station's config says: {slot, cfg, aliases}
+  function slotOf(d) {
+    const sh = (d && d.shared) || {};
+    const lv = sh.live || {};
+    return { slot: sh.station || "", cfg: lv.config_id || "", aliases: sh.aliases || [], own: !!sh.own_token };
+  }
+  // what a token for `id` would meet ("" when nothing to say): the warning before Add
+  function warnFor(id) {
+    const { slot, cfg } = slotOf(last);
+    if (!id || !slot) return "";
+    if (id !== slot) {
+      return cfg && cfg !== slot ? `This station reports id ${cfg} but is ${slot} on the hub: enrol ${slot}; a token for ${id} will be refused`
+        : cfg ? `This station reports id ${cfg}; a token for a different id will be refused`
+          : `The hub takes one station, ${slot}; a token for ${id} will be refused`;
+    }
+    return "";
+  }
+  // the station's [station] id, as a chip next to its name; red when it isn't the id its token must be for
+  function idChip(cfg, want) {
+    const bad = !!want && cfg !== want;
+    const c = el("span", "chip mono st-cfg" + (bad ? " hl-bad" : ""), cfg);
+    c.title = `[station] id in this station's config: ${cfg}` + (bad
+      ? `\nIts token is for ${want}: enrol ${want} and set [station] id = ${want} on the station`
+      : "\nIts token must be for this id");
+    return c;
+  }
+  // a station whose requests are being refused: an alarm line under its row (why, both ids, how many) and the fix
+  function refusedRow(rf, tokenId) {
+    const { slot } = slotOf(last);
+    const tr = el("tr", "st-refused");
+    const td = el("td", "");
+    td.colSpan = COLS.length;
+    const box = el("div", "notice err");
+    const why = REASON[rf.reason] || rf.reason;
+    const said = rf.said ? ` (station says ${rf.said}, token is ${tokenId || "the shared one"})` : "";
+    box.append(el("strong", "hl-bad", `Refused: ${why}${said}`), ` · ${rf.n} since ${when(rf.since)}`);
+    const fix = rf.reason === "id_mismatch" || rf.reason === "multi_station_off"
+      ? (slot && tokenId !== slot ? `Enrol ${slot} and set [station] id = ${slot} on the station`
+        : slot && rf.said && rf.said !== slot ? `Set [station] id = ${slot} on the station` : "")
+      : rf.reason === "token_revoked" ? "Rotate issues it a new token" : "";
+    if (fix) box.append(el("div", "small", fix));
+    box.title = `Every request of this token is refused (${rf.total} since the hub started); nothing it sends is taken. `
+      + "Its outbox keeps everything and sends it once the token and id match (nothing lost, nothing twice).";
+    td.append(box);
+    tr.append(td);
+    return tr;
+  }
   const COLS = ["Name", "Id", "State", "Version", "Up", "CPU · mem · disk", "Dongles", "Outbox", "Live", "Errors 1h",
     "Token", ""];
   const LIVE_N = 8;                       // the live cells: State .. Errors 1h
@@ -45,9 +101,11 @@ const StationsCard = (() => {
     const out = [];
     const st = lv.state;
     // (offline: since when, in the cell: "offline 14:02")
+    const rf = lv.refusal;
     out.push(cell(st === "offline" && lv.seen ? `${st} ${ago(lv.seen)}` : st, "t " + (st === "online" ? "hl-ok" : st === "never" ? "dim" : "hl-bad"), [
       lv.seen ? `Last seen ${when(lv.seen)}` : "", lv.host ? `Host ${lv.host}` : "",
-      st === "refused" ? "Multi-station isn't on yet: this hub takes one station; its posts are refused (409)" : "",
+      st === "refused" ? (rf && rf.reason !== "multi_station_off" ? `Refused: ${REASON[rf.reason] || rf.reason}`
+        : "Multi-station isn't on yet: this hub takes one station; its posts are refused (409)") : "",
     ].filter(Boolean).join("\n")));
     const bh = lv.behind, cur = lv.build && lv.hub_build && lv.build === lv.hub_build;
     const u = lv.update || {};
@@ -139,16 +197,29 @@ const StationsCard = (() => {
     nameIn = el("input");
     nameIn.maxLength = 60;
     l2.append("Name", nameIn);
-    addBtn = btn("Add", "primary", () => {
+    addBtn = btn("Add", "primary", async () => {
       const id = idIn.value.trim();
       if (!id) { said = "Id?"; render(); return; }
+      const w = warnFor(id);
+      if (w && !await UI.confirm(`${w}. Add anyway?`, { ok: "Add", danger: true })) return;
       act({ action: "add", id, name: nameIn.value.trim() }, "");
       idIn.value = ""; nameIn.value = "";
+      showWarn();
     });
+    idIn.addEventListener("input", showWarn);
+    warnP = el("p", "small hl-bad st-warn");
+    warnP.hidden = true;
     form.append(l1, l2, addBtn);
     hint = el("p", "dim small", "One station until multi-station: another id is refused");
     hint.title = "Per-station state, outbox and jobs come with the multi-station work. Until then the hub takes only the "
       + "shared token's station; Add is for that station's own token";
+  }
+
+  function showWarn() {
+    if (!warnP) return;
+    const w = warnFor(idIn.value.trim());
+    warnP.textContent = w;
+    warnP.hidden = !w;
   }
 
   function renderReveal() {
@@ -180,7 +251,12 @@ const StationsCard = (() => {
 
   function nameCell(s) {
     const td = el("td", "");
-    if (editing !== s.id) { td.textContent = s.name || "—"; return td; }
+    if (editing !== s.id) {
+      const lv = s.live || {};
+      td.textContent = s.name || lv.name || "—";
+      if (lv.config_id) td.append(" ", idChip(lv.config_id, s.id));
+      return td;
+    }
     const i = el("input");
     i.value = s.name || "";
     i.maxLength = 60;
@@ -214,6 +290,7 @@ const StationsCard = (() => {
     for (const h of COLS) hr.append(el("th", "", h));
     t.append(el("thead"), el("tbody"));
     t.tHead.append(hr);
+    const shown = new Set();               // token ids whose refusal has its alarm line
     for (const s of d.stations || []) {
       const tr = el("tr");
       const lv = s.live || {};
@@ -246,6 +323,8 @@ const StationsCard = (() => {
       if (!lv.seen && s.last_used) tw.title = [tw.title, `Token last used ${when(s.last_used)}`].filter(Boolean).join("\n");
       tr.append(nameCell(s), el("td", "mono t", s.id), ...(s.revoked ? blanks(LIVE_N) : liveCells(s.live)), tw, acts);
       t.tBodies[0].append(tr);
+      const rf = lv.refusal || (d.refusals || {})[s.id];
+      if (rf) { t.tBodies[0].append(refusedRow(rf, s.id)); shown.add(s.id); }
     }
     const sh = d.shared || {};
     if (sh.configured) {
@@ -306,17 +385,31 @@ const StationsCard = (() => {
           idCell.append(al);
         }
         shItems.unshift({ label: "Set id", run: () => { editing = "\0shared"; render(); } });
+        if (!sh.own_token && sh.station && ID_RE.test(sh.station)) {
+          // its own token: the form, filled with the hub's id for it (never its display name)
+          shItems.unshift({ label: "Add its token", run: () => {
+            idIn.value = sh.station;
+            if (!nameIn.value) nameIn.value = (sh.live && sh.live.name) || "";
+            showWarn();
+            idIn.focus();
+          } });
+        }
       }
       // the shared token's station has no own token yet: this row is that station (its live cells); else they're
       // on its own row
       const lcs = sh.own_token || sh.retired ? blanks(LIVE_N) : liveCells(sh.live);
       // which station still comes on it, and when it last did: in its token cell ("shared · now")
       if (!sh.retired && sh.last_used) tw.textContent = `${word} · ${ago(sh.last_used)}`;
-      tr.append(el("td", "dim", "Shared token"), idCell, ...lcs, tw,
-        menuCell("Actions: shared token", () => shItems, "st:\0shared"));
+      const nm = el("td", "dim", "Shared token");
+      const slv = sh.live || {};
+      if (slv.name) nm.append(` · ${slv.name}`);
+      if (slv.config_id) nm.append(" ", idChip(slv.config_id, sh.station));
+      tr.append(nm, idCell, ...lcs, tw, menuCell("Actions: shared token", () => shItems, "st:\0shared"));
       t.tBodies[0].append(tr);
+      const rf = (d.refusals || {})[sh.station || ""];
+      if (rf && !shown.has(sh.station || "")) { t.tBodies[0].append(refusedRow(rf, sh.station)); shown.add(sh.station || ""); }
     }
-    if (d.mismatch) {
+    if (d.mismatch && !shown.has(d.mismatch.token) && !(d.mismatch.token === "the shared one" && shown.has(""))) {
       const m = d.mismatch;
       const tr = el("tr");
       const w = el("td", "hl-bad", "rejected");
@@ -347,7 +440,11 @@ const StationsCard = (() => {
     status.replaceChildren(...kids);
     // the shared token's station has no own token yet: its id is the one to add (it must be exactly that); until
     // multi-station another id is refused, so nothing else is suggested
-    idIn.placeholder = sh.station && !sh.own_token && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(sh.station) ? sh.station : "";
+    const want = sh.station && !sh.own_token && ID_RE.test(sh.station) ? sh.station : "";
+    idIn.placeholder = want;
+    // filled once with that id (the hub's for it: never its display name), unless someone is typing there
+    if (want && prefilled !== want && !idIn.value && document.activeElement !== idIn) { idIn.value = want; prefilled = want; }
+    showWarn();
   }
 
   async function poll(now) {
@@ -371,7 +468,7 @@ const StationsCard = (() => {
       card = el("div", "card s-card");
       card.hidden = true;                    // until the hub answers (not the hub, not an admin: stays hidden)
       build();
-      card.append(status, reveal, form, hint);
+      card.append(status, reveal, form, warnP, hint);
       node.replaceChildren(card);
     }
     render();
