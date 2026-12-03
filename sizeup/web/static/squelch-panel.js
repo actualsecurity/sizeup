@@ -3,9 +3,13 @@
 //   Open      quieting (dB under the idle hiss) that opens the squelch
 //   Close     ... it stays open above (hysteresis)
 //   Min       carrier shorter than this: nothing kept, never shown as talking
-// With each: the noise floor (idle hiss, relative dB), the quieting now, and the short opens a minute (opens that
-// closed with nothing kept, last 5 min): many means the squelch is chattering on noise, so raise Open.
-// GET /api/cad/squelch (polled while the tab is on screen), POST /api/cad/settings/squelch.
+// With each: the idle hiss it is measured from ("Hiss ref": a power level, relative dB, not on the Open / Close scale;
+// during a held carrier the one from before it), the quieting now (a held carrier: "carrier", against that hiss), and
+// the short opens a minute (opens that closed with nothing kept, last 5 min): many means the squelch is chattering on
+// noise, so raise Open.
+// GET /api/cad/squelch (polled while the tab is on screen), POST /api/cad/settings/squelch: one per edit (a spinner
+// held down is one save, SAVE_MS after its last step), Close kept under Open, a paging channel's fields inside the
+// guard's limits now (GET "limits": the range under each, why on hover); a stop or a refusal is said under the field.
 // Suggested (#606, admins: GET /api/cad/metrics?view=squelch, every SUGG_MS): the Open the station's own 7 days of
 // metrics suggest (sizeup/cloud/metricsinsight.py), its numbers on hover; Apply sets Open and Close (keeping the
 // hysteresis) like an edit here, audited the same. Paging: the numbers only (advisory).
@@ -17,7 +21,8 @@
 
 window.SquelchPanel = (() => {
   const POLL_MS = 3000, SUGG_MS = 600000;
-  const st = { box: null, timer: null, data: null, error: "", sig: "", sugg: null, suggAt: 0 };
+  const st = { box: null, timer: null, data: null, error: "", sig: "", sugg: null, suggAt: 0,
+    inputs: {}, vals: {}, pend: {}, why: {} };   // the editor: its fields, values not saved yet, their timers, notes
   const FIELDS = [["open_db", "Open", "dB", "Quieting under the idle hiss that opens the squelch (dB). Higher: fewer noise opens, weak carriers missed."],
     ["close_db", "Close", "dB", "Stays open above this quieting (dB), under Open."],
     ["min_open_s", "Min", "s", "Carrier shorter than this: nothing kept, never shown as TX (s)."]];
@@ -141,17 +146,104 @@ window.SquelchPanel = (() => {
       old: !!s.untagged } : { idle: null, page: null, min: null, ceil: null, old: false };
   }
 
-  async function save(c, field, raw) {
+  // One save per edit, never one per spinner step (23:16Z: a held arrow sent six refused saves in two seconds): a
+  // change waits SAVE_MS for the next one, then the row's changed fields go in one POST. Close stays under Open (it
+  // moves down with it), and a paging channel's fields stay inside the guard's limits now (GET "limits"); the server
+  // still checks every save, and what it refuses is said next to the field.
+  const SAVE_MS = 700;
+  const ins = (key) => (st.inputs[key] = st.inputs[key] || {});
+  const r2 = (v) => Math.round(v * 100) / 100;
+  const has = (v) => v !== null && v !== undefined;
+  // a field's value now: typed and not saved yet, else as set, else as running, else the default
+  const now = (c, f) => c.set[f] ?? c.running[f] ?? c.default[f];
+  function eff(c, f) {
+    const v = (st.vals[c.key] || {})[f];
+    if (v !== undefined) return v === "" ? c.default[f] : Number(v);
+    return now(c, f);
+  }
+
+  // {min, max, why the max, why the min} a field may take now: its range, Close under Open, a paging channel's limits
+  function bounds(c, field, ranges) {
+    const [lo, hi, step] = ranges[field] || [0, 100, 0.1];
+    const lim = c.limits;
+    let min = lo, max = hi, why = "", whyMin = "";
+    if (field === "open_db" && lim) {
+      if (lim.open[0] > min) { min = lim.open[0]; whyMin = lim.open_min_why || ""; }
+      if (lim.open[1] < max) { max = lim.open[1]; why = lim.open_max_why || ""; }
+    }
+    if (field === "close_db") {
+      const o = eff(c, "open_db");
+      if (has(o) && r2(o - step) < max) { max = r2(o - step); why = `Close < Open (${db(o)} dB)`; }
+      if (lim && lim.close[1] < max) { max = lim.close[1]; why = lim.close_max_why || why; }
+    }
+    return { min, max: Math.max(min, max), why, whyMin };
+  }
+
+  // A change: the value inside its bounds now (said next to it when it stopped there), an Open set at or under Close
+  // takes Close down with it, then the row's save waits SAVE_MS for the next change.
+  function changed(c, f, ranges) {
+    const [key, label, unit] = f;
+    const i = ins(c.key)[key];
+    const vals = (st.vals[c.key] = st.vals[c.key] || {});
+    if (i.value.trim() !== "") {
+      const b = bounds(c, key, ranges);
+      const v = Number(i.value);
+      if (v > b.max) { i.value = String(b.max); note(c.key, key, b.why || `${label} ≤ ${b.max} ${unit}`); }
+      else if (v < b.min) { i.value = String(b.min); note(c.key, key, b.whyMin || `${label} ≥ ${b.min} ${unit}`); }
+      else note(c.key, key, "");
+    }
+    vals[key] = i.value.trim();
+    if (key === "open_db") {
+      const ci = ins(c.key).close_db, step = (ranges.close_db || [2, 28, 0.5])[2];
+      const o = eff(c, "open_db"), cl = eff(c, "close_db");
+      if (ci && has(o) && has(cl) && cl > r2(o - step)) {
+        ci.value = String(Math.max((ranges.close_db || [2])[0], r2(o - step)));
+        vals.close_db = ci.value;
+      }
+      if (ci) ci.max = String(bounds(c, "close_db", ranges).max);
+    }
+    clearTimeout(st.pend[c.key]);
+    st.pend[c.key] = setTimeout(() => flush(c), SAVE_MS);
+  }
+
+  // why a field stopped or was refused, next to it ("" clears a stop); kept across redraws until the next save
+  function note(key, field, msg, refused = false) {
+    if (msg) st.why[key] = { field, msg, refused };
+    else if (st.why[key] && st.why[key].field === field && !st.why[key].refused) delete st.why[key];
+    for (const [f] of FIELDS) {
+      const w = ins(key)[`why_${f}`];
+      const n = st.why[key];
+      if (!w) continue;
+      w.textContent = n && n.field === f ? n.msg : "";
+      w.className = `sq-why small ${n && n.refused ? "bad" : "warn"}`;
+    }
+  }
+
+  async function flush(c) {
     const key = c.key;
-    const v = raw === "" ? null : Number(raw);
-    const body = { action: "set", key, [field]: v, operator: typeof operator === "function" ? operator() : "" };
+    delete st.pend[key];
+    const vals = st.vals[key] || {};
+    delete st.vals[key];
+    const body = { action: "set", key };
+    for (const [f] of FIELDS) if (f in vals) body[f] = vals[f] === "" ? null : Number(vals[f]);
+    if (Object.keys(body).length === 2) return;
+    body.operator = typeof operator === "function" ? operator() : "";
     // paging: Close goes with the Open it is under (one not set yet: the running one)
-    if (paging(c) && field === "close_db") body.open_db = c.set.open_db ?? c.running.open_db;
+    if (paging(c) && "close_db" in body && !("open_db" in body)) body.open_db = c.set.open_db ?? c.running.open_db;
+    // never close ≥ open (the server refuses it): the clamp keeps them apart, this is the last look
+    const o = "open_db" in body ? body.open_db ?? c.default.open_db : now(c, "open_db");
+    const cl = "close_db" in body ? body.close_db ?? c.default.close_db : now(c, "close_db");
+    if (typeof o === "number" && typeof cl === "number" && cl >= o) {
+      note(key, "close_db", `Close < Open (${db(o)} dB)`);
+      st.sig = "";
+      return;
+    }
     try {
       await api("POST", "/api/cad/settings/squelch", body);
       st.error = "";
+      if (st.why[key] && st.why[key].refused) delete st.why[key];   // (a stop's note stays: it says why it stopped)
     } catch (e) {
-      st.error = `${key}: ${e.message}`;
+      st.why[key] = { field: "open_db" in vals ? "open_db" : Object.keys(vals)[0], msg: e.message, refused: true };
     }
     st.sig = "";
     poll();
@@ -171,10 +263,12 @@ window.SquelchPanel = (() => {
 
   function input(c, f, ranges) {
     const [key, , unit, help] = f;
-    const [lo, hi, step] = ranges[key] || [0, 100, 0.1];
+    const step = (ranges[key] || [0, 100, 0.1])[2];
     const i = el("input", "sq-in");
     const locked = !c.editable || (paging(c) && key === "min_open_s");   // paging: Min stays the receiver's
-    Object.assign(i, { type: "number", min: lo, max: hi, step, disabled: ro() || locked });
+    const b = bounds(c, key, ranges);      // a spinner stops at what may be set now
+    Object.assign(i, { type: "number", min: b.min, max: b.max, step, disabled: ro() || locked });
+    ins(c.key)[key] = i;
     const set = c.set[key];
     const dflt = c.default[key];
     i.value = set === undefined ? "" : set;
@@ -193,22 +287,42 @@ window.SquelchPanel = (() => {
         + "; +3 dB a day at most" : "")
       + (near ? `\nWithin ${PAGE_GAP_DB} dB of the pages: pages could be missed` : "");
     i.setAttribute("aria-label", `${c.key} ${f[1]}`);
-    i.addEventListener("change", () => save(c, key, i.value.trim()));
+    // empty (the default): a step starts from the default, never from the range's bottom
+    i.addEventListener("focus", () => { if (i.value === "" && i.placeholder) i.value = i.placeholder; });
+    i.addEventListener("change", () => changed(c, f, ranges));
     return i;
+  }
+
+  // under a field: the range a paging channel's guard allows now (why on hover), and why it stopped or was refused
+  function under(c, f, ranges) {
+    const key = f[0], out = [];
+    if (c.limits && !ro() && (key === "open_db" || key === "close_db")) {
+      const b = bounds(c, key, ranges);
+      const r = el("div", "sq-lim dim small", `${db(b.min)}–${db(b.max)}`);
+      r.title = [b.whyMin, b.why].filter(Boolean).join("\n") || "What the guard allows now";
+      out.push(r);
+    }
+    const n = st.why[c.key];
+    const w = el("div", `sq-why small ${n && n.refused ? "bad" : "warn"}`, n && n.field === key ? n.msg : "");
+    ins(c.key)[`why_${key}`] = w;
+    out.push(w);
+    return out;
   }
 
   function render() {
     if (!st.box) return;
     const d = st.data || { channels: [], sync: {}, ranges: {} };
     const editing = st.box.contains(document.activeElement) && document.activeElement.tagName === "INPUT";
-    const sig = JSON.stringify([d, st.error, ro(), st.sugg]);
-    if (sig === st.sig || editing) return;          // never under someone typing
+    const sig = JSON.stringify([d, st.error, ro(), st.sugg, st.why]);
+    if (sig === st.sig || editing || Object.keys(st.pend).length) return;   // never under someone typing or saving
     st.sig = sig;
+    st.inputs = {};
     const chatter = d.chatter_per_min || 2;
     const t = el("table", "evtable sq-table");
     const head = el("tr");
     for (const [h, tip] of [["Channel", ""], ...FIELDS.map((f) => [`${f[1]} ${f[2]}`, f[3]]),
-      ["Floor dB", "Idle hiss the quieting is measured from (relative dB)"], ["Now dB", "Quieting now"],
+      ["Hiss ref", "Idle hiss power the quieting is measured from (relative dB): a level, not on the Open / Close scale"],
+      ["Now dB", "Quieting now. carrier: a held carrier with no tones or speech, closed, against the idle hiss"],
       ["Short/min", `Opens with nothing kept, per minute (last 5 min). ${chatter}+: chattering on noise, raise Open`],
       ["Key-ups 1 h", "Transmissions kept in the last hour · bare: no speech, no ID"],
       ["PL est.", "Estimated CTCSS tone per key-up (last hour). none: no tone line heard; unsure: too short, speech or hum. "
@@ -230,12 +344,13 @@ window.SquelchPanel = (() => {
       for (const f of FIELDS) {
         const td = el("td");
         td.dataset.l = f[1];
-        td.append(input(c, f, d.ranges || {}));
+        td.append(input(c, f, d.ranges || {}), ...under(c, f, d.ranges || {}));
         tr.append(td);
       }
       const short = c.short_per_min;
       const hot = typeof short === "number" && short >= chatter;
-      for (const [l, v, cls] of [["Floor dB", num(c.hiss_db), ""], ["Now dB", c.open ? `${num(c.quieting_db)} open` : num(c.quieting_db), ""],
+      const nowTxt = c.open ? `${num(c.quieting_db)} open` : has(c.carrier_db) ? `${num(c.carrier_db)} carrier` : num(c.quieting_db);
+      for (const [l, v, cls] of [["Hiss ref", num(c.hiss_db), "dim"], ["Now dB", nowTxt, ""],
         ["Short/min", num(short), hot ? "warn" : ""]]) {
         const td = el("td", cls, v);
         td.dataset.l = l;

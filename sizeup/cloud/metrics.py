@@ -235,11 +235,13 @@ class Sampler:
             try:
                 if sq.open:
                     a["open"] += 1
-                else:
+                elif not getattr(sq, "carrier_held", False):
+                    # (a held carrier, #1057: closed, but not idle, and its quieting is against the reference relearned
+                    # from it: never an idle sample, so it never moves the idle numbers the paging guard reads)
                     q = sq.quieting_db
                     if q is not None:
                         a["q"].append(float(q))
-                h = sq.hiss_db
+                h = sq.idle_hiss_db if hasattr(sq, "idle_hiss_db") else sq.hiss_db   # (never the relearned one)
                 if h is not None:
                     a["hiss"].append(float(h))
             except Exception:  # noqa: BLE001 - a squelch being swapped (an rtl_fm restart): the next look

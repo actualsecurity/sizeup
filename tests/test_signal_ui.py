@@ -280,7 +280,10 @@ const south = all(box, (n) => n.tag === "input" && (n.attrs["aria-label"] || "")
 const inputs = south.map((n) => ({ l: n.attrs["aria-label"], disabled: n.disabled, warn: n.className.includes("warn"),
                                    title: n.title }));
 const close = south.find((n) => n.attrs["aria-label"] === "South 2 Close");
+const timers = [];
+global.setTimeout = (f, ms) => { if (ms === 700) timers.push(f); return 0; };   // the editor's one save per edit
 close.value = "13"; close.on.change[0]();
+while (timers.length) timers.shift()();
 for (let i = 0; i < 10; i++) await flush();
 const notes = all(box, (n) => (n.textContent || "").includes("older readings")).map((n) => n.textContent);
 console.log(JSON.stringify({ inputs, posted, notes }));
