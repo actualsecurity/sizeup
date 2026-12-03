@@ -28,7 +28,28 @@ CAP = "adapter_pin"                 # the hub's cap (its state answer's "caps")
 FIELD = "adapter_hold"              # ... and the answer's field: true = this station holds the pin
 FILE = "hub_adapter_pin.json"       # {"cap": bool, "hold": bool | null}, beside hub_caps.json
 HOLDER, STANDBY, AS_TODAY = "holder", "standby", "as_today"
-WORDS = {HOLDER: "holder", STANDBY: "standby (pinned elsewhere)", AS_TODAY: "as today"}
+# ... and as it runs on the station (App.sources_pin): told to stop, a poll may still be under way; pinned here, none loaded
+STOPPING, HOLDER_NOT_LOADED = "stopping", "holder_not_loaded"
+WORDS = {HOLDER: "holder", STANDBY: "standby (pinned to another station)", AS_TODAY: "as today",
+         STOPPING: "stopping", HOLDER_NOT_LOADED: "holder (not loaded)"}
+
+
+ROW = "County adapter"              # the station's own screen: its row while the adapters don't run as they should
+
+
+def row(mode: str) -> dict | None:
+    """The monitor header's row for the pin as it runs here (App.radio_status): only standby, stopping, or pinned here
+    with none loaded; None otherwise (holder, as today: nothing said). Never sent to the hub as a radio."""
+    if mode not in (STANDBY, STOPPING, HOLDER_NOT_LOADED):
+        return None
+    return {"label": ROW, "mhz": None, "state": "off", "word": WORDS[mode].split(" (")[0],
+            "detail": f"County adapter: {WORDS[mode]}", "open": False, "quieting_db": None, "restarts": 0,
+            "last_heard": None}
+
+
+def word(mode: str) -> str:
+    """For people: "county adapter: holder" / "standby (pinned to another station)" / "stopping" / ..."""
+    return f"county adapter: {WORDS.get(mode, mode)}"
 
 
 def pin_path(outbox: str) -> Path | None:
@@ -92,8 +113,28 @@ class AdapterPin:
         return AS_TODAY if not self.cap else HOLDER if self.hold is True else STANDBY
 
     def word(self) -> str:
-        """For people: "county adapter: holder" / "standby (pinned elsewhere)" / "as today"."""
-        return f"county adapter: {WORDS[self.mode()]}"
+        """The hub's word for people: "county adapter: holder" / "standby (pinned to another station)" / "as today"."""
+        return word(self.mode())
+
+    def clear(self) -> None:
+        """A person on the station forgets the hub's word (sudo sizeup-station adapter pin clear): the file deleted, as
+        a fresh install (no cap: as before the pin) until a hub with the cap answers again; the gate is told."""
+        with self._lock:
+            if self.path is not None:
+                try:
+                    self.path.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError as e:                # (kept: nothing changes until it can be deleted)
+                    raise RuntimeError(f"{self.path.name} not deleted: {type(e).__name__}") from None
+            was = self.mode()
+            self.cap, self.hold = False, None
+        if was != AS_TODAY:
+            self.log(f"incident sources: county adapter: {WORDS[was]} -> {WORDS[AS_TODAY]} (cleared here)")
+        try:
+            self.on_change()
+        except Exception as e:  # noqa: BLE001
+            self.log(f"incident sources: adapter pin: the gate not told: {type(e).__name__}")
 
     def take(self, cap: bool, hold) -> bool:
         """One state answer's word (never called without an answer): cap, the hub has "adapter_pin"; hold, its

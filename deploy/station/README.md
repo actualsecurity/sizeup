@@ -464,6 +464,7 @@ sudo sizeup-station adapter setup    # asks for the repo (git@github.com:OWNER/R
 sudo sizeup-station adapter status   # repo, installed commit, installed or failing, which credentials are set
 sudo sizeup-station adapter remove   # key, credentials and [adapter] out; the next release runs without it
 sudo sizeup-station adapter reset [source]   # a source that stopped itself (e.g. a login it won't retry): its reset()
+sudo sizeup-station adapter pin clear        # forget the hub's adapter pin here (#1071): standby -> as before the pin
 ```
 
 **How often it is read.** The station log's start-up line says it: `incident sources: LABEL (SOURCE, rank 1, every

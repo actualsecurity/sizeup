@@ -91,6 +91,7 @@ from sizeup.cloud.health import Metrics, station_metrics
 from sizeup.cloud.logship import LogShipper
 from sizeup.cloud.metrics import MetricsLink
 from sizeup.cloud import livelane, sttinput
+from sizeup.sources import pin as pin_mod
 from sizeup.sources.pin import CAP as PIN_CAP, FIELD as PIN_FIELD
 from sizeup.cloud.outbox import NOTES_KEPT, Outbox, open_outbox
 from sizeup.cloud.vessellink import VesselForwarder
@@ -855,11 +856,11 @@ class StationLink:
             ad["text"] += " · " + ", ".join(f"{h['label'] or h['source']} {h['state'] or '?'}"
                                             + (f" ({h['reason']})" if h["reason"] and h["state"] != "ok" else "")
                                             for h in ad["health"])
-        pin = getattr(self.app, "adapter_pin", None)
-        if pin is not None:                     # (H3a of #1071) holder / standby (pinned elsewhere) / as today
-            ad["pin"] = pin.mode()
-            if ad.get("text") or runner is not None or pin.cap:
-                ad["text"] = " · ".join(x for x in (ad.get("text") or "", pin.word()) if x)
+        if getattr(self.app, "adapter_pin", None) is not None:    # (H3a of #1071) as it runs here
+            mode = self.app.sources_pin()
+            ad["pin"] = mode
+            if mode != pin_mod.AS_TODAY:        # (as before the pin: nothing more said)
+                ad["text"] = " · ".join(x for x in (ad.get("text") or "", pin_mod.word(mode)) if x)
         said = [h for h in ad["health"] if h["state"] != "starting"]        # (not polled yet: no word either way)
         if ad.get("state") == "installed" and said:              # installed, and the runner says how it runs
             ad["state"] = "running" if all(h["state"] == "ok" for h in said) else "failing"
@@ -1098,7 +1099,7 @@ class StationLink:
         app = self.app
         n, oldest = self.outbox.pending()
         out = {"id": self.station_id, "config_id": self.cfg.station_id, "name": self.cfg.station_name,
-               "radios": [r for r in app.radio_status() if r.get("label") != "Hub"],
+               "radios": [r for r in app.radio_status() if r.get("label") not in ("Hub", pin_mod.ROW)],
                "sdr": app.sdr(), "rerun": dict(app.rerun, pending=len(app._rerun_ids - app._catchup_ids)),
                "channels": app.channels_applied(),
                "p25_systems": app.p25_systems_state(),       # (#409) the other P25 systems: jobs, state, activity

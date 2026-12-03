@@ -21,9 +21,18 @@ from tests.test_cloud import free_port, station_cfg
 from tests.test_link_robustness import FakeHub
 
 ADAPTER = '''
+import os
 import threading
+import time
 from sizeup.sources import Health
 MADE = []
+FLAGS = @FLAGS@          # a file here holds it: "slow" a poll, "slowload" the factory; "fail" makes the factory raise
+
+
+def held(name):
+    end = time.monotonic() + 20
+    while os.path.exists(os.path.join(FLAGS, name)) and time.monotonic() < end:
+        time.sleep(0.01)
 
 class Feed:
     source, label, rank, poll_s = "fake", "Fake feed", 1, 30.0
@@ -41,6 +50,7 @@ class Feed:
 
     def poll(self):
         self.polls += 1
+        held("slow")
         return []
 
     def health(self):
@@ -53,6 +63,9 @@ class Feed:
         self.closed.set()
 
 def make(ctx):
+    held("slowload")
+    if os.path.exists(os.path.join(FLAGS, "fail")):
+        raise RuntimeError("no")
     f = Feed()
     MADE.append(f)
     return f
@@ -80,7 +93,9 @@ class Station:
         name = f"pinfeed_{uuid.uuid4().hex[:8]}"
         pkg = tmp_path / "adapters"
         pkg.mkdir(exist_ok=True)
-        (pkg / f"{name}.py").write_text(ADAPTER)
+        self.flags = tmp_path / "flags"
+        self.flags.mkdir(exist_ok=True)
+        (pkg / f"{name}.py").write_text(ADAPTER.replace("@FLAGS@", repr(str(self.flags))))
         monkeypatch.setattr(sys, "path", list(sys.path))
         monkeypatch.setenv("SIZEUP_INCIDENT_SOURCES", f"{name}:make")
         monkeypatch.setenv("SIZEUP_INCIDENT_SOURCES_PATH", str(pkg))
@@ -117,7 +132,16 @@ class Station:
     def kept(self):
         return json.loads(self.file.read_text()) if self.file.is_file() else None
 
+    def flag(self, name: str, on: bool = True) -> None:
+        f = self.flags / name
+        if on:
+            f.write_text("x")
+        else:
+            f.unlink(missing_ok=True)
+
     def close(self):
+        for f in self.flags.iterdir():
+            f.unlink()
         app = self.app
         app._stopping.set()
         app._sources_wake.set()
@@ -132,6 +156,9 @@ class Station:
 
 @pytest.fixture
 def mk(tmp_path, monkeypatch):
+    monkeypatch.setattr("sizeup.app.SOURCES_RESTART_GAP_S", 0.0)     # (its own test below)
+    monkeypatch.setattr("sizeup.app.SOURCES_JOIN_S", 0.3)
+    monkeypatch.setattr("sizeup.app.SOURCES_RETRY_S", 0.05)
     made = []
 
     def make(kept=None) -> Station:
@@ -189,7 +216,7 @@ def test_the_cap_and_a_false_never_starts_them(mk):
     st.start()
     time.sleep(0.3)
     assert st.made == [] and st.app.sources_runner is None
-    assert any("not started: county adapter: standby (pinned elsewhere)" in m for m in st.lines)
+    assert any("not started: county adapter: standby (pinned to another station)" in m for m in st.lines)
 
 
 def test_the_cap_with_no_hold_never_starts_them_fresh(mk):
@@ -213,8 +240,8 @@ def test_true_then_false_stops_them_and_false_then_true_starts_them_again(mk):
     time.sleep(0.1)
     assert first.reads == reads                            # its own thread ended (close(): no request to stop)
     assert st.kept() == {"cap": True, "hold": False}
-    assert sum("stopped: county adapter: standby (pinned elsewhere)" in m for m in st.lines) == 1
-    assert sum("county adapter: holder -> standby (pinned elsewhere)" in m for m in st.lines) == 1
+    assert sum("stopped: county adapter: standby (pinned to another station)" in m for m in st.lines) == 1
+    assert sum("county adapter: holder -> standby (pinned to another station)" in m for m in st.lines) == 1
     moves = sum("->" in m for m in st.lines)
     st.answer(pinned(False))                               # said again: nothing more
     time.sleep(0.1)
@@ -272,7 +299,7 @@ def test_the_pin_is_kept_whole_beside_the_hub_caps(tmp_path):
     assert sorted(x.name for x in tmp_path.iterdir()) == [pin_mod.FILE]     # no temporary file left
     again = AdapterPin(tmp_path / pin_mod.FILE, log=lines.append)
     assert again.mode() == "standby" and not again.run()
-    assert any("as last said: county adapter: standby (pinned elsewhere)" in m for m in lines)
+    assert any("as last said: county adapter: standby (pinned to another station)" in m for m in lines)
     assert p.take(False, None) and p.run() and p.mode() == "as_today"
     assert AdapterPin(tmp_path / pin_mod.FILE).mode() == "as_today"
     mem = AdapterPin(None)                                     # no outbox on disk: in memory only
@@ -378,7 +405,7 @@ def test_the_station_status_says_the_pin(mk):
     assert link.adapter()["pin"] == "as_today"
     st.answer(pinned(False))
     ad = link.adapter()
-    assert ad["pin"] == "standby" and ad["text"].endswith("county adapter: standby (pinned elsewhere)")
+    assert ad["pin"] == "standby" and ad["text"].endswith("county adapter: standby (pinned to another station)")
     st.answer(pinned(True))
     st.start()
     assert wait(lambda: running_alone(st), 5)
@@ -420,3 +447,167 @@ def test_a_pin_change_never_blocks_the_link(mk):
     assert time.monotonic() - t0 < 0.5
     slow.set()
     assert wait(lambda: stopped(st), 5)
+
+
+# -- review fixes: the stop waited for, the gap, the retry, the shipper, the screen, the clear -----------------------
+
+
+def test_a_slow_poll_keeps_it_stopping_and_nothing_new_starts_meanwhile(mk):
+    st = mk()
+    st.flag("slow")                                        # the first poll hangs (a slow request at the source)
+    st.answer(pinned(True))
+    st.start()
+    assert wait(lambda: st.made and st.made[0].polls == 1, 5)
+    st.answer(pinned(False))
+    assert wait(lambda: any("STILL STOPPING" in m for m in st.lines), 5)
+    assert st.app.sources_pin() == "stopping" and st.app.link.adapter()["pin"] == "stopping"
+    assert "county adapter: stopping" in st.app.link.adapter()["text"]
+    assert not any("stopped: county adapter" in m for m in st.lines)      # never "standby" while a poll runs
+    st.answer(pinned(True))                                # false -> true while the old poll still runs
+    time.sleep(0.5)
+    assert len(st.made) == 1 and st.app.sources_runner is None             # no second poller meanwhile
+    assert st.app.sources_pin() == "stopping"
+    st.flag("slow", False)                                 # the poll returns
+    assert wait(lambda: running_alone(st) and len(st.made) == 2, 5)       # then a fresh one
+    assert any("stopped: county adapter: holder" in m for m in st.lines)
+
+
+def test_a_slow_poll_ends_in_standby_only_once_it_returned(mk):
+    st = mk()
+    st.flag("slow")
+    st.answer(pinned(True))
+    st.start()
+    assert wait(lambda: st.made and st.made[0].polls == 1, 5)
+    st.answer(pinned(False))
+    assert wait(lambda: any("STILL STOPPING" in m for m in st.lines), 5)
+    assert st.app.sources_pin() == "stopping"
+    st.flag("slow", False)
+    assert wait(lambda: st.app.sources_pin() == "standby", 5) and stopped(st)
+    assert sum("stopped: county adapter: standby" in m for m in st.lines) == 1
+
+
+def test_a_fresh_start_waits_the_gap_after_a_stop(mk, monkeypatch):
+    monkeypatch.setattr("sizeup.app.SOURCES_RESTART_GAP_S", 1.5)
+    st = mk()
+    st.answer(pinned(True))
+    st.start()
+    assert wait(lambda: running_alone(st), 5)
+    st.answer(pinned(False))
+    assert wait(lambda: stopped(st) and st.app.sources_pin() == "standby", 5)
+    t0 = time.monotonic()
+    st.answer(pinned(True))                                # a flapping pin
+    assert wait(lambda: any("start held" in m for m in st.lines), 2)
+    assert len(st.made) == 1 and st.app.sources_pin() == "holder_not_loaded"
+    assert wait(lambda: running_alone(st) and len(st.made) == 2, 5)
+    assert time.monotonic() - t0 >= 1.0
+    assert sum("start held" in m for m in st.lines) == 1   # said once
+
+
+def test_a_failed_load_is_tried_again_while_pinned_here(mk, monkeypatch):
+    monkeypatch.setattr("sizeup.app.SOURCES_RETRY_LOAD_S", 0.2)
+    st = mk()
+    st.flag("fail")
+    st.answer(pinned(True))
+    st.start()
+    assert wait(lambda: any("tried again in" in m for m in st.lines), 5)
+    assert st.app.sources_pin() == "holder_not_loaded" and st.made == []
+    assert "county adapter: holder (not loaded)" in st.app.link.adapter()["text"]
+    st.flag("fail", False)
+    assert wait(lambda: running_alone(st), 5), [m for m in st.lines if "incident sources" in m]
+    assert st.app.sources_pin() == "holder"
+
+
+def test_a_failed_load_with_no_pin_is_loaded_once_as_before(mk, monkeypatch):
+    monkeypatch.setattr("sizeup.app.SOURCES_RETRY_LOAD_S", 0.1)
+    st = mk()
+    st.flag("fail")
+    st.start()
+    time.sleep(0.3)
+    st.flag("fail", False)
+    time.sleep(0.5)
+    assert st.made == [] and st.app.sources_loads == 1
+
+
+def test_a_later_load_holds_the_log_shipper_and_names_the_adapter_at_once(mk, tmp_path):
+    """#548 with the pin: a station that started on standby has no adapter loaded, so the shipper's names lack its
+    label; a later load holds the shipper until it is over and builds the names again at once (not MARKERS_S later)."""
+    from sizeup.cloud.logship import LogShipper
+    st = mk(kept={"cap": True, "hold": False}).start()
+    sh = LogShipper(st.app.cfg, lambda t: None, log=lambda m: None, spool=tmp_path / "spool",
+                    handoff=tmp_path / "handoff", app=st.app)
+    assert not sh.holding() and sh._complete and "fake feed" not in sh.markers()
+    assert st.app.sources_loads == 0                       # (standby: nothing loaded)
+    st.flag("slowload")                                    # the factory takes its time
+    st.answer(pinned(True))
+    assert wait(lambda: st.app.sources_loads == 1, 5)
+    assert sh.holding() and not sh._complete               # held while it loads
+    st.flag("slowload", False)
+    assert wait(lambda: running_alone(st), 5)
+    assert wait(lambda: not sh.holding(), 5)
+    assert {"fake feed", "fake"} <= sh.markers() and sh._complete
+
+
+def test_the_station_screen_says_standby_even_with_forwarding_off(mk):
+    st = mk(kept={"cap": True, "hold": False})
+    rows = {r["label"]: r for r in st.app.radio_status()}
+    assert rows["County adapter"]["detail"] == "County adapter: standby (pinned to another station)"
+    st.app.station.forward = False                         # all-in-one: no Hub row, the adapter's row stays
+    rows = {r["label"]: r for r in st.app.radio_status()}
+    assert "Hub" not in rows and rows["County adapter"]["word"] == "standby"
+    st.app.station.forward = True
+    post = st.app.link.status(talkgroups=False)
+    assert all(r["label"] != "County adapter" for r in post["radios"])     # never a radio at the hub
+    assert post["version"]["adapter"]["pin"] == "standby"
+
+
+def test_the_screen_says_nothing_for_a_holder_or_as_today(mk):
+    st = mk().start()
+    assert wait(lambda: running_alone(st), 5)
+    assert all(r["label"] != "County adapter" for r in st.app.radio_status())
+    assert "county adapter" not in st.app.link.adapter()["text"]            # as today: nothing more said
+    st.answer(pinned(True))
+    assert all(r["label"] != "County adapter" for r in st.app.radio_status())
+
+
+def test_health_shows_a_standby_station_even_with_the_adapter_off():
+    from sizeup.cloud.health import station_adapter
+    h = station_adapter({"state": "off", "repo": "", "commit": "", "text": "county adapter: standby (pinned to another "
+                         "station)", "health": [], "pin": "standby"})
+    assert h["pin"] == "standby" and "standby" in h["text"] and h["state"] == "off"
+    assert station_adapter({"state": "off", "pin": "as_today"}) is None and station_adapter({"state": "off"}) is None
+
+
+def _post(url, headers, body=b"{}"):
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(url + "/api/sources/pin-clear", method="POST", data=body, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+def test_pin_clear_on_the_station_forgets_the_hubs_word_and_starts_them(mk):
+    from sizeup.app import make_server
+    st = mk(kept={"cap": True, "hold": False}).start()
+    time.sleep(0.2)
+    assert st.made == [] and st.file.exists()
+    server = make_server(st.app)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.httpd.server_address[1]}"
+    try:
+        code, body = _post(url, {"Content-Type": "application/json"})                  # no action header
+        assert code == 400 and st.file.exists()
+        code, body = _post(url, {"Content-Type": "text/plain", "X-Sizeup-Action": "pin-clear"})
+        assert code == 400 and st.file.exists()
+        code, body = _post(url, {"Content-Type": "application/json", "X-Sizeup-Action": "pin-clear"},
+                           json.dumps({"by": "sizeup-station by tester"}).encode())
+        assert code == 200 and "standby" in body["result"]
+        assert not st.file.exists() and st.app.adapter_pin.mode() == "as_today"
+        assert wait(lambda: running_alone(st), 5)
+        assert any("adapter pin cleared by sizeup-station by tester" in m for m in st.lines)
+    finally:
+        server.shutdown()
+    cli = (pin_mod.Path(__file__).resolve().parent.parent / "deploy" / "station" / "sizeup-station").read_text()
+    assert "X-Sizeup-Action: pin-clear" in cli and "/api/sources/pin-clear" in cli and "pin clear" in cli

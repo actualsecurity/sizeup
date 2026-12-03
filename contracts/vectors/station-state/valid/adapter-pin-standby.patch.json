@@ -3,6 +3,6 @@
   "patch": [
     {"op": "replace", "path": "/status/version/adapter",
      "value": {"state": "installed", "repo": "adapters", "commit": "0123456789ab",
-               "text": "adapter installed · county adapter: standby (pinned elsewhere)", "health": [], "pin": "standby"}}
+               "text": "adapter installed · county adapter: standby (pinned to another station)", "health": [], "pin": "standby"}}
   ]
 }

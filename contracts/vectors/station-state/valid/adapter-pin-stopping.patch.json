@@ -1,0 +1,8 @@
+{
+  "base": "station-state/valid/with-status-plain.json",
+  "patch": [
+    {"op": "replace", "path": "/status/version/adapter",
+     "value": {"state": "installed", "repo": "adapters", "commit": "0123456789ab",
+               "text": "adapter installed · county adapter: stopping", "health": [], "pin": "stopping"}}
+  ]
+}

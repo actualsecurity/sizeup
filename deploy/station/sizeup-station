@@ -14,13 +14,15 @@
 #                                and an update waiting for its moment switches without waiting
 #   sizeup-station rollback      back to the release that ran before (a rename and a restart)
 #   sizeup-station secrets       enter the hub token / Cloudflare Access service token again
-#   sizeup-station adapter setup|status|remove|reset [source]
+#   sizeup-station adapter setup|status|remove|reset [source]|pin clear
 #                                the station's private incident-source adapter (#301): setup makes its deploy key
 #                                (prints only the public half), asks for its repo, ref and credentials (hidden, into
 #                                the credstore), or for AWS SSM: the region and the station's access key (the values
 #                                then live in /sizeup-station/adapter/NAME), and the updater installs it into the next
 #                                release; never on the hub.
 #                                reset: a source that stopped itself (a login it won't retry) calls its reset()
+#                                pin clear: forget the hub's adapter pin here (a standby station with no hub to
+#                                answer): the adapters run as before the pin, on the shared account (#1071)
 #   sizeup-station doctor        check everything, say what's wrong and what to do
 #   sizeup-station sdr-serial <index|serial> <new-serial> [--dry-run] [--yes]
 #                                give one dongle a new, unique serial (two with one serial can't be told
@@ -393,7 +395,22 @@ case "$cmd" in
         said=$(printf '%s' "$out" | json 'd.get("result") or "FAILED: " + d.get("error", "?")')
         echo "${said:-FAILED: no answer from the station: $out}"
         exit 0 ;;
-      *) echo "sizeup-station adapter setup|status|remove|reset [source]" >&2; exit 2 ;;
+      pin)
+        # the adapter pin (H3a of #1071): `pin clear` forgets the hub's last word here (a station left on standby with
+        # no hub to answer): the adapters then run as before the pin, ON THE SHARED ACCOUNT, until a hub answers
+        need_root adapter "$@"
+        if [ "${2:-}" != "clear" ]; then
+          echo "sizeup-station adapter pin clear" >&2
+          exit 2
+        fi
+        echo "The county adapter will start here (one shared account: make sure no other station polls it)." >&2
+        out=$(curl -sS --max-time 15 -X POST -H 'Content-Type: application/json' -H 'X-Sizeup-Action: pin-clear' \
+              -d "{\"by\": \"sizeup-station by ${SUDO_USER:-root}\"}" \
+              "http://127.0.0.1:$(port)/api/sources/pin-clear" 2>&1 || true)
+        said=$(printf '%s' "$out" | json 'd.get("result") or "FAILED: " + d.get("error", "?")')
+        echo "${said:-FAILED: no answer from the station: $out}"
+        exit 0 ;;
+      *) echo "sizeup-station adapter setup|status|remove|reset [source]|pin clear" >&2; exit 2 ;;
     esac ;;
   doctor) need_root doctor "$@"; cmd_doctor ;;
   sdr-serial)

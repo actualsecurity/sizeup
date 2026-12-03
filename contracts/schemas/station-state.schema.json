@@ -925,8 +925,8 @@
                 "text": {"type": "string", "description": "A sentence for people."},
                 "pin": {
                   "type": "string",
-                  "x-known": ["holder", "standby", "as_today"],
-                  "description": "The adapter pin (H3a of #1071), on a station: `holder` (the hub has the cap `adapter_pin` and its last answer said `adapter_hold: true`: the adapters run here), `standby` (the cap, and no true: pinned to another station, the adapters do not run here), `as_today` (no cap from the hub, or none ever kept: the adapters run as before the pin). The last word kept across restarts and while the hub is away."
+                  "x-known": ["holder", "holder_not_loaded", "stopping", "standby", "as_today"],
+                  "description": "The adapter pin (H3a of #1071) as it runs on the station. `holder`: the hub has the cap `adapter_pin`, its last answer said `adapter_hold: true`, and the adapters are loaded. `holder_not_loaded`: the same, none loaded (yet, or none would load). `stopping`: told to stop, a poll may still be under way (never two pollers: nothing starts meanwhile). `standby`: the cap and no true, every runner thread ended: pinned to another station. `as_today`: no cap from the hub, or none ever kept (or cleared on the station): the adapters run as before the pin. The hub's last word is kept across restarts and while the hub is away."
                 },
                 "health": {
                   "type": "array",
