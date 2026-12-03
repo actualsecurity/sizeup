@@ -990,7 +990,10 @@ class App:
         # HPN ATC as intel (#1070, sizeup/intel/airport.py): the airport pack's aircraft (the Aircraft layer's picture,
         # as the ATC watch matches it) and who pushes the airport's pre-alerts ([atc] prealerts, Settings over it)
         from sizeup.intel.airport import AirportContext
-        intel.airport = AirportContext(aircraft=self._atc_aircraft, log=log)
+        # ... with the layer's history (where the aircraft was at the event's time, its trail: sizeup/intel/airtrail.py)
+        # and the frequency's attributions (sizeup/atc_talkers.py: a probable aircraft when no callsign was heard)
+        intel.airport = AirportContext(aircraft=self._atc_aircraft, log=log, layer=lambda: getattr(self, "aircraft", None),
+                                       talkers=self.cad.atc_talkers.attributed)
         intel.airport_default = getattr(cfg, "atc_prealerts", "legacy")
         intel.reload()
         # speech-to-text's priority hook (sizeup.intel.push_sources()): the sources intel could push from, over every
@@ -3982,6 +3985,10 @@ class App:
     def _atc_view(self, view, now) -> None:
         """A new Aircraft layer picture on the CAD of record: to the ATC talkers, and a look at the vocabulary (#257)."""
         self.cad.atc_talkers.observe(view, now)
+        try:                         # the airport intel events' aircraft: identified late, their trails grown and frozen
+            self.cad.intel.air_tick(now)
+        except Exception as e:  # noqa: BLE001 - the aircraft layer goes on
+            log(f"intel: air tick: {type(e).__name__}")
         aw = getattr(self.cad, "airport_watch", None)
         if aw is not None and aw.enabled:
             try:                     # an open pre-alert's aircraft followed (#369): kept open, ended when it lands

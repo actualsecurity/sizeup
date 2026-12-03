@@ -47,10 +47,11 @@ class MemWatch:
     def __init__(self, notify: Callable[[str, str, int], None], since_traffic: Callable[[], float | None],
                  log: Callable[[str], None], read=cgroup_memory, redeploy: Callable[[], str] = ecs_redeploy,
                  clock: Callable[[], float] = time.monotonic, warn: float = WARN_PCT, crit: float = CRIT_PCT,
-                 force: float = FORCE_PCT, quiet_s: float = QUIET_S) -> None:
+                 force: float = FORCE_PCT, quiet_s: float = QUIET_S, planned: Callable[[], None] | None = None) -> None:
         self.notify, self.since_traffic, self.log, self.read, self.redeploy, self.clock = (
             notify, since_traffic, log, read, redeploy, clock)
         self.warn, self.crit, self.force, self.quiet_s = warn, crit, force, quiet_s
+        self.planned = planned or (lambda: None)  # the consoles told "update soon" (sizeup/updatenotice.py)
         self._noticed: float | None = None
         self._handed: float | None = None
         self.last: dict | None = None
@@ -84,6 +85,7 @@ class MemWatch:
                         f"({why}); redeploy the hub at a quiet moment", 4)
             return "refused"
         self.log(f"memwatch: planned handover asked at {pct:.0f}% ({mb} MB)")
+        self.planned()                            # the consoles: "update in about a minute"
         self.notify("Hub handing over (memory)", f"{pct:.0f}% ({mb} MB): a new task takes over in a few minutes", 3)
         return "handover"
 

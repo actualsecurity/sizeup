@@ -584,7 +584,8 @@ class IntelLog:
         n = store.one(f"SELECT COALESCE(SUM(CASE WHEN {PLACED} THEN 1 ELSE 0 END), 0) AS placed, "
                       f"COALESCE(SUM(CASE WHEN {PLACED} THEN 0 ELSE 1 END), 0) AS unplaced FROM ({inner}) WHERE {outer}",
                       args)
-        rows = store.q(f"SELECT id, pack, category, lat, lon, precision, radius_m, confirmed, mode, pushed_at, held "
+        rows = store.q(f"SELECT id, pack, category, lat, lon, precision, radius_m, confirmed, mode, pushed_at, held, "
+                       f"(aircraft LIKE '%\"hex\": \"%') AS air "
                        f"FROM ({inner}) WHERE ({outer}) AND {PLACED} ORDER BY first_at DESC, id DESC LIMIT :lim",
                        {**args, "lim": MAP_MAX})
         from sizeup.intel.push import category_label
@@ -600,7 +601,9 @@ class IntelLog:
                          "radius_m": round(r["radius_m"] or 0), "confirmed": bool(r["confirmed"]),
                          "level": "push" if pushed else "held" if r["mode"] == "push" else r["mode"],
                          "category": r["category"], "label": labels[lk],
-                         "held": "" if pushed else held_label(r["held"] or "", r["mode"])[0]})
+                         "held": "" if pushed else held_label(r["held"] or "", r["mode"])[0],
+                         # an airport event with an aircraft on ADS-B: its trail when selected (airtrail.py)
+                         **({"air": True} if r["air"] else {})})
         fixed: dict = {}                                # the latest picked place of each (updated_at order)
         for r in store.q(f"SELECT event_id, corrected_lat, corrected_lon, corrected_label, corrected_precision FROM "
                          f"intel_notes WHERE corrected_lat IS NOT NULL AND corrected_lon IS NOT NULL AND event_id IN "

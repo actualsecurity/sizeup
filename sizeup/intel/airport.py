@@ -24,6 +24,26 @@ push's third line, the Intel page's row and More info, the console's card (cad.a
 Pure reads: the Aircraft layer's picture (aircraft(), the app's _atc_aircraft), the telephony index, the ATC rules file's
 landmarks. Never writes anything. Replay passes no picture: callsigns as heard, no ADS-B.
 
+Where it was, and who it may have been (the admin, after #1070: "The plane incs in intel should show the location of
+the plane when it came in ... and track the plane live when we know which plane it was"):
+
+    fix(ac, at) -> {}             the aircraft's position at the event's time {lat, lon, alt, trk, gs, at}: the Aircraft
+                                  layer's history (sizeup/aircraft.py position_at), else its fix as matched. On the event
+                                  (aircraft["fix"]): its map point when no place was heard, and More info's plane mark
+    probable(channel, at) -> {}   no callsign heard: the ONLY aircraft the frequency worked (an attribution record of
+                                  sizeup/atc_talkers.py, confirmed or probable on ADS-B) within PROBABLE_S either side,
+                                  when it is arriving or departing HPN: that aircraft, "status": "probable", match
+                                  PROBABLE_MATCH (labelled on the line). Two aircraft worked in that time: none (never a
+                                  guess between two); they are the top candidates instead
+    candidates(channel, at) -> [] not identified: the CANDIDATES aircraft the frequency could have been talking to then
+                                  (worked on it in that window first, then arriving / departing, then the nearest), each
+                                  with its position at the event's time and a match (how likely, as the push's "ADS-B
+                                  match" reads). Kept with the event once, at raise (the picture moves on): a person picks
+                                  one in More info (engine.pick_aircraft), a labelled example for tuning
+
+The trail (sizeup/intel/airtrail.py) follows the event's aircraft from when it was first seen in the radius to the
+event's end.
+
 The switch (#1070): [atc] prealerts ("legacy", the default) with Settings > System > Intel's "airport_prealerts" over it
 (engine.airport_mode()): "legacy" keeps the airport pack at log (the old ATC pre-alert pushes, sizeup/atc.py); "intel"
 lets it push on the intel topic and the old one raises its 60 Control pre-alert unpushed. 60 Control's alert levels
@@ -42,11 +62,21 @@ AIRPORT_LABEL = "HPN airport"
 POINTS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 AIRPORT_RADIUS_M = 1500.0
 AIRCRAFT_RADIUS_M = 500.0
+PROBABLE_S = 180.0           # no callsign heard: the aircraft the frequency worked this close either side ...
+PROBABLE_PHASES = ("arriving", "departing")     # ... arriving or departing HPN, the only one: "probable"
+PROBABLE_MATCH = 0.5         # its match (a callsign heard and matched exactly is 1.0)
+CANDIDATES = 3               # not identified: this many aircraft to pick from, kept with the event
+CANDIDATE_NM = 10.0          # ... within this of HPN (one the frequency worked: wherever it was)
+PHASE_SCORE = {"arriving": 0.4, "departing": 0.4, "ground": 0.25, "near": 0.25, "low": 0.1}
+CANDIDATE_KEYS = ("callsign", "hex", "type", "model", "reg", "alt", "gs", "dist", "phase", "rwy", "lat", "lon", "pos_at")
 WORDS_SCORE = 0.5            # a place from the words beats ...
 FALLBACK_SCORE = 0.1         # ... the aircraft's or the airport's point (engine: the higher where_score wins)
 KEYS = ("type", "model", "reg", "lat", "lon", "alt", "gs", "trk", "phase", "rwy", "dist", "airline", "pos_at", "sq")
 SHOWN = ("callsign", "spoken", "hex", "type", "model", "reg", "alt", "gs", "dist", "phase", "rwy", "match", "adsb", "lat",
-         "lon", "pos_at")
+         "lon", "pos_at", "fix", "status", "why")
+KEPT = ("candidates", "picked", "told", "changed")    # an event's own (never a row's): the candidates snapshot, a
+                                                       # person's pick, the probable aircraft a push named (told: its
+                                                       # hex), the last change of it after that push (changed)
 
 
 def mode_of(v, default: str = "legacy") -> str:
@@ -65,9 +95,13 @@ def channel_of(row: dict) -> str:
 
 class AirportContext:
     def __init__(self, aircraft: Callable[[], list] = list, clock: Callable[[], float] = time.time,
-                 index=None, rules=None, log: Callable[[str], None] = print):
+                 index=None, rules=None, log: Callable[[str], None] = print, layer: Callable[[], object] | None = None,
+                 talkers: Callable[[str, float, float], list] | None = None):
+        """layer(): the Aircraft layer (history, position_at, positions_at, aircraft_now), None: no history (replay);
+        talkers(channel, t0, t1): the attribution records on a frequency then (sizeup/atc_talkers.py attributed)."""
         self.planes_now, self.clock, self.log = aircraft, clock, log
         self._index, self._rules = index, rules
+        self.layer, self.talkers = layer, talkers
 
     def index(self):
         if self._index is None:
@@ -102,6 +136,10 @@ class AirportContext:
         at = float(row.get("end") or row.get("start") or self.clock())
         v = atc.adsb_of(text, self.index(), planes, at, self.clock()) if planes else None
         out = {k: ac[k] for k in (*SHOWN, "sq") if ac.get(k) is not None}
+        if out.get("hex"):
+            fx = self.fix(out, float(row.get("start") or at))
+            if fx:
+                out["fix"] = fx
         if v:
             # a squawk is no word evidence here: it is its own pre-alert (sizeup/aircraft.py); "worse" only for the
             # track (a fast drop, lost low)
@@ -113,6 +151,100 @@ class AirportContext:
             if kind:
                 out["flags"] = [kind]
         return out
+
+    # -- where it was, and who it may have been ------------------------------------------------------------------------
+
+    def _layer(self):
+        try:
+            return self.layer() if callable(self.layer) else self.layer
+        except Exception:  # noqa: BLE001 - no layer: no history
+            return None
+
+    def fix(self, ac: dict | None, at: float) -> dict:
+        """The aircraft's position at `at`: its history (the layer), else its fix as matched; {} for none."""
+        ac = ac or {}
+        ly = self._layer()
+        if ac.get("hex") and ly is not None:
+            try:
+                p = ly.position_at(ac["hex"], at)
+            except Exception as e:  # noqa: BLE001 - its fix as matched instead
+                self.log(f"intel: airport: history: {type(e).__name__}")
+                p = None
+            if p:
+                return p
+        if isinstance(ac.get("lat"), (int, float)) and isinstance(ac.get("lon"), (int, float)):
+            return {"lat": round(float(ac["lat"]), 5), "lon": round(float(ac["lon"]), 5), "alt": ac.get("alt"),
+                    "trk": ac.get("trk"), "gs": ac.get("gs"),
+                    "at": round(float(ac.get("pos_at") or at), 1)}
+        return {}
+
+    def worked(self, channel: str, at: float) -> list[dict]:
+        """The aircraft the frequency worked within PROBABLE_S of `at`: the attribution records on ADS-B (confirmed or
+        probable), [{hex, callsign, at, phase}], oldest first."""
+        if self.talkers is None or not channel:
+            return []
+        try:
+            recs = self.talkers(channel, at - PROBABLE_S, at + PROBABLE_S) or []
+        except Exception as e:  # noqa: BLE001 - none known: no probable, candidates by position only
+            self.log(f"intel: airport: talkers: {type(e).__name__}")
+            return []
+        return [r for r in recs if r.get("hex")]
+
+    def probable(self, channel: str, at: float) -> dict:
+        """No callsign heard: the only aircraft the frequency worked within PROBABLE_S either side, when it is arriving
+        or departing HPN (now, else as its record says): {callsign, hex, ..., match PROBABLE_MATCH, status "probable",
+        why}. {} when none, or two or more (never a pick between two)."""
+        worked = self.worked(channel, at)
+        hexes = {w["hex"] for w in worked}
+        if len(hexes) != 1:
+            return {}
+        hx = hexes.pop()
+        p = next((a for a in self._planes(channel) if a.get("hex") == hx), None) or {}
+        rec = worked[-1]
+        phases = [str(p.get("phase") or ""), *(str(w.get("phase") or "") for w in reversed(worked))]
+        phase = next((x for x in phases if x in PROBABLE_PHASES), "")      # (then, as its records say; or now)
+        if not phase:
+            return {}
+        ac = _plane_ac(p) if p else {"callsign": rec.get("callsign") or hx.upper(), "hex": hx}
+        ac["phase"] = phase
+        fx = self.fix(ac, at)
+        ac.update({"match": PROBABLE_MATCH, "status": "probable",
+                   "why": f"no callsign heard; the only aircraft worked on the frequency within {PROBABLE_S / 60:.0f} min"})
+        if fx:
+            ac["fix"] = fx
+        return ac
+
+    def candidates(self, channel: str, at: float) -> list[dict]:
+        """Not identified: the CANDIDATES aircraft it may have been, each with its position at `at` and a match: worked on
+        the frequency within PROBABLE_S first, then arriving / departing HPN, then the nearest (within CANDIDATE_NM)."""
+        from sizeup import atc
+        from sizeup.aircraft import nm
+        ly = self._layer()
+        try:
+            then = ly.positions_at(at) if ly is not None else {}
+        except Exception as e:  # noqa: BLE001 - the picture now instead
+            self.log(f"intel: airport: history: {type(e).__name__}")
+            then = {}
+        worked = {w["hex"] for w in self.worked(channel, at)}
+        out = []
+        for a in self._planes(channel):
+            hx = a.get("hex")
+            if not hx:
+                continue
+            fx = then.get(hx) or self.fix(a, at)
+            if not fx:
+                continue
+            d = nm(atc.ARP[0], atc.ARP[1], fx["lat"], fx["lon"])
+            if d > CANDIDATE_NM and hx not in worked:
+                continue
+            phase = str(a.get("phase") or "")
+            score = PHASE_SCORE.get(phase, 0.05) + (0.35 if hx in worked else 0.0) + 0.15 * max(0.0, 1 - d / CANDIDATE_NM)
+            c = {**_plane_ac(a), "lat": fx["lat"], "lon": fx["lon"], "dist": round(d, 1), "fix": fx,
+                 "match": round(min(0.9, score), 2)}
+            if hx in worked:
+                c["worked"] = True
+            out.append(c)
+        return rank_candidates(out)
 
     def where(self, texts: list[str], ac: dict | None = None) -> Place | None:
         from sizeup import atc
@@ -148,7 +280,12 @@ class AirportContext:
 
     @staticmethod
     def fallback(ac: dict | None) -> Place:
+        """No place heard: where the aircraft was at the event's time (its fix), else its position as matched, else
+        the airport."""
         from sizeup import atc
+        fx = (ac or {}).get("fix")
+        if isinstance(fx, dict) and isinstance(fx.get("lat"), (int, float)) and isinstance(fx.get("lon"), (int, float)):
+            ac = fx
         if ac and isinstance(ac.get("lat"), (int, float)) and isinstance(ac.get("lon"), (int, float)):
             return Place("landmark", float(ac["lat"]), float(ac["lon"]), AIRCRAFT_RADIUS_M,
                          from_field(float(ac["lat"]), float(ac["lon"])), "", False, FALLBACK_SCORE, [], AIR_AT_AIRCRAFT)
@@ -168,6 +305,22 @@ def from_field(lat: float, lon: float) -> str:
     return f"{d:.1f} NM {POINTS[int((brg + 22.5) % 360 // 45)]} of HPN"
 
 
+def _plane_ac(a: dict) -> dict:
+    """A picture's aircraft (sizeup/aircraft.py's answer, as AirportContext reads it) as an event's aircraft."""
+    cs = str(a.get("flight") or a.get("cs") or a.get("reg") or a.get("hex") or "").strip()
+    out = {"callsign": cs.upper() if cs == a.get("hex") else cs}
+    for k in CANDIDATE_KEYS[1:]:
+        if a.get(k) is not None and a.get(k) != "":
+            out[k] = a[k]
+    return out
+
+
+def unidentified(ac: dict | None) -> bool:
+    """An airport event's aircraft not identified on ADS-B: its candidates were taken (so it was looked for) and no
+    aircraft is attached (none heard and matched, no probable one, none picked)."""
+    return isinstance(ac, dict) and "candidates" in ac and not ac.get("hex")
+
+
 def pick(entries) -> dict:
     """The event's aircraft from its rows' (oldest first): the newest matched to ADS-B, else the newest heard."""
     acs = [e for e in entries if e]
@@ -180,12 +333,31 @@ def pick(entries) -> dict:
     return {}
 
 
+def rank_candidates(cands: list[dict]) -> list[dict]:
+    """The candidates ranked (worked on the frequency first, then arriving / departing, then the nearest), CANDIDATES at most."""
+    return sorted(cands, key=lambda c: (not c.get("worked"), c.get("phase") not in PROBABLE_PHASES,
+                                        c.get("dist", 0), c["hex"]))[:CANDIDATES]
+
+
+def merge_candidates(cur: list[dict], fresh: list[dict]) -> list[dict]:
+    """The snapshot taken at raise, with the aircraft worked on the frequency since (a late transmission in the window)
+    added, ranked as at raise, CANDIDATES at most; the snapshot's own entries are never replaced."""
+    have = {c.get("hex") for c in cur}
+    return rank_candidates([*cur, *(c for c in fresh if c.get("worked") and c.get("hex") not in have)])
+
+
 def line(ac: dict | None) -> str:
-    """The aircraft as one line (the push, the console, the Intel page): cad.airport_alerts.aircraft_line's."""
+    """The aircraft as one line (the push, the console, the Intel page): cad.airport_alerts.aircraft_line's; a
+    probable one says so ("probable: no callsign"), a picked one "picked"."""
     if not ac or not (ac.get("callsign") or ac.get("spoken")):
         return ""
     from sizeup.cad.airport_alerts import aircraft_line
-    return aircraft_line(ac)
+    out = aircraft_line(ac)
+    if ac.get("picked"):
+        out += " · picked"
+    elif ac.get("status") == "probable":
+        out += " · probable: no callsign"
+    return out
 
 
 def shown(e) -> dict:
@@ -201,7 +373,10 @@ def shown(e) -> dict:
             ac = {}
     if not isinstance(ac, dict) or not ac:
         return {}
-    return {"aircraft": ac, "aircraft_line": line(ac)}
+    out = {"aircraft": ac, "aircraft_line": line(ac)}
+    if unidentified(ac):
+        out["aircraft_unid"] = True           # "Aircraft not identified" (its candidates in More info)
+    return out
 
 
 def end_words(why: str) -> str:

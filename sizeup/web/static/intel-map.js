@@ -45,6 +45,9 @@ window.IntelMap = (() => {
   }
   const FIX = "#3FB86B";                                // a corrected place (style.css --ok): prealert-info.js too
   const TRAIL = "#EE6475";                              // an emergency's trail (the Aircraft layer's red, style.css --err)
+  const TRAIL_PLAIN = "#6AA6E8";                        // ... any other airport event's aircraft (style.css --info, dimmed)
+  // a trail's colour: a confirmed squawk's red (#1081), else the plain one (its "sos" property)
+  const TRAIL_COLOR = ["case", ["to-boolean", ["get", "sos"]], TRAIL, TRAIL_PLAIN];
   const BG = "#15181B";                                 // map-style.js PALETTE.bg: a hollow pin's inside
   const EDGE = "#0B0F14";                               // Search's pins' edge
   const LIGHT = "#F2F3F5";
@@ -172,11 +175,15 @@ window.IntelMap = (() => {
     map.addSource(src, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     const fsrc = `${prefix}-fixes`;
     map.addSource(fsrc, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-    // a squawk event's aircraft: its whole trail in the radius (GET /api/cad/intel/squawk-trail), red, under the pins
+    // an airport event's aircraft: its trail, kept with the event (GET /api/cad/intel/aircraft-trail), under the pins
+    // (red for a confirmed squawk, else plain: TRAIL_COLOR); and where it was at the event's time: a hollow ring
     const tsrc = `${prefix}-trail`;
     map.addSource(tsrc, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-    map.addLayer({ id: `${prefix}-trail`, type: "line", source: tsrc, layout: { "line-cap": "round", "line-join": "round" },
-      paint: { "line-color": TRAIL, "line-width": 2.5, "line-opacity": 0.9 } });
+    map.addLayer({ id: `${prefix}-trail`, type: "line", source: tsrc, filter: ["==", ["geometry-type"], "LineString"],
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: { "line-color": TRAIL_COLOR, "line-width": 2.5, "line-opacity": ["case", ["to-boolean", ["get", "sos"]], 0.9, 0.75] } });
+    map.addLayer({ id: `${prefix}-trail-fix`, type: "circle", source: tsrc, filter: ["==", ["geometry-type"], "Point"],
+      paint: { "circle-radius": 6, "circle-color": BG, "circle-stroke-color": TRAIL_COLOR, "circle-stroke-width": 2.5 } });
     const home = typeof cad !== "undefined" && cad.scene && cad.scene.home;     // (cad.js's const: not on window)
     const lat = (home && home.center && home.center[1]) || 41;
     map.addLayer({ id: `${prefix}-ring`, type: "circle", source: src, filter: [">", ["get", "r"], 0], paint: {
@@ -218,14 +225,17 @@ window.IntelMap = (() => {
     }
     let sig = null, pts = [], fxs = [], tsig = "";
     return {
-      // the aircraft trails to draw ([{pts: [[lon, lat], ...]}], none to clear); true when drawn, false when the same
-      trail(trails) {
+      // the aircraft trails to draw ([{pts: [[lon, lat], ...], sos}], none to clear) and fix ({lat, lon}: where it was at
+      // the event's time; sos: a confirmed squawk's, red); true when drawn, false when the same
+      trail(trails, fix, sos) {
         const lines = (trails || []).filter((t) => (t.pts || []).length >= 2);
-        const s = JSON.stringify(lines.map((t) => [t.hex, t.pts.length, t.pts[t.pts.length - 1]]));
+        const at = fix && typeof fix.lat === "number" ? [fix.lon, fix.lat] : null;
+        const s = JSON.stringify([lines.map((t) => [t.hex, t.pts.length, t.pts[t.pts.length - 1], !!t.sos]), at, !!sos]);
         if (s === tsig) return false;
         tsig = s;
-        map.getSource(tsrc).setData({ type: "FeatureCollection", features: lines.map((t) => ({
-          type: "Feature", geometry: { type: "LineString", coordinates: t.pts }, properties: { hex: t.hex } })) });
+        map.getSource(tsrc).setData({ type: "FeatureCollection", features: [...lines.map((t) => ({
+          type: "Feature", geometry: { type: "LineString", coordinates: t.pts }, properties: { hex: t.hex, sos: !!t.sos } })),
+          ...(at ? [{ type: "Feature", geometry: { type: "Point", coordinates: at }, properties: { fix: 1, sos: !!sos } }] : [])] });
         return true;
       },
       set(pins, fixes) {
@@ -255,5 +265,5 @@ window.IntelMap = (() => {
     };
   }
 
-  return { attach, kind, feature, features, sigOf, fixFeatures, KIND, KINDS, BADGE_MAX, FIX, TRAIL };
+  return { attach, kind, feature, features, sigOf, fixFeatures, KIND, KINDS, BADGE_MAX, FIX, TRAIL, TRAIL_PLAIN, TRAIL_COLOR };
 })();

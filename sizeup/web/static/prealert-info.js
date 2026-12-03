@@ -34,7 +34,7 @@ window.PrealertInfo = (() => {
   async function open(rest) {
     const p = parse(rest);
     const key = p ? `${p.kind}/${p.id}` : "";
-    if (key !== st.key) { st.key = key; st.data = null; st.sigs = {}; st.framed = ""; st.trails = []; clear(); }
+    if (key !== st.key) { st.key = key; st.data = null; st.sigs = {}; st.framed = ""; st.trails = []; st.air = null; st.trailKey = ""; stopPoll(); clear(); }
     if (window.IntelNotes) IntelNotes.mount($("#pi-notes"), p && p.kind === "intel" ? p.id : null);   // read on a new id only
     if (!p) return fail("No such pre-alert");
     const seq = ++st.seq;
@@ -45,7 +45,7 @@ window.PrealertInfo = (() => {
       if (seq === st.seq) fail(e.message);
     }
   }
-  function close() { st.seq++; }
+  function close() { st.seq++; stopPoll(); }
   function reload() { if (st.key) open(st.key); }
 
   function fail(msg) {
@@ -128,7 +128,7 @@ window.PrealertInfo = (() => {
   }
 
   // ---- the sections ------------------------------------------------------------------------------------------------
-  const SECTIONS = ["pi-why", "pi-trigger", "pi-around", "pi-site", "pi-place", "pi-now", "pi-outcome"];
+  const SECTIONS = ["pi-why", "pi-trigger", "pi-around", "pi-site", "pi-aircraft", "pi-place", "pi-now", "pi-outcome"];
 
   // the local model's answer (sizeup/intel/backing.py) when it raised or noted this event: what, how sure, why
   function localModel(m) {
@@ -284,6 +284,72 @@ window.PrealertInfo = (() => {
     } else if (d.event.kind === "airport") kids.push(none(ac.empty));
     return kids;
   }
+  // an airport event's aircraft (context_bundle _air; sizeup/intel/airport.py, airtrail.py): where it was when the call
+  // came in, live while open; not identified: the aircraft near HPN then, to pick from (a labelled example for tuning)
+  const TRAIL_STATE = { live: "Live", landed: "Landed", left: "Left the area", ended: "Ended", lost: "Lost" };
+  const UNID_TIP = "No callsign heard matched an aircraft on ADS-B.\nThe aircraft near HPN then, most likely first: pick the one it was.";
+  function fixLine(fx) {
+    if (!fx) return "";
+    return [typeof fx.alt === "number" ? `${fx.alt.toLocaleString()} ft` : fx.alt === "ground" ? "GND" : "",
+      typeof fx.gs === "number" ? `${fx.gs} kt` : "", typeof fx.trk === "number" ? `${fx.trk}°` : "", fx.at ? tm(fx.at) : ""].filter(Boolean).join(" · ");
+  }
+  function candLine(c) {
+    return [c.callsign || c.hex, c.type, c.phase ? `${c.phase}${c.rwy ? ` ${c.rwy}` : ""}` : "",
+      typeof c.dist === "number" ? `${c.dist} NM` : "", typeof c.alt === "number" ? `${c.alt.toLocaleString()} ft` : c.alt === "ground" ? "GND" : "",
+      typeof c.match === "number" ? `match ${pct(c.match)}` : ""].filter(Boolean).join(" · ");
+  }
+  async function pickAircraft(id, hex, btn) {
+    btn.disabled = true;
+    try {
+      await api("POST", `/api/cad/intel/${id}/aircraft`, { hex });
+      reload();
+    } catch (e) {
+      btn.disabled = false;
+      btn.title = e.message;
+      btn.textContent = "Failed";
+    }
+  }
+  function candidates(d, list) {
+    const ol = el("ol", "list pi-cands");
+    for (const c of list) {
+      const li = el("li", "pi-cand small");
+      const t = el("span", "", candLine(c));
+      t.title = [c.worked ? "Worked on this frequency around then" : "", c.fix ? `Then: ${fixLine(c.fix)}` : ""].filter(Boolean).join("\n");
+      const b = el("button", "mini", "Pick");
+      b.type = "button";
+      b.title = "This is the aircraft: attach it and its trail";
+      b.addEventListener("click", () => pickAircraft(d.event.id, c.hex, b));
+      li.append(t, " ", b);
+      ol.append(li);
+    }
+    return ol;
+  }
+  function aircraftSec(d) {
+    const a = d.aircraft;
+    if (!a || !a.on) return [];
+    const tr = st.air && st.air.hex === a.hex ? TRAIL_STATE[st.air.state] || "" : "";
+    const kids = [head("Aircraft", tr, "Where it was when the call came in; its path while it was in the area")];
+    const others = (a.candidates || []).filter((c) => c.hex !== a.hex);
+    if (a.unid) {
+      const u = el("div", "pi-unid warn", "Aircraft not identified");
+      u.title = UNID_TIP;
+      kids.push(u);
+      if (a.line) kids.push(el("div", "pi-acft small", a.line));
+      kids.push(others.length ? candidates(d, others) : none("No aircraft near HPN then"));
+      return kids;
+    }
+    kids.push(dl([
+      ["Aircraft", a.line, a.status === "probable" ? a.why : ""],
+      ["Then", fixLine(a.fix), "Where it was when the call came in (ADS-B)"],
+      ["Picked", a.picked ? [a.picked.by, tm(a.picked.at)].filter(Boolean).join(" · ") : "", "Picked by a person from the aircraft near HPN then"],
+    ]));
+    if ((a.status === "probable" || a.picked) && others.length) {
+      const h = el("h4", "pi-sub", "Or");
+      h.title = "The other aircraft near HPN then: pick one if it was another";
+      kids.push(h, candidates(d, others));
+    }
+    return kids;
+  }
   function outcome(d) {
     const o = d.outcome;
     const kids = [head("Outcome")];
@@ -312,10 +378,11 @@ window.PrealertInfo = (() => {
     return kids;
   }
   const BUILD = { "pi-why": why, "pi-trigger": trigger, "pi-around": around, "pi-site": site, "pi-place": place,
-                  "pi-now": now, "pi-outcome": outcome };
+                  "pi-now": now, "pi-outcome": outcome, "pi-aircraft": aircraftSec };
   const DATA = { "pi-why": (d) => [d.why, d.summary], "pi-trigger": (d) => d.trigger, "pi-around": (d) => [d.before_after, d.siblings],
                  "pi-site": (d) => d.site_history, "pi-place": (d) => d.place,
-                 "pi-now": (d) => ({ ...d.now, as_of: 0 }), "pi-outcome": (d) => d.outcome };
+                 "pi-now": (d) => ({ ...d.now, as_of: 0 }), "pi-outcome": (d) => d.outcome,
+                 "pi-aircraft": (d) => [d.aircraft, st.air && st.air.state] };
 
   // ---- the page ----------------------------------------------------------------------------------------------------
   function render(d) {
@@ -342,8 +409,9 @@ window.PrealertInfo = (() => {
       const sig = JSON.stringify(DATA[id](d));
       if (st.sigs[id] === sig) continue;              // unchanged: left as it is (what plays, where it's scrolled)
       st.sigs[id] = sig;
-      n.replaceChildren(...BUILD[id](d));
-      show(n, true);
+      const kids = BUILD[id](d);
+      n.replaceChildren(...kids);
+      show(n, kids.length > 0);
     }
     try { mapPoints(d); } catch (e) {                 // no WebGL here: the page without its map
       console.warn("pre-alert map:", e);
@@ -378,23 +446,46 @@ window.PrealertInfo = (() => {
     }
     return f;
   }
-  // a squawk event's aircraft: its whole trail in the radius, red (GET /api/cad/intel/squawk-trail), read once per pre-alert
+  // an airport event's aircraft (GET /api/cad/intel/aircraft-trail, sizeup/intel/airtrail.py): its trail (red for a
+  // squawk), where it was then (hollow), and while live the aircraft now, as the main map draws it (aircraft.js Spot),
+  // read again every POLL_MS until it lands, leaves or the event ends (then the trail is the history one)
+  const POLL_MS = 2000;
+  const LIVE_PAD = { top: 70, bottom: 30, left: 30, right: 110 };   // (room for the live aircraft's label)
+  // the live aircraft is in view with room for its label (LIVE_PAD in from each edge)
+  function inView(map, a) {
+    const p = map.project([a.lon, a.lat]), c = map.getCanvas();
+    const w = c.clientWidth || c.width, h = c.clientHeight || c.height;
+    return p.x >= LIVE_PAD.left && p.x <= w - LIVE_PAD.right && p.y >= LIVE_PAD.top && p.y <= h - LIVE_PAD.bottom;
+  }
+  function stopPoll() { if (st.poll) { clearTimeout(st.poll); st.poll = 0; } }
   function trailRead(d) {
-    if (d.event.kind !== "intel" || (d.summary || {}).category !== "squawk" || st.trailKey === st.key) return;
-    st.trailKey = st.key;
-    const key = st.key;
-    api("GET", `/api/cad/intel/squawk-trail?id=${d.event.id}`).then((t) => {
-      if (key !== st.key) return;
+    const a = d.aircraft;
+    if (d.event.kind !== "intel" || !a || !a.on || !a.hex) return;
+    const want = `${st.key}:${a.hex}`;
+    if (st.trailKey === want) return;
+    st.trailKey = want;
+    stopPoll();
+    pollTrail(d.event.id, st.key, want);
+  }
+  function pollTrail(id, key, want) {
+    api("GET", `/api/cad/intel/aircraft-trail?id=${id}`).then((t) => {
+      if (key !== st.key || st.trailKey !== want) return;
+      const first = !st.air;
+      st.air = t;
       st.trails = (t.trails || []).filter((x) => (x.pts || []).length >= 2);
-      st.framed = "";                                  // framed again with the trail
-      if (st.data) mapPoints(st.data);
-    }).catch(() => { /* no trail: the pins alone */ });
+      if (first) st.framed = "";                       // framed again with the trail (once)
+      if (st.data) { render(st.data); }
+      if (t.state === "live") st.poll = setTimeout(() => pollTrail(id, key, want), POLL_MS);
+    }).catch(() => {                                   // (no trail: the pins alone; tried again while live)
+      if (key === st.key && st.trailKey === want) st.poll = setTimeout(() => pollTrail(id, key, want), POLL_MS * 5);
+    });
   }
   function mapPoints(d) {
     trailRead(d);
     const f = features(d);
-    show($("#pi-mapbox"), f.length > 0);
-    if (!f.length || !window.maplibregl || typeof buildMapStyle !== "function") return;
+    const air = d.aircraft && d.aircraft.on ? d.aircraft : null;
+    show($("#pi-mapbox"), f.length > 0 || !!(air && air.fix));
+    if ((!f.length && !(air && air.fix)) || !window.maplibregl || typeof buildMapStyle !== "function") return;
     if (!cad.scene || !cad.scene.home) {             // the scene not read yet (the page opened first): once it is
       if (!st.waiting) st.waiting = setTimeout(() => { st.waiting = 0; if (st.data) render(st.data); }, 500);
       return;
@@ -407,7 +498,9 @@ window.PrealertInfo = (() => {
         st.map.addSource("pi", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
         st.map.addSource("pi-trail", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
         st.map.addLayer({ id: "pi-trail", type: "line", source: "pi-trail", layout: { "line-cap": "round", "line-join": "round" },
-                          paint: { "line-color": (window.IntelMap && IntelMap.TRAIL) || "#EE6475", "line-width": 2.5, "line-opacity": 0.9 } });
+                          // red for a confirmed squawk (#1081), else the plain trail (intel-map.js TRAIL_COLOR)
+                          paint: { "line-color": (window.IntelMap && IntelMap.TRAIL_COLOR) || ["case", ["to-boolean", ["get", "sos"]], "#EE6475", "#6AA6E8"],
+                                   "line-width": 2.5, "line-opacity": ["case", ["to-boolean", ["get", "sos"]], 0.9, 0.75] } });
         st.map.addLayer({ id: "pi-area", type: "fill", source: "pi", filter: ["==", ["get", "k"], "area"],
                           paint: { "fill-color": "#F2B33D", "fill-opacity": 0.15, "fill-outline-color": "#F2B33D" } });
         st.map.addLayer({ id: "pi-pts", type: "circle", source: "pi", filter: ["!=", ["get", "k"], "area"], paint: {
@@ -416,6 +509,8 @@ window.PrealertInfo = (() => {
                            "fix", FIX, "rgba(0,0,0,0)"],
           "circle-stroke-width": ["match", ["get", "k"], "fix", 3, 2],
           "circle-stroke-color": ["match", ["get", "k"], "alt", "#F2B33D", "fix", "#F2F3F5", "#0B0F14"] } });
+        // the aircraft: where it was then, and now while live (aircraft.js: the main map's mark)
+        if (window.AircraftLayer && AircraftLayer.Spot) st.spot = new AircraftLayer.Spot(st.map, "pi-ac");
         st.map.on("click", "pi-pts", (e) => { const x = e.features && e.features[0]; if (x && x.properties.id && typeof openFromRecords === "function") openFromRecords(x.properties.id); });
         st.mapReady = true;
         if (st.data) mapPoints(st.data);
@@ -426,13 +521,26 @@ window.PrealertInfo = (() => {
     st.map.resize();
     st.map.getSource("pi").setData({ type: "FeatureCollection", features: f });
     st.map.getSource("pi-trail").setData({ type: "FeatureCollection", features: (st.trails || []).map((x) => ({
-      type: "Feature", properties: { hex: x.hex }, geometry: { type: "LineString", coordinates: x.pts } })) });
+      type: "Feature", properties: { hex: x.hex, sos: !!x.sos }, geometry: { type: "LineString", coordinates: x.pts } })) });
+    const liveAc = st.air && st.air.state === "live" ? st.air.live : null;
+    if (st.spot) {
+      st.spot.then(air && air.fix, { cat: liveAc && liveAc.cat, kind: liveAc && liveAc.kind });
+      st.spot.set(liveAc);
+    }
+    if (liveAc && st.framed === st.key && !inView(st.map, liveAc)) {
+      const b = new maplibregl.LngLatBounds([liveAc.lon, liveAc.lat], [liveAc.lon, liveAc.lat]);   // tracked: kept in view
+      for (const x of (st.trails || [])) for (const c of x.pts) b.extend(c);                       // with its whole path
+      if (air && air.fix) b.extend([air.fix.lon, air.fix.lat]);
+      st.map.fitBounds(b, { padding: LIVE_PAD, maxZoom: 14, duration: 600 });
+    }
     if (st.framed !== st.key) {                       // framed once per pre-alert: a re-render keeps the viewer's view
       st.framed = st.key;
       const b = new maplibregl.LngLatBounds();
       for (const x of (st.trails || [])) for (const c of x.pts) b.extend(c);
+      if (air && air.fix) b.extend([air.fix.lon, air.fix.lat]);
+      if (liveAc) b.extend([liveAc.lon, liveAc.lat]);
       for (const x of f) for (const c of x.geometry.type === "Point" ? [x.geometry.coordinates] : x.geometry.coordinates[0]) b.extend(c);
-      st.map.fitBounds(b, { padding: 40, maxZoom: 16, duration: 0 });
+      st.map.fitBounds(b, { padding: liveAc ? LIVE_PAD : 40, maxZoom: 16, duration: 0 });
     }
   }
 

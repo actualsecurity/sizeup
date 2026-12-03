@@ -4228,6 +4228,7 @@ function onState(data) {
   const changed = !cad.state || cad.state.rev !== data.rev;
   cad.state = data;
   if (window.StaleTab) StaleTab.seen(data.build);        // #1042
+  if (window.UpdateNotice) UpdateNotice.seen(data.update, cad.live ? cad.live.boot() : "", data.build);   // update-notice.js
   if (typeof data.time === "number") cad.skew = data.time - Date.now() / 1000;
   const tx = data.transmit || {};
   const pill = $("#tx-pill");

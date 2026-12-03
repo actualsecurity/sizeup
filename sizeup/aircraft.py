@@ -1072,7 +1072,8 @@ class Track:
     pos_time: float | None
     msg_time: float
     trail: deque = field(default_factory=deque)        # (feed time, lat, lon), oldest first
-    hist: deque = field(default_factory=lambda: deque(maxlen=HIST_POINTS))   # the long, sparse one (HIST_SPACING_S)
+    # the long, sparse one (HIST_SPACING_S): (feed time, lat, lon, alt, track, gs), alt "ground" on the ground
+    hist: deque = field(default_factory=lambda: deque(maxlen=HIST_POINTS))
     jumps: int = 0
     turn: float | None = None                           # deg/s (+ right): the feed's, else from its last two fixes
 
@@ -1177,10 +1178,11 @@ class Tracks:
         last = hist[-1] if hist else None
         if last is not None and when - last[0] < HIST_SPACING_S:
             return
+        alt = ac.alt_baro if ac.alt_baro is not None else _r(ac.alt_geom)
         if last is not None and metres(last[1], last[2], ac.lat, ac.lon) < 1.0:
-            hist[-1] = (when, last[1], last[2])
+            hist[-1] = (when, last[1], last[2], alt, ac.track, ac.gs)
         else:
-            hist.append((when, ac.lat, ac.lon))
+            hist.append((when, ac.lat, ac.lon, alt, ac.track, ac.gs))
 
     def live(self) -> list[Track]:
         return [t for t in self.tracks.values() if t.plane.has_position and t.pos_time is not None]
@@ -1718,7 +1720,13 @@ def _r(x: float | None, nd: int = 0):
     return round(x, nd) if nd else int(round(x))
 
 
-COMPASS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+def _fix(p: tuple) -> dict:
+    """A history point (Track.hist) as a fix: {lat, lon, alt, trk, gs, at}."""
+    return {"lat": round(p[1], 5), "lon": round(p[2], 5), "alt": p[3], "trk": _r(p[4]), "gs": _r(p[5]),
+            "at": round(p[0], 1)}
+
+
+COMPASS =("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
 
 def where_from_hpn(lat: float, lon: float) -> str:
@@ -2826,7 +2834,7 @@ class AircraftLayer:
             t = self.tracks.tracks.get(hx)
             if t is None or not t.hist:
                 continue
-            pts = [[round(lon, 5), round(lat, 5)] for _, lat, lon in t.hist]
+            pts = [[round(p[2], 5), round(p[1], 5)] for p in t.hist]
             trails.append({"hex": hx, "cs": t.plane.flight or t.plane.reg or hx, "on": hx in on, "pts": pts})
         with self._lock:
             changed = on != self.sos_on
@@ -2842,6 +2850,53 @@ class AircraftLayer:
         h = str(hex_).strip().lower()
         with self._lock:
             return [dict(x) for x in self.sos_trails if x["hex"] == h]
+
+    # -- an intel airport event's aircraft (sizeup/intel/airtrail.py): its history, where it was, where it is ------------
+
+    def history(self, hex_: str) -> list[tuple]:
+        """The aircraft's long history in the radius (Track.hist: from when it was first seen inside it, a point at most
+        every HIST_SPACING_S, HIST_POINTS at most), oldest first: [(feed time, lat, lon, alt, track, gs)]; [] for one
+        not tracked, or outside the radius (its history let go there)."""
+        h = str(hex_ or "").strip().lower()
+        with self._lock:
+            t = self.tracks.tracks.get(h)
+            return list(t.hist) if t is not None else []
+
+    def position_at(self, hex_: str, at: float, within_s: float = 3 * HIST_SPACING_S) -> dict | None:
+        """Where the aircraft was at `at` (its history: the nearest point, within_s of it): {lat, lon, alt, trk, gs, at},
+        None when its history doesn't reach that time."""
+        best = None
+        for p in self.history(hex_):
+            if abs(p[0] - at) <= within_s and (best is None or abs(p[0] - at) < abs(best[0] - at)):
+                best = p
+        return _fix(best) if best is not None else None
+
+    def positions_at(self, at: float, within_s: float = 3 * HIST_SPACING_S) -> dict[str, dict]:
+        """Every tracked aircraft's position at `at` (as position_at), by hex: the picture as it was then."""
+        with self._lock:
+            hists = {h: list(t.hist) for h, t in self.tracks.tracks.items() if t.hist}
+        out = {}
+        for h, pts in hists.items():
+            near = [p for p in pts if abs(p[0] - at) <= within_s]
+            if near:
+                out[h] = _fix(min(near, key=lambda p: abs(p[0] - at)))
+        return out
+
+    def aircraft_now(self, hex_: str) -> dict | None:
+        """The aircraft as the map draws it now (the answer's aircraft dict, or its overhead one), None when it isn't
+        tracked any more; {"hex", "tracked": True} for one tracked but outside the map's set (far, no phase shown)."""
+        h = str(hex_ or "").strip().lower()
+        with self._lock:
+            a = next((dict(x) for x in [*self.view, *self.overhead] if x.get("hex") == h), None)
+            t = self.tracks.tracks.get(h)
+            if a is None and t is not None and t.plane.has_position:
+                a = {"hex": h, "cs": t.plane.flight or t.plane.reg or h, "lat": round(t.plane.lat, 5),
+                     "lon": round(t.plane.lon, 5), "alt": t.plane.alt_baro, "gs": _r(t.plane.gs), "trk": _r(t.plane.track),
+                     "phase": "", "far": True}
+            if a is not None:
+                a["tracked"] = t is not None
+                a["in_radius"] = bool(t is not None and t.hist)
+            return a
 
     # -- what the pages get ---------------------------------------------------------------------------------------------
 

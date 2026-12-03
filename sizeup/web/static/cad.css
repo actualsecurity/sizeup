@@ -927,6 +927,9 @@
   .pi-call { display: flex; flex-direction: column; gap: var(--s-0); padding-block: var(--s-1); }
   .pi-call-head, .pi-now-row { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-2); align-items: baseline; min-inline-size: 0; }
   .pi-remarks, .pi-cmt, .pi-note, .pi-acft { overflow-wrap: anywhere; }
+  .pi-unid { font-weight: 600; padding-block: var(--s-1); }
+  .pi-cands { display: grid; gap: var(--s-1); }
+  .pi-cand { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-2); align-items: baseline; overflow-wrap: anywhere; }
   .pi-cmt { color: var(--text-2); padding-inline-start: var(--s-3); }
   .pi-note { padding: var(--s-1) var(--s-2); border-inline-start: var(--s-1) solid var(--warn); background: var(--raised); }
   .pi-inc { max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; }

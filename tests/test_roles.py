@@ -87,6 +87,7 @@ def test_the_permission_map():
     # on one (sizeup/intel/notes.py: its author or an admin edits it; done: admins)
     assert [p.pattern for p, need in WRITES if need == "active"] == [r"/api/cad/intel/\d{1,9}/feedback",
                                                                     r"/api/cad/intel/(\d{1,9})/notes",
+                                                                    r"/api/cad/intel/(\d{1,9})/aircraft",
                                                                     r"/api/cad/intel/notes/\d{1,9}"]
     assert needs("/api/cad/intel/notes/7/done") == "admin" and needs("/api/cad/intel/notes/7") == "active"
 
