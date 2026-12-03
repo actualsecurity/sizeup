@@ -355,6 +355,9 @@ heartbeat_every_min = 360            # Tapout's heartbeat period (every 6 h; it 
 #                                    #   never an incident (1 is refused here). Not [atc] enabled's: the fire radio's
 # airport_names = ["westchester", "west chester", "hpn", "white plains"]   # ours: an alert naming another airport
 #                                    #   (Danbury, Teterboro ...) and none of these is not HPN's
+# prealerts = "legacy"               # #1070: "legacy" (these rules push to ntfy_topic) | "intel" (the intel pack
+#                                    #   data/intel/airport.json pushes to intel_topic, like PD; these rules still fill
+#                                    #   the 60 Control column, unpushed); Settings > System > Intel > Airport wins
 
 # [alerts]: our own ntfy topics for pushes that page a person (sizeup/notify.py), three kinds:
 #   ntfy_topic    the alarms: the emergency buttons (P25, MDC, FleetSync), a mayday heard on our fire channels

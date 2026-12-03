@@ -16,6 +16,9 @@
                                                                from (heard: the radio's label, Settings > Radios;
                                                                engine.py _heard; only with push_pii on, and never
                                                                the raw radio ID)
+           "N123SA (C172) · 3.1 NM from HPN · 1,400 ft · ..."   line 3, an airport pack's event only (#1070): its
+                                                               aircraft (cad.airport_alerts.aircraft_line); its place
+                                                               with none heard: the aircraft's fix or "HPN airport"
     Tags   the category's tag, police_car (a police pack)      Priority: the category's
     Click  <public url>/radio?view=police&intel=<id>           behind Cloudflare Access (the engine's LiveSink puts
                                                                the Listen link here instead, and this one on an
@@ -44,14 +47,14 @@ import re
 from datetime import datetime
 from urllib.parse import quote
 
-from sizeup.intel.model import resolved_town, shown_place
+from sizeup.intel.model import AIR_FALLBACK, resolved_town, shown_place
 from sizeup.intel.place import SPACED_PLATE  # noqa: E402  (route labels excepted: "NY 120", "US 1")
 HOUSE = re.compile(r"^\s*(\d+)[A-Za-z]?\s+(.+)$")
 DATE = re.compile(r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b|\b(?:dob|d\.o\.b|born)\b", re.I)
 RADIO_ID = re.compile(r"\b\d{6,}\b")
 PLATE_LIKE = re.compile(r"\b(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{5,8}\b")
 OUR_NUMBER = re.compile(r"#\d{2}-\d{6}\b")
-DOMAIN_TAG = {"police": "police_car", "fire": "fire_engine"}
+DOMAIN_TAG = {"police": "police_car", "fire": "fire_engine", "airport": "airplane"}
 
 
 def _label_body(label: str, town: str) -> str:
@@ -68,6 +71,8 @@ def where_text(ev, doubtful: bool = False) -> str:
     the street alone."""
     if ev.precision == "none":
         return shown_place(ev).get("place", "")        # no place heard: the coarse place (model.py), else none
+    if getattr(ev, "basis", "") in AIR_FALLBACK:
+        return ev.label_full                           # an airport event's aircraft fix or the field (#1070): as it is
     where = _label_body(ev.label_full, ev.town or "")
     m = HOUSE.match(where) if ev.precision in ("address", "block") else None
     if m:
@@ -130,7 +135,11 @@ def compose(ev, pack_label: str, cat: dict, public_url: str = "", tz=None, doubt
     when = datetime.fromtimestamp(ev.first_at, tz).strftime("%H:%M") if ev.first_at else ""
     # terse, data-first (two lines on a lock screen): where; then when, the level, the FD, who it was heard from
     heard = " ".join(str(heard or "").split())
-    body = "\n".join(x for x in (where or "location not heard", " · ".join(x for x in (when, ev.level, fd, heard) if x)) if x)
+    # an airport pack's event (#1070, sizeup/intel/airport.py): its aircraft as a third line, the same layout
+    from sizeup.intel.airport import line as aircraft_line
+    acl = aircraft_line(getattr(ev, "aircraft", None))
+    body = "\n".join(x for x in (where or "location not heard", " · ".join(x for x in (when, ev.level, fd, heard) if x),
+                                 acl) if x)
     tags = [t for t in (cat.get("tag") or "", DOMAIN_TAG.get(ev.domain, "")) if t]
     click = ""
     if public_url and ev.id is not None:

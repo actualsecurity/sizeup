@@ -58,7 +58,8 @@ drive to (an address, intersection, block or landmark) in the source's towns ("t
 burning smell with no address is no pre-alert yet; the read-back that places it lets it go (engine.py: only its own
 words, or a read-back by the call's talker or units within minutes). "words": the words that tie a later transmission
 to a category's event (default: every word of four letters or more in its rules' phrases). "defer_to": another
-category of the pack that wins when both would raise for one call (fire_call defers to fire_report). "deescalate":
+category of the pack that wins when both would raise for one call (fire_call defers to fire_report), or a list of
+them (the airport pack's ARFF call defers to an emergency or a fire: whichever is open or over its threshold). "deescalate":
 phrases (the grammar above) that mark the category's open event on the same source as "de-escalated" (the weapons
 category: "the gun was secured", "the firearm has been recovered"): a note on the event, never a push and never an end
 (engine.py _deescalate). "escalate" / "escalate_not": what says the category is live again after that note (the weapons
@@ -539,6 +540,13 @@ def agency_towns(v, what: str) -> dict:
     return out
 
 
+def _defer(v) -> list:
+    """A category's "defer_to": one category's name or a list of them, as a list ([] none)."""
+    if not v:
+        return []
+    return [str(x) for x in (v if isinstance(v, list) else [v]) if x]
+
+
 def compile_pack(d: dict, packs_ov: dict | None = None, rules_ov: dict | None = None) -> Pack:
     """One pack from its file's dict and the Settings over it (ValueError with the reason)."""
     name = str(d.get("name") or "")
@@ -557,7 +565,10 @@ def compile_pack(d: dict, packs_ov: dict | None = None, rules_ov: dict | None = 
                    "priority": int(_num(cd.get("priority", 3), 1, 5, f"{name}.{c}.priority")),
                    "mode": _mode(cd.get("mode", "push"), f"{name}.{c}.mode"),
                    "tag": str(cd.get("tag") or ""), "safety": bool(cd.get("safety")), "moves": bool(cd.get("moves")),
-                   "place": bool(cd.get("place")), "defer_to": str(cd.get("defer_to") or ""),
+                   "place": bool(cd.get("place")),
+                   # one category or a list (the first: "defer_to" as before; every one: "defer_all", engine._deferred)
+                   "defer_to": _defer(cd.get("defer_to"))[0] if _defer(cd.get("defer_to")) else "",
+                   "defer_all": _defer(cd.get("defer_to")),
                    "fire_related": bool(cd.get("fire_related")), "highway": bool(cd.get("highway")),
                    "words": [w for x in (cd.get("words") or []) for w in words(str(x))],
                    "deescalate": [p.src for p in _phrases(cd.get("deescalate") or [], f"{name}.{c}.deescalate")],
@@ -569,7 +580,7 @@ def compile_pack(d: dict, packs_ov: dict | None = None, rules_ov: dict | None = 
                                       if cd.get("cancel_ttl_min") is not None else None),
                    "threshold": (_num(cd["threshold"], 0, 1, f"{name}.{c}.threshold") if cd.get("threshold") is not None else None)}
     for c, cd in cats.items():
-        if cd["defer_to"] and (cd["defer_to"] not in cats or cd["defer_to"] == c):
+        if any(t not in cats or t == c for t in cd["defer_all"]):
             raise ValueError(f"{name}.{c}.defer_to: another of {name}'s categories")
     rules = []
     seen = set()

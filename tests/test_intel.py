@@ -99,7 +99,7 @@ def test_a_bad_phrase_says_why(bad):
 def test_packs_load_pure_with_overrides_and_the_hash_follows_them():
     base = rules_mod.load_packs()
     assert [p.name for p in base] == ["police", "county_police", "ems", "fire", "neighbor_police",
-                                       "highway"]   # by "order"
+                                       "highway", "airport"]   # by "order"
     pol = base[0]
     assert pol.accept is False and all(c["mode"] == "push" for k, c in pol.categories.items() if k != "aided")   # push
     assert pol.categories["aided"]["mode"] == "map"     # from day one; the admin (2026-12-01): PD "aided" is map only, never pushed
