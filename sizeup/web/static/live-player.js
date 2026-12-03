@@ -481,10 +481,37 @@ window.LivePlayer = (() => {
   const CLOSED_WAIT_S = +window.SIZEUP_LIVE_CLOSED_WAIT_S > 0 ? +window.SIZEUP_LIVE_CLOSED_WAIT_S : 195;
   const TAB = Math.random().toString(36).slice(2, 12).padEnd(8, "0");   // this tab, as a listener (its heartbeat)
   let actx = null;
+  // The context runs only while a stream plays: with nothing live here for CTX_IDLE_MS it is suspended (a running
+  // AudioContext keeps the OS's audio engine busy however silent: the admin's Mac's coreaudiod at ~216 % CPU with an idle
+  // console open), and a stream resumes it before it schedules (LiveSink.resume: its lead counts from then). Once a
+  // click has let it run (ctxOk), resuming it later needs no click (the page's activation stays)
+  const CTX_IDLE_MS = 2000;
   function audioCtx() {
     if (!AC) return null;
-    if (!actx) { try { actx = new AC(); } catch (_) { actx = null; } }
+    if (!actx) {
+      try { actx = new AC(); } catch (_) { actx = null; }
+      if (actx) {
+        const seen = () => { if (actx.state === "running") st.ctxOk = true; };
+        actx.addEventListener("statechange", seen);
+        seen();
+      }
+    }
     return actx;
+  }
+  // (each beat) nothing live here: the context suspended once idle CTX_IDLE_MS
+  // (a stream attached to a context that got suspended under it, a suspend in flight when it came: running again)
+  function ctxIdle() {
+    if (actx && (a.sink || b.sink) && actx.state === "suspended" && st.ctxOk && !st.ctxSuspending) {
+      actx.resume().catch(() => null);
+    }
+    if (!actx || actx.state !== "running" || a.sink || b.sink || st.ctxSuspending) { st.ctxIdleAt = 0; return; }
+    if (!st.ctxIdleAt) { st.ctxIdleAt = Date.now(); return; }
+    if (Date.now() - st.ctxIdleAt >= CTX_IDLE_MS) {
+      st.ctxIdleAt = 0;
+      st.ctxSuspending = true;
+      const done = () => { st.ctxSuspending = false; };
+      actx.suspend().then(done, done);
+    }
   }
   // One stream's playback. cb: {notify(ev), ended(info), first(atMs)}; at: s of air into the stream to start from;
   // kind, source: the stream's (its lead: ListenCore.leadStart, learned per source)
@@ -751,8 +778,12 @@ window.LivePlayer = (() => {
       resume() {
         if (S.stopped) return Promise.resolve();
         const go = () => { S.paused = false; S.fresh = true; schedule(); };
-        if (x.state === "running") { go(); return Promise.resolve(); }
-        return x.resume().then(() => {
+        // always asked to resume: a no-op when it runs, and it undoes a suspend still in flight (WebKit says
+        // "running" until its suspend() settles: a stream scheduled then would be frozen under it)
+        let p = null;
+        try { p = x.resume(); } catch (_) { p = null; }
+        if (x.state === "running" && !st.ctxSuspending) { if (p && p.catch) p.catch(() => null); go(); return Promise.resolve(); }
+        return (p || Promise.reject(Object.assign(new Error("not allowed"), { name: "NotAllowedError" }))).then(() => {
           if (x.state !== "running") throw Object.assign(new Error("not allowed"), { name: "NotAllowedError" });
           go();
         });
@@ -1136,7 +1167,9 @@ window.LivePlayer = (() => {
   }
 
   // ---- live streams (#986) ---------------------------------------------------------------------------------------------
-  const liveOk = () => !!(st.hubLive && actx && actx.state === "running" && window.fetch && typeof atob === "function");
+  // (a context suspended while idle still counts: a stream resumes it)
+  const liveOk = () => !!(st.hubLive && actx && (actx.state === "running" || (st.ctxOk && actx.state === "suspended"))
+                          && window.fetch && typeof atob === "function");
   // The push's live_audio: a new stream is a queue item at its key-up (Listening's levels as any row's); its end decides
   // its clips (settle); one gone from the push without an end (a hub handover) is lost
   function onLive() {
@@ -1364,6 +1397,7 @@ window.LivePlayer = (() => {
   const BEAT_MS = 250;
   function beat() {
     for (const f of [...st.ticks]) { try { f(); } catch (e) { console.warn("live:", e); } }
+    ctxIdle();
     if (Date.now() - (st.beatAt || 0) >= 1000) { st.beatAt = Date.now(); wantTick(false); }
   }
   st.wantTimer = (() => {
