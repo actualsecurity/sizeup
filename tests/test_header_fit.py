@@ -317,10 +317,23 @@ def test_in_a_browser_the_wall_board_fits_too(header, width):
     pg.context.close()
 
 
+def settle(pg):
+    """The page's own first measures (fonts, the first polls) done: no new one for two seconds."""
+    runs, quiet = pg.evaluate("HeaderFit.state().runs"), 0
+    for _ in range(120):
+        pg.wait_for_timeout(250)
+        again = pg.evaluate("HeaderFit.state().runs")
+        quiet = quiet + 1 if again == runs else 0
+        runs = again
+        if quiet >= 8:
+            break
+
+
 def test_in_a_browser_it_folds_when_the_content_grows_and_comes_back_after(header):
     """The bug itself: the same width, the content changing after load. Before: the header ran off the screen."""
     header.set(QUIET)
     pg = header.page(1366)
+    settle(pg)
     m0 = pg.evaluate(FITS)
     check(m0, "quiet")
     # the incident source starts backing off, the weather gets its wind, the station drops, the sign-in is ending:
