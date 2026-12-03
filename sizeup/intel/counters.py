@@ -50,7 +50,8 @@ HOUR_S = 3600.0
 HOURS = 24
 NOTHING_S = HOURS * HOUR_S             # a pack that is on with nothing in scope this long: a warning
 ALL = ""                               # the overall counts' name
-STATE_MAX = 64_000                     # the kept state, serialised: larger is not ours (refused)
+STATE_MAX = 96_000                     # the kept state, serialised: larger is not ours (refused); ~9,000 a pack at worst
+                                       # (a full day of every key at large counts): seven packs and the total (#1070), room to spare
 COUNT_MAX = 10 ** 9                    # no hour's count is larger
 LATE_IDS_MAX = 800                     # rows counted late (first_late), kept apart from the hours (late_state): a
                                        # re-text or a re-record, after a restart too, never counts again (newest kept)

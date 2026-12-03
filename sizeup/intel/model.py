@@ -126,6 +126,8 @@ class Event:
     talker_town: str = ""              # the town of who said it ("" none known): a coarse place (shown())
     handoff: list = field(default_factory=list)        # [from console, to console, to town]: another department's dispatch
                                        # console took the call over (engine._handed; the labels Settings > Radios gives)
+    aircraft: dict = field(default_factory=dict)       # an airport pack's event (#1070, sizeup/intel/airport.py): the
+                                       # aircraft it is about {callsign, hex, type, dist, alt, phase, rwy, match, adsb ...}
 
     def place(self) -> Place:
         return Place(self.precision, self.lat, self.lon, self.radius_m, self.label_full, self.town, self.confirmed,
@@ -141,6 +143,10 @@ class Event:
 
 
 TOWN, TALKER, HANDOFF = "town", "talker", "handoff"
+# an airport pack's place when no place was heard (sizeup/intel/airport.py): its basis says which; a fix or the field,
+# never words, so the push shows it without "(unconfirmed)" and a heard place always replaces it
+AIR_AT_AIRCRAFT, AIR_AT_AIRPORT = "aircraft position (ADS-B)", "the airport (no place heard)"
+AIR_FALLBACK = (AIR_AT_AIRCRAFT, AIR_AT_AIRPORT)
 
 
 def initials(town: str) -> str:

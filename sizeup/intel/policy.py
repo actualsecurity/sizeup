@@ -32,6 +32,8 @@ test pre-alert topic from day one, caps generous for testing):
                                 incidents and those closed this long before it (engine.py _fire) ...
     fd_radius_m        150      ... at the same address or block, or (a confirmed address or intersection) within
                                 this far
+    airport_prealerts  ""       who pushes HPN ATC's pre-alerts (#1070): "legacy" (sizeup/atc.py, the alerts topic; the
+                                intel airport pack at log) | "intel" (the airport pack, this topic); "" = [atc] prealerts
     listen             True     a "Listen" link on each push (sizeup/intel/listen.py), playable listen_expiry_min (60),
                                 listen_before_s (45) before the first transmission to listen_after_s (60) after the
                                 last, at listen_kbps (24)
@@ -51,7 +53,10 @@ DEFAULTS = {"enabled": True, "push": True, "per_hour": 30, "per_day": 200, "per_
             "merge_min": 20, "mute_min": 15, "place_repush_min": 5, "move_min": 5,
             # the push's "Listen" link (sizeup/intel/listen.py): on, minutes it plays, seconds around the alert, bitrate
             "listen": True, "listen_expiry_min": 60, "listen_before_s": 45, "listen_after_s": 60, "listen_kbps": 24,
-            "push_pii": True, "fd_window_min": 60, "fd_radius_m": 150}
+            "push_pii": True, "fd_window_min": 60, "fd_radius_m": 150,
+            # who pushes HPN ATC's pre-alerts (#1070, sizeup/intel/airport.py): "legacy" | "intel"; "" = [atc] prealerts
+            "airport_prealerts": ""}
+AIRPORT_PREALERTS = ("", "legacy", "intel")
 BOOLS = ("enabled", "push", "listen", "push_pii")
 LIMITS = {"per_hour": (1, 1000), "per_day": (1, 10000), "per_category_hour": (1, 1000), "repush_min": (0, 1440),
           "max_repush": (0, 20), "digest_min": (1, 1440), "max_age_min": (1, 1440),
@@ -77,7 +82,8 @@ def settings(ov: dict | None) -> dict:
             out[k] = v
         elif k in LIMITS and isinstance(v, (int, float)) and not isinstance(v, bool) and LIMITS[k][0] <= v <= LIMITS[k][1]:
             out[k] = int(v)
-        elif k in ("quiet_from", "quiet_to") and isinstance(v, str) and (v == "" or _hm(v) is not None):
+        elif (k in ("quiet_from", "quiet_to") and isinstance(v, str) and (v == "" or _hm(v) is not None)) or (
+                k == "airport_prealerts" and v in AIRPORT_PREALERTS):
             out[k] = v
         elif k not in DEFAULTS:
             out[k] = v

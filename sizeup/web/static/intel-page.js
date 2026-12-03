@@ -364,6 +364,7 @@ window.IntelPage = (() => {
     else if (e.place && !e.confirmed) pl.title = "Unconfirmed";
     const said = (e.talkers || {}).line;
     if (said) pl.append(el("div", "dim small", said));
+    if (e.aircraft_line) pl.append(el("div", "dim small", e.aircraft_line));     // an airport event's aircraft (#1070)
     // the score and its parts
     const sc = cell("il-score", el("span", `il-sl ${e.score_level}`, `${e.score_level} ${pct(e.what)}`));
     sc.title = `${DECIDED[e.decided] || "—"}`;

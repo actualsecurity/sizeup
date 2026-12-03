@@ -529,7 +529,9 @@ def _intel(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> t
                     "category_label": e["label"], "pack": e["pack"], "at": e["first_at"], "updated_at": raw["updated_at"],
                     "last_at": e["last_at"], "until": e["until"], "level": e["level"], "what": e["what"],
                     "where": e["where"], "mode": e["mode"], "safety": e["safety"], "count": len(raw["traffic_ids"]),
-                    "suggested": e["suggested"], "lines": []},
+                    "suggested": e["suggested"],
+                    # an airport pack's event (#1070): its aircraft, a line in the summary as an airport pre-alert's
+                    "lines": [["Aircraft", e["aircraft_line"]]] if e.get("aircraft_line") else []},
         "why": {"rules": [{"id": r[0], "rev": r[1] if len(r) > 1 else None, "weight": r[2] if len(r) > 2 else None}
                           for r in e["rules"] or []],
                 "matched": list(dict.fromkeys(p for t in trigger for p in t.get("matched") or [])),

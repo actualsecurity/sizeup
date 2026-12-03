@@ -4,7 +4,8 @@ layer's, PR 5), the console card's state, Dismiss and feedback.
 Settings sections (audited as "system", exported like any setting):
 
     intel         {enabled, push (the kill switch), push_pii (no PII scrub on intel pushes), per_hour, per_day,
-                   per_category_hour, repush_min, max_repush, quiet_from, quiet_to, digest_min}
+                   per_category_hour, repush_min, max_repush, quiet_from, quiet_to, digest_min, airport_prealerts
+                   (#1070: legacy | intel, "" the config's [atc] prealerts)}
                    (sizeup/intel/policy.py DEFAULTS)
     intel_packs   pack -> {mode, threshold, window_s, late_s, categories: {category: {mode, priority, ttl_min}}}
     intel_rules   rule id -> {mode, w, enabled}; "local.<name>": an admin's own rule {pack, category, any, not?, w, mode}
@@ -37,6 +38,7 @@ from sizeup import sourcekeys
 from sizeup.cad.store import CadError
 from sizeup.intel import policy as policy_mod
 from sizeup.intel import rules as rules_mod
+from sizeup.intel.airport import shown as air_shown
 from sizeup.intel.events import VERDICTS, VOTE_PAIRS
 from sizeup.intel.model import MODES, shown_place, talkers_of
 from sizeup.intel.push import category_label
@@ -71,6 +73,9 @@ def clean_value(key: str, v, section: dict):
         elif key in ("quiet_from", "quiet_to"):
             if not isinstance(v, str) or (v and policy_mod._hm(v) is None):
                 raise CadError(f"{key}: HH:MM, or empty")
+        elif key == "airport_prealerts":
+            if v not in policy_mod.AIRPORT_PREALERTS:
+                raise CadError(f"{key}: legacy or intel (or empty: the config's [atc] prealerts)")
         else:
             lo, hi = policy_mod.LIMITS[key]
             v = int(_f(v, lo, hi, key))
@@ -157,6 +162,9 @@ class IntelAdmin:
         except Exception:  # noqa: BLE001 - the counters never keep the card from showing
             counters = None
         return {"settings": eng.policy.cfg, "defaults": policy_mod.DEFAULTS, "edited": sorted(ov["intel"]),
+                # who pushes HPN ATC's pre-alerts now (#1070): the setting, else the config's [atc] prealerts
+                "airport": {"mode": eng.airport_mode() if hasattr(eng, "airport_mode") else "legacy",
+                            "config": getattr(eng, "airport_default", "legacy")},
                 "packs": packs, "modes": list(MODES), "ruleset_hash": eng.ruleset_hash(), "counts_24h": counts,
                 "counters": counters,
                 "verdicts": list(VERDICTS), "queue": {"dropped": eng.dropped, "errors": eng.errors},
@@ -262,6 +270,7 @@ class IntelAdmin:
                 **shown_place(e),
                 # who said it and who answered (engine.py _talkers): labels, never a raw radio ID
                 "talkers": talkers_of(e),
+                **air_shown(e),                       # an airport pack's event (#1070): its aircraft
                 "priority": e["priority"], "pushed_at": e["pushed_at"], "suppressed": e["suppressed"],
                 "delivery": e.get("delivery"),        # the last push at ntfy: {ok, at, status, id | error} or None
                 "traffic_ids": e["traffic_ids"][-12:], "rules": e["rules"], "accept": bool(p.accept) if p else False,
