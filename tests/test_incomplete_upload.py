@@ -132,7 +132,8 @@ def test_a_second_station_with_a_short_body_gets_one_408_and_no_409(hub):
     """_other_status reads the body inside an `except Exception`: it must not swallow the 408 and write a second answer."""
     from tests.test_station_view import status
     reg = hub.app.hub.stations
-    assert _raw_post(hub, json.dumps({"at": 1.0, "status": status(id="t")}).encode(), 0, path="/api/station/state")[0] == 200
+    first = json.dumps({"at": 1.0, "status": status(id="t")}).encode()
+    assert _raw_post(hub, first, len(first), path="/api/station/state")[0] == 200
     other = reg.add("st-b", "B")
     s = _conn(hub)
     try:
