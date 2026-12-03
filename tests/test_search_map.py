@@ -220,7 +220,12 @@ def test_the_search_and_preplan_maps_have_a_size_in_a_browser(site):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(site + "/cad#search")
-        pg.wait_for_selector("#sv-map canvas.maplibregl-canvas", state="attached")
+        pg.on("console", lambda m: errors.append("console " + m.type + ": " + m.text))
+        try:
+            pg.wait_for_selector("#sv-map canvas.maplibregl-canvas", state="attached")
+        except Exception as e:  # noqa: BLE001
+            raise AssertionError(f"no map canvas; page errors and console: {errors}; maplibre: "
+                                 f"{pg.evaluate('typeof maplibregl')}; #sv-map: {pg.evaluate('document.querySelector(`#sv-map`)?.outerHTML.slice(0, 300)')}") from e
         body, box, m, res = (pg.evaluate(BOX, s) for s in ("#sv-calls", "#sv-mapbox", "#sv-map", "#sv-calls .sv-results"))
         assert (body["display"], body["dir"]) == ("flex", "column"), body
         assert box["h"] >= 160 and abs(box["w"] - body["w"]) < 1, (box, body)            # full width, its own height
