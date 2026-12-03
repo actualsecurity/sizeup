@@ -1198,8 +1198,13 @@ class AtcWatch:
     def __init__(self, alerts, channels: Iterable[str], rules: Rules | None = None, index: TelephonyIndex | None = None,
                  aircraft: Callable[[], list[dict]] = lambda: [], context: int = 4, context_s: float = 120.0,
                  log: Callable[[str], None] = print, clock: Callable[[], float] = time.time,
-                 prealerts: Callable[[], str] = lambda: "legacy"):
+                 prealerts: Callable[[], str] = lambda: "legacy",
+                 on_pushed: Callable[[list[str], float], None] | None = None):
         self.alerts, self.channels = alerts, set(channels)
+        # on_pushed(tids, at): a pre-alert this watch pushed ("legacy"), with the transmissions it says (the intel
+        # engine's legacy_pushed: its airport event of that call counts as pushed, so a flip to "intel" mid-call never
+        # pushes the call again; #1070 review)
+        self.on_pushed = on_pushed
         # #1070: "legacy" pushes each new pre-alert (the alerts topic, as before); "intel" leaves the push to the intel
         # airport pack (data/intel/airport.json) and still raises the pre-alert, unpushed, in the 60 Control column (its
         # accept / dismiss, and the alert level that attaches to it: sizeup/airport_watch.py). Read at every raise.
@@ -1250,6 +1255,11 @@ class AtcWatch:
             return None
         if new:
             self.raised += 1
+        if new and alert.push and self.on_pushed is not None and ((row or {}).get("data") or {}).get("pushed") is not None:
+            try:
+                self.on_pushed([me.id, *(h.id for h in ctx if h.hits)], at)
+            except Exception as e:  # noqa: BLE001 - the pre-alert went out: never undone by the intel side
+                self.log(f"atc: on_pushed: {type(e).__name__}")
         return row
 
     def _intel(self) -> bool:

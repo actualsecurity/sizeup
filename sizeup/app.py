@@ -1015,7 +1015,8 @@ class App:
                 rules = warm[1] if isinstance(warm, tuple) and warm[0] == cfg.atc_rules else _load_atc_rules(cfg)
                 self.atc = AtcWatch(aa, airband, rules, aircraft=self._atc_aircraft,
                                     context=cfg.atc_context, context_s=cfg.atc_context_s, log=log,
-                                    prealerts=self.cad.intel.airport_mode)     # #1070: "intel": unpushed here
+                                    prealerts=self.cad.intel.airport_mode,     # #1070: "intel": unpushed here
+                                    on_pushed=self.cad.intel.legacy_pushed)    # a legacy push: that call's intel event
                 log(f"atc: airport pre-alerts from {', '.join(airband)} ({len(self.atc.rules.rules)} rules)")
             except (OSError, ValueError, KeyError) as e:
                 log(f"atc: WARNING the pre-alert rules didn't load ({type(e).__name__}): no HPN ATC pre-alerts")   # (never {e}: rule text)

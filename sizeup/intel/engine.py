@@ -236,6 +236,7 @@ RELAY = re.compile(r"\b(can you (send|have|get|start|take)|could you (send|have)
                    r"|your (jurisdiction|side)|(it's|its|that's|thats) (yours|in your)|we('ll| will) (send|take)"
                    r"|we're sending)\b", re.I)
 SPLITS = ("place", "console")      # _call: why a row is another call than an open one
+LEGACY_PUSHES_MAX = 500               # transmissions sizeup/atc.py pushed for, kept (IntelEngine.legacy_pushed)
 RELAY_S = 300.0                    # a relay counts for a handoff this long before the other console's dispatch
 DEPT_WORDS = frozenset({"pd", "police", "fd", "fire", "ems", "dept", "department", "village", "town", "city", "of"})
 PEOPLE = {"weapons", "edp", "dispute"}   # incidents about a person, who may move ("last seen at")
@@ -498,6 +499,9 @@ class IntelEngine:
         # (airport_mode); "legacy" keeps such a pack at log (sizeup/atc.py pushes instead)
         self.airport = None
         self.airport_default = "legacy"
+        # the transmissions sizeup/atc.py pushed a pre-alert for in "legacy" mode ({tid: when}, legacy_pushed): an
+        # airport event holding one counts as pushed, so a mid-call flip to "intel" never pushes that call again
+        self._legacy_pushes: dict[str, float] = {}
         # on_promote(): a source was promoted (a crash pre-alert live on it, promoted_since()): the app tells
         # speech-to-text at once (App.promoted_changed); called on a thread of its own, never under the engine's lock
         self.on_promote = None
@@ -574,6 +578,34 @@ class IntelEngine:
             self._catwords = {}
         self.sources_changed()                # the packs and switches: push_sources() again
         self._watch()                         # a pack or detection turned on: watched from now (counters.py)
+
+    def legacy_pushed(self, tids, at: float) -> None:
+        """sizeup/atc.py pushed a pre-alert ("legacy" mode) for these transmissions (#1070 review): the airport events
+        that hold one are marked pushed then (pushed_at), now and when one is raised later (_after), so a flip to
+        "intel" in the middle of the call never pushes it a second time, and a call deferring to it (_deferred) knows
+        it went out."""
+        tids = [str(t) for t in tids or () if t]
+        if not tids:
+            return
+        with self._lock:
+            for t in tids:
+                self._legacy_pushes.pop(t, None)
+                self._legacy_pushes[t] = float(at)
+            while len(self._legacy_pushes) > LEGACY_PUSHES_MAX:
+                self._legacy_pushes.pop(next(iter(self._legacy_pushes)))
+            for ev in self.events.open_events():
+                if self._legacy_mark(ev):
+                    self.events.save(ev)
+
+    def _legacy_mark(self, ev: Event) -> bool:
+        """An airport event never pushed here that holds a transmission the old watch pushed: marked pushed then."""
+        if ev.pushed_at is not None or not self._legacy_pushes or ev.domain != "airport":
+            return False
+        ats = [self._legacy_pushes[t] for t in ev.traffic_ids if t in self._legacy_pushes]
+        if not ats:
+            return False
+        ev.pushed_at, ev.push_count = min(ats), max(1, ev.push_count)
+        return True
 
     def airport_mode(self) -> str:
         """Who pushes HPN ATC's pre-alerts (#1070): "legacy" (sizeup/atc.py) | "intel" (the airport pack): Settings >
@@ -1968,16 +2000,23 @@ class IntelEngine:
         (or either has none). The other way round, _raise takes the deferring category's open event over.
         False: not deferred; True: deferred; an Event: deferred to that open event, which has no place while this row
         has one (the caller gives it the place: "location unknown", then the address).
-        The rows that have a place, and the open event that has one, defer only when the places match."""
+        The rows that have a place, and the open event that has one, defer only when the places match.
+        An airport pack (#1070 review): only to an open event that pushed (here, or by sizeup/atc.py: legacy_pushed) or a
+        category that pushes in this window (_air_defers_to), and never to another aircraft's (_other_aircraft): a
+        map-only "there's a fire" never swallows "roll the trucks"."""
         tos = pack.category(cat).get("defer_all") or ([pack.category(cat)["defer_to"]]
                                                      if pack.category(cat).get("defer_to") else [])
         if not tos:
             return False
         speaks = any(r.category == cat and w > 0 for r, w in entry.hits)
+        air = bool(pack.src.get("airport"))
         for to in tos:
             for e in self._open_for(pack, to, key, at, self._merge_span(pack)):
                 if speaks and self._split(pack, e, entry) in SPLITS:
                     continue                  # another call (_call): never deferred to this one, never its place
+                if air and (e.pushed_at is None or _other_aircraft(entry.aircraft, e.aircraft)):
+                    continue                  # (#1070 review: an airport call defers only to one that went out, here
+                                              # or by the old watch, and never to another aircraft's)
                 if e.precision == "none" or e.basis in AIR_FALLBACK:     # (#1070: an airport's no place heard)
                     return e if entry.place is not None and entry.place.precision in PLACED else True
                 if entry.place is None or same_place(entry.place, e.place()):
@@ -1986,8 +2025,21 @@ class IntelEngine:
             tcd = pack.category(to)
             thr = tcd.get("threshold") if tcd.get("threshold") is not None else pack.threshold
             if to in cats and cats[to][0] >= thr:
+                if air and not self._air_defers_to(pack, to, cats[to], key, entry):
+                    continue
                 return True
         return False
+
+    def _air_defers_to(self, pack, to: str, score: tuple, key: str, entry) -> bool:
+        """An airport row's category over its threshold in this window defers to category `to` there only when `to`
+        pushes (its rung and modes: a map-only "fuel remaining" or bare "fire" never takes a push away) and one of the
+        rows saying it is this row's aircraft or names none (#1070 review: never another aircraft's call)."""
+        tcd = pack.category(to)
+        if mode_rank(lowest(pack.mode, tcd.get("mode", "push"), score[2])) < mode_rank("push"):
+            return False
+        win = self.windows.get((pack.name, key))
+        rows = [win.entries.get(t) if win is not None else None for t, r, w in score[1] if r.category == to and w > 0]
+        return any(e is None or not _other_aircraft(entry.aircraft, e.aircraft) for e in rows)
 
     def _unplaced(self, pack, ev: Event) -> str:
         """A "place": true category (rules.py): "unplaced" until the event has a place a crew can drive to (PLACED),
@@ -2432,6 +2484,7 @@ class IntelEngine:
         if change == "raised":
             self._count(now, "events", [pack.name])
         was = ev.suppressed
+        self._legacy_mark(ev)                 # the old watch pushed this call already (#1070 review): never again here
         d = self.policy.decide(ev, change, now, before, moved)
         win = self.windows.get((pack.name, ev.source_key))
         if d.would_push and tid and win is not None and tid in win.entries and win.entries[tid].late:
@@ -2949,6 +3002,16 @@ def _names_side(text: str, label: str, town: str, towns=()) -> bool:
             return True
     head = " ".join(w for w in rules_mod.words(talkers_mod.parse(label).agency) if w not in DEPT_WORDS and len(w) > 2)
     return bool(head) and f" {head} " in low
+
+
+def _other_aircraft(a: dict | None, b: dict | None) -> bool:
+    """Two airport rows' / events' aircraft known to be different ones: both matched to ADS-B and different hexes, or
+    both heard and different callsigns. One unnamed: not known to differ (a tower's "roll the trucks")."""
+    a, b = a or {}, b or {}
+    if a.get("hex") and b.get("hex"):
+        return a["hex"] != b["hex"]
+    ca, cb = str(a.get("callsign") or "").upper(), str(b.get("callsign") or "").upper()
+    return bool(ca and cb and ca != cb)
 
 
 def _defers(pack, cat: str) -> list:
