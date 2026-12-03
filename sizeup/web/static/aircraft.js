@@ -4,7 +4,9 @@
 //   Layer        "Aircraft" (key "aircraft", off by default, in the viewer's or the event's set like the rest, #111;
 //                on by itself for an event at the airport, like the Airport layer: maplayers.js focus): arrivals
 //                (green), departures (blue), aircraft on the ground at HPN (grey) and low traffic in the area (amber:
-//                LGA arrivals over Port Chester, helicopters), an emergency (red) whatever it is doing. Overflights
+//                LGA arrivals over Port Chester, helicopters), an emergency (red) whatever it is doing. Overhead traffic
+//                (inside the radius, above the local ceiling; Settings > System > Aircraft area): a small light grey mark, no
+//                label, its facts on hover, never ringed, followed or alerted. Overflights
 //                and other airports' ground traffic are left out. Drawn as shortfinal draws them (its map page:
 //                renderPlanes / renderTrails, map-style.js): a jet, light-aircraft or helicopter silhouette by the
 //                feed's emitter category, turned to its track and sized by phase (EMPHASIS; an emergency largest); the callsign, then
@@ -75,8 +77,9 @@ window.AircraftLayer = (() => {
   const HORIZON_S = 10;                     // shortfinal's MAX_EXTRAPOLATE_S: never further past a fix than this
   const SRC = "ac-aircraft";                // marks and trails in one source: one setData a frame, drawn together
   const HL_SRC = "ac-hl";                   // the alerted and followed ones (a handful): drawn above the rest
-  const IDS = ["ac-trail", "ac-ring", "ac-mark", "ac-label", "ac-twr", "ac-twr-label", "ac-hl-glow", "ac-hl-ring", "ac-hl-mark", "ac-hl-label"];
+  const IDS = ["ac-trail", "ac-ring", "ac-mark", "ac-label", "ac-twr", "ac-twr-label", "ac-hl-glow", "ac-hl-ring", "ac-hl-mark", "ac-hl-label", "ac-over-mark"];
   const MARKS = ["ac-hl-mark", "ac-mark"];  // what a click or a hover finds
+  const OVER_SRC = "ac-over";               // overhead traffic (inside the radius, above the local ceiling): small, light grey
   const TWR_SRC = "ac-tower";               // the tower's mark (#257): its own source, never one of the aircraft
   const PING_MS = 1400;                     // one "talking" ring pulse (shortfinal's)
   const HIGHLIGHT_MS = MapFollow.HIGHLIGHT_MS;   // a chip's aircraft, ringed this long once centred (mapfollow.js)
@@ -95,6 +98,7 @@ window.AircraftLayer = (() => {
     ground: { token: "--text-2", text: "On ground · HPN", tag: "GND" },
     low: { token: "--warn", text: "Low nearby", tag: "" },
     overflight: { token: "--dim", text: "Overflight", tag: "" },
+    overhead: { token: "--dim", text: "Overhead", tag: "" },
     other_ground: { token: "--dim", text: "On ground elsewhere", tag: "" },
   };
   // shortfinal's EMPHASIS (its map page): how strongly each phase is drawn (the mark's size, the label's, the trail's)
@@ -175,6 +179,13 @@ window.AircraftLayer = (() => {
   function ageNow(d, a) {
     const since = d && d.fetched ? Math.max(0, Date.now() / 1000 - d.fetched) : 0;
     return (a.age || 0) + since;
+  }
+  // the aircraft by address: a drawn one, else an overhead one (its report has fewer facts; phase "overhead")
+  function findAc(d, hex) {
+    const a = ((d && d.aircraft) || []).find((x) => x.hex === hex);
+    if (a) return a;
+    const o = ((d && d.overhead) || []).find((x) => x.hex === hex);
+    return o ? Object.assign({ phase: "overhead" }, o) : null;
   }
   const staleS = (d) => (d && d.stale_s) || 15;
   // its distance from HPN (the hub's a.dist: from the airport reference point) where it is drawn now (glided), in nm
@@ -485,6 +496,14 @@ window.AircraftLayer = (() => {
                      paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 9, ["*", 9, ["get", "rr"]], 12, ["*", 13, ["get", "rr"]], 15, ["*", 18, ["get", "rr"]]],
                               "circle-color": "rgba(0,0,0,0)", "circle-stroke-color": ["get", "ringc"], "circle-stroke-width": 2.5,
                               "circle-stroke-opacity": ["get", "ringo"] } }, before);
+      // overhead (the hub's "overhead": the radius and local ceiling are Settings > System > Aircraft area): a small light
+      // grey mark under the rest, no label (its facts on hover), never ringed, followed or alerted
+      map.addSource(OVER_SRC, { type: "geojson", data: fc([]) });
+      map.addLayer({ id: "ac-over-mark", type: "symbol", source: OVER_SRC,
+                     layout: { ...vis, "icon-image": "ac-jet", "icon-rotate": ["get", "rot"], "icon-rotation-alignment": "map",
+                               "icon-allow-overlap": true, "icon-ignore-placement": true,
+                               "icon-size": ["interpolate", ["linear"], ["zoom"], 9, 0.32, 12, 0.45, 15, 0.62] },
+                     paint: { "icon-color": token("--text-2", "#B4BCC6"), "icon-opacity": 0.7 } }, before);
       map.addLayer({ id: "ac-mark", type: "symbol", source: SRC, filter: points,
                      layout: { ...vis, "icon-image": ["get", "icon"], "icon-rotate": ["get", "rot"], "icon-rotation-alignment": "map",
                                "icon-allow-overlap": true, "icon-ignore-placement": true, "symbol-sort-key": ["get", "rank"],
@@ -548,6 +567,11 @@ window.AircraftLayer = (() => {
                                 "icon-opacity": ["*", 0.9, ["get", "opacity"]] } }, before);
       }
       const canvas = map.getCanvas();
+      map.on("mousemove", "ac-over-mark", (e) => {
+        const t = (e.features && e.features[0] && e.features[0].properties.tip) || "";
+        if (canvas.title !== t) canvas.title = t;
+      });
+      map.on("mouseleave", "ac-over-mark", () => { canvas.title = ""; });
       for (const id of MARKS) {
         map.on("mouseenter", id, () => { canvas.style.cursor = "pointer"; });
         map.on("mousemove", id, (e) => {
@@ -571,6 +595,24 @@ window.AircraftLayer = (() => {
       for (const id of IDS) if (this.map.getLayer(id)) this.map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
       if (on && d) this.draw(true);
       this.panelChanged();
+    }
+    // the overhead marks: each where it is by now (its report's age and the time since: a straight run on its track), set
+    // when an answer came or every 2 s (they are slow on screen and drawn small: no need for every frame)
+    drawOverhead(d, now) {
+      const src = this.map.getSource(OVER_SRC);
+      if (!src || (this.overFor === d && now - this.overAt < 2000)) return;
+      this.overFor = d; this.overAt = now;
+      const rad = Math.PI / 180;
+      src.setData(fc((d.overhead || []).map((a) => {
+        // like the others, drawn on for at most HORIZON_S past its fix, then it stays where it was reported
+        const nmRun = (a.gs || 0) * Math.min(HORIZON_S, Math.max(0, ageNow(d, a))) / 3600;      // nautical miles flown since its fix
+        const lat = a.lat + (nmRun * Math.cos((a.trk || 0) * rad)) / 60;
+        const lon = a.lon + (nmRun * Math.sin((a.trk || 0) * rad)) / (60 * Math.cos(a.lat * rad));
+        return { type: "Feature", geometry: { type: "Point", coordinates: [lon, lat] },
+                 properties: { hex: a.hex, rot: a.trk || 0, tip: [a.cs, a.type, fmtAlt(a.alt), a.gs !== null && a.gs !== undefined ? `${a.gs} kt` : "",
+                                                      a.dist !== null && a.dist !== undefined ? `${a.dist.toFixed(1)} nm` : "", "overhead"]
+                   .filter(Boolean).join(" · ") } };
+      })));
     }
     // each mark where glide.js draws it now, and its trail from its reported fixes up to it, as a curve: every frame
     // while something moves, and on each answer
@@ -615,6 +657,7 @@ window.AircraftLayer = (() => {
                            properties: { hex, icon: `ac-${f.kind || "jet"}-old`, rot: f.rot || 0, scale: 1, color: token("--text-2", "#9AA3AD"),
                                          opacity: 0.55, cs: f.cs || callsign({ hex }), lscale: 1, detail: `last fix ${ago(now - f.at)}` } }, hex, true));
       }
+      this.drawOverhead(d, now);
       const src = this.map.getSource(SRC);
       if (src) src.setData(fc(trails.concat(marks)));
       const hs = this.map.getSource(HL_SRC);
@@ -671,7 +714,14 @@ window.AircraftLayer = (() => {
     clicked(e) {
       if (!this.isOn() || !this.added || !store.data || !this.map.getLayer("ac-mark")) return;
       const hits = this.map.queryRenderedFeatures(e.point, { layers: MARKS.filter((id) => this.map.getLayer(id)) });
-      if (!hits.length) return;
+      if (!hits.length) {                                   // an overhead mark: its box, nothing to follow
+        const over = this.map.getLayer("ac-over-mark") ? this.map.queryRenderedFeatures(e.point, { layers: ["ac-over-mark"] }) : [];
+        if (!over.length) return;
+        e.originalEvent && e.originalEvent.stopPropagation();
+        const oh = over[0].properties.hex;
+        setTimeout(() => this.show(oh), 0);
+        return;
+      }
       e.originalEvent && e.originalEvent.stopPropagation();
       const hex = hits[0].properties.hex;
       setTimeout(() => { this.follow(hex); this.show(hex); }, 0);
@@ -687,7 +737,7 @@ window.AircraftLayer = (() => {
     // position's distance and the fix's age
     show(hex) {
       const d = store.data;
-      const a = ((d && d.aircraft) || []).find((x) => x.hex === hex);
+      const a = findAc(d, hex);
       if (!a) { this.showLost(hex); return; }
       const old = this.live;
       this.live = null;
@@ -698,7 +748,7 @@ window.AircraftLayer = (() => {
     }
     view(hex) {
       const d = store.data;
-      const a = ((d && d.aircraft) || []).find((x) => x.hex === hex);
+      const a = findAc(d, hex);
       if (!a) return null;                                     // gone: the box keeps what it last said
       const age = ageNow(d, a), stale = age > staleS(d);
       const has = (v) => v !== null && v !== undefined;
