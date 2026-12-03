@@ -86,6 +86,18 @@ def test_a_refused_batch_says_its_byte_count_when_it_is_not_a_batch(hub, capsys)
     assert f"400 bad_batch ({len(body)} bytes)" in capsys.readouterr().out
 
 
+def _response(s) -> tuple[int, bytes]:
+    """One whole response off a kept-alive socket (its head and body can arrive in separate segments)."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        data += s.recv(65536)
+    head, _, rest = data.partition(b"\r\n\r\n")
+    n = int(next((l.split(b":")[1] for l in head.split(b"\r\n") if l.lower().startswith(b"content-length")), b"0"))
+    while len(rest) < n:
+        rest += s.recv(65536)
+    return int(head.split()[1]), rest
+
+
 def _conn(hub):
     host, port = hub.url.removeprefix("http://").split(":")
     return socket.create_connection((host, int(port)), timeout=10)
@@ -104,10 +116,10 @@ def test_a_steady_slow_upload_is_not_cut_by_the_idle_timeout(hub, monkeypatch, c
         for i in range(0, len(body), step):
             s.sendall(body[i:i + step])
             time.sleep(0.2)
-        data = s.recv(65536)
+        code, data = _response(s)
     finally:
         s.close()
-    assert data.split()[1] == b"200", data[:200]
+    assert code == 200, data[:200]
     assert "incomplete upload" not in capsys.readouterr().out
 
 
@@ -120,10 +132,10 @@ def test_the_socket_timeout_is_restored_after_a_body(hub, monkeypatch):
     try:
         s.sendall((f"POST /api/station/events HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n"
                    f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n").encode() + body)
-        assert s.recv(65536).split()[1] == b"200"
+        assert _response(s)[0] == 200
         time.sleep(2.0)
         s.sendall(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
-        assert s.recv(65536).split()[1] == b"200"
+        assert _response(s)[0] == 200
     finally:
         s.close()
 
