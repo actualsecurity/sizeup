@@ -177,6 +177,7 @@ def test_the_trail_is_back_filled_persisted_grows_live_and_freezes_when_it_lands
     code, d = get(CadApi(cad), "/api/cad/intel/aircraft-trail", VAL, f"id={ev.id}")
     assert code == 200 and d["state"] == "live" and d["hex"] == HX1 and d["live"]["hex"] == HX1
     assert d["fix"]["at"] == T0 and len(d["trails"][0]["pts"]) == 37 and d["trails"][0]["on"] is True
+    assert d["sos"] is False and d["trails"][0]["sos"] is False       # not a squawk: the plain trail, not #1081's red
     assert get(CadApi(cad), "/api/cad/intel/aircraft-trail", None, f"id={ev.id}")[0] == 403      # the sign-in gate
     # a restart: the live trail read back, and grown on from where it was
     again = AirTrails(cad.intel.events)
@@ -473,3 +474,41 @@ global.api = async (m, url, body) => {{ calls.push([m, url, body || null]); retu
     assert out["rows"][0].startswith("N123SB · C172 · departing 16 · 1 NM · 1,400 ft · match 50%")
     assert ["POST", "/api/cad/intel/5/aircraft", {"hex": HX1}] in out["calls"]
     assert out["after"] is False                                       # not an airport event: no section
+
+
+@needs_node
+def test_the_maps_draw_a_squawks_trail_red_and_any_other_airport_trail_plain():
+    script = f"""
+{(STATIC / "intel-map.js").read_text()}
+const layers = {{}}, data = {{}};
+const map = {{ hasImage: () => true, addImage() {{}}, addSource(id) {{ data[id] = null; }},
+  addLayer(l) {{ layers[l.id] = l; }}, getSource: (id) => ({{ setData: (d) => {{ data[id] = d; }} }}), on() {{}},
+  getCanvas: () => ({{ style: {{}} }}), setFilter() {{}}, setPaintProperty() {{}}, setLayoutProperty() {{}} }};
+const pins = IntelMap.attach(map, "t");
+const line = [[-73.71, 41.05], [-73.70, 41.06]];
+pins.trail([{{ hex: "{HX1}", pts: line, sos: false }}], {{ lat: 41.05, lon: -73.71 }}, false);
+const plain = data["t-trail"].features.map((f) => f.properties.sos);
+pins.trail([{{ hex: "{HX1}", pts: line, sos: true }}], {{ lat: 41.05, lon: -73.71 }}, true);
+const red = data["t-trail"].features.map((f) => f.properties.sos);
+const info = {json.dumps((STATIC / "prealert-info.js").read_text())};
+console.log(JSON.stringify({{ plain, red, color: layers["t-trail"].paint["line-color"], ring: layers["t-trail-fix"].paint["circle-stroke-color"],
+  TRAIL: IntelMap.TRAIL, PLAIN: IntelMap.TRAIL_PLAIN, info: info.includes("IntelMap.TRAIL_COLOR") && info.includes("sos: !!x.sos") }}));
+"""
+    out = run_node(script, {})
+    assert out["plain"] == [False, False] and out["red"] == [True, True]
+    assert out["color"] == ["case", ["to-boolean", ["get", "sos"]], out["TRAIL"], out["PLAIN"]] == out["ring"]
+    assert out["TRAIL"] == "#EE6475" and out["PLAIN"] != out["TRAIL"] and out["info"]     # More info: the same rule
+
+
+def test_a_confirmed_squawks_trail_is_red_on_the_events_maps(tmp_path):
+    from tests.test_intel_squawk import Rig
+    from tests.test_roles import people
+    r = Rig(tmp_path, "intel")
+    people(r.cad)
+    r.cad.aircraft_layer = r.ly
+    r.cad.intel.airport = air.AirportContext(layer=lambda: r.ly)          # (the app's: the layer's history)
+    for i in range(4):
+        r.msg(adsb_plane(i), dt=5.0)
+    [e] = r.events()
+    code, d = get(CadApi(r.cad), "/api/cad/intel/aircraft-trail", VAL, f"id={e['id']}")
+    assert code == 200 and d["sos"] is True and d["trails"][0]["sos"] is True and len(d["trails"][0]["pts"]) == 4

@@ -451,6 +451,12 @@ window.PrealertInfo = (() => {
   // read again every POLL_MS until it lands, leaves or the event ends (then the trail is the history one)
   const POLL_MS = 2000;
   const LIVE_PAD = { top: 70, bottom: 30, left: 30, right: 110 };   // (room for the live aircraft's label)
+  // the live aircraft is in view with room for its label (LIVE_PAD in from each edge)
+  function inView(map, a) {
+    const p = map.project([a.lon, a.lat]), c = map.getCanvas();
+    const w = c.clientWidth || c.width, h = c.clientHeight || c.height;
+    return p.x >= LIVE_PAD.left && p.x <= w - LIVE_PAD.right && p.y >= LIVE_PAD.top && p.y <= h - LIVE_PAD.bottom;
+  }
   function stopPoll() { if (st.poll) { clearTimeout(st.poll); st.poll = 0; } }
   function trailRead(d) {
     const a = d.aircraft;
@@ -492,7 +498,9 @@ window.PrealertInfo = (() => {
         st.map.addSource("pi", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
         st.map.addSource("pi-trail", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
         st.map.addLayer({ id: "pi-trail", type: "line", source: "pi-trail", layout: { "line-cap": "round", "line-join": "round" },
-                          paint: { "line-color": (window.IntelMap && IntelMap.TRAIL) || "#EE6475", "line-width": 2.5, "line-opacity": 0.9 } });
+                          // red for a confirmed squawk (#1081), else the plain trail (intel-map.js TRAIL_COLOR)
+                          paint: { "line-color": (window.IntelMap && IntelMap.TRAIL_COLOR) || ["case", ["to-boolean", ["get", "sos"]], "#EE6475", "#6AA6E8"],
+                                   "line-width": 2.5, "line-opacity": ["case", ["to-boolean", ["get", "sos"]], 0.9, 0.75] } });
         st.map.addLayer({ id: "pi-area", type: "fill", source: "pi", filter: ["==", ["get", "k"], "area"],
                           paint: { "fill-color": "#F2B33D", "fill-opacity": 0.15, "fill-outline-color": "#F2B33D" } });
         st.map.addLayer({ id: "pi-pts", type: "circle", source: "pi", filter: ["!=", ["get", "k"], "area"], paint: {
@@ -513,13 +521,13 @@ window.PrealertInfo = (() => {
     st.map.resize();
     st.map.getSource("pi").setData({ type: "FeatureCollection", features: f });
     st.map.getSource("pi-trail").setData({ type: "FeatureCollection", features: (st.trails || []).map((x) => ({
-      type: "Feature", properties: { hex: x.hex }, geometry: { type: "LineString", coordinates: x.pts } })) });
+      type: "Feature", properties: { hex: x.hex, sos: !!x.sos }, geometry: { type: "LineString", coordinates: x.pts } })) });
     const liveAc = st.air && st.air.state === "live" ? st.air.live : null;
     if (st.spot) {
       st.spot.then(air && air.fix, { cat: liveAc && liveAc.cat, kind: liveAc && liveAc.kind });
       st.spot.set(liveAc);
     }
-    if (liveAc && st.framed === st.key && !st.map.getBounds().contains([liveAc.lon, liveAc.lat])) {
+    if (liveAc && st.framed === st.key && !inView(st.map, liveAc)) {
       const b = new maplibregl.LngLatBounds([liveAc.lon, liveAc.lat], [liveAc.lon, liveAc.lat]);   // tracked: kept in view
       for (const x of (st.trails || [])) for (const c of x.pts) b.extend(c);                       // with its whole path
       if (air && air.fix) b.extend([air.fix.lon, air.fix.lat]);

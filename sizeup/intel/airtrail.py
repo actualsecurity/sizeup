@@ -50,7 +50,7 @@ def bound(pts: list, cap: int = TRAIL_POINTS) -> list:
 def grow(pts: list, hist: list) -> bool:
     """The history's points newer than the trail's last, added (in place); True when any was."""
     last = pts[-1][0] if pts else float("-inf")
-    new = [point(p) for p in hist if float(p[0]) > last + 1e-6]
+    new = [point(p) for p in hist if round(float(p[0]), 1) > last]     # (as stored: never its last point again)
     pts.extend(new)
     return bool(new)
 
@@ -186,8 +186,9 @@ def _now(layer, hex_: str) -> dict | None:
         return None
 
 
-def shown(t: dict | None, cs: str = "", live: bool = False) -> list[dict]:
-    """A trail as the maps draw it (intel-map.js trail, prealert-info.js): [{hex, cs, on, pts: [[lon, lat]]}]."""
+def shown(t: dict | None, cs: str = "", live: bool = False, sos: bool = False) -> list[dict]:
+    """A trail as the maps draw it (intel-map.js trail, prealert-info.js): [{hex, cs, on, sos, pts: [[lon, lat]]}];
+    sos: a confirmed emergency squawk's (#1081's red), else the plain one."""
     if not t or not t.get("pts"):
         return []
-    return [{"hex": t["hex"], "cs": cs or t["hex"], "on": live, "pts": [[p[1], p[2]] for p in t["pts"]]}]
+    return [{"hex": t["hex"], "cs": cs or t["hex"], "on": live, "sos": sos, "pts": [[p[1], p[2]] for p in t["pts"]]}]

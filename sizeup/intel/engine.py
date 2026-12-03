@@ -2928,9 +2928,9 @@ class IntelEngine:
             airtrail.grow(t["pts"], airtrail._history(layer, hx))
         now_ac = airtrail._now(layer, hx) if live else None
         cs = str(ac.get("callsign") or hx)
-        return {**out, "hex": hx, "state": t["state"], "trails": airtrail.shown(t, cs, live),
-                "live": now_ac if now_ac and now_ac.get("lat") is not None else None,
-                "sos": bool(now_ac and now_ac.get("sos")) or ev.category == "squawk"}
+        sos = bool(now_ac and now_ac.get("sos")) or ev.category == "squawk"     # (a confirmed squawk: red; else plain)
+        return {**out, "hex": hx, "state": t["state"], "trails": airtrail.shown(t, cs, live, sos),
+                "live": now_ac if now_ac and now_ac.get("lat") is not None else None, "sos": sos}
 
     def pick_aircraft(self, eid: int, hex_: str, operator: str = "") -> dict:
         """A person picks an airport event's aircraft from its candidates (More info; anyone who may write a note): it

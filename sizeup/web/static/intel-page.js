@@ -568,7 +568,7 @@ window.IntelPage = (() => {
     try {
       const t = await api("GET", `/api/cad/intel/aircraft-trail?id=${id}`);
       if (seq !== mp.tseq || !mp.pins) return;
-      mp.pins.trail(t.trails || [], t.fix);
+      mp.pins.trail(t.trails || [], t.fix, t.sos);
       if (t.state === "live") mp.tpoll = setTimeout(() => { if (seq === mp.tseq && st.sel === id) trailRead(id); }, 5000);
     } catch (_) { if (seq === mp.tseq && mp.pins) mp.pins.trail([]); }       // (no trail: the pin alone)
   }
