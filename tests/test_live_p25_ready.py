@@ -506,3 +506,46 @@ def test_the_contracts_talkgroup_is_taken_and_passed_through_to_the_push():
     assert got["took"] == 1, got
     row = next(x for x in r.state()["streams"] if x["sid"] == "c101-t0")
     assert row["talkgroup"] == 101 and row["system"] == "westchester"
+
+
+@pytest.mark.parametrize("how", ["freed", "trimmed"])
+def test_a_closed_stream_whose_ring_went_answers_lost_not_closed(how, monkeypatch):
+    """#1056 review: closed, then its ring went (nobody wanted the channel past the grace: the sweep ended it lost and
+    freed it; or the total cap trimmed it) before a GET from seq 4 (a paused player resuming): its audio is not all
+    there, so the answer is the lost end (a gap: its clip from where live stopped), never "closed"."""
+    clock = Clock()
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:307"], True)
+    closed(r, "c307-t0", 307, clock.t, n=8)
+    if how == "freed":
+        r.want.heartbeat("tab-a", "who:a@x", [], True)            # the only listener paused
+        clock.t += liveaudio.WANT_GRACE_S + 1
+        r.sweep()
+        assert not r.streams["c307-t0"].chunks
+    else:
+        monkeypatch.setattr(liveaudio, "TOTAL_BYTES", 0)
+        with r.cond:
+            r._trim_total()
+        assert not r.streams["c307-t0"].chunks
+        r.ingest({"v": 1, "station": "", "streams": [{"sid": "c307-t0", "kind": "p25", "key": "p25:westchester:307",
+                  "talkgroup": 307, "start": clock.t, "chunks": [], "end": {"outcome": "lost", "clips": []}}]})
+    assert r.streams["c307-t0"].end == {"outcome": "lost", "clips": []}
+    msgs = [json.loads(x) for x in b"".join(r.listen("c307-t0", 4, wait=True, max_s=2)).splitlines() if x.strip()]
+    assert msgs[-1] == {"end": {"outcome": "lost", "clips": []}} and {"closed": True} not in msgs, msgs
+
+
+def test_a_closed_then_lost_stream_trimmed_only_before_the_gets_seq_is_still_whole(monkeypatch):
+    """Its front trimmed (seq 0-3 gone), a GET from seq 4 still gets all it asked for: closed."""
+    clock = Clock()
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:307"], True)
+    closed(r, "c307-t0", 307, clock.t, n=8)
+    with r.cond:
+        for _ in range(4):
+            r._pop(r.streams["c307-t0"])
+    r.ingest({"v": 1, "station": "", "streams": [{"sid": "c307-t0", "kind": "p25", "key": "p25:westchester:307",
+              "talkgroup": 307, "start": clock.t, "chunks": [], "end": {"outcome": "lost", "clips": []}}]})
+    msgs = [json.loads(x) for x in b"".join(r.listen("c307-t0", 4, wait=True, max_s=2)).splitlines() if x.strip()]
+    assert [m["seq"] for m in msgs if "seq" in m] == [4, 5, 6, 7] and msgs[-1] == {"closed": True}
+    msgs = [json.loads(x) for x in b"".join(r.listen("c307-t0", 0, wait=True, max_s=2)).splitlines() if x.strip()]
+    assert msgs[-1] == {"end": {"outcome": "lost", "clips": []}}       # from 0: its front is gone, a gap

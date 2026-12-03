@@ -1011,19 +1011,22 @@ class Relay:
                     self.cond.wait(KEEPALIVE_S)
                     st = self.streams.get(sid)
                 if st is None:
-                    lines, end, closed = [], {"outcome": "lost", "clips": []}, False
+                    lines, end, closed, whole = [], {"outcome": "lost", "clips": []}, False, False
                 else:
+                    # every chunk from here to the last one taken still in the ring (none freed or trimmed away)
+                    whole = [seq for seq, _, _, _ in st.chunks if seq >= nxt] == list(range(nxt, st.next_seq))
                     lines = [ln for seq, ln, _, _ in st.chunks if seq >= nxt]
                     if lines:
                         nxt = st.chunks[-1][0] + 1
                     end, closed = st.end, st.closed
             if lines:
                 yield b"".join(lines)
-            if closed and not said_closed and (end is None or end.get("outcome") == "lost"):
+            if closed and not said_closed and (end is None or (end.get("outcome") == "lost" and whole)):
                 # every chunk went above: the audio is complete. The answer ends here (its listener slot is let go at
                 # once, not after up to CLOSED_HOLD_S); the player learns the end from the push. Closed, then lost (its
                 # end never came: the hold ran out, a lost uplink): still complete, never a gap for a GET that starts
-                # after the end (a queued player: it would replay the clip's last 0.5 s)
+                # after the end (a queued player: it would replay the clip's last 0.5 s). Only while the ring still
+                # holds all of it from this GET's seq on: freed (nobody wanted it) or trimmed, the lost end (a gap)
                 yield b'{"closed":true}\n'
                 return
             if end is not None:             # (no chunk is taken after the end: all of them went above)
