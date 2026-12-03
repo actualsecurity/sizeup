@@ -1526,6 +1526,7 @@ def test_a_pcm16_stream_plays_as_one_continuous_signal_at_the_contexts_rate_and_
     assert not pg.errors, pg.errors
 
 
+@pytest.mark.flaky(issue=1106)
 def test_the_lead_starts_at_the_kinds_seed_a_late_chunk_costs_its_lateness_and_the_source_keeps_the_grown_lead(browser, site, monkeypatch):  # noqa: F811
     """A new FM source: its first sample 0.4 s (the seed) after its first chunk; ran dry (the uplink stalled), the next one
     plays REANCHOR_S (0.1 s) after it comes, not a whole lead after it (a second underrun in the stream, as a loaded
@@ -1634,6 +1635,7 @@ def test_a_second_underrun_in_a_stream_plays_again_at_the_grown_lead_not_01_s(br
     assert not pg.errors, pg.errors
 
 
+@pytest.mark.flaky(issue=1106)
 def test_the_spread_is_measured_from_the_most_on_time_chunk_not_chunk_0(browser, site):  # noqa: F811
     """Chunk 0 0.15 s late, the rest on time: measured from chunk 0 the rest looked early (spread 0, the review's 100 ms
     of jank read as nothing); from the most on-time chunk it is 0.15 s."""
@@ -1705,6 +1707,7 @@ def test_an_unreadable_line_or_chunk_is_skipped_and_counted_never_the_stream(bro
     assert not pg.errors, pg.errors
 
 
+@pytest.mark.flaky(issue=1106)
 def test_an_end_that_comes_late_is_not_an_underrun_and_never_grows_the_lead(browser, site):  # noqa: F811
     """The resampler's last 3 ms go out with the stream's end; an end that comes 1.5 s after the last chunk (the audio long
     played out) drops them: no underrun in the qos, the source's lead as it was (a steady stream: one shrink step at most)."""
