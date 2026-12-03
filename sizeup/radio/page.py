@@ -444,6 +444,8 @@ class PageHold:
                           and piece.end - prev.start <= MAX_PAGE_S)
                 if joined:
                     page = join(prev, piece)
+                    # (its lone tones aren't kept in tone_seq: the clip's whine notch must still spare them)
+                    page.heard_hz = list(getattr(page, "heard_hz", [])) + [float(r["hz"]) for r in pc.seq if r.get("hz")]  # type: ignore[attr-defined]
                 elif prev is not None:
                     done.append(prev)
                 if piece.hold_until > 0:
