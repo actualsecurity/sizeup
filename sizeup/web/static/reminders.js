@@ -213,7 +213,10 @@ window.Reminders = (() => {
     clearTimeout(st.idleT);
     st.idleT = setTimeout(() => {
       const c = st.audio;
-      if (c && c.state === "running" && c.suspend) c.suspend().catch(() => {});
+      if (!c || c.state !== "running" || !c.suspend || st.waking) return;
+      st.suspending = true;
+      const done = () => { st.suspending = false; };
+      c.suspend().then(done, done);
     }, IDLE_MS);
   }
   function unlock() {
@@ -232,15 +235,23 @@ window.Reminders = (() => {
       const C = window.AudioContext || window.webkitAudioContext;
       if (!C) return;
       const ctx = st.audio || (st.audio = new C());
-      // resumed first, then played (its notes timed from a running clock); a resume refused: played as before (it
-      // sounds once the context runs)
-      if (ctx.state === "suspended") ctx.resume().then(() => notes(ctx), () => notes(ctx));
-      else notes(ctx);
+      // always asked to resume first (a no-op when it runs; it undoes a suspend still in flight: WebKit says "running"
+      // until its suspend() settles), then played on a running clock; a resume refused: played as before (it sounds
+      // once the context runs). One chime waits for a resume at a time
+      let p = null;
+      try { p = ctx.resume(); } catch (_) { p = null; }
+      if (ctx.state === "running" && !st.suspending) { if (p && p.catch) p.catch(() => {}); notes(ctx); return; }
+      if (st.waking) return;
+      st.waking = true;
+      const go = () => { st.waking = false; notes(ctx); };
+      if (p && p.then) p.then(go, go); else go();
     } catch (_) { /* no sound here */ }
   }
   function notes(ctx) {
     try {
+      if (st.notesEnd && ctx.currentTime < st.notesEnd) return;      // (one still ahead on a frozen clock: never a pile)
       const t0 = ctx.currentTime + 0.02;
+      st.notesEnd = t0 + 0.22 + 0.22;
       [[660, 0], [880, 0.22]].forEach(([hz, at]) => {
         const o = ctx.createOscillator(), g = ctx.createGain();
         o.type = "sine";

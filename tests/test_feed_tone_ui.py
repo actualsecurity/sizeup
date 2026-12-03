@@ -11,7 +11,8 @@ from tests.test_prealert_action_row import browser, site  # noqa: F401  (fixture
 STUBS = """
 window.__osc = 0; window.__said = []; window.__ducks = 0;
 class FakeCtx {
-  constructor() { this.state = 'running'; this.currentTime = 0; this.destination = {}; }
+  constructor() { this.state = 'running'; this.destination = {}; this._t0 = performance.now(); }
+  get currentTime() { return (performance.now() - this._t0) / 1000; }
   resume() { return Promise.resolve(); }
   createGain() { return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect(x) { return x; } }; }
   createOscillator() { window.__osc++; return { frequency: {}, connect(x) { return x; }, start() {}, stop() {} }; }
@@ -153,15 +154,32 @@ def test_a_suspended_audio_context_queues_no_late_tone(site, browser):
 # -- an idle console never keeps the audio engine running (the admin's Mac, 2026-12-03: coreaudiod at ~216 % CPU) --------
 # a context with the browser's states: suspended until a gesture resumes it (window.__resumeMs later), suspend() at once
 SM_CTX = """
-window.__ctxs = []; window.__oscStates = []; window.__resumeMs = 10;
+window.__ctxs = []; window.__oscStates = []; window.__resumeMs = 10; window.__reject = false;
+window.__suspendMs = 0; window.__suspends = 0; window.__states = [];
 window.AudioContext = class {
-  constructor() { this.state = 'suspended'; this.currentTime = 0; this.destination = {};
-                  if (String(new Error().stack).includes('radio.js')) window.__ctxs.push(this); }   // (the tone's own)
-  resume() { const ms = window.__resumeMs; return new Promise((ok) => setTimeout(() => { this.state = 'running'; ok(); }, ms)); }
-  suspend() { this.state = 'suspended'; return Promise.resolve(); }
+  constructor() { this.state = 'suspended'; this._t = 0; this._at = performance.now(); this.destination = {};
+                  this.tone = String(new Error().stack).includes('radio.js');
+                  if (this.tone) window.__ctxs.push(this); }   // (the tone's own)
+  get currentTime() { if (this.state === 'running') this._t += (performance.now() - this._at) / 1000; this._at = performance.now(); return this._t; }
+  _set(s) { this.currentTime; this.state = s; if (this.tone) window.__states.push([s, performance.now()]); }
+  resume() {
+    if (window.__reject && this.tone) return Promise.reject(new Error('not allowed'));
+    if (this._pend) { clearTimeout(this._pend); this._pend = 0; const ok = this._pendOk; this._pendOk = null; ok(); return Promise.resolve(); }
+    if (this.state === 'running') return Promise.resolve();
+    const ms = window.__resumeMs;
+    return new Promise((ok) => setTimeout(() => { this._set('running'); ok(); }, ms));
+  }
+  // WebKit: the state stays "running" until suspend() settles (window.__suspendMs); a resume meanwhile undoes it
+  suspend() {
+    if (this.tone) window.__suspends++;
+    const ms = this.tone ? window.__suspendMs : 0;
+    if (!ms) { this._set('suspended'); return Promise.resolve(); }
+    return new Promise((ok) => { this._pendOk = ok; this._pend = setTimeout(() => { this._pend = 0; this._pendOk = null; this._set('suspended'); ok(); }, ms); });
+  }
   createGain() { return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect(x) { return x; } }; }
   createOscillator() { if (!window.__ctxs.includes(this)) return { frequency: {}, connect(x) { return x; }, start() {}, stop() {} };
-                       window.__osc++; window.__oscStates.push(this.state); return { frequency: {}, connect(x) { return x; }, start() {}, stop() {} }; }
+                       window.__osc++; window.__oscStates.push(this.state); window.__oscAt = performance.now();
+                       return { frequency: {}, connect(x) { return x; }, start() {}, stop() {} }; }
 };
 """
 
@@ -214,4 +232,53 @@ def test_a_tone_whose_resume_is_refused_is_scheduled_as_before(site, browser):
     assert pg.evaluate("window.__oscStates") == ["suspended"] * NOTES
     pg.wait_for_function("window.__said.length > 0", timeout=5000)
     assert tones(pg) == 1
+    assert pg.errors == []
+
+
+def test_a_tone_while_a_suspend_is_still_in_flight_plays_at_once_never_frozen(site, browser):
+    """WebKit says "running" until suspend() settles: a tone in that window still asks for a resume (which undoes the
+    suspend), so it plays at once on a running clock and the context is never suspended under it."""
+    pg = idle_console(browser, site)
+    pg.evaluate("() => { window.__suspendMs = 6000; }")
+    pg.mouse.click(5, 5)                                       # a gesture wakes it; idle 1.5 s on: a suspend asked
+    pg.wait_for_function("window.__ctxs[0].state === 'running'")
+    pg.wait_for_function("window.__suspends >= 2", timeout=8000)                  # idle again: a suspend in flight
+    assert pg.evaluate("window.__ctxs[0].state") == "running"
+    feed(site, "6 In Flight Rd")
+    pg.wait_for_function(f"window.__osc >= {NOTES}", timeout=15000)
+    assert pg.evaluate("window.__oscStates") == ["running"] * NOTES
+    at = pg.evaluate("window.__oscAt")
+    pg.wait_for_timeout(6500)               # the suspend in flight never lands (undone); the tone's own idle one is 7.5 s on
+    assert not [s for s, t in pg.evaluate("window.__states") if s == "suspended" and t > at], pg.evaluate("window.__states")
+    assert pg.errors == []
+
+
+def test_two_incidents_during_one_resume_are_both_announced(site, browser):
+    """Two new incidents in two state pushes while the context takes 4 s to resume: one tone (never two waiting), and
+    each batch's speech once it sounds."""
+    pg = idle_console(browser, site, speak=True)
+    pg.evaluate("() => { window.__resumeMs = 4000; }")
+    feed(site, "7 First Batch Rd")
+    pg.wait_for_function("cad.state.incidents.some((i) => i.address === '7 First Batch Rd')", timeout=10000)
+    feed(site, "8 Second Batch Rd")
+    pg.wait_for_function("cad.state.incidents.some((i) => i.address === '8 Second Batch Rd')", timeout=10000)
+    assert pg.evaluate("window.__osc") == 0                    # still resuming
+    pg.wait_for_function("window.__said.length >= 2", timeout=10000)
+    said = pg.evaluate("window.__said")
+    assert any("7 First Batch Rd" in x for x in said) and any("8 Second Batch Rd" in x for x in said), said
+    assert tones(pg) == 1
+    assert pg.errors == []
+
+
+def test_a_refused_resume_never_stacks_tones(site, browser):
+    """Refused resumes: the first tone waits on the frozen clock; the next incidents add no warble to it (they would
+    all play together later), and their speech still follows."""
+    pg = idle_console(browser, site, speak=True)
+    pg.evaluate("() => { window.__reject = true; }")
+    feed(site, "9 Refused One Rd")
+    pg.wait_for_function(f"window.__osc >= {NOTES}", timeout=15000)
+    feed(site, "10 Refused Two Rd")
+    pg.wait_for_function("window.__said.length >= 2", timeout=15000)
+    pg.wait_for_timeout(500)
+    assert pg.evaluate("window.__osc") == NOTES
     assert pg.errors == []

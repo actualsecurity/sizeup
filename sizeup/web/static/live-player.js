@@ -499,10 +499,19 @@ window.LivePlayer = (() => {
     return actx;
   }
   // (each beat) nothing live here: the context suspended once idle CTX_IDLE_MS
+  // (a stream attached to a context that got suspended under it, a suspend in flight when it came: running again)
   function ctxIdle() {
-    if (!actx || actx.state !== "running" || a.sink || b.sink) { st.ctxIdleAt = 0; return; }
+    if (actx && (a.sink || b.sink) && actx.state === "suspended" && st.ctxOk && !st.ctxSuspending) {
+      actx.resume().catch(() => null);
+    }
+    if (!actx || actx.state !== "running" || a.sink || b.sink || st.ctxSuspending) { st.ctxIdleAt = 0; return; }
     if (!st.ctxIdleAt) { st.ctxIdleAt = Date.now(); return; }
-    if (Date.now() - st.ctxIdleAt >= CTX_IDLE_MS) { st.ctxIdleAt = 0; actx.suspend().catch(() => null); }
+    if (Date.now() - st.ctxIdleAt >= CTX_IDLE_MS) {
+      st.ctxIdleAt = 0;
+      st.ctxSuspending = true;
+      const done = () => { st.ctxSuspending = false; };
+      actx.suspend().then(done, done);
+    }
   }
   // One stream's playback. cb: {notify(ev), ended(info), first(atMs)}; at: s of air into the stream to start from;
   // kind, source: the stream's (its lead: ListenCore.leadStart, learned per source)
@@ -769,8 +778,12 @@ window.LivePlayer = (() => {
       resume() {
         if (S.stopped) return Promise.resolve();
         const go = () => { S.paused = false; S.fresh = true; schedule(); };
-        if (x.state === "running") { go(); return Promise.resolve(); }
-        return x.resume().then(() => {
+        // always asked to resume: a no-op when it runs, and it undoes a suspend still in flight (WebKit says
+        // "running" until its suspend() settles: a stream scheduled then would be frozen under it)
+        let p = null;
+        try { p = x.resume(); } catch (_) { p = null; }
+        if (x.state === "running" && !st.ctxSuspending) { if (p && p.catch) p.catch(() => null); go(); return Promise.resolve(); }
+        return (p || Promise.reject(Object.assign(new Error("not allowed"), { name: "NotAllowedError" }))).then(() => {
           if (x.state !== "running") throw Object.assign(new Error("not allowed"), { name: "NotAllowedError" });
           go();
         });

@@ -228,14 +228,28 @@ def test_keyboard_ok_keeps_the_focus_and_a_closed_call_stops_flashing(site, brow
 # -- an idle console never keeps the audio engine running (the admin's Mac, 2026-12-03: coreaudiod at ~216 % CPU) --------
 CHIME_CTX = """
 try { localStorage.setItem('sizeup.reminders', JSON.stringify({ sound: true })); } catch (e) {}
-window.__ctxs = []; window.__osc = []; window.__resumeMs = 10;
+window.__ctxs = []; window.__osc = []; window.__resumeMs = 10; window.__suspendMs = 0; window.__suspends = 0;
+window.__states = [];
 window.AudioContext = class {
-  constructor() { this.state = 'suspended'; this.currentTime = 0; this.destination = {};
-                  if (String(new Error().stack).includes('reminders.js')) window.__ctxs.push(this); }   // (the chime's own)
-  resume() { const ms = window.__resumeMs; return new Promise((ok) => setTimeout(() => { this.state = 'running'; ok(); }, ms)); }
-  suspend() { this.state = 'suspended'; return Promise.resolve(); }
+  constructor() { this.state = 'suspended'; this._t = 0; this._at = performance.now(); this.destination = {};
+                  this.chime = String(new Error().stack).includes('reminders.js');
+                  if (this.chime) window.__ctxs.push(this); }   // (the chime's own)
+  get currentTime() { if (this.state === 'running') this._t += (performance.now() - this._at) / 1000; this._at = performance.now(); return this._t; }
+  _set(s) { this.currentTime; this.state = s; if (this.chime) window.__states.push([s, performance.now()]); }
+  resume() {
+    if (this._pend) { clearTimeout(this._pend); this._pend = 0; const ok = this._pendOk; this._pendOk = null; ok(); return Promise.resolve(); }
+    if (this.state === 'running') return Promise.resolve();
+    const ms = window.__resumeMs; return new Promise((ok) => setTimeout(() => { this._set('running'); ok(); }, ms));
+  }
+  // WebKit: the state stays "running" until suspend() settles (window.__suspendMs); a resume meanwhile undoes it
+  suspend() {
+    if (this.chime) window.__suspends++;
+    const ms = this.chime ? window.__suspendMs : 0;
+    if (!ms) { this._set('suspended'); return Promise.resolve(); }
+    return new Promise((ok) => { this._pendOk = ok; this._pend = setTimeout(() => { this._pend = 0; this._pendOk = null; this._set('suspended'); ok(); }, ms); });
+  }
   createGain() { return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect(x) { return x; } }; }
-  createOscillator() { if (window.__ctxs.includes(this)) window.__osc.push(this.state);
+  createOscillator() { if (window.__ctxs.includes(this)) { window.__osc.push(this.state); window.__oscAt = performance.now(); }
                        return { frequency: {}, connect(x) { return x; }, start() {}, stop() {} }; }
 };
 """
@@ -260,4 +274,28 @@ def test_the_chime_context_is_suspended_when_idle_and_a_new_reminder_resumes_it_
     pg.wait_for_function("window.__osc.length >= 2", timeout=15000)
     assert pg.evaluate("window.__osc") == ["running", "running"]
     pg.wait_for_function("window.__ctxs[0].state === 'suspended'", timeout=5000)
+    assert pg.errors == []
+
+
+
+def test_a_chime_while_a_suspend_is_still_in_flight_plays_at_once_never_frozen(site, browser):
+    """WebKit says "running" until suspend() settles: a chime in that window still asks for a resume (which undoes the
+    suspend), so it plays on a running clock and the context is never suspended under it."""
+    ctx = browser.new_context(viewport={"width": 1600, "height": 1000})
+    ctx.add_init_script(CHIME_CTX + "window.__suspendMs = 8000;")
+    orig = browser.new_context
+    browser.new_context = lambda **kw: ctx
+    try:
+        pg = page(browser, site)
+    finally:
+        browser.new_context = orig
+    pg.mouse.click(5, 5)                                       # unlocked; idle 1.5 s on: a suspend asked, in flight
+    pg.wait_for_function("window.__suspends >= 1", timeout=8000)
+    assert pg.evaluate("window.__ctxs[0].state") == "running"
+    calls(site)
+    pg.wait_for_function("window.__osc.length >= 2", timeout=15000)
+    assert pg.evaluate("window.__osc") == ["running", "running"]
+    at = pg.evaluate("window.__oscAt")
+    pg.wait_for_timeout(8500)               # the suspend in flight never lands (undone); the chime's own idle one is 9.5 s on
+    assert not [x for x, t in pg.evaluate("window.__states") if x == "suspended" and t > at], pg.evaluate("window.__states")
     assert pg.errors == []

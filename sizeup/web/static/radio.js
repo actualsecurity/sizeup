@@ -228,6 +228,7 @@ window.Radio = (() => {
   st.feedSeen = null;
   st.feedCtx = null;
   st.feedOk = false;
+  st.feedAfter = [];
   function feedCtx() {
     try {
       const C = window.AudioContext || window.webkitAudioContext;
@@ -241,7 +242,10 @@ window.Radio = (() => {
     clearTimeout(st.feedIdleT);
     st.feedIdleT = setTimeout(() => {
       const c = st.feedCtx;
-      if (c && c.state === "running" && c.suspend) c.suspend().catch(() => {});
+      if (!c || c.state !== "running" || !c.suspend || st.feedWaking) return;
+      st.feedSuspending = true;
+      const done = () => { st.feedSuspending = false; };
+      c.suspend().then(done, done);
     }, FEED_IDLE_MS);
   }
   function feedWake() {                                // a gesture: the browser lets it run (unlocked), then it idles
@@ -253,21 +257,34 @@ window.Radio = (() => {
   for (const ev of ["pointerdown", "keydown"]) {         // sound needs a gesture first: the context is woken by the first
     if (typeof document.addEventListener === "function") document.addEventListener(ev, () => { if (st.alerts.feedTone) feedWake(); }, { capture: true, passive: true });
   }
-  // after(): once it sounds (the speech follows the tone). Returns true when it sounds or will (its context resuming)
+  // after(): once it sounds (the speech follows the tone). Returns true when it sounds or will (its context resuming).
+  // Always asked to resume first (a no-op when it runs; it undoes a suspend still in flight: WebKit says "running"
+  // until its suspend() settles); one tone waits for a resume at a time, and every caller's after() runs with it
   function feedTone(after) {
     const ctx = feedCtx();
     if (!ctx) return false;
-    if (ctx.state === "running") { feedWarble(ctx); if (after) after(); return true; }
-    if (!st.feedOk || ctx.state !== "suspended") return false;   // no gesture yet: never queue a tone to play late
-    if (st.feedWaking) return true;                    // (a tone already waits for this resume: once)
+    if (ctx.state !== "running" && !(st.feedOk && ctx.state === "suspended")) return false;   // no gesture yet: never queue a tone
+    if (after) st.feedAfter.push(after);
+    if (st.feedWaking) return true;
     st.feedWaking = true;
-    const play = () => { st.feedWaking = false; feedWarble(ctx); if (after) after(); };
-    try { ctx.resume().then(play, play); } catch (_) { play(); }
+    const play = () => {
+      st.feedWaking = false;
+      feedWarble(ctx);
+      for (const f of st.feedAfter.splice(0)) { try { f(); } catch (_) { /* the next */ } }
+    };
+    let p = null;
+    try { p = ctx.resume(); } catch (_) { p = null; }
+    if (ctx.state === "running" && !st.feedSuspending) { if (p && p.catch) p.catch(() => {}); play(); return true; }
+    if (p && p.then) p.then(play, play); else play();
     return true;
   }
+  // (never a second warble while one is still ahead on its clock: a refused resume freezes it, and they would all
+  // play together later)
   function feedWarble(ctx) {
+    if (st.feedNotesEnd && ctx.currentTime < st.feedNotesEnd) return;
     if (window.LivePlayer && LivePlayer.duck) LivePlayer.duck(FEED_DUCK_MS);
     const t0 = ctx.currentTime + 0.02;
+    st.feedNotesEnd = t0 + 0.48 + 0.15;
     [[784, 0], [523, 0.16], [784, 0.32], [523, 0.48]].forEach(([hz, at]) => {        // a warble: unlike the chimes
       const o = ctx.createOscillator(), g = ctx.createGain();
       o.type = "square";

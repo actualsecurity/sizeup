@@ -1076,6 +1076,10 @@ def test_a_normal_stream_behind_a_normal_backlog_plays_its_clip_in_order(browser
     air.heard(sid, "air:HPN Tower", "air", False, 7, "HPN Tower", system="airband", mhz=118.575, start=t)
     push(pg)
     wait(pg, f"() => LivePlayer.debug.playing === '{sid}'", timeout=15000)
+    for _ in range(30):                      # (its request event may come just after the player took the clip)
+        if len(order) >= 4:
+            break
+        pg.wait_for_timeout(100)
     assert order == ["PD-a.wav", "PD-b.wav", "PD-c.wav", f"{sid}.wav"], order
     assert not pg.errors, pg.errors
 
@@ -1467,7 +1471,7 @@ SPY = """() => {
   const st = AudioBufferSourceNode.prototype.start;
   AudioBufferSourceNode.prototype.start = function (when, off) {
     window.__ctx = this.context;
-    window.__sched.push({ when: when || 0, off: off || 0, now: this.context.currentTime, n: this.buffer.length, rate: this.buffer.sampleRate,
+    window.__sched.push({ when: when || 0, off: off || 0, now: this.context.currentTime, state: this.context.state, n: this.buffer.length, rate: this.buffer.sampleRate,
                           ctx: this.context.sampleRate, peak: Math.max(...this.buffer.getChannelData(0).map(Math.abs)),
                           data: window.__keep ? btoa(String.fromCharCode(...new Uint8Array(this.buffer.getChannelData(0).slice().buffer))) : "" });
     return st.apply(this, arguments);
@@ -1817,6 +1821,24 @@ def test_a_closed_stream_joined_mid_transmission_that_ends_lost_plays_its_clip_w
 CTXS = """(() => { const O = window.AudioContext; if (!O) return; window.__ctxs = [];
   window.AudioContext = class extends O { constructor(...a) { super(...a);
     if (String(new Error().stack).includes("live-player.js")) window.__ctxs.push(this); } }; })();"""
+# WebKit's suspend on the live player's context: its state reads "running" until suspend() settles
+# (window.__suspendMs on); a resume meanwhile undoes it. window.__realSuspends: suspends that landed
+WEBKIT = """(() => { window.__suspendMs = 0; window.__suspends = 0; window.__realSuspends = [];
+  const O = window.AudioContext;
+  window.AudioContext = class extends O {
+    suspend() {
+      if (!window.__ctxs.includes(this)) return super.suspend();
+      window.__suspends++;
+      const real = () => { window.__realSuspends.push(performance.now()); return super.suspend(); };
+      if (!window.__suspendMs) return real();
+      return new Promise((ok) => { this._pendOk = ok;
+        this._pend = setTimeout(() => { this._pend = 0; this._pendOk = null; real().then(ok); }, window.__suspendMs); });
+    }
+    resume() {
+      if (this._pend) { clearTimeout(this._pend); this._pend = 0; const ok = this._pendOk; this._pendOk = null; ok(); return Promise.resolve(); }
+      return super.resume();
+    }
+  }; })();"""
 
 
 def test_an_idle_player_suspends_its_context_and_a_stream_resumes_it_without_an_underrun(browser, site):  # noqa: F811
@@ -1832,9 +1854,31 @@ def test_an_idle_player_suspends_its_context_and_a_stream_resumes_it_without_an_
     sched = fg1_key_up(pg, site)
     assert sched, sched
     ctx = sched[0]["ctx"]
+    assert sched[0]["state"] == "running"                     # resumed before its first sample was scheduled
     assert sched[0]["when"] - sched[0]["now"] == pytest.approx(0.4, abs=0.03)
     assert all(abs(b["when"] - (a["when"] + a["n"] / ctx)) < 0.5 / ctx for a, b in zip(sched, sched[1:]))   # no underrun
     assert sum(s["n"] for s in sched) == pytest.approx(10 * 0.25 * ctx, abs=64)
     wait(pg, "() => window.__ctxs[0].state === 'suspended'", timeout=6000)
     assert pg.evaluate("() => window.__ctxs.length") == 1
+    assert not pg.errors, pg.errors
+
+
+
+def test_a_stream_while_a_suspend_is_still_in_flight_is_heard_live_never_frozen(browser, site):  # noqa: F811
+    """WebKit says "running" until suspend() settles: a stream that attaches in that window still asks for a resume
+    (which undoes the suspend), so the context is never suspended under it and the stream is heard live to its end."""
+    air = Air()
+    pg = _console_without(browser, site, air, CTXS + WEBKIT)
+    pg.evaluate(SPY)
+    pg.evaluate("() => { window.__suspendMs = 2000; }")       # lands mid-stream unless undone
+    armed_and_wanting(pg, site)
+    wait(pg, "() => window.__suspends >= 1", timeout=8000)    # idle: a suspend in flight, the state still "running"
+    assert pg.evaluate("() => window.__ctxs[0].state") == "running"
+    t = pg.evaluate("() => performance.now()")
+    sched = fg1_key_up(pg, site)
+    ctx = sched[0]["ctx"]
+    assert sum(s["n"] for s in sched) == pytest.approx(10 * 0.25 * ctx, abs=64)          # all of it, heard live
+    assert all(abs(b["when"] - (a["when"] + a["n"] / ctx)) < 0.5 / ctx for a, b in zip(sched, sched[1:]))
+    done = pg.evaluate("() => performance.now()")
+    assert not [x for x in pg.evaluate("() => window.__realSuspends") if t < x < done]   # never frozen under it
     assert not pg.errors, pg.errors
