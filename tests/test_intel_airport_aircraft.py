@@ -252,6 +252,13 @@ def test_the_trail_is_bounded_keeping_its_start():
     assert len(tr.live()[1]["pts"]) <= airtrail.TRAIL_POINTS and tr.live()[1]["pts"][0][0] == T0
 
 
+def _bundle(cad, eid):
+    from sizeup import context_bundle, sourcekeys
+    from sizeup.cloud.access import Identity
+    with sourcekeys.request_context(Identity(email=VAL)):
+        return context_bundle.build(cad, "intel", eid)
+
+
 class _Mem:
     def __init__(self):
         self.t = {}
@@ -299,6 +306,8 @@ def test_a_pick_attaches_the_aircraft_and_its_trail_and_is_a_labelled_example(si
     api = CadApi(cad)
     [row] = [r for r in get(api, "/api/cad/intel/list", VAL)[1]["events"] if r["id"] == ev.id]
     assert row["aircraft_unid"] is True
+    b = _bundle(cad, ev.id)["aircraft"]                               # More info's section
+    assert b["on"] and b["unid"] and [c["hex"] for c in b["candidates"]] == [HX2, HX1, HX3] and not b["live"]
     # who may: as a note (anyone signed in and active); never a hex that wasn't a candidate
     assert call(api, f"/api/cad/intel/{ev.id}/aircraft", {"hex": HX1}, DEE)[0] == 403
     assert call(api, f"/api/cad/intel/{ev.id}/aircraft", {"hex": HX1})[0] == 400              # no sign-in
@@ -317,6 +326,9 @@ def test_a_pick_attaches_the_aircraft_and_its_trail_and_is_a_labelled_example(si
     [fb] = cad.store.q("SELECT * FROM intel_feedback WHERE event_id = ? AND verdict = 'aircraft_pick'", (ev.id,))
     c = json.loads(fb["corrected"])
     assert c["hex"] == HX1 and c["rank"] == 2 and [x[0] for x in c["candidates"]] == [HX2, HX1, HX3] and fb["operator"]
+    b = _bundle(cad, ev.id)["aircraft"]
+    assert not b["unid"] and b["hex"] == HX1 and b["live"] and b["picked"]["rank"] == 2 and b["fix"]
+    assert "aircraft_pick" not in [v["verdict"] for v in _bundle(cad, ev.id)["outcome"]["feedback"]]    # never a vote
     # audited: in their activity
     assert any("Picked the aircraft of radio pre-alert" in a["summary"] for a in cad.activity.rows(VAL))
     # the rows after it never take it away; another pick replaces it

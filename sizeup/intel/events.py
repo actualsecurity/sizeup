@@ -67,8 +67,10 @@ BACKFILL_CHUNK = 5000              # intel_events.decided filled in at start: ro
 
 # a person's votes (vote()): one of each group per person and event; the same one again takes it back
 VOTE_PAIRS = {"useful": ("useful", "noise"), "noise": ("useful", "noise"), "should_push": ("should_push",)}
-VOTE_ROWS = "traffic_id IS NULL AND note_id IS NULL"     # (a vote is on the event: never one transmission,
-                                                         # never a note's tag, sizeup/intel/notes.py)
+AIR_PICK = "aircraft_pick"         # a person's pick of an airport event's aircraft (engine.pick_aircraft): a labelled
+                                   # example, never a vote
+VOTE_ROWS = f"traffic_id IS NULL AND note_id IS NULL AND verdict != '{AIR_PICK}'"   # (a vote is on the event: never one
+                                   # transmission, never a note's tag, sizeup/intel/notes.py, never a pick)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS intel_events (

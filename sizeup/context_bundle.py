@@ -59,6 +59,7 @@ from datetime import datetime
 from sizeup import radionames, sourcekeys
 from sizeup.cad import addrkey
 from sizeup.cad.store import TZ, CadError
+from sizeup.intel.events import VOTE_ROWS
 from sizeup.intel.model import lowest
 
 SCHEMA_VERSION = 1
@@ -512,7 +513,7 @@ def _intel(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> t
              or (p["lat"] is not None and addrkey.meters(lat, lon, p["lat"], p["lon"]) <= addrkey.GROUP_M)]
     # people's votes only: a note's tags are its own (sizeup/intel/notes.py), never counted as votes (#913 review F1)
     feedback = cad.store.q("SELECT verdict, operator, at, corrected_category FROM intel_feedback WHERE event_id = ? "
-                           "AND note_id IS NULL AND traffic_id IS NULL ORDER BY at DESC, id DESC LIMIT ?", (e["id"], CAP["feedback"]))
+                           f"AND {VOTE_ROWS} ORDER BY at DESC, id DESC LIMIT ?", (e["id"], CAP["feedback"]))
     note_tags: dict = {}
     for n in cad.store.q("SELECT tags FROM intel_notes WHERE event_id = ?", (e["id"],)):
         try:

@@ -2939,6 +2939,7 @@ class IntelEngine:
         intel_feedback (AIR_PICK: the candidates as they were and the one picked) for tuning. Only an event not
         identified on ADS-B, a probable one, or one picked before; never another aircraft's callsign heard and matched."""
         from sizeup.intel import airport as air
+        from sizeup.intel.events import AIR_PICK
         hx = str(hex_ or "").strip().lower()
         now = self.clock()
         with self._lock:
@@ -3398,7 +3399,6 @@ def _other_aircraft(a: dict | None, b: dict | None) -> bool:
     return bool(ca and cb and ca != cb)
 
 
-AIR_PICK = "aircraft_pick"   # intel_feedback's verdict of a person's pick of an airport event's aircraft (labelled)
 AIR_SETTLE_S = 30.0          # a probable aircraft is settled this long after its window (airport.PROBABLE_S) closed
 SQUAWK_NEAR_PHASES = ("arriving", "departing", "ground", "near")    # (sizeup/aircraft.py's phases at HPN)
 SQUAWK_NEAR_NM = 5.0

@@ -341,7 +341,7 @@ window.PrealertInfo = (() => {
     kids.push(dl([
       ["Aircraft", a.line, a.status === "probable" ? a.why : ""],
       ["Then", fixLine(a.fix), "Where it was when the call came in (ADS-B)"],
-      ["Picked", a.picked ? `${a.picked.by || "?"} · ${tm(a.picked.at)}` : "", "Picked by a person from the aircraft near HPN then"],
+      ["Picked", a.picked ? [a.picked.by, tm(a.picked.at)].filter(Boolean).join(" · ") : "", "Picked by a person from the aircraft near HPN then"],
     ]));
     if ((a.status === "probable" || a.picked) && others.length) {
       const h = el("h4", "pi-sub", "Or");
@@ -450,6 +450,7 @@ window.PrealertInfo = (() => {
   // squawk), where it was then (hollow), and while live the aircraft now, as the main map draws it (aircraft.js Spot),
   // read again every POLL_MS until it lands, leaves or the event ends (then the trail is the history one)
   const POLL_MS = 2000;
+  const LIVE_PAD = { top: 70, bottom: 30, left: 30, right: 110 };   // (room for the live aircraft's label)
   function stopPoll() { if (st.poll) { clearTimeout(st.poll); st.poll = 0; } }
   function trailRead(d) {
     const a = d.aircraft;
@@ -519,15 +520,19 @@ window.PrealertInfo = (() => {
       st.spot.set(liveAc);
     }
     if (liveAc && st.framed === st.key && !st.map.getBounds().contains([liveAc.lon, liveAc.lat])) {
-      st.map.easeTo({ center: [liveAc.lon, liveAc.lat], duration: 600 });    // tracked: kept in view as it moves
+      const b = new maplibregl.LngLatBounds([liveAc.lon, liveAc.lat], [liveAc.lon, liveAc.lat]);   // tracked: kept in view
+      for (const x of (st.trails || [])) for (const c of x.pts) b.extend(c);                       // with its whole path
+      if (air && air.fix) b.extend([air.fix.lon, air.fix.lat]);
+      st.map.fitBounds(b, { padding: LIVE_PAD, maxZoom: 14, duration: 600 });
     }
     if (st.framed !== st.key) {                       // framed once per pre-alert: a re-render keeps the viewer's view
       st.framed = st.key;
       const b = new maplibregl.LngLatBounds();
       for (const x of (st.trails || [])) for (const c of x.pts) b.extend(c);
       if (air && air.fix) b.extend([air.fix.lon, air.fix.lat]);
+      if (liveAc) b.extend([liveAc.lon, liveAc.lat]);
       for (const x of f) for (const c of x.geometry.type === "Point" ? [x.geometry.coordinates] : x.geometry.coordinates[0]) b.extend(c);
-      st.map.fitBounds(b, { padding: 40, maxZoom: 16, duration: 0 });
+      st.map.fitBounds(b, { padding: liveAc ? LIVE_PAD : 40, maxZoom: 16, duration: 0 });
     }
   }
 
