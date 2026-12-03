@@ -5,6 +5,9 @@
 // (audited as confirmed). The shared token's former ids ("aliases") are still taken from it. add and rotate
 // answer the new token and its status token, shown here ONCE (kept in this page's memory until Done, never stored) with
 // a copy button. Its own card and poll, so typing is never wiped by another panel's render.
+// Each row also shows the station as the STT workers' rows show a worker (#1069, the hub's Hub.station_live under
+// "live"): state, build vs the hub's (behind), uptime, CPU · mem · disk, dongles, outbox, live lane, error lines in
+// the last hour, and the token it came on. One fact per cell; the details on hover.
 "use strict";
 const StationsCard = (() => {
   const POLL_MS = 15000;
@@ -15,6 +18,72 @@ const StationsCard = (() => {
   const when = (t) => (t ? fmtTime(t, true) : "—");
   const isOpen = () => !!card && card.isConnected && !(card.parentNode && card.parentNode.closest("[hidden]")) && !document.hidden;
   const ago = (t) => (t && last && last.at - t < LIVE_S ? "now" : when(t));
+  const graceWords = (s) => (s >= 3600 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 60)} min`);
+  const num = (v) => typeof v === "number" && isFinite(v);
+  const pct = (v) => (num(v) ? `${Math.round(v)}%` : "—");
+  const short = (b) => (b ? b.slice(0, 7) : "");
+  function dur(s) {                       // uptime / age, compact: "14m", "5h 12m", "3d 4h"
+    if (!num(s)) return "—";
+    s = Math.max(0, Math.floor(s));
+    const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+    return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m` : `${s}s`;
+  }
+  function cell(text, cls, title) {
+    const td = el("td", cls || "", text);
+    if (title) td.title = title;
+    return td;
+  }
+  const COLS = ["Name", "Id", "State", "Version", "Up", "CPU · mem · disk", "Dongles", "Outbox", "Live", "Errors 1h",
+    "Token", ""];
+  const LIVE_N = 8;                       // the live cells: State .. Errors 1h
+  const blanks = (n) => Array.from({ length: n }, () => cell("—", "dim"));
+
+  // a station's live cells (State .. Errors 1h) from the hub's row; "—" where it hasn't said
+  function liveCells(lv) {
+    if (!lv) return blanks(LIVE_N);                // (a hub without the rows: nothing to say)
+    if (!lv.state) return [cell("never", "dim", "Not seen since the hub started"), ...blanks(LIVE_N - 1)];
+    const out = [];
+    const st = lv.state;
+    // (offline: since when, in the cell: "offline 14:02")
+    out.push(cell(st === "offline" && lv.seen ? `${st} ${ago(lv.seen)}` : st, "t " + (st === "online" ? "hl-ok" : st === "never" ? "dim" : "hl-bad"), [
+      lv.seen ? `Last seen ${when(lv.seen)}` : "", lv.host ? `Host ${lv.host}` : "",
+      st === "refused" ? "Multi-station isn't on yet: this hub takes one station; its posts are refused (409)" : "",
+    ].filter(Boolean).join("\n")));
+    const bh = lv.behind, cur = lv.build && lv.hub_build && lv.build === lv.hub_build;
+    const u = lv.update || {};
+    out.push(cell(lv.build ? short(lv.build) + (bh ? " · behind" : "") : "—",
+      "mono t " + (cur ? "hl-ok" : bh || /fail/.test(u.state || "") ? "hl-warn" : lv.build ? "" : "dim"), [
+        lv.build ? `Build ${lv.build.slice(0, 12)}` : "", lv.hub_build ? `Hub ${lv.hub_build.slice(0, 12)}` : "",
+        bh ? `Behind since ${when(bh.since)}` : "", u.state ? `Update: ${u.state}${u.to ? " → " + short(u.to) : ""}` : "",
+      ].filter(Boolean).join("\n")));
+    out.push(cell(dur(lv.uptime_s), "t", lv.started ? `sizeup started ${when(lv.started)}` : ""));
+    const hot = [lv.mem_pct, lv.disk_pct].some((v) => num(v) && v >= 90);
+    out.push(cell(num(lv.cpu_pct) || num(lv.mem_pct) || num(lv.disk_pct)
+      ? `${pct(lv.cpu_pct)} · ${pct(lv.mem_pct)} · ${pct(lv.disk_pct)}` : "—", "t" + (hot ? " hl-warn" : ""), [
+      num(lv.cpu_pct) ? `CPU ${pct(lv.cpu_pct)}${lv.cpus ? ` of ${lv.cpus}` : ""}${num(lv.load1) ? `, load ${lv.load1}` : ""}` : "",
+      num(lv.mem_pct) ? `Memory ${pct(lv.mem_pct)}` : "", num(lv.disk_pct) ? `Disk ${pct(lv.disk_pct)}` : "",
+      num(lv.temp_c) ? `${Math.round(lv.temp_c)} °C` : "",
+    ].filter(Boolean).join("\n")));
+    const dg = lv.dongles;
+    out.push(dg && dg.total ? cell(`${dg.up}/${dg.present}`, "t" + ((dg.down || []).length || dg.present < dg.total ? " hl-warn" : ""), [
+      `${dg.up} running · ${dg.present} present · ${dg.total} known`, ...(dg.down || []),
+    ].join("\n")) : cell("—", "dim"));
+    const ob = lv.outbox;
+    out.push(ob ? cell(ob.pending ? `${ob.pending}${num(ob.age_s) ? " · " + dur(ob.age_s) : ""}` : "0",
+      "t" + (ob.pending && num(ob.age_s) && ob.age_s >= 60 ? " hl-warn" : ""), [
+        `${ob.pending} event(s) waiting to go up` + (num(ob.age_s) ? `, oldest ${dur(ob.age_s)}` : ""),
+        `${ob.stt_waiting || 0} STT input(s) waiting` + (num(ob.stt_lag_s) ? `, lag ${dur(ob.stt_lag_s)}` : ""),
+      ].join("\n")) : cell("—", "dim"));
+    const la = lv.live;
+    out.push(la ? cell(!la.on ? "off" : la.streams ? `${la.streams} live` : "on", la.on ? "" : "dim", [
+      `Sent ${la.sent} · failed ${la.failed} · post errors ${la.post_errors} · at cap ${la.refused_cap}`,
+      (lv.caps || []).length ? `Caps: ${lv.caps.join(", ")}` : "",
+    ].filter(Boolean).join("\n")) : cell("—", "dim", (lv.caps || []).length ? `Caps: ${lv.caps.join(", ")}` : ""));
+    out.push(lv.errors_1h === null || lv.errors_1h === undefined
+      ? cell("—", "dim", "No logs from it in the last hour (shipping off?)")
+      : cell(String(lv.errors_1h), "t" + (lv.errors_1h ? " hl-warn" : ""), "Error lines in its logs, last hour (Settings > Station > Logs)"));
+    return out;
+  }
 
   async function post(body) {
     const r = await fetch("/api/cad/stations", { method: "POST", cache: "no-store",
@@ -64,7 +133,7 @@ const StationsCard = (() => {
     idIn.maxLength = 40;
     idIn.spellcheck = false;
     idIn.title = "[station] id in the station's config: lower case, digits, - and _. Until multi-station, the hub takes "
-      + "only the shared token's station: add that id; another station's posts are refused";
+      + "only the shared token's station: add that id; another station shows here but its posts are refused";
     l1.append("Id", idIn);
     const l2 = el("label", "field");
     nameIn = el("input");
@@ -88,7 +157,7 @@ const StationsCard = (() => {
     const box = el("div", "notice ok");
     const head = el("p", "", `${f.id}: new token · shown once`);
     head.title = "Not stored on the hub (only its hash). Put it in the station's /etc/sizeup/station.env as SIZEUP_STATION_TOKEN"
-      + " (sudo sizeup-station secrets), then restart the station" + (f.rotated && f.grace ? `. The old one works ${Math.round(f.grace / 60)} min more` : "");
+      + " (sudo sizeup-station secrets), then restart the station" + (f.rotated && f.grace ? `. The old one works until the station uses this one (${graceWords(f.grace)} at most)` : "");
     const tok = el("p", "mono", f.token);
     const st = el("p", "mono dim small", f.status);
     st.title = "Status token: read only (GET /api/station/status, the deploy check's SIZEUP_STATUS_TOKEN)";
@@ -97,10 +166,16 @@ const StationsCard = (() => {
       btn("Done", "", () => { fresh = null; render(); }));
     box.append(head, tok, st);
     if (f.rotated && f.grace) {
-      box.append(el("p", "small", `New status token too: update GitHub SIZEUP_STATUS_TOKEN within ${Math.round(f.grace / 60)} min`));
+      box.append(el("p", "small", `New status token too: update GitHub SIZEUP_STATUS_TOKEN within ${graceWords(f.grace)}`));
     }
     box.append(row);
     reveal.replaceChildren(box);
+  }
+
+  function menuCell(label, items, key) {
+    const td = el("td", "");
+    td.append(UI.menu.button(label, items, { key }));
+    return td;
   }
 
   function nameCell(s) {
@@ -129,51 +204,58 @@ const StationsCard = (() => {
     head.append(el("span", "spacer"));
     if (window.Help && Help.info) {
       head.append(Help.info("Each station has its own token (sz1.<id>.…); the hub keeps only its hash. Rotate: a new token, "
-        + `the old one works ${Math.round((d.grace_s || 600) / 60)} min more. Revoke: refused from its next request. `
+        + `the old one works until the station uses it (${graceWords(d.grace_s || 86400)} at most). Revoke: refused from its next request. `
         + "The shared token is one station until it is retired. Set id renames it: the station takes the new id from the "
         + "hub, its old id is still taken and its history moves; asked first while it's connected. "
         + "docs/cloud.md: How station authentication works", "About"));
     }
     const t = el("table", "evtable");
     const hr = el("tr");
-    for (const h of ["Name", "Id", "Token", "Last seen", ""]) hr.append(el("th", "", h));
+    for (const h of COLS) hr.append(el("th", "", h));
     t.append(el("thead"), el("tbody"));
     t.tHead.append(hr);
     for (const s of d.stations || []) {
       const tr = el("tr");
-      const tokenWord = s.revoked ? `revoked ${when(s.revoked)}` : s.grace_until ? `rotated · old until ${when(s.grace_until)}` : "own";
-      const acts = el("td", "");
-      if (!s.revoked && s.pool_whisper !== undefined) {   // its whisper in the STT pool (#639 phase 2), off by default
-        const pw = btn(s.pool_whisper ? "Whisper in pool: on" : "Whisper in pool: off", "sm", () =>
-          act({ action: "pool_whisper", id: s.id, on: !s.pool_whisper }, ""));
-        pw.title = "This station's whisper takes other stations' clips while it has none of its own";
-        acts.append(pw);
-      }
-      if (!s.revoked) {
-        acts.append(btn("Rename", "sm", () => { editing = s.id; render(); }));
-        acts.append(btn("Rotate", "sm", async () => {
-          if (await UI.confirm(`New token and status token for ${s.id}? The old ones work ${Math.round((d.grace_s || 600) / 60)} more min.`,
-            { ok: "Rotate", danger: false })) act({ action: "rotate", id: s.id }, "");
-        }));
-        acts.append(btn("Revoke", "sm danger", async () => {
-          if (await UI.confirm(`Revoke ${s.id}? Refused from its next request.`, { ok: "Revoke" })) act({ action: "revoke", id: s.id }, `${s.id} revoked`);
-        }));
-      } else {
-        acts.append(btn("New token", "sm", () => act({ action: "rotate", id: s.id }, "")));
-      }
-      tr.append(nameCell(s), el("td", "mono", s.id), el("td", s.revoked ? "hl-bad" : "", tokenWord),
-        el("td", "t", ago(s.last_used)), acts);
+      const lv = s.live || {};
+      // still coming on the shared token (its own one added, not put on the station yet): said, in warning
+      const onShared = !s.revoked && lv.via === "shared" && lv.state === "online";
+      const tokenWord = s.revoked ? `revoked ${when(s.revoked)}` : onShared ? "own · on shared"
+        : s.old_token_live ? `rotated · old until ${when(s.grace_until)}` : "own";
+      // its actions in a "⋯" menu (13 columns: buttons would push the table off the card)
+      const acts = menuCell(`Actions: ${s.id}`, () => {
+        if (s.revoked) return [{ label: "New token", run: () => act({ action: "rotate", id: s.id }, "") }];
+        const items = [];
+        if (s.pool_whisper !== undefined) {               // its whisper in the STT pool (#639 phase 2), off by default
+          items.push({ label: "Whisper in pool", checked: !!s.pool_whisper,
+            hint: "Its whisper takes other stations' clips while it has none of its own",
+            run: () => act({ action: "pool_whisper", id: s.id, on: !s.pool_whisper }, "") }, "-");
+        }
+        items.push({ label: "Rename", run: () => { editing = s.id; render(); } },
+          { label: "Rotate", run: async () => {
+            if (await UI.confirm(`New token and status token for ${s.id}? The old token works until the station uses the new one (${graceWords(d.grace_s || 86400)} at most). A leaked token: Revoke.`,
+              { ok: "Rotate", danger: false })) act({ action: "rotate", id: s.id }, "");
+          } },
+          { label: "Revoke", danger: true, run: async () => {
+            if (await UI.confirm(`Revoke ${s.id}? Refused from its next request.`, { ok: "Revoke" })) act({ action: "revoke", id: s.id }, `${s.id} revoked`);
+          } });
+        return items;
+      }, `st:${s.id}`);
+      const tw = cell(tokenWord, s.revoked ? "hl-bad" : onShared ? "hl-warn" : "", onShared
+        ? "Still on the shared token: put this station's own token on it (sudo sizeup-station secrets)"
+        : lv.via === "own" ? "On its own token" : "");
+      if (!lv.seen && s.last_used) tw.title = [tw.title, `Token last used ${when(s.last_used)}`].filter(Boolean).join("\n");
+      tr.append(nameCell(s), el("td", "mono t", s.id), ...(s.revoked ? blanks(LIVE_N) : liveCells(s.live)), tw, acts);
       t.tBodies[0].append(tr);
     }
     const sh = d.shared || {};
     if (sh.configured) {
       const tr = el("tr");
       const word = sh.retired ? `retired ${when(sh.retired)}` : "shared";
-      const acts = el("td", "");
+      const shItems = [];
       if (sh.retired) {
-        acts.append(btn("Restore", "sm", () => act({ action: "restore_shared" }, "Shared token restored")));
+        shItems.push({ label: "Restore", run: () => act({ action: "restore_shared" }, "Shared token restored") });
       } else {
-        acts.append(btn("Retire", "sm danger", async () => {
+        shItems.push({ label: "Retire", danger: true, run: async () => {
           const ask = sh.own_token ? `Retire the shared token? ${sh.station || "Its station"} must be on its own token.`
             : `Retire the shared token? ${sh.station || "Its station"} has no own token yet: it goes offline.`;
           if (!await UI.confirm(ask, { ok: "Retire" })) return;
@@ -184,9 +266,9 @@ const StationsCard = (() => {
             } else said = e.message;
           }
           poll(true);
-        }));
+        } });
       }
-      const tw = el("td", sh.retired ? "dim" : "hl-warn", word);
+      const tw = el("td", sh.retired ? "dim t" : "hl-warn t", word);
       tw.title = "SIZEUP_STATION_TOKEN on the hub (SSM). " + (sh.pinned_by === "config" ? "Station from [cloud] legacy_station_id"
         : sh.pinned_by === "hub.sqlite" ? "Station set here (or learned from its first post)" : "No station has used it yet");
       // the shared token's station id: fixed here when the config's (or a learned one) is wrong. Empty = back to the
@@ -223,9 +305,15 @@ const StationsCard = (() => {
           al.title = "Former ids, still taken from the shared token as this one (a station not yet reconfigured)";
           idCell.append(al);
         }
-        acts.prepend(btn("Set id", "sm", () => { editing = "\0shared"; render(); }));
+        shItems.unshift({ label: "Set id", run: () => { editing = "\0shared"; render(); } });
       }
-      tr.append(el("td", "dim", "Shared token"), idCell, tw, el("td", "t", ago(sh.last_used)), acts);
+      // the shared token's station has no own token yet: this row is that station (its live cells); else they're
+      // on its own row
+      const lcs = sh.own_token || sh.retired ? blanks(LIVE_N) : liveCells(sh.live);
+      // which station still comes on it, and when it last did: in its token cell ("shared · now")
+      if (!sh.retired && sh.last_used) tw.textContent = `${word} · ${ago(sh.last_used)}`;
+      tr.append(el("td", "dim", "Shared token"), idCell, ...lcs, tw,
+        menuCell("Actions: shared token", () => shItems, "st:\0shared"));
       t.tBodies[0].append(tr);
     }
     if (d.mismatch) {
@@ -233,22 +321,27 @@ const StationsCard = (() => {
       const tr = el("tr");
       const w = el("td", "hl-bad", "rejected");
       w.title = `id mismatch: the station says ${m.said || "?"}, its token is ${m.token}. Set id here, or its [station] id`;
-      tr.append(el("td", "dim", "Id mismatch"), el("td", "mono", m.said || "?"), w, el("td", "t", ago(m.at)), el("td", ""));
+      w.textContent = `rejected · ${ago(m.at)}`;
+      tr.append(el("td", "dim", "Id mismatch"), el("td", "mono", m.said || "?"), ...blanks(LIVE_N), w, el("td", ""));
       t.tBodies[0].append(tr);
     }
     for (const [id, at] of Object.entries(d.others || {})) {
+      if ((d.stations || []).some((s) => s.id === id)) continue;    // (its own row says "refused")
       const tr = el("tr");
       const w = el("td", "hl-bad", "refused");
       w.title = "Multi-station isn't on yet: this hub takes one station (the shared token's)";
-      tr.append(el("td", "dim", "Other station"), el("td", "mono", id), w, el("td", "t", ago(at)), el("td", ""));
+      w.textContent = `refused · ${ago(at)}`;
+      tr.append(el("td", "dim", "Other station"), el("td", "mono", id), ...blanks(LIVE_N), w, el("td", ""));
       t.tBodies[0].append(tr);
     }
     if (!(d.stations || []).length && !sh.configured) {
       const tr = el("tr");
-      tr.append(Object.assign(el("td", "empty", "None"), { colSpan: 5 }));
+      tr.append(Object.assign(el("td", "empty", "None"), { colSpan: COLS.length }));
       t.tBodies[0].append(tr);
     }
-    const kids = [head, t];
+    const wrap = el("div", "tscroll");          // (13 columns: scrolls sideways on a narrow screen, never cut off)
+    wrap.append(t);
+    const kids = [head, wrap];
     if (said) kids.push(el("p", "dim small", said));
     kids.push(el("p", "dim small", `hub.sqlite · ${when(d.at)}`));
     status.replaceChildren(...kids);

@@ -1299,3 +1299,35 @@ def test_a_no_flag_helicopter_parked_on_the_ramp_is_hpn_ground_s(off):
     ph = A.PhaseMemory(A.Procedures()).phase(ac, 1792003000.0)
     view = [{"hex": ac.hex, "flight": "N0TEST", "phase": ph.kind, "dist": round(ph.dist_nm, 1)}]
     assert [a["flight"] for a in atc_scope.planes_for("HPN Ground", view)] == ["N0TEST"]
+
+
+def _recorded(w: World, tid: str, text: str):
+    """A fire-radio transcript through the CAD's own path (Cad.record_traffic -> _on_text), as the app hands it over."""
+    from tests.test_radios import tx
+    t = w.at(10)
+    w.cad.record_traffic(dict(tx(tid, t - 5, "Fire/EMS 15", "E63", "E63", 307, text=text, radio_id="4242098"),
+                              ours=True, service="fire", group="Fire"))
+
+
+def test_a_forwarding_station_leaves_the_alert_level_to_the_hub():
+    station, hub = World(), World()
+    station.w.active = lambda: False                    # App: not self.forwarding()
+    for w in (station, hub):
+        w.alerts.topic = "t"                            # a topic set, so a push would go
+        _recorded(w, "fwd-1", DECLARE)
+    assert station.open() == [] and station.push.sent == [] and station.incidents() == []
+    assert len(hub.open()) == 1 and len(hub.push.sent) == 1     # the hub (the CAD of record) raises it from the same text
+
+
+def test_not_forwarding_the_alert_level_is_unchanged_through_the_cad_path():
+    w = World()
+    w.alerts.topic = "t"
+    _recorded(w, "aio-1", DECLARE)
+    assert [a["kind"] for a in w.open()] == ["alert_level"] and len(w.push.sent) == 1
+
+
+def test_a_forwarding_station_makes_no_incident_for_alert_2():
+    w = World()
+    w.w.active = lambda: False
+    _recorded(w, "fwd-2", DECLARE.replace("alert level 1", "alert level 2"))
+    assert w.incidents() == [] and w.open() == [] and w.push.sent == []

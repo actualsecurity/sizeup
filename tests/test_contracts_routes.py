@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from sizeup.cloud import hub as hub_mod
+from sizeup.cloud.stations import FailLimit
 from tests import contracts as c
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -104,6 +105,7 @@ def unserved(code, body) -> bool:
 
 def test_every_row_is_served_with_its_method_and_its_kinds_of_token_and_refuses_the_others(live):
     for row in ROWS:
+        live.hub.app.hub.fails = FailLimit()          # (this test's refusals: below the per-client limit, #1069)
         other = "GET" if row["method"] == "POST" else "POST"
         for kind in KINDS:
             code, body = ask(live, row["method"], row, kind)

@@ -590,6 +590,77 @@ def test_the_station_says_live_audio_and_is_wired_to_the_capture(station):
     assert app.live_audio.sink is None                              # no link: nothing streamed
 
 
+def test_the_apps_clips_teach_each_channels_live_gain(station):
+    """#1050: App._keep_clip (live=the channel) hands the clip's gain to the live voice: the channel's next stream
+    starts at it (three clips' worth: GainBook.MIN_CLIPS), and it is kept for the next start (live_gains.json)."""
+    from sizeup.stt import radio_voice_gain
+    app, _fake = station
+    frozen = lambda: 1.8e9                                          # noqa: E731  (the clips' ages exact: 3 clips' worth)
+    app.live_audio.gains.clock = frozen
+    x = keyed(voice(4.0)).astype(np.float32)
+    for k in (1, 2, 3):
+        app._keep_clip(f"FG1-{k}000", x, live="FG1")
+    app._keep_clip("FG2-1000", 0.001 * x, live="")                  # (a low-energy one: App passes no channel)
+    _z, g = radio_voice_gain(x)
+    assert app.live_audio.gains.seed("FG1", "fm")[0] == pytest.approx(g)
+    assert "FG2" not in app.live_audio.gains._h
+    path = app.clips_dir.parent / "live_gains.json"
+    assert json.loads(path.read_text())["FG1"]["FG1-1000"][1] == pytest.approx(20 * np.log10(g))   # (the first write)
+    app.live_audio.gains.flush()
+    again = liveaudio.GainBook(path, clock=frozen)
+    assert again.seed("FG1", "fm")[0] == pytest.approx(g)
+
+
+def test_a_learn_that_raises_never_costs_the_clip(station, monkeypatch):
+    app, _fake = station
+    monkeypatch.setattr(app.live_audio, "learn", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    app._keep_clip("FG1-1000", keyed(voice(2.0)).astype(np.float32), live="FG1")
+    assert "FG1-1000" in app.clips and (app.clips_dir / "FG1-1000.wav").exists()
+    monkeypatch.setattr(app.live_audio.gains, "flush", lambda: (_ for _ in ()).throw(OSError("disk")))
+    app.stop()                                                      # (a failed save never stops the stop)
+
+
+def test_what_each_segment_path_teaches(tmp_path, monkeypatch):
+    """The wiring through App._segment: FM traffic teaches unless low-energy; airband with its carrier, unless weak or
+    low-energy; paging teaches every page, voice_only when it had no tones."""
+    from dataclasses import replace
+
+    from sizeup.app import App
+    from sizeup.radio.fm import Segment
+    from tests.test_amtones import _segment as am_segment
+    from tests.test_amtones import _short_transmission
+    from tests.test_app import FakeWhisper, cfg
+    from tests.test_app import tone as app_tone
+    from tests.test_app import voice as app_voice
+    from tests.test_atc import FIVE
+    app = App(replace(cfg(tmp_path), channels=FIVE))
+    app.stt.client = FakeWhisper({k: "Engine 60 responding" for k in range(0, 20)})
+    taught = []
+    monkeypatch.setattr(app.live_audio, "learn", lambda label, cid, g, z, **kw: taught.append((label, cid, kw)))
+    now = time.time()
+    fg = app_voice(3.0, seed=1)
+    app._segment(Channel(453.0375, "FG1"), Segment(now, now + 3, fg, 20.0))
+    app._segment(Channel(453.0375, "FG1"), Segment(now + 10, now + 11.5, np.zeros(int(1.5 * RATE), np.float32) +
+                                                   0.0005 * rng.standard_normal(int(1.5 * RATE)).astype(np.float32), 20.0))
+    assert [t[0] for t in taught] == ["FG1"] and taught[0][2] == {"voice_only": False}
+    taught.clear()
+    s = am_segment(_short_transmission(2.0, 0.0, 1))
+    app._segment(Channel(118.575, "HPN Tower"), s)
+    assert len(taught) == 1 and taught[0][0] == "HPN Tower" and taught[0][2] == {"carrier_dbfs": s.carrier_dbfs}
+    taught.clear()
+    s.weak = True
+    s.start += 60
+    s.end += 60
+    app._segment(Channel(118.575, "HPN Tower"), s)
+    assert not taught
+    page = np.concatenate([app_tone(349.1, 1.0), app_tone(311.1, 3.0), np.zeros(int(0.2 * RATE)),
+                           app_voice(4.0)]).astype(np.float32)
+    app._segment(Channel(470.2, "South 2"), Segment(now + 100, now + 100 + len(page) / RATE, page, 25.0))
+    app._segment(Channel(470.2, "South 2"), Segment(now + 200, now + 203, app_voice(3.0, seed=2), 25.0))
+    assert [(t[0], t[2]) for t in taught] == [("South 2", {"voice_only": False}), ("South 2", {"voice_only": True})]
+    app.stop()
+
+
 def test_the_first_listener_is_heard_within_one_poll(station, monkeypatch):
     from tests.test_app import wait
     app, fake = station

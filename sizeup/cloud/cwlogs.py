@@ -160,6 +160,8 @@ class StationLogs:
         self.checked = 0.0
         self.streams: set[str] = set()
         self.units: set[str] = set(KNOWN_UNITS)
+        # (#1069) each batch's lines, with the authenticated station id: its error count on the Stations card
+        self.on_lines: Callable[[str, list, object], None] | None = None
         self.day = ""
         self.today = {"lines": 0, "bytes": 0, "batches": 0, "dropped": 0}
         self.last_put: float | None = None
@@ -239,6 +241,11 @@ class StationLogs:
         if not isinstance(d, dict) or not isinstance(d.get("lines"), list):
             return 400, {"error": "{v, station, batch, lines: [[ms, unit, level, msg]]}"}
         sid = station(d.get("station")) if station is not None else d.get("station")
+        if self.on_lines is not None and isinstance(sid, str) and sid:
+            try:
+                self.on_lines(sid, d["lines"], d.get("batch"))
+            except Exception:  # noqa: BLE001 - a count on a card, never in the way of the logs
+                pass
         if not c["on"]:
             return 200, dict(answer, accepted=True, reason="off in Settings")    # (dropped: the station stops reading)
         if self.configured is not True:

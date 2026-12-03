@@ -94,15 +94,17 @@ def test_an_admin_adds_a_station_sees_the_token_once_then_rotates_and_revokes(si
         pg.wait_for_function("!document.querySelector('#s-station-stations .notice.ok')")
         assert token not in pg.content()
         row = card.locator("tr", has_text="Headquarters")
-        row.get_by_role("button", name="Rotate").click()
+        row.get_by_role("button", name="Actions: st-hq").click()
+        pg.get_by_role("menuitem", name="Rotate").click()
         pg.get_by_role("alertdialog").get_by_role("button", name="Rotate").click()
         card.locator(".notice.ok p.mono").first.wait_for()
         rotated = card.locator(".notice.ok p.mono").first.inner_text()
         assert rotated != token and site.reg.resolve(rotated).id == "st-hq"
-        assert card.get_by_text("update GitHub SIZEUP_STATUS_TOKEN within 10 min").is_visible()   # a new status token too
+        assert card.get_by_text("update GitHub SIZEUP_STATUS_TOKEN within 24 h").is_visible()   # a new status token too
         shot(pg, "stations-rotated")
         card.get_by_role("button", name="Done").click()
-        row.get_by_role("button", name="Revoke").click()
+        row.get_by_role("button", name="Actions: st-hq").click()
+        pg.get_by_role("menuitem", name="Revoke").click()
         pg.get_by_role("alertdialog").get_by_role("button", name="Revoke").click()
         card.locator("td", has_text="revoked").wait_for()
         shot(pg, "stations-revoked")
@@ -136,10 +138,76 @@ def test_an_admin_puts_a_stations_whisper_in_the_stt_pool_from_its_row(site):
         card = pg.locator("#s-station-stations .card")
         card.wait_for()
         row = card.locator("tr", has_text="North")
-        row.get_by_role("button", name="Whisper in pool: off").click()
-        row.get_by_role("button", name="Whisper in pool: on").wait_for()
+        row.get_by_role("button", name="Actions: st-north").click()
+        item = pg.get_by_role("menuitemcheckbox", name="Whisper in pool")
+        assert item.get_attribute("aria-checked") == "false"
+        item.click()
+        pg.wait_for_function("() => !document.querySelector('#ui-menu')")
+        row.get_by_role("button", name="Actions: st-north").click()
+        pg.wait_for_function("document.querySelector('[role=menuitemcheckbox]')?.getAttribute('aria-checked') === 'true'")
         assert site.cad.stt_workers.stations_on("st-north")
         shot(pg, "stations-whisper-in-pool")
+        assert pg.errors == []
+    finally:
+        browser.close()
+        pw.stop()
+
+
+def test_each_station_shows_its_state_build_and_health_like_the_stt_workers(site):
+    """#1069: per station, the hub's row (Hub.station_live): state, build vs the hub's with "behind", uptime, CPU · mem ·
+    disk, dongles, outbox, live lane, error lines, the token it came on; the details on hover. Here the existing station
+    is on its own token, a second one is refused until multi-station, and the shared token's row has no station left."""
+    import copy
+    import json as _json
+    from sizeup.cloud.stationview import StationView
+    root = Path(__file__).resolve().parent.parent
+    st = _json.loads((root / "contracts/vectors/station-state/valid/with-status.json").read_text())["status"]
+    hub_build, old = "a1b2c3d" + "0" * 33, "9f8e7d6" + "0" * 33
+    clock = type("C", (), {"t": 1_800_000_000.0, "__call__": lambda self: self.t})()
+    view = StationView(site.reg.mdb, clock=clock, behind_after=lambda: 900.0)
+    hq = copy.deepcopy(st)
+    hq["version"]["build"] = hub_build
+    for j in ("Paging 1", "Fireground 1", "Tower"):
+        hq["health"]["jobs"][j]["state"] = "ok"
+    hq["outbox"] = dict(hq["outbox"], pending=3, oldest=clock.t - 42)
+    hq["health"]["started"] = clock.t - 5 * 3600 - 12 * 60
+    view.observe("st-hq", hq, hub_build=hub_build)
+    view.seen("st-hq", "own")
+    view.log_lines("st-hq", [[int(clock.t * 1000), "sizeup", "error", "x"]], "b1")
+    north = copy.deepcopy(st)
+    north["version"]["build"] = old
+    view.observe("st-north", north, hub_build=hub_build)
+    view.seen("st-north", "own", accepted=False)
+    clock.t += 1000                                       # st-north on its old build past the threshold: behind
+    view.seen("st-hq", "own")
+    view.seen("st-north", "own", accepted=False)
+
+    def live(sid):
+        out = view.row(sid, hub_build)
+        out["state"] = {"st-hq": "online", "st-north": "refused"}.get(sid, "never")
+        return out
+    site.cad.stations_live = live
+    site.reg.add("st-hq", "Headquarters")
+    site.reg.add("st-north", "North")
+    pw, browser, pg = browser_page(site, CASEY)
+    try:
+        pg.goto(site.base + "/cad#settings/station/stations")
+        card = pg.locator("#s-station-stations .card")
+        card.wait_for()
+        heads = [h.text_content() for h in card.locator("thead th").all()]
+        assert heads == ["Name", "Id", "State", "Version", "Up", "CPU · mem · disk", "Dongles", "Outbox", "Live",
+                         "Errors 1h", "Token", ""]
+        hq_row = card.locator("tr", has_text="Headquarters")
+        cells = hq_row.locator("td").all_inner_texts()
+        assert cells[2:11] == ["online", "a1b2c3d", "5h 28m", "38% · 44% · 13%", "3/5", "3 · 17m", "on", "1", "own"]
+        assert "Hub a1b2c3d" in hq_row.locator("td").nth(3).get_attribute("title")
+        n_row = card.locator("tr", has_text="North")
+        ncells = n_row.locator("td").all_inner_texts()
+        assert ncells[2] == "refused" and ncells[3] == "9f8e7d6 · behind" and ncells[9] == "—"
+        assert "Behind since" in n_row.locator("td").nth(3).get_attribute("title")
+        assert "Multi-station" in n_row.locator("td").nth(2).get_attribute("title")
+        assert not card.locator("tr", has_text="Other station").count()     # (its own row says refused)
+        shot(pg, "stations-view")
         assert pg.errors == []
     finally:
         browser.close()

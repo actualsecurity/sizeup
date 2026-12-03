@@ -112,12 +112,44 @@ def test_rotate_keeps_the_old_token_for_the_grace_then_refuses_it(tmp_path):
     reg, clock, _ = registry(tmp_path)
     old = reg.add("st-north")
     new = reg.rotate("st-north", by="casey")
-    assert new != old and reg.resolve(new).id == "st-north" and reg.resolve(old).id == "st-north"
+    assert new != old and reg.resolve(old).id == "st-north"
     assert reg.resolve(status_token(old), read_only=True).id == "st-north"
     clock.t += st_mod.ROTATE_GRACE_S + 1
     assert refused(reg.resolve, old) == "token_unknown"
     assert refused(reg.resolve, status_token(old), True) == "token_unknown"
     assert reg.resolve(new).id == "st-north"
+
+
+def test_rotate_never_locks_the_station_out_the_old_token_ends_at_the_new_ones_first_use(tmp_path):
+    """#1069: the old token isn't cut off after a few minutes while someone is still on the way to the station's PC: it
+    works until the station first comes on the new one (a day at most). Its status token keeps the whole grace (the
+    deploy check's secret is changed separately)."""
+    reg, clock, logs = registry(tmp_path)
+    old = reg.add("st-north")
+    new = reg.rotate("st-north", by="casey")
+    assert st_mod.ROTATE_GRACE_S >= 12 * 3600
+    clock.t += 6 * 3600                                # hours later, still on the old one: taken
+    for _ in range(3):
+        assert reg.resolve(old) == Principal("st-north", "own")
+    assert reg.panel()["stations"][0]["old_token_live"] is True
+    assert reg.resolve(new) == Principal("st-north", "own")     # a hello on the new one (an admin's test): nothing ends
+    assert reg.resolve(old).id == "st-north"
+    reg.settle(reg.resolve(new))                                 # the station itself posts on the new one: the old ends
+    assert refused(reg.resolve, old) == "token_unknown"
+    assert reg.resolve(status_token(old), read_only=True).id == "st-north"      # (until its grace ends)
+    assert reg.panel()["stations"][0]["old_token_live"] is False
+    assert any("on its new token" in m for m in logs) and all(new.split(".")[2] not in m for m in logs)
+    # rotated twice before the station switches (the first new token lost): the station's own token still opens
+    third = reg.rotate("st-north")
+    fourth = reg.rotate("st-north")
+    assert reg.resolve(new).id == "st-north" and refused(reg.resolve, third) == "token_unknown"
+    assert reg.resolve(fourth).id == "st-north"
+    reg.settle(reg.resolve(fourth))
+    assert refused(reg.resolve, new) == "token_unknown"
+    # a revoke in between: neither works, the grace notwithstanding
+    newer = reg.rotate("st-north")
+    reg.revoke("st-north")
+    assert refused(reg.resolve, newer) == "token_revoked" and refused(reg.resolve, new) == "token_unknown"
 
 
 def test_revoke_is_immediate_for_the_token_its_previous_one_and_its_status_token(tmp_path):
@@ -242,6 +274,7 @@ def test_every_route_refuses_no_unknown_revoked_and_retired_tokens_and_takes_an_
         gone = reg.add("st-gone")
         reg.revoke("st-gone")
         for method, path in hub_mod.STATION_ROUTES:
+            hub.app.hub.fails = st_mod.FailLimit()       # (this test's many refusals: below the per-client limit)
             body = {} if method == "POST" else None
             url = hub.url + path + ("?wait=0" if path.endswith("/jobs") else "")
             for tok, reason in ((None, "no_token"), ("sz1.t." + "A" * 43, "token_unknown"), (gone, "token_revoked")):
