@@ -43,6 +43,24 @@ def _notify_stays_local(monkeypatch):
     monkeypatch.setattr(notify, "urlopen", local_only)
 
 
+@pytest.fixture(autouse=True)
+def _no_replica_watch_thread_outlives_its_test(monkeypatch):
+    """#1087: a watch a test (or its Task) started is closed and joined at the end; one that will not end fails the test
+    (it would write after the test, into whatever test runs next on the worker)."""
+    started: list[ReplicaWatch] = []
+    real = ReplicaWatch.start
+
+    def start(self, sup):
+        started.append(self)
+        return real(self, sup)
+    monkeypatch.setattr(ReplicaWatch, "start", start)
+    yield
+    for w in started:
+        w.close(5.0)
+    alive = [t.name for t in threading.enumerate() if t.name == "replica-watch" and t.is_alive()]
+    assert not alive, f"replica-watch thread(s) outlived the test: {alive}"
+
+
 @pytest.fixture
 def ntfy():
     f = FakeNtfy()
@@ -1590,3 +1608,12 @@ def test_an_old_leaders_corrupt_file_is_never_masked_by_the_new_leaders_skip(tmp
     ok, msg = dc.wait_replicas(lambda: doc, BUILD, timeout=600, every=20, clock=c,
                                sleep=lambda s: setattr(c, "t", c.t + s), out=lambda m: None, warn=[])
     assert not ok and "hasn't verified cad" in msg
+
+
+def test_close_stops_and_joins_the_thread_and_is_safe_twice(tmp_path, ntfy):
+    w = watch_for(FakeS3(), "A", tmp_path, ntfy)
+    assert w.close() is True                                  # never started
+    sup = SimpleNamespace(role="draining", env=None, follow_done=set(), followers={}, no_replica=set())
+    t = w.start(sup)
+    assert w.close(5.0) is True and not t.is_alive()
+    assert w.close() is True
