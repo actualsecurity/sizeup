@@ -32,7 +32,7 @@ Three ways to run it:
 | | |
 |---|---|
 | Install | [Quick start](#quick-start) · [Where the station is](#where-the-station-is) · [Windows](#windows-quick-start) · [Raspberry Pi / Linux](#raspberry-pi--linux-quick-start) · [Where things are](#where-things-are) · [On a Mac](#on-a-mac) |
-| Operate | [The `sizeup-station` command](#the-sizeup-station-command) · [Updating](#updating) · [The station page](#the-station-page) · [Station logs](#station-logs) · [Switching over from the Mac](#switching-over-from-the-mac) |
+| Operate | [The `sizeup-station` command](#the-sizeup-station-command) · [Updating](#updating) · [The station page](#the-station-page) · [Station logs](#station-logs) · [Its own token](#enrolling-a-station-its-own-token) · [Switching over from the Mac](#switching-over-from-the-mac) |
 | Radios | [Dongles get a job by themselves](#dongles-get-a-job-by-themselves) · [Antenna groups](#antenna-groups) · [trunk-recorder](#trunk-recorder-its-own-service) · [More P25 systems](#more-p25-systems-mta-mrrs) · [Squelch](#squelch) · [ADS-B receiver](#ads-b-receiver) · [AIS receiver](#ais-receiver) · [HPN ATC](#hpn-atc-the-airband-dongle) · [NY Approach and HPN Ground](#ny-approach-and-hpn-ground) · [Two dongles, one serial](#two-dongles-one-serial) |
 | Other parts | [Incident-source adapter](#incident-source-adapter-station-only) · [Speech-to-text and CPU](#speech-to-text-and-cpu) · [The voice](#the-voice) |
 | When it breaks | [It comes back by itself](#when-things-go-wrong-it-comes-back-by-itself) · [Troubleshooting](#troubleshooting) |
@@ -1106,6 +1106,39 @@ If anything fails after the services were stopped, they are started again and it
 By hand, if you must (the same steps): `sudo systemctl stop sizeup-station sizeup-trunk-recorder sizeup-adsb`, stop
 shortfinal's use of it, `rtl_eeprom -d N -r ~/sizeup-eeprom-backups/<old>.bin`, `rtl_eeprom -d N -s <new>` (answer
 `y`), replug, `sudo systemctl start sizeup-station sizeup-trunk-recorder sizeup-adsb`.
+
+## Enrolling a station (its own token)
+
+Every station has its own token (`sz1.<id>.…`); the hub keeps only its hash and knows the station by it. The whole
+story: [docs/cloud.md "How station authentication works"](../../docs/cloud.md#how-station-authentication-works).
+
+**A station still on the shared token** (the hub's one `SIZEUP_STATION_TOKEN`, how the first station was set up):
+
+1. On the hub, **Settings > Station > Stations**: the shared token's row shows the station's id and `shared · now`.
+   Add a station with **exactly that id** (the station's `[station] id`) and a name. Copy the token (shown once).
+2. On the station, the one change:
+
+   ```sh
+   sudo sizeup-station secrets      # paste the new token as the station token; Enter keeps the Access pair
+   ```
+
+   It restarts. Nothing is lost meanwhile: the outbox keeps what it hears and sends it once it's back.
+3. Check on the hub: the station's row says `online` and Token `own` (`own · on shared` means it still comes on the
+   shared token: step 2 again). The shared row's last use stops moving.
+4. Copy the status token too and put it in the GitHub secret `SIZEUP_STATUS_TOKEN` (the deploy check).
+5. Once **every** station shows Token `own`: the shared row's ⋯ > **Retire**. It asks again if the shared token was
+   used in the last 2 minutes (a station still on it would go offline). Restore undoes it.
+
+Until an admin retires it the shared token keeps working (the default), so no step here can lock a station out.
+
+**A new station:** install it as above ([Quick start](#quick-start)) with its own `[station] id` in
+`/etc/sizeup/config.toml`, Add that id on the hub first, and enter that token when the installer asks for the station
+token. Until multi-station lands the hub takes one station: a second one shows on Settings > Station > Stations
+(`refused`, with its build and health) but its events are refused.
+
+**Rotate** (⋯ > Rotate): a new token; the old one keeps working until the station itself first posts on the new one
+(24 h at most), so there's time to get to the station. Trying the new token elsewhere first doesn't end the old one. **Revoke**: refused from its next request (a leaked token: Revoke, then
+New token).
 
 ## Station logs
 

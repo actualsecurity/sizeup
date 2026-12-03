@@ -122,7 +122,8 @@ from sizeup.cloud import client as wire, liveaudio, statusshape, sttinput
 from sizeup.cloud.autoupdate import describe
 from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
-from sizeup.cloud.stations import Principal, Refused, StationRegistry
+from sizeup.cloud.stations import FailLimit, Principal, Refused, StationRegistry
+from sizeup.cloud.stationview import StationView
 from sizeup.cloud import sttworkers as sttworkers_mod
 from sizeup.cloud.sttworkers import API as STT_API, STATION_PREFIX, WorkerApi, WorkerRegistry
 from sizeup.incidents import Traffic
@@ -347,6 +348,9 @@ class Hub:
                                         getattr(cfg, "cloud_legacy_station_id", ""), log=log)
         self.stations.on_rename = self._station_renamed
         self._refused_said: dict[tuple[str, str], float] = {}
+        self.fails = FailLimit()                 # failed station auth per client: a bare 429 past it (#1069)
+        # each station's row on Settings > Station > Stations (#1069, sizeup/cloud/stationview.py): keyed by the token's id
+        self.view = StationView(app.mdb, behind_after=lambda: float(getattr(self.health_, "behind_s", 0) or 3600.0))
         # the GPU speech-to-text workers' own tokens (#639, sizeup/cloud/sttworkers.py; hub.sqlite, made on first use)
         self.workers = WorkerRegistry(app.mdb, log=log)
         self.health_: StationHealth | None = None  # station health and alerts (HubApp sets it)
@@ -590,6 +594,11 @@ class Hub:
         try:
             return self.stations.resolve(given, read_only)
         except Refused as e:
+            # (counted only once refused: a valid token is never limited, sizeup/cloud/stations.py FailLimit; a known
+            # station's revoked / retired token always gets its reason, so the station says what to do)
+            if e.reason in ("no_token", "token_unknown") and \
+                    self.fails.failed((headers.get("CF-Connecting-IP") or "").strip()[:64] or "-"):
+                return _json(429, {"error": "too many refused requests: wait a minute", "reason": "rate_limited"})
             m = TOKEN_ID.match(given)
             return self._refuse(e, m.group(1) if m and self.stations.row(m.group(1)) is not None else "")
 
@@ -616,6 +625,49 @@ class Hub:
             self.log(f"hub: station request refused: {e.reason} (station {p.id})")
         return _json(409, {"error": str(e), "reason": e.reason})
 
+    def _other_status(self, sid: str, body) -> None:
+        """A second station's state post (refused, multi_station_off): its status read for its row on the Stations
+        card (sizeup/cloud/stationview.py) and nothing else: no "seen", no talkers, no jobs. Its own id only (the
+        token's): a status naming another is ignored. Never in the way of the 409."""
+        try:
+            raw = body(MAX_STATE_BODY) if body is not None else None
+            d = wire.loads(raw or b"{}") if raw is not None else None
+            st = d.get("status") if isinstance(d, dict) else None
+            if not isinstance(st, dict) or statusshape.problem(st) or st.get("id") not in (None, "", sid):
+                return
+            at = d.get("at")
+            skew = time.time() - float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) \
+                and math.isfinite(at) else 0.0
+            self.view.observe(sid, st, skew, self.build)
+        except Exception as e:  # noqa: BLE001 - a display row: the station still gets its 409
+            now = time.time()
+            if now - self._refused_said.get(("status_unread", sid), 0.0) >= REFUSAL_LOG_S:
+                self._refused_said[("status_unread", sid)] = now
+                self.log(f"hub: station {sid}: status not read for its row: {type(e).__name__}")
+
+    def stations_view(self) -> dict[str, dict]:
+        """Every station the hub knows now: id -> its row (station_live). The one read accessor for the Stations card
+        (#1069); multi-station's per-station state (#1071 H1) replaces what is behind it, keeping this shape."""
+        ids = [r["id"] for r in self.stations.rows()]
+        legacy = self.stations.legacy_id()
+        ids += [legacy] if legacy and legacy not in ids else []
+        return {sid: self.station_live(sid) for sid in ids}
+
+    def station_live(self, sid: str) -> dict:
+        """Settings > Station > Stations: one station's row (#1069). state: online | offline | refused (a second station
+        until multi-station: seen, its posts refused) | never (not seen since the hub started)."""
+        out = self.view.row(sid, self.build)
+        now = time.time()
+        if sid and sid == self.stations.legacy_id():
+            up = self.connected()
+            out["primary"] = True
+        else:
+            up = out.get("accepted") is not False and (out.get("seen") or 0) > now - self.offline_s
+        recent = (out.get("seen") or 0) > now - self.offline_s
+        out["state"] = "online" if up else "refused" if recent and out.get("accepted") is False else \
+            "offline" if out.get("seen") else "never"
+        return out
+
     def _claim(self, p: Principal, claimed) -> str:
         """The id this request acts as: the token's. Refused (id_mismatch) when the payload names another."""
         try:
@@ -633,6 +685,7 @@ class Hub:
         streams are named per id and day: new ones get the new id, the old ones stay in the group the Logs view reads."""
         if isinstance(self.status, dict) and self.status.get("id") == old:
             self.status = dict(self.status, id=new)
+        self.view.rename(old, new)                 # its row on the Stations card (#1069)
         move = getattr(self.app, "apply_station_renames", None)
         if move is not None:
             threading.Thread(target=move, name="station-rename", daemon=True).start()
@@ -661,11 +714,17 @@ class Hub:
         if path not in ("/api/station/logs", "/api/station/metrics") and p.id and p.id != self.stations.primary(p):
             # one station until multi-station (per-station state, cursors, jobs: design A2-A4): a second one would
             # reset the outbox cursor, overwrite the status and take the first one's jobs. Not "seen"; on Health
+            self.view.seen(p.id, p.via, accepted=False)
+            if method == "POST" and path == "/api/station/state":
+                self._other_status(p.id, body)      # its row on Settings > Station > Stations, nothing else of it
             return self._other_station(p)
         if path not in ("/api/station/logs", "/api/station/metrics"):
             # (its logs and metrics come from a thread of their own, and from any station: neither says the station's
             # link works, so a second station or a wedged primary never keeps "connected" up)
             self._seen()
+            self.view.seen(p.id, p.via)
+            if p.replaces and path in ("/api/station/state", "/api/station/events", "/api/station/jobs"):
+                self.stations.settle(p)          # the station itself is on its new token: the rotated-out one ends
         self.stations.touch(p)
         try:
             if method == "GET" and path == "/api/station/jobs":
@@ -812,6 +871,11 @@ class Hub:
             st = dict(d["status"])
             if sid:
                 st["id"] = sid                     # the authenticated id (what Health shows), never only the claimed one
+            if who:
+                try:
+                    self.view.observe(who, st, self.skew, self.build)     # its row on the Stations card (#1069)
+                except Exception as e:  # noqa: BLE001 - a display row, never in the way of the station's post
+                    self.log(f"hub: station {who}: row not updated: {type(e).__name__}")
             if p is not None and p.via == "shared":
                 self.stations.reconfigured(claimed, st.get("config_id"))   # posting as the current id from its config
             tgs = st.pop("talkgroups", None)
@@ -1407,6 +1471,8 @@ class HubApp(App):
         self.worker_logs = WorkerLogs(settings=lambda: self.cad.settings.section(LOGS_SECTION), log=log)
         self.stt_api.logs = self.worker_logs
         self.cad.stations = self.hub.stations          # Settings > Station > Stations (sizeup/cad/api.py; admins)
+        self.cad.stations_live = lambda sid: self.hub.stations_view().get(sid) or {}     # ... each station's row (#1069)
+        self.station_logs.on_lines = self.hub.view.log_lines    # ... its error lines in the last hour
         # the station's signal metrics (sizeup/cloud/metricstore.py): metrics.sqlite, its own file (not in Litestream:
         # copies in the backups bucket, sizeup/cloud/metricsbackup.py), opened at the first post; GET /api/cad/metrics
         from sizeup.cloud.metricsbackup import S3Copies
