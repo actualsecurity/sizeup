@@ -86,10 +86,13 @@ def test_a_blip_shows_and_disables_nothing(p):
     x = p()
     x.pg.evaluate("window.__seen = 0; new MutationObserver(() => { if (document.querySelector('.conn-banner, .reconnect-pill')) window.__seen++; })"
                   ".observe(document.body, { childList: true, subtree: true })")
-    x.mode = "net"
-    x.pg.wait_for_timeout(3500)                       # under 5 s
+    for _ in range(2):                                # the page is polling (every 2 s) by now: line up with a poll
+        with x.pg.expect_response(lambda r: "/api/cad/state" in r.url, timeout=20000):
+            pass
+    x.mode = "net"                                    # the polls at +2 s and +4 s fail; the one at +6 s gets through
+    x.pg.wait_for_timeout(4500)
     x.mode = "ok"
-    x.pg.wait_for_timeout(2500)
+    x.pg.wait_for_timeout(3500)                       # (down for about 4 s: under 5 s; the old pill showed at 1.5 s)
     assert x.pg.evaluate("window.__seen") == 0 and x.banner().count() == 0 and x.pg.locator('.reconnect-pill').count() == 0
     assert not x.pg.evaluate("document.documentElement.classList.contains('conn-lost')")
     assert x.pg.locator("[data-conn-off]").count() == 0 and x.pg.locator("button:disabled[title='Waiting for connection']").count() == 0
