@@ -182,8 +182,10 @@ class Voice:
     with no history). It never moves fast: once the stream has had DRIFT_AFTER_S of speech it drifts, only while
     speech is heard, at most DRIFT_DB_S toward what the clip would set for the speech heard so far (radio_voice's
     measure: the RMS of the 20 ms blocks 8 dB over the floor, plus the channel's `offset_db`, see clip_offset_db),
-    never more than DRIFT_DB from the seed. Blocks with one dominant frequency (a page's tones, a steady whine) are not
-    speech: they never move it. The gain moves per 20 ms block of the output, from what came before it, so it is the
+    never more than DRIFT_DB from the seed (plain_offset_db instead when no TONE_RUN of tone came: a paging channel's
+    voice-only transmission). Tone blocks (a page's tones, a whine, a weak 990 Hz) are not speech: they never move it.
+    The one fast move is down: while ESCAPE_FRAC of the last 0.5 s of speech is soft-clipped (a hot seed) it falls
+    ESCAPE_DB_S, past the drift's range, and never climbs back into the clipping. The gain moves per 20 ms block of the output, from what came before it, so it is the
     same however the stream is cut into chunks (FM; AM's carrier is followed per chunk). The pre-roll (`lead`, the
     hiss before the key-up, which the clip does not have) plays no louder than PRE_MAX. Peaks over the knee are
     soft-clipped as the clip's are (a key-up click, a too-loud tone): instant, so nothing pumps. Nothing is gated or
