@@ -417,6 +417,8 @@ def test_in_a_browser_the_map_is_resized_by_its_edge_and_its_pins_at_one_point_b
                 pg.route(f"**/api/cad/{path}*", lambda route: route.fulfill(status=200, body="{}", content_type="application/json"))
             errors = []
             pg.on("pageerror", lambda e: errors.append(str(e)))
+            seen = []
+            pg.on("response", lambda r: seen.append((r.status, r.url.split("/api/", 1)[-1][:60])) if "/api/" in r.url else None)
             pg.goto(base + "/cad#intel")
             if not pg.evaluate("() => !!document.createElement('canvas').getContext('webgl2')"):
                 pytest.skip("no WebGL in this Chromium")
@@ -425,7 +427,7 @@ def test_in_a_browser_the_map_is_resized_by_its_edge_and_its_pins_at_one_point_b
                                      "&& IntelPage._mp.m.queryRenderedFeatures({ layers: ['il-pin'] }).length === 3")
             except Exception as e:  # noqa: BLE001
                 raise AssertionError("the pins never showed: " + str(pg.evaluate("() => ({ready: IntelPage._mp.ready, gl: !!window.maplibregl, im: !!window.IntelMap, data: !!IntelPage._mp.data, scene: !!(cad.scene && cad.scene.home), on: IntelPage._mp.on, loaded: IntelPage._mp.m?.isSourceLoaded('il-pins'), "
-                                                      "map: IntelPage._mp.m?.loaded(), n: IntelPage._mp.m?.queryRenderedFeatures({layers: ['il-pin']}).length})")) + str(errors)) from e
+                                                      "map: IntelPage._mp.m?.loaded(), n: IntelPage._mp.m?.queryRenderedFeatures({layers: ['il-pin']}).length})")) + str(errors) + str(seen)) from e
             # every pin in view (fitted), the point with two badged once
             assert pg.evaluate("() => { const m = IntelPage._mp.m, b = m.getBounds(); return IntelPage._mp.data.pins"
                                ".every((p) => b.contains([p.lon, p.lat])); }")

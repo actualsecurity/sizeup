@@ -358,6 +358,8 @@ def test_in_a_browser_a_pin_click_selects_its_row_and_a_row_its_pin(tmp_path, mo
             errors = []
             pg.on("pageerror", lambda e: errors.append(str(e)))
             pg.on("console", lambda m: errors.append(m.text) if m.type == "error" and "Failed to load" not in m.text else None)
+            seen = []
+            pg.on("response", lambda r: seen.append((r.status, r.url.split("/api/", 1)[-1][:60])) if "/api/" in r.url else None)
             pg.goto(base + "/cad#intel")
             if not pg.evaluate("() => !!document.createElement('canvas').getContext('webgl2')"):
                 pytest.skip("no WebGL in this Chromium")
@@ -366,7 +368,7 @@ def test_in_a_browser_a_pin_click_selects_its_row_and_a_row_its_pin(tmp_path, mo
                                      "&& IntelPage._mp.m.queryRenderedFeatures({ layers: ['il-pin'] }).length === 2")
             except Exception as e:  # noqa: BLE001
                 raise AssertionError("the pins never showed: " + str(pg.evaluate("() => ({ready: IntelPage._mp.ready, gl: !!window.maplibregl, im: !!window.IntelMap, data: !!IntelPage._mp.data, scene: !!(cad.scene && cad.scene.home), on: IntelPage._mp.on, loaded: IntelPage._mp.m?.isSourceLoaded('il-pins'), "
-                                                      "map: IntelPage._mp.m?.loaded(), n: IntelPage._mp.m?.queryRenderedFeatures({layers: ['il-pin']}).length})")) + str(errors)) from e
+                                                      "map: IntelPage._mp.m?.loaded(), n: IntelPage._mp.m?.queryRenderedFeatures({layers: ['il-pin']}).length})")) + str(errors) + str(seen)) from e
             ids = pg.eval_on_selector_all("#il-rows tr.il-row", "rs => rs.map((r) => Number(r.dataset.id))")
             # the second row's pin, clicked where the map draws it
             box = pg.locator("#il-map").bounding_box()
