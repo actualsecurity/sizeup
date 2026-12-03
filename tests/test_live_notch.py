@@ -62,7 +62,8 @@ def test_the_rules_are_the_clips():
     assert lo == TONE_BAND[0] and over == TONE_OVER_DB and neigh == TONE_NEIGH_HZ and q == TONE_Q
     assert hi == livenotch.TOP_HZ == liveaudio.BAND_TOP[0]                # (the live band's flat part)
     (lo, hi), over, neigh, q, w = livenotch.LINE_RULES["fm"]
-    assert lo == LINE_BAND[0] and hi == livenotch.TOP_HZ and over == LINE_OVER_DB and w == 2 * LINE_HALF_HZ
+    assert lo == LINE_BAND[0] and over == LINE_OVER_DB and w == 2 * LINE_HALF_HZ
+    assert hi == livenotch.FM_TOP_HZ and hi + neigh <= liveaudio.BAND_TOP[1]      # (to the live band's top)
     assert liveaudio.NOTCH_RULE == {"airband": "airband", "fm": "fm"}     # (never "paging")
     assert livenotch.RATE == OUT_RATE
 
@@ -71,10 +72,10 @@ def test_the_notch_filter():
     """One line: two 2nd-order sections (|H|^2, as detone): over 40 dB deep at its frequency, flat (0.2 dB) an octave
     away, its -6 dB points f0 / Q apart (amtones.notch_gain's)."""
     def gain(f, f0=489.0):
-        ln = _Line(f0, f0 / TONE_Q)
+        ln = _Line(f0, f0 / TONE_Q, 0)
         ln.mix = 1.0
         t = np.arange(4 * OUT_RATE) / OUT_RATE
-        y = ln(np.sin(2 * np.pi * f * t))[OUT_RATE:]
+        y = ln.run(np.sin(2 * np.pi * f * t))[OUT_RATE:]
         return 20 * np.log10(2 * abs(np.mean(y * np.exp(-2j * np.pi * f * t[OUT_RATE:]))) + 1e-15)
     assert gain(489.0) < -40
     assert abs(gain(489.0 * 2)) < 0.2 and abs(gain(489.0 / 2)) < 0.2 and abs(gain(2500.0)) < 0.2
@@ -134,6 +135,22 @@ def test_an_fm_traffic_whine_line_is_cut_live_as_in_the_clip(f, rel_db):
     got, ref = tone_db(y, f, OUT_RATE), tone_db(clip, f, RATE)
     assert got < max(ref + 2.0, -40.0), (got, ref)
     assert [round(ln.f0) for ln in v.notch.lines] == [round(f)]
+
+
+def test_fg1s_whine_comb_is_cut_live_to_the_top_of_the_band():
+    """FG1's whine, as the live A/B saw it (2026-12-03): lines at 3141.5, 3441.5 and 3541.5 Hz, 40 dB over their
+    neighbourhood, in live and not in the clip. All three cut, as the clip's notch_lines cuts them."""
+    v0 = voice(5.0, seed=1208)
+    comb = (3141.5, 3441.5, 3541.5)
+    x = with_tones(v0, [(f, -6.0) for f in comb])
+    y, v = live(x, am=False, lines="fm")
+    raw, _ = live(x, am=False, lines=None)
+    clip = radio_voice(x)
+    assert sorted(round(ln.f0, 1) for ln in v.notch.lines) == list(comb)
+    for f in comb:
+        got, was, ref = tone_db(y, f, OUT_RATE), tone_db(raw, f, OUT_RATE), tone_db(clip, f, RATE)
+        print(f"\n{f:g} Hz: live {was:+.1f} -> {got:+.1f} dB, clip {ref:+.1f} dB")
+        assert was > -30 and got < max(ref + 2.0, -50.0)
 
 
 def test_a_drifting_beat_is_followed():
@@ -282,5 +299,6 @@ def test_the_live_voice_with_its_notch_is_cheap():
                 v(x[i:i + CHUNK])
             b = min(b, (time.process_time() - t) / (len(x) / FRAME))
         best[lines] = b
-    print(f"\nlive voice with its notch: {', '.join(f'{k} {v * 1e3:.3f} ms' for k, v in best.items())} per 50 ms frame")
-    assert max(best.values()) < 0.3e-3
+    msg = f"live voice with its notch: {', '.join(f'{k} {v * 1e3:.3f} ms' for k, v in best.items())} per 50 ms frame"
+    print("\n" + msg)
+    assert max(best.values()) < 0.3e-3, msg

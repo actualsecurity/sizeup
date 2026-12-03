@@ -10,7 +10,7 @@ The same rule, on what has been heard so far:
 
     look      every NOTCH_HOP (100 ms) of the band's output (8 kHz, before the gain), its last NOTCH_WIN (256 ms):
               Hann, 3.9 Hz bins. A peak is a local maximum `over` dB above the mean (dB) of its +/-`neigh` Hz,
-              itself left out (amtones: 10 dB over +/-80 Hz; notch_lines: 15 dB over +/-40 Hz), up to TOP_HZ. Its
+              itself left out (amtones: 10 dB over +/-80 Hz, to 3.3 kHz; notch_lines: 15 dB over +/-40 Hz, to 3.66). Its
               frequency from its phase's step since the last look (a fraction of a Hz: the notch must sit on it).
     a line    a peak (+/-1 bin, amtones' "near") in each of the last NOTCH_LOOK looks (0.5 s; amtones: 60% of the
               frames and TONE_MIN_S, 0.5 s), its frequency within NOTCH_SPREAD_HZ (and NOTCH_SPREAD_REL of it) across
@@ -54,36 +54,56 @@ NOTCH_GONE = 3              # released after this many looks without it (0.3 s)
 NOTCH_RAMP = RATE // 25     # faded in and out over 40 ms
 SPLIT_GROWTH = 1e6          # (the one-pole's block form: at most this growth of r^-n in one piece)
 
-TOP_HZ = 3300.0             # looked for up to here: the live band's flat part (liveaudio.BAND_TOP; over it the band
-                            # eases off to 3.7 kHz, and its edge would read as a peak over its neighbourhood)
+TOP_HZ = 3300.0             # airband: looked for up to here, the live band's flat part (liveaudio.BAND_TOP; over it
+                            # the band eases off to 3.7 kHz, and a voice's top edge there read as a peak)
+FM_TOP_HZ = 3660.0          # FM traffic: to the live band's top (3.7 kHz, its +/-40 Hz inside it): FG1's whine comb
+                            # reaches there (3141.5, 3441.5, 3541.5 Hz, 40 dB over their neighbourhood, 2026-12-03)
 
 # The rules, by kind: (band Hz, over dB, neighbourhood Hz, Q, narrowest notch Hz)
 LINE_RULES = {
     # radio/amtones.py: 150-3500 Hz (here to TOP_HZ), 10 dB over +/-80 Hz, Q 30
     "airband": ((TONE_BAND[0], min(TONE_BAND[1], TOP_HZ)), TONE_OVER_DB, TONE_NEIGH_HZ, TONE_Q, 0.0),
-    # stt.notch_lines: LINE_BAND 1.5-5.5 kHz (here to TOP_HZ), LINE_OVER_DB 15 over +/-40 Hz, +/-LINE_HALF_HZ (5 Hz):
-    # 10 Hz wide
-    "fm": ((1500.0, TOP_HZ), 15.0, 40.0, float("inf"), 10.0),
+    # stt.notch_lines: LINE_BAND 1.5-5.5 kHz (here to FM_TOP_HZ), LINE_OVER_DB 15 over +/-40 Hz, +/-LINE_HALF_HZ
+    # (5 Hz): 10 Hz wide
+    "fm": ((1500.0, FM_TOP_HZ), 15.0, 40.0, float("inf"), 10.0),
 }
 
 _WIN = np.hanning(NOTCH_WIN)
 _F = np.fft.rfftfreq(NOTCH_WIN, 1 / RATE)
 _DF = float(_F[1])
+_PM1 = np.arange(-1, 2)[None, :]
+PIECE_MAX = 4096            # (a narrow notch's block form: this many samples at once)
 
 
 class _Line:
     """One notch: two identical 2nd-order notch sections (|H|^2), each as x + K x + 2 Re(s), s a complex one-pole
-    (the partial fractions of a real biquad), so a block runs as array operations, not a per-sample loop."""
+    (the partial fractions of a real biquad), so a block runs as array operations, not a per-sample loop.
 
-    def __init__(self, f0: float, bw: float):
+    The looks decide (f0, bw, on: at once, for the next look's decisions); what they decided is applied to the audio
+    from the sample after the look (events), when the call's audio is run through the line (run)."""
+
+    def __init__(self, f0: float, bw: float, at: int):
+        self.f0, self.bw, self.on, self.gone = f0, bw, True, 0
         self.s = [0j, 0j]
-        self.mix = 0.0              # 0: not cut, 1: cut (ramped)
-        self.on = True              # where mix is going
-        self.gone = 0
-        self.tune(f0, bw)
+        self.mix = 0.0              # 0: not cut, 1: cut (ramped toward 1 while _on, toward 0 after)
+        self._on = True
+        self.born = at              # (the call's sample it starts at)
+        self.events: list[tuple[int, float | None, float | None]] = []
+        self._set(f0, bw)
 
-    def tune(self, f0: float, bw: float) -> None:
+    def tune(self, f0: float, bw: float, at: int) -> None:
         self.f0, self.bw = f0, bw
+        self.events.append((at, f0, bw))
+
+    def off(self, at: int) -> None:
+        self.on = False
+        self.events.append((at, None, None))
+
+    @property
+    def done(self) -> bool:
+        return not self._on and self.mix == 0.0
+
+    def _set(self, f0: float, bw: float) -> None:
         w0 = 2 * np.pi * f0 / RATE
         r = float(np.exp(-np.pi * bw / RATE))
         p = r * np.exp(1j * w0)
@@ -91,34 +111,47 @@ class _Line:
         d1, d2 = -2 * np.cos(w0) * (1 - r), 1 - r * r           # (b - a: H - 1's numerator, b = 1, -2 cos, 1)
         k = d2 / a2
         e0, e1 = -k, d1 - k * a1
-        self.k, self.p, self.logp = k, p, np.log(p)
+        self.k, self.p = k, p
         self.a = (e0 + e1 / p) / (1 - np.conj(p) / p)
-        self.piece = min(NOTCH_HOP, max(1, int(np.log(SPLIT_GROWTH) / max(-np.log(r), 1e-9))))
-        self.pw = np.exp(np.arange(self.piece) * self.logp)        # p^n over a piece (a look's hop at most)
+        piece = min(PIECE_MAX, max(1, int(np.log(SPLIT_GROWTH) / max(-np.log(r), 1e-9))))
+        self.pw = np.exp(np.arange(piece) * np.log(p))            # p^n over a piece
         self.ipw = 1.0 / self.pw
 
     def _section(self, x: np.ndarray, i: int) -> np.ndarray:
         out = np.empty(len(x))
-        s = self.s[i]
-        for j in range(0, len(x), self.piece):
-            xx = x[j:j + self.piece]
+        s, piece = self.s[i], len(self.pw)
+        for j in range(0, len(x), piece):
+            xx = x[j:j + piece]
             n = len(xx)
-            pw = self.pw[:n]
-            acc = pw * (self.p * s + self.a * np.cumsum(xx * self.ipw[:n]))   # s[t] = p^(t+1) s0 + a sum p^(t-u) x[u]
-            out[j:j + len(xx)] = xx * (1 + self.k) + 2 * acc.real
+            acc = self.pw[:n] * (self.p * s + self.a * np.cumsum(xx * self.ipw[:n]))  # s[t] = p^(t+1) s0 + a sum p^(t-u) x[u]
+            out[j:j + n] = xx * (1 + self.k) + 2 * acc.real
             s = acc[-1]
         self.s[i] = s
         return out
 
-    def __call__(self, x: np.ndarray) -> np.ndarray:
+    def _apply(self, x: np.ndarray) -> np.ndarray:
         z = self._section(self._section(x, 0), 1)
-        step = 1.0 / NOTCH_RAMP
-        target = 1.0 if self.on else 0.0
+        target = 1.0 if self._on else 0.0
         if self.mix == target:
             return z if target else x
-        m = np.clip(self.mix + (step if self.on else -step) * np.arange(1, len(x) + 1), 0.0, 1.0)
+        m = np.clip(self.mix + (1.0 if self._on else -1.0) / NOTCH_RAMP * np.arange(1, len(x) + 1), 0.0, 1.0)
         self.mix = float(m[-1])
         return x + m * (z - x)
+
+    def run(self, x: np.ndarray) -> np.ndarray:
+        """This call's audio through the line, what the looks decided applied where they decided it."""
+        pos, self.born = self.born, 0
+        out = [x[:pos]] if pos else []
+        for at, f0, bw in self.events + [(len(x), -1.0, None)]:
+            if at > pos:
+                out.append(self._apply(x[pos:at]))
+                pos = at
+            if f0 is None:
+                self._on = False                            # (let go: faded out from here)
+            elif bw is not None:
+                self._set(f0, bw)                           # (retuned from here)
+        self.events = []
+        return np.concatenate(out) if len(out) > 1 else (out[0] if out else x)
 
 
 class LineNotch:
@@ -127,7 +160,7 @@ class LineNotch:
 
     def __init__(self, rule: str):
         (lo, hi), self.over, neigh, self.q, self.min_bw = LINE_RULES[rule]
-        k = max(2, int(round(neigh / _DF)))
+        k = max(3, int(round(neigh / _DF)))
         b0, b1 = max(int(np.ceil(lo / _DF)), k + 1), min(int(hi / _DF), len(_F) - k - 2)
         self.k, self.b0, self.b1 = k, b0, b1
         self.span = slice(b0 - k - 1, b1 + k + 2)       # the band's bins and their neighbourhoods
@@ -136,11 +169,13 @@ class LineNotch:
         self.fill = 0                           # samples in so far (up to NOTCH_WIN: the window is full)
         self.at = 0                             # samples in since the last look
         self.near = np.zeros((NOTCH_LOOK, n), bool)     # each look's peaks, +/-1 bin
+        self.count = np.zeros(n, np.int16)              # ... how many of the looks have one, per bin
         self.freq = np.full((NOTCH_LOOK, n), np.nan)    # ... their interpolated frequency
         self.level = np.full((NOTCH_LOOK, n), -np.inf)  # ... and level (dB)
         self.row = 0
         self.prev: np.ndarray | None = None     # the last look's spectrum (complex), for the phase's step
         self.lines: list[_Line] = []
+        self._t = 0                             # (the look's place in the call now being taken)
 
     @property
     def notched(self) -> list[float]:
@@ -149,22 +184,19 @@ class LineNotch:
 
     def __call__(self, y: np.ndarray) -> np.ndarray:
         y = np.asarray(y, np.float64)
-        out = []
-        i = 0
-        while i < len(y):
-            m = min(len(y) - i, NOTCH_HOP - self.at)
-            seg = y[i:i + m]
-            self._keep(seg)
-            for ln in self.lines:
-                seg = ln(seg)
-            out.append(seg)
-            self.lines = [ln for ln in self.lines if ln.on or ln.mix > 0]
+        pos = 0
+        while pos < len(y):                     # the looks first: they see the audio before any notch
+            m = min(len(y) - pos, NOTCH_HOP - self.at)
+            self._keep(y[pos:pos + m])
             self.at += m
-            i += m
+            pos += m
             if self.at == NOTCH_HOP:
-                self.at = 0
+                self.at, self._t = 0, pos
                 self._look()
-        return np.concatenate(out) if out else y
+        for ln in self.lines:
+            y = ln.run(y)
+        self.lines = [ln for ln in self.lines if not ln.done]
+        return y
 
     def _keep(self, seg: np.ndarray) -> None:
         n = len(seg)
@@ -178,11 +210,13 @@ class LineNotch:
     def _look(self) -> None:
         """One look: this window's peaks into the ring, then lines started, followed and released."""
         r = self.row = (self.row + 1) % NOTCH_LOOK
+        self.count -= self.near[r]
         self.near[r] = False
         self.freq[r] = np.nan
         self.level[r] = -np.inf
         if self.fill >= NOTCH_WIN // 2:
             self._peaks(r)
+            self.count += self.near[r]
         seen = self.near[r]
         for ln in self.lines:                               # followed: seen this look (within its width), or going
             if not ln.on:
@@ -192,7 +226,7 @@ class LineNotch:
             if lo >= hi or not seen[lo:hi].any():
                 ln.gone += 1
                 if ln.gone >= NOTCH_GONE:
-                    ln.on = False
+                    ln.off(self._t)
                 continue
             ln.gone = 0
             f_now = float(self.freq[r, lo + int(np.argmax(self.level[r, lo:hi]))])    # (its peak this look)
@@ -202,14 +236,15 @@ class LineNotch:
             if spread > TONE_SPREAD_HZ:
                 continue                                    # (a voice passing it: not followed)
             bw = max(self._bw(f_now, spread), ln.bw)        # (the notch only ever wider)
-            if abs(f_now - ln.f0) > 0.1 or bw > ln.bw:
-                ln.tune(f_now, bw)                          # (a drifting beat: followed)
+            if abs(f_now - ln.f0) > ln.bw / 40 or bw > ln.bw:   # (0.4 Hz off a 16 Hz notch: 50 dB)
+                ln.tune(f_now, bw, self._t)                 # (a drifting beat: followed)
         active = sum(ln.on for ln in self.lines)
         if active >= TONE_MAX:
             return
-        cand = np.flatnonzero(self.near.sum(axis=0) >= NOTCH_SEEN)
-        for ln in self.lines:                               # (a line's own bins: cut already, or fading out)
-            cand = cand[np.abs((cand + self.b0) * _DF - ln.f0) > max(ln.bw, 3 * _DF)]
+        cand = np.flatnonzero(self.count >= NOTCH_SEEN)
+        for ln in self.lines:                               # (a line's own bins: cut already)
+            if ln.on:
+                cand = cand[np.abs((cand + self.b0) * _DF - ln.f0) > max(ln.bw, 3 * _DF)]
         if not len(cand):
             return
         # each candidate's peaks, its bin and the bins either side, over the looks: steady in frequency and level
@@ -230,9 +265,9 @@ class LineNotch:
             last = self.freq[r, cols[i]]
             last = last[np.isfinite(last)]
             f0 = float(last.mean()) if len(last) else float(fs[i])      # (where it is now)
-            if any(abs(f0 - ln.f0) <= max(ln.bw, 3 * _DF) for ln in self.lines):
-                continue                                    # (that line's: already cut, or one fading out)
-            self.lines.append(_Line(f0, self._bw(f0, float(spread[i]))))
+            if any(ln.on and abs(f0 - ln.f0) <= max(ln.bw, 3 * _DF) for ln in self.lines):
+                continue                                    # (that line's: already cut)
+            self.lines.append(_Line(f0, self._bw(f0, float(spread[i])), self._t))
             active += 1
 
     def _bw(self, f0: float, spread: float) -> float:
@@ -263,13 +298,14 @@ class LineNotch:
         kb = b0 + j
         if prev is not None and self.fill >= NOTCH_WIN:
             step = np.angle(X[kb] * np.conj(prev[kb])) - 2 * np.pi * kb * NOTCH_HOP / NOTCH_WIN
-            off = np.angle(np.exp(1j * step)) * NOTCH_WIN / (2 * np.pi * NOTCH_HOP)    # (bins off kb, +/-1.28)
-            frac = np.where(np.abs(off - frac) < 0.5, off, frac)
+            period = NOTCH_WIN / NOTCH_HOP                      # (the step tells the offset only modulo this, bins)
+            off = np.angle(np.exp(1j * step)) * period / (2 * np.pi)
+            off += np.round((frac - off) / period) * period      # (... the one nearest the parabola's)
+            frac = np.where(np.abs(off - frac) < 0.25, off, frac)
         f = (kb + frac) * _DF
-        near = self.near[r]
-        for dj in (-1, 0, 1):
-            jj = j + dj
-            ok = (jj >= 0) & (jj < len(near))
-            near[jj[ok]] = True
-            self.freq[r, jj[ok]] = f[ok]
-            self.level[r, jj[ok]] = b[ok]
+        jj = (j[:, None] + _PM1).ravel()                    # (each peak and the bins either side: "near")
+        ok = (jj >= 0) & (jj < self.near.shape[1])
+        jj = jj[ok]
+        self.near[r, jj] = True
+        self.freq[r, jj] = np.repeat(f, 3)[ok]
+        self.level[r, jj] = np.repeat(b, 3)[ok]
