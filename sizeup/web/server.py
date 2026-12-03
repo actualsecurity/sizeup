@@ -302,6 +302,30 @@ class _Event:
         self.gz: dict[tuple | None, bytes] = {}       # the event this one follows on the page (None: any) -> gzip
 
 
+RANGE_POS = re.compile(r"[0-9]{1,15}")
+
+
+def byte_range(header: str, size: int):
+    """A Range header (spaces removed) against a body of `size` bytes, as RFC 9110 14.2 reads it: (first, last)
+    inclusive for a 206; () when it can't be met (416, Content-Range: bytes */size); None when there is none, it is
+    malformed or invalid (another unit, not digits, a last before its first) or asks for several ranges: the whole body,
+    200, as if no Range was sent. A suffix longer than the body is the whole body (206)."""
+    if not header[:6].lower() == "bytes=" or "," in header or size <= 0:
+        return None
+    first, sep, last = header[6:].partition("-")
+    ok = all(not x or RANGE_POS.fullmatch(x) for x in (first, last))     # ASCII digits only ("²".isdigit() is True)
+    if not sep or not (first or last) or not ok:
+        return None
+    if not first:                                   # the last n bytes
+        n = int(last)
+        return (max(0, size - n), size - 1) if n > 0 else ()
+    lo = int(first)
+    if last and int(last) < lo:                     # invalid: ignored
+        return None
+    hi = min(int(last), size - 1) if last else size - 1
+    return (lo, hi) if lo < size else ()
+
+
 class Broadcaster:
     """The state, rebuilt every period_s (or at once on poke()), kept as sections: each top-level key
     serialized on its own, with the push (seq) it last changed at. A page is sent the whole state once
@@ -1115,7 +1139,21 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                         perf.lag.fetched(cid)           # or a range probe such as Safari's bytes=0-1)
                     except Exception:  # noqa: BLE001 - a measurement, never in the audio's way
                         pass
-                return self._send(200, wav, "audio/wav") if wav else self._send(404, b"no such clip\n", "text/plain")
+                if not wav:
+                    return self._send(404, b"no such clip\n", "text/plain")
+                # a byte range (Range: bytes=a-b): without it a browser can't seek in the clip, so a clip played from
+                # where live stopped (fix/live-lapse) or a page from its voice (#t=) would always play from its start
+                try:
+                    part = byte_range(rng, len(wav))
+                except Exception:  # noqa: BLE001 - a Range this can't read is ignored: the whole clip
+                    part = None
+                if part is None:
+                    return self._send(200, wav, "audio/wav", {"Accept-Ranges": "bytes"})
+                if part == ():
+                    return self._send(416, b"", "audio/wav", {"Content-Range": f"bytes */{len(wav)}"})
+                lo, hi = part
+                return self._send(206, wav[lo:hi + 1], "audio/wav",
+                                  {"Accept-Ranges": "bytes", "Content-Range": f"bytes {lo}-{hi}/{len(wav)}"})
             if path == "/healthz":
                 if health_fn is not None:
                     try:

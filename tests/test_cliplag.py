@@ -170,13 +170,13 @@ def test_the_hub_measures_its_clips_and_counts_a_browsers_first_fetch(tmp_path):
         for method, rng in (("HEAD", None), ("GET", "bytes=0-1"), ("GET", "bytes=100-")):   # probes: never the play
             r = urllib.request.Request(url, method=method, headers={"Range": rng} if rng else {})
             with urllib.request.urlopen(r, timeout=10) as resp:
-                assert resp.status == 200
+                assert resp.status == (206 if rng else 200)          # (a range: its part, fix/live-lapse)
                 resp.read()
             assert "play" not in h.app.perf.lag.stats().get("county", {}), (method, rng)
         for rng in ("bytes=0-", None, None):                           # the player's fetch, then two more
             r = urllib.request.Request(url, headers={"Range": rng} if rng else {})
             with urllib.request.urlopen(r, timeout=10) as resp:
-                assert resp.status == 200 and resp.read()[:4] == b"RIFF"
+                assert resp.status in (200, 206) and resp.read()[:4] == b"RIFF"
             assert h.app.perf.lag.stats()["county"]["play"]["n"] == 1
         assert call(f"{h.url}/api/audio/{page.id}.wav", token=None)[0] == 200
         assert call(f"{h.url}/api/audio/nosuch-1790000000000.wav", token=None)[0] == 404
@@ -237,3 +237,16 @@ def test_a_broken_measurement_never_costs_the_audio(tmp_path, monkeypatch):
         assert code == 200 and wav[:4] == b"RIFF"
     finally:
         h.close()
+
+
+def test_a_clip_is_answered_by_byte_range_so_a_browser_can_seek_in_it():
+    """fix/live-lapse: without ranges Chrome can't seek in a clip (its seekable range is empty), so a clip meant to play
+    from where live stopped, or a page from its voice (#t=), played from its start."""
+    from sizeup.web.server import byte_range
+    assert byte_range("", 100) is None and byte_range("items=0-1", 100) is None and byte_range("bytes=0-1,5-6", 100) is None
+    assert byte_range("bytes=0-", 100) == (0, 99) and byte_range("bytes=0-1", 100) == (0, 1)
+    assert byte_range("bytes=40-500", 100) == (40, 99) and byte_range("bytes=-10", 100) == (90, 99)
+    assert byte_range("bytes=100-", 100) == () and byte_range("bytes=-0", 100) == ()
+    assert byte_range("bytes=5-2", 100) is None and byte_range("BYTES=0-1", 100) == (0, 1)
+    assert byte_range("bytes=x-1", 100) is None and byte_range("bytes=-", 100) is None
+    assert byte_range("bytes=²-", 100) is None and byte_range("bytes=" + "9" * 5000 + "-", 100) is None   # never raises
