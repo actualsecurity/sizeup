@@ -283,3 +283,26 @@ def test_the_id_to_enrol_is_unambiguous_a_wrong_one_is_warned_and_a_refused_toke
     finally:
         browser.close()
         pw.stop()
+
+
+def test_the_shared_tokens_station_refused_gets_its_alarm_line(site):
+    """The shared token's station (no own token yet) refused for its id: the line goes under the shared row."""
+    site.reg.refused("st-hq", "id_mismatch", "st-old")
+    site.reg.refused("st-hq", "id_mismatch", "st-old")
+    pw, browser, pg = browser_page(site, CASEY)
+    try:
+        pg.goto(site.base + "/cad#settings/station/stations")
+        card = pg.locator("#s-station-stations .card")
+        card.wait_for()
+        alarm = card.locator("tr.st-refused")
+        assert alarm.count() == 1
+        text = alarm.inner_text()
+        assert "Refused: id mismatch (station says st-old, token is st-hq) · 2 since" in text
+        assert "Set [station] id = st-hq on the station" in text
+        # right under the shared token's row
+        assert pg.evaluate("() => document.querySelector('#s-station-stations tr.st-refused')"
+                           ".previousElementSibling.textContent.includes('Shared token')")
+        assert pg.errors == []
+    finally:
+        browser.close()
+        pw.stop()

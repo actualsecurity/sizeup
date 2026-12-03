@@ -607,8 +607,11 @@ class Hub:
         id_mismatch once a minute with the two ids (Health's "Station rejected" too: StationRegistry.mismatch)."""
         now = time.time()
         every = MISMATCH_LOG_S if e.reason == "id_mismatch" else REFUSAL_LOG_S
-        if sid and e.reason != "id_mismatch":
-            self.stations.refused(sid, e.reason)      # its row on the Stations card (an id mismatch: counted in _claim)
+        if sid and e.reason == "token_revoked":
+            # its row on the Stations card: only a refusal of a token that proved itself (a revoked one matched its
+            # hash). An unknown token names an id anyone can write: logged, never put on that station's row (an id
+            # mismatch is counted in _claim, a second station in _other_station)
+            self.stations.refused(sid, e.reason)
         if now - self._refused_said.get((e.reason, sid), 0.0) >= every:
             self._refused_said[(e.reason, sid)] = now
             m = self.stations.mismatch() if e.reason == "id_mismatch" else None

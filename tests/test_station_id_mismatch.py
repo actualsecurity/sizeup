@@ -143,3 +143,43 @@ def test_the_outbox_held_during_the_refusal_goes_up_once_and_in_order_when_the_t
             {"ok": True, "acked": 2, "applied": 0}
     finally:
         hub.close()
+
+
+def test_a_forged_token_never_puts_a_refusal_on_a_stations_row(tmp_path):
+    """Anyone can write sz1.<a station's id>.<anything>: refused (token_unknown) and logged, never on that row or
+    Health. Only a token that proved itself (revoked) is."""
+    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="station-a"))
+    try:
+        reg = hub.app.hub.stations
+        good = reg.add("station-a")
+        assert call(hub.url + "/api/station/state", "POST", _state("station-a"), token=good)[0] == 200
+        forged = "sz1.station-a." + "Q" * 43
+        for _ in range(3):
+            code, out = call(hub.url + "/api/station/state", "POST", _state("station-a"), token=forged)
+            assert code == 401 and out["reason"] == "token_unknown"
+        assert reg.refusals() == {} and reg.panel()["refusals"] == {}
+        live = hub.app.hub.station_live("station-a")
+        assert "refusal" not in live and live["state"] == "online"
+        h = hub.app.health
+        silent = h.conditions(h.model(), time.time())[0].get("silent") or {}
+        assert "refused" not in (silent.get("text") or "")
+    finally:
+        hub.close()
+
+
+def test_the_refusal_alone_makes_a_row_refused(tmp_path):
+    """A station never seen since the hub started (no accepted=False on its row): its revoked token's refusals alone
+    turn its row "refused"."""
+    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id="station-a"))
+    try:
+        reg = hub.app.hub.stations
+        tok = reg.add("station-c")
+        reg.revoke("station-c")
+        assert hub.app.hub.station_live("station-c")["state"] == "never"
+        code, out = call(hub.url + "/api/station/state", "POST", _state("station-c"), token=tok)
+        assert code == 401 and out["reason"] == "token_revoked"
+        live = hub.app.hub.station_live("station-c")
+        assert "accepted" not in live
+        assert live["state"] == "refused" and live["refusal"]["reason"] == "token_revoked" and live["refusal"]["n"] == 1
+    finally:
+        hub.close()
