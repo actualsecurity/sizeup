@@ -624,6 +624,11 @@ class IntelEngine:
         n = self.notifier
         ok = (self.enabled and self.policy.cfg.get("push", True) and n is not None and getattr(n, "enabled", True)
               and self.leader() and self.active())
+        pack = self.pack("airport")
+        # the pack's own mode: off / map / log for it or for any of its categories, and the old watch pushes (as the
+        # squawk path does): a call the pack can't push must not go quiet
+        ok = ok and pack is not None and can_push(pack) and all(
+            c.get("mode", "push") == "push" for c in pack.categories.values())
         return "intel" if ok else "legacy"
 
     def _load_without_bad(self, snap: dict, err) -> list:
