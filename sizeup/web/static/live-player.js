@@ -438,21 +438,34 @@ window.LivePlayer = (() => {
   // is new (prime: from then on), so those clips were lost (2026-12-03: a page cut live by a reload never played,
   // live or after). The tab carries them over the reload (sessionStorage: this tab only; at most CARRY_MAX, for
   // CARRY_MS) and offers them once armed, as a lost stream's clip: from where live stopped, whole when its start was
-  // never heard here (joinedLate), never dropped as too old. One offered is let go: nothing plays twice
-  const CARRY_KEY = "sizeup.cad.listen.carry", CARRY_MS = 300000, CARRY_MAX = 20;
+  // never heard here (joinedLate), never dropped as too old. One offered is let go: nothing plays twice.
+  // Each item keeps the time it was first owed (t): carried again by another reload, it still goes CARRY_MS after that.
+  // Only a reload of this page takes it (not a tab duplicated or reopened, which copy sessionStorage, nor a page come
+  // back by Back: their navigation is not "reload"); a page restored from the back/forward cache drops it
+  const CARRY_KEY = "sizeup.cad.listen.carry", CARRY_MAX = 20;
+  const CARRY_MS = +window.SIZEUP_LISTEN_CARRY_MS > 0 ? +window.SIZEUP_LISTEN_CARRY_MS : 300000;
+  const fresh = (x) => Date.now() - (+x.t || 0) < CARRY_MS;
+  function reloaded() {
+    try {
+      const nav = performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
+      if (nav) return nav.type === "reload";
+      return !!(performance.navigation && performance.navigation.type === 1);
+    } catch (_) { return false; }
+  }
   function carryLoad() {
     let v = null;
     try { v = JSON.parse(sessionStorage.getItem(CARRY_KEY) || "null"); sessionStorage.removeItem(CARRY_KEY); } catch (_) { v = null; }
-    if (!st.on || !v || typeof v !== "object" || !(Date.now() - (+v.at || 0) < CARRY_MS)) return null;
-    const ok = (x) => !!x && typeof x === "object";
+    if (!st.on || !v || typeof v !== "object" || !reloaded()) return null;
+    const ok = (x) => !!x && typeof x === "object" && fresh(x);
     const streams = (Array.isArray(v.streams) ? v.streams : []).filter((l) => ok(l) && l.source && Number.isFinite(+l.start))
-      .slice(0, CARRY_MAX).map((l) => ({ sid: String(l.sid || ""), source: String(l.source), start: +l.start,
-                                         played: Math.max(0, +l.played || 0), whole: false, carried: true, at: +v.at }));
+      .slice(0, CARRY_MAX).map((l) => ({ sid: String(l.sid || ""), source: String(l.source), start: +l.start, t: +l.t,
+                                         played: Math.max(0, +l.played || 0), whole: l.whole === true, carried: true, at: +l.t }));
     const clips = (Array.isArray(v.clips) ? v.clips : []).filter((c) => ok(c) && c.id).slice(0, CARRY_MAX)
-      .map((c) => ({ id: String(c.id), at: Math.max(0, +c.at || 0) }));
-    return streams.length || clips.length ? { at: +v.at, streams, clips } : null;
+      .map((c) => ({ id: String(c.id), source: String(c.source || ""), start: +c.start || 0, at: Math.max(0, +c.at || 0), t: +c.t }));
+    return streams.length || clips.length ? { streams, clips } : null;
   }
   st.carry = carryLoad();
+  st.cutSids = new Set(st.carry ? st.carry.streams.map((l) => l.sid).filter(Boolean) : []);   // (onLive)
   if (st.carry) {
     st.losts.push(...st.carry.streams);            // (lostAt: from where live stopped)
     for (const c of st.carry.clips) if (c.at > 0) st.resumeAt[c.id] = c.at;
@@ -1147,7 +1160,11 @@ window.LivePlayer = (() => {
       if (t.status === "no_speech") { st.q.seen.add(t.id); continue; }            // a key-up
       if (t.has_audio === false) continue;                                       // its audio isn't here yet: next time
       if (st.q.seen.has(t.id)) continue;
-      if (C.lostHeard(t, st.losts, [...st.live.keys()])) { st.q.seen.add(t.id); continue; }            // its closed stream was heard whole
+      if (C.lostHeard(t, st.losts, [...st.live.keys()])) {                     // its closed stream was heard whole
+        st.q.seen.add(t.id);
+        if (owe) carryDone(owe);
+        continue;
+      }
       const pend = pendOf(t);
       if (pend) st.pend = st.pend.filter((x) => x !== pend);
       const L = holder(t);
@@ -1165,13 +1182,21 @@ window.LivePlayer = (() => {
   }
   // a row a reload cut (st.carry): {clip} or {stream}; null: none (or the carry too old)
   function carried(t) {
-    const c = st.carry;
+    const c = carryNow();
     if (!c) return null;
-    if (Date.now() - c.at >= CARRY_MS) { st.carry = null; return null; }
     const clip = c.clips.find((x) => x.id === t.id);
     if (clip) return { clip };
     const stream = C.lostOf(t, c.streams);
     return stream ? { stream } : null;
+  }
+  // the carry, its items older than CARRY_MS let go
+  function carryNow() {
+    const c = st.carry;
+    if (!c) return null;
+    c.streams = c.streams.filter(fresh);
+    c.clips = c.clips.filter(fresh);
+    if (!c.streams.length && !c.clips.length) st.carry = null;
+    return st.carry;
   }
   function carryDone(k) {
     if (!st.carry) return;
@@ -1183,11 +1208,14 @@ window.LivePlayer = (() => {
   function carrySave() {
     try {
       if (!st.on) { sessionStorage.removeItem(CARRY_KEY); return; }
-      const streams = [], clips = [], at = Date.now();
-      if (st.carry && at - st.carry.at < CARRY_MS) { streams.push(...st.carry.streams); clips.push(...st.carry.clips); }
+      const streams = [], clips = [], at = Date.now(), t0 = now();
+      const c = carryNow();                         // (first: their own first time kept)
+      if (c) { streams.push(...c.streams); clips.push(...c.clips); }
       const elOf = (L) => (st.over && st.over.live === L ? b : st.cur && st.cur.live === L ? a : null);
       for (const L of st.live.values()) {           // taken here (playing, queued, clip only) and not decided yet
         if (L.settled || (L.off && !L.clipOnly)) continue;
+        // clip only: owed only while its clip is still on its way (one come is queued, playing or played: a clip)
+        if (L.clipOnly && (!st.pend.some((x) => x.L === L) || clipHere(L, t0))) continue;
         const el = elOf(L);
         let played = L.played || 0;
         if (el && el.sink) {
@@ -1196,22 +1224,29 @@ window.LivePlayer = (() => {
           L.missedStart = L.missedStart || !!S.missedStart;
           if (S.firstOff !== undefined && L.firstOff === undefined) L.firstOff = S.firstOff;
         }
-        streams.push({ sid: L.sid, source: L.row.source, start: L.row.start, played: L.started && !C.joinedLate(L) ? played : 0 });
+        // heard live to its end, its end not here yet (closed): heard whole, its clip never played again
+        streams.push({ sid: L.sid, source: L.row.source, start: L.row.start, t: at, whole: C.heardWhole(L),
+                       played: L.started && !C.joinedLate(L) ? played : 0 });
       }
       for (const l of st.losts) {                   // lost here, its clip not come yet
         if (l.used || l.carried || l.whole || l.o === "dropped" || !(at - (l.at || 0) < CARRY_MS)) continue;
-        streams.push({ sid: l.sid, source: l.source, start: l.start, played: l.played });
+        streams.push({ sid: l.sid, source: l.source, start: l.start, played: l.played, t: l.at });
       }
-      const clip = (it, t) => { if (it && !it.live && it.id && it.row) clips.push({ id: it.id, at: t || 0 }); };
+      const clip = (it, t) => {
+        if (it && !it.live && it.id && it.row) clips.push({ id: it.id, source: C.sourceOf(it.row), start: +it.row.start || 0, at: t || 0, t: at });
+      };
       if (!st.manual) { clip(st.cur, a.currentTime); clip(st.over, b.currentTime); }
       for (const it of [st.q.paused, ...st.q.pq, ...st.q.nq]) clip(it, it && it.at);
       const uniq = (xs, k) => xs.filter((x, i) => xs.findIndex((y) => k(y) === k(x)) === i).slice(0, CARRY_MAX);
-      const out = { at, streams: uniq(streams, (x) => x.sid || `${x.source}@${x.start}`), clips: uniq(clips, (x) => x.id) };
+      const out = { streams: uniq(streams, (x) => x.sid || `${x.source}@${x.start}`), clips: uniq(clips, (x) => x.id) };
       if (out.streams.length || out.clips.length) sessionStorage.setItem(CARRY_KEY, JSON.stringify(out));
       else sessionStorage.removeItem(CARRY_KEY);
     } catch (_) { /* no sessionStorage: nothing carried */ }
   }
   window.addEventListener("pagehide", carrySave);
+  window.addEventListener("pageshow", (e) => {      // back from the back/forward cache: this page goes on, nothing to take
+    if (e.persisted) { try { sessionStorage.removeItem(CARRY_KEY); } catch (_) { /* none */ } }
+  });
   // A stream on the air on a channel this tab hears (on, allowed sound): its clip is owed even when not taken live here
   function onAir() {
     if (!st.on || !st.armed) return false;
@@ -1274,6 +1309,8 @@ window.LivePlayer = (() => {
         // Live off: clips only; on again: from the next key-up
         if (s.ended || +s.start < st.since - NEW_SLACK_S || !liveOk() || st.paused || st.held || st.manual
             || !st.p.live || +s.start < st.liveSince) continue;
+        // heard (or cut) on this tab before a reload: its clip is owed (st.carry), never its ring again from the start
+        if (st.cutSids.has(s.sid)) continue;
         L = { sid: s.sid, row: C.liveRow(s), started: false, played: 0, at: t0 };
         st.live.set(s.sid, L);
         const lvl = levelOf(L.row);
@@ -1533,8 +1570,22 @@ window.LivePlayer = (() => {
     try {
       const d = await get("/api/cad/comms?view=all&type=radio&limit=20");
       if (gen !== st.gen) return;
-      const owed = (d.rows || []).filter((t) => t && t.id && carried(t));
-      for (const t of d.rows || []) if (!owed.includes(t)) st.q.seen.add(t.id);
+      // what a reload cut: a page around each one on its source (newer traffic may have pushed it off the newest page)
+      const rows = [...(d.rows || [])], c = carryNow();
+      const where = c ? [...c.streams.filter((l) => !l.whole), ...c.clips].filter((x) => x.source && x.start > 0) : [];
+      const asked = new Set();
+      for (const x of where) {
+        const k = `${x.source}@${Math.round(x.start)}`;
+        if (asked.has(k)) continue;
+        asked.add(k);
+        try {
+          const r = await get(`/api/cad/comms?view=all&type=radio&limit=20&source=${encodeURIComponent(x.source)}&at=${encodeURIComponent(x.start)}`);
+          rows.push(...(r.rows || []));
+        } catch (_) { /* the push brings it if it comes later */ }
+        if (gen !== st.gen) return;
+      }
+      const owed = rows.filter((t, i) => t && t.id && rows.findIndex((u) => u && u.id === t.id) === i && carried(t));
+      for (const t of d.rows || []) if (!owed.some((o) => o.id === t.id)) st.q.seen.add(t.id);
       st.cursor = d.cursor || 0;
       st.rev = (typeof cad !== "undefined" && cad.state && cad.state.comms_rev) || "";
       if (owed.length) offer(owed);                // a reload cut them: now, from where live stopped
@@ -2056,6 +2107,7 @@ window.LivePlayer = (() => {
     // also a clip on its way (clip only), rows waiting for a stream's end, a stream on the air it hears (2026-12-03)
     busy: () => !!(st.cur || st.over || st.live.size || st.held || st.paused || st.manual || st.q.pq.length || st.q.nq.length
                    || st.pend.length || st.waits.length || onAir()),
-    get owed() { return st.carry ? st.carry.streams.length + st.carry.clips.length : 0; },
+    get owed() { const c = carryNow(); return c ? c.streams.length + c.clips.length : 0; },
+    get carry() { const c = carryNow(); return c ? { streams: c.streams.map((l) => ({ sid: l.sid, whole: l.whole })), clips: c.clips.map((x) => x.id) } : null; },
   };
 })();
