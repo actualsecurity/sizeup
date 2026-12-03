@@ -131,6 +131,7 @@ STATION_SWITCH_S = 0.001    # ... and a station's: its radio readers (start_app(
 SOURCES_GATE_S = 30.0    # the adapter pin's gate looks again this often (a change of the pin wakes it at once: #1071)
 SOURCES_JOIN_S = 30.0    # ... waits this long for a stopped runner's threads (a poll under way) before it says so
 SOURCES_RETRY_S = 1.0    # ... and looks again this soon after that wait ran out
+SOURCES_STILL_LOG_S = 600.0   # ... saying so once, then at most this often
 SOURCES_RESTART_GAP_S = 60.0   # never a fresh load sooner than this after a stop (a flapping pin: repeated log-ons)
 SOURCES_RETRY_LOAD_S = 60.0    # a load that found nothing, while pinned here: tried again after this (doubling) ...
 SOURCES_RETRY_MAX_S = 600.0    # ... up to this
@@ -812,6 +813,7 @@ class App:
         self._sources_stopping = None             # a runner told to stop whose threads may not have ended yet
         self._sources_stopped_at = float("-inf")  # (monotonic) the last stop: SOURCES_RESTART_GAP_S before a fresh load
         self._sources_gap_said = False
+        self._sources_still_said = float("-inf")  # (monotonic) "STILL STOPPING" last said
         self._sources_said = ""                   # "standby": said so (once until it runs again)
         self.sources_loads = 0                    # loads begun: the log shipper builds its adapter names again (#548)
         if self.adapter_pin is not None:
@@ -6942,9 +6944,13 @@ class App:
                 # "stopping" until every runner thread ended (a poll() under way finishes first): only then "standby",
                 # and nothing new is loaded while one of the old is alive (two pollers on one shared account)
                 if not old.join(SOURCES_JOIN_S):
-                    log(f"incident sources: STILL STOPPING: a poll has not returned {SOURCES_JOIN_S:g} s after the stop; "
-                        "nothing starts until it does (looked at again)")
+                    now = time.monotonic()            # said once, then at most every SOURCES_STILL_LOG_S
+                    if now - self._sources_still_said >= SOURCES_STILL_LOG_S:
+                        self._sources_still_said = now
+                        log(f"incident sources: STILL STOPPING: a poll has not returned "
+                            f"{now - self._sources_stopped_at:.0f} s after the stop; nothing starts until it does")
                     return SOURCES_RETRY_S
+                self._sources_still_said = float("-inf")
                 self._sources_stopping = None
                 run = self.sources_may_run()
                 log(f"incident sources: stopped: {self.adapter_pin.word()}")
@@ -7030,6 +7036,7 @@ class App:
         pin = self.adapter_pin
         if pin is None:
             raise ValueError("no adapter pin here")
+        by = " ".join(re.sub(r"[^\x21-\x7e]+", " ", str(by or "")).split())[:60]    # one line, printable ASCII
         was = pin.word()
         pin.clear()
         log(f"incident sources: adapter pin cleared by {by or '?'} (was {was}): as before the pin")

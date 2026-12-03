@@ -593,6 +593,8 @@ def test_pin_clear_on_the_station_forgets_the_hubs_word_and_starts_them(mk):
     st = mk(kept={"cap": True, "hold": False}).start()
     time.sleep(0.2)
     assert st.made == [] and st.file.exists()
+    st.station_lines = []
+    st.app.station.log = st.station_lines.append
     server = make_server(st.app)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.httpd.server_address[1]}"
@@ -601,7 +603,21 @@ def test_pin_clear_on_the_station_forgets_the_hubs_word_and_starts_them(mk):
         assert code == 400 and st.file.exists()
         code, body = _post(url, {"Content-Type": "text/plain", "X-Sizeup-Action": "pin-clear"})
         assert code == 400 and st.file.exists()
-        code, body = _post(url, {"Content-Type": "application/json", "X-Sizeup-Action": "pin-clear"},
+        port = server.httpd.server_address[1]
+        rebound = {"Content-Type": "application/json", "X-Sizeup-Action": "pin-clear", "Host": f"evil.example:{port}",
+                   "Origin": f"http://evil.example:{port}", "Sec-Fetch-Site": "same-origin"}
+        code, body = _post(url, rebound)                                   # DNS rebinding: same-origin to the browser
+        assert code == 403 and st.file.exists() and st.app.adapter_pin.mode() == "standby"
+        code, _ = _post(url, dict(rebound, Host=f"127.0.0.1:{port}"))     # this host, a foreign Origin
+        assert code == 403 and st.file.exists()
+        code, _ = _post(url, {"Content-Type": "application/json", "X-Sizeup-Action": "pin-clear",
+                              "Host": f"127.0.0.1:{port + 1}"})
+        assert code == 403 and st.file.exists()                            # another port
+        assert sum("pin-clear refused" in m for m in st.station_lines) == 1     # said once
+        time.sleep(0.2)
+        assert st.made == []
+        code, body = _post(url, {"Content-Type": "application/json", "X-Sizeup-Action": "pin-clear",
+                                 "Origin": f"http://localhost:{port}", "Host": f"localhost:{port}"},
                            json.dumps({"by": "sizeup-station by tester"}).encode())
         assert code == 200 and "standby" in body["result"]
         assert not st.file.exists() and st.app.adapter_pin.mode() == "as_today"
@@ -611,3 +627,40 @@ def test_pin_clear_on_the_station_forgets_the_hubs_word_and_starts_them(mk):
         server.shutdown()
     cli = (pin_mod.Path(__file__).resolve().parent.parent / "deploy" / "station" / "sizeup-station").read_text()
     assert "X-Sizeup-Action: pin-clear" in cli and "/api/sources/pin-clear" in cli and "pin clear" in cli
+
+
+def test_the_local_only_check():
+    from sizeup.web.server import local_only
+    assert local_only("127.0.0.1:8091", None, 8091) and local_only("localhost:8091", "http://localhost:8091", 8091)
+    assert local_only("[::1]:8091", None, 8091) and local_only("LOCALHOST:8091", None, 8091)
+    assert not local_only("evil.example:8091", "http://evil.example:8091", 8091)
+    assert not local_only("127.0.0.1:8091", "http://evil.example:8091", 8091)
+    assert not local_only("127.0.0.1", None, 8091) and not local_only(None, None, 8091)
+    assert not local_only("127.0.0.1:8092", None, 8091) and not local_only("127.0.0.1.evil.example:8091", None, 8091)
+
+
+def test_who_cleared_the_pin_goes_in_the_log_as_one_short_printable_line(mk):
+    st = mk(kept={"cap": True, "hold": False})
+    out = st.app.adapter_pin_clear("ops\n12:00:00 incident sources: started: county adapter: holder\x1b[31m\x00" + "x" * 200)
+    assert out["ok"]
+    [line] = [m for m in st.lines if "adapter pin cleared by" in m]
+    assert "\n" not in line and "\x1b" not in line and "\x00" not in line
+    who = line.split("adapter pin cleared by ", 1)[1].split(" (was ")[0]
+    assert who.startswith("ops 12:00:00 incident sources:") and len(who) <= 60 and who.isprintable() and who.isascii()
+
+
+def test_still_stopping_is_said_once_then_at_most_every_ten_minutes(mk, monkeypatch):
+    st = mk()
+    st.flag("slow")
+    st.answer(pinned(True))
+    st.start()
+    assert wait(lambda: st.made and st.made[0].polls == 1, 5)
+    st.answer(pinned(False))
+    assert wait(lambda: any("STILL STOPPING" in m for m in st.lines), 5)
+    time.sleep(1.5)                                        # a few more retries (one every SOURCES_JOIN_S + RETRY_S)
+    still = [m for m in st.lines if "STILL STOPPING" in m]
+    assert len(still) == 1 and " s after the stop" in still[0]
+    monkeypatch.setattr("sizeup.app.SOURCES_STILL_LOG_S", 0.5)
+    assert wait(lambda: sum("STILL STOPPING" in m for m in st.lines) >= 2, 5)     # then again, with the time
+    st.flag("slow", False)
+    assert wait(lambda: st.app.sources_pin() == "standby", 5)
