@@ -1948,3 +1948,21 @@ def test_a_stream_while_a_suspend_is_still_in_flight_is_heard_live_never_frozen(
     done = pg.evaluate("() => performance.now()")
     assert not [x for x in pg.evaluate("() => window.__realSuspends") if t < x < done]   # never frozen under it
     assert not pg.errors, pg.errors
+
+
+def test_a_reload_mid_stream_still_reports_how_it_played(browser, site):  # noqa: F811
+    """A tab reloaded (or closed) while a stream plays: its qos goes with the pagehide's want (the stream ended there), so
+    the hub still counts how it played (a live page cut by a manual reload once left no qos at all)."""
+    from tests.live_fake_station import chunk as mk, stream as st
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    t = time.time()
+    sid = f"FG1-{int(t * 1000)}"
+    site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [mk(k, t + 0.25 * k, codec="pcm16_8k")
+                                                                                     for k in range(40)])]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 0.5")
+    assert sum(w["q_streams"] for w in site.relay.stats.window(300).values()) == 0     # still playing: nothing sent yet
+    pg.reload()
+    assert until(lambda: sum(w["q_streams"] for w in site.relay.stats.window(300).values()) == 1, timeout=5)
+    assert not pg.errors, pg.errors

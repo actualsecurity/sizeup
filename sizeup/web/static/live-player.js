@@ -1418,12 +1418,17 @@ window.LivePlayer = (() => {
       return w;
     } catch (_) { return fallback(); }
   })();
-  window.addEventListener("pagehide", () => {     // a closed tab: out of the set now, not at the end of its lease
-    if (!st.wantSent) return;
+  // A closed (or reloaded) tab: out of the set now, not at the end of its lease, and the qos of its streams with it: the
+  // ones that ended since the last heartbeat, and one still playing (ended here: the page is going; a page kept for
+  // the back button keeps playing and reports at its end)
+  window.addEventListener("pagehide", (e) => {
+    if (!(e && e.persisted)) for (const el of [a, b]) if (el.sink) el.detach();      // (its stop(): its qos)
+    if (!st.wantSent && !qos.length) return;
     st.wantSent = false;
     try {
       fetch("/api/live/want", { method: "POST", credentials: "same-origin", keepalive: true,
-                                headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: TAB, sources: [] }) });
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ id: TAB, sources: [], ...(qos.length ? { qos: qos.splice(0) } : {}) }) });
     } catch (_) { /* its lease runs out */ }
   });
 
