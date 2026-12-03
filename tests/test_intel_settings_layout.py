@@ -189,8 +189,8 @@ def test_every_control_has_a_name_and_every_label_a_hover(site, browser):
         assert title.strip(), (kind, name, title)                            # (the "?" is help.js's own: it opens its text)
     labels = pg.evaluate("() => [...document.querySelectorAll('#s-intel .in-f')].map((l) => [l.querySelector('.in-l').textContent, l.title, l.querySelector('input, select').title])")
     packs = len(site.j("GET", "/api/cad/intel")[1]["packs"])
-    assert packs == 6                                                        # the first pack, the four log-only ones, highway
-    assert [t for t, _, _ in labels] == ["/h", "/day", "/cat/h", "repush min", "max age min", "expiry min", "before s", "after s", "kbps",
+    assert packs == 7                                                        # the first pack, the four log-only ones, highway, airport
+    assert [t for t, _, _ in labels] == ["/h", "/day", "/cat/h", "repush min", "max age min", "pushed by", "expiry min", "before s", "after s", "kbps",
                                          "model", "/day", "$/month", "sample %", "min conf", "/h", "/day", "wait s",
                                          "quiet from", "to", "min", "m"] + ["mode", "threshold", "window s", "late s"] * packs
     for text, title, field_title in labels:
@@ -243,6 +243,7 @@ def test_every_control_posts_what_it_did(site, browser):
         (at("Pushes an hour, one category"), "11", {"action": "set", "key": "per_category_hour", "value": 11}),
         (at("Minutes between pushes of one event"), "12", {"action": "set", "key": "repush_min", "value": 12}),
         (f"{CARD} [aria-label^='A transmission older than this']", "16", {"action": "set", "key": "max_age_min", "value": 16}),
+        (at("Airport pre-alerts"), "intel", {"action": "set", "key": "airport_prealerts", "value": "intel"}),     # #1070
         (at("Minutes the link plays"), "25", {"action": "set", "key": "listen_expiry_min", "value": 25}),
         (f"{CARD} [aria-label^='Seconds of the same source before']", "40", {"action": "set", "key": "listen_before_s", "value": 40}),
         (f"{CARD} [aria-label^='Seconds after the last']", "70", {"action": "set", "key": "listen_after_s", "value": 70}),
@@ -285,8 +286,8 @@ def test_every_control_posts_what_it_did(site, browser):
         c.querySelectorAll('input, select, button:not(.help)').length]; }""") if not REF else None
     if kinds:
         ncat, nrule = sum(len(p["categories"]) for p in d["packs"]), sum(len(p["rules"]) for p in d["packs"])
-        assert len(d["packs"]) == 6 and nrule > 80                           # every pack's rows, each with its own controls
-        assert kinds[:5] == [7, 21 + 4 * len(d["packs"]), ncat, nrule, nrule] and kinds[5] == sum(kinds[:5]), kinds
+        assert len(d["packs"]) == 7 and nrule > 80                           # every pack's rows, each with its own controls
+        assert kinds[:5] == [7, 22 + 4 * len(d["packs"]), ncat, nrule, nrule] and kinds[5] == sum(kinds[:5]), kinds
         names = pg.evaluate("() => [...document.querySelectorAll('#s-intel :is(.in-cats, .in-rules) select')].map((n) => n.getAttribute('aria-label'))")
         assert len(set(names)) == len(names) == ncat + nrule                 # no two controls of the card share a name
     # and the server took them: the card shows what was saved

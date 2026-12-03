@@ -981,6 +981,12 @@ class App:
         # a crash pre-alert promoted its channel (engine.promoted_since): speech-to-text hears it now (the station too)
         intel.on_promote = self.promoted_changed
         intel.listen = self._intel_listen(intel)
+        # HPN ATC as intel (#1070, sizeup/intel/airport.py): the airport pack's aircraft (the Aircraft layer's picture,
+        # as the ATC watch matches it) and who pushes the airport's pre-alerts ([atc] prealerts, Settings over it)
+        from sizeup.intel.airport import AirportContext
+        intel.airport = AirportContext(aircraft=self._atc_aircraft, log=log)
+        intel.airport_default = getattr(cfg, "atc_prealerts", "legacy")
+        intel.reload()
         # speech-to-text's priority hook (sizeup.intel.push_sources()): the sources intel could push from, over every
         # source known here: the talkgroups as the CAD lists them (the hub: its station's), then this process's own
         # talkgroups files, and the configured channels
@@ -1008,7 +1014,8 @@ class App:
                 warm = _take_warm("atc_rules", cfg)
                 rules = warm[1] if isinstance(warm, tuple) and warm[0] == cfg.atc_rules else _load_atc_rules(cfg)
                 self.atc = AtcWatch(aa, airband, rules, aircraft=self._atc_aircraft,
-                                    context=cfg.atc_context, context_s=cfg.atc_context_s, log=log)
+                                    context=cfg.atc_context, context_s=cfg.atc_context_s, log=log,
+                                    prealerts=self.cad.intel.airport_mode)     # #1070: "intel": unpushed here
                 log(f"atc: airport pre-alerts from {', '.join(airband)} ({len(self.atc.rules.rules)} rules)")
             except (OSError, ValueError, KeyError) as e:
                 log(f"atc: WARNING the pre-alert rules didn't load ({type(e).__name__}): no HPN ATC pre-alerts")   # (never {e}: rule text)

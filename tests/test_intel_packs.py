@@ -73,7 +73,7 @@ def everything_at(mode: str, names=NEW) -> dict:
 
 def test_the_new_packs_the_categories_and_the_rules_are_all_at_log():
     packs = {p.name: p for p in rules_mod.load_packs()}
-    assert list(packs) == ["police", *NEW, "neighbor_police", "highway"]
+    assert list(packs) == ["police", *NEW, "neighbor_police", "highway", "airport"]
     for name in NEW:
         p = packs[name]
         assert p.mode == "log" and p.accept is False and p.norm is not None, name
@@ -88,7 +88,7 @@ def test_the_new_packs_the_categories_and_the_rules_are_all_at_log():
         for cat in set(p.categories) - {"ems_call"}:
             assert any(r.category == cat and r.w >= p.threshold for r in p.rules), (name, cat)
     ids = [r.id for p in packs.values() for r in p.rules]
-    assert len(ids) == len(set(ids))
+    assert len(ids) == len(set(ids)) and all(r.id.startswith("air.") for r in packs["airport"].rules)
     for name, prefix in (("county_police", "cpd."), ("ems", "ems."), ("fire", "fire.")):
         assert all(r.id.startswith(prefix) for r in packs[name].rules)
     labels = [c["label"] for p in packs.values() for c in p.categories.values()]
@@ -115,7 +115,8 @@ def test_the_new_packs_and_the_table_have_no_real_strings():
     ("fm:South 2", "fire", {"fire"}),
     ("p25:mrrs:9570", "ems", {"ems"}),                    # another system's EMS talkgroup
     ("p25:westchester:2103", "ems", {"ems"}),
-    ("air:HPN Tower", "air", set()),                      # nothing reads the airband, transit or the rest
+    ("air:HPN Tower", "air", {"airport"}),                # the airband: the airport pack alone (#1070)
+    ("air:HPN Ground", "other", {"airport"}),             # (by its source key, whatever its service)
     ("p25:westchester:1325", "transit", set()),
     ("p25:westchester:339", "other", set()),
     ("p25:mrrs:9121", "transit", set()),
@@ -621,9 +622,10 @@ def test_a_place_that_reads_as_a_person_or_an_id_is_withheld(pack, source, servi
 def test_the_settings_page_lists_five_packs_and_who_may_change_them(live):
     cad, _n, api = live
     page = cad.intel_admin.page(gate=False)
-    assert [p["name"] for p in page["packs"]] == ["police", *NEW, "neighbor_police", "highway"]
-    assert [p["mode"] for p in page["packs"]] == ["push", "log", "log", "log", "log", "push"]
-    area = page["packs"][-2]                              # the police pack's rules at push, the pack at log (one switch)
+    assert [p["name"] for p in page["packs"]] == ["police", *NEW, "neighbor_police", "highway", "airport"]
+    # (the airport pack at log: [atc] prealerts "legacy", the default, #1070)
+    assert [p["mode"] for p in page["packs"]] == ["push", "log", "log", "log", "log", "push", "log"]
+    area = page["packs"][-3]                              # the police pack's rules at push, the pack at log (one switch)
     assert area["label"] == "Area PD" and area["scope"]["exclude"] == page["packs"][0]["scope"]["sources"]
     assert all(r["id"].startswith("area.pd.") and r["mode"] == "push" for r in area["rules"])
     raise_area = {"action": "pack", "pack": "neighbor_police", "mode": "push"}
