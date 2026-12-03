@@ -54,25 +54,54 @@ window.Alarm = (() => {
 
   // ---- the sound: Web Audio, a two-tone siren (high-low), repeating; unlocked by any click or key ----------
 
+  // The context runs while an alarm is open, and IDLE_MS after the last one closed (or the click that unlocked it) it
+  // is suspended: a running AudioContext keeps the OS's audio engine busy however silent (the admin's Mac's coreaudiod
+  // at ~216 % CPU with consoles open). Once a click let it run (unlocked), a suspended one still counts as able to
+  // sound: an alarm's burst resumes it and is scheduled at once on its clock, so it sounds the moment it runs again
+  // (a resume that is slow or refused never holds the burst back: it is already scheduled)
+  const IDLE_MS = 3000;
   function ctx() {
     if (!st.ctx) {
       const C = window.AudioContext || window.webkitAudioContext;
       if (C) { try { st.ctx = new C(); } catch (_) { st.ctx = null; } }
+      if (st.ctx) {
+        const seen = () => { if (st.ctx.state === "running") st.unlocked = true; };
+        if (st.ctx.addEventListener) st.ctx.addEventListener("statechange", seen);
+        seen();
+      }
     }
     return st.ctx;
   }
-  const soundOk = () => !!(st.ctx && st.ctx.state === "running");
+  const soundOk = () => !!(st.ctx && (st.ctx.state === "running" || (st.unlocked && st.ctx.state === "suspended")));
   function unlock() {
     const c = ctx();
     if (!c || c.state === "running") return;
-    c.resume().then(() => { draw(); sound(); }).catch(() => {});
+    c.resume().then(() => { st.unlocked = true; draw(); sound(); }).catch(() => {});
+  }
+  // nothing open: suspended IDLE_MS on (never while an alarm is open or its siren repeats)
+  // (called with every state push: armed once, from when it fell idle)
+  function idle() {
+    if (st.open.length || st.timer) { clearTimeout(st.idleT); st.idleT = 0; return; }
+    if (st.idleT || !st.ctx || st.ctx.state !== "running") return;
+    st.idleT = setTimeout(() => {
+      st.idleT = 0;
+      const c = st.ctx;
+      if (c && c.state === "running" && !st.open.length && !st.timer && c.suspend) c.suspend().catch(() => {});
+    }, IDLE_MS);
   }
   document.addEventListener("pointerdown", unlock, true);
   document.addEventListener("keydown", unlock, true);
 
   function burst() {
     const c = st.ctx;
-    if (!c || c.state !== "running") return;
+    if (!c) return;
+    if (c.state !== "running") {
+      if (!st.unlocked || c.state !== "suspended") return;        // never unlocked here: no sound, as always
+      if (st.waking) return;                                       // (one burst waits for the resume, not a pile)
+      st.waking = true;
+      const woke = () => { st.waking = false; };
+      try { c.resume().then(woke, woke); } catch (_) { woke(); }
+    }
     const t0 = c.currentTime + 0.02;
     for (let i = 0; i < 4; i++) {
       const o = c.createOscillator(), g = c.createGain();
@@ -97,6 +126,7 @@ window.Alarm = (() => {
       clearInterval(st.timer);
       st.timer = null;
     }
+    idle();
   }
 
   // ---- the overlay ----------------------------------------------------------------------------------------
