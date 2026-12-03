@@ -1,0 +1,15 @@
+{
+ "base": "station-live/valid/chunk.json",
+ "patch": [
+  {
+   "op": "replace",
+   "path": "/streams/0/chunks/0/codec",
+   "value": "pcm16_8k"
+  },
+  {
+   "op": "replace",
+   "path": "/streams/0/chunks/0/data",
+   "value": "AAA8CaURehggHSsfbh75GhsVWw1oBBP7LPKC6sTkdOHf4BLj2ufL7kX3hgC8CRMSzRhPHTQfTx60GrcU4AzjA476tPEi6oPkWeHs4EbjMeg878f3DAE7CoASHhl9HTofLR5tGlIUZQxeAwr6PfHC6UTkQOH74Hzjieiu70n4kwG6CuwSbRmoHT4fCR4lGusT6gvYAob5x/Bl6QfkKeEN4bTj4ugh8Mv4GQI4C1YTuhnSHT8f4x3aGYMTbQtSAgL5UvAJ6czjFeEg4e7jPumW8E75nwK1C78TBhr5HT8fuh2OGRkT7wrLAYD43u+u6JPjAuE24Srkm+kL8dL5JQMxDCcUTxoeHjwfkB0/Ga4ScQpFAf33bO9V6Fzj8uBO4Wjk+emC8Vb6qwOtDI0UlxpBHjcfYx3vGEES8gm/AHz3+u7+5yjj5OBp4ajkWer68dv6MAQnDfEU3BphHi8fNB2dGNMRcgk4APr2iu6p5/Xi2eCF4erku+py8mD7tgShDVQVIBuAHiYfAx1JGGQR8Qiz/3r2G+5W58Tiz+Ck4S7lH+vs8uX7OgUZDrYVYhucHhof0Bz0F/QQcAgs//r1ru0E55biyODF4XTlg+tn82r8vwWRDhYWohu2HgsfmxydF4IQ7gem/nv1Qe205mrixODo4bzl6uvi8/D8QwYHD3QW4BvOHvseZBxEFw8QbAcf/v301uxm5j/iweAN4gbmUexf9Hb9xgZ9D9EWGxzjHugeKxzpFpsP6QaZ/X/0bewa5hfiweA14lLmu+zc9Pz9SQfxDywXVRz2HtMe7xuNFiYPZQYT/QP0BezQ5fHhw+Be4qDmJe1a9YL+zAdkEIUXjRwHH7weshsvFrAO4QWN/IfznuuH5c7hx+CK4u/mke3Z9Qn/TgjWEN0XwhwWH6MecxvPFTkOXQUI/AzzOetB5azhzeC44kDn/u1Y9o//zwhHETMY9hwjH4ceMhtuFcEN2ASC+5Ly1er85I3h1uDo4pPnbe7Z9hUAUAm2EYcYKB0tH2ke7hoLFUcNUwT9+hnyc+q55HDh4eAa4+jn3e5a95sA0Ak="
+  }
+ ]
+}

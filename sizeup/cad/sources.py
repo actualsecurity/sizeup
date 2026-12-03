@@ -1449,9 +1449,9 @@ class Sources:
         # on_page_swept(card, incident id, page record): a page's card a feed's event took (_sweep_pages): the CAD
         # enriches the incident as for a page that joined it (transcript, cross streets, 60 Control mode's units)
         self.on_page_swept: Callable[[dict, int, dict], None] | None = None
-        # on_new_feed(): a feed's NEW event just made an incident (never an update); no argument, by design: the ntfy
-        # ping (sizeup/cad/feedping.py) must carry nothing of the event
-        self.on_new_feed: Callable[[], None] | None = None
+        # on_new_feed(type, address): a feed's NEW event just made an incident (never an update); exactly those two
+        # strings, by design: the ntfy pre-alert (sizeup/cad/feedping.py) carries type and address only
+        self.on_new_feed: Callable[[str, str], None] | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._backfill_thread: threading.Thread | None = None
@@ -2304,8 +2304,8 @@ class Sources:
             if disp is not None and now - disp > MATCH_WINDOW_S:  # still open, first seen late (an outage, a first run)
                 with self.store.tx() as db:
                     self.store._event(db, iid, "feed", f"{label}: first seen {_dur(now - disp)} after its dispatch", at=now)
-            elif self.on_new_feed is not None:               # new and not a late first sight: the content-free ntfy ping
-                self.on_new_feed()                           # (feedping.py): no argument, by design
+            elif self.on_new_feed is not None:               # new and not a late first sight: the ntfy pre-alert
+                self._announce(iid)
             others = list(similar)
             for o in maybe:                              # one call in two of our towns, perhaps: a person decides
                 if all(x["id"] != o["id"] for x in others):
@@ -2391,6 +2391,18 @@ class Sources:
         self._apply(iid, None, data, label, rep["rank"] if rep else 1, created=True)
         self.cad._prealert_match(self.store.incident(iid))      # the phone pre-alert and the notices it answers
         return iid
+
+    def _announce(self, iid: int) -> None:
+        """The ntfy pre-alert (feedping.py) for a new feed incident: its type and address (with its unit), and nothing
+        else of it, picked here by name. Never raises: a push never stands in the way of the incident."""
+        try:
+            made = self.store.incident(iid) or {}
+            addr, unit = str(made.get("address") or ""), str(made.get("unit") or "")
+            if unit and unit.lower() not in addr.lower():
+                addr = f"{addr} {unit}".strip()
+            self.on_new_feed(str(made.get("type") or ""), addr)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"incident sources: feed pre-alert: {type(e).__name__}")
 
     def _move_units(self, db, old: int, iid: int, label: str, now: float) -> list[str]:
         """In the caller's transaction (_merge): the units automation put on old (a feed's duplicate) moved onto iid as

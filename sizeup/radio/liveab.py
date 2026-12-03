@@ -63,14 +63,14 @@ import numpy as np
 
 from sizeup.logscrub import shape
 from sizeup.radio.fm import RATE
-from sizeup.radio.liveaudio import ALIAS_TAPS, BAND_TAPS, CODEC, OUT_RATE, mulaw_decode
+from sizeup.radio.liveaudio import ALIAS_TAPS, BAND_TAPS, CODEC, CODEC_PCM16, OUT_RATE, mulaw_decode
 
 EVERY_S = 120.0         # at most one stream per channel this often (the station's log ships 5 lines of one shape per
                         # 10 min and folds the rest: sizeup/logscrub.py Repeats; one a minute would lose half). Its
                         # shape folds digits, so channels whose labels differ only in digits (FG1, FG2) share the slot
 MIN_R = 0.3             # under this correlation the two are not aligned: counted "unaligned", not measured
 LSD_CLAMP_DB = 20.0     # a bin's live/clip ratio counted at most this far out (a notched tone's bins: not the lsd)
-PCM16 = "pcm16_8k"      # the codecs a chunk can be in (radio/liveaudio.py): 16-bit LE PCM, else mu-law
+PCM16 = CODEC_PCM16     # the codecs a chunk can be in (radio/liveaudio.py): 16-bit LE PCM, else mu-law
 CAP_S = 60.0            # a stream's live audio held at most this long (its start: the clips are there)
 HELD = 6                # streams held at once, every channel
 QUEUE = 4               # comparisons waiting for the worker
