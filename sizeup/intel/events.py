@@ -25,6 +25,11 @@ engine.py _talkers), added by ALTER TABLE at start to an older table.
 intel_events.aircraft: an airport pack's event's aircraft (#1070, sizeup/intel/airport.py), JSON ("{}" none), added to
 an older table by ALTER TABLE at start.
 
+intel_air_trails: an airport pack's event's aircraft trail (sizeup/intel/airtrail.py): its path from when it was first
+seen in the radius to the event's end (landed / left / ended), [[t, lon, lat, alt]] at most TRAIL_POINTS, and its state
+(live | landed | left | ended | lost). Its own table, so the trail (written every TRAIL_SAVE_S while live) is never in the
+event's row nor in a listing's read. Gone with its event.
+
 intel_events.delivery: the last push's outcome at ntfy, JSON {ok, at, status, id} or {ok: false, at, status, error} ("":
 none yet), written by delivered() from the notify thread (sizeup/notify.py Notifier.send's done). Not an Event field:
 the engine's save() never touches it, so a save racing the notify thread can't undo it. Added to an older table by
@@ -152,6 +157,13 @@ CREATE TABLE IF NOT EXISTS intel_correction_candidates (
 );
 CREATE INDEX IF NOT EXISTS intel_correction_candidates_when ON intel_correction_candidates("when");
 CREATE INDEX IF NOT EXISTS intel_correction_candidates_note ON intel_correction_candidates(note_id);
+CREATE TABLE IF NOT EXISTS intel_air_trails (
+  event_id INTEGER PRIMARY KEY,
+  hex TEXT NOT NULL DEFAULT '',                      -- the aircraft (ICAO address)
+  pts TEXT NOT NULL DEFAULT '[]',                    -- [[t, lon, lat, alt]], oldest first (airtrail.py)
+  state TEXT NOT NULL DEFAULT 'live',                -- live | landed | left | ended | lost
+  updated_at REAL NOT NULL
+);
 """
 
 JSON_COLS = ("rules", "alts", "traffic_ids", "handoff", "aircraft")
@@ -195,6 +207,7 @@ class MemoryEvents:
     def __init__(self):
         self.rows: dict[int, Event] = {}
         self.delivery: dict[int, dict] = {}
+        self.trails: dict[int, dict] = {}
         self._next = 1
         self._lock = threading.Lock()
 
@@ -228,6 +241,17 @@ class MemoryEvents:
     def recent_closed(self, pack: str, category: str, since: float) -> list[Event]:
         return [e for e in self.rows.values() if e.status in ("ended", "dismissed") and e.pack == pack
                 and e.category == category and e.updated_at >= since]
+
+    # an airport event's aircraft trail (airtrail.py): {event id: {hex, pts, state, updated_at}}
+    def trail(self, eid: int) -> dict | None:
+        t = self.trails.get(int(eid))
+        return {**t, "pts": list(t["pts"])} if t else None
+
+    def trail_put(self, eid: int, hex_: str, pts: list, state: str, now: float) -> None:
+        self.trails[int(eid)] = {"hex": hex_, "pts": list(pts), "state": state, "updated_at": now}
+
+    def live_trails(self) -> dict[int, dict]:
+        return {k: self.trail(k) for k, t in self.trails.items() if t["state"] == "live"}
 
 
 class SqlEvents:
@@ -284,9 +308,10 @@ class SqlEvents:
                     store.db.execute("COMMIT")
 
     @contextmanager
-    def _w(self, listed: bool = True, placed: bool = False):
+    def _w(self, listed: bool = True, placed: bool = False, bump: bool = True):
         """One transaction under the store's lock WITHOUT store.rev (#492 review, H4: intel writes are not CAD changes;
-        a police transmission must not rebuild every console's state), the way sizeup/cad/activity.py writes."""
+        a police transmission must not rebuild every console's state), the way sizeup/cad/activity.py writes.
+        bump False: not even the intel card's rev (an aircraft trail's points: no event changed)."""
         with self.store.lock:
             db = self.store.db
             db.execute("BEGIN IMMEDIATE")
@@ -296,6 +321,8 @@ class SqlEvents:
                 db.execute("ROLLBACK")
                 raise
             db.execute("COMMIT")
+            if not bump:
+                return
             self.rev += 1
             if listed:
                 self.list_rev += 1
@@ -343,6 +370,35 @@ class SqlEvents:
             e["dismissed_by"] = r.get("dismissed_by") or ""
             e["delivery"] = _delivery(r.get("delivery"))
             out.append(e)
+        return out
+
+    # -- an airport event's aircraft trail (airtrail.py) ---------------------------------------------------------------
+
+    def trail(self, eid: int) -> dict | None:
+        r = self.store.one("SELECT hex, pts, state, updated_at FROM intel_air_trails WHERE event_id = ?", (int(eid),))
+        if r is None:
+            return None
+        try:
+            pts = json.loads(r["pts"] or "[]")
+        except ValueError:
+            pts = []
+        return {"hex": r["hex"], "pts": pts if isinstance(pts, list) else [], "state": r["state"],
+                "updated_at": r["updated_at"]}
+
+    def trail_put(self, eid: int, hex_: str, pts: list, state: str, now: float) -> None:
+        with self._w(listed=False, bump=False) as db:
+            db.execute("INSERT INTO intel_air_trails (event_id, hex, pts, state, updated_at) VALUES (?, ?, ?, ?, ?) "
+                       "ON CONFLICT(event_id) DO UPDATE SET hex = excluded.hex, pts = excluded.pts, state = excluded.state, "
+                       "updated_at = excluded.updated_at",
+                       (int(eid), hex_, json.dumps(pts, separators=(",", ":")), state, now))
+
+    def live_trails(self) -> dict[int, dict]:
+        """The trails still growing (a restart picks them up again)."""
+        out = {}
+        for r in self.store.q("SELECT event_id FROM intel_air_trails WHERE state = 'live'"):
+            t = self.trail(r["event_id"])
+            if t is not None:
+                out[int(r["event_id"])] = t
         return out
 
     def delivered(self, eid: int, outcome: dict) -> None:
@@ -429,6 +485,7 @@ class SqlEvents:
             n += db.execute('DELETE FROM intel_correction_candidates WHERE "when" < ?', (now - KEEP_NOTES_S,)).rowcount
             n += db.execute("DELETE FROM intel_events WHERE last_at < ? AND status != 'open' AND id NOT IN "
                             "(SELECT event_id FROM intel_notes)", (now - KEEP_EVENTS_S,)).rowcount   # (a note keeps it)
+            n += db.execute("DELETE FROM intel_air_trails WHERE event_id NOT IN (SELECT id FROM intel_events)").rowcount
             n += db.execute("DELETE FROM intel_hits WHERE at < ?", (now - KEEP_HITS_S,)).rowcount
             n += db.execute("DELETE FROM intel_feedback WHERE at < ?", (now - KEEP_FEEDBACK_S,)).rowcount
         return n
