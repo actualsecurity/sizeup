@@ -651,3 +651,14 @@ def test_the_state_post_with_the_receiver_built_is_the_contracts(tmp_path, run_d
     finally:
         link.stop()
         app.link.stop()
+
+
+def test_stop_ends_a_complete_closed_stream_lost_in_the_same_post_as_closed(run_dir):
+    rx, ln, w, *_ = rig(run_dir, want=[sourcekeys.p25(COUNTY, 101)])
+    feed(rx, [d_start(sid=A_HI | 1), *blocks(A_HI | 1, voice(4000)), d_end(A_HI | 1, 4000, 0)])
+    assert ln._streams[f"{STEM}-t0"].meta.get("closed") is True
+    rx.stop()                                                          # complete audio: closed + lost together is right
+    c = FakeClient()
+    assert ln.send_once(c)
+    [s] = c.bodies[0]["streams"]
+    assert s["closed"] is True and s["end"] == {"outcome": "lost", "clips": []} and s["chunks"]
