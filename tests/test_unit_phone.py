@@ -397,7 +397,7 @@ def test_the_console_has_the_unit_and_phone_fields_and_loads_the_checks_first():
         assert f'id="{field}"' in html
     assert html.index("/static/fieldcheck.js") < html.index("/static/cad.js")
     js = (static / "cad.js").read_text()
-    assert 'FieldCheck.watch($("#f-unit")' in js and 'FieldCheck.watch($("#e-phone")' in js
+    assert 'FieldCheck.watch($("#f-unit")' in js and 'FieldCheck.watchPhone($("#e-phone")' in js
     assert "unit: $(\"#f-unit\").value.trim()" in js and 'body.unit = $("#e-unit")' in js
     # the new-call tab order is untouched: the unit is reached by a click, never a Tab stop
     assert 'id="f-unit" type="text" maxlength="40" spellcheck="false" tabindex="-1"' in html
