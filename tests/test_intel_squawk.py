@@ -46,7 +46,8 @@ class Rig:
         self.cad.intel.notifier = self.intel
         self.set_mode(mode)
         self.ly = layer(self.clock)
-        intel = lambda: self.cad.intel.airport_mode() == "intel"      # noqa: E731
+        def intel():
+            return self.cad.intel.airport_mode() == "intel"
         self.ly.on_emergency = lambda ev: self.cad.alarms.on_aircraft(ev, push=not intel())
         self.ly.on_clear = lambda ev, aid, why: self.cad.alarms.aircraft_cleared(ev, aid, why, push=not intel())
         self.ly.on_squawk = lambda what, ev, push, why: self.cad.intel.squawk(what, ev, push=push and intel(), why=why)
