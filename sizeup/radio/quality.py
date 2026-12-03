@@ -19,18 +19,25 @@ P25, from trunk-recorder (its call JSON's freqList, or the per-transmission part
 voice-frame error and spike counts), `samples` (the part's, at 8 kHz), `freq` (Hz), `slot` (TDMA), `call_num`, `src`
 (the radio ID the voice channel decoded; a talker named from a grant is not one), `sig` / `noise` (the call's, dB).
 
-All of it is made on the segment's worker (FM) or in the AGC's deferred work (AM, radio/am.py), never on a reader
+Never in a recording's way: the recording paths call the safe forms (segment_q, page_q, p25_q, part_stats), which
+return None on any error (no `q`, the transmission recorded as before) and log the 1st, 10th and 100th error of each
+kind. All of it is made on the segment's worker (FM) or in the AGC's deferred work (AM, radio/am.py), never on a reader
 thread: the reader only keeps the per-frame levels it had already. Numbers are rounded (dB to 0.1, fractions to 0.001;
 the clipped fraction to 0.0001: it is rare per sample), and a value that could not be measured is left out, never NaN."""
 from __future__ import annotations
 
 import math
+import threading
+from typing import Callable
 
 import numpy as np
 
 from sizeup.radio.fm import FRAME, HF_BAND, LEVEL_FRAMES, RATE, VOICE_BAND
 
 CLIP_FS = 0.98                 # a sample this close to full scale is clipped
+LOG: Callable[[str], None] = print   # where an error is said (sizeup/app.py sets its own log)
+_errors: dict[str, int] = {}
+_errors_lock = threading.Lock()
 FFT_ROWS = 256                 # frames per FFT block (vsnr): bounds the memory a long page takes
 
 _F = np.fft.rfftfreq(FRAME, 1 / RATE)
@@ -162,3 +169,47 @@ def p25_block(turns, call) -> dict | None:
         if v is not None:
             q[k] = v
     return q
+
+
+# -- the forms the recording paths call: never raise ---------------------------------------------------------------------
+
+def _safe(kind: str, fn, *args):
+    """fn(*args), or None when it raises: the copy goes without `q` (or a page part without its numbers), recorded as
+    before. The 1st, 10th and 100th error of each kind are logged."""
+    try:
+        return fn(*args)
+    except Exception as e:  # noqa: BLE001 - a quality number never stops a recording
+        with _errors_lock:
+            n = _errors[kind] = _errors.get(kind, 0) + 1
+        if n in (1, 10, 100):
+            try:
+                LOG(f"quality ({kind}): not measured ({n} so far): {type(e).__name__}: {e}")
+            except Exception:  # noqa: BLE001
+                pass
+        return None
+
+
+def segment_q(seg, kind: str = "fm") -> dict | None:
+    """block(seg) that never raises (kind: fm | airband, for the log)."""
+    return _safe(kind, block, seg)
+
+
+def part_stats(seg) -> dict | None:
+    """stats(seg) for a page's part (radio/page.py), never raising."""
+    return _safe("page", stats, seg)
+
+
+def page_q(page) -> dict | None:
+    """page_block(page) that never raises."""
+    return _safe("page", page_block, page)
+
+
+def p25_q(turns, call) -> dict | None:
+    """p25_block(turns, call) that never raises."""
+    return _safe("p25", p25_block, turns, call)
+
+
+def errors() -> dict[str, int]:
+    """The errors so far, by kind."""
+    with _errors_lock:
+        return dict(_errors)

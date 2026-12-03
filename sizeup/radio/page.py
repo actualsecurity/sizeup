@@ -195,7 +195,7 @@ def _tones(seg: Segment, plan: TonePlan) -> tuple[list[ToneEvent], list[dict]]:
 def _part(seg: Segment, gap: float | None = None) -> dict:
     return {"start": seg.start, "end": seg.end, "reason": seg.reason, "q_open": seg.q_open,
             "q_close": seg.q_close, "hiss_db": seg.hiss_db, "floor_db": seg.floor_db, "gap": gap,
-            "q_stats": quality.stats(seg)}      # (#1071: the page's `q`, radio/quality.py page_block)
+            "q_stats": quality.part_stats(seg)}      # (#1071: the page's `q`, radio/quality.py page_block)
 
 
 def assemble(label: str, mhz: float, seg: Segment, plan: TonePlan,

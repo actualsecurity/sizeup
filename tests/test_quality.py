@@ -374,3 +374,82 @@ def test_the_bytes_q_adds_to_an_event(name):
     added = with_q - without
     print(f"{name}: +{added} B per event")
     assert 40 < added <= BYTES_MAX[name]
+
+
+# -- never in a recording's way (review of #1080) ---------------------------------------------------------------------------
+
+def test_when_measuring_fails_every_copy_is_recorded_transcribed_and_sent_as_before_without_q(tmp_path, monkeypatch):
+    """Any error in the quality numbers: no `q`, and the transmission is the same row, clip, text and event it is
+    without them: FM traffic, a page, the airband, a P25 call. Each kind's error is logged, once here."""
+    def broken(*a, **k):
+        raise ValueError("synthetic")
+    monkeypatch.setattr(quality, "stats", broken)
+    monkeypatch.setattr(quality, "p25_block", broken)
+    monkeypatch.setattr(quality, "_errors", {})
+    said = []
+    monkeypatch.setattr(quality, "LOG", said.append)
+    from tests.test_app import wait
+    lv = lane.Lane(tmp_path)
+    try:
+        st = lv.rich_station(monkeypatch)
+        t = T0 - 3600.0
+        ids = {"fm": lane.fm(st, at=t), "airband": lane.airband(st, at=t + 20)}
+        lane.page(st, at=t + 40)
+        st._call(lane.p25_call(st, at=t + 60))
+        ids["p25"] = "4101-1794990000_476075000.0-call_1"
+        assert wait(lambda: {e["data"]["id"] for e in lv.events("traffic")} >= set(ids.values())
+                    and lv.events("page_text") and st.link.outbox.pending()[0] == 0, 60)
+        sent = {e["data"]["id"]: e["data"] for e in lv.events("traffic")}
+        for k, tid in ids.items():
+            d = sent[tid]
+            assert "q" not in d and d["status"] == "done" and d["text"], (k, d)
+            assert lv.hub.app.clip(tid), k                                  # (its clip is on the hub)
+        for kind in ("page", "page_text"):
+            [p] = lv.events(kind)
+            assert "q" not in p["data"] and p["audio"] or kind == "page_text"
+        assert lv.events("page_text")[0]["data"]["status"] == "done"
+        assert {e["data"]["id"] for e in lv.events("traffic")} <= {t.id for t in lv.hub.app.store.loose} | {
+            t.id for i in lv.hub.app.store.incidents for t in i.traffic}
+        assert {k for k in quality.errors()} == {"fm", "airband", "page", "p25"}
+        assert all(s.startswith("quality (") and "ValueError" in s for s in said)
+        assert len([s for s in said if s.startswith("quality (fm)")]) == 1
+    finally:
+        lv.close()
+
+
+def test_the_error_log_says_the_1st_10th_and_100th(monkeypatch):
+    said = []
+    monkeypatch.setattr(quality, "LOG", said.append)
+    monkeypatch.setattr(quality, "_errors", {})
+    seg = Segment(T0, T0 + 1, np.zeros(16000, np.float32), 20.0, qs=["not a level"] * 20, q_levels=(10.0, 6.0))
+    for _ in range(120):
+        assert quality.segment_q(seg) is None
+    assert [s.split(" so far")[0] for s in said] == [f"quality (fm): not measured ({n}" for n in (1, 10, 100)]
+
+
+def test_an_am_segments_audio_is_made_even_when_its_levels_cannot_be(monkeypatch):
+    """The AGC's deferred work measures the levels first: an error there leaves no `q`, never a clip without audio."""
+    monkeypatch.setattr(np, "count_nonzero", lambda *a, **k: (_ for _ in ()).throw(ValueError("synthetic")))
+    seg = am_segment(0.1)
+    monkeypatch.undo()
+    assert seg.qs is None and quality.segment_q(seg, "airband") is None and len(seg.audio) > 0
+
+
+def test_a_parts_call_number_is_checked_as_the_calls_is(tmp_path):
+    """The sidecar's call_num: a number is taken; anything else is no part at all (refused as it is read, its
+    transmission made at its call's end), and the call's own number comes from its file's name."""
+    from sizeup.radio.p25 import _call_num
+    assert _call_num({"call_num": 9}, "x-call_4") == 9
+    for bad in ("9", None, -1, True, 9.5):
+        assert _call_num({"call_num": bad}, "x-call_4") == 4
+    assert _call_num({"call_num": "x"}, "no-number") is None
+    base_dir = tmp_path / "in"
+    parts, said = [], []
+    ing = CallIngest(base_dir, {9211: "PD Disp"}, on_call=lambda c: None, on_event=said.append).prime()
+    ing.per_tx, ing.on_part = "on", lambda c: parts.append(c) or True
+    stem = stem_of(9211, T0 - 10, 9)
+    write_part(base_dir, stem, 0, 2001234, T0 - 10, 2.0, tg=9211)
+    sidecar = base_dir / PARTS_DIR / f"{stem}-t0.json"
+    sidecar.write_text(json.dumps(dict(json.loads(sidecar.read_text()), call_num="nine")))
+    ing.poll()
+    assert parts == [] and any("not read" in s for s in said)

@@ -209,6 +209,9 @@ def log(msg: str) -> None:
     sys.stdout.flush()
 
 
+quality.LOG = log                  # (#1071: a quality number that could not be measured is said here)
+
+
 # -- warm before the takeover (GitHub #264) ---------------------------------------------------------------------
 # The hub's supervisor (sizeup/handoff.py) starts the app while its task stands by, gated: everything that needs
 # no database (the imports, the gazetteer, the map providers and their caches, the ATC rules) is built then
@@ -1169,7 +1172,7 @@ class App:
         for k in ("keyup", "radio_id", "unit"):          # a unit's key-up cut from a page (radio/page.py PageHold)
             if getattr(page, k, None):
                 d[k] = getattr(page, k)
-        if (q := quality.page_block(page)) is not None:  # (#1071: how well this station heard it, radio/quality.py)
+        if (q := quality.page_q(page)) is not None:  # (#1071: how well this station heard it, radio/quality.py)
             d["q"] = q
         return d
 
@@ -1613,7 +1616,7 @@ class App:
         t = Traffic(f"{ch.label.replace(' ', '')}-{int(seg.start * 1000)}", ch.label, seg.start, seg.end,
                     "", status="pending", unit=", ".join(units), rig=self.radios.rig_mdc(ids), radio_id=", ".join(ids))
         t.low_energy = low_energy  # type: ignore[attr-defined]
-        if (q := quality.block(seg)) is not None:
+        if (q := quality.segment_q(seg, "fm")) is not None:
             t.q = q                # type: ignore[attr-defined]  (#1071: how well this station heard it, radio/quality.py)
         mark_clip(seg, t.id, seg.start, seg.end)        # (#986: its live stream hands over to this clip)
         if (link := keyup_link(ch.label, seg)) is not None:
@@ -1657,7 +1660,7 @@ class App:
             t.notched_hz = list(seg.tones)                # type: ignore[attr-defined]
         if seg.hiss_db is not None:
             t.floor_dbfs = round(float(seg.hiss_db), 1)   # type: ignore[attr-defined]
-        if (q := quality.block(seg)) is not None:
+        if (q := quality.segment_q(seg, "airband")) is not None:
             t.q = q                                       # type: ignore[attr-defined]  (#1071, radio/quality.py)
         log(f"{ch.label}: carrier {t.carrier_db:+.1f} dB over the floor"
             f" ({getattr(t, 'carrier_dbfs', '?')} / {getattr(t, 'floor_dbfs', '?')} dBFS), voice SNR "

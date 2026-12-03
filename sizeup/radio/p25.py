@@ -540,13 +540,13 @@ def split_call(call: Call, rate: int = RATE) -> list[Piece]:
         stt = n >= MIN_STT_S * rate and not (n < SHORT_TURN_S * rate and not has_voice(audio, rate))
         return [Piece(f"{call.id}-t{call.part}", call.start, call.start + n / rate, t.talker if t else "", audio,
                       pairs_of(t, [t.talker] if t else []), stt, t.via if t else "srclist", call.emergency,
-                      tuple(call.part_tx) or (call.part,), call.part, quality.p25_block([t], call))]
+                      tuple(call.part_tx) or (call.part,), call.part, quality.p25_q([t], call))]
     if not turns or (len(turns) > 1 and all(t.pos <= 0 for t in turns)):
         # No positions (an old JSON shape): the talkers can't be placed in the audio.
         names = list(call.units)
         return part_rest(call, [Piece(call.id, call.start, call.end, ", ".join(names), audio, pairs_of(None, names),
                                       emergency=call.emergency or any(t.emergency for t in turns),
-                                      tx=tuple(t.tx for t in turns), q=quality.p25_block(turns, call))])
+                                      tx=tuple(t.tx for t in turns), q=quality.p25_q(turns, call))])
     cuts = [(min(n, max(0, int(round(t.pos * rate)))), t) for t in turns]
     raw: list[list] = []                                     # [a, b, turn]
     for i, (a, t) in enumerate(cuts):
@@ -557,7 +557,7 @@ def split_call(call: Call, rate: int = RATE) -> list[Piece]:
         t = turns[-1]
         return part_rest(call, [Piece(call.id, call.start, call.end, t.talker, audio, pairs_of(t, [t.talker]),
                                       via=t.via, emergency=call.emergency or any(x.emergency for x in turns),
-                                      tx=tuple(x.tx for x in turns), q=quality.p25_block(turns, call))])
+                                      tx=tuple(x.tx for x in turns), q=quality.p25_q(turns, call))])
     raw[0][0] = 0
     short = SHORT_TURN_S * rate
     kept: list[list] = []                                    # [a, b, turn, emergency, transmissions, turns]
@@ -593,7 +593,7 @@ def split_call(call: Call, rate: int = RATE) -> list[Piece]:
         clip = audio[a:b]
         stt = (b - a) >= MIN_STT_S * rate and not ((b - a) < short and not has_voice(clip, rate))
         out.append(Piece(cid, start, start + (b - a) / rate, t.talker, clip, pairs_of(t, [t.talker]), stt, t.via, em,
-                         tuple(dict.fromkeys(txs)), q=quality.p25_block(held, call)))
+                         tuple(dict.fromkeys(txs)), q=quality.p25_q(held, call)))
     return part_rest(call, out)
 
 
@@ -1263,7 +1263,7 @@ class CallIngest:
         call = Call(cid, tg, self.labels.get(tg) or f"TG {tg}", start, max(stop, start + length),
                     [turn.talker] if turn.talker else [], audio, str(wav), [turn],
                     {turn.talker: (src, tag)} if turn.talker else {}, system, False, False, None, None,
-                    _num(d.get("freq")), part=k, part_tx=(k,), call_num=d.get("call_num"), slot=_slot(d.get("slot")))
+                    _num(d.get("freq")), part=k, part_tx=(k,), call_num=_call_num(d, cid), slot=_slot(d.get("slot")))
         if not src and self.grants is not None:
             try:
                 one = Call(cid, tg, call.label, start, call.end, [], None, "", [Turn(0.0, "", length=turn.length,
