@@ -1080,13 +1080,25 @@ class Hub:
         self._failed = (self.epoch, seq, n)
         return n < SOURCE_RETRIES
 
-    def _refused_batch(self, code: int, reason: str, error: str, **extra) -> tuple[int, bytes, str]:
+    @staticmethod
+    def _batch_what(raw: bytes | None, d=None) -> str:
+        """What a refused batch was, for the log: its events' seq range and count when it parses, else its byte count
+        (never any of its content)."""
+        evs = d.get("events") if isinstance(d, dict) else None
+        if isinstance(evs, list):
+            seqs = [e["seq"] for e in evs if isinstance(e, dict) and isinstance(e.get("seq"), int)
+                    and not isinstance(e["seq"], bool)]
+            rng = f"seq {min(seqs)}-{max(seqs)}, " if seqs else ""
+            return f"{rng}{len(evs)} event(s)"
+        return f"{len(raw)} bytes" if raw is not None else "body over the limit"
+
+    def _refused_batch(self, code: int, reason: str, error: str, what: str = "", **extra) -> tuple[int, bytes, str]:
         """A batch of events refused as a whole: {error, reason, ...} (the station splits it to find the event:
         sizeup/cloud/station.py _rejected), in the log once per reason every REFUSAL_LOG_S."""
         now = time.time()
         if now - self._refused_said.get(("events", reason), 0.0) >= REFUSAL_LOG_S:
             self._refused_said[("events", reason)] = now
-            self.log(f"hub: refused a batch of the station's events: {code} {reason}")
+            self.log(f"hub: refused a batch of the station's events: {code} {reason}" + (f" ({what})" if what else ""))
         return _json(code, {"error": error, "reason": reason, **extra})
 
     def _events(self, raw: bytes | None, p: Principal | None = None) -> tuple[int, bytes, str]:
@@ -1099,13 +1111,16 @@ class Hub:
         ignores "rejected"; a hub from before this sends none (and a 400 without a reason: the station splits it)."""
         if raw is None:
             return self._refused_batch(413, "too_large", f"too large ({MAX_EVENTS_BODY // 1024 // 1024} MB max): "
-                                                         "send smaller batches", max_bytes=MAX_EVENTS_BODY)
+                                                         "send smaller batches", what=self._batch_what(None),
+                                         max_bytes=MAX_EVENTS_BODY)
         try:
             d = wire.loads(raw or b"{}")
         except (ValueError, RecursionError) as e:
-            return self._refused_batch(400, "bad_json", f"bad request: not JSON ({type(e).__name__})")
+            return self._refused_batch(400, "bad_json", f"bad request: not JSON ({type(e).__name__})",
+                                       what=self._batch_what(raw))
         if not isinstance(d, dict) or not isinstance(d.get("events"), list):
-            return self._refused_batch(400, "bad_batch", "bad request: {epoch, events: [...]}")
+            return self._refused_batch(400, "bad_batch", "bad request: {epoch, events: [...]}",
+                                       what=self._batch_what(raw, d))
         if p is not None:
             # (one outbox cursor still: a cursor per node is step 3 of the nodes design, docs/nodes.md)
             self._claim(p, d.get("station"))
