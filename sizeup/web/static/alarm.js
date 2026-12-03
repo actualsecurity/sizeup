@@ -281,7 +281,9 @@ window.Alarm = (() => {
   }
 
   function soundButton() {
-    return btn("Tap to enable alarm sound", "lg alarm-unlock", () => { unlock(); });
+    const b = btn("Tap to enable alarm sound", "lg alarm-unlock", () => { unlock(); });
+    b.setAttribute("data-local", "");                     // needs no server (LiveConn keeps it on)
+    return b;
   }
 
   function draw() {

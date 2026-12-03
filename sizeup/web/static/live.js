@@ -14,6 +14,7 @@
 
 const LIVE_POLL_MS = 2000;
 const LIVE_POLL_CUT_MS = 5000;       // a poll with no answer by now is given up
+const LIVE_ASLEEP_MS = 3000;         // two 1 s checks this far apart: the page slept
 const LIVE_STALL_MS = 5000;          // the server pushes every second: this long without one = stalled
 const LIVE_PILL_MS = (typeof window !== "undefined" && window.SIZEUP_CONN_SHOW_MS) || 5000;   // out of reach this long: the banner (a blip shows nothing)
 const LIVE_HINT_MS = (typeof window !== "undefined" && window.SIZEUP_CONN_HINT_MS) || 60000;  // and this long: "Check your internet connection" + Retry now
@@ -40,10 +41,17 @@ const LiveConn = (() => {
     + "#peek-close, #db-close, #new-incident, #d-edit, #o-open, #u-open, #f-caddr-same, #r-tickall, #r-joint, #r-add-btn, #rc-new, "
     + "#rc-add-kind, #rc-add-unit, #rc-add-all, #peek-open, #d-cmts-new, #sv-clear, #il-clear, #rv-clear, #sv-prev, #sv-next, #il-prev, #il-next, [id^=rn-], .maplibregl-ctrl button, "
     + ".conn-banner button, .toast button, .live-player button";
-  const isGated = (b) => b.matches("[data-needs-server]") || !b.matches(LOCAL);
+  // Cancel / ✕ / × (and a dialog's Close) only close something on this page
+  const localLabel = (b) => {
+    const t = ((b.getAttribute("aria-label") || b.textContent || "").trim()).toLowerCase();
+    if (t === "cancel" || t === "\u2715" || t === "\u00d7" || t === "\u2716") return true;
+    return t === "close" && b.getAttribute("type") !== "submit" && !!b.closest(".dialog, [role=dialog], [role=alertdialog], .overlay, .sheet");
+  };
+  const isGated = (b) => b.matches("[data-needs-server]") || !(b.matches(LOCAL) || localLabel(b));
   let since = null, lastOk = null, backSince = null, bar = null, timer = null, kind = "lost", detail = "", shownAt = null;
   let mo = null, told = false, moTimer = null, lastToast = 0;
   const retries = new Set();
+  const held = new Set();                                 // every button held now (one removed meanwhile is still lifted)
   const clock = (ms) => {
     if (typeof fmtTime === "function") { try { return fmtTime(ms / 1000); } catch (e) { /* the formatter isn't ready */ } }
     return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -60,16 +68,18 @@ const LiveConn = (() => {
   function gate(on) {
     if (typeof document === "undefined") return;
     if (!on) {
-      for (const b of document.querySelectorAll("[data-conn-off]")) {
+      for (const b of new Set([...held, ...document.querySelectorAll("[data-conn-off]")])) {
         b.removeAttribute("aria-disabled");
         b.removeAttribute("data-conn-off");
         if (b.dataset.connTitle !== undefined) { if (b.dataset.connTitle) b.title = b.dataset.connTitle; else b.removeAttribute("title"); }
         delete b.dataset.connTitle;
       }
+      held.clear();
       return;
     }
     for (const b of document.querySelectorAll(BTN)) {
       if (b.hasAttribute("data-conn-off") || b.closest(".conn-banner") || !isGated(b)) continue;
+      held.add(b);
       b.setAttribute("data-conn-off", "");
       b.setAttribute("aria-disabled", "true");
       b.dataset.connTitle = b.getAttribute("title") || "";
@@ -78,7 +88,11 @@ const LiveConn = (() => {
   }
   // a click on a held button does nothing (and says why, for a finger: no hover)
   function block(e) {
-    const t = e.target && e.target.closest ? e.target.closest("[data-conn-off]") : null;
+    let t = e.target && e.target.closest ? e.target.closest("[data-conn-off]") : null;
+    if (!t && e.type === "submit" && e.target && e.target.querySelectorAll) {   // a form sent by Enter / requestSubmit()
+      t = e.submitter && e.submitter.hasAttribute("data-conn-off") ? e.submitter
+        : [...e.target.querySelectorAll("button, input[type=submit]")].find((b) => b.hasAttribute("data-conn-off") && (b.type === "submit" || !b.hasAttribute("type"))) || null;
+    }
     if (!t) return;
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -292,8 +306,15 @@ function liveState(streamUrl, stateUrl, onState) {
   // First paint from a GET without waiting for the stream; the stream then starts from what that had
   // (?since=: not the whole state a second time), or after 3 s whatever the GET is doing.
   Promise.race([poll(), new Promise((ok) => setTimeout(ok, 3000))]).then(open);
+  let tick = Date.now(), floor = 0;
   setInterval(() => {
-    const at = Math.max(lastAt, t0);
+    const now = Date.now();
+    if (now - tick > LIVE_ASLEEP_MS) {                    // the page was frozen / asleep: its news is old for that reason
+      floor = now;                                        // not news lost: one fresh ask, and no dating the trouble across the sleep
+      if (!held && !signedOut()) poll();
+    }
+    tick = now;
+    const at = Math.max(lastAt, t0, floor);
     if (Date.now() - at <= LIVE_STALL_MS) return;
     if (!poller) { startPolling(); poll(); return; }              // first ask now (a quiet push stream is not a lost link)
     if (!held && !signedOut()) LiveConn.down(undefined, undefined, at);   // still no news: say so, from when it began

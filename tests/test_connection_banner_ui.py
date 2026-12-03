@@ -398,3 +398,65 @@ def test_the_unit_board_and_the_detail_are_tinted_the_map_is_not(p):
     op = lambda sel: float(x.pg.evaluate("(s) => getComputedStyle(document.querySelector(s)).opacity", sel))
     assert op("#units") < 1 and op("#q-active") < 1
     assert op("#ov-map") == 1                         # the map stays as it is
+
+
+def test_enter_and_requestsubmit_in_a_form_send_nothing_while_down(p):
+    x = p()
+    x.pg.click("#new-incident")
+    x.pg.fill("#f-address", "77 Made Up Ave")
+    down(x)
+    x.pg.focus("#f-address")
+    x.pg.keyboard.press("Enter")                      # a field's own Enter
+    x.pg.keyboard.press("Control+Enter")              # the form's shortcut (requestSubmit())
+    x.pg.evaluate("document.getElementById('new-form').requestSubmit()")
+    x.pg.wait_for_timeout(800)
+    assert len(x.writes) == 0
+    assert x.pg.input_value("#f-address") == "77 Made Up Ave"
+    x.pg.evaluate("window.__sub = 0; document.getElementById('new-form').addEventListener('submit', () => { window.__sub++; })")
+    x.pg.evaluate("document.getElementById('new-form').requestSubmit()")
+    assert x.pg.evaluate("window.__sub") == 0         # stopped before anything else sees it
+
+
+def test_cancel_close_and_x_are_local_and_so_are_the_map_controls(p):
+    x = p()
+    down(x)
+    x.pg.evaluate("""() => {
+        const add = (h) => { const d = document.createElement('div'); d.innerHTML = h; document.body.append(d); };
+        add('<button id="t-cancel">Cancel</button><button id="t-x" aria-label="\u2715">\u2715</button>');
+        add('<div role="dialog"><button id="t-close">Close</button></div>');
+        add('<div class="maplibregl-ctrl maplibregl-ctrl-group"><button id="t-zoom" class="maplibregl-ctrl-zoom-in" type="button"></button></div>');
+        add('<button id="t-send">Send</button><form><button id="t-closesub" type="submit">Close</button></form>');
+    }""")
+    x.pg.wait_for_timeout(800)
+    held = lambda i: x.pg.evaluate("(i) => document.getElementById(i).hasAttribute('data-conn-off')", i)
+    assert [i for i in ("t-cancel", "t-x", "t-close", "t-zoom") if held(i)] == []
+    assert held("t-send") and held("t-closesub")      # a submit "Close" (close the call) is a server action
+
+
+def test_a_button_removed_while_held_and_added_again_is_not_left_held(p):
+    x = p()
+    x.pg.evaluate("() => { const b = document.createElement('button'); b.id = 'zz-gone'; b.textContent = 'Send'; b.title = 'mine'; document.body.append(b); }")
+    down(x)
+    x.pg.wait_for_function("document.getElementById('zz-gone').hasAttribute('data-conn-off')", timeout=3000)
+    x.pg.evaluate("window.__b = document.getElementById('zz-gone'); window.__b.remove()")
+    x.mode = "ok"
+    x.banner().wait_for(state="detached", timeout=20000)
+    x.pg.evaluate("document.body.append(window.__b)")
+    assert not x.pg.evaluate("window.__b.hasAttribute('data-conn-off') || window.__b.hasAttribute('aria-disabled')")
+    assert x.pg.evaluate("window.__b.title") == "mine"
+
+
+def test_waking_after_a_sleep_with_a_healthy_link_shows_nothing(p):
+    x = p()
+    for _ in range(2):
+        with x.pg.expect_response(lambda r: "/api/cad/state" in r.url, timeout=20000):
+            pass
+    x.pg.evaluate("""() => { window.__seen = 0; window.__toast = 0;
+        new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) {
+          if (n.classList && n.classList.contains('conn-banner')) window.__seen++;
+          if (n.classList && n.classList.contains('toast')) window.__toast++; } }).observe(document.body, { childList: true, subtree: true }); }""")
+    # asleep for 20 s with a healthy link: the clock jumps (as it does on waking; timers do not run while frozen)
+    x.pg.evaluate("() => { const real = Date.now.bind(Date); window.__skew = 0; Date.now = () => real() + window.__skew; window.__skew += 20000; }")
+    x.pg.wait_for_timeout(8000)
+    assert x.pg.evaluate("[window.__seen, window.__toast]") == [0, 0]
+    assert x.banner().count() == 0
