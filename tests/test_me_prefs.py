@@ -511,7 +511,7 @@ def test_the_page_loads_it_before_the_map_scripts():
 
 LISTEN = {"rules": {"ours": "priority", "svc:police": "normal", "sys:metro": "off", "src:p25:westchester:2222": "priority",
                     "src:fm:FG1": "normal", "src:air:Tower": "off", "src:tg:3456": "normal", "mhz:118.6": "normal"},
-          "mode": "duck", "max_age": 90, "ours_only": False}
+          "mode": "duck", "max_age": 90, "ours_only": False, "live": False}
 
 
 def test_listen_choices_in_their_known_shape():
@@ -523,7 +523,7 @@ def test_listen_choices_in_their_known_shape():
                 {"rules": {"src:nope:FG1": "off"}}, {"rules": {"src: fm:FG1": "off"}}, {"rules": {"src:fm:FG\n1": "off"}},
                 {"rules": {"src:fm:" + "x" * 130: "off"}}, {"rules": {"mhz:abc": "off"}}, {"rules": {"mhz:1": "off"}},
                 {"rules": {"everything": "priority"}}, {"mode": "loud"}, {"mode": None}, {"max_age": 5}, {"max_age": 601},
-                {"max_age": 60.5}, {"max_age": "60"}, {"max_age": True}, {"ours_only": 1},
+                {"max_age": 60.5}, {"max_age": "60"}, {"max_age": True}, {"ours_only": 1}, {"live": 1}, {"live": "off"}, {"live": None},
                 {"volume": 0.5}, {"rules": {"ours": "priority"}, "email": "someone@example.org"}):
         with pytest.raises(prefs_mod.PrefsError) as e:
             prefs_mod.validate("listen", bad)

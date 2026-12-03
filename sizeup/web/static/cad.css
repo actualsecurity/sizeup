@@ -1369,6 +1369,8 @@
   .lp-live { --c: var(--ok); }
   .lp-queue { font-variant-numeric: tabular-nums; }
   .lp-quick { flex: none; }
+  /* Live (the dock's quick toggle): off is struck through and dimmed (finished clips only) */
+  #lp-live[aria-pressed="false"] { text-decoration: line-through; opacity: 0.6; }
   /* the header's Listen: an icon (words only while it needs the click: Tap for sound) */
   #lp-on:not(.blocked) { inline-size: var(--ctl); padding-inline: 0; justify-content: center; }
   .lp-pause { display: inline-block; inline-size: var(--s-3); block-size: var(--s-3);
