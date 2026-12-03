@@ -6,11 +6,17 @@ same calls). tests/test_browser_flags.py guards it."""
 
 from __future__ import annotations
 
+import os
+
 # --disable-audio-output alone: Chromium's audio service then opens no CoreAudio output stream and an AudioContext still
 # runs (currentTime advances) on a fake sink. Do NOT add --mute-audio: with it Chromium opens the real device (muted),
 # measured with `sample` on the browser processes (HALC_ProxyIOContext::IOWorkLoop present 6 of 6 runs with it, 0 of 6 without).
 AUDIO_FREE_ARGS = ["--disable-audio-output"]
 NO_DEFAULT_ARGS = ["--mute-audio"]       # Playwright adds this to headless Chromium by default
+
+
+# Software WebGL for the map tests (a CI runner has no GPU): ANGLE's SwiftShader, which current Chromium wants (--use-gl is gone).
+WEBGL_ARGS = ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"]
 
 
 def with_audio_free(args):
@@ -45,3 +51,48 @@ def install():
                 return __orig(self, *a, **kw)
             wrapped._audio_free = True
             setattr(bt, name, wrapped)
+
+
+# A CI runner is slower than a Mac (software WebGL, two browsers on four cores): the tests' own waits, which were
+# tuned on a Mac, run 3 times as long there (a wait only costs its time when it fails).
+CI_WAIT_SCALE = 3
+
+
+def in_ci() -> bool:
+    return os.environ.get("CI", "").lower() in ("true", "1")
+
+
+def scale_waits():
+    """In CI: Page.set_default_timeout and wait_for_function's timeout are CI_WAIT_SCALE times what a test says."""
+    if not in_ci():
+        return
+    try:
+        from playwright.sync_api import Page
+    except Exception:  # noqa: BLE001
+        return
+    for name, pos in (("set_default_timeout", 0), ("wait_for_function", None)):
+        orig = getattr(Page, name)
+        if getattr(orig, "_scaled", False):
+            continue
+
+        def wrapped(self, *a, __orig=orig, __pos=pos, **kw):
+            if __pos is not None and len(a) > __pos:
+                a = (*a[:__pos], a[__pos] * CI_WAIT_SCALE, *a[__pos + 1:])
+            elif kw.get("timeout"):
+                kw["timeout"] = kw["timeout"] * CI_WAIT_SCALE
+            return __orig(self, *a, **kw)
+        wrapped._scaled = True
+        setattr(Page, name, wrapped)
+
+
+def skip_reason(report) -> str:
+    """The reason of a skipped report (its longrepr is (file, line, "Skipped: reason"))."""
+    lr = report.longrepr
+    text = lr[2] if isinstance(lr, tuple) and len(lr) == 3 else str(lr)
+    return text.removeprefix("Skipped: ")
+
+
+def missing_browser_skip(report) -> bool:
+    """True for a skip because Playwright or a browser of it (Chromium, WebKit) is not there (not for a WebGL-less browser)."""
+    reason = skip_reason(report).lower()
+    return any(w in reason for w in ("playwright", "chromium", "webkit")) and "webgl" not in reason

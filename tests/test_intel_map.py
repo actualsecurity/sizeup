@@ -16,6 +16,8 @@ import re
 
 import pytest
 
+from tests.browser_flags import WEBGL_ARGS
+
 from sizeup.cad.api import CadApi
 from sizeup.intel import eventlog
 from tests.test_intel_page import STATIC, T0, get, heard, listing, needs_node, run_node, save, site  # noqa: F401
@@ -345,7 +347,7 @@ def test_in_a_browser_a_pin_click_selects_its_row_and_a_row_its_pin(tmp_path, mo
     try:
         with sync_api.sync_playwright() as pw:
             try:
-                browser = pw.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])     # WebGL
+                browser = pw.chromium.launch(args=WEBGL_ARGS)     # WebGL
             except Exception as e:  # noqa: BLE001
                 pytest.skip(f"no Chromium for Playwright: {str(e).splitlines()[0]}")
             pg = browser.new_page(viewport={"width": 1440, "height": 1000})
@@ -356,11 +358,17 @@ def test_in_a_browser_a_pin_click_selects_its_row_and_a_row_its_pin(tmp_path, mo
             errors = []
             pg.on("pageerror", lambda e: errors.append(str(e)))
             pg.on("console", lambda m: errors.append(m.text) if m.type == "error" and "Failed to load" not in m.text else None)
+            seen = []
+            pg.on("response", lambda r: seen.append((r.status, r.url.split("/api/", 1)[-1][:60])) if "/api/" in r.url else None)
             pg.goto(base + "/cad#intel")
             if not pg.evaluate("() => !!document.createElement('canvas').getContext('webgl2')"):
                 pytest.skip("no WebGL in this Chromium")
-            pg.wait_for_function("() => IntelPage._mp.ready && IntelPage._mp.m.isSourceLoaded('il-pins') "
-                                 "&& IntelPage._mp.m.queryRenderedFeatures({ layers: ['il-pin'] }).length === 2")
+            try:
+                pg.wait_for_function("() => IntelPage._mp.ready && IntelPage._mp.m.isSourceLoaded('il-pins') "
+                                     "&& IntelPage._mp.m.queryRenderedFeatures({ layers: ['il-pin'] }).length === 2")
+            except Exception as e:  # noqa: BLE001
+                raise AssertionError("the pins never showed: " + str(pg.evaluate("() => ({ready: IntelPage._mp.ready, hash: location.hash, intelv: cad.intelv, hidden: document.querySelector('#intel-view')?.hidden, readyState: document.readyState, gl: !!window.maplibregl, im: !!window.IntelMap, data: !!IntelPage._mp.data, scene: !!(cad.scene && cad.scene.home), on: IntelPage._mp.on, loaded: IntelPage._mp.m?.isSourceLoaded('il-pins'), "
+                                                      "map: IntelPage._mp.m?.loaded(), n: IntelPage._mp.m?.queryRenderedFeatures({layers: ['il-pin']}).length})")) + str(errors) + str(seen) + " manual open: " + str(pg.evaluate("() => { try { IntelPage.open(''); return 'opened ' + IntelPage._mp.on; } catch (e) { return String(e.stack); } }"))) from e
             ids = pg.eval_on_selector_all("#il-rows tr.il-row", "rs => rs.map((r) => Number(r.dataset.id))")
             # the second row's pin, clicked where the map draws it
             box = pg.locator("#il-map").bounding_box()

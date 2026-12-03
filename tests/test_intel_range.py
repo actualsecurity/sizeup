@@ -21,6 +21,8 @@ import json
 
 import pytest
 
+from tests.browser_flags import WEBGL_ARGS
+
 from sizeup.cad import prefs as prefs_mod
 from sizeup.intel import eventlog
 from tests.test_intel_map import MAPSTUB
@@ -405,7 +407,7 @@ def test_in_a_browser_the_map_is_resized_by_its_edge_and_its_pins_at_one_point_b
     try:
         with sync_api.sync_playwright() as pw:
             try:
-                browser = pw.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])
+                browser = pw.chromium.launch(args=WEBGL_ARGS)
             except Exception as e:  # noqa: BLE001
                 pytest.skip(f"no Chromium for Playwright: {str(e).splitlines()[0]}")
             pg = browser.new_page(viewport={"width": 1440, "height": 1000})
@@ -415,11 +417,17 @@ def test_in_a_browser_the_map_is_resized_by_its_edge_and_its_pins_at_one_point_b
                 pg.route(f"**/api/cad/{path}*", lambda route: route.fulfill(status=200, body="{}", content_type="application/json"))
             errors = []
             pg.on("pageerror", lambda e: errors.append(str(e)))
+            seen = []
+            pg.on("response", lambda r: seen.append((r.status, r.url.split("/api/", 1)[-1][:60])) if "/api/" in r.url else None)
             pg.goto(base + "/cad#intel")
             if not pg.evaluate("() => !!document.createElement('canvas').getContext('webgl2')"):
                 pytest.skip("no WebGL in this Chromium")
-            pg.wait_for_function("() => IntelPage._mp.ready && IntelPage._mp.m.isSourceLoaded('il-pins') "
-                                 "&& IntelPage._mp.m.queryRenderedFeatures({ layers: ['il-pin'] }).length === 3")
+            try:
+                pg.wait_for_function("() => IntelPage._mp.ready && IntelPage._mp.m.isSourceLoaded('il-pins') "
+                                     "&& IntelPage._mp.m.queryRenderedFeatures({ layers: ['il-pin'] }).length === 3")
+            except Exception as e:  # noqa: BLE001
+                raise AssertionError("the pins never showed: " + str(pg.evaluate("() => ({ready: IntelPage._mp.ready, hash: location.hash, intelv: cad.intelv, hidden: document.querySelector('#intel-view')?.hidden, readyState: document.readyState, gl: !!window.maplibregl, im: !!window.IntelMap, data: !!IntelPage._mp.data, scene: !!(cad.scene && cad.scene.home), on: IntelPage._mp.on, loaded: IntelPage._mp.m?.isSourceLoaded('il-pins'), "
+                                                      "map: IntelPage._mp.m?.loaded(), n: IntelPage._mp.m?.queryRenderedFeatures({layers: ['il-pin']}).length})")) + str(errors) + str(seen) + " manual open: " + str(pg.evaluate("() => { try { IntelPage.open(''); return 'opened ' + IntelPage._mp.on; } catch (e) { return String(e.stack); } }"))) from e
             # every pin in view (fitted), the point with two badged once
             assert pg.evaluate("() => { const m = IntelPage._mp.m, b = m.getBounds(); return IntelPage._mp.data.pins"
                                ".every((p) => b.contains([p.lon, p.lat])); }")

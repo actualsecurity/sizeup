@@ -1053,7 +1053,11 @@ def test_in_a_browser_a_blocked_popup_opens_a_tab_that_still_renews(edged):
     first = [u for p, u in navs if p in (tab, "new")]
     assert first and first[0].endswith("/reauth/start"), first          # the window's very first request
     if not tab.is_closed():                                               # a tab script may not close: it says so
-        assert "Signed in" in tab.locator("main").inner_text()
+        try:
+            assert "Signed in" in tab.locator("main").inner_text()
+        except Exception as e:  # noqa: BLE001
+            if not tab.is_closed():                                          # (it may close itself between the check and the read)
+                raise
     assert pg.errors == []
 
 

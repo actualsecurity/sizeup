@@ -204,7 +204,7 @@ def test_keyboard_ok_keeps_the_focus_and_a_closed_call_stops_flashing(site, brow
     pg.wait_for_function(f'document.querySelector(\'{sel}\')?.dataset.rem === "pending"')
     hb = pg.evaluate(f'(() => {{ const c = document.querySelector(\'{sel} .rem-chip\'), t = document.querySelector(\'{sel} .qt\');'
                      ' return [c.getBoundingClientRect().height, t.getBoundingClientRect().height]; })()')
-    assert hb[0] <= hb[1] + 1                                             # no taller than its line: the card doesn't grow
+    assert hb[0] <= hb[1] + 2        # no taller than its line (+ the chip's 1 px borders, which a font's own content box may not cover): the card doesn't grow
     pg.locator(sel).click()                                              # opened: its head flashes too (and that click OKs)
     pg.wait_for_function('!("rem" in document.querySelector(\'#d-card > .card-head\').dataset)')
     snoozed(site)

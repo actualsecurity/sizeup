@@ -4650,6 +4650,9 @@ async function boot() {
   cad.closedOpen = closedFold();
   cad.timelineOpen = timelineFold();
   cad.commentsAll = commentsAll();
+  // The first route() opens the view a deep link names (#radio, #search, #intel, #peek): its script must have run. The
+  // scripts after cad.js may still be loading (unbundled pages, a slow connection); DOMContentLoaded is after all of them.
+  if (document.readyState === "loading") await new Promise((r) => document.addEventListener("DOMContentLoaded", r, { once: true }));
   route();
   cad.live = liveState("/api/cad/stream", "/api/cad/state", onState);
   tick();

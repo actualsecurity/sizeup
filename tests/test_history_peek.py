@@ -196,3 +196,66 @@ def test_a_closed_call_is_quiet_edited_and_stays_closed(site, browser):  # noqa:
         pg.screenshot(path=str(Path(SHOTS) / "quiet-edit-timeline.png"))
     assert pg.errors == []
     ctx.close()
+
+
+COUNT_OPENS = """(() => {
+  window.__opens = {};
+  const wrap = (name, method) => {
+    let v;
+    Object.defineProperty(window, name, { configurable: true, get: () => v, set: (x) => {
+      if (x && typeof x[method] === "function") {
+        const f = x[method];
+        x[method] = function (...a) { window.__opens[name] = (window.__opens[name] || 0) + 1; return f.apply(this, a); };
+      }
+      v = x;
+    } });
+  };
+  wrap("IntelPage", "open"); wrap("RadioView", "open"); wrap("SearchView", "open"); wrap("AddrHistory", "peek");
+})()"""
+
+
+PIXEL = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffff3f0300050001a5f645400000000049454e44ae426082")
+
+
+@pytest.mark.parametrize("hash_,name,script", [("#intel", "IntelPage", "intel-page.js"), ("#radio", "RadioView", "radio-view.js"),
+                                               ("#search", "SearchView", "search-view.js"), ("#peek/{id}", "AddrHistory", "addr-history.js")])
+def test_a_deep_link_routes_exactly_once(site, browser, hash_, name, script):  # noqa: F811
+    """The first route() waits for every script (so the view's open() is there to run) and runs once. Here the view's
+    script, which comes after cad.js, loads late, and the page's load event comes only after boot() has routed (an image
+    held until cad.state exists): with no wait the view's open() never runs (0), a re-route on load makes it 2, and
+    the page as it is opens it exactly once. (A second run also refetched the view's data and rewrote what was typed
+    before the page finished loading.)"""
+    past, _ = calls(site)
+    ctx = browser.new_context(viewport={"width": 1440, "height": 1000})
+    pg = ctx.new_page()
+    pg.set_default_timeout(15000)
+    pg.route(lambda url: not url.startswith(site.base), lambda route: route.abort())
+    held = {"script": None, "img": None}
+
+    def page(route):                                            # the console's page, with an image at its end
+        r = route.fetch()
+        route.fulfill(response=r, body=r.text().replace("</body>", '<img src="/__hold.png"></body>'))
+    pg.route(lambda url: url.split("#")[0].rstrip("/").endswith("/cad"), page)
+    pg.route(f"**/static/{script}*", lambda route: held.update(script=route))
+    pg.route("**/__hold.png", lambda route: held.update(img=route))
+    pg.add_init_script(COUNT_OPENS)
+    pg.goto(site.base + "/cad" + hash_.format(id=past), wait_until="commit")
+    pg.wait_for_function("() => true")
+    for _ in range(50):                                         # the script is asked for, and held
+        if held["script"]:
+            break
+        pg.wait_for_timeout(100)
+    assert held["script"], "the view's script was never asked for"
+    pg.wait_for_timeout(1000)                                   # (boot() has had its time to route without it)
+    held["script"].continue_()
+    pg.wait_for_function("typeof cad !== 'undefined' && cad.state")      # boot() routed, and its state came
+    for _ in range(50):
+        if held["img"]:
+            break
+        pg.wait_for_timeout(100)
+    assert held["img"], "the image was never asked for"
+    held["img"].fulfill(status=200, content_type="image/png", body=PIXEL)     # now the page's load event
+    pg.wait_for_function("document.readyState === 'complete'")
+    pg.wait_for_timeout(1500)                                   # (a second route would show by now)
+    assert pg.evaluate("window.__opens") == {name: 1}
+    ctx.close()

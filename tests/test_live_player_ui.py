@@ -140,7 +140,11 @@ def debug(pg):
 
 
 def wait(pg, js, timeout=10000):
-    pg.wait_for_function(js, timeout=timeout)
+    try:
+        pg.wait_for_function(js, timeout=timeout)
+    except Exception as e:  # noqa: BLE001
+        raise AssertionError(f"never true: {js}; the page: errors {getattr(pg, 'errors', None)}; #rn-tree: "
+                             f"{pg.evaluate('(document.querySelector(`#rn-tree`)?.innerHTML || `none`).slice(0, 600)')}") from e
 
 
 def listen_on(pg):

@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.browser_flags import WEBGL_ARGS
+
 STATIC = Path(__file__).resolve().parent.parent / "sizeup" / "web" / "static"
 NODE = shutil.which("node") or shutil.which("node", path="/opt/homebrew/bin:/usr/local/bin")
 
@@ -207,7 +209,7 @@ def test_the_search_and_preplan_maps_have_a_size_in_a_browser(site):
     sync_api = pytest.importorskip("playwright.sync_api", reason="needs Playwright")
     pw = sync_api.sync_playwright().start()
     try:
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(args=WEBGL_ARGS)
     except Exception as e:  # noqa: BLE001
         pw.stop()
         pytest.skip(f"no Chromium for Playwright: {str(e).splitlines()[0]}")
@@ -218,7 +220,11 @@ def test_the_search_and_preplan_maps_have_a_size_in_a_browser(site):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(site + "/cad#search")
-        pg.wait_for_selector("#sv-map canvas.maplibregl-canvas", state="attached")
+        try:
+            pg.wait_for_selector("#sv-map canvas.maplibregl-canvas", state="attached")
+        except Exception as e:  # noqa: BLE001
+            raise AssertionError(f"no map canvas; page errors and console: {errors}; maplibre: "
+                                 f"{pg.evaluate('typeof maplibregl')}; #sv-map: {pg.evaluate('document.querySelector(`#sv-map`)?.outerHTML.slice(0, 300)')}") from e
         body, box, m, res = (pg.evaluate(BOX, s) for s in ("#sv-calls", "#sv-mapbox", "#sv-map", "#sv-calls .sv-results"))
         assert (body["display"], body["dir"]) == ("flex", "column"), body
         assert box["h"] >= 160 and abs(box["w"] - body["w"]) < 1, (box, body)            # full width, its own height
