@@ -8,6 +8,7 @@ import builtins
 import dataclasses
 import json
 import pathlib
+import threading
 import time
 
 import numpy as np
@@ -218,14 +219,21 @@ def test_without_steps_few_chunk_edges_are_counted():
 def test_nothing_is_written_to_disk(monkeypatch, tmp_path):
     wrote = []
     real_open = builtins.open
+    here = threading.current_thread()
+
+    def ours() -> bool:
+        """This test's thread or live A/B's worker: a thread another test left running (it writes its own files while
+        open is patched process-wide) is not live A/B writing."""
+        t = threading.current_thread()
+        return t is here or t.name == "live-ab"
 
     def watch_open(file, mode="r", *a, **k):
-        if any(c in mode for c in "wax+"):
+        if any(c in mode for c in "wax+") and ours():
             wrote.append(str(file))
         return real_open(file, mode, *a, **k)
     monkeypatch.setattr(builtins, "open", watch_open)
     for name in ("write_bytes", "write_text", "touch", "mkdir"):
-        monkeypatch.setattr(pathlib.Path, name, lambda self, *a, **k: wrote.append(str(self)))
+        monkeypatch.setattr(pathlib.Path, name, lambda self, *a, **k: ours() and wrote.append(str(self)))
     monkeypatch.setattr(np, "save", lambda *a, **k: wrote.append("np.save"))
     monkeypatch.chdir(tmp_path)
     r = Rig()
