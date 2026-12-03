@@ -161,6 +161,13 @@ How a row becomes an event, per pack whose scope it is in:
      (within link_min, link_m) links it on the tick: kept at map, never pushed again (_hw_dispatched). While such an
      event is live (pushed; never one held) its sources are promoted for promote_min (promoted_since():
      speech-to-text's operating-channel promotion, App.promoted_keys, so the follow-ups aren't shed as context).
+     A pack whose file says "airport": true (data/intel/airport.json, #1070: HPN ATC, the airband sources) reads each
+     row's aircraft (engine.airport, sizeup/intel/airport.py: the callsign matched to the Aircraft layer; a fast drop
+     or a lost track adds its "adsb" rules, flying on normally after the words lowers its accident rules), places it
+     by the ATC location words only (never the gazetteer), else at the aircraft's fix or the airport (model.AIR_FALLBACK:
+     never a place that splits a call), and carries the aircraft on the event (Event.aircraft: the push's third line).
+     Who pushes the airport's pre-alerts is airport_mode() ([atc] prealerts, Settings' airport_prealerts over it):
+     "legacy" keeps such a pack at log (sizeup/atc.py pushes, as before), "intel" lets it push.
      A push can only be as early as the transcript: a row is read when its text lands (consider), so speech-to-text's
      queue (sizeup/stt.py: another system's "text" talkgroups wait in the LOW class) is the delay before a push, never
      the engine. Air-time order (FIFO): speech-to-text runs on several engines, so a source's transcripts can arrive
@@ -205,7 +212,7 @@ from sizeup.intel import policy as policy_mod
 from sizeup.intel import push as push_mod
 from sizeup.intel import rules as rules_mod
 from sizeup.intel import talkers as talkers_mod
-from sizeup.intel.model import Decision, Event, Hit, lowest, mode_rank, resolved_town
+from sizeup.intel.model import AIR_FALLBACK, Decision, Event, Hit, lowest, mode_rank, resolved_town
 from sizeup.intel.policy import Policy, level
 from sizeup.radio.p25 import UNKNOWN_SRC
 
@@ -229,6 +236,7 @@ RELAY = re.compile(r"\b(can you (send|have|get|start|take)|could you (send|have)
                    r"|your (jurisdiction|side)|(it's|its|that's|thats) (yours|in your)|we('ll| will) (send|take)"
                    r"|we're sending)\b", re.I)
 SPLITS = ("place", "console")      # _call: why a row is another call than an open one
+LEGACY_PUSHES_MAX = 500               # transmissions sizeup/atc.py pushed for, kept (IntelEngine.legacy_pushed)
 RELAY_S = 300.0                    # a relay counts for a handoff this long before the other console's dispatch
 DEPT_WORDS = frozenset({"pd", "police", "fd", "fire", "ems", "dept", "department", "village", "town", "city", "of"})
 PEOPLE = {"weapons", "edp", "dispute"}   # incidents about a person, who may move ("last seen at")
@@ -383,6 +391,7 @@ class Entry:
     town: str = ""                     # ... that department's town, one of the source's ("" not known)
     radio: str = ""                    # its radio ID (the one that gave its label, else the row's first): _answer, the
                                        # talker flags (_flag_talker)
+    aircraft: dict = field(default_factory=dict)   # an airport pack's row: the aircraft it names (airport.py, #1070)
 
 
 @dataclass
@@ -484,6 +493,15 @@ class IntelEngine:
         # district_m(lat, lon) -> metres to our district (0 inside), for a pack's map_only_towns (_town_hold); None: the
         # highway corridor's own (live). Replay sets it from the district's box.
         self.district_m = None
+        # airport: an airport.AirportContext (the app's: the Aircraft layer's picture) for a pack whose file says
+        # "airport": true (data/intel/airport.json, #1070): each row's aircraft and its place. None: callsigns not read,
+        # no place but the airport's. airport_default: [atc] prealerts ("legacy" | "intel"), Settings' over it
+        # (airport_mode); "legacy" keeps such a pack at log (sizeup/atc.py pushes instead)
+        self.airport = None
+        self.airport_default = "legacy"
+        # the transmissions sizeup/atc.py pushed a pre-alert for in "legacy" mode ({tid: when}, legacy_pushed): an
+        # airport event holding one counts as pushed, so a mid-call flip to "intel" never pushes that call again
+        self._legacy_pushes: dict[str, float] = {}
         # on_promote(): a source was promoted (a crash pre-alert live on it, promoted_since()): the app tells
         # speech-to-text at once (App.promoted_changed); called on a thread of its own, never under the engine's lock
         self.on_promote = None
@@ -551,10 +569,66 @@ class IntelEngine:
                     self.packs = rules_mod.load_packs(None, snap)
                 except (ValueError, OSError) as e:
                     self.packs = self._load_without_bad(snap, e)
+            if self.airport_mode() == "legacy":   # #1070: the old ATC pre-alerts push; this pack only records (log)
+                self.packs = [copy.copy(p) if p.src.get("airport") else p for p in self.packs]
+                for p in self.packs:          # (a copy: a fixed pack, replay's or a test's, is never changed itself)
+                    if p.src.get("airport"):
+                        p.mode = lowest(p.mode, "log")
             self._hash = rules_mod.ruleset_hash(self.packs)
             self._catwords = {}
         self.sources_changed()                # the packs and switches: push_sources() again
         self._watch()                         # a pack or detection turned on: watched from now (counters.py)
+
+    def legacy_pushed(self, tids, at: float) -> None:
+        """sizeup/atc.py pushed a pre-alert ("legacy" mode) for these transmissions (#1070 review): the airport events
+        that hold one are marked pushed then (pushed_at), now and when one is raised later (_after), so a flip to
+        "intel" in the middle of the call never pushes it a second time, and a call deferring to it (_deferred) knows
+        it went out."""
+        tids = [str(t) for t in tids or () if t]
+        if not tids:
+            return
+        with self._lock:
+            for t in tids:
+                self._legacy_pushes.pop(t, None)
+                self._legacy_pushes[t] = float(at)
+            while len(self._legacy_pushes) > LEGACY_PUSHES_MAX:
+                self._legacy_pushes.pop(next(iter(self._legacy_pushes)))
+            for ev in self.events.open_events():
+                if self._legacy_mark(ev):
+                    self.events.save(ev)
+
+    def _legacy_mark(self, ev: Event) -> bool:
+        """An airport event never pushed here that holds a transmission the old watch pushed: marked pushed then."""
+        if ev.pushed_at is not None or not self._legacy_pushes or ev.domain != "airport":
+            return False
+        ats = [self._legacy_pushes[t] for t in ev.traffic_ids if t in self._legacy_pushes]
+        if not ats:
+            return False
+        ev.pushed_at, ev.push_count = min(ats), max(1, ev.push_count)
+        return True
+
+    def airport_mode(self) -> str:
+        """Who pushes HPN ATC's pre-alerts (#1070): "legacy" (sizeup/atc.py) | "intel" (the airport pack): Settings >
+        System > Intel's airport_prealerts, else [atc] prealerts (airport_default)."""
+        from sizeup.intel.airport import mode_of
+        return mode_of((self.cfg.get("intel") or {}).get("airport_prealerts") or "", mode_of(self.airport_default))
+
+    def airport_pushing(self) -> str:
+        """Who pushes HPN ATC's pre-alerts NOW (#1070 review: no coverage lost against the old path): "intel" only when
+        airport_mode() says so and this engine can push at all (intel on, its kill switch off, an intel topic in effect,
+        the leader, running); else "legacy": the old watches (sizeup/atc.py, sizeup/airport_watch.py) push themselves,
+        as before. Read at every raise."""
+        if self.airport_mode() != "intel":
+            return "legacy"
+        n = self.notifier
+        ok = (self.enabled and self.policy.cfg.get("push", True) and n is not None and getattr(n, "enabled", True)
+              and self.leader() and self.active())
+        pack = self.pack("airport")
+        # the pack's own mode: off / map / log for it or for any of its categories, and the old watch pushes (as the
+        # squawk path does): a call the pack can't push must not go quiet
+        ok = ok and pack is not None and can_push(pack) and all(
+            c.get("mode", "push") == "push" for c in pack.categories.values())
+        return "intel" if ok else "legacy"
 
     def _load_without_bad(self, snap: dict, err) -> list:
         """The packs with every Settings override that compiles on its own (one bad or out-of-date key, say a town
@@ -947,6 +1021,7 @@ class IntelEngine:
                 if not pack.suppressed(alt, aws):
                     hits += [(r, r.w * pack.context_factor) for r in pack.rules
                              if r.id not in got and r.mode != "off" and r.hit(alt, aws)]
+        air = self._air_row(pack, row, text, hits) if pack.src.get("airport") and not suppressed else {}
         tk = self.talkers.of(row)             # its radio as Settings > Radios names it (None: as before)
         console_cue = None                    # the console cue in shadow: recorded (a hit of weight 0), never scored
         if (tk is not None and tk.console and pack.console_cue != "off"
@@ -978,12 +1053,12 @@ class IntelEngine:
                       label=tk.label if tk else "", town=self._talker_town(pack, key, tk),
                       radio=tk.radio if tk else str(row.get("radio_id") or "").split(",")[0].strip(),
                       late=bool(row.get("late") or row.get("aged")) or self.clock() - end > pack.late_s,
-                      read=self.clock())
+                      read=self.clock(), aircraft=air)
         # a re-text (#901's correction, a re-ask, a catch-up): the categories its old words said
         was = ({r.category for r, w in win.entries[tid].hits if w > 0 and not r.id.startswith(("model.", "infer."))}
                if known else set())
         win.entries[tid] = entry              # in the window before its place is read (_town_prior: the job's console)
-        if (self.locate is not None or (pack.hw and self.highway is not None)) and not suppressed and (
+        if (self.locate is not None or (pack.hw and self.highway is not None) or pack.src.get("airport")) and not suppressed and (
                 self._could_reach(pack, win.around(at, pack.window_s), tid, hits)
                 or any(not e.confirmed or pack.category(e.category).get("moves")
                        or (e.category in PEOPLE and MOVE_WORDS.search(text))
@@ -1347,7 +1422,9 @@ class IntelEngine:
         (a pursuit, "last seen at"). with_place False: a place is no evidence (a row that may place or correct the
         event: the not-hits path)."""
         rows = [e for e in self._event_entries(pack, ev) if e is not entry]
-        place = ev.place() if with_place and ev.precision in PLACED and not self._moving(pack, ev, entry) else None
+        place = ev.place() if (with_place and ev.precision in PLACED and not self._moving(pack, ev, entry)
+                               and not pack.src.get("airport")) else None     # (#1070: an airport's place is a guess
+                                                                               # from the words: never another call)
         return self._call(pack, entry, rows, place, ev.source_key, ev)
 
     def _call(self, pack, entry, rows, place, key: str, ev: Event | None = None) -> str:
@@ -1940,21 +2017,46 @@ class IntelEngine:
         (or either has none). The other way round, _raise takes the deferring category's open event over.
         False: not deferred; True: deferred; an Event: deferred to that open event, which has no place while this row
         has one (the caller gives it the place: "location unknown", then the address).
-        The rows that have a place, and the open event that has one, defer only when the places match."""
-        to = pack.category(cat).get("defer_to")
-        if not to:
+        The rows that have a place, and the open event that has one, defer only when the places match.
+        An airport pack (#1070 review): only to an open event that pushed (here, or by sizeup/atc.py: legacy_pushed) or a
+        category that pushes in this window (_air_defers_to), and never to another aircraft's (_other_aircraft): a
+        map-only "there's a fire" never swallows "roll the trucks"."""
+        tos = pack.category(cat).get("defer_all") or ([pack.category(cat)["defer_to"]]
+                                                     if pack.category(cat).get("defer_to") else [])
+        if not tos:
             return False
         speaks = any(r.category == cat and w > 0 for r, w in entry.hits)
-        for e in self._open_for(pack, to, key, at, self._merge_span(pack)):
-            if speaks and self._split(pack, e, entry) in SPLITS:
-                continue                      # another call (_call): never deferred to this one, never its place
-            if e.precision == "none":
-                return e if entry.place is not None and entry.place.precision in PLACED else True
-            if entry.place is None or same_place(entry.place, e.place()):
+        air = bool(pack.src.get("airport"))
+        for to in tos:
+            for e in self._open_for(pack, to, key, at, self._merge_span(pack)):
+                if speaks and self._split(pack, e, entry) in SPLITS:
+                    continue                  # another call (_call): never deferred to this one, never its place
+                if air and (e.pushed_at is None or _other_aircraft(entry.aircraft, e.aircraft)):
+                    continue                  # (#1070 review: an airport call defers only to one that went out, here
+                                              # or by the old watch, and never to another aircraft's)
+                if e.precision == "none" or e.basis in AIR_FALLBACK:     # (#1070: an airport's no place heard)
+                    return e if entry.place is not None and entry.place.precision in PLACED else True
+                if entry.place is None or same_place(entry.place, e.place()):
+                    return True
+        for to in tos:
+            tcd = pack.category(to)
+            thr = tcd.get("threshold") if tcd.get("threshold") is not None else pack.threshold
+            if to in cats and cats[to][0] >= thr:
+                if air and not self._air_defers_to(pack, to, cats[to], key, entry):
+                    continue
                 return True
+        return False
+
+    def _air_defers_to(self, pack, to: str, score: tuple, key: str, entry) -> bool:
+        """An airport row's category over its threshold in this window defers to category `to` there only when `to`
+        pushes (its rung and modes: a map-only "fuel remaining" or bare "fire" never takes a push away) and one of the
+        rows saying it is this row's aircraft or names none (#1070 review: never another aircraft's call)."""
         tcd = pack.category(to)
-        thr = tcd.get("threshold") if tcd.get("threshold") is not None else pack.threshold
-        return to in cats and cats[to][0] >= thr
+        if mode_rank(lowest(pack.mode, tcd.get("mode", "push"), score[2])) < mode_rank("push"):
+            return False
+        win = self.windows.get((pack.name, key))
+        rows = [win.entries.get(t) if win is not None else None for t, r, w in score[1] if r.category == to and w > 0]
+        return any(e is None or not _other_aircraft(entry.aircraft, e.aircraft) for e in rows)
 
     def _unplaced(self, pack, ev: Event) -> str:
         """A "place": true category (rules.py): "unplaced" until the event has a place a crew can drive to (PLACED),
@@ -1983,6 +2085,8 @@ class IntelEngine:
         a label the scrub refuses (a plate or an ID read as an address) is no place at all (fail closed)."""
         if pack.hw and texts:
             return self._hw_where(texts)      # a highway pack: its own places only (highway.py), never a street's
+        if pack.src.get("airport"):
+            return self._air_where(texts)     # an airport pack: the ATC location words only (airport.py), never a street's
         if self.locate is None or not texts:
             return None
         try:
@@ -2010,7 +2114,7 @@ class IntelEngine:
         ev, moved, reopened = None, False, False
         span = self._merge_span(pack)
         under = [e for e in self._open_for(pack, None, key, at, span)               # a deferring category's call:
-                 if e.category != cat and pack.category(e.category).get("defer_to") == cat]   # taken over (one per call)
+                 if e.category != cat and cat in _defers(pack, e.category)]           # taken over (one per call)
         # the open event that already holds this row first (a re-feed after a restart, a corrected text, a late
         # read: its own call's, whatever the window holds now; #961 review), then one it ties to (_call "same": a
         # shared unit or talker, its place), then the rest in order
@@ -2022,7 +2126,7 @@ class IntelEngine:
                 break
             if e.suppressed == "unplaced" and not self._may_place(pack, e, entry, speaks):
                 continue                      # a held call takes only its own words or its read-back
-            ep = e.place() if e.precision != "none" else None
+            ep = e.place() if e.precision != "none" and e.basis not in AIR_FALLBACK else None   # (#1070: no place heard)
             if rp is not None and ep is not None and same_place(rp, ep):
                 ev = e                        # the same place again ("another caller ...": more of the same)
             elif fresh:
@@ -2115,6 +2219,8 @@ class IntelEngine:
             ev.set_place(place)
             if moved:
                 ev.note = "moved"
+        if pack.src.get("airport"):
+            self._air_event(pack, ev)         # its aircraft, and its place when none was heard (#1070)
         if change != "raised" and tid in tids:
             self._handed(pack, ev, row, key, entry)     # another console took this call over: recorded, its town
         ev.subject = f"{pack.name}:{cat}:{ev.place().key or key}"
@@ -2395,6 +2501,7 @@ class IntelEngine:
         if change == "raised":
             self._count(now, "events", [pack.name])
         was = ev.suppressed
+        self._legacy_mark(ev)                 # the old watch pushed this call already (#1070 review): never again here
         d = self.policy.decide(ev, change, now, before, moved)
         win = self.windows.get((pack.name, ev.source_key))
         if d.would_push and tid and win is not None and tid in win.entries and win.entries[tid].late:
@@ -2451,6 +2558,54 @@ class IntelEngine:
                 if e is not None:
                     out += list(e.who)
         return out
+
+    # -- an "airport": true pack (sizeup/intel/airport.py, #1070) ---------------------------------------------------
+
+    def _air_row(self, pack, row: dict, text: str, hits: list) -> dict:
+        """The row's aircraft (airport.AirportContext.aircraft), and what its ADS-B says as the pack's "adsb" rules: a
+        "worse" track (a fast drop, lost low) adds the rules with "adsb": "worse"; flying on normally after the words
+        lowers the accident rules' weights as sizeup/atc.py does (one alone under the threshold to atc.ADSB_NORMAL of
+        it; one that alerts alone to the threshold at most). hits: changed in place."""
+        if self.airport is None:
+            return {}
+        try:
+            ac = self.airport.aircraft(row, text) or {}
+        except Exception as e:  # noqa: BLE001 - no aircraft is still a pre-alert
+            self.log(f"intel: airport: {type(e).__name__}")
+            return {}
+        flags = set(ac.pop("flags", None) or ())
+        if "worse" in flags and hits:         # (evidence beside words only: never an event of its own)
+            got = {r.id for r, _w in hits}
+            hits += [(r, r.w) for r in pack.rules if r.src.get("adsb") == "worse" and r.enabled and r.mode != "off"
+                     and r.id not in got]
+        if "normal" in flags:
+            from sizeup.atc import ADSB_NORMAL
+            for i, (r, w) in enumerate(hits):
+                if r.category == "accident" and w > 0:
+                    thr = pack.category("accident").get("threshold") or pack.threshold
+                    hits[i] = (r, w * ADSB_NORMAL if r.w < thr else min(w, max(w * ADSB_NORMAL, thr)))
+        return ac
+
+    def _air_where(self, texts: list[str]):
+        if self.airport is None or not texts:
+            return None
+        try:
+            return self.airport.where(texts)
+        except Exception as e:  # noqa: BLE001 - no place is still a pre-alert
+            self.log(f"intel: airport where: {type(e).__name__}")
+            return None
+
+    def _air_event(self, pack, ev: Event) -> None:
+        """The event's aircraft (its rows' newest matched one, else the newest heard: airport.pick), and its place
+        when none was heard: that aircraft's position, else the airport (airport.fallback; never a heard place's)."""
+        from sizeup.intel import airport as air
+        ac = air.pick([e.aircraft for e in self._event_entries(pack, ev)])
+        if ac:
+            ev.aircraft = ac
+        if ev.precision == "none" or ev.basis in AIR_FALLBACK:
+            fb = air.AirportContext.fallback(ev.aircraft)
+            if (fb.label, fb.lat, fb.lon) != (ev.label_full, ev.lat, ev.lon):
+                ev.set_place(fb)
 
     # -- a "highway": true category (sizeup/intel/highway.py) ----------------------------------------------------
 
@@ -2866,9 +3021,26 @@ def _names_side(text: str, label: str, town: str, towns=()) -> bool:
     return bool(head) and f" {head} " in low
 
 
+def _other_aircraft(a: dict | None, b: dict | None) -> bool:
+    """Two airport rows' / events' aircraft known to be different ones: both matched to ADS-B and different hexes, or
+    both heard and different callsigns. One unnamed: not known to differ (a tower's "roll the trucks")."""
+    a, b = a or {}, b or {}
+    if a.get("hex") and b.get("hex"):
+        return a["hex"] != b["hex"]
+    ca, cb = str(a.get("callsign") or "").upper(), str(b.get("callsign") or "").upper()
+    return bool(ca and cb and ca != cb)
+
+
+def _defers(pack, cat: str) -> list:
+    """The categories this one defers to (rules.py "defer_to": one or a list)."""
+    cd = pack.category(cat)
+    return cd.get("defer_all") or ([cd["defer_to"]] if cd.get("defer_to") else [])
+
+
 def _same(a: Event, b: Event) -> bool:
     keys = ("what_score", "level", "rules", "traffic_ids", "mode", "priority", "precision", "lat", "lon", "label_full",
-            "confirmed", "status", "category", "near_incident", "suppressed", "fd", "town", "handoff", *TALKER_FIELDS)
+            "confirmed", "status", "category", "near_incident", "suppressed", "fd", "town", "handoff", "aircraft",
+            *TALKER_FIELDS)
     return all(getattr(a, k) == getattr(b, k) for k in keys)
 
 

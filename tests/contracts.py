@@ -192,7 +192,7 @@ def scrub(name: str, body: dict, tmp: Path | str = "") -> dict:
     - time: every point in time (a field whose schema is one) is moved so that the post's `at` is T0, to the whole
       second; `health.started` is T0 - 3600 and `health.boot` T0 - 86400; the start time inside a talker's and a
       page's `key` follows;
-    - the machine: MACHINE's keys in `status.health`; `load.cpu_pct` of a station's whisper; a post's `boot_id`, `proc`;
+    - the machine: the post's `clock` (a chrony-synced station); MACHINE's keys in `status.health`; `load.cpu_pct` of a station's whisper; a post's `boot_id`, `proc`;
     - this run: any `detail` naming the test's temporary folder; the Voice row (it depends on the OS); the counters
       of the metrics link, the speech-to-text queue's `ours_ago_s` and the pool worker's first word; the worker's
       `model` (the test config's);
@@ -218,6 +218,9 @@ def scrub(name: str, body: dict, tmp: Path | str = "") -> dict:
                     if "trunk-recorder" in o else "/var/lib/sizeup"
         return o
     body = words(body)
+    if "clock" in body:                 # this machine's: a chrony-synced station, the count the run saw (0)
+        body["clock"] = {"synced": True, "steered": True, "method": "chrony", "source": "ntp1.example.net",
+                         "offset_ms": -0.012, "stratum": 3, "last_sync_age_s": 41.5, "back_steps_1h": 0, "back_s_1h": 0.0}
     st = body.get("status")
     if isinstance(st, dict):
         hl = st["health"]

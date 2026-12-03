@@ -26,7 +26,9 @@ and so they called it in over ATC and we should have gotten a pre alert on that"
     the pre-alert   sizeup/cad/airport_alerts.py (source "atc"): the title ("HPN ATC: possible brush fire reported off
                     runway 16 departure"), the transcript snippets with their audio, the aircraft, the location words,
                     a confidence; accept (a pending event, never a dispatch) or dismiss; de-duplicated per subject
-                    (atc_dedupe_min) and exchange; at most atc_max_per_hour; pushed to the alerts topic once
+                    (atc_dedupe_min) and exchange; at most atc_max_per_hour; pushed to the alerts topic once ([atc]
+                    prealerts = "legacy", the default); "intel" (#1070): raised unpushed, the intel airport pack
+                    (data/intel/airport.json) pushes instead
 
 Runs on the CAD of record only (the hub, or all-in-one): App._atc(), next to the alarms, for every transcript of an
 airband channel (new, or new text from Amazon Transcribe). ATC is public radio: the words go in the pre-alert and the
@@ -1123,6 +1125,48 @@ def adsb_check(plane: dict | None, at: float, now: float) -> tuple[str, str] | N
     return None
 
 
+WHO_KEYS = ("type", "model", "reg", "lat", "lon", "alt", "gs", "trk", "phase", "rwy", "dist", "airline", "pos_at")
+
+
+def who(texts: Sequence[str], index: TelephonyIndex, planes: Sequence[dict], keys: Sequence[str] = WHO_KEYS) -> dict | None:
+    """The aircraft of a transmission: the callsign in the first of texts (the transmission itself), else in the next
+    ones (the transmissions before it, newest first), matched to ADS-B at 0.4 or better ({callsign, hex, spoken, match,
+    and the plane's keys}), else the first callsign heard ({callsign, hex: None, spoken, match: 0}); None: none heard.
+    AtcWatch's aircraft, and the intel airport pack's (sizeup/intel/airport.py)."""
+    heard_only = None
+    for text in texts:
+        att = attribute(text, index, planes)
+        if att is None:
+            continue
+        if att.after_number and att.confidence < 0.4:
+            # the newest callsign is a tail that may hold a runway's / heading's digits: heard only, and never an
+            # earlier transmission's aircraft in its place
+            return heard_only or {"callsign": att.spoken, "hex": None, "spoken": att.spoken, "match": 0.0}
+        if att.hex is not None and att.confidence >= 0.4:
+            a = next((p for p in planes if p.get("hex") == att.hex), {})
+            return {"callsign": att.callsign, "hex": att.hex, "spoken": att.spoken, "match": att.confidence,
+                    **{k: a.get(k) for k in keys if a.get(k) is not None}}
+        if heard_only is None and att.spoken and not att.spoken.startswith("…"):
+            heard_only = {"callsign": att.spoken, "hex": None, "spoken": att.spoken, "match": 0.0}
+    return heard_only
+
+
+def adsb_of(text: str, index: TelephonyIndex, planes: Sequence[dict], at: float, now: float) -> tuple[str, str] | None:
+    """adsb_check for the aircraft named in this transmission, matched at ADSB_MATCH or better and to one aircraft only;
+    "normal" only for an exact match. at: when the transmission ended."""
+    att = attribute(text, index, planes)
+    if att is None or att.hex is None or att.confidence < ADSB_MATCH:
+        return None
+    other = attribute(text, index, [p for p in planes if p.get("hex") != att.hex])
+    if other is not None and other.hex is not None and other.confidence >= ADSB_MATCH:
+        return None                                  # another aircraft fits as well: not sure which
+    plane = next((p for p in planes if p.get("hex") == att.hex), None)
+    v = adsb_check(plane, at, now)
+    if v and v[0] == "normal" and att.confidence < ADSB_MATCH_NORMAL:
+        return None
+    return v
+
+
 # -- the watch -------------------------------------------------------------------------------------------------------
 
 
@@ -1153,8 +1197,18 @@ class AtcWatch:
 
     def __init__(self, alerts, channels: Iterable[str], rules: Rules | None = None, index: TelephonyIndex | None = None,
                  aircraft: Callable[[], list[dict]] = lambda: [], context: int = 4, context_s: float = 120.0,
-                 log: Callable[[str], None] = print, clock: Callable[[], float] = time.time):
+                 log: Callable[[str], None] = print, clock: Callable[[], float] = time.time,
+                 prealerts: Callable[[], str] = lambda: "legacy",
+                 on_pushed: Callable[[list[str], float], None] | None = None):
         self.alerts, self.channels = alerts, set(channels)
+        # on_pushed(tids, at): a pre-alert this watch pushed ("legacy"), with the transmissions it says (the intel
+        # engine's legacy_pushed: its airport event of that call counts as pushed, so a flip to "intel" mid-call never
+        # pushes the call again; #1070 review)
+        self.on_pushed = on_pushed
+        # #1070: "legacy" pushes each new pre-alert (the alerts topic, as before); "intel" leaves the push to the intel
+        # airport pack (data/intel/airport.json) and still raises the pre-alert, unpushed, in the 60 Control column (its
+        # accept / dismiss, and the alert level that attaches to it: sizeup/airport_watch.py). Read at every raise.
+        self.prealerts = prealerts
         self.rules = rules or Rules.load()
         self.index = index or TelephonyIndex.load()
         self.aircraft, self.context, self.context_s, self.log, self.clock = aircraft, int(context), float(context_s), log, clock
@@ -1192,6 +1246,8 @@ class AtcWatch:
                 self.log(f"atc: {me.id}: held back ({adsb[1]}): {len(hits)} rule hit(s)")     # (never the words)
             return None
         alert = self.build(me, ctx, conf, adsb)
+        if self._intel():
+            alert.push = False                           # the intel airport pack pushes it (#1070)
         try:
             row, new = self.alerts.raise_alert(alert)
         except Exception as e:  # noqa: BLE001 - a pre-alert must never stop the radio
@@ -1199,7 +1255,19 @@ class AtcWatch:
             return None
         if new:
             self.raised += 1
+        if new and alert.push and self.on_pushed is not None and ((row or {}).get("data") or {}).get("pushed") is not None:
+            try:
+                self.on_pushed([me.id, *(h.id for h in ctx if h.hits)], at)
+            except Exception as e:  # noqa: BLE001 - the pre-alert went out: never undone by the intel side
+                self.log(f"atc: on_pushed: {type(e).__name__}")
         return row
+
+    def _intel(self) -> bool:
+        try:
+            return self.prealerts() == "intel"
+        except Exception as e:  # noqa: BLE001 - the switch unreadable: as before (legacy pushes)
+            self.log(f"atc: prealerts switch: {type(e).__name__}")
+            return False
 
     def confidence(self, me: Heard, ctx: list[Heard]) -> tuple[float, tuple[str, str] | None]:
         """The score (the rules' weights, the earlier transmissions' at context_factor) and what the named aircraft's
@@ -1244,22 +1312,10 @@ class AtcWatch:
         return False
 
     def _adsb(self, me: Heard) -> tuple[str, str] | None:
-        """adsb_check for the aircraft named in THIS transmission, matched at ADSB_MATCH or better and to one aircraft
-        only (none from the transmissions before it: the callsign there may be someone else's); "normal" only for an
-        exact match."""
+        """adsb_of the aircraft named in THIS transmission (none from the transmissions before it: the callsign there
+        may be someone else's)."""
         from sizeup.atc_scope import planes_for
-        planes = planes_for(me.channel, self._planes())
-        att = attribute(me.text, self.index, planes)
-        if att is None or att.hex is None or att.confidence < ADSB_MATCH:
-            return None
-        other = attribute(me.text, self.index, [p for p in planes if p.get("hex") != att.hex])
-        if other is not None and other.hex is not None and other.confidence >= ADSB_MATCH:
-            return None                                  # another aircraft fits as well: not sure which
-        plane = next((p for p in planes if p.get("hex") == att.hex), None)
-        v = adsb_check(plane, me.at, self.clock())
-        if v and v[0] == "normal" and att.confidence < ADSB_MATCH_NORMAL:
-            return None
-        return v
+        return adsb_of(me.text, self.index, planes_for(me.channel, self._planes()), me.at, self.clock())
 
     # -- what the pre-alert says --------------------------------------------------------------------------------------
 
@@ -1359,24 +1415,8 @@ class AtcWatch:
             return []
 
     def _who(self, me: Heard, ctx: list[Heard], planes: list[dict]) -> dict | None:
-        """The aircraft: the callsign in this transmission, else in the ones before it (newest first)."""
-        heard_only = None
-        for h in [me, *reversed(ctx)]:
-            att = attribute(h.text, self.index, planes)
-            if att is None:
-                continue
-            if att.after_number and att.confidence < 0.4:
-                # the newest callsign is a tail that may hold a runway's / heading's digits: heard only, and never an
-                # earlier transmission's aircraft in its place
-                return heard_only or {"callsign": att.spoken, "hex": None, "spoken": att.spoken, "match": 0.0}
-            if att.hex is not None and att.confidence >= 0.4:
-                a = next((p for p in planes if p.get("hex") == att.hex), {})
-                return {"callsign": att.callsign, "hex": att.hex, "spoken": att.spoken, "match": att.confidence,
-                        **{k: a.get(k) for k in ("type", "model", "reg", "lat", "lon", "alt", "gs", "trk", "phase", "rwy",
-                                                 "dist", "airline", "pos_at") if a.get(k) is not None}}
-            if heard_only is None and att.spoken and not att.spoken.startswith("…"):
-                heard_only = {"callsign": att.spoken, "hex": None, "spoken": att.spoken, "match": 0.0}
-        return heard_only
+        """The aircraft: the callsign in this transmission, else in the ones before it (newest first): who()."""
+        return who([h.text for h in [me, *reversed(ctx)]], self.index, planes)
 
     def state(self) -> dict:
         return {"channels": sorted(self.channels), "seen": self.seen, "raised": self.raised,

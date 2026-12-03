@@ -48,7 +48,10 @@ SUGGEST_BATTALIONS = (15, 18, 19)
 # Said on the air with a unit or a department: "<unit> to 60 Control", "all units back in service".
 PHRASING = ("to 60 Control", "to 60", "all units back in service", "all units in service", "units back in service",
             "is in service", "we're back in service", "show us responding", "show me on location", "on location",
-            "responding to", "mutual aid", "Fire Department", "Fire Chief", "Alpha", "Medic", "Battalion")
+            "responding to", "mutual aid", "Fire Department", "Fire Chief", "Alpha", "Medic", "Battalion",
+            # a page's call type said as letters (AWS: dotted), heard as "seal on" / "see oh" without them (dispatch.py
+            # heard_co reads those back as CO)
+            "C.O. alarm", "C.O. detector", "residential C.O.", "commercial C.O.")
 # How a department's name is said when the plan's spelling isn't it.
 SAID = {"Mamaroneck Town": "Town of Mamaroneck", "Mamaroneck Village": "Village of Mamaroneck", "Hastings": "Hastings",
         "Montrose VA": "Montrose V.A.", "Round Hill (Greenwich CT)": "Round Hill",

@@ -69,6 +69,7 @@ window.IntelCard = (() => {
     else if (!e.confirmed && e.place) loc.title = ["Unconfirmed", e.basis, ...(e.alts || []).map((a) => `or ${a.label}`)].filter(Boolean).join("\n");
     li.append(loc);
     if (e.talkers && e.talkers.line) li.append(el("div", "aa-src", e.talkers.line));    // who said it, who answered
+    if (e.aircraft_line) li.append(el("div", "aa-src", e.aircraft_line));         // an airport event's aircraft (#1070)
     if (e.suggested) {
       const sug = el("div", "aa-loc approx", `model: ${e.suggested}?`);
       sug.title = "The model's reading, not the rules': on the map only, never pushed";
@@ -154,6 +155,7 @@ window.IntelCard = (() => {
     list.hidden = !items.length;
     const sig = JSON.stringify(items.map((e) => [e.id, e.level, e.what, e.where, e.place, e.confirmed, e.traffic_ids,
       e.suppressed, e.pushed_at, e.delivery, e.fd_shown, e.town, e.precision, (e.talkers || {}).line,    // (a late answer)
+      e.aircraft_line,
       st.busy.has(e.id), st.playing, [...(st.mine.get(e.id) || [])]]));
     if (list._sig === sig) return;
     list._sig = sig;
@@ -236,6 +238,18 @@ window.IntelSettings = (() => {
       field("max age min", num(s.max_age_min, 1, 1440, 1, set("max_age_min"), "A transmission older than this is never a pre-alert (a restart replays nothing)",
         "Minutes: a transmission older than this is never a pre-alert (a restart replays nothing)")),
     ], plab, counts));
+    // who pushes HPN ATC's pre-alerts (#1070, sizeup/intel/airport.py): legacy (sizeup/atc.py, the alerts topic; the
+    // airport pack at log) or intel (the airport pack, this topic, as PD); "" the config's [atc] prealerts
+    const ap = d.airport || { mode: "legacy", config: "legacy" };
+    const asel = sSelect([["", `config (${ap.config})`], ["legacy", "legacy"], ["intel", "intel"]], s.airport_prealerts || "",
+      (v) => post({ action: "set", key: "airport_prealerts", value: v }, `Airport pre-alerts: ${v || "config"}`), "Airport pre-alerts");
+    asel.title = "Legacy: the ATC rules push to the alerts topic, the airport pack only records. "
+      + "Intel: the airport pack pushes here, like PD; the 60 Control column keeps its card, unpushed";
+    const alab = el("span", "", "Airport");
+    alab.title = asel.title;
+    const ast = el("span", "chip s-state " + (ap.mode === "intel" ? "edited" : "default"), ap.mode);
+    ast.title = "In effect now";
+    top.append(line(alab, [field("pushed by", asel, "in-w-text")], ast));
     // the push's "Listen" link (sizeup/intel/listen.py): the audio around the alert, behind a short-lived link
     const ls = d.listen || {};
     const [llab, lcb] = sCheck("Listen link", s.listen, "A link in each push that plays the transmissions around it (no sign-in; it expires)");

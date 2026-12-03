@@ -930,7 +930,7 @@ class ModelBacking:
             ours = e.source_key == key
             if (tid in e.traffic_ids
                     or (ours and e.last_at >= at - span and not fresh and not apart(e)
-                        and (e.category == cat or pack.category(e.category).get("defer_to") == cat))
+                        and (e.category == cat or cat in (pack.category(e.category).get("defer_all") or [pack.category(e.category).get("defer_to")])))
                     or (known and place.key and e.category == cat and e.place().key == place.key and not fresh)):
                 found.append(e)
             elif ours and abs(e.last_at - at) <= pack.window_s:

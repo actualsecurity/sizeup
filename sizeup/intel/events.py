@@ -22,6 +22,9 @@ added by ALTER TABLE at start, and a row without it (an older release's) filled 
 intel_events.stated_by, stated_town, answered_by, answered_town, talker_town: who said it and its town (model.py,
 engine.py _talkers), added by ALTER TABLE at start to an older table.
 
+intel_events.aircraft: an airport pack's event's aircraft (#1070, sizeup/intel/airport.py), JSON ("{}" none), added to
+an older table by ALTER TABLE at start.
+
 intel_events.delivery: the last push's outcome at ntfy, JSON {ok, at, status, id} or {ok: false, at, status, error} ("":
 none yet), written by delivered() from the notify thread (sizeup/notify.py Notifier.send's done). Not an Event field:
 the engine's save() never touches it, so a save racing the notify thread can't undo it. Added to an older table by
@@ -87,6 +90,7 @@ CREATE TABLE IF NOT EXISTS intel_events (
   answered_by TEXT NOT NULL DEFAULT '', answered_town TEXT NOT NULL DEFAULT '',
   talker_town TEXT NOT NULL DEFAULT '',
   handoff TEXT NOT NULL DEFAULT '[]',                -- [from console, to console, to town]: a call another console took over
+  aircraft TEXT NOT NULL DEFAULT '{}',               -- an airport pack's aircraft (#1070, sizeup/intel/airport.py; JSON)
   updated_at REAL NOT NULL,
   dismissed_by TEXT NOT NULL DEFAULT '',
   delivery TEXT NOT NULL DEFAULT ''                  -- the last push's outcome at ntfy (JSON; the module doc)
@@ -150,7 +154,8 @@ CREATE INDEX IF NOT EXISTS intel_correction_candidates_when ON intel_correction_
 CREATE INDEX IF NOT EXISTS intel_correction_candidates_note ON intel_correction_candidates(note_id);
 """
 
-JSON_COLS = ("rules", "alts", "traffic_ids", "handoff")
+JSON_COLS = ("rules", "alts", "traffic_ids", "handoff", "aircraft")
+JSON_DICTS = ("aircraft",)         # (an object, "{}" when none; the others lists)
 TALKER_COLS = ("stated_by", "stated_town", "answered_by", "answered_town", "talker_town")     # added to an older table
 # intel_notes' picked place (sizeup/intel/notes.py), added to an older table at start
 NOTE_PLACE_COLS = (("corrected_lat", "REAL"), ("corrected_lon", "REAL"),
@@ -163,10 +168,15 @@ EVENT_COLS = tuple(f.name for f in fields(Event) if f.name != "id")
 def row_event(r: dict) -> Event:
     d = {k: r[k] for k in EVENT_COLS if k in r}
     for k in JSON_COLS:
+        if k not in d:
+            continue
+        empty = "{}" if k in JSON_DICTS else "[]"
         try:
-            d[k] = json.loads(d.get(k) or "[]")
+            d[k] = json.loads(d.get(k) or empty)
         except ValueError:
-            d[k] = []
+            d[k] = json.loads(empty)
+        if k in JSON_DICTS and not isinstance(d[k], dict):
+            d[k] = {}
     d["confirmed"] = bool(d.get("confirmed"))
     return Event(id=r["id"], **d)
 
@@ -242,6 +252,8 @@ class SqlEvents:
                     store.db.execute(f"ALTER TABLE intel_events ADD COLUMN {c} TEXT NOT NULL DEFAULT ''")
             if "handoff" not in cols:               # a table from before the handoff (engine._handed)
                 store.db.execute("ALTER TABLE intel_events ADD COLUMN handoff TEXT NOT NULL DEFAULT '[]'")
+            if "aircraft" not in cols:              # ... and from before the airport pack's aircraft (#1070)
+                store.db.execute("ALTER TABLE intel_events ADD COLUMN aircraft TEXT NOT NULL DEFAULT '{}'")
             ncols = {r[1] for r in store.db.execute("PRAGMA table_info(intel_notes)")}
             for col, decl in NOTE_PLACE_COLS:       # a table from before the picked place: added, never dropped
                 if col not in ncols:
