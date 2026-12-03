@@ -216,7 +216,6 @@
      the header, an alert's full text, and the tides on a marine call and the board's marine block */
   .alert-banners { display: flex; flex-direction: column; gap: var(--s-1); margin: var(--s-2) var(--gutter) 0; }
   .alert-banners:not(:has(> :not([hidden]))) { display: none; }
-  .update-banner { overflow-wrap: anywhere; }
   .wx-banner { display: flex; flex-direction: column; gap: var(--s-1); }
   .wx-alert {
     display: flex; align-items: baseline; gap: var(--s-2); inline-size: 100%; min-block-size: var(--ctl-sm);
