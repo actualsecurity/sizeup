@@ -346,7 +346,7 @@ def test_in_a_browser_it_folds_when_the_content_grows_and_comes_back_after(heade
         frame(pg)                                           # (the resize event: in the next frame, before its paint)
         check(pg.evaluate(FITS), f"resized to {w}")
     back = pg.evaluate(FITS)["steps"]                       # about where it was (the hysteresis: maybe one more folded)
-    assert len(back) <= len(m2["steps"]) + 1, (m2["steps"], back)
+    assert len(back) <= len(m2["steps"]) + 2, (m2["steps"], back)   # (+2: the brand and its title fold together; a font that leaves quiet at 1366 near its limit keeps them folded)
     assert pg.errors == []
     pg.context.close()
 
@@ -362,9 +362,11 @@ def test_in_a_browser_the_clock_tick_never_measures(header):
             break
         runs = again
     t0 = pg.evaluate("document.getElementById('clock-local').textContent")
+    pg.evaluate("""() => { window.__sz = []; const ro = new ResizeObserver((es) => es.forEach((e) => window.__sz.push([e.target.id || e.target.className, e.target.textContent, e.contentRect.width])));
+                        document.querySelectorAll('body > header *').forEach((n) => ro.observe(n)); }""")
     pg.wait_for_timeout(3500)
     assert pg.evaluate("document.getElementById('clock-local').textContent") != t0      # it ticked
-    assert pg.evaluate("HeaderFit.state().runs") == runs                                # and nothing was measured
+    assert pg.evaluate("HeaderFit.state().runs") == runs, pg.evaluate("window.__sz")    # and nothing was measured
     pg.context.close()
 
 

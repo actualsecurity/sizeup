@@ -163,6 +163,21 @@ jobs:
         run: python -m playwright install --with-deps chromium webkit
       - name: "Roboto (the console's font stack names it; the layout tests measure text, and a runner's default font is wider)"
         run: sudo apt-get install -y --no-install-recommends fonts-roboto && fc-cache -f
+      - name: "DEBUG webgl (temporary)"
+        run: |
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          sets = {"none": [], "old": ["--use-gl=swiftshader", "--enable-unsafe-swiftshader"],
+                  "angle": ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
+                  "angle2": ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"]}
+          js = """() => { const c = document.createElement('canvas'); const o = {};
+            for (const k of ['webgl2','webgl']) { const g = c.getContext(k, {failIfMajorPerformanceCaveat:false}); o[k] = !!g;
+              if (g) { const e = g.getExtension('WEBGL_debug_renderer_info'); o[k+'r'] = e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : '?'; } }
+            return JSON.stringify(o); }"""
+          with sync_playwright() as p:
+              for n, a in sets.items():
+                  b = p.chromium.launch(args=a); pg = b.new_page(); pg.goto("about:blank"); print(n, pg.evaluate(js)); b.close()
+          PY
       - name: "This shard's browser test files"
         run: |
           set -eu
