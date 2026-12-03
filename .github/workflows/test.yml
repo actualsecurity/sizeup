@@ -155,7 +155,7 @@ jobs:
       - id: pw
         run: |
           echo "version=$(python -c 'import importlib.metadata as m; print(m.version("playwright"))')" >> "$GITHUB_OUTPUT"
-          echo "image=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"      # (the runner image: WebKit's build is per Ubuntu)
+          echo "image=${ImageOS}" >> "$GITHUB_OUTPUT"      # (the Ubuntu release: WebKit's build is per release; not the weekly image version)
       - uses: actions/cache@v4
         id: browsers
         with:
@@ -177,8 +177,13 @@ jobs:
           exit 1
       - name: "Roboto (the console's font stack names it; the layout tests measure text, and a runner's default font is wider)"
         run: |
-          for try in 1 2 3; do sudo apt-get install -y --no-install-recommends fonts-roboto && break; sleep 5; done
+          for try in 1 2 3; do
+            sudo apt-get update -q || true
+            sudo apt-get install -y --no-install-recommends fonts-roboto && break
+            sleep 5
+          done
           fc-cache -f
+          fc-list | grep -qi roboto || { echo "::error::Roboto is not installed"; exit 1; }
       - name: "This shard's browser test files"
         run: |
           set -eu
