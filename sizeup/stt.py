@@ -110,17 +110,21 @@ PEAK_LIMIT = 0.9
 LINE_BAND = (1500.0, 5500.0)   # where the whine lives (FG1 bench: 2.5-5.4 kHz)
 LINE_OVER_DB = 15.0            # a bin this far over its +/-40 Hz neighbourhood is a steady tone
 LINE_HALF_HZ = 5.0             # notch width each side of a tone (voice harmonics move; tones don't)
+PROTECT_HZ = 15.0              # no notch within this of a protected (page tone) frequency
 BAND_TOP = (3300.0, 3700.0)    # flat to 3.3 kHz, eased off by 3.7 kHz (3.0/3.4 sounded like a tin can)
 
 
-def notch_lines(X: np.ndarray, f: np.ndarray) -> tuple[np.ndarray, list[float]]:
+def notch_lines(X: np.ndarray, f: np.ndarray, protect: tuple[float, ...] = ()) -> tuple[np.ndarray, list[float]]:
     """Notch steady tones out of a whole-clip spectrum.
 
     FG1 bench: a comb of pure tones 100 Hz apart (sidebands of the 100 Hz CTCSS on a beat,
     2.5-5.4 kHz, the same for the whole transmission) whined through every clip. Over a whole
     clip each tone is a line a few Hz wide, far above its neighbourhood; speech harmonics move
     with pitch and smear, so only the tones are cut (+/-5 Hz each). Spectral subtraction was
-    tried first and made the voice sound like a tin can (musical noise, lost top end)."""
+    tried first and made the voice sound like a tin can (musical noise, lost top end).
+
+    protect: frequencies never notched (a paging clip's page tones: a page tone is a steady line too)."""
+    protect = protect or ()
     df = f[1] - f[0] if len(f) > 1 else 1.0
     mag_db = 20 * np.log10(np.abs(X) + 1e-12)
     w = max(3, int(40.0 / df))
@@ -135,13 +139,16 @@ def notch_lines(X: np.ndarray, f: np.ndarray) -> tuple[np.ndarray, list[float]]:
     for i in np.where(cand)[0]:
         if mag_db[i] < mag_db[max(0, i - 2):i + 3].max():
             continue                       # only the peak bin of each line
+        if any(abs(f[i] - p) <= PROTECT_HZ for p in protect):
+            continue                       # a page tone, not whine
         lines.append(float(f[i]))
         a, b = max(0, i - h), min(len(f), i + h + 1)
         gain[a:b][np.abs(f[a:b] - f[i]) <= LINE_HALF_HZ] = 0.0   # the same test, on the bins round the line only
     return X * gain, lines
 
 
-def radio_voice(audio: np.ndarray, rate: int = 16000, deemph: bool = True, nr: bool = True) -> np.ndarray:
+def radio_voice(audio: np.ndarray, rate: int = 16000, deemph: bool = True, nr: bool = True,
+                protect: tuple[float, ...] = ()) -> np.ndarray:
     """FM discriminator output -> what a radio's speaker plays, at a steady loudness.
 
     De-emphasis (transmitters pre-emphasise voice), the whine's steady tones notched out (nr),
@@ -150,6 +157,7 @@ def radio_voice(audio: np.ndarray, rate: int = 16000, deemph: bool = True, nr: b
     set the *speech* loudness: RMS of the louder half of 20 ms blocks to TARGET_DBFS, with
     a peak limit. Used for both the clips people play and the audio speech-to-text gets.
     deemph=False for already-decoded digital voice (P25 calls from trunk-recorder)."""
+    protect = protect or ()
     x = audio.astype(np.float64)
     if len(x) < 64:
         return x.astype(np.float32)
@@ -158,7 +166,7 @@ def radio_voice(audio: np.ndarray, rate: int = 16000, deemph: bool = True, nr: b
     if deemph:
         X = X / (1 + 1j * 2 * np.pi * f * DEEMPH_TAU)
     if nr:
-        X, _ = notch_lines(X, f)    # the whine (steady tones), nothing else
+        X, _ = notch_lines(X, f, protect)    # the whine (steady tones), nothing else
     # Gentle (raised-cosine) band edges: a brick wall rings audibly on short clips.
     gain = np.ones_like(f)
     t0, t1 = BAND_TOP

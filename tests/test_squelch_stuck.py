@@ -64,10 +64,11 @@ def test_noise_just_over_close_db_after_a_page_does_not_hold_rx():
 def test_a_steady_carrier_with_nothing_on_it_is_not_rx_for_minutes(q):
     # The hiss reference learned, then the floor drops by q dB and stays there (a weak unmodulated carrier or a
     # PC spur on the antenna; a reference learned high). Over open_db it opens; with nothing on it, it closes
-    # 30 s later, no transmission is made of it, and it doesn't open again on the same level.
+    # 30 s later and it doesn't open again on the same level. A weak one is no transmission; one over the static
+    # line (Open + 4 dB: a transmitter keyed with nothing said) is kept, its first 30 s, as a recording.
     audio = np.concatenate([hiss(4.0), carrier(RATE * 300, q)])
     segs, lit, sq = trace(audio, **PAGING)
-    assert segs == []
+    assert [s.reason for s in segs] == (["carrier"] if q >= 14 else [])
     assert longest_open_s(lit) <= STEADY_FRAMES / S + 1
     assert not lit[int((4.0 + STEADY_FRAMES / S + 1) * S):].any()
     assert sq.relearned == (1 if q >= 10 else 0)

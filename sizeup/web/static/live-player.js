@@ -19,6 +19,9 @@
 //              after, unless it got too old), ducks it (plays over it, the Normal one quieter), or waits for it. Normal
 //              ones queue, oldest first, and are dropped once older than max_age (60 s) or when more than
 //              MAX_NORMAL wait. An emergency on a channel you listen to plays as Priority. Key-ups (no speech) never play.
+//   Live       a stream plays live only when it can start at once (the player idle, or Priority over a Normal one);
+//              any other waits for its finished clip, whole, in air-time order: never live late (LIVE_ONLY_WHEN_FREE).
+//              The want heartbeat rides the push and a Worker's timer (a hidden tab's own timers are throttled).
 //   Feed       the transmissions come from the state push, never a timer of its own: when the push's comms_rev moves,
 //              one GET /api/cad/comms?view=all&type=radio&changed=<cursor> (only what changed since; the hub decides
 //              what this person may hear, #419), only while it is on and armed. Nothing from before it was armed.
@@ -317,7 +320,7 @@ window.LivePlayer = (() => {
     // live streams (#986): sid -> L {sid, row, started, played, gap, failed, skipped, done, finished, end, settled, at};
     // waits: radio log rows waiting for a stream's end; resumeAt: {clip id: s} (live stopped there); losts: streams lost
     // after they played some; firstAudible: {sid: ms}, the first sample out (the measurements)
-    live: new Map(), waits: [], resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
+    live: new Map(), ticks: new Set(), waits: [], pend: [], clipsMissed: 0, resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
     wantSig: "", wantAt: 0, wantSent: false,
     liveWas: true, liveSince: 0,                   // Live (st.p.live) as last applied; on again: streams from then only
   };
@@ -328,6 +331,16 @@ window.LivePlayer = (() => {
   // live audio, or a stream the hub can't give (a cap, a handover): the clip, as before.
   const AC = window.AudioContext || window.webkitAudioContext;
   const JITTER_S = 0.4, JITTER_MAX_S = 1.5, STALL_MS = 2000, WANT_EVERY_MS = 2000;
+  // a stream's GET that brings nothing for this long (none at all, or nothing more, its audio played out) is given up:
+  // lost here, the player moves on and its clip plays from where live stopped (the hub ends one quiet for 10 s, its
+  // IDLE_LOST_S). A stream the push says ended (or gone) still playing here END_WAIT_MS past its buffered audio: the same
+  const GIVEUP_MS = +window.SIZEUP_LIVE_GIVEUP_MS > 0 ? +window.SIZEUP_LIVE_GIVEUP_MS : 12000;
+  const END_WAIT_MS = 3000;
+  // Live only for a stream that can start now: the player idle, or a Priority one over a Normal one (interrupt or
+  // duck). Any other stream waits for its finished clip, which plays whole in air-time order: a stream is never played
+  // late from the hub's ring (the admin, 2026-12-02: "the second should play the recorded/posted/finished audio clip
+  // not the live"). false: such a stream waits in the queue and plays from its ring if still on air at its turn
+  const LIVE_ONLY_WHEN_FREE = true;
   // a radio log row waits for its stream's end at most this long (tests may shorten them); a closed stream's rows wait
   // CLOSED_WAIT_S (the hub's CLOSED_HOLD_S, 180 s, and a margin)
   const HELD_MAX_S = +window.SIZEUP_LIVE_HELD_MAX_S > 0 ? +window.SIZEUP_LIVE_HELD_MAX_S : 30;
@@ -355,7 +368,8 @@ window.LivePlayer = (() => {
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const S = { chunks: [], end: null, stopped: false, paused: true, sources: [], idx: 0, next: 0, fresh: true,
                 jitter: JITTER_S, underruns: 0, arrived: 0, gap: false, started: false, first: 0, skip: at || 0,
-                start: 0, expect: null, prev: null, played: at || 0, timer: 0, fin: 0, done: false, failed: false };
+                start: 0, expect: null, prev: null, played: at || 0, timer: 0, fin: 0, done: false, failed: false,
+                born: Date.now() };
     function position() {
       const now = x.currentTime;
       for (const s of S.sources) if (now >= s.at && now < s.at + s.dur) return (S.played = Math.max(S.played, s.off + (now - s.at)));
@@ -490,24 +504,35 @@ window.LivePlayer = (() => {
     function stop(abort = true) {
       if (S.stopped) return;
       S.stopped = true;
-      clearTimeout(S.timer);
+      st.ticks.delete(tick);
       clearTimeout(S.fin);
       for (const s of S.sources) { try { s.src.stop(); } catch (_) { /* not started */ } }
       S.sources = [];
       if (abort && ctrl) ctrl.abort();
       try { g.disconnect(); } catch (_) { /* gone */ }
     }
-    // while it plays (as an <audio>'s own timeupdate): the elapsed time, and a stall over STALL_MS (the clip covers it)
-    const tick = () => {
+    // while it plays (as an <audio>'s own timeupdate), ticked with the heartbeat's Worker timer (a hidden page's own
+    // timers are throttled, up to once a minute): the elapsed time, a stall over STALL_MS (the clip covers it), a GET
+    // given up, and its end once its audio has played out
+    function tick() {
       if (S.stopped) return;
       if (!S.paused) {
         if (!S.end && !S.closed && S.chunks.length && S.idx >= S.chunks.length && x.currentTime >= S.next
             && Date.now() - S.arrived > STALL_MS) S.gap = true;      // ran dry for STALL_MS (never while audio is still buffered)
+        // a dead or stalled GET (a half-open connection, a proxy that stopped passing it on): given up
+        const dry = S.idx >= S.chunks.length && x.currentTime >= S.next;
+        if (!S.end && !S.closed && dry && Date.now() - (S.arrived || S.born) > GIVEUP_MS) {
+          S.gap = true;
+          if (ctrl) ctrl.abort();
+          if (!S.chunks.length) { fail(0); return; }
+          lost();
+        }
+        if ((S.end || S.closed) && S.idx >= S.chunks.length && !S.done && x.currentTime > S.next + 0.06) finish();
+        if (S.stopped) return;
         cb.notify("timeupdate");
       }
-      S.timer = setTimeout(tick, 250);
-    };
-    S.timer = setTimeout(tick, 250);
+    }
+    st.ticks.add(tick);
     read();
     return {
       get state() { return S; },
@@ -686,6 +711,8 @@ window.LivePlayer = (() => {
   }
   // every play: a refusal that isn't the clip replaced (AbortError) or not loading (its error event) is the browser's
   function play(el) {
+    const it = el === b ? st.over : st.cur;
+    if (it && it.live && it.live.end && !it.live.finished) endWatch(it.live);
     const p = el.play();
     if (p && p.then) p.then(() => { if (st.blocked) { st.blocked = false; paint(); } }).catch((e) => {
       if (e && (e.name === "AbortError" || e.name === "NotSupportedError")) return;
@@ -699,7 +726,7 @@ window.LivePlayer = (() => {
       const s = LiveSink(L.sid, at, {
         notify: (ev) => { if (el.sink === s) el.fire(ev); },
         first: (ms) => { if (!st.firstAudible[L.sid]) st.firstAudible[L.sid] = ms; },
-        endInfo: (end) => { if (!L.end) { L.end = end; } },
+        endInfo: (end) => { if (!L.end) L.end = end; settle(L); },   // dropped: stopped now; else the watch
         ended: (info) => {
           if (el.sink !== s) return;
           L.played = Math.max(L.played || 0, info.played || 0);
@@ -746,6 +773,7 @@ window.LivePlayer = (() => {
   }
   function pump() {
     if (!free() || st.cur || st.over) return paint();
+    if (pendBlocks()) return paint();
     const it = C.next(st.q, now(), st.p);
     if (!it) { st.q.playing = null; return paint(); }
     st.cur = it;
@@ -867,6 +895,8 @@ window.LivePlayer = (() => {
       if (t.has_audio === false) continue;                                       // its audio isn't here yet: next time
       if (st.q.seen.has(t.id)) continue;
       if (C.lostHeard(t, st.losts, [...st.live.keys()])) { st.q.seen.add(t.id); continue; }            // its closed stream was heard whole
+      const pend = pendOf(t);
+      if (pend) st.pend = st.pend.filter((x) => x !== pend);
       const L = holder(t);
       if (L) { if (!st.waits.some((h) => h.row.id === t.id)) st.waits.push({ row: t, L, at: t0 }); continue; }
       const at = st.resumeAt[t.id] || C.lostAt(t, st.losts);
@@ -879,13 +909,17 @@ window.LivePlayer = (() => {
   }
   // A new stream whose clip is already here: one playing (or played in the last minute) means the stream is not played
   // (the clip is what was heard); one waiting in the queue moves to the stream's waits (its end decides it)
+  const sameTx = (L, row) => row.id === L.sid
+    || (C.sourceOf(row) === L.row.source && +row.start >= L.row.start - 0.05 && +row.start <= L.row.start + 1.3);
+  // its clip is here already (playing, paused, waiting, or played in the last minute): no place to keep for it
+  const clipHere = (L, t0) => [st.cur, st.over, st.q.paused, ...st.q.pq, ...st.q.nq]
+    .some((it) => it && !it.live && it.row && sameTx(L, it.row)) || st.played.some((p) => t0 - p.at < 60 && sameTx(L, p.row));
   function clipFirst(L, t0) {
     // this transmission's own clip: its id is the stream's (airband, an FM clip with nothing cut), or, an MDC burst
     // trimmed off an FM clip's front, it starts just after the stream on its source (fm.py: an APX pre-ID 0.3-0.8 s in,
     // a ~0.18 s burst and a frame: up to ~1.1 s). An earlier exchange on the channel (a fast reply) started before the
     // stream: never it
-    const same = (row) => row.id === L.sid
-      || (C.sourceOf(row) === L.row.source && +row.start >= L.row.start - 0.05 && +row.start <= L.row.start + 1.3);
+    const same = (row) => sameTx(L, row);
     const mine = (it) => it && !it.live && it.row && same(it.row);
     // playing, paused partway (a Normal one a Priority one interrupted) or played: it was heard, the stream is not played
     if (mine(st.cur) || mine(st.over) || mine(st.q.paused)
@@ -931,6 +965,12 @@ window.LivePlayer = (() => {
         st.live.set(s.sid, L);
         const lvl = levelOf(L.row);
         if (lvl === "off") { L.off = true; continue; }
+        // the player busy at its level: its clip, never the stream late (LIVE_ONLY_WHEN_FREE)
+        if (LIVE_ONLY_WHEN_FREE && !liveNow(lvl, act)) {
+          L.off = L.clipOnly = true;
+          if (!clipHere(L, t0)) st.pend.push({ L, lvl, start: L.row.start });   // its clip's place, until it comes
+          continue;
+        }
         // its clip came first (a short transmission: the events lane goes before the live lane): playing or played,
         // the stream is not played too; waiting in the queue, the clip waits for the stream's end instead
         if (clipFirst(L, t0)) { L.off = true; continue; }
@@ -939,12 +979,17 @@ window.LivePlayer = (() => {
         if (r === "interrupt" || r === "duck" || (r === "play" && act === "none")) act = r;
       }
       if (s.closed) L.closed = true;
-      if (s.ended && !L.end) { L.end = s.ended; settle(L); }
+      if (s.ended && !L.settled) {                  // (the hub's word beats a "lost" guessed here)
+        if (!L.end || (L.end.outcome === "lost" && s.ended.outcome !== "lost")) L.end = s.ended;
+        if (!L.endAt) L.endAt = t0;
+        settle(L);
+      }
     }
     for (const L of st.live.values()) {
       if (!here.has(L.sid) && !L.end) { L.end = { outcome: "lost", clips: [] }; settle(L); }
       if (L.settled && t0 - L.at > 180) st.live.delete(L.sid);
     }
+    pendSweep(t0);
     // rows held too long (a stream whose end never came here): offered as any other, and their stream, if it hasn't
     // started, leaves the queue (only one of the two plays). One playing now keeps its rows waiting for its end.
     // (a closed stream's rows wait for its end as long as the hub does: CLOSED_HOLD_S, 180 s, and a margin)
@@ -964,12 +1009,79 @@ window.LivePlayer = (() => {
     if (act === "interrupt" || act === "duck") priorityOver();
     pump();
   }
+  // A new stream of this level can play at once: nothing playing or waiting (nor a stream just taken in this push,
+  // act), or a Priority one over a Normal one as chosen (interrupt / duck), nothing over it already
+  // A clip still on its way (a clip-only stream's, st.pend) counts as waiting: a Priority one's for every stream, a
+  // Normal one's for a Normal stream (a Priority stream goes ahead of Normal traffic)
+  function liveNow(lvl, act) {
+    const pendP = st.pend.some((x) => x.lvl === "priority"), pendN = st.pend.length > 0;
+    const waiting = st.q.pq.length || st.q.nq.length || st.q.paused || pendP || (lvl !== "priority" && pendN);
+    if (!st.cur && !st.over) return !waiting && act === "none";
+    return lvl === "priority" && !st.over && st.cur && st.cur.lvl !== "priority" && st.p.mode !== "queue"
+      && !st.q.pq.length && !pendP && act === "none";
+  }
+  // A clip-only stream's clip came (named by the stream's sid, as a P25 clip is; its id among the stream's end.clips;
+  // or, its end not known yet, a row on its source starting with it: clipFirst's window), or none ever will (its end
+  // was noise): its place is let go. One that never comes is let go HELD_MAX_S after the stream's end (CLOSED_WAIT_S
+  // after its start without one: the station gone), counted (clipsMissed) and said in the console, so nothing waits
+  // for ever and nothing goes unnoticed
+  function pendOf(t) {
+    return st.pend.find((x) => {
+      const L = x.L, ids = L.end && (L.end.clips || []).map((c) => c && c.id);
+      if (t.id === L.sid) return true;                                       // a P25 clip is named by its stream's sid
+      if (ids && ids.length) return ids.includes(t.id);
+      return C.sourceOf(t) === L.row.source && +t.start >= L.row.start - 2.5 && +t.start <= L.row.start + 1.3;
+    }) || null;
+  }
+  function pendSweep(t0) {
+    const n = st.pend.length;
+    st.pend = st.pend.filter((x) => {
+      const L = x.L;
+      if (L.end && L.end.outcome === "dropped") return false;                // noise: no clip comes
+      const late = L.end ? t0 - (L.endAt || t0) > HELD_MAX_S : t0 - L.at > CLOSED_WAIT_S;
+      if (late) {
+        st.clipsMissed++;
+        console.info(`live: no clip came for ${L.sid} (${L.end ? L.end.outcome : "no end"}); its place let go`);
+      }
+      return !late;
+    });
+    if (st.pend.length !== n) pump();
+  }
+  // the queue's next waits for a clip on its way that came on air before it, at its level (air-time order)
+  function pendBlocks() {
+    if (!st.pend.length) return false;
+    const first = (lvl) => st.pend.filter((x) => x.lvl === lvl).reduce((m, x) => Math.min(m, x.start), Infinity);
+    if (st.q.pq.length) return first("priority") < st.q.pq[0].start;
+    if (st.q.paused) return false;                                             // (begun: it goes on)
+    return st.q.nq.length > 0 && first("normal") < st.q.nq[0].start;
+  }
+  // The push says this stream ended (or it is gone) while it plays here: its GET should bring the end; if it hasn't
+  // finished END_WAIT_MS past what it has buffered (its GET dead or stalled), it is ended here, as cut short (lost):
+  // the player moves on, and its clip, if one comes, plays from where live stopped
+  function endWatch(L) {
+    if (L.watch) return;
+    const el = st.over && st.over.live === L ? b : a;
+    const left = el.sink && actx ? Math.max(0, el.sink.state.next - actx.currentTime) : 0;
+    L.watch = setTimeout(() => {
+      const on = st.over && st.over.live === L ? b : st.cur && st.cur.live === L ? a : null;
+      if (!on || L.finished || L.settled) return;
+      // under a Priority one, or paused (held, a hand play): judged again when it plays on (play)
+      if ((st.over && on === a) || (on.sink && on.sink.state.paused)) { L.watch = 0; return; }
+      L.gap = true;
+      ended(on);
+    }, left * 1000 + END_WAIT_MS);
+  }
   // A stream's clips decided, once its end is known and it is not playing here any more: heard live (never played
   // again), from where live stopped, or as any clip; dropped: out of the queue (and stopped), no clip
   function settle(L) {
     if (L.settled || !L.end) return;
     const playing = !L.finished && ((st.cur && st.cur.live === L) || (st.over && st.over.live === L));
-    if (playing && L.end.outcome !== "dropped") return;      // its own end comes through the stream (liveStopped)
+    if (playing) {                                            // what it covered so far (a stop below: from there)
+      const el = st.over && st.over.live === L ? b : a;
+      if (el.sink) L.played = Math.max(L.played || 0, el.currentTime || 0);
+    }
+    if (playing && L.end.outcome !== "dropped") { endWatch(L); return; }   // its own end comes through the stream
+    //                                                                          (liveStopped), or the watch ends it
     if (L.started && !L.finished && !playing && L.end.outcome !== "dropped") {
       // queued after it started (interrupted, signed out): it resumes from the ring while that is kept
       const waiting = [...st.q.pq, ...st.q.nq, st.q.paused].some((it) => it && it.live === L);
@@ -979,7 +1091,7 @@ window.LivePlayer = (() => {
     L.settled = true;
     for (const id of h.heard) st.q.seen.add(id);
     Object.assign(st.resumeAt, h.resume);
-    if (L.end.outcome === "lost" && L.started && L.played > 0) {
+    if ((L.end.outcome === "lost" || L.end.outcome === "dropped") && L.started && L.played > 0) {
       // (its beginning never played here: the clip whole, lostAt 0)
       st.losts.push({ sid: L.sid, source: L.row.source, start: L.row.start, played: C.joinedLate(L) ? 0 : L.played,
                       whole: C.heardWhole(L) });
@@ -1048,7 +1160,28 @@ window.LivePlayer = (() => {
                                 body: JSON.stringify({ id: TAB, sources: keys, priority: prio }) }).catch(() => null);
     } catch (_) { /* the next tick */ }
   }
-  // (no timer of its own: the push comes every second, and each one ticks it)
+  // Every push ticks it, and so does a timer in a Worker: a page's own timers are throttled while its window is hidden
+  // or covered (Chrome: 1/s, then 1/min after 5 min with no sound), a Worker's are not, so the lease holds between
+  // transmissions however the state arrives (the stream, or the polling fallback). No Worker: the page's own timer
+  // each beat: the streams playing (their LiveSink tick), and the heartbeat about once a second (wantTick sends it
+  // every WANT_EVERY_MS)
+  const BEAT_MS = 250;
+  function beat() {
+    for (const f of [...st.ticks]) { try { f(); } catch (e) { console.warn("live:", e); } }
+    if (Date.now() - (st.beatAt || 0) >= 1000) { st.beatAt = Date.now(); wantTick(false); }
+  }
+  st.wantTimer = (() => {
+    const fallback = () => setInterval(beat, BEAT_MS);
+    try {
+      const u = URL.createObjectURL(new Blob([`setInterval(() => postMessage(0), ${BEAT_MS});`],
+                                             { type: "text/javascript" }));
+      const w = new Worker(u);
+      let ok = false;
+      w.onmessage = () => { ok = true; beat(); };
+      w.onerror = () => { if (!ok) { w.terminate(); st.wantTimer = fallback(); } };
+      return w;
+    } catch (_) { return fallback(); }
+  })();
   window.addEventListener("pagehide", () => {     // a closed tab: out of the set now, not at the end of its lease
     if (!st.wantSent) return;
     st.wantSent = false;
@@ -1155,6 +1288,7 @@ window.LivePlayer = (() => {
     st.q = C.make();
     st.live = new Map();
     st.waits = [];
+    st.pend = [];
     wantTick(true);                                // nothing wanted from this tab now
     st.cur = st.over = null;
     st.cursor = null;                              // on again: from then, never what was heard while it was off
@@ -1593,7 +1727,7 @@ window.LivePlayer = (() => {
     sourceControl, get on() { return st.on; }, get armed() { return st.armed; }, get prefs() { return st.p; },
     toggle: toggleOn, setOn, duck,
     // for tests/test_live_player_ui.py: the queue's state as numbers
-    get debug() { const w = C.waiting(st.q); return { ...w, playing: (st.over || st.cur || {}).id || null, under: st.over && st.cur ? st.cur.id : null, paused: (st.cur && st.cur.stopped && st.cur.id) || (st.q.paused && st.q.paused.id), dropped: st.q.dropped, armed: st.armed, cursor: st.cursor, held: st.manual,
+    get debug() { const w = C.waiting(st.q); return { ...w, playing: (st.over || st.cur || {}).id || null, under: st.over && st.cur ? st.cur.id : null, paused: (st.cur && st.cur.stopped && st.cur.id) || (st.q.paused && st.q.paused.id), dropped: st.q.dropped, armed: st.armed, pending: st.pend.length, clipsMissed: st.clipsMissed, cursor: st.cursor, held: st.manual,
                        t: st.over ? b.currentTime : a.currentTime, under_t: a.currentTime,
                        live: !!((st.over || st.cur || {}).live), streams: st.live.size, waits: st.waits.length,
                        gap: !!((((st.over ? b : a).sink) || {}).state || {}).gap,
