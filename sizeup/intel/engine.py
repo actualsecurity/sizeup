@@ -1053,7 +1053,8 @@ class IntelEngine:
                       ties=_talker_ties(row, talker),
                       label=tk.label if tk else "", town=self._talker_town(pack, key, tk),
                       radio=tk.radio if tk else str(row.get("radio_id") or "").split(",")[0].strip(),
-                      late=bool(row.get("late") or row.get("aged")) or self.clock() - end > pack.late_s,
+                      # (a detection's row is never late by its age: the story completed now, on it; #1070 review)
+                      late=bool(row.get("late") or row.get("aged")) or (self.clock() - end > pack.late_s and det is None),
                       read=self.clock(), aircraft=air)
         # a re-text (#901's correction, a re-ask, a catch-up): the categories its old words said
         was = ({r.category for r, w in win.entries[tid].hits if w > 0 and not r.id.startswith(("model.", "infer."))}
@@ -2595,6 +2596,8 @@ class IntelEngine:
         phrases of one aircraft over minutes): the airport pack's rule rule_id (its weight, mode and switch as any
         rule's, Settings' over the file's) is a hit of tid, that story's last transmission, which is read again: the
         same window, place, aircraft (the detector's when the words name none), holds, policy and push as a rule's.
+        tid is the transmission that completed the story (the detector's newest, never an older one of its words: an
+        older row would be late, and the story never pushed); its age never makes it late (the story is news now).
         Live: queued (consider); without a thread (replay, tests): row is fed now, the events returned."""
         tid = str(tid)
         from sizeup.intel.airport import SHOWN

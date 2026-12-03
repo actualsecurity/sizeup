@@ -580,3 +580,56 @@ def test_the_old_watch_pushes_whenever_intel_cannot():
     e, _sink, _clock = engine(mode="legacy")
     e.notifier = n
     assert e.airport_pushing() == "legacy"
+
+
+def _story_world(mode, notifier=True):
+    from sizeup.atc_normalize import normalize
+    from tests.test_airport_watch import World
+    from tests.test_intel import FakeNotifier
+    w = World()
+    e, sink, _clock = engine(mode=mode, planes=w.planes, clock=w.clock)
+    if notifier:
+        e.notifier = FakeNotifier()
+    rows = {}
+
+    def heard(s, text):
+        w.n += 1
+        tid = f"tx{w.n}"
+        t = w.at(s)
+        rows[tid] = arow(tid, normalize(text), t - 3)
+        e.feed(rows[tid])
+        return w.w.heard_atc({"id": tid, "source": "HPN Tower", "start": t - 3, "end": t, "text": normalize(text)})
+
+    w.w.prealerts = e.airport_pushing
+    w.w.on_pushed = e.legacy_pushed
+    w.w.to_intel = lambda tid, ac: e.detected(tid, "air.abnormal", ac, row=rows[tid])
+    return w, e, sink, heard
+
+
+@pytest.mark.parametrize("mode", ["legacy", "intel"])
+def test_a_story_completed_minutes_after_its_words_pushes_once_in_either_mode(mode):
+    """#1070 review: the abnormal words, then six minutes on the track's go-around and a routine transmission of the
+    aircraft complete the story. The intel event is the completing transmission's (the words' row is past late_s):
+    intel pushes it once, as the old watch did in legacy."""
+    w, e, sink, heard = _story_world(mode)
+    w.tick(0)
+    assert heard(0, "November one two three alpha bravo, we have a flap problem") is None
+    w.tick(340)
+    w.tick(350, phase="near", vr=1800, alt=1900)                        # the track climbs away near HPN: a go-around
+    a = heard(360, "November one two three alpha bravo, climbing to three thousand")
+    assert a is not None and a["kind"] == "abnormal"
+    if mode == "legacy":
+        assert len(w.push.sent) == 1 and pushed(sink) == []
+        return
+    assert w.push.sent == []
+    [(cat, _msg)] = pushed(sink)
+    [ev] = [x for x in e.events.all() if x.category == "emergency"]
+    assert cat == "emergency" and ev.traffic_ids == ["tx2"] and any(r[0] == "air.abnormal" for r in ev.rules)
+
+
+def test_the_story_pushes_from_the_watch_when_intel_cannot():
+    """Intel mode with no intel topic: the old watch pushes its own pre-alert (no coverage lost)."""
+    w, e, sink, heard = _story_world("intel", notifier=False)
+    heard(0, "November one two three alpha bravo, RNAV yankee three four, cleared to land")
+    a = heard(60, "November one two three alpha bravo is going around, we have a flat problem")
+    assert a is not None and len(w.push.sent) == 1 and pushed(sink) == []

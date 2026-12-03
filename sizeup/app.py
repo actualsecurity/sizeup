@@ -1025,7 +1025,8 @@ class App:
         self.cad.airport_watch.configure(cfg.channels, self._atc_aircraft, cfg.atc_alert_level_incident,
                                          enabled=cfg.atc_enabled, airport_names=cfg.atc_airport_names)
         # #1070: "intel" mode: its go-around story pushed by the intel airport pack (sizeup/intel/airport.py) instead
-        self.cad.airport_watch.prealerts = self.cad.intel.airport_mode
+        self.cad.airport_watch.prealerts = self.cad.intel.airport_pushing     # (intel unable to push: this watch does)
+        self.cad.airport_watch.on_pushed = self.cad.intel.legacy_pushed
         self.cad.airport_watch.to_intel = lambda tid, ac: self.cad.intel.detected(tid, "air.abnormal", ac)
         # The emergency window (alarms.Windows): the button's talkgroup and radio kept this long, Record off or on
         self.cad.alarms.windows.keep_s = cfg.p25_emergency_window_min * 60
