@@ -114,3 +114,81 @@ def test_every_steady_hold_is_said_in_the_log(q, kept):
     [line] = [e for e in events if "squelch held" in e]
     assert line.startswith("South 2: squelch held 30 s at ")
     assert ("kept as a recording" if kept else "dropped, not a transmission") in line
+
+
+# -- a page keyed on a carrier that a steady hold left up -------------------------------------------------------------
+# After a steady hold the hiss reference is relearned from the carrier that held it (#116: RX must clear). Under it that
+# carrier reads ~0 dB, and tones and speech add nothing at 4-7.5 kHz, so a page that then came on the same carrier
+# never opened the squelch (and nor did a page just after the carrier went, until the reference came back up): lost.
+
+rng = np.random.default_rng(1057)
+PC = ["Port Chester FD"]                        # the test plan's pair, decoded from the air
+
+
+def on_carrier(x, q):
+    """x on a carrier that reads q dB of quieting (its noise under it, the CTCSS tone under the voice band)."""
+    t = np.arange(len(x)) / RATE
+    return x + 0.4 * 10 ** (-q / 20) * rng.standard_normal(len(x)) + 0.1 * np.sin(2 * np.pi * 156.7 * t)
+
+
+def page_content(level=1.0):
+    from tests.test_page import tone
+    return level * np.concatenate([tone(349.1, 1.0), tone(311.1, 3.0), np.zeros(int(0.2 * RATE)), voice_like(6.0)])
+
+
+def squelch_run(audio):
+    from tests.test_squelch_stuck import trace
+    return trace(audio, **PAGING)
+
+
+@pytest.mark.parametrize("hold_s", [40.0, 95.0])          # the page 10 s after the hold, and a minute after that
+@pytest.mark.parametrize("q, level", [(26.0, 1.0), (12.0, 1.0), (12.0, 0.25)])   # strong; weak; weak and quiet
+def test_a_page_on_the_carrier_that_held_the_squelch_is_recorded_from_its_start(q, level, hold_s):
+    from tests.test_page import held_pages
+    lead = 4.0
+    audio = np.concatenate([hiss(lead), on_carrier(np.zeros(int(hold_s * RATE)), q),
+                            on_carrier(page_content(level), q), hiss(6.0)])
+    segs, lit, sq = squelch_run(audio)
+    content = lead + hold_s
+    assert sq.relearned >= 1 and sq.carrier_opens == 1
+    pages = held_pages(segs)
+    # a strong hold is kept (its first 30 s); a weak one is not; then the page, with its tones
+    assert [p.kind for p in pages] == (["voice", "page"] if q >= 14 else ["page"])
+    page = pages[-1]
+    assert page.departments == PC and len(page.voice) / RATE == pytest.approx(6.0, abs=0.6)
+    assert content - 0.5 <= page.start <= content + 0.3
+    assert not lit[-int(3 * RATE / FRAME):].any()
+
+
+def test_a_page_just_after_the_held_carrier_goes_opens_as_before():
+    from tests.test_page import held_pages
+    audio = np.concatenate([hiss(4.0), on_carrier(np.zeros(int(40 * RATE)), 26.0), hiss(3.0), south2_page(), hiss(6.0)])
+    segs, _lit, _sq = squelch_run(audio)
+    pages = held_pages(segs)
+    assert [p.kind for p in pages] == ["voice", "page"]
+    assert pages[-1].departments == PC and pages[-1].start == pytest.approx(47.0, abs=0.3)
+
+
+@pytest.mark.parametrize("q", [12.0, 26.0])
+def test_a_carrier_held_for_minutes_with_nothing_on_it_makes_at_most_one_row(q):
+    audio = np.concatenate([hiss(4.0), on_carrier(np.zeros(int(300 * RATE)), q), hiss(10.0)])
+    segs, lit, sq = squelch_run(audio)
+    assert [s.reason for s in segs] == (["carrier"] if q >= 14 else [])
+    assert sq.relearned == 1 and sq.carrier_opens == 0
+    assert not lit[int((4.0 + STEADY_FRAMES * FRAME / RATE + 1.0) * RATE / FRAME):].any()
+
+
+def test_the_weak_periodic_990_hz_tone_is_never_gated():
+    # ~4.7 s of 990 Hz from a weak transmitter (~11 dB, just over the 10 dB Open): a transmission every time, on a
+    # quiet channel and on a weak carrier a steady hold left up
+    from tests.test_page import tone
+    burst = on_carrier(tone(990.0, 4.7, amp=0.3), 11.0)
+    quiet = np.concatenate([hiss(4.0)] + [np.concatenate([burst, hiss(20.0)]) for _ in range(3)])
+    segs, _lit, _sq = squelch_run(quiet)
+    assert len(segs) == 3 and all(s.end - s.start == pytest.approx(4.7, abs=0.6) for s in segs)
+    held = np.concatenate([hiss(4.0), on_carrier(np.zeros(int(40 * RATE)), 11.0), burst,
+                           on_carrier(np.zeros(int(5 * RATE)), 11.0), hiss(6.0)])
+    segs, _lit, sq = squelch_run(held)
+    assert sq.relearned == 1 and sq.carrier_opens == 1
+    [seg] = segs
+    assert seg.start == pytest.approx(44.0, abs=0.4) and seg.end - seg.start >= 4.5
