@@ -498,6 +498,10 @@ class IntelEngine:
         # no place but the airport's. airport_default: [atc] prealerts ("legacy" | "intel"), Settings' over it
         # (airport_mode); "legacy" keeps such a pack at log (sizeup/atc.py pushes instead)
         self.airport = None
+        # the airport events' aircraft trails (sizeup/intel/airtrail.py): grown on each Aircraft layer picture
+        # (air_tick, the app's), kept with the event (events.py intel_air_trails)
+        from sizeup.intel.airtrail import AirTrails
+        self.air_trails = AirTrails(self.events, log=log)
         self.airport_default = "legacy"
         self._detected: dict = {}             # tid -> (rule id, aircraft): a detection over several rows (detected())
         # the transmissions sizeup/atc.py pushed a pre-alert for in "legacy" mode ({tid: when}, legacy_pushed): an
@@ -2553,6 +2557,11 @@ class IntelEngine:
         sent = self.sink.push(ev, d)
         if d.would_push and sent is not False:    # counted only once the sink took it (#492 review, L1)
             ev.pushed_at, ev.push_count, ev.suppressed = now, ev.push_count + 1, ""
+            if pack.src.get("airport") and ev.aircraft:       # (a probable aircraft the push named: told, to correct it)
+                told = {k: v for k, v in ev.aircraft.items() if k != "told"}
+                if told.get("status") == "probable" and told.get("hex") and not told.get("picked"):
+                    told["told"] = told["hex"]
+                ev.aircraft = told
             self.policy.sent_now(ev, now)
             if ev.id in self.policy.held:
                 self.policy.held.remove(ev.id)
@@ -2826,16 +2835,195 @@ class IntelEngine:
             return None
 
     def _air_event(self, pack, ev: Event) -> None:
-        """The event's aircraft (its rows' newest matched one, else the newest heard: airport.pick), and its place
-        when none was heard: that aircraft's position, else the airport (airport.fallback; never a heard place's)."""
+        """The event's aircraft (its rows' newest matched one, else the newest heard: airport.pick) with its fix at the
+        event's time (its first row's, airport.fix); no callsign heard at all: the probable one (airport.probable: the
+        only aircraft the frequency worked then, arriving or departing), else none; not identified on ADS-B: the
+        candidates, taken once (airport.candidates). A person's pick holds (pick_aircraft). Its place when none was
+        heard: that aircraft's position at the event's time, else the airport (airport.fallback; never a heard
+        place's)."""
         from sizeup.intel import airport as air
-        ac = air.pick([e.aircraft for e in self._event_entries(pack, ev)])
-        if ac:
+        cur = ev.aircraft or {}
+        if cur.get("picked") or (cur.get("status") == "probable"
+                                 and self.clock() > ev.first_at + air.PROBABLE_S + AIR_SETTLE_S):
+            ac = cur                          # (a person's pick: never replaced by the rows; a probable one, settled)
+        else:
+            ents = [e.aircraft for e in self._event_entries(pack, ev)]
+            ac = air.pick(ents)
+            if not ac and (cur.get("hex") or cur.get("callsign")) and cur.get("status") != "probable":
+                ac = {k: v for k, v in cur.items() if k not in air.KEPT}     # (its rows have left the window)
+            if ac.get("hex"):
+                first = next((x.get("fix") for x in ents if x and x.get("hex") == ac["hex"] and x.get("fix")), None)
+                fx = (cur.get("fix") if cur.get("hex") == ac["hex"] and cur.get("fix") else None) or first
+                if not fx and self.airport is not None:
+                    fx = self.airport.fix(ac, ev.first_at)
+                if fx:
+                    ac = {**ac, "fix": fx}
+            if ev.category != "squawk" and self.airport is not None and not (ac.get("hex") and ac.get("status") != "probable"):
+                channel = air.channel_of({"source": ev.source_key})
+                if not ac:                    # no callsign heard at all: the only aircraft the frequency worked then
+                    ac = self.airport.probable(channel, ev.first_at)
+                if "candidates" in cur:       # (the snapshot as raised, with an aircraft worked since added: a late take-back)
+                    cands = air.merge_candidates(cur["candidates"], self.airport.candidates(channel, ev.first_at))
+                else:
+                    cands = self.airport.candidates(channel, ev.first_at)
+                ac = {**ac, "candidates": cands}
+            elif "candidates" in cur:
+                ac = {**ac, "candidates": cur["candidates"]}
+            for k in ("told", "changed"):     # (what a push said of a probable aircraft, and its change: the event's own)
+                if k in cur and k not in ac:
+                    ac = {**ac, k: cur[k]}
+        if ac != cur and (ac or cur.get("status") == "probable"):
             ev.aircraft = ac
+        told = str(cur.get("told") or "")
+        if told and ev.pushed_at is not None and ev.status == "open" and str((ev.aircraft or {}).get("hex") or "") != told:
+            self._air_correct(pack, ev, told, self.clock())
         if ev.precision == "none" or ev.basis in AIR_FALLBACK:
             fb = air.AirportContext.fallback(ev.aircraft)
             if (fb.label, fb.lat, fb.lon) != (ev.label_full, ev.lat, ev.lon):
                 ev.set_place(fb)
+
+    def _air_correct(self, pack, ev: Event, told: str, now: float) -> None:
+        """A pushed event's probable aircraft (told: its hex, what the phones were told) is withdrawn or changed: one
+        short update push, "Aircraft: not identified" / "Aircraft: <new>" (the event's title and click as its push), once
+        per change, recorded on the event (aircraft "changed": when, from, to; hexes only). The push does not count as
+        a re-push (max_repush); it is never sent when push is off or the event is not at "push" (nothing was told then)."""
+        from sizeup.intel import airport as air
+        new = ev.aircraft or {}
+        hx = str(new.get("hex") or "")
+        allowed = bool(self.policy.cfg.get("push", True)) and mode_rank(ev.mode) >= mode_rank("push")
+        sent = True
+        if allowed:
+            msg = push_mod.compose(ev, pack.label, pack.category(ev.category), self.public_url, self.tz)
+            msg["body"] = "Aircraft: " + (air.line(new) or "not identified")
+            sent = self.sink.push(ev, Decision(ev.mode, True, "", int(ev.priority), True, msg))
+            if sent is not False:
+                self._count(now, "pushed", [pack.name])
+        if sent is False:
+            return                            # (not taken: told stays, so the next look says it again)
+        keep = {k: v for k, v in new.items() if k not in ("told", "changed")}
+        keep["changed"] = {"at": round(now, 1), "from": told, "to": hx}
+        if hx and new.get("status") == "probable":
+            keep["told"] = hx
+        ev.aircraft = keep
+        self.log(f"intel: event {ev.id}: probable aircraft {'changed' if hx else 'withdrawn'}, correction {'sent' if allowed else 'not sent'}")
+
+    # -- an airport event's aircraft: live, its trail, a person's pick (sizeup/intel/airtrail.py) --------------------
+
+    def _layer(self):
+        return self.airport._layer() if self.airport is not None and hasattr(self.airport, "_layer") else None
+
+    def air_tick(self, now: float | None = None) -> list[int]:
+        """A new Aircraft layer picture (the app's, on the CAD of record): the open airport events not identified yet
+        (or probable) looked at again within their window (a transmission after it names the aircraft the tower
+        worked: probable; or a second one: candidates only), and every event's aircraft trail grown, frozen at its end.
+        -> the event ids whose trail froze."""
+        if self.airport is None:
+            return []
+        from sizeup.intel import airport as air
+        now = self.clock() if now is None else now
+        names = [p.name for p in self.packs if p.src.get("airport")]
+        with self._lock:
+            evs = []
+            opened = self.events.open_events(names) if names else []     # (the airport packs' only)
+            if not opened and self.air_trails.idle():
+                return []                     # nothing open and no live trail: a picture costs nothing here
+            for ev in opened:
+                pack = self.pack(ev.pack)
+                if pack is None or not pack.src.get("airport"):
+                    continue
+                evs.append(ev)
+                ac = ev.aircraft or {}
+                if (ev.category != "squawk" and not ac.get("picked") and now - ev.first_at <= air.PROBABLE_S + AIR_SETTLE_S
+                        and (not ac.get("hex") or ac.get("status") == "probable")):
+                    before = copy.deepcopy(ev.aircraft)
+                    self._air_event(pack, ev)
+                    if ev.aircraft != before:
+                        now_ev = self.events.get(ev.id)   # (dismissed since it was read: never saved back open)
+                        if now_ev is not None and now_ev.status == "open":
+                            ev.updated_at = now
+                            self.events.save(ev)
+                            self.sink.event(ev, "updated")
+            return self.air_trails.tick(evs, self._layer(), now)
+
+    def air_trail(self, eid: int) -> dict:
+        """GET /api/cad/intel/aircraft-trail: an airport event's aircraft, its trail (stored, and while live the layer's
+        newer points), where it is now while live: {hex, state, trails: [{hex, cs, on, pts}], fix, live, sos}."""
+        from sizeup.intel import airtrail
+        out = {"hex": "", "state": "", "trails": [], "fix": None, "live": None, "sos": False}
+        ev = self.events.get(int(eid))
+        pack = self.pack(ev.pack) if ev is not None else None
+        if ev is None or pack is None or not pack.src.get("airport"):
+            return out
+        ac = ev.aircraft or {}
+        hx = str(ac.get("hex") or "")
+        out["fix"] = ac.get("fix") or None
+        if not hx:
+            return out
+        layer = self._layer()
+        with self._lock:
+            t = self.air_trails.get(ev.id)
+        if t is not None and t["hex"] != hx:
+            t = None
+        if t is None and ev.status == "open":          # (not ticked yet: from the layer's history now)
+            t = {"hex": hx, "pts": airtrail.seed(ac.get("fix"), airtrail._history(layer, hx)), "state": "live"}
+        if t is None:
+            return {**out, "hex": hx}
+        if ev.status != "open" and t["state"] == "live":
+            t = {**t, "state": "ended"}                 # (the event is closed: clients stop polling)
+        live = t["state"] == "live" and ev.status == "open"
+        if live:
+            airtrail.grow(t["pts"], airtrail._history(layer, hx))
+        now_ac = airtrail._now(layer, hx) if live else None
+        cs = str(ac.get("callsign") or hx)
+        sos = bool(now_ac and now_ac.get("sos")) or ev.category == "squawk"     # (a confirmed squawk: red; else plain)
+        return {**out, "hex": hx, "state": t["state"], "trails": airtrail.shown(t, cs, live, sos),
+                "live": now_ac if now_ac and now_ac.get("lat") is not None else None, "sos": sos}
+
+    def pick_aircraft(self, eid: int, hex_: str, operator: str = "") -> dict:
+        """A person picks an airport event's aircraft from its candidates (More info; anyone who may write a note): it
+        is the event's aircraft from now on ("picked", by whom, when, which rank), with its trail (back-filled while
+        the layer still has it, else from the candidate's fix at the event's time), and a labelled example in
+        intel_feedback (AIR_PICK: the candidates as they were and the one picked) for tuning. Only an event not
+        identified on ADS-B, a probable one, or one picked before; never another aircraft's callsign heard and matched."""
+        from sizeup.intel import airport as air
+        from sizeup.intel.events import AIR_PICK
+        hx = str(hex_ or "").strip().lower()
+        now = self.clock()
+        with self._lock:
+            ev = self.events.get(int(eid))
+            pack = self.pack(ev.pack) if ev is not None else None
+            if ev is None or pack is None or not pack.src.get("airport") or ev.category == "squawk":
+                raise ValueError(f"no airport pre-alert {eid}")
+            cur = ev.aircraft or {}
+            if cur.get("hex") and cur.get("status") != "probable" and not cur.get("picked"):
+                raise ValueError("its aircraft was heard and matched on ADS-B")
+            cands = list(cur.get("candidates") or [])
+            rank = next((i for i, c in enumerate(cands) if c.get("hex") == hx), None)
+            if rank is None:
+                raise ValueError("not one of its candidates")
+            c = cands[rank]
+            ac = {k: c[k] for k in (*air.CANDIDATE_KEYS, "match", "fix") if c.get(k) is not None}
+            ac.update({"candidates": cands, "picked": {"by": operator[:120], "at": round(now, 1), "rank": rank + 1,
+                                                       "was": str(cur.get("hex") or "")}})
+            ev.aircraft = ac
+            told = str(cur.get("told") or "")
+            if told and told != hx and ev.pushed_at is not None and ev.status == "open":
+                self._air_correct(pack, ev, told, now)       # (the phones were told another probable aircraft)
+            if ev.precision == "none" or ev.basis in AIR_FALLBACK:
+                ev.set_place(air.AirportContext.fallback(ac))
+            ev.updated_at = now
+            self.events.save(ev)
+            self.sink.event(ev, "updated")
+            self.air_trails.restart(ev.id, hx, ac.get("fix"), self._layer(), now, ev.status == "open",
+                                    end_at=None if ev.status == "open" else max(ev.last_at, ev.updated_at))
+        if hasattr(self.events, "feedback"):
+            self.events.feedback(ev.id, None, AIR_PICK, operator, now, corrected={
+                "hex": hx, "callsign": c.get("callsign") or "", "rank": rank + 1, "match": c.get("match"),
+                "was": str(cur.get("hex") or ""), "was_status": str(cur.get("status") or ""),
+                "channel": air.channel_of({"source": ev.source_key}), "first_at": ev.first_at,
+                "candidates": [[x.get("hex"), x.get("match"), bool(x.get("worked"))] for x in cands]})
+        self.log(f"intel: event {ev.id}: aircraft picked (rank {rank + 1})")
+        return {"ok": True, "aircraft": ev.aircraft, "aircraft_line": air.line(ev.aircraft)}
 
     # -- a "highway": true category (sizeup/intel/highway.py) ----------------------------------------------------
 
@@ -3261,6 +3449,7 @@ def _other_aircraft(a: dict | None, b: dict | None) -> bool:
     return bool(ca and cb and ca != cb)
 
 
+AIR_SETTLE_S = 30.0          # a probable aircraft is settled this long after its window (airport.PROBABLE_S) closed
 SQUAWK_NEAR_PHASES = ("arriving", "departing", "ground", "near")    # (sizeup/aircraft.py's phases at HPN)
 SQUAWK_NEAR_NM = 5.0
 

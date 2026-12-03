@@ -823,6 +823,19 @@ class AtcTalkers:
 
     # -- out ----------------------------------------------------------------------------------------------------------
 
+    def attributed(self, channel: str, t0: float, t1: float) -> list[dict]:
+        """The aircraft attributed on a channel between t0 and t1 (in memory: RECENT_KEEP_S), on ADS-B only (confirmed
+        or probable, a hex): [{id, hex, callsign, status, phase, at}], oldest first. The intel airport pack's probable
+        aircraft and candidates read it (sizeup/intel/airport.py)."""
+        out = []
+        with self._lock:
+            for x in self.recent.get(channel, ()):
+                ac = (x.record or {}).get("aircraft") or {}
+                if t0 <= x.at <= t1 and ac.get("hex") and ac.get("status") in ("confirmed", "probable"):
+                    out.append({"id": x.id, "hex": ac["hex"], "callsign": ac.get("callsign", ""), "status": ac["status"],
+                                "phase": ac.get("phase", ""), "at": x.at})
+        return sorted(out, key=lambda r: r["at"])
+
     def decorate(self, rows: list[dict]) -> list[dict]:
         """Each airband row with its record as "atc" (in place), while Identify is on; and, whatever the switch, its text
         in written form as "atc_text" when that differs (sizeup/atc_normalize.py, #257: "RNAV Yankee 34" for "RNA 3-4

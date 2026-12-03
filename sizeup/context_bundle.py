@@ -59,6 +59,7 @@ from datetime import datetime
 from sizeup import radionames, sourcekeys
 from sizeup.cad import addrkey
 from sizeup.cad.store import TZ, CadError
+from sizeup.intel.events import VOTE_ROWS
 from sizeup.intel.model import lowest
 
 SCHEMA_VERSION = 1
@@ -512,7 +513,7 @@ def _intel(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> t
              or (p["lat"] is not None and addrkey.meters(lat, lon, p["lat"], p["lon"]) <= addrkey.GROUP_M)]
     # people's votes only: a note's tags are its own (sizeup/intel/notes.py), never counted as votes (#913 review F1)
     feedback = cad.store.q("SELECT verdict, operator, at, corrected_category FROM intel_feedback WHERE event_id = ? "
-                           "AND note_id IS NULL AND traffic_id IS NULL ORDER BY at DESC, id DESC LIMIT ?", (e["id"], CAP["feedback"]))
+                           f"AND {VOTE_ROWS} ORDER BY at DESC, id DESC LIMIT ?", (e["id"], CAP["feedback"]))
     note_tags: dict = {}
     for n in cad.store.q("SELECT tags FROM intel_notes WHERE event_id = ?", (e["id"],)):
         try:
@@ -566,6 +567,8 @@ def _intel(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> t
         },
         "now": {**_now(cad, lat if placed else None, lon if placed else None, False, now),
                 "aircraft": {"items": [], "empty": "not an airport pre-alert"}},
+        # an airport pack's event: its aircraft, where it was then, not identified (its candidates to pick), live
+        "aircraft": _air(pack, e),
         "outcome": {"status": e["status"], "at": raw["updated_at"] if e["status"] != "open" else None, "by": status_by,
                     "note": e["note"], "acknowledged": None, "incident": _incident(cad, raw.get("incident_id")),
                     "near_incident": _incident(cad, e.get("near_incident")), "fd": e.get("fd_shown") or "",
@@ -580,6 +583,21 @@ def _intel(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> t
     rev = [raw["updated_at"], e["status"], len(feedback), feedback[0]["at"] if feedback else 0, raw.get("delivery") or "",
            sorted(note_tags.items())]
     return out, rev
+
+
+def _air(pack, e: dict) -> dict:
+    """An airport pack's event's aircraft for More info (sizeup/intel/airport.py, airtrail.py): {on, line, hex, fix,
+    status (probable), unid (not identified on ADS-B), candidates [{hex, callsign, type, phase, rwy, dist, alt, match,
+    worked, fix}], picked {by, at, rank}, live (its trail still growing: the page follows it), squawk}. {on: false}
+    for any other event."""
+    if pack is None or not pack.src.get("airport"):
+        return {"on": False}
+    from sizeup.intel.airport import unidentified
+    ac = e.get("aircraft") or {}
+    return {"on": True, "line": e.get("aircraft_line") or "", "hex": ac.get("hex") or "", "fix": ac.get("fix"),
+            "status": ac.get("status") or "", "why": ac.get("why") or "", "unid": unidentified(ac) or not ac,
+            "candidates": ac.get("candidates") or [], "picked": ac.get("picked"),
+            "live": e["status"] == "open" and bool(ac.get("hex")), "squawk": e["category"] == "squawk"}
 
 
 def _siblings(cad, raw: dict) -> dict:

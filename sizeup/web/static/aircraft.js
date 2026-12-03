@@ -967,7 +967,75 @@ window.AircraftLayer = (() => {
     animate();
   }
 
+  // One aircraft on any MapLibre map (an airport intel event's More info, prealert-info.js): the main map's mark and
+  // label (the same silhouette by emitter category, turned to its track and sized by phase, its phase colour, red and
+  // ringed when a confirmed emergency; the callsign chip), from an answer's aircraft (sizeup/aircraft.py view, as GET
+  // /api/cad/intel/aircraft-trail's "live" gives it), and where it was at the event's time (then(fix): the same
+  // silhouette, hollow). set(null) clears it. No layer switch, no fetch of its own: the page polls.
+  class Spot {
+    constructor(map, prefix = "acs", before = undefined) {
+      this.map = map;
+      this.src = `${prefix}-src`;
+      for (const kind of ["jet", "light", "heli"]) {
+        for (const hollow of [false, true]) {
+          const name = `ac-${kind}${hollow ? "-old" : ""}`;
+          if (!map.hasImage(name)) map.addImage(name, mark(kind, hollow), { pixelRatio: 2, sdf: true });
+        }
+      }
+      if (!map.hasImage("ac-chip")) map.addImage("ac-chip", chip(), { pixelRatio: 2, stretchX: [[8, 24]], stretchY: [[8, 24]], content: [8, 8, 24, 24] });
+      map.addSource(this.src, { type: "geojson", data: fc([]) });
+      map.addLayer({ id: `${prefix}-ring`, type: "circle", source: this.src, filter: ["has", "ringc"],
+                     paint: { "circle-radius": 16, "circle-color": "rgba(0,0,0,0)", "circle-stroke-color": ["get", "ringc"],
+                              "circle-stroke-width": 3, "circle-stroke-opacity": 0.9 } }, before);
+      map.addLayer({ id: `${prefix}-mark`, type: "symbol", source: this.src,
+                     layout: { "icon-image": ["get", "icon"], "icon-rotate": ["get", "rot"], "icon-rotation-alignment": "map",
+                               "icon-allow-overlap": true, "icon-ignore-placement": true,
+                               "icon-size": ["interpolate", ["linear"], ["zoom"], 9, ["*", 0.5, ["get", "scale"]],
+                                             12, ["*", 0.7, ["get", "scale"]], 15, ["*", 0.95, ["get", "scale"]]] },
+                     paint: { "icon-color": ["get", "color"], "icon-halo-color": HALO, "icon-halo-width": 1,
+                              "icon-opacity": ["get", "opacity"] } }, before);
+      if (map.getStyle().glyphs) {
+        map.addLayer({ id: `${prefix}-label`, type: "symbol", source: this.src, filter: ["has", "cs"],
+                       layout: { "text-field": ["format", ["get", "cs"], { "font-scale": 1.0 }, "\n", {},
+                                                ["get", "detail"], { "font-scale": 0.82, "text-font": ["literal", ["Noto Sans Regular"]] }],
+                                 "text-font": ["Noto Sans Bold"], "text-size": 12, "text-anchor": "bottom-left", "text-justify": "left",
+                                 "text-offset": [1.1, -0.6], "text-allow-overlap": true, "text-ignore-placement": true,
+                                 "icon-image": "ac-chip", "icon-text-fit": "both", "icon-text-fit-padding": [4, 7, 3, 7],
+                                 "icon-allow-overlap": true, "icon-ignore-placement": true },
+                       paint: { "text-color": ["get", "color"], "icon-opacity": 0.85 } }, before);
+      }
+      this.now = null;
+      this.fix = null;
+    }
+    // the aircraft now ({hex, cs, lat, lon, trk, alt, gs, phase, cat, kind, sos, emerg}), or null
+    set(a) { this.now = a && typeof a.lat === "number" ? a : null; this.draw(); }
+    // where it was at the event's time ({lat, lon, trk, alt}) with the aircraft it was (for its silhouette), or null
+    then(fix, a) { this.fix = fix && typeof fix.lat === "number" ? { ...fix, a: a || {} } : null; this.draw(); }
+    draw() {
+      const feats = [];
+      const f = this.fix;
+      if (f) {
+        const [kind, size] = iconFor(f.a);
+        feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [f.lon, f.lat] },
+                     properties: { icon: `ac-${kind}-old`, rot: f.trk || 0, scale: size, color: token("--text-2", "#B4BCC6"), opacity: 0.8 } });
+      }
+      const a = this.now;
+      if (a) {
+        const em = emphasis(a), [kind, size] = iconFor(a);
+        const props = { icon: `ac-${kind}`, rot: a.trk || 0, scale: size * em.scale, color: colour(a), opacity: 1, cs: callsign(a),
+                        detail: [a.sos && a.emerg ? a.emerg.toUpperCase() : "", phaseLine(a),
+                                 [fmtAlt(a.alt), a.gs !== null && a.gs !== undefined ? `${a.gs} kt` : "", a.type].filter(Boolean).join("  ")]
+                          .filter(Boolean).join("\n") };
+        if (a.sos) props.ringc = token("--err", "#EE6475");
+        feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [a.lon, a.lat] }, properties: props });
+      }
+      const src = this.map.getSource(this.src);
+      if (src) src.setData(fc(feats));
+    }
+  }
+
   // an alert card's aircraft line (airport-alerts.js): that aircraft followed on a map on screen
   const follow = (hex) => focus(hex, { follow: true });
-  return { load, maps, data: () => store.data, KEY, focus, follow, alerts, hover, ringFor: (hex) => ringFor(store.data, hex) };
+  return { load, maps, data: () => store.data, KEY, focus, follow, alerts, hover, ringFor: (hex) => ringFor(store.data, hex), Spot,
+           look: (a) => ({ color: colour(a), icon: iconFor(a), cs: callsign(a), scale: iconFor(a)[1] * emphasis(a).scale }) };
 })();

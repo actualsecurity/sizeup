@@ -365,6 +365,11 @@ window.IntelPage = (() => {
     const said = (e.talkers || {}).line;
     if (said) pl.append(el("div", "dim small", said));
     if (e.aircraft_line) pl.append(el("div", "dim small", e.aircraft_line));     // an airport event's aircraft (#1070)
+    if (e.aircraft_unid) {                                                     // ... none on ADS-B: picked in More info
+      const u = el("div", "warn small", "Aircraft not identified");
+      u.title = "No callsign heard matched an aircraft on ADS-B. More info: the aircraft near HPN then, to pick from";
+      pl.append(u);
+    }
     // the score and its parts
     const sc = cell("il-score", el("span", `il-sl ${e.score_level}`, `${e.score_level} ${pct(e.what)}`));
     sc.title = `${DECIDED[e.decided] || "—"}`;
@@ -553,14 +558,18 @@ window.IntelPage = (() => {
     selLink();
     trailRead(id);
   }
-  // a selected squawk event: its aircraft's whole trail on the map (the hub keeps it; none once it has landed or left)
+  // a selected airport event with its aircraft (a squawk, or one heard, probable or picked): the aircraft's trail on the
+  // map, kept with the event (sizeup/intel/airtrail.py: a past event shows its whole path), read again while it is live
   async function trailRead(id) {
     const seq = ++mp.tseq;
+    clearTimeout(mp.tpoll);
     const pin = id != null && mp.data && mp.data.pins.find((p) => p.id === id);
-    if (!pin || pin.category !== "squawk") { if (mp.pins) mp.pins.trail([]); return; }
+    if (!pin || !(pin.air || pin.category === "squawk")) { if (mp.pins) mp.pins.trail([]); return; }
     try {
-      const t = await api("GET", `/api/cad/intel/squawk-trail?id=${id}`);
-      if (seq === mp.tseq && mp.pins) mp.pins.trail(t.trails || []);
+      const t = await api("GET", `/api/cad/intel/aircraft-trail?id=${id}`);
+      if (seq !== mp.tseq || !mp.pins) return;
+      mp.pins.trail(t.trails || [], t.fix, t.sos);
+      if (t.state === "live") mp.tpoll = setTimeout(() => { if (seq === mp.tseq && st.sel === id) trailRead(id); }, 5000);
     } catch (_) { if (seq === mp.tseq && mp.pins) mp.pins.trail([]); }       // (no trail: the pin alone)
   }
   function selLink() {                         // a pin of another page selected: its More info from here
