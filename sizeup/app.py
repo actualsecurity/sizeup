@@ -1042,8 +1042,11 @@ class App:
         # CAD of record only (a station forwarding to the hub leaves it to the hub).
         self.cad.aircraft_layer = self.aircraft      # Settings > System > Aircraft area, live (sizeup/cad/settings.py)
         self.aircraft.apply_area(getattr(self.cad, "aircraft_area_over", None))
-        self.aircraft.on_emergency = lambda ev: None if self.forwarding() else self.cad.alarms.on_aircraft(ev)
-        self.aircraft.on_clear = lambda ev, aid, why: self.cad.alarms.aircraft_cleared(ev, aid, why)
+        # #1070: the alarm and the intel airport pack's squawk event (sizeup/intel/airport.py wire_squawks): a squawk
+        # ALWAYS pages by some path: the intel push when it is the push and went out ("intel" mode, Settings'
+        # squawk_topic "intel"), else the alarm's (the alerts topic, as before); its end the same way
+        from sizeup.intel.airport import wire_squawks
+        wire_squawks(self.aircraft, self.cad.alarms, self.cad.intel, forwarding=self.forwarding)
         # ... and an airport pre-alert in the queue with everything known about the aircraft (#235): HPN ATC's kind
         # (#233, sizeup/cad/airport_alerts.py, source "adsb"), one per emergency, beside its alarm. The API feeds are
         # read for the watch only on the CAD of record: a station forwarding to the hub leaves that to the hub.

@@ -93,10 +93,11 @@ def test_overhead_is_its_own_light_list_and_the_picture_follows_the_setting():
 
 
 def emergencies(ly, **kw):
-    ly.tracks.update(Snapshot(T, (plane(hex="e00001", flight="TEST1", squawk="7700", gs=300.0, **kw),)))
     got = []
     ly.on_emergency = lambda ev: got.append(ev) or 1
-    ly._watch(ly.tracks.now)
+    for dt in (0.0, 2.0):                      # two messages: a squawk is confirmed by the second (#1070, A.CONFIRM_S)
+        ly.tracks.update(Snapshot(T + dt, (plane(hex="e00001", flight="TEST1", squawk="7700", gs=300.0, **kw),)))
+        ly._watch(ly.tracks.now)
     return got
 
 
@@ -150,6 +151,8 @@ def test_an_overhead_emergency_keeps_its_phase_label_and_the_tower_scope_and_the
     ly = layer()
     ly.tracks.update(Snapshot(T, (plane(hex="abc125", flight="SMP46", lat=41.00, lon=-73.66, alt_baro=9000, track=90.0,
                                         squawk="7700"),)))
+    assert ly._view() == [] and [a["cs"] for a in ly.overhead] == ["SMP46"]    # one message: only the grey mark
+    ly.sos_on = {"abc125"}                                                     # confirmed
     v = ly._view()
     assert [a["cs"] for a in v] == ["SMP46"] and v[0]["phase"] == "overhead" and ly.overhead == []
     assert atc_scope.TOWER.fits({"dist": 5.0, "phase": "overhead"}) and atc_scope.planes_for("HPN Tower", v)

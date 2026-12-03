@@ -34,6 +34,9 @@ test pre-alert topic from day one, caps generous for testing):
                                 this far
     airport_prealerts  ""       who pushes HPN ATC's pre-alerts (#1070): "legacy" (sizeup/atc.py, the alerts topic; the
                                 intel airport pack at log) | "intel" (the airport pack, this topic); "" = [atc] prealerts
+    squawk_topic       alerts   an emergency squawk's push in "intel" mode (#1070 review): "alerts" (the alarm's, the
+                                alerts topic, as before: the safe side while this topic may be a test channel) |
+                                "intel" (the squawk event's, this topic; the alarm still pages when it didn't go out)
     listen             True     a "Listen" link on each push (sizeup/intel/listen.py), playable listen_expiry_min (60),
                                 listen_before_s (45) before the first transmission to listen_after_s (60) after the
                                 last, at listen_kbps (24)
@@ -55,8 +58,11 @@ DEFAULTS = {"enabled": True, "push": True, "per_hour": 30, "per_day": 200, "per_
             "listen": True, "listen_expiry_min": 60, "listen_before_s": 45, "listen_after_s": 60, "listen_kbps": 24,
             "push_pii": True, "fd_window_min": 60, "fd_radius_m": 150,
             # who pushes HPN ATC's pre-alerts (#1070, sizeup/intel/airport.py): "legacy" | "intel"; "" = [atc] prealerts
-            "airport_prealerts": ""}
+            "airport_prealerts": "",
+            # an emergency squawk's push in "intel" mode (#1070 review): "alerts" (the alarm's) | "intel" (its event's)
+            "squawk_topic": "alerts"}
 AIRPORT_PREALERTS = ("", "legacy", "intel")
+SQUAWK_TOPICS = ("alerts", "intel")
 BOOLS = ("enabled", "push", "listen", "push_pii")
 LIMITS = {"per_hour": (1, 1000), "per_day": (1, 10000), "per_category_hour": (1, 1000), "repush_min": (0, 1440),
           "max_repush": (0, 20), "digest_min": (1, 1440), "max_age_min": (1, 1440),
@@ -83,7 +89,7 @@ def settings(ov: dict | None) -> dict:
         elif k in LIMITS and isinstance(v, (int, float)) and not isinstance(v, bool) and LIMITS[k][0] <= v <= LIMITS[k][1]:
             out[k] = int(v)
         elif (k in ("quiet_from", "quiet_to") and isinstance(v, str) and (v == "" or _hm(v) is not None)) or (
-                k == "airport_prealerts" and v in AIRPORT_PREALERTS):
+                k == "airport_prealerts" and v in AIRPORT_PREALERTS) or (k == "squawk_topic" and v in SQUAWK_TOPICS):
             out[k] = v
         elif k not in DEFAULTS:
             out[k] = v

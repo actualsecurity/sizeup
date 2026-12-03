@@ -419,6 +419,7 @@ GET  /api/cad/intel/events?since=&bbox=w,s,e,n&mode=map,push&status=open|all&lim
                                           what, level, where, precision, confirmed, lat, lon, radius_m, place, town, alts,
                                           mode, status, first_at, last_at, until, traffic_ids ...}], now}. Both: anyone
                                           signed in (sourcekeys.may_see_context), 403 otherwise
+GET  /api/cad/intel/squawk-trail?id=   a squawk event's aircraft: its whole trail in the radius {trails: [{hex, cs, on, pts}]}
 GET  /api/cad/intel/list?from=&to=&level=&category=&source=&system=&decided=&held=&status=&page=&size=
                                           the Intel page (sizeup/intel/eventlog.py): every event at every level and
                                           status, newest first, 50 a page, and why each didn't push; anyone signed in.
@@ -1538,7 +1539,7 @@ class CadApi:
                     return _json(200, n.of_event(int(m.group(1)), who.email if who is not None else "", self._admin(who)))
                 return _json(200, n.of_incident(int(mi.group(1))))
             if path in ("/api/cad/intel", "/api/cad/intel/events", "/api/cad/intel/list",
-                        "/api/cad/intel/search"):                                   # radio pre-alerts: signed in
+                        "/api/cad/intel/search", "/api/cad/intel/squawk-trail"):    # radio pre-alerts: signed in
                 if not sourcekeys.may_see_context(self.cad.comms.context_broadcast):
                     return _json(403, {"error": "radio pre-alerts need a sign-in (Cloudflare Access)"})
                 ia = self.cad.intel_admin
@@ -1546,6 +1547,12 @@ class CadApi:
                     return _json(200, ia.listing(parse_qs(query), self._operator(who)))
                 if path == "/api/cad/intel/search":     # Search's opt-in Intel events (#937)
                     return _json(200, ia.search(parse_qs(query)))
+                if path == "/api/cad/intel/squawk-trail":   # a squawk event's aircraft trail, by its hex (aircraft.py)
+                    ly = getattr(self.cad, "aircraft_layer", None)
+                    eid = (parse_qs(query).get("id") or [""])[0][:9]
+                    ev = self.cad.intel.events.get(int(eid)) if eid.isdigit() else None
+                    hx = str((ev.aircraft or {}).get("hex") or "") if ev is not None and ev.category == "squawk" else ""
+                    return _json(200, {"trails": ly.sos_trail(hx) if ly is not None and hx else []})
                 return _json(200, ia.page() if path == "/api/cad/intel" else ia.events(parse_qs(query), self._admin(who)))
             if m := PREALERT_INFO.fullmatch(path):
                 return self._prealert_info(m.group(1), int(m.group(2)), who)
