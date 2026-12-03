@@ -368,7 +368,7 @@ def test_in_a_browser_a_pin_click_selects_its_row_and_a_row_its_pin(tmp_path, mo
                                      "&& IntelPage._mp.m.queryRenderedFeatures({ layers: ['il-pin'] }).length === 2")
             except Exception as e:  # noqa: BLE001
                 raise AssertionError("the pins never showed: " + str(pg.evaluate("() => ({ready: IntelPage._mp.ready, hash: location.hash, intelv: cad.intelv, hidden: document.querySelector('#intel-view')?.hidden, readyState: document.readyState, gl: !!window.maplibregl, im: !!window.IntelMap, data: !!IntelPage._mp.data, scene: !!(cad.scene && cad.scene.home), on: IntelPage._mp.on, loaded: IntelPage._mp.m?.isSourceLoaded('il-pins'), "
-                                                      "map: IntelPage._mp.m?.loaded(), n: IntelPage._mp.m?.queryRenderedFeatures({layers: ['il-pin']}).length})")) + str(errors) + str(seen)) from e
+                                                      "map: IntelPage._mp.m?.loaded(), n: IntelPage._mp.m?.queryRenderedFeatures({layers: ['il-pin']}).length})")) + str(errors) + str(seen) + " manual open: " + str(pg.evaluate("() => { try { IntelPage.open(''); return 'opened ' + IntelPage._mp.on; } catch (e) { return String(e.stack); } }"))) from e
             ids = pg.eval_on_selector_all("#il-rows tr.il-row", "rs => rs.map((r) => Number(r.dataset.id))")
             # the second row's pin, clicked where the map draws it
             box = pg.locator("#il-map").bounding_box()

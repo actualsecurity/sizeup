@@ -78,7 +78,7 @@ def test_launched_chromium_has_no_mute_and_no_audio_output():
             pytest.skip(f"no chromium: {e}")
         try:
             import os
-            rows = [l.split(None, 2) for l in subprocess.run(["ps", "-axo", "pid,ppid,command"], capture_output=True,
+            rows = [l.split(None, 2) for l in subprocess.run(["ps", "-axww", "-o", "pid,ppid,command"], capture_output=True,
                                                              text=True).stdout.splitlines()[1:]]
             kin = {os.getpid()}                                     # only this test's own process tree
             for _ in range(5):

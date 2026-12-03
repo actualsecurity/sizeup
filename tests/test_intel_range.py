@@ -427,7 +427,7 @@ def test_in_a_browser_the_map_is_resized_by_its_edge_and_its_pins_at_one_point_b
                                      "&& IntelPage._mp.m.queryRenderedFeatures({ layers: ['il-pin'] }).length === 3")
             except Exception as e:  # noqa: BLE001
                 raise AssertionError("the pins never showed: " + str(pg.evaluate("() => ({ready: IntelPage._mp.ready, hash: location.hash, intelv: cad.intelv, hidden: document.querySelector('#intel-view')?.hidden, readyState: document.readyState, gl: !!window.maplibregl, im: !!window.IntelMap, data: !!IntelPage._mp.data, scene: !!(cad.scene && cad.scene.home), on: IntelPage._mp.on, loaded: IntelPage._mp.m?.isSourceLoaded('il-pins'), "
-                                                      "map: IntelPage._mp.m?.loaded(), n: IntelPage._mp.m?.queryRenderedFeatures({layers: ['il-pin']}).length})")) + str(errors) + str(seen)) from e
+                                                      "map: IntelPage._mp.m?.loaded(), n: IntelPage._mp.m?.queryRenderedFeatures({layers: ['il-pin']}).length})")) + str(errors) + str(seen) + " manual open: " + str(pg.evaluate("() => { try { IntelPage.open(''); return 'opened ' + IntelPage._mp.on; } catch (e) { return String(e.stack); } }"))) from e
             # every pin in view (fitted), the point with two badged once
             assert pg.evaluate("() => { const m = IntelPage._mp.m, b = m.getBounds(); return IntelPage._mp.data.pins"
                                ".every((p) => b.contains([p.lon, p.lat])); }")
