@@ -87,6 +87,7 @@ import numpy as np
 from sizeup import atc_hours
 from sizeup.radio import channelize
 from sizeup.radio.amtones import detone, find_tones
+from sizeup.radio.quality import CLIP_FS
 from sizeup.radio.fm import (FRAME, RATE, SHORT_GAP_FRAMES, STALL_S, STUCK_S, Channel, NfmReceiver,
                              Segment, _mmss, finish, readable)
 from sizeup.tz import TZ
@@ -337,9 +338,19 @@ class CarrierSquelch:
         carrier = float(20 * np.log10(max(med, 1e-9) / max(self.floor_level, 1e-9)))
         snr = voice_snr_db(frames, npre, len(frames) - tail)     # #270: measured before the AGC, per segment
         span = (npre * FRAME, (len(frames) - tail) * FRAME)
+        floor, levels_db = max(self.floor_level, 1e-9), (self.open_db, self.close_db)
 
         def voice(seg: Segment) -> None:
-            audio = agc(np.concatenate(frames), med)
+            env = np.concatenate(frames)
+            # #1071 (radio/quality.py): each frame's carrier over the floor and the envelope's clipped samples, before
+            # the AGC changes the level (the carrier's frames: no pre-roll, no tail)
+            car = env[span[0]:span[1]]
+            if len(car) >= FRAME:
+                lv = car[:len(car) // FRAME * FRAME].reshape(-1, FRAME).mean(axis=1)
+                seg.qs = list(20 * np.log10(np.maximum(lv, 1e-9) / floor))
+                seg.q_levels = levels_db
+                seg.q_clip = float(np.count_nonzero(np.abs(car) >= CLIP_FS)) / len(car)
+            audio = agc(env, med)
             # a heterodyne's steady tone over the voice (#263): looked for on the carrier (#263: not in the pre-roll and
             # the tail, which have none), notched out of the whole clip
             tones = find_tones(audio, RATE, span=span)

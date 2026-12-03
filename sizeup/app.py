@@ -82,6 +82,7 @@ from sizeup.radio.am import Extra as AmExtra
 from sizeup.radio.am import Schedule as AmSchedule
 from sizeup.radio.mdc1200 import decode as mdc_decode
 from sizeup.radio import fleetsync
+from sizeup.radio import quality
 from sizeup.cad import radios as radios_mod
 from sizeup.cad.radios import fm_system
 from sizeup.radio.p25 import GRANT_CUT, Call, CallIngest, Piece, split_call
@@ -1168,6 +1169,8 @@ class App:
         for k in ("keyup", "radio_id", "unit"):          # a unit's key-up cut from a page (radio/page.py PageHold)
             if getattr(page, k, None):
                 d[k] = getattr(page, k)
+        if (q := quality.page_block(page)) is not None:  # (#1071: how well this station heard it, radio/quality.py)
+            d["q"] = q
         return d
 
     def _save_page(self, page: Page) -> None:
@@ -1610,6 +1613,8 @@ class App:
         t = Traffic(f"{ch.label.replace(' ', '')}-{int(seg.start * 1000)}", ch.label, seg.start, seg.end,
                     "", status="pending", unit=", ".join(units), rig=self.radios.rig_mdc(ids), radio_id=", ".join(ids))
         t.low_energy = low_energy  # type: ignore[attr-defined]
+        if (q := quality.block(seg)) is not None:
+            t.q = q                # type: ignore[attr-defined]  (#1071: how well this station heard it, radio/quality.py)
         mark_clip(seg, t.id, seg.start, seg.end)        # (#986: its live stream hands over to this clip)
         if (link := keyup_link(ch.label, seg)) is not None:
             t.keyup = link         # type: ignore[attr-defined]  (a piece of a recording cut at key-ups, radio/fm.py)
@@ -1652,6 +1657,8 @@ class App:
             t.notched_hz = list(seg.tones)                # type: ignore[attr-defined]
         if seg.hiss_db is not None:
             t.floor_dbfs = round(float(seg.hiss_db), 1)   # type: ignore[attr-defined]
+        if (q := quality.block(seg)) is not None:
+            t.q = q                                       # type: ignore[attr-defined]  (#1071, radio/quality.py)
         log(f"{ch.label}: carrier {t.carrier_db:+.1f} dB over the floor"
             f" ({getattr(t, 'carrier_dbfs', '?')} / {getattr(t, 'floor_dbfs', '?')} dBFS), voice SNR "
             f"{'?' if getattr(t, 'snr_db', None) is None else f'{t.snr_db:.1f} dB'}, {seg.end - seg.start:.1f} s"
@@ -2006,6 +2013,8 @@ class App:
                 # the whole call it is a key-up of (= cad/comms.py split_call); a part's turn is its transmission's (#986)
                 t.call_id, t.turn = call.id, (pc.turn if pc.turn is not None else k)  # type: ignore[attr-defined]
                 t.pairs = pc.pairs  # (radio ID, alias) per talker, for the hub's own rig lookup  # type: ignore[attr-defined]
+                if pc.q is not None:
+                    t.q = pc.q  # (#1071) trunk-recorder's errors, frequency, radio ID ...  # type: ignore[attr-defined]
                 if pc.via == GRANT_CUT:
                     t.cut = "grant"  # cut at a mid-call grant (#819): its talker is the granted radio  # type: ignore[attr-defined]
                 if late:
@@ -2073,6 +2082,8 @@ class App:
                             talkgroup=call.talkgroup, rig="", radio_id=", ".join(src for src, _t in pc.pairs if src))
                 t.fm = False  # type: ignore[attr-defined]
                 t.pairs = pc.pairs  # (radio ID, alias) per talker: the hub names them from its own registry  # type: ignore[attr-defined]
+                if pc.q is not None:
+                    t.q = pc.q  # (#1071) trunk-recorder's errors, frequency, radio ID ...  # type: ignore[attr-defined]
                 t.call_id, t.turn = call.id, (pc.turn if pc.turn is not None else k)  # type: ignore[attr-defined]
                 if pc.via == GRANT_CUT:
                     t.cut = "grant"  # cut at a mid-call grant (#819): its talker is the granted radio  # type: ignore[attr-defined]

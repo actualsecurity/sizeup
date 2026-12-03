@@ -18,6 +18,18 @@
         "rig": "",
         "radio_id": "7301",
         "low_energy": false,
+        "q": {
+          "q20": 18.4,
+          "q50": 20.1,
+          "q_open": 21.5,
+          "q_close": 20.0,
+          "q_max": 22.0,
+          "hiss": -31.4,
+          "quieted": 0.95,
+          "dropouts": 0.05,
+          "clip": 0.0,
+          "vsnr": 30.0
+        },
         "stt": "",
         "raw": "",
         "confidence": null,
