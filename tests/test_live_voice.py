@@ -137,7 +137,8 @@ def test_the_live_voice_is_as_loud_as_the_clip(am):
     """Seeded from the channel's clips (other transmissions of the same talker level), as the lane runs it."""
     def tx(seed):
         x = speech(8.0, seed)
-        return 0.4 * (1 + x / 0.35) if am else x
+        noise = 0.002 * np.random.default_rng(seed).standard_normal(len(x))     # (a receiver's floor: never silence)
+        return 0.4 * (1 + x / 0.35) + noise if am else x + noise
     clips = [am_clip(tx(s)) if am else (*radio_voice_gain(tx(s).astype(np.float32)), None) for s in range(1, 9)]
     y = live(tx(1008), am, *learnt(clips, "airband" if am else "traffic"))[OUT_RATE // 2:]
     assert abs(speech_dbfs(y, OUT_RATE) - TARGET_DBFS) < 1.5
@@ -591,8 +592,8 @@ def test_a_voice_only_paging_transmission_drifts_to_its_own_level():
 def test_a_hot_seed_comes_down_fast(hot):
     """F3: a seed `hot` dB over the clip's (a bad history) used to stay hot: +10 dB 18% past the knee, still 9%
     after 6.8 s; +20 dB 42%. While speech is being clipped (3% of the samples of its last 25 speech blocks) the gain
-    falls 6 dB/s, 24 dB/s at 10%, past the drift's range, and never comes back up into it: under 1% past the knee
-    after 1.5 s."""
+    falls 12 dB/s, 48 dB/s at 10%, past the drift's range, once it has lasted 0.5 s of speech (not a burst): under 1%
+    past the knee after 1.5 s. Its ceiling comes back up only after 1.5 s without clipping, at the drift's 1 dB/s."""
     x = speech(6.0, 7)
     z, g = radio_voice_gain(x.astype(np.float32))
     v = Voice(False, g * 10 ** (hot / 20), 0.0)
@@ -602,7 +603,7 @@ def test_a_hot_seed_comes_down_fast(hot):
     print(f"\n+{hot:.0f} dB seed: past the knee first 1.5 s {np.mean(np.abs(y[:int(1.5 * OUT_RATE)]) > 0.6):.1%}, "
           f"after {np.mean(np.abs(late) > 0.6):.2%} (the clip's {clip_knee:.2%}); gain {v.gain_db - v.seed_db:+.1f} dB")
     assert np.mean(np.abs(late) > liveaudio.KNEE) <= 0.01
-    assert v.gain_db < v.seed_db - hot + 1.5 and v.ceiling_db == v.gain_db
+    assert v.gain_db < v.seed_db - hot + 1.5 and v.ceiling_db <= v.seed_db + liveaudio.DRIFT_DB
 
 
 def test_the_escape_is_never_upward_and_a_clip_level_seed_never_escapes():
@@ -688,3 +689,98 @@ def test_the_clip_is_bit_identical_to_before(deemph, nr):
         assert np.array_equal(radio_voice(x, deemph=deemph, nr=nr), _frozen_radio_voice(x, deemph=deemph, nr=nr))
         z, g = radio_voice_gain(x, deemph=deemph, nr=nr)
         assert np.array_equal(z, _frozen_radio_voice(x, deemph=deemph, nr=nr))
+
+
+# -- the #1059 delta review: a burst never holds the gain down (F3b); AM's carrier is the transmission's ------------
+
+@pytest.mark.parametrize("burst_s", [0.05, 0.1, 0.3])
+def test_a_static_burst_never_holds_the_gain_down(burst_s):
+    """F3b: FM at the clip's own gain, a loud static burst at 4 s (a mobile picket-fencing, a squelch crash). The
+    escape needs clipping that lasts (0.5 s of speech blocks in a row, still clipping now), so the burst is left to
+    the soft clip; and a ceiling lowered once comes back up after 1.5 s without clipping. On 471b8b22: -2.5 / -2.7 /
+    -11.6 dB for the rest of the stream. Now within 1 dB of the gain before the burst by 3 s after it."""
+    x = speech(10.0, 4)
+    z, g = radio_voice_gain(x.astype(np.float32))
+    b = x.copy()
+    i = 4 * RATE
+    b[i:i + int(burst_s * RATE)] += 0.5 * np.random.default_rng(3).standard_normal(int(burst_s * RATE))
+
+    def trace(sig):
+        v = Voice(False, g, liveaudio.clip_offset_db(z))                # (seeded as its channel's clips would)
+        out = []
+        for k in range(0, len(sig), CHUNK):
+            v(sig[k:k + CHUNK])
+            out.append(v.gain_db)
+        return np.array(out), v
+    clean, _ = trace(x)
+    hit, v = trace(b)
+    t = np.arange(1, len(hit) + 1) * CHUNK / RATE
+    late = t >= 4.0 + burst_s + 3.0
+    print(f"\n{burst_s:.2f} s burst: gain {hit[np.searchsorted(t, 4.0) - 1]:.2f} dB before, lowest after "
+          f"{hit[t >= 4.0].min():.2f} (without the burst {clean[t >= 4.0].min():.2f}), 3 s after "
+          f"{hit[late][0]:.2f} (without {clean[late][0]:.2f}); ceiling {v.ceiling_db - v.seed_db:+.1f} over the seed")
+    assert np.all(np.abs(hit[late] - clean[late]) <= 1.0)
+    assert v.ceiling_db == v.seed_db + liveaudio.DRIFT_DB
+
+
+@pytest.mark.parametrize("cn", [4.0, 8.0, 40.0])
+def test_airband_plays_its_clips_level_after_the_key_up(cn):
+    """AM: the carrier the envelope is taken over is the transmission's from its first sample after the pre-roll
+    (which has no carrier). Seeded from the pre-roll, the start played several dB hot, tripped the escape and held the
+    stream 1.5-3.6 dB under its clip (carrier / noise 4, 8, 40: -1.45 / -3.26 / -3.63 dB). Through the real carrier
+    squelch: the second half within 0.5 dB of the clip, the gain never escapes."""
+    from sizeup.radio.am import CarrierSquelch, finish
+    from sizeup.radio.fm import Channel
+    from sizeup.radio.tap import LiveTap, TapSquelch
+    from tests.test_live_audio import Clock, Sink, frames
+    rng = np.random.default_rng(int(cn))
+    noise = 0.01
+
+    def tx(seed, s=6.0):
+        t = np.arange(int(s * RATE)) / RATE
+        return cn * noise * (1 + 0.2 * np.sin(2 * np.pi * 0.4 * t + seed)) * (1 + speech(s, seed) / 0.35) \
+            + noise * np.abs(rng.standard_normal(len(t)))
+
+    quiet = lambda s: noise * np.abs(rng.standard_normal(int(s * RATE)))     # noqa: E731
+    clock = Clock()
+
+    def run(sq, x):
+        segs = []
+        for f in frames(x):
+            clock.t += FRAME / RATE
+            s = sq.feed(f)
+            if s is not None:
+                segs.append(s if s.audio.size or not getattr(s, "pending", None) else finish(s))
+        return segs
+    teach = run(CarrierSquelch(clock=clock), np.concatenate([quiet(3.0)] + [np.concatenate([tx(s), quiet(1.5)])
+                                                                             for s in range(1, 5)]))
+    assert len(teach) == 4
+    a = liveaudio.LiveAudio(lambda _l: "airband", lambda _l: True, clock=clock)
+    for seg in teach:
+        z, g = radio_voice_gain(seg.audio, deemph=False)
+        a.learn("HPN Tower", liveaudio.sid_of("HPN Tower", seg.start), g, z, carrier_dbfs=seg.carrier_dbfs)
+    sink = Sink(clock)
+    a.sink, a.wanted = sink, lambda key: True
+    tap = LiveTap(lambda _l: "airband", None, None, clock=clock)
+    tap.audio = a
+    voices = []
+    real = Voice.__init__
+
+    def keep(self, *args, **kw):
+        real(self, *args, **kw)
+        voices.append(self)
+    Voice.__init__ = keep
+    try:
+        [seg] = run(TapSquelch(CarrierSquelch(clock=clock), tap, Channel(118.575, "HPN Tower")),
+                    np.concatenate([quiet(3.0), tx(1008, 8.0), quiet(1.5)]))
+    finally:
+        Voice.__init__ = real
+    [meta] = sink.admits
+    y = np.concatenate([liveaudio.mulaw_decode(d["data"]) for _t, d in sink.chunks[meta["sid"]]]).astype(float)
+    c = np.asarray(radio_voice(seg.audio, deemph=False), float)
+    [v] = voices
+    d = speech_dbfs(y[len(y) // 2:], OUT_RATE) - speech_dbfs(c[len(c) // 2:], RATE)
+    print(f"\ncarrier/noise {cn:.0f}: second half live - clip {d:+.2f} dB; gain {v.seed_db:.2f} -> {v.gain_db:.2f}, "
+          f"ceiling {v.ceiling_db - v.seed_db:+.1f} over the seed")
+    assert abs(d) < 0.5
+    assert v.ceiling_db == v.seed_db + liveaudio.DRIFT_DB                 # (never escaped)

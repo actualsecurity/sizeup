@@ -64,7 +64,8 @@ BAND_TOP = (3300.0, 3700.0)  # its top's (stt.BAND_TOP)
 TARGET = 10 ** (-16.0 / 20)  # the speech loudness (stt.radio_voice's TARGET_DBFS)
 KNEE = 0.6                  # the soft limiter's (stt.radio_voice's)
 BLOCK = OUT_RATE // 50      # 20 ms: the level's block (stt.radio_voice's), and how often the gain may move
-SPEECH_OVER_DB = 8.0        # speech: blocks this far over the floor (stt.radio_voice's)
+SPEECH_OVER_DB = 8.0        # speech: blocks this far over the floor (stt.radio_voice's) ...
+OUTLIER_DB = 8.0            # ... and not this far over their median (a static burst, a squelch crash: not the voice)
 TONAL_BINS = 2              # a tone: a block's power within +/-2 bins (100 Hz, 50 Hz each) of its strongest ...
 TONAL_FRAC = 0.95           # ... this much of it ...
 STEADY_FRAC, STEADY_DB = 0.6, 1.0   # ... or this much in it and the block before, at the same pitch (+/-1 bin) and
@@ -76,8 +77,11 @@ DRIFT_DB_S = 1.0            # ... at most this fast ...
 DRIFT_DB = 6.0              # ... and this far from its seed
 ESCAPE_BLOCKS = 25          # a hot gain: of the samples of the last 0.5 s of speech blocks ...
 ESCAPE_LEVEL = KNEE         # ... soft-clipped (a clip's speech: 0.1-0.7% of all its samples) ...
-ESCAPE_FRAC, ESCAPE_DB_S = 0.03, 6.0     # ... this many: down this fast (and past the drift's range) ...
-ESCAPE_HOT, ESCAPE_HOT_DB_S = 0.10, 24.0   # ... this many: this fast. Never up fast
+ESCAPE_FRAC, ESCAPE_DB_S = 0.03, 12.0     # ... this many: down this fast (and past the drift's range) ...
+ESCAPE_HOT, ESCAPE_HOT_DB_S = 0.10, 48.0   # ... this many: this fast. Never up fast
+ESCAPE_NOW, ESCAPE_RECENT, ESCAPE_OVER = 10, 3, 2   # ... while 3 of the last 10 speech blocks still have 2 samples over
+ESCAPE_PERSIST = 25         # ... and only once it has been hot for 0.5 s of speech in a row (a burst is over by then)
+ESCAPE_COOL = 75            # ... its ceiling back up at DRIFT_DB_S after 1.5 s with none
 GAIN_DB = (-26.0, 52.0)     # a seed's bounds
 SEED = {"fm": (23.0, 0.0), "paging": (15.0, -5.0), "airband": (0.0, 0.0)}   # a channel with no clips: (gain, offset) dB
 HIST_N = 16                 # a channel's clips the seed is from (each sort)
@@ -181,17 +185,19 @@ class Voice:
     The gain: from the stream's first sample `gain`, the one its channel's clips were given (GainBook; a kind's default
     with no history). It never moves fast: once the stream has had DRIFT_AFTER_S of speech it drifts, only while
     speech is heard, at most DRIFT_DB_S toward what the clip would set for the speech heard so far (radio_voice's
-    measure: the RMS of the 20 ms blocks 8 dB over the floor, plus the channel's `offset_db`, see clip_offset_db),
-    never more than DRIFT_DB from the seed (plain_offset_db instead when no TONE_RUN of tone came: a paging channel's
-    voice-only transmission). Tone blocks (a page's tones, a whine, a weak 990 Hz) are not speech: they never move it.
-    The one fast move is down: while ESCAPE_FRAC of the last 0.5 s of speech is soft-clipped (a hot seed) it falls
-    ESCAPE_DB_S, past the drift's range, and never climbs back into the clipping. The gain moves per 20 ms block of the
-    output, from what came before it, so it is the same however the stream is cut into chunks (FM; AM's carrier is
-    followed per chunk). The pre-roll (`lead`, the hiss before the key-up, which the clip does not have) plays no
-    louder than PRE_MAX. Peaks over the knee are soft-clipped as the clip's are (a key-up click, a too-loud tone):
-    instant, so nothing pumps. Nothing is gated or notched (South 2's weak periodic 990 Hz tone plays as it is).
+    measure: the RMS of the 20 ms blocks 8 dB over the floor, not OUTLIER_DB over their median, plus the channel's
+    `offset_db`, see clip_offset_db), never more than DRIFT_DB from the seed (plain_offset_db instead when no TONE_RUN
+    of tone came: a paging channel's voice-only transmission). Tone blocks (a page's tones, a whine, a weak 990 Hz) are
+    not speech: they never move it. The one fast move is down: once ESCAPE_FRAC of the last 0.5 s of speech has been
+    soft-clipped for ESCAPE_PERSIST speech blocks in a row (a hot seed; a static burst is over by then and left to the
+    soft clip) it falls ESCAPE_DB_S, past the drift's range; its ceiling comes back up at DRIFT_DB_S after ESCAPE_COOL
+    without clipping. The gain moves per 20 ms block of the output, from what came before it, so it is the same
+    however the stream is cut into chunks (FM; AM's carrier is followed per chunk, from the first sample after the
+    pre-roll). The pre-roll (`lead`, the hiss before the key-up, which the clip does not have) plays no louder than
+    PRE_MAX. Peaks over the knee are soft-clipped as the clip's are (a key-up click, a too-loud tone): instant, so
+    nothing pumps. Nothing is gated or notched (South 2's weak periodic 990 Hz tone plays as it is).
 
-    About 0.06 ms per 50 ms frame on the dev Mac (numpy's direct convolution). Not done live: the clip's
+    About 0.08 ms per 50 ms frame on the dev Mac (numpy's direct convolution). Not done live: the clip's
     whole-transmission tone notches (stt.notch_lines: FM's whine, 1.5-5.5 kHz; radio/amtones.py: an aircraft's
     heterodyne), found only over the whole transmission, each one its own pitch."""
 
@@ -209,7 +215,10 @@ class Voice:
         self.ceiling_db = self.seed_db + DRIFT_DB   # (lowered by an escape: never back up into the clipping)
         self._run = 0                           # tone blocks in a row now
         self.page = False                       # a run of TONE_RUN heard: a page (its offset)
-        self._clipped: deque = deque(maxlen=ESCAPE_BLOCKS)
+        self._clipped: deque = deque(maxlen=ESCAPE_BLOCKS)   # speech blocks' samples over the knee
+        self._recent: deque = deque(maxlen=ESCAPE_NOW)        # ... the last few: clipped (ESCAPE_OVER) or not
+        self._hot_run = 0                       # speech blocks in a row with the gain hot
+        self._cool = 0                          # blocks since it last was
         self._prev = None                       # the last block's (dB, peak bin, fraction): a tone's steadiness
         self.gain_db = self.seed_db             # the gain at the end of the block now being played
         self._g0 = self._g1 = 10 ** (self.seed_db / 20)   # ... its ramp (linear), from the block before's
@@ -223,6 +232,7 @@ class Voice:
         # the pre-roll (lead: its samples in, before the squelch's start): the clip has none (FM: no hiss before the
         # key-up); played no louder than PRE_MAX, into the gain over PRE_RAMP at its end, and not counted as speech
         self._lead = lead // (RATE // OUT_RATE) + DELAY if lead > 0 else 0
+        self._lead_in, self._in = max(lead, 0), 0  # (the same, samples in: AM's carrier is the transmission's)
 
     @property
     def gain(self) -> float:
@@ -288,34 +298,66 @@ class Voice:
         if not tonal:
             self._ns[i] += 1
             self._e2[i] += e * e
+        floor = int(np.searchsorted(np.cumsum(self._n), 0.05 * self._blocks))
+        a = floor + int(SPEECH_OVER_DB * 2) + 1                  # (the bins over the floor + 8 dB)
+        speech = not tonal and i >= a
+        step = DRIFT_DB_S * BLOCK / OUT_RATE
+        if speech:
+            # a hot gain: soft-clipping in the last 0.5 s of speech, still now, and for ESCAPE_PERSIST speech blocks in
+            # a row (a static burst, a mobile picket-fencing: over before that; the soft clip takes them)
             self._clipped.append(over)
+            self._recent.append(over >= ESCAPE_OVER)
             hot = sum(self._clipped) / (ESCAPE_BLOCKS * BLOCK)
-            if hot >= ESCAPE_FRAC:                              # (a hot seed: speech is being clipped)
+            now = hot >= ESCAPE_FRAC and sum(self._recent) >= ESCAPE_RECENT
+            self._hot_run = self._hot_run + 1 if now else 0
+            if now:
+                self._cool = 0
+            if self._hot_run >= ESCAPE_PERSIST:
                 rate = ESCAPE_HOT_DB_S if hot >= ESCAPE_HOT else ESCAPE_DB_S
                 self.gain_db = max(self.gain_db - rate * BLOCK / OUT_RATE, GAIN_DB[0])
                 self.ceiling_db = min(self.ceiling_db, self.gain_db)
                 self._g1 = 10 ** (self.gain_db / 20)
                 return
-        floor = int(np.searchsorted(np.cumsum(self._n), 0.05 * self._blocks))
-        a = floor + int(SPEECH_OVER_DB * 2) + 1                  # (the bins over the floor + 8 dB)
-        n = self._ns[a:].sum()
-        if tonal or i < a or n < DRIFT_AFTER_S * 50:
+        if not self._hot_run:
+            self._cool += 1                                     # (no clipping this long: the ceiling comes back up)
+            if self._cool >= ESCAPE_COOL and self.ceiling_db < self.seed_db + DRIFT_DB:
+                self.ceiling_db = min(self.ceiling_db + step, self.seed_db + DRIFT_DB)
+        ns = self._ns[a:]
+        n = ns.sum()
+        if not speech or n < DRIFT_AFTER_S * 50:
             return                                              # (it moves only while speech is heard)
+        top = int(np.searchsorted(np.cumsum(ns), n / 2)) + int(OUTLIER_DB * 2) + 1    # (over the median + 8 dB: a
+        n = ns[:top].sum()                                                       # burst, not the voice)
         off = self.offset_db if self.page else self.plain_offset_db
-        want = 20 * np.log10(TARGET / np.sqrt(self._e2[a:].sum() / n)) + off
+        want = 20 * np.log10(TARGET / np.sqrt(self._e2[a:a + top].sum() / n)) + off
         want = min(max(want, self.seed_db - DRIFT_DB), self.seed_db + DRIFT_DB, self.ceiling_db)
-        step = DRIFT_DB_S * BLOCK / OUT_RATE
         self.gain_db += min(max(want - self.gain_db, -step), step)
         self._g1 = 10 ** (self.gain_db / 20)
+
+    def _over_carrier(self, x: np.ndarray) -> np.ndarray:
+        """AM: the envelope over its carrier, followed per piece (0.7 / 0.3), ramped across it (no step at a chunk's
+        edge: a fading carrier clicked). The carrier is the transmission's: followed from the first samples after the
+        pre-roll (which has none: seeded from it, the start played several dB hot), the pre-roll over that too."""
+        k = max(0, min(len(x), self._lead_in - self._in))
+        self._in += len(x)
+        if k:
+            pre, x = x[:k], x[k:]
+            cp = float(np.mean(x)) if len(x) else max(float(np.mean(pre)), 1e-4)    # (held under PRE_MAX anyway)
+            pre = (pre - cp) / max(abs(cp), 1e-4)
+            self.carrier = None                         # (the carrier: from the first sample after the pre-roll)
+            if not len(x):
+                return pre
+        lvl = float(np.mean(x))
+        c0 = self.carrier
+        self.carrier = lvl if c0 is None else 0.7 * c0 + 0.3 * lvl
+        c = np.linspace(self.carrier if c0 is None else c0, self.carrier, len(x))
+        x = (x - c) / np.maximum(np.abs(c), 1e-4)
+        return np.concatenate((pre, x)) if k else x
 
     def __call__(self, x: np.ndarray) -> np.ndarray:
         x = np.asarray(x, np.float64)
         if self.am and len(x):
-            lvl = float(np.mean(x))
-            c0 = self.carrier
-            self.carrier = lvl if c0 is None else 0.7 * c0 + 0.3 * lvl
-            c = np.linspace(self.carrier if c0 is None else c0, self.carrier, len(x))   # (no step at a chunk's edge:
-            x = (x - c) / np.maximum(np.abs(c), 1e-4)                                   # a fading carrier clicked)
+            x = self._over_carrier(x)
         y = self.band(x)
         if not len(y):
             return y
@@ -362,6 +404,7 @@ def speech_level(blocks: np.ndarray) -> float | None:
     act = (db > np.percentile(db, 5) + SPEECH_OVER_DB) & ~tonal
     if act.sum() < DRIFT_AFTER_S * 25:
         return None
+    act &= db <= np.median(db[act]) + OUTLIER_DB                       # (a burst is not the voice)
     return float(np.sqrt(np.mean(e[act] ** 2)))
 
 

@@ -416,6 +416,11 @@ def test_airband_through_the_carrier_squelch_is_compared_with_its_am_clip():
     rng = np.random.default_rng(233)
     clock, lines, clips = Clock(), [], {}
     audio = LiveAudio(lambda _l: "airband", lambda _l: True, clock=clock)
+    from sizeup.radio.am import agc
+    for k in range(3):                                              # (the channel's clips so far, learnt as App does)
+        e = 0.4 * (1 + 1.3 * speech(4.0, 20 + k)) + 0.005 * rng.standard_normal(RATE * 4)
+        z, g = radio_voice_gain(agc(e, 0.4), deemph=False)
+        audio.learn("HPN Tower", f"HPNTower-t{k}", g, z, carrier_dbfs=20 * np.log10(0.4))
     audio.sink, audio.wanted = Sink(), (lambda key: True)
     audio.ab = LiveAB(clips.get, log=lines.append, clock=clock, sync=True)
     tap = LiveTap(lambda _l: "airband", None, None, clock=clock)
