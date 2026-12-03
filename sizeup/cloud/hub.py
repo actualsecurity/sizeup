@@ -110,7 +110,7 @@ from pathlib import Path
 from typing import Callable
 
 from sizeup import channels, sourcekeys, stt_quality, stt_terms, tiers
-from sizeup import tz
+from sizeup import tz, updatenotice
 from sizeup import app as app_mod
 from sizeup import fence as fence_mod
 from sizeup.app import (AIRBAND_FIRST, CLIP_ID, PENDING_CAP, RENAMED, STATION_AWS, STATION_WHISPER, STT_FIRST,
@@ -4672,7 +4672,7 @@ class HubApp(App):
         def since_traffic() -> float | None:
             t = getattr(self, "traffic_at", None)
             return None if t is None else time.monotonic() - t
-        self.memwatch = MemWatch(notify, since_traffic, self.hub.log)
+        self.memwatch = MemWatch(notify, since_traffic, self.hub.log, planned=self.cad.update_notice.planned)
         return self.memwatch
 
     def apply_station_renames(self) -> int:
@@ -4761,6 +4761,10 @@ class HubApp(App):
         threading.Thread(target=self.swaps.run, args=(self._stopping,), name="dongle-swap", daemon=True).start()
         threading.Thread(target=self.error_watch.run, args=(self._stopping,), name="hub-errors", daemon=True).start()
         threading.Thread(target=self._memwatch().run, args=(self._stopping,), name="memwatch", daemon=True).start()
+        # "update coming" on the consoles: a standby's beacon read (sizeup/updatenotice.py; nothing without a bucket)
+        threading.Thread(target=updatenotice.watch, args=(self._stopping, self.cad.update_notice),
+                         kwargs={"log": self.hub.log},
+                         name="update-notice", daemon=True).start()
         threading.Thread(target=self._aws_watch, name="aws-sweep", daemon=True).start()
         self.sttpool.start()                      # the GPU workers' queue (#639): empty, nothing written
         infer_mod.install(self.infer_lane.start())  # the LLM lane: sizeup.cloud.infer.submit() asks it from now on

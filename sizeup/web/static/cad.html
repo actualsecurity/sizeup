@@ -68,6 +68,8 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
 <!-- the alert banners, under the header on the console and the board: the NWS alerts (weather.js, #132). Never
      station health: that is the admins' Settings > Station > Health (health.js, #203) -->
 <div id="alert-banners" class="alert-banners">
+  <!-- "update coming" / "updating" / "Updated" (update-notice.js, sizeup/updatenotice.py) -->
+  <div id="update-banner" class="notice info" role="status" aria-live="polite" hidden></div>
   <div id="wx-banner" class="wx-banner" hidden aria-live="polite" aria-label="Weather alerts"></div>
 </div>
 
@@ -908,6 +910,7 @@ Slots go in order. A kind takes the next available unit of that kind (regular ap
 <script src="/static/session.js"></script>
 <script src="/static/hdrfit.js"></script>
 <script src="/static/stale-tab.js"></script>
+<script src="/static/update-notice.js"></script>
 <script src="/static/fieldcheck.js"></script>
 <script src="/static/map-style.js"></script>
 <script src="/static/airport.js"></script>

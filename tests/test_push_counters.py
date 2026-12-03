@@ -61,3 +61,14 @@ def test_perf_line_has_the_segment_and_snapshot_the_numbers():
     line = p.hour_line({"s": 300, "top": {}, "core_pct": 1.0, "gc_pct": 0.0, "rss": None, "threads": 3, "fds": 4, "up_s": 300})
     assert re.search(r" push\[pub=[\d.]+/m\(get=[\d.]+ other=[\d.]+\) ev=[\d.]+/m kb=[\d.]+/m streams=0/0 full=1 slow=0/0ms\]$", line)
     assert p.snapshot()["push"]["5m"]["full"] == 1
+
+
+def test_the_drains_publishes_are_counted_apart_and_shown_only_when_there_were_any():
+    b = Broadcaster(lambda: {"time": 1})
+    b.publish(trigger="loop")
+    assert " drain=" not in b.stats.line(300)
+    b.publish(trigger="drain")
+    b.publish(trigger="drain")
+    s = b.stats.stats(300)
+    assert s["drain"] == 2 and s["other_per_min"] == 0 and s["pub_per_min"] == round(3 / (1 / 6), 1)
+    assert re.search(r" push\[pub=[\d.]+/m\(get=[\d.]+ other=[\d.]+ drain=2\) ", b.stats.line(300))

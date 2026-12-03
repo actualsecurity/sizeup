@@ -1755,6 +1755,12 @@ def main(argv: list[str] | None = None) -> int:
                      timing={"CREATED_WAIT_S": created_wait_s(sync_s)})
     signal.signal(signal.SIGTERM, sup.on_term)
     signal.signal(signal.SIGINT, sup.on_term)
+    try:                                           # "update coming" on the consoles: reads sup.role, nothing else
+        from sizeup import updatenotice            # (its own key beside the lock: sizeup/updatenotice.py)
+        threading.Thread(target=updatenotice.run_beacon, args=(lambda: sup.role, lock.holder, lock.build, sup.term),
+                         name="update-beacon", daemon=True).start()
+    except Exception as e:  # noqa: BLE001 - never in the way of the hub
+        log(f"handoff: update beacon off ({type(e).__name__}: {e})")
     log(f"handoff: this task is {leaderlock.short(lock.holder)}; the lock is s3://{lock.obj.bucket}/{lock.obj.key}")
     log(f"handoff: Litestream reads each WAL into a file for S3 every {sync_s} s ({SYNC_ENV}); a handoff syncs at once")
     return sup.run()

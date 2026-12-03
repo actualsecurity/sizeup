@@ -4992,6 +4992,31 @@ gap users see is the handoff only.
 | A stale leader (split brain) | Its next renew is refused (412): it is killed at once. Its generation is behind; it can't release or renew. |
 | A cold start (no lock object yet) | Created with `If-None-Match: *` (generation 1); the replica must hold still for 40 s first: longer than one Litestream sync interval (`SIZEUP_LITESTREAM_SYNC_S` + 10 s), so a hub from before the lock, still writing, would show. Only ever on the first start in a bucket; a takeover from a release never waits. |
 
+### "Update coming" on the consoles
+
+The consoles are told before a handover, not by the dropped connection (`sizeup/updatenotice.py`,
+`static/update-notice.js`). Warn only: nothing holds or delays a deploy.
+
+* **The signal.** A new task's supervisor writes `standby.json` beside the lock every 5 s while it starts and stands
+  by (holder, build, role, time), and `role: gone` once it stops standing by (it took over, or ECS stopped it). The
+  serving leader's app reads it every 5 s. Measured over 37 handovers (2026-11-23 to 12-03): the standby's start is a
+  median **64 s** (52–105 s) before its takeover; its app is warm a median 44 s before. ECS's roll itself is ~98 s
+  ahead, but reading it needs `ecs:DescribeServices` on the task role: the beacon needs no IAM change (the
+  `backups` policy already covers the key).
+* **soon** (the top banner): a fresh beacon of another task (or a memwatch planned handover, as it asks ECS):
+  "sizeup will update in about a minute — it only takes a few seconds; nothing you're doing will be lost".
+* **now**: the leader drains; the drain's last push says so (published as trigger `drain`: the perf line's
+  `push[... drain=N]`), then the streams end. The top banner goes; the page tells the connection bar
+  (`LiveConn.updating(true)`, #1092), which says "sizeup is updating — back in a few seconds" whatever answers
+  meanwhile (Cloudflare's 502 / 530 too). Pushes lost after "soon" with no "now" stay the bar's "Connection lost".
+* Then the next task's first push: "Updated" (the top banner), the bar told it's over, and the new build's chip and
+  safe reload (#1042).
+* **Called off**: a beacon that says `gone` or isn't written for 20 s clears it (no "Updated"); a standby still there
+  after 5 min isn't announced again. Standbys are kept per holder (two writing the one key in turn: a `gone` ends
+  only its own). A memwatch "soon" with no standby beacon behind it clears after 3 min, or at once on a fresh `gone`
+  written since. Beacons older than 20 s (the key keeps its last write) are ignored.
+* The first deploy of this feature announces nothing (the old leader doesn't read the beacon yet).
+
 ### Rolling out hot/cold deploys
 
 For a new environment, or after a spell on stop-then-start (sizeup-aws `9-service.sh` creates the service hot/cold).

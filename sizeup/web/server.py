@@ -332,7 +332,8 @@ class PushStats:
     one small lock; no state and no user data."""
     SLOW_S = 0.5
     KEEP = 70
-    KEYS = ("loop", "get", "other", "ev", "bytes", "full", "delta", "slow")
+    KEYS = ("loop", "get", "drain", "other", "ev", "bytes", "full", "delta", "slow")
+    TRIGGERS = ("loop", "get", "drain")      # anything else counts as "other"
 
     def __init__(self, clock: Callable[[], float] = time.monotonic):
         self.clock, self.t0 = clock, clock()
@@ -353,7 +354,7 @@ class PushStats:
     def publish(self, trigger: str, seconds: float) -> None:
         with self._mu:
             b = self._bucket()
-            b[trigger if trigger in ("loop", "get") else "other"] += 1
+            b[trigger if trigger in self.TRIGGERS else "other"] += 1
             if seconds >= self.SLOW_S:
                 b["slow"] += 1
                 b["slow_ms"] = max(b["slow_ms"], seconds * 1000)
@@ -384,16 +385,20 @@ class PushStats:
             streams = self.streams
         mins = max(1 / 6, min(n * 60.0, self.clock() - self.t0) / 60)
         r = {k: round(t[k] / mins, 1) for k in ("loop", "get", "other", "ev", "bytes")}
-        return {"window_s": n * 60, "pub_per_min": round((t["loop"] + t["get"] + t["other"]) / mins, 1),
+        return {"window_s": n * 60, "pub_per_min": round((t["loop"] + t["get"] + t["drain"] + t["other"]) / mins, 1),
+                "drain": t["drain"],
                 "loop_per_min": r["loop"], "get_per_min": r["get"], "other_per_min": r["other"],
                 "ev_per_min": r["ev"], "kb_per_min": round(r["bytes"] / 1024, 1), "streams": streams,
                 "streams_max": t["streams_max"], "full": t["full"], "delta": t["delta"], "slow": t["slow"],
                 "slow_max_ms": round(t["slow_ms"])}
 
     def line(self, window_s: float) -> str:
-        """" push[pub=12/m(get=0.1 other=0) ev=30/m kb=48/m streams=3/5 full=1 slow=0/320ms]" (for the perf line)."""
+        """" push[pub=12/m(get=0.1 other=0) ev=30/m kb=48/m streams=3/5 full=1 slow=0/320ms]" (for the perf line); a
+        drain's publishes (its "updating" push, sizeup/updatenotice.py) as a count, only when there were any:
+        "(get=0.1 other=0 drain=2)"."""
         s = self.stats(window_s)
-        return (f" push[pub={s['pub_per_min']:g}/m(get={s['get_per_min']:g} other={s['other_per_min']:g}) "
+        drain = f" drain={s['drain']}" if s["drain"] else ""
+        return (f" push[pub={s['pub_per_min']:g}/m(get={s['get_per_min']:g} other={s['other_per_min']:g}{drain}) "
                 f"ev={s['ev_per_min']:g}/m kb={s['kb_per_min']:g}/m streams={s['streams']}/{s['streams_max']} "
                 f"full={s['full']} slow={s['slow']}/{s['slow_max_ms']}ms]")
 
@@ -584,6 +589,7 @@ class Broadcaster:
 
 
 DRAIN_S = 10.0          # SIGTERM: requests in flight get this long to finish
+DRAIN_NOTICE_S = 0.3    # ... after the push that says "updating", before the streams end
 UPDATING = json.dumps({"error": "the hub is updating: back in a few seconds", "updating": True}).encode()
 
 
@@ -1842,6 +1848,7 @@ class WebServer:
         # The CAD's own state push (the whole console rebuilt and sent once a second): not on a station,
         # whose page has no CAD (role = "station": its /api/cad/stream is refused).
         self.cad_broadcaster = Broadcaster(cad.cad.state, reuse=True) if cad is not None and role != "station" else None
+        self.cad_api = cad
         self.perf = perf                # sizeup/perf.py Perf (the hub, #425): each request thread's CPU as it ends
         if perf is not None and self.cad_broadcaster is not None:
             perf.push_src = self.cad_broadcaster.stats       # (#1100) the push counters on the perf lines
@@ -1898,8 +1905,16 @@ class WebServer:
         if self.gate.draining.is_set():
             return
         self.gate.draining.set()
+        notice = getattr(getattr(self.cad_api, "cad", None), "update_notice", None)
+        if notice is not None:
+            notice.draining()                    # the consoles' last push says "updating" (sizeup/updatenotice.py)
 
         def run() -> None:
+            if self.cad_broadcaster and notice is not None:
+                self.cad_broadcaster.publish(trigger="drain")   # ... that push (after any build under way: serial),
+                time.sleep(DRAIN_NOTICE_S)       # a moment for the streams to send it, and once more: whatever the
+                self.cad_broadcaster.publish(trigger="drain")   # broadcast thread pushed meanwhile, the last says "now"
+                time.sleep(DRAIN_NOTICE_S)
             jobs = getattr(self.station, "jobs", None)
             if jobs is not None and hasattr(jobs, "close"):
                 jobs.close()
