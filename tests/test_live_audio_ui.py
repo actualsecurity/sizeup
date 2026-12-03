@@ -1527,11 +1527,16 @@ def test_a_pcm16_stream_plays_as_one_continuous_signal_at_the_contexts_rate_and_
     pg.evaluate(SPY)
     pg.evaluate("() => { window.__keep = true; }")
     armed_and_wanting(pg, site)
-    sid = f"FG1-{int(time.time() * 1000)}"
-    site.station.key_up(sid, "FG1", 2.0, codec="pcm16_8k", end={"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 2.0}]})
+    # (every chunk and the end at once: what the player makes of them, never how a loaded runner paced them, #1106)
+    from tests.live_fake_station import chunk as mk, stream as st
+    t = time.time()
+    sid = f"FG1-{int(t * 1000)}"
+    site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [mk(k, t + 0.25 * k, codec="pcm16_8k")
+                                                                                     for k in range(8)])]})
     wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.live")
-    site.station.join()
-    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [], end={
+        "outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 2.0}]})]})
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=30000)
     sched = [s for s in pg.evaluate("() => window.__sched") if s["n"] > 100]
     assert sched, sched
     ctx = sched[0]["ctx"]
