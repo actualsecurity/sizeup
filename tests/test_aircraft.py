@@ -170,8 +170,6 @@ def test_an_emergency_is_shown_whatever_it_is_doing_and_first():
     ly = layer()
     ly.tracks.update(Snapshot(T1, (plane(hex="e00001", flight="TEST1", lat=41.00, lon=-73.66, alt_baro=12000, track=90.0, squawk="7700"),
                                    plane(hex="e00002", flight="TEST2", alt_baro="ground", gs=5.0))))
-    assert ly._view()[0]["emerg"] == "" and ly.overhead[0]["cs"] == "TEST1"      # one message: not confirmed, not red
-    ly.sos_on = {"e00001", "e00002"}                                              # the watch's second message
     v = ly._view()
     assert [a["cs"] for a in v] == ["TEST1", "TEST2"] and v[0]["emerg"] == "squawk 7700 (emergency)" and v[0]["phase"] == A.OVERHEAD
     assert Plane(hex="x", emergency="minfuel").emergency_text == "minimum fuel" and Plane(hex="x", emergency="none").emergency_text == ""
@@ -544,7 +542,7 @@ def test_the_aircraft_layer_only_asks_the_hub_and_predicts_only_briefly_between_
     assert "a.trail" in code and '"ac-trail"' in code and "EMPHASIS" in code
     assert "Glide.smooth(Glide.line(" in code and '"line-cap": "round", "line-join": "round"' in code
     # (one source for the marks and trails; the tower's TWR mark, #257, is its own; and the alerted / followed ones)
-    assert code.count("addSource(") == 5 and "map.addSource(OVER_SRC" in code and "map.addSource(SOS_SRC" in code and "map.addSource(TWR_SRC" in code and "map.addSource(HL_SRC" in code and '["geometry-type"], "LineString"' in code and '["geometry-type"], "Point"' in code
+    assert code.count("addSource(") == 4 and "map.addSource(OVER_SRC" in code and "map.addSource(TWR_SRC" in code and "map.addSource(HL_SRC" in code and '["geometry-type"], "LineString"' in code and '["geometry-type"], "Point"' in code
     # the click still says when the mark is an estimate between reports, and when a position is stale
     # (#278: the estimate in the box's "i"; a stale position up top, in the warning colour, with its time)
     assert "glide.estimated(a.hex)" in code and "Drawn on between reports" in code

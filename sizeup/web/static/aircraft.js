@@ -77,10 +77,9 @@ window.AircraftLayer = (() => {
   const HORIZON_S = 10;                     // shortfinal's MAX_EXTRAPOLATE_S: never further past a fix than this
   const SRC = "ac-aircraft";                // marks and trails in one source: one setData a frame, drawn together
   const HL_SRC = "ac-hl";                   // the alerted and followed ones (a handful): drawn above the rest
-  const IDS = ["ac-trail", "ac-ring", "ac-mark", "ac-label", "ac-twr", "ac-twr-label", "ac-hl-glow", "ac-hl-ring", "ac-hl-mark", "ac-hl-label", "ac-over-mark", "ac-sos-trail"];
+  const IDS = ["ac-trail", "ac-ring", "ac-mark", "ac-label", "ac-twr", "ac-twr-label", "ac-hl-glow", "ac-hl-ring", "ac-hl-mark", "ac-hl-label", "ac-over-mark"];
   const MARKS = ["ac-hl-mark", "ac-mark"];  // what a click or a hover finds
   const OVER_SRC = "ac-over";               // overhead traffic (inside the radius, above the local ceiling): small, light grey
-  const SOS_SRC = "ac-sos";                 // a confirmed emergency's whole trail in the radius (the hub's "sos_trails")
   const TWR_SRC = "ac-tower";               // the tower's mark (#257): its own source, never one of the aircraft
   const PING_MS = 1400;                     // one "talking" ring pulse (shortfinal's)
   const HIGHLIGHT_MS = MapFollow.HIGHLIGHT_MS;   // a chip's aircraft, ringed this long once centred (mapfollow.js)
@@ -99,7 +98,6 @@ window.AircraftLayer = (() => {
     ground: { token: "--text-2", text: "On ground · HPN", tag: "GND" },
     low: { token: "--warn", text: "Low nearby", tag: "" },
     overflight: { token: "--dim", text: "Overflight", tag: "" },
-    overhead: { token: "--dim", text: "Overhead", tag: "" },
     other_ground: { token: "--dim", text: "On ground elsewhere", tag: "" },
   };
   // shortfinal's EMPHASIS (its map page): how strongly each phase is drawn (the mark's size, the label's, the trail's)
@@ -113,7 +111,7 @@ window.AircraftLayer = (() => {
     // smaller than the busiest phase, whatever it is doing; red, first (rank 0), its emergency on the label
     emergency: { scale: 1.3, label: 1.1, trail: 1.5 },
   };
-  function emphasis(a) { return a.sos ? EMPHASIS.emergency : (EMPHASIS[a.phase] || EMPHASIS.low); }
+  function emphasis(a) { return a.emerg ? EMPHASIS.emergency : (EMPHASIS[a.phase] || EMPHASIS.low); }
   // which feed each position came from (sizeup/aircraft.py combine(): our receiver first, then the freshest of the APIs)
   const SRC_NAME = { receiver: "Our receiver", adsblol: "adsb.lol", adsbfi: "adsb.fi" };
   const POS = { adsb: "ADS-B (its own GPS position)", mlat: "MLAT (located by receivers' timing)", tisb: "TIS-B (a radar position rebroadcast)",
@@ -181,13 +179,6 @@ window.AircraftLayer = (() => {
     const since = d && d.fetched ? Math.max(0, Date.now() / 1000 - d.fetched) : 0;
     return (a.age || 0) + since;
   }
-  // the aircraft by address: a drawn one, else an overhead one (its report has fewer facts; phase "overhead")
-  function findAc(d, hex) {
-    const a = ((d && d.aircraft) || []).find((x) => x.hex === hex);
-    if (a) return a;
-    const o = ((d && d.overhead) || []).find((x) => x.hex === hex);
-    return o ? Object.assign({ phase: "overhead" }, o) : null;
-  }
   const staleS = (d) => (d && d.stale_s) || 15;
   // its distance from HPN (the hub's a.dist: from the airport reference point) where it is drawn now (glided), in nm
   const ARP = { lat: 41.0669531, lon: -73.7075661 };          // sizeup/aircraft.py ARP
@@ -200,7 +191,7 @@ window.AircraftLayer = (() => {
     const s = staleS(d), drop = (d && d.drop_s) || 60;
     return age <= s ? 1 : Math.max(0.25, 1 - 0.75 * (age - s) / Math.max(1, drop - s));
   }
-  function colour(a) { return a.sos ? token("--err", "#EE6475") : token((PHASE[a.phase] || PHASE.low).token, "#9AA3AD"); }
+  function colour(a) { return a.emerg ? token("--err", "#EE6475") : token((PHASE[a.phase] || PHASE.low).token, "#9AA3AD"); }
   function callsign(a) { return a.cs || (a.hex || "").replace(/^~/, "").toUpperCase(); }
   function phaseLine(a) {
     if (a.phase === "arriving") {
@@ -384,8 +375,8 @@ window.AircraftLayer = (() => {
       const last = reported[reported.length - 1];
       if (!last || last[0] !== a.lon || last[1] !== a.lat) reported.push([a.lon, a.lat]);   // its latest fix
       looks.set(a.hex, { kind, scale: size * em.scale, color: colour(a), cs: callsign(a), lscale: em.label, reported,
-                         detail: [a.sos && a.emerg ? a.emerg.toUpperCase() : "", phaseLine(a), basics].filter(Boolean).join("\n"),
-                         rank: (a.sos ? 0 : 10) + ({ arriving: 1, departing: 2, near: 3, ground: 4, low: 5 }[a.phase] || 6),
+                         detail: [a.emerg ? a.emerg.toUpperCase() : "", phaseLine(a), basics].filter(Boolean).join("\n"),
+                         rank: (a.emerg ? 0 : 10) + ({ arriving: 1, departing: 2, near: 3, ground: 4, low: 5 }[a.phase] || 6),
                          width: 2 * Math.min(em.trail, 1.2), trailOpacity: Math.min(0.8, 0.45 * em.trail) });
     }
     return looks;
@@ -505,11 +496,6 @@ window.AircraftLayer = (() => {
                                "icon-allow-overlap": true, "icon-ignore-placement": true,
                                "icon-size": ["interpolate", ["linear"], ["zoom"], 9, 0.32, 12, 0.45, 15, 0.62] },
                      paint: { "icon-color": token("--text-2", "#B4BCC6"), "icon-opacity": 0.7 } }, before);
-      // a confirmed emergency's trail (the hub keeps it from when it first saw the aircraft, and after the squawk clears,
-      // until it lands or leaves the radius): red, under the marks
-      map.addSource(SOS_SRC, { type: "geojson", data: fc([]) });
-      map.addLayer({ id: "ac-sos-trail", type: "line", source: SOS_SRC, layout: { ...vis, "line-cap": "round", "line-join": "round" },
-                     paint: { "line-color": token("--err", "#EE6475"), "line-width": 2.5, "line-opacity": ["get", "opacity"] } }, before);
       map.addLayer({ id: "ac-mark", type: "symbol", source: SRC, filter: points,
                      layout: { ...vis, "icon-image": ["get", "icon"], "icon-rotate": ["get", "rot"], "icon-rotation-alignment": "map",
                                "icon-allow-overlap": true, "icon-ignore-placement": true, "symbol-sort-key": ["get", "rank"],
@@ -610,31 +596,14 @@ window.AircraftLayer = (() => {
       this.overFor = d; this.overAt = now;
       const rad = Math.PI / 180;
       src.setData(fc((d.overhead || []).map((a) => {
-        // like the others, drawn on for at most HORIZON_S past its fix, then it stays where it was reported
-        const nmRun = (a.gs || 0) * Math.min(HORIZON_S, Math.max(0, ageNow(d, a))) / 3600;      // nautical miles flown since its fix
+        const nmRun = (a.gs || 0) * Math.max(0, ageNow(d, a)) / 3600;      // nautical miles flown since its fix
         const lat = a.lat + (nmRun * Math.cos((a.trk || 0) * rad)) / 60;
         const lon = a.lon + (nmRun * Math.sin((a.trk || 0) * rad)) / (60 * Math.cos(a.lat * rad));
         return { type: "Feature", geometry: { type: "Point", coordinates: [lon, lat] },
-                 properties: { hex: a.hex, rot: a.trk || 0, tip: [a.cs, a.type, fmtAlt(a.alt), a.gs !== null && a.gs !== undefined ? `${a.gs} kt` : "",
+                 properties: { rot: a.trk || 0, tip: [a.cs, a.type, fmtAlt(a.alt), a.gs !== null && a.gs !== undefined ? `${a.gs} kt` : "",
                                                       a.dist !== null && a.dist !== undefined ? `${a.dist.toFixed(1)} nm` : "", "overhead"]
                    .filter(Boolean).join(" · ") } };
       })));
-    }
-    // the emergency trails: set when an answer came (they only change then)
-    drawSos(d) {
-      const src = this.map.getSource(SOS_SRC);
-      if (!src || this.sosFor === d) return;
-      this.sosFor = d;
-      src.setData(fc((d.sos_trails || []).filter((x) => (x.pts || []).length >= 2).map((x) => ({
-        type: "Feature", geometry: { type: "LineString", coordinates: x.pts }, properties: { hex: x.hex, opacity: x.on ? 0.95 : 0.6 } }))));
-    }
-    // a confirmed emergency's mark: red, ringed and pulsing (the talking ring's beat), in the ringed source so its label
-    // is always drawn (never dropped for a crowd, never the grey overhead dot)
-    sos(f, now) {
-      const p = f.properties, red = token("--err", "#EE6475"), ping = (now % PING_MS) / PING_MS;
-      Object.assign(p, { color: red, ringc: red, rr: 1.25 + 0.5 * ping, ringw: 3, ringo: 0.95 - 0.65 * ping, glow: 0.25,
-                         scale: p.scale * 1.1, opacity: 1 });
-      return f;
     }
     // each mark where glide.js draws it now, and its trail from its reported fixes up to it, as a curve: every frame
     // while something moves, and on each answer
@@ -667,9 +636,7 @@ window.AircraftLayer = (() => {
                                    : token("--text", "#E6EDF3") });
         }
         const feat = { type: "Feature", geometry: { type: "Point", coordinates: [mark.lon, mark.lat] }, properties: props };
-        const lit = alerted.by.has(a.hex) || this.following === a.hex;
-        // a confirmed emergency stays red whatever else it is: sos() after lit(), so an alert's colour never wins
-        if (lit || a.sos) hl.push(a.sos ? this.sos(lit ? this.lit(feat, a.hex, false) : feat, now) : this.lit(feat, a.hex, false));
+        if (alerted.by.has(a.hex) || this.following === a.hex) hl.push(this.lit(feat, a.hex, false));
         else marks.push(feat);
       }
       // an alerted (or followed) aircraft not in the answer: its last fix, hollow and faded, with its age
@@ -682,7 +649,6 @@ window.AircraftLayer = (() => {
                                          opacity: 0.55, cs: f.cs || callsign({ hex }), lscale: 1, detail: `last fix ${ago(now - f.at)}` } }, hex, true));
       }
       this.drawOverhead(d, now);
-      this.drawSos(d);
       const src = this.map.getSource(SRC);
       if (src) src.setData(fc(trails.concat(marks)));
       const hs = this.map.getSource(HL_SRC);
@@ -739,14 +705,7 @@ window.AircraftLayer = (() => {
     clicked(e) {
       if (!this.isOn() || !this.added || !store.data || !this.map.getLayer("ac-mark")) return;
       const hits = this.map.queryRenderedFeatures(e.point, { layers: MARKS.filter((id) => this.map.getLayer(id)) });
-      if (!hits.length) {                                   // an overhead mark: its box, nothing to follow
-        const over = this.map.getLayer("ac-over-mark") ? this.map.queryRenderedFeatures(e.point, { layers: ["ac-over-mark"] }) : [];
-        if (!over.length) return;
-        e.originalEvent && e.originalEvent.stopPropagation();
-        const oh = over[0].properties.hex;
-        setTimeout(() => this.show(oh), 0);
-        return;
-      }
+      if (!hits.length) return;
       e.originalEvent && e.originalEvent.stopPropagation();
       const hex = hits[0].properties.hex;
       setTimeout(() => { this.follow(hex); this.show(hex); }, 0);
@@ -762,7 +721,7 @@ window.AircraftLayer = (() => {
     // position's distance and the fix's age
     show(hex) {
       const d = store.data;
-      const a = findAc(d, hex);
+      const a = ((d && d.aircraft) || []).find((x) => x.hex === hex);
       if (!a) { this.showLost(hex); return; }
       const old = this.live;
       this.live = null;
@@ -773,12 +732,12 @@ window.AircraftLayer = (() => {
     }
     view(hex) {
       const d = store.data;
-      const a = findAc(d, hex);
+      const a = ((d && d.aircraft) || []).find((x) => x.hex === hex);
       if (!a) return null;                                     // gone: the box keeps what it last said
       const age = ageNow(d, a), stale = age > staleS(d);
       const has = (v) => v !== null && v !== undefined;
       const lines = [];
-      if (a.sos && a.emerg) lines.push(`EMERGENCY ${a.emerg}`);
+      if (a.emerg) lines.push(`EMERGENCY ${a.emerg}`);
       // #278: an old position is said up top, in the warning colour, with the time it was reported (never only in the foot)
       const fixAt = (d.at || d.fetched || 0) - (a.age || 0);   // a.age is at the feed's time (d.at)
       if (stale) lines.push(h("div", "warn", `Stale · ${hms(fixAt)}`));
@@ -810,7 +769,7 @@ window.AircraftLayer = (() => {
         PHASE_TIP,
         [d.credit ? `Data: ${d.credit}` : "", (d.registry && d.registry.credit) || ""].filter(Boolean).join(" · "),
       ].filter(Boolean).join("\n");
-      return { title: callsign(a), sub: what.join(" · "), lines, foot, cls: a.sos ? "ac-emerg" : "",
+      return { title: callsign(a), sub: what.join(" · "), lines, foot, cls: a.emerg ? "ac-emerg" : "",
                icon: window.Icon ? Icon("aircraft") : null, tip };
     }
 
@@ -882,7 +841,7 @@ window.AircraftLayer = (() => {
       if (!d) { box.append(h("div", "ml-note", store.failed ? "Unavailable" : "Loading…")); return box; }
       if (!d.configured || d.note) { box.append(h("div", "ml-note", cap(d.note) || "Not configured")); return box; }
       const list = d.aircraft || [];
-      for (const a of list.filter((x) => x.sos && x.emerg)) box.append(h("div", "ml-note ac-emerg", `${callsign(a)}: ${a.emerg}`));
+      for (const a of list.filter((x) => x.emerg)) box.append(h("div", "ml-note ac-emerg", `${callsign(a)}: ${a.emerg}`));
       const ours = list.filter((a) => ["arriving", "departing", "near", "ground"].includes(a.phase)).slice(0, 8);
       if (ours.length) {
         const rows = h("div", "ac-list");

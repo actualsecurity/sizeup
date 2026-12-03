@@ -310,7 +310,7 @@ def line(a: dict) -> str:
 
 
 PHASES = {"departing": "departing HPN", "near": "near HPN", "ground": "on the ground at HPN", "low": "low in the area",
-          "overflight": "passing over", "overhead": "overhead", "other_ground": "on the ground elsewhere"}
+          "overflight": "passing over", "other_ground": "on the ground elsewhere"}
 
 
 def aircraft_label(ev: dict) -> str:

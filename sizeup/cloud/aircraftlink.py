@@ -8,10 +8,8 @@ The hub keeps them as the aircraft layer's "receiver" feed (StationFeed): our po
 adsb.fi when we lose a plane (#169's rules).
 
 Bounded: live data, so stale is useless.
-  * Only what the hub's map and emergency watch can use: aircraft with a position within FORWARD_AREA x the largest radius
-    the Setting allows (40 nm x 1.5) of HPN, at any altitude (the hub's Settings pick the radius, the local ceiling and the
-    squawk push ceiling, and its track store drops the rest); at most WIRE_MAX, the nearest. High and far traffic goes at
-    the same rate as the rest: only what changed, every REFRESH_S when not.
+  * Only what the hub's map and emergency watch can use: aircraft with a position within FORWARD_AREA x the radius of HPN
+    (what the hub's track store keeps) and below FORWARD_CEILING_FT (or on the ground); at most WIRE_MAX, the nearest.
   * Only what changed: an aircraft whose position, altitude, speed, track, squawk ... are as last sent goes again only
     every REFRESH_S (so the hub knows it is still heard); one that is gone is listed once in "gone".
   * As often as the hub says (its answer's "every"): FORWARD_FAST_S (1 s) while someone has the map open or an
@@ -35,8 +33,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from sizeup.aircraft import (AREA_LIMITS, ARP, EMERGENCY_SQUAWKS, FORWARD_AREA, FORWARD_FAST_S, FORWARD_SLOW_S,
-                             WIRE_MAX, ReceiverFeed, Snapshot, http_get, nm, wire)
+from sizeup.aircraft import (ARP, EMERGENCY_SQUAWKS, FORWARD_AREA, FORWARD_CEILING_FT, FORWARD_FAST_S, FORWARD_SLOW_S,
+                             RADIUS_NM, WIRE_MAX, ReceiverFeed, Snapshot, http_get, nm, wire)
 from sizeup.cloud.client import HubError
 from sizeup.radio import adsbd
 
@@ -54,9 +52,8 @@ def _emergency(rec: list) -> bool:
 class Deltas:
     """What to send for each new snapshot (no network here: AircraftForwarder posts it)."""
 
-    def __init__(self, radius_nm: float | None = None, cap: int = WIRE_MAX):
-        # the station doesn't know the hub's Setting: it sends out to the largest radius allowed, at any altitude
-        self.area_nm = (radius_nm or AREA_LIMITS["radius_nm"][1]) * FORWARD_AREA
+    def __init__(self, radius_nm: float = RADIUS_NM, cap: int = WIRE_MAX):
+        self.area_nm = radius_nm * FORWARD_AREA
         self.cap = cap
         self.sent: dict[str, tuple[tuple, float]] = {}    # hex -> (what was sent, when)
         self.full = True                                  # the next one is everything (start, or after a failure)
@@ -72,6 +69,9 @@ class Deltas:
         out = []
         for p in snap.planes:
             if not p.has_position:
+                continue
+            alt = p.altitude_ft
+            if alt is not None and alt > FORWARD_CEILING_FT:
                 continue
             d = nm(ARP[0], ARP[1], p.lat, p.lon)
             if d > self.area_nm:
@@ -127,7 +127,7 @@ class AircraftForwarder:
     def __init__(self, app, cfg, client: Callable[[float], object], log: Callable[[str], None] = print,
                  source: Callable[[], Snapshot | None] | None = None, clock: Callable[[], float] = time.time):
         self.app, self.cfg, self._client, self.log, self.clock = app, cfg, client, log, clock
-        self.deltas = Deltas()
+        self.deltas = Deltas(getattr(cfg, "aircraft_radius_nm", RADIUS_NM))
         self.source = source or self._read
         self.epoch = os.urandom(6).hex()
         self.seq = -1

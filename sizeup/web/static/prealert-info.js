@@ -34,7 +34,7 @@ window.PrealertInfo = (() => {
   async function open(rest) {
     const p = parse(rest);
     const key = p ? `${p.kind}/${p.id}` : "";
-    if (key !== st.key) { st.key = key; st.data = null; st.sigs = {}; st.framed = ""; st.trails = []; clear(); }
+    if (key !== st.key) { st.key = key; st.data = null; st.sigs = {}; st.framed = ""; clear(); }
     if (window.IntelNotes) IntelNotes.mount($("#pi-notes"), p && p.kind === "intel" ? p.id : null);   // read on a new id only
     if (!p) return fail("No such pre-alert");
     const seq = ++st.seq;
@@ -378,20 +378,7 @@ window.PrealertInfo = (() => {
     }
     return f;
   }
-  // a squawk event's aircraft: its whole trail in the radius, red (GET /api/cad/intel/squawk-trail), read once per pre-alert
-  function trailRead(d) {
-    if (d.event.kind !== "intel" || (d.summary || {}).category !== "squawk" || st.trailKey === st.key) return;
-    st.trailKey = st.key;
-    const key = st.key;
-    api("GET", `/api/cad/intel/squawk-trail?id=${d.event.id}`).then((t) => {
-      if (key !== st.key) return;
-      st.trails = (t.trails || []).filter((x) => (x.pts || []).length >= 2);
-      st.framed = "";                                  // framed again with the trail
-      if (st.data) mapPoints(st.data);
-    }).catch(() => { /* no trail: the pins alone */ });
-  }
   function mapPoints(d) {
-    trailRead(d);
     const f = features(d);
     show($("#pi-mapbox"), f.length > 0);
     if (!f.length || !window.maplibregl || typeof buildMapStyle !== "function") return;
@@ -405,9 +392,6 @@ window.PrealertInfo = (() => {
       st.map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
       st.map.on("load", () => {
         st.map.addSource("pi", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-        st.map.addSource("pi-trail", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-        st.map.addLayer({ id: "pi-trail", type: "line", source: "pi-trail", layout: { "line-cap": "round", "line-join": "round" },
-                          paint: { "line-color": (window.IntelMap && IntelMap.TRAIL) || "#EE6475", "line-width": 2.5, "line-opacity": 0.9 } });
         st.map.addLayer({ id: "pi-area", type: "fill", source: "pi", filter: ["==", ["get", "k"], "area"],
                           paint: { "fill-color": "#F2B33D", "fill-opacity": 0.15, "fill-outline-color": "#F2B33D" } });
         st.map.addLayer({ id: "pi-pts", type: "circle", source: "pi", filter: ["!=", ["get", "k"], "area"], paint: {
@@ -425,12 +409,9 @@ window.PrealertInfo = (() => {
     if (!st.mapReady) return;
     st.map.resize();
     st.map.getSource("pi").setData({ type: "FeatureCollection", features: f });
-    st.map.getSource("pi-trail").setData({ type: "FeatureCollection", features: (st.trails || []).map((x) => ({
-      type: "Feature", properties: { hex: x.hex }, geometry: { type: "LineString", coordinates: x.pts } })) });
     if (st.framed !== st.key) {                       // framed once per pre-alert: a re-render keeps the viewer's view
       st.framed = st.key;
       const b = new maplibregl.LngLatBounds();
-      for (const x of (st.trails || [])) for (const c of x.pts) b.extend(c);
       for (const x of f) for (const c of x.geometry.type === "Point" ? [x.geometry.coordinates] : x.geometry.coordinates[0]) b.extend(c);
       st.map.fitBounds(b, { padding: 40, maxZoom: 16, duration: 0 });
     }
