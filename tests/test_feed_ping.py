@@ -63,7 +63,7 @@ def test_text_is_one_line_printable_and_capped():
     body = n.sent[0]["body"]
     assert "\n" not in body and "\x00" not in body and "\x1b" not in body and "\t" not in body
     t, a = body.split(" \u00b7 ")
-    assert len(t) <= 200 and len(a) <= 200 and t.startswith("Fire")
+    assert len(t) <= 200 and len(a) <= 120 and t.startswith("Fire")
 
 
 def test_each_incident_is_its_own_push_up_to_the_cap_then_one_summary():
@@ -201,3 +201,23 @@ def test_a_failed_schedule_never_raises_and_a_later_window_pushes_again():
     clock[0] += 61
     p.ping("C", "3 Fake St")
     assert len(n.sent) == 2
+
+
+def test_a_failed_schedule_is_not_stuck_and_the_summary_comes_later():
+    clock = [1000.0]
+    n = FakeNotifier()
+    calls = []
+
+    def flaky(delay, fn):
+        calls.append(fn)
+        if len(calls) == 1:
+            raise RuntimeError("can't start new thread")
+    p = FeedPing(n, "", clock=lambda: clock[0], log=lambda m: None, schedule=flaky, cap=1)
+    p.ping("A", "1 Fake St")
+    p.ping("B", "2 Fake St")
+    assert not p.waiting
+    p.ping("C", "3 Fake St")                   # held again; the schedule works now
+    assert p.waiting and len(calls) == 2
+    clock[0] += 61
+    calls[1]()
+    assert n.sent[-1]["body"] == "+2 more incoming"

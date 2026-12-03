@@ -23,15 +23,16 @@ MORE = "+{n} more incoming"
 TAGS = ("bell",)
 PRIORITY = 4
 MAX_LEN = 200
+MAX_ADDRESS = 120           # an address is short; anything longer is not one
 MAX_PER_WINDOW = 6
 WINDOW_S = 60.0
 
 
-def clean(s) -> str:
+def clean(s, limit: int = MAX_LEN) -> str:
     """One line of printable text, at most MAX_LEN characters ("" for none)."""
     if not isinstance(s, str):
         return ""
-    return " ".join("".join(c if c.isprintable() else " " for c in s).split())[:MAX_LEN].strip()
+    return " ".join("".join(c if c.isprintable() else " " for c in s).split())[:limit].strip()
 
 
 class FeedPing:
@@ -59,15 +60,15 @@ class FeedPing:
     def ping(self, type_: str = "", address: str = "") -> None:
         """A new feed incident was made: its type and address, nothing else. Never raises."""
         try:
-            title, body = TITLE, f"{clean(type_) or NO_TYPE} · {clean(address) or NO_ADDRESS}"
+            title, body = TITLE, f"{clean(type_) or NO_TYPE} · {clean(address, MAX_ADDRESS) or NO_ADDRESS}"
             with self._lock:
                 now = self.clock()
                 self._trim(now)
                 if len(self.sent) >= self.cap:
                     self.held += 1
                     if not self.waiting:
-                        self.waiting = True
                         self.schedule(max(self.sent[0] + self.window_s - now, 0.0), self._later)
+                        self.waiting = True              # only once the timer is set (a failed schedule: not stuck)
                     return
                 self.sent.append(now)
             self._send(title, body)
