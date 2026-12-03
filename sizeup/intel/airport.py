@@ -204,17 +204,30 @@ def shown(e) -> dict:
     return {"aircraft": ac, "aircraft_line": line(ac)}
 
 
-def squawk_message(e, pack_label: str, public_url: str = "", tz=None, changed: bool = False, cleared: bool = False) -> dict:
+def end_words(why: str) -> str:
+    """An emergency squawk's end, worded by its reason (sizeup/aircraft.py's watch; #1070 review): only a squawk that
+    changed back, or an emergency status turned off, is "cleared"; anything else (no longer reported: it may have
+    crashed, or left reception) says so as the alarm's "Ended: <reason>" does, never "cleared"."""
+    why = str(why or "").strip() or "no longer reported"
+    if why.startswith("squawk ended"):
+        return "Squawk cleared" + why[len("squawk ended"):]          # "Squawk cleared (now 1200)"
+    if why == "emergency ended":
+        return "Emergency cleared"
+    return f"Ended: {why}"
+
+
+def squawk_message(e, pack_label: str, public_url: str = "", tz=None, changed: bool = False, ended: str = "") -> dict:
     """An emergency squawk's push (#1070, engine.squawk), the PD layout: the title says what (the squawk's meaning) and
     who; line 1 where (its fix from HPN), line 2 the time and level, line 3 the aircraft: callsign (type) · altitude ·
-    speed · distance from HPN · phase and runway. Changed: "now <code>" (re-pushed once per change); cleared: the
-    "cleared" update at a lower priority. The click: the Intel page with its map."""
+    speed · distance from HPN · phase and runway. Changed: "now <code>" (re-pushed once per change); ended (the watch's
+    reason): the end's update at a lower priority, worded by its reason (end_words). The click: the Intel page."""
+    cleared = bool(ended)
     from datetime import datetime
     from urllib.parse import quote
     ac = e.aircraft or {}
     who = str(ac.get("callsign") or ac.get("reg") or ac.get("hex") or "aircraft")
     meaning = str(ac.get("meaning") or "emergency")
-    what = ("Squawk cleared" if cleared else ("now " if changed else "") + meaning)
+    what = (end_words(ended) if cleared else ("now " if changed else "") + meaning)
     title = " · ".join(x for x in (pack_label, what[:1].upper() + what[1:], who) if x)
     bits = [who + (f" ({ac['type']})" if ac.get("type") else "")]
     if isinstance(ac.get("alt"), (int, float)):
@@ -227,8 +240,46 @@ def squawk_message(e, pack_label: str, public_url: str = "", tz=None, changed: b
         bits.append(str(ac["phase"]) + (f" {ac['rwy']}" if ac.get("rwy") else ""))
     when = datetime.fromtimestamp(e.first_at, tz).strftime("%H:%M") if e.first_at else ""
     where = e.label_full or AIRPORT_LABEL
-    body = "\n".join(x for x in (where, " · ".join(x for x in (when, "cleared" if cleared else e.level) if x),
+    body = "\n".join(x for x in (where, " · ".join(x for x in (when, "ended" if cleared else e.level) if x),
                                  " · ".join(bits)) if x)
     click = f"{public_url.rstrip('/')}/radio?view=all&intel={quote(str(e.id))}" if public_url and e.id is not None else ""
     return {"title": title, "body": body, "tags": ["rotating_light", "airplane"], "priority": 3 if cleared else 5,
             "click": click}
+
+
+def wire_squawks(layer, alarms, intel, forwarding=lambda: False) -> None:
+    """The emergency watch's hooks (sizeup/aircraft.py) to the console alarm (sizeup/cad/alarms.py) and the intel
+    squawk event (engine.squawk), as the app wires them (#1070 review). An emergency squawk is "gospel": it ALWAYS pages
+    by some path, at once:
+      - the intel push first, when it is the push (engine.squawk_to_intel: "intel" mode and squawk_topic "intel");
+      - the alarm pushes (the alerts topic) unless that intel push went out (engine.squawk_paged): intel off, its pack,
+        category or rule off, no intel topic, not the leader, the kill switch, "legacy" mode: the alarm pages;
+      - an intel push whose delivery failed later: the alarm pushes then (engine.on_squawk_unsent);
+      - the end goes through the path that paged the start, once.
+    forwarding(): a station forwarding to the hub raises nothing (the hub does)."""
+    def on_squawk(what, ev, push, why):
+        if forwarding():
+            return None
+        return intel.squawk(what, ev, push=push and intel.squawk_to_intel(), why=why)
+
+    def on_emergency(ev):
+        if forwarding():
+            return None
+        paged = intel.squawk_paged(ev)
+        aid = alarms.on_aircraft(ev, push=not paged)
+        if not paged:
+            intel.squawk_alarm_paged(ev)
+        return aid
+
+    def on_clear(ev, aid, why):
+        return alarms.aircraft_cleared(ev, aid, why, push=not intel.squawk_paged(ev))
+
+    def unsent(ev):
+        cur = (getattr(layer, "emerg", None) or {}).get(ev.get("key") or "")
+        aid = (cur or {}).get("alarm")
+        if aid is not None:
+            alarms.aircraft_push(aid, ev)
+            intel.squawk_alarm_paged(ev)
+
+    layer.on_squawk, layer.on_emergency, layer.on_clear = on_squawk, on_emergency, on_clear
+    intel.on_squawk_unsent = unsent

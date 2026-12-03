@@ -502,6 +502,14 @@ class IntelEngine:
         # the transmissions sizeup/atc.py pushed a pre-alert for in "legacy" mode ({tid: when}, legacy_pushed): an
         # airport event holding one counts as pushed, so a mid-call flip to "intel" never pushes that call again
         self._legacy_pushes: dict[str, float] = {}
+        # an emergency squawk's push (#1070 review: "gospel", it must always page by some path): per "<hex>:<code>",
+        # True once the intel push of its start went out (the sink took it; a delivery that failed later turns it
+        # False and pages the alarm instead: on_squawk_unsent), False when it didn't (the alarm pages). The end goes
+        # through the path that paged the start (squawk_paged): never two "ended", never none
+        self._sq_paged: dict[str, bool] = {}
+        self._sq_ev: dict[str, dict] = {}     # ... the watch's event of each (the alarm's late push needs it)
+        self._sq_deliv: dict[int, str] = {}   # event id -> key: a squawk push whose delivery is awaited
+        self.on_squawk_unsent = None          # (ev): an intel squawk push that didn't reach ntfy: the alarm pushes
         # on_promote(): a source was promoted (a crash pre-alert live on it, promoted_since()): the app tells
         # speech-to-text at once (App.promoted_changed); called on a thread of its own, never under the engine's lock
         self.on_promote = None
@@ -2037,6 +2045,8 @@ class IntelEngine:
                 if air and (e.pushed_at is None or _other_aircraft(entry.aircraft, e.aircraft)):
                     continue                  # (#1070 review: an airport call defers only to one that went out, here
                                               # or by the old watch, and never to another aircraft's)
+                if to == "squawk" and not _squawk_ties(entry.aircraft, e.aircraft):
+                    continue                  # (an unnamed call only to a squawk at HPN: never an overflight's)
                 if e.precision == "none" or e.basis in AIR_FALLBACK:     # (#1070: an airport's no place heard)
                     return e if entry.place is not None and entry.place.precision in PLACED else True
                 if entry.place is None or same_place(entry.place, e.place()):
@@ -2604,20 +2614,48 @@ class IntelEngine:
                 return e
         return None
 
+    def squawk_to_intel(self) -> bool:
+        """An emergency squawk's push goes through intel (its squawk event) rather than the alarm (the alerts topic):
+        "intel" mode and Settings' squawk_topic "intel" (default "alerts", #1070 review: the safe side while the intel
+        topic may be a test channel). Even then the alarm pages whenever intel's push didn't go out (squawk_paged)."""
+        return self.airport_mode() == "intel" and self.policy.cfg.get("squawk_topic", "alerts") == "intel"
+
+    def squawk_paged(self, ev: dict) -> bool:
+        """The intel push of this squawk's start went out (the sink took it, and no failed delivery since): the alarm
+        doesn't push it, nor its end. Else (intel off, its pack, category or rule off, no intel topic, not the leader,
+        the kill switch, "legacy" mode, a failed delivery) the alarm is the page, and its end too."""
+        return self._sq_paged.get(_sq_key(ev)) is True
+
+    def squawk_alarm_paged(self, ev: dict) -> None:
+        """The alarm paged this squawk (the alerts topic): its squawk event counts as pushed (pushed_at) for what
+        defers to it (_deferred) and the aircraft's radio rows (_squawk_context); never a push here."""
+        pack, _rule = self._squawk_pack()
+        if pack is None:
+            return
+        with self._lock:
+            e = self._open_squawk(pack, str(ev.get("hex") or ""))
+            if e is not None and e.pushed_at is None:
+                e.pushed_at, e.push_count = self.clock(), max(1, e.push_count)
+                self.events.save(e)
+
     def squawk(self, what: str, ev: dict, push: bool = False, why: str = "") -> Event | None:
         """An aircraft's emergency squawk (7500 / 7600 / 7700) or emergency status near HPN, confirmed by two ADS-B
         messages (sizeup/aircraft.py's watch, on_squawk): the airport pack's "squawk" event, one per aircraft and
         episode. Admin (#1070): "treated like gospel ... immediate prealerts with info, not taken in as just evidence".
-        So never weighed: no threshold, no model, no hold, no rate cap or quiet hours; only the switches decide: the
-        pack's, the category's and its "adsb": "squawk" rule's mode (Settings), and the kill switch.
+        So never weighed: no threshold, no model, no hold, no rate cap or quiet hours. It must ALWAYS page by some
+        path: the push here is the page only when it went out (squawk_paged); otherwise the alarm pushes.
             what   start (pushed when push), again (the same emergency back soon after it ended: open again, pushed
-                   only when it was never pushed), update (its newest fix: no push), end (why: a "cleared" push when
-                   it was pushed; only the code it holds), show (in the radius above the push ceiling, or over the
-                   watch's hourly cap: at map at most, never pushed)
+                   only when it was never pushed), update (its newest fix: no push), end (why: an update pushed only
+                   when this path paged its start, worded by the reason: "Squawk cleared (now 1200)", "Ended: no
+                   longer reported"; only the code it holds), show (in the radius above the push ceiling: at map at
+                   most, never pushed)
         A new code while one is open ("7600" then "7700"): the same event, pushed again (once per change).
-        The aircraft's later radio rows join it as context (_feed_pack: its callsign matched)."""
+        The aircraft's later radio rows join it as context once it paged (_squawk_context)."""
+        key = _sq_key(ev)
         pack, rule = self._squawk_pack()
         if pack is None or rule is None or not rule.enabled or not self.enabled:
+            if what == "end":
+                self._sq_paged.pop(key, None)
             return None
         from sizeup.intel import airport as air
         now = self.clock()
@@ -2632,13 +2670,15 @@ class IntelEngine:
         with self._lock:
             e = self._open_squawk(pack, hexid)
             if what == "end":
+                paged = self._sq_paged.pop(key, None)
+                self._sq_ev.pop(key, None)
                 if e is None or (code and e.aircraft.get("squawk") != code):
-                    return None                # (another code of it is open: not cleared)
-                e.status, e.note, e.updated_at, e.last_at = "ended", f"squawk cleared ({why})" if why else "squawk cleared", now, now
+                    return None                # (another code of it is open: not ended)
+                e.status, e.note, e.updated_at, e.last_at = "ended", air.end_words(why), now, now
                 self.events.save(e)
                 self.sink.event(e, "ended")
-                if e.pushed_at is not None and mode_rank(e.mode) >= mode_rank("push"):
-                    self._squawk_push(pack, e, now, cleared=True)
+                if paged:                      # (only the path that paged its start says it ended: #1070 review)
+                    self._squawk_push(pack, e, now, ended=why or "no longer reported")
                 return e
             mode = lowest(pack.mode, pack.category("squawk").get("mode", "push"), rule.mode)
             if what == "show" or not push:
@@ -2661,38 +2701,78 @@ class IntelEngine:
             e.set_place(fb)
             self.events.save(e)
             self.sink.event(e, change)
-            again = (what in ("start", "again") and push and mode_rank(e.mode) >= mode_rank("push")
-                     and (e.pushed_at is None or (was_code and was_code != code)))
-            if again:
-                self._squawk_push(pack, e, now, changed=bool(was_code and was_code != code and e.pushed_at is not None))
+            if what in ("start", "again") and push:
+                self._sq_ev[key] = dict(ev)
+                changed = bool(was_code and was_code != code and e.pushed_at is not None)
+                if mode_rank(e.mode) >= mode_rank("push") and (e.pushed_at is None or changed):
+                    self._sq_paged[key] = self._squawk_push(pack, e, now, changed=changed, key=key)
+                elif what == "start":
+                    self._sq_paged[key] = False        # (its pack, category or rule below push: the alarm pages)
+            while len(self._sq_paged) > WHO_MAX:
+                self._sq_paged.pop(next(iter(self._sq_paged)))
+            while len(self._sq_ev) > WHO_MAX:
+                self._sq_ev.pop(next(iter(self._sq_ev)))
             return e
 
-    def _squawk_push(self, pack, e: Event, now: float, changed: bool = False, cleared: bool = False) -> None:
-        """The squawk's push: no policy hold but the kill switch (Settings > System > Intel > Push)."""
+    def _squawk_push(self, pack, e: Event, now: float, changed: bool = False, ended: str = "", key: str = "") -> bool:
+        """The squawk's push: no policy hold but the kill switch (Settings > System > Intel > Push). True: the sink
+        took it (queued for ntfy). key: its start's: a delivery that fails later pages the alarm (_delivery)."""
         from sizeup.intel import airport as air
-        msg = air.squawk_message(e, pack.label, self.public_url, self.tz, changed=changed, cleared=cleared)
+        msg = air.squawk_message(e, pack.label, self.public_url, self.tz, changed=changed, ended=ended)
         if not self.policy.cfg.get("push", True):
             d = Decision(e.mode, False, "off", e.priority)
         else:
-            d = Decision(e.mode, True, "", msg["priority"], changed or cleared, msg)
+            d = Decision(e.mode, True, "", msg["priority"], changed or bool(ended), msg)
+        if key and e.id is not None:
+            self._sq_deliv[e.id] = key         # (before the send: its delivery may be told on another thread first)
         sent = self.sink.push(e, d)
-        if d.would_push and sent is not False:
-            if not cleared:
+        ok = bool(d.would_push and sent is not False)
+        if ok:
+            if not ended:
                 e.pushed_at, e.push_count, e.suppressed = now, e.push_count + 1, ""
             self._count(now, "pushed", [pack.name])
-        elif d.would_push:
-            e.suppressed = "unsent"
-        elif not e.pushed_at:
-            e.suppressed = d.suppressed
+        else:
+            if e.id is not None:
+                self._sq_deliv.pop(e.id, None)
+            if d.would_push:
+                e.suppressed = "unsent"
+            elif not e.pushed_at:
+                e.suppressed = d.suppressed
         self.events.save(e)
+        return ok
+
+    def _delivery(self, eid, outcome: dict) -> None:
+        """ntfy's answer to a push (LiveSink, the notify thread): a squawk start that never reached ntfy pages the
+        alarm now (on_squawk_unsent), and its end goes that way too (#1070 review: "check the delivery result")."""
+        if eid is None:
+            return
+        with self._lock:
+            key = self._sq_deliv.pop(int(eid), None)
+            if key is None or (outcome or {}).get("ok"):
+                return
+            if self._sq_paged.get(key):
+                self._sq_paged[key] = False
+            ev = self._sq_ev.get(key)
+            e = self.events.get(int(eid)) if hasattr(self.events, "get") else None
+            if e is not None and e.push_count <= 1:
+                e.pushed_at, e.suppressed = None, "unsent"
+                self.events.save(e)
+        self.log(f"intel: squawk push of event {eid} not delivered: the alarm pushes it")
+        fn = self.on_squawk_unsent
+        if fn is not None and ev is not None:
+            try:
+                fn(ev)
+            except Exception as x:  # noqa: BLE001 - logged; the alarm stays on the consoles either way
+                self.log(f"intel: squawk fallback: {type(x).__name__}")
 
     def _squawk_context(self, pack, ac: dict, tid: str, at: float) -> Event | None:
         """A radio row of an aircraft whose squawk event is open (its callsign matched): that event's, as context."""
         if not ac or not (ac.get("hex") or ac.get("callsign")):
             return None
         e = self._open_squawk(pack, str(ac.get("hex") or ""), str(ac.get("callsign") or "") if not ac.get("hex") else "")
-        if e is None or tid in e.traffic_ids:
-            return None
+        if e is None or tid in e.traffic_ids or e.pushed_at is None:
+            return None                       # (#1070 review: only a squawk that paged, by either path: a MAYDAY of an
+                                              # aircraft whose squawk is only shown is its own pre-alert)
         e.traffic_ids = [*e.traffic_ids, tid][-50:]
         e.last_at = max(e.last_at, at)
         e.updated_at = self.clock()
@@ -3145,6 +3225,31 @@ def _other_aircraft(a: dict | None, b: dict | None) -> bool:
     return bool(ca and cb and ca != cb)
 
 
+SQUAWK_NEAR_PHASES = ("arriving", "departing", "ground", "near")    # (sizeup/aircraft.py's phases at HPN)
+SQUAWK_NEAR_NM = 5.0
+
+
+def _sq_key(ev: dict) -> str:
+    """An aircraft emergency's key as sizeup/aircraft.py's watch has it: "<hex>:<code>"."""
+    return str(ev.get("key") or f"{ev.get('hex') or ''}:{ev.get('code') or ''}")
+
+
+def _squawk_ties(a: dict | None, sq: dict | None) -> bool:
+    """An airport row's call is a squawking aircraft's (an ARFF call defers to its squawk, #1070 review): it names
+    that aircraft, or it names none and the aircraft is at HPN (arriving, departing, on the ground, or within
+    SQUAWK_NEAR_NM): an overflight's squawk never takes "roll the trucks"."""
+    a, sq = a or {}, sq or {}
+    if a.get("hex") and a.get("hex") == sq.get("hex"):
+        return True
+    ca, cs = str(a.get("callsign") or "").upper(), str(sq.get("callsign") or "").upper()
+    if ca and ca == cs:
+        return True
+    if a.get("hex") or ca:
+        return False
+    d = sq.get("dist")
+    return sq.get("phase") in SQUAWK_NEAR_PHASES or (isinstance(d, (int, float)) and d <= SQUAWK_NEAR_NM)
+
+
 def _defers(pack, cat: str) -> list:
     """The categories this one defers to (rules.py "defer_to": one or a list)."""
     cd = pack.category(cat)
@@ -3226,7 +3331,7 @@ class LiveSink:
 
     def _delivered(self, eid: int | None):
         """The notify thread's outcome of this push onto the event: sent (ntfy's id, the HTTP status) or not (why)."""
-        events, log = self.engine.events, self.engine.log
+        events, log, engine = self.engine.events, self.engine.log, self.engine
 
         def done(outcome: dict) -> None:
             if eid is None or not hasattr(events, "delivered"):
@@ -3235,6 +3340,10 @@ class LiveSink:
                 events.delivered(eid, outcome)
             except Exception as e:  # noqa: BLE001 - the push went (or not) either way
                 log(f"intel: event {eid}: delivery not recorded ({type(e).__name__})")
+            try:
+                engine._delivery(eid, outcome)    # (a squawk not delivered: the alarm pages it, #1070 review)
+            except Exception as e:  # noqa: BLE001
+                log(f"intel: event {eid}: delivery hook ({type(e).__name__})")
         return done
 
     def digest(self, evs: list[Event]) -> None:

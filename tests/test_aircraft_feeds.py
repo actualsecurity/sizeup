@@ -401,6 +401,9 @@ def test_the_emergency_watch_moves_off_a_trickling_primary_and_alarms_from_the_o
     fires."""
     monkeypatch.setattr(A, "CONNECT_S", 0.5)
     monkeypatch.setattr(A, "READ_S", 1.0)
+    # (one fixed answer: read again, it is the same message, never a second one; #1070 review. No newer message says
+    # otherwise, so the watch alarms it at CONFIRM_S anyway: the fail-safe)
+    monkeypatch.setattr(A, "CONFIRM_S", 1.5)
     lol, fi = servers(Fake, [("trickle", 0.3)]), servers(Fake, [emergency_body()])
     alarms: list[dict] = []
     ly = AircraftLayer(feeds=("adsblol", "adsbfi"), adsblol_url=lol.url(), adsbfi_url=fi.url("/lat/{lat}/lon/{lon}/dist/{radius}"),

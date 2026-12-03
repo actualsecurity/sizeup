@@ -5,7 +5,7 @@ Settings sections (audited as "system", exported like any setting):
 
     intel         {enabled, push (the kill switch), push_pii (no PII scrub on intel pushes), per_hour, per_day,
                    per_category_hour, repush_min, max_repush, quiet_from, quiet_to, digest_min, airport_prealerts
-                   (#1070: legacy | intel, "" the config's [atc] prealerts)}
+                   (#1070: legacy | intel, "" the config's [atc] prealerts), squawk_topic (alerts | intel)}
                    (sizeup/intel/policy.py DEFAULTS)
     intel_packs   pack -> {mode, threshold, window_s, late_s, categories: {category: {mode, priority, ttl_min}}}
     intel_rules   rule id -> {mode, w, enabled}; "local.<name>": an admin's own rule {pack, category, any, not?, w, mode}
@@ -76,6 +76,9 @@ def clean_value(key: str, v, section: dict):
         elif key == "airport_prealerts":
             if v not in policy_mod.AIRPORT_PREALERTS:
                 raise CadError(f"{key}: legacy or intel (or empty: the config's [atc] prealerts)")
+        elif key == "squawk_topic":
+            if v not in policy_mod.SQUAWK_TOPICS:
+                raise CadError(f"{key}: alerts or intel")
         else:
             lo, hi = policy_mod.LIMITS[key]
             v = int(_f(v, lo, hi, key))

@@ -841,6 +841,20 @@ class Alarms:
         self.on_change()
         return aid
 
+    def aircraft_push(self, aid: int, ev: dict) -> None:
+        """The alarm's own push, late (#1070 review: the intel squawk push it left the page to never reached ntfy):
+        as on_aircraft's."""
+        try:
+            a = self.get(aid)
+        except Exception as e:  # noqa: BLE001 - the alarm is gone: nothing to push
+            self.log(f"alarms: aircraft alarm {aid}: late push: {type(e).__name__}")
+            return
+        if a is None:
+            return
+        self.log(f"alarms: aircraft alarm {aid}: pushed (the intel push didn't go out)")
+        self._push(a, who={"units": [(aircraft_label(ev), ev.get("type") or "")], "channel": ADSB_CHANNEL,
+                           "incident": str(a.get("incident_number") or ""), "address": str(a.get("incident_address") or "")})
+
     def aircraft_cleared(self, ev: dict, aid: int, why: str, push: bool = True) -> dict | None:
         """The aircraft's emergency ended (its squawk changed back, or it is no longer reported, for a minute): an
         alarm nobody acknowledged is acknowledged as "ADS-B: <why>"; an "Ended" push either way."""
