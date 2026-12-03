@@ -275,8 +275,8 @@ class _Mem:
 
 # -- 4. not identified: the candidates, a pick ---------------------------------------------------------------------------
 
-PLANES = [pic(HX1, "N123SA", "arriving", -2.0), pic(HX2, "N456SA", "departing", 1.0),
-          pic(HX3, "N789SA", "low", 0.5, alt=900), pic(HX4, "N321SA", "overflight", 21.0, alt=9000)]
+PLANES = [pic(HX1, "N123SA", "arriving", -2.0), pic(HX2, "N123SB", "departing", 1.0),
+          pic(HX3, "N123SC", "low", 0.5, alt=900), pic(HX4, "N123SD", "overflight", 21.0, alt=9000)]
 
 
 def test_no_callsign_heard_is_not_identified_with_the_aircraft_near_hpn_then():
@@ -288,9 +288,9 @@ def test_no_callsign_heard_is_not_identified_with_the_aircraft_near_hpn_then():
     cands = ev.aircraft["candidates"]
     assert [c["hex"] for c in cands] == [HX2, HX1, HX3]                # arriving / departing first, then the nearest
     assert all(0 < c["match"] < 1 and c["fix"]["lat"] == c["lat"] for c in cands) and cands[0]["dist"] == 1.0
-    assert cands[0]["callsign"] == "N456SA" and cands[0]["phase"] == "departing"
+    assert cands[0]["callsign"] == "N123SB" and cands[0]["phase"] == "departing"
     # the snapshot is kept: the picture moving on changes nothing
-    e.airport.planes_now = lambda: [pic(HX3, "N789SA", "arriving", 0.2)]
+    e.airport.planes_now = lambda: [pic(HX3, "N123SC", "arriving", 0.2)]
     e.feed(arow("a2", "copy, emergency aircraft on final, trucks rolling", T0 + 20))
     assert [c["hex"] for c in e.events.get(ev.id).aircraft["candidates"]] == [HX2, HX1, HX3]
 
@@ -377,7 +377,7 @@ def test_one_aircraft_worked_either_side_is_attributed_as_probable():
 
 
 def test_two_aircraft_worked_is_never_a_guess_both_are_the_top_candidates():
-    talk = worked((HX1, "N123SA", T0 - 150, "arriving"), (HX3, "N789SA", T0 - 60, "low"))
+    talk = worked((HX1, "N123SA", T0 - 150, "arriving"), (HX3, "N123SC", T0 - 60, "low"))
     e, sink, clock = wired(PLANES, None, talk)
     clock.t = T0
     [ev] = e.feed(arow("a1", NO_CALLSIGN, T0 + 4))
@@ -387,7 +387,7 @@ def test_two_aircraft_worked_is_never_a_guess_both_are_the_top_candidates():
 
 
 def test_one_aircraft_worked_but_not_arriving_or_departing_is_the_top_candidate_only():
-    e, sink, clock = wired(PLANES, None, worked((HX3, "N789SA", T0 - 60, "low")))
+    e, sink, clock = wired(PLANES, None, worked((HX3, "N123SC", T0 - 60, "low")))
     clock.t = T0
     [ev] = e.feed(arow("a1", NO_CALLSIGN, T0 + 4))
     assert not ev.aircraft.get("hex") and ev.aircraft["candidates"][0]["hex"] == HX3
@@ -405,7 +405,7 @@ def test_a_transmission_after_it_is_read_in_the_window_and_a_second_aircraft_tak
     recs.append((HX1, "N123SA", T0 + 94, "arriving"))                 # the tower worked it 1.5 min after
     e.air_tick(T0 + 100)
     assert e.events.get(ev.id).aircraft["hex"] == HX1 and e.events.get(ev.id).aircraft["status"] == "probable"
-    recs.append((HX2, "N456SA", T0 + 120, "departing"))               # ... and then another one within the window
+    recs.append((HX2, "N123SB", T0 + 120, "departing"))               # ... and then another one within the window
     e.air_tick(T0 + 125)
     got = e.events.get(ev.id).aircraft
     assert not got.get("hex") and [c["hex"] for c in got["candidates"]][:2] == [HX2, HX1]   # (the snapshot: as raised)
@@ -414,7 +414,7 @@ def test_a_transmission_after_it_is_read_in_the_window_and_a_second_aircraft_tak
     e.air_tick(T0 + 130)
     assert e.events.get(ev.id).aircraft["hex"] == HX1
     e.air_tick(T0 + 4 + air.PROBABLE_S + 60)
-    recs.append((HX2, "N456SA", T0 + 150, "departing"))
+    recs.append((HX2, "N123SB", T0 + 150, "departing"))
     e.air_tick(T0 + 4 + air.PROBABLE_S + 90)
     assert e.events.get(ev.id).aircraft["hex"] == HX1
 
@@ -426,7 +426,7 @@ def test_the_talkers_attributed_reads_the_frequencys_records_on_adsb_only():
         recent = {"HPN Tower": [Tx("t1", "HPN Tower", T0 - 100, T0 - 97, "x", record={"aircraft": {
                      "hex": HX1, "callsign": "N123SA", "status": "confirmed", "phase": "arriving"}}),
                                 Tx("t2", "HPN Tower", T0 - 50, T0 - 47, "x", record={"aircraft": {
-                                    "callsign": "N999SA", "status": "heard"}}),
+                                    "callsign": "N123SE", "status": "heard"}}),
                                 Tx("t3", "HPN Tower", T0 - 40, T0 - 37, "x", record=None)]}
         import threading
         _lock = threading.RLock()
@@ -446,7 +446,7 @@ def test_more_info_says_not_identified_lists_the_candidates_and_picks_one():
          "place": {"point": None, "alts": []}, "site_history": {"calls": {"items": []}}, "now": {"calls": {"items": []}},
          "outcome": {"status": "open", "feedback": []},
          "aircraft": {"on": True, "unid": True, "line": "", "hex": "", "live": False, "candidates": [
-             {"hex": HX2, "callsign": "N456SA", "type": "C172", "phase": "departing", "rwy": "16", "dist": 1.0, "alt": 1400,
+             {"hex": HX2, "callsign": "N123SB", "type": "C172", "phase": "departing", "rwy": "16", "dist": 1.0, "alt": 1400,
               "match": 0.5, "fix": {"lat": 41.08, "lon": -73.7, "alt": 1400, "at": T0}},
              {"hex": HX1, "callsign": "N123SA", "phase": "arriving", "dist": 2.0, "alt": 1400, "match": 0.45, "worked": True}]}}
     script = f"""
@@ -470,6 +470,6 @@ global.api = async (m, url, body) => {{ calls.push([m, url, body || null]); retu
     out = run_node(script, d)
     assert out["shown"], out
     assert out["unid"] == "Aircraft not identified" and "ADS-B" in out["tip"]
-    assert out["rows"][0].startswith("N456SA · C172 · departing 16 · 1 NM · 1,400 ft · match 50%")
+    assert out["rows"][0].startswith("N123SB · C172 · departing 16 · 1 NM · 1,400 ft · match 50%")
     assert ["POST", "/api/cad/intel/5/aircraft", {"hex": HX1}] in out["calls"]
     assert out["after"] is False                                       # not an airport event: no section

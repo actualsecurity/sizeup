@@ -76,7 +76,7 @@ def more_info(pg, eid):
 
 def test_not_identified_lists_the_aircraft_then_and_a_pick_attaches_one(site, browser):  # noqa: F811
     now = time.time()
-    planes = [pic(HX1, "N123SA", "arriving", -2.0, pos_at=now), pic(HX2, "N456SA", "departing", 1.0, pos_at=now)]
+    planes = [pic(HX1, "N123SA", "arriving", -2.0, pos_at=now), pic(HX2, "N123SB", "departing", 1.0, pos_at=now)]
     ly = FakeLayer()
     flying(ly, HX1, now - 90, now, lat0=ARP[0] - 3 * NM_LAT)
     ly.now[HX1] = {**planes[0], "cs": "N123SA", "tracked": True, "in_radius": True}
@@ -87,7 +87,7 @@ def test_not_identified_lists_the_aircraft_then_and_a_pick_attaches_one(site, br
     sec = pg.locator("#pi-aircraft")
     assert sec.locator(".pi-unid").inner_text() == "Aircraft not identified"
     rows = sec.locator(".pi-cand")
-    assert rows.count() == 2 and rows.nth(0).inner_text().startswith("N456SA")
+    assert rows.count() == 2 and rows.nth(0).inner_text().startswith("N123SB")
     shot(pg, "airport-not-identified", ".pi-view")
     rows.nth(1).locator("button").click()                            # N123SA: picked
     pg.wait_for_function("document.querySelector('#pi-aircraft').textContent.includes('picked')")
