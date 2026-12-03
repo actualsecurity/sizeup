@@ -188,9 +188,8 @@ class Voice:
     ESCAPE_DB_S, past the drift's range, and never climbs back into the clipping. The gain moves per 20 ms block of the
     output, from what came before it, so it is the same however the stream is cut into chunks (FM; AM's carrier is
     followed per chunk). The pre-roll (`lead`, the hiss before the key-up, which the clip does not have) plays no
-    louder than PRE_MAX. Peaks over the knee are
-    soft-clipped as the clip's are (a key-up click, a too-loud tone): instant, so nothing pumps. Nothing is gated or
-    notched (South 2's weak periodic 990 Hz tone plays as it is).
+    louder than PRE_MAX. Peaks over the knee are soft-clipped as the clip's are (a key-up click, a too-loud tone):
+    instant, so nothing pumps. Nothing is gated or notched (South 2's weak periodic 990 Hz tone plays as it is).
 
     About 0.06 ms per 50 ms frame on the dev Mac (numpy's direct convolution). Not done live: the clip's
     whole-transmission tone notches (stt.notch_lines: FM's whine, 1.5-5.5 kHz; radio/amtones.py: an aircraft's
