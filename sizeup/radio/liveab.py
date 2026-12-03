@@ -1,18 +1,19 @@
 """Live vs clip, measured on the station (A/B metrics): how what a listener heard live (radio/liveaudio.py Voice, then
-mu-law) differs from the clip of the same transmission (stt.radio_voice, as App._keep_clip stores it). Numbers only.
+mu-law or 16-bit PCM) differs from the clip of the same transmission (stt.radio_voice, as App._keep_clip stores it). Numbers only.
 
 The admin (2026-12): live still does not sound as good as the recording. Before changing the live voice again, each
 difference is measured on the station, per transmission, on real audio: the level, the gain over time (pumping, the
 attack), the spectrum (tilt), steady tones the clip notched and live kept, steps at the 250 ms chunk edges, the soft
 limiter, the noise floor in the gaps.
 
-What is kept, and for how long: nothing on disk, ever. A sampled stream's live chunks (the mu-law bytes the lane sent,
-CAP_S at most) are held in memory from its first chunk to its end; at an end with clips, the comparison is queued
-(QUEUE at most) and a worker thread decodes them, reads the clip from App's in-memory clips (the same PCM its WAV got),
-measures, logs one line, and drops both. An end without a clip (dropped, lost, cut by the lane) drops the buffer at
+What is kept, and for how long: nothing on disk, ever. A sampled stream's live chunks (the bytes the lane sent, in the stream's
+codec, CAP_S of samples at most) are held in memory from its first chunk to its end; at an end with clips, the comparison is queued
+(QUEUE at most) and a worker thread decodes them, reads the part of the clip live overlaps from App's in-memory clips (the
+same PCM its WAV got), measures (a best correlation under MIN_R: not the same audio, counted "unaligned", no line), logs one line, and drops both. An end without a clip (dropped, lost, cut by the lane) drops the buffer at
 once; a buffer left over (an end never seen) is dropped STALE_S after it began.
 
-Sampled: at most one stream per channel per EVERY_S (2 min), only streams the lane admitted (someone was listening) and only
+Sampled: at most one stream per channel per EVERY_S (2 min; channels whose labels differ only in digits, FG1 and
+FG2, are one: the log's repeat limit folds digits), only streams the lane admitted (someone was listening) and only
 while their chunks went to the lane; at most HELD buffers at once. On the reader thread this is a bytes append per
 250 ms chunk; the work (about 15-60 ms of CPU for a 10-60 s transmission) runs on the worker, niced on Linux.
 
@@ -37,7 +38,7 @@ best cross-correlation within SEARCH_S of it, the live voice's own filter delay,
     gain     live over clip per 50 ms block where the clip is speech, dB: its std and its 5-95 % range (pumping), and
              attack: the median of the first 1 s of speech minus the median of all (negative: live starts too quiet)
     tilt     each octave's power live over clip, dB, less their mean (the level is above); lsd: the log-spectral
-             distance (250-3300 Hz, the level taken out)
+             distance (250-3300 Hz, the level taken out, each bin within +/-20 dB: a notch's depth is not the lsd)
     tones    steady lines (a whole-transmission spectrum, 15 dB over their +/-40 Hz neighbourhood, as stt.notch_lines
              finds them) in live that the clip has 10 dB weaker or not at all: the whine and heterodynes it notched
     edges    chunk edges where live's sample-to-sample step is over 3x the RMS step round it; the clip's at the same
@@ -60,11 +61,16 @@ from typing import Callable
 
 import numpy as np
 
+from sizeup.logscrub import shape
 from sizeup.radio.fm import RATE
-from sizeup.radio.liveaudio import ALIAS_TAPS, BAND_TAPS, OUT_RATE, mulaw_decode
+from sizeup.radio.liveaudio import ALIAS_TAPS, BAND_TAPS, CODEC, OUT_RATE, mulaw_decode
 
 EVERY_S = 120.0         # at most one stream per channel this often (the station's log ships 5 lines of one shape per
-                        # 10 min and folds the rest: sizeup/logscrub.py Repeats; one a minute would lose half)
+                        # 10 min and folds the rest: sizeup/logscrub.py Repeats; one a minute would lose half). Its
+                        # shape folds digits, so channels whose labels differ only in digits (FG1, FG2) share the slot
+MIN_R = 0.3             # under this correlation the two are not aligned: counted "unaligned", not measured
+LSD_CLAMP_DB = 20.0     # a bin's live/clip ratio counted at most this far out (a notched tone's bins: not the lsd)
+PCM16 = "pcm16_8k"      # the codecs a chunk can be in (radio/liveaudio.py): 16-bit LE PCM, else mu-law
 CAP_S = 60.0            # a stream's live audio held at most this long (its start: the clips are there)
 HELD = 6                # streams held at once, every channel
 QUEUE = 4               # comparisons waiting for the worker
@@ -87,10 +93,18 @@ class _Buf:
     kind: str
     born: float
     t0: float | None = None                         # air time of data[0]
+    codec: str = CODEC                              # the stream's (fixed at its start)
     data: bytearray = field(default_factory=bytearray)
     edges: list = field(default_factory=list)       # sample index of each chunk's start after the first
-    run_end: int | None = None                      # where the audio first jumped (a continuation): compared to here
+    run_end: int | None = None                      # sample where the audio first jumped (a continuation): compared to here
     next_t: float = 0.0
+
+
+def decode(data: bytes, codec: str = CODEC) -> np.ndarray:
+    """A stream's chunk bytes -> float samples: "pcm16_8k" (16-bit little-endian) or mu-law."""
+    if codec == PCM16:
+        return (np.frombuffer(data[:len(data) // 2 * 2], "<i2") / 32768.0).astype(np.float32)
+    return mulaw_decode(data)
 
 
 # -- the measurements (pure: tests call them directly) -------------------------------------------------------------------
@@ -216,6 +230,7 @@ def compare(live: np.ndarray, clip: np.ndarray, edges: list[int] | None = None) 
     out["tilt"] = {name: round(float(x - m), 1) for x, (_a, _b, name) in zip(d, BANDS)}
     sel = (f >= 250) & (f <= 3300)
     ld = 10 * np.log10(pl[sel] / pc[sel])
+    ld = np.clip(ld - np.median(ld), -LSD_CLAMP_DB, LSD_CLAMP_DB)
     out["lsd"] = round(float(np.sqrt(np.mean((ld - ld.mean()) ** 2))), 1)
     out["tones"] = residual_tones(live, clip)
     # the chunk edges, and the clip's steps at the same places (the chance rate)
@@ -286,7 +301,7 @@ class LiveAB:
     PCM as stored (int16 or float, 16 kHz), or None."""
 
     def __init__(self, clip: Callable[[str], np.ndarray | None], log: Callable[[str], None] | None = None,
-                 clock: Callable[[], float] = time.time, every_s: float = EVERY_S, cap_s: float = CAP_S,
+                 clock: Callable[[], float] = time.monotonic, every_s: float = EVERY_S, cap_s: float = CAP_S,
                  sync: bool = False):
         self.clip, self.log, self.clock = clip, log, clock
         self.every_s, self.cap = every_s, int(cap_s * OUT_RATE)
@@ -298,54 +313,66 @@ class LiveAB:
         self._q: queue.Queue = queue.Queue(QUEUE)
         self._thread: threading.Thread | None = None
         self._hour: dict[str, tuple[float, list[dict]]] = {}
-        self.n = {"sampled": 0, "compared": 0, "no_clip": 0, "missing": 0, "busy": 0, "errors": 0}
+        self.n = {"sampled": 0, "compared": 0, "no_clip": 0, "missing": 0, "unaligned": 0, "busy": 0, "errors": 0}
         self.cpu_s = 0.0
 
     # -- the capture's side (under the channel's lock) -----------------------------------------------------------------
 
-    def begin(self, label: str, kind: str, sid: str) -> bool:
-        """A stream the lane admitted: hold its live audio? (one per channel per every_s, HELD at once)."""
+    def begin(self, label: str, kind: str, sid: str, codec: str = CODEC) -> bool:
+        """A stream the lane admitted: hold its live audio? (one per channel per every_s, HELD at once; a channel is
+        its label's log shape: FG1 and FG2 are one)."""
         try:
             now = self.clock()
+            slot = shape(label)
             with self._lock:
-                for k in [k for k, b in self._bufs.items() if now - b.born > STALE_S]:
+                for k in [k for k, b in self._bufs.items() if abs(now - b.born) > STALE_S]:
                     del self._bufs[k]
-                last = self._last.get(label)
-                if last is not None and now - last < self.every_s:
+                last = self._last.get(slot)
+                if last is not None and 0 <= now - last < self.every_s:      # (a clock gone back: a new slot)
                     return False
                 if len(self._bufs) >= HELD:
                     self.n["busy"] += 1
                     return False
-                self._prev[label] = last if last is not None else -1e18
-                self._last[label] = now
-                self._bufs[sid] = _Buf(sid, label, kind, now)
+                self._prev[slot] = last if last is not None else -1e18
+                self._last[slot] = now
+                self._bufs[sid] = _Buf(sid, label, kind, now, codec=codec)
                 self.n["sampled"] += 1
                 return True
         except Exception:  # noqa: BLE001 - a measurement, never the live lane's problem
             return False
 
-    def add(self, sid: str, t0: float, data: bytes) -> None:
-        """A chunk the lane took (its air time, its mu-law bytes)."""
+    def add(self, sid: str, t0: float, data: bytes, codec: str | None = None) -> None:
+        """A chunk the lane took (its air time, its bytes in codec: the stream's, "mulaw8k" or "pcm16_8k")."""
         try:
-            self._add(sid, t0, data)
+            self._add(sid, t0, data, codec)
         except Exception:  # noqa: BLE001
             self.n["errors"] += 1
 
-    def _add(self, sid: str, t0: float, data: bytes) -> None:
+    def _add(self, sid: str, t0: float, data: bytes, codec: str | None) -> None:
         b = self._bufs.get(sid)
         if b is None:
             return
+        if not b.data and codec:
+            b.codec = codec                         # (the chunk's own say, from its first)
+        elif codec and codec != b.codec:
+            with self._lock:                        # (never mixed in one stream: not measured if it ever is)
+                self._bufs.pop(sid, None)
+            self.n["errors"] += 1
+            return
+        w = 2 if b.codec == PCM16 else 1           # bytes per sample
+        n = len(data) // w                          # samples
+        held = len(b.data) // w
         if b.t0 is None:
             b.t0, b.next_t = t0, t0
         elif b.run_end is None and abs(t0 - b.next_t) > 0.025:
-            b.run_end = len(b.data)                 # the audio jumped (a paging continuation): compared up to here
-        room = self.cap - len(b.data)
+            b.run_end = held                        # the audio jumped (a paging continuation): compared up to here
+        room = self.cap - held
         if room <= 0:
             return
         if b.data:
-            b.edges.append(len(b.data))
-        b.data += data[:room]
-        b.next_t = t0 + len(data) / OUT_RATE
+            b.edges.append(held)
+        b.data += data[:min(n, room) * w]
+        b.next_t = t0 + n / OUT_RATE
 
     def end(self, sid: str, outcome: str, clips: list[tuple[str, float, float]]) -> None:
         """The stream ended (clips: (id, air start, air end)). With clips: compared (queued); else dropped now."""
@@ -356,8 +383,9 @@ class LiveAB:
                     return
                 if outcome != "clip" or not clips or not b.data:
                     self.n["no_clip"] += 1
-                    if self._last.get(b.label) == b.born:          # (its slot back: the next stream may be sampled)
-                        self._last[b.label] = self._prev.get(b.label, -1e18)
+                    slot = shape(b.label)
+                    if self._last.get(slot) == b.born:             # (its slot back: the next stream may be sampled)
+                        self._last[slot] = self._prev.get(slot, -1e18)
                     return
             job = (b, [max(clips, key=lambda c: c[2] - c[1])])        # (its longest clip: one line per stream)
             if self.sync:
@@ -413,24 +441,35 @@ class LiveAB:
         b, clips = job
         try:
             a = time.thread_time()
-            live = mulaw_decode(bytes(b.data)).astype(np.float64)
+            live = decode(bytes(b.data), b.codec).astype(np.float64)
             stop = b.run_end if b.run_end is not None else len(live)
             edges = [e for e in b.edges if e < stop]
             b.data = bytearray()                    # (the bytes go now: only the decoded copy, until this returns)
+            live = live[:stop]
             for cid, start, _end in clips:
                 pcm = self.clip(cid)
                 if pcm is None or not len(pcm):
                     self.n["missing"] += 1
                     continue
-                x = np.asarray(pcm, np.float64)
+                # only the part of the clip live can overlap (8 kHz indices k0..k1, the search and the FIRs' delay
+                # either side), taken 2:1 (the clip is band-limited to 3.7 kHz) before any float copy
+                off = start - b.t0
+                pad = int((SEARCH_S + DELAY_S) * OUT_RATE) + 1
+                k0 = max(0, int(-off * OUT_RATE) - pad)
+                k1 = max(k0, int((len(live) / OUT_RATE - off) * OUT_RATE) + pad)
+                step = RATE // OUT_RATE
+                clip_s = len(pcm) / RATE
+                c = np.asarray(pcm[k0 * step:k1 * step:step], np.float64)
                 if pcm.dtype == np.int16:
-                    x = x / 32767.0
-                c = x[::RATE // OUT_RATE]           # (the clip is band-limited to 3.7 kHz: 2:1 as it is)
-                del x, pcm
+                    c /= 32767.0
+                del pcm
                 a1 = time.thread_time()
-                m = self._measure(live[:stop], edges, c, start - b.t0)
+                m = self._measure(live, edges, c, off + k0 / OUT_RATE, clip_s=clip_s)
                 if m is None:
                     self.n["missing"] += 1
+                    continue
+                if m["r"] < MIN_R:
+                    self.n["unaligned"] += 1        # (not the same audio as far as it can tell: no line, no median)
                     continue
                 m["cpu_ms"] = (time.thread_time() - a1) * 1000
                 self.n["compared"] += 1
@@ -446,7 +485,8 @@ class LiveAB:
         self._summaries()
 
     @staticmethod
-    def _measure(live: np.ndarray, edges: list[int], clip: np.ndarray, offset_s: float) -> dict | None:
+    def _measure(live: np.ndarray, edges: list[int], clip: np.ndarray, offset_s: float,
+                 clip_s: float | None = None) -> dict | None:
         """The clip (8 kHz) against live from offset_s (the clip's start after live's first sample): aligned, then
         compare() over their overlap. None: under MIN_S of overlap."""
         lag0 = int(round((offset_s + DELAY_S) * OUT_RATE))
@@ -458,7 +498,8 @@ class LiveAB:
             return None
         i = lag + j
         m = compare(live[i:i + n], clip[j:j + n], [e - i for e in edges if i < e < i + n])
-        m.update(lag_ms=round((lag / OUT_RATE - offset_s) * 1000, 1), r=round(r, 3), clip_s=len(clip) / OUT_RATE)
+        m.update(lag_ms=round((lag / OUT_RATE - offset_s) * 1000, 1), r=round(r, 3),
+                 clip_s=len(clip) / OUT_RATE if clip_s is None else clip_s)
         return m
 
     def _keep(self, label: str, m: dict) -> None:
@@ -471,7 +512,7 @@ class LiveAB:
     def _summaries(self, force: bool = False) -> None:
         now = self.clock()
         with self._lock:
-            due = [(k, ms) for k, (since, ms) in self._hour.items() if ms and (force or now - since >= SUMMARY_S)]
+            due = [(k, ms) for k, (since, ms) in self._hour.items() if ms and (force or abs(now - since) >= SUMMARY_S)]
             for k, _ms in due:
                 del self._hour[k]
         for k, ms in due:

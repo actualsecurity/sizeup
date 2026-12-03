@@ -859,10 +859,11 @@
               "additionalProperties": true,
               "properties": {
                 "on": {"type": "boolean", "description": "Measuring ([radio] live_ab). Off: no other key."},
-                "sampled": {"type": "integer", "minimum": 0, "description": "Streams whose live audio was held (at most one per channel per 2 minutes)."},
+                "sampled": {"type": "integer", "minimum": 0, "description": "Streams whose live audio was held (at most one per channel per 2 minutes; channels whose labels differ only in digits share it)."},
                 "compared": {"type": "integer", "minimum": 0, "description": "Streams compared with their longest clip (one log line each)."},
                 "no_clip": {"type": "integer", "minimum": 0, "description": "Sampled streams that ended with no clip (dropped, lost, cut): freed at once."},
                 "missing": {"type": "integer", "minimum": 0, "description": "Clips not compared: gone from memory, or under 1 s of overlap."},
+                "unaligned": {"type": "integer", "minimum": 0, "description": "Clips not compared: their best cross-correlation with live under 0.3 (not the same audio, as far as it can tell)."},
                 "busy": {"type": "integer", "minimum": 0, "description": "Streams not sampled or comparisons not made: too many held or queued."},
                 "errors": {"type": "integer", "minimum": 0, "description": "Comparisons that failed."},
                 "held": {"type": "integer", "minimum": 0, "description": "Live buffers held now (streams, and comparisons waiting)."},

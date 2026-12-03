@@ -590,7 +590,10 @@ class StationLink:
         if capture is not None:
             out["capture"] = capture.stats()
             ab = getattr(capture, "ab", None)
-            out["ab"] = ab.stats() if ab is not None else {"on": False}     # live vs clip (radio/liveab.py)
+            try:
+                out["ab"] = ab.stats() if ab is not None else {"on": False}     # live vs clip (radio/liveab.py)
+            except Exception:  # noqa: BLE001 - a measurement's counts, never the status's problem
+                out["ab"] = {"on": True}
         p25 = getattr(self.app, "live_p25", None)
         if p25 is not None:
             out["p25"] = p25.stats()

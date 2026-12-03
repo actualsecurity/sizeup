@@ -274,13 +274,13 @@ def test_sampling_is_one_per_channel_per_two_minutes_and_only_what_was_listened_
     clips = {}
     ab = LiveAB(lambda cid: clips.get(cid), log=lines.append, clock=clock, sync=True)
     a = Rig("FG1", ab=ab, clock=clock)
-    b = Rig("FG2", ab=ab, clock=clock)
+    b = Rig("Tac", ab=ab, clock=clock)
     a.clips = b.clips = clips
     a.run(tx(3.0))
-    b.run(tx(3.0, seed=2))                                          # another channel: its own minute
+    b.run(tx(3.0, seed=2))                                          # another channel: its own slot
     clock.t += 10.0
     a.run(tx(3.0, seed=3))                                          # FG1 again 10 s later: not sampled
-    assert [ln.split()[2] for ln in lines] == ["FG1", "FG2"] and ab.stats()["sampled"] == 2
+    assert [ln.split()[2] for ln in lines] == ["FG1", "Tac"] and ab.stats()["sampled"] == 2
     clock.t += 50.0
     a.run(tx(3.0, seed=6))                                          # 1 min later: still not (one per 2 min)
     assert len(lines) == 2
@@ -296,10 +296,10 @@ def test_sampling_is_one_per_channel_per_two_minutes_and_only_what_was_listened_
 def test_at_most_held_streams_at_once(monkeypatch):
     monkeypatch.setattr(liveab, "HELD", 1)
     ab = LiveAB(lambda cid: None, clock=Clock())
-    assert ab.begin("FG1", "fm", "a") and not ab.begin("FG2", "fm", "b")
+    assert ab.begin("FG1", "fm", "a") and not ab.begin("Tac", "fm", "b")
     assert ab.stats()["busy"] == 1
     ab.end("a", "lost", [])
-    assert ab.begin("FG2", "fm", "b")
+    assert ab.begin("Tac", "fm", "b")
 
 
 def test_a_buffer_whose_end_never_came_goes_stale():
@@ -455,3 +455,131 @@ def test_one_line_per_stream_for_its_longest_clip_and_within_the_logs_repeat_lim
     assert asked == ["b"] and ab.held() == (0, 0)
     rp = Repeats()
     assert liveab.EVERY_S * rp.burst >= rp.window_s                 # a channel's lines are never folded on the way out
+
+
+def test_channels_whose_labels_differ_only_in_digits_share_a_slot_and_no_line_is_folded_on_the_way_out():
+    """The log shipper (sizeup/cloud/logship.py) passes 5 lines of one shape per 10 min per unit, digits folded: FG1's
+    and FG2's lines are one shape, so they share the 2 min slot, and a busy 10 min of both never loses a line."""
+    from sizeup.logscrub import Repeats, shape
+    clock = Clock()
+    lines, clips = [], {}
+    ab = LiveAB(lambda cid: clips.get(cid), log=lines.append, clock=clock, sync=True)
+    rigs = [Rig(label, ab=ab, clock=clock) for label in ("FG1", "FG2", "HPN Tower")]
+    for r in rigs:
+        r.clips = clips
+    for k in range(10):                                             # 10 min, every channel keyed every minute
+        for i, r in enumerate(rigs):
+            r.run(tx(2.0, seed=100 + 10 * k + i))
+        clock.t += 60.0 - 3 * 6.5
+    fg = [ln for ln in lines if " FG" in ln]
+    hpn = [ln for ln in lines if "HPN Tower" in ln]
+    assert {ln.split()[2] for ln in fg} == {"FG1", "FG2"} and 3 <= len(fg) <= 5 and 3 <= len(hpn) <= 5
+    assert shape(fg[0]).split()[2] == "FG#"                         # (what the shipper sees: FG1 and FG2 alike)
+    rp, out = Repeats(), []
+    for i, ln in enumerate(lines):
+        out += rp.allow("sizeup", ln, "info", 1000.0 + i)
+    assert len(out) == len(lines)                                   # every line shipped, none folded
+
+
+def test_a_pcm16_stream_is_decoded_as_pcm16(monkeypatch):
+    if hasattr(liveaudio, "CODEC_PCM16"):                          # (#1060: the hub's live_pcm16)
+        r = Rig()
+        r.audio.codec = lambda: liveaudio.CODEC_PCM16
+    else:
+        monkeypatch.setattr(liveaudio, "CODEC", "pcm16_8k")
+        monkeypatch.setattr(liveaudio, "mulaw_encode",
+                            lambda x: (np.clip(np.round(np.asarray(x) * 32767), -32768, 32767).astype("<i2")).tobytes())
+        r = Rig()
+    peak = []
+    r.run(tx(5.0), each=lambda: peak.append(r.ab.held()[1]))
+    assert max(peak) > 2 * 4 * OUT_RATE                             # 2 bytes a sample
+    [line] = r.lines
+    m = numbers(line)
+    assert r.ab.stats()["compared"] == 1 and r.ab.stats()["missing"] == 0
+    assert m["r"] > 0.8 and 15 < m["lag"] < 30 and abs(m["level_d"]) < 3.0 and m["lsd"] < 3.0
+    assert r.ab.held() == (0, 0)
+
+
+def test_the_pcm16_buffer_is_capped_in_samples():
+    ab = LiveAB(lambda cid: None, clock=Clock(), cap_s=1.0)
+    assert ab.begin("FG1", "fm", "s", "pcm16_8k")
+    for k in range(6):
+        ab.add("s", 100.0 + 0.25 * k, b"\x00\x01" * 2000, "pcm16_8k")
+    b = ab._bufs["s"]
+    assert len(b.data) == 2 * OUT_RATE and b.edges == [2000, 4000, 6000] and b.codec == "pcm16_8k"
+    np.testing.assert_allclose(liveab.decode(b"\x00\x40\x00\xc0", "pcm16_8k"), [0.5, -0.5])
+
+
+def test_audio_that_does_not_correlate_is_counted_unaligned_and_left_out():
+    rng = np.random.default_rng(7)
+    lines = []
+    clips = {"x": (0.1 * rng.standard_normal(5 * RATE) * 32767).astype(np.int16)}   # not this transmission at all
+    ab = LiveAB(clips.get, log=lines.append, clock=Clock(), sync=True)
+    assert ab.begin("FG1", "fm", "s")
+    live = speech(5.0)[::2]
+    for k in range(0, len(live), 2000):
+        ab.add("s", 100.0 + k / OUT_RATE, mulaw_encode(live[k:k + 2000]))
+    ab.end("s", "clip", [("x", 100.0, 105.0)])
+    assert lines == [] and ab.stats()["unaligned"] == 1 and ab.stats()["compared"] == 0 and not ab._hour
+    assert ab.held() == (0, 0)
+
+
+def test_the_lsd_is_not_a_notchs_depth():
+    c = radio_voice(tx(4.0))[::2].astype(np.float64)
+    f = np.fft.rfftfreq(len(c), 1 / OUT_RATE)
+    X = np.fft.rfft(c)
+    holes = np.zeros(len(f), bool)
+    for hz in np.arange(1500.0, 3300.0, 100.0):                   # a comb of notches (the whine's), deep
+        holes |= np.abs(f - hz) <= 20.0
+    notched = np.fft.irfft(np.where(holes, 0, X), len(c))
+    m = liveab.compare(c, notched)
+    assert m["lsd"] < 2 * liveab.LSD_CLAMP_DB / 3
+
+
+def test_only_the_overlap_of_a_long_clip_is_taken():
+    """Live heard 5 s from 10 s into a 30 s clip: aligned there, and the clip copied only round that."""
+    clip = (np.clip(radio_voice(tx(26.0)), -1, 1) * 32767).astype(np.int16)
+    taken = []
+
+    class Spy(np.ndarray):
+        def __getitem__(self, k):
+            taken.append(k)
+            return np.ndarray.__getitem__(self, k)
+    lines = []
+    ab = LiveAB(lambda cid: clip.view(Spy), log=lines.append, clock=Clock(), sync=True)
+    assert ab.begin("FG1", "fm", "s")
+    live = clip[10 * RATE:15 * RATE:2] / 32767.0
+    live = np.concatenate([np.zeros(166), live])                    # (the live FIRs' delay)
+    for k in range(0, len(live), 2000):
+        ab.add("s", 110.0 + k / OUT_RATE, mulaw_encode(live[k:k + 2000]))
+    ab.end("s", "clip", [("x", 100.0, 130.0)])
+    [line] = lines
+    m = numbers(line)
+    assert m["r"] > 0.95 and abs(m["lag"] - 166 / 8) < 0.2 and abs(m["level_d"]) < 0.5
+    assert " 30.5 s " in line                                       # (the clip's own length, as before)
+    [k] = [k for k in taken if isinstance(k, slice)]
+    assert (k.stop - k.start) / RATE < 5.5                          # 5 s of 30, and a little either side
+
+
+def test_a_clock_that_went_back_starts_a_new_slot():
+    clock = Clock(5000.0)
+    ab = LiveAB(lambda cid: None, clock=clock)
+    assert ab.begin("FG1", "fm", "a")
+    ab.end("a", "clip", [])                                         # (no data: freed, its slot back)
+    assert ab.begin("FG1", "fm", "b")
+    clock.t -= 3600.0                                               # the wall clock stepped back an hour
+    assert ab.begin("FG1", "fm", "c")
+
+
+def test_the_station_status_survives_a_failing_stats():
+    from sizeup.cloud.station import StationLink
+    class Cap:
+        def stats(self):
+            return {}
+        class ab:                                                    # noqa: N801
+            @staticmethod
+            def stats():
+                raise RuntimeError("boom")
+    link = StationLink.__new__(StationLink)
+    link.app = type("A", (), {"live_audio": Cap()})()
+    assert link.live_stats()["ab"] == {"on": True}

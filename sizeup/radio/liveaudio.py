@@ -418,7 +418,7 @@ class LiveAudio:
             st.started = True
             self._by_sid[st.sid] = st
             if self.ab is not None:
-                st.ab = self.ab.begin(st.label, st.kind, st.sid)
+                st.ab = self.ab.begin(st.label, st.kind, st.sid, getattr(st, "codec", CODEC))
         else:
             st.refused, st.frames = True, []
 
@@ -439,7 +439,7 @@ class LiveAudio:
         if self.sink is None or not self.sink.chunk(st.sid, doc):
             st.refused, st.frames = True, []            # (the lane cut it: its end is the lane's "lost")
         elif st.ab and self.ab is not None:
-            self.ab.add(st.sid, t0, data)               # (what the listener got, held for the A/B: a bytes append)
+            self.ab.add(st.sid, t0, data, doc["codec"])  # (what the listener got, held for the A/B: a bytes append)
 
     # -- the worker's side ---------------------------------------------------------------------------------------------
 
