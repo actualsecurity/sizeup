@@ -326,6 +326,78 @@ def byte_range(header: str, size: int):
     return (lo, hi) if lo < size else ()
 
 
+class PushStats:
+    """What the state push did, for the perf lines (#1100): per-minute buckets (the last 70 kept) of publishes by trigger,
+    events sent (count, bytes, full vs delta), slow builds; the open streams now and the most in a bucket. Integers under
+    one small lock; no state and no user data."""
+    SLOW_S = 0.5
+    KEEP = 70
+    KEYS = ("loop", "get", "other", "ev", "bytes", "full", "delta", "slow")
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self.clock, self.t0 = clock, clock()
+        self._mu = threading.Lock()
+        self.streams = 0
+        self._b: dict[int, dict] = {}        # minute -> counters
+
+    def _bucket(self) -> dict:
+        m = int((self.clock() - self.t0) // 60)
+        b = self._b.get(m)
+        if b is None:
+            b = self._b[m] = dict.fromkeys(self.KEYS, 0)
+            b["slow_ms"], b["streams_max"] = 0.0, self.streams
+            for k in [k for k in self._b if k <= m - self.KEEP]:
+                del self._b[k]
+        return b
+
+    def publish(self, trigger: str, seconds: float) -> None:
+        with self._mu:
+            b = self._bucket()
+            b[trigger if trigger in ("loop", "get") else "other"] += 1
+            if seconds >= self.SLOW_S:
+                b["slow"] += 1
+                b["slow_ms"] = max(b["slow_ms"], seconds * 1000)
+
+    def event(self, nbytes: int, full: bool) -> None:
+        with self._mu:
+            b = self._bucket()
+            b["ev"] += 1
+            b["bytes"] += nbytes
+            b["full" if full else "delta"] += 1
+
+    def stream(self, delta: int) -> None:
+        with self._mu:
+            b = self._bucket()
+            self.streams = max(0, self.streams + delta)
+            b["streams_max"] = max(b["streams_max"], self.streams)
+
+    def stats(self, window_s: float) -> dict:
+        """The window's totals (the last window_s, whole minutes, the open one included) and per-minute rates."""
+        with self._mu:
+            self._bucket()
+            now_m = int((self.clock() - self.t0) // 60)
+            n = max(1, min(int(window_s // 60), self.KEEP - 1))
+            bs = [b for m, b in self._b.items() if m > now_m - n]
+            t = {k: sum(b[k] for b in bs) for k in self.KEYS}
+            t["slow_ms"] = max((b["slow_ms"] for b in bs), default=0.0)
+            t["streams_max"] = max([b["streams_max"] for b in bs] + [self.streams])
+            streams = self.streams
+        mins = max(1 / 6, min(n * 60.0, self.clock() - self.t0) / 60)
+        r = {k: round(t[k] / mins, 1) for k in ("loop", "get", "other", "ev", "bytes")}
+        return {"window_s": n * 60, "pub_per_min": round((t["loop"] + t["get"] + t["other"]) / mins, 1),
+                "loop_per_min": r["loop"], "get_per_min": r["get"], "other_per_min": r["other"],
+                "ev_per_min": r["ev"], "kb_per_min": round(r["bytes"] / 1024, 1), "streams": streams,
+                "streams_max": t["streams_max"], "full": t["full"], "delta": t["delta"], "slow": t["slow"],
+                "slow_max_ms": round(t["slow_ms"])}
+
+    def line(self, window_s: float) -> str:
+        """" push[pub=12/m(get=0.1 other=0) ev=30/m kb=48/m streams=3/5 full=1 slow=0/320ms]" (for the perf line)."""
+        s = self.stats(window_s)
+        return (f" push[pub={s['pub_per_min']:g}/m(get={s['get_per_min']:g} other={s['other_per_min']:g}) "
+                f"ev={s['ev_per_min']:g}/m kb={s['kb_per_min']:g}/m streams={s['streams']}/{s['streams_max']} "
+                f"full={s['full']} slow={s['slow']}/{s['slow_max_ms']}ms]")
+
+
 class Broadcaster:
     """The state, rebuilt every period_s (or at once on poke()), kept as sections: each top-level key
     serialized on its own, with the push (seq) it last changed at. A page is sent the whole state once
@@ -357,6 +429,7 @@ class Broadcaster:
         self._events: dict[tuple[int, int | None], _Event] = {}   # (seq, since) -> the event, made once (event())
         self._ev_top = 0
         self.stopped = False
+        self.stats = PushStats()
 
     def start(self) -> None:
         threading.Thread(target=self._run, name="broadcast", daemon=True).start()
@@ -373,14 +446,21 @@ class Broadcaster:
 
     def _run(self) -> None:
         while not self.stopped:
-            self.publish()
+            self.publish(trigger="loop")
             time.sleep(self.MIN_GAP_S)
             self._wake.wait(max(0.0, self.period_s - self.MIN_GAP_S))
             self._wake.clear()
 
-    def publish(self, st: dict | None = None) -> int:
+    def publish(self, st: dict | None = None, trigger: str = "other") -> int:
         """Build the state now (or take st) and push it; returns its seq. One at a time (the broadcast thread's and a
         GET's, _state): a state built before something changed never lands after one built since."""
+        t0 = time.monotonic()
+        try:
+            return self._publish(st)
+        finally:
+            self.stats.publish(trigger, time.monotonic() - t0)
+
+    def _publish(self, st: dict | None) -> int:
         with self._building:
             try:
                 st = self.state_fn() if st is None else st
@@ -956,7 +1036,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             and changed back between two pushes: the stream's next delta, since that id, never carried it again)."""
             since = bc.since(next((v for k, v in parse_qsl(query) if k == "since"), None))
             if since is None and fresh:
-                bc.publish()          # outside any request_context: the state every stream shares (#419)
+                bc.publish(trigger="get")          # outside any request_context: the state every stream shares (#419)
             snap = bc.snapshot()
             return self._send(200, bc.body(snap, since), "application/json", {"X-State-Id": bc.ident(snap[0])})
 
@@ -1693,6 +1773,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 return
             if perf is not None:              # #425: a stream lives for hours; its CPU is counted apart from the requests'
                 threading.current_thread().name = "http-stream"
+            b.stats.stream(1)
             since = b.since(self.headers.get("Last-Event-ID")
                             or next((v for k, v in parse_qsl(urlsplit(self.path).query) if k == "since"), None))
             try:
@@ -1704,12 +1785,16 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 last = None                       # the event this page got last: the next one compressed against it
                 while not b.stopped:
                     snap = b.snapshot()
-                    self.wfile.write(b.event(snap, since, z, last))
+                    data = b.event(snap, since, z, last)
+                    self.wfile.write(data)
                     self.wfile.flush()
+                    b.stats.event(len(data), since is None)
                     last, since = (snap[0], since), snap[0]
                     b.wait(since)
             except (BrokenPipeError, ConnectionResetError, TimeoutError):
                 pass
+            finally:
+                b.stats.stream(-1)
 
         def _static(self, rel: str, query: str = "", bundled: bool = True) -> None:
             a = assets.get(rel, bundled)
@@ -1758,6 +1843,8 @@ class WebServer:
         # whose page has no CAD (role = "station": its /api/cad/stream is refused).
         self.cad_broadcaster = Broadcaster(cad.cad.state, reuse=True) if cad is not None and role != "station" else None
         self.perf = perf                # sizeup/perf.py Perf (the hub, #425): each request thread's CPU as it ends
+        if perf is not None and self.cad_broadcaster is not None:
+            perf.push_src = self.cad_broadcaster.stats       # (#1100) the push counters on the perf lines
 
         class Httpd(ThreadingHTTPServer):
             def process_request_thread(self, request, client_address) -> None:
