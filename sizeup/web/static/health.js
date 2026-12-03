@@ -213,7 +213,9 @@ const StationHealth = (() => {
     if (so && so.tiers) {   // incident sources (#297, sizeup/cad/sources.py): tiers, the acting primary, the lead over paging
       const lead = (v) => (v === null || v === undefined ? "—" : `${v >= 0 ? "+" : "−"}${longDur(Math.abs(v))}`);
       kids.push(el("h3", "hl-sub", "Incident sources"), table(["Tier", "Source", "State", "Reason", "Last report", "Primary"],
-        so.tiers.map((t) => [t.rank >= 1000 ? "backup" : t.rank, t.label, [t.state.replace(/_/g, " "), stateCls(t.state)], t.reason,
+        so.tiers.map((t) => [t.rank >= 1000 ? "backup" : t.rank, t.label, [t.state.replace(/_/g, " "), stateCls(t.state)],
+          // (#1112) a stop with an end the adapter knows: "log-on limit: back about 14:05"
+          t.until ? `${t.reason || "stopped"}: back about ${fmtTime(t.until)}` : t.reason,
           t.source === "paging" ? "" : `${when(t.at)} (${longDur(serverNow() - t.at)} ago)`, [t.acting ? "acting" : "", t.acting ? "hl-ok" : ""]]),
         "None"));
       if ((so.lead || []).length) kids.push(table(["Source", "Lead over paging (median)", "Range", "Incidents"],
@@ -279,7 +281,9 @@ const StationHealth = (() => {
       ["Update log", last && last.line ? last.line : ""],
       ["Failed builds", Object.entries(b.failed || {}).map(([k, v]) => `${short(k)}: ${(v && v.why) || "?"}`).join("; ")],
       // the station's incident-source adapter (#301): what runs, and each source's own health
-      ...(b.adapter ? [["Adapter", b.adapter.text, stateCls(["running", "installed"].includes(b.adapter.state) ? "ok" : "bad")]] : []),
+      // (#1112) a start held after restarts, or few log-ons left: a warning, not a failure
+      ...(b.adapter ? [["Adapter", b.adapter.text, !["running", "installed"].includes(b.adapter.state) ? stateCls("bad")
+        : b.adapter.start_hold || (b.adapter.logons && b.adapter.logons.low) ? "hl-warn" : stateCls("ok")]] : []),
     ]));
     const failing = ((b.adapter && b.adapter.health) || []).filter((x) => x.state === "failing");
     if (failing.length) kids.push(resetRow(failing));

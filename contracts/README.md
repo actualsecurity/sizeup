@@ -32,7 +32,7 @@ new key, or a new schema, behind a capability string.
 
 | schema | status | version | what |
 |---|---|---|---|
-| `station-state` | as built | 2 | the body of `POST /api/station/state`: who is talking, the page going out, and about every 5 s the station's status |
+| `station-state` | as built | 3 | the body of `POST /api/station/state`: who is talking, the page going out, and about every 5 s the station's status |
 | `station-state-answer` | as built | 1 | the hub's 200 answer: `ok`, `build`, `caps`, `pool`, `services`, `station` |
 | `station-hello-answer` | as built | 1 | the hub's 200 answer to `GET /api/station/hello` |
 | `station-error` | as built | 2 | the body of a 4xx / 5xx for a station's token: `error`, `reason` (and the events post's `max_bytes`) |
@@ -47,7 +47,7 @@ new key, or a new schema, behind a capability string.
 | `node-state` | designed | 1 | `station-state` plus `capabilities`, `capabilities_rev`, `roles_applied` |
 | `node-state-answer` | designed | 1 | `station-state-answer` plus `capabilities_wanted`, `roles_rev`, `roles`, `leases` |
 | `node-worker-hello` | designed | 1 | `stt-worker-hello` plus `capabilities`, `capabilities_rev` |
-| `station-events` | as built | 1 | the body of `POST /api/station/events`: `{epoch, station, events: [{seq, at, type, data, audio, audio_dropped}]}`, with one sub-schema per event `type` (12) |
+| `station-events` | as built | 2 | the body of `POST /api/station/events`: `{epoch, station, events: [{seq, at, type, data, audio, audio_dropped}]}`, with one sub-schema per event `type` (12) |
 | `station-events-answer` | as built | 1 | the hub's 200 answer: `ok`, `acked` (its cursor), `applied`, and `rejected` (the events it did not take: `{i, seq, type, reason, error}`) when there is one |
 | `station-jobs` | as built | 1 | the hub's 200 answer to `GET /api/station/jobs?wait=`: `jobs`, each `{id, type, args}`; the arguments of `tts`, `sources_reset` and of each of the 19 functions of `call` |
 | `station-job-result` | as built | 1 | the body of `POST /api/station/jobs/<id>`: `ok`, `error`, `result`, `label`, `audio`; what `result` is per function |
@@ -306,7 +306,7 @@ in `sizeup/` queues (`App._emit`, the incident sources' runner) and every type `
 | `heard` | 5 / 5 | a radio id heard on the air | no |
 | `activity` | 4 / 4 | a minute of key-ups on an encrypted talkgroup of another P25 system | no |
 | `source_event` | 6 / 6 (its `event`: 11) | an incident source's new or changed event | no |
-| `source_health` | 8 / 8 | an incident source's health | no |
+| `source_health` | 8 / 9 | an incident source's health | no |
 | `source_seen` | 6 / 6 | the event ids an incident source still lists | no |
 
 **As built** here is one run (`tests/contracts_lane.py` `everything`): the station with everything the fakes can give

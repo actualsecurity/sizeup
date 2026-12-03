@@ -479,6 +479,17 @@ echo 'SIZEUP_INCIDENT_SOURCES_SNAPSHOT=SOURCE' | sudo tee -a /etc/sizeup/station
 sudo sizeup-station restart
 ```
 
+**Restarts spend log-ons (#1112).** Each sizeup start makes the adapter start again, and it may log on to its source,
+which allows only so many log-ons an hour. The station keeps its adapters' start times in
+`/var/lib/sizeup/state/source_starts.json` across restarts. A boot and one restart start at once. After that, the next
+start is held: spaced by window / budget, and one log-on of a budget of 3 or more is left to the adapter. The budget
+is the adapter's own `logon_budget = (count, window_s)` when it has one, else 4 an hour. The log says `incident sources: start held
+until about HH:MM`, and Health and this page say `start held (restarts): back about HH:MM`. They also show the
+log-ons left once few are, and an adapter's own stop with its end (`log-on limit: back about HH:MM`). The commands
+that restart sizeup (restart, start, update, rollback, secrets, adapter setup|remove, autoupdate now) say first how
+many are left. A file that can't be read is ignored (nothing held). Turning forwarding off and on doesn't restart
+anything.
+
 **What setup asks**, in this order (Enter keeps what is already set):
 
 1. The adapter's repo (`git@github.com:OWNER/REPO.git`).
