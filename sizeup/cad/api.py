@@ -1560,11 +1560,11 @@ class CadApi:
                     return _json(200, ia.search(parse_qs(query)))
                 if path == "/api/cad/intel/aircraft-trail":     # an airport event's aircraft: trail, live (airtrail.py)
                     eid = (parse_qs(query).get("id") or [""])[0][:9]
-                    return _json(200, self.cad.intel.air_trail(int(eid)) if eid.isdigit() else {"trails": []})
+                    return _json(200, self.cad.intel.air_trail(int(eid)) if eid.isascii() and eid.isdigit() else {"trails": []})
                 if path == "/api/cad/intel/squawk-trail":   # a squawk event's aircraft trail, by its hex (aircraft.py)
                     ly = getattr(self.cad, "aircraft_layer", None)
                     eid = (parse_qs(query).get("id") or [""])[0][:9]
-                    ev = self.cad.intel.events.get(int(eid)) if eid.isdigit() else None
+                    ev = self.cad.intel.events.get(int(eid)) if eid.isascii() and eid.isdigit() else None
                     hx = str((ev.aircraft or {}).get("hex") or "") if ev is not None and ev.category == "squawk" else ""
                     return _json(200, {"trails": ly.sos_trail(hx) if ly is not None and hx else []})
                 return _json(200, ia.page() if path == "/api/cad/intel" else ia.events(parse_qs(query), self._admin(who)))

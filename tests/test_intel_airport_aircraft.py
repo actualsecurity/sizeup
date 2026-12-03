@@ -512,3 +512,147 @@ def test_a_confirmed_squawks_trail_is_red_on_the_events_maps(tmp_path):
     [e] = r.events()
     code, d = get(CadApi(r.cad), "/api/cad/intel/aircraft-trail", VAL, f"id={e['id']}")
     assert code == 200 and d["sos"] is True and d["trails"][0]["sos"] is True and len(d["trails"][0]["pts"]) == 4
+
+
+# -- review fixes: a pushed probable aircraft taken back or changed is corrected once ---------------------------------------
+
+def _probable_pushed():
+    recs = [(HX1, "N123SA", T0 - 150, "arriving")]
+
+    def talk(channel, t0, t1):
+        return worked(*recs)(channel, t0, t1)
+    e, sink, clock = wired(PLANES, None, talk)
+    clock.t = T0
+    [ev] = e.feed(arow("a1", NO_CALLSIGN, T0 + 4))
+    return e, sink, clock, ev, recs
+
+
+def test_a_pushed_probable_aircraft_taken_back_is_corrected_once_and_recorded():
+    e, sink, clock, ev, recs = _probable_pushed()
+    [(_c, first)] = pushed(sink)
+    assert "probable: no callsign" in first["body"] and "N123SA" in first["body"]
+    recs.append((HX2, "N123SB", T0 + 120, "departing"))               # a second aircraft worked inside the window
+    clock.t = T0 + 125
+    e.air_tick(T0 + 125)
+    got = e.events.get(ev.id).aircraft
+    assert not got.get("hex") and got["changed"] == {"at": T0 + 125, "from": HX1, "to": ""} and "told" not in got
+    msgs = [m for _c, m in pushed(sink)]
+    assert len(msgs) == 2 and msgs[1]["body"] == "Aircraft: not identified" and msgs[1]["title"] == first["title"]
+    for t in (T0 + 130, T0 + 140):                                   # (looked at again: said once)
+        clock.t = t
+        e.air_tick(t)
+    assert len(pushed(sink)) == 2
+    # the first aircraft comes back (the second's record leaves): one more, for that change
+    recs.pop()
+    clock.t = T0 + 150
+    e.air_tick(T0 + 150)
+    assert e.events.get(ev.id).aircraft["hex"] == HX1
+    msgs = [m for _c, m in pushed(sink)]
+    assert len(msgs) == 2                                            # (it was never told: not identified -> probable is no wrong claim)
+
+
+def test_a_probable_aircraft_changed_to_another_is_corrected_with_its_line():
+    recs = [(HX1, "N123SA", T0 - 150, "arriving")]
+    e, sink, clock = wired(PLANES, None, lambda ch, a, b: worked(*recs)(ch, a, b))
+    clock.t = T0
+    [ev] = e.feed(arow("a1", NO_CALLSIGN, T0 + 4))
+    recs[:] = [(HX2, "N123SB", T0 + 60, "departing")]                # (the record that made it probable is gone)
+    clock.t = T0 + 70
+    e.air_tick(T0 + 70)
+    got = e.events.get(ev.id).aircraft
+    assert got["hex"] == HX2 and got["told"] == HX2 and got["changed"]["from"] == HX1
+    msgs = [m for _c, m in pushed(sink)]
+    assert len(msgs) == 2 and msgs[1]["body"].startswith("Aircraft: ") and "N123SB" in msgs[1]["body"]
+    assert "probable: no callsign" in msgs[1]["body"]
+
+
+def test_an_unpushed_or_unchanged_probable_aircraft_sends_no_correction():
+    e, sink, clock, ev, recs = _probable_pushed()
+    clock.t = T0 + 30
+    e.air_tick(T0 + 30)
+    assert len(pushed(sink)) == 1 and "changed" not in e.events.get(ev.id).aircraft
+
+
+def test_a_late_take_back_adds_the_newly_attributed_aircraft_to_the_candidates():
+    recs = []
+    planes = [PLANES[0], PLANES[2]]                                  # (HX2 is not near HPN at the raise)
+    e, sink, clock = wired(planes, None, lambda ch, a, b: worked(*recs)(ch, a, b))
+    clock.t = T0
+    [ev] = e.feed(arow("a1", NO_CALLSIGN, T0 + 4))
+    assert HX2 not in [c["hex"] for c in ev.aircraft["candidates"]]
+    planes.append(PLANES[1])
+    recs.extend([(HX1, "N123SA", T0 + 94, "arriving"), (HX2, "N123SB", T0 + 120, "departing")])
+    clock.t = T0 + 125
+    e.air_tick(T0 + 125)
+    got = e.events.get(ev.id).aircraft
+    assert not got.get("hex") and len(got["candidates"]) <= air.CANDIDATES
+    assert [c["hex"] for c in got["candidates"]][:2] == [HX2, HX1]    # (ranked as at raise: worked first, then nearest)
+
+
+def test_the_trail_resumes_when_a_taken_back_aircraft_is_attributed_again(site):  # noqa: F811
+    cad, clock = site
+    ly = FakeLayer()
+    flying(ly, HX1, T0 - 30, T0)
+    ly.now[HX1] = {"hex": HX1, "tracked": True, "in_radius": True, "alt": 1400, "gs": 90}
+    recs = [(HX1, "N123SA", T0 - 60, "arriving")]
+    airport_site(cad, clock, [pic(HX1, "N123SA", "arriving", 1.0)], ly, lambda ch, a, b: worked(*recs)(ch, a, b))
+    airband(cad, "h1-t0", NO_CALLSIGN, T0)
+    [ev] = [x for x in cad.intel.events.open_events() if x.pack == "airport"]
+    assert ev.aircraft["hex"] == HX1 and ev.aircraft["status"] == "probable"
+    cad.intel.air_tick(T0 + 1)
+    n = len(json.loads(cad.store.one("SELECT pts FROM intel_air_trails WHERE event_id = ?", (ev.id,))["pts"]))
+    recs.append((HX2, "N123SB", T0 + 100, "departing"))
+    cad.intel.air_tick(T0 + 105)
+    assert not cad.intel.events.get(ev.id).aircraft.get("hex")
+    assert cad.store.one("SELECT state FROM intel_air_trails WHERE event_id = ?", (ev.id,))["state"] == "ended"
+    recs.pop()
+    flying(ly, HX1, T0 + 5, T0 + 110, lat0=ARP[0] - 2 * NM_LAT)
+    cad.intel.air_tick(T0 + 115)
+    row = cad.store.one("SELECT state, pts FROM intel_air_trails WHERE event_id = ?", (ev.id,))
+    assert row["state"] == "live" and len(json.loads(row["pts"])) > n
+    assert cad.intel.air_trail(ev.id)["state"] == "live"
+
+
+def test_a_frozen_trail_is_not_read_again_and_an_idle_picture_does_no_work(site):  # noqa: F811
+    cad, clock = site
+    ev, ly = _one_flying(cad, clock)
+    ly.now[HX1] = {**ly.now[HX1], "in_radius": False}
+    assert cad.intel.air_tick(T0 + 20) == [ev.id]
+    reads = []
+    real = cad.intel.events.trail
+    cad.intel.events.trail = lambda eid: reads.append(eid) or real(eid)
+    cad.intel.air_tick(T0 + 25)
+    cad.intel.air_tick(T0 + 30)
+    assert reads == []
+    cad.intel.events.dismiss(ev.id, "Val", T0 + 40)
+    cad.intel.air_tick(T0 + 41)
+    calls = []
+    real_open = cad.intel.events.open_events
+    cad.intel.events.open_events = lambda *a, **k: calls.append(a) or real_open(*a, **k)
+    assert cad.intel.air_tick(T0 + 50) == [] and calls and calls[0] and "airport" in calls[0][0]
+
+
+def test_a_tick_never_saves_a_dismissed_event_back_open(site):  # noqa: F811
+    cad, clock = site
+    recs = []
+    airport_site(cad, clock, PLANES, FakeLayer(), lambda ch, a, b: worked(*recs)(ch, a, b))
+    airband(cad, "h1-t0", NO_CALLSIGN, T0)
+    [stale] = [x for x in cad.intel.events.open_events() if x.pack == "airport"]
+    cad.intel.events.dismiss(stale.id, "Val", T0 + 50)               # (a person dismissed it as the picture came in)
+    cad.intel.events.open_events = lambda *a, **k: [stale]           # (the tick had read it open, before)
+    recs.append((HX1, "N123SA", T0 + 94, "arriving"))
+    cad.intel.air_tick(T0 + 100)
+    ev = cad.intel.events.get(stale.id)
+    assert ev.status == "dismissed" and not ev.aircraft.get("hex")
+
+
+def test_a_closed_events_trail_says_ended_and_the_id_must_be_ascii_digits(site):  # noqa: F811
+    cad, clock = site
+    ev, ly = _one_flying(cad, clock)
+    cad.intel.events.dismiss(ev.id, "Val", T0 + 10)                  # (closed before the next picture froze it)
+    d = cad.intel.air_trail(ev.id)
+    assert d["state"] == "ended" and d["trails"][0]["on"] is False and d["live"] is None
+    api = CadApi(cad)
+    assert get(api, "/api/cad/intel/aircraft-trail", VAL, "id=٣")[1] == {"trails": []}     # (an Arabic-Indic digit)
+    assert get(api, "/api/cad/intel/squawk-trail", VAL, "id=٣")[1] == {"trails": []}
+    assert get(api, "/api/cad/intel/aircraft-trail", VAL, f"id={ev.id}")[1]["hex"] == HX1

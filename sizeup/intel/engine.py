@@ -2557,6 +2557,11 @@ class IntelEngine:
         sent = self.sink.push(ev, d)
         if d.would_push and sent is not False:    # counted only once the sink took it (#492 review, L1)
             ev.pushed_at, ev.push_count, ev.suppressed = now, ev.push_count + 1, ""
+            if pack.src.get("airport") and ev.aircraft:       # (a probable aircraft the push named: told, to correct it)
+                told = {k: v for k, v in ev.aircraft.items() if k != "told"}
+                if told.get("status") == "probable" and told.get("hex") and not told.get("picked"):
+                    told["told"] = told["hex"]
+                ev.aircraft = told
             self.policy.sent_now(ev, now)
             if ev.id in self.policy.held:
                 self.policy.held.remove(ev.id)
@@ -2857,16 +2862,50 @@ class IntelEngine:
                 channel = air.channel_of({"source": ev.source_key})
                 if not ac:                    # no callsign heard at all: the only aircraft the frequency worked then
                     ac = self.airport.probable(channel, ev.first_at)
-                cands = cur["candidates"] if "candidates" in cur else self.airport.candidates(channel, ev.first_at)
+                if "candidates" in cur:       # (the snapshot as raised, with an aircraft worked since added: a late take-back)
+                    cands = air.merge_candidates(cur["candidates"], self.airport.candidates(channel, ev.first_at))
+                else:
+                    cands = self.airport.candidates(channel, ev.first_at)
                 ac = {**ac, "candidates": cands}
             elif "candidates" in cur:
                 ac = {**ac, "candidates": cur["candidates"]}
+            for k in ("told", "changed"):     # (what a push said of a probable aircraft, and its change: the event's own)
+                if k in cur and k not in ac:
+                    ac = {**ac, k: cur[k]}
         if ac != cur and (ac or cur.get("status") == "probable"):
             ev.aircraft = ac
+        told = str(cur.get("told") or "")
+        if told and ev.pushed_at is not None and ev.status == "open" and str((ev.aircraft or {}).get("hex") or "") != told:
+            self._air_correct(pack, ev, told, self.clock())
         if ev.precision == "none" or ev.basis in AIR_FALLBACK:
             fb = air.AirportContext.fallback(ev.aircraft)
             if (fb.label, fb.lat, fb.lon) != (ev.label_full, ev.lat, ev.lon):
                 ev.set_place(fb)
+
+    def _air_correct(self, pack, ev: Event, told: str, now: float) -> None:
+        """A pushed event's probable aircraft (told: its hex, what the phones were told) is withdrawn or changed: one
+        short update push, "Aircraft: not identified" / "Aircraft: <new>" (the event's title and click as its push), once
+        per change, recorded on the event (aircraft "changed": when, from, to; hexes only). The push does not count as
+        a re-push (max_repush); it is never sent when push is off or the event is not at "push" (nothing was told then)."""
+        from sizeup.intel import airport as air
+        new = ev.aircraft or {}
+        hx = str(new.get("hex") or "")
+        allowed = bool(self.policy.cfg.get("push", True)) and mode_rank(ev.mode) >= mode_rank("push")
+        sent = True
+        if allowed:
+            msg = push_mod.compose(ev, pack.label, pack.category(ev.category), self.public_url, self.tz)
+            msg["body"] = "Aircraft: " + (air.line(new) or "not identified")
+            sent = self.sink.push(ev, Decision(ev.mode, True, "", int(ev.priority), True, msg))
+            if sent is not False:
+                self._count(now, "pushed", [pack.name])
+        if sent is False:
+            return                            # (not taken: told stays, so the next look says it again)
+        keep = {k: v for k, v in new.items() if k not in ("told", "changed")}
+        keep["changed"] = {"at": round(now, 1), "from": told, "to": hx}
+        if hx and new.get("status") == "probable":
+            keep["told"] = hx
+        ev.aircraft = keep
+        self.log(f"intel: event {ev.id}: probable aircraft {'changed' if hx else 'withdrawn'}, correction {'sent' if allowed else 'not sent'}")
 
     # -- an airport event's aircraft: live, its trail, a person's pick (sizeup/intel/airtrail.py) --------------------
 
@@ -2882,9 +2921,13 @@ class IntelEngine:
             return []
         from sizeup.intel import airport as air
         now = self.clock() if now is None else now
+        names = [p.name for p in self.packs if p.src.get("airport")]
         with self._lock:
             evs = []
-            for ev in self.events.open_events():
+            opened = self.events.open_events(names) if names else []     # (the airport packs' only)
+            if not opened and self.air_trails.idle():
+                return []                     # nothing open and no live trail: a picture costs nothing here
+            for ev in opened:
                 pack = self.pack(ev.pack)
                 if pack is None or not pack.src.get("airport"):
                     continue
@@ -2895,9 +2938,11 @@ class IntelEngine:
                     before = copy.deepcopy(ev.aircraft)
                     self._air_event(pack, ev)
                     if ev.aircraft != before:
-                        ev.updated_at = now
-                        self.events.save(ev)
-                        self.sink.event(ev, "updated")
+                        now_ev = self.events.get(ev.id)   # (dismissed since it was read: never saved back open)
+                        if now_ev is not None and now_ev.status == "open":
+                            ev.updated_at = now
+                            self.events.save(ev)
+                            self.sink.event(ev, "updated")
             return self.air_trails.tick(evs, self._layer(), now)
 
     def air_trail(self, eid: int) -> dict:
@@ -2923,6 +2968,8 @@ class IntelEngine:
             t = {"hex": hx, "pts": airtrail.seed(ac.get("fix"), airtrail._history(layer, hx)), "state": "live"}
         if t is None:
             return {**out, "hex": hx}
+        if ev.status != "open" and t["state"] == "live":
+            t = {**t, "state": "ended"}                 # (the event is closed: clients stop polling)
         live = t["state"] == "live" and ev.status == "open"
         if live:
             airtrail.grow(t["pts"], airtrail._history(layer, hx))
@@ -2959,6 +3006,9 @@ class IntelEngine:
             ac.update({"candidates": cands, "picked": {"by": operator[:120], "at": round(now, 1), "rank": rank + 1,
                                                        "was": str(cur.get("hex") or "")}})
             ev.aircraft = ac
+            told = str(cur.get("told") or "")
+            if told and told != hx and ev.pushed_at is not None and ev.status == "open":
+                self._air_correct(pack, ev, told, now)       # (the phones were told another probable aircraft)
             if ev.precision == "none" or ev.basis in AIR_FALLBACK:
                 ev.set_place(air.AirportContext.fallback(ac))
             ev.updated_at = now

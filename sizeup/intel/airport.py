@@ -74,7 +74,9 @@ FALLBACK_SCORE = 0.1         # ... the aircraft's or the airport's point (engine
 KEYS = ("type", "model", "reg", "lat", "lon", "alt", "gs", "trk", "phase", "rwy", "dist", "airline", "pos_at", "sq")
 SHOWN = ("callsign", "spoken", "hex", "type", "model", "reg", "alt", "gs", "dist", "phase", "rwy", "match", "adsb", "lat",
          "lon", "pos_at", "fix", "status", "why")
-KEPT = ("candidates", "picked")    # an event's own (never a row's): the candidates snapshot, a person's pick
+KEPT = ("candidates", "picked", "told", "changed")    # an event's own (never a row's): the candidates snapshot, a
+                                                       # person's pick, the probable aircraft a push named (told: its
+                                                       # hex), the last change of it after that push (changed)
 
 
 def mode_of(v, default: str = "legacy") -> str:
@@ -242,8 +244,7 @@ class AirportContext:
             if hx in worked:
                 c["worked"] = True
             out.append(c)
-        out.sort(key=lambda c: (not c.get("worked"), c.get("phase") not in PROBABLE_PHASES, c["dist"], c["hex"]))
-        return out[:CANDIDATES]
+        return rank_candidates(out)
 
     def where(self, texts: list[str], ac: dict | None = None) -> Place | None:
         from sizeup import atc
@@ -330,6 +331,19 @@ def pick(entries) -> dict:
         if ac.get("callsign"):
             return {k: ac[k] for k in SHOWN if ac.get(k) is not None}
     return {}
+
+
+def rank_candidates(cands: list[dict]) -> list[dict]:
+    """The candidates ranked (worked on the frequency first, then arriving / departing, then the nearest), CANDIDATES at most."""
+    return sorted(cands, key=lambda c: (not c.get("worked"), c.get("phase") not in PROBABLE_PHASES,
+                                        c.get("dist", 0), c["hex"]))[:CANDIDATES]
+
+
+def merge_candidates(cur: list[dict], fresh: list[dict]) -> list[dict]:
+    """The snapshot taken at raise, with the aircraft worked on the frequency since (a late transmission in the window)
+    added, ranked as at raise, CANDIDATES at most; the snapshot's own entries are never replaced."""
+    have = {c.get("hex") for c in cur}
+    return rank_candidates([*cur, *(c for c in fresh if c.get("worked") and c.get("hex") not in have)])
 
 
 def line(ac: dict | None) -> str:

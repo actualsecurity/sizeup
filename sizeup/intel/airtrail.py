@@ -82,6 +82,7 @@ class AirTrails:
     def __init__(self, events, log=print):
         self.events, self.log = events, log
         self._live: dict[int, dict] | None = None
+        self._frozen: dict[int, str] = {}               # event id -> hex of a trail frozen for good (never read again)
 
     def live(self) -> dict[int, dict]:
         if self._live is None:                          # (a restart: the trails still growing, read back once)
@@ -92,6 +93,10 @@ class AirTrails:
                 got = {}
             self._live = {int(k): {**v, "saved": v.get("updated_at") or 0.0, "missing": None} for k, v in got.items()}
         return self._live
+
+    def idle(self) -> bool:
+        """No trail is growing: with no open airport event either, a picture has nothing to do."""
+        return not self.live()
 
     def get(self, eid: int) -> dict | None:
         """The event's trail: the live one in memory, else the stored one."""
@@ -114,6 +119,7 @@ class AirTrails:
         if end_at is not None:
             hist = [p for p in hist if float(p[0]) <= end_at]
         t = {"hex": hex_, "pts": seed(fx, hist), "state": "live" if open_ else "ended", "saved": 0.0, "missing": None}
+        self._frozen.pop(int(eid), None)
         if open_:
             self.live()[int(eid)] = t
         else:
@@ -129,13 +135,21 @@ class AirTrails:
             hx = str((ev.aircraft or {}).get("hex") or "")
             if hx and ev.id is not None:
                 want[int(ev.id)] = (ev, hx)
+        for k in [k for k in self._frozen if k not in {int(e.id) for e in evs if e.id is not None}]:
+            del self._frozen[k]                         # (no longer open: forgotten)
         for eid, (ev, hx) in want.items():
+            if self._frozen.get(eid) == hx:
+                continue                                # frozen for good: not read again
             t = live.get(eid)
             if t is None or t["hex"] != hx:
                 stored = self.events.trail(eid) if hasattr(self.events, "trail") else None
-                if stored is not None and stored["hex"] == hx and stored["state"] != "live":
+                if stored is not None and stored["hex"] == hx and stored["state"] not in ("live", "ended"):
+                    self._frozen[eid] = hx
                     continue                            # frozen already: the history trail, as it was
-                t = live[eid] = (stored and stored["hex"] == hx and {**stored, "saved": now, "missing": None}) or {
+                # ("ended" while the event is open: its aircraft was taken back and is attributed again: the same
+                # stored trail goes on, live)
+                t = live[eid] = (stored and stored["hex"] == hx and {**stored, "state": "live", "saved": 0.0 if stored["state"] == "ended" else now,
+                                                                       "missing": None}) or {
                     "hex": hx, "pts": seed((ev.aircraft or {}).get("fix"), _history(layer, hx)), "state": "live",
                     "saved": 0.0, "missing": None}
             changed = grow(t["pts"], _history(layer, hx))
@@ -156,6 +170,7 @@ class AirTrails:
             if state != "live":
                 t["state"] = state
                 live.pop(eid, None)
+                self._frozen[eid] = hx
                 froze.append(eid)
                 self._save(eid, t, now)
             elif t["saved"] == 0.0 or (changed and now - t["saved"] >= TRAIL_SAVE_S):

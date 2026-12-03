@@ -213,9 +213,9 @@ class MemoryEvents:
         self._next = 1
         self._lock = threading.Lock()
 
-    def open_events(self) -> list[Event]:
+    def open_events(self, packs=None) -> list[Event]:
         with self._lock:
-            return [e for e in self.rows.values() if e.status == "open"]
+            return [e for e in self.rows.values() if e.status == "open" and (packs is None or e.pack in packs)]
 
     def get(self, eid: int) -> Event | None:
         return self.rows.get(eid)
@@ -337,8 +337,12 @@ class SqlEvents:
             "SELECT * FROM intel_events WHERE status IN ('ended', 'dismissed') AND pack = ? AND category = ? AND "
             "updated_at >= ? LIMIT 50", (pack, category, since))]
 
-    def open_events(self) -> list[Event]:
-        return [row_event(r) for r in self.store.q("SELECT * FROM intel_events WHERE status = 'open'")]
+    def open_events(self, packs=None) -> list[Event]:
+        if packs is None:
+            return [row_event(r) for r in self.store.q("SELECT * FROM intel_events WHERE status = 'open'")]
+        packs = list(packs)
+        return [row_event(r) for r in self.store.q(
+            f"SELECT * FROM intel_events WHERE status = 'open' AND pack IN ({','.join('?' * len(packs))})", tuple(packs))]
 
     def bound(self, tid: str, pack: str, category: str) -> bool:
         """This row already has a hit of this pack and category bound to an event (a re-feed after a restart: never a
