@@ -192,6 +192,8 @@ def test_an_emergency_on_whichever_feed_answers_fires_once_while_the_primary_mov
     ly, clock, fi, lol, logs, alarms = rig
     fi.planes = lol.planes = TRAFFIC + [MAYDAY]
     step(ly, clock, 0, looking=False)                                # the map closed: the watch reads on its own
+    assert alarms == [] and ly.pending                               # one message: waits for a second (#1070) ...
+    step(ly, clock, A.CONFIRM_RECHECK_S, looking=False)              # ... read again soon, not in WATCH_S
     assert [a["src"] for a in alarms] in (["adsbfi"], ["adsblol"])
     fi.mode = ("429", 20)
     for _ in range(6):
@@ -383,4 +385,5 @@ def test_a_stalling_primary_hands_over_at_once_when_the_other_is_not_clean():
     assert max(gaps) <= 28, (max(gaps), updates)              # 27 s: the stall, then adsb.lol at once
     assert ly.primary().key == "adsblol" and len(alarms) == 1
     first_lol = min(t for t in hits["lol.example"] if t > 300)
-    assert first_lol - 300 <= A.CONNECT_S + A.READ_S + 2         # read right after adsb.fi's first stall
+    first_stall = min(t for t in hits["fi.example"] if t >= 300)   # (the 7700's second message is read 2 s after the
+    assert first_lol - first_stall <= A.CONNECT_S + A.READ_S + 2   # first, #1070: the watch's 15 s run from there)

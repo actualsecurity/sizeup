@@ -26,7 +26,7 @@ window.IntelMap = (() => {
     water_rescue: "water", alarm: "alarm", weapons: "police", barricade: "police", assault: "police", officer: "police",
     dispute: "police", edp: "police",
     // the airport pack (#1070, data/intel/airport.json)
-    emergency: "mayday", fire: "fire", accident: "crash", arff: "fire", runway: "crash", gear: "crash", engine: "alarm", fuel: "hazmat",
+    squawk: "mayday", emergency: "mayday", fire: "fire", accident: "crash", arff: "fire", runway: "crash", gear: "crash", engine: "alarm", fuel: "hazmat",
     medical: "ems", bird: "other", laser: "other",
   };
   const KINDS = ["fire", "mayday", "rescue", "ems", "crash", "hazmat", "water", "alarm", "police", "other"];
@@ -44,6 +44,7 @@ window.IntelMap = (() => {
     return colors;
   }
   const FIX = "#3FB86B";                                // a corrected place (style.css --ok): prealert-info.js too
+  const TRAIL = "#EE6475";                              // an emergency's trail (the Aircraft layer's red, style.css --err)
   const BG = "#15181B";                                 // map-style.js PALETTE.bg: a hollow pin's inside
   const EDGE = "#0B0F14";                               // Search's pins' edge
   const LIGHT = "#F2F3F5";
@@ -171,6 +172,11 @@ window.IntelMap = (() => {
     map.addSource(src, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     const fsrc = `${prefix}-fixes`;
     map.addSource(fsrc, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    // a squawk event's aircraft: its whole trail in the radius (GET /api/cad/intel/squawk-trail), red, under the pins
+    const tsrc = `${prefix}-trail`;
+    map.addSource(tsrc, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    map.addLayer({ id: `${prefix}-trail`, type: "line", source: tsrc, layout: { "line-cap": "round", "line-join": "round" },
+      paint: { "line-color": TRAIL, "line-width": 2.5, "line-opacity": 0.9 } });
     const home = typeof cad !== "undefined" && cad.scene && cad.scene.home;     // (cad.js's const: not on window)
     const lat = (home && home.center && home.center[1]) || 41;
     map.addLayer({ id: `${prefix}-ring`, type: "circle", source: src, filter: [">", ["get", "r"], 0], paint: {
@@ -210,8 +216,18 @@ window.IntelMap = (() => {
       map.on("mouseenter", layer, () => { map.getCanvas().style.cursor = "pointer"; });
       map.on("mouseleave", layer, () => { map.getCanvas().style.cursor = ""; });
     }
-    let sig = null, pts = [], fxs = [];
+    let sig = null, pts = [], fxs = [], tsig = "";
     return {
+      // the aircraft trails to draw ([{pts: [[lon, lat], ...]}], none to clear); true when drawn, false when the same
+      trail(trails) {
+        const lines = (trails || []).filter((t) => (t.pts || []).length >= 2);
+        const s = JSON.stringify(lines.map((t) => [t.hex, t.pts.length, t.pts[t.pts.length - 1]]));
+        if (s === tsig) return false;
+        tsig = s;
+        map.getSource(tsrc).setData({ type: "FeatureCollection", features: lines.map((t) => ({
+          type: "Feature", geometry: { type: "LineString", coordinates: t.pts }, properties: { hex: t.hex } })) });
+        return true;
+      },
       set(pins, fixes) {
         const s = sigOf(pins || [], fixes || []);
         if (s === sig) return false;                    // the same pins: nothing drawn
@@ -239,5 +255,5 @@ window.IntelMap = (() => {
     };
   }
 
-  return { attach, kind, feature, features, sigOf, fixFeatures, KIND, KINDS, BADGE_MAX, FIX };
+  return { attach, kind, feature, features, sigOf, fixFeatures, KIND, KINDS, BADGE_MAX, FIX, TRAIL };
 })();

@@ -677,10 +677,13 @@ class PreWatch:
         return ly
 
     def feed(self, snap, dt=5.0):
-        self.clock.t += dt
-        self.ly.tracks.update(Snapshot(self.clock.t, snap.planes))
-        self.ly.view = self.ly._view()
-        self.ly._watch(self.clock.t)
+        """The snapshot, then the same aircraft's next message 2 s later: a squawk counts once a second ADS-B
+        message confirms it (#1070, aircraft.CONFIRM_S)."""
+        for step in (dt - 2.0, 2.0):
+            self.clock.t += step
+            self.ly.tracks.update(Snapshot(self.clock.t, snap.planes))
+            self.ly.view = self.ly._view()
+            self.ly._watch(self.clock.t)
 
     def items(self, source="adsb"):
         return [r for r in self.aa._rows("1 = 1", (), 100) if r["source"] == source]
@@ -753,7 +756,8 @@ def test_one_event_shows_once_through_a_flicker_its_end_coming_back_and_a_hub_re
 def test_the_prealert_keeps_the_alarms_rate_limit_and_drill_mode(tmp_path):
     w = PreWatch(tmp_path)
     w.aa.max_per_hour = 2                                             # ATC's limit doesn't fold aircraft into each other
-    planes = tuple(squawk(hex_=f"a0000{i}", lat=41.03 + i * 0.005).planes[0] for i in range(8))
+    planes = tuple(squawk(hex_=f"a0000{i}", sq="4655", emergency="minfuel", lat=41.03 + i * 0.005).planes[0]
+                   for i in range(8))                                 # (a squawk is never capped: #1070 review)
     w.feed(Snapshot(0, planes))
     assert len(w.cad.alarms.history()) == A.MAX_ALARMS == 6 and len(w.items()) == 6     # #169's: 6 an hour
     assert len({r["subject"] for r in w.items()}) == 6

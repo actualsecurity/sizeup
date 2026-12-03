@@ -78,7 +78,15 @@ below the squawk push ceiling (WATCH_CEILING_FT by default), from a message no o
 (sizeup/cad/airport_alerts.py, source "adsb", #235: with everything known about the aircraft; the same item for the same emergency)
 (sizeup/cad/alarms.py, its push
 to the alerts topic, [alerts] ntfy_topic, when one is set) per aircraft per emergency, cleared when it has not
-been seen for CLEAR_HOLD_S (a flicker doesn't re-alarm), not raised again within REALARM_S, at most MAX_ALARMS an hour. So the
+been seen for CLEAR_HOLD_S (a flicker doesn't re-alarm), not raised again within REALARM_S, at most MAX_ALARMS an hour
+(never a squawk: those are "gospel"), and only once a second, distinct ADS-B message says it within CONFIRM_S of the first
+(#1070: one garbled decode never pages; a message is its feed's own time of it, so a cached snapshot or a feed's skewed
+clock is never a second one; the feed that reported it is read again every CONFIRM_RECHECK_S meanwhile; none newer and
+none saying otherwise by CONFIRM_S: it alarms anyway). An emergency squawk always pages by some path
+(sizeup/intel/airport.py wire_squawks): the intel airport pack's squawk pre-alert (on_squawk, engine.squawk) when it is
+the push ("intel" mode, Settings' squawk_topic "intel") and it went out, else the alarm's push; its end the same way.
+Above the push ceiling inside the radius, an emergency is shown (the map, the Intel page) and never pushed; one alarmed
+that climbs over the ceiling stays alarmed. So the
 alarm works while nobody looks at the map, the primary feed (and the receiver) are read every WATCH_S then.
 
 Types: the feed's ICAO type designator ("t": E75L) when it has one; the make and model from the FAA Releasable
@@ -106,8 +114,9 @@ HTTP (sizeup/web/server.py; any signed-in person, GET only):
                             feeds: [{... role, n, fresh, ok, at, shown, resting, healthy}], credit, at (the newest feed
                             time), fetched, error, stale_s, drop_s, airport, registry, receiver,
                             aircraft: [{hex, cs, flight, reg, reg_src, type, model, model_src, kind, cat, airline, lat, lon,
-                            alt, gs, trk, tr, vr, sq, emerg, phase, rwy, appr, dist, eta, age, pos, band, src, trail}],
-                            counts, atc: who talked on HPN Tower (#252, sizeup/atc_talkers.py map_payload) | null}
+                            alt, gs, trk, tr, vr, sq, emerg, sos (a CONFIRMED emergency now), phase, rwy, appr, dist, eta, age, pos, band, src, trail}],
+                            counts, atc: who talked on HPN Tower (#252, sizeup/atc_talkers.py map_payload) | null,
+                            sos_trails: [{hex, cs, on, pts: [[lon, lat]]}] each confirmed emergency's whole history in the radius}
 """
 
 from __future__ import annotations
@@ -212,6 +221,11 @@ TRAIL_S = 90.0                # trail kept and sent (feed seconds): short (short
 TRAIL_SPACING_M = 60.0        # a trail point after moving this far (shortfinal's TRAIL_SPACING_M) ...
 TRAIL_MAX_GAP_S = 15.0        # ... or after this long, so slow movers still get points (shortfinal's TRAIL_MAX_GAP_S)
 TRAIL_POINTS = 30             # per aircraft per answer, every one drawn; more are thinned, the newest kept
+# The emergency trail: every aircraft in the radius keeps a long, sparse history (so a squawk's trail can start from the
+# first time the hub saw it, not from the squawk), bounded: one point at most every HIST_SPACING_S, HIST_POINTS at most
+# (720 x 5 s = 1 h; the oldest let go), cleared when it leaves the radius, gone with its track after DROP_S.
+HIST_SPACING_S = 5.0
+HIST_POINTS = 720
 TURN_GAP_S = (1.0, 20.0)      # a turn rate from two fixes this far apart (closer: noise; further: it may have turned back)
 MAX_TURN_DPS = 3.0            # a standard-rate turn; a sharper reading is clamped to it
 JUMP_MIN_M = 1500.0
@@ -1058,6 +1072,7 @@ class Track:
     pos_time: float | None
     msg_time: float
     trail: deque = field(default_factory=deque)        # (feed time, lat, lon), oldest first
+    hist: deque = field(default_factory=lambda: deque(maxlen=HIST_POINTS))   # the long, sparse one (HIST_SPACING_S)
     jumps: int = 0
     turn: float | None = None                           # deg/s (+ right): the feed's, else from its last two fixes
 
@@ -1065,6 +1080,7 @@ class Track:
 class Tracks:
     def __init__(self, radius_nm: float = RADIUS_NM, drop_s: float = DROP_S):
         self.radius_nm, self.drop_s = radius_nm, drop_s
+        self.hist_nm: float | None = None               # the Setting's radius: the history is kept inside it (None: radius_nm)
         self.tracks: dict[str, Track] = {}
         self.now: float | None = None
 
@@ -1094,6 +1110,7 @@ class Tracks:
                     t.pos_time = pos_time
             if ac.has_position and pos_time is not None:
                 self._trail(t, pos_time, ac)
+                self._hist(t, pos_time, ac)
         for h, t in list(self.tracks.items()):
             last = t.pos_time if t.pos_time is not None else t.msg_time
             if self.now - last > self.drop_s:
@@ -1119,6 +1136,7 @@ class Tracks:
             return True
         t.jumps = 0
         t.trail.clear()              # it really is there: start its trail over, no spike
+        t.hist.clear()
         return False
 
     @staticmethod
@@ -1148,6 +1166,21 @@ class Tracks:
             trail[-1] = (when, last[1], last[2])
         while trail and when - trail[0][0] > TRAIL_S:
             trail.popleft()
+
+    def _hist(self, t: Track, when: float, ac: Plane) -> None:
+        """The long history (the emergency trail): a point at most every HIST_SPACING_S, a parked one refreshed in place,
+        none outside the radius (and what it had is let go: it left)."""
+        hist = t.hist
+        if nm(ARP[0], ARP[1], ac.lat, ac.lon) > (self.radius_nm if self.hist_nm is None else self.hist_nm):
+            hist.clear()
+            return
+        last = hist[-1] if hist else None
+        if last is not None and when - last[0] < HIST_SPACING_S:
+            return
+        if last is not None and metres(last[1], last[2], ac.lat, ac.lon) < 1.0:
+            hist[-1] = (when, last[1], last[2])
+        else:
+            hist.append((when, ac.lat, ac.lon))
 
     def live(self) -> list[Track]:
         return [t for t in self.tracks.values() if t.plane.has_position and t.pos_time is not None]
@@ -1946,6 +1979,15 @@ CLEAR_HOLD_S = 60.0                # not seen in emergency this long: ended (a f
 REALARM_S = 30 * 60.0              # the same aircraft and emergency again within this after it ended: no new alarm
 MAX_ALARMS = 6                     # at most this many aircraft alarms ...
 MAX_ALARMS_S = 3600.0              # ... an hour (more are logged, not raised)
+CONFIRM_S = 30.0                   # #1070: a squawk alarms once two distinct ADS-B messages say it within this of its
+                                   # first sighting (one garbled Mode-S decode never pages); none newer in that time,
+                                   # nor one saying otherwise: it alarms anyway at its end (fail-safe: a lone message of
+                                   # an aircraft gone silent is never lost; #1070 review)
+CONFIRM_DISTINCT_S = 0.5           # two message times of one feed (its own clock: snap.now - seen) this far apart are
+                                   # two messages; a cached snapshot combined again, or a skewed feed clock, is one
+CONFIRM_RECHECK_S = 2.0            # the feed that reported it read again this soon while one waits (never the map's 5 s
+                                   # or the watch's 15 s; a secondary too), until it confirms or CONFIRM_S ends
+GOSPEL_STATUS = ("general", "nordo", "unlawful", "downed")   # ADS-B emergency statuses that are a squawk's: never capped
 
 
 class AircraftLayer:
@@ -2002,6 +2044,7 @@ class AircraftLayer:
         self.procedures = Procedures() if procedures is None else procedures
         self.memory = PhaseMemory(self.procedures, self.ceiling_ft, self.radius_nm)
         self.tracks = Tracks(self.radius_nm)
+        self.tracks.hist_nm = self.radius_nm
         self._lock = threading.Lock()
         self._fresh = threading.Condition(self._lock)
         self._wake = threading.Event()
@@ -2022,6 +2065,20 @@ class AircraftLayer:
         self.ended: dict[str, float] = {}           # key -> when it ended (no re-alarm within REALARM_S)
         self.ended_prealert: dict[str, bool] = {}   # key -> it had a pre-alert (reopened if it comes back in that time)
         self.raised: deque = deque()                # when each aircraft alarm was raised (MAX_ALARMS an hour)
+        # key -> {first (hub time), msgs [(feed, message time on that feed's clock)], track, code, meaning,
+        # contradicted}: a squawk seen, not confirmed yet (CONFIRM_S); recheck: the feeds to read again for them
+        self.pending: dict[str, dict] = {}
+        self.recheck: set[str] = set()
+        # #1070: the intel airport pack's own squawk pre-alert (engine.squawk, set by the app): on_squawk(what, event,
+        # push) with what start | again | update | end | show (in the radius above the push ceiling, or over the hourly
+        # cap: on the map and the Intel page, never pushed); shown: key -> when last seen, of those
+        self.on_squawk: Callable[..., object] | None = None
+        self.shown: dict[str, dict] = {}
+        # a confirmed emergency's whole history: hex -> {since, code}; kept after the squawk clears until the aircraft
+        # lands, leaves the radius or is gone (_sos_update); sos_on: the confirmed ones now; sos_trails: the answer's
+        self.sos: dict[str, dict] = {}
+        self.sos_on: set[str] = set()
+        self.sos_trails: list[dict] = []
         # its CAD pre-alert (sizeup/cad/airport_alerts.py AircraftPreAlerts, #235; one per emergency, with the alarm): set by the app
         self.prealerts = None
         # this is the CAD of record (not a station forwarding to the hub): only then the emergency watch reads the
@@ -2070,6 +2127,7 @@ class AircraftLayer:
         self.watch_ceiling_ft = v["watch_ceiling_ft"] or None
         self.memory.radius_nm, self.memory.ceiling_ft = self.radius_nm, self.ceiling_ft
         self.tracks.radius_nm = max(self.radius_nm, self.query_nm())
+        self.tracks.hist_nm = self.radius_nm
         for f in self.feeds:
             if isinstance(f, ApiFeed):
                 f.radius_nm = self.query_nm()
@@ -2264,10 +2322,13 @@ class AircraftLayer:
     def interval(self, f: Feed, demanded: bool) -> float | None:
         if isinstance(f, StationFeed):          # in memory, kept fresh by the station's posts: cheap
             return None if f.last is None else (1.0 if demanded else 2.0)
+        recheck = f.key in self.recheck         # #1070: the feed that reported a squawk waiting for its second message
         if isinstance(f, ReceiverFeed):
-            return RECEIVER_POLL_S if demanded else WATCH_S
+            return RECEIVER_POLL_S if demanded or recheck else WATCH_S
         if f is self.primary():
-            return PRIMARY_S if demanded else WATCH_S
+            return CONFIRM_RECHECK_S if recheck else PRIMARY_S if demanded else WATCH_S
+        if recheck:
+            return CONFIRM_RECHECK_S            # (a secondary that alone reports it: read again soon, CONFIRM_S at most)
         if demanded:
             return SECONDARY_S
         return PROBE_S if self.watching() else None
@@ -2584,46 +2645,137 @@ class AircraftLayer:
         except Exception as e:  # noqa: BLE001 - the watch and the alarm go on
             self.log(f"aircraft: pre-alert ({what}): {type(e).__name__}: {e}")
 
+    def _squawk(self, what: str, ev: dict, push: bool = False, why: str = "") -> None:
+        """The intel airport pack's squawk pre-alert (#1070, engine.squawk): never stops the watch."""
+        fn = self.on_squawk
+        if fn is None or not self.active():
+            return
+        try:
+            fn(what, ev, push, why)
+        except Exception as e:  # noqa: BLE001 - the watch and the alarm go on
+            self.log(f"aircraft: intel squawk ({what}): {type(e).__name__}: {e}")
+
+    def _confirmed(self, key: str, t: Track, code: str, meaning: str, now: float) -> bool:
+        """#1070: a squawk not yet alarmed counts once a second, distinct ADS-B message says it within CONFIRM_S of its
+        first sighting. A message is its feed and its time on that feed's own clock (Track.msg_time: snap.now - seen),
+        never the hub's: the same message read twice, a cached snapshot combined again, or a feed whose clock is off
+        the hub's is one message. Another feed's is another message."""
+        msg = (str(t.plane.feed or ""), float(t.msg_time))
+        p = self.pending.get(key)
+        if p is None:
+            self.pending[key] = {"first": now, "msgs": [msg], "track": t, "code": code, "meaning": meaning,
+                                 "contradicted": False}
+            return False
+        p["track"] = t
+        if any(m[0] != msg[0] or abs(m[1] - msg[1]) > CONFIRM_DISTINCT_S for m in p["msgs"]):
+            del self.pending[key]
+            return True
+        return False
+
+    def _contradict(self, t: Track) -> None:
+        """A newer message of an aircraft with a squawk waiting, from the same feed, with an ordinary code: the one
+        that said the emergency was a garbled decode (never alarmed, not even by the fail-safe)."""
+        ac = t.plane
+        if not ac.squawk or ac.squawk in EMERGENCY_SQUAWKS or (ac.emergency and ac.emergency != "none"):
+            return
+        feed = str(ac.feed or "")
+        for key, p in self.pending.items():
+            if not key.startswith(f"{ac.hex}:"):
+                continue
+            mine = [m[1] for m in p["msgs"] if m[0] == feed]
+            if mine and t.msg_time > max(mine) + CONFIRM_DISTINCT_S:
+                p["contradicted"] = True
+
+    def _above(self, alt) -> bool:
+        return self.watch_ceiling_ft is not None and alt is not None and alt >= self.watch_ceiling_ft
+
     def _watch(self, now: float) -> None:
         if self.on_emergency is None:
             return
         seen: dict[str, tuple[Track, str, str]] = {}
+        above: dict[str, tuple[Track, str, str]] = {}
         for t in self.tracks.live():
             ac = t.plane
             meaning = ac.emergency_text
-            if not meaning or ac.seen > STALE_S:
+            if not meaning:
+                if self.pending:
+                    self._contradict(t)
                 continue
-            alt = ac.altitude_ft
-            if nm(ARP[0], ARP[1], ac.lat, ac.lon) > self.radius_nm or (self.watch_ceiling_ft is not None and alt is not None and alt >= self.watch_ceiling_ft):
+            if ac.seen > STALE_S:
+                continue
+            if nm(ARP[0], ARP[1], ac.lat, ac.lon) > self.radius_nm:
                 continue                         # outside the PCFD / HPN area of interest
             code = ac.squawk if ac.squawk in EMERGENCY_SQUAWKS else ac.emergency
-            seen[f"{ac.hex}:{code}"] = (t, code, meaning)
+            key = f"{ac.hex}:{code}"
+            if key not in self.emerg and key not in self.shown and not self._confirmed(key, t, code, meaning, now):
+                continue                         # one message so far: never an alarm on one garbled decode (#1070)
+            if self._above(ac.altitude_ft) and key not in self.emerg:
+                above[key] = (t, code, meaning)  # above the push ceiling: shown (the map, the Intel page), never pushed
+                continue
+            seen[key] = (t, code, meaning)       # (one alarmed that climbs over the ceiling stays alarmed: never ended
+                                                 # by the ceiling; #1070 review)
+        for key, p in list(self.pending.items()):
+            if now - p["first"] < CONFIRM_S:
+                continue
+            del self.pending[key]
+            if p["contradicted"] or key in seen or key in above or key in self.emerg or key in self.shown:
+                continue
+            # one message only within CONFIRM_S and none newer saying otherwise (its only feed read slowly, or the
+            # aircraft silent since: it may have gone down): alarmed anyway, never lost (#1070 review: fail-safe)
+            self.log(f"aircraft: {key}: no second message in {CONFIRM_S:.0f} s and none saying otherwise: alarmed anyway")
+            t = p["track"]
+            (above if self._above(t.plane.altitude_ft) else seen)[key] = (t, p["code"], p["meaning"])
+        # its feed read again within CONFIRM_RECHECK_S (the primary, the receiver, or a secondary that alone has it),
+        # only while one waits: never more than CONFIRM_S, never after it confirmed (#1070 review)
+        self.recheck = {str(p["track"].plane.feed) for p in self.pending.values()
+                        if p["track"].plane.feed and not p["contradicted"]}
+        for f in self.feeds:
+            if f.key in self.recheck and not isinstance(f, StationFeed):
+                f.st["next"] = min(f.st.get("next", now), now + CONFIRM_RECHECK_S)
+        for key, (t, code, meaning) in above.items():
+            ev = self._event(t, code, meaning)
+            if key not in self.shown or now - self.shown[key].get("updated", 0) >= PREALERT_UPDATE_S:
+                self._squawk("show", ev)
+                self.shown[key] = {"event": ev, "updated": now}
+            self.shown[key]["seen"] = now
+        for key in [k for k, v in self.shown.items() if k not in above and now - v["seen"] > CLEAR_HOLD_S]:
+            cur = self.shown.pop(key)
+            if key not in seen:                  # (still in emergency, now under the ceiling: the alarm's from here)
+                self._squawk("end", cur["event"], why="no longer reported")
         for key, (t, code, meaning) in seen.items():
             cur = self.emerg.get(key)
             if cur is not None:
                 cur["seen"] = now
                 cur["event"] = self._event(t, code, meaning)
-                if cur.get("prealert") and now - cur.get("updated", 0) >= PREALERT_UPDATE_S:
+                if now - cur.get("updated", 0) >= PREALERT_UPDATE_S:
                     cur["updated"] = now
-                    self._prealert("update", cur["event"])
+                    if cur.get("prealert"):
+                        self._prealert("update", cur["event"])
+                    self._squawk("update", cur["event"])
                 continue
             ev = self._event(t, code, meaning)
             if now - self.ended.get(key, -1e18) < REALARM_S:
-                # the same emergency again soon after it ended: no new alarm (#169), its pre-alert back open (one
-                # event shows once in the queue), when it had one
-                was = self.ended_prealert.pop(key, False)
+                # the same aircraft and emergency again soon after it ended: no new alarm; its pre-alert (if it had one)
+                # comes back open, with this fix
+                was = self.ended_prealert.get(key, False)
                 self.emerg[key] = {"event": ev, "alarm": None, "since": now, "seen": now, "prealert": was, "updated": now}
                 if was:
                     self._prealert("again", ev)
+                self._squawk("again", ev)
                 self.log(f"aircraft: {key} {meaning} again within {REALARM_S / 60:.0f} min of ending: no new alarm")
                 continue
             while self.raised and now - self.raised[0] > MAX_ALARMS_S:
                 self.raised.popleft()
-            if len(self.raised) >= MAX_ALARMS:
+            gospel = code in EMERGENCY_SQUAWKS or code in GOSPEL_STATUS
+            if len(self.raised) >= MAX_ALARMS and not gospel:      # (a squawk is never held by the cap: #1070 review)
                 self.emerg[key] = {"event": ev, "alarm": None, "since": now, "seen": now}
+                self._squawk("show", ev)         # (on the map and the Intel page: the cap holds the push only)
                 self.log(f"aircraft: {key} {meaning}: {MAX_ALARMS} aircraft alarms in the last hour already: logged, not raised")
                 continue
+            if len(self.raised) >= MAX_ALARMS:
+                self.log(f"aircraft: {key} {meaning}: over {MAX_ALARMS} alarms this hour: raised anyway (a squawk)")
             self.raised.append(now)
+            self._squawk("start", ev, push=True)     # first: its intel push, when that is the page, decides the alarm's
             try:
                 aid = self.on_emergency(ev)
             except Exception as e:  # the watch goes on
@@ -2651,10 +2803,45 @@ class AircraftLayer:
             if cur.get("prealert"):
                 self.ended_prealert[key] = True
                 self._prealert("end", cur["event"], why=why)
+            self._squawk("end", cur["event"], why=why)
             self.log(f"aircraft: {key} {why}")
         for key in [k for k, at in self.ended.items() if now - at > REALARM_S]:
             del self.ended[key]
             self.ended_prealert.pop(key, None)
+        self._sos_update(now)
+
+    def _sos_update(self, now: float) -> None:
+        """The confirmed emergencies (emerg: under the push ceiling; shown: above it) and their trails. One that cleared
+        keeps its trail until the aircraft lands (on the ground, not in emergency), leaves the radius (its history
+        is let go there) or is gone."""
+        on = {k.split(":")[0] for k in (*self.emerg, *self.shown)}
+        for hx in on:
+            self.sos.setdefault(hx, {"since": now})
+        for hx in [h for h in self.sos if h not in on]:
+            t = self.tracks.tracks.get(hx)
+            if t is None or not t.plane.has_position or t.plane.alt_baro == "ground" or not t.hist:
+                del self.sos[hx]
+        trails = []
+        for hx in sorted(self.sos):
+            t = self.tracks.tracks.get(hx)
+            if t is None or not t.hist:
+                continue
+            pts = [[round(lon, 5), round(lat, 5)] for _, lat, lon in t.hist]
+            trails.append({"hex": hx, "cs": t.plane.flight or t.plane.reg or hx, "on": hx in on, "pts": pts})
+        with self._lock:
+            changed = on != self.sos_on
+            self.sos_on = on
+            self.sos_trails = trails
+            if changed:                      # one more message confirmed it (or it cleared): the view says so at once
+                self.view = self._view()
+            for a in self.view:
+                a["sos"] = a["hex"] in on
+
+    def sos_trail(self, hex_: str) -> list[dict]:
+        """The emergency trail of one aircraft (by ICAO address): [{hex, cs, on, pts: [[lon, lat], ...]}], [] for none."""
+        h = str(hex_).strip().lower()
+        with self._lock:
+            return [dict(x) for x in self.sos_trails if x["hex"] == h]
 
     # -- what the pages get ---------------------------------------------------------------------------------------------
 
@@ -2670,7 +2857,9 @@ class AircraftLayer:
             ac = t.plane
             live.add(ac.hex)
             ph = phases[ac.hex] = self.memory.phase(ac, now, t.trail)
-            emerg = ac.emergency_text
+            # red, largest and "EMERGENCY" only once confirmed (the watch's two-message rule, sos_on): one message is drawn as
+            # whatever the aircraft is doing, overhead when it is above the local ceiling
+            emerg = ac.emergency_text if ac.hex in self.sos_on else ""
             d = nm(ARP[0], ARP[1], ac.lat, ac.lon)
             if (ph.kind not in SHOWN and not emerg) or d > self.radius_nm * 1.5:   # the map's area, as before #260
                 if far and ph.kind not in SHOWN:
@@ -2701,6 +2890,7 @@ class AircraftLayer:
                 "kind": kind, "cat": ac.category, "airline": self.airlines.get(m.group(1), "") if m else "",
                 "lat": round(ac.lat, 5), "lon": round(ac.lon, 5), "alt": ac.alt_baro if ac.alt_baro is not None else _r(ac.alt_geom),
                 "gs": _r(ac.gs), "trk": _r(ac.track), "tr": _r(t.turn, 1), "vr": _r(ac.vertical_rate), "sq": ac.squawk, "emerg": emerg,
+                "sos": ac.hex in self.sos_on,
                 "phase": ph.kind, "rwy": ph.runway, "appr": ph.approach, "dist": _r(ph.dist_nm, 1),
                 "eta": _r(ph.eta_s) if now - t.pos_time <= STALE_S else None,      # never from an old position
                 "age": round(max(0.0, now - t.pos_time), 1), "pos": ac.source, "band": ac.band, "src": ac.feed,
@@ -2826,7 +3016,7 @@ class AircraftLayer:
 
     def public(self) -> dict:
         with self._lock:
-            view, overhead = list(self.view), list(self.overhead)
+            view, overhead, sos = list(self.view), list(self.overhead), list(self.sos_trails)
         counts: dict[str, int] = {}
         for a in view:
             counts[a["phase"]] = counts.get(a["phase"], 0) + 1
@@ -2839,7 +3029,7 @@ class AircraftLayer:
                 "at": self.st["at"], "fetched": self.st["fetched"], "error": self.st["error"], "stale_s": STALE_S,
                 "drop_s": DROP_S, "airport": {"icao": ICAO, "lat": ARP[0], "lon": ARP[1]}, "registry": self.registry.public(),
                 "receiver": self.receiver_status(), "aircraft": view, "counts": counts, "atc": self._extra(),
-                "area": self.area(), "overhead": overhead}
+                "area": self.area(), "overhead": overhead, "sos_trails": sos}
 
     def _extra(self) -> dict | None:
         if self.extra is None:

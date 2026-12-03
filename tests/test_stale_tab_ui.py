@@ -160,6 +160,16 @@ def test_it_does_not_reload_while_audio_plays(site, browser):
     reloaded(pg)
 
 
+def test_it_does_not_reload_while_the_connection_is_down(site, browser):
+    pg = open_page(browser, site, FAST)
+    pg.evaluate("LiveConn.lost = () => true")                     # (the connection is down: LiveConn.lost() is what it asks)
+    deploy(site)
+    chip_shown(pg)
+    not_reloaded(pg, 3.0)                                         # past the grace and several safe-moment checks
+    pg.evaluate("LiveConn.lost = () => false")
+    reloaded(pg)                                                  # up again: it goes
+
+
 def test_it_does_not_reload_while_the_live_player_is_busy(site, browser):
     pg = open_page(browser, site, FAST)
     assert pg.evaluate("LivePlayer.busy()") is False              # idle: not busy
@@ -352,17 +362,20 @@ def test_a_write_that_never_settles_stops_blocking(site, browser):
     reloaded(pg, 10000)                                           # 2 s on: it no longer counts, never answered
 
 
-def test_a_left_build_is_offered_again_after_an_hour(site, browser):
-    """A deliberate rollback: the build this tab left long ago is news again; one left a minute ago is not."""
-    for age_s, shown in ((60, False), (7200, True)):
-        pg = open_page(browser, site, NOW)
-        pg.evaluate("([b, at]) => sessionStorage.setItem('sizeup.stale-tab.reload', JSON.stringify({left: [{b, at}]}))",
-                    [NEW, int((time.time() - age_s) * 1000)])
-        deploy(site)
-        time.sleep(2.5)
-        assert pg.locator("#new-ver").is_visible() is shown
-        deploy(site, OLD)
-        pg.close()
+@pytest.mark.parametrize("age_s, shown", [(60, False), (7200, True)])
+def test_a_left_build_is_offered_again_after_an_hour(site, browser, age_s, shown):
+    """A deliberate rollback: the build this tab left long ago is news again; one left a minute ago is not. (One hub
+    per case: a page opened right after the build was put back found the hub's last push still the other one.)"""
+    pg = open_page(browser, site, NOW)
+    pg.evaluate("([b, at]) => sessionStorage.setItem('sizeup.stale-tab.reload', JSON.stringify({left: [{b, at}]}))",
+                [NEW, int((time.time() - age_s) * 1000)])
+    deploy(site)
+    # the push that carries NEW is handled once cad.state says so (onState sets it, then calls StaleTab.seen, in one
+    # task): wait for that, not a sleep against the push cadence, which slows under load
+    pg.wait_for_function(f"cad.state && cad.state.build === {NEW!r}")
+    if shown:
+        chip_shown(pg)
+    assert pg.locator("#new-ver").is_visible() is shown
 
 
 def test_the_run_card_editor_blocks_it(site, browser):

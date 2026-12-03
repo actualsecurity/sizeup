@@ -170,6 +170,8 @@ def test_an_emergency_is_shown_whatever_it_is_doing_and_first():
     ly = layer()
     ly.tracks.update(Snapshot(T1, (plane(hex="e00001", flight="TEST1", lat=41.00, lon=-73.66, alt_baro=12000, track=90.0, squawk="7700"),
                                    plane(hex="e00002", flight="TEST2", alt_baro="ground", gs=5.0))))
+    assert ly._view()[0]["emerg"] == "" and ly.overhead[0]["cs"] == "TEST1"      # one message: not confirmed, not red
+    ly.sos_on = {"e00001", "e00002"}                                              # the watch's second message
     v = ly._view()
     assert [a["cs"] for a in v] == ["TEST1", "TEST2"] and v[0]["emerg"] == "squawk 7700 (emergency)" and v[0]["phase"] == A.OVERHEAD
     assert Plane(hex="x", emergency="minfuel").emergency_text == "minimum fuel" and Plane(hex="x", emergency="none").emergency_text == ""
@@ -542,7 +544,7 @@ def test_the_aircraft_layer_only_asks_the_hub_and_predicts_only_briefly_between_
     assert "a.trail" in code and '"ac-trail"' in code and "EMPHASIS" in code
     assert "Glide.smooth(Glide.line(" in code and '"line-cap": "round", "line-join": "round"' in code
     # (one source for the marks and trails; the tower's TWR mark, #257, is its own; and the alerted / followed ones)
-    assert code.count("addSource(") == 4 and "map.addSource(OVER_SRC" in code and "map.addSource(TWR_SRC" in code and "map.addSource(HL_SRC" in code and '["geometry-type"], "LineString"' in code and '["geometry-type"], "Point"' in code
+    assert code.count("addSource(") == 5 and "map.addSource(OVER_SRC" in code and "map.addSource(SOS_SRC" in code and "map.addSource(TWR_SRC" in code and "map.addSource(HL_SRC" in code and '["geometry-type"], "LineString"' in code and '["geometry-type"], "Point"' in code
     # the click still says when the mark is an estimate between reports, and when a position is stale
     # (#278: the estimate in the box's "i"; a stale position up top, in the warning colour, with its time)
     assert "glide.estimated(a.hex)" in code and "Drawn on between reports" in code
@@ -769,12 +771,14 @@ class Watch:
         self.ly.on_emergency = self.cad.alarms.on_aircraft
         self.ly.on_clear = self.cad.alarms.aircraft_cleared
 
-    def feed(self, snap: Snapshot, dt: float = 5.0):
-        self.clock.t += dt
-        snap = Snapshot(self.clock.t, snap.planes)
-        self.ly.tracks.update(snap)
-        self.ly.view = self.ly._view()
-        self.ly._watch(self.clock.t)
+    def feed(self, snap: Snapshot, dt: float = 5.0, once: bool = False):
+        """The snapshot, then (unless once) the same aircraft's next message 2 s later: a squawk alarms only when a
+        second ADS-B message confirms it (#1070, A.CONFIRM_S)."""
+        for step in ((dt,) if once else (dt - 2.0, 2.0)):
+            self.clock.t += step
+            self.ly.tracks.update(Snapshot(self.clock.t, snap.planes))
+            self.ly.view = self.ly._view()
+            self.ly._watch(self.clock.t)
 
     def alarms(self):
         return self.cad.alarms.history()
@@ -834,11 +838,16 @@ def test_only_inside_the_area_below_18000_ft_and_from_a_fresh_message(tmp_path):
     assert w.alarms() == []
 
 
-def test_alarms_are_rate_limited(tmp_path):
+def test_alarms_are_rate_limited_but_never_a_squawk(tmp_path):
+    """MAX_ALARMS an hour holds the other emergency statuses (minimum fuel); an emergency squawk is never held by it
+    (#1070 review: "gospel")."""
     w = Watch(tmp_path)
-    planes = tuple(squawking(hex_=f"a0000{i}", lat=41.03 + i * 0.005).planes[0] for i in range(8))
+    planes = tuple(squawking(hex_=f"a0000{i}", squawk="4655", emergency="minfuel", lat=41.03 + i * 0.005).planes[0]
+                   for i in range(8))
     w.feed(Snapshot(0, planes))
     assert len(w.alarms()) == A.MAX_ALARMS == 6
+    w.feed(Snapshot(0, tuple(squawking(hex_=f"b0000{i}", lat=41.02 - i * 0.005).planes[0] for i in range(3))))
+    assert len(w.alarms()) == 9                             # over the cap: every squawk alarmed
 
 
 def test_drill_mode_marks_the_aircraft_alarm_and_its_push(tmp_path, ntfy):
@@ -885,5 +894,33 @@ def test_an_old_alarms_table_gets_the_new_columns(tmp_path):
 
 def test_the_app_wires_the_watch_to_the_alarms_on_the_cad_of_record_only():
     src = (Path(A.__file__).parent / "app.py").read_text()
-    assert "self.aircraft.on_emergency = lambda ev: None if self.forwarding() else self.cad.alarms.on_aircraft(ev)" in src
-    assert "self.aircraft.on_clear" in src
+    assert "wire_squawks(self.aircraft, self.cad.alarms, self.cad.intel, forwarding=self.forwarding)" in src   # (#1070)
+    from sizeup.intel.airport import wire_squawks
+
+    class Ly:
+        emerg: dict = {}
+
+    class Intel:
+        on_squawk_unsent = None
+
+        def squawk_paged(self, ev):
+            return False
+
+        def squawk_alarm_paged(self, ev):
+            pass
+
+        def squawk_to_intel(self):
+            return False
+
+        def squawk(self, *a, **k):
+            return None
+
+    class Alarms:
+        def on_aircraft(self, ev, push=True):
+            return 7
+
+    ly = Ly()
+    wire_squawks(ly, Alarms(), Intel(), forwarding=lambda: True)
+    assert ly.on_emergency({"hex": "e0e0e1", "code": "7700"}) is None        # a station forwarding: the hub does it
+    wire_squawks(ly, Alarms(), Intel(), forwarding=lambda: False)
+    assert ly.on_emergency({"hex": "e0e0e1", "code": "7700"}) == 7

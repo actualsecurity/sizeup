@@ -62,15 +62,49 @@ def banner(pg, phase):
     return pg.locator("#update-banner").inner_text()
 
 
+def phase(pg, p):
+    pg.wait_for_function(f"UpdateNotice.phase === {p!r}")
+
+
+def conn_bar(pg):
+    pg.wait_for_function("(() => { const b = document.querySelector('.conn-banner'); return b && b.isConnected; })()")
+    return pg.locator(".conn-banner .conn-msg").inner_text()
+
+
+def handover(site, pg, status=502):
+    """The old task gone, the new one not answering yet: Cloudflare's own answer (no {updating}) for every ask."""
+    cf = lambda route: route.fulfill(status=status, body="error code: 1033")  # noqa: E731
+    pg.route("**/api/cad/stream*", cf)
+    pg.route("**/api/cad/state*", cf)
+    site.ws.cad_broadcaster.stop()                          # (the open stream ends)
+
+
+def new_task(site, pg):
+    """The next task serves: a new boot, nothing coming."""
+    site.cad.update_notice = Notice()
+    b = site.ws.cad_broadcaster
+    b.boot, b.stopped = "0new0boot", False
+    b.start()
+    pg.unroute("**/api/cad/state*")
+    pg.unroute("**/api/cad/stream*")
+
+
+CONN = "window.SIZEUP_CONN_SHOW_MS = 300; window.SIZEUP_CONN_BACK_MS = 300; "
+
+
 def test_announced_then_updating_then_updated_then_the_safe_reload(site, browser):
-    pg = open_page(browser, site, FAST)
+    pg = open_page(browser, site, CONN + FAST)
     standby(site)                                           # the new task starts beside this one
     assert banner(pg, "soon") == SOON
     site.cad.update_notice.draining()                       # SIGTERM: the drain's last push
-    assert banner(pg, "now") == NOW
+    phase(pg, "now")
+    assert pg.locator("#update-banner").is_hidden()         # the top banner says only "soon" and "Updated"
+    handover(site, pg)                                      # Cloudflare answers 502 meanwhile
+    assert conn_bar(pg) == NOW                              # the bottom bar says it, not "Connection lost"
     deploy(site)                                            # the new task serves: its state, its build, no notice
-    site.cad.update_notice = Notice()
+    new_task(site, pg)
     assert banner(pg, "updated") == "Updated"
+    pg.wait_for_function("!document.querySelector('.conn-banner')?.isConnected")
     chip_shown(pg)                                          # then the new build's chip, and the reload when it's safe
     reloaded(pg)
     assert pg.evaluate("document.querySelector('meta[name=sizeup-build]').content") == NEW
@@ -78,21 +112,15 @@ def test_announced_then_updating_then_updated_then_the_safe_reload(site, browser
     assert pg.errors == []
 
 
-def test_announced_then_the_pushes_stop_is_updating_and_their_return_updated(site, browser):
-    pg = open_page(browser, site)
+def test_pushes_lost_after_soon_with_no_now_stay_connection_lost(site, browser):
+    pg = open_page(browser, site, CONN)
     standby(site)
     banner(pg, "soon")
-    gone = lambda route: route.fulfill(status=503, headers={"Retry-After": "2"}, body='{"updating":true}')  # noqa: E731
-    pg.route("**/api/cad/stream*", gone)                    # the old task drained without a last push reaching us,
-    pg.route("**/api/cad/state*", gone)                     # and the new one isn't answering yet
-    site.ws.cad_broadcaster.stop()                          # (the open stream ends)
-    assert banner(pg, "now") == NOW
-    site.cad.update_notice = Notice()                      # the next task serves: nothing coming, a new boot
-    b = site.ws.cad_broadcaster
-    b.boot, b.stopped = "0new0boot", False
-    b.start()
-    pg.unroute("**/api/cad/state*")
-    pg.unroute("**/api/cad/stream*")
+    handover(site, pg, status=530)                          # no "now" reached us: whatever it is, the bar's own words
+    assert conn_bar(pg).startswith("Connection lost")
+    time.sleep(1.5)
+    assert conn_bar(pg).startswith("Connection lost") and pg.evaluate("UpdateNotice.phase") == "soon"
+    new_task(site, pg)                                      # back, after a gap: the handover happened
     assert banner(pg, "updated") == "Updated"
     banner(pg, "")                                          # for a few seconds only
     assert pg.errors == []
@@ -133,5 +161,5 @@ def test_it_fits_a_phone(site, browser):
                        " return b.scrollWidth <= b.clientWidth && document.documentElement.scrollWidth <= 390; })()")
     assert pg.evaluate("getComputedStyle(document.getElementById('update-banner')).whiteSpace") != "nowrap"
     site.cad.update_notice.draining()
-    assert banner(pg, "now") == NOW
-    assert pg.locator("#update-banner").bounding_box()["width"] <= 390
+    phase(pg, "now")
+    assert pg.locator("#update-banner").is_hidden()
