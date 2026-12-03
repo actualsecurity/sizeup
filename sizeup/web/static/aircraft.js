@@ -99,6 +99,7 @@ window.AircraftLayer = (() => {
     ground: { token: "--text-2", text: "On ground · HPN", tag: "GND" },
     low: { token: "--warn", text: "Low nearby", tag: "" },
     overflight: { token: "--dim", text: "Overflight", tag: "" },
+    overhead: { token: "--dim", text: "Overhead", tag: "" },
     other_ground: { token: "--dim", text: "On ground elsewhere", tag: "" },
   };
   // shortfinal's EMPHASIS (its map page): how strongly each phase is drawn (the mark's size, the label's, the trail's)
@@ -179,6 +180,13 @@ window.AircraftLayer = (() => {
   function ageNow(d, a) {
     const since = d && d.fetched ? Math.max(0, Date.now() / 1000 - d.fetched) : 0;
     return (a.age || 0) + since;
+  }
+  // the aircraft by address: a drawn one, else an overhead one (its report has fewer facts; phase "overhead")
+  function findAc(d, hex) {
+    const a = ((d && d.aircraft) || []).find((x) => x.hex === hex);
+    if (a) return a;
+    const o = ((d && d.overhead) || []).find((x) => x.hex === hex);
+    return o ? Object.assign({ phase: "overhead" }, o) : null;
   }
   const staleS = (d) => (d && d.stale_s) || 15;
   // its distance from HPN (the hub's a.dist: from the airport reference point) where it is drawn now (glided), in nm
@@ -602,11 +610,12 @@ window.AircraftLayer = (() => {
       this.overFor = d; this.overAt = now;
       const rad = Math.PI / 180;
       src.setData(fc((d.overhead || []).map((a) => {
-        const nmRun = (a.gs || 0) * Math.max(0, ageNow(d, a)) / 3600;      // nautical miles flown since its fix
+        // like the others, drawn on for at most HORIZON_S past its fix, then it stays where it was reported
+        const nmRun = (a.gs || 0) * Math.min(HORIZON_S, Math.max(0, ageNow(d, a))) / 3600;      // nautical miles flown since its fix
         const lat = a.lat + (nmRun * Math.cos((a.trk || 0) * rad)) / 60;
         const lon = a.lon + (nmRun * Math.sin((a.trk || 0) * rad)) / (60 * Math.cos(a.lat * rad));
         return { type: "Feature", geometry: { type: "Point", coordinates: [lon, lat] },
-                 properties: { rot: a.trk || 0, tip: [a.cs, a.type, fmtAlt(a.alt), a.gs !== null && a.gs !== undefined ? `${a.gs} kt` : "",
+                 properties: { hex: a.hex, rot: a.trk || 0, tip: [a.cs, a.type, fmtAlt(a.alt), a.gs !== null && a.gs !== undefined ? `${a.gs} kt` : "",
                                                       a.dist !== null && a.dist !== undefined ? `${a.dist.toFixed(1)} nm` : "", "overhead"]
                    .filter(Boolean).join(" · ") } };
       })));
@@ -729,7 +738,14 @@ window.AircraftLayer = (() => {
     clicked(e) {
       if (!this.isOn() || !this.added || !store.data || !this.map.getLayer("ac-mark")) return;
       const hits = this.map.queryRenderedFeatures(e.point, { layers: MARKS.filter((id) => this.map.getLayer(id)) });
-      if (!hits.length) return;
+      if (!hits.length) {                                   // an overhead mark: its box, nothing to follow
+        const over = this.map.getLayer("ac-over-mark") ? this.map.queryRenderedFeatures(e.point, { layers: ["ac-over-mark"] }) : [];
+        if (!over.length) return;
+        e.originalEvent && e.originalEvent.stopPropagation();
+        const oh = over[0].properties.hex;
+        setTimeout(() => this.show(oh), 0);
+        return;
+      }
       e.originalEvent && e.originalEvent.stopPropagation();
       const hex = hits[0].properties.hex;
       setTimeout(() => { this.follow(hex); this.show(hex); }, 0);
@@ -745,7 +761,7 @@ window.AircraftLayer = (() => {
     // position's distance and the fix's age
     show(hex) {
       const d = store.data;
-      const a = ((d && d.aircraft) || []).find((x) => x.hex === hex);
+      const a = findAc(d, hex);
       if (!a) { this.showLost(hex); return; }
       const old = this.live;
       this.live = null;
@@ -756,7 +772,7 @@ window.AircraftLayer = (() => {
     }
     view(hex) {
       const d = store.data;
-      const a = ((d && d.aircraft) || []).find((x) => x.hex === hex);
+      const a = findAc(d, hex);
       if (!a) return null;                                     // gone: the box keeps what it last said
       const age = ageNow(d, a), stale = age > staleS(d);
       const has = (v) => v !== null && v !== undefined;

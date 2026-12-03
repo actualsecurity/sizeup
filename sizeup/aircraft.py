@@ -1801,8 +1801,7 @@ WIRE = ("hex", "lat", "lon", "alt", "gs", "trk", "vr", "sq", "em", "fl", "sp", "
 WIRE_MAX = 300                 # aircraft per post (and kept on the hub): the nearest to HPN first
 FORWARD_FAST_S = 1.0           # the station posts at most this often while someone looks (or an emergency is on) ...
 FORWARD_SLOW_S = 5.0           # ... else this often (the emergency watch; an emergency squawk goes up at once)
-FORWARD_AREA = 1.5             # x the radius around HPN: what the hub's track store keeps (Tracks)
-FORWARD_CEILING_FT = 20000.0   # above this: overflights the map never draws and the watch never alarms on
+FORWARD_AREA = 1.5             # x the radius around HPN: what the hub's track store keeps (Tracks); the station sends it for the largest radius
 HEX = re.compile(r"~?[0-9a-f]{6}")
 
 
