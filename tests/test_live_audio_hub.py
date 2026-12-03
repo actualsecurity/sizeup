@@ -746,3 +746,17 @@ def test_a_mulaw_chunk_is_sized_at_8_bytes_a_ms():
     b = body(seqs=[1])
     b["streams"][0]["chunks"][0]["data"] = base64.b64encode(bytes(2516)).decode()     # at the bound
     assert r.ingest(b)["took"] == 1
+
+
+def test_to_mulaw_is_the_stations_encoder_for_every_int16_value():
+    """Every one of the 65 536 int16 values, full scale and the 32635 clip included: the hub's transcode is the station's
+    mulaw_encode, byte for byte."""
+    import numpy as np
+
+    from sizeup.radio.liveaudio import mulaw_encode
+    pcm = np.arange(-32768, 32768, dtype=np.int32)
+    line = json.dumps({"seq": 0, "t0": 1.0, "ms": 250, "codec": "pcm16_8k",
+                       "data": base64.b64encode(pcm.astype("<i2").tobytes()).decode()}, separators=(",", ":")).encode() + b"\n"
+    got = json.loads(liveaudio.to_mulaw(line))
+    assert got["codec"] == "mulaw8k" and base64.b64decode(got["data"]) == mulaw_encode(pcm / 32767.0)
+    assert liveaudio.to_mulaw(line.replace(b"pcm16_8k", b"mulaw8k")) == line.replace(b"pcm16_8k", b"mulaw8k")
