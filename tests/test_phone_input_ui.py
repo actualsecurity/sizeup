@@ -112,3 +112,17 @@ def test_backspace_over_a_separator_deletes_the_digit_before_it(box):
     box.keyboard.press("ArrowLeft")                       # "(203) 4|": before the 4
     box.keyboard.press("Backspace")                       # over the space
     assert val(box) == "(204"
+
+
+def test_editing_a_main_digit_keeps_the_extension(box):
+    box.keyboard.type("2034555555x123")
+    box.evaluate("document.querySelector('#f-phone').setSelectionRange(14, 14)")
+    box.keyboard.press("Backspace")
+    assert val(box) == "(203) 455-555 x123"
+
+
+def test_deleting_the_first_digit_before_a_one_keeps_the_rest(box):
+    box.keyboard.type("9145550123")
+    box.evaluate("document.querySelector('#f-phone').setSelectionRange(2, 2)")
+    box.keyboard.press("Backspace")
+    assert val(box) == "(145) 550-123"
