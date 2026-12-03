@@ -294,7 +294,7 @@ def test_in_a_browser_it_fits_at_a_zoom(header, zoom):
 
 
 @pytest.mark.parametrize("width", (390, 640, pytest.param(641, marks=pytest.mark.xfail(
-    sys.platform == "linux", reason="#1095: with Roboto (CI's font) the busiest header at 641 px overflows by ~90 px", strict=False)),
+    sys.platform == "linux", reason="#1097: with Roboto (CI's font) the busiest header at 641 px overflows by ~90 px", strict=False)),
     800, 1100))
 def test_in_a_browser_it_fits_down_to_a_phone(header, width):
     header.set(BUSY)
