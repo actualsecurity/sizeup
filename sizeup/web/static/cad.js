@@ -4439,6 +4439,10 @@ $("#note-text").addEventListener("click", suggestNote);
 $("#runcards-open").addEventListener("click", openRunCards);
 $("#dispatch-open").addEventListener("click", openDispatch);
 window.addEventListener("hashchange", route);
+// boot()'s first route() can run before the scripts after cad.js have loaded (a page opened on #radio, #search or #intel,
+// on a runner or a connection slower than a dev machine): that view's script is not there yet, and nothing opened it. Once
+// the page and all its scripts are in, route again (it is idempotent: every hashchange does it).
+window.addEventListener("load", () => { if (cad.radio || cad.search || cad.intelv || cad.pinfo) route(); });
 $("#pi-reload").addEventListener("click", () => { if (window.PrealertInfo) PrealertInfo.reload(); });   // a pre-alert's More info
 if (BOARD) setText($("#page-title"), "Monitor");
 Radio.mountAlerts($("#alerts"));
