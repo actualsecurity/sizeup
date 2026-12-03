@@ -420,6 +420,12 @@ GET  /api/cad/intel/events?since=&bbox=w,s,e,n&mode=map,push&status=open|all&lim
                                           mode, status, first_at, last_at, until, traffic_ids ...}], now}. Both: anyone
                                           signed in (sourcekeys.may_see_context), 403 otherwise
 GET  /api/cad/intel/squawk-trail?id=   a squawk event's aircraft: its whole trail in the radius {trails: [{hex, cs, on, pts}]}
+GET  /api/cad/intel/aircraft-trail?id= an airport event's aircraft (sizeup/intel/airtrail.py): {hex, state (live | landed |
+                                          left | ended | lost), trails: [{hex, cs, on, pts}], fix (where it was at the
+                                          event's time), live (the map's aircraft while live), sos}; signed in
+POST /api/cad/intel/<id>/aircraft      {hex}: one of a not-identified airport event's candidates is its aircraft
+                                          (engine.pick_aircraft; a labelled example in intel_feedback); as a note: anyone
+                                          signed in and active; in their activity
 GET  /api/cad/intel/list?from=&to=&level=&category=&source=&system=&decided=&held=&status=&page=&size=
                                           the Intel page (sizeup/intel/eventlog.py): every event at every level and
                                           status, newest first, 50 a page, and why each didn't push; anyone signed in.
@@ -509,6 +515,7 @@ AIRPORT_ALERT = re.compile(r"/api/cad/airport-alert/(\d{1,9})/(accept|dismiss)")
 HINT = re.compile(r"/api/cad/hint/(\d{1,9})/(accept|dismiss)")
 OOS_NOTICE = re.compile(r"/api/cad/oos-notice/(\d{1,9})/(service|dismiss)")      # automation refused (sizeup/cad/oos.py)
 INTEL_EVENT = re.compile(r"/api/cad/intel/(\d{1,9})/(dismiss|feedback)")        # radio pre-alerts (sizeup/intel)
+INTEL_AIRCRAFT = re.compile(r"/api/cad/intel/(\d{1,9})/aircraft")              # an airport event's aircraft, picked
 PREALERT_INFO = re.compile(r"/api/cad/prealerts/(airport|intel)/(\d{1,9})")      # a pre-alert's More info page
 INTEL_NOTES = re.compile(r"/api/cad/intel/(\d{1,9})/notes")                     # an intel event's notes (notes.py)
 INTEL_NOTE = re.compile(r"/api/cad/intel/notes/(\d{1,9})(/done|/alias)?")        # ... one note: edit, delete, done, alias
@@ -570,6 +577,7 @@ WRITES = (
     (re.compile(r"/api/cad/intel/\d{1,9}/dismiss"), "dispatch"),             # a radio pre-alert that is nothing
     (re.compile(r"/api/cad/intel/\d{1,9}/feedback"), "active"),              # ... a vote on it: anyone signed in, active
     (INTEL_NOTES, "active"),                                                # ... a note on it: the same
+    (INTEL_AIRCRAFT, "active"),                                             # ... its aircraft picked: as a note
     (re.compile(r"/api/cad/intel/notes/\d{1,9}/done"), "admin"),             # ... a note acted on (the review queue)
     (re.compile(r"/api/cad/intel/notes/\d{1,9}/alias"), "admin"),            # ... its heard words a common place's alias
     (re.compile(r"/api/cad/intel/notes/\d{1,9}"), "active"),                 # ... its edit: the author or an admin (notes.py)
@@ -863,6 +871,8 @@ def _intel_note(m, b, o, c):
 
 
 DOES = (
+    (INTEL_AIRCRAFT, lambda m, b, o, c: (f"Picked the aircraft of radio pre-alert {m.group(1)}: "
+                                         f"{_clip((o or {}).get('aircraft', {}).get('callsign') or b.get('hex'), 12)}", "")),
     (INTEL_NOTES, _intel_note),
     (INTEL_NOTE, _intel_note),
     (re.compile(r"/api/cad/incident"), _created),
@@ -1539,7 +1549,8 @@ class CadApi:
                     return _json(200, n.of_event(int(m.group(1)), who.email if who is not None else "", self._admin(who)))
                 return _json(200, n.of_incident(int(mi.group(1))))
             if path in ("/api/cad/intel", "/api/cad/intel/events", "/api/cad/intel/list",
-                        "/api/cad/intel/search", "/api/cad/intel/squawk-trail"):    # radio pre-alerts: signed in
+                        "/api/cad/intel/search", "/api/cad/intel/squawk-trail",
+                        "/api/cad/intel/aircraft-trail"):                          # radio pre-alerts: signed in
                 if not sourcekeys.may_see_context(self.cad.comms.context_broadcast):
                     return _json(403, {"error": "radio pre-alerts need a sign-in (Cloudflare Access)"})
                 ia = self.cad.intel_admin
@@ -1547,6 +1558,9 @@ class CadApi:
                     return _json(200, ia.listing(parse_qs(query), self._operator(who)))
                 if path == "/api/cad/intel/search":     # Search's opt-in Intel events (#937)
                     return _json(200, ia.search(parse_qs(query)))
+                if path == "/api/cad/intel/aircraft-trail":     # an airport event's aircraft: trail, live (airtrail.py)
+                    eid = (parse_qs(query).get("id") or [""])[0][:9]
+                    return _json(200, self.cad.intel.air_trail(int(eid)) if eid.isdigit() else {"trails": []})
                 if path == "/api/cad/intel/squawk-trail":   # a squawk event's aircraft trail, by its hex (aircraft.py)
                     ly = getattr(self.cad, "aircraft_layer", None)
                     eid = (parse_qs(query).get("id") or [""])[0][:9]
@@ -1776,6 +1790,10 @@ class CadApi:
             if m:
                 return n.add(int(m.group(1)), body)
             return {"/done": n.done, "/alias": n.alias}.get(mn.group(2) or "", n.edit)(int(mn.group(1)), body)
+        if m := INTEL_AIRCRAFT.fullmatch(path):
+            if not sourcekeys.may_see_context(c.comms.context_broadcast):
+                raise CadError("radio pre-alerts need a sign-in (Cloudflare Access)")
+            return c.intel_admin.pick_aircraft(int(m.group(1)), body)
         if m := INTEL_EVENT.fullmatch(path):
             if not sourcekeys.may_see_context(c.comms.context_broadcast):
                 raise CadError("radio pre-alerts need a sign-in (Cloudflare Access)")

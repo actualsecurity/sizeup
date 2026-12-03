@@ -331,6 +331,14 @@ class IntelAdmin:
                                           corrected_category=cc)
         return {"ok": True, "id": fid}
 
+    def pick_aircraft(self, eid: int, body: dict) -> dict:
+        """POST /api/cad/intel/<id>/aircraft {hex}: a not-identified airport event's aircraft, picked from its
+        candidates (engine.pick_aircraft)."""
+        try:
+            return self.engine.pick_aircraft(eid, str(body.get("hex") or "")[:12], str(body.get("operator") or ""))
+        except ValueError as e:
+            raise CadError(str(e)) from None
+
     # -- Settings > System > Intel ----------------------------------------------------------------------------------
 
     def settings_op(self, action: str, body: dict, op: str) -> dict:

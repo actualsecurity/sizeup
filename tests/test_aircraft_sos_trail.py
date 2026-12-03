@@ -204,8 +204,9 @@ def test_both_event_maps_read_it_by_the_events_id():
     info = (STATIC / "prealert-info.js").read_text()
     page = (STATIC / "intel-page.js").read_text()
     imap = (STATIC / "intel-map.js").read_text()
-    assert "/api/cad/intel/squawk-trail?id=" in info and "/api/cad/intel/squawk-trail?id=" in page
-    assert 'category !== "squawk"' in info and 'pin.category !== "squawk"' in page and "trail(trails)" in imap
+    # (generalised to any airport event with its aircraft: sizeup/intel/airtrail.py, tests/test_intel_airport_aircraft.py)
+    assert "/api/cad/intel/aircraft-trail?id=" in info and "/api/cad/intel/aircraft-trail?id=" in page
+    assert 'pin.category === "squawk"' in page and "trail(trails, fix)" in imap
 
 
 # ---- the Aircraft map in node: red, ringed, label always on, its whole trail ----------------------------------------------

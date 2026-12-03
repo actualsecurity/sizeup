@@ -172,11 +172,14 @@ window.IntelMap = (() => {
     map.addSource(src, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     const fsrc = `${prefix}-fixes`;
     map.addSource(fsrc, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-    // a squawk event's aircraft: its whole trail in the radius (GET /api/cad/intel/squawk-trail), red, under the pins
+    // an airport event's aircraft: its trail, kept with the event (GET /api/cad/intel/aircraft-trail), red, under the
+    // pins; and where it was at the event's time (the call came in): a hollow ring
     const tsrc = `${prefix}-trail`;
     map.addSource(tsrc, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-    map.addLayer({ id: `${prefix}-trail`, type: "line", source: tsrc, layout: { "line-cap": "round", "line-join": "round" },
-      paint: { "line-color": TRAIL, "line-width": 2.5, "line-opacity": 0.9 } });
+    map.addLayer({ id: `${prefix}-trail`, type: "line", source: tsrc, filter: ["==", ["geometry-type"], "LineString"],
+      layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": TRAIL, "line-width": 2.5, "line-opacity": 0.9 } });
+    map.addLayer({ id: `${prefix}-trail-fix`, type: "circle", source: tsrc, filter: ["==", ["geometry-type"], "Point"],
+      paint: { "circle-radius": 6, "circle-color": BG, "circle-stroke-color": TRAIL, "circle-stroke-width": 2.5 } });
     const home = typeof cad !== "undefined" && cad.scene && cad.scene.home;     // (cad.js's const: not on window)
     const lat = (home && home.center && home.center[1]) || 41;
     map.addLayer({ id: `${prefix}-ring`, type: "circle", source: src, filter: [">", ["get", "r"], 0], paint: {
@@ -218,14 +221,17 @@ window.IntelMap = (() => {
     }
     let sig = null, pts = [], fxs = [], tsig = "";
     return {
-      // the aircraft trails to draw ([{pts: [[lon, lat], ...]}], none to clear); true when drawn, false when the same
-      trail(trails) {
+      // the aircraft trails to draw ([{pts: [[lon, lat], ...]}], none to clear) and fix ({lat, lon}: where it was at
+      // the event's time); true when drawn, false when the same
+      trail(trails, fix) {
         const lines = (trails || []).filter((t) => (t.pts || []).length >= 2);
-        const s = JSON.stringify(lines.map((t) => [t.hex, t.pts.length, t.pts[t.pts.length - 1]]));
+        const at = fix && typeof fix.lat === "number" ? [fix.lon, fix.lat] : null;
+        const s = JSON.stringify([lines.map((t) => [t.hex, t.pts.length, t.pts[t.pts.length - 1]]), at]);
         if (s === tsig) return false;
         tsig = s;
-        map.getSource(tsrc).setData({ type: "FeatureCollection", features: lines.map((t) => ({
-          type: "Feature", geometry: { type: "LineString", coordinates: t.pts }, properties: { hex: t.hex } })) });
+        map.getSource(tsrc).setData({ type: "FeatureCollection", features: [...lines.map((t) => ({
+          type: "Feature", geometry: { type: "LineString", coordinates: t.pts }, properties: { hex: t.hex } })),
+          ...(at ? [{ type: "Feature", geometry: { type: "Point", coordinates: at }, properties: { fix: 1 } }] : [])] });
         return true;
       },
       set(pins, fixes) {

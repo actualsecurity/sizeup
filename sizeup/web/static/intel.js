@@ -70,6 +70,11 @@ window.IntelCard = (() => {
     li.append(loc);
     if (e.talkers && e.talkers.line) li.append(el("div", "aa-src", e.talkers.line));    // who said it, who answered
     if (e.aircraft_line) li.append(el("div", "aa-src", e.aircraft_line));         // an airport event's aircraft (#1070)
+    if (e.aircraft_unid) {                                                         // ... none on ADS-B (More info: pick)
+      const u = el("div", "aa-src warn", "Aircraft not identified");
+      u.title = "No callsign heard matched an aircraft on ADS-B. More info: the aircraft near HPN then, to pick from";
+      li.append(u);
+    }
     if (e.suggested) {
       const sug = el("div", "aa-loc approx", `model: ${e.suggested}?`);
       sug.title = "The model's reading, not the rules': on the map only, never pushed";

@@ -566,6 +566,8 @@ def _intel(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> t
         },
         "now": {**_now(cad, lat if placed else None, lon if placed else None, False, now),
                 "aircraft": {"items": [], "empty": "not an airport pre-alert"}},
+        # an airport pack's event: its aircraft, where it was then, not identified (its candidates to pick), live
+        "aircraft": _air(pack, e),
         "outcome": {"status": e["status"], "at": raw["updated_at"] if e["status"] != "open" else None, "by": status_by,
                     "note": e["note"], "acknowledged": None, "incident": _incident(cad, raw.get("incident_id")),
                     "near_incident": _incident(cad, e.get("near_incident")), "fd": e.get("fd_shown") or "",
@@ -580,6 +582,21 @@ def _intel(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> t
     rev = [raw["updated_at"], e["status"], len(feedback), feedback[0]["at"] if feedback else 0, raw.get("delivery") or "",
            sorted(note_tags.items())]
     return out, rev
+
+
+def _air(pack, e: dict) -> dict:
+    """An airport pack's event's aircraft for More info (sizeup/intel/airport.py, airtrail.py): {on, line, hex, fix,
+    status (probable), unid (not identified on ADS-B), candidates [{hex, callsign, type, phase, rwy, dist, alt, match,
+    worked, fix}], picked {by, at, rank}, live (its trail still growing: the page follows it), squawk}. {on: false}
+    for any other event."""
+    if pack is None or not pack.src.get("airport"):
+        return {"on": False}
+    from sizeup.intel.airport import unidentified
+    ac = e.get("aircraft") or {}
+    return {"on": True, "line": e.get("aircraft_line") or "", "hex": ac.get("hex") or "", "fix": ac.get("fix"),
+            "status": ac.get("status") or "", "why": ac.get("why") or "", "unid": unidentified(ac) or not ac,
+            "candidates": ac.get("candidates") or [], "picked": ac.get("picked"),
+            "live": e["status"] == "open" and bool(ac.get("hex")), "squawk": e["category"] == "squawk"}
 
 
 def _siblings(cad, raw: dict) -> dict:
