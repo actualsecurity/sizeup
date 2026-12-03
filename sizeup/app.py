@@ -965,7 +965,7 @@ class App:
                       "status": (cfg.prealert_status_topic, cfg.prealert_status_source)}, log=log)
         self.cad.pushes = self.pushes
         self.cad.alarms.notifier = self.pushes.notifier(notify.ALERTS)
-        from sizeup.cad.feedping import FeedPing          # a content-free ping for a new county-feed incident
+        from sizeup.cad.feedping import FeedPing          # an ntfy pre-alert (type and address only) for a new county-feed incident
         self.cad.sources.on_new_feed = FeedPing(self.pushes.notifier(notify.ALERTS), cfg.cloud_public_url, log=log).ping
         # Radio pre-alerts (sizeup/intel, #411): pushed on the INTEL kind (its own topic only: none, no push), by the
         # CAD of record holding the lease only; located over the gazetteer (read only). Its thread starts in start().

@@ -88,7 +88,7 @@ import numpy as np
 
 from sizeup import sourcekeys, tiers
 from sizeup.radio import trlive
-from sizeup.radio.liveaudio import CODEC, TARGET, mulaw_encode
+from sizeup.radio.liveaudio import CODEC, CODEC_PCM16, TARGET, encode
 
 SOCK = "live.sock"
 WANT = "live_want.json"
@@ -235,6 +235,7 @@ class _St:
     held: list = field(default_factory=list)       # [(offset, int16 array)] before it is announced
     seq: int = 0
     agc: Agc | None = None
+    codec: str = CODEC                 # fixed when the stream is announced (the hub's live_pcm16 cap then)
     sent_next: int | None = None    # the offset after the last audio sent (a jump: a seq number skipped)
     sid: str = ""                   # start.sid, or start.sid + ".<n>" for the same transmission streamed again
 
@@ -253,6 +254,7 @@ class LiveP25:
         self.by_tr = {s.tr: s for s in self.systems if s.on}
         self.allowed, self.label, self.log, self.clock, self.mono = allowed, label, log, clock, mono
         self.sink = None
+        self.codec: Callable[[], str] = lambda: CODEC      # the station: pcm16_8k once the hub has live_pcm16
         self.want = None
         self.on_closed: Callable[[str, dict], bool] | None = None   # #1036 PR 3: True = it ends the stream later
         self._lock = threading.Lock()
@@ -562,6 +564,10 @@ class LiveP25:
             self.counts["refused"] += 1
             return
         st.announced, st.agc = True, Agc(d.rate)
+        try:
+            st.codec = CODEC_PCM16 if self.codec() == CODEC_PCM16 else CODEC
+        except Exception:  # noqa: BLE001 - never breaks the receiver
+            st.codec = CODEC
         self.counts["announced"] += 1
         self._sids[d.sid] = self._sids.get(d.sid, 0) + 1
         while len(self._sids) > SIDS_KEPT:
@@ -579,10 +585,10 @@ class LiveP25:
         for i in range(0, len(pcm), trlive.MAX_SAMPLES):
             x = pcm[i:i + trlive.MAX_SAMPLES]
             t = time.perf_counter()
-            data = mulaw_encode(st.agc(x.astype(np.float64) / 32768.0))
+            data = encode(st.agc(x.astype(np.float64) / 32768.0), st.codec)
             self.encode_s += time.perf_counter() - t
             doc = {"seq": st.seq, "t0": round(st.t_start + (offset + i) / rate, 3),
-                   "ms": max(1, int(round(len(x) * 1000 / rate))), "codec": CODEC, "data": data}
+                   "ms": max(1, int(round(len(x) * 1000 / rate))), "codec": st.codec, "data": data}
             st.seq += 1
             if self.sink is None or not self.sink.chunk(st.sid, doc):
                 st.refused = True                    # (the lane cut it, or the hub stopped it: its end is the lane's)
