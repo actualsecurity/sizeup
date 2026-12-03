@@ -654,7 +654,9 @@ const pill = () => body.kids.filter((n) => n.className === "conn-banner" && n.is
   await advance(1200);
   out.shown = pill().map((n) => [n.kids[0].textContent, n.attrs.role]);
   LiveConn.up();
-  out.after_up = pill().length;
+  out.after_up = pill().length;                   // back: held until news has kept arriving for 3 s
+  await advance(1500); LiveConn.up(); await advance(1600); LiveConn.up(); await advance(600);
+  out.after_back = pill().length;
 
   // the page: the stream refused (502/530 during the handoff) -> polls, the pill, the stream opened again
   const states = [];
@@ -667,7 +669,7 @@ const pill = () => body.kids.filter((n) => n.className === "conn-banner" && n.is
   out.pill_during = pill().length;
   out.reopened = streams.length;
   answer = { ok: true, status: 200, json: async () => ({ time: 1, units: [] }), headers: { get: () => "b.1" } };
-  await advance(2100);                            // the next poll gets through
+  await advance(9000);                            // the next polls get through; news for 3 s: the banner goes
   out.pill_after = pill().length;
   out.states = states.length;
   streams[streams.length - 1].onmessage({ data: JSON.stringify({ _delta: 1, time: 2 }), lastEventId: "b.2" });
@@ -686,7 +688,7 @@ def test_the_page_says_reconnecting_retries_and_reopens_the_stream(tmp_path):
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["blip"] == 0                             # under 5 s: nothing shown
     assert out["shown"] == [["Connection lost \u2014 Reconnecting\u2026", "status"]]
-    assert out["after_up"] == 0
+    assert out["after_up"] == 1 and out["after_back"] == 0   # back: it stays until news kept arriving for 3 s
     assert out["streams"] == 1 and out["reopened"] == 2 and out["pill_during"] == 1
     assert out["pill_after"] == 0 and out["states"] >= 1
     assert out["last"] == {"time": 2, "units": []}
@@ -697,4 +699,4 @@ def test_the_cad_api_retries_only_what_is_safe_to_send_again():
     body = js[js.index("async function apiCall"):js.index("function syncList")]
     assert "LiveConn.classify(r.status, data)" in body                  # updating / lost: told apart in one place
     assert 'method !== "GET"' in body                                    # only a read is tried again
-    assert 'if (method !== "GET" || attempt >= API_RETRY_MS.length) throw e;' in body   # a write: never twice
+    assert 'if (method !== "GET" || attempt >= API_RETRY_MS.length) {' in body        # a write with no answer: never twice

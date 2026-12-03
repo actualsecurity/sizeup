@@ -5,12 +5,14 @@ faked per request (no answer, 502, Cloudflare's 530 page, the hub's own 503 {upd
 """
 import json
 import time
+from pathlib import Path
 
 import pytest
 
 from tests.test_reminders_ui import browser  # noqa: F401  (fixture)
 from tests.test_settings_no_redraw import Site
 
+STATIC = Path(__file__).resolve().parent.parent / "sizeup" / "web" / "static"
 CF530 = "<html><body><h1>Error 1033</h1><p>Argo Tunnel error</p></body></html>"
 
 
@@ -56,6 +58,12 @@ class Page:
             return route.continue_()
         if m == "net":
             return route.abort()
+        if m == "hang":                               # held: no answer, ever (until the page gives up on it)
+            return
+        if m == "html503":                            # a plain 503 page: not the hub's {updating}
+            return route.fulfill(status=503, content_type="text/html", body="<html>Service Unavailable</html>")
+        if m == "500json":                            # the hub's own error: shown as it is
+            return route.fulfill(status=500, content_type="application/json", body=json.dumps({"error": "boom"}))
         if m == "updating":
             return route.fulfill(status=503, content_type="application/json", body=json.dumps({"error": "x", "updating": True}))
         if m == "502":
@@ -86,16 +94,14 @@ def test_a_blip_shows_and_disables_nothing(p):
     x = p()
     x.pg.evaluate("window.__seen = 0; new MutationObserver(() => { if (document.querySelector('.conn-banner, .reconnect-pill')) window.__seen++; })"
                   ".observe(document.body, { childList: true, subtree: true })")
-    for _ in range(2):                                # the page is polling (every 2 s) by now: line up with a poll
-        with x.pg.expect_response(lambda r: "/api/cad/state" in r.url, timeout=20000):
-            pass
-    x.mode = "net"                                    # the polls at +2 s and +4 s fail; the one at +6 s gets through
-    x.pg.wait_for_timeout(4500)
-    x.mode = "ok"
-    x.pg.wait_for_timeout(3500)                       # (down for about 4 s: under 5 s; the old pill showed at 1.5 s)
+    x.pg.evaluate("window.__up = LiveConn.up; LiveConn.up = () => {}")    # (the page's own polls would cut this short)
+    x.pg.evaluate("LiveConn.down(0, false)")
+    x.pg.wait_for_timeout(4200)                       # under 5 s (the old pill showed at 1.5 s)
+    x.pg.evaluate("LiveConn.up = window.__up; LiveConn.up()")
+    x.pg.wait_for_timeout(1500)
     assert x.pg.evaluate("window.__seen") == 0 and x.banner().count() == 0 and x.pg.locator('.reconnect-pill').count() == 0
     assert not x.pg.evaluate("document.documentElement.classList.contains('conn-lost')")
-    assert x.pg.locator("[data-conn-off]").count() == 0 and x.pg.locator("button:disabled[title='Waiting for connection']").count() == 0
+    assert x.pg.locator("[data-conn-off]").count() == 0
 
 
 @pytest.mark.parametrize("mode,code", [("net", "no answer"), ("502", "502"), ("530", "530")])
@@ -110,7 +116,7 @@ def test_lost_for_over_5_s_is_a_banner_with_the_last_update_the_tint_and_buttons
     assert "update" not in t.lower()
     for tech in ("503", "502", "530", "hub", "stream", "SSE", "Cloudflare"):
         assert tech not in t
-    assert code in x.banner().get_attribute("title")  # the details: hover only
+    x.pg.wait_for_function("(c) => document.querySelector('.conn-banner').title.includes(c)", arg=code, timeout=10000)   # the details: hover only
     assert x.pg.evaluate("document.documentElement.classList.contains('conn-lost')")
     assert float(x.pg.evaluate("getComputedStyle(document.querySelector('#q-active')).opacity")) < 1
     b = x.pg.locator("#new-form button[type=submit]")
@@ -131,19 +137,20 @@ def test_a_real_update_has_its_own_words(p):
 
 
 def test_after_a_minute_it_says_check_the_internet_and_retry_now_asks_again(p):
-    x = p(init="window.SIZEUP_CONN_HINT_MS = 7000;")   # (the 60 s, shortened)
+    x = p(init="window.SIZEUP_CONN_HINT_MS = 14000;")  # (the 60 s, shortened)
     x.mode = "net"
     x.banner().wait_for(timeout=40000)
     assert x.banner().locator(".conn-hint").is_hidden() and x.banner().locator(".conn-retry").is_hidden()
-    x.banner().locator(".conn-hint").wait_for(state="visible", timeout=8000)
+    x.banner().locator(".conn-hint").wait_for(state="visible", timeout=15000)
     assert x.banner().locator(".conn-hint").inner_text() == "Check your internet connection"
     btn = x.banner().locator(".conn-retry")
     assert btn.inner_text() == "Retry now" and btn.bounding_box()["height"] >= 44
     x.mode = "ok"
     n0 = x.pg.evaluate("performance.getEntriesByType('resource').length")
-    btn.click()                                       # asks at once, not at the next 2 s poll
-    x.banner().wait_for(state="detached", timeout=1500)
+    with x.pg.expect_response(lambda r: "/api/cad/state" in r.url, timeout=1000):   # asks at once, not at the next 2 s poll
+        btn.click()
     assert x.pg.evaluate("performance.getEntriesByType('resource').length") > n0
+    x.banner().wait_for(state="detached", timeout=8000)
 
 
 def test_reconnect_shows_a_toast_that_goes_and_the_data_catches_up(p, site):
@@ -223,3 +230,171 @@ def test_the_banner_fits_a_phone(p):
     assert box["height"] <= 150                                         # a few short lines at most
     assert x.banner().locator(".conn-retry").bounding_box()["height"] >= 44
     assert x.pg.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+# -- what was found in review ----------------------------------------------------------------------------------------
+
+# Every button the console page carries, decided: the ones that ask the server for something are held while the
+# connection is down, the local ones (tabs, folds, filters, the live player, forms opening, Cancel / Back) are not.
+# A button not named here fails this test: decide it (data-local / data-needs-server in its markup, or the lists).
+HELD = {"new-ver", "sv-go", "il-refresh", "pi-reload", "new-create", "d-accept", "d-dismiss", "d-close", "d-reopen", "c-close",
+        "d-here-note", "note-add", "note-premise", "edit-save", "a-add", "r-refresh", "r-preview", "r-dispatch",
+        "u-recommend", "u-preview", "u-send", "rc-delete", "rc-save", "sv-note-add", "sv-pp-add"}
+LOCAL = {"overview-open", "dispatch-open", "runcards-open", "lp-on", "sound", "fullscreen", "new-incident", "q-closed-toggle",
+         "map", "cameras", "side", "stacked", "ov-swap", "rv-nav", "rn-vedit", "rn-fold", "rn-folds", "rn-edit", "rn-open", "rn-back",
+         "rn-ours", "rn-older", "rv-clear", "rv-other-toggle", "calls", "notes", "preplan", "hydrants", "sv-intel", "sv-clear",
+         "sv-prev", "sv-next", "24h", "7d", "30d", "all", "il-map-btn", "il-review", "il-clear", "il-prev", "il-next",
+         "new-cancel", "f-caddr-same", "d-back", "d-edit", "c-cancel", "d-here-toggle", "d-cmts-only", "d-cmts-all", "d-cmts-new",
+         "edit-cancel", "o-open", "o-cancel", "a-hint", "r-add-btn", "r-tickall", "r-joint", "u-open", "u-cancel", "d-events-toggle",
+         "rc-add-kind", "rc-add-unit", "rc-add-all", "rc-new", "lp-pp", "lp-skip", "lp-live", "lp-ours", "lp-mute", "lp-set",
+         "lp-off", "peek-open", "peek-close", "db-close"}
+
+
+def down(x, mode="hang"):
+    x.mode = mode
+    x.banner().wait_for(timeout=40000)
+
+
+def test_every_console_button_is_decided_and_held_or_not_accordingly(p):
+    x = p()
+    down(x)
+    rows = x.pg.evaluate("""() => [...document.querySelectorAll('button, input[type=submit], input[type=button]')]
+        .filter((b) => !b.closest('.conn-banner')).map((b) => [b.id || '', b.hasAttribute('data-conn-off'),
+          b.hasAttribute('data-help') || b.classList.contains('help') || b.hasAttribute('aria-expanded') && !b.id])""")
+    unknown = [r[0] for r in rows if r[0] and r[0] not in HELD | LOCAL]
+    assert not unknown, f"decide these buttons (held or local while the connection is down): {unknown}"
+    assert [r[0] for r in rows if r[0] in HELD and not r[1]] == []
+    assert [r[0] for r in rows if r[0] in LOCAL and r[1]] == []
+    anon = x.pg.evaluate("""() => [...document.querySelectorAll('button')].filter((b) => !b.id && !b.closest('.conn-banner'))
+        .filter((b) => b.hasAttribute('data-conn-off')).map((b) => b.outerHTML.slice(0, 80))""")
+    assert anon == [], anon                           # a button with no id: tabs, folds and help marks, never held
+    # a button made later, by script, that asks the server for something, is held; a local one is not
+    x.pg.evaluate("""() => { const a = document.createElement('button'); a.id = 'zz-act'; a.textContent = 'Send'; document.body.append(a);
+                             const l = document.createElement('button'); l.id = 'zz-loc'; l.setAttribute('aria-expanded', 'false'); document.body.append(l); }""")
+    x.pg.wait_for_function("document.getElementById('zz-act').hasAttribute('data-conn-off')", timeout=3000)
+    assert not x.pg.evaluate("document.getElementById('zz-loc').hasAttribute('data-conn-off')")
+    # held: a click does nothing, and says why; the page's own `disabled` is kept and untouched
+    x.pg.evaluate("window.__c = 0; document.getElementById('zz-act').addEventListener('click', () => window.__c++)")
+    x.pg.locator("#zz-act").click(force=True)
+    assert x.pg.evaluate("window.__c") == 0
+    x.pg.locator(".toast", has_text="Waiting for connection").wait_for(timeout=3000)
+    x.pg.evaluate("document.getElementById('d-close').disabled = true")                       # the page's own state
+    x.pg.evaluate("document.getElementById('d-accept').disabled = false")
+    x.mode = "ok"
+    x.banner().wait_for(state="detached", timeout=20000)
+    assert x.pg.evaluate("document.getElementById('d-close').disabled") is True               # not re-enabled by the lift
+    assert not x.pg.evaluate("document.getElementById('d-accept').hasAttribute('data-conn-off')")
+    assert x.pg.evaluate("document.getElementById('zz-act').hasAttribute('aria-disabled')") is False
+
+
+def test_a_hung_connection_with_no_pushes_still_shows_the_banner(p):
+    x = p()
+    for _ in range(2):
+        with x.pg.expect_response(lambda r: "/api/cad/state" in r.url, timeout=20000):
+            pass
+    t = time.time()
+    x.mode = "hang"                                   # every request held, nothing pushed, no error ever comes
+    x.banner().wait_for(timeout=9000)
+    assert time.time() - t <= 9
+    assert x.text().startswith("Connection lost")
+
+
+def test_a_flapping_link_is_one_banner_and_one_toast(p):
+    x = p()
+    for _ in range(2):
+        with x.pg.expect_response(lambda r: "/api/cad/state" in r.url, timeout=20000):
+            pass
+    x.pg.evaluate("""() => { window.__gone = 0; window.__toasts = 0;
+        new MutationObserver((ms) => { for (const m of ms) { for (const n of m.removedNodes) if (n.classList && n.classList.contains('conn-banner')) window.__gone++;
+          for (const n of m.addedNodes) if (n.classList && n.classList.contains('toast') && /Reconnected/.test(n.textContent)) window.__toasts++; } })
+          .observe(document.body, { childList: true, subtree: true }); }""")
+    for _ in range(4):
+        x.mode = "net"
+        x.pg.wait_for_timeout(7500)
+        x.mode = "ok"
+        x.pg.wait_for_timeout(2500)
+        assert x.banner().count() == 1               # still the same banner
+    assert x.pg.evaluate("[window.__gone, window.__toasts]") == [0, 0]
+    x.banner().wait_for(state="detached", timeout=15000)
+    x.pg.locator(".toast", has_text="Reconnected").wait_for(timeout=3000)
+    assert x.pg.evaluate("[window.__gone, window.__toasts]") == [1, 1]
+
+
+def test_signing_out_while_the_banner_shows_is_not_a_reconnect(p):
+    x = p()
+    down(x)
+    before = x.pg.evaluate("LiveConn.lastOk()")
+    x.pg.evaluate("window.__t = 0; new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.classList && n.classList.contains('toast')) window.__t++; }).observe(document.body, { childList: true, subtree: true })")
+    x.pg.evaluate("SessionWatch._st.out = true; LiveConn.clear()")   # what session.js does on signed out
+    x.pg.wait_for_timeout(1500)
+    assert x.banner().count() == 0 and x.pg.evaluate("window.__t") == 0
+    assert x.pg.evaluate("LiveConn.lastOk()") == before   # "showing info from" keeps its time
+    assert "LiveConn.clear()" in (STATIC / "session.js").read_text()
+
+
+def test_the_banner_text_is_written_once_for_screen_readers(p):
+    x = p()
+    down(x)
+    x.pg.evaluate("window.__m = 0; new MutationObserver((ms) => { window.__m += ms.length; }).observe(document.querySelector('.conn-banner'), { subtree: true, childList: true, characterData: true, attributes: true })")
+    x.pg.wait_for_timeout(3000)                       # six of the 500 ms checks
+    assert x.pg.evaluate("window.__m") == 0
+
+
+def test_a_plain_503_page_is_lost_not_updating_and_a_write_is_not_sent_again(p):
+    x = p()
+    x.mode = "html503"
+    x.banner().wait_for(timeout=40000)
+    assert x.text().startswith("Connection lost") and "updating" not in x.text()
+    x.pg.evaluate("() => { api('POST', '/api/cad/incident', {address: 'x'}).then(() => { window.__res = 'ok'; }, (e) => { window.__res = e.message; }); }")
+    x.pg.wait_for_function("window.__res !== undefined", timeout=5000)
+    assert x.pg.evaluate("window.__res") == "Connection lost. Try again when it is back."
+    n = len(x.writes)
+    x.pg.wait_for_timeout(3000)
+    assert len(x.writes) == n == 1
+
+
+def test_a_502_on_a_write_is_not_sent_again(p):
+    x = p()
+    x.mode = "502"
+    x.pg.evaluate("() => { api('POST', '/api/cad/incident', {address: 'x'}).then(() => { window.__res = 'ok'; }, (e) => { window.__res = e.message; }); }")
+    x.pg.wait_for_function("window.__res !== undefined", timeout=5000)
+    assert x.pg.evaluate("window.__res") == "Connection lost. Try again when it is back."
+    x.pg.wait_for_timeout(3000)
+    assert len(x.writes) == 1
+
+
+def test_a_hub_error_with_its_own_message_is_shown_as_it_is(p):
+    x = p()
+    x.mode = "500json"
+    x.pg.evaluate("() => { api('POST', '/api/cad/incident', {address: 'x'}).then(() => { window.__res = 'ok'; }, (e) => { window.__res = e.message; }); }")
+    x.pg.wait_for_function("window.__res !== undefined", timeout=5000)
+    assert x.pg.evaluate("window.__res") == "boom"    # not "lost", not retried
+    x.pg.wait_for_timeout(2500)
+    assert len(x.writes) == 1
+
+
+def test_no_answer_on_an_acknowledge_says_it_in_plain_words(p):
+    x = p()
+    x.mode = "net"
+    x.pg.evaluate("() => { api('POST', '/api/cad/incident', {address: 'x'}).then(() => { window.__res = 'ok'; }, (e) => { window.__res = e.message; }); }")
+    x.pg.wait_for_function("window.__res !== undefined", timeout=5000)
+    msg = x.pg.evaluate("window.__res")
+    assert msg == "Connection lost. Try again when it is back." and "fetch" not in msg.lower() and "load failed" not in msg.lower()
+
+
+def test_a_notice_of_a_deploy_makes_the_bar_say_updating(p):
+    x = p()
+    down(x)
+    assert x.text().startswith("Connection lost")
+    x.pg.evaluate("LiveConn.updating(true)")          # what #1091's notice calls
+    assert x.text() == "sizeup is updating \u2014 back in a few seconds"
+    x.pg.evaluate("LiveConn.updating(false)")
+    assert x.text().startswith("Connection lost")
+
+
+def test_the_unit_board_and_the_detail_are_tinted_the_map_is_not(p):
+    x = p()
+    down(x)
+    op = lambda sel: float(x.pg.evaluate("(s) => getComputedStyle(document.querySelector(s)).opacity", sel))
+    assert op("#units") < 1 and op("#q-active") < 1
+    assert op("#ov-map") == 1                         # the map stays as it is

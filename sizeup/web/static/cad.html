@@ -74,7 +74,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
 <main class="cad-main">
   <!-- queue: from 60 Control, pending, active, non-emergency, recently closed -->
   <aside class="queue">
-    <button id="new-incident" class="primary wide lg" title="New incident (N)"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>New incident</button>
+    <button id="new-incident" data-local class="primary wide lg" title="New incident (N)"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>New incident</button>
     <section>
       <div class="q-head"><h2 title="Pages to accept or dismiss">60 Control</h2><span id="tapout" class="tapout" hidden></span>
         <a id="q-intel-all" class="nav mini quiet q-intel-all" href="#intel" title="Every intel event, pushed or not (the Intel page)" hidden><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-intel"/></svg><span class="lbl">Intel</span></a></div>
@@ -389,7 +389,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
           <label class="field span2">Caller name <input id="f-name" type="text" maxlength="120" spellcheck="false"></label>
           <div class="field span2 nc-caddr">
             <span class="nc-lab"><label for="f-caddr">Caller address</label>
-              <button id="f-caddr-same" type="button" class="mini quiet" tabindex="-1" title="The location's street address (or ↓ in the empty field)">Same as location</button></span>
+              <button id="f-caddr-same" data-local type="button" class="mini quiet" tabindex="-1" title="The location's street address (or ↓ in the empty field)">Same as location</button></span>
             <input id="f-caddr" type="text" maxlength="200" spellcheck="false" placeholder="↓ same as location">
           </div>
           <label class="field" title="Call-back number: (555) 555-0123, with x123 for an extension. Saved as +15555550123.">Caller # <input id="f-phone" type="tel" inputmode="tel" maxlength="40"></label>
@@ -441,7 +441,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
           <span class="spacer"></span>
           <button id="d-accept" class="primary" hidden>Accept</button>
           <button id="d-dismiss" hidden>Dismiss</button>
-          <button id="d-edit">Edit</button>
+          <button id="d-edit" data-local>Edit</button>
           <button id="d-close" hidden>Close</button>
           <button id="d-reopen" hidden title="Back on the boards with its number; the disposition cleared, no units">Reopen</button>
         </div>
@@ -522,7 +522,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
               </div>
               <div class="cmts-wrap">
                 <ol id="d-cmts-list" class="cmts-list" tabindex="0" aria-label="Comments, oldest first" aria-live="polite"></ol>
-                <button id="d-cmts-new" type="button" class="sm cmts-new" hidden>New comments ▾</button>
+                <button id="d-cmts-new" data-local type="button" class="sm cmts-new" hidden>New comments ▾</button>
               </div>
               <form id="note-form" class="note-form" autocomplete="off">
                 <div class="note-box">
@@ -599,7 +599,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
 
       <div class="card">
         <div class="card-head"><h2>Assigned</h2><span id="d-cmd" class="dim small"></span><span class="spacer"></span>
-          <button id="o-open" type="button" class="sm" hidden title="Units nobody dispatched: heard responding, or on location (one, or several: E60 E62 L31 RBPD). Other agencies: Dispatched; a third party (keyholder, utility, police) never Responding. Nothing said on the air."><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Add unit</button></div>
+          <button id="o-open" data-local type="button" class="sm" hidden title="Units nobody dispatched: heard responding, or on location (one, or several: E60 E62 L31 RBPD). Other agencies: Dispatched; a third party (keyholder, utility, police) never Responding. Nothing said on the air."><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-plus"/></svg>Add unit</button></div>
         <ol id="d-units" class="list on-units"></ol>
         <!-- units that weren't dispatched (one or several, #220): on the event as Responding or On location (POST attach {status}) -->
         <form id="o-form" class="row add-unit" hidden autocomplete="off">
@@ -639,9 +639,9 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
         <ol id="r-units" class="list r-units"></ol>
         <div class="row add-unit">
           <select id="r-add"></select>
-          <button id="r-add-btn" type="button">Add unit</button>
-          <button id="r-tickall" type="button" title="Tick every available PCFD apparatus (not Rye Brook, mutual aid, PD or EMS)">All PCFD</button>
-          <button id="r-joint" type="button" hidden>Add Rye Brook</button>
+          <button id="r-add-btn" data-local type="button">Add unit</button>
+          <button id="r-tickall" data-local type="button" title="Tick every available PCFD apparatus (not Rye Brook, mutual aid, PD or EMS)">All PCFD</button>
+          <button id="r-joint" data-local type="button" hidden>Add Rye Brook</button>
         </div>
         <label class="field remarks-box" title="Said after the call type as &quot;Reported: …&quot;. Starts from the event remarks. Empty: nothing said.">
           <span class="dim">Remarks (spoken)</span>
@@ -658,7 +658,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
         <div class="row tx-row">
           <span id="tx-note" class="txnote">Transmit off: logged only</span>
           <span class="spacer"></span>
-          <button id="u-open" type="button" hidden title="Re-dispatch: new type, more units, full response">Upgrade</button>
+          <button id="u-open" data-local type="button" hidden title="Re-dispatch: new type, more units, full response">Upgrade</button>
         </div>
         <form id="upgrade-form" class="upgrade-box form" hidden autocomplete="off">
           <h2 class="span2">Upgrade<button type="button" class="help" aria-label="Help" aria-expanded="false" data-help="Said as &quot;upgrade on your last alarm&quot;. Units ticked above go with it.">?</button></h2>
@@ -779,13 +779,13 @@ Slots go in order. A kind takes the next available unit of that kind (regular ap
           <label class="field">Remarks <input id="rc-remarks" type="text" maxlength="300" placeholder="For the dispatcher: staging, talkgroup, mutual aid (shown, not spoken)"></label>
           <ol id="rc-slots" class="rc-slots"></ol>
           <div class="row">
-            <button id="rc-add-kind" type="button">+ Kind</button>
-            <button id="rc-add-unit" type="button">+ Unit</button>
-            <button id="rc-add-all" type="button">+ Full department</button>
+            <button id="rc-add-kind" data-local type="button">+ Kind</button>
+            <button id="rc-add-unit" data-local type="button">+ Unit</button>
+            <button id="rc-add-all" data-local type="button">+ Full department</button>
           </div>
           <div class="row"><span id="rc-error" class="error"></span><span class="spacer"></span>
             <button id="rc-delete" type="button" class="danger-quiet">Delete</button>
-            <button id="rc-new" type="button">New card</button>
+            <button id="rc-new" data-local type="button">New card</button>
             <button id="rc-save" type="submit" class="primary">Save</button></div>
         </form>
       </div>
@@ -871,7 +871,7 @@ Slots go in order. A kind takes the next available unit of that kind (regular ap
       <span class="dim small" title="A past call, read-only: the call you were on stays as it was">View only</span>
       <span class="spacer"></span>
       <a id="peek-new" class="btn sm" target="_blank" rel="noopener" title="In a new tab">New tab</a>
-      <button id="peek-open" type="button" class="sm" title="Switch to this call">Open</button>
+      <button id="peek-open" data-local type="button" class="sm" title="Switch to this call">Open</button>
       <button id="peek-close" class="icon quiet" title="Close (Esc)" aria-label="Close"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#i-x"/></svg></button>
     </div>
     <div id="peek-body" class="dialog-body peek-body"></div>

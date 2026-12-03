@@ -217,7 +217,10 @@ async function apiCall(method, path, body) {
       r = await fetch(path, opts);
     } catch (e) {
       if (window.SessionWatch && SessionWatch.out) throw new Error("Signed out");   // not retried: re-sign in (#818)
-      if (method !== "GET" || attempt >= API_RETRY_MS.length) throw e;
+      if (method !== "GET" || attempt >= API_RETRY_MS.length) {   // no answer: plain words, never "Failed to fetch"
+        LiveConn.down(0, false);
+        throw new Error(LiveConn.lostText);
+      }
     }
     if (r) {
       try { data = await r.json(); } catch (e) { /* not JSON */ }
@@ -226,7 +229,7 @@ async function apiCall(method, path, body) {
       if (!(why === "updating" || (why && method === "GET")) || attempt >= API_RETRY_MS.length) {
         if (attempt && !why) LiveConn.up();                // (given up while still down: the banner stays)
         if ((r.status === 401 || r.status === 403) && cad.who) loadWho(true);   // signed out, or the role changed: who now?
-        if (!r.ok && why) throw new Error(why === "updating" ? LiveConn.text : "Connection lost. Try again when it is back.");
+        if (!r.ok && why) throw new Error(why === "updating" ? LiveConn.text : LiveConn.lostText);
         if (!r.ok) {                     // a question the hub asks first (409 {error, confirm: true}): e.confirm
           const err = new Error((data && data.error) || `${r.status} ${r.statusText}`);
           if (data && data.confirm) err.confirm = true;

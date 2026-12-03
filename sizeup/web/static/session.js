@@ -117,7 +117,7 @@ const SessionWatch = (() => {
   function signedOut() {
     if (st.out) return;
     st.out = true;
-    if (hasWindow && window.LiveConn) window.LiveConn.up();  // not "Reconnecting…": signed out says what it is
+    if (hasWindow && window.LiveConn) window.LiveConn.clear();  // not "Reconnecting…": signed out says what it is
     render();
     if (hasWindow) window.dispatchEvent(new CustomEvent("sizeup:signed-out"));
   }
