@@ -667,6 +667,10 @@ def test_an_fm_stream_joined_mid_carrier_plays_its_clip(browser, site):  # noqa:
     air.heard(sid, "fm:FG1", "fire", True, 2.5, "FG1", start=s0)
     push(pg)
     wait(pg, f"() => LivePlayer.debug.playing === '{sid}'", timeout=10000)
+    for _ in range(30):                      # (its request event may come just after the player took the clip)
+        if any(sid in u for u in fetched):
+            break
+        pg.wait_for_timeout(100)
     assert any(sid in u for u in fetched)
     assert not pg.errors, pg.errors
 
@@ -770,6 +774,10 @@ def test_a_closed_streams_rows_wait_closed_wait_s_not_held_max_s(browser, site):
         pg.wait_for_timeout(250)
     assert pg.evaluate("() => LivePlayer.debug.waits") == 0
     wait(pg, f"() => LivePlayer.debug.playing === '{clip}'", timeout=8000)
+    for _ in range(30):                      # (its request event may come just after the player took the clip)
+        if any(clip in u for u in fetched):
+            break
+        pg.wait_for_timeout(100)
     assert any(clip in u for u in fetched)
     assert not pg.errors, pg.errors
 
