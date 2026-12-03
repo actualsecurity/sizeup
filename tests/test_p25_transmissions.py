@@ -261,6 +261,7 @@ def test_ci_tests_the_patch_on_the_real_sink_and_switches_between_builds():
                  "live: two cuts (on)", "live: wanted mid-transmission, then not, then again", "live: encrypted mid-way",
                  "live: 4000-sample blocks, 2000 a datagram", "live: a hold kept while streaming (on)",
                  "live: the watcher thread: written, removed, lapsed", "live: encrypted at a flush",
+                 "live: the sink's until guard alone (the watcher held)",
                  "live: a new call while streaming (dropped)"):
         assert f'"{case}"' in harness, case
     assert '"no receiver", "a full socket"' in harness and '"expired"' in harness
