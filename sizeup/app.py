@@ -1014,6 +1014,7 @@ class App:
                 log(f"atc: WARNING the pre-alert rules didn't load ({type(e).__name__}): no HPN ATC pre-alerts")   # (never {e}: rule text)
         # ... and the ones that build up over several transmissions (#369, sizeup/airport_watch.py): an abnormal
         # go-around followed through its frequency changes (_atc, _atc_view), "alert level N" on 60 Control (the CAD's)
+        self.cad.airport_watch.active = lambda: not self.forwarding()   # the hub raises it, from the forwarded transcript
         self.cad.airport_watch.configure(cfg.channels, self._atc_aircraft, cfg.atc_alert_level_incident,
                                          enabled=cfg.atc_enabled, airport_names=cfg.atc_airport_names)
         # The emergency window (alarms.Windows): the button's talkgroup and radio kept this long, Record off or on
