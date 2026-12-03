@@ -1115,8 +1115,17 @@ story: [docs/cloud.md "How station authentication works"](../../docs/cloud.md#ho
 
 **A station still on the shared token** (the hub's one `SIZEUP_STATION_TOKEN`, how the first station was set up):
 
-1. On the hub, **Settings > Station > Stations**: the shared token's row shows the station's id and `shared · now`.
-   Add a station with **exactly that id** (the station's `[station] id`) and a name. Copy the token (shown once).
+1. On the hub, **Settings > Station > Stations**: the shared token's row shows the hub's id for the station (the
+   **Id** column: the one to enrol, never its display name) and `shared · now`; the chip next to its name is the
+   `[station] id` its config says. Use the row's ⋯ > **Add its token** (or the Add form, which starts with that id):
+   Add the **Id column's id**, and a name. Copy the token (shown once). The form warns before it makes a token for any
+   other id: it would be refused.
+
+   If the chip differs from the Id column (the hub renamed the station with Set id, and the station only adopted the
+   new id at runtime), the Id column's id is still the one to enrol: on its own token the hub keeps taking the former
+   id from it as that id. Then set `[station] id` to the same id in `/etc/sizeup/config.toml` (the card says so: "Enrol
+   X and set [station] id = X on the station"), so nothing depends on the former id. Enrolling the config's id instead
+   is refused (`multi_station_off`: the hub's one station is the Id column's).
 2. On the station, the one change:
 
    ```sh
@@ -1136,6 +1145,12 @@ Until an admin retires it the shared token keeps working (the default), so no st
 `/etc/sizeup/config.toml`, Add that id on the hub first, and enter that token when the installer asks for the station
 token. Until multi-station lands the hub takes one station: a second one shows on Settings > Station > Stations
 (`refused`, with its build and health) but its events are refused.
+
+**Refused?** A station whose token the hub refuses gets a red line under its row: `Refused: id mismatch (station says
+X, token is Y)` (or `not the hub's station`, `token revoked`, ...), how many since when, and the fix; Health raises
+**Station rejected** for an id mismatch. Its outbox keeps everything meanwhile and sends it, in order and once, when the
+token and id match. A token made under a wrong id: ⋯ > **Revoke** it (the row stays, `revoked`; it takes nothing and
+never blocks the right one).
 
 **Rotate** (⋯ > Rotate): a new token; the old one keeps working until the station itself first posts on the new one
 (24 h at most), so there's time to get to the station. Trying the new token elsewhere first doesn't end the old one. **Revoke**: refused from its next request (a leaked token: Revoke, then

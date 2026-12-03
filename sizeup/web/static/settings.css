@@ -81,6 +81,13 @@
   .chip.s-state:is(.retired, .pending), .chip.s-confirm { --c: var(--warn); }
   .chip.s-state.deleted { --c: var(--err); }
   .chip.s-confirm { border-style: dashed; }     /* dashed: a guess, to confirm */
+  /* Settings > Station > Stations: the [station] id a station reports (red: not its token's), a refused token's alarm
+     line, the Add form's warning */
+  .chip.st-cfg { --c: var(--dim); white-space: nowrap; }
+  .chip.st-cfg.hl-bad { --c: var(--err); }
+  .st-refused > td { padding-block: 0 var(--s-2); }
+  .st-refused .notice { margin: 0; }
+  .st-warn { margin-block: var(--s-1) 0; }
   .chip.s-flag.available { --c: var(--info); }
   .chip.s-flag.unavailable { --c: var(--err); }
   .s-tsnow { overflow-wrap: anywhere; min-inline-size: 0; flex: 1 1 14rem; }

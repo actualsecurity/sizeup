@@ -57,6 +57,9 @@ def brief(st: dict, skew: float) -> dict:
     started = _num(hl.get("started"))
     out: dict = {
         "name": _s(st.get("name"), 60),
+        # its config's [station] id (what it sends after a restart: the id its token must be for, or one the hub takes
+        # as the token's, sizeup/cloud/stations.py aliases)
+        "config_id": _s(st.get("config_id"), 64),
         "build": _s(v.get("build"), 40),
         "update": {k: _s(upd.get(k), 80) for k in ("state", "phase", "to") if upd.get(k) is not None},
         "started": started + skew if started is not None else None,
@@ -137,6 +140,15 @@ class StationView:
             e = self._entry(sid)
             e.update(brief=b, at=self.clock())
         self.track_behind(sid, b["build"], hub_build)
+
+    def claimed(self, sid: str, config_id: str) -> None:
+        """A refused station's status named another id than its token's: only the [station] id it says goes on its row
+        (the card shows it beside the token's id), nothing else of that status."""
+        if not sid or not isinstance(config_id, str):
+            return
+        with self._lock:
+            e = self._entry(sid)
+            e["brief"] = dict(e.get("brief") or {}, config_id=config_id[:64])
 
     def log_lines(self, sid: str, lines, batch=None) -> None:
         """A batch of its logs ([[ms, unit, level, msg], ...], POST /api/station/logs): its error lines counted, once per

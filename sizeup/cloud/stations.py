@@ -73,7 +73,10 @@ is) never locks it out. The hub is the source of truth for the id:
                 would forget one asks first) are still taken from the shared token, as the current id: a station whose
                 [station] id still says the old one keeps working, and everything it sends is kept under the new one.
                 They were that token's ids already, so this widens nothing; a never-seen id is still refused
-                (id_mismatch). They are dropped once the station has posted as the current id, with its config saying
+                (id_mismatch). The station's own token for the current id takes them too (an admin added the token
+                under the id the card showed, the renamed one, while its [station] id still says a former one): the
+                token proves the id, the former ids are only ever an admin's rename (never a claim), and one that is
+                another station's own id is never taken. Any other own token takes no former id. They are dropped once the station has posted as the current id, with its config saying
                 it too ("config_id" in its status), for ALIAS_DROP_S (it was reconfigured, and what it had stamped with
                 a former id has gone up), and all of them when the id is cleared back to "learned"
     adoption    the hub answers each state post with the id it took it as ("station"); the station sends that id from
@@ -131,6 +134,7 @@ OTHERS_SHOWN_S = 3600.0     # another station refused (multi-station off): said 
 RENAME_LIVE_S = 600.0       # the shared token's station seen this recently: changing its id asks for confirm
 MISMATCH_HOLD_S = 120.0     # an id_mismatch refusal this recent: Health's "Station rejected" holds (the station retries
                             # every few seconds, so a gap this long means it stopped)
+REFUSALS_MAX = 64           # stations whose refusals are kept (refused(): the stalest dropped first)
 ALIASES_MAX = 8             # the shared token's former ids kept (the oldest dropped first: the confirm says so)
 ALIAS_DROP_S = 3600.0       # the station posting as the current id, from its config, this long: former ids dropped
 RENAMES_MAX = 32            # the renames whose history the hub moves (hub.sqlite meta), the newest kept
@@ -254,6 +258,7 @@ class StationRegistry:
         self.shared_last: float | None = None
         self._others: dict[str, float] = {}       # other stations refused (multi-station off): id -> when
         self._mismatch: dict | None = None        # the last id_mismatch refusal: {said, token, at, since, n}
+        self._refusals: dict[str, dict] = {}      # each token id's refusals now (refused()): its row says so
         self.on_rename: Callable[[str, str], None] | None = None   # the hub's: move what it keys by the id
         self._reconf_since: float | None = None   # reconfigured(): posting as the current id from its config since
         self._lock = threading.Lock()
@@ -598,6 +603,11 @@ class StationRegistry:
         if c != p.id:
             if p.via == "shared" and c in self.aliases():
                 return p.id                       # a former id of the shared token's station (renamed): as the current
+            if p.via == "own" and p.id and p.id == self.legacy_id() and c in self.aliases() and not self._own(c):
+                # the same station on its own token (added for the id the admin renamed it to) whose config still says
+                # a former id: as the current one. The token proves the id; the former id is one an admin's rename
+                # made (never learned from a claim), and never another station's own id
+                return p.id
             raise Refused("id_mismatch")
         return p.id
 
@@ -610,6 +620,33 @@ class StationRegistry:
         self._mismatch = {"said": said, "token": token, "at": now, "since": since,
                           "n": (m["n"] + 1) if m and since == m["since"] else 1}
         return self._mismatch
+
+    def refused(self, sid: str, reason: str, said: str = "") -> dict:
+        """A request of this station's token refused (sid: the token's id, "" the shared token's before it has one): kept
+        for its row on the Stations card, counted. One episode while they keep coming (each within MISMATCH_HOLD_S of
+        the last): n in it, total since the hub started. An id mismatch outranks the multi-station refusal in the same
+        episode (a station whose config names the hub's station but whose token is another id gets both), and the id
+        the station says is kept."""
+        now = self.clock()
+        with self._lock:
+            r = self._refusals.get(sid)
+            on = r is not None and now - r["at"] < MISMATCH_HOLD_S
+            if on and r["reason"] == "id_mismatch" and reason == "multi_station_off":
+                reason = "id_mismatch"
+            out = {"reason": reason, "said": said or (r["said"] if on and r["reason"] == reason else ""),
+                   "at": now, "since": r["since"] if on else now, "n": r["n"] + 1 if on else 1,
+                   "total": (r["total"] if r else 0) + 1}
+            self._refusals[sid] = out
+            if len(self._refusals) > REFUSALS_MAX:
+                del self._refusals[min(self._refusals, key=lambda k: self._refusals[k]["at"])]
+            return dict(out)
+
+    def refusals(self, within: float = MISMATCH_HOLD_S) -> dict[str, dict]:
+        """The stations whose requests are being refused now (the last one within `within` s): token id -> {reason,
+        said, at, since, n, total}."""
+        now = self.clock()
+        with self._lock:
+            return {k: dict(v) for k, v in self._refusals.items() if now - v["at"] < within}
 
     def mismatch(self, within: float = MISMATCH_HOLD_S) -> dict | None:
         """The id_mismatch refusals going on now (the last one within `within` s): {said, token, at, since, n}."""
@@ -771,6 +808,7 @@ class StationRegistry:
                            **({"live": live(legacy)} if live is not None and legacy else {})},
                 "others": self.others(),
                 "mismatch": self.mismatch(),
+                "refusals": self.refusals(),
                 "grace_s": ROTATE_GRACE_S}
 
     def refused_other(self, sid: str) -> None:

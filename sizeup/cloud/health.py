@@ -1221,14 +1221,23 @@ class StationHealth:
             out["id_mismatch"] = {
                 "severity": "critical",
                 "title": f"Station rejected: id mismatch (station says {mm['said'] or '?'}, token is {mm['token']})",
-                "text": f"its posts refused since {_hhmm(mm['since'])} · Settings > Station > Stations, or its [station] id",
+                "text": f"{mm['n']} post(s) refused since {_hhmm(mm['since'])} · Settings > Station > Stations: "
+                        "enrol the id it says, or set its [station] id to the token's",
                 "since": float(mm["since"])}
+        # the hub's station's token refused for another reason now (revoked, unknown, retired): said on "silent"
+        rf = None
+        if not mm and reg is not None and hasattr(reg, "refusals") and hasattr(reg, "legacy_id"):
+            try:
+                rf = reg.refusals().get(reg.legacy_id())
+            except Exception:  # noqa: BLE001 - a hint on an alert, never in its way
+                rf = None
         silent, since = self._silent(now)
         if silent:
             out["silent"] = {"severity": "critical", "title": "Station silent",
                              "text": (f"no word from {name} since {_hhmm(since)} · radios and transcripts not reaching the hub"
                                       if self.hub.last_state else f"no station report since the hub started ({_hhmm(since)})")
-                                     + (" · its posts are refused: id mismatch" if mm else ""),
+                                     + (" · its posts are refused: id mismatch" if mm else
+                                        f" · its posts are refused: {rf['reason']} ({rf['n']})" if rf else ""),
                              "since": since}
         if silent is None:
             out["silent"] = None                         # undecided: keep as it is

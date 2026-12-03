@@ -174,6 +174,7 @@ def test_each_station_shows_its_state_build_and_health_like_the_stt_workers(site
     view = StationView(site.reg.mdb, clock=clock, behind_after=lambda: 900.0)
     hq = copy.deepcopy(st)
     hq["version"]["build"] = hub_build
+    hq["id"] = hq["config_id"] = "st-hq"                      # (its [station] id: the chip by its name)
     for j in ("Paging 1", "Fireground 1", "Tower"):
         hq["health"]["jobs"][j]["state"] = "ok"
     hq["outbox"] = dict(hq["outbox"], pending=3, oldest=clock.t - 42)
@@ -208,6 +209,8 @@ def test_each_station_shows_its_state_build_and_health_like_the_stt_workers(site
         cells = hq_row.locator("td").all_inner_texts()
         assert cells[2:11] == ["online", "a1b2c3d", "5h 28m", "38% · 44% · 13%", "3/5", "3 · 17m", "on", "1", "own"]
         assert "Hub a1b2c3d" in hq_row.locator("td").nth(3).get_attribute("title")
+        assert hq_row.locator(".st-cfg").inner_text() == "st-hq"            # its token's id: not red
+        assert "hl-bad" not in hq_row.locator(".st-cfg").get_attribute("class")
         n_row = card.locator("tr", has_text="North")
         ncells = n_row.locator("td").all_inner_texts()
         assert ncells[2] == "refused" and ncells[3] == "9f8e7d6 · behind" and ncells[9] == "—"
@@ -215,6 +218,97 @@ def test_each_station_shows_its_state_build_and_health_like_the_stt_workers(site
         assert "Multi-station" in n_row.locator("td").nth(2).get_attribute("title")
         assert not card.locator("tr", has_text="Other station").count()     # (its own row says refused)
         shot(pg, "stations-view")
+        assert pg.errors == []
+    finally:
+        browser.close()
+        pw.stop()
+
+
+def test_the_id_to_enrol_is_unambiguous_a_wrong_one_is_warned_and_a_refused_token_is_loud(site):
+    """The trap: the hub's station (the slot) was renamed with Set id, so its config's [station] id (st-hq) is a former
+    id, and an admin enrolled a token under another id. The shared row shows the config's id as a red chip, the form
+    starts with the slot's id and warns before a token for another id is made, the refused token's row has an alarm
+    line (why, both ids, how many, the fix), and revoking it from its row leaves the slot as it was."""
+    reg = site.reg
+    reg.set_shared_id("st-slot", confirm=True)
+    assert reg.aliases() == ["st-hq"]
+    reg.add("st-wrong", "Station A display")
+    now = reg.clock()
+    rows = {
+        "st-slot": {"state": "offline", "seen": now - 600, "name": "Station A display", "config_id": "st-hq"},
+        "st-wrong": {"state": "refused", "seen": now - 2, "accepted": False, "name": "Station A display",
+                     "config_id": "st-hq", "refusal": {"reason": "id_mismatch", "said": "st-hq", "at": now - 2,
+                                                       "since": now - 900, "n": 7, "total": 7}},
+    }
+    site.cad.stations_live = lambda sid: dict(rows.get(sid, {}))
+    pw, browser, pg = browser_page(site, CASEY)
+    try:
+        pg.goto(site.base + "/cad#settings/station/stations")
+        card = pg.locator("#s-station-stations .card")
+        card.wait_for()
+        shared = card.locator("tr", has_text="Shared token")
+        assert shared.locator("td.mono").first.inner_text().startswith("st-slot")
+        chip = shared.locator(".st-cfg")
+        assert chip.inner_text() == "st-hq" and "hl-bad" in chip.get_attribute("class")
+        assert "enrol st-slot and set [station] id = st-slot" in chip.get_attribute("title")
+        wrong = card.locator("tr", has_text="st-wrong").first
+        assert wrong.locator(".st-cfg").inner_text() == "st-hq"
+        alarm = card.locator("tr.st-refused")
+        assert alarm.count() == 1
+        text = alarm.inner_text()
+        assert "Refused: id mismatch (station says st-hq, token is st-wrong)" in text and "7 since" in text
+        assert "Enrol st-slot and set [station] id = st-slot on the station" in text
+        assert not card.get_by_text("Id mismatch", exact=True).count()         # (said on its row instead)
+        idin = card.locator("label", has_text="Id").locator("input")
+        assert idin.input_value() == "st-slot"                                  # prefilled: the slot's id
+        assert not card.locator(".st-warn").is_visible()
+        idin.fill("st-hq")
+        warn = card.locator(".st-warn")
+        assert warn.inner_text() == ("This station reports id st-hq but is st-slot on the hub: enrol st-slot; a token for "
+                                     "st-hq will be refused")
+        shot(pg, "stations-id-mismatch")
+        card.get_by_role("button", name="Add").click()
+        dlg = pg.get_by_role("alertdialog")
+        assert "a token for st-hq will be refused. Add anyway?" in dlg.inner_text()
+        dlg.get_by_role("button", name="Cancel").click()
+        pg.wait_for_timeout(300)
+        assert reg.row("st-hq") is None                                         # nothing made
+        idin.fill("")
+        shared.get_by_role("button", name="Actions: shared token").click()
+        pg.get_by_role("menuitem", name="Add its token").click()
+        assert idin.input_value() == "st-slot" and not warn.is_visible()
+        # the stray token revoked from its row: nothing of the slot changes
+        wrong.get_by_role("button", name="Actions: st-wrong").click()
+        pg.get_by_role("menuitem", name="Revoke").click()
+        pg.get_by_role("alertdialog").get_by_role("button", name="Revoke").click()
+        card.locator("tr", has_text="st-wrong").locator("td", has_text="revoked").wait_for()
+        assert reg.row("st-wrong")["revoked"] is not None
+        assert reg.legacy_id() == "st-slot" and reg.aliases() == ["st-hq"] and reg.renames() == {"st-hq": "st-slot"}
+        slot = reg.resolve(reg.add("st-slot"))
+        assert reg.claim(slot, "st-hq") == "st-slot" and reg.primary(slot) == "st-slot"
+        assert pg.errors == []
+    finally:
+        browser.close()
+        pw.stop()
+
+
+def test_the_shared_tokens_station_refused_gets_its_alarm_line(site):
+    """The shared token's station (no own token yet) refused for its id: the line goes under the shared row."""
+    site.reg.refused("st-hq", "id_mismatch", "st-old")
+    site.reg.refused("st-hq", "id_mismatch", "st-old")
+    pw, browser, pg = browser_page(site, CASEY)
+    try:
+        pg.goto(site.base + "/cad#settings/station/stations")
+        card = pg.locator("#s-station-stations .card")
+        card.wait_for()
+        alarm = card.locator("tr.st-refused")
+        assert alarm.count() == 1
+        text = alarm.inner_text()
+        assert "Refused: id mismatch (station says st-old, token is st-hq) · 2 since" in text
+        assert "Set [station] id = st-hq on the station" in text
+        # right under the shared token's row
+        assert pg.evaluate("() => document.querySelector('#s-station-stations tr.st-refused')"
+                           ".previousElementSibling.textContent.includes('Shared token')")
         assert pg.errors == []
     finally:
         browser.close()
