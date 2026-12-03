@@ -128,6 +128,7 @@ class _S:
     cut: bool = False
     silent: bool = False            # the hub stopped it: kept (so chunk() says no), never sent again
     closed_at: float | None = None  # (#1036) when a POST the hub answered carried its closed: true (None: not yet)
+    gap: bool = False               # a queued chunk was discarded (cut, late, overflow): it is never marked closed
 
 
 class LiveLane:
@@ -177,11 +178,22 @@ class LiveLane:
                     return False
                 v = min(lower, key=lambda s: (s.tier, -s.since))        # the lowest tier, its newest
                 v.cut, v.end, v.end_at = True, {"outcome": "lost", "clips": []}, self.clock()
+                self._discard(v, len(v.q))
                 v.q.clear()
                 self.counts["cut"] += 1
             self._streams[meta["sid"]] = _S(dict(meta), tier, self.clock())
         self._wake.set()
         return True
+
+    def _discard(self, s: _S, n: int) -> None:
+        """(contract #1037) Chunks of `s` are dropped (cut, late, overflow): its audio is no longer complete, so it is
+        never marked `closed`, unless a POST the hub answered already carried it. A closed stream not yet posted ends
+        `lost` instead (a lane end: its chunks are gone, the end alone says so). Caller holds the lock."""
+        if n <= 0 or s.closed_at is not None:
+            return
+        s.gap = True
+        if s.meta.pop("closed", None) is not None and s.end is None:
+            s.end, s.end_at = {"outcome": "lost", "clips": []}, self.clock()
 
     def chunk(self, sid: str, doc: dict) -> bool:
         """One chunk. False: the stream isn't the lane's (cut, ended, never admitted): stop encoding it."""
@@ -191,6 +203,7 @@ class LiveLane:
                 return False
             if len(s.q) == s.q.maxlen:
                 self.counts["overflow"] += 1
+                self._discard(s, 1)
             s.q.append((self.clock(), doc))
         self._wake.set()
         return True
@@ -201,6 +214,10 @@ class LiveLane:
         with self._lock:
             s = self._streams.get(sid)
             if s is None or s.end is not None:
+                return False
+            if s.gap:                       # chunks are already gone: never closed, the end says lost
+                s.end, s.end_at = {"outcome": "lost", "clips": []}, self.clock()
+                self._wake.set()
                 return False
             s.meta["closed"] = True
         self._wake.set()
@@ -260,6 +277,7 @@ class LiveLane:
                 while s.q and now - s.q[0][0] > CHUNK_MAX_AGE_S:
                     s.q.popleft()
                     self.counts["late"] += 1
+                    self._discard(s, 1)
                 if s.end is not None and now - s.end_at > END_KEEP_S:
                     del self._streams[sid]
             if waited > EVENT_YIELD_S:
@@ -297,6 +315,7 @@ class LiveLane:
                     continue
                 s.cut, s.end, s.end_at = True, {"outcome": "lost", "clips": []}, self.clock()
                 s.silent = True
+                self._discard(s, len(s.q))      # (silent: nothing is sent; this keeps `closed` from any later post)
                 s.q.clear()
                 n += 1
             self.counts["stopped"] += n
