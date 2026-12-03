@@ -224,6 +224,7 @@ class _Stream:
     waiting: set = field(default_factory=set)       # id() of its transmissions not handled yet
     clips: dict = field(default_factory=dict)       # clip id -> [start, end]
     ended: bool = False
+    ab: bool = False                # sampled for the live-vs-clip A/B (radio/liveab.py): its chunks held till its end
 
 
 @dataclass
@@ -253,6 +254,7 @@ class LiveAudio:
         self.kind, self.record, self.clock, self.log = kind, record, clock, log
         self.sink = None
         self.wanted: Callable[[str], bool] | None = None
+        self.ab = None              # radio/liveab.py LiveAB: live vs clip, measured on a sample (None: off)
         self._ch: dict[str, _Chan] = {}
         self._by_sid: dict[str, _Stream] = {}
         self._pref: dict[str, tuple[float, bool]] = {}
@@ -415,6 +417,8 @@ class LiveAudio:
         if self.sink is not None and self.sink.admit(meta):
             st.started = True
             self._by_sid[st.sid] = st
+            if self.ab is not None:
+                st.ab = self.ab.begin(st.label, st.kind, st.sid, getattr(st, "codec", CODEC))
         else:
             st.refused, st.frames = True, []
 
@@ -434,6 +438,8 @@ class LiveAudio:
         st.seq += 1
         if self.sink is None or not self.sink.chunk(st.sid, doc):
             st.refused, st.frames = True, []            # (the lane cut it: its end is the lane's "lost")
+        elif st.ab and self.ab is not None:
+            self.ab.add(st.sid, t0, data, doc["codec"])  # (what the listener got, held for the A/B: a bytes append)
 
     # -- the worker's side ---------------------------------------------------------------------------------------------
 
@@ -477,6 +483,9 @@ class LiveAudio:
             clips = [{"id": cid, "offset_s": round(a - st.start, 3), "dur_s": round(b - a, 3)}
                      for cid, (a, b) in sorted(st.clips.items(), key=lambda x: x[1][0])]
             self.sink.end(st.sid, {"outcome": outcome, "clips": clips if outcome == "clip" else []})
+        if st.ab and self.ab is not None:
+            st.ab = False
+            self.ab.end(st.sid, "lost" if st.refused else outcome, [(cid, a, b) for cid, (a, b) in st.clips.items()])
         st.ended = True
         st.frames = []
         st.closed_at = st.closed_at or self.clock()

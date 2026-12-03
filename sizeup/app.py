@@ -97,6 +97,7 @@ from sizeup.radio import groups as antenna
 from sizeup.radio import usbreset
 from sizeup.radio import replace as swap
 from sizeup.radio.page import VOICE_GUARD_S, Page, PageHold, assemble, decode_tones, page_from_dict, recording_note
+from sizeup.radio.liveab import LiveAB
 from sizeup.radio.liveaudio import LiveAudio, mark_clip
 from sizeup.radio.tap import LiveTap
 from sizeup.cad import tonelist
@@ -718,6 +719,8 @@ class App:
         # channel (its live_want) and its Record switch is on; never the clip, which goes as always at the close
         self.live_audio = LiveAudio(lambda label: self._kind.get(label, ""),
                                     lambda label: self.channel_pref(label)["record"], log=log)
+        # ... and, on a sample of what was listened to, measured against its clip (radio/liveab.py: numbers in the log)
+        self.live_audio.ab = LiveAB(self._clip_pcm, log=log) if getattr(cfg, "live_ab", True) else None
         self.tap.audio = self.live_audio
         # each channel's finished transmissions, off its reader (radio/fm.py SegmentWorkers): one per channel, kept for
         # every receiver made of it (a dongle move), so they are handled in order and never two at once
@@ -1430,6 +1433,12 @@ class App:
             (self.clips_dir / f"{cid}.src.wav").write_bytes(wav_bytes(pcm, RATE))
         except OSError:
             pass
+
+    def _clip_pcm(self, cid: str) -> np.ndarray | None:
+        """A clip's PCM as kept in memory (_keep_clip: int16, RATE), or None (the live A/B: never from disk)."""
+        with self._lock:
+            hit = self.clips.get(cid)
+        return None if hit is None else hit[0]
 
     def clip(self, cid: str) -> bytes | None:
         # P25 ids carry trunk-recorder's timestamp ("307-1790954731.970_476112500.0-call_11-t2"):
