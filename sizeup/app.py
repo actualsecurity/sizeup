@@ -1193,16 +1193,13 @@ class App:
 
     # -- clips ----------------------------------------------------------------------------------
 
-    def _keep_clip(self, cid: str, audio: np.ndarray, processed: bool = False, live: str = "") -> None:
+    def _keep_clip(self, cid: str, audio: np.ndarray, processed: bool = False, live: str = "",
+                   voice_only: bool = False) -> None:
         # Stored as heard through a radio speaker (de-emphasis, voice band, steady loudness),
         # not the raw discriminator output, which is quiet and dominated by CTCSS + hiss.
-        # live: the channel's label, its live voice learns the clip's gain (#1050; an FM clip: its input is the live's)
-        if processed:
-            z = audio
-        else:
-            z, g = radio_voice_gain(audio)
-            if live:
-                self.live_audio.learn(live, cid, g, z)
+        # live: the channel's label, its live voice learns the clip's gain (#1050; an FM clip: its input is the live's;
+        # voice_only: a paging channel's transmission without tones), after the clip is kept
+        z, g = (audio, None) if processed else radio_voice_gain(audio)
         pcm = (np.clip(z, -1, 1) * 32767).astype(np.int16)
         with self._lock:
             self.clips[cid] = (pcm, time.time())
@@ -1213,6 +1210,15 @@ class App:
                 (self.clips_dir / f"{cid}.wav").write_bytes(wav_bytes(pcm, RATE))
             except OSError:
                 pass
+        if live and g:
+            self._learn_live(live, cid, g, z, voice_only=voice_only)
+
+    def _learn_live(self, label: str, cid: str, gain: float, clip: np.ndarray, **kw) -> None:
+        """(#1050) the channel's live voice learns this clip's gain; never in the clip's way."""
+        try:
+            self.live_audio.learn(label, cid, gain, clip, **kw)
+        except Exception as e:  # noqa: BLE001
+            log(f"{label}: live gain not learnt: {type(e).__name__}: {e}")
 
     def _prompt(self, item) -> str:
         """whisper's prompt for one recording (_prompt_v); item.vocab_v: which list went in ("" none)."""
@@ -1649,7 +1655,7 @@ class App:
         z, g = radio_voice_gain(seg.audio, deemph=False)
         self._keep_clip(t.id, z, processed=True)
         if not t.low_energy and not getattr(seg, "weak", False) and getattr(seg, "carrier_dbfs", None) is not None:
-            self.live_audio.learn(ch.label, t.id, g, z, carrier_dbfs=seg.carrier_dbfs)    # (#1050: its live gain)
+            self._learn_live(ch.label, t.id, g, z, carrier_dbfs=seg.carrier_dbfs)    # (#1050: its live gain)
         self._keep_source(t.id, seg.audio)
         if getattr(seg, "weak", False):
             t.stt = ""                                    # type: ignore[attr-defined]
@@ -1693,7 +1699,8 @@ class App:
         finished = {id(p) for p in done}
         for page, joined in touched:
             mark_clip(seg, page.id, page.start, page.end)   # (#986: its live stream hands over to the page)
-            self._keep_clip(page.id, page.audio, live=ch.label)     # joined: the clip grows with the page
+            # joined: the clip grows with the page (#1050: a page with tones and a voice-only one teach apart)
+            self._keep_clip(page.id, page.audio, live=ch.label, voice_only=not page.tones)
             if joined:
                 continue
             log(f"{ch.label}: {page.kind} " + (", ".join(t.describe() for t in page.tones) or "voice"))
@@ -6924,7 +6931,10 @@ class App:
                 self._page_done(page)
             except Exception as e:
                 log(f"page hold: {page.label} page not finalised: {type(e).__name__}: {e}")
-        self.live_audio.gains.flush()       # (#1050) each channel's live gain, learnt since the last write
+        try:
+            self.live_audio.gains.flush()   # (#1050) each channel's live gain, learnt since the last write
+        except Exception as e:  # noqa: BLE001
+            log(f"live gains not saved: {type(e).__name__}: {e}")
         if self.recorder:
             self.recorder.shutdown()           # its own service (the station) keeps running: the next sizeup adopts it
         if self.p25:
