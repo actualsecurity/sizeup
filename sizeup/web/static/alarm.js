@@ -281,7 +281,9 @@ window.Alarm = (() => {
   }
 
   function soundButton() {
-    return btn("Tap to enable alarm sound", "lg alarm-unlock", () => { unlock(); });
+    const b = btn("Tap to enable alarm sound", "lg alarm-unlock", () => { unlock(); });
+    b.setAttribute("data-local", "");                     // needs no server (LiveConn keeps it on)
+    return b;
   }
 
   function draw() {
@@ -364,6 +366,7 @@ window.Alarm = (() => {
     const hdr = document.querySelector("body > header");
     if (hdr && !st.pill) {
       st.pill = btn("Tap for alarm sound", "pill warn alarm-pill", () => unlock());
+      st.pill.setAttribute("data-local", "");             // the sound unlock needs no server (LiveConn keeps it on)
       st.pill.title = "Browsers play sound only after a click: this enables the emergency alarm's sound on this screen";
       const conn = hdr.querySelector("#conn");
       if (conn) conn.after(st.pill); else hdr.append(st.pill);

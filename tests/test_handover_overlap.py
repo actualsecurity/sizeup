@@ -271,7 +271,7 @@ def test_the_updating_answer_takes_the_port_the_moment_the_app_lets_go(world, tm
     app_sock.close()                                                     # the app's server let go
     until(lambda: t.sup.updating_srv is not None, timeout=2, what="the port taken")
     code, hdr, body = get(f"http://127.0.0.1:{port}/cad", accept="text/html")
-    assert code == 503 and hdr["Retry-After"] == "2" and b"update in progress" in body
+    assert code == 503 and hdr["Retry-After"] == "2" and b"sizeup is updating" in body
     code, _, body = get(f"http://127.0.0.1:{port}/api/cad/state")
     assert code == 503 and json.loads(body)["updating"] is True
     code, _, body = get(f"http://127.0.0.1:{port}/healthz")
@@ -403,7 +403,7 @@ def test_the_gated_app_warms_waits_opens_the_databases_then_listens_at_once(tmp_
         gate.write_text("run\n")
         assert building.wait(10)
         code, hdr, body = get(url + "/cad", accept="text/html")             # listening already, "updating"
-        assert code == 503 and hdr["Retry-After"] == "2" and b"update in progress" in body
+        assert code == 503 and hdr["Retry-After"] == "2" and b"sizeup is updating" in body
         assert get(url + "/healthz")[0] == 503
         go.set()
         assert made.wait(30)

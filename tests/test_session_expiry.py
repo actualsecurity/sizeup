@@ -292,7 +292,7 @@ const edge = () => (url, init) => init.redirect === "manual" ? res(0, null, "opa
   // 2. already ended: a redirected fetch (a TypeError) -> one check -> signed out; then nothing goes out
   {
     const env = makeEnv();
-    env.ctx.LiveConn = { up: () => env.liveUps++ };
+    env.ctx.LiveConn = { clear: () => env.liveUps++ };
     env.respond = signedIn(env, env.clock / 1000 + 3 * 3600);
     env.run(SESSION);
     await flush();

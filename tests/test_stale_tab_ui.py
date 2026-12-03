@@ -160,6 +160,16 @@ def test_it_does_not_reload_while_audio_plays(site, browser):
     reloaded(pg)
 
 
+def test_it_does_not_reload_while_the_connection_is_down(site, browser):
+    pg = open_page(browser, site, FAST)
+    pg.evaluate("LiveConn.lost = () => true")                     # (the connection is down: LiveConn.lost() is what it asks)
+    deploy(site)
+    chip_shown(pg)
+    not_reloaded(pg, 3.0)                                         # past the grace and several safe-moment checks
+    pg.evaluate("LiveConn.lost = () => false")
+    reloaded(pg)                                                  # up again: it goes
+
+
 def test_it_does_not_reload_while_the_live_player_is_busy(site, browser):
     pg = open_page(browser, site, FAST)
     assert pg.evaluate("LivePlayer.busy()") is False              # idle: not busy

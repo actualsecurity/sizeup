@@ -684,6 +684,7 @@ class Perf:
         self._next_ok = 0.0
         self.last_profile: dict | None = None
         self.lag = ClipLag(clock)                  # (#986) the clips' lag from their air start, by source kind
+        self.push_src = None                       # (#1100) the console push's counters (web/server.py PushStats): line(), stats()
         self.live_src = None                       # (#1027) the live-audio relay (cloud/liveaudio.py Relay): live_line(), live_snapshot()
 
     # -- registered sizes: how many things a cache holds (cheap, a len()) ---------------------------------------------
@@ -884,8 +885,13 @@ class Perf:
         of = f"{v:g} vCPU" if v else "1 core"
         top = " ".join(f"{name}={pct * k:.1f}" for name, pct in h["top"].items())
         rss = f"{h['rss'] / 1048576:.0f}" if h.get("rss") else "?"
+        push = ""
+        try:
+            push = self.push_src.line(max(60.0, h["s"])) if self.push_src is not None else ""
+        except Exception:  # noqa: BLE001 - never in the way
+            pass
         return (f"perf {span}: cpu={h['core_pct'] * k:.1f}% of {of} top[{top}] gc={h['gc_pct'] * k:.1f}% rss_mb={rss} "
-                f"threads={h['threads']} fds={h['fds'] if h['fds'] is not None else '?'} up_h={h['up_s'] / 3600:.1f}")
+                f"threads={h['threads']} fds={h['fds'] if h['fds'] is not None else '?'} up_h={h['up_s'] / 3600:.1f}" + push)
 
     def snapshot(self) -> dict:
         """GET /api/cad/perf: the table by thread group over the last tick, 5 min, 1 h and since the start (% of one
@@ -928,7 +934,13 @@ class Perf:
                             "fds": open_fds(self.proc), "blocks": sys.getallocatedblocks(),
                             "gc": {"collections": list(self.gc_n), "s": round(self.gc_s, 3), "max_ms": round(self.gc_max * 1000, 1)}},
                 "gauges": (last or {}).get("gauges") or self._gauges(), "routes": routes, "hours": list(self.hours),
-                "lag": self.lag.stats(), "live": self._live_snapshot(), "profile": prof}
+                "lag": self.lag.stats(), "live": self._live_snapshot(), "profile": prof, "push": self._push_snapshot()}
+
+    def _push_snapshot(self) -> dict | None:
+        try:
+            return {"5m": self.push_src.stats(300), "1h": self.push_src.stats(3600)} if self.push_src is not None else None
+        except Exception:  # noqa: BLE001 - never in the way
+            return None
 
     def _live_snapshot(self) -> dict | None:
         try:
