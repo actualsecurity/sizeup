@@ -318,7 +318,7 @@ def test_it_does_not_reload_with_the_new_call_form_open(site, browser):
     chip_shown(pg)
     not_reloaded(pg)
     pg.click("#new-cancel")
-    pg.wait_for_function("document.getElementById('new-form').hidden")
+    pg.wait_for_function("document.getElementById('new-form')?.hidden !== false")      # (closed, or the page already reloaded)
     reloaded(pg)
 
 
