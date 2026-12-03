@@ -515,6 +515,7 @@ window.MapLayers = (() => {
       const x = h("button", "icon quiet sm");
       x.type = "button";
       x.setAttribute("aria-label", "Close");
+      x.setAttribute("data-local", "");                  // closes a panel on this page (LiveConn keeps it on)
       x.dataset.key = "close";
       x.append(window.Icon ? Icon("x") : "✕");
       x.addEventListener("click", () => { this.close(); this.btn.focus(); });
@@ -690,6 +691,7 @@ window.MapLayers = (() => {
       const x = h("button", "icon quiet sm");
       x.type = "button";
       x.setAttribute("aria-label", "Close");
+      x.setAttribute("data-local", "");                  // closes a panel on this page (LiveConn keeps it on)
       x.append(window.Icon ? Icon("x") : "✕");
       x.addEventListener("click", () => this.closeInfo());
       head.append(x);
@@ -936,6 +938,7 @@ window.MapLayers = (() => {
     const x = h("button", "icon quiet");
     x.type = "button";
     x.setAttribute("aria-label", "Close");
+      x.setAttribute("data-local", "");                  // closes a panel on this page (LiveConn keeps it on)
     x.title = "Close (Esc)";
     x.append(window.Icon ? Icon("x") : "✕");
     x.addEventListener("click", closeCamera);

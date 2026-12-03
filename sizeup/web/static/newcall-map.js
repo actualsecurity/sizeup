@@ -203,6 +203,7 @@ window.NewCallMap = (() => {
     head.append(el("b", "", title), el("span", "spacer"));
     const x = el("button", "mini quiet", "Close");
     x.type = "button";
+    x.setAttribute("data-local", "");                 // closes the map box (LiveConn keeps it on)
     x.addEventListener("click", (e) => { e.stopPropagation(); closeHere(); });
     head.append(x);
     box.append(head);
