@@ -77,9 +77,10 @@ window.AircraftLayer = (() => {
   const HORIZON_S = 10;                     // shortfinal's MAX_EXTRAPOLATE_S: never further past a fix than this
   const SRC = "ac-aircraft";                // marks and trails in one source: one setData a frame, drawn together
   const HL_SRC = "ac-hl";                   // the alerted and followed ones (a handful): drawn above the rest
-  const IDS = ["ac-trail", "ac-ring", "ac-mark", "ac-label", "ac-twr", "ac-twr-label", "ac-hl-glow", "ac-hl-ring", "ac-hl-mark", "ac-hl-label", "ac-over-mark"];
+  const IDS = ["ac-trail", "ac-ring", "ac-mark", "ac-label", "ac-twr", "ac-twr-label", "ac-hl-glow", "ac-hl-ring", "ac-hl-mark", "ac-hl-label", "ac-over-mark", "ac-sos-trail"];
   const MARKS = ["ac-hl-mark", "ac-mark"];  // what a click or a hover finds
   const OVER_SRC = "ac-over";               // overhead traffic (inside the radius, above the local ceiling): small, light grey
+  const SOS_SRC = "ac-sos";                 // a confirmed emergency's whole trail in the radius (the hub's "sos_trails")
   const TWR_SRC = "ac-tower";               // the tower's mark (#257): its own source, never one of the aircraft
   const PING_MS = 1400;                     // one "talking" ring pulse (shortfinal's)
   const HIGHLIGHT_MS = MapFollow.HIGHLIGHT_MS;   // a chip's aircraft, ringed this long once centred (mapfollow.js)
@@ -496,6 +497,11 @@ window.AircraftLayer = (() => {
                                "icon-allow-overlap": true, "icon-ignore-placement": true,
                                "icon-size": ["interpolate", ["linear"], ["zoom"], 9, 0.32, 12, 0.45, 15, 0.62] },
                      paint: { "icon-color": token("--text-2", "#B4BCC6"), "icon-opacity": 0.7 } }, before);
+      // a confirmed emergency's trail (the hub keeps it from when it first saw the aircraft, and after the squawk clears,
+      // until it lands or leaves the radius): red, under the marks
+      map.addSource(SOS_SRC, { type: "geojson", data: fc([]) });
+      map.addLayer({ id: "ac-sos-trail", type: "line", source: SOS_SRC, layout: { ...vis, "line-cap": "round", "line-join": "round" },
+                     paint: { "line-color": token("--err", "#EE6475"), "line-width": 2.5, "line-opacity": ["get", "opacity"] } }, before);
       map.addLayer({ id: "ac-mark", type: "symbol", source: SRC, filter: points,
                      layout: { ...vis, "icon-image": ["get", "icon"], "icon-rotate": ["get", "rot"], "icon-rotation-alignment": "map",
                                "icon-allow-overlap": true, "icon-ignore-placement": true, "symbol-sort-key": ["get", "rank"],
@@ -605,6 +611,22 @@ window.AircraftLayer = (() => {
                    .filter(Boolean).join(" · ") } };
       })));
     }
+    // the emergency trails: set when an answer came (they only change then)
+    drawSos(d) {
+      const src = this.map.getSource(SOS_SRC);
+      if (!src || this.sosFor === d) return;
+      this.sosFor = d;
+      src.setData(fc((d.sos_trails || []).filter((x) => (x.pts || []).length >= 2).map((x) => ({
+        type: "Feature", geometry: { type: "LineString", coordinates: x.pts }, properties: { hex: x.hex, opacity: x.on ? 0.95 : 0.6 } }))));
+    }
+    // a confirmed emergency's mark: red, ringed and pulsing (the talking ring's beat), in the ringed source so its label
+    // is always drawn (never dropped for a crowd, never the grey overhead dot)
+    sos(f, now) {
+      const p = f.properties, red = token("--err", "#EE6475"), ping = (now % PING_MS) / PING_MS;
+      Object.assign(p, { color: red, ringc: red, rr: 1.25 + 0.5 * ping, ringw: 3, ringo: 0.95 - 0.65 * ping, glow: 0.25,
+                         scale: p.scale * 1.1, opacity: 1 });
+      return f;
+    }
     // each mark where glide.js draws it now, and its trail from its reported fixes up to it, as a curve: every frame
     // while something moves, and on each answer
     draw(force) {
@@ -637,6 +659,7 @@ window.AircraftLayer = (() => {
         }
         const feat = { type: "Feature", geometry: { type: "Point", coordinates: [mark.lon, mark.lat] }, properties: props };
         if (alerted.by.has(a.hex) || this.following === a.hex) hl.push(this.lit(feat, a.hex, false));
+        else if (a.sos) hl.push(this.sos(feat, now));
         else marks.push(feat);
       }
       // an alerted (or followed) aircraft not in the answer: its last fix, hollow and faded, with its age
@@ -649,6 +672,7 @@ window.AircraftLayer = (() => {
                                          opacity: 0.55, cs: f.cs || callsign({ hex }), lscale: 1, detail: `last fix ${ago(now - f.at)}` } }, hex, true));
       }
       this.drawOverhead(d, now);
+      this.drawSos(d);
       const src = this.map.getSource(SRC);
       if (src) src.setData(fc(trails.concat(marks)));
       const hs = this.map.getSource(HL_SRC);
