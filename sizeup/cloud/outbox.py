@@ -37,7 +37,8 @@ down to, or one the hub lists as "rejected" after it failed to apply) moves to t
 reason and error, so the events behind it go on. Kept on disk across restarts, bounded (QUARANTINE_ROWS: the oldest
 non-critical rows go; QUARANTINE_AUDIO: the oldest clips go, the rows stay; a clip over QUARANTINE_CLIP is not kept).
 A critical one (CRITICAL_KINDS: a page, its text, a P25 emergency, an incident source's event; never one the hub calls
-malformed) is sent again on a slow schedule (RETRY_S), as a new event at the end of the outbox (its row carries qid),
+malformed; and any event, a recording too, refused as bad_json: RESEND_REASONS, a body damaged on the way, #1110) is
+sent again on a slow schedule (RETRY_S), as a new event at the end of the outbox (its row carries qid),
 for CRITICAL_TRIES / CRITICAL_FOR_S, then "stuck"; the hub keys pages, transmissions and alarms by their ids, so a
 copy is harmless. A source_event is a snapshot: a quarantined one the feed has a newer snapshot of since
 (source_latest) is dropped, never sent again over it (the hub also ignores an older one: sizeup/cad/sources.py
@@ -106,6 +107,9 @@ CRITICAL_TRIES = 8                  # a critical one is sent again this many tim
 CRITICAL_FOR_S = 24 * 3600.0        # ... or for this long: then "stuck", kept for a person (the alert stays)
 LATE_KEEP_S = 24 * 3600.0           # an alarm the hub took too late to raise: on Health this long, then gone
 PERMANENT_REASONS = ("malformed", "unreadable")  # reasons that never change with a retry: never critical
+# reasons that are never the event's fault: sent again on the critical schedule whatever its type (a recording too).
+# bad_json: the hub could not read the batch it was split down to, so the body was damaged on the way (#1110)
+RESEND_REASONS = ("bad_json",)
 SOURCE_LATEST_S = 7 * 24 * 3600.0   # a feed event's latest snapshot seq is kept this long (source_latest)
 UNREADABLE = "unreadable"           # the quarantine's reason for a row the station cannot read back (batch())
 MARK = "open:"                      # meta: an opener's marker ("open:<token>" -> {"boot", "pid"}), the module doc
@@ -649,13 +653,14 @@ class Outbox:
     def quarantine(self, row: dict, reason: str, error: str, now: float | None = None) -> dict:
         """The hub refused `row` (a batch() row) for good: out of the outbox (if still there), into the quarantine. A
         requeued copy (row["qid"]) updates its quarantine row instead. Critical (sent again) only for a CRITICAL_KINDS
-        event the hub didn't call malformed (that never changes), and only for CRITICAL_TRIES or CRITICAL_FOR_S: then
+        event the hub didn't call malformed (that never changes), or any event refused for a RESEND_REASONS reason (a
+        body damaged on the way: never its fault), and only for CRITICAL_TRIES or CRITICAL_FOR_S: then
         "stuck" (kept, the alert stays, a person drops it: `sizeup-station quarantine`). A clip over QUARANTINE_CLIP is
         not kept. Returns {id, kind, tries, critical, state, next_at}."""
         now = time.time() if now is None else now
         kind = str(row["type"])
         reason, error = str(reason or "rejected")[:40], str(error or "")[:QUARANTINE_ERROR]
-        critical = kind in CRITICAL_KINDS and reason not in PERMANENT_REASONS
+        critical = (kind in CRITICAL_KINDS or reason in RESEND_REASONS) and reason not in PERMANENT_REASONS
         with self._lock:
             self.db.execute("BEGIN IMMEDIATE")
             try:

@@ -52,7 +52,8 @@ notice when it clears:
                   incident source's event the hub refuses for good, held in the station's
                   quarantine (sizeup/cloud/outbox.py): sent again slowly, then stuck until a
                   person drops it; "Station alarm delivered late, not raised" for one the hub
-                  took too late (sizeup/cad/alarms.py MAX_AGE_S)
+                  took too late (sizeup/cad/alarms.py MAX_AGE_S); also any type (a recording)
+                  refused as bad_json, sent again the same way (outbox.py RESEND_REASONS)
     rejected_minor:<type> another type refused, for REJECTED_RECENT_S after its last refusal   warning
                   (its own mute kind: muting it never hides a critical one)
     disk          the station's disk over disk_pct (90) full                               warning (critical

@@ -79,7 +79,8 @@ def loads(raw: bytes | str):
 
 # The hub refused what was sent itself, not the station or the moment: the same body is refused again (a malformed
 # event, a batch too large). The outbox splits such a batch to find the event (sizeup/cloud/station.py _rejected);
-# everything else (5xx, network, 401 / 403 / 404 / 409 / 429) is retried as it is, with backoff.
+# everything else (5xx, network, 401 / 403 / 404 / 408 / 409 / 429) is retried as it is, with backoff (408: the hub got
+# a body cut short, #1111). A 400 bad_json is sent again whole a few times before it is split (station.py _bad_json).
 REJECTED = frozenset({400, 413, 422})
 
 
