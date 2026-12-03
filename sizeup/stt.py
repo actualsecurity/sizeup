@@ -124,6 +124,7 @@ def notch_lines(X: np.ndarray, f: np.ndarray, protect: tuple[float, ...] = ()) -
     tried first and made the voice sound like a tin can (musical noise, lost top end).
 
     protect: frequencies never notched (a paging clip's page tones: a page tone is a steady line too)."""
+    protect = protect or ()
     df = f[1] - f[0] if len(f) > 1 else 1.0
     mag_db = 20 * np.log10(np.abs(X) + 1e-12)
     w = max(3, int(40.0 / df))
@@ -156,6 +157,7 @@ def radio_voice(audio: np.ndarray, rate: int = 16000, deemph: bool = True, nr: b
     set the *speech* loudness: RMS of the louder half of 20 ms blocks to TARGET_DBFS, with
     a peak limit. Used for both the clips people play and the audio speech-to-text gets.
     deemph=False for already-decoded digital voice (P25 calls from trunk-recorder)."""
+    protect = protect or ()
     x = audio.astype(np.float64)
     if len(x) < 64:
         return x.astype(np.float32)

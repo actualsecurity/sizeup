@@ -473,10 +473,12 @@ class Rerun:
 
 
 def _page_tone_hz(page) -> tuple[float, ...]:
-    """Every page tone in a paging clip (decoded pairs, and every tone heard before the voice starts): radio_voice must
-    not notch them as whine. A steady line that first shows in the voice part is whine, not a tone of the page."""
+    """Every page tone in a paging clip: radio_voice must not notch them as whine. The decoded pairs and every tone
+    heard, wherever it is (a lone tone is no pair and may follow the voice), incl. a continuation's (heard_hz). The cost
+    of a spurious run is one +/-15 Hz whine line left in."""
     hz = [h for t in page.tones for h in (t.a_hz, t.b_hz) if h]
-    hz += [float(r["hz"]) for r in (page.tone_seq or []) if r.get("hz") and float(r.get("start") or 0.0) < page.voice_offset_s]
+    hz += [float(r["hz"]) for r in (page.tone_seq or []) if r.get("hz")]
+    hz += [float(h) for h in getattr(page, "heard_hz", ())]
     return tuple(hz)
 
 

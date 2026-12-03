@@ -99,9 +99,47 @@ def test_pairs_below_1500_hz_are_unchanged(tmp_path):
     assert level(stored, 767.4) == pytest.approx(level(stt.radio_voice(audio), 767.4), abs=0.1)
 
 
-def test_weak_990_hz_tone_passes():
-    t = np.arange(int(4 * RATE)) / RATE
-    weak = (0.02 * np.sin(2 * np.pi * 990.0 * t)).astype(np.float32)
-    out = stt.radio_voice(weak, protect=(990.0,))
-    assert abs(level(out, 990) - level(stt.radio_voice(weak, nr=False), 990)) < 1.0
+def test_protect_none_is_no_protection():
+    a = (0.1 * np.sin(2 * np.pi * 2870.0 * np.arange(RATE) / RATE)).astype(np.float32)
+    assert np.array_equal(stt.radio_voice(a, protect=None), stt.radio_voice(a))
 
+
+def lone(hz, before, after):
+    """A page of one unpaired tone (no B): kind 'voice', the voice around it."""
+    return np.concatenate([voice(before) if before else np.zeros(0), tone(hz, 1.0), np.zeros(int(0.3 * RATE)),
+                           voice(after)]).astype(np.float32)
+
+
+@pytest.mark.parametrize("before,after", [(0, 6.0), (4.0, 2.0)], ids=["before the voice", "after the voice"])
+def test_a_lone_unpaired_tone_survives_in_the_stored_clip(tmp_path, before, after):
+    audio = lone(2400.0, before, after)
+    app, page, stored = stored_page(tmp_path, audio)
+    assert not page.tones and any(abs(r["hz"] - 2400) < 2 for r in page.tone_seq)
+    ref = stt.radio_voice(audio, nr=False)
+    assert abs(level(stored, 2400) - level(ref, 2400)) < 1.0
+    page.tone_seq = []
+    page.tones = []
+    app.reread_tones(page.id)
+    assert any(abs(r["hz"] - 2400) < 2 for r in page.tone_seq)         # the decoder hears it in the stored clip
+
+
+def test_a_continuations_lone_tone_survives():
+    from sizeup.app import _page_tone_hz
+    from sizeup.radio.page import PageHold
+    from sizeup.radio.tones import TonePlan
+    first_a = np.concatenate([voice(3.0)]).astype(np.float32)
+    cont_a = lone(2400.0, 0, 4.0)
+    now = 1000.0
+    first = Segment(now, now + len(first_a) / RATE, first_a, 25.0, reason="quiet", hold_until=now + 30)
+    cont = Segment(first.end + 2.0, first.end + 2.0 + len(cont_a) / RATE, cont_a, 9.0, reason="quiet", cont=True,
+                   hold_until=first.end + 40)
+    hold = PageHold(TonePlan([]))
+    hold.add("South 2", 470.2, first)
+    _done, touched = hold.add("South 2", 470.2, cont)
+    page, joined = touched[0]
+    assert joined and not page.tone_seq                                # (join drops the piece's own tone_seq)
+    assert any(abs(h - 2400) < 2 for h in _page_tone_hz(page))
+    out, ref = stt.radio_voice(page.audio, protect=_page_tone_hz(page)), stt.radio_voice(page.audio, nr=False)
+    hz_at = first_a.size / RATE + 2.0 + 0.5
+    seg = slice(int(hz_at * RATE), int((hz_at + 0.8) * RATE))
+    assert abs(level(out[seg], 2400) - level(ref[seg], 2400)) < 1.0
