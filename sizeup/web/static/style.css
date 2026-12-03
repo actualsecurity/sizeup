@@ -704,12 +704,20 @@
     padding: var(--s-3) var(--s-4); border-block-start: var(--bw) solid var(--line);
   }
 
-  /* ---- reconnecting: the hub out of reach for a moment (a deploy's handoff, #247; live.js) ----------
-     Small, bottom centre, never in the way: the page keeps what it shows and retries by itself. */
-  :where(.reconnect-pill) {
-    position: fixed; inset-block-end: var(--s-4); inset-inline-start: 50%; transform: translateX(-50%);
-    z-index: var(--z-toast); background: var(--panel); box-shadow: var(--elev-dialog); pointer-events: none;
+  /* ---- connection lost: a calm banner, no grey-out (live.js LiveConn) ---------------------------
+     Bottom centre, one line (two on a phone). The page keeps what it shows; the live lists are tinted, the buttons
+     that send something are off, typed text is untouched. */
+  :where(.conn-banner) {
+    position: fixed; inset-block-end: var(--s-4); inset-inline: var(--s-4); margin-inline: auto; inline-size: max-content;
+    max-inline-size: calc(100vw - 2 * var(--s-4)); z-index: var(--z-toast); box-sizing: border-box;
+    display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1) var(--s-3); padding: var(--s-2) var(--s-3);
+    font-size: var(--fs-sm); background: var(--panel); color: var(--text); box-shadow: var(--elev-dialog);
+    border: var(--bw) solid var(--warn); border-radius: var(--radius);
   }
+  :where(.conn-banner .conn-hint) { color: var(--text-dim, inherit); }
+  :where(.conn-banner .conn-retry) { min-block-size: 44px; min-inline-size: 44px; }
+  :where(html.conn-lost) :is(#q-incoming, #q-intel, #q-airport, #q-prealert, #q-queued, #q-pending, #q-active,
+                              #q-nonemerg, #q-closed) { opacity: 0.65; filter: saturate(0.6); }
 
   :where(.reauth) { max-inline-size: 24rem; margin: var(--s-6) auto; padding: var(--s-4); display: flex; flex-direction: column; gap: var(--s-2); }
 

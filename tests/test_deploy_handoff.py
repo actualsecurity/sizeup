@@ -600,12 +600,12 @@ def test_the_updating_page_reloads_the_whole_url_hash_included():
         srv.shutdown()
     assert e.value.code == 503 and body == UPDATING_HTML
     page = body.decode()
-    assert "location.reload()" in page and "update in progress" in page
+    assert "location.reload()" in page and "sizeup is updating" in page and "update in progress" not in page
     head, _, rest = page.partition("<noscript>")
     assert "http-equiv=refresh" not in head + rest.partition("</noscript>")[2]   # only for a browser without script
 
 
-# -- the CAD page: "Reconnecting… (update in progress)" ----------------------------------------------------------------
+# -- the CAD page: the connection-lost banner ----------------------------------------------------------------
 
 HARNESS = r"""
 const fs = require("fs");
@@ -618,10 +618,12 @@ global.setTimeout = (fn, ms) => { const id = nextId++; timers.push({ id, at: now
 global.setInterval = (fn, ms) => { const id = nextId++; timers.push({ id, at: now + ms, fn, every: ms }); return id; };
 global.clearInterval = global.clearTimeout = (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); };
 const body = { kids: [], append(n) { n.isConnected = true; this.kids.push(n); } };
-global.document = { body, createElement(tag) {
-  const n = { tag, isConnected: false, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; },
-              remove() { this.isConnected = false; body.kids = body.kids.filter((x) => x !== this); } };
-  return n; } };
+const node = (tag) => ({ tag, isConnected: false, attrs: {}, kids: [], dataset: {}, hidden: false, textContent: "",
+  setAttribute(k, v) { this.attrs[k] = v; }, addEventListener() {},
+  append(...k) { this.kids.push(...k); }, querySelector(sel) { return this.kids.find((x) => "." + x.className === sel || x.tag === sel) || null; },
+  remove() { this.isConnected = false; body.kids = body.kids.filter((x) => x !== this); } });
+global.document = { body, documentElement: { classList: { add() {}, remove() {} } }, querySelectorAll: () => [],
+  createElement: node };
 let answer = { ok: false, status: 530 };
 global.fetch = async () => { if (answer === "throw") throw new TypeError("Failed to fetch"); return answer; };
 const streams = [];
@@ -643,14 +645,14 @@ async function advance(ms) {
 }
 eval(fs.readFileSync(process.argv[2], "utf8") + "\nglobal.LiveConn = LiveConn; global.liveState = liveState;");
 const out = {};
-const pill = () => body.kids.filter((n) => n.className === "pill reconnect-pill" && n.isConnected);
+const pill = () => body.kids.filter((n) => n.className === "conn-banner" && n.isConnected);
 (async () => {
   // a blip shows nothing; out of reach for a moment: the pill; back: gone
   LiveConn.down(0);
-  await advance(1000);
+  await advance(4000);
   out.blip = pill().length;
-  await advance(800);
-  out.shown = pill().map((n) => [n.textContent, n.attrs.role]);
+  await advance(1200);
+  out.shown = pill().map((n) => [n.kids[0].textContent, n.attrs.role]);
   LiveConn.up();
   out.after_up = pill().length;
 
@@ -661,7 +663,7 @@ const pill = () => body.kids.filter((n) => n.className === "pill reconnect-pill"
   out.streams = streams.length;
   streams[0].readyState = 2;                      // the browser gave up on it (not a stream answer)
   streams[0].onerror();
-  await advance(2000);
+  await advance(6000);
   out.pill_during = pill().length;
   out.reopened = streams.length;
   answer = { ok: true, status: 200, json: async () => ({ time: 1, units: [] }), headers: { get: () => "b.1" } };
@@ -682,8 +684,8 @@ def test_the_page_says_reconnecting_retries_and_reopens_the_stream(tmp_path):
     r = subprocess.run([NODE, str(h), str(STATIC / "live.js")], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
-    assert out["blip"] == 0                             # under 1.5 s: nothing shown
-    assert out["shown"] == [["Reconnecting… (update in progress)", "status"]]
+    assert out["blip"] == 0                             # under 5 s: nothing shown
+    assert out["shown"] == [["Connection lost \u2014 Reconnecting\u2026", "status"]]
     assert out["after_up"] == 0
     assert out["streams"] == 1 and out["reopened"] == 2 and out["pill_during"] == 1
     assert out["pill_after"] == 0 and out["states"] >= 1
@@ -693,6 +695,6 @@ def test_the_page_says_reconnecting_retries_and_reopens_the_stream(tmp_path):
 def test_the_cad_api_retries_only_what_is_safe_to_send_again():
     js = (STATIC / "cad.js").read_text()
     body = js[js.index("async function apiCall"):js.index("function syncList")]
-    assert 'r.status === 503 && data && data.updating' in body         # refused before anything was done: again
-    assert 'method === "GET" && LiveConn.unreachable(r.status)' in body  # a read that didn't reach the hub: again
+    assert "LiveConn.classify(r.status, data)" in body                  # updating / lost: told apart in one place
+    assert 'method !== "GET"' in body                                    # only a read is tried again
     assert 'if (method !== "GET" || attempt >= API_RETRY_MS.length) throw e;' in body   # a write: never twice

@@ -199,9 +199,9 @@ function api(method, path, body) {
   return method === "GET" ? p : UI.busy(p);
 }
 // A deploy hands the hub over in seconds (#247). Meanwhile a call is tried again quietly, with the "Reconnecting…"
-// pill (live.js LiveConn), for up to API_RETRY_MS: any call the hub answered "updating" (503, refused before
-// anything was done), and a read that didn't reach it (the network, Cloudflare's 502 / 530). A write that may
-// have reached it is never sent twice: its error is shown.
+// banner (live.js LiveConn), for up to API_RETRY_MS: a read the hub answered "updating" (503) or that didn't reach
+// it (the network, Cloudflare's 502 / 530). A write is never sent again by itself, updating or not (a dispatch or
+// an ACK replayed late could be wrong): its error is shown, the form keeps what was typed and Send is pressed again.
 const API_RETRY_MS = [500, 1000, 2000, 3000, 5000, 5000, 5000, 5000, 5000];
 async function apiCall(method, path, body) {
   const opts = { method, headers: {} };
@@ -219,11 +219,11 @@ async function apiCall(method, path, body) {
     }
     if (r) {
       try { data = await r.json(); } catch (e) { /* not JSON */ }
-      const updating = r.status === 503 && data && data.updating;
-      const unreached = method === "GET" && LiveConn.unreachable(r.status);
-      if (!(updating || unreached) || attempt >= API_RETRY_MS.length) {
-        if (attempt) LiveConn.up();
+      const why = LiveConn.classify(r.status, data);      // "updating" | "lost" | "" (the hub answered)
+      if (!why || method !== "GET" || attempt >= API_RETRY_MS.length) {   // a write is never sent again by itself
+        if (attempt && !why) LiveConn.up();                // (given up while still down: the banner stays)
         if ((r.status === 401 || r.status === 403) && cad.who) loadWho(true);   // signed out, or the role changed: who now?
+        if (!r.ok && why) throw new Error(why === "updating" ? LiveConn.text : "Connection lost. Try again when it is back.");
         if (!r.ok) {                     // a question the hub asks first (409 {error, confirm: true}): e.confirm
           const err = new Error((data && data.error) || `${r.status} ${r.statusText}`);
           if (data && data.confirm) err.confirm = true;
@@ -232,7 +232,7 @@ async function apiCall(method, path, body) {
         return data;
       }
     }
-    LiveConn.down(r ? r.status : 0);
+    LiveConn.down(r ? r.status : 0, r ? LiveConn.classify(r.status, data) === "updating" : false);
     await new Promise((ok) => setTimeout(ok, API_RETRY_MS[attempt]));
   }
 }

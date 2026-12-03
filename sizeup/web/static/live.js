@@ -14,43 +14,122 @@
 
 const LIVE_POLL_MS = 2000;
 const LIVE_STALL_MS = 5000;          // the server pushes every second: this long without one = stalled
-const LIVE_PILL_MS = 1500;           // out of reach this long: the "Reconnecting…" pill (a blip shows nothing)
+const LIVE_PILL_MS = (typeof window !== "undefined" && window.SIZEUP_CONN_SHOW_MS) || 5000;   // out of reach this long: the banner (a blip shows nothing)
+const LIVE_HINT_MS = (typeof window !== "undefined" && window.SIZEUP_CONN_HINT_MS) || 60000;  // and this long: "Check your internet connection" + Retry now
 const LIVE_REOPEN_MS = [1000, 2000, 4000, 5000];   // a stream the browser gave up on (a 502 / 503 / 530): reopened
 
-// The hub out of reach for a moment (#247: a deploy hands over from the old task to the new one in seconds;
-// Cloudflare answers 502 / 530 meanwhile, the old task 503 + Retry-After): the page keeps what it shows, retries
-// by itself, and says so in a small pill instead of an error. LiveConn.down(why) / LiveConn.up(): live.js's
-// own stream and polls, and cad.js's api calls.
+// The hub out of reach (#247: a deploy hands over from the old task to the new one in seconds; Cloudflare answers
+// 502 / 530 meanwhile, the old task 503 + {updating}; or the network / a Cloudflare incident): the page keeps what it
+// shows and retries by itself. A blip (< LIVE_PILL_MS) shows nothing. Longer: a calm one-line banner (no grey-out),
+// the live lists tinted, the buttons that send something disabled ("Waiting for connection"); typed text is never
+// touched and nothing is sent again by itself. After LIVE_HINT_MS: "Check your internet connection" + "Retry now".
+// LiveConn.down(status, updating) / LiveConn.up(): live.js's own stream and polls, and cad.js's api calls.
 const LiveConn = (() => {
-  let since = null, pill = null, timer = null;          // since: when it went out of reach (null: it is in reach)
-  const TEXT = "Reconnecting\u2026 (update in progress)";
+  const UPDATING = "sizeup is updating — back in a few seconds";
+  const GATED = 'form button:not([type=button]):not([type=reset]), button[type=submit], input[type=submit], [data-needs-server]';
+  const WAIT = "Waiting for connection";
+  let since = null, lastOk = null, bar = null, timer = null, kind = "lost", detail = "", shownAt = null, mo = null;
+  const retries = new Set();
+  const clock = (ms) => {
+    if (typeof fmtTime === "function") { try { return fmtTime(ms / 1000); } catch (e) { /* the formatter isn't ready */ } }
+    return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  };
+  const mk = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    n.className = cls;
+    if (text) n.textContent = text;
+    return n;
+  };
+  function gate(on) {                                     // the buttons that send something: off while out of reach
+    if (typeof document === "undefined") return;
+    for (const b of document.querySelectorAll(on ? GATED : "[data-conn-off]")) {
+      if (on) {
+        if (b.disabled || b.closest(".conn-banner")) continue;
+        b.dataset.connOff = "1";
+        b.dataset.connTitle = b.getAttribute("title") || "";
+        b.disabled = true;
+        b.title = WAIT;
+      } else {
+        b.disabled = false;
+        if (b.dataset.connTitle) b.title = b.dataset.connTitle; else b.removeAttribute("title");
+        delete b.dataset.connOff;
+        delete b.dataset.connTitle;
+      }
+    }
+  }
+  function fill() {
+    const msg = bar.querySelector(".conn-msg"), hint = bar.querySelector(".conn-hint"), btn = bar.querySelector(".conn-retry");
+    const long = Date.now() - since >= LIVE_HINT_MS;
+    bar.dataset.kind = kind;
+    msg.textContent = kind === "updating" ? UPDATING
+      : "Connection lost — " + (lastOk ? `showing info from ${clock(lastOk)}. ` : "") + "Reconnecting…";
+    hint.hidden = btn.hidden = !(long && kind === "lost");
+    bar.title = `${kind === "updating" ? "Hub updating" : "Hub unreachable"}${detail ? ` (${detail})` : ""} since `
+      + `${clock(since)}. Retrying every ${LIVE_POLL_MS / 1000} s.`;
+  }
   function show() {
     if (since === null || Date.now() - since < LIVE_PILL_MS || typeof document === "undefined" || !document.body) return;
     if (signedOut()) {                                    // not out of reach: signed out, and session.js says so (#818)
-      if (pill && pill.isConnected) pill.remove();
+      hide();
       return;
     }
-    if (!pill) {
-      pill = document.createElement("div");
-      pill.className = "pill reconnect-pill";
-      pill.setAttribute("role", "status");
-      pill.textContent = TEXT;
+    if (!bar) {
+      bar = mk("div", "conn-banner");
+      bar.setAttribute("role", "status");
+      bar.append(mk("span", "conn-msg"), mk("span", "conn-hint", "Check your internet connection"), mk("button", "conn-retry", "Retry now"));
+      bar.querySelector("button").type = "button";
+      bar.querySelector("button").addEventListener("click", retry);
     }
-    if (!pill.isConnected) document.body.append(pill);
+    if (!bar.isConnected) document.body.append(bar);
+    if (shownAt === null) {
+      shownAt = Date.now();
+      document.documentElement.classList.add("conn-lost");
+      gate(true);
+      if (typeof MutationObserver !== "undefined" && !mo) {
+        mo = new MutationObserver(() => gate(true));
+        mo.observe(document.body, { childList: true, subtree: true });
+      }
+    }
+    fill();
   }
-  function down() {
+  function hide() {
+    if (bar && bar.isConnected) bar.remove();
+    if (mo) { mo.disconnect(); mo = null; }
+    if (shownAt !== null && typeof document !== "undefined") {
+      document.documentElement.classList.remove("conn-lost");
+      gate(false);
+    }
+    const was = shownAt !== null;
+    shownAt = null;
+    return was;
+  }
+  // status: what the hub (or Cloudflare) answered, 0 for none; updating: it said so itself (503 {updating}).
+  // down() with nothing leaves what is known as it is (a stream that dropped says no more than that).
+  function down(status, updating) {
+    if (status !== undefined) { kind = updating ? "updating" : "lost"; detail = status ? String(status) : "no answer"; }
     if (since === null) since = Date.now();
     if (!timer) timer = setInterval(show, 500);
     show();
   }
   function up() {
+    lastOk = Date.now();
     since = null;
+    kind = "lost";
     if (timer) { clearInterval(timer); timer = null; }
-    if (pill && pill.isConnected) pill.remove();
+    if (hide() && typeof window !== "undefined") {
+      if (window.UI && UI.toast) UI.toast("Reconnected", "ok", "", 2000);
+      if (window.dispatchEvent) window.dispatchEvent(new Event("sizeup:reconnected"));
+    }
   }
+  function retry() { for (const f of [...retries]) { try { f(); } catch (e) { /* one failing doesn't stop the others */ } } }
+  function onRetry(f) { retries.add(f); return () => retries.delete(f); }
   // a failure that is the hub being out of reach (not a refusal of what was asked)
   const unreachable = (status) => status === 0 || status >= 500;
-  return { down, up, unreachable, shown: () => !!(pill && pill.isConnected), text: TEXT };
+  // What an answer means: "updating" (the hub's own 503 {updating}), "lost" (not reached: no answer, a Cloudflare
+  // page, any other 5xx), or "" (the hub answered).
+  const classify = (status, data) => (status === 503 && data && data.updating ? "updating" : unreachable(status) ? "lost" : "");
+  return { down, up, unreachable, classify, retry, onRetry, lost: () => since !== null,
+           shown: () => !!(bar && bar.isConnected), text: UPDATING };
 })();
 if (typeof window !== "undefined") window.LiveConn = LiveConn;
 
@@ -89,9 +168,13 @@ function liveState(streamUrl, stateUrl, onState) {
     try {
       const r = await fetch(stateUrl + (id ? `?since=${encodeURIComponent(id)}` : ""), { cache: "no-store", credentials: "same-origin" });
       if (r.ok) { polls += 1; got(await r.json(), r.headers.get("X-State-Id") || ""); }
-      else if (LiveConn.unreachable(r.status)) LiveConn.down(r.status);
+      else if (LiveConn.unreachable(r.status)) {
+        let data = null;
+        try { data = await r.json(); } catch (e) { /* not ours: an error page */ }
+        LiveConn.down(r.status, LiveConn.classify(r.status, data) === "updating");
+      }
     } catch (err) {
-      LiveConn.down(0);                                     // the network, or Cloudflare's error page (no CORS)
+      LiveConn.down(0, false);                                     // the network, or Cloudflare's error page (no CORS)
       console.warn("state poll:", err);
     }
   };
@@ -120,7 +203,7 @@ function liveState(streamUrl, stateUrl, onState) {
       // (a 502 / 503 / 530 while a deploy hands over): open it again, soon.
       if (src.readyState === 2 && !reopenTimer) {
         startPolling();
-        LiveConn.down(0);
+        LiveConn.down();
         reopenTimer = setTimeout(open, LIVE_REOPEN_MS[Math.min(reopens++, LIVE_REOPEN_MS.length - 1)]);
       }
     };
@@ -141,5 +224,11 @@ function liveState(streamUrl, stateUrl, onState) {
   // (?since=: not the whole state a second time), or after 3 s whatever the GET is doing.
   Promise.race([poll(), new Promise((ok) => setTimeout(ok, 3000))]).then(open);
   setInterval(() => { if (Date.now() - lastAt > LIVE_STALL_MS) startPolling(); }, 1000);
+  // "Retry now": ask again at once, and open the stream again if it was waiting to
+  LiveConn.onRetry(() => {
+    if (held) return;
+    poll();
+    if (reopenTimer) { clearTimeout(reopenTimer); open(); }
+  });
   return { mode: () => (poller ? "polling" : "stream"), polls: () => polls };
 }
