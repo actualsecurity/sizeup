@@ -392,7 +392,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
               <button id="f-caddr-same" type="button" class="mini quiet" tabindex="-1" title="The location's street address (or ↓ in the empty field)">Same as location</button></span>
             <input id="f-caddr" type="text" maxlength="200" spellcheck="false" placeholder="↓ same as location">
           </div>
-          <label class="field" title="Call-back number: (555) 555-0123, with x123 for an extension. Saved as +15555550123.">Caller # <input id="f-phone" type="tel" maxlength="40"></label>
+          <label class="field" title="Call-back number: (555) 555-0123, with x123 for an extension. Saved as +15555550123.">Caller # <input id="f-phone" type="tel" inputmode="tel" maxlength="40"></label>
           <span class="nc-gap" aria-hidden="true"></span>
           <label class="field">Event type <select id="f-type"></select></label>
           <label class="field">Event subtype <select id="f-subtype"></select></label>
@@ -571,7 +571,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
             <input id="e-unit" type="text" maxlength="40" spellcheck="false" placeholder="Apt 3B"></label>
           <label class="field span2">Cross streets <input id="e-cross" type="text" maxlength="200" spellcheck="false"></label>
           <label class="field">Caller name <input id="e-name" type="text" maxlength="120" spellcheck="false"></label>
-          <label class="field" title="Call-back number: (555) 555-0123, with x123 for an extension. Saved as +15555550123.">Caller # <input id="e-phone" type="tel" maxlength="40"></label>
+          <label class="field" title="Call-back number: (555) 555-0123, with x123 for an extension. Saved as +15555550123.">Caller # <input id="e-phone" type="tel" inputmode="tel" maxlength="40"></label>
           <label class="field span2">Caller address <input id="e-caddr" type="text" maxlength="200" spellcheck="false"></label>
           <label class="field">Received via <select id="e-via"></select></label>
           <label class="check"><input id="e-emergency" type="checkbox"> <span>Emergency</span></label>

@@ -4354,9 +4354,9 @@ $("#edit-cancel").addEventListener("click", () => show($("#edit-form"), false));
 $("#edit-form").addEventListener("submit", saveEdit);
 if (window.FieldCheck) {                              // as you type: aria-invalid, the reason on hover (the server checks again)
   FieldCheck.watch($("#f-unit"), FieldCheck.unit);
-  FieldCheck.watch($("#f-phone"), FieldCheck.phone);
+  FieldCheck.watchPhone($("#f-phone"));
   FieldCheck.watch($("#e-unit"), FieldCheck.unit);
-  FieldCheck.watch($("#e-phone"), FieldCheck.phone, () => { const i = selected(); return i ? i.phone_shown || i.phone : ""; });
+  FieldCheck.watchPhone($("#e-phone"), () => { const i = selected(); return i ? i.phone_shown || i.phone : ""; });
 }
 $("#r-refresh").addEventListener("click", () => recommend());
 $("#r-preview").addEventListener("click", preview);

@@ -51,7 +51,7 @@
             }
           },
           "emergency": {"type": "boolean", "description": "Optional. True for a P25 transmission in an emergency call (its radio's emergency flag), sent from the stream's first post. At a live cap the station and the hub rank it with Priority, but only because its key is wanted (selected by an active listener, at Priority or Normal); an emergency on a key nobody wants is never streamed. Absent: false, as before."},
-          "closed": {"type": "boolean", "description": "Optional. True once the stream's audio has ended, sent alongside its last chunk (or alone); its `end` is still pending. The hub stops counting it toward the live cap, holds it up to CLOSED_HOLD_S (180 s; at most 32 closed streams held, the oldest ending `lost` first) for the end, and refuses chunks after it. Absent: false, as before."},
+          "closed": {"type": "boolean", "description": "Optional. True once the stream's audio has ended, sent alongside its last chunk (or alone); its `end` is still pending. closed is sent only when every chunk of the stream was sent; a stream the station cuts or whose chunks it drops is never marked closed. The hub stops counting it toward the live cap, holds it up to CLOSED_HOLD_S (180 s; at most 32 closed streams held, the oldest ending `lost` first) for the end, and refuses chunks after it. Absent: false, as before."},
           "end": {
             "title": "The stream's end",
             "x-complete": true,

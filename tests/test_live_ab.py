@@ -56,7 +56,7 @@ def tx(seconds=5.0, whine=0.0, seed=1):
 
 class Sink:
     def __init__(self):
-        self.admits, self.ends, self.n, self.refuse_after = [], {}, 0, None
+        self.admits, self.ends, self.n, self.refuse_after, self.codecs = [], {}, 0, None, set()
 
     def on(self):
         return True
@@ -67,6 +67,7 @@ class Sink:
 
     def chunk(self, sid, doc):
         self.n += 1
+        self.codecs.add(doc.get("codec"))
         return self.refuse_after is None or self.n <= self.refuse_after
 
     def end(self, sid, doc):
@@ -160,6 +161,18 @@ def test_a_listened_stream_is_compared_with_its_clip_and_freed():
     assert m["tones"] == "none"
     assert r.ab.stats()["compared"] == 1 and r.ab.held() == (0, 0)
     assert r.ab.stats()["sampled"] == 1 and r.ab.stats()["cpu_ms"] > 0
+
+
+def test_a_pcm16_stream_is_compared_with_its_clip_not_counted_missing():
+    r = Rig()
+    r.audio.codec = lambda: "pcm16_8k"                             # the hub has live_pcm16
+    r.run(tx(5.0))
+    assert r.sink.codecs == {"pcm16_8k"}
+    [line] = r.lines
+    m = numbers(line)
+    assert m["r"] > 0.8 and abs(m["level_d"]) < 3.0
+    st = r.ab.stats()
+    assert st["compared"] == 1 and st["missing"] == 0 and r.ab.held() == (0, 0)
 
 
 def test_a_pumping_live_gain_shows_as_a_high_gain_std(monkeypatch):
