@@ -614,6 +614,18 @@ class IntelEngine:
         from sizeup.intel.airport import mode_of
         return mode_of((self.cfg.get("intel") or {}).get("airport_prealerts") or "", mode_of(self.airport_default))
 
+    def airport_pushing(self) -> str:
+        """Who pushes HPN ATC's pre-alerts NOW (#1070 review: no coverage lost against the old path): "intel" only when
+        airport_mode() says so and this engine can push at all (intel on, its kill switch off, an intel topic in effect,
+        the leader, running); else "legacy": the old watches (sizeup/atc.py, sizeup/airport_watch.py) push themselves,
+        as before. Read at every raise."""
+        if self.airport_mode() != "intel":
+            return "legacy"
+        n = self.notifier
+        ok = (self.enabled and self.policy.cfg.get("push", True) and n is not None and getattr(n, "enabled", True)
+              and self.leader() and self.active())
+        return "intel" if ok else "legacy"
+
     def _load_without_bad(self, snap: dict, err) -> list:
         """The packs with every Settings override that compiles on its own (one bad or out-of-date key, say a town
         no longer listed, never drops the others: the police pack's tuning stays); each one left out is logged. If the
