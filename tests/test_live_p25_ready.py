@@ -549,3 +549,19 @@ def test_a_closed_then_lost_stream_trimmed_only_before_the_gets_seq_is_still_who
     assert [m["seq"] for m in msgs if "seq" in m] == [4, 5, 6, 7] and msgs[-1] == {"closed": True}
     msgs = [json.loads(x) for x in b"".join(r.listen("c307-t0", 0, wait=True, max_s=2)).splitlines() if x.strip()]
     assert msgs[-1] == {"end": {"outcome": "lost", "clips": []}}       # from 0: its front is gone, a gap
+
+
+def test_a_closed_stream_trimmed_before_its_end_answers_lost_not_closed(monkeypatch):
+    """#1056 review: closed, its end still pending, its ring trimmed to nothing: a fresh GET gets the lost end (its clip
+    from where live stopped), never "closed" (the clip taken as heard, the transmission never played)."""
+    clock = Clock()
+    r = relay(clock)
+    r.want.heartbeat("tab-a", "who:a@x", ["tg:307"], True)
+    closed(r, "c307-t0", 307, clock.t, n=8)
+    monkeypatch.setattr(liveaudio, "TOTAL_BYTES", 0)
+    with r.cond:
+        r._trim_total()
+    st = r.streams["c307-t0"]
+    assert not st.chunks and st.closed and st.end is None
+    msgs = [json.loads(x) for x in b"".join(r.listen("c307-t0", 4, wait=True, max_s=2)).splitlines() if x.strip()]
+    assert msgs[-1] == {"end": {"outcome": "lost", "clips": []}} and {"closed": True} not in msgs, msgs

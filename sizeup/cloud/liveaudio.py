@@ -1021,6 +1021,11 @@ class Relay:
                     end, closed = st.end, st.closed
             if lines:
                 yield b"".join(lines)
+            if closed and not said_closed and end is None and not whole:
+                # closed, its end pending, but its ring no longer holds the rest (trimmed): never "complete" (the
+                # player would take the clip as heard): lost here, so the clip plays from where live stopped
+                yield json.dumps({"end": {"outcome": "lost", "clips": []}}, separators=(",", ":")).encode() + b"\n"
+                return
             if closed and not said_closed and (end is None or (end.get("outcome") == "lost" and whole)):
                 # every chunk went above: the audio is complete. The answer ends here (its listener slot is let go at
                 # once, not after up to CLOSED_HOLD_S); the player learns the end from the push. Closed, then lost (its
