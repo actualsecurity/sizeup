@@ -47,6 +47,7 @@ from typing import Callable
 import numpy as np
 
 from sizeup.radio.fm import FRAME, RATE
+from sizeup.radio.livenotch import LineNotch
 
 OUT_RATE = 8000
 CODEC = "mulaw8k"           # the old hub's (and the default): 8-bit G.711
@@ -58,6 +59,8 @@ SETTLE_MAX_S = 30.0         # closed, a transmission still not handled this long
 PREF_TTL_S = 1.0            # a channel's Record switch, looked at again this often (only while it is wanted)
 AIRBAND_MIN_S = 0.5         # the AM squelch has no `keyed`: an opening streams only once it has lasted this long
 KINDS = {"traffic": "fm", "paging": "paging", "airband": "airband"}    # the channel's kind -> the stream's
+NOTCH_RULE = {"airband": "airband", "fm": "fm"}   # a stream's kind -> its steady-tone notch (radio/livenotch.py):
+                            # never paging (a page tone, South 2's 990 Hz, is a steady line)
 ALIAS_TAPS = 63             # the anti-alias before 2:1 (16 kHz): flat to 3.5 kHz, out by 4.3 (see _alias)
 BAND_TAPS = 301             # the voice filter after it (8 kHz): stt.radio_voice's band and de-emphasis (see _band)
 LOW_EDGE = (225.0, 300.0)   # its bottom's raised cosine (stt.radio_voice: 200-300 Hz; see _band)
@@ -213,15 +216,18 @@ class Voice:
     however the stream is cut into chunks (FM; AM's carrier is followed per chunk, from the first sample after the
     pre-roll). The pre-roll (`lead`, the hiss before the key-up, which the clip does not have) plays no louder than
     PRE_MAX. Peaks over the knee are soft-clipped as the clip's are (a key-up click, a too-loud tone): instant, so
-    nothing pumps. Nothing is gated or notched (South 2's weak periodic 990 Hz tone plays as it is).
+    nothing pumps. Nothing is gated. `lines` (by the stream's kind, NOTCH_RULE: airband and FM traffic, never paging):
+    the clip's steady-tone notches, streamed (radio/livenotch.py: an aircraft's heterodyne as radio/amtones.py detone
+    finds it, FM's whine lines as stt.notch_lines does), on the band's output before the gain, so the gain never hears
+    a tone the clip has not got. A paging stream has none: South 2's weak periodic 990 Hz tone and a page's tones play
+    as they are.
 
-    About 0.08 ms per 50 ms frame on the dev Mac (numpy's direct convolution). Not done live: the clip's
-    whole-transmission tone notches (stt.notch_lines: FM's whine, 1.5-5.5 kHz; radio/amtones.py: an aircraft's
-    heterodyne), found only over the whole transmission, each one its own pitch."""
+    About 0.08 ms per 50 ms frame on the dev Mac (numpy's direct convolution), about 0.1 ms more with a notch rule."""
 
     def __init__(self, am: bool = False, gain: float | None = None, offset_db: float | None = None,
-                 plain_offset_db: float | None = None, lead: int = 0):
+                 plain_offset_db: float | None = None, lead: int = 0, lines: str | None = None):
         self.am, self.h = am, _BAND[am]
+        self.notch = LineNotch(lines) if lines else None   # the clip's steady-tone notch, streamed (radio/livenotch.py)
         self.hist: np.ndarray | None = None     # the last ALIAS_TAPS - 1 samples in (16 kHz)
         self.hist8: np.ndarray | None = None    # ... and BAND_TAPS - 1 after 2:1
         self.carrier: float | None = None   # AM: the carrier's level
@@ -379,6 +385,8 @@ class Voice:
         y = self.band(x)
         if not len(y):
             return y
+        if self.notch is not None:
+            y = self.notch(y)
         z = y * self.gains(y)
         return soft_clip(z)
 
@@ -705,7 +713,8 @@ class LiveAudio:
                 kind = self._kind(label)
                 lead = list(c.pre) if not c.was_open else []        # (joined mid-transmission: from this frame)
                 st = c.stream = _Stream(sid if not k else f"{sid}.{k + 1}", label, kind, start,
-                                        Voice(kind == "airband", *self.gains.seed(label, kind), lead=len(lead) * FRAME))
+                                        Voice(kind == "airband", *self.gains.seed(label, kind), lead=len(lead) * FRAME,
+                                              lines=NOTCH_RULE.get(kind)))
                 st.codec = self._codec()
                 st.frames, st.t0 = lead, t - len(lead) * dt
                 c.pre.clear()

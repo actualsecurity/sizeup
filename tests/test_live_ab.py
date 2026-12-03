@@ -202,7 +202,16 @@ def test_a_pumping_live_gain_shows_as_a_high_gain_std(monkeypatch):
     assert float(r.lines[0].split(" range ")[1].split()[0]) > 9.0
 
 
-def test_a_steady_whine_the_clip_notched_is_reported_in_live():
+def test_a_steady_whine_the_clip_notched_is_cut_live_too():
+    """The live voice's notch (radio/livenotch.py, FM traffic: stt.notch_lines' rule): the A/B finds no tone left."""
+    r = Rig()
+    r.run(tx(5.0, whine=0.02))
+    assert numbers(r.lines[0])["tones"] == "none"
+
+
+def test_a_steady_whine_the_clip_notched_is_reported_in_live(monkeypatch):
+    """A tone live keeps and the clip notched (here: the live notch off) is what the A/B reports."""
+    monkeypatch.setattr(liveaudio, "NOTCH_RULE", {})
     r = Rig()
     r.run(tx(5.0, whine=0.02))
     m = numbers(r.lines[0])

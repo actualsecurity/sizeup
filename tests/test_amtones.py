@@ -98,6 +98,28 @@ def test_a_tone_and_its_harmonics_from_the_am_detector():
         assert db(power_at(x, f), power_at(y, f)) > 20
 
 
+def test_a_weak_harmonic_under_the_voice_is_notched_too(monkeypatch):
+    """HPN Tower, 2026-12-03: a beat at 488.7 Hz and its 2nd harmonic were notched, its 3rd (1465 Hz) was over 10 dB
+    in under half the frames (the voice under it) and stayed in the clip and the speech-to-text input at +14 dB. A found
+    tone's harmonics need only HARM_OVER_DB (6 dB) in the same share of the frames."""
+    cases = [voice(3.0, seed=40 + s) + tone(3.0, 489.0, 0.15) + tone(3.0, 978.0, 0.05) + tone(3.0, 1467.0, 0.01)
+             for s in range(6)]
+    for x in cases:
+        got = sorted(f for f, _s in find_tones(x))
+        assert len(got) == 3 and np.allclose(got, [489, 978, 1467], atol=2.0), got
+        assert db(power_at(x, 1467.0), power_at(detone(x), 1467.0)) > 20
+    monkeypatch.setattr(amtones, "HARM_OVER_DB", 99.0)                # (without the harmonics' rule: one is missed)
+    assert any(len(find_tones(x)) < 3 for x in cases)
+
+
+@pytest.mark.parametrize("f", [255.0, 300.5, 420.0, 489.0, 604.0])
+def test_a_lone_tone_gets_no_harmonic_notches(f):
+    """A tone with no harmonics over the voice: one notch, never one at 2x, 3x ... on the voice's own harmonics."""
+    for seed in range(16):
+        got = find_tones(voice(4.0, seed=seed) + tone(4.0, f, 0.1))
+        assert len(got) == 1 and abs(got[0][0] - f) < 1.5, got
+
+
 def test_a_tone_drifting_through_the_transmission():
     """The oscillator warming: the real clips drifted 1-3 Hz across one. The notch widens to the drift."""
     v = voice(4.0, seed=4)
