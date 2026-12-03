@@ -34,7 +34,9 @@ mostly without a callsign. This watch keeps a short memory per aircraft instead.
                     land with this weather, divert to our alternate"; "our alternate" alone is not weather), nor "single
                     engine taxi" (that phrase only). Mis-hearings are fixed first (fuzzy(): "flat fail" -> flap fail, "flats" ->
                     flaps, "go round"; a go-around cut off at "we have a flat" is a flap problem)
-    the pre-alert   source "atc", kind "abnormal", subject acft:<callsign> (the same one sizeup/atc.py's rules make for the
+    the pre-alert   ([atc] prealerts "intel", #1070: raised unpushed, and the story is an intel event of the airport pack:
+                    its rule air.abnormal on the story's last transmission, the aircraft as followed here; engine.detected)
+                    source "atc", kind "abnormal", subject acft:<callsign> (the same one sizeup/atc.py's rules make for the
                     aircraft, so the two never show twice):
                       a go-around (words or track) and a strong phrase, or two kinds, from the aircraft within WINDOW_S
                       one transmission with two strong kinds, or three kinds with one strong
@@ -751,6 +753,14 @@ class AirportWatch:
         self._said: dict[str, dict] = {}                # fire-radio transmission id -> {row, level, change, at}: per tx
         self._lock = threading.RLock()
         self.raised = 0
+        # #1070: who pushes the airport's pre-alerts (the intel engine's airport_mode, the app sets it): "legacy" this
+        # watch's own push; "intel" its pre-alert raised unpushed (60 Control's column, what an alert level attaches
+        # to) and the story handed to the intel airport pack: to_intel(tid, aircraft), the story's last transmission
+        self.prealerts: Callable[[], str] = lambda: "legacy"
+        self.to_intel: Callable[[str, dict], object] | None = None
+        # on_pushed(tids, at): this watch pushed a pre-alert ("legacy"): the transmissions it says (the intel engine's
+        # legacy_pushed: that call's airport events count as pushed, so a flip to "intel" never pushes it again)
+        self.on_pushed: Callable[[list, float], object] | None = None
 
     def configure(self, channels: Iterable = (), aircraft: Callable[[], list[dict]] | None = None,
                   incident_levels: Iterable[int] = (2, 3), enabled: bool = True,
@@ -937,7 +947,7 @@ class AirportWatch:
                 for o in orphans:
                     self._more(tr, o[1], True, False)
                 return self._more(tr, snip, bool(hits or ga or orphans), moved)
-            return self._maybe_raise(tr, ch, at)
+            return self._maybe_raise(tr, ch, at, tid)
 
     def _called_first(self, text: str) -> bool:
         """The transmission starts with a callsign (the controller calling an aircraft; a pilot ends with it)."""
@@ -1101,12 +1111,16 @@ class AirportWatch:
                             aircraft=[self._acft(tr, plane)], lines=self._lines(tr, plane), rank=2,
                             event={"type": "AIRPORT", "subtype": ""})
 
-    def _maybe_raise(self, tr: Track, ch: str, at: float) -> dict | None:
+    def _maybe_raise(self, tr: Track, ch: str, at: float, tid: str = "") -> dict | None:
+        """tid: the transmission being read, the one that completes the story (the intel event's: #1070 review)."""
         st = self._story(tr, at)
         if st is None:
             return None
         rule, conf = st
         a = self._alert(tr, ch, at, rule, conf, list(tr.snippets))
+        intel = self._intel()
+        if intel:
+            a.push = False                                # the intel airport pack pushes it (#1070)
         row = None
         lv = self._level_row()
         if lv is not None and not any((x or {}).get("hex") for x in lv["data"].get("aircraft") or []) \
@@ -1121,11 +1135,29 @@ class AirportWatch:
             if new:
                 self.raised += 1
                 self._poke("airport pre-alert (ATC)")     # a page may be coming: the county's feed polled now
+            if new and a.push and self.on_pushed is not None and ((row or {}).get("data") or {}).get("pushed") is not None:
+                try:
+                    self.on_pushed([*(str(s.get("id") or "") for s in a.snippets), tid], at)
+                except Exception as e:  # noqa: BLE001 - the pre-alert went out: never undone by the intel side
+                    self.log(f"airport watch: on_pushed: {type(e).__name__}")
         if row is not None:
             tr.alert_id = row["id"]
             tr.where = tr.where or (Where(ch, ch, None, True, at) if ch else None)
             self.log(f"airport watch: {tr.callsign}: {rule} -> pre-alert #{row['id']} ({conf:.2f})")
+        done = tid or (str(a.snippets[-1].get("id") or "") if a.snippets else "")
+        if intel and self.to_intel is not None and done:
+            try:                                          # the transmission that completed the story (never an older
+                self.to_intel(done, a.aircraft[0] if a.aircraft else {})     # one of its words: #1070 review)
+            except Exception as e:  # noqa: BLE001 - intel never stops the watch
+                self.log(f"airport watch: intel: {type(e).__name__}")
         return row
+
+    def _intel(self) -> bool:
+        try:
+            return self.prealerts() == "intel"
+        except Exception as e:  # noqa: BLE001 - the switch unreadable: as before (this watch pushes)
+            self.log(f"airport watch: prealerts switch: {type(e).__name__}")
+            return False
 
     def _more(self, tr: Track, snip: dict, abn: bool, moved: bool) -> dict | None:
         """The aircraft of an open pre-alert heard again: the transmission added; escalated when abnormal."""
