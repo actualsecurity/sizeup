@@ -838,6 +838,9 @@ class Hub:
         # services: the admins' service per source (settings radio_services, sizeup/sourcekeys.py): the station tags
         # its rows (and picks its speech-to-text profile) as the hub does; a station before this ignores it
         # traffic_pending (#927): a transmission waiting for the station's whisper comes at its close, its text later
+        # live_pcm16: the station may send pcm16_8k live chunks (a stream's codec is fixed at its start). Dropping this cap
+        # later: keep pcm16_8k in liveaudio.CODECS (the relay) and the player's decode for at least a release after, so
+        # streams begun before the station saw the change, and stations not yet refreshed, still play
         return _json(200, {"ok": True, "build": self.build, "caps": ["p25_systems", sttinput.CAP, POOL_CAP, PENDING_CAP]
                            + ([liveaudio.CAP, liveaudio.CAP_PCM16] if self.relay is not None else []),
                            "pool": self.app.pool_word(sid or (p.id if p is not None else "")),
