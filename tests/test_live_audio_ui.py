@@ -1269,6 +1269,48 @@ def test_a_stream_whose_get_stalls_mid_way_ends_here_and_the_player_moves_on(bro
         wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0.2", timeout=8000)
         t = pg.evaluate("() => LivePlayer.debug.t")
         assert 1.5 < t < 9.0, t                                     # from where live stopped (about 2.75 s)
+        # #1051's question, answered in the logs: gone from the push, it was ended by the end watch (counted); dropped,
+        # by its end (no watchdog)
+        q = qos_sum(pg, site, 1)
+        gu = {k: sum(w[k] for w in site.relay.stats.window(300).values()) for k in ("q_gaveup", "q_gu_gone", "q_gu_end")}
+        assert q["q_streams"] == 1 and gu == ({"q_gaveup": 1, "q_gu_gone": 1, "q_gu_end": 0} if how == "gone"
+                                               else {"q_gaveup": 0, "q_gu_gone": 0, "q_gu_end": 0}), gu
+        assert not pg.errors, pg.errors
+    finally:
+        released.set()
+        site.relay.listen = orig
+
+
+def test_a_get_that_goes_quiet_mid_stream_is_given_up_and_counted(browser, site):  # noqa: F811
+    """A stream's GET brings 2.75 s, then nothing, and no end comes: GIVEUP_MS (2 s here) after it ran dry the player
+    ends it (lost), and its qos says so: the hub's line shows gaveup=1(get=1)."""
+    from tests.live_fake_station import chunk, stream
+    air = Air()
+    pg = _console_without(browser, site, air, "window.SIZEUP_LIVE_GIVEUP_MS = 2000;")
+    armed_and_wanting(pg, site)
+    t0 = time.time()
+    sid = f"FG1-{int(t0 * 1000)}"
+    released = threading.Event()
+    orig = site.relay.listen
+
+    def stalling(s, from_seq=0, wait=True, stop=lambda: False, max_s=60.0, **kw):
+        n = 0
+        for blob in orig(s, from_seq, wait, stop, max_s, **kw):
+            for line in blob.splitlines(keepends=True):
+                if s == sid and n >= 12:
+                    released.wait(30)
+                    return
+                n += 1
+                yield line
+    site.relay.listen = stalling
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [chunk(k, t0 + k * 0.25) for k in range(40)])]})
+    try:
+        wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+        wait(pg, f"() => LivePlayer.debug.playing !== 'live:{sid}'", timeout=30000)
+        q = qos_sum(pg, site, 1)
+        gu = {k: sum(w[k] for w in site.relay.stats.window(300).values()) for k in ("q_gaveup", "q_gu_get")}
+        assert q["q_streams"] == 1 and gu == {"q_gaveup": 1, "q_gu_get": 1}, gu
+        assert "gaveup=1(get=1)" in (site.relay.live_line(300) or "")
         assert not pg.errors, pg.errors
     finally:
         released.set()
@@ -1526,7 +1568,6 @@ def test_a_pcm16_stream_plays_as_one_continuous_signal_at_the_contexts_rate_and_
     assert not pg.errors, pg.errors
 
 
-@pytest.mark.flaky(issue=1106)
 def test_the_lead_starts_at_the_kinds_seed_a_late_chunk_costs_its_lateness_and_the_source_keeps_the_grown_lead(browser, site, monkeypatch):  # noqa: F811
     """A new FM source: its first sample 0.4 s (the seed) after its first chunk; ran dry (the uplink stalled), the next one
     plays REANCHOR_S (0.1 s) after it comes, not a whole lead after it (a second underrun in the stream, as a loaded
@@ -1543,12 +1584,16 @@ def test_the_lead_starts_at_the_kinds_seed_a_late_chunk_costs_its_lateness_and_t
     # grown a step at least, past the stall it measured, at most the cap
     grown = pg.evaluate("() => JSON.parse(localStorage.getItem('sizeup.cad.listen.lead'))")["fm:FG1"]["lead"]
     assert 0.5 - 1e-9 <= grown <= 0.8 + 1e-9, grown
-    sched = fg1_key_up(pg, site)                         # the source's next stream: at its grown lead
-    assert sched[0]["when"] - sched[0]["now"] == pytest.approx(grown, abs=0.03)
-    t = qos_sum(pg, site, 2)
-    assert t["q_streams"] == 2 and t["q_underruns"] == len(jumps), t
-    assert t["q_lead0_ms"] == pytest.approx(400 + grown * 1000, abs=2), t
     gap = sum(b["when"] - (a["when"] + a["n"] / ctx) for a, b in jumps)      # the silence it put in, as scheduled
+    sched2 = fg1_key_up(pg, site)                        # the source's next stream: at its grown lead
+    assert sched2[0]["when"] - sched2[0]["now"] == pytest.approx(grown, abs=0.03)
+    # (a loaded runner may starve this one too: its underruns are what its schedule shows, judged as the first's)
+    jumps2 = [(a, b) for a, b in zip(sched2, sched2[1:]) if b["when"] - (a["when"] + a["n"] / ctx) > 0.01]
+    reanchor(jumps2)
+    gap += sum(b["when"] - (a["when"] + a["n"] / ctx) for a, b in jumps2)
+    t = qos_sum(pg, site, 2)
+    assert t["q_streams"] == 2 and t["q_underruns"] == len(jumps) + len(jumps2), t
+    assert t["q_lead0_ms"] == pytest.approx(400 + grown * 1000, abs=2), t
     assert t["q_gap_ms"] == pytest.approx(gap * 1000, abs=30) and gap > 0.1, (t, gap)
     assert not pg.errors, pg.errors
 
@@ -1635,17 +1680,37 @@ def test_a_second_underrun_in_a_stream_plays_again_at_the_grown_lead_not_01_s(br
     assert not pg.errors, pg.errors
 
 
-@pytest.mark.flaky(issue=1106)
-def test_the_spread_is_measured_from_the_most_on_time_chunk_not_chunk_0(browser, site):  # noqa: F811
-    """Chunk 0 0.15 s late, the rest on time: measured from chunk 0 the rest looked early (spread 0, the review's 100 ms
-    of jank read as nothing); from the most on-time chunk it is 0.15 s."""
+ARRIVALS = """() => { window.__arr = []; const jp = JSON.parse;
+  JSON.parse = function (t) { const m = jp.apply(this, arguments);
+    if (m && m.codec && m.seq !== undefined) window.__arr.push([Date.now() / 1000, +m.t0]); return m; }; }"""
+
+
+def spread_of(lags):
+    """ListenCore.spreadOf, again: the reference for what the page saw."""
+    if not lags:
+        return 0.0
+    k = 0
+    while k + 1 < len(lags) and lags[k + 1][0] - lags[0][0] < 0.05:
+        k += 1
+    rel = [a - o for a, o in lags[k:]]
+    return max(0.0, max(rel) - min(rel))
+
+
+def test_the_spread_reported_is_the_one_the_chunks_arrival_made(browser, site):  # noqa: F811
+    """The qos's spread is the spread of the chunks' lateness as this page saw them arrive (ListenCore.spreadOf, its own
+    test in test_live_player.py: the most on-time chunk the baseline, never chunk 0): judged on the arrivals recorded in
+    the page, whatever a loaded runner did to them (chunk 0 is sent 0.15 s late)."""
     air = Air()
     pg = open_console(browser, site, air)
     pg.evaluate(SPY)
+    pg.evaluate(ARRIVALS)
     armed_and_wanting(pg, site)
     fg1_key_up(pg, site, first_late_s=0.15)
     t = qos_sum(pg, site, 1)
-    assert 100 <= t["q_spread_ms"] <= 260, t
+    arr = pg.evaluate("() => window.__arr")
+    assert len(arr) == 10, arr
+    want = spread_of(arr)
+    assert t["q_spread_ms"] == pytest.approx(want * 1000, abs=3), (t, arr)
     assert not pg.errors, pg.errors
 
 
@@ -1707,30 +1772,25 @@ def test_an_unreadable_line_or_chunk_is_skipped_and_counted_never_the_stream(bro
     assert not pg.errors, pg.errors
 
 
-@pytest.mark.flaky(issue=1106)
 def test_an_end_that_comes_late_is_not_an_underrun_and_never_grows_the_lead(browser, site):  # noqa: F811
-    """The resampler's last 3 ms go out with the stream's end; an end that comes 1.5 s after the last chunk (the audio long
-    played out) drops them: no underrun in the qos, the source's lead as it was (a steady stream: one shrink step at most)."""
+    """The resampler's last 3 ms go out with the stream's end; an end that comes after the audio played out (judged on
+    the AudioContext's own clock) drops them: no underrun in the qos, the source's lead as it was (a steady stream:
+    one shrink step at most). The chunks all come at once, so no runner's load can starve it before its end."""
     from tests.live_fake_station import chunk as mk, stream as st
     air = Air()
     pg = open_console(browser, site, air)
+    pg.evaluate(SPY)
     armed_and_wanting(pg, site)
     t = time.time()
     sid = f"FG1-{int(t * 1000)}"
-
-    def run():
-        for k in range(10):
-            time.sleep(max(0.0, t + 0.25 * (k + 1) - time.time()))
-            site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [mk(k, t + 0.25 * k, codec="pcm16_8k")])]})
-        time.sleep(1.5)
-        site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [], end={
-            "outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 2.5}]})]})
-    th = threading.Thread(target=run, daemon=True)
-    th.start()
+    site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [mk(k, t + 0.25 * k, codec="pcm16_8k")
+                                                                                     for k in range(10)])]})
     wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
-    while th.is_alive():
-        pg.wait_for_timeout(100)
-    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    wait(pg, DRY, timeout=60000)                              # played out, on its own clock
+    pg.wait_for_timeout(500)
+    site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [], end={
+        "outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 2.5}]})]})
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=15000)
     t = qos_sum(pg, site, 1)
     assert (t["q_streams"], t["q_underruns"], t["q_gap_ms"]) == (1, 0, 0), t
     lead = pg.evaluate("() => JSON.parse(localStorage.getItem('sizeup.cad.listen.lead'))")["fm:FG1"]["lead"]

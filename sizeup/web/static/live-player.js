@@ -393,9 +393,22 @@ window.ListenCore = (() => {
     }
     return clampLead(lead);
   }
+  // How far a stream's chunks' lateness spread (the uplink's jitter, as the player saw it): lags [[arrival s, air
+  // offset s], ...] in arrival order; each chunk's arrival less its air offset, the most on time of them the baseline
+  // (never chunk 0's: a late chunk 0 made the rest look early). The ring's backlog at the GET (chunks that came within
+  // 50 ms of the first one) counts only by its newest
+  function spreadOf(lags) {
+    const L = lags || [];
+    if (!L.length) return 0;
+    let k = 0;
+    while (k + 1 < L.length && L[k + 1][0] - L[0][0] < 0.05) k++;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = k; i < L.length; i++) { const lag = L[i][0] - L[i][1]; lo = Math.min(lo, lag); hi = Math.max(hi, lag); }
+    return Math.max(0, hi - lo);
+  }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
            make, add, next, rejudge, waiting, liveRow, wanted, holds, handoff, lostAt, lostHeard, heardWhole, joinedLate,
-           CODECS, decodeChunk, Resampler, LEAD, leadStart, leadNext };
+           CODECS, decodeChunk, Resampler, LEAD, leadStart, leadNext, spreadOf };
 })();
 
 window.LivePlayer = (() => {
@@ -692,29 +705,20 @@ window.LivePlayer = (() => {
         await new Promise((ok) => setTimeout(ok, 300));
       }
     }
-    // How far the chunks' lateness spread (the uplink's jitter, as this player saw it): each chunk's arrival less its air
-    // offset, the most on time of them the baseline (never chunk 0's: a late chunk 0 made the rest look early). The
-    // ring's backlog at the GET (chunks that came together with the first one) counts only by its newest
-    function spread() {
-      const L = S.lags;
-      if (!L.length) return 0;
-      let k = 0;
-      while (k + 1 < L.length && L[k + 1][0] - L[0][0] < 0.05) k++;
-      let lo = Infinity, hi = -Infinity;
-      for (let i = k; i < L.length; i++) { const lag = L[i][0] - L[i][1]; lo = Math.min(lo, lag); hi = Math.max(hi, lag); }
-      return Math.max(0, hi - lo);
-    }
     function stop(abort = true) {
       if (S.stopped) return;
       if (S.started) {
-        S.spread = spread();
+        S.spread = C.spreadOf(S.lags);
         const lead = C.leadNext(lead0, { underruns: S.underruns, spread: S.spread, chunks: S.chunks.length });
         learned(source, lead);
         // how it played here, for the hub's live lines (no person, no page: the stream's id and a few numbers; lead0_ms
         // the lead it started at, lead_ms the source's after it)
         qos.push({ sid, u: S.underruns, gap_ms: Math.round(S.silence * 1000), sg: S.seqGaps, bad: S.bad,
                    lead0_ms: Math.round(lead0 * 1000), lead_ms: Math.round(lead * 1000),
-                   sp_ms: Math.round((S.spread || 0) * 1000), s: Math.round(position() * 10) / 10 });
+                   sp_ms: Math.round((S.spread || 0) * 1000), s: Math.round(position() * 10) / 10,
+                   // ended here by a watchdog (#1051: a stuck stream rescued): "get" (its GET quiet GIVEUP_MS), "end"
+                   // (its end known, END_WAIT_MS past its audio), "gone" (gone from the push, the same wait)
+                   ...(S.gaveUp ? { gu: 1, why: S.gaveUp } : {}) });
         if (qos.length > QOS_MAX) qos.splice(0, qos.length - QOS_MAX);
       }
       S.stopped = true;
@@ -738,6 +742,7 @@ window.LivePlayer = (() => {
         const dry = S.idx >= S.chunks.length && x.currentTime >= S.next;
         if (!S.end && !S.closed && dry && Date.now() - (S.arrived || S.born) > GIVEUP_MS) {
           S.gap = true;
+          S.gaveUp = S.gaveUp || "get";
           if (ctrl) ctrl.abort();
           if (!S.chunks.length) { fail(0); return; }
           lost();
@@ -1214,7 +1219,7 @@ window.LivePlayer = (() => {
       }
     }
     for (const L of st.live.values()) {
-      if (!here.has(L.sid) && !L.end) { L.end = { outcome: "lost", clips: [] }; settle(L); }
+      if (!here.has(L.sid) && !L.end) { L.end = { outcome: "lost", clips: [] }; L.gone = true; settle(L); }
       if (L.settled && t0 - L.at > 180) st.live.delete(L.sid);
     }
     pendSweep(t0);
@@ -1296,6 +1301,7 @@ window.LivePlayer = (() => {
       // under a Priority one, or paused (held, a hand play): judged again when it plays on (play)
       if ((st.over && on === a) || (on.sink && on.sink.state.paused)) { L.watch = 0; return; }
       L.gap = true;
+      if (on.sink) on.sink.state.gaveUp = on.sink.state.gaveUp || (L.gone ? "gone" : "end");
       ended(on);
     }, left * 1000 + END_WAIT_MS);
   }
