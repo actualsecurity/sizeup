@@ -1,0 +1,141 @@
+"""Roles and tiers (RBAC): who may do what on the hub. Enforced on the server; the page's hiding is cosmetic.
+
+Roles (operators.role), most to least: platform_admin > app_admin > dispatcher > viewer. The legacy "admin" is
+platform_admin (the store migrates it; an import or a users write that says "admin" means platform_admin).
+
+Levels a request needs (CadApi.needs): read < active < dispatch < app < platform.
+  platform_admin  all five
+  app_admin       read, active, dispatch, app   (the department's settings, lists, users below platform)
+  dispatcher      read, active, dispatch
+  viewer          read                          (an active viewer also gets "active": a vote or a note)
+"platform" is the hub itself: push topics and secrets, tokens, AWS spend, retention, logs, station and radio
+hardware, import. A route nobody classified is "platform" (deny by default).
+
+SECTION_TIER classifies every POST /api/cad/settings/<section>; a section not in it is "platform". A section that
+is mixed is classified by its action or key (section_need). The route-inventory test (tests/test_roles.py) fails
+when a section, a WRITES route or a POST path in web/server.py has no explicit tier.
+"""
+from __future__ import annotations
+
+LEVELS = ("read", "active", "dispatch", "app", "platform")
+ROLES = ("platform_admin", "app_admin", "dispatcher", "viewer")
+LEGACY_ROLES = {"admin": "platform_admin"}
+MAY = {"platform_admin": LEVELS,
+       "app_admin": ("read", "active", "dispatch", "app"),
+       "dispatcher": ("read", "active", "dispatch"),
+       "viewer": ("read",)}
+TIER_OF_ROLE = {"platform_admin": "platform", "app_admin": "app", "dispatcher": "dispatch", "viewer": "read"}
+TITLE = {"platform": "Platform admins only", "app": "App admins only", "dispatch": "Dispatchers and admins only",
+         "active": "Active accounts only", "read": "Signed in only"}
+
+
+def role_of(v) -> str:
+    """A stored or sent role as one of ROLES ("admin" -> platform_admin); anything else comes back unchanged."""
+    return LEGACY_ROLES.get(v, v)
+
+
+def reaches(may: str, need: str) -> bool:
+    """Whether someone whose standing is `may` (a role, or "viewer" for a deactivated one) may do what `need` says."""
+    return need in MAY.get(role_of(may), ("read",))
+
+
+def tier_of(may: str) -> str:
+    return TIER_OF_ROLE.get(role_of(may), "read")
+
+
+def content_may(may: str) -> str:
+    """What the content readers (premise notes, pre-plan, site documents, intel notes, history) call a reader:
+    "admin" for both admin roles (it is the department's content, the app tier), else dispatcher | viewer."""
+    return "admin" if role_of(may) in ("platform_admin", "app_admin") else may
+
+
+# A settings section -> the level a write to it needs. "users" is app, but an app admin never touches a platform
+# admin (Editor._users_op checks it again from the actor's standing).
+SECTION_TIER = {
+    # lists and the department's data
+    "event_types": "app", "event_subtypes": "app", "dispositions": "app", "received_via": "app",
+    "unit_statuses": "app", "location_qualifiers": "app", "notification_kinds": "app",
+    "event_class": "app", "type_subtypes": "app", "geo_town_order": "app", "status_flow": "app",
+    "feed_types": "app", "places": "app", "common_places": "app", "local_addresses": "app", "units": "app",
+    "department_units": "app", "runcards": "app", "notif_rules": "app",
+    # dispatch wording, tones, reminders
+    "dispatch": "app", "reminders": "app", "tones": "app",
+    # radios: names, folders, views, services, Main, emergencies (the department's view of the radio, not the hardware)
+    "radio_emergencies": "app", "radio_folders": "app", "radio_views": "app", "radio_services": "app",
+    "radio_main": "app",               # (radio_shorts, the short labels, is edited through radio_folders: no section of its own)
+    # system: how the page and the alerts behave
+    "alarms": "app", "intel": "app", "atc": "app", "aircraft_area": "app", "map_display": "app",
+    "premise_visibility": "app", "camera_wall": "app", "hydrant_display": "app", "stt_corrections": "app",
+    # people (below platform: see _users_op)
+    "users": "app",
+    # the hub itself
+    "notify": "platform",              # push topics: a topic's name is its secret
+    "alert_mutes": "platform",         # which health alerts are silenced
+    "hub_errors": "platform",          # the hub's error-spike alerts
+    "datasources": "platform",         # how often each outside pull runs (editing; reading stays for app admins)
+    "audio_retention": "platform",     # how long clips are kept (storage, privacy)
+    "transcript_retention": "platform",
+    "station_logs": "platform",        # logs into CloudWatch
+    "import": "platform",              # replaces everything, users and roles included
+    "dongle_swap": "platform",         # receivers
+    "squelch": "platform", "signal_metrics": "platform",    # receivers' squelch and signal thresholds
+    "channels": "platform",            # record / transcribe / engine per channel: STT spend
+    "stt": "platform",                 # AWS spend and push; the vocabulary's own action is app (section_need)
+}
+READ_SECTION_ACTIONS = {("dispatch", "preview")}     # the wording on a sample event: changes nothing
+# stt: only the vocabulary phrases are the department's
+_STT_APP_ACTIONS = {("set", "vocabulary"), ("reset", "vocabulary")}
+# POST /api/talkgroup, /api/talkgroup-group: Main is the department's view; record / tier / transcribe / alerts are
+# the receivers' (STT and disk)
+BODY_ROUTES = ("/api/talkgroup", "/api/talkgroup-group")
+_PLATFORM_FIELDS = ("record", "tier", "transcribe", "alerts")
+
+
+def section_need(section: str, body: dict | None = None) -> str:
+    """The level a POST to /api/cad/settings/<section> needs: SECTION_TIER, "platform" when unknown. stt by key."""
+    if isinstance(body, dict) and (section, body.get("action")) in READ_SECTION_ACTIONS:
+        return "read"
+    need = SECTION_TIER.get(section, "platform")
+    if section == "stt" and need == "platform" and isinstance(body, dict):
+        if (body.get("action"), body.get("key")) in _STT_APP_ACTIONS:
+            return "app"
+    return need
+
+
+def talkgroup_need(body: dict | None) -> str:
+    """Main only is app; any receiver switch, or no body to look at, is platform."""
+    if not isinstance(body, dict) or body.get("main") is None:
+        return "platform"
+    return "platform" if any(body.get(f) is not None for f in _PLATFORM_FIELDS) else "app"
+
+
+# The GETs above "read" (CadApi.read_refused; web/server.py asks the same for the ones it serves itself): path -> level.
+# The rest of the GETs are anyone signed in's. The route-inventory test checks this has the same paths as ADMIN_READS.
+READ_TIER = {
+    "/api/cad/notify": "platform",             # the push topics' names are secret
+    "/api/cad/health": "platform",             # station health: infrastructure
+    "/api/reception": "platform",              # reception tests drive the receivers
+    "/api/reception/sample": "platform",
+    "/api/cad/comms/activity": "app",          # which radios keyed: the department's own radio intelligence
+    "/api/cad/perf": "platform",               # the hub's CPU and memory
+    "/api/cad/perf/profile": "platform",
+    "/api/cad/perf/mem": "platform",
+    "/api/cad/search.csv": "app",              # a bulk export of the department's calls
+    "/api/cad/preplan.csv": "app",
+    "/api/cad/hydrants": "app",
+    "/api/cad/hydrants.csv": "app",
+    "/api/cad/stt/corrections": "app",
+    "/api/cad/stt/corrections.jsonl": "app",
+    "/api/cad/adapter-password": "platform",   # the station adapter's credentials
+    "/api/cad/stations": "platform",           # the station link's tokens
+    "/api/cad/stt-workers": "platform",        # the GPU workers' tokens
+    "/api/cad/metrics": "platform",            # the receivers' signal metrics
+    "/api/cad/intel": "app",                   # the pre-alert rules
+    "/api/cad/intel/export.csv": "app",
+    "/api/cad/intel/export.jsonl": "app",
+}
+# GETs that check their own tier (not in READ_TIER): the person's activity (everyone's: platform, one's own: anyone),
+# the Logs (platform), the Data sources (app admins and dispatchers read; editing and Refresh now are platform).
+OTHER_READ_TIER = {"/api/cad/logs": "platform", "/api/cad/logs/status": "platform",
+                   "/api/cad/export/activity.csv": "platform", "/api/cad/activity": "platform (others'; one's own: read)",
+                   "/api/cad/datasources": "dispatch"}

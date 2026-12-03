@@ -120,7 +120,7 @@ def test_listening_reads_the_row_and_source_ours_flags(c):  # noqa: F811
 
 
 def test_admin_only_and_audited():
-    assert needs("/api/talkgroup", {"source": f"p25:mrrs:{MRRS_PD}", "main": True}) == "admin"
+    assert needs("/api/talkgroup", {"source": f"p25:mrrs:{MRRS_PD}", "main": True}) == "app"
     said = next(f for rx, f in DOES if rx.pattern == "/api/talkgroup")
     assert said(None, {"source": f"p25:mrrs:{MRRS_PD}", "main": True}, None, None)[0] == f"Talkgroup p25:mrrs:{MRRS_PD}: main on"
     assert said(None, {"source": f"p25:mrrs:{MRRS_PD}", "main": False}, None, None)[0] == f"Talkgroup p25:mrrs:{MRRS_PD}: main off"

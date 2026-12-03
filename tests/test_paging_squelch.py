@@ -346,7 +346,7 @@ def test_a_change_is_audited_who_when_old_and_new_and_reset_goes_back(app):
 
 def test_only_admins_may_set_it():
     from sizeup.cad.api import needs
-    assert needs("/api/cad/settings/squelch") == "admin"
+    assert needs("/api/cad/settings/squelch") == "platform"
 
 
 def test_an_import_keeps_a_paging_squelch_only_inside_its_guard(app):
