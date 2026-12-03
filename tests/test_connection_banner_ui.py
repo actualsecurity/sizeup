@@ -172,17 +172,42 @@ def test_typed_text_survives_a_drop_and_is_not_sent_by_itself(p):
     assert x.writes == []                                               # nothing replayed
 
 
-def test_a_write_in_an_update_is_not_sent_again_by_itself(p):
+def count(site):
+    return site.cad.store.db.execute("SELECT COUNT(*) FROM incidents WHERE address LIKE '78 Made Up%'").fetchone()[0]
+
+
+def test_a_write_the_hub_refused_as_updating_is_sent_again_and_applied_once(p, site):
     x = p()
     x.pg.click("#new-incident")
     x.pg.fill("#f-address", "77 Made Up Ave")
-    x.mode = "updating"
-    x.pg.evaluate("window.__r = api('POST', '/api/cad/incidents', {address: 'x'}).then(() => 'ok', (e) => e.message)")
-    x.pg.wait_for_timeout(1500)
+    x.mode = "updating"                               # refused before anything was done
+    x.pg.evaluate("() => { api('POST', '/api/cad/incident', {type: 'ALARM', subtype: 'CO-RESD', address: '78 Made Up Ave', operator: 'JD'})"
+                  ".then(() => { window.__res = 'ok'; }, (e) => { window.__res = e.message; }); }")
+    x.pg.wait_for_timeout(2500)
+    assert x.pg.evaluate("window.__res") is None        # still trying
+    n = len(x.writes)
+    assert n >= 1 and count(site) == 0                # refused: nothing applied yet
     x.mode = "ok"
-    x.pg.wait_for_timeout(4000)
-    assert x.pg.evaluate("window.__r") == "sizeup is updating — back in a few seconds"
-    assert len(x.writes) == 1                                           # once, never again
+    x.pg.wait_for_function("window.__res !== undefined", timeout=15000)
+    assert x.pg.evaluate("window.__res") == "ok"        # sent again, by itself, and it went through
+    assert x.pg.input_value("#f-address") == "77 Made Up Ave"
+    assert count(site) == 1                           # applied once
+    assert len(x.writes) == n + 1                     # exactly one more send, the one that succeeded
+
+
+def test_a_write_with_no_answer_is_not_sent_again_and_its_button_comes_back(p):
+    x = p()
+    x.pg.click("#new-incident")
+    x.pg.fill("#f-address", "77 Made Up Ave")
+    x.mode = "net"
+    x.pg.evaluate("() => { api('POST', '/api/cad/incident', {address: 'x'}).then(() => { window.__res = 'ok'; }, () => { window.__res = 'err'; }); }")
+    x.pg.wait_for_function("window.__res !== undefined", timeout=5000)
+    assert x.pg.evaluate("window.__res") == "err"
+    x.mode = "ok"
+    x.pg.wait_for_timeout(3000)
+    assert len(x.writes) == 1                         # sent once (it never got an answer), never again
+    assert x.pg.locator("#new-create").is_enabled() and x.pg.locator("#new-create[aria-busy]").count() == 0
+    assert x.pg.input_value("#f-address") == "77 Made Up Ave"
 
 
 def test_the_banner_fits_a_phone(p):

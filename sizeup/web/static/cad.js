@@ -200,8 +200,10 @@ function api(method, path, body) {
 }
 // A deploy hands the hub over in seconds (#247). Meanwhile a call is tried again quietly, with the "Reconnecting…"
 // banner (live.js LiveConn), for up to API_RETRY_MS: a read the hub answered "updating" (503) or that didn't reach
-// it (the network, Cloudflare's 502 / 530). A write is never sent again by itself, updating or not (a dispatch or
-// an ACK replayed late could be wrong): its error is shown, the form keeps what was typed and Send is pressed again.
+// it (the network, Cloudflare's 502 / 530). A write the hub refused as "updating" did not happen, so it is sent
+// again for the same window, and goes through once. A write that got no answer (or a 502 / 530) may have been applied:
+// never sent again by itself (a dispatch or an ACK replayed late could be wrong): its error is shown, the form keeps
+// what was typed and Send is pressed again.
 const API_RETRY_MS = [500, 1000, 2000, 3000, 5000, 5000, 5000, 5000, 5000];
 async function apiCall(method, path, body) {
   const opts = { method, headers: {} };
@@ -220,7 +222,8 @@ async function apiCall(method, path, body) {
     if (r) {
       try { data = await r.json(); } catch (e) { /* not JSON */ }
       const why = LiveConn.classify(r.status, data);      // "updating" | "lost" | "" (the hub answered)
-      if (!why || method !== "GET" || attempt >= API_RETRY_MS.length) {   // a write is never sent again by itself
+      // again: "updating" (the hub refused it before doing anything: any call, once) or a read that didn't reach it
+      if (!(why === "updating" || (why && method === "GET")) || attempt >= API_RETRY_MS.length) {
         if (attempt && !why) LiveConn.up();                // (given up while still down: the banner stays)
         if ((r.status === 401 || r.status === 403) && cad.who) loadWho(true);   // signed out, or the role changed: who now?
         if (!r.ok && why) throw new Error(why === "updating" ? LiveConn.text : "Connection lost. Try again when it is back.");
