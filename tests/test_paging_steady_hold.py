@@ -111,9 +111,10 @@ def test_every_steady_hold_is_said_in_the_log(q, kept):
             segs.append(s)
         r._watch_open()
     assert [s.reason for s in segs] == (["carrier"] if kept else [])
-    [line] = [e for e in events if "squelch held" in e]
-    assert line.startswith("South 2: squelch held 30 s at ")
+    [line] = [e for e in events if "cut at" in e]
+    assert line.startswith("South 2: carrier with no tones or speech cut at 30 s (")
     assert ("kept as a recording" if kept else "dropped, not a transmission") in line
+    assert "South 2: the held carrier went after 0:35" in events     # its real length, when it goes
 
 
 # -- a page keyed on a carrier that a steady hold left up -------------------------------------------------------------
@@ -141,7 +142,7 @@ def squelch_run(audio):
     return trace(audio, **PAGING)
 
 
-@pytest.mark.parametrize("hold_s", [40.0, 95.0])          # the page 10 s after the hold, and a minute after that
+@pytest.mark.parametrize("hold_s", [35.0, 40.0, 60.0, 95.0])   # 5 s to 65 s after the hold
 @pytest.mark.parametrize("q, level", [(26.0, 1.0), (12.0, 1.0), (12.0, 0.25)])   # strong; weak; weak and quiet
 def test_a_page_on_the_carrier_that_held_the_squelch_is_recorded_from_its_start(q, level, hold_s):
     from tests.test_page import held_pages
@@ -192,3 +193,91 @@ def test_the_weak_periodic_990_hz_tone_is_never_gated():
     assert sq.relearned == 1 and sq.carrier_opens == 1
     [seg] = segs
     assert seg.start == pytest.approx(44.0, abs=0.4) and seg.end - seg.start >= 4.5
+
+
+@pytest.mark.parametrize("q", [26.0, 12.0])
+@pytest.mark.parametrize("hold_s", [35.0, 60.0])
+@pytest.mark.parametrize("unkey_s", [0.2, 1.0, 3.0, 6.0, 11.0])
+def test_the_carrier_unkeyed_and_keyed_again_with_a_page_is_recorded(q, hold_s, unkey_s):
+    # A carrier held past the steady cut, then unkeyed for a moment and keyed again with a page: the page from its
+    # key-up, whatever the gap (under the hang it is the same carrier, with tones on it; over it, the old reference)
+    from tests.test_page import held_pages
+    rekey = 4.0 + hold_s + unkey_s
+    audio = np.concatenate([hiss(4.0), on_carrier(np.zeros(int(hold_s * RATE)), q), hiss(unkey_s),
+                            on_carrier(page_content(), q), hiss(6.0)])
+    segs, _lit, _sq = squelch_run(audio)
+    page = held_pages(segs)[-1]
+    assert page.kind == "page" and page.departments == PC
+    assert rekey - 0.5 <= page.start <= rekey + 0.3
+
+
+def test_a_page_keyed_over_the_held_carrier_12_db_stronger_is_recorded():
+    from tests.test_page import held_pages
+    audio = np.concatenate([hiss(4.0), on_carrier(np.zeros(int(40 * RATE)), 14.0), on_carrier(page_content(), 26.0),
+                            hiss(6.0)])
+    segs, _lit, _sq = squelch_run(audio)
+    page = held_pages(segs)[-1]
+    assert page.departments == PC and 43.5 <= page.start <= 44.3
+
+
+def test_a_carrier_keyed_over_and_over_with_nothing_on_it_is_one_row_per_ten_minutes():
+    # 40 s on, 15 s off, 12 times (11 min): one "carrier" row at the start and one once 10 min have passed; the rest
+    # are said in the log, never rows
+    events = []
+    r = NfmReceiver("rtl_fm", "", None, S2, lambda c, s: None, events.append, **PAGING)
+    clock = {"t": 0.0}
+    r.clock = lambda: clock["t"]
+    r.squelch = NoiseSquelch(clock=lambda: clock["t"], **PAGING)
+    audio = np.concatenate([hiss(4.0)] + [np.concatenate([on_carrier(np.zeros(int(40 * RATE)), 26.0), hiss(15.0)])
+                                          for _ in range(12)])
+    segs = []
+    for i in range(0, len(audio) - FRAME + 1, FRAME):
+        clock["t"] += FRAME / RATE
+        if (s := r.squelch.feed(audio[i:i + FRAME])) is not None:
+            segs.append(s)
+        r._watch_open()
+    assert [s.reason for s in segs] == ["carrier", "carrier"]
+    assert segs[1].start - segs[0].start >= 600 - 55
+    cut = [e for e in events if "cut at 30 s" in e]
+    assert len(cut) == 12 and sum("kept as a recording" in e for e in cut) == 2
+    assert sum("not kept (one such recording per 10 min)" in e for e in cut) == 10
+    assert sum("the held carrier went after 0:40" in e for e in events) == 12
+
+
+def test_a_carrier_row_is_never_transcribed_and_never_takes_a_tones_only_pages_departments(tmp_path):
+    import time
+
+    from sizeup.app import CARRIER_MODEL, App
+    from sizeup.radio.fm import Segment
+    from sizeup.radio.page import page_from_dict
+    from tests.appcfg import cfg
+    from tests.test_page import tone
+    app = App(cfg(tmp_path))
+    app._kind = {"South 2": "paging"}
+    sent, stt = [], []
+    app.events = lambda kind, data, clip=None: sent.append((kind, data))
+    app._stt = lambda item, *a, **k: stt.append(item.id)
+    now = time.time()
+    ours = np.concatenate([tone(349.1, 1.0), tone(311.1, 3.0)]).astype(np.float32)     # tones, no message
+    app._segment(S2, Segment(now, now + len(ours) / RATE, ours, 25.0))
+    tones_only = app.pages[0]
+    assert tones_only.status == "no_voice" and app._last_tones_only is tones_only
+    dead = (0.01 * rng.standard_normal(30 * RATE)).astype(np.float32)
+    seg = Segment(now + 6, now + 36, dead, 26.0)
+    seg.reason = "carrier"
+    app._segment(S2, seg)
+    carrier_page = app.pages[0]
+    assert carrier_page.carrier and carrier_page.kind == "voice" and carrier_page.departments == []
+    assert carrier_page.status == "no_speech" and carrier_page.model == CARRIER_MODEL and carrier_page.raw == ""
+    assert stt == []                                    # never to speech-to-text, here or (below) on the hub
+    [doc] = [d for k, d in sent if k == "page" and d["id"] == carrier_page.id]
+    assert doc["carrier"] is True and doc["stt"] == "" and doc["status"] == "no_speech"
+    assert app._last_tones_only is tones_only           # still there for a real voice half
+    # a re-transcribe that put words on it: still nobody's page and no incident
+    carrier_page.raw = "Engine 61, 1 Main Street, Pearl Street and Gilbert Place, structure fire"
+    carrier_page.status = "done"
+    app._transcribed(carrier_page)
+    assert app.store.active() is None and app.cad.store.incidents() == [] and app._last_tones_only is tones_only
+    # on the hub, from the station's doc (whatever it asked for): not transcribed there either
+    hub_page = page_from_dict(dict(doc, status="remote", stt="aws"))
+    assert hub_page.carrier and app._page_heard(hub_page) is False and hub_page.status == "no_speech"
