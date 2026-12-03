@@ -1315,6 +1315,7 @@ window.CadMap = (() => {
       const btn = (text, fn) => {
         const b = h("button", "mini", text);
         b.type = "button";
+        b.setAttribute("data-local", "");              // follow / open / home-station picker / close: all on this page
         b.addEventListener("click", (e) => { e.stopPropagation(); fn(); });
         row.append(b);
         return b;
@@ -1429,6 +1430,7 @@ window.CadMap = (() => {
       const ctrls = h("div", "cm-ctrls");
       const btn = (text, title, fn, icon) => {
         const b = h("button", "cm-btn sm");
+        b.setAttribute("data-local", "");              // recenter / expand / close the map: on this page
         if (icon && window.Icon) b.append(Icon(icon));
         b.append(text);
         b.type = "button";

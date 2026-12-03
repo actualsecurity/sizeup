@@ -460,3 +460,21 @@ def test_waking_after_a_sleep_with_a_healthy_link_shows_nothing(p):
     x.pg.wait_for_timeout(8000)
     assert x.pg.evaluate("[window.__seen, window.__toast]") == [0, 0]
     assert x.banner().count() == 0
+
+
+def test_the_map_panel_buttons_that_only_act_on_the_page_are_local(p):
+    import re
+    # each is created with data-local right beside it (they never call the server: they stop following, close a panel, recentre)
+    for name, pat in (("mapfollow.js", r'"Stop following"'), ("newcall-map.js", r'el\("button", "mini quiet", "Close"\)'),
+                      ("cadmap.js", r'h\("button", "mini", text\)'), ("cadmap.js", r'h\("button", "cm-btn sm"\)')):
+        src = (STATIC / name).read_text()
+        i = re.search(pat, src).start()
+        assert 'data-local' in src[i - 300:i + 400], (name, pat)
+    ml = (STATIC / "maplayers.js").read_text()
+    assert len(re.findall(r'aria-label", "Close"\);\s*\n\s*x\.setAttribute\("data-local"', ml)) == 3
+    x = p()
+    down(x)
+    # whatever of them this page has drawn now is not held
+    held = x.pg.evaluate("""() => [...document.querySelectorAll('.cm-btn, .ml-head button, .ac-follow button, .cm-pop button')]
+        .filter((b) => b.hasAttribute('data-conn-off')).map((b) => b.className)""")
+    assert held == []

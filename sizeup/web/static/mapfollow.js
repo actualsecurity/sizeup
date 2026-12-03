@@ -124,6 +124,7 @@ window.MapFollow = (() => {
         c.addEventListener("click", (e) => e.stopPropagation());
         const x = h("button", "mini quiet", "✕");
         x.type = "button";
+        x.setAttribute("data-local", "");            // only stops the page following (LiveConn keeps it on)
         x.title = "Stop following";
         x.setAttribute("aria-label", "Stop following");
         x.addEventListener("click", (e) => { e.stopPropagation(); this.stop(); });
