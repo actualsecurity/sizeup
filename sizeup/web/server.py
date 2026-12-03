@@ -807,7 +807,9 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if not live.admit(person):
                 return self._send(429, b'{"error":"too many live listeners: the clip plays"}', "application/json",
                                   {"Retry-After": "5"})
-            body = live.listen(sid, frm, wait, stop=gate.draining.is_set)
+            codecs = frozenset(c for c in (q.get("codecs") or "").split(",")[:8] if c in liveaudio.CODECS)
+            live.fetched(person, sid)
+            body = live.listen(sid, frm, wait, stop=gate.draining.is_set, codecs=codecs)
             try:
                 self.answered = True
                 self.send_response(200)
@@ -837,7 +839,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 live.release(person)
 
         def _live_want(self) -> None:
-            """POST /api/live/want {id, sources} (#986): this listener's wanted sources now ([]: stopped)."""
+            """POST /api/live/want {id, sources, priority?, qos?} (#986): this listener's wanted sources now ([]: stopped);
+            qos: how the streams it finished played (Relay.player_qos)."""
             from sizeup.cloud import liveaudio
             raw = self._body(64 * 1024)
             if raw is None:
@@ -857,6 +860,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                                       priority=d.get("priority") if isinstance(d.get("priority"), list) else None,
                                       who=self.who, refused=refused)
             live.denied("want", len(refused))      # (each heartbeat: the count is beats x sources, never who or which)
+            if d.get("qos") is not None:
+                live.player_qos(d.get("qos"), self._person())   # (how the streams it opened played: numbers only)
             return self._send(200, json.dumps({"ok": True, "channels": len(got), "lease_s": liveaudio.LISTENER_LEASE_S,
                                                "every_s": liveaudio.WANT_EVERY_S,
                                                **({"refused": refused[:64]} if refused else {})}).encode(),

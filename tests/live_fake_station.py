@@ -34,6 +34,14 @@ def tone_chunk(seq: int, hz: float = 600.0, ms: int = CHUNK_MS, level: int = 600
     return base64.b64encode(bytes(mulaw(int(level * math.sin(2 * math.pi * hz * (off + i) / RATE))) for i in range(n))).decode()
 
 
+def pcm16_chunk(seq: int, hz: float = 600.0, ms: int = CHUNK_MS, level: int = 6000) -> str:
+    """One chunk as "pcm16_8k": int16 little-endian samples."""
+    n = RATE * ms // 1000
+    off = seq * n
+    return base64.b64encode(b"".join(int(level * math.sin(2 * math.pi * hz * (off + i) / RATE)).to_bytes(2, "little", signed=True)
+                                     for i in range(n))).decode()
+
+
 def stream(sid: str, label: str, start: float, chunks: list[dict], kind: str = "fm", end: dict | None = None,
            provisional: bool = True) -> dict:
     s = {"sid": sid, "kind": kind, "key": f"{'airband' if kind == 'airband' else 'fm'}:{label}", "source": f"fm:{label}",
@@ -44,8 +52,9 @@ def stream(sid: str, label: str, start: float, chunks: list[dict], kind: str = "
     return s
 
 
-def chunk(seq: int, t0: float, ms: int = CHUNK_MS, hz: float = 600.0) -> dict:
-    return {"seq": seq, "t0": round(t0, 3), "ms": ms, "codec": "mulaw8k", "data": tone_chunk(seq, hz, ms)}
+def chunk(seq: int, t0: float, ms: int = CHUNK_MS, hz: float = 600.0, codec: str = "mulaw8k") -> dict:
+    data = pcm16_chunk(seq, hz, ms) if codec == "pcm16_8k" else tone_chunk(seq, hz, ms)
+    return {"seq": seq, "t0": round(t0, 3), "ms": ms, "codec": codec, "data": data}
 
 
 def post(url: str, token: str, body: dict, path: str = "/api/station/live", timeout: float = 2.0) -> tuple[int, dict]:
@@ -70,7 +79,7 @@ class FakeStation:
         self._t: threading.Thread | None = None
 
     def key_up(self, sid: str, label: str, seconds: float, end: dict | None = None, kind: str = "fm",
-               hz: float = 600.0, start: float | None = None, lead: float = 0.0) -> None:
+               hz: float = 600.0, start: float | None = None, lead: float = 0.0, codec: str = "mulaw8k") -> None:
         """lead: the stream's `start` this long before chunk 0 (an AM opening: the squelch's 0.4 s pre-roll against the
         lane's 0.2 s, so chunk 0 begins 0.2 s after `start`)."""
         self.keyup_at = time.time() if start is None else start
@@ -83,7 +92,7 @@ class FakeStation:
                 wait = t0 + CHUNK_MS / 1000 - time.time()
                 if wait > 0:
                     time.sleep(wait)
-                self.answers.append(self.ingest({"v": 1, "station": "st-test", "streams": [stream(sid, label, self.stream_start, [chunk(seq, t0, hz=hz)], kind)]}))
+                self.answers.append(self.ingest({"v": 1, "station": "st-test", "streams": [stream(sid, label, self.stream_start, [chunk(seq, t0, hz=hz, codec=codec)], kind)]}))
             if end is not None:
                 self.answers.append(self.ingest({"v": 1, "station": "st-test", "streams": [stream(sid, label, self.stream_start, [], kind, end=end)]}))
         self._t = threading.Thread(target=run, name="fake-station-live", daemon=True)
