@@ -41,7 +41,9 @@ ends as "lost". The console's state push carries `live_audio` {on, streams: [...
     GET /api/live/<sid>?from=<seq>[&wait=0]   NDJSON, chunked: {"sid", "start", "first"} then one line per chunk
                                               ({seq, t0, ms, codec, data}) as they come, then {"end": {...}}; a blank
                                               line every KEEPALIVE_S while idle. wait=0: what there is, then the answer
-                                              ends (the poll fallback). Behind Access as /api/audio; another P25
+                                              ends (the poll fallback). codecs=pcm16_8k: the player plays
+                                              16-bit PCM; without it a pcm16_8k chunk goes as mu-law (to_mulaw: a tab
+                                              still on the player before it). Behind Access as /api/audio; another P25
                                               system's stream only for a reader who may see it (#419: 403). At most
                                               MAX_PER_PERSON at once per person and MAX_LISTENERS in all (429: the
                                               player plays the clip instead).
@@ -101,6 +103,9 @@ CODEC = "mulaw8k"                    # a chunk without a codec (the first statio
 CODECS = {"mulaw8k": 8, "pcm16_8k": 16}     # the codecs relayed: bytes of audio per ms (the size check)
 CAP_PCM16 = "live_pcm16"             # (its caps) this hub relays pcm16_8k and its player plays it: the station may send it
 QOS_MAX = 20                         # streams in one heartbeat's qos (the player's reports of how each played)
+QOS_VALUE_MAX = 100_000              # each qos number at most this (ms, counts): one report never swamps the counts
+FETCHED_PER_PERSON = 32              # the sids a person's GETs opened, remembered for their qos (only those count)
+FETCHED_PERSONS = 256
 QOS_SPREAD_MS = 600                  # a stream whose chunks came this much behind its first one's pace (the player's lead)
 KINDS = ("fm", "paging", "airband", "p25")
 OUTCOMES = ("clip", "dropped", "lost")
@@ -160,7 +165,8 @@ STAT_KEYS = ("posts", "relayed", "created",
              # the players' reports (the heartbeat's qos): streams played, underruns, silence put in (ms), chunks
              # missing, the summed arrival spread (ms), the streams whose spread passed QOS_SPREAD_MS and the summed
              # lead each started at (ms: the player's adaptive lead)
-             "q_streams", "q_underruns", "q_gap_ms", "q_seq_gaps", "q_spread_ms", "q_spread_over", "q_lead0_ms")
+             "q_streams", "q_underruns", "q_gap_ms", "q_seq_gaps", "q_spread_ms", "q_spread_over", "q_lead0_ms",
+             "q_bad")
 DROP_WHY = {"unwanted": "unwanted", "record_off": "record_off", "streams_cap": "cap", "displaced": "displaced",
             "after_end": "after_end", "after_closed": "after_closed",
             "bad": "bad", "bad_end": "bad", "codec": "bad"}      # anything else (duplicate, end_unknown, ...): other
@@ -176,6 +182,24 @@ STOP_LOGGED = 256                    # sids whose `stop` was logged (once each)
 
 def why_key(why: str) -> str:
     return DROP_WHY.get(why, why if why in DROP_KEYS else "other")
+
+
+def to_mulaw(line: bytes) -> bytes:
+    """A ring line, for a player that plays only mu-law: a pcm16_8k chunk as mulaw8k (G.711, bit-exact with the
+    station's encoder), anything else as it is. About 20 us a chunk."""
+    if b'"codec":"pcm16_8k"' not in line:
+        return line
+    import base64
+
+    import numpy as np
+    d = json.loads(line)
+    pcm = np.frombuffer(base64.b64decode(d["data"]), "<i2").astype(np.int32)
+    sign = np.where(pcm < 0, 0x80, 0)
+    mag = np.minimum(np.abs(pcm), 32635) + 0x84
+    exp = np.clip(np.frexp(mag.astype(np.float64))[1] - 8, 0, 7)
+    mant = (mag >> (exp + 3)) & 0x0F
+    d["codec"], d["data"] = "mulaw8k", base64.b64encode((~(sign | (exp << 4) | mant) & 0xFF).astype(np.uint8).tobytes()).decode()
+    return json.dumps(d, separators=(",", ":")).encode() + b"\n"
 
 
 class LiveStats:
@@ -444,6 +468,7 @@ class Relay:
         self.total = 0
         self.counts: dict[str, int] = {}
         self.listening: dict[str, int] = {}          # person -> GETs open
+        self._fetched: dict[str, dict] = {}         # person -> {sid: None}: the streams their GETs opened (qos)
         self.station_live = lambda: False            # the station advertises live_audio (HubApp sets it)
         self.service_of: Callable[[Stream], str] = lambda s: "air" if s.kind == "airband" else "fire" if s.kind in ("fm", "paging") else ""
         self.ours_of: Callable[[dict], bool] = lambda row: False
@@ -503,26 +528,44 @@ class Relay:
         self.stats.add(self.stats.name(station), f"denied_{where}", n)
         self._say("denied", f"denied {where} n={n} (a source this reader may not hear)", 6)
 
-    def player_qos(self, items) -> int:
+    def fetched(self, person: str, sid: str) -> None:
+        """A GET of this person opened this stream: its qos will count (player_qos)."""
+        with self.cond:
+            mine = self._fetched.pop(person, None) or {}
+            mine.pop(sid, None)
+            mine[sid] = None
+            while len(mine) > FETCHED_PER_PERSON:
+                del mine[next(iter(mine))]
+            self._fetched[person] = mine
+            while len(self._fetched) > FETCHED_PERSONS:
+                del self._fetched[next(iter(self._fetched))]
+
+    def player_qos(self, items, person: str) -> int:
         """The heartbeat's qos: how each stream played in a player ({sid, u: underruns, gap_ms: silence put in, sg:
-        chunks missing, sp_ms: how far its chunks came behind the first one's pace, lead0_ms: the lead it started at, ...}), counted under the stream's
-        station ("hub" once its ring is gone): numbers only, never who. At most QOS_MAX; a malformed one is skipped.
-        Returns the number taken."""
+        chunks missing, bad: chunks it could not read, sp_ms: the spread of its chunks' lateness, lead0_ms: the lead it
+        started at, ...}), counted under the stream's station ("hub" once its ring is gone): numbers only, never who.
+        Only a stream this person's GET opened counts, once; each number at most QOS_VALUE_MAX; at most QOS_MAX a
+        heartbeat; a malformed one is skipped. Returns the number taken."""
         if not isinstance(items, list):
             return 0
         n = 0
-        num = lambda v: int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 1e7 else 0  # noqa: E731
+        num = lambda v: min(QOS_VALUE_MAX, int(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 1e12 else 0  # noqa: E731
         for q in items[:QOS_MAX]:
             if not isinstance(q, dict) or not isinstance(q.get("sid"), str) or not SID.fullmatch(q["sid"]):
                 continue
             with self.cond:
+                mine = self._fetched.get(person)
+                if mine is None or q["sid"] not in mine:
+                    continue                     # not a stream this person opened, or counted already
+                del mine[q["sid"]]
                 st = self.streams.get(q["sid"])
                 stn = st.station if st is not None and st.station else "hub"
             stn = self.stats.name(stn)
             sp = num(q.get("sp_ms"))
             for key, v in (("q_streams", 1), ("q_underruns", num(q.get("u"))), ("q_gap_ms", num(q.get("gap_ms"))),
                            ("q_seq_gaps", num(q.get("sg"))), ("q_spread_ms", sp),
-                           ("q_spread_over", int(sp > QOS_SPREAD_MS)), ("q_lead0_ms", num(q.get("lead0_ms")))):
+                           ("q_spread_over", int(sp > QOS_SPREAD_MS)), ("q_lead0_ms", num(q.get("lead0_ms"))),
+                           ("q_bad", num(q.get("bad")))):
                 self.stats.add(stn, key, v)
             n += 1
         return n
@@ -570,7 +613,8 @@ class Relay:
                                    if t[k])
                          + (f" player[streams={t['q_streams']} underruns={t['q_underruns']} gap={t['q_gap_ms'] / 1000:.1f}s"
                             f" missing={t['q_seq_gaps']} spread_avg={t['q_spread_ms'] // t['q_streams']}ms"
-                            f" spread>{QOS_SPREAD_MS}ms={t['q_spread_over']} lead0_avg={t['q_lead0_ms'] // t['q_streams']}ms]"
+                            f" spread>{QOS_SPREAD_MS}ms={t['q_spread_over']} lead0_avg={t['q_lead0_ms'] // t['q_streams']}ms"
+                            + (f" unreadable={t['q_bad']}" if t["q_bad"] else "") + "]"
                             if t["q_streams"] else "") + "]")
         if not parts and not (n or listeners or gets):
             return None
@@ -1030,9 +1074,11 @@ class Relay:
                 self.listening.pop(person, None)
 
     def listen(self, sid: str, from_seq: int = 0, wait: bool = True, stop: Callable[[], bool] = lambda: False,
-               max_s: float = LISTEN_MAX_S) -> Iterator[bytes]:
+               max_s: float = LISTEN_MAX_S, codecs: frozenset = frozenset()) -> Iterator[bytes]:
         """A GET's body: the header line, the chunks from from_seq as they come, the end. A stream gone meanwhile (its
-        keep ran out) ends as lost."""
+        keep ran out) ends as lost. codecs: what the player said it plays besides mulaw8k (its GET's `codecs`); a
+        pcm16_8k chunk to a player that didn't say so (a tab still on the player before it) goes as mu-law."""
+        mulaw_only = "pcm16_8k" not in codecs
         deadline = time.monotonic() + max_s
         with self.cond:
             st = self.streams.get(sid)
@@ -1056,7 +1102,7 @@ class Relay:
                         nxt = st.chunks[-1][0] + 1
                     end, closed = st.end, st.closed
             if lines:
-                yield b"".join(lines)
+                yield b"".join(to_mulaw(ln) if mulaw_only else ln for ln in lines)
             if closed and end is None and not said_closed:
                 # every chunk went above: the audio is complete. The answer ends here (its listener slot is let go at
                 # once, not after up to CLOSED_HOLD_S); the player learns the end from the push

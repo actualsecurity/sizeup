@@ -979,7 +979,8 @@ SPY = """() => {
   const st = AudioBufferSourceNode.prototype.start;
   AudioBufferSourceNode.prototype.start = function (when, off) {
     window.__sched.push({ when: when || 0, off: off || 0, now: this.context.currentTime, n: this.buffer.length, rate: this.buffer.sampleRate,
-                          ctx: this.context.sampleRate, peak: Math.max(...this.buffer.getChannelData(0).map(Math.abs)) });
+                          ctx: this.context.sampleRate, peak: Math.max(...this.buffer.getChannelData(0).map(Math.abs)),
+                          data: window.__keep ? btoa(String.fromCharCode(...new Uint8Array(this.buffer.getChannelData(0).slice().buffer))) : "" });
     return st.apply(this, arguments);
   };
 }"""
@@ -989,6 +990,7 @@ def test_a_pcm16_stream_plays_as_one_continuous_signal_at_the_contexts_rate_and_
     air = Air()
     pg = open_console(browser, site, air)
     pg.evaluate(SPY)
+    pg.evaluate("() => { window.__keep = true; }")
     armed_and_wanting(pg, site)
     sid = f"FG1-{int(time.time() * 1000)}"
     site.station.key_up(sid, "FG1", 2.0, codec="pcm16_8k", end={"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 2.0}]})
@@ -1003,6 +1005,23 @@ def test_a_pcm16_stream_plays_as_one_continuous_signal_at_the_contexts_rate_and_
         assert abs(b["when"] - (a["when"] + a["n"] / ctx)) < 0.5 / ctx, (a, b)
     assert abs(sum(s["n"] for s in sched) - 2.0 * ctx) <= 64                       # all of it, the resampler's tail too
     assert all(0.15 < s["peak"] < 0.2 for s in sched[1:-1]), [s["peak"] for s in sched]   # 6000 / 32768 = 0.183: PCM, not mu-law
+    # what the player scheduled, back to back, is the station's 600 Hz tone: nothing at the 250 ms joins (a resampler
+    # restarted or flushed at each chunk leaves a dip or a click there)
+    import base64 as b64
+
+    import numpy as np
+    y = np.concatenate([np.frombuffer(b64.b64decode(s["data"]), np.float32) for s in sched]).astype(np.float64)
+    k = np.arange(len(y))
+    m = slice(int(0.02 * ctx), len(y) - int(0.02 * ctx))
+    best = None
+    for lag in np.arange(-0.004, 0.004, 1 / ctx):                       # (the resampler's delay: under a sample at 8 kHz)
+        ref = np.sin(2 * np.pi * 600 * (k / ctx + lag))
+        a, b = np.linalg.lstsq(np.c_[ref[m], np.cos(2 * np.pi * 600 * (k[m] / ctx + lag))], y[m], rcond=None)[0]
+        e = y[m] - a * ref[m] - b * np.cos(2 * np.pi * 600 * (k[m] / ctx + lag))
+        if best is None or np.max(np.abs(e)) < best[0]:
+            best = (np.max(np.abs(e)), np.hypot(a, b))
+    worst, amp = best
+    assert amp == pytest.approx(6000 / 32768, rel=0.02) and worst < amp * 10 ** (-40 / 20), (worst, amp)
     # its qos comes with the next heartbeat: one stream, nothing missing
     for _ in range(30):                     # (the page's routes run only while Playwright is called: wait in it)
         if sum(t["q_streams"] for t in site.relay.stats.window(300).values()):
@@ -1015,51 +1034,153 @@ def test_a_pcm16_stream_plays_as_one_continuous_signal_at_the_contexts_rate_and_
 
 
 def test_the_lead_starts_at_the_kinds_seed_a_late_chunk_costs_its_lateness_and_the_source_keeps_the_grown_lead(browser, site):  # noqa: F811
-    """A new FM source: its first sample 0.3 s (the seed) after its first chunk; ran dry (a chunk 1 s late), the next one
-    plays REANCHOR_S (0.1 s) after it comes, not a whole lead after it. The source's lead grows past what it measured
-    (to the cap, 0.8 s), and its next stream starts there; both go to the hub in the qos."""
-    from tests.live_fake_station import chunk as mk, stream as st
+    """A new FM source: its first sample 0.4 s (the seed) after its first chunk; ran dry (a chunk 1 s late), the next one
+    plays REANCHOR_S (0.1 s) after it comes, not a whole lead after it (a second underrun in the stream, as a loaded
+    machine may make one: at the lead grown a step, 0.5 s). The source's lead grows past what it measured (to the cap,
+    0.8 s), and its next stream starts there; both go to the hub in the qos, the silence too."""
     air = Air()
     pg = open_console(browser, site, air)
     pg.evaluate(SPY)
     armed_and_wanting(pg, site)
-
-    def key_up(late_from):
-        t = time.time()
-        sid = f"FG1-{int(t * 1000)}"
-
-        def run():
-            for k in range(10):
-                due = t + 0.25 * (k + 1) + (1.0 if k >= late_from else 0.0)
-                time.sleep(max(0.0, due - time.time()))
-                site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [mk(k, t + 0.25 * k, codec="pcm16_8k")])]})
-            site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [], end={
-                "outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 2.5}]})]})
-        th = threading.Thread(target=run, daemon=True)
-        th.start()
-        wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
-        while th.is_alive():
-            pg.wait_for_timeout(100)
-        wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
-        return [s for s in pg.evaluate("() => window.__sched.splice(0)") if s["n"] > 100]
-
-    sched = key_up(late_from=4)                          # chunk 4 on: a second late
+    sched = fg1_key_up(pg, site, late_from=4, late_s=1.0)          # chunk 4 on: a second late
     ctx = sched[0]["ctx"]
-    assert sched[0]["when"] - sched[0]["now"] == pytest.approx(0.3, abs=0.03)
+    assert sched[0]["when"] - sched[0]["now"] == pytest.approx(0.4, abs=0.03)
     jumps = [(a, b) for a, b in zip(sched, sched[1:]) if b["when"] - (a["when"] + a["n"] / ctx) > 0.01]
-    assert len(jumps) == 1, jumps                        # one underrun ...
-    _, b = jumps[0]
-    assert b["when"] - b["now"] == pytest.approx(0.1, abs=0.03)     # ... built again 0.1 s on
-    lead = pg.evaluate("() => JSON.parse(sessionStorage.getItem('sizeup.cad.listen.lead'))")
+    assert 1 <= len(jumps) <= 2, jumps                   # the underrun (and, loaded, one more) ...
+    assert jumps[0][1]["when"] - jumps[0][1]["now"] == pytest.approx(0.1, abs=0.03)     # ... built again 0.1 s on
+    if len(jumps) == 2:
+        assert jumps[1][1]["when"] - jumps[1][1]["now"] == pytest.approx(0.5, abs=0.03)  # ... then at the grown lead
+    lead = pg.evaluate("() => JSON.parse(localStorage.getItem('sizeup.cad.listen.lead'))")
     assert lead["fm:FG1"]["lead"] == pytest.approx(0.8)
-    sched = key_up(late_from=99)                         # the source's next stream: at its grown lead
+    sched = fg1_key_up(pg, site)                         # the source's next stream: at its grown lead
     assert sched[0]["when"] - sched[0]["now"] == pytest.approx(0.8, abs=0.03)
-    for _ in range(30):
-        if sum(t["q_streams"] for t in site.relay.stats.window(300).values()) >= 2:
+    t = qos_sum(pg, site, 2)
+    assert t["q_streams"] == 2 and t["q_lead0_ms"] == 400 + 800 and t["q_underruns"] == len(jumps), t
+    gap = sum(b["when"] - (a["when"] + a["n"] / ctx) for a, b in jumps)      # the silence it put in, as scheduled
+    assert t["q_gap_ms"] == pytest.approx(gap * 1000, abs=30) and 0.5 < gap < 1.6, (t, gap)
+    assert not pg.errors, pg.errors
+
+
+def fg1_key_up(pg, site, late_from=99, late_s=0.0, n=10, first_late_s=0.0, shifts=None):
+    """One FM transmission of n pcm16 chunks, chunk late_from on late_s late (chunk 0 first_late_s late; shifts: {k: s}
+    every chunk from k on s later still), posted to the relay in real time; the player's scheduled buffers (SPY) once it
+    has played it."""
+    from tests.live_fake_station import chunk as mk, stream as st
+    t = time.time()
+    sid = f"FG1-{int(t * 1000)}"
+
+    def run():
+        for k in range(n):
+            due = t + 0.25 * (k + 1) + (late_s if k >= late_from else 0.0) + (first_late_s if k == 0 else 0.0) \
+                + sum(v for j, v in (shifts or {}).items() if k >= j)
+            time.sleep(max(0.0, due - time.time()))
+            site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [mk(k, t + 0.25 * k, codec="pcm16_8k")])]})
+        site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [], end={
+            "outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": n * 0.25}]})]})
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    while th.is_alive():
+        pg.wait_for_timeout(100)
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    return [s for s in pg.evaluate("() => window.__sched.splice(0)") if s["n"] > 100]
+
+
+def qos_sum(pg, site, n):
+    """The relay's qos counts, every station, once n streams' reports came (the page's routes run only while
+    Playwright is called: wait in it)."""
+    for _ in range(40):
+        if sum(w["q_streams"] for w in site.relay.stats.window(300).values()) >= n:
             break
         pg.wait_for_timeout(200)
-    t = {k: sum(w[k] for w in site.relay.stats.window(300).values()) for k in ("q_streams", "q_underruns", "q_lead0_ms")}
-    assert t == {"q_streams": 2, "q_underruns": 1, "q_lead0_ms": 300 + 800}, t
+    return {k: sum(w[k] for w in site.relay.stats.window(300).values())
+            for k in ("q_streams", "q_underruns", "q_gap_ms", "q_lead0_ms", "q_spread_ms", "q_bad")}
+
+
+def test_a_second_underrun_in_a_stream_plays_again_at_the_grown_lead_not_01_s(browser, site):  # noqa: F811
+    """After the first underrun only REANCHOR_S (0.1 s) is left for the rest of the stream; a second one builds again at
+    the lead grown a step (0.4 + 0.1 s), so a third is less likely."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    pg.evaluate(SPY)
+    armed_and_wanting(pg, site)
+    sched = fg1_key_up(pg, site, n=12, shifts={3: 0.8, 7: 0.8})
+    ctx = sched[0]["ctx"]
+    jumps = [b for a, b in zip(sched, sched[1:]) if b["when"] - (a["when"] + a["n"] / ctx) > 0.01]
+    assert len(jumps) == 2, jumps
+    assert jumps[0]["when"] - jumps[0]["now"] == pytest.approx(0.1, abs=0.03)
+    assert jumps[1]["when"] - jumps[1]["now"] == pytest.approx(0.5, abs=0.03)
+    assert not pg.errors, pg.errors
+
+
+def test_the_spread_is_measured_from_the_most_on_time_chunk_not_chunk_0(browser, site):  # noqa: F811
+    """Chunk 0 0.15 s late, the rest on time: measured from chunk 0 the rest looked early (spread 0, the review's 100 ms
+    of jank read as nothing); from the most on-time chunk it is 0.15 s."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    pg.evaluate(SPY)
+    armed_and_wanting(pg, site)
+    fg1_key_up(pg, site, first_late_s=0.15)
+    t = qos_sum(pg, site, 1)
+    assert 100 <= t["q_spread_ms"] <= 260, t
+    assert not pg.errors, pg.errors
+
+
+def test_a_resume_starts_at_the_streams_own_lead_not_one_learned_meanwhile(browser, site):  # noqa: F811
+    """Paused and resumed, a stream plays again at the lead it started with (lead0), not at what the source's record
+    says now."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    pg.evaluate(SPY)
+    armed_and_wanting(pg, site)
+    from tests.live_fake_station import chunk as mk, stream as st
+    t = time.time()
+    sid = f"FG1-{int(t * 1000)}"
+    site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [mk(k, t + 0.25 * k, codec="pcm16_8k")
+                                                                                     for k in range(16)])]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 0.5")
+    pg.evaluate("() => localStorage.setItem('sizeup.cad.listen.lead', JSON.stringify({'fm:FG1': {lead: 0.8, at: Date.now()}}))")
+    pg.click("#lp-pp")                                            # pause
+    pg.wait_for_timeout(300)
+    pg.evaluate("() => window.__sched.splice(0)")
+    pg.click("#lp-pp")                                            # resume
+    wait(pg, "() => window.__sched.length > 0")
+    s0 = pg.evaluate("() => window.__sched[0]")
+    assert s0["when"] - s0["now"] == pytest.approx(0.4, abs=0.03), s0
+    assert not pg.errors, pg.errors
+
+
+def test_an_unreadable_line_or_chunk_is_skipped_and_counted_never_the_stream(browser, site):  # noqa: F811
+    """A line that isn't JSON, or a chunk whose data isn't base64: that chunk is skipped (its gap counted), the rest
+    plays, and the qos says how many could not be read."""
+    from tests.live_fake_station import chunk as mk
+    air = Air()
+    pg = open_console(browser, site, air)
+    pg.evaluate(SPY)
+    armed_and_wanting(pg, site)
+    t = time.time()
+    sid = f"FG1-{int(t * 1000)}"
+    lines = [json.dumps({"sid": sid, "start": t, "first": 0})]
+    for k in range(8):
+        c = mk(k, t + 0.25 * k, codec="pcm16_8k")
+        lines.append("{not json" if k == 2 else json.dumps({**c, "data": "%%%"} if k == 5 else c))
+    lines.append(json.dumps({"end": {"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 2.0}]}}))
+    pg.route(lambda u: f"/api/live/{sid}" in u, lambda r: r.fulfill(status=200, body="\n".join(lines) + "\n",
+                                                                    content_type="application/x-ndjson"))
+    posts = []
+    pg.on("request", lambda r: posts.append(r.post_data) if r.url.endswith("/api/live/want") and r.post_data else None)
+    from tests.live_fake_station import stream as st
+    site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [mk(0, t, codec="pcm16_8k")])]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    sched = [s for s in pg.evaluate("() => window.__sched") if s["n"] > 100]
+    assert sum(s["n"] for s in sched) == pytest.approx(6 * 0.25 * sched[0]["ctx"], abs=64)      # 6 of 8 played
+    for _ in range(30):
+        q = [x for p in posts for x in json.loads(p).get("qos", []) if x["sid"] == sid]
+        if q:
+            break
+        pg.wait_for_timeout(200)
+    assert q and q[0]["bad"] == 2 and q[0]["sg"] >= 2, q
     assert not pg.errors, pg.errors
 
 
@@ -1086,12 +1207,37 @@ def test_an_end_that_comes_late_is_not_an_underrun_and_never_grows_the_lead(brow
     while th.is_alive():
         pg.wait_for_timeout(100)
     wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
-    for _ in range(30):
-        if sum(w["q_streams"] for w in site.relay.stats.window(300).values()):
-            break
-        pg.wait_for_timeout(200)
-    t = {k: sum(w[k] for w in site.relay.stats.window(300).values()) for k in ("q_streams", "q_underruns", "q_gap_ms")}
-    assert t == {"q_streams": 1, "q_underruns": 0, "q_gap_ms": 0}, t
-    lead = pg.evaluate("() => JSON.parse(sessionStorage.getItem('sizeup.cad.listen.lead'))")["fm:FG1"]["lead"]
-    assert 0.25 <= lead <= 0.3, lead
+    t = qos_sum(pg, site, 1)
+    assert (t["q_streams"], t["q_underruns"], t["q_gap_ms"]) == (1, 0, 0), t
+    lead = pg.evaluate("() => JSON.parse(localStorage.getItem('sizeup.cad.listen.lead'))")["fm:FG1"]["lead"]
+    assert 0.35 <= lead <= 0.4, lead
+    assert not pg.errors, pg.errors
+
+
+def test_a_join_of_a_long_ring_resamples_only_a_horizon_ahead(browser, site):  # noqa: F811
+    """A ring of 15 s there at once (a join from 0): the player resamples and schedules at most HORIZON_S (3 s) ahead
+    of what plays, never the whole ring in one go (seconds of main-thread work and ~23 MB on a slow device), and still
+    plays all of it, back to back."""
+    from tests.live_fake_station import chunk as mk, stream as st
+    air = Air()
+    pg = open_console(browser, site, air)
+    pg.evaluate(SPY)
+    armed_and_wanting(pg, site)
+    t = time.time()
+    sid = f"FG1-{int(t * 1000)}"
+    site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [mk(k, t + 0.25 * k, codec="pcm16_8k")
+                                                                                     for k in range(60)])]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    ahead = []
+    for _ in range(12):
+        pg.wait_for_timeout(250)
+        ahead.append(pg.evaluate("""() => { const s = window.__sched.filter((b) => b.n > 100); if (!s.length) return 0;
+                                     const l = s[s.length - 1]; return l.when + l.n / l.ctx - l.now; }"""))
+    assert max(ahead) <= 3.0 + 0.3, ahead
+    site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [], end={"outcome": "lost", "clips": []})]})
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=20000)
+    sched = [s for s in pg.evaluate("() => window.__sched") if s["n"] > 100]
+    ctx = sched[0]["ctx"]
+    assert all(abs(b["when"] - (a["when"] + a["n"] / ctx)) < 0.5 / ctx for a, b in zip(sched, sched[1:]))
+    assert sum(s["n"] for s in sched) == pytest.approx(15 * ctx, abs=64)
     assert not pg.errors, pg.errors

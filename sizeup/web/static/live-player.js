@@ -356,13 +356,16 @@ window.ListenCore = (() => {
   // a stream's first sample plays, per source, learned from how its streams arrived. A new source starts at its kind's
   // seed; an underrun grows it (STEP, and at least past the stream's measured spread), a steady stream with enough
   // chunks shrinks it (SHRINK at a time, never under 1.25 x its spread + 50 ms); what was learned fades back to the seed
-  // over KEEP_MS. Changed only between streams: a playing one is never rescheduled for it. FLOOR: 150 ms, what the
+  // over KEEP_MS (a day: a quiet fire channel, 8-20 min between transmissions, keeps what it learned; a fade of 10
+  // minutes put it back on the seed each time, more cuts than a fixed lead). Changed only between streams: a playing
+  // one is never rescheduled for it. FLOOR: 150 ms, what the
   // player itself needs (a 250 ms chunk is scheduled when it arrives, so the lead is the only margin for the browser's
   // main thread: a long task, a GC, the push's work run 50-100 ms; the resampler holds back 3 ms). CAP: 0.8 s (2026-12-
-  // 02 model: 0.5 underruns a minute at 0.8, the first sample ~1.4 s after the key-up). The seeds: the lane is the same
-  // for every kind, so its measured jitter is too (0.3 s); paging gets 0.4 (a cut inside a page's tones)
-  const LEAD = { seed: { airband: 0.3, fm: 0.3, p25: 0.3, paging: 0.4 }, floor: 0.15, cap: 0.8, step: 0.1, shrink: 0.05,
-                 keepMs: 10 * 60 * 1000, minChunks: 8 };
+  // 02 model: 0.5 underruns a minute at 0.8, the first sample ~1.4 s after the key-up). The seeds: 0.4 s for every kind
+  // (the lane is the same for all; a review's Monte Carlo of leadStart / leadNext: 7.3 cuts a minute at 0.3, 5.1 at
+  // 0.4); the players' qos (lead0_ms, sp_ms, underruns) is what may lower them later
+  const LEAD = { seed: { airband: 0.4, fm: 0.4, p25: 0.4, paging: 0.4 }, floor: 0.15, cap: 0.8, step: 0.1, shrink: 0.05,
+                 keepMs: 24 * 3600 * 1000, minChunks: 8 };
   const clampLead = (v) => Math.min(LEAD.cap, Math.max(LEAD.floor, v));
   function leadSeed(kind) { return LEAD.seed[kind] || LEAD.seed.fm; }
   // the lead a stream of this kind starts at, from its source's record {lead, at} (none: the seed)
@@ -425,25 +428,33 @@ window.LivePlayer = (() => {
   // A stream plays from the hub's ring (GET /api/live/<sid>: NDJSON, 8 kHz chunks, mu-law or 16-bit PCM) as it comes,
   // resampled to the AudioContext's rate as one signal (ListenCore.Resampler) and scheduled sample after sample: the
   // first sample its source's lead after it arrives (ListenCore.leadStart: a seed per kind, learned per source, kept in
-  // this tab's sessionStorage); ran dry (an underrun: a chunk late), again REANCHOR_S after the late one comes, so the
+  // this browser's localStorage for a day); ran dry (an underrun: a chunk late), again REANCHOR_S after the late one
+  // comes (a second time in the stream: its lead, grown), so the
   // cut is only as long as the chunk was late (built again on a whole lead, each cut was 0.8-1.1 s; at REANCHOR_S
   // 0.26 s: 2026-12-02, the real relay and player in Chromium and a model of the uplink, chunk lateness p50 0.21 /
   // p95 0.44 / p99 0.77 s). Each stream's numbers go to the hub with the heartbeat (qos), to tune it on real arrivals.
   // Without WebAudio, a hub or station without live audio, or a stream the hub can't give (a cap, a handover): the
   // clip, as before.
   const AC = window.AudioContext || window.webkitAudioContext;
-  const REANCHOR_S = 0.1, STALL_MS = 2000, WANT_EVERY_MS = 2000;
-  const LKEY_LEAD = "sizeup.cad.listen.lead";      // {source: {lead, at}}: this tab's learned leads (ListenCore.leadStart)
+  const REANCHOR_S = 0.1, HORIZON_S = 3, STALL_MS = 2000, WANT_EVERY_MS = 2000;
+  const LKEY_LEAD = "sizeup.cad.listen.lead";      // {source: {lead, at}}: this browser's learned leads (ListenCore.leadStart)
   const LEADS_MAX = 64;
-  const leads = (() => { try { return JSON.parse(sessionStorage.getItem(LKEY_LEAD) || "{}") || {}; } catch (_) { return {}; } })();
+  let leadsMem = {};                               // (no localStorage: this page's own)
+  // the records as stored now (every tab of this browser shares them: read at each stream's start, never mid-stream)
+  function leadsNow() {
+    try { const v = JSON.parse(localStorage.getItem(LKEY_LEAD) || "null"); if (v && typeof v === "object") return v; } catch (_) { /* below */ }
+    return leadsMem;
+  }
   function learned(source, lead) {
     if (!source) return;
+    const leads = leadsNow();
     leads[source] = { lead: Math.round(lead * 1000) / 1000, at: Date.now() };
     const keys = Object.keys(leads);
     if (keys.length > LEADS_MAX) {
       keys.sort((p, q) => leads[p].at - leads[q].at).slice(0, keys.length - LEADS_MAX).forEach((k) => delete leads[k]);
     }
-    try { sessionStorage.setItem(LKEY_LEAD, JSON.stringify(leads)); } catch (_) { /* in memory, then */ }
+    leadsMem = leads;
+    try { localStorage.setItem(LKEY_LEAD, JSON.stringify(leads)); } catch (_) { /* in memory, then */ }
   }
   const QOS_MAX = 20;                              // streams' reports waiting for the next heartbeat, at most
   const qos = [];
@@ -461,14 +472,14 @@ window.LivePlayer = (() => {
   // One stream's playback. cb: {notify(ev), ended(info), first(atMs)}; at: s of air into the stream to start from;
   // kind, source: the stream's (its lead: ListenCore.leadStart, learned per source)
   function LiveSink(sid, at, cb, kind = "", source = "") {
-    const lead0 = C.leadStart(leads[source], kind, Date.now());
+    const lead0 = C.leadStart(leadsNow()[source], kind, Date.now());
     const x = actx, g = x.createGain();
     g.connect(x.destination);
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const S = { chunks: [], end: null, stopped: false, paused: true, sources: [], idx: 0, next: 0, fresh: true,
                 underruns: 0, arrived: 0, gap: false, started: false, first: 0, skip: at || 0,
                 start: 0, expect: null, prev: null, played: at || 0, timer: 0, fin: 0, done: false, failed: false,
-                rs: null, rsOff: 0, silence: 0, seqGaps: 0 };
+                rs: null, rsOff: 0, silence: 0, seqGaps: 0, bad: 0, lags: [], spread: 0 };
     function position() {
       const now = x.currentTime;
       for (const s of S.sources) if (now >= s.at && now < s.at + s.dur) return (S.played = Math.max(S.played, s.off + (now - s.at)));
@@ -486,10 +497,11 @@ window.LivePlayer = (() => {
       if (tail && !S.fresh && S.next < now + 0.02) return;
       if (S.next < now + 0.02) {
         if (S.fresh) S.next = now + lead0;
-        else {                                     // an underrun: the silence is the lateness and REANCHOR_S
-          S.underruns++;
-          S.silence += now + REANCHOR_S - S.next;
-          S.next = now + REANCHOR_S;
+        else {                                     // an underrun: the first, again REANCHOR_S on (the cut is the
+          S.underruns++;                           // lateness); another, at the lead grown a STEP an underrun
+          const at = now + (S.underruns === 1 ? REANCHOR_S : Math.min(C.LEAD.cap, lead0 + C.LEAD.step * (S.underruns - 1)));
+          S.silence += at - S.next;
+          S.next = at;
         }
         S.fresh = false;
       }
@@ -511,6 +523,8 @@ window.LivePlayer = (() => {
     function schedule() {
       if (S.paused || S.stopped) return;
       while (S.idx < S.chunks.length) {
+        // only HORIZON_S ahead (a join from 0 of a long stream: never the whole ring at once; tick() goes on)
+        if (!S.fresh && S.next > x.currentTime + HORIZON_S) break;
         const c = S.chunks[S.idx];
         if (S.skip > 0 && c.off + c.dur <= S.skip) { S.idx++; continue; }
         const jump = S.prev ? c.t0 - (S.prev.t0 + S.prev.dur) : 0;
@@ -556,7 +570,9 @@ window.LivePlayer = (() => {
       if (m.seq !== undefined) {
         if (S.expect !== null && m.seq !== S.expect) { S.gap = true; S.seqGaps++; }
         S.expect = m.seq + 1;
-        const pcm = C.decodeChunk(m.codec, m.data), rate = C.CODECS[m.codec || "mulaw8k"];
+        let pcm = null;
+        try { pcm = C.decodeChunk(m.codec, m.data); } catch (_) { S.bad++; }        // (bad base64: skipped, counted)
+        const rate = C.CODECS[m.codec || "mulaw8k"];
         if (!pcm || !rate) { S.gap = true; S.seqGaps++; return; }     // a codec this player doesn't know: a gap
         if (!S.start) S.start = +m.t0 || 0;
         const off = (+m.t0 || 0) - S.start;
@@ -568,10 +584,7 @@ window.LivePlayer = (() => {
           if (!(at > 0)) S.firstOff = off;
         }
         S.chunks.push({ seq: m.seq, t0: +m.t0, pcm, rate, dur: pcm.length / rate, off });
-        // how late this chunk came against the first one's pace (the uplink's jitter, as this player sees it)
-        const tnow = Date.now() / 1000;
-        if (S.arr0 === undefined) { S.arr0 = tnow; S.off0 = off; S.spread = 0; }
-        else S.spread = Math.max(S.spread, tnow - S.arr0 - (off - S.off0));
+        S.lags.push([Date.now() / 1000, off]);      // (spread())
         S.arrived = Date.now();
         schedule();
         return;
@@ -587,10 +600,18 @@ window.LivePlayer = (() => {
       if (!S.started) { stop(false); cb.ended({ played: 0, failed: true, code, outcome: "", end: null }); return; }
       lost();
     }
+    // one NDJSON line: a line that isn't JSON is skipped and counted (its chunk missing: the next one's seq says so),
+    // never the end of the stream
+    function line1(line) {
+      let m;
+      try { m = JSON.parse(line); } catch (_) { S.bad++; return null; }
+      if (m && typeof m === "object") take(m);
+      return m;
+    }
     async function read() {
       let res;
       try {
-        res = await fetch(`/api/live/${encodeURIComponent(sid)}?from=0`, { credentials: "same-origin", cache: "no-store",
+        res = await fetch(`/api/live/${encodeURIComponent(sid)}?from=0&codecs=pcm16_8k`, { credentials: "same-origin", cache: "no-store",
                                                                            signal: ctrl ? ctrl.signal : undefined });
       } catch (_) { fail(0); return; }
       if (!res.ok) { fail(res.status); return; }
@@ -606,7 +627,7 @@ window.LivePlayer = (() => {
           while ((i = buf.indexOf("\n")) >= 0) {
             const line = buf.slice(0, i);
             buf = buf.slice(i + 1);
-            if (line.trim()) take(JSON.parse(line));
+            if (line.trim()) line1(line);
           }
         }
       } catch (_) { /* aborted, or the connection dropped */ }
@@ -616,26 +637,38 @@ window.LivePlayer = (() => {
       let from = 0;
       while (!S.stopped && !S.end) {
         try {
-          const r = await fetch(`/api/live/${encodeURIComponent(sid)}?from=${from}&wait=0`, { credentials: "same-origin", cache: "no-store" });
+          const r = await fetch(`/api/live/${encodeURIComponent(sid)}?from=${from}&wait=0&codecs=pcm16_8k`, { credentials: "same-origin", cache: "no-store" });
           if (!r.ok) { fail(r.status); return; }
           for (const line of (await r.text()).split("\n")) {
             if (!line.trim()) continue;
-            const m = JSON.parse(line);
-            take(m);
-            if (m.seq !== undefined) from = m.seq + 1;
+            const m = line1(line);
+            if (m && m.seq !== undefined) from = m.seq + 1;
           }
         } catch (_) { fail(0); return; }
         await new Promise((ok) => setTimeout(ok, 300));
       }
     }
+    // How far the chunks' lateness spread (the uplink's jitter, as this player saw it): each chunk's arrival less its air
+    // offset, the most on time of them the baseline (never chunk 0's: a late chunk 0 made the rest look early). The
+    // ring's backlog at the GET (chunks that came together with the first one) counts only by its newest
+    function spread() {
+      const L = S.lags;
+      if (!L.length) return 0;
+      let k = 0;
+      while (k + 1 < L.length && L[k + 1][0] - L[0][0] < 0.05) k++;
+      let lo = Infinity, hi = -Infinity;
+      for (let i = k; i < L.length; i++) { const lag = L[i][0] - L[i][1]; lo = Math.min(lo, lag); hi = Math.max(hi, lag); }
+      return Math.max(0, hi - lo);
+    }
     function stop(abort = true) {
       if (S.stopped) return;
       if (S.started) {
+        S.spread = spread();
         const lead = C.leadNext(lead0, { underruns: S.underruns, spread: S.spread, chunks: S.chunks.length });
         learned(source, lead);
         // how it played here, for the hub's live lines (no person, no page: the stream's id and a few numbers; lead0_ms
         // the lead it started at, lead_ms the source's after it)
-        qos.push({ sid, u: S.underruns, gap_ms: Math.round(S.silence * 1000), sg: S.seqGaps,
+        qos.push({ sid, u: S.underruns, gap_ms: Math.round(S.silence * 1000), sg: S.seqGaps, bad: S.bad,
                    lead0_ms: Math.round(lead0 * 1000), lead_ms: Math.round(lead * 1000),
                    sp_ms: Math.round((S.spread || 0) * 1000), s: Math.round(position() * 10) / 10 });
         if (qos.length > QOS_MAX) qos.splice(0, qos.length - QOS_MAX);
@@ -654,6 +687,7 @@ window.LivePlayer = (() => {
       if (!S.paused) {
         if (!S.end && !S.closed && S.chunks.length && S.idx >= S.chunks.length && x.currentTime >= S.next
             && Date.now() - S.arrived > STALL_MS) S.gap = true;      // ran dry for STALL_MS (never while audio is still buffered)
+        schedule();
         cb.notify("timeupdate");
       }
       S.timer = setTimeout(tick, 250);

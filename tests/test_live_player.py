@@ -450,10 +450,10 @@ def test_the_resampler_is_clean_and_its_chunks_join_without_a_trace(rate):
 # -- the adaptive lead (the admin, 2026-12-02: "the lowest possible or dynamic per type") -------------------------------
 def test_a_new_source_starts_at_its_kinds_seed():
     got = run("""out(["airband", "fm", "p25", "paging", "", "nonsense"].map((k) => C.leadStart(null, k, 1e12)));""")
-    assert got == [0.3, 0.3, 0.3, 0.4, 0.3, 0.3]
+    assert got == [0.4] * 6
 
 
-def test_an_underrun_grows_the_lead_past_the_spread_and_it_fades_back_to_the_seed_over_ten_minutes():
+def test_an_underrun_grows_the_lead_past_the_spread_and_it_fades_back_to_the_seed_over_a_day():
     got = run("""
       const L = C.LEAD, t = 1e12;
       const a = C.leadNext(0.3, { underruns: 1, spread: 0.2, chunks: 12 });     // + step
@@ -462,7 +462,8 @@ def test_an_underrun_grows_the_lead_past_the_spread_and_it_fades_back_to_the_see
       out([a, b, C.leadStart(rec, "airband", t), C.leadStart(rec, "airband", t + L.keepMs / 2),
            C.leadStart(rec, "airband", t + L.keepMs), C.leadStart(rec, "airband", t + 3 * L.keepMs)]);""")
     assert got[0] == pytest.approx(0.4) and got[1] == pytest.approx(0.65)
-    assert got[2] == pytest.approx(0.65) and got[3] == pytest.approx(0.475) and got[4] == got[5] == pytest.approx(0.3)
+    assert got[2] == pytest.approx(0.65) and got[3] == pytest.approx(0.525) and got[4] == got[5] == pytest.approx(0.4)
+    assert run("out(C.LEAD.keepMs)") == 24 * 3600 * 1000      # (a quiet channel, 8-20 min between calls, keeps it)
 
 
 def test_a_steady_source_shrinks_slowly_only_with_enough_chunks_and_never_under_its_spread():

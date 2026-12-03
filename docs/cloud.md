@@ -4801,9 +4801,13 @@ Best effort, beside the clip, never instead of it (`sizeup/cloud/liveaudio.py`; 
   (chunked) behind Access and the same context gate as the clip (403; `Want.may_hear` is the hook for role-limited sources later; the want heartbeat leaves such a source out and lists it in `refused`), at most 2 per person and 40 in all (429: the
   clip plays). The player decodes each chunk by its codec, resamples the stream to the AudioContext's rate as one
   signal (a windowed sinc; WebAudio's own per-buffer resampling was linear and clicked at every 250 ms join) and plays
-  it sample after sample, 0.6 s behind its first chunk; after an underrun again 0.1 s behind the late chunk. Each stream
-  it finished goes to the hub on the next want heartbeat as `qos` (underruns, the silence put in, chunks missing, how far
-  chunks came behind the first one's pace; no person), counted per station in the live line's `player[...]`. At the
+  it sample after sample, its source's lead behind its first chunk (0.4 s to start with; learned per source in the
+  browser: grown by an underrun, shrunk slowly while steady, 0.15-0.8 s, fading back over a day). After an underrun it
+  plays again 0.1 s behind the late chunk (a second one: the grown lead). It asks for `codecs=pcm16_8k`; a GET without it
+  (a tab on an older player) gets 16-bit chunks as mu-law. Each stream
+  it finished goes to the hub on the next want heartbeat as `qos` (underruns, the silence put in, chunks missing or
+  unreadable, the spread of the chunks' lateness; only for streams that person's GETs opened; no person), counted
+  per station in the live line's `player[...]`. At the
   stream's end: `clip` marks its clips heard (a gap: the clip plays from where live stopped), `dropped` stops it with no
   clip, `lost` (or a handover, which drops every ring) plays the clip when it comes.
 - **Off.** `SIZEUP_LIVE_AUDIO=0` on the hub: no `live_audio` cap, no route, no `live_want`. A station without the cap,
