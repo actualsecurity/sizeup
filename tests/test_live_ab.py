@@ -607,3 +607,48 @@ def test_the_station_status_survives_a_failing_stats():
     link = StationLink.__new__(StationLink)
     link.app = type("A", (), {"live_audio": Cap()})()
     assert link.live_stats()["ab"] == {"on": True}
+
+
+def test_sampled_but_none_compared_in_an_hour_says_why_once():
+    clock, lines = Clock(), []
+    ab = LiveAB(lambda cid: None, log=lines.append, clock=clock, sync=True)
+    assert ab.begin("South 2", "paging", "a")
+    ab.add("a", 100.0, b"\xff" * 16000)
+    ab.end("a", "clip", [("South2-1", 100.0, 102.0)])               # (its clip not in memory: missing)
+    clock.t += 130
+    assert ab.begin("FG1", "fm", "b")
+    ab.end("b", "dropped", [])
+    assert not [ln for ln in lines if "warning" in ln]
+    clock.t += liveab.SUMMARY_S
+    ab._summaries()
+    [why] = [ln for ln in lines if ln.startswith("live A/B warning")]
+    assert why == "live A/B warning: none of 2 sampled stream(s) compared in 62 min: ended without a clip 1, clip missing 1"
+    from sizeup import logscrub
+    assert logscrub.level(6, why) == "warning"
+    clock.t += liveab.SUMMARY_S
+    ab._summaries()
+    assert len([ln for ln in lines if ln.startswith("live A/B warning")]) == 1   # (once: a new hour starts at a sample)
+
+
+def test_an_hour_with_a_comparison_or_without_a_sample_says_nothing_more():
+    r = Rig()
+    r.run(tx(4.0))
+    assert r.ab.stats()["compared"] == 1
+    r.clock.t += liveab.SUMMARY_S
+    r.ab._summaries()
+    assert not [ln for ln in r.lines if "warning" in ln] and [ln for ln in r.lines if ln.startswith("live A/B hour")]
+    idle = LiveAB(lambda cid: None, log=r.lines.append, clock=Clock(), sync=True)
+    idle._summaries(force=True)
+    assert not [ln for ln in r.lines if "warning" in ln]
+
+
+def test_the_worker_starts_with_the_first_sample_so_its_hourly_lines_come_without_a_clip():
+    ab = LiveAB(lambda cid: None, clock=Clock())
+    assert ab._thread is None
+    assert ab.begin("FG1", "fm", "a")
+    assert ab._thread is not None and ab._thread.is_alive()
+
+
+def test_a_begin_that_raises_is_counted():
+    ab = LiveAB(lambda cid: None, clock=lambda: 1 / 0, sync=True)
+    assert not ab.begin("FG1", "fm", "a") and ab.n["errors"] == 1

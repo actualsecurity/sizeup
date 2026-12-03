@@ -32,6 +32,11 @@ paging continuation makes several; a missing value is "?"):
     edges <over>/<edges> (clip <over>), knee <live %>/<clip %>, floor <+dB> dB, snr <+dB> dB, lag <ms> ms r <corr>,
     cpu <ms> ms
 
+and, when streams were sampled but none was compared in the hour since the first of them, one line saying why:
+
+    live A/B warning: none of <n> sampled stream(s) compared in <min> min: ended without a clip <k>, clip missing <k>,
+    unaligned <k>, busy <k>, errors <k> (the reasons with a count); <k> held (still open)
+
 What each number is (live and clip both at 8 kHz, aligned to the sample: the clip's offset in the stream, then the
 best cross-correlation within SEARCH_S of it, the live voice's own filter delay, about 21 ms, included):
     level    radio_voice's speech loudness (RMS of the 20 ms blocks 8 dB over the 5th percentile), each on its own
@@ -313,6 +318,7 @@ class LiveAB:
         self._q: queue.Queue = queue.Queue(QUEUE)
         self._thread: threading.Thread | None = None
         self._hour: dict[str, tuple[float, list[dict]]] = {}
+        self._win: tuple[float, dict] | None = None   # (since, the counts then): the hour since the first sample in it
         self.n = {"sampled": 0, "compared": 0, "no_clip": 0, "missing": 0, "unaligned": 0, "busy": 0, "errors": 0}
         self.cpu_s = 0.0
 
@@ -336,9 +342,14 @@ class LiveAB:
                 self._prev[slot] = last if last is not None else -1e18
                 self._last[slot] = now
                 self._bufs[sid] = _Buf(sid, label, kind, now, codec=codec)
+                if self._win is None:
+                    self._win = (now, dict(self.n))
                 self.n["sampled"] += 1
-                return True
+            if not self.sync:
+                self._start()                       # (its hourly lines come even if no sampled stream ends in a clip)
+            return True
         except Exception:  # noqa: BLE001 - a measurement, never the live lane's problem
+            self.n["errors"] += 1
             return False
 
     def add(self, sid: str, t0: float, data: bytes, codec: str | None = None) -> None:
@@ -515,7 +526,26 @@ class LiveAB:
             due = [(k, ms) for k, (since, ms) in self._hour.items() if ms and (force or abs(now - since) >= SUMMARY_S)]
             for k, _ms in due:
                 del self._hour[k]
+            win = None
+            if self._win is not None and (force or abs(now - self._win[0]) >= SUMMARY_S):
+                win, self._win = self._win, None
         for k, ms in due:
             if self.log is not None:
                 self.log(summary(k, ms))
+        if win is not None and self.log is not None:
+            why = self.none_compared(win[1], now - win[0])
+            if why:
+                self.log(why)
+
+    def none_compared(self, then: dict, span_s: float) -> str | None:
+        """The hour's line when streams were sampled but none was compared: why, in counts (else None)."""
+        d = {k: v - then.get(k, 0) for k, v in self.n.items()}
+        if not d["sampled"] or d["compared"]:
+            return None
+        held, _b = self.held()
+        why = ", ".join(f"{name} {d[k]}" for k, name in (("no_clip", "ended without a clip"), ("missing", "clip missing"),
+                                                         ("unaligned", "unaligned"), ("busy", "busy"),
+                                                         ("errors", "errors")) if d[k])
+        return (f"live A/B warning: none of {d['sampled']} sampled stream(s) compared in {span_s / 60:.0f} min: "
+                + (why or "none ended") + (f"; {held} held" if held else ""))
 
