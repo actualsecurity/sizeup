@@ -1227,9 +1227,9 @@ def test_a_stream_whose_get_stalls_mid_way_ends_here_and_the_player_moves_on(bro
     released = threading.Event()
     orig = site.relay.listen
 
-    def stalling(s, from_seq=0, wait=True, stop=lambda: False, max_s=60.0):
+    def stalling(s, from_seq=0, wait=True, stop=lambda: False, max_s=60.0, **kw):
         n = 0
-        for blob in orig(s, from_seq, wait, stop, max_s):
+        for blob in orig(s, from_seq, wait, stop, max_s, **kw):
             for line in blob.splitlines(keepends=True):
                 if s == sid and n >= 12:                           # the header and 11 chunks (2.75 s), then quiet
                     released.wait(30)

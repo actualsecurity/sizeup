@@ -720,6 +720,12 @@ window.LivePlayer = (() => {
     read();
     return {
       get state() { return S; },
+      // s of audio it has and has not played yet: what is scheduled, and the chunks not resampled yet (HORIZON_S)
+      ahead() {
+        let n = Math.max(0, S.next - x.currentTime);
+        for (let i = S.idx; i < S.chunks.length; i++) n += S.chunks[i].dur;
+        return n;
+      },
       position,
       gain(v) { g.gain.value = v; },
       pause() {
@@ -1246,7 +1252,7 @@ window.LivePlayer = (() => {
   function endWatch(L) {
     if (L.watch) return;
     const el = st.over && st.over.live === L ? b : a;
-    const left = el.sink && actx ? Math.max(0, el.sink.state.next - actx.currentTime) : 0;
+    const left = el.sink && actx ? el.sink.ahead() : 0;
     L.watch = setTimeout(() => {
       const on = st.over && st.over.live === L ? b : st.cur && st.cur.live === L ? a : null;
       if (!on || L.finished || L.settled) return;
