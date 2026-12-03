@@ -481,10 +481,28 @@ window.LivePlayer = (() => {
   const CLOSED_WAIT_S = +window.SIZEUP_LIVE_CLOSED_WAIT_S > 0 ? +window.SIZEUP_LIVE_CLOSED_WAIT_S : 195;
   const TAB = Math.random().toString(36).slice(2, 12).padEnd(8, "0");   // this tab, as a listener (its heartbeat)
   let actx = null;
+  // The context runs only while a stream plays: with nothing live here for CTX_IDLE_MS it is suspended (a running
+  // AudioContext keeps the OS's audio engine busy however silent: the admin's Mac's coreaudiod at ~216 % CPU with an idle
+  // console open), and a stream resumes it before it schedules (LiveSink.resume: its lead counts from then). Once a
+  // click has let it run (ctxOk), resuming it later needs no click (the page's activation stays)
+  const CTX_IDLE_MS = 2000;
   function audioCtx() {
     if (!AC) return null;
-    if (!actx) { try { actx = new AC(); } catch (_) { actx = null; } }
+    if (!actx) {
+      try { actx = new AC(); } catch (_) { actx = null; }
+      if (actx) {
+        const seen = () => { if (actx.state === "running") st.ctxOk = true; };
+        actx.addEventListener("statechange", seen);
+        seen();
+      }
+    }
     return actx;
+  }
+  // (each beat) nothing live here: the context suspended once idle CTX_IDLE_MS
+  function ctxIdle() {
+    if (!actx || actx.state !== "running" || a.sink || b.sink) { st.ctxIdleAt = 0; return; }
+    if (!st.ctxIdleAt) { st.ctxIdleAt = Date.now(); return; }
+    if (Date.now() - st.ctxIdleAt >= CTX_IDLE_MS) { st.ctxIdleAt = 0; actx.suspend().catch(() => null); }
   }
   // One stream's playback. cb: {notify(ev), ended(info), first(atMs)}; at: s of air into the stream to start from;
   // kind, source: the stream's (its lead: ListenCore.leadStart, learned per source)
@@ -1136,7 +1154,9 @@ window.LivePlayer = (() => {
   }
 
   // ---- live streams (#986) ---------------------------------------------------------------------------------------------
-  const liveOk = () => !!(st.hubLive && actx && actx.state === "running" && window.fetch && typeof atob === "function");
+  // (a context suspended while idle still counts: a stream resumes it)
+  const liveOk = () => !!(st.hubLive && actx && (actx.state === "running" || (st.ctxOk && actx.state === "suspended"))
+                          && window.fetch && typeof atob === "function");
   // The push's live_audio: a new stream is a queue item at its key-up (Listening's levels as any row's); its end decides
   // its clips (settle); one gone from the push without an end (a hub handover) is lost
   function onLive() {
@@ -1364,6 +1384,7 @@ window.LivePlayer = (() => {
   const BEAT_MS = 250;
   function beat() {
     for (const f of [...st.ticks]) { try { f(); } catch (e) { console.warn("live:", e); } }
+    ctxIdle();
     if (Date.now() - (st.beatAt || 0) >= 1000) { st.beatAt = Date.now(); wantTick(false); }
   }
   st.wantTimer = (() => {

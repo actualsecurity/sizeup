@@ -1811,3 +1811,30 @@ def test_a_closed_stream_joined_mid_transmission_that_ends_lost_plays_its_clip_w
     pg.wait_for_timeout(500)
     assert len([u for u in fetched if sid in u]) == 1, fetched
     assert not pg.errors, pg.errors
+
+
+# -- an idle console never keeps the audio engine running (the admin's Mac, 2026-12-03: coreaudiod at ~216 % CPU) --------
+CTXS = """(() => { const O = window.AudioContext; if (!O) return; window.__ctxs = [];
+  window.AudioContext = class extends O { constructor(...a) { super(...a);
+    if (String(new Error().stack).includes("live-player.js")) window.__ctxs.push(this); } }; })();"""
+
+
+def test_an_idle_player_suspends_its_context_and_a_stream_resumes_it_without_an_underrun(browser, site):  # noqa: F811
+    """Listen on, nothing live: the AudioContext is suspended within a few seconds (CTX_IDLE_MS), the want heartbeat
+    goes on (a suspended context still counts). A stream resumes it before scheduling: its first sample its lead after
+    it (not eaten by the resume), no underrun; played out, the context is suspended again."""
+    air = Air()
+    pg = _console_without(browser, site, air, CTXS)
+    pg.evaluate(SPY)
+    armed_and_wanting(pg, site)
+    wait(pg, "() => window.__ctxs.length === 1 && window.__ctxs[0].state === 'suspended'", timeout=6000)
+    assert until(lambda: "fm:FG1" in site.wanted(), timeout=3)          # still asked for
+    sched = fg1_key_up(pg, site)
+    assert sched, sched
+    ctx = sched[0]["ctx"]
+    assert sched[0]["when"] - sched[0]["now"] == pytest.approx(0.4, abs=0.03)
+    assert all(abs(b["when"] - (a["when"] + a["n"] / ctx)) < 0.5 / ctx for a, b in zip(sched, sched[1:]))   # no underrun
+    assert sum(s["n"] for s in sched) == pytest.approx(10 * 0.25 * ctx, abs=64)
+    wait(pg, "() => window.__ctxs[0].state === 'suspended'", timeout=6000)
+    assert pg.evaluate("() => window.__ctxs.length") == 1
+    assert not pg.errors, pg.errors
