@@ -576,7 +576,8 @@ def test_a_test_push_that_fails_and_a_server_that_does_not_answer_say_so_under_t
     page.route("**/api/cad/settings/notify", lambda route: route.fulfill(status=502, body="Bad Gateway"))
     page.click(f"{ROW} button:text-is('Save')")
     err.wait_for(state="visible")
-    assert err.inner_text().startswith("Not saved: 502") and page.input_value(FIELD) == TYPED
+    assert err.inner_text().startswith(("Not saved: 502", "Not saved: Connection lost"))     # (#1092: a 502 reads as the connection lost)
+    assert page.input_value(FIELD) == TYPED
     page.unroute("**/api/cad/settings/notify")
     page.route("**/api/cad/settings/notify", lambda route: route.abort())
     page.click(f"{ROW} button:text-is('Save')")
