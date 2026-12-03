@@ -12,6 +12,18 @@
   }
   .s-sections { list-style: none; margin: 0; padding: 0; }
   .s-sections .tab { inline-size: 100%; }
+  .s-sections .s-grp { margin-block: var(--s-3) var(--s-1); padding-inline: var(--s-2); color: var(--dim); font-size: var(--fs-sm, .85em);
+    text-transform: uppercase; letter-spacing: .06em; }
+  .s-sections .s-grp:first-child { margin-block-start: 0; }
+  .s-sections [hidden] { display: none; }
+  #s-subtabs { margin-block-end: var(--gutter); flex-wrap: wrap; }
+  #s-subtabs[hidden] { display: none; }
+  /* Radio > Channels (names, Main, service) and Platform > Speech-to-text > Channel engines (record, transcribe, engine)
+     are one RadioControls card each way, the other part's controls out of sight (radio-controls.js mount part) */
+  .radio-controls[data-part=names] :is([data-field=record], [data-field=transcribe], .tg-eng, .tg-mod, .tg-chall, .tg-ev, .tg-promote,
+    .tg-shadow, .tg-geng, .gsw, .rc-sync, .rc-cost, .rc-limit, .rc-tiers, .vocab-ph-engines) { display: none !important; }
+  .radio-controls[data-part=engines] :is([data-field=main], [data-field=alerts], [data-field=activity], .tg-ren, .tg-svc, .tg-shortlbl,
+    .vocab-text, .vocab-ph-names) { display: none !important; }
 
   .s-content {
     container-type: inline-size;
@@ -397,7 +409,6 @@
   .tg-row.confirm .sw[data-field="record"] { color: var(--warn); }
   /* Radios > Tones (settings.js sTones, #115): every pair in one table, search and filters over it, a row edited in
      place; Heard but unnamed under it. On a phone (below) each row is a card. */
-  #s-radio-tabs { margin-block-end: calc(-1 * var(--s-2)); }
   .s-tone-tools { flex-wrap: wrap; gap: var(--s-2); margin-block-end: var(--s-2); }
   .s-tone-q { flex: 1 1 14rem; max-inline-size: 22rem; }
   .s-wall td { vertical-align: middle; }

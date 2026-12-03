@@ -176,7 +176,7 @@ connected" / "Hub unreachable" / "Hub not sending" / "Not forwarding") and a lin
 |---|---|
 | **Radios** (`/`, `#radios`) | the CAD's Settings > Radios (`radio-controls.js`): receivers, speech-to-text and the Hub row; each dongle's job (and who else holds it: shortfinal's claims); the paged incident; Channels (record, transcribe, engine; set on the hub while forwarding, then locked here); vocabulary; re-run speech-to-text; the disk |
 | **Monitor** (`#monitor`, also `/monitor`) | the pages and transmissions this station heard, newest first: play, time, talker (rig and radio ID), channel, the transcript and the model that wrote it ("Transcribed on the hub (AWS)" for channels on AWS); search and a channel filter |
-| **Settings** (`#settings`) | the **Hub link** card (`hublink.js`, the same card as the CAD's Settings → Station → Hub link): Forward to hub on / off, the hub URL, Test connection, the status, the last contact, what waits in the outbox, the last error, where each secret came from (never a value); **This station**: id, name, role, version, build, and the `sizeup-station` commands for the rest (`status`, `doctor`, `logs -f`) |
+| **Settings** (`#settings`) | the **Hub link** card (`hublink.js`, the same card as the CAD's Settings → Platform → Stations → Hub link): Forward to hub on / off, the hub URL, Test connection, the status, the last contact, what waits in the outbox, the last error, where each secret came from (never a value); **This station**: id, name, role, version, build, and the `sizeup-station` commands for the rest (`status`, `doctor`, `logs -f`) |
 
 What it doesn't have: the dispatch console, events, run cards, the CAD's lists and users, the dispatch
 voice settings, the wall board. `/cad` redirects to the station page (`/?from=cad`, which then says
@@ -619,8 +619,8 @@ it changes nothing.
   still shows on Health ("Muted", and the muted kinds in its header); it isn't pushed. One pushed before it was muted still gets its "Recovered". Audited as
   System. Default: none.
 
-**The panel:** Settings → **Station → Health**, a tab shown to admins on the hub (also the Station row in
-Settings → Radios → Receivers, for an admin; the old links `#settings/health` and `#settings/system/health` land there): links
+**The panel:** Settings → **Platform → Health**, shown to platform admins on the hub (also the Station row in
+Settings → Platform → Stations → Receivers; the old links `#settings/health`, `#settings/system/health` and `#settings/station/health` land there: settings.js `S_LEGACY` maps every old `#settings/...` hash): links
 to Push notifications and Amazon Transcribe's row in Data sources, then the alerts now, the hints, then the station (connected, last state post,
 clock difference, sizeup and machine up since), the version (station and hub builds, the state, the last
 update with its timings and log line, failed builds), the outbox and the system (CPU, load, memory, disk,

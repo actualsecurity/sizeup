@@ -864,7 +864,7 @@ class Insight:
         """Health's hints (kind "metrics_shift"): one a subject and metric, the newest first."""
         return [{"channel": f["subject"], "level": f.get("level") or "warn", "kind": "metrics_shift", "text": f["text"],
                  "at": f["at"], **({"title": f["title"]} if f.get("title") else {}),
-                 "link": f"#settings/radios/signal?s={quote(f['subject'], safe='')}&at={int(f['at'])}"}
+                 "link": f"#settings/platform/stations/signal?s={quote(f['subject'], safe='')}&at={int(f['at'])}"}
                 for f in sorted(self.found, key=lambda f: -f["at"])]
 
     # -- Health's sparks --------------------------------------------------------------------------------------------

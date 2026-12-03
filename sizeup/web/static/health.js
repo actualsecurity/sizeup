@@ -1,10 +1,10 @@
-// Station health (GitHub #79, sizeup/cloud/health.py) on the hub: Settings > Station > Health, an admins' tab (#203: no banner
+// Station health (GitHub #79, sizeup/cloud/health.py) on the hub: Settings > Platform > Health, an admins' tab (#203: no banner
 // under the header for anyone, nothing of it in the state push). GET /api/cad/health (admins only: sizeup/cad/api.py
 // ADMIN_READS) has the station's health, the alerts now and 24 h of their history; polled every POLL_MS while the tab is
 // on screen, and not at all otherwise. Self-contained: settings.js mounts it on the section (sHealth).
 "use strict";
 const StationHealth = (() => {
-  // shed clips caught up (Settings > Radios > Speech-to-text, Catch up): "4 waiting · 12 caught up (24 h) · 1 gave up · paused: an event is open"
+  // shed clips caught up (Settings > Platform > Speech-to-text, Catch up): "4 waiting · 12 caught up (24 h) · 1 gave up · paused: an event is open"
   function catchupLine(cu, sq) {
     if (!cu || cu.on === null || cu.on === undefined) return "";
     if (!cu.on) return "Off";
@@ -59,8 +59,8 @@ const StationHealth = (() => {
   }
   const sparkLink = (subject, ...svgs) => {
     const a = el("a", "hl-spark");
-    a.href = `#settings/radios/signal?s=${encodeURIComponent(subject)}`;
-    a.title = `${subject}: the charts (Settings > Radios > Signal)`;
+    a.href = `#settings/platform/stations/signal?s=${encodeURIComponent(subject)}`;
+    a.title = `${subject}: the charts (Settings > Platform > Stations > Signal)`;
     a.append(...svgs);
     return a;
   };
@@ -145,15 +145,15 @@ const StationHealth = (() => {
         : !n.on ? "Not pushed (push off)" : a.pushed ? "Pushed" : "Not pushed yet";
       const flap = th.flap_n && a.flaps >= th.flap_n ? `flapping, back ${a.flaps}× in 1 h` : "";
       const det = el("span", "hb-detail dim small", [where, rec, flap].filter(Boolean).join(" · "));
-      det.title = a.muted ? "Muted: shown here, not pushed; \"Recovered\" only if pushed before the mute (Settings > System > Push notifications)"
+      det.title = a.muted ? "Muted: shown here, not pushed; \"Recovered\" only if pushed before the mute (Settings > Platform > Alerts)"
         : n.on ? `Pushed to the status topic; "Recovered" once clear ${th.settle_min || 15} min` : "Push off: it clears here and in the log only";
       r.append(sevChip(a.severity), el("b", "hb-title", a.title), el("span", "hb-text", a.text),
         el("span", "hb-when dim", `since ${when(a.since)} · ${longDur(serverNow() - a.since)}`), det);
       if (a.dismiss) r.append(dismissBtn(a));
-      if (a.who && a.who.link) {              // an "SDR gone": its row in Settings > Radios > Receivers, to reassign it
+      if (a.who && a.who.link) {              // an "SDR gone": its row in Settings > Platform > Stations > Receivers, to reassign it
         const l = el("a", "nav", "Reassign");
         l.href = a.who.link;
-        l.title = "Settings > Radios > Receivers, this dongle's row";
+        l.title = "Settings > Platform > Stations > Receivers, this dongle's row";
         r.append(l);
       }
       return r;
@@ -170,7 +170,7 @@ const StationHealth = (() => {
     const pushEl = el("span", "dim small", push);
     const muted = n.muted || [];                // alert kinds muted (#340): not pushed until unmuted or the time is up
     const mutedEl = muted.length ? el("span", "chip hl-warn", `Muted: ${muted.map((x) => x.label + (x.until ? ` until ${when(x.until)}` : "")).join(", ")}`) : null;
-    if (mutedEl) mutedEl.title = "Shown here, not pushed (Settings > System > Push notifications)";
+    if (mutedEl) mutedEl.title = "Shown here, not pushed (Settings > Platform > Alerts)";
     // #278: why it is off and where to set it, behind an "i" (a tap on a tablet; a title alone never shows there)
     if (!n.on && window.Help && Help.info) pushEl.append(" ", Help.info("No status topic in effect. Set one in Settings > System > Push notifications, SSM /sizeup-hub/status-topic or [alerts]"));
     // sizeup/outbound.py: a hub not under its supervisor (a restored copy run by hand) pushes nothing and reaches no AWS
@@ -769,10 +769,10 @@ const StationHealth = (() => {
   function links() {
     const r = el("div", "row");
     for (const [text, href, title] of [
-      ["Push notifications", "#settings/system/pushes", "Where these alerts are pushed: the status topic (Settings > System)"],
-      ["Amazon Transcribe", "#settings/data/transcribe", "Its row in Data sources: the last answer, the breaker, Try AWS now"],
-      ["Data sources", "#settings/data", "Every data pull the hub keeps"],
-      ["Receivers", "#settings/radios/receivers", "The Station row and the station's radios (Settings > Radios)"]]) {
+      ["Push notifications", "#settings/platform/alerts", "Where these alerts are pushed: the status topic (Settings > Platform > Alerts)"],
+      ["Amazon Transcribe", "#settings/platform/data/transcribe", "Its row in Data sources: the last answer, the breaker, Try AWS now"],
+      ["Data sources", "#settings/platform/data", "Every data pull the hub keeps"],
+      ["Receivers", "#settings/platform/stations/receivers", "The Station row and the station's radios (Settings > Platform > Stations)"]]) {
       const a = el("a", "nav", text);
       a.href = href;
       a.title = title;
@@ -936,7 +936,7 @@ const StationHealth = (() => {
     if (again && isOpen()) perfTimer = setTimeout(pollPerf, PERF_POLL_MS);
   }
 
-  // settings.js, every render of Settings > Station > Health (admins): the section in place (once), then the poll.
+  // settings.js, every render of Settings > Platform > Health (admins): the section in place (once), then the poll.
   function mount(node) {
     if (panel !== node || !card || !node.contains(card)) {
       panel = node;

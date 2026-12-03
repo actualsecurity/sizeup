@@ -1754,14 +1754,14 @@ window.LivePlayer = (() => {
     for (const v of vs) {
       const links = [];
       const edit = el("a", "btn sm quiet", "Edit");
-      edit.href = "#settings/radios/views";
+      edit.href = "#settings/app/radio/views";
       edit.dataset.act = "edit-views";
       edit.title = "Edit views (✎ on the Radio rail, or Settings › Radios › Views)";
       edit.setAttribute("aria-label", `Edit views (${v.name})`);
       links.push(edit);
       if ((v.filter || {}).ours) {
         const main = el("a", "btn sm quiet", "Main");
-        main.href = "#settings/radios/channels";
+        main.href = "#settings/app/radio/channels";
         main.dataset.act = "edit-main";
         main.title = "Which channels are Main: Settings › Radios › Channels";
         main.setAttribute("aria-label", "Which channels are Main");

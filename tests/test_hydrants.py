@@ -1276,7 +1276,7 @@ def test_show_on_map_search_and_the_at_chip_in_a_browser(tmp_path):
         shot(pg.locator(".cm-big"), "hydrant-show-on-map.png")
         pg.keyboard.press("Escape")                                         # the card first
         pg.keyboard.press("Escape")                                         # then the map: back to Settings
-        pg.wait_for_function("() => location.hash === '#settings/hydrants'")
+        pg.wait_for_function("() => location.hash === '#settings/app/hydrants'")
         pg.wait_for_selector("#s-hydrants .hy-table tbody tr")
         assert pg.evaluate(f"() => {big}.control.on('gis:hydrants')") is False   # only for that view
         pg.wait_for_function("() => document.activeElement && document.activeElement.dataset.key === 'c990002'")   # its button
@@ -1284,7 +1284,7 @@ def test_show_on_map_search_and_the_at_chip_in_a_browser(tmp_path):
         pg.locator("#s-hydrants .hy-table tbody tr", has_text="Broken stem").locator("button.hy-map").click()
         pg.wait_for_selector(".cm-big .ml-info:not([hidden])")
         pg.go_back()
-        pg.wait_for_function("() => location.hash === '#settings/hydrants' && document.querySelector('#cm-overlay').hidden")
+        pg.wait_for_function("() => location.hash === '#settings/app/hydrants' && document.querySelector('#cm-overlay').hidden")
         # a call picked on it: that call, never Settings over it
         pg.locator("#s-hydrants .hy-table tbody tr", has_text="Broken stem").locator("button.hy-map").click()
         pg.wait_for_selector(".cm-big .ml-info:not([hidden])")

@@ -6,7 +6,7 @@
 // suggestion comes from. AM: the floor and each transmission's carrier. P25: the decode rate, control channel lost, the
 // grants on frequencies no dongle covers. Every event (dongle, gain, squelch, unplug / back, stall, restart, a Settings
 // change) a tick on top. Each channel's STT input arrival on the hub after its event (#677: p50 / p95; a talkgroup with
-// no signal metrics of its own shows only that). A Health hint links here: #settings/radios/signal?s=FG1&at=<epoch>.
+// no signal metrics of its own shows only that). A Health hint links here: #settings/platform/stations/signal?s=FG1&at=<epoch>.
 //   SignalPanel.mount(box)   when its tab opens (settings.js)
 "use strict";
 

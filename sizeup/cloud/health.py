@@ -1792,7 +1792,7 @@ class StationHealth:
             w["dongle"] = f"SDR {d['name'] if d else arg}"
             if d and d["job"] != "Off":
                 w["channel"] = d["job"]
-            w["link"] = f"#settings/radios/receivers?sdr={quote(arg, safe='')}"    # (its row: reassign it there)
+            w["link"] = f"#settings/platform/stations/receivers?sdr={quote(arg, safe='')}"    # (its row: reassign it there)
         elif kind == "job":
             w["channel"] = arg
             d = next((d for d in m["dongles"] if d["job"] == arg), None)
@@ -1982,7 +1982,7 @@ class StationHealth:
         if a.get("pushed") and n is not None and n.enabled:
             n.send(f"{a['title']} ({a['text']})", f"SDR {serial} gone since {_hhmm(a['since'])}, now out of the config: "
                                                    f"{a['text']}.", priority=3, tags=("information_source", "sizeup"),
-                   click=f"{self.public_url}/cad#settings/radios/receivers" if self.public_url else "", who=a.get("who"))
+                   click=f"{self.public_url}/cad#settings/platform/stations/receivers" if self.public_url else "", who=a.get("who"))
         return True
 
     def _resume(self, key: str, now: float) -> dict:
@@ -2067,7 +2067,7 @@ class StationHealth:
         if n is None or not n.enabled:
             return
         # (the old address, kept so the pushes are as they were: settings.js opens Settings > Station > Health from it, #203)
-        click = f"{self.public_url}/cad#settings/station/health" if self.public_url else ""
+        click = f"{self.public_url}/cad#settings/platform/health/health" if self.public_url else ""
         click = f"{self.public_url}/cad{a['who']['link']}" if self.public_url and (a.get("who") or {}).get("link") else click
         who = a.get("who") or None
         if recovered:

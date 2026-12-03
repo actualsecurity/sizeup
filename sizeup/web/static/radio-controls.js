@@ -79,13 +79,17 @@ window.RadioControls = (() => {
     return c;
   }
 
-  function tab(k, c) {
+  function tab(k, c) {           // k: the tabs it is on, space apart (Channels is on "channels" and "engines")
     c.dataset.rtab = k;
     return c;
   }
 
+  // The card parts (settings.js S_NAV): Radio > Channels / Vocabulary the names, Main, service and phrases ("names"),
+  // Platform > Speech-to-text > Channel engines the record / transcribe / engine controls, the AWS push and limit
+  // ("engines"): one card, the other part's controls out of sight (settings.css, box[data-part]). No part: all of it.
   function mount(box, opts = {}) {
     st.tab = opts.tab || "";
+    box.dataset.part = opts.part || "";
     if (st.box !== box) {
       st.box = box;
       const n = st.n;
@@ -150,11 +154,11 @@ window.RadioControls = (() => {
         ...(n.rxCard ? [n.rxCard] : []),
         tab("receivers", card("Paged incident", "The incident the station opened from the last page: Main traffic attaches to it until it "
              + "goes quiet. Close it when the call is over.", n.inc)),
-        tab("channels", card("Channels", "Record: keeps its transmissions (off for FG1, FG2 or South 2: the receiver keeps running, squelch, "
+        tab("channels engines", card("Channels", "Record: keeps its transmissions (off for FG1, FG2 or South 2: the receiver keeps running, squelch, "
              + "MDC IDs and Talking now stay live, nothing is kept).\nMain: up front in Radio and on our incident; "
              + "the rest are folded under Other talkgroups.\nTranscribe: speech-to-text at all.\nEngine:\n" + ENGINE_HELP,
              n.sync, n.limitHit, n.cost, n.systems, n.tiers, tools, n.tgErr, n.groups)),
-        tab("vocabulary", card("Vocabulary", "Words Amazon Transcribe should expect: unit names, places, streets. AWS takes letters only, "
+        tab("vocabulary engines", card("Vocabulary", "Words Amazon Transcribe should expect: unit names, places, streets. AWS takes letters only, "
              + "so numbers go spelled out (Engine 60 \u2192 Engine-sixty) and come back as written. Saved here, sent to "
              + "AWS with Push (the hub's vocabulary sizeup-pcfd), used by new streams once it is Ready.", ...vocabCard())),
         tab("stt", card("Speech-to-text", "Runs every recording still on disk through speech-to-text again (newest first, behind live "
@@ -162,13 +166,14 @@ window.RadioControls = (() => {
     }
     loadStt();
     st.namesApi = opts.names || null;              // Settings > Radios on the CAD (settings.js S_RC_NAMES); never the station's page
-    if (st.namesApi && st.tab === "channels") loadNames();
+    const onCh = st.tab === "channels" || st.tab === "engines";
+    if (st.namesApi && onCh) loadNames();
     st.servicesApi = opts.services || null;        // ... and the service per source (settings.js S_RC_SERVICES)
     st.mainApi = opts.main || null;                // ... and an FM channel's Main switch (settings.js S_RC_MAIN)
-    if (st.servicesApi && st.tab === "channels") loadServices();
+    if (st.servicesApi && onCh) loadServices();
     st.modelsApi = opts.models || null;            // ... and each channel's speech model, the hub's admins' (settings.js)
     if (!st.modelsApi) st.models = null;
-    else if (st.tab === "channels" && Date.now() - st.modelsAt > 60000) loadModels();
+    else if (onCh && Date.now() - st.modelsAt > 60000) loadModels();
     poll();
   }
 
@@ -399,7 +404,7 @@ window.RadioControls = (() => {
         ad.disabled = st.adsbBusy;
       }
     }
-    // an "SDR gone" alert's link (#settings/radios/receivers?sdr=<serial>): that dongle's row, marked, once per link
+    // an "SDR gone" alert's link (#settings/platform/stations/receivers?sdr=<serial>): that dongle's row, marked, once per link
     const want = (location.hash.match(/[?&]sdr=([^&#]*)/) || [])[1];
     if (want && st.sdrFocus !== want) {
       const r = [...box.children].find((x) => x.dataset.sdr === decodeURIComponent(want));
@@ -2189,13 +2194,16 @@ window.RadioControls = (() => {
       return b;
     };
     n.vocabSave = btn("Save", saveVocab, "Save the list (it goes to AWS with Push)");
+    n.vocabSave.classList.add("vocab-ph-names");
     n.vocabSuggest = btn("Suggestions", () => { const v = st.stt && st.stt.vocabulary; if (!v) return;
       n.vocab.value = v.suggestions.join("\n"); st.vocabDirty = true; renderVocab(); },
     "Unit names from the boards, PCFD words and the busiest Port Chester / Rye Brook streets");
+    n.vocabSuggest.classList.add("vocab-ph-names");
     n.vocabPush = btn("Push to AWS", pushVocab, "Send the saved list to Amazon Transcribe (vocabulary sizeup-pcfd)");
+    n.vocabPush.classList.add("vocab-ph-engines");
     n.vocabState = el("span", "small vocab-state");
     n.vocabMsg = el("div", "dim small");
-    n.vocabSkip = el("details", "small vocab-skip");
+    n.vocabSkip = el("details", "small vocab-skip vocab-ph-engines");
     n.vocabSkip.append(el("summary", "", "As sent to AWS"), el("div", "dim vocab-aws"));
     n.limit = el("input", "vocab-limit");
     Object.assign(n.limit, { type: "number", min: 0, max: 10000, step: 1 });
@@ -2208,7 +2216,7 @@ window.RadioControls = (() => {
       "Police talkgroups (another P25 system) only, never the fire limit or its reserve; reached: the local model until next month");
     const row = el("div", "row");
     row.append(n.vocabSave, n.vocabSuggest, n.vocabPush, n.vocabState);
-    const lim = el("div", "row");
+    const lim = el("div", "row vocab-ph-engines");
     lim.append(el("span", "small", "Monthly AWS limit $"), n.limit, n.limitSave,
       el("span", "small", "PD $"), n.pdLimit, n.pdLimitSave);
     // shed clips ("Skipped: busy") re-run once whisper or their AWS channel is idle (sizeup/sttcatchup.py)

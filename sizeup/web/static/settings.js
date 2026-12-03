@@ -1,4 +1,4 @@
-// sizeup CAD Settings (/cad#settings/<section>): the lists, run cards, units, dispatch wording,
+// sizeup CAD Settings (/cad#settings/<app|platform>/<section>[/<sub>]): the lists, run cards, units, dispatch wording,
 // users, records and exports, and a place for the Radios editor. Loaded after cad.js and uses its
 // helpers ($, el, api, L(), fillSelect, operator(), ...).
 //
@@ -18,28 +18,96 @@ const S = {
   previewT: null, previewSeq: 0, tsOpen: new Set(), ftDraft: null,
   saved: "", pressT: null, refreshDue: false,                            // the section a save of ours just changed; the press's time limit
   act: null, actEmail: "", actKind: "", actKey: "", actAt: 0,
-  rtab: store("sizeup.cad.settings.radios") || "receivers",        // Settings > Radios: the tab (#settings/radios/<tab>)
+  grp: "", nsec: "", sub: "", place: null,           // the nav place (#settings/<grp>/<nsec>/<sub>), see S_NAV; section is its panel
+  rtab: "channels", rpart: "",                       // the radios panel's tab and the card part it shows (the place's)
   toneQ: "", toneShow: "", toneType: "", toneEdit: null, unnamedEdit: null,      // Radios > Tones (#115, #122)
   toneOpen: new Set(), entEdit: null, entMerge: null, toneMove: null, toneAdd: null,
   pushSeq: 0, pushErr: {},                           // Push notifications: the newest read; a refusal, by field
-  dsFocus: "", pushScrolled: "",                     // #settings/data/<key>: that row; #settings/system/pushes: that card
-  stab: "", stationShown: false,                     // Settings > Station: the tab (#settings/station/<tab>)
+  dsFocus: "",                                       // #settings/platform/data/<key>: that row
+  stab: "", stationShown: false,                     // the station panel's part (health, logs, stations, ...)
 };
-// The sections, by what they are about: the CAD's lists and run cards, people, the radios, the station (its health, its
-// logs, its hub link) and the hub's data sources, then System (records, backup, audit, the hub's own switches).
-// Station (sStationTab): Health, Logs, Stations (each station's token, stations.js) and Adapter (the adapter's password,
-// adapterpass.js) are the admins' on the hub (#203: the server refuses their data to anyone
-// else), Hub link this machine's forwarding (not on the hub). #settings/health and #settings/system/health still land
-// on Station > Health (old links in pushes and bookmarks).
-const S_SECTIONS = [["lists", "Lists"], ["runcards", "Run cards"], ["units", "Units"], ["dispatch", "Dispatch"],
-  ["users", "Users"], ["radios", "Radios"], ["station", "Station"], ["data", "Data sources"], ["hydrants", "Hydrants"], ["system", "System"]];
-const S_STATION_TABS = [["health", "Health"], ["stations", "Stations"], ["workers", "STT workers"], ["logs", "Logs"], ["adapter", "Adapter"],
-  ["link", "Hub link"]];
-// Settings > Radios, one tab per part (#115; the Lists page's tabs): which RadioControls card, the Tones page and the
-// Radio IDs editor each go under (data-rtab on each).
-const S_RADIO_TABS = [["receivers", "Receivers"], ["channels", "Channels"], ["squelch", "Squelch"], ["signal", "Signal"], ["tones", "Tones"],
-  ["ids", "Radio IDs"], ["vocabulary", "Vocabulary"], ["stt", "Speech-to-text"], ["emergencies", "Emergencies"], ["views", "Views"]];
-const S_RC_TABS = new Set(["receivers", "channels", "vocabulary", "stt"]);    // radio-controls.js's cards
+// Two groups, App (the CAD as the department runs it) and Platform (the machines under it: platform_admin only), each a list
+// of sections, a section with sub-tabs a list of them. A place (a section or a sub-tab) is {p: the panel (#s-<p>), rtab:
+// the Radios panel's tab, stab: the station panel's part, part: a card part (RadioControls' / Users'), cards: the System
+// panel's cards, need: "hub" | "nothub" (the tab exists only there)}. #settings/<group>/<section>[/<sub>][?query].
+const S_NAV = [
+  ["app", "App", [
+    ["lists", "Lists", { p: "lists" }], ["runcards", "Run cards", { p: "runcards" }], ["units", "Units", { p: "units" }],
+    ["dispatch", "Dispatch", { p: "dispatch" }], ["hydrants", "Hydrants", { p: "hydrants" }],
+    ["radio", "Radio", [
+      ["channels", "Channels", { p: "radios", rtab: "channels", rpart: "names" }], ["tones", "Tones", { p: "radios", rtab: "tones" }],
+      ["ids", "Radio IDs", { p: "radios", rtab: "ids" }], ["vocabulary", "Vocabulary", { p: "radios", rtab: "vocabulary", rpart: "names" }],
+      ["emergencies", "Emergencies", { p: "radios", rtab: "emergencies" }], ["views", "Views", { p: "radios", rtab: "views" }]]],
+    ["console", "Console", [
+      ["general", "General", { p: "system", cards: ["about", "aircraft", "map", "premise", "camera"] }],
+      ["alerts", "Alerts", { p: "system", cards: ["alarms", "intel", "atc"] }],
+      ["records", "Records", { p: "system", cards: ["records", "stt_fix", "audit"] }]]],
+    ["users", "Users", [
+      ["people", "People", { p: "users", part: "people" }], ["activity", "Activity", { p: "users", part: "activity", need: "who" }]]]]],
+  ["platform", "Platform", [
+    ["health", "Health", [
+      ["health", "Health", { p: "station", stab: "health", need: "hub" }], ["logs", "Logs", { p: "station", stab: "logs", need: "hub" }]]],
+    ["stations", "Stations", [
+      ["stations", "Stations", { p: "station", stab: "stations", need: "hub" }], ["link", "Hub link", { p: "station", stab: "link", need: "nothub" }],
+      ["adapter", "Adapter", { p: "station", stab: "adapter", need: "hub" }], ["receivers", "Receivers", { p: "radios", rtab: "receivers" }],
+      ["squelch", "Squelch", { p: "radios", rtab: "squelch" }], ["signal", "Signal", { p: "radios", rtab: "signal" }]]],
+    ["stt", "Speech-to-text", [
+      ["workers", "Workers", { p: "station", stab: "workers", need: "hub" }], ["engines", "Engines and re-run", { p: "radios", rtab: "stt" }],
+      ["channels", "Channel engines", { p: "radios", rtab: "engines", rpart: "engines" }]]],
+    ["storage", "Storage", { p: "system", cards: ["retention", "datafile"] }],
+    ["alerts", "Alerts", { p: "system", cards: ["pushes", "hub_errors"] }],
+    ["data", "Data sources", { p: "data" }],
+    ["access", "Access", { p: "system", cards: ["backup", "audit", "styleguide"] }]]],
+];
+// SHIM until the roles PR lands (platform_admin, canDo("platform")): cad.js canDo() answers an unknown need as the admin
+// test, so today this is the admins'. When canDo knows "platform", delete this line and use canDo("platform") in sPlaceOk.
+const sPlatform = () => canDo("platform");
+// Every old hash (#settings/<key>[/<rest>]) and where it lands (old links in pushes, bookmarks, docs); a trailing "/*"
+// carries the rest along. The ?query stays (sLegacy, sRoute).
+const S_LEGACY = {
+  lists: "app/lists", runcards: "app/runcards", units: "app/units", dispatch: "app/dispatch", hydrants: "app/hydrants",
+  users: "app/users/people", data: "platform/data", "data/*": "platform/data/*",
+  system: "app/console/general", "system/pushes": "platform/alerts", "system/health": "platform/health/health",
+  health: "platform/health/health", tones: "app/radio/tones",
+  station: "platform/health/health", "station/health": "platform/health/health", "station/logs": "platform/health/logs",
+  "station/stations": "platform/stations/stations", "station/link": "platform/stations/link",
+  "station/adapter": "platform/stations/adapter", "station/workers": "platform/stt/workers",
+  radios: "app/radio/channels", "radios/channels": "app/radio/channels", "radios/tones": "app/radio/tones",
+  "radios/ids": "app/radio/ids", "radios/vocabulary": "app/radio/vocabulary", "radios/emergencies": "app/radio/emergencies",
+  "radios/views": "app/radio/views", "radios/receivers": "platform/stations/receivers", "radios/squelch": "platform/stations/squelch",
+  "radios/signal": "platform/stations/signal", "radios/stt": "platform/stt/engines",
+};
+function sLegacy(path) {          // "radios/signal" -> "platform/stations/signal"; "" for what is not an old hash
+  if (S_LEGACY[path]) return S_LEGACY[path];
+  const i = path.indexOf("/"), pre = i < 0 ? "" : `${path.slice(0, i)}/*`;
+  return pre && S_LEGACY[pre] ? S_LEGACY[pre].replace("*", path.slice(i + 1)) : "";
+}
+const sSecs = (g) => ((S_NAV.find(([k]) => k === g) || [])[2] || []);
+const sSubs = (sec) => (Array.isArray(sec[2]) ? sec[2] : null);
+// A place is shown to this person: Platform to platform admins only; a hub-only tab on the hub (before the state says,
+// it is: nothing is chosen or rewritten until then); the activity where there is a sign-in.
+function sPlaceOk(g, place) {
+  if (g === "platform" && !sPlatform()) return false;
+  if (place.need === "who") return !!cad.who;
+  if (place.need && cad.state) return sIsHub() === (place.need === "hub");
+  return true;
+}
+function sSubOk(g, sec, sub) { return sPlaceOk(g, sub[2]); }
+function sSecOk(g, sec) { const s = sSubs(sec); return s ? s.some((x) => sSubOk(g, sec, x)) : sPlaceOk(g, sec[2]); }
+// The place for a path: [group, section, sub|null, rest] or null (not there, or not for this person).
+function sFind(path) {
+  const [g, k, sub, ...rest] = path.split("/");
+  const sec = sSecs(g).find((x) => x[0] === k);
+  if (!sec || !sSecOk(g, sec)) return null;
+  const subs = sSubs(sec);
+  if (!subs) return [g, sec, null, [sub, ...rest].filter(Boolean).join("/")];
+  const want = subs.find((x) => x[0] === sub && sSubOk(g, sec, x));
+  const kept = store(`sizeup.cad.settings.sub.${g}.${k}`);
+  return [g, sec, want || subs.find((x) => x[0] === kept && sSubOk(g, sec, x)) || subs.find((x) => sSubOk(g, sec, x)), ""];
+}
+const S_FIRST = "app/lists";
+// Radios panel: which RadioControls cards are on screen (data-rtab); the rest of its parts are the panel's own.
+const S_RC_TABS = new Set(["receivers", "channels", "vocabulary", "stt", "engines"]);    // radio-controls.js's cards
 // Channels' display names (#607): the radio rail's own store (sizeup/cad/radiofolders.py), so a name set in either place
 // shows in both. The CAD's (the station's own page mounts RadioControls without: no names there)
 // ... and beside each name its short label for chips (sizeup/radionames.py: the settings section radio_shorts). One
@@ -387,8 +455,8 @@ function sRefresh() {
   sAudit();
   const card = $("#s-pushes");
   if (card && card.dataset.built) sPushes(card);
-  if (window.Alarm) sCardMount($("#s-alarms"), Alarm.mountSettings);
-  if (window.IntelSettings) sCardMount($("#s-intel"), IntelSettings.mount);
+  if (window.Alarm && $("#s-alarms")) sCardMount($("#s-alarms"), Alarm.mountSettings);
+  if (window.IntelSettings && $("#s-intel")) sCardMount($("#s-intel"), IntelSettings.mount);
   const kept = $("#s-audio-retention"), wall = $("#s-camera-wall");
   if (kept && S.data.audio_retention) sCardSwap(kept, sAudioRetention(S.data.audio_retention));
   if (wall && S.data.camera_wall) sCardSwap(wall, sCameraWall(S.data.camera_wall));
@@ -430,7 +498,7 @@ function sRelease(keep) {
 }
 
 function sRoute() {
-  const m = !BOARD && location.hash.match(/^#settings(?:\/([a-z]*))?(?:\/([a-z]+))?/);   // the wall board has no Settings
+  const m = !BOARD && location.hash.match(/^#settings(?:\/([^?#]*))?(\?[^#]*)?/);   // the wall board has no Settings
   const open = !!m;
   show($("#settings"), open);
   show(document.querySelector(".cad-main"), !open);
@@ -442,55 +510,73 @@ function sRoute() {
     if (cad.map) setTimeout(() => cad.map.resize(), 0);
     return;
   }
-  let sec = m[1];
-  if (sec === "tones") { sec = "radios"; S.rtab = "tones"; }          // #settings/tones: Radios > Tones
-  if (sec === "health" || (sec === "system" && m[2] === "health")) {  // the old places (a push's link): Station > Health
-    sec = "station";
-    S.stab = "health";
-    history.replaceState(null, "", "#settings/station/health");
+  let q = m[2] || "";
+  const path = (m[1] || "").replace(/\/+$/, "");
+  // an old hash goes where it went (S_LEGACY); one not there for this person (Platform) to the first App tab; none: where it was last
+  let hit = null;
+  if (/^(app|platform)(\/|$)/.test(path)) hit = sFind(path);
+  else if (path) hit = sFind(sLegacy(path) || path);
+  if (!hit && !path) {
+    const last = store("sizeup.cad.settings") || "";
+    hit = (last && sFind(sLegacy(last) || last)) || null;
   }
-  if (sec === "station") {
-    if (S_STATION_TABS.some(([k]) => k === m[2])) S.stab = m[2];
-    sStationPick();          // (before the first state: the tab asked for is kept, the hash untouched)
-  }
-  S.dsFocus = sec === "data" ? m[2] || "" : "";
-  if (location.hash !== "#settings/system/pushes") S.pushScrolled = "";
-  if (sec === "radios") {
-    if (S_RADIO_TABS.some(([k]) => k === m[2])) S.rtab = m[2];
-    if (!S_RADIO_TABS.some(([k]) => k === S.rtab)) S.rtab = "receivers";
-    store("sizeup.cad.settings.radios", S.rtab);
-    // a Health hint's ?s=FG1&at= (Signal); an "SDR gone" alert's ?sdr=<serial> (Receivers: that dongle's row)
-    const q = S.rtab === "signal" || S.rtab === "receivers" ? (location.hash.match(/\?[^#]*$/) || [""])[0] : "";
-    if (location.hash !== `#settings/radios/${S.rtab}${q}`) history.replaceState(null, "", `#settings/radios/${S.rtab}${q}`);
-  }
-  if (!S_SECTIONS.some(([k]) => k === sec)) {
-    sec = store("sizeup.cad.settings") || "lists";
-    if (!S_SECTIONS.some(([k]) => k === sec)) sec = "lists";
-    history.replaceState(null, "", `#settings/${sec}`);
-  }
-  S.section = sec;
-  if (sec !== "station") store("sizeup.cad.settings", sec);      // (Station is never where Settings opens by itself)
-  sStationTab();
-  for (const a of document.querySelectorAll("#s-sections a")) {
-    a.classList.toggle("on", a.dataset.s === sec);
-    if (a.dataset.s === sec) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
-  }
-  for (const p of document.querySelectorAll(".s-panel")) show(p, p.dataset.s === sec);
-  sRelease(sec);
+  if (!hit) { hit = sFind(S_FIRST); q = ""; }          // (the query was the lost place's)
+  const [g, sec, sub, rest] = hit;
+  const place = sub ? sub[2] : sec[2];
+  const want = `#settings/${g}/${sec[0]}${sub ? `/${sub[0]}` : ""}${place.p === "data" && rest ? `/${rest}` : ""}${q}`;
+  if (location.hash !== want) history.replaceState(null, "", want);
+  Object.assign(S, { grp: g, nsec: sec[0], sub: sub ? sub[0] : "", place, section: place.p, rtab: place.rtab || "", rpart: place.rpart || "",
+    stab: place.stab || "", dsFocus: place.p === "data" ? rest : "" });
+  if (g === "app") store("sizeup.cad.settings", `${g}/${sec[0]}`);
+  if (sub) store(`sizeup.cad.settings.sub.${g}.${sec[0]}`, sub[0]);
+  sNavVis(true);
+  for (const p of document.querySelectorAll(".s-panel")) show(p, p.dataset.s === S.section);
+  sRelease(S.section);
   sMsg("");
-  if (sec === "runcards") { showRunCards(); sRunTools(); }
-  if (sec === "radios" && window.RadiosPanel) {        // the radio-ID work's editor (radios-panel.js)
+  if (S.section === "runcards") { showRunCards(); sRunTools(); }
+  if (S.section === "radios" && window.RadiosPanel) {        // the radio-ID work's editor (radios-panel.js)
     show($("#s-radios .s-note"), false);
     RadiosPanel.mount($("#settings-radios"), { operator });
   }
-  if (sec === "radios") sRadioTab();
-  if (sec === "hydrants" && window.Hydrants) Hydrants.mount($("#s-hydrants"));   // hydrants.js (#799): its own list
+  if (S.section === "radios") sRadioTab();
+  if (S.section === "hydrants" && window.Hydrants) Hydrants.mount($("#s-hydrants"));   // hydrants.js (#799): its own list
   if (S.data) {
     sRender(true);
-    [S.sig, S.sigLive] = sSigs(S.data, sec);          // (drawn as it is: the load that follows redraws only what is new)
-    S.sigSec = sec;
+    [S.sig, S.sigLive] = sSigs(S.data, S.section);          // (drawn as it is: the load that follows redraws only what is new)
+    S.sigSec = S.section;
   }
   sLoad();
+}
+
+// The nav: a group's label and its sections shown to those who may see them (Platform: platform admins), the current one
+// marked, and the section's sub-tabs (links: the hash is the state). Again whenever what decides it changes (the first
+// state says hub or not, a sign-in): the place on screen that is no longer theirs goes to sRoute's fallback.
+function sNavVis(force) {
+  const nav = $("#s-sections");
+  if (!nav || (!force && !S.section)) return;
+  if (!force && S.place && !sPlaceOk(S.grp, S.place)) { sRoute(); return; }
+  for (const li of nav.querySelectorAll("li[data-g]")) {
+    const g = li.dataset.g, sec = li.dataset.s ? sSecs(g).find(([k]) => k === li.dataset.s) : null;
+    show(li, sec ? sSecOk(g, sec) : sSecs(g).some((x) => sSecOk(g, x)));
+    const a = li.querySelector("a");
+    if (!a) continue;
+    const on = g === S.grp && li.dataset.s === S.nsec;
+    a.classList.toggle("on", on);
+    if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  }
+  const bar = $("#s-subtabs"), sec = sSecs(S.grp).find(([k]) => k === S.nsec), subs = sec && sSubs(sec);
+  const shown = subs ? subs.filter((x) => sSubOk(S.grp, sec, x)) : [];
+  const sig = `${S.grp}/${S.nsec}/${S.sub}/${shown.map(([k]) => k)}`;
+  show(bar, shown.length > 0);
+  if (bar.dataset.sig === sig) return;
+  bar.dataset.sig = sig;
+  bar.replaceChildren(...shown.map(([k, t]) => {
+    const a = el("a", "tab" + (S.sub === k ? " on" : ""), t);
+    a.href = `#settings/${S.grp}/${S.nsec}/${k}`;
+    a.dataset.sub = k;
+    if (S.sub === k) a.setAttribute("aria-current", "page");
+    return a;
+  }));
 }
 
 // force: now, whatever has the focus (a tab, an edit row, a refusal). keep: the scroll position, the focus and typed
@@ -511,7 +597,6 @@ function sRender(force, keep = !force) {
   }
   const fresh = S.deferFresh;
   S.deferred = S.pressDeferred = S.deferFresh = false;
-  sStationTab();
   const fn = { lists: sLists, units: sUnits, dispatch: sDispatch, users: sUsers, system: sSystem, station: sStationPanel,
     radios: sRadios, data: sData }[S.section];
   if (fn) sKeep(panel, () => fn(panel), keep && !(fresh && !force));
@@ -526,31 +611,19 @@ function sDeferredNow(pressed) {       // a redraw that waited: once the focus h
   if (pressed && S.refreshDue) sRefresh();
 }
 
-// ---- radios: the tabs, and Tones (sTonePage, #115; the rest of the section is radios-panel.js, radio-controls.js) ----
+// ---- radios: the parts, and Tones (sTonePage, #115; the rest of the section is radios-panel.js, radio-controls.js) ----
 
-// The tab bar (the Lists page's), the tab's parts shown, the rest hidden; RadioControls polls only while its
-// cards are on screen (mount again starts it).
+// The place's tab: its parts shown, the rest hidden (the sub-tab bar is the nav's: sNavVis); RadioControls polls only
+// while its cards are on screen (mount again starts it).
 function sRadioTab() {
   const panel = $("#s-radios");
   if (!panel) return;
-  const bar = $("#s-radio-tabs");
-  bar.replaceChildren(...S_RADIO_TABS.map(([k, t]) => {
-    const b = sBtn(t, "", () => {
-      S.rtab = k;
-      store("sizeup.cad.settings.radios", k);
-      history.replaceState(null, "", `#settings/radios/${k}`);
-      sRadioTab();
-      sRender(true);
-    }, "tab" + (S.rtab === k ? " on" : ""));
-    b.setAttribute("aria-pressed", String(S.rtab === k));
-    return b;
-  }));
   const rc = $("#settings-radio-controls");
   show(rc, S_RC_TABS.has(S.rtab));
   // receivers, talkgroups, vocabulary; the reception test card under Receivers only (#436)
   if (S_RC_TABS.has(S.rtab) && window.RadioControls) RadioControls.mount(rc, { reception: true, tab: S.rtab, names: S_RC_NAMES, services: S_RC_SERVICES, main: S_RC_MAIN,
-                                                                       models: window.SttWorkersCard ? SttWorkersCard.models : null });
-  for (const n of panel.querySelectorAll("[data-rtab]")) show(n, n.dataset.rtab === S.rtab);
+                                                                       models: window.SttWorkersCard ? SttWorkersCard.models : null, part: S.rpart });
+  for (const n of panel.querySelectorAll("[data-rtab]")) show(n, n.dataset.rtab.split(" ").includes(S.rtab));
   if (S.rtab === "squelch" && window.SquelchPanel) SquelchPanel.mount($("#settings-squelch"));   // squelch-panel.js
   if (S.rtab === "signal" && window.SignalPanel) SignalPanel.mount($("#settings-signal"));       // signal-panel.js (#606)
   if (S.rtab === "views" && window.RadioViews) RadioViews.mountSettings($("#settings-views"));    // the rail's views
@@ -961,7 +1034,7 @@ function sUnnamed(d) {
 // the hub: read on every rev, an open Settings page asked about every 1.5 s, 1-2.5 s each, slowing every other request).
 const S_POLL = { live: 5000, other: 30000 };
 function sHook() {                 // every render (cad.js): keep up with edits made elsewhere
-  sStationTab();
+  sNavVis();
   if (S.section === "station" && cad.state && !S.stationShown && S.data) sRender(true);   // the first state: its tab
   if (!S.section) return;
   if (S.section === "runcards") sRunTools();
@@ -2382,8 +2455,7 @@ function sUsers(panel) {
       el("span", "spacer"),
       cad.who && o.email && (sActAll() || sActMine(o.email)) ? sBtn("Activity", `${who}: sign-ins, actions, refusals`, () => {
         S.actEmail = o.email;
-        sActivity(true);
-        $("#s-activity").scrollIntoView({ block: "start", behavior: "smooth" });
+        location.hash = "#settings/app/users/activity";
       }, "ro-ok") : null,
       o.active ? sBtn("Deactivate", "Off the picker; name kept on records",
         () => sPost("users", { action: "deactivate", id: o.id }, `${who} deactivated`))
@@ -2415,15 +2487,18 @@ function sUsers(panel) {
       + "admin with a sign-in email, anyone signed in can change everything; after that the last admin can't be demoted or deactivated."
     : "Roles are recorded here, not enforced. On the hub (Cloudflare Access) they are: admin everything, dispatcher runs calls, "
       + "viewer read-only.";
-  panel.replaceChildren(...sHead("Users", `${signedIn}\n${roles}\nOnce there is an operator, the Operator field becomes a picker of the active ones.`),
-    sCard(sCardHead("Operators", `${ops.filter((o) => o.active).length} active`), ol, f));
-  if (cad.who) {                   // signed in through Cloudflare Access: there is activity to show
+  const act = S.place.part === "activity";
+  if (act && cad.who) {                  // signed in through Cloudflare Access: there is activity to show
     const card = sCard(null);
     card.id = "s-activity";
-    panel.append(card);
+    panel.replaceChildren(...sHead("Activity"), card);
     sActivityRender();
-    sActivity();
+    sActivity(true);
+    return;
   }
+  panel.replaceChildren(...sHead("Users", `${signedIn}\n${roles}\nOnce there is an operator, the Operator field becomes a picker of the active ones.`),
+    sCard(sCardHead("Operators", `${ops.filter((o) => o.active).length} active`), ol, f));
+  if (cad.who) sActivity();              // (who was seen when: the rows' "Seen ...")
 }
 
 // Per-person activity on the hub (user, 2026-10-08: "lets add some per user logging too";
@@ -2577,34 +2652,37 @@ function sSystem(panel) {
   dept.append(el("b", "", "Port Chester Fire Department"), el("div", "dim small", "Port Chester, N.Y. · April 23, 1823"));
   const about = sCard(patch, dept);
   about.classList.add("s-dept");
-  panel.replaceChildren(...sHead("System"),
-    about, alarms, pushes, intel,
-    ...(sy && S.data.atc ? [sAtcTalkers(S.data.atc)] : []),
-    ...(sy && S.data.aircraft_area ? [sAircraftArea(S.data.aircraft_area)] : []),
-    ...(sy && S.data.hub_errors && sIsHub() ? [sHubErrors(S.data.hub_errors)] : []),
-    ...(sy && S.data.map_display ? [sMapDisplay(S.data.map_display)] : []),
-    ...(sy && S.data.premise_visibility ? [sPremiseVisibility(S.data.premise_visibility)] : []),
-    ...(sy && S.data.audio_retention && canDo("admin") ? [sAudioRetention(S.data.audio_retention)] : []),
-    ...(sy && canDo("admin") && window.SttFix ? [SttFix.card()] : []),        // transcript corrections (stt-fix.js)
-    sCard(sCardHead("Records"), recs, counts),
-    ...(S.data.camera_wall ? [sCameraWall(S.data.camera_wall)] : []),
-    sCard(sCardHead("Data file"), file),
-    backup,
-    sCard(sCardHead("Audit log", "", sel), audit),
-    ...(canDo("admin") ? [sCard(sCardHead("Style guide", "", sHelp("Every component in every state, on the tokens: "
+  // each card is in one place (S_NAV: the place's cards); the audit log is in two (Console > Records, Platform > Access)
+  const cards = [["about", () => about], ["alarms", () => alarms], ["pushes", () => pushes], ["intel", () => intel],
+    ["atc", () => sy && S.data.atc ? sAtcTalkers(S.data.atc) : null],
+    ["aircraft", () => sy && S.data.aircraft_area ? sAircraftArea(S.data.aircraft_area) : null],
+    ["hub_errors", () => sy && S.data.hub_errors && sIsHub() ? sHubErrors(S.data.hub_errors) : null],
+    ["map", () => sy && S.data.map_display ? sMapDisplay(S.data.map_display) : null],
+    ["premise", () => sy && S.data.premise_visibility ? sPremiseVisibility(S.data.premise_visibility) : null],
+    ["retention", () => sy && S.data.audio_retention && canDo("admin") ? sAudioRetention(S.data.audio_retention) : null],
+    ["stt_fix", () => sy && canDo("admin") && window.SttFix ? SttFix.card() : null],        // transcript corrections (stt-fix.js)
+    ["records", () => sCard(sCardHead("Records"), recs, counts)],
+    ["camera", () => S.data.camera_wall ? sCameraWall(S.data.camera_wall) : null],
+    ["datafile", () => sCard(sCardHead("Data file"), file)],
+    ["backup", () => backup],
+    ["audit", () => sCard(sCardHead("Audit log", "", sel), audit)],
+    ["styleguide", () => canDo("admin") ? sCard(sCardHead("Style guide", "", sHelp("Every component in every state, on the tokens: "
       + "check a change to the look here first.")), (() => {
       const a = el("a", "nav", "Open the style guide");
       a.href = "#styleguide";
       const r = el("div", "row");
       r.append(a, el("span", "dim small", "Admin"));
       return r;
-    })())] : []));
-  if (S.importing) sShowImport();
-  sCounts();
-  sAudit();
-  if (window.Alarm) sCardMount(alarms, Alarm.mountSettings, S.saved === "alarms");
-  sPushes(pushes);
-  if (window.IntelSettings) sCardMount(intel, IntelSettings.mount, S.saved === "intel");
+    })()) : null]];
+  const mine = new Set(S.place.cards), has = (k) => mine.has(k);
+  panel.replaceChildren(...sHead((sSecs(S.grp).find(([k]) => k === S.nsec) || [0, "System"])[1]),
+    ...cards.filter(([k]) => has(k)).map(([, make]) => make()).filter(Boolean));
+  if (S.importing && has("backup")) sShowImport();
+  if (has("records")) sCounts();
+  if (has("audit")) sAudit();
+  if (window.Alarm && has("alarms")) sCardMount(alarms, Alarm.mountSettings, S.saved === "alarms");
+  if (has("pushes")) sPushes(pushes);
+  if (window.IntelSettings && has("intel")) sCardMount(intel, IntelSettings.mount, S.saved === "intel");
 }
 
 // Who is talking on HPN Tower (#252, sizeup/atc_talkers.py): the callsign heard on each airband row, matched to ADS-B,
@@ -2821,54 +2899,17 @@ function sAudioRetention(r) {
 }
 
 // ---- station: its health and alerts (health.js, #79), its logs (logs.js), its hub link (hublink.js) --------------------
-// Health and Logs: admins only (#203), on the hub. Hub link: this machine's forwarding, not on the hub. One tab bar (the
-// Radios page's); each tab's part shown, the rest hidden (health.js polls only while its part is on screen).
+// Health, Logs, Stations, Workers, Adapter: Platform, on the hub (#203). Hub link: this machine's forwarding, not on the hub.
+// The place's part shown, the rest hidden (health.js polls only while its part is on screen).
 
 const sIsHub = () => !!(cad.state && cad.state.cloud && cad.state.cloud.role === "hub");
-function sStationTabs() {
-  const hubAdmin = canDo("admin") && sIsHub();
-  return S_STATION_TABS.filter(([k]) => (k === "link" ? !sIsHub() : hubAdmin));
-}
-// The tab in effect, once the state says whether this is the hub (a cold open of #settings/station/health on the hub
-// runs before cad.state: nothing is chosen or rewritten until then).
-function sStationPick() {
-  if (!cad.state) return false;
-  const tabs = sStationTabs();
-  if (!tabs.some(([k]) => k === S.stab)) S.stab = tabs.length ? tabs[0][0] : "";
-  if (S.section === "station" && S.stab && location.hash !== `#settings/station/${S.stab}`) {
-    history.replaceState(null, "", `#settings/station/${S.stab}`);
-  }
-  return true;
-}
-function sStationTab() {           // the nav item: shown while it has a tab (an admin on the hub; anyone off it)
-  const a = document.querySelector('#s-sections a[data-s="station"]');
-  if (a) show(a.parentNode, sStationTabs().length > 0);
-}
 function sStationPanel(panel) {
-  const bar = $("#s-station-tabs");
-  if (!sStationPick()) {                 // the state isn't in yet: sHook renders again when it is
-    show(bar, false);
+  if (!cad.state) {                      // the state isn't in yet: sHook renders again when it is
     for (const n of panel.querySelectorAll("[data-stab]")) show(n, false);
     return;
   }
   S.stationShown = true;
-  const tabs = sStationTabs();
-  bar.replaceChildren(...tabs.map(([k, t]) => {
-    const b = sBtn(t, "", () => {
-      S.stab = k;
-      history.replaceState(null, "", `#settings/station/${k}`);
-      sRender(true);
-    }, "tab" + (S.stab === k ? " on" : ""));
-    b.setAttribute("aria-pressed", String(S.stab === k));
-    return b;
-  }));
-  show(bar, tabs.length > 1);
   for (const n of panel.querySelectorAll("[data-stab]")) show(n, n.dataset.stab === S.stab);
-  if (!tabs.length) {
-    $("#s-station-health").replaceChildren(...sHead("Station"), el("p", "empty", `Admins only. ${askAdmin()}`));
-    show($("#s-station-health"), true);
-    return;
-  }
   if (S.stab === "health") sHealth($("#s-station-health"));
   if (S.stab === "logs" && window.StationLogsView) StationLogsView.mount($("#s-station-logs"));
   if (S.stab === "stations" && window.StationsCard) StationsCard.mount($("#s-station-stations"));
@@ -3020,10 +3061,6 @@ async function sPushes(card) {
   kids.push(sRow, sPushErrLine("server"));
   if (S.data.alert_mutes) kids.push(...sMutes(S.data.alert_mutes));
   card.hidden = false;
-  if (location.hash === "#settings/system/pushes" && S.pushScrolled !== location.hash) {     // from Settings > Station > Health
-    S.pushScrolled = location.hash;
-    requestAnimationFrame(() => card.scrollIntoView({ block: "start" }));
-  }
   // In place (sMorph): a line that changed changes; a field with the focus or typed text is never replaced.
   const next = el("div");
   next.append(sCardHead("Push notifications", "", sHelp("Pushes go to our own ntfy topics, by kind. Status & health: "
@@ -3276,14 +3313,23 @@ function sShowImport() {
 
 (function sInit() {
   const nav = $("#s-sections");
-  nav.replaceChildren(...S_SECTIONS.map(([k, t]) => {
-    const li = el("li");
-    const a = el("a", "tab", t);
-    a.href = `#settings/${k}`;
-    a.dataset.s = k;
-    li.append(a);
-    return li;
-  }));
+  nav.replaceChildren(...S_NAV.flatMap(([g, label, secs]) => [
+    Object.assign(el("li", "s-grp", label), { id: `s-grp-${g}` }),
+    ...secs.map(([k, t]) => {
+      const li = el("li");
+      const a = el("a", "tab", t);
+      a.href = `#settings/${g}/${k}`;
+      a.dataset.s = k;
+      a.dataset.g = g;
+      li.append(a);
+      li.dataset.s = k;
+      return li;
+    })]));
+  let grp = "";                                    // (the group label li: data-g too, no section)
+  for (const li of nav.children) {
+    if (li.classList.contains("s-grp")) grp = li.id.slice(6);
+    li.dataset.g = grp;
+  }
   for (const p of document.querySelectorAll(".s-panel")) {
     p.addEventListener("focusout", () => setTimeout(() => sDeferredNow(false), 0));
     p.addEventListener("pointerdown", () => {

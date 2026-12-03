@@ -521,13 +521,11 @@ def test_the_card_is_write_only_and_keeps_nothing():
     # its own tab, Settings > Station > Adapter (an admin's, on the hub: sStationTabs), not a card under Health
     static = ROOT / "sizeup" / "web" / "static"
     settings = (static / "settings.js").read_text()
-    assert '["logs", "Logs"], ["adapter", "Adapter"],' in settings and '["link", "Hub link"]' in settings
+    assert '["adapter", "Adapter", { p: "station", stab: "adapter", need: "hub" }]' in settings and '["link", "Hub link"' in settings
     assert 'AdapterPasswordCard.mount($("#s-station-adapter"))' in settings
     assert '<div id="s-station-adapter" class="s-station-part" data-stab="adapter" hidden></div>' in html
     assert "AdapterPasswordCard" not in (static / "health.js").read_text()
-    tabs = re.search(r"^function sStationTabs\(\) \{(.*?)^\}", settings, re.S | re.M).group(1)
-    assert 'k === "link" ? !sIsHub() : hubAdmin' in tabs               # every tab but Hub link: the hub's admins only
-
+    assert '["link", "Hub link", { p: "station", stab: "link", need: "nothub" }]' in settings    # every tab but Hub link: the hub's
 
 def test_a_save_on_a_hub_that_is_no_longer_the_leader_is_a_503_never_a_quiet_ok(hub, capfd):
     """#509: the lease runs out during the save, so the audit's write is refused (FencedWrite). The answer is the

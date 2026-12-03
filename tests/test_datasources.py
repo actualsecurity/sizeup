@@ -571,7 +571,7 @@ def test_the_panel_is_a_settings_section_that_polls_only_while_open():
     html, js, settings = ((STATIC / f).read_text() for f in ("cad.html", "datasources.js", "settings.js"))
     assert '<section id="s-data" class="s-panel" data-s="data" hidden></section>' in html
     assert '<script src="/static/datasources.js"></script>' in html
-    assert '["data", "Data sources"]' in settings and "DataSourcesPanel.mount(panel" in settings
+    assert '["data", "Data sources", { p: "data" }]' in settings and "DataSourcesPanel.mount(panel" in settings
     assert "/api/cad/datasources${q}" in js and "`/api/cad/datasources/${encodeURIComponent(s.key)}/refresh`" in js
     assert "if (!isOpen()) return;" in js and "document.hidden" in js             # no poll while hidden
     assert 'sPost("datasources", { action: "set", key: s.key, value: v }' in js
