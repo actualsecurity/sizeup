@@ -14,7 +14,7 @@ import random
 import pytest
 
 from sizeup import aircraft as A
-from sizeup.aircraft import ARRIVING, DEPARTING, GROUND, LOW, NEAR, OVERFLIGHT, PhaseMemory, Plane, Procedures, classify
+from sizeup.aircraft import ARRIVING, DEPARTING, GROUND, LOW, NEAR, PhaseMemory, Plane, Procedures, classify
 
 PROC = Procedures()
 T0 = 1792003000.0
@@ -225,7 +225,7 @@ def test_a_level_departure_turning_back_past_the_field_does_not_flap():
 
 def test_an_overflight_is_never_arriving_or_departing():
     high = fly_legs(move(*A.ARP, 150.0, 4.0), 330.0, 8000, 300.0, [(100, {})])     # over the field on the runway's line
-    assert set(kinds(phases_of(high)[0])) == {OVERFLIGHT}
+    assert set(kinds(phases_of(high)[0])) == {A.OVERHEAD}
     lower = fly_legs(move(*A.ARP, 150.0, 4.0), 330.0, 3500, 200.0, [(140, {})])   # under the ceiling: low traffic
     assert set(kinds(phases_of(lower)[0])) == {LOW}
 

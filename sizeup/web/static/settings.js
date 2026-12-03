@@ -325,7 +325,7 @@ async function sCardMount(card, mount, must) {          // mount(node): reads, t
 // Units, which show them on every row (S_LIVE); in System their cards are updated in place (sRefresh).
 const S_PART_OF = { lists: "lists", titles: "lists", units: "units", unit_kinds: "units", boards: "units", dispatch: "dispatch", reminders: "dispatch",
   operators: "users", tones: "radios", radio_emergencies: "radios", station_logs: "station",
-  system: "system", audit_sections: "system", atc: "system", hub_errors: "system", map_display: "system",
+  system: "system", audit_sections: "system", atc: "system", aircraft_area: "system", hub_errors: "system", map_display: "system",
   premise_visibility: "system", audio_retention: "system", camera_wall: "system", alert_mutes: "system", feed_types: "lists",
   notif_rules: "lists" };
 const S_LIVE = new Set(["lists", "units"]);
@@ -2580,6 +2580,7 @@ function sSystem(panel) {
   panel.replaceChildren(...sHead("System"),
     about, alarms, pushes, intel,
     ...(sy && S.data.atc ? [sAtcTalkers(S.data.atc)] : []),
+    ...(sy && S.data.aircraft_area ? [sAircraftArea(S.data.aircraft_area)] : []),
     ...(sy && S.data.hub_errors && sIsHub() ? [sHubErrors(S.data.hub_errors)] : []),
     ...(sy && S.data.map_display ? [sMapDisplay(S.data.map_display)] : []),
     ...(sy && S.data.premise_visibility ? [sPremiseVisibility(S.data.premise_visibility)] : []),
@@ -2688,6 +2689,46 @@ function sPremiseVisibility(d) {
       `${v.label}: ${names[s.value]}`));
     const row = el("div", "row");
     row.append(el("span", "s-eta-l", v.label), s, sState(v.edited ? "edited" : "default"), el("span", "spacer"));
+    card.append(row);
+  }
+  return card;
+}
+
+// The Aircraft layer's area (sizeup/aircraft.py AREA_KEYS): the radius the feeds are asked for and the map draws, the
+// local ceiling (above it inside the radius: small grey overhead marks) and the squawk push ceiling (0: no limit).
+function sAircraftArea(d) {
+  const card = sCard(sCardHead("Aircraft area", "",
+    sHelp("Radius: how far around HPN the feeds are asked and the map draws. Local ceiling: aircraft below it are the "
+      + "local traffic; above it, inside the radius, they are small grey marks with no label (hover for the facts), never "
+      + "highlighted or followed. Squawk push ceiling: an emergency squawk below it alarms and pushes; above it (or with "
+      + "no limit off) it is only on the map. An emergency inside the radius is on the map at any altitude.")));
+  card.id = "s-aircraft-area";
+  const hints = { radius_nm: "Feed query and drawn area, nautical miles around HPN",
+    ceiling_ft: "MSL: below it local traffic, above it overhead (grey, small)",
+    watch_ceiling_ft: "MSL: emergency squawks below it alarm and push" };
+  for (const key of ["radius_nm", "ceiling_ft", "watch_ceiling_ft"]) {
+    const v = d[key];
+    if (!v) continue;
+    const row = el("div", "row");
+    const n = el("input", "s-num");
+    n.type = "number"; n.min = String(v.min); n.max = String(v.max); n.step = key === "radius_nm" ? "1" : "500";
+    n.value = String(v.value || v.min);
+    n.disabled = !canDo("admin") || (key === "watch_ceiling_ft" && !v.value);
+    n.setAttribute("aria-label", v.label);
+    n.title = hints[key];
+    n.addEventListener("change", () => sPost("aircraft_area", { action: "set", key, value: Number(n.value) },
+      `${v.label}: ${n.value}`));
+    row.append(el("span", "s-eta-l", v.label), n);
+    if (key === "watch_ceiling_ft") {
+      const [lab, cb] = sCheck("No limit", !v.value, "Every emergency squawk inside the radius alarms, at any altitude");
+      cb.disabled = !canDo("admin");
+      cb.addEventListener("change", () => sPost("aircraft_area", { action: "set", key, value: cb.checked ? 0 : (d.watch_ceiling_ft.default || 18000) },
+        `${v.label}: ${cb.checked ? "no limit" : "limited"}`));
+      row.append(lab);
+    }
+    row.append(sState(v.edited ? "edited" : "default"), el("span", "spacer"));
+    if (v.edited && canDo("admin")) row.append(sBtn("Reset", `Default: ${v.default || "no limit"}`,
+      () => sPost("aircraft_area", { action: "reset", key }, `${v.label}: ${v.default || "no limit"}`)));
     card.append(row);
   }
   return card;

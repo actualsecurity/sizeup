@@ -1021,6 +1021,8 @@ class App:
         self.cad.alarms.on_clear = self._all_clear_sent
         # An aircraft emergency near HPN (a 7500 / 7600 / 7700 squawk, #155) raises the same alarm and push, on the
         # CAD of record only (a station forwarding to the hub leaves it to the hub).
+        self.cad.aircraft_layer = self.aircraft      # Settings > System > Aircraft area, live (sizeup/cad/settings.py)
+        self.aircraft.apply_area(getattr(self.cad, "aircraft_area_over", None))
         self.aircraft.on_emergency = lambda ev: None if self.forwarding() else self.cad.alarms.on_aircraft(ev)
         self.aircraft.on_clear = lambda ev, aid, why: self.cad.alarms.aircraft_cleared(ev, aid, why)
         # ... and an airport pre-alert in the queue with everything known about the aircraft (#235): HPN ATC's kind
@@ -1383,6 +1385,7 @@ class App:
         if not last or time.time() - last[1] > max_age_s:
             return []
         from sizeup.aircraft import ARP, RADIUS_NM, nm
+        radius = getattr(getattr(self, "aircraft", None), "radius_nm", RADIUS_NM)      # Settings > Aircraft area
         out = []
         for p in last[0].planes:
             if p.lat is None or p.lon is None or not (p.flight or "").strip():
@@ -1391,7 +1394,7 @@ class App:
             if alt != "ground" and isinstance(alt, (int, float)) and alt > ATC_CEILING_FT:
                 continue
             d = nm(ARP[0], ARP[1], p.lat, p.lon)
-            if d <= RADIUS_NM:
+            if d <= radius:
                 out.append({"hex": p.hex, "flight": p.flight.strip(), "reg": p.reg, "dist": round(d, 1),
                             "phase": "ground" if alt == "ground" else ""})
         return sorted(out, key=lambda a: a["dist"])
