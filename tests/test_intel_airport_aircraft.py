@@ -656,3 +656,54 @@ def test_a_closed_events_trail_says_ended_and_the_id_must_be_ascii_digits(site):
     assert get(api, "/api/cad/intel/aircraft-trail", VAL, "id=٣")[1] == {"trails": []}     # (an Arabic-Indic digit)
     assert get(api, "/api/cad/intel/squawk-trail", VAL, "id=٣")[1] == {"trails": []}
     assert get(api, "/api/cad/intel/aircraft-trail", VAL, f"id={ev.id}")[1]["hex"] == HX1
+
+
+# -- review: a pick after a push, and `told` through the SQLite store ----------------------------------------------------
+
+def _probable_site(cad, clock):
+    recs = [(HX1, "N123SA", T0 - 150, "arriving")]
+    airport_site(cad, clock, PLANES, FakeLayer(), lambda ch, a, b: worked(*recs)(ch, a, b))
+    sent = []
+    sink = cad.intel.sink
+    real = sink.push
+    sink.push = lambda ev, d: sent.append(d.message) or real(ev, d)
+    airband(cad, "h1-t0", NO_CALLSIGN, T0)
+    [ev] = [x for x in cad.intel.events.open_events() if x.pack == "airport"]
+    assert ev.pushed_at is not None and ev.aircraft["hex"] == HX1 and ev.aircraft["told"] == HX1
+    assert len(sent) == 1 and "probable: no callsign" in sent[0]["body"]
+    return ev, recs, sent
+
+
+def test_a_pick_replacing_a_pushed_probable_aircraft_sends_one_correction(site):  # noqa: F811
+    cad, clock = site
+    ev, _recs, sent = _probable_site(cad, clock)
+    assert call(CadApi(cad), f"/api/cad/intel/{ev.id}/aircraft", {"hex": HX2}, VAL)[0] == 200
+    assert len(sent) == 2 and sent[1]["body"].startswith("Aircraft: ") and "N123SB" in sent[1]["body"]
+    assert sent[1]["body"].endswith("· picked")
+    got = cad.intel.events.get(ev.id).aircraft
+    assert got["hex"] == HX2 and got["changed"]["from"] == HX1 and got["changed"]["to"] == HX2 and "told" not in got
+    cad.intel.air_tick(T0 + 20)
+    assert len(sent) == 2
+
+
+def test_picking_the_same_probable_aircraft_sends_no_correction(site):  # noqa: F811
+    cad, clock = site
+    ev, _recs, sent = _probable_site(cad, clock)
+    assert call(CadApi(cad), f"/api/cad/intel/{ev.id}/aircraft", {"hex": HX1}, VAL)[0] == 200
+    assert len(sent) == 1 and cad.intel.events.get(ev.id).aircraft["hex"] == HX1
+
+
+def test_told_survives_a_reload_of_the_event_store(site):  # noqa: F811
+    cad, clock = site
+    ev, recs, sent = _probable_site(cad, clock)
+    cad.intel.events = type(cad.intel.events)(cad.store)               # (a fresh store instance on the same DB)
+    assert cad.intel.events.get(ev.id).aircraft["told"] == HX1
+    recs.append((HX2, "N123SB", T0 + 120, "departing"))                # a second aircraft worked inside the window
+    clock.t = T0 + 125
+    cad.intel.air_tick(T0 + 125)
+    assert len(sent) == 2 and sent[1]["body"] == "Aircraft: not identified"
+    got = cad.intel.events.get(ev.id).aircraft
+    assert not got.get("hex") and got["changed"]["from"] == HX1 and "told" not in got
+    clock.t = T0 + 130
+    cad.intel.air_tick(T0 + 130)
+    assert len(sent) == 2
