@@ -4166,6 +4166,7 @@ function showRunCards() {           // settings.js, when the Run cards section o
 function render() {
   fillListSelects();
   renderQueue();
+  if (window.Radio && Radio.feedIncidents) Radio.feedIncidents(cad.state && cad.state.incidents, serverNow());   // a new county-feed incident: its tone
   renderPrealert();
   renderDetail();
   renderUnits();
