@@ -341,6 +341,11 @@ class StationLink:
         if capture is not None:
             capture.sink, capture.wanted = self.live_lane, self.live_want.wants
             capture.codec = self.live_codec
+        p25 = getattr(app, "live_p25", None)        # (#1036) P25 from the trunk-recorder live tap, the same lane
+        if p25 is not None:
+            p25.sink, p25.want = self.live_lane, self.live_want
+            p25.codec = self.live_codec
+            self.live_want.on_change = p25.poke     # (its wanted file written at once on a change)
         self.stt_sent = 0
         app.events, app.link = self.emit, self
         app.cad.cloud = self.cad_cloud
@@ -590,6 +595,9 @@ class StationLink:
         capture = getattr(self.app, "live_audio", None)
         if capture is not None:
             out["capture"] = capture.stats()
+        p25 = getattr(self.app, "live_p25", None)
+        if p25 is not None:
+            out["p25"] = p25.stats()
         return out
 
     def stt_stats(self) -> dict:
@@ -623,6 +631,12 @@ class StationLink:
         self.logs.start()
         self.metrics_link.start()
         self.pool_worker.start()              # (idle until the hub says its pool takes stations)
+        p25 = getattr(self.app, "live_p25", None)
+        if p25 is not None and p25.sink is getattr(self, "live_lane", None):
+            try:
+                p25.start()                   # (#1036) its socket and wanted file; nothing wanted until the hub says
+            except OSError as e:
+                self.log(f"hub link: P25 live receiver not started: {type(e).__name__}: {e}")
         return self
 
     def _loops(self) -> tuple:
@@ -731,6 +745,10 @@ class StationLink:
         capture = getattr(self.app, "live_audio", None)
         if capture is not None and capture.sink is getattr(self, "live_lane", None):
             capture.sink = capture.wanted = None    # (nothing streamed without a link)
+        p25 = getattr(self.app, "live_p25", None)
+        if p25 is not None and p25.sink is getattr(self, "live_lane", None):
+            p25.stop()                              # (its wanted file says nothing: trunk-recorder sends nothing)
+            p25.sink = p25.want = None
         self.wall.stop()                      # (the step count saved: a restart carries it on)
 
     # -- health -------------------------------------------------------------------------------------

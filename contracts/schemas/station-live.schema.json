@@ -25,10 +25,11 @@
         "properties": {
           "sid": {"type": "string", "minLength": 1, "maxLength": 80, "description": "The stream's id. FM, paging and airband: `<label without spaces>-<squelch start ms>`, the id the transmission's row gets when nothing is cut off its front (a stream started again on the same carrier gets `.2`, `.3`). `end.clips` names the real clip ids either way."},
           "kind": {"type": "string", "description": "The kind of channel.", "x-known": ["fm", "paging", "airband", "p25"]},
-          "key": {"type": "string", "description": "The channel's key in the hub's `live_want` (`fm:<label>`, `airband:<label>`)."},
+          "key": {"type": "string", "description": "The channel's key in the hub's `live_want` (`fm:<label>`, `airband:<label>`, `p25:<system>:<tg>`)."},
           "source": {"type": "string", "description": "The channel's label, as its rows' `source`."},
-          "system": {"type": "string", "description": "`fm` (traffic and paging) or `airband`; a P25 system's name later."},
-          "channel": {"type": "string", "description": "The channel's label (a P25 stream will carry `talkgroup` instead)."},
+          "system": {"type": "string", "description": "`fm` (traffic and paging) or `airband`; a P25 stream's: its system's name, as in its key."},
+          "channel": {"type": "string", "description": "The channel's label; a P25 stream's: its talkgroup's label (and `talkgroup` its number)."},
+          "talkgroup": {"type": "integer", "minimum": 0, "description": "Optional, P25 only (from #1036 PR 2 on): the talkgroup's number in `system` (the same as the key's `p25:<system>:<tg>`)."},
           "start": {"type": "number", "description": "The squelch's start (air time of the key-up), Unix seconds with ms, on the station's wall clock (its skew: the state post's `boot_id` / `wall_steps`, #795)."},
           "provisional": {"type": "boolean", "description": "True for FM and paging: whether it becomes a row is known only at its end (noise, static, under the minimum end `dropped`)."},
           "chunks": {

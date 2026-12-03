@@ -26,10 +26,6 @@ window.Profile = (() => {
     const pick = words.length > 1 ? [words[0], words[words.length - 1]] : words;
     return pick.map((w) => [...w][0].toUpperCase()).join("");
   }
-  const clock = (ms) => {
-    const d = new Date(ms);
-    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  };
 
   const chip = document.createElement("a");
   chip.className = "pill me-chip";
@@ -52,7 +48,7 @@ window.Profile = (() => {
                hint: w ? w.role || "" : "",
                title: w ? (w.name === w.email ? `${w.email} (no name yet: Settings, Users)` : w.email) : "" });
     if (s.level === "out") out.push({ info: true, label: "Signed out", title: SessionWatch.tip() });
-    else if (s.until) out.push({ info: true, label: `Sign-in until ${clock(s.until)}`, title: SessionWatch.tip() });
+    else if (s.until) out.push({ info: true, label: `Sign-in until ${SessionWatch.when(s.until)}`, title: SessionWatch.tip() });
     if (s.access) out.push({ label: "Re-sign in", href: SessionWatch.href(), run: (e) => SessionWatch.reauth(e) });
     const more = ITEMS.filter((x) => !x.hidden);
     if (more.length) out.push("-", ...more);

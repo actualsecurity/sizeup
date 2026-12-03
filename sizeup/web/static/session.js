@@ -143,6 +143,14 @@ const SessionWatch = (() => {
     const d = new Date(ms);
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   }
+  // when an end is: "15:09" today, "tomorrow 15:09", else "Wed Dec 16, 15:09" (local time, 24 h; a sign-in lasts weeks)
+  function when(ms, t = Date.now()) {
+    const d = new Date(ms), n = new Date(t), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+    const gap = Math.round((day(d) - day(n)) / 864e5);
+    if (gap === 0) return clock(ms);
+    if (gap === 1) return `tomorrow ${clock(ms)}`;
+    return `${d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }).replace(",", "")}, ${clock(ms)}`;
+  }
   // what it says now: "" (nothing), "Sign-in ends in N min", "Signed out"
   function label(t = now()) {
     if (st.out) return "Signed out";
@@ -164,7 +172,7 @@ const SessionWatch = (() => {
   function tip() {
     if (st.out) return "Cloudflare Access sign-in ended. Re-sign in opens a small window; this page and its audio keep going.";
     if (!st.deadline) return "";
-    return `Cloudflare Access sign-in ends at ${clock(st.deadline)}. Re-sign in opens a small window; this page and its audio keep going.`;
+    return `Cloudflare Access sign-in ends ${when(st.deadline)}. Re-sign in opens a small window; this page and its audio keep going.`;
   }
   // where Re-sign in goes: before the end /reauth/start, after it /reauth
   const href = () => (st.out ? REAUTH_URL : RENEW_URL);
@@ -312,7 +320,7 @@ const SessionWatch = (() => {
   }
 
   return {
-    start, check, suspect, whenIn, label, state, tip, href, reauth, closePopup,
+    start, check, suspect, whenIn, when, label, state, tip, href, reauth, closePopup,
     get out() { return st.out; },
     // tests: the state, as-is
     _st: st,

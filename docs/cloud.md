@@ -1213,7 +1213,7 @@ Access sends every request it lets through to the origin with a signed JWT
   shows the name, read-only ("Signed in with Cloudflare Access as ...").
 * **warns before it ends** (#818): how long a sign-in lasts is the Access application's *Session Duration*
   (Zero Trust → Access → Applications → sizeup), not a sizeup setting; the console reads the token's `exp`
-  (`GET /api/session`); the header's profile button (top right: initials, its menu: who, "Sign-in until 14:32",
+  (`GET /api/session`); the header's profile button (top right: initials, its menu: who, "Sign-in until 14:32", or "tomorrow 14:32" / "Wed Dec 16, 14:32" when not today,
   Re-sign in) gets an amber ring and "9 min · Re-sign in" from 10 min before, a red ring and "Signed out · Re-sign in"
   after (the read-only Operator field is folded into it), and *Re-sign in* signs in again in a pop-up (`/reauth`; before the end `/reauth/start` first drops the
   still-good `CF_Authorization` cookie, as nothing renews a token early) without reloading the page or its audio.
@@ -1344,6 +1344,11 @@ Radio view). The page never reloads between views, so a clip is never restarted.
 - **Load**: no timer of its own. When the state push's `comms_rev` moves, one
   `GET /api/cad/comms?view=all&type=radio&changed=<cursor>` (what changed since; the hub's #419 gate decides what this
   person may hear), only while it is on. A clip played by hand holds it until that clip ends or is paused.
+- **Live** (the dock's quick toggle, the person's own: `listen.live`, default on, kept on the hub with the rest of
+  Listening): off, the player plays finished clips only, as before #1006, and sends no live demand (`/api/live/want`
+  with `sources: []` once, then nothing) and no `GET /api/live/<sid>`. Off mid-stream: the stream stops at once and its
+  clip plays from where live stopped. On again: from the next key-up, never a transmission already on the air. The same
+  browser's other tabs follow at once (the storage event); other devices on their next load.
 
 ### Live audio from the key-up (#986): the station's side
 

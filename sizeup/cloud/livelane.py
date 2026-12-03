@@ -107,6 +107,12 @@ class LiveWant:
         keys, until = self._set
         return bool(keys) and self.clock() < until
 
+    def snapshot(self) -> tuple[frozenset, float]:
+        """(the keys wanted, seconds the lease has left): nothing once it ran out (the P25 wanted file, #1036)."""
+        keys, until = self._set
+        left = until - self.clock()
+        return (keys, left) if keys and left > 0 else (frozenset(), 0.0)
+
     def state(self) -> dict:
         keys, until = self._set
         left = max(0.0, until - self.clock())
@@ -123,6 +129,7 @@ class _S:
     end_at: float = 0.0
     cut: bool = False
     silent: bool = False            # the hub stopped it: kept (so chunk() says no), never sent again
+    closed_at: float | None = None  # (#1036) when a POST the hub answered carried its closed: true (None: not yet)
 
 
 class LiveLane:
@@ -190,6 +197,26 @@ class LiveLane:
         self._wake.set()
         return True
 
+    def close(self, sid: str) -> bool:
+        """(#1036, contract #1037) The stream's audio is over, its end still to come: `closed: true` from now on in its
+        posts, with its last chunk (or alone). False: not the lane's (cut, ended, never admitted)."""
+        with self._lock:
+            s = self._streams.get(sid)
+            if s is None or s.end is not None:
+                return False
+            s.meta["closed"] = True
+        self._wake.set()
+        return True
+
+    def closed_age(self, sid: str) -> float | None:
+        """(#1036) Seconds since a POST the hub answered carried this stream's `closed: true`; -1.0 not yet; None: not
+        the lane's (never admitted, cut, ended, gone)."""
+        with self._lock:
+            s = self._streams.get(sid)
+            if s is None or s.end is not None:
+                return None
+            return -1.0 if s.closed_at is None else max(0.0, self.clock() - s.closed_at)
+
     def end(self, sid: str, doc: dict) -> None:
         with self._lock:
             s = self._streams.get(sid)
@@ -245,7 +272,8 @@ class LiveLane:
                     continue
                 docs = [d for _at, d in s.q]
                 s.q.clear()
-                if not docs and s.end is None:
+                closing = s.meta.get("closed") is True and s.closed_at is None     # (sent until a POST takes it)
+                if not docs and s.end is None and not closing:
                     continue
                 take.append((sid, dict(s.meta), docs, dict(s.end) if s.end is not None else None))
         streams, ends = [], []
@@ -314,6 +342,10 @@ class LiveLane:
                 s = self._streams.get(sid)
                 if s is not None and s.end is not None:
                     del self._streams[sid]
+            for doc in body["streams"]:
+                s = self._streams.get(doc["sid"])
+                if s is not None and doc.get("closed") is True and s.closed_at is None:
+                    s.closed_at = self.clock()
         if isinstance(r, dict) and isinstance(r.get("stop"), list):
             self.stop(r["stop"])
         if isinstance(r, dict) and self.on_answer is not None:

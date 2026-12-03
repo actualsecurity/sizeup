@@ -147,8 +147,10 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import html
 import json
 import mimetypes
+import os
 import re
 import secrets
 import threading
@@ -249,6 +251,8 @@ class Assets:
             text = body.decode("utf-8")
             if target.suffix == ".html":
                 text = bundle_mod.render(text, self.bundles if bundled else None)
+                # the build this page is of (#1042: stale-tab.js compares it with the state's)
+                text = text.replace("{{build}}", html.escape(os.environ.get("SIZEUP_BUILD", "").strip(), quote=True))
             body = VERSIONED.sub(self._ref, text).encode("utf-8")
             if hit and hit[0] == stamp and hit[1]["body"] == body:
                 return hit[1]

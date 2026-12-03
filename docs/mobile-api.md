@@ -313,7 +313,7 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 - The app could only get it through cloudflared's token "transfer" flow, which comes from cloudflared's source
   (`token/transfer.go`) and is **not documented as a public API**; the tutorial says the token is intended only for a
   command-line tool. Scraping `CF_Authorization` out of a web view is worse.
-- Lifetime is the Access session (24 h by default) with **no refresh**: on email PIN, another email every day or week,
+- Lifetime is the Access session (24 h by default; this deployment: 2 weeks) with **no refresh**: on email PIN, another email every day or week,
   sooner or later in the middle of a call.
 - Revocation is per user, not per device, and the token opens the **whole hostname** (web UI, every `/api/cad` route).
 
