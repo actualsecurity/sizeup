@@ -1,8 +1,9 @@
 """The console's player bar and who is talking (live-player.js, radio.js): the unit the hub names for the radio ID keying
 up (the push's `talking`, the same as the talk alerts) on the now-playing line, per key-up within a live stream and on a
 clip (an unknown radio: nothing extra, its ID in the hover); the recent talkers across the bar (the talk alerts' units,
-newest first, capped, fading, shown with Listen off too, a click goes to the channel's rows); and no toast for a talker
-first seen already over (the admin, 2026-12-03), while a key-up's toast and chime stay.
+newest first, capped, fading, shown with Listen off too, a click goes to the channel's rows); and a talker first seen
+already over (an MDC post-ID) alerts as a key-up, late, once per transmission, never as an "ended" toast (the admin,
+2026-12-03).
 
 Headless Chromium against a real WebServer and CAD (skipped without Playwright). Units, radio IDs and rows are invented."""
 import time
@@ -14,7 +15,7 @@ from tests.test_live_player_ui import Air, listen_on, open_console, push, wait
 from tests.test_live_player_ui import site  # noqa: F401  (fixture)
 from tests.test_reminders_ui import browser  # noqa: F401  (fixture)
 
-UNITS = ["U91", "U92", "U93", "U94", "U95", "U96", "U98", "U99"]       # the talk alerts' units (this browser's choice)
+UNITS = ["U91", "U92", "U93", "U94", "U95", "U96", "U97", "U98", "U99"]       # the talk alerts' units (this browser's choice)
 ALERTS = ("try { localStorage.setItem('sizeup.alerts', JSON.stringify({ on: %s, chime: true, units: %s })); } catch (e) {}"
           % ("true", str(UNITS).replace("'", '"')))
 # the alerts' chime counted, nothing heard: an <audio> play of a long data: WAV (the chime; the unlock's is a short one)
@@ -129,23 +130,55 @@ def toasts(pg):
     return pg.eval_on_selector_all(".toasts .toast", "ts => ts.map((t) => t.textContent)")
 
 
+def tx_toasts(pg, rig):
+    return [t for t in toasts(pg) if f"TX {rig}" in t]
+
+
 @pytest.mark.parametrize("listen", [False, True])
-def test_no_toast_for_a_talker_already_over_and_a_key_up_still_toasts_and_chimes(browser, site, listen):  # noqa: F811
+def test_a_release_only_id_alerts_as_a_key_up_once_and_is_in_the_recent_talkers(browser, site, listen):  # noqa: F811
+    """An MDC post-ID (first seen already over): the key-up's TX toast and chime, late, never an "ended" one."""
     talk = Talk(site)
     pg = console(browser, site, Air())
     if listen:
         listen_on(pg)
     talk.set()
     pg.wait_for_timeout(300)
-    talk.set(fm("4242", "U99", ended=True))                        # an MDC post-ID: first seen already over
-    seen(pg, "4242")
-    pg.wait_for_timeout(600)
-    assert not [t for t in toasts(pg) if "ended" in t or "U99" in t], toasts(pg)
-    assert pg.evaluate("window.__chimes") == 0
-    talk.set(p25("4343", "U98"), fm("4242", "U99", ended=True))      # a key-up: its toast and the chime, as before
-    wait(pg, "() => [...document.querySelectorAll('.toasts .toast')].some((t) => /TX U98/.test(t.textContent))")
-    assert any("radio 4343" in t for t in toasts(pg)), toasts(pg)
+    talk.set(fm("4242", "U99", ended=True))
+    wait(pg, "() => [...document.querySelectorAll('.toasts .toast')].some((t) => /TX U99/.test(t.textContent))")
     wait(pg, "() => window.__chimes === 1")
+    wait(pg, "() => (document.querySelector('#lp-hist .lp-h .lp-hu') || {}).textContent === 'U99'")
+    pg.wait_for_timeout(800)                                         # (more pushes: still one)
+    assert len(tx_toasts(pg, "U99")) == 1 and any("radio 4242" in t for t in tx_toasts(pg, "U99")), toasts(pg)
+    assert not [t for t in toasts(pg) if "ended" in t], toasts(pg)
+    assert pg.evaluate("window.__chimes") == 1
+    assert not pg.errors, pg.errors
+
+
+def test_an_id_at_key_up_and_release_alerts_once_and_two_transmissions_twice(browser, site):  # noqa: F811
+    talk = Talk(site)
+    pg = console(browser, site, Air())
+    talk.set()
+    pg.wait_for_timeout(300)
+    at = time.time()
+    talk.set(fm("4343", "U98", at=at))                               # its ID at key-up: the toast now
+    wait(pg, "() => window.__chimes === 1")
+    # on release the station flashes it again, its start a moment off the carrier's (another entry, already over)
+    talk.set(fm("4343", "U98", ended=True, at=at + 0.3))
+    seen(pg, "4343")
+    pg.wait_for_timeout(800)
+    assert len(tx_toasts(pg, "U98")) == 1, toasts(pg)
+    assert pg.evaluate("window.__chimes") == 1
+    # another transmission from the same radio: another toast and chime
+    talk.set(fm("4343", "U98", at=at + 8))
+    wait(pg, "() => window.__chimes === 2")
+    wait(pg, "() => [...document.querySelectorAll('.toasts .toast')].filter((t) => /TX U98/.test(t.textContent)).length === 2")
+    talk.set(fm("4343", "U98", ended=True, at=at + 8.2))
+    pg.wait_for_timeout(800)
+    assert len(tx_toasts(pg, "U98")) == 2 and pg.evaluate("window.__chimes") == 2, toasts(pg)
+    # a P25 key-up still toasts and chimes as before
+    talk.set(p25("4444", "U97"))
+    wait(pg, "() => window.__chimes === 3")
+    assert any("radio 4444" in t for t in tx_toasts(pg, "U97")), toasts(pg)
     assert not [t for t in toasts(pg) if "ended" in t], toasts(pg)
     assert not pg.errors, pg.errors
 

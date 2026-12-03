@@ -358,12 +358,23 @@ window.Radio = (() => {
     const want = chosen();
     let rang = false;
     for (const [rig, e] of fresh) {
-      // a key-up only: one first seen already over (an MDC post-ID, a talker flashed late) is no toast (the admin,
-      // 2026-12-03): it goes to the recent talkers (the player bar) instead
-      if (e.ended || !want.has(rig)) continue;
+      if (!want.has(rig) || alerted(rig, e)) continue;
+      // one first seen already over (an MDC post-ID: the ID comes on release) alerts as a key-up, only late (the
+      // admin, 2026-12-03): the same TX toast and chime, never an "ended" one
       toast(`TX ${rig} ${ch(e)}`, [e.radio_id ? `radio ${e.radio_id}` : "", e.label || ""].filter(Boolean).join(", "));
       if (!rang) { ring(); rang = true; }
     }
+  }
+  // Once per transmission: a radio that sends its ID at key-up and again on release may come back as another entry
+  // (its release's start a moment off the carrier's): the same rig on the same channel starting within SAME_TX_S of
+  // one already alerted is that one
+  const SAME_TX_S = 2;
+  st.alerted = [];
+  function alerted(rig, e) {
+    const c = ch(e), at = +e.since || +e.talk_since || 0;
+    if (st.alerted.some((a) => a.rig === rig && a.c === c && Math.abs(a.at - at) < SAME_TX_S)) return true;
+    st.alerted = [...st.alerted.slice(-49), { rig, c, at }];
+    return false;
   }
 
   // ---- recent talkers (the player bar's history, live-player.js): who spoke last, for a short while ------------------
@@ -531,7 +542,7 @@ window.Radio = (() => {
     if (!st.rigs.length) grid.append(el("div", "dim", "No unit list"));
     const note = el("div", "dim small", "This browser only");
     note.title = "A toast when a chosen unit keys up (P25: when the radio is named; FG1 / FG2: when its MDC or FleetSync ID decodes while it talks; "
-      + "an ID that only comes on release shows in the player bar's recent talkers, never a toast). "
+      + "an ID that only comes on release: the same toast, when it decodes). "
       + "Phone pre-alert: a toast (and the chime, when on) when Tapout hears the HQ phone ring, even with talk alerts off.";
     p.replaceChildren(head, opts, quick, grid, note);
     if (!a.on) grid.classList.add("off");
