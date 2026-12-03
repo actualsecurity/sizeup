@@ -6,6 +6,7 @@ records every writer, so a test fails the moment two tasks would write at once."
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 import urllib.error
@@ -481,16 +482,20 @@ FAST = dict(POLL_S=0.05, CATCHUP_S=2.0, RESTORE_S=4.0, APP_READY_S=1.5, CONNECTO
             RENEW_S=0.15, RETAKE_MIN_LEFT_S=1.0, CREATED_WAIT_S=0.1, KILL_MARGIN_S=0.3, INIT_S=2.0, APP_LISTEN_S=1.0,
             WARM_APP_RETRY_S=0.3, REPLICATING_S=1.0)
 LEASE = dict(ttl=1.0, safety=0.4, grace=0.3)        # holder: 0.6 s after a renew; taker: 1.3 s
+# For tests that never let a lease run out (no takeover, no partition): the holder may write 3 s after a renew, so a
+# loaded CI runner starving the process for over 0.6 s doesn't fence it (2026-12-02: a Litestream-restart test fenced
+# in its drain on a busy shard, "the lease wasn't renewed in time", exit 3).
+ROOMY_LEASE = dict(ttl=4.0, safety=1.0, grace=0.3)
 
 
 class Task:
-    def __init__(self, world: World, name: str, tmp: Path, **timing):
+    def __init__(self, world: World, name: str, tmp: Path, lease: dict | None = None, **timing):
         self.world, self.name = world, name
         root = tmp / name
         self.env = FakeEnv(world, name, root)
         obj = S3Object("bucket", "sizeup-hub/leader.json", "us-east-1", endpoint="https://s3.test",
                        send=world.s3.sender(name), creds=lambda: CREDS)
-        self.lock = LeaderLock(obj, name, "sha", log=lambda m: None, **LEASE)
+        self.lock = LeaderLock(obj, name, "sha", log=lambda m: None, **(lease or LEASE))
         self.sup = Supervisor(self.lock, self.env, root / "run", root / "shared", control_port=0, timing={**FAST, **timing})
         self.code = None
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -802,7 +807,7 @@ class FakeWatch:
 
 def restarted(world, tmp_path, monkeypatch, busy: dict, **timing) -> tuple:
     monkeypatch.setattr(handoff, "LITESTREAM_BACKOFF", (0.1, 0.5))
-    a = Task(world, "A", tmp_path, TRUNCATE_S=0.5, **timing)
+    a = Task(world, "A", tmp_path, lease=ROOMY_LEASE, TRUNCATE_S=0.5, **timing)    # (one task: no lease runs out)
     a.sup.watch = FakeWatch()
     a.start()
     until(lambda: a.sup.role == "active")
@@ -817,6 +822,28 @@ def test_a_restart_is_always_told_to_the_replica_watch(world, tmp_path, monkeypa
     until(lambda: watch.told, what="told")
     assert watch.told == [("Litestream exited 1 while the app served", {}, [])]
     assert finish(a) == 0 and watch.reports == []
+
+
+def _starve(seconds: float) -> None:
+    """The whole process starved (no other thread runs, the renew thread included): what a loaded CI runner does."""
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(10.0)
+    try:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            pass
+    finally:
+        sys.setswitchinterval(old)
+
+
+def test_a_restart_test_survives_a_starved_process_in_its_drain(world, tmp_path, monkeypatch):
+    """CI 2026-12-02 (#1054, shard 1/4): the drain after a Litestream restart fenced (exit 3) on a busy runner: a
+    process stall over the test lease's 0.6 s. The restart tests run on ROOMY_LEASE; this stall fenced them before."""
+    a, watch = restarted(world, tmp_path, monkeypatch, {})
+    until(lambda: watch.told, what="told")
+    stop = a.sup.app.stop                                # the stall right before the drain's must_hold()
+    monkeypatch.setattr(a.sup.app, "stop", lambda timeout, sig=None: (_starve(0.8), stop(timeout))[1])
+    assert finish(a) == 0 and watch.reports == [] and not any("FENCED" in e for e in a.sup.events)
 
 
 def test_a_file_that_cant_be_truncated_is_suspect_and_healed_by_the_next_try(world, tmp_path, monkeypatch):

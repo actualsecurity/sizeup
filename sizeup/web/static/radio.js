@@ -148,10 +148,11 @@ window.Radio = (() => {
     try {
       const a = JSON.parse(localStorage.getItem(ALERT_KEY) || "null");
       if (a && typeof a === "object") {
-        return { on: !!a.on, chime: !!a.chime, units: Array.isArray(a.units) ? a.units : null, prealert: a.prealert !== false };
+        return { on: !!a.on, chime: !!a.chime, units: Array.isArray(a.units) ? a.units : null, prealert: a.prealert !== false,
+                 feedTone: a.feedTone !== false, feedSpeak: a.feedSpeak === true };
       }
     } catch (_) { /* no storage: defaults */ }
-    return { on: false, chime: false, units: null, prealert: true };
+    return { on: false, chime: false, units: null, prealert: true, feedTone: true, feedSpeak: false };
   }
   function saveAlerts() {
     try { localStorage.setItem(ALERT_KEY, JSON.stringify(st.alerts)); } catch (_) { /* not remembered */ }
@@ -208,6 +209,78 @@ window.Radio = (() => {
     if (!st.alerts.chime) return;
     st.chime.src = CHIME;
     st.chime.play().then(() => { st.chimeOk = true; }).catch(() => { st.chimeOk = false; renderButton(); });
+  }
+
+  // ---- a new county-feed incident (the "CAD feed" source): its own tone, then optionally its type and place spoken ----
+  // Once per incident id: the first state seen only seeds the set (a reload or a replay never sounds), an update to a
+  // known incident never does. The tone is its own sound (a low-high warble, WebAudio), plays over the live player
+  // (which is ducked a moment, never stopped), and does not depend on the talk alerts being on.
+  const FEED_SOURCE = "CAD feed";                      // sizeup/cad/sources.py FEED_SOURCE
+  const FEED_FRESH_S = 180;                            // an incident older than this when first seen is not "new"
+  const FEED_DUCK_MS = 1400;
+  const FEED_MAX_SPOKEN = 3;
+  st.feedSeen = null;
+  st.feedCtx = null;
+  function feedCtx() {
+    try {
+      const C = window.AudioContext || window.webkitAudioContext;
+      if (!C) return null;
+      st.feedCtx = st.feedCtx || new C();
+      if (st.feedCtx.state === "suspended") st.feedCtx.resume().catch(() => {});
+      return st.feedCtx;
+    } catch (_) { return null; }
+  }
+  for (const ev of ["pointerdown", "keydown"]) {         // sound needs a gesture first: the context is woken by the first
+    if (typeof document.addEventListener === "function") document.addEventListener(ev, () => { if (st.alerts.feedTone) feedCtx(); }, { capture: true, passive: true });
+  }
+  function feedTone() {
+    const ctx = feedCtx();
+    if (!ctx || ctx.state !== "running") return false;      // no gesture yet: never queue a tone to play late
+    if (window.LivePlayer && LivePlayer.duck) LivePlayer.duck(FEED_DUCK_MS);
+    const t0 = ctx.currentTime + 0.02;
+    [[784, 0], [523, 0.16], [784, 0.32], [523, 0.48]].forEach(([hz, at]) => {        // a warble: unlike the chimes
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = "square";
+      o.frequency.value = hz;
+      g.gain.setValueAtTime(0, t0 + at);
+      g.gain.linearRampToValueAtTime(0.07, t0 + at + 0.01);
+      g.gain.setValueAtTime(0.07, t0 + at + 0.11);
+      g.gain.linearRampToValueAtTime(0.0001, t0 + at + 0.14);
+      o.connect(g).connect(ctx.destination);
+      o.start(t0 + at);
+      o.stop(t0 + at + 0.15);
+    });
+    return true;
+  }
+  function feedWords(inc) {
+    const t = typeof typeLabel === "function" ? String(typeLabel(inc.type, inc.subtype) || "").split(" / ").pop() : "";
+    return [t.startsWith("?") ? "" : t, inc.address || ""].filter(Boolean).join(", ");
+  }
+  function feedSpeak(list) {
+    const ss = window.speechSynthesis;
+    if (!ss || typeof SpeechSynthesisUtterance === "undefined") return;
+    setTimeout(() => {                                   // after the tone
+      for (const inc of list.slice(0, FEED_MAX_SPOKEN)) {
+        const w = feedWords(inc);
+        if (w) ss.speak(new SpeechSynthesisUtterance(w));
+      }
+    }, 800);
+  }
+  // incs: the state's incidents; now: the hub's clock. Returns the incidents that sounded (for tests).
+  function feedIncidents(incs, now) {
+    if (!Array.isArray(incs)) return [];                  // no state yet: nothing is seeded
+    const feed = (incs || []).filter((i) => i && i.source === FEED_SOURCE);
+    const first = st.feedSeen === null;
+    if (first) st.feedSeen = new Set();
+    const fresh = [];
+    for (const i of feed) {
+      if (st.feedSeen.has(i.id)) continue;
+      st.feedSeen.add(i.id);
+      if (!first && !(now - (i.created_at || 0) > FEED_FRESH_S)) fresh.push(i);
+    }
+    if (!fresh.length || !st.alerts.feedTone) return [];
+    if (feedTone() && st.alerts.feedSpeak) feedSpeak(fresh);
+    return fresh;
   }
 
   function toast(text, sub) {          // ui.js's toast, held longer: a unit keyed up
@@ -320,6 +393,11 @@ window.Radio = (() => {
     return l;
   }
 
+  function tip(node, text) {
+    node.title = text;
+    return node;
+  }
+
   function renderPanel() {
     const p = st.panel, a = st.alerts;
     const head = el("div", "ap-head");
@@ -334,7 +412,11 @@ window.Radio = (() => {
     const opts = el("div", "ap-opts");
     opts.append(check("Alerts on", a.on, (v) => { a.on = v; saveAlerts(); renderButton(); renderPanel(); }),
                 check("Chime", a.chime, (v) => { a.chime = v; saveAlerts(); if (v) unlockChime(); renderButton(); }),
-                check("Phone pre-alert", a.prealert, (v) => { a.prealert = v; saveAlerts(); }));
+                check("Phone pre-alert", a.prealert, (v) => { a.prealert = v; saveAlerts(); }),
+                tip(check("CAD Times incident: tone", a.feedTone, (v) => { a.feedTone = v; saveAlerts(); if (v) feedTone(); renderPanel(); }),
+                    "A short warble when a new CAD Times incident arrives (not on updates), over the live player"),
+                tip(check("Speak type and location", a.feedSpeak, (v) => { a.feedSpeak = v; saveAlerts(); }, a.feedTone ? "" : "off"),
+                    "After the tone, say the new incident's type and location once (this browser's voice)"));
     const want = chosen();
     const set = (names) => { a.units = [...names]; saveAlerts(); renderButton(); renderPanel(); };
     const quick = el("div", "ap-quick");
@@ -389,6 +471,6 @@ window.Radio = (() => {
     return box.childNodes.length ? box : null;
   }
 
-  return { update, talkingFor, rigTag, mountAlerts, label, chipClass, who, shown, toast, prealert, fillPaging, pageTags, shortName,
+  return { update, feedIncidents, talkingFor, rigTag, mountAlerts, label, chipClass, who, shown, toast, prealert, fillPaging, pageTags, shortName,
            get talking() { return st.talking; }, get paging() { return st.paging; } };
 })();

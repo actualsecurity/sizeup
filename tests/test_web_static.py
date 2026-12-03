@@ -284,7 +284,7 @@ def test_one_play_button_on_page_rows_skips_the_tones():
 def test_a_play_button_toggles_play_and_stop():
     # 2026-10-14: the CAD's play buttons started audio but couldn't stop it (the station page's already could).
     js = (STATIC / "cad.js").read_text()
-    assert "function playBtn(b, url)" in js and 'Icon.play(nowPlaying.btn, "stop")' in js
+    assert "function playBtn(b, url)" in js and "function syncPlayBtns()" in js and 'nowPlaying.on && b.dataset.clip === nowPlaying.url ? "stop"' in js
     assert "if (nowPlaying.url === url && !player.paused) { player.pause(); return stopPlay(); }" in js
     assert 'player.addEventListener("ended", stopPlay)' in js
     assert js.count("playBtn(b, ") >= 4                     # the page row, radio rows and both dispatch audios
