@@ -10,7 +10,7 @@ import pytest
 from sizeup import stt
 
 
-def notch_lines_reference(X: np.ndarray, f: np.ndarray) -> tuple[np.ndarray, list[float]]:
+def notch_lines_reference(X: np.ndarray, f: np.ndarray, protect=()) -> tuple[np.ndarray, list[float]]:
     """stt.notch_lines as it was: the notch test over every bin, once per line."""
     df = f[1] - f[0] if len(f) > 1 else 1.0
     mag_db = 20 * np.log10(np.abs(X) + 1e-12)

@@ -471,6 +471,15 @@ class Rerun:
     service: str = ""
     catchup: bool = False     # a shed clip caught up (sizeup/sttcatchup.py): quiet, not in a person's re-run progress
 
+
+def _page_tone_hz(page) -> tuple[float, ...]:
+    """Every page tone in a paging clip (decoded pairs, and every tone heard before the voice starts): radio_voice must
+    not notch them as whine. A steady line that first shows in the voice part is whine, not a tone of the page."""
+    hz = [h for t in page.tones for h in (t.a_hz, t.b_hz) if h]
+    hz += [float(r["hz"]) for r in (page.tone_seq or []) if r.get("hz") and float(r.get("start") or 0.0) < page.voice_offset_s]
+    return tuple(hz)
+
+
 class App:
     def __init__(self, cfg: Config, fence=None):
         self.cfg = cfg
@@ -1191,10 +1200,10 @@ class App:
 
     # -- clips ----------------------------------------------------------------------------------
 
-    def _keep_clip(self, cid: str, audio: np.ndarray, processed: bool = False) -> None:
+    def _keep_clip(self, cid: str, audio: np.ndarray, processed: bool = False, protect: tuple[float, ...] = ()) -> None:
         # Stored as heard through a radio speaker (de-emphasis, voice band, steady loudness),
         # not the raw discriminator output, which is quiet and dominated by CTCSS + hiss.
-        pcm = (np.clip(audio if processed else radio_voice(audio), -1, 1) * 32767).astype(np.int16)
+        pcm = (np.clip(audio if processed else radio_voice(audio, protect=protect), -1, 1) * 32767).astype(np.int16)
         with self._lock:
             self.clips[cid] = (pcm, time.time())
             while len(self.clips) > 400:
@@ -1681,7 +1690,7 @@ class App:
         finished = {id(p) for p in done}
         for page, joined in touched:
             mark_clip(seg, page.id, page.start, page.end)   # (#986: its live stream hands over to the page)
-            self._keep_clip(page.id, page.audio)        # joined: the clip grows with the page
+            self._keep_clip(page.id, page.audio, protect=_page_tone_hz(page))        # joined: the clip grows with the page
             if joined:
                 continue
             log(f"{ch.label}: {page.kind} " + (", ".join(t.describe() for t in page.tones) or "voice"))
