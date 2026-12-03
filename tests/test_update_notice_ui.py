@@ -163,3 +163,52 @@ def test_it_fits_a_phone(site, browser):
     site.cad.update_notice.draining()
     phase(pg, "now")
     assert pg.locator("#update-banner").is_hidden()
+
+
+def test_a_blip_while_the_deploy_is_called_off_is_not_updated(site, browser):
+    """The reviewer's probe: "soon", the stream cut ~3 s (wifi), the standby goes away meanwhile, the SAME leader back:
+    cleared, never "Updated"."""
+    pg = open_page(browser, site, CONN + "window.SIZEUP_UPDATE_DONE_MS = 600000;")
+    pg.evaluate("window.__phases = []; setInterval(() => window.__phases.push(UpdateNotice.phase), 50)")
+    standby(site)
+    banner(pg, "soon")
+    handover(site, pg, status=530)                          # the page's link drops
+    standby(site, role="gone")                              # the deploy is called off meanwhile
+    time.sleep(3)
+    b = site.ws.cad_broadcaster                             # the same process, the same boot, back
+    b.stopped = False
+    b.start()
+    pg.unroute("**/api/cad/state*")
+    pg.unroute("**/api/cad/stream*")
+    banner(pg, "")
+    time.sleep(1)
+    assert "updated" not in pg.evaluate("window.__phases")
+    assert pg.errors == []
+
+
+def test_after_updated_a_later_outage_is_connection_lost(site, browser):
+    """A same-build handover (memwatch) with no outage the page saw: once "Updated", the bar is no longer told "updating"."""
+    pg = open_page(browser, site, CONN)
+    site.cad.update_notice.planned()
+    banner(pg, "soon")
+    site.cad.update_notice.draining()
+    phase(pg, "now")
+    site.cad.update_notice = Notice()                      # the next task: a new boot, the same build
+    site.ws.cad_broadcaster.boot = "0new0boot"
+    assert banner(pg, "updated") == "Updated"
+    handover(site, pg, status=530)                          # later, a real outage
+    assert conn_bar(pg).startswith("Connection lost")
+    assert pg.errors == []
+
+
+def test_updating_that_outstays_its_bound_becomes_connection_lost(site, browser):
+    pg = open_page(browser, site, CONN + "window.SIZEUP_UPDATE_NOW_MAX_MS = 2500;")
+    standby(site)
+    banner(pg, "soon")
+    site.cad.update_notice.draining()
+    phase(pg, "now")
+    handover(site, pg, status=530)
+    assert conn_bar(pg) == NOW
+    phase(pg, "")                                           # nothing came back within the bound
+    pg.wait_for_function("document.querySelector('.conn-banner .conn-msg').textContent.startsWith('Connection lost')")
+    assert pg.errors == []

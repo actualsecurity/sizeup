@@ -6,8 +6,10 @@
 //   now      the top banner off; LiveConn.updating(true): once the pushes stop, the bar says "sizeup is updating — back in
 //            a few seconds" (even while Cloudflare answers 502 / 530). Pushes lost after "soon" with no "now" stay the
 //            bar's own "Connection lost".
-//   updated  the first state after a handover (no `update` in it, after "now" or a gap after "soon"): "Updated", for a
-//            few seconds; LiveConn.updating(false); the new build's chip and the safe reload follow (stale-tab.js, #1042)
+//   updated  the first state after a handover (no `update` in it, after "now", or after a gap after "soon" from another
+//            server process or build than the one that said "soon"): "Updated", for a few seconds;
+//            LiveConn.updating(false); the new build's chip and the safe reload follow (stale-tab.js, #1042). The same
+//            process back after a gap (a wifi blip while the deploy was called off): cleared, no "Updated".
 //   (none)   cleared: a "soon" that ends with the pushes still flowing is a deploy that didn't happen: no "Updated"
 "use strict";
 
@@ -20,7 +22,7 @@ window.UpdateNotice = (() => {
     soon: "sizeup will update in about a minute — it only takes a few seconds; nothing you're doing will be lost",
     updated: "Updated",
   };
-  let phase = "", lastAt = 0, nowAt = 0, doneTimer = null;
+  let phase = "", lastAt = 0, nowAt = 0, doneTimer = null, soonBoot = "", soonBuild = "";
   const el = () => document.getElementById("update-banner");
   const tell = (on) => { if (window.LiveConn && LiveConn.updating) LiveConn.updating(on); };
 
@@ -44,14 +46,19 @@ window.UpdateNotice = (() => {
     draw();
   }
 
-  // every state push (cad.js onState)
-  function seen(update) {
+  // every state push (cad.js onState): its update, the server process it came from (live.js boot()), its build
+  function seen(update, boot, build) {
     const was = phase, gap = lastAt ? Date.now() - lastAt : 0;
     lastAt = Date.now();
+    boot = String(boot || ""); build = String(build || "");
     const st = update && typeof update === "object" ? update.state : "";
+    if (st === "soon" && was !== "soon") { soonBoot = boot; soonBuild = build; }
     if (st === "now" || st === "soon") return set(st);
-    if (was === "now" || (was === "soon" && gap > QUIET_MS)) return set("updated");   // the next task's first push
-    if (was === "soon") return set("");                // called off: no handover
+    if (was === "now") return set("updated");          // the next task's first push
+    if (was === "soon") {                              // a gap, then no notice: a handover only if another process said it
+      const other = (boot && soonBoot && boot !== soonBoot) || (build && soonBuild && build !== soonBuild);
+      return set(gap > QUIET_MS && other ? "updated" : "");   // else called off (and maybe a blip meanwhile)
+    }
   }
 
   // "now" never outstays NOW_MAX_MS: then whatever the bar knows ("Connection lost")
