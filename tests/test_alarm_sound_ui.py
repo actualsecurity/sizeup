@@ -14,7 +14,8 @@ from tests.test_alarms import tx
 from tests.test_reminders_ui import browser, page, site  # noqa: F401  (fixtures)
 
 CTX = """
-window.__ctxs = []; window.__notes = []; window.__resumeMs = 10; window.__hang = false;
+window.__ctxs = []; window.__notes = []; window.__resumeMs = 10; window.__hang = false; window.__reject = false;
+window.__suspendMs = 0; window.__suspends = 0;
 window.AudioContext = class {
   constructor() {
     this.state = 'suspended'; this._t = 0; this._at = performance.now(); this.destination = {}; this._ls = [];
@@ -23,13 +24,23 @@ window.AudioContext = class {
   }
   get currentTime() { if (this.state === 'running') { this._t += (performance.now() - this._at) / 1000; } this._at = performance.now(); return this._t; }
   addEventListener(ev, f) { if (ev === 'statechange') this._ls.push(f); }
-  _set(s) { this.currentTime; this.state = s; this._ls.forEach((f) => f()); }
+  _set(s) { this.currentTime; this.state = s; if (this.siren) (window.__states = window.__states || []).push([s, performance.now()]);
+            this._ls.forEach((f) => f()); }
   resume() {
     if (window.__hang && this.siren) return new Promise(() => {});
+    if (window.__reject && this.siren) return Promise.reject(new Error('not allowed'));
+    if (this._pend) { clearTimeout(this._pend); this._pend = 0; return Promise.resolve(); }   // undoes a suspend in flight
+    if (this.state === 'running') return Promise.resolve();
     const ms = window.__resumeMs;
     return new Promise((ok) => setTimeout(() => { this._set('running'); ok(); }, ms));
   }
-  suspend() { this._set('suspended'); return Promise.resolve(); }
+  // WebKit: the state stays "running" until suspend() settles (window.__suspendMs)
+  suspend() {
+    if (this.siren) window.__suspends++;
+    const ms = this.siren ? window.__suspendMs : 0;
+    if (!ms) { this._set('suspended'); return Promise.resolve(); }
+    return new Promise((ok) => { this._pend = setTimeout(() => { this._pend = 0; this._set('suspended'); ok(); }, ms); });
+  }
   createGain() {
     const steps = [];
     return { steps, gain: { setValueAtTime: (v, t) => steps.push(['set', v, t]), linearRampToValueAtTime: (v, t) => steps.push(['ramp', v, t]) },
@@ -124,4 +135,49 @@ def test_a_resume_that_never_completes_never_holds_the_burst_back(site, browser)
     assert took < 500 and len(notes) == 4, (took, notes)
     pg.wait_for_timeout(4500)                                  # two more of its 2 s repeats: still the one burst waiting
     assert pg.evaluate("window.__notes.length") == 4
+    asks_for_a_tap(pg)
+    assert pg.errors == []
+
+
+def asks_for_a_tap(pg):
+    """Sound is not OK any more: the header's pill and the overlay's button ask for a tap."""
+    pg.wait_for_function("document.querySelector('.alarm-pill') && !document.querySelector('.alarm-pill').hidden", timeout=3000)
+    pg.wait_for_function("!!document.querySelector('.alarm-unlock')", timeout=3000)
+
+
+def test_a_refused_resume_asks_for_a_tap_and_never_piles_up_bursts(site, browser):  # noqa: F811
+    """The resume is refused: the burst waits on the frozen clock (it sounds once the context runs), its 2 s repeats
+    add nothing to it (they all played at once, later, before), and the header and the overlay ask for a tap; the tap
+    lets it run and the waiting burst plays, once."""
+    pg = siren_console(browser, site)
+    pg.wait_for_function("window.__ctxs[0].state === 'suspended'", timeout=8000)
+    pg.evaluate("() => { window.__reject = true; }")
+    _, notes, took = first_burst(pg, site, "FG1-5")
+    assert took < 500 and len(notes) == 4
+    pg.wait_for_timeout(4500)
+    assert pg.evaluate("window.__notes.length") == 4
+    asks_for_a_tap(pg)
+    pg.evaluate("() => { window.__reject = false; }")
+    pg.click(".alarm-unlock")
+    pg.wait_for_function("window.__ctxs[0].state === 'running'", timeout=3000)
+    pg.wait_for_function("document.querySelector('.alarm-pill').hidden && !document.querySelector('.alarm-unlock')", timeout=3000)
+    assert pg.errors == []
+
+
+def test_an_alarm_while_a_suspend_is_still_in_flight_sounds_at_once(site, browser):  # noqa: F811
+    """WebKit says "running" until suspend() settles. An alarm in that window: its burst still asks for a resume (which
+    undoes the suspend), so the context runs on and the siren sounds at once, once, with its repeats, never frozen."""
+    pg = siren_console(browser, site)
+    pg.evaluate("() => { window.__suspendMs = 6000; }")
+    pg.wait_for_function("window.__suspends >= 1", timeout=8000)                 # idle: suspend() asked, still running
+    assert pg.evaluate("window.__ctxs[0].state") == "running"
+    _, notes, took = first_burst(pg, site, "FG1-6")
+    assert {n["state"] for n in notes} == {"running"} and [n["at"] for n in notes] == [0.02, 0.34, 0.66, 0.98]
+    pg.wait_for_timeout(6500)                                  # past when the suspend would have landed
+    states = pg.evaluate("window.__states || []")
+    assert not [st for st, at in states if st == "suspended" and at > notes[0]["wall"]], states     # never frozen meanwhile
+    assert pg.evaluate("window.__ctxs[0].state") == "running"
+    walls = [n["wall"] for n in pg.evaluate("window.__notes")]
+    bursts = [walls[i] for i in range(0, len(walls), 4)]
+    assert len(walls) % 4 == 0 and all(b - a > 1500 for a, b in zip(bursts, bursts[1:])), walls     # never overlapped
     assert pg.errors == []
