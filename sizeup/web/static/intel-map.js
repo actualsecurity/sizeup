@@ -26,7 +26,7 @@ window.IntelMap = (() => {
     water_rescue: "water", alarm: "alarm", weapons: "police", barricade: "police", assault: "police", officer: "police",
     dispute: "police", edp: "police",
     // the airport pack (#1070, data/intel/airport.json)
-    emergency: "mayday", fire: "fire", accident: "crash", arff: "fire", runway: "crash", gear: "crash", engine: "alarm", fuel: "hazmat",
+    squawk: "mayday", emergency: "mayday", fire: "fire", accident: "crash", arff: "fire", runway: "crash", gear: "crash", engine: "alarm", fuel: "hazmat",
     medical: "ems", bird: "other", laser: "other",
   };
   const KINDS = ["fire", "mayday", "rescue", "ems", "crash", "hazmat", "water", "alarm", "police", "other"];

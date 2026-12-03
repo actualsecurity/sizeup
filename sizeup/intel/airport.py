@@ -202,3 +202,33 @@ def shown(e) -> dict:
     if not isinstance(ac, dict) or not ac:
         return {}
     return {"aircraft": ac, "aircraft_line": line(ac)}
+
+
+def squawk_message(e, pack_label: str, public_url: str = "", tz=None, changed: bool = False, cleared: bool = False) -> dict:
+    """An emergency squawk's push (#1070, engine.squawk), the PD layout: the title says what (the squawk's meaning) and
+    who; line 1 where (its fix from HPN), line 2 the time and level, line 3 the aircraft: callsign (type) · altitude ·
+    speed · distance from HPN · phase and runway. Changed: "now <code>" (re-pushed once per change); cleared: the
+    "cleared" update at a lower priority. The click: the Intel page with its map."""
+    from datetime import datetime
+    from urllib.parse import quote
+    ac = e.aircraft or {}
+    who = str(ac.get("callsign") or ac.get("reg") or ac.get("hex") or "aircraft")
+    meaning = str(ac.get("meaning") or "emergency")
+    what = ("Squawk cleared" if cleared else ("now " if changed else "") + meaning)
+    title = " · ".join(x for x in (pack_label, what[:1].upper() + what[1:], who) if x)
+    bits = [who + (f" ({ac['type']})" if ac.get("type") else "")]
+    if isinstance(ac.get("alt"), (int, float)):
+        bits.append(f"{int(ac['alt']):,} ft")
+    elif ac.get("alt") == "ground":
+        bits.append("GND")
+    if isinstance(ac.get("gs"), (int, float)):
+        bits.append(f"{int(ac['gs'])} kt")
+    if ac.get("phase"):
+        bits.append(str(ac["phase"]) + (f" {ac['rwy']}" if ac.get("rwy") else ""))
+    when = datetime.fromtimestamp(e.first_at, tz).strftime("%H:%M") if e.first_at else ""
+    where = e.label_full or AIRPORT_LABEL
+    body = "\n".join(x for x in (where, " · ".join(x for x in (when, "cleared" if cleared else e.level) if x),
+                                 " · ".join(bits)) if x)
+    click = f"{public_url.rstrip('/')}/radio?view=all&intel={quote(str(e.id))}" if public_url and e.id is not None else ""
+    return {"title": title, "body": body, "tags": ["rotating_light", "airplane"], "priority": 3 if cleared else 5,
+            "click": click}

@@ -769,12 +769,14 @@ class Watch:
         self.ly.on_emergency = self.cad.alarms.on_aircraft
         self.ly.on_clear = self.cad.alarms.aircraft_cleared
 
-    def feed(self, snap: Snapshot, dt: float = 5.0):
-        self.clock.t += dt
-        snap = Snapshot(self.clock.t, snap.planes)
-        self.ly.tracks.update(snap)
-        self.ly.view = self.ly._view()
-        self.ly._watch(self.clock.t)
+    def feed(self, snap: Snapshot, dt: float = 5.0, once: bool = False):
+        """The snapshot, then (unless once) the same aircraft's next message 2 s later: a squawk alarms only when a
+        second ADS-B message confirms it (#1070, A.CONFIRM_S)."""
+        for step in ((dt,) if once else (dt - 2.0, 2.0)):
+            self.clock.t += step
+            self.ly.tracks.update(Snapshot(self.clock.t, snap.planes))
+            self.ly.view = self.ly._view()
+            self.ly._watch(self.clock.t)
 
     def alarms(self):
         return self.cad.alarms.history()
@@ -885,5 +887,6 @@ def test_an_old_alarms_table_gets_the_new_columns(tmp_path):
 
 def test_the_app_wires_the_watch_to_the_alarms_on_the_cad_of_record_only():
     src = (Path(A.__file__).parent / "app.py").read_text()
-    assert "self.aircraft.on_emergency = lambda ev: None if self.forwarding() else self.cad.alarms.on_aircraft(ev)" in src
+    assert ("self.aircraft.on_emergency = lambda ev: None if self.forwarding() else self.cad.alarms.on_aircraft(ev, "
+            "push=not sq_intel())") in src                  # (#1070 "intel": the intel squawk pre-alert pushes instead)
     assert "self.aircraft.on_clear" in src

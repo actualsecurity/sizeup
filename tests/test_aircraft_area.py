@@ -93,10 +93,11 @@ def test_overhead_is_its_own_light_list_and_the_picture_follows_the_setting():
 
 
 def emergencies(ly, **kw):
-    ly.tracks.update(Snapshot(T, (plane(hex="e00001", flight="TEST1", squawk="7700", gs=300.0, **kw),)))
     got = []
     ly.on_emergency = lambda ev: got.append(ev) or 1
-    ly._watch(ly.tracks.now)
+    for dt in (0.0, 2.0):                      # two messages: a squawk is confirmed by the second (#1070, A.CONFIRM_S)
+        ly.tracks.update(Snapshot(T + dt, (plane(hex="e00001", flight="TEST1", squawk="7700", gs=300.0, **kw),)))
+        ly._watch(ly.tracks.now)
     return got
 
 

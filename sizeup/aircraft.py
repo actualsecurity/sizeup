@@ -78,7 +78,11 @@ below the squawk push ceiling (WATCH_CEILING_FT by default), from a message no o
 (sizeup/cad/airport_alerts.py, source "adsb", #235: with everything known about the aircraft; the same item for the same emergency)
 (sizeup/cad/alarms.py, its push
 to the alerts topic, [alerts] ntfy_topic, when one is set) per aircraft per emergency, cleared when it has not
-been seen for CLEAR_HOLD_S (a flicker doesn't re-alarm), not raised again within REALARM_S, at most MAX_ALARMS an hour. So the
+been seen for CLEAR_HOLD_S (a flicker doesn't re-alarm), not raised again within REALARM_S, at most MAX_ALARMS an hour,
+and only once a second ADS-B message says it within CONFIRM_S of the first (#1070: one garbled decode never pages). With
+[atc] prealerts "intel" (#1070) the intel airport pack's squawk pre-alert (on_squawk, engine.squawk) is the push and the
+alarm stays on the consoles unpushed; above the push ceiling inside the radius, an emergency is shown (the map, the Intel
+page) and never pushed. So the
 alarm works while nobody looks at the map, the primary feed (and the receiver) are read every WATCH_S then.
 
 Types: the feed's ICAO type designator ("t": E75L) when it has one; the make and model from the FAA Releasable
@@ -1947,6 +1951,10 @@ CLEAR_HOLD_S = 60.0                # not seen in emergency this long: ended (a f
 REALARM_S = 30 * 60.0              # the same aircraft and emergency again within this after it ended: no new alarm
 MAX_ALARMS = 6                     # at most this many aircraft alarms ...
 MAX_ALARMS_S = 3600.0              # ... an hour (more are logged, not raised)
+CONFIRM_S = 6.0                    # #1070: a squawk alarms only once two ADS-B messages this close say it (one garbled
+                                   # Mode-S decode never pages): a newer message of the aircraft saying it again ...
+CONFIRM_RECHECK_S = 2.0            # ... read this soon after the first (the primary API feed and the receiver, while one
+                                   # waits: never the map's 5 s or the watch's 15 s): confirmed within ~2-4 s
 
 
 class AircraftLayer:
@@ -2023,6 +2031,12 @@ class AircraftLayer:
         self.ended: dict[str, float] = {}           # key -> when it ended (no re-alarm within REALARM_S)
         self.ended_prealert: dict[str, bool] = {}   # key -> it had a pre-alert (reopened if it comes back in that time)
         self.raised: deque = deque()                # when each aircraft alarm was raised (MAX_ALARMS an hour)
+        self.pending: dict[str, tuple[float, float]] = {}   # key -> (first, last) message time: not confirmed yet (CONFIRM_S)
+        # #1070: the intel airport pack's own squawk pre-alert (engine.squawk, set by the app): on_squawk(what, event,
+        # push) with what start | again | update | end | show (in the radius above the push ceiling, or over the hourly
+        # cap: on the map and the Intel page, never pushed); shown: key -> when last seen, of those
+        self.on_squawk: Callable[..., object] | None = None
+        self.shown: dict[str, dict] = {}
         # its CAD pre-alert (sizeup/cad/airport_alerts.py AircraftPreAlerts, #235; one per emergency, with the alarm): set by the app
         self.prealerts = None
         # this is the CAD of record (not a station forwarding to the hub): only then the emergency watch reads the
@@ -2265,10 +2279,11 @@ class AircraftLayer:
     def interval(self, f: Feed, demanded: bool) -> float | None:
         if isinstance(f, StationFeed):          # in memory, kept fresh by the station's posts: cheap
             return None if f.last is None else (1.0 if demanded else 2.0)
+        recheck = bool(self.pending)            # #1070: a squawk waiting for its second message: read again soon
         if isinstance(f, ReceiverFeed):
-            return RECEIVER_POLL_S if demanded else WATCH_S
+            return RECEIVER_POLL_S if demanded or recheck else WATCH_S
         if f is self.primary():
-            return PRIMARY_S if demanded else WATCH_S
+            return CONFIRM_RECHECK_S if recheck else PRIMARY_S if demanded else WATCH_S
         if demanded:
             return SECONDARY_S
         return PROBE_S if self.watching() else None
@@ -2585,28 +2600,74 @@ class AircraftLayer:
         except Exception as e:  # noqa: BLE001 - the watch and the alarm go on
             self.log(f"aircraft: pre-alert ({what}): {type(e).__name__}: {e}")
 
+    def _squawk(self, what: str, ev: dict, push: bool = False, why: str = "") -> None:
+        """The intel airport pack's squawk pre-alert (#1070, engine.squawk): never stops the watch."""
+        fn = self.on_squawk
+        if fn is None or not self.active():
+            return
+        try:
+            fn(what, ev, push, why)
+        except Exception as e:  # noqa: BLE001 - the watch and the alarm go on
+            self.log(f"aircraft: intel squawk ({what}): {type(e).__name__}: {e}")
+
+    def _confirmed(self, key: str, msg_at: float, pending: dict) -> bool:
+        """#1070: a squawk not yet alarmed counts once a second ADS-B message says it within CONFIRM_S of the first
+        (a newer message time: the same message read twice is one); one alone never does. pending: this round's."""
+        first, last = self.pending.get(key, (msg_at, msg_at))
+        if msg_at > last + 0.05:
+            if msg_at - first <= CONFIRM_S:
+                return True
+            first = msg_at                       # too far apart: this one is the first again
+        pending[key] = (first, msg_at)
+        return False
+
     def _watch(self, now: float) -> None:
         if self.on_emergency is None:
             return
         seen: dict[str, tuple[Track, str, str]] = {}
+        above: dict[str, tuple[Track, str, str]] = {}
+        pending: dict[str, tuple[float, float]] = {}
         for t in self.tracks.live():
             ac = t.plane
             meaning = ac.emergency_text
             if not meaning or ac.seen > STALE_S:
                 continue
             alt = ac.altitude_ft
-            if nm(ARP[0], ARP[1], ac.lat, ac.lon) > self.radius_nm or (self.watch_ceiling_ft is not None and alt is not None and alt >= self.watch_ceiling_ft):
+            if nm(ARP[0], ARP[1], ac.lat, ac.lon) > self.radius_nm:
                 continue                         # outside the PCFD / HPN area of interest
             code = ac.squawk if ac.squawk in EMERGENCY_SQUAWKS else ac.emergency
-            seen[f"{ac.hex}:{code}"] = (t, code, meaning)
+            key = f"{ac.hex}:{code}"
+            if key not in self.emerg and key not in self.shown and not self._confirmed(key, now - ac.seen, pending):
+                continue                         # one message so far: never an alarm on one garbled decode (#1070)
+            if self.watch_ceiling_ft is not None and alt is not None and alt >= self.watch_ceiling_ft:
+                above[key] = (t, code, meaning)  # above the push ceiling: shown (the map, the Intel page), never pushed
+                continue
+            seen[key] = (t, code, meaning)
+        self.pending = pending                   # (a key not seen again this round: forgotten)
+        if pending:                              # its second message soon: the primary and the receiver read again
+            for f in self.feeds:                 # within CONFIRM_RECHECK_S, not at their usual 15 s (#1070)
+                if isinstance(f, ReceiverFeed) or f is self.primary():
+                    f.st["next"] = min(f.st.get("next", now), now + CONFIRM_RECHECK_S)
+        for key, (t, code, meaning) in above.items():
+            ev = self._event(t, code, meaning)
+            if key not in self.shown or now - self.shown[key].get("updated", 0) >= PREALERT_UPDATE_S:
+                self._squawk("show", ev)
+                self.shown[key] = {"event": ev, "updated": now}
+            self.shown[key]["seen"] = now
+        for key in [k for k, v in self.shown.items() if k not in above and now - v["seen"] > CLEAR_HOLD_S]:
+            cur = self.shown.pop(key)
+            if key not in seen:                  # (still in emergency, now under the ceiling: the alarm's from here)
+                self._squawk("end", cur["event"], why="no longer reported")
         for key, (t, code, meaning) in seen.items():
             cur = self.emerg.get(key)
             if cur is not None:
                 cur["seen"] = now
                 cur["event"] = self._event(t, code, meaning)
-                if cur.get("prealert") and now - cur.get("updated", 0) >= PREALERT_UPDATE_S:
+                if now - cur.get("updated", 0) >= PREALERT_UPDATE_S:
                     cur["updated"] = now
-                    self._prealert("update", cur["event"])
+                    if cur.get("prealert"):
+                        self._prealert("update", cur["event"])
+                    self._squawk("update", cur["event"])
                 continue
             ev = self._event(t, code, meaning)
             if now - self.ended.get(key, -1e18) < REALARM_S:
@@ -2616,12 +2677,14 @@ class AircraftLayer:
                 self.emerg[key] = {"event": ev, "alarm": None, "since": now, "seen": now, "prealert": was, "updated": now}
                 if was:
                     self._prealert("again", ev)
+                self._squawk("again", ev)
                 self.log(f"aircraft: {key} {meaning} again within {REALARM_S / 60:.0f} min of ending: no new alarm")
                 continue
             while self.raised and now - self.raised[0] > MAX_ALARMS_S:
                 self.raised.popleft()
             if len(self.raised) >= MAX_ALARMS:
                 self.emerg[key] = {"event": ev, "alarm": None, "since": now, "seen": now}
+                self._squawk("show", ev)         # (on the map and the Intel page: the cap holds the push only)
                 self.log(f"aircraft: {key} {meaning}: {MAX_ALARMS} aircraft alarms in the last hour already: logged, not raised")
                 continue
             self.raised.append(now)
@@ -2634,6 +2697,7 @@ class AircraftLayer:
                                "prealert": aid is not None and self.prealerts is not None, "updated": now}
             if aid is not None:
                 self._prealert("start", ev, aid)
+            self._squawk("start", ev, push=True)
             self.log(f"aircraft: EMERGENCY {ev['callsign'] or ev['reg'] or ev['hex']} {meaning} {ev['where']} (alarm {aid})")
         for key in [k for k, v in self.emerg.items() if k not in seen and now - v["seen"] > CLEAR_HOLD_S]:
             cur = self.emerg.pop(key)
@@ -2652,6 +2716,7 @@ class AircraftLayer:
             if cur.get("prealert"):
                 self.ended_prealert[key] = True
                 self._prealert("end", cur["event"], why=why)
+            self._squawk("end", cur["event"], why=why)
             self.log(f"aircraft: {key} {why}")
         for key in [k for k, at in self.ended.items() if now - at > REALARM_S]:
             del self.ended[key]

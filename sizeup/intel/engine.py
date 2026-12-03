@@ -1009,6 +1009,12 @@ class IntelEngine:
         was = ({r.category for r, w in win.entries[tid].hits if w > 0 and not r.id.startswith(("model.", "infer."))}
                if known else set())
         win.entries[tid] = entry              # in the window before its place is read (_town_prior: the job's console)
+        if air and "squawk" in pack.categories:
+            sq = self._squawk_context(pack, air, tid, at)
+            if sq is not None:                # #1070: the squawking aircraft's own words: its squawk event's context,
+                for r, w in hits:             # never a second pre-alert of the same emergency
+                    self.sink.hit(Hit(tid, r.id, r.v, round(float(w), 4), r.category, pack.name, at, sq.id))
+                return [sq]
         if (self.locate is not None or (pack.hw and self.highway is not None) or pack.src.get("airport")) and not suppressed and (
                 self._could_reach(pack, win.around(at, pack.window_s), tid, hits)
                 or any(not e.confirmed or pack.category(e.category).get("moves")
@@ -1975,7 +1981,9 @@ class IntelEngine:
             return False
         speaks = any(r.category == cat and w > 0 for r, w in entry.hits)
         for to in tos:
-            for e in self._open_for(pack, to, key, at, self._merge_span(pack)):
+            opened = (self._open_for(pack, to, key, at, self._merge_span(pack)) if to != "squawk" else
+                      [e for e in self.events.open_events() if e.pack == pack.name and e.category == "squawk"])
+            for e in opened:                  # (#1070: an open emergency squawk is any airband frequency's)
                 if speaks and self._split(pack, e, entry) in SPLITS:
                     continue                  # another call (_call): never deferred to this one, never its place
                 if e.precision == "none" or e.basis in AIR_FALLBACK:     # (#1070: an airport's no place heard)
@@ -2515,6 +2523,117 @@ class IntelEngine:
                     thr = pack.category("accident").get("threshold") or pack.threshold
                     hits[i] = (r, w * ADSB_NORMAL if r.w < thr else min(w, max(w * ADSB_NORMAL, thr)))
         return ac
+
+    # -- an emergency squawk (#1070): its own pre-alert, never weighed -----------------------------------------------
+
+    def _squawk_pack(self):
+        p = next((p for p in self.packs if p.src.get("airport") and "squawk" in p.categories), None)
+        r = next((r for r in p.rules if r.src.get("adsb") == "squawk"), None) if p is not None else None
+        return p, r
+
+    def _open_squawk(self, pack, hexid: str = "", callsign: str = "") -> Event | None:
+        for e in self.events.open_events():
+            if e.pack == pack.name and e.category == "squawk" and (
+                    (hexid and e.aircraft.get("hex") == hexid)
+                    or (callsign and str(e.aircraft.get("callsign") or "").upper() == callsign.upper())):
+                return e
+        return None
+
+    def squawk(self, what: str, ev: dict, push: bool = False, why: str = "") -> Event | None:
+        """An aircraft's emergency squawk (7500 / 7600 / 7700) or emergency status near HPN, confirmed by two ADS-B
+        messages (sizeup/aircraft.py's watch, on_squawk): the airport pack's "squawk" event, one per aircraft and
+        episode. Admin (#1070): "treated like gospel ... immediate prealerts with info, not taken in as just evidence".
+        So never weighed: no threshold, no model, no hold, no rate cap or quiet hours; only the switches decide: the
+        pack's, the category's and its "adsb": "squawk" rule's mode (Settings), and the kill switch.
+            what   start (pushed when push), again (the same emergency back soon after it ended: open again, pushed
+                   only when it was never pushed), update (its newest fix: no push), end (why: a "cleared" push when
+                   it was pushed; only the code it holds), show (in the radius above the push ceiling, or over the
+                   watch's hourly cap: at map at most, never pushed)
+        A new code while one is open ("7600" then "7700"): the same event, pushed again (once per change).
+        The aircraft's later radio rows join it as context (_feed_pack: its callsign matched)."""
+        pack, rule = self._squawk_pack()
+        if pack is None or rule is None or not rule.enabled or not self.enabled:
+            return None
+        from sizeup.intel import airport as air
+        now = self.clock()
+        hexid = str(ev.get("hex") or "")
+        code = str(ev.get("code") or "")
+        ac = {"callsign": (ev.get("callsign") or ev.get("reg") or hexid).strip(), "hex": hexid,
+              "type": ev.get("type") or "", "model": ev.get("model") or "", "reg": ev.get("reg") or "",
+              "alt": ev.get("alt"), "gs": ev.get("gs"), "dist": ev.get("dist_nm"), "phase": ev.get("phase") or "",
+              "rwy": ev.get("runway") or "", "lat": ev.get("lat"), "lon": ev.get("lon"), "pos_at": ev.get("pos_at"),
+              "match": 1.0, "squawk": code, "meaning": ev.get("meaning") or "", "adsb": ev.get("meaning") or ""}
+        ac = {k: v for k, v in ac.items() if v not in (None, "")}
+        with self._lock:
+            e = self._open_squawk(pack, hexid)
+            if what == "end":
+                if e is None or (code and e.aircraft.get("squawk") != code):
+                    return None                # (another code of it is open: not cleared)
+                e.status, e.note, e.updated_at, e.last_at = "ended", f"squawk cleared ({why})" if why else "squawk cleared", now, now
+                self.events.save(e)
+                self.sink.event(e, "ended")
+                if e.pushed_at is not None and mode_rank(e.mode) >= mode_rank("push"):
+                    self._squawk_push(pack, e, now, cleared=True)
+                return e
+            mode = lowest(pack.mode, pack.category("squawk").get("mode", "push"), rule.mode)
+            if what == "show" or not push:
+                mode = lowest(mode, "map")
+            change = "raised"
+            if e is None:
+                e = Event(domain=pack.domain, pack=pack.name, category="squawk", source_key="adsb", system="adsb",
+                          service="air", status="open", first_at=now, what_score=1.0, level="high",
+                          rules=[[rule.id, rule.v, 1.0]], ruleset_hash=self._hash, priority=5, mode=mode)
+            else:
+                change = "updated"
+                if mode_rank(mode) > mode_rank(e.mode):
+                    e.mode = mode
+            was_code = e.aircraft.get("squawk")
+            e.aircraft = {**e.aircraft, **ac}
+            e.last_at, e.updated_at = now, now
+            e.until = now + float(pack.category("squawk").get("ttl_min", 60)) * 60
+            e.subject = f"{pack.name}:squawk:{hexid}"
+            fb = air.AirportContext.fallback(e.aircraft)
+            e.set_place(fb)
+            self.events.save(e)
+            self.sink.event(e, change)
+            again = (what in ("start", "again") and push and mode_rank(e.mode) >= mode_rank("push")
+                     and (e.pushed_at is None or (was_code and was_code != code)))
+            if again:
+                self._squawk_push(pack, e, now, changed=bool(was_code and was_code != code and e.pushed_at is not None))
+            return e
+
+    def _squawk_push(self, pack, e: Event, now: float, changed: bool = False, cleared: bool = False) -> None:
+        """The squawk's push: no policy hold but the kill switch (Settings > System > Intel > Push)."""
+        from sizeup.intel import airport as air
+        msg = air.squawk_message(e, pack.label, self.public_url, self.tz, changed=changed, cleared=cleared)
+        if not self.policy.cfg.get("push", True):
+            d = Decision(e.mode, False, "off", e.priority)
+        else:
+            d = Decision(e.mode, True, "", msg["priority"], changed or cleared, msg)
+        sent = self.sink.push(e, d)
+        if d.would_push and sent is not False:
+            if not cleared:
+                e.pushed_at, e.push_count, e.suppressed = now, e.push_count + 1, ""
+            self._count(now, "pushed", [pack.name])
+        elif d.would_push:
+            e.suppressed = "unsent"
+        elif not e.pushed_at:
+            e.suppressed = d.suppressed
+        self.events.save(e)
+
+    def _squawk_context(self, pack, ac: dict, tid: str, at: float) -> Event | None:
+        """A radio row of an aircraft whose squawk event is open (its callsign matched): that event's, as context."""
+        if not ac or not (ac.get("hex") or ac.get("callsign")):
+            return None
+        e = self._open_squawk(pack, str(ac.get("hex") or ""), str(ac.get("callsign") or "") if not ac.get("hex") else "")
+        if e is None or tid in e.traffic_ids:
+            return None
+        e.traffic_ids = [*e.traffic_ids, tid][-50:]
+        e.last_at = max(e.last_at, at)
+        e.updated_at = self.clock()
+        self.events.save(e)
+        self.sink.event(e, "updated")
+        return e
 
     def _air_where(self, texts: list[str]):
         if self.airport is None or not texts:

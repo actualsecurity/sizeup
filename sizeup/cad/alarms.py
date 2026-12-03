@@ -813,10 +813,11 @@ class Alarms:
 
     # -- an aircraft emergency near HPN (sizeup/aircraft.py's watch) -------------------------------------------
 
-    def on_aircraft(self, ev: dict) -> int:
+    def on_aircraft(self, ev: dict, push: bool = True) -> int:
         """A squawk 7500 / 7600 / 7700 or an aircraft's own emergency status near HPN (AircraftLayer calls this once
         per aircraft per emergency): its alarm's id. On every console and wall board until acknowledged or ended,
-        and pushed through [alerts] ntfy_topic when one is set."""
+        and pushed through [alerts] ntfy_topic when one is set (push False, #1070 "intel": the intel airport pack's
+        squawk pre-alert is the push; the alarm stays on the consoles)."""
         now = self.clock()
         cfg = self.config()
         at = float(ev.get("at") or now)
@@ -834,12 +835,13 @@ class Alarms:
                      str(ev.get("meaning") or "emergency"))).lastrowid
             a = self._link(self.get(aid))
         self.log(f"alarms: {'DRILL ' if a['drill'] else ''}ALARM {line(a)}: {a['text']}")
-        self._push(a, who={"units": [(aircraft_label(ev), ev.get("type") or "")], "channel": ADSB_CHANNEL,
-                           "incident": str(a.get("incident_number") or ""), "address": str(a.get("incident_address") or "")})
+        if push:
+            self._push(a, who={"units": [(aircraft_label(ev), ev.get("type") or "")], "channel": ADSB_CHANNEL,
+                               "incident": str(a.get("incident_number") or ""), "address": str(a.get("incident_address") or "")})
         self.on_change()
         return aid
 
-    def aircraft_cleared(self, ev: dict, aid: int, why: str) -> dict | None:
+    def aircraft_cleared(self, ev: dict, aid: int, why: str, push: bool = True) -> dict | None:
         """The aircraft's emergency ended (its squawk changed back, or it is no longer reported, for a minute): an
         alarm nobody acknowledged is acknowledged as "ADS-B: <why>"; an "Ended" push either way."""
         now = self.clock()
@@ -859,7 +861,8 @@ class Alarms:
             else:
                 a = self.get(aid)
         self.log(f"alarms: aircraft alarm {aid} ended: {why}")
-        self._push(a, ended=why, who={"units": [(aircraft_label(ev), ev.get("type") or "")], "channel": ADSB_CHANNEL})
+        if push:                                    # (#1070 "intel": the intel squawk event says it cleared)
+            self._push(a, ended=why, who={"units": [(aircraft_label(ev), ev.get("type") or "")], "channel": ADSB_CHANNEL})
         self.on_change()
         return a
 
