@@ -340,9 +340,11 @@ class StationLink:
         capture = getattr(app, "live_audio", None)
         if capture is not None:
             capture.sink, capture.wanted = self.live_lane, self.live_want.wants
+            capture.codec = self.live_codec
         p25 = getattr(app, "live_p25", None)        # (#1036) P25 from the trunk-recorder live tap, the same lane
         if p25 is not None:
             p25.sink, p25.want = self.live_lane, self.live_want
+            p25.codec = self.live_codec
             self.live_want.on_change = p25.poke     # (its wanted file written at once on a change)
         self.stt_sent = 0
         app.events, app.link = self.emit, self
@@ -365,6 +367,10 @@ class StationLink:
         ob.notes = (list(getattr(ob, "notes", None) or []) + [{"at": time.time(), "text": text[:120]}])[-NOTES_KEPT:]
 
     hub_caps: frozenset = frozenset()       # what the hub says it knows ("caps" in its answers): "p25_systems" (#409)
+
+    def live_codec(self) -> str:
+        """The live chunks' codec: 16-bit PCM like the clips once the hub says live_pcm16, else mu-law (an older hub)."""
+        return "pcm16_8k" if livelane.PCM16_CAP in self.hub_caps else "mulaw8k"
 
     def _set_caps(self, caps) -> None:
         """What the hub says it knows: a list of strings (none: a hub without any). Anything else is never taken."""

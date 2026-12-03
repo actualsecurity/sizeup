@@ -279,6 +279,23 @@ def test_a_transmission_from_its_start_has_no_pre_roll_and_its_parts_id(run_dir)
     assert 0.03 < float(np.sqrt(np.mean(y ** 2))) < 0.5                # the AGC: a steady level, never silence
 
 
+@pytest.mark.parametrize("codec,size", [("mulaw8k", 6000), ("pcm16_8k", 12000)])
+def test_p25_chunks_take_the_codec_from_the_hubs_caps_fixed_per_stream(run_dir, codec, size):
+    rx, ln, w, *_ = rig(run_dir, want=[sourcekeys.p25(COUNTY, 101)])
+    box = [codec]
+    rx.codec = lambda: box[0]
+    feed(rx, [d_start(k=2), *blocks(A_HI | 1, voice(3000))])
+    box[0] = "mulaw8k" if codec == "pcm16_8k" else "pcm16_8k"          # the caps change mid-stream: no effect
+    feed(rx, [*blocks(A_HI | 1, voice(3000), at=3000)])
+    [(sid, _s)] = ln._streams.items()
+    docs = sent(ln, sid)
+    assert docs and {d["codec"] for d in docs} == {codec}
+    assert sum(len(d["data"]) for d in docs) == size
+    if codec == "pcm16_8k":
+        from tests import contracts as k
+        assert all(len(d["data"]) * 1000 // 16000 == d["ms"] for d in docs)
+
+
 def test_a_want_added_mid_transmission_starts_at_its_offset(run_dir):
     rx, ln, w, *_ = rig(run_dir, want=[sourcekeys.p25("mrrs", 9001)])
     feed(rx, [d_start(tg=9001, system="mrrs", offset=6000), *blocks(A_HI | 1, voice(4000), at=6000)])
