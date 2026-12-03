@@ -125,8 +125,8 @@ def number_fit(heard: str, typed: str, halved: str = "") -> str:
     if halved and houserange.same_number(halved.lower(), b):
         return "doubled"
     ra, rb = houserange.parse_number(a), houserange.parse_number(b)
-    if ra is None and rb is not None and a in {f"{rb.lo}{rb.hi}{rb.letter.lower()}",
-                                               re.sub(r"[^0-9a-z]", "", rb.written.lower())}:
+    if ra is None and rb is not None and len(a) >= 4 and a in {f"{rb.lo}{rb.hi}{rb.letter.lower()}",
+                                                               re.sub(r"[^0-9a-z]", "", rb.written.lower())}:
         return "range"                               # "3032" for 30-32: the building's range said, run together
     if ra is not None or rb is not None:             # a range: the best fit of its numbers
         fits = {number_fit(x, y) for x in (sorted(ra.labels()) if ra else [a]) for y in (sorted(rb.labels()) if rb else [b])}
@@ -215,8 +215,10 @@ class Evidence:
     town: str = ""                                    # "" | "differ"
     town_ours: bool = False                           # ... both the page's and the event's among our tones' towns
     town_near: bool = False                           # ... both ours, or the feed's street runs in both (a border)
-    feed_town_ok: bool = True                         # the feed's town one the page may be in (its tones', said, a
-                                                      # border street's other side), or none given
+    town_border: bool = False                         # ... near only by the street on both towns' lists
+    feed_town_ok: bool = True                         # the feed's town one the page may be in (its tones', said), or
+                                                      # none given
+    feed_town_border: bool = False                    # ... else a border street's other side (its street on both lists)
     dirs_same: bool = True                            # the directions before and after the name, as said on both
     mutual: str = ""                                  # "" | "differ" (a mutual-aid page, an event that isn't)
     fresh: bool = False                               # the feed's last report ok and recent
@@ -226,7 +228,11 @@ class Evidence:
     why: list[str] = field(default_factory=list)      # "matched by" / "not joined: ..." as the timeline says it
 
     def _number_for(self) -> bool:
-        return self.number in PLACE_NUMBER or (self.number == "misread" and self.street == "snapped")
+        return self._own_number() or (self.number == "misread" and self.street == "snapped")
+
+    def _own_number(self) -> bool:
+        """The place's own number: the same or said twice; its range run together only on the street as typed."""
+        return self.number in ("exact", "doubled") or (self.number == "range" and self.street == "same")
 
     def _number_against(self) -> bool:
         if self.street == "same":
@@ -235,7 +241,7 @@ class Evidence:
 
     def _the_place(self) -> bool:
         """The place itself: its name said, or its house number (the same, said twice, or its range run together)."""
-        return bool(self.place) or self.number in PLACE_NUMBER
+        return bool(self.place) or self._own_number()
 
     def pros(self) -> list[str]:
         out = []
@@ -274,8 +280,8 @@ class Evidence:
             out.append(f"names {self.elsewhere} (also elsewhere)")
         if self.cross == "differ":
             out.append("other cross streets")
-        if self.family == "differ" and not self.corroborated_units():   # a page's type is a guess: never over the
-            out.append("another kind of call")                          # apparatus dispatched there
+        if self.family == "differ" and not self.type_overruled():   # a page's type is a guess: never over the
+            out.append("another kind of call")                      # apparatus dispatched there
         if self.units == "differ":
             out.append("other units")
         if self.town == "differ":
@@ -288,21 +294,34 @@ class Evidence:
         """The page's apparatus on the feed's: for the place's own number (PLACE_NUMBER) UNITS_MIN at least in common
         and at least half of what the page names; for any other number or none, UNITS_OTHER at least and every one the
         page names (two rigs sent next door is the house next door; three or more, all of them, is the same call)."""
-        if self.number in PLACE_NUMBER:
+        if self._own_number():
             return self.shared >= UNITS_MIN and self.shared * 2 >= self.page_units
         return self.shared >= UNITS_OTHER and self.shared >= self.page_units
+
+    def type_overruled(self) -> bool:
+        """The page's type (a guess) is no evidence against: its apparatus corroborate the call, and either one of
+        them is not our own (ours go to every call of ours: two of them may be another call at one building) or
+        UNITS_OTHER at least are shared."""
+        return self.corroborated_units() and (self.units == "common" or self.shared >= UNITS_OTHER)
 
     def corroborated(self) -> bool:
         """The units' join (module doc "units"), the uniqueness on the street aside."""
         if not (self.street and self.corroborated_units() and -STRONG_S <= self.lag_s <= STRONG_S and not self.taken
-                and self.fresh and self.feed_town_ok):
+                and self.fresh):
             return False
-        if self.street == "snapped" and not self.dirs_same:
-            return False                                 # "Sample Ave" for "S Sample Ave": maybe the other one
+        if not self.feed_town_ok and not (self.feed_town_border and self._own_number()):
+            return False                                 # the feed's town: only a border street's, at its own number
+        if self.street == "snapped" and (not self.dirs_same or self.number not in FITS):
+            return False                                 # "Sample Ave" for "S Sample Ave", or a misheard street and
+        #                                                  another number: maybe another place
+        if self.family == "differ" and not self.type_overruled():
+            return False                                 # another kind of call, only our own two rigs on both
         if self.mutual == "differ" or self.cross == "differ" or self.other_place or self.elsewhere_near:
             return False
-        if self.town == "differ" and not (self.town_near and self.number in FITS):
-            return False
+        if self.town == "differ" and not (self.town_near and (self._own_number() if self.town_border else
+                                                              self.number in FITS)):
+            return False                                 # our other town: a number that fits; a border street (a
+        #                                                  name both towns have): its own number
         return True
 
 
@@ -358,7 +377,7 @@ def _by_units(evs: list[Evidence]) -> Evidence | None:
         return None
     if len(on) > 1:
         fit = [e for e in good if e.number in FITS]
-        if len(fit) != 1 or any(e.number in FITS for e in on if e is not fit[0]):
+        if len(fit) != 1 or any(x.number in FITS for x in on if x is not fit[0]):
             return None                                  # two calls on that street: a person picks
         good = fit
     e = good[0]
@@ -366,7 +385,7 @@ def _by_units(evs: list[Evidence]) -> Evidence | None:
     street = "street" + (" (as the map spells it)" if e.street == "snapped" else "")
     e.why = [street, f"{e.shared} units dispatched", *e.pros(),
              *(["town on the border"] if e.town == "differ" else []),
-             *(["house number not the county's"] if e.number not in (*PLACE_NUMBER, "") else [])]
+             *(["house number not the county's"] if not e._own_number() and e.number else [])]
     return e
 
 

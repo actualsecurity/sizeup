@@ -845,7 +845,8 @@ class PageLocator:
                 for muni in gaz.address_towns(sid, local):
                     res = gaz.locate_at(sid, muni, digits, suffix, fraction_of(fracs, digits, sid), local,
                                         range_of(ranges, digits, sid) if not suffix else None)
-                    if half and (res is None or res[3] != "exact"):     # "2424" not there, 24 is: said twice
+                    if half and (res is None or res[3] == "approximate"):   # "2424" beyond the street's numbers, 24 is
+                    #                                                         on it: said twice (one between them: real)
                         alt = gaz.locate_at(sid, muni, half, "", "", local, None)
                         if alt is not None and alt[3] == "exact":
                             res = (alt[0], alt[1], alt[2] * HALF_Q, *alt[3:])
@@ -1000,8 +1001,8 @@ HALF_Q = 0.95                 # a house number read as its half (halved_number):
 
 def halved_number(num: str) -> int | None:
     """A four-digit house number that is a shorter one said twice and run together ("2424" for 24, "1717" for 17; the
-    longer doubles are undone before, sizeup/dispatch.py undouble): its half, read only where the number as heard has
-    no address point on that street and the half has one. None for anything else (11 is never 1, "0505" never 5)."""
+    longer doubles are undone before, sizeup/dispatch.py undouble): its half, read only where the number as heard lies
+    beyond that street's numbers (no point, or only an end's approximate one) and the half has its own point. None for anything else (11 is never 1, "0505" never 5)."""
     n = str(num or "")
     if len(n) != 4 or not n.isdigit() or n[:2] != n[2:] or n[0] == "0":
         return None

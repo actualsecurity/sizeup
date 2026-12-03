@@ -82,7 +82,8 @@ WORD_NUM = {"zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3", "four"
 # "CO" as speech-to-text hears it on a page ("a residential seal on", "see oh alarm"): only beside the words a CO call
 # is said with (CO_HEARD_AFTER / CO_HEARD_BEFORE), so a seal or a "see" anywhere else stays as heard. heard_co().
 CO_SAID = r"(?:seal\s+on|sealon|see\s+oh|sea\s+oh|c\s+oh|seal\s+o|ceo)"
-CO_HEARD_AFTER = re.compile(rf"\b(residential|residence|commercial)\s+{CO_SAID}\b")
+CO_HEARD_AFTER = re.compile(rf"\b(residential|residence|commercial)\s+{CO_SAID}\b"
+                            r"(?!\s+(?:the|a|an|of|on|to|door|doors|window|windows|roof|tank)\b)")
 CO_HEARD_BEFORE = re.compile(rf"\b{CO_SAID}\s+(alarm|alarms|detector|detectors|activation|condition)\b")
 
 

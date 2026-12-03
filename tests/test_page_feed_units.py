@@ -148,7 +148,7 @@ def test_the_feed_after_the_page_joins_its_card(tmp_path):
     a = feed_event(rig, "A1", "24 EXAMPLE DR PORT_CHESTER", UNITS, typ="ALARM/CO-COMM", dt=10)
     assert [i["id"] for i in open_incidents(rig)] == [a] and paging_on(rig) == a
     assert (rig.cad.store.incident(a)["type"], rig.cad.store.incident(a)["subtype"]) == ("ALARM", "CO-COMM")
-    assert p in (a, *(i["id"] for i in rig.incidents() if i["status"] == "dismissed"))
+    assert p == a or rig.cad.store.incident(p)["status"] == "dismissed"     # (the feed took the card, or moved it)
 
 
 def test_a_digit_garbled_joins_on_the_units(tmp_path):
@@ -182,10 +182,11 @@ def test_two_calls_on_one_street_the_page_takes_the_one_its_number_fits(tmp_path
 
 def test_two_calls_on_one_street_neither_number_fitting_is_a_persons(tmp_path):
     rig = Rig(tmp_path)
-    a = feed_event(rig, "A1", "24 EXAMPLE DR PORT_CHESTER", ("E61", "E62"), typ="ALARM/CO-COMM")
-    b = feed_event(rig, "A2", "80 EXAMPLE DR PORT_CHESTER", ("E61", "E62", "L31"), typ="ALARM/RESD", dt=20)
+    a = feed_event(rig, "A1", "24 EXAMPLE DR PORT_CHESTER", ("E61", "E62", "L31"), typ="ALARM/CO-COMM")
+    b = feed_event(rig, "A2", "28 EXAMPLE DR PORT_CHESTER", ("E61", "E62", "L31"), typ="ALARM/RESD", dt=20)
     rig.at(45)
-    assert rig.page("p1", page(where="300 Example Drive", units="Engine 61, Engine 62"))["id"] not in (a, b)
+    p = rig.page("p1", page(where="26 Example Drive", units="Engine 61, Engine 62, Ladder 31"))["id"]
+    assert p not in (a, b)                                   # both "near" 26, the same three rigs: a person picks
 
 
 def test_one_engine_in_common_is_not_enough(tmp_path):
@@ -217,11 +218,15 @@ def test_the_feed_in_a_town_not_the_pages_never_joins(tmp_path, monkeypatch):
     a = feed_event(rig, "A1", "24 EXAMPLE DR, GREENWICH", UNITS, typ="ALARM/CO-COMM")
     rig.at(45)
     assert rig.page("p1", page(where="240 Example Drive"))["id"] != a
-    src.set_streets({"port chester": ["Example Dr"], "greenwich": ["Example Dr"]})   # a border street: it may be
-    rig = Rig(tmp_path / "border")
+    src.set_streets({"port chester": ["Example Dr"], "greenwich": ["Example Dr"]})   # a border street: it may be,
+    rig = Rig(tmp_path / "border")                                                    # at its own number only
     b = feed_event(rig, "A1", "24 EXAMPLE DR, GREENWICH", UNITS, typ="ALARM/CO-COMM")
     rig.at(45)
-    assert rig.page("p1", page(where="240 Example Drive"))["id"] == b
+    assert rig.page("p1", page(where="240 Example Drive"))["id"] != b
+    rig = Rig(tmp_path / "border2")
+    c = feed_event(rig, "A1", "24 EXAMPLE DR, GREENWICH", UNITS, typ="ALARM/CO-COMM")
+    rig.at(45)
+    assert rig.page("p1", page(where="2424 Example Drive"))["id"] == c
 
 
 def test_decide_on_the_units():
@@ -251,3 +256,42 @@ def test_a_range_said_run_together_is_the_place():
     assert fit("1822", "18-20") != "range" and fit("2018", "18-20") != "range" and fit("18", "18-20") == "exact"
     ok = dict(street="same", feed_numbered=True, fresh=True)
     assert pagematch.decide([pagematch.Evidence(inc={"id": 1}, number="range", **ok)]).decision == "strong"
+
+
+def test_another_kind_of_call_at_one_building_with_two_of_our_rigs_stays_apart(tmp_path):
+    """A medical call open at a big building with two of our rigs; a page for an alarm there names those two and two
+    more: ours go to every call, so two of them prove nothing against the other kind of call."""
+    rig = Rig(tmp_path)
+    own = rig.cad.sources._own_units()
+    assert {"E61", "E62"} <= own
+    a = feed_event(rig, "A1", "24 EXAMPLE DR PORT_CHESTER", ("E61", "E62"), typ="BLS")
+    rig.at(90)
+    p = rig.page("p1", page(where="2424 Example Drive", units="Engine 61, Engine 62, Engine 63, Ladder 31",
+                            what="an activated fire alarm"))["id"]
+    assert p != a
+    ok = dict(street="same", feed_numbered=True, fresh=True, number="doubled", family="differ", units="own")
+    assert pagematch.decide([pagematch.Evidence(inc={"id": 1}, shared=2, page_units=4, **ok)]).decision != "strong"
+    assert pagematch.decide([pagematch.Evidence(inc={"id": 1}, shared=3, page_units=4, **ok)]).decision == "strong"
+
+
+def test_a_short_number_is_never_a_range_run_together():
+    assert pagematch.number_fit("24", "2-4") != "range" and pagematch.number_fit("46", "4-6") != "range"
+    ok = dict(feed_numbered=True, fresh=True, number="range")
+    assert pagematch.decide([pagematch.Evidence(inc={"id": 1}, street="snapped", **ok)]).decision != "strong"
+
+
+def test_a_misheard_street_and_another_number_never_join_on_the_units():
+    ok = dict(street="snapped", feed_numbered=True, fresh=True, shared=4, page_units=4)
+    assert pagematch.decide([pagematch.Evidence(inc={"id": 1}, number="other", **ok)]) is None
+    assert pagematch.decide([pagematch.Evidence(inc={"id": 1}, number="near", **ok)]).decision == "strong"
+
+
+def test_a_border_street_by_name_alone_needs_the_place_number():
+    ok = dict(street="same", feed_numbered=True, fresh=True, shared=4, page_units=4, town="differ", town_near=True,
+              town_border=True)
+    assert pagematch.decide([pagematch.Evidence(inc={"id": 1}, number="near", **ok)]) is None
+    assert pagematch.decide([pagematch.Evidence(inc={"id": 1}, number="doubled", **ok)]).decision == "strong"
+    ok = dict(street="same", feed_numbered=True, fresh=True, shared=4, page_units=4, feed_town_ok=False)
+    assert pagematch.decide([pagematch.Evidence(inc={"id": 1}, number="doubled", feed_town_border=True, **ok)]
+                            ).decision == "strong"
+    assert pagematch.decide([pagematch.Evidence(inc={"id": 1}, number="near", feed_town_border=True, **ok)]) is None
