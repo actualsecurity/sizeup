@@ -37,7 +37,8 @@ const LiveConn = (() => {
   const BTN = "button, input[type=submit], input[type=button]";
   const LOCAL = "[data-local], [aria-pressed], [aria-expanded], [aria-haspopup], [role=tab], [role=switch], [role=menuitem], .tab, .help, "
     + ".sec-toggle, .nav, [data-tab], [data-layout], [data-range], [data-help], [id^=lp-], [id$=-cancel], [id$=-back], [id$=-close-x], "
-    + "#peek-close, #db-close, #sv-clear, #il-clear, #rv-clear, #sv-prev, #sv-next, #il-prev, #il-next, [id^=rn-], .maplibregl-ctrl button, "
+    + "#peek-close, #db-close, #new-incident, #d-edit, #o-open, #u-open, #f-caddr-same, #r-tickall, #r-joint, #r-add-btn, #rc-new, "
+    + "#rc-add-kind, #rc-add-unit, #rc-add-all, #peek-open, #d-cmts-new, #sv-clear, #il-clear, #rv-clear, #sv-prev, #sv-next, #il-prev, #il-next, [id^=rn-], .maplibregl-ctrl button, "
     + ".conn-banner button, .toast button, .live-player button";
   const isGated = (b) => b.matches("[data-needs-server]") || !b.matches(LOCAL);
   let since = null, lastOk = null, backSince = null, bar = null, timer = null, kind = "lost", detail = "", shownAt = null;
