@@ -150,7 +150,7 @@ def test_an_unclear_transmission_is_never_read():
 
 def test_a_bare_word_beside_a_strong_rule_pushes_with_it():
     e, sink, clock = engine()
-    feed(e, clock, ["we see a fire, smoke off the end", "roll the trucks, brush fire off the departure end of runway 16"])
+    feed(e, clock, ["there's a fire, smoke off the end", "roll the trucks, brush fire off the departure end of runway 16"])
     assert [c for c, _m in pushed(sink)] == ["fire"]
 
 
@@ -393,3 +393,161 @@ def test_a_detection_is_a_rule_settings_turn_off():
     e._fixed_packs = airport_packs({"intel_rules": {"air.abnormal": {"enabled": False}}})
     e.reload()
     assert e.detected("d1", "air.abnormal", {"callsign": "N123SA"}, row=row) == [] and pushed(sink) == []
+
+# -- the #1070 review: no real emergency lost against the old watch ------------------------------------------------------
+
+# Real emergency wording (invented: no transcript) that must push in "intel" mode, every rule family of
+# data/atc/rules.json that pushed alone in "legacy"
+MUST_PUSH = [
+    ("Sample 45, we have a fire on board", "fire"),
+    ("fire in the cabin, Sample 45 requesting immediate landing", "fire"),
+    ("Sample 45, cabin fire, cabin fire", "fire"),
+    ("we have a cockpit fire", "fire"),
+    ("the aircraft is on fire", "fire"),
+    ("I see fire and smoke on the ground below us", "fire"),
+    ("Sample 45, smoke and flames off the departure end", "fire"),
+    ("we see smoke off our left wing", "fire"),
+    ("a plume of black smoke northeast of the field", "fire"),
+    ("smelling of something burning in the cabin", "fire"),
+    ("brush fire off the departure end", "fire"),
+    ("fire off the end of runway one six", "fire"),
+    ("fire on the field by taxiway alpha", "fire"),
+    ("engine fire, number two", "fire"),
+    ("fire warning light number two", "fire"),
+    ("hot brakes", "fire"),
+    ("we have smoke in the cabin", "fire"),
+    ("aircraft down short of runway one six", "accident"),
+    ("helicopter down in the trees north of the field", "accident"),
+    ("plane down off the approach end", "accident"),
+    ("the aircraft went down two miles south", "accident"),
+    ("it went down by the reservoir", "accident"),
+    ("Sample 45 crashed into the trees", "accident"),
+    ("impact the terrain", "accident"),
+    ("lost radar contact with Sample 45", "accident"),
+    ("Sample 45 ditching, ditching", "emergency"),
+    ("there's an aircraft in the water off the departure end", "emergency"),
+    ("he went into the water", "emergency"),
+    ("Sample 45, emergency, returning to the field", "emergency"),
+    ("Sample 45 emergency, need to return", "emergency"),
+    ("mayday mayday mayday", "emergency"),
+    ("pan pan pan pan Sample 45", "emergency"),
+    ("we are declaring an emergency", "emergency"),
+    ("emergency aircraft on final", "emergency"),
+    ("Sample 45, how many souls and fuel remaining", "emergency"),
+    ("we've lost our hydraulics", "emergency"),
+    ("roll the trucks", "arff"),
+    ("crash crew to runway one six", "arff"),
+    ("equipment standing by", "arff"),
+    ("go around due to the debris on the runway", "runway"),
+    ("go around for vehicle on the runway", "runway"),
+    ("ran off the end of the runway", "runway"),
+    ("we're stuck on the runway, can't taxi", "runway"),
+    ("landing gear won't come down", "gear"),
+    ("Sample 45 lost the engine", "engine"),
+    ("loss of power", "engine"),
+    ("we have a fuel emergency", "fuel"),
+    ("minimum fuel, Sample 45", "fuel"),
+    ("we have a passenger not breathing", "medical"),
+    ("need an ambulance on arrival", "medical"),
+    ("we hit a flock of geese on departure", "bird"),
+    ("struck several geese on climb out", "bird"),
+    ("hit by a green laser", "laser"),
+]
+# What the old watch pushed alone and the pack keeps at map (a bare word: one misheard word in a routine clearance
+# never pages; beside a strong rule it pushes with it)
+BARE = {"we have a fire", "crash", "there's been an accident", "smoke", "returning to the field", "fuel remaining"}
+
+
+def _legacy_pushes(text):
+    from sizeup.atc import AtcWatch
+    alerts = Alerts()
+    w = AtcWatch(alerts, ["HPN Tower"], clock=Clock(T0), log=lambda m: None, prealerts=lambda: "legacy")
+    w.heard({"id": "x1", "source": "HPN Tower", "start": T0 - 5, "end": T0 - 2, "text": text})
+    return bool(alerts.raised)
+
+
+@pytest.mark.parametrize("text, cat", MUST_PUSH)
+def test_real_emergency_wording_pushes_in_intel_mode(text, cat):
+    e, sink, clock = engine()
+    feed(e, clock, [text])
+    assert cat in [c for c, _m in pushed(sink)]
+
+
+@pytest.mark.parametrize("text", [t for t, _c in MUST_PUSH] + sorted(BARE))
+def test_what_the_old_watch_pushed_alone_the_pack_pushes_too_but_a_bare_word(text):
+    """The audit of every data/atc/rules.json rule against the pack: a transmission the old watch pushes on its own,
+    the pack pushes, unless it is one bare word (BARE: map only, never a page alone)."""
+    e, sink, clock = engine()
+    feed(e, clock, [text])
+    assert _legacy_pushes(text)
+    assert bool(pushed(sink)) is (text not in BARE)
+
+
+def test_a_map_only_event_never_takes_a_push_from_the_call_after_it():
+    """#1070 review: ARFF defers only to an emergency or a fire that pushed; a map-only one ("there's a fire") never
+    swallows "roll the trucks"."""
+    e, sink, clock = engine()
+    feed(e, clock, ["there's a fire", "roll the trucks"])
+    assert [c for c, _m in pushed(sink)] == ["arff"]
+    e, sink, clock = engine()
+    feed(e, clock, ["Sample 45, say fuel remaining", "November one two three Alpha Bravo, engine failure"])
+    assert [c for c, _m in pushed(sink)] == ["engine"]
+
+
+def test_one_aircraft_never_defers_to_another_aircrafts_emergency():
+    e, sink, clock = engine()
+    feed(e, clock, [f"{CALL}, mayday mayday", "November one two three Alpha Bravo, engine failure"])
+    assert [c for c, _m in pushed(sink)] == ["emergency", "engine"]
+    e, sink, clock = engine()                         # the same aircraft: its emergency's call
+    feed(e, clock, [f"{CALL}, mayday mayday", f"{CALL}, engine failure"])
+    assert [c for c, _m in pushed(sink)] == ["emergency"]
+
+
+def test_a_mid_call_flip_from_legacy_to_intel_never_pushes_the_call_again():
+    """#1070 review: the old watch pushed the call in "legacy"; the switch turns to "intel" mid-call (no clock jump):
+    the pack's event of that call counts as pushed, its next words push nothing, and a call deferring to it defers."""
+    from sizeup.atc import AtcWatch
+    e, sink, clock = engine(mode="legacy")
+    alerts = Alerts()
+
+    class Pushing(Alerts):
+        def raise_alert(self, a):
+            row, new = alerts.raise_alert(a)
+            return {**row, "data": {"pushed": 0.95} if a.push else {}}, new
+
+    w = AtcWatch(Pushing(), ["HPN Tower"], clock=clock, log=lambda m: None, prealerts=e.airport_mode,
+                 on_pushed=e.legacy_pushed)
+
+    def both(tid, text):
+        clock.t += 8
+        row = arow(tid, text, clock.t - 4)
+        w.heard({"id": tid, "source": "HPN Tower", "start": row["start"], "end": row["end"], "text": text})
+        return e.feed(row)
+
+    both("f1", f"{CALL}, mayday mayday, engine failure")
+    assert [a.push for a in alerts.raised] == [True] and pushed(sink) == []
+    [ev] = [x for x in e.events.all() if x.category == "emergency"]
+    assert ev.pushed_at is not None                    # recorded: the old watch pushed it
+    e._settings_src = {"intel": {"airport_prealerts": "intel"}}
+    e.reload()
+    both("f2", f"{CALL}, mayday, we need the equipment")
+    both("f3", "roll the trucks")
+    assert pushed(sink) == []
+    assert [a.push for a in alerts.raised][1:] == [False] * (len(alerts.raised) - 1)
+    # the flip after the old watch's push, the pack raising its event later (another thread): still marked
+    e, sink, clock = engine(mode="legacy")
+    e.legacy_pushed(["g1"], clock.t)
+    clock.t += 8
+    e.feed(arow("g1", "mayday mayday", clock.t - 4))
+    e._settings_src = {"intel": {"airport_prealerts": "intel"}}
+    e.reload()
+    clock.t += 8
+    e.feed(arow("g2", "mayday, engine failure", clock.t - 4))
+    assert pushed(sink) == []
+
+
+def test_the_push_has_each_tag_once():
+    e, sink, clock = engine()
+    feed(e, clock, ["mayday mayday mayday"])
+    [(_c, msg)] = pushed(sink)
+    assert sorted(msg["tags"]) == sorted(set(msg["tags"])) and "airplane" in msg["tags"]
