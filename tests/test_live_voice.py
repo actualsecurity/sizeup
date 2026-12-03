@@ -18,6 +18,7 @@ from sizeup.radio.liveaudio import OUT_RATE, Voice
 from sizeup.stt import DEEMPH_TAU, TARGET_DBFS, radio_voice, radio_voice_gain
 
 CHUNK = FRAME * liveaudio.CHUNK_FRAMES
+FROZEN = lambda: 1.8e9      # noqa: E731  a GainBook's clock: every clip the same age, so its weighted median is exact
 OCTAVES = ((250, 500), (500, 1000), (1000, 2000), (2000, 4000))
 
 
@@ -50,7 +51,7 @@ def am_clip(env):
 
 def learnt(clips, kind="traffic", label="X"):
     """A LiveAudio that learnt these clips ((clip, gain, carrier dBFS or None)) as App does; its seed (gain, offset)."""
-    a = liveaudio.LiveAudio(lambda _l: kind, lambda _l: True)
+    a = liveaudio.LiveAudio(lambda _l: kind, lambda _l: True, clock=FROZEN)
     for i, (z, g, c) in enumerate(clips):
         a.learn(label, f"c{i}", g, z, carrier_dbfs=c)
     return a.gains.seed(label, liveaudio.KINDS[kind])
@@ -287,7 +288,7 @@ def test_a_s2_page_plays_at_one_gain_from_the_key_up(monkeypatch):
     for s in range(10, 22):
         teach.feed(np.concatenate([keyed(page_tx(s)), hiss(1.5)]))
     assert len(teach.segs) == 12
-    a = liveaudio.LiveAudio(lambda _l: "paging", lambda _l: True)
+    a = liveaudio.LiveAudio(lambda _l: "paging", lambda _l: True, clock=FROZEN)
     for seg in teach.segs:
         z, g = radio_voice_gain(seg.audio)                             # (App._keep_clip, the page's clip)
         a.learn("South 2", sid_of_seg(seg), g, z)
@@ -441,13 +442,14 @@ def test_one_clip_never_sets_the_seed_alone():
 
 def test_the_history_is_kept_across_restarts(tmp_path):
     p = tmp_path / "live_gains.json"
-    book = liveaudio.GainBook(p)
+    frozen = lambda: 1.8e9                                              # noqa: E731  (ages exact, both books)
+    book = liveaudio.GainBook(p, clock=frozen)
     book.add("S2", "a", 12.0, -4.0)                                     # (written: the first in SAVE_S)
     book.add("S2", "b", 12.5, -4.2)
     book.add("S2", "v", 19.0, 0.0, voice_only=True)
     book.flush()
-    again = liveaudio.GainBook(p)
-    assert again.seed("S2", "paging") == pytest.approx(book.seed("S2", "paging"))
+    again = liveaudio.GainBook(p, clock=frozen)
+    assert again.seed("S2", "paging") == book.seed("S2", "paging")
     assert again._h == book._h
     p.write_text("{not json")
     assert liveaudio.GainBook(p).seed("S2", "paging")[0] == pytest.approx(10 ** (liveaudio.SEED["paging"][0] / 20))
@@ -492,7 +494,7 @@ def test_saves_racing_never_leave_a_broken_file(tmp_path):
 
 def test_a_clip_with_no_voice_teaches_nothing():
     """A tones-only page, a click: its gain is not the channel's speech gain."""
-    a = liveaudio.LiveAudio(lambda _l: "paging", lambda _l: True)
+    a = liveaudio.LiveAudio(lambda _l: "paging", lambda _l: True, clock=FROZEN)
     t = np.arange(3 * RATE) / RATE
     z, g = radio_voice_gain(0.3 * np.sin(2 * np.pi * 1082 * t))
     a.learn("S2", "tones", g, z)
@@ -552,7 +554,7 @@ def test_voice_only_paging_transmissions_never_make_a_page_loud(n_voice):
     for k, tones in enumerate(kinds):
         teach.feed(np.concatenate([keyed(page_tx(10 + k) if tones else speech(4.0, 50 + k)), hiss(1.5)]))
     assert len(teach.segs) == len(kinds)
-    a = liveaudio.LiveAudio(lambda _l: "paging", lambda _l: True)
+    a = liveaudio.LiveAudio(lambda _l: "paging", lambda _l: True, clock=FROZEN)
     for seg, tones in zip(teach.segs, kinds):
         z, g = radio_voice_gain(seg.audio)
         a.learn("South 2", sid_of_seg(seg), g, z, voice_only=not tones)
@@ -568,7 +570,7 @@ def test_a_voice_only_paging_transmission_drifts_to_its_own_level():
     """F1's other side: a voice-only transmission on a paging channel starts at the pages' (quieter) gain, as a
     stream can't know at its key-up whether tones follow; with no tones in it its drift aims at the voice-only clips'
     offset, so it comes up toward its clip (at most 1 dB/s, at most 6 dB)."""
-    a = liveaudio.LiveAudio(lambda _l: "paging", lambda _l: True)
+    a = liveaudio.LiveAudio(lambda _l: "paging", lambda _l: True, clock=FROZEN)
     for k in range(8):
         z, g = radio_voice_gain(page_tx(10 + k).astype(np.float32))
         a.learn("S2", f"p{k}", g, z)

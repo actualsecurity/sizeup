@@ -595,6 +595,8 @@ def test_the_apps_clips_teach_each_channels_live_gain(station):
     starts at it (three clips' worth: GainBook.MIN_CLIPS), and it is kept for the next start (live_gains.json)."""
     from sizeup.stt import radio_voice_gain
     app, _fake = station
+    frozen = lambda: 1.8e9                                          # noqa: E731  (the clips' ages exact: 3 clips' worth)
+    app.live_audio.gains.clock = frozen
     x = keyed(voice(4.0)).astype(np.float32)
     for k in (1, 2, 3):
         app._keep_clip(f"FG1-{k}000", x, live="FG1")
@@ -605,7 +607,7 @@ def test_the_apps_clips_teach_each_channels_live_gain(station):
     path = app.clips_dir.parent / "live_gains.json"
     assert json.loads(path.read_text())["FG1"]["FG1-1000"][1] == pytest.approx(20 * np.log10(g))   # (the first write)
     app.live_audio.gains.flush()
-    again = liveaudio.GainBook(path)
+    again = liveaudio.GainBook(path, clock=frozen)
     assert again.seed("FG1", "fm")[0] == pytest.approx(g)
 
 
