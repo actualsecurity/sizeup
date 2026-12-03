@@ -153,12 +153,14 @@ jobs:
           cache: pip
       - run: pip install -e ".[dev]"
       - id: pw
-        run: echo "version=$(python -c 'import importlib.metadata as m; print(m.version("playwright"))')" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "version=$(python -c 'import importlib.metadata as m; print(m.version("playwright"))')" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"      # (the runner image: WebKit's build is per Ubuntu)
       - uses: actions/cache@v4
         id: browsers
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.image }}-${{ steps.pw.outputs.version }}
       - name: "Chromium and WebKit (tests/test_session_expiry.py runs the stale-tab reload in both; no Firefox)"
         # the apt mirror is sometimes very slow (10+ minutes for WebKit's ~150 MB of packages, three runs in six): each try
         # is cut at 4 minutes, apt's lock cleared, and the next one goes on from the packages already downloaded
@@ -174,7 +176,9 @@ jobs:
           done
           exit 1
       - name: "Roboto (the console's font stack names it; the layout tests measure text, and a runner's default font is wider)"
-        run: sudo apt-get install -y --no-install-recommends fonts-roboto && fc-cache -f
+        run: |
+          for try in 1 2 3; do sudo apt-get install -y --no-install-recommends fonts-roboto && break; sleep 5; done
+          fc-cache -f
       - name: "This shard's browser test files"
         run: |
           set -eu

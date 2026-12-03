@@ -88,3 +88,18 @@ def test_launched_chromium_has_no_mute_and_no_audio_output():
             assert all("--disable-audio-output" in l and "--mute-audio" not in l for l in mine), mine
         finally:
             b.close()
+
+
+def test_the_ci_guard_leaves_an_xfail_alone(monkeypatch):
+    """An xfailed report is "skipped" with the traceback as its longrepr: a Playwright frame in it is not a missing browser."""
+    from types import SimpleNamespace
+
+    from tests import conftest
+    monkeypatch.setenv("CI", "true")
+    report = SimpleNamespace(skipped=True, outcome="skipped", wasxfail="reason",
+                             longrepr="File playwright/_impl/x.py: TimeoutError waiting for chromium")
+    gen = conftest.pytest_runtest_makereport(None, None)
+    next(gen)
+    with pytest.raises(StopIteration):
+        gen.send(report)
+    assert report.outcome == "skipped"

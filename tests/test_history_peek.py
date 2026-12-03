@@ -196,3 +196,37 @@ def test_a_closed_call_is_quiet_edited_and_stays_closed(site, browser):  # noqa:
         pg.screenshot(path=str(Path(SHOTS) / "quiet-edit-timeline.png"))
     assert pg.errors == []
     ctx.close()
+
+
+COUNT_OPENS = """(() => {
+  window.__opens = {};
+  const wrap = (name, method) => {
+    let v;
+    Object.defineProperty(window, name, { configurable: true, get: () => v, set: (x) => {
+      if (x && typeof x[method] === "function") {
+        const f = x[method];
+        x[method] = function (...a) { window.__opens[name] = (window.__opens[name] || 0) + 1; return f.apply(this, a); };
+      }
+      v = x;
+    } });
+  };
+  wrap("IntelPage", "open"); wrap("RadioView", "open"); wrap("SearchView", "open"); wrap("AddrHistory", "peek");
+})()"""
+
+
+@pytest.mark.parametrize("hash_,name", [("#intel", "IntelPage"), ("#radio", "RadioView"), ("#search", "SearchView"), ("#peek/{id}", "AddrHistory")])
+def test_a_deep_link_routes_exactly_once(site, browser, hash_, name):  # noqa: F811
+    """The first route() waits for every script (so the view's open() is there to run) and runs once: a second run
+    refetched the view's data and rewrote what was typed before the page finished loading."""
+    past, _ = calls(site)
+    ctx = browser.new_context(viewport={"width": 1440, "height": 1000})
+    pg = ctx.new_page()
+    pg.set_default_timeout(15000)
+    pg.route(lambda url: not url.startswith(site.base), lambda route: route.abort())
+    pg.add_init_script(COUNT_OPENS)
+    pg.goto(site.base + "/cad" + hash_.format(id=past))
+    pg.wait_for_function("typeof cad !== 'undefined' && cad.state")
+    pg.wait_for_function(f"window.__opens['{name}'] >= 1")
+    pg.wait_for_timeout(1500)                                   # (a late second route would show by now)
+    assert pg.evaluate("window.__opens") == {name: 1}
+    ctx.close()

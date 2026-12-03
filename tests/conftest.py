@@ -580,7 +580,8 @@ def _no_service_choices_past_a_test():
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
     report = yield
-    if report.skipped and browser_flags.missing_browser_skip(report) and browser_flags.in_ci():
+    if (report.skipped and not hasattr(report, "wasxfail") and browser_flags.missing_browser_skip(report)
+            and browser_flags.in_ci()):
         reason = browser_flags.skip_reason(report)
         report.outcome = "failed"
         report.longrepr = f"CI has Playwright and Chromium, so this UI test must not skip for the browser: {reason}"
