@@ -205,14 +205,28 @@ window.Reminders = (() => {
     MePrefs.register("reminders", { get: () => ({ ...st.prefs }), apply: (v) => keepPrefs(v), hadLocal: had });
   }
   // Browsers allow sound only after a gesture: the context is made (and woken) on the first one, so an unattended
-  // screen with the sound on can chime later
+  // screen with the sound on can chime later. It runs only while it chimes: IDLE_MS after its last chime (or the
+  // gesture) it is suspended (a running AudioContext keeps the OS's audio engine busy however silent: the admin's
+  // Mac's coreaudiod at ~216 % CPU with consoles open); a chime resumes it first, then plays
+  const IDLE_MS = 1500;
+  function idle() {
+    clearTimeout(st.idleT);
+    st.idleT = setTimeout(() => {
+      const c = st.audio;
+      if (!c || c.state !== "running" || !c.suspend || st.waking) return;
+      st.suspending = true;
+      const done = () => { st.suspending = false; };
+      c.suspend().then(done, done);
+    }, IDLE_MS);
+  }
   function unlock() {
     if (!soundOn()) return;
     try {
       const C = window.AudioContext || window.webkitAudioContext;
       if (!C) return;
       st.audio = st.audio || new C();
-      if (st.audio.state === "suspended") st.audio.resume().catch(() => {});
+      if (st.audio.state === "suspended") st.audio.resume().then(idle, () => {});
+      else idle();
     } catch (_) { /* no sound here */ }
   }
   for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, unlock, { capture: true, passive: true });
@@ -221,8 +235,23 @@ window.Reminders = (() => {
       const C = window.AudioContext || window.webkitAudioContext;
       if (!C) return;
       const ctx = st.audio || (st.audio = new C());
-      if (ctx.state === "suspended") ctx.resume().catch(() => {});
+      // always asked to resume first (a no-op when it runs; it undoes a suspend still in flight: WebKit says "running"
+      // until its suspend() settles), then played on a running clock; a resume refused: played as before (it sounds
+      // once the context runs). One chime waits for a resume at a time
+      let p = null;
+      try { p = ctx.resume(); } catch (_) { p = null; }
+      if (ctx.state === "running" && !st.suspending) { if (p && p.catch) p.catch(() => {}); notes(ctx); return; }
+      if (st.waking) return;
+      st.waking = true;
+      const go = () => { st.waking = false; notes(ctx); };
+      if (p && p.then) p.then(go, go); else go();
+    } catch (_) { /* no sound here */ }
+  }
+  function notes(ctx) {
+    try {
+      if (st.notesEnd && ctx.currentTime < st.notesEnd) return;      // (one still ahead on a frozen clock: never a pile)
       const t0 = ctx.currentTime + 0.02;
+      st.notesEnd = t0 + 0.22 + 0.22;
       [[660, 0], [880, 0.22]].forEach(([hz, at]) => {
         const o = ctx.createOscillator(), g = ctx.createGain();
         o.type = "sine";
@@ -234,6 +263,7 @@ window.Reminders = (() => {
         o.start(t0 + at);
         o.stop(t0 + at + 0.22);
       });
+      idle();
     } catch (_) { /* no sound here */ }
   }
   if (window.Profile) {
