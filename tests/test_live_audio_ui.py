@@ -1061,3 +1061,37 @@ def test_the_lead_starts_at_the_kinds_seed_a_late_chunk_costs_its_lateness_and_t
     t = {k: sum(w[k] for w in site.relay.stats.window(300).values()) for k in ("q_streams", "q_underruns", "q_lead0_ms")}
     assert t == {"q_streams": 2, "q_underruns": 1, "q_lead0_ms": 300 + 800}, t
     assert not pg.errors, pg.errors
+
+
+def test_an_end_that_comes_late_is_not_an_underrun_and_never_grows_the_lead(browser, site):  # noqa: F811
+    """The resampler's last 3 ms go out with the stream's end; an end that comes 1.5 s after the last chunk (the audio long
+    played out) drops them: no underrun in the qos, the source's lead as it was (a steady stream: one shrink step at most)."""
+    from tests.live_fake_station import chunk as mk, stream as st
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    t = time.time()
+    sid = f"FG1-{int(t * 1000)}"
+
+    def run():
+        for k in range(10):
+            time.sleep(max(0.0, t + 0.25 * (k + 1) - time.time()))
+            site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [mk(k, t + 0.25 * k, codec="pcm16_8k")])]})
+        time.sleep(1.5)
+        site.relay.ingest({"v": 1, "station": "st-test", "streams": [st(sid, "FG1", t, [], end={
+            "outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 2.5}]})]})
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    while th.is_alive():
+        pg.wait_for_timeout(100)
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    for _ in range(30):
+        if sum(w["q_streams"] for w in site.relay.stats.window(300).values()):
+            break
+        pg.wait_for_timeout(200)
+    t = {k: sum(w[k] for w in site.relay.stats.window(300).values()) for k in ("q_streams", "q_underruns", "q_gap_ms")}
+    assert t == {"q_streams": 1, "q_underruns": 0, "q_gap_ms": 0}, t
+    lead = pg.evaluate("() => JSON.parse(sessionStorage.getItem('sizeup.cad.listen.lead'))")["fm:FG1"]["lead"]
+    assert 0.25 <= lead <= 0.3, lead
+    assert not pg.errors, pg.errors

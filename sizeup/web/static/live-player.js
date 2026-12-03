@@ -478,9 +478,12 @@ window.LivePlayer = (() => {
     }
     // a block of output (at the context's rate) from the stream's resampler rs, right after the last one: sample-
     // continuous, so the joins are inaudible. The first (or a resume): the lead on; ran dry: REANCHOR_S on
-    function put(y, rs) {
+    // tail: the resampler's last 3 ms (a flush: the stream's end, a jump): dropped when the audio already ran out (its
+    // end or the jump came late), never counted as an underrun
+    function put(y, rs, tail = false) {
       if (!y.length) return;
       const now = x.currentTime;
+      if (tail && !S.fresh && S.next < now + 0.02) return;
       if (S.next < now + 0.02) {
         if (S.fresh) S.next = now + lead0;
         else {                                     // an underrun: the silence is the lateness and REANCHOR_S
@@ -513,7 +516,7 @@ window.LivePlayer = (() => {
         const jump = S.prev ? c.t0 - (S.prev.t0 + S.prev.dur) : 0;
         if (jump > 0.05 && S.rs) {                 // a jump in air time (a page's continuation): its own signal
           const rs = S.rs;
-          put(rs.flush(), rs);
+          put(rs.flush(), rs, true);
           S.rs = null;
           if (S.next >= x.currentTime + 0.02) S.next += Math.min(0.5, jump);
         }
@@ -530,7 +533,7 @@ window.LivePlayer = (() => {
       const now = x.currentTime;
       S.sources = S.sources.filter((s) => s.at + s.dur > now - 2);
       if ((S.end || S.closed) && S.idx >= S.chunks.length && !S.fin) {
-        if (S.rs) { const rs = S.rs; put(rs.flush(), rs); S.rs = null; }
+        if (S.rs) { const rs = S.rs; put(rs.flush(), rs, true); S.rs = null; }
         S.fin = setTimeout(finish, Math.max(0, (S.next - x.currentTime) * 1000) + 60);
       }
     }
