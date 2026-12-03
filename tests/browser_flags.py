@@ -12,6 +12,7 @@ import os
 # runs (currentTime advances) on a fake sink. Do NOT add --mute-audio: with it Chromium opens the real device (muted),
 # measured with `sample` on the browser processes (HALC_ProxyIOContext::IOWorkLoop present 6 of 6 runs with it, 0 of 6 without).
 AUDIO_FREE_ARGS = ["--disable-audio-output"]
+NO_DEFAULT_ARGS = ["--mute-audio"]       # Playwright adds this to headless Chromium by default
 
 
 # Software WebGL for the map tests (a CI runner has no GPU): ANGLE's SwiftShader, which current Chromium wants (--use-gl is gone).
@@ -22,6 +23,13 @@ def with_audio_free(args):
     """args plus the audio-free flags (once each)."""
     out = list(args or [])
     return out + [a for a in AUDIO_FREE_ARGS if a not in out]
+
+
+def without_default_mute(ignore):
+    """ignore_default_args that also drops Playwright's own --mute-audio (it opens the real device); True stays True."""
+    if ignore is True:
+        return True
+    return list(ignore or []) + [a for a in NO_DEFAULT_ARGS if a not in (ignore or [])]
 
 
 def install():
@@ -39,6 +47,7 @@ def install():
             def wrapped(self, *a, __orig=orig, **kw):
                 if getattr(self, "name", "") == "chromium":
                     kw["args"] = with_audio_free(kw.get("args"))
+                    kw["ignore_default_args"] = without_default_mute(kw.get("ignore_default_args"))
                 return __orig(self, *a, **kw)
             wrapped._audio_free = True
             setattr(bt, name, wrapped)

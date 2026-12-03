@@ -15,7 +15,7 @@ from tests.test_reminders_ui import browser, page, site  # noqa: F401  (fixtures
 
 CTX = """
 window.__ctxs = []; window.__notes = []; window.__resumeMs = 10; window.__hang = false; window.__reject = false;
-window.__suspendMs = 0; window.__suspends = 0;
+window.__suspendMs = 0; window.__suspends = 0; window.__queueResume = false;
 window.AudioContext = class {
   constructor() {
     this.state = 'suspended'; this._t = 0; this._at = performance.now(); this.destination = {}; this._ls = [];
@@ -29,7 +29,12 @@ window.AudioContext = class {
   resume() {
     if (window.__hang && this.siren) return new Promise(() => {});
     if (window.__reject && this.siren) return Promise.reject(new Error('not allowed'));
-    if (this._pend) { clearTimeout(this._pend); this._pend = 0; return Promise.resolve(); }   // undoes a suspend in flight
+    if (this._pend && window.__queueResume) {            // (WebKit may instead run it after the suspend settles)
+      return new Promise((ok) => { const was = this._pendOk; this._pendOk = () => { was(); this._set('running'); ok(); }; });
+    }
+    if (this._pend) {                                    // undoes a suspend in flight: that suspend() settles now
+      clearTimeout(this._pend); this._pend = 0; const done = this._pendOk; this._pendOk = null; done(); return Promise.resolve();
+    }
     if (this.state === 'running') return Promise.resolve();
     const ms = window.__resumeMs;
     return new Promise((ok) => setTimeout(() => { this._set('running'); ok(); }, ms));
@@ -39,7 +44,7 @@ window.AudioContext = class {
     if (this.siren) window.__suspends++;
     const ms = this.siren ? window.__suspendMs : 0;
     if (!ms) { this._set('suspended'); return Promise.resolve(); }
-    return new Promise((ok) => { this._pend = setTimeout(() => { this._pend = 0; this._set('suspended'); ok(); }, ms); });
+    return new Promise((ok) => { this._pendOk = ok; this._pend = setTimeout(() => { this._pend = 0; this._pendOk = null; this._set('suspended'); ok(); }, ms); });
   }
   createGain() {
     const steps = [];
@@ -173,6 +178,9 @@ def test_an_alarm_while_a_suspend_is_still_in_flight_sounds_at_once(site, browse
     assert pg.evaluate("window.__ctxs[0].state") == "running"
     _, notes, took = first_burst(pg, site, "FG1-6")
     assert {n["state"] for n in notes} == {"running"} and [n["at"] for n in notes] == [0.02, 0.34, 0.66, 0.98]
+    pg.wait_for_timeout(1500)                                  # sound OK all along: no tap asked for
+    assert pg.evaluate("""() => { const p = document.querySelector('.alarm-pill');
+                                  return (!p || p.hidden) && !document.querySelector('.alarm-unlock'); }""")
     pg.wait_for_timeout(6500)                                  # past when the suspend would have landed
     states = pg.evaluate("window.__states || []")
     assert not [st for st, at in states if st == "suspended" and at > notes[0]["wall"]], states     # never frozen meanwhile
@@ -180,4 +188,19 @@ def test_an_alarm_while_a_suspend_is_still_in_flight_sounds_at_once(site, browse
     walls = [n["wall"] for n in pg.evaluate("window.__notes")]
     bursts = [walls[i] for i in range(0, len(walls), 4)]
     assert len(walls) % 4 == 0 and all(b - a > 1500 for a, b in zip(bursts, bursts[1:])), walls     # never overlapped
+    assert pg.errors == []
+
+
+
+def test_a_suspend_that_never_settles_asks_for_a_tap(site, browser):  # noqa: F811
+    """WebKit says "running" while a suspend is in flight, and may run a resume only after it: a suspend that never
+    settles leaves the siren on a context that will not play, however "running" it says it is. A second after its
+    burst asked, sound is not OK: the header and the overlay ask for a tap."""
+    pg = siren_console(browser, site)
+    pg.evaluate("() => { window.__suspendMs = 1e9; window.__queueResume = true; }")
+    pg.wait_for_function("window.__suspends >= 1", timeout=8000)
+    assert pg.evaluate("window.__ctxs[0].state") == "running"
+    _, notes, took = first_burst(pg, site, "FG1-7")
+    assert took < 500 and len(notes) == 4
+    asks_for_a_tap(pg)
     assert pg.errors == []

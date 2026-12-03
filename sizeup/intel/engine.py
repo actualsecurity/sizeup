@@ -499,6 +499,7 @@ class IntelEngine:
         # (airport_mode); "legacy" keeps such a pack at log (sizeup/atc.py pushes instead)
         self.airport = None
         self.airport_default = "legacy"
+        self._detected: dict = {}             # tid -> (rule id, aircraft): a detection over several rows (detected())
         # the transmissions sizeup/atc.py pushed a pre-alert for in "legacy" mode ({tid: when}, legacy_pushed): an
         # airport event holding one counts as pushed, so a mid-call flip to "intel" never pushes that call again
         self._legacy_pushes: dict[str, float] = {}
@@ -1021,6 +1022,11 @@ class IntelEngine:
                 if not pack.suppressed(alt, aws):
                     hits += [(r, r.w * pack.context_factor) for r in pack.rules
                              if r.id not in got and r.mode != "off" and r.hit(alt, aws)]
+        det = self._detected.get(tid) if pack.src.get("airport") and not suppressed else None
+        if det is not None:                   # a detection over several transmissions, on its last one (detected())
+            r = next((r for r in pack.rules if r.id == det[0] and r.enabled and r.mode != "off"), None)
+            if r is not None and all(x.id != r.id for x, _w in hits):
+                hits.append((r, r.w))
         air = self._air_row(pack, row, text, hits) if pack.src.get("airport") and not suppressed else {}
         tk = self.talkers.of(row)             # its radio as Settings > Radios names it (None: as before)
         console_cue = None                    # the console cue in shadow: recorded (a hit of weight 0), never scored
@@ -1052,7 +1058,8 @@ class IntelEngine:
                       ties=_talker_ties(row, talker),
                       label=tk.label if tk else "", town=self._talker_town(pack, key, tk),
                       radio=tk.radio if tk else str(row.get("radio_id") or "").split(",")[0].strip(),
-                      late=bool(row.get("late") or row.get("aged")) or self.clock() - end > pack.late_s,
+                      # (a detection's row is never late by its age: the story completed now, on it; #1070 review)
+                      late=bool(row.get("late") or row.get("aged")) or (self.clock() - end > pack.late_s and det is None),
                       read=self.clock(), aircraft=air)
         # a re-text (#901's correction, a re-ask, a catch-up): the categories its old words said
         was = ({r.category for r, w in win.entries[tid].hits if w > 0 and not r.id.startswith(("model.", "infer."))}
@@ -2573,6 +2580,9 @@ class IntelEngine:
         except Exception as e:  # noqa: BLE001 - no aircraft is still a pre-alert
             self.log(f"intel: airport: {type(e).__name__}")
             return {}
+        det = self._detected.get(str(row.get("id") or ""))
+        if det is not None and det[1] and not ac.get("hex"):
+            ac = dict(det[1])                 # the detector followed the aircraft (callsign, hand-offs): its own
         flags = set(ac.pop("flags", None) or ())
         if "worse" in flags and hits:         # (evidence beside words only: never an event of its own)
             got = {r.id for r, _w in hits}
@@ -2585,6 +2595,27 @@ class IntelEngine:
                     thr = pack.category("accident").get("threshold") or pack.threshold
                     hits[i] = (r, w * ADSB_NORMAL if r.w < thr else min(w, max(w * ADSB_NORMAL, thr)))
         return ac
+
+    def detected(self, tid, rule_id: str, aircraft: dict | None = None, row: dict | None = None) -> list[Event]:
+        """A detection that no one transmission's words make (#1070: sizeup/airport_watch.py's go-around and abnormal
+        phrases of one aircraft over minutes): the airport pack's rule rule_id (its weight, mode and switch as any
+        rule's, Settings' over the file's) is a hit of tid, that story's last transmission, which is read again: the
+        same window, place, aircraft (the detector's when the words name none), holds, policy and push as a rule's.
+        tid is the transmission that completed the story (the detector's newest, never an older one of its words: an
+        older row would be late, and the story never pushed); its age never makes it late (the story is news now).
+        Live: queued (consider); without a thread (replay, tests): row is fed now, the events returned."""
+        tid = str(tid)
+        from sizeup.intel.airport import SHOWN
+        ac = {k: v for k, v in (aircraft or {}).items() if k in SHOWN and v is not None}
+        with self._lock:
+            self._detected[tid] = (str(rule_id), ac)
+            while len(self._detected) > WHO_MAX:
+                self._detected.pop(next(iter(self._detected)))
+            self._seen.pop(tid, None)         # (read again: the same text, now with the detection)
+        if self.threaded:
+            self.consider(tid)
+            return []
+        return self.feed(row) if row is not None else []
 
     def _air_where(self, texts: list[str]):
         if self.airport is None or not texts:
