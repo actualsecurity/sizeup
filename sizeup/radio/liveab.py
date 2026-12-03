@@ -9,7 +9,7 @@ limiter, the noise floor in the gaps.
 What is kept, and for how long: nothing on disk, ever. A sampled stream's live chunks (the bytes the lane sent, in the stream's
 codec, CAP_S of samples at most) are held in memory from its first chunk to its end; at an end with clips, the comparison is queued
 (QUEUE at most) and a worker thread decodes them, reads the part of the clip live overlaps from App's in-memory clips (the
-same PCM its WAV got), measures (a best correlation under MIN_R: not the same audio, counted "unaligned", no line), logs one line, and drops both. An end without a clip (dropped, lost, cut by the lane) drops the buffer at
+same PCM its WAV got), measures (a best correlation under MIN_R: not the same audio, counted "unaligned", no measurement line), logs one line, and drops both. An end without a clip (dropped, lost, cut by the lane) drops the buffer at
 once; a buffer left over (an end never seen) is dropped STALE_S after it began.
 
 Sampled: at most one stream per channel per EVERY_S (2 min; channels whose labels differ only in digits, FG1 and
@@ -31,6 +31,19 @@ paging continuation makes several; a missing value is "?"):
     tilt 250 <+dB> 500 <+dB> 1k <+dB> 2k <+dB> dB, lsd <dB> dB, tones in <k>/<n> tx (<Hz> Hz +<dB> dB),
     edges <over>/<edges> (clip <over>), knee <live %>/<clip %>, floor <+dB> dB, snr <+dB> dB, lag <ms> ms r <corr>,
     cpu <ms> ms
+
+a line for each sampled stream that was not compared, saying why:
+
+    live A/B <label> <sid> <kind>: not compared: ended <lost | dropped> | no live audio held | clip missing (not in
+    memory) | short (<s> s overlap, live <s> s, clip <s> s, r <corr>) | unaligned (r <corr> at lag <+ms> ms, ...)
+
+and, an hour after the first stream the lane admitted (then after the next one), the hour's counts:
+
+    live A/B hour: <n> sampled, <k> compared in <min> min; not compared: ended without a clip <k>, clip missing <k>,
+    short <k>, unaligned <k>, busy <k>, errors <k>; not sampled <k> (the channel's 2 min slot); <k> held
+
+(the reasons with a count only), or, when none of them was compared, "live A/B warning: none of <n> sampled stream(s)
+compared in <min> min: <the reasons>; ...".
 
 What each number is (live and clip both at 8 kHz, aligned to the sample: the clip's offset in the stream, then the
 best cross-correlation within SEARCH_S of it, the live voice's own filter delay, about 21 ms, included):
@@ -313,7 +326,9 @@ class LiveAB:
         self._q: queue.Queue = queue.Queue(QUEUE)
         self._thread: threading.Thread | None = None
         self._hour: dict[str, tuple[float, list[dict]]] = {}
-        self.n = {"sampled": 0, "compared": 0, "no_clip": 0, "missing": 0, "unaligned": 0, "busy": 0, "errors": 0}
+        self._win: tuple[float, dict] | None = None   # (since, the counts then): the hour since the first sample in it
+        self.n = {"sampled": 0, "compared": 0, "no_clip": 0, "missing": 0, "short": 0, "unaligned": 0, "busy": 0,
+                  "errors": 0, "skipped": 0}
         self.cpu_s = 0.0
 
     # -- the capture's side (under the channel's lock) -----------------------------------------------------------------
@@ -327,8 +342,11 @@ class LiveAB:
             with self._lock:
                 for k in [k for k, b in self._bufs.items() if abs(now - b.born) > STALE_S]:
                     del self._bufs[k]
+                if self._win is None:
+                    self._win = (now, dict(self.n))
                 last = self._last.get(slot)
                 if last is not None and 0 <= now - last < self.every_s:      # (a clock gone back: a new slot)
+                    self.n["skipped"] += 1
                     return False
                 if len(self._bufs) >= HELD:
                     self.n["busy"] += 1
@@ -337,8 +355,11 @@ class LiveAB:
                 self._last[slot] = now
                 self._bufs[sid] = _Buf(sid, label, kind, now, codec=codec)
                 self.n["sampled"] += 1
-                return True
+            if not self.sync:
+                self._start()                       # (its hourly lines come even if no sampled stream ends in a clip)
+            return True
         except Exception:  # noqa: BLE001 - a measurement, never the live lane's problem
+            self.n["errors"] += 1
             return False
 
     def add(self, sid: str, t0: float, data: bytes, codec: str | None = None) -> None:
@@ -386,7 +407,13 @@ class LiveAB:
                     slot = shape(b.label)
                     if self._last.get(slot) == b.born:             # (its slot back: the next stream may be sampled)
                         self._last[slot] = self._prev.get(slot, -1e18)
-                    return
+                    skip = (b, f"ended {outcome}" if outcome != "clip" else "no clip id" if not clips
+                            else "no live audio held")
+                else:
+                    skip = None
+            if skip is not None:
+                self._not_compared(*skip)
+                return
             job = (b, [max(clips, key=lambda c: c[2] - c[1])])        # (its longest clip: one line per stream)
             if self.sync:
                 self._run(job)
@@ -450,6 +477,7 @@ class LiveAB:
                 pcm = self.clip(cid)
                 if pcm is None or not len(pcm):
                     self.n["missing"] += 1
+                    self._not_compared(b, "clip missing (not in memory)")
                     continue
                 # only the part of the clip live can overlap (8 kHz indices k0..k1, the search and the FIRs' delay
                 # either side), taken 2:1 (the clip is band-limited to 3.7 kHz) before any float copy
@@ -465,11 +493,16 @@ class LiveAB:
                 del pcm
                 a1 = time.thread_time()
                 m = self._measure(live, edges, c, off + k0 / OUT_RATE, clip_s=clip_s)
-                if m is None:
-                    self.n["missing"] += 1
+                if m is None or m.get("short"):
+                    self.n["short"] += 1
+                    self._not_compared(b, "short" + ("" if m is None else
+                                       f" ({m['overlap_s']:.2f} s overlap, live {len(live) / OUT_RATE:.2f} s, "
+                                       f"clip {clip_s:.2f} s, r {m['r']:.2f})"))
                     continue
                 if m["r"] < MIN_R:
-                    self.n["unaligned"] += 1        # (not the same audio as far as it can tell: no line, no median)
+                    self.n["unaligned"] += 1        # (not the same audio as far as it can tell: no median)
+                    self._not_compared(b, f"unaligned (r {m['r']:.2f} at lag {m['lag_ms']:+.1f} ms, live "
+                                          f"{len(live) / OUT_RATE:.2f} s, clip {clip_s:.2f} s)")
                     continue
                 m["cpu_ms"] = (time.thread_time() - a1) * 1000
                 self.n["compared"] += 1
@@ -488,14 +521,15 @@ class LiveAB:
     def _measure(live: np.ndarray, edges: list[int], clip: np.ndarray, offset_s: float,
                  clip_s: float | None = None) -> dict | None:
         """The clip (8 kHz) against live from offset_s (the clip's start after live's first sample): aligned, then
-        compare() over their overlap. None: under MIN_S of overlap."""
+        compare() over their overlap. Under MIN_S of overlap: {short, overlap_s, r, lag_ms} only."""
         lag0 = int(round((offset_s + DELAY_S) * OUT_RATE))
         s = int(SEARCH_S * OUT_RATE)
         lag, r = align(live, clip, lag0, s)
         j = max(0, -lag)
         n = min(len(clip) - j, len(live) - (lag + j))
         if n < MIN_S * OUT_RATE:
-            return None
+            return {"short": True, "overlap_s": max(0, n) / OUT_RATE, "r": round(r, 3),
+                    "lag_ms": round((lag / OUT_RATE - offset_s) * 1000, 1)}
         i = lag + j
         m = compare(live[i:i + n], clip[j:j + n], [e - i for e in edges if i < e < i + n])
         m.update(lag_ms=round((lag / OUT_RATE - offset_s) * 1000, 1), r=round(r, 3),
@@ -515,7 +549,42 @@ class LiveAB:
             due = [(k, ms) for k, (since, ms) in self._hour.items() if ms and (force or abs(now - since) >= SUMMARY_S)]
             for k, _ms in due:
                 del self._hour[k]
+            win = None
+            if self._win is not None and (force or abs(now - self._win[0]) >= SUMMARY_S):
+                win, self._win = self._win, None
         for k, ms in due:
             if self.log is not None:
                 self.log(summary(k, ms))
+        if win is not None and self.log is not None:
+            why = self.hour_counts(win[1], now - win[0])
+            if why:
+                self.log(why)
+
+    def _not_compared(self, b: _Buf, why: str) -> None:
+        """One line for a sampled stream that was not compared (never raises)."""
+        try:
+            if self.log is not None:
+                self.log(f"live A/B {b.label} {b.sid} {b.kind}: not compared: {why}")
+        except Exception:  # noqa: BLE001
+            pass
+
+    REASONS = (("no_clip", "ended without a clip"), ("missing", "clip missing"), ("short", "short"),
+               ("unaligned", "unaligned"), ("busy", "busy"), ("errors", "errors"))
+
+    def hour_counts(self, then: dict, span_s: float) -> str | None:
+        """The hour's counts (since its first admitted stream): sampled, compared and each reason a stream was not,
+        and the streams not sampled (another of the channel's in its 2 minutes). A warning when streams were sampled
+        and none was compared. None: nothing was sampled."""
+        d = {k: v - then.get(k, 0) for k, v in self.n.items()}
+        if not d["sampled"]:
+            return None
+        held, _b = self.held()
+        why = ", ".join(f"{name} {d[k]}" for k, name in self.REASONS if d[k])
+        tail = (f"; not sampled {d['skipped']} (the channel's 2 min slot)" if d["skipped"] else "") \
+            + (f"; {held} held" if held else "")
+        if d["compared"]:
+            return (f"live A/B hour: {d['sampled']} sampled, {d['compared']} compared in {span_s / 60:.0f} min"
+                    + (f"; not compared: {why}" if why else "") + tail)
+        return (f"live A/B warning: none of {d['sampled']} sampled stream(s) compared in {span_s / 60:.0f} min: "
+                + (why or "none ended") + tail)
 
