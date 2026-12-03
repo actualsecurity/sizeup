@@ -1474,12 +1474,16 @@ packages() {
 time_sync() {
   step "time sync (chrony)"
   if [ "$CI_MODE" -eq 1 ] || [ "$HAVE_SYSTEMD" -eq 0 ]; then
-    say "time sync: skipped ($([ "$CI_MODE" -eq 1 ] && echo 'CI mode' || echo 'systemd is not running'))$(is_wsl && echo '; WSL2: turn systemd on in /etc/wsl.conf, then run this again')"
+    local why='systemd is not running'
+    [ "$CI_MODE" -eq 0 ] || why='CI mode'
+    say "time sync: skipped ($why)$(is_wsl && echo '; WSL2: turn systemd on in /etc/wsl.conf, then run this again')"
     return 0
   fi
   if ! dpkg-query -W -f '${db:Status-Status}' chrony 2>/dev/null | grep -qx installed; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends chrony \
-      || { warn "time sync: chrony did not install: the clock stays as it is (sizeup-station doctor shows it)"; return 0; }
+    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends chrony; then
+      warn "time sync: chrony did not install: the clock stays as it is (sizeup-station doctor shows it)"
+      return 0
+    fi
   fi
   systemctl enable --quiet chrony.service 2>/dev/null || warn "time sync: could not enable chrony"
   systemctl is-active --quiet chrony.service || systemctl start chrony.service 2>/dev/null || true
@@ -1488,8 +1492,11 @@ time_sync() {
     return 0
   fi
   if systemctl is-active --quiet systemd-timesyncd.service 2>/dev/null || systemctl is-enabled --quiet systemd-timesyncd.service 2>/dev/null; then
-    systemctl disable --now systemd-timesyncd.service 2>/dev/null && say "time sync: systemd-timesyncd disabled (chrony runs)" \
-      || warn "time sync: could not disable systemd-timesyncd"
+    if systemctl disable --now systemd-timesyncd.service 2>/dev/null; then
+      say "time sync: systemd-timesyncd disabled (chrony runs)"
+    else
+      warn "time sync: could not disable systemd-timesyncd"
+    fi
   fi
   say "time sync: chrony running"
 }
