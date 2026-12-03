@@ -421,6 +421,14 @@ class StationMode:
             raise ValueError(out.get("error") or "not reset")
         return out
 
+    def adapter_pin_clear(self, by: str = "") -> dict:
+        """POST /api/sources/pin-clear here (sudo sizeup-station adapter pin clear, H3a of #1071): the hub's last word
+        on the adapter pin forgotten; the adapters as before the pin until a hub with the cap answers again."""
+        clear = getattr(self.app, "adapter_pin_clear", None)
+        if not callable(clear):
+            raise ValueError("no adapter pin here")
+        return clear(by or "sizeup-station on the station")
+
     def test(self, body: dict) -> dict:
         """POST /api/station-mode/test {hub_url?}: GET /healthz on the hub, then the station path
         (/api/station/hello) with the bearer token, both with the Access service-token headers.

@@ -196,6 +196,19 @@ COMPRESSIBLE = ("text/", "application/json", "application/javascript", "applicat
 VERSIONED = re.compile(r"""(["'(])/static/([A-Za-z0-9_\-./]+?\.(?:js|css|svg|png|ico|woff2?))(?=[#"')])""")
 
 
+LOCAL_NAMES = ("127.0.0.1", "localhost", "[::1]")
+
+
+def local_only(host: str | None, origin: str | None, port: int) -> bool:
+    """A request addressed to this machine by name (DNS rebinding, #339): Host exactly 127.0.0.1, localhost or [::1]
+    with this server's port, and an Origin, when one is sent, of that same host."""
+    allowed = {f"{h}:{port}" for h in LOCAL_NAMES}
+    h = (host or "").strip().lower()
+    if h not in allowed:
+        return False
+    return origin is None or origin.strip().lower() == f"http://{h}"
+
+
 def etag_of(body: bytes) -> str:
     return '"' + hashlib.sha1(body).hexdigest()[:16] + '"'
 
@@ -686,6 +699,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
 
     from sizeup.cloud.adapters import SOURCE_ID, ResetLimit
     reset_limit = ResetLimit()             # POST /api/sources/reset: one per source per 5 min (#301)
+    refused_said: list = []                # POST /api/sources/pin-clear refused for its Host: said once
 
     def station_says() -> bytes:
         url = (getattr(station_mode, "hub_url", "") or "") if station_mode is not None else ""
@@ -1577,6 +1591,36 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                     reset_limit.finish(src, False)
                     raise
                 reset_limit.finish(src, True, [x.split(":", 1)[0] for x in str(out.get("result") or "").split("; ")])
+                self._did(path, body)
+                return self._send(200, json.dumps(out).encode(), "application/json")
+            if path == "/api/sources/pin-clear" and station_mode is not None:
+                # sudo sizeup-station adapter pin clear (H3a of #1071): the hub's last word on the adapter pin forgotten
+                # on this station (the adapters as before the pin, on a shared account). JSON with X-Sizeup-Action:
+                # pin-clear only (a page elsewhere can't send that without a CORS preflight), and only to this machine
+                # by name: a DNS-rebinding page is same-origin to the browser, but its Host is its own (#339)
+                port = self.server.server_address[1]
+                if not local_only(self.headers.get("Host"), self.headers.get("Origin"), port):
+                    if not refused_said:
+                        refused_said.append(1)
+                        station_mode.log("station web: POST /api/sources/pin-clear refused: not addressed to this "
+                                         "machine (Host / Origin not 127.0.0.1, localhost or [::1])")
+                    self.close_connection = True
+                    return self._send(403, b'{"error":"from this machine only (sudo sizeup-station adapter pin clear)"}',
+                                      "application/json")
+                ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                if ctype != "application/json" or self.headers.get("X-Sizeup-Action") != "pin-clear":
+                    self.close_connection = True
+                    return self._send(400, b'{"error":"JSON with X-Sizeup-Action: pin-clear only"}', "application/json")
+                raw = self._body(1024)
+                try:
+                    body = json.loads(raw or b"{}") if raw is not None else None
+                    if not isinstance(body, dict):
+                        raise ValueError("a JSON object, at most 1 KB")
+                    out = station_mode.adapter_pin_clear(str(body.get("by") or "")[:80])
+                except ValueError as e:
+                    return self._send(400, json.dumps({"error": str(e)}).encode(), "application/json")
+                except RuntimeError as e:
+                    return self._send(503, json.dumps({"error": str(e)[:300]}).encode(), "application/json")
                 self._did(path, body)
                 return self._send(200, json.dumps(out).encode(), "application/json")
             if path in ("/api/station-mode", "/api/station-mode/test") and (station is not None or station_mode is not None):

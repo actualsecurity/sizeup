@@ -471,12 +471,19 @@ def _hold_until(upd: dict) -> dict:
 def station_adapter(a) -> dict | None:
     """The station's incident-source adapter as it reported it (#301): state, short repo name, commit, text, and each
     source's health. Only these keys pass (the station sends no URL or credential; nothing else is shown either)."""
-    if not isinstance(a, dict) or a.get("state") in (None, "", "off"):
+    if not isinstance(a, dict):
+        return None
+    pin = a.get("pin") if isinstance(a.get("pin"), str) else ""
+    held = pin in ("standby", "stopping", "holder_not_loaded")      # (H3a of #1071) shown even with the adapter off
+    if a.get("state") in (None, "", "off") and not held:
         return None
     health = [{k: str(h.get(k) or "")[:120] for k in ("source", "label", "state", "reason")}
               for h in (a.get("health") if isinstance(a.get("health"), list) else []) if isinstance(h, dict)][:10]
-    return {"state": str(a.get("state"))[:20], "repo": str(a.get("repo") or "")[:40],
-            "commit": str(a.get("commit") or "")[:12], "text": str(a.get("text") or "")[:400], "health": health}
+    out = {"state": str(a.get("state") or "off")[:20], "repo": str(a.get("repo") or "")[:40],
+           "commit": str(a.get("commit") or "")[:12], "text": str(a.get("text") or "")[:400], "health": health}
+    if pin:
+        out["pin"] = pin[:20]
+    return out
 
 
 class Metrics:

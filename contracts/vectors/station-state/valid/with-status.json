@@ -449,7 +449,7 @@
       "build": "",
       "hub": "",
       "update": {"failed": {}},
-      "adapter": {"state": "off", "repo": "", "commit": "", "text": "", "health": []},
+      "adapter": {"state": "off", "repo": "", "commit": "", "text": "", "health": [], "pin": "as_today"},
       "state": "unknown",
       "text": "version ? (the hub's build isn't known: not updating)"
     },

@@ -475,6 +475,15 @@ class SourceRunner:
             self._threads.append(t)
         return self
 
+    def join(self, timeout: float) -> bool:
+        """Wait up to timeout seconds for every adapter's runner thread to end (after stop(): a poll() under way
+        finishes first). True when none is left running. An adapter's own threads, if it has any, are its own:
+        close() told them to end."""
+        end = time.monotonic() + max(0.0, timeout)
+        for t in self._threads:
+            t.join(max(0.0, end - time.monotonic()))
+        return not any(t.is_alive() for t in self._threads)
+
     def stop(self) -> None:
         self._stop.set()
         for r in self.runs:

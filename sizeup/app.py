@@ -129,6 +129,13 @@ MARINE_OPEN_SQL = ("SELECT 1 FROM incidents i WHERE i.status IN ('queued', 'pend
                    "AND u.kind = 'marine' AND a.cleared_at IS NULL AND UPPER(u.name) NOT LIKE 'DPT%')) LIMIT 1")
 HUB_SWITCH_S = 0.001    # the hub's GIL switch interval (sys.setswitchinterval; Python's default 0.005), start_app() (#284)
 STATION_SWITCH_S = 0.001    # ... and a station's: its radio readers (start_app())
+SOURCES_GATE_S = 30.0    # the adapter pin's gate looks again this often (a change of the pin wakes it at once: #1071)
+SOURCES_JOIN_S = 30.0    # ... waits this long for a stopped runner's threads (a poll under way) before it says so
+SOURCES_RETRY_S = 1.0    # ... and looks again this soon after that wait ran out
+SOURCES_STILL_LOG_S = 600.0   # ... saying so once, then at most this often
+SOURCES_RESTART_GAP_S = 60.0   # never a fresh load sooner than this after a stop (a flapping pin: repeated log-ons)
+SOURCES_RETRY_LOAD_S = 60.0    # a load that found nothing, while pinned here: tried again after this (doubling) ...
+SOURCES_RETRY_MAX_S = 600.0    # ... up to this
 SPLIT_PAGE_S = 30.0      # voice this soon after a tones-only page for us = that page's voice
 PROFILE_NAMES = 4          # a police profile's prompt: at most this many talkers' names after it (its budget)
 ATC_CONTEXT_AGE_S = 120.0  # an airband clip older than this gets no aircraft in its context (a catch-up, a re-run)
@@ -800,6 +807,23 @@ class App:
         # started in start() (never on the hub: it has none). Their events go to the hub's outbox, or the CAD here.
         self.sources_runner = None
         self.sources_loaded = threading.Event()   # their load is over (a runner or none): station logs wait for it (#548)
+        # ... run only on the station that holds the adapter pin, when the hub has one (H3a of #1071, sizeup/sources/
+        # pin.py): the hub's last word, kept beside its caps. The gate's thread starts and stops them (_sources_sync)
+        from sizeup.sources.pin import AdapterPin, pin_path
+        self.adapter_pin = (AdapterPin(pin_path(cfg.cloud_outbox), log=log) if cfg.cloud_role != "hub" else None)
+        self._sources_wake = threading.Event()    # the pin changed (or the app stops): the gate looks again
+        self._sources_lock = threading.Lock()
+        self._sources_ctx = None                  # (root, env, role) for load_adapters, set in start_sources
+        self._sources_absent = False              # none to load (or the load failed): tried again only while pinned
+        self._sources_backoff, self._sources_retry_at = 0.0, 0.0
+        self._sources_stopping = None             # a runner told to stop whose threads may not have ended yet
+        self._sources_stopped_at = float("-inf")  # (monotonic) the last stop: SOURCES_RESTART_GAP_S before a fresh load
+        self._sources_gap_said = False
+        self._sources_still_said = float("-inf")  # (monotonic) "STILL STOPPING" last said
+        self._sources_said = ""                   # "standby": said so (once until it runs again)
+        self.sources_loads = 0                    # loads begun: the log shipper builds its adapter names again (#548)
+        if self.adapter_pin is not None:
+            self.adapter_pin.on_change = self._sources_wake.set
         # The map caches kept across hub restarts (sizeup/cachesync.py, #229): on a new Fargate task, the county GIS
         # layers, the camera lists, Metro-North's stations and the FAA registry come back from the S3 backups bucket.
         # Since #251 that happens in the background after the CAD serves (start_layers -> _load_layers), and the
@@ -6624,6 +6648,11 @@ class App:
         hub = self.station.hub_row() if self.station is not None else (self.link.status_row() if self.link else None)
         if hub is not None:
             out.append(hub)                          # [cloud] station: the hub connection
+        if self.adapter_pin is not None:             # (H3a of #1071) the adapters held back here: said, forwarding or not
+            from sizeup.sources.pin import row as pin_row
+            pr = pin_row(self.sources_pin())
+            if pr is not None:
+                out.append(pr)
         return out
 
     def close_incident(self, iid: str) -> bool:
@@ -6904,36 +6933,183 @@ class App:
         if self.cfg.cloud_role == "hub":         # station only: the hub gets their events through the outbox
             self.sources_loaded.set()
             return
-        from sizeup.sources.runner import SourceRunner, context_for, load_adapters, require_station
+        from sizeup.sources.runner import require_station
         role = self.cfg.cloud_role or ""
         require_station(role)                      # HubRefused: a hard check, before anything is looked at
         root = Path(self.cfg.cad_db).parent if self.cfg.cad_db else Path(".")
-        env = dict(os.environ)                     # as it is now: the thread may start late
+        self._sources_ctx = (root, dict(os.environ), role)      # the environment as it is now: the thread may start late
+        # off the start path: a slow or hanging factory never holds it up. The gate's thread loads them when the pin
+        # lets them run, and stops them when it no longer does (H3a of #1071)
+        threading.Thread(target=self._sources_gate, name="sources-gate", daemon=True).start()
 
-        def load() -> None:                        # off the start path: a slow or hanging factory never holds it up
+    def sources_may_run(self) -> bool:
+        """The adapters may run here (H3a of #1071): no pin (a hub without the cap, or none heard of: as before), or
+        this station holds it. Never on silence alone: the last word from the hub stands (sizeup/sources/pin.py)."""
+        pin = self.adapter_pin
+        return pin is None or pin.run()
+
+    def sources_pin(self) -> str:
+        """The pin as it runs here, for the status and the screen (sizeup/sources/pin.py words): "stopping" while a
+        runner told to stop may still be polling (the hub waits for "standby" before it moves the pin), "holder" only
+        with a runner loaded ("holder_not_loaded" without one)."""
+        from sizeup.sources.pin import AS_TODAY, HOLDER, HOLDER_NOT_LOADED, STOPPING
+        pin = self.adapter_pin
+        if pin is None:
+            return AS_TODAY
+        if self._sources_stopping is not None or (not pin.run() and self.sources_runner is not None):
+            return STOPPING
+        m = pin.mode()
+        return HOLDER_NOT_LOADED if m == HOLDER and self.sources_runner is None else m
+
+    def _sources_gate(self) -> None:
+        """The adapters running exactly while the pin lets them: loaded when it does and none run, stopped (and waited
+        for) when it no longer does. Woken by a change of the pin; else it looks again when _sources_sync says."""
+        first = True
+        while not self._stopping.is_set():
+            self._sources_wake.clear()
+            wait = SOURCES_GATE_S
             try:
-                adapters = load_adapters(context_for(root, log), log=log, env=env, role=role)
-                if adapters and not self._stopping.is_set():
-                    self.sources_runner = SourceRunner(adapters, self._source_out, log=log, role=role,
-                                                       target=self.forwarding, env=env).start()
-                    self.paging.on_ours = lambda: self.sources_poll_now("paging tones")
-                    self.cad.sources.trigger = self.sources_poll_now      # a pre-alert on this CAD (all-in-one)
+                wait = self._sources_sync()
             except KeyboardInterrupt:
                 raise
             except BaseException as e:  # noqa: BLE001 - never in the way of the station
-                log(f"incident sources: not loaded: {type(e).__name__}")
+                log(f"incident sources: gate: {type(e).__name__}")
             finally:
-                self.sources_loaded.set()          # after sources_runner: the log shipper's markers are complete
-        threading.Thread(target=load, name="sources-load", daemon=True).start()
+                if first:
+                    first = False
+                    self.sources_loaded.set()      # after sources_runner: the log shipper's markers are complete
+            self._sources_wake.wait(max(0.05, min(SOURCES_GATE_S, wait)))
+
+    def _sources_sync(self) -> float:
+        """One look of the gate; the seconds until the next one (a change of the pin wakes it sooner)."""
+        with self._sources_lock:
+            run, r = self.sources_may_run(), self.sources_runner
+            if not run and r is not None:
+                # within the state post's cycle: no trigger, no event from here on (sources_poll_now, _source_out),
+                # each adapter's close() (its own thread ends: no request is made to stop, no log-off)
+                self.sources_runner = None
+                self._sources_stopping = r
+                self._sources_stopped_at = time.monotonic()
+                self._sources_gap_said = False
+                r.stop()
+                log(f"incident sources: stopping: {self.adapter_pin.word()}")
+            old = self._sources_stopping
+            if old is not None:
+                # "stopping" until every runner thread ended (a poll() under way finishes first): only then "standby",
+                # and nothing new is loaded while one of the old is alive (two pollers on one shared account)
+                if not old.join(SOURCES_JOIN_S):
+                    now = time.monotonic()            # said once, then at most every SOURCES_STILL_LOG_S
+                    if now - self._sources_still_said >= SOURCES_STILL_LOG_S:
+                        self._sources_still_said = now
+                        log(f"incident sources: STILL STOPPING: a poll has not returned "
+                            f"{now - self._sources_stopped_at:.0f} s after the stop; nothing starts until it does")
+                    return SOURCES_RETRY_S
+                self._sources_still_said = float("-inf")
+                self._sources_stopping = None
+                run = self.sources_may_run()
+                log(f"incident sources: stopped: {self.adapter_pin.word()}")
+            if not run:
+                if r is None and old is None and self._sources_said != "standby":
+                    log(f"incident sources: not started: {self.adapter_pin.word()}")
+                self._sources_said = "standby"
+                return SOURCES_GATE_S
+            self._sources_said = ""
+            if self.sources_runner is not None or self._stopping.is_set():
+                return SOURCES_GATE_S
+            held = self._sources_held()
+            if held > 0:
+                return held
+            self._sources_load()
+            return self._sources_held() or SOURCES_GATE_S     # (a load that failed: when it is tried again)
+
+    def _sources_held(self) -> float:
+        """Seconds a fresh load still waits (0: none). SOURCES_RESTART_GAP_S after a stop, so a pin that flaps never
+        makes repeated log-ons at the source; a load that found nothing (or failed) is tried again only while the hub
+        pins the adapters here, at most every SOURCES_RETRY_LOAD_S (doubling), and never with no pin (as before)."""
+        now = time.monotonic()
+        since = now - self._sources_stopped_at
+        if since < SOURCES_RESTART_GAP_S:
+            if not self._sources_gap_said:
+                self._sources_gap_said = True
+                log(f"incident sources: start held {SOURCES_RESTART_GAP_S - since:.0f} s: stopped {since:.0f} s ago "
+                    "(no repeated log-ons)")
+            return SOURCES_RESTART_GAP_S - since
+        if self._sources_absent:
+            pin = self.adapter_pin
+            if pin is None or not pin.cap:
+                return SOURCES_GATE_S             # no pin: loaded once, as before
+            if now < self._sources_retry_at:
+                return self._sources_retry_at - now
+        return 0.0
+
+    def _sources_load(self) -> None:
+        """The adapters loaded and their runner started (each factory called: an adapter may start its own thread at
+        once, so never before the pin lets them run). Every load, the first or a later one, holds the station's log
+        shipper until it is over (sources_loaded) and makes it build its adapter names again (sources_loads, #548)."""
+        from sizeup.sources.runner import SourceRunner, context_for, load_adapters
+        root, env, role = self._sources_ctx
+        self.sources_loaded.clear()
+        self.sources_loads += 1
+        try:
+            adapters = load_adapters(context_for(root, log), log=log, env=env, role=role)
+            if not adapters:
+                self._sources_failed("none loaded")
+                return
+            runner = SourceRunner(adapters, self._source_out, log=log, role=role, target=self.forwarding, env=env)
+            if self._stopping.is_set() or not self.sources_may_run():     # (the pin moved during a slow load)
+                runner.stop()
+                self._sources_stopped_at, self._sources_gap_said = time.monotonic(), False
+                return
+            self._sources_absent, self._sources_backoff = False, 0.0
+            self.sources_runner = runner.start()
+            self.paging.on_ours = lambda: self.sources_poll_now("paging tones")
+            self.cad.sources.trigger = self.sources_poll_now      # a pre-alert on this CAD (all-in-one)
+            if self.adapter_pin is not None and self.adapter_pin.cap:
+                log(f"incident sources: started: {self.adapter_pin.word()}")
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:  # noqa: BLE001 - never in the way of the station
+            self._sources_failed(f"not loaded: {type(e).__name__}")
+        finally:
+            self.sources_loaded.set()              # after sources_runner: the log shipper's markers are complete
+
+    def _sources_failed(self, why: str) -> None:
+        self._sources_absent = True
+        self._sources_backoff = min(SOURCES_RETRY_MAX_S, (self._sources_backoff * 2) or SOURCES_RETRY_LOAD_S)
+        self._sources_retry_at = time.monotonic() + self._sources_backoff
+        pin = self.adapter_pin
+        if pin is not None and pin.cap:
+            log(f"incident sources: {why}: {pin.word()}; tried again in {self._sources_backoff:.0f} s")
+        elif why != "none loaded":
+            log(f"incident sources: {why}")
+
+    def adapter_pin_clear(self, by: str = "") -> dict:
+        """sudo sizeup-station adapter pin clear (POST /api/sources/pin-clear): the hub's last word on the pin
+        forgotten here, the adapters as before the pin (they start, on a shared account) until a hub with the cap
+        answers again. For a station kept on standby with no hub to answer (forwarding off, a hub gone)."""
+        pin = self.adapter_pin
+        if pin is None:
+            raise ValueError("no adapter pin here")
+        by = " ".join(re.sub(r"[^\x21-\x7e]+", " ", str(by or "")).split())[:60]    # one line, printable ASCII
+        was = pin.word()
+        pin.clear()
+        log(f"incident sources: adapter pin cleared by {by or '?'} (was {was}): as before the pin")
+        self._sources_wake.set()
+        return {"ok": True, "result": f"adapter pin cleared (was {was})", "was": was}
 
     def sources_poll_now(self, reason: str = "") -> int:
         """Paging tones of ours, a radio pre-alert, an airport alert (here, or the hub's job): the adapters poll now
         (never the phone ring: SourceRunner.trigger refuses it)."""
         r = self.sources_runner
-        return r.trigger(str(reason or "")[:40]) if r is not None else 0
+        if r is None or not self.sources_may_run():      # not the pin's holder: no extra poll (H3a of #1071)
+            return 0
+        return r.trigger(str(reason or "")[:40])
 
     def _source_out(self, kind: str, data: dict) -> None:
-        """An adapter's event or health: to the hub (a station forwarding), else the CAD here."""
+        """An adapter's event or health: to the hub (a station forwarding), else the CAD here. Nothing from a runner
+        stopping because the pin moved (H3a of #1071: its last poll may end after the stop)."""
+        if not self.sources_may_run():
+            return
         if self.forwarding():
             self._emit(kind, data)
         else:
@@ -7027,6 +7203,7 @@ class App:
             self.link.stop()
         if self.prealert is not None:
             self.prealert.stop()
+        self._sources_wake.set()               # (the gate's thread ends)
         if self.sources_runner is not None:
             self.sources_runner.stop()
         self.cad.sources.stop()
