@@ -166,8 +166,9 @@ window.AudioContext = class {
 """
 
 
-def idle_console(browser, site):
-    pg = open_console(browser, site, SM_CTX)
+def idle_console(browser, site, speak=False):
+    on = "try { localStorage.setItem('sizeup.alerts', JSON.stringify({ feedTone: true, feedSpeak: true })); } catch (e) {}"
+    pg = open_console(browser, site, SM_CTX + (on if speak else ""))
     push(pg)
     pg.mouse.click(5, 5)                                       # the gesture that lets it run
     pg.wait_for_function("window.__ctxs.length === 1 && window.__ctxs[0].state === 'running'")
@@ -187,13 +188,30 @@ def test_an_idle_tone_context_is_suspended_and_a_new_incident_resumes_it_then_pl
     assert pg.errors == []
 
 
-def test_a_tone_whose_resume_is_slow_is_dropped_never_played_late(site, browser):
-    """The suspended context takes over FEED_RESUME_MS (0.3 s) to run again: no tone (never a warble late), as a
-    context the browser would not let run."""
-    pg = idle_console(browser, site)
+def test_a_tone_whose_resume_is_slow_plays_late_once_then_the_speech(site, browser):
+    """The suspended context takes 1.2 s to run again: the tone is an audible notification (late beats never), so it
+    plays once it runs, once, on a running clock, and the speech after it."""
+    pg = idle_console(browser, site, speak=True)
     pg.evaluate("() => { window.__resumeMs = 1200; }")
     feed(site, "4 Slow Resume Rd")
-    push(pg); push(pg)
-    pg.wait_for_timeout(1500)
-    assert pg.evaluate("window.__osc") == 0 and pg.evaluate("window.__said") == []
+    pg.wait_for_function(f"window.__osc >= {NOTES}", timeout=15000)
+    assert pg.evaluate("window.__oscStates") == ["running"] * NOTES
+    pg.wait_for_function("window.__said.length > 0", timeout=5000)
+    said = pg.evaluate("window.__said")
+    assert len(said) == 1 and "4 Slow Resume Rd" in said[0], said
+    pg.wait_for_timeout(2000)
+    assert tones(pg) == 1
+    assert pg.errors == []
+
+
+def test_a_tone_whose_resume_is_refused_is_scheduled_as_before(site, browser):
+    """The resume is refused: the tone is scheduled anyway, on the context's clock (it sounds once the context runs),
+    and the speech follows."""
+    pg = idle_console(browser, site, speak=True)
+    pg.evaluate("() => { window.__ctxs[0].resume = () => Promise.reject(new Error('not allowed')); }")
+    feed(site, "5 Refused Rd")
+    pg.wait_for_function(f"window.__osc >= {NOTES}", timeout=15000)
+    assert pg.evaluate("window.__oscStates") == ["suspended"] * NOTES
+    pg.wait_for_function("window.__said.length > 0", timeout=5000)
+    assert tones(pg) == 1
     assert pg.errors == []

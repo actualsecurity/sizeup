@@ -221,10 +221,10 @@ window.Radio = (() => {
   const FEED_MAX_SPOKEN = 3;
   // The tone's context runs only while it sounds: FEED_IDLE_MS after its last tone (or the gesture that woke it) it is
   // suspended (a running AudioContext keeps the OS's audio engine busy however silent: the admin's Mac's coreaudiod
-  // at ~216 % CPU with consoles open). Once a gesture let it run (feedOk) a tone resumes it first and plays when it
-  // runs, if that takes at most FEED_RESUME_MS (never a tone played late)
+  // at ~216 % CPU with consoles open). Once a gesture let it run (feedOk) a tone resumes it first and plays as soon as
+  // it runs, however long that takes (an audible notification: late beats never); a resume refused: the tone scheduled
+  // anyway, on its clock (it sounds once the context runs)
   const FEED_IDLE_MS = 1500;
-  const FEED_RESUME_MS = 300;
   st.feedSeen = null;
   st.feedCtx = null;
   st.feedOk = false;
@@ -259,12 +259,10 @@ window.Radio = (() => {
     if (!ctx) return false;
     if (ctx.state === "running") { feedWarble(ctx); if (after) after(); return true; }
     if (!st.feedOk || ctx.state !== "suspended") return false;   // no gesture yet: never queue a tone to play late
-    const asked = Date.now();
-    ctx.resume().then(() => {
-      if (ctx.state !== "running" || Date.now() - asked > FEED_RESUME_MS) { feedIdle(); return; }
-      feedWarble(ctx);
-      if (after) after();
-    }, () => {});
+    if (st.feedWaking) return true;                    // (a tone already waits for this resume: once)
+    st.feedWaking = true;
+    const play = () => { st.feedWaking = false; feedWarble(ctx); if (after) after(); };
+    try { ctx.resume().then(play, play); } catch (_) { play(); }
     return true;
   }
   function feedWarble(ctx) {
