@@ -839,7 +839,7 @@ class Hub:
         # its rows (and picks its speech-to-text profile) as the hub does; a station before this ignores it
         # traffic_pending (#927): a transmission waiting for the station's whisper comes at its close, its text later
         return _json(200, {"ok": True, "build": self.build, "caps": ["p25_systems", sttinput.CAP, POOL_CAP, PENDING_CAP]
-                           + ([liveaudio.CAP] if self.relay is not None else []),
+                           + ([liveaudio.CAP, liveaudio.CAP_PCM16] if self.relay is not None else []),
                            "pool": self.app.pool_word(sid or (p.id if p is not None else "")),
                            "services": dict(getattr(getattr(self.app, "cad", None), "radio_services", None) or {}),
                            **({"station": sid or p.id} if p is not None and (sid or p.id) else {}),

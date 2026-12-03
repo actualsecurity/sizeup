@@ -27,7 +27,8 @@ The station's lane (sizeup/radio/*, the radio session):
          -> {ok, took, dropped: {reason: n}, stop?: [sid], live_want}
          stop: the sids this hub refused or no longer takes (unwanted, Record off, the stream cap): the station stops
          sending them. A sid refused at its start stays refused REFUSED_KEEP_S (never created from a later chunk).
-         chunks: 8 kHz mono mu-law ("mulaw8k"), ~250 ms, base64; seq contiguous from 0 (t0 may jump: a page's
+         chunks: 8 kHz mono, ~250 ms, base64: "pcm16_8k" (int16 little-endian, the clip's own format; a station sends it
+         only to a hub with the live_pcm16 cap) or "mulaw8k" (G.711 mu-law, the first); seq contiguous from 0 (t0 may jump: a page's
          continuation); end: {outcome: clip | dropped | lost, clips: [{id, offset_s, dur_s}]}, sent again for a while
          (taken once). Dropped and counted, never relayed: a channel nobody wants (WANT_GRACE_S after it left the set),
          Record off, another codec, more than MAX_STREAMS at once, a bad chunk.
@@ -63,14 +64,14 @@ CAP = "live_audio"
 PATH = "/api/station/live"
 WANT_PATH = "/api/live/want"
 STREAM_PREFIX = "/api/live/"
-MAX_BODY = 1024 * 1024               # one post: 4 streams x a few chunks, base64
+MAX_BODY = 2 * 1024 * 1024           # one post: 16 streams x 8 chunks of pcm16_8k (5336 base64 bytes each) is 0.7 MB
 LEASE_S = 8                          # the station's lease on a want set
 LISTENER_LEASE_S = 6.0               # a listener counts this long after its last heartbeat
 WANT_EVERY_S = 2.0                   # the player's heartbeat
 WANT_GRACE_S = 3.0                   # chunks for a channel that left the set this recently are still taken
 RING_S = 120.0
-RING_BYTES = 1024 * 1024
-TOTAL_BYTES = 16 * 1024 * 1024       # every ring together: 16 streams x ~90 s of base64 (~11 KB/s each); 0.5 % of 3 GB
+RING_BYTES = 3 * 1024 * 1024         # RING_S of pcm16_8k: 120 s x 21.4 KB/s of NDJSON lines is 2.6 MB
+TOTAL_BYTES = 32 * 1024 * 1024       # every ring together: 16 streams x ~90 s of pcm16_8k (~21.4 KB/s each, 30.8 MB); 1 % of 3 GB
 MAX_STREAMS = 16                     # active at once, every station: county + MRRS P25 peak ~7-10 at once, plus FM; ended ones in
                                      # their END_KEEP_S hold don't count (a busy fireground: many short exchanges)
 MAX_CLOSED = 32                      # closed streams held at once (their end pending); past it the oldest ends lost
@@ -96,7 +97,11 @@ KIND_RANK = {"paging": 3, "fm": 2, "p25": 2, "airband": 1}     # at the stream c
 LISTEN_MAX_S = 180.0                 # one GET at most this long
 KEEPALIVE_S = 5.0
 WRITE_TIMEOUT_S = 5.0
-CODEC = "mulaw8k"
+CODEC = "mulaw8k"                    # a chunk without a codec (the first stations)
+CODECS = {"mulaw8k": 8, "pcm16_8k": 16}     # the codecs relayed: bytes of audio per ms (the size check)
+CAP_PCM16 = "live_pcm16"             # (its caps) this hub relays pcm16_8k and its player plays it: the station may send it
+QOS_MAX = 20                         # streams in one heartbeat's qos (the player's reports of how each played)
+QOS_SPREAD_MS = 600                  # a stream whose chunks came this much behind its first one's pace (the player's lead)
 KINDS = ("fm", "paging", "airband", "p25")
 OUTCOMES = ("clip", "dropped", "lost")
 SID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._/-]{0,79}")    # at most 80 (contracts/schemas/station-live, and its "stop")
@@ -151,7 +156,11 @@ STAT_KEYS = ("posts", "relayed", "created",
              "end_clip", "end_dropped", "end_lost",
              "stop_unwanted", "stop_record_off", "stop_cap", "stop_displaced", "stop_after_end", "stop_after_closed",
              "stop_bad", "stop_other",
-             "displaced", "closed", "closed_lost", "denied_want", "denied_get")
+             "displaced", "closed", "closed_lost", "denied_want", "denied_get",
+             # the players' reports (the heartbeat's qos): streams played, underruns, silence put in (ms), chunks
+             # missing, the summed arrival spread (ms), the streams whose spread passed QOS_SPREAD_MS and the summed
+             # lead each started at (ms: the player's adaptive lead)
+             "q_streams", "q_underruns", "q_gap_ms", "q_seq_gaps", "q_spread_ms", "q_spread_over", "q_lead0_ms")
 DROP_WHY = {"unwanted": "unwanted", "record_off": "record_off", "streams_cap": "cap", "displaced": "displaced",
             "after_end": "after_end", "after_closed": "after_closed",
             "bad": "bad", "bad_end": "bad", "codec": "bad"}      # anything else (duplicate, end_unknown, ...): other
@@ -494,6 +503,30 @@ class Relay:
         self.stats.add(self.stats.name(station), f"denied_{where}", n)
         self._say("denied", f"denied {where} n={n} (a source this reader may not hear)", 6)
 
+    def player_qos(self, items) -> int:
+        """The heartbeat's qos: how each stream played in a player ({sid, u: underruns, gap_ms: silence put in, sg:
+        chunks missing, sp_ms: how far its chunks came behind the first one's pace, lead0_ms: the lead it started at, ...}), counted under the stream's
+        station ("hub" once its ring is gone): numbers only, never who. At most QOS_MAX; a malformed one is skipped.
+        Returns the number taken."""
+        if not isinstance(items, list):
+            return 0
+        n = 0
+        num = lambda v: int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 1e7 else 0  # noqa: E731
+        for q in items[:QOS_MAX]:
+            if not isinstance(q, dict) or not isinstance(q.get("sid"), str) or not SID.fullmatch(q["sid"]):
+                continue
+            with self.cond:
+                st = self.streams.get(q["sid"])
+                stn = st.station if st is not None and st.station else "hub"
+            stn = self.stats.name(stn)
+            sp = num(q.get("sp_ms"))
+            for key, v in (("q_streams", 1), ("q_underruns", num(q.get("u"))), ("q_gap_ms", num(q.get("gap_ms"))),
+                           ("q_seq_gaps", num(q.get("sg"))), ("q_spread_ms", sp),
+                           ("q_spread_over", int(sp > QOS_SPREAD_MS)), ("q_lead0_ms", num(q.get("lead0_ms")))):
+                self.stats.add(stn, key, v)
+            n += 1
+        return n
+
     def _started(self, st: Stream, now: float) -> None:
         st.born = now
         self.stats.add(self.stats.name(st.station), "created")
@@ -534,7 +567,11 @@ class Relay:
                          + (f" drop[{drops}]" if drops else "") + f" streams={t['created']} ended[clip={t['end_clip']} "
                          f"dropped={t['end_dropped']} lost={t['end_lost']}]" + (f" stop[{stops}]" if stops else "")
                          + "".join(f" {k}={t[k]}" for k in ("displaced", "closed", "closed_lost", "denied_want", "denied_get")
-                                   if t[k]) + "]")
+                                   if t[k])
+                         + (f" player[streams={t['q_streams']} underruns={t['q_underruns']} gap={t['q_gap_ms'] / 1000:.1f}s"
+                            f" missing={t['q_seq_gaps']} spread_avg={t['q_spread_ms'] // t['q_streams']}ms"
+                            f" spread>{QOS_SPREAD_MS}ms={t['q_spread_over']} lead0_avg={t['q_lead0_ms'] // t['q_streams']}ms]"
+                            if t["q_streams"] else "") + "]")
         if not parts and not (n or listeners or gets):
             return None
         return f"live {self._span(window_s)}: wanted={n} listeners={listeners} gets={gets} " + " ".join(parts)
@@ -769,7 +806,8 @@ class Relay:
         if not isinstance(ch, dict):
             return "bad"
         seq, t0, ms, data = ch.get("seq"), ch.get("t0"), ch.get("ms"), ch.get("data")
-        if ch.get("codec", CODEC) != CODEC:
+        codec = ch.get("codec", CODEC)
+        if not isinstance(codec, str) or codec not in CODECS:
             return "codec"
         if (not isinstance(seq, int) or isinstance(seq, bool) or seq < 0 or not isinstance(t0, (int, float))
                 or isinstance(t0, bool) or not isinstance(ms, (int, float)) or isinstance(ms, bool) or not 0 < ms <= 500
@@ -781,11 +819,11 @@ class Relay:
             n = len(binascii.a2b_base64(data))
         except (binascii.Error, ValueError):
             return "bad"
-        if n == 0 or n > ms * 8 * 1.25 + 16:
+        if n == 0 or n > ms * CODECS[codec] * 1.25 + 16 or (codec == "pcm16_8k" and n % 2):
             return "bad"
         if seq > st.next_seq and st.next_seq:
             st.gaps += 1
-        line = json.dumps({"seq": seq, "t0": round(float(t0), 3), "ms": ms, "codec": CODEC, "data": data},
+        line = json.dumps({"seq": seq, "t0": round(float(t0), 3), "ms": ms, "codec": codec, "data": data},
                           separators=(",", ":")).encode() + b"\n"
         with self.cond:
             if not st.chunks:

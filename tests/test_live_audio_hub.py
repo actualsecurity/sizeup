@@ -6,6 +6,7 @@ store, a row or speech-to-text. Synthetic tones only; every id and label is made
 
 from __future__ import annotations
 
+import base64
 import json
 import threading
 import time
@@ -582,3 +583,99 @@ def test_the_cap_on_live_want_keeps_fm_and_airband_before_p25(monkeypatch):
     w = Want(clock=Clock())
     w.heartbeat("tab-a", "who:a@x", ["tg:1", "tg:2", "air:Tower", "fm:FG1"], True)
     assert w.signal()["channels"] == ["airband:Tower", "fm:FG1"]
+
+
+# -- 16-bit PCM (2026-12-02: live in the clip's own format, 8 kHz int16; mu-law still taken for a release) -----------
+def pbody(seqs=(0,), sid="FG1-1800000000000", label="FG1", start=1_800_000_000.0):
+    return {"v": 1, "station": "", "streams": [stream(sid, label, start, [chunk(s, start + s * 0.25, codec="pcm16_8k")
+                                                                          for s in seqs], "fm")]}
+
+
+def test_a_pcm16_chunk_is_relayed_with_its_codec_and_mulaw_still_is():
+    r = relay()
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1", "fm:FG2"], True)
+    got = r.ingest(pbody(seqs=range(3)))
+    assert got["took"] == 3 and not got["dropped"]
+    lines = [json.loads(x) for x in b"".join(r.listen("FG1-1800000000000", 0, wait=False)).splitlines() if x.strip()]
+    chunks = [x for x in lines if "seq" in x]
+    assert [c["codec"] for c in chunks] == ["pcm16_8k"] * 3 and len(base64.b64decode(chunks[0]["data"])) == 4000
+    assert r.ingest(body(sid="FG2-1800000000000", label="FG2", seqs=[0]))["took"] == 1      # mu-law: as before
+    [mu] = [json.loads(x) for x in b"".join(r.listen("FG2-1800000000000", 0, wait=False)).splitlines() if b'"seq"' in x]
+    assert mu["codec"] == "mulaw8k"
+
+
+def test_a_pcm16_chunk_too_big_for_its_ms_or_an_unknown_codec_is_dropped():
+    r = relay()
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1"], True)
+    b = pbody(seqs=[0, 1, 2, 3])
+    b["streams"][0]["chunks"][1]["data"] = base64.b64encode(bytes(5100)).decode()     # > 250 ms x 16 B x 1.25
+    b["streams"][0]["chunks"][2]["codec"] = "pcm16_16k"
+    b["streams"][0]["chunks"][3]["data"] = base64.b64encode(bytes(3999)).decode()     # half a sample
+    got = r.ingest(b)
+    assert got["took"] == 1 and got["dropped"] == {"bad": 2, "codec": 1}
+
+
+def test_the_ring_keeps_two_minutes_of_pcm16_and_sixteen_streams_fit_the_total():
+    """RING_S of pcm16_8k fits RING_BYTES (it is twice mu-law's size), and 16 active streams of 90 s fit TOTAL_BYTES."""
+    r = relay()
+    labels = [f"FG{k}" for k in range(16)]
+    r.want.heartbeat("tab-a", "who:a@x", [f"fm:{x}" for x in labels[:8]], True)
+    r.want.heartbeat("tab-b", "who:b@x", [f"fm:{x}" for x in labels[8:]], True)
+    one = r.ingest(pbody(seqs=range(int(liveaudio.RING_S * 4))))
+    assert one["took"] == liveaudio.RING_S * 4
+    st = r.streams["FG1-1800000000000"]
+    assert st.first_seq == 0 and st.secs == pytest.approx(liveaudio.RING_S)        # never trimmed by its bytes
+    r2 = relay()
+    r2.want.heartbeat("tab-a", "who:a@x", [f"fm:{x}" for x in labels[:8]], True)
+    r2.want.heartbeat("tab-b", "who:b@x", [f"fm:{x}" for x in labels[8:]], True)
+    for k, x in enumerate(labels):
+        r2.ingest(pbody(seqs=range(90 * 4), sid=f"{x}-18000000{k:05d}", label=x))
+    assert all(s.first_seq == 0 and s.secs == pytest.approx(90.0) for s in r2.streams.values())
+    assert len(r2.streams) == 16 and r2.total <= liveaudio.TOTAL_BYTES
+
+
+def test_a_post_twice_a_full_one_of_pcm16_fits_the_body_limit():
+    """The station batches every stream's new chunks in one POST: 16 streams x 8 chunks of pcm16_8k, twice over."""
+    start = 1_800_000_000.0
+    full = {"v": 1, "station": "st", "streams": [stream(f"FG{k}-1800000000000", f"FG{k}", start,
+                                                        [chunk(s, start + s * 0.25, codec="pcm16_8k") for s in range(8)], "fm")
+                                                 for k in range(16)]}
+    assert 2 * len(json.dumps(full).encode()) <= liveaudio.MAX_BODY
+
+
+def test_the_hub_advertises_live_pcm16_only_with_its_relay(hub):
+    code, st = _post(hub.url, "/api/station/state", {"at": time.time(), "talking": [], "paging": []})
+    assert code == 200 and {"live_audio", "live_pcm16"} <= set(st["caps"])
+
+
+# -- how the streams played in the players (the heartbeat's qos) --------------------------------------------------
+def test_the_players_qos_is_counted_per_station_and_in_the_live_line():
+    r = relay()
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1"], True)
+    b = pbody(seqs=[0])
+    b["station"] = "south"
+    r.ingest(b, station="south")
+    taken = r.player_qos([{"sid": "FG1-1800000000000", "u": 2, "gap_ms": 520, "sg": 1, "sp_ms": 700, "lead0_ms": 300,
+                           "lead_ms": 800, "s": 9.5},
+                          {"sid": "gone-1", "u": 0, "gap_ms": 0, "sg": 0, "sp_ms": 200},
+                          {"sid": "bad sid!", "u": 1}, "nonsense", {"sid": "x-1", "u": -4, "gap_ms": True}])
+    assert taken == 3
+    w = r.stats.window(300)
+    assert {k: w["south"][k] for k in ("q_streams", "q_underruns", "q_gap_ms", "q_seq_gaps", "q_spread_ms", "q_spread_over",
+                                       "q_lead0_ms")} \
+        == {"q_streams": 1, "q_underruns": 2, "q_gap_ms": 520, "q_seq_gaps": 1, "q_spread_ms": 700, "q_spread_over": 1,
+            "q_lead0_ms": 300}
+    assert w["hub"]["q_streams"] == 2 and w["hub"]["q_underruns"] == 0          # its ring gone: under the hub
+    line = r.live_line(300)
+    assert "south[" in line and "player[streams=1 underruns=2 gap=0.5s missing=1 spread_avg=700ms spread>600ms=1 lead0_avg=300ms]" in line
+    assert r.player_qos(None) == 0 and r.player_qos([{"sid": "y-1"}] * 50) == liveaudio.QOS_MAX
+
+
+def test_the_want_heartbeat_carries_the_qos_to_the_relay(site):
+    r, make = site
+    base = make(None)
+    req = urllib.request.Request(base + "/api/live/want", method="POST", data=json.dumps(
+        {"id": "tab-0003", "sources": [], "qos": [{"sid": "FG1-1", "u": 1, "gap_ms": 300, "sg": 0, "sp_ms": 650}]}).encode())
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        assert resp.status == 200
+    assert r.stats.window(300)["hub"]["q_underruns"] == 1

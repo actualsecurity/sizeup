@@ -398,3 +398,85 @@ def test_only_a_closed_stream_heard_whole_counts_as_heard_whole():
         out([C.heardWhole(W), C.heardWhole({ ...W, closed: false }), C.heardWhole({ ...W, done: false }),
              C.heardWhole({ ...W, gap: true }), C.heardWhole({ ...W, missedStart: true }), C.heardWhole({ ...W, failed: true })]);""")
     assert got == [True, False, False, False, False, False]
+
+
+# -- a live chunk's audio (2026-12-02): its codec, and one continuous resampler to the AudioContext's rate ----------
+def test_a_pcm16_chunk_decodes_little_endian_and_mulaw_still_does():
+    got = run("""
+      const b = (a) => Buffer.from(a).toString("base64");
+      out([Array.from(C.decodeChunk("pcm16_8k", b([0x01, 0x00, 0xff, 0x7f, 0x00, 0x80, 0xff, 0xff]))),
+           Array.from(C.decodeChunk("mulaw8k", b([0xff, 0x00, 0x80]))), Array.from(C.decodeChunk(undefined, b([0xff]))),
+           C.decodeChunk("opus", b([1, 2])), C.CODECS]);""")
+    assert got[0] == [1 / 32768, 32767 / 32768, -1, -1 / 32768]
+    assert got[1] == [0, -32124 / 32768, 32124 / 32768] and got[2] == [0]
+    assert got[3] is None and got[4] == {"mulaw8k": 8000, "pcm16_8k": 8000}
+
+
+# (WebAudio's own resampling of an 8 kHz AudioBuffer, Chromium's linear one per buffer, measured 17 dB, images 18-29 dB
+# under the voice and a sample held flat at every 250 ms join)
+RESAMPLE = """
+  const chunked = %s, outRate = %d;
+  const x = new Float32Array(8000 * 3), f = [440, 1000, 2400, 3300];
+  for (let i = 0; i < x.length; i++) x[i] = f.reduce((a, hz, k) => a + 0.2 * Math.sin(2 * Math.PI * hz * i / 8000 + k), 0);
+  const rs = C.Resampler(8000, outRate);
+  const parts = [];
+  if (chunked) for (let i = 0; i < x.length; i += 2000) parts.push(rs.push(x.subarray(i, i + 2000)));
+  else parts.push(rs.push(x));
+  parts.push(rs.flush());
+  const y = new Float32Array(parts.reduce((a, p) => a + p.length, 0));
+  let o = 0; for (const p of parts) { y.set(p, o); o += p.length; }
+  // against the true signal at the output's rate (away from the edges)
+  let es = 0, ss = 0, worstJoin = 0, worst = 0;
+  for (let k = outRate * 0.1; k < y.length - outRate * 0.1; k++) {
+    const t = k / outRate, v = f.reduce((a, hz, j) => a + 0.2 * Math.sin(2 * Math.PI * hz * t + j), 0), e = y[k] - v;
+    es += e * e; ss += v * v;
+    const nearJoin = Math.abs((t * 4) - Math.round(t * 4)) * 0.25 < 0.002;
+    if (nearJoin) worstJoin = Math.max(worstJoin, Math.abs(e)); else worst = Math.max(worst, Math.abs(e));
+  }
+  out({ n: y.length, made: rs.made, snr: 10 * Math.log10(ss / es), worstJoin, worst });
+"""
+
+
+@pytest.mark.parametrize("rate", [48000, 44100])
+def test_the_resampler_is_clean_and_its_chunks_join_without_a_trace(rate):
+    whole = run(RESAMPLE % ("false", rate))
+    got = run(RESAMPLE % ("true", rate))
+    assert got["n"] == whole["n"] == got["made"] and abs(got["n"] - 3 * rate) <= 2
+    assert got["snr"] > 55, got                         # against the true signal: no images, no droop
+    assert got["worstJoin"] <= got["worst"] * 1.05 + 1e-6, got      # a join is no worse than anywhere else
+    assert abs(got["snr"] - whole["snr"]) < 0.01       # chunk by chunk is the whole signal at once
+
+
+# -- the adaptive lead (the admin, 2026-12-02: "the lowest possible or dynamic per type") -------------------------------
+def test_a_new_source_starts_at_its_kinds_seed():
+    got = run("""out(["airband", "fm", "p25", "paging", "", "nonsense"].map((k) => C.leadStart(null, k, 1e12)));""")
+    assert got == [0.3, 0.3, 0.3, 0.4, 0.3, 0.3]
+
+
+def test_an_underrun_grows_the_lead_past_the_spread_and_it_fades_back_to_the_seed_over_ten_minutes():
+    got = run("""
+      const L = C.LEAD, t = 1e12;
+      const a = C.leadNext(0.3, { underruns: 1, spread: 0.2, chunks: 12 });     // + step
+      const b = C.leadNext(0.3, { underruns: 1, spread: 0.6, chunks: 12 });     // at least past the spread
+      const rec = { lead: b, at: t };
+      out([a, b, C.leadStart(rec, "airband", t), C.leadStart(rec, "airband", t + L.keepMs / 2),
+           C.leadStart(rec, "airband", t + L.keepMs), C.leadStart(rec, "airband", t + 3 * L.keepMs)]);""")
+    assert got[0] == pytest.approx(0.4) and got[1] == pytest.approx(0.65)
+    assert got[2] == pytest.approx(0.65) and got[3] == pytest.approx(0.475) and got[4] == got[5] == pytest.approx(0.3)
+
+
+def test_a_steady_source_shrinks_slowly_only_with_enough_chunks_and_never_under_its_spread():
+    got = run("""
+      out([C.leadNext(0.3, { underruns: 0, spread: 0.02, chunks: 12 }),     // one step down
+           C.leadNext(0.3, { underruns: 0, spread: 0.02, chunks: 4 }),      // too few chunks to judge
+           C.leadNext(0.3, { underruns: 0, spread: 0.18, chunks: 12 }),     // 1.25 x 0.18 + 0.05 = 0.275
+           C.leadNext(0.3, { underruns: 0, spread: 0.3, chunks: 12 })]);""")    # not steady: as it was
+    assert got == pytest.approx([0.25, 0.3, 0.275, 0.3])
+
+
+def test_the_lead_never_goes_under_its_floor_or_over_its_cap():
+    got = run("""
+      let l = 0.3; for (let i = 0; i < 40; i++) l = C.leadNext(l, { underruns: 0, spread: 0, chunks: 40 });
+      let h = 0.3; for (let i = 0; i < 40; i++) h = C.leadNext(h, { underruns: 3, spread: 2.5, chunks: 40 });
+      out([l, h, C.LEAD.floor, C.LEAD.cap, C.leadStart({ lead: 9, at: 1 }, "fm", 1), C.leadStart({ lead: 0, at: 1 }, "fm", 1)]);""")
+    assert got == pytest.approx([0.15, 0.8, 0.15, 0.8, 0.8, 0.15])

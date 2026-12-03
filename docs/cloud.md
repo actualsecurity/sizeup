@@ -4791,13 +4791,19 @@ Best effort, beside the clip, never instead of it (`sizeup/cloud/liveaudio.py`; 
   station's channel keys (`fm:<label>`, `airband:<label>`, `p25:<system>:<tg>`; Record off never in it), goes to the
   station as `live_want {rev, lease_s: 8, channels}` in every answer to its state, events and live posts. `rev` is a
   millisecond epoch that only goes up, so a new leader after a handover never answers a lower one.
-- **The lane.** `POST /api/station/live`: ~250 ms chunks of 8 kHz mu-law per stream. The hub keeps them in memory only
-  (per stream 120 s or 1 MB, 16 MB in all, ended and closed streams' audio going first; at most 16 active streams, ended and closed ones not counted, at most 32 closed ones (the oldest ends lost), 64 kept in all (an ended one, then a closed one makes room, never an active one); an ended stream's ring 10 s, then freed; a closed stream (its audio complete, its end pending: a P25 emergency call's) waits 180 s for its end, then ends lost, and the player counts its clip heard if it played it whole; at the cap a stream wanted at Priority by anyone, or an emergency on a channel someone hears, beats one wanted only at Normal, then the kind (paging, FM and P25, airband); on a tie the active stream stays; a displaced stream gets `stop`, and an emergency nobody wants is refused as any unwanted stream); a channel nobody wants (3 s grace), Record off, another
+- **The lane.** `POST /api/station/live`: ~250 ms chunks of 8 kHz audio per stream: `pcm16_8k` (int16 little-endian,
+  the clip's own format; a station sends it only to a hub advertising the `live_pcm16` cap) or `mulaw8k` (G.711, the
+  first; still taken). A POST is at most 2 MB. The hub keeps them in memory only
+  (per stream 120 s or 3 MB, 32 MB in all, ended and closed streams' audio going first; at most 16 active streams, ended and closed ones not counted, at most 32 closed ones (the oldest ends lost), 64 kept in all (an ended one, then a closed one makes room, never an active one); an ended stream's ring 10 s, then freed; a closed stream (its audio complete, its end pending: a P25 emergency call's) waits 180 s for its end, then ends lost, and the player counts its clip heard if it played it whole; at the cap a stream wanted at Priority by anyone, or an emergency on a channel someone hears, beats one wanted only at Normal, then the kind (paging, FM and P25, airband); on a tie the active stream stays; a displaced stream gets `stop`, and an emergency nobody wants is refused as any unwanted stream); a channel nobody wants (3 s grace), Record off, another
   codec or a bad chunk is dropped and counted. A stream refused at its start stays refused (60 s, never created from a later chunk), and the answer's `stop: [sid]` names every sid the hub refused or no longer takes. Nothing of it is written to a store, a row, speech-to-text, intel,
   search or an export: the clip that comes at the close stays the record.
 - **The console.** The CAD push carries `live_audio {on, streams}`; `GET /api/live/<sid>` streams a ring as NDJSON
   (chunked) behind Access and the same context gate as the clip (403; `Want.may_hear` is the hook for role-limited sources later; the want heartbeat leaves such a source out and lists it in `refused`), at most 2 per person and 40 in all (429: the
-  clip plays). The player plays it through WebAudio with a 0.4 s jitter buffer (up to 1.5 s after underruns). At the
+  clip plays). The player decodes each chunk by its codec, resamples the stream to the AudioContext's rate as one
+  signal (a windowed sinc; WebAudio's own per-buffer resampling was linear and clicked at every 250 ms join) and plays
+  it sample after sample, 0.6 s behind its first chunk; after an underrun again 0.1 s behind the late chunk. Each stream
+  it finished goes to the hub on the next want heartbeat as `qos` (underruns, the silence put in, chunks missing, how far
+  chunks came behind the first one's pace; no person), counted per station in the live line's `player[...]`. At the
   stream's end: `clip` marks its clips heard (a gap: the clip plays from where live stopped), `dropped` stops it with no
   clip, `lost` (or a handover, which drops every ring) plays the clip when it comes.
 - **Off.** `SIZEUP_LIVE_AUDIO=0` on the hub: no `live_audio` cap, no route, no `live_want`. A station without the cap,
