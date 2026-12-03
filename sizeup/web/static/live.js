@@ -72,10 +72,20 @@ function liveMerge(have, msg) {
   return out;
 }
 
+// liveBehind(have, got, delta): an answer that would take the page back (#1096): a push older than the one it has (a
+// poll answered after the stream moved on, or the first GET after the stream's first push), or a delta onto another
+// boot's state. Its sections would overwrite newer ones that no later delta carries again. Ids: "<boot>.<seq>".
+function liveBehind(have, got, delta) {
+  const a = /^(.+)\.(\d+)$/.exec(have || ""), b = /^(.+)\.(\d+)$/.exec(got || "");
+  if (!a || !b) return false;
+  return a[1] === b[1] ? Number(b[2]) < Number(a[2]) : !!delta;
+}
+
 function liveState(streamUrl, stateUrl, onState) {
   let lastAt = 0, poller = null, errors = 0, polls = 0, state = null, id = "", es = null, reopens = 0, reopenTimer = null;
   let held = false;                                         // signed out: the stream closed until signed in (#818)
   const got = (msg, newId) => {
+    if (liveBehind(id, newId, msg && msg._delta)) return;  // older than what is on screen: dropped
     const next = liveMerge(state, msg);
     if (next === null) { id = ""; return; }                // a delta with nothing under it: ask for the whole state
     state = next;
