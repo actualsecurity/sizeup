@@ -1009,13 +1009,15 @@ window.LivePlayer = (() => {
     return lvl === "priority" && !st.over && st.cur && st.cur.lvl !== "priority" && st.p.mode !== "queue"
       && !st.q.pq.length && !pendP && act === "none";
   }
-  // A clip-only stream's clip came (its id among the stream's end.clips, or, its end not known yet, a row on its source
-  // starting with it: clipFirst's window), or none ever will (its end was noise): its place is let go. One that never
-  // comes is let go HELD_MAX_S after the stream's end (CLOSED_WAIT_S after its start without one: the station gone),
-  // counted (clipsMissed) and said in the console, so nothing waits for ever and nothing goes unnoticed
+  // A clip-only stream's clip came (named by the stream's sid, as a P25 clip is; its id among the stream's end.clips;
+  // or, its end not known yet, a row on its source starting with it: clipFirst's window), or none ever will (its end
+  // was noise): its place is let go. One that never comes is let go HELD_MAX_S after the stream's end (CLOSED_WAIT_S
+  // after its start without one: the station gone), counted (clipsMissed) and said in the console, so nothing waits
+  // for ever and nothing goes unnoticed
   function pendOf(t) {
     return st.pend.find((x) => {
       const L = x.L, ids = L.end && (L.end.clips || []).map((c) => c && c.id);
+      if (t.id === L.sid) return true;                                       // a P25 clip is named by its stream's sid
       if (ids && ids.length) return ids.includes(t.id);
       return C.sourceOf(t) === L.row.source && +t.start >= L.row.start - 2.5 && +t.start <= L.row.start + 1.3;
     }) || null;

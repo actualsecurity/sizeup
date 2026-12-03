@@ -1115,6 +1115,73 @@ def test_a_clip_still_on_its_way_is_waited_for_and_a_later_stream_is_not_live(br
     assert pg.evaluate("() => LivePlayer.debug.pending") == 0 and not pg.errors, pg.errors
 
 
+def test_a_stream_keyed_up_while_a_clip_is_on_its_way_never_goes_live_late(browser, site):  # noqa: F811
+    """Review of #1051: Normal A live; B keys up during A (clip-only); C keys up after both ended but before B's clip is
+    in, and is still on air when B's clip has played: C is not played live late (the placeholder made it clip-only
+    when it keyed up), its clip plays whole after B's."""
+    air = Air()
+    order = []
+    pg = overlap_console(browser, site, air)
+    pg.on("request", lambda r: order.append(unquote(r.url).rsplit("/", 1)[-1]) if "/api/audio/" in r.url else None)
+    s0 = time.time()
+    a = f"p25:westchester:2222:{int(s0 * 1000)}"
+    p25_stream(site, a, 2222, s0, 1.5)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{a}'")
+    tb = time.time()
+    b = f"HPNTower-{int(tb * 1000)}"
+    site.station.key_up(b, "HPN Tower", 1.0, kind="airband", start=tb, end={
+        "outcome": "clip", "clips": [{"id": b, "offset_s": 0.0, "dur_s": 1.0}]})
+    wait(pg, "() => LivePlayer.debug.pending === 1")
+    p25_stream(site, a, 2222, s0, 0, end={"outcome": "clip", "clips": [{"id": a, "offset_s": 0.0, "dur_s": 1.5}]})
+    site.station.join()
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    tc = time.time()
+    c = f"p25:westchester:2222:{int(tc * 1000)}"
+    p25_stream(site, c, 2222, tc, 1.0)                                         # on air, no end yet
+    wait(pg, f"() => (cad.state.live_audio.streams || []).some((s) => s.sid === '{c}')")
+    pg.wait_for_timeout(500)
+    air.heard(b, "air:HPN Tower", "air", False, 1, "HPN Tower", system="airband", mhz=118.575, start=tb)
+    push(pg)
+    wait(pg, f"() => LivePlayer.seen('{b}') && !LivePlayer.debug.playing", timeout=8000)
+    never(pg, f"() => LivePlayer.debug.playing === 'live:{c}'", seconds=2.0)    # C still on air: not live, late
+    p25_stream(site, c, 2222, tc, 0, end={"outcome": "clip", "clips": [{"id": c, "offset_s": 0.0, "dur_s": 1.0}]})
+    air.heard(c, "p25:westchester:2222", "fire", False, 1, "PD Main", talkgroup=2222, start=tc)
+    push(pg)
+    wait(pg, f"() => LivePlayer.seen('{c}') && !LivePlayer.debug.playing", timeout=8000)
+    assert [x for x in order if x in (f"{b}.wav", f"{c}.wav")] == [f"{b}.wav", f"{c}.wav"], order
+    assert not pg.errors, pg.errors
+
+
+def test_a_p25_clip_named_by_its_sid_lets_go_of_its_place_though_it_starts_outside_the_window(browser, site):  # noqa: F811
+    """Review of #1051: a P25 clip is named by its stream's sid. A closed P25 stream (no end yet) whose clip starts
+    outside clipFirst's -2.5/+1.3 s window still lets go of its place the moment the clip comes; else the queue at its
+    level (all live, for a Priority one) waited for CLOSED_WAIT_S, about 3 min."""
+    air = Air()
+    order = []
+    pg = overlap_console(browser, site, air)
+    pg.on("request", lambda r: order.append(unquote(r.url).rsplit("/", 1)[-1]) if "/api/audio/" in r.url else None)
+    s0 = time.time()
+    a = f"p25:westchester:1111:{int(s0 * 1000)}"
+    p25_stream(site, a, 1111, s0, 1.5)                                         # Priority, live
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{a}'")
+    tb = time.time()
+    b = f"p25:westchester:2222:{int(tb * 1000)}"
+    p25_stream(site, b, 2222, tb, 1.0)                                         # Normal during it: clip-only, no end
+    wait(pg, "() => LivePlayer.debug.pending === 1")
+    p25_stream(site, a, 1111, s0, 0, end={"outcome": "clip", "clips": [{"id": a, "offset_s": 0.0, "dur_s": 1.5}]})
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    air.heard(b, "p25:westchester:2222", "fire", False, 1, "PD Main", talkgroup=2222, start=tb - 4.0)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.pending === 0", timeout=3000)
+    wait(pg, f"() => LivePlayer.seen('{b}') && !LivePlayer.debug.playing", timeout=8000)
+    assert f"{b}.wav" in order and pg.evaluate("() => LivePlayer.debug.clipsMissed") == 0
+    tc = time.time()
+    c = f"p25:westchester:2222:{int(tc * 1000)}"
+    p25_stream(site, c, 2222, tc, 1.0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{c}'", timeout=5000)   # nothing held: the next is live
+    assert not pg.errors, pg.errors
+
+
 def test_a_clip_that_never_comes_lets_go_of_its_place_counted_and_the_next_stream_plays_live(browser, site):  # noqa: F811
     air = Air()
     pg = overlap_console(browser, site, air, "window.SIZEUP_LIVE_HELD_MAX_S = 2;")
