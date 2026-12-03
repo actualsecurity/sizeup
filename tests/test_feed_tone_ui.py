@@ -47,8 +47,8 @@ def tones(pg):
     return pg.evaluate("window.__osc") // NOTES
 
 
-def push(pg, n=1):
-    """Wait for n more state pushes (the console polls the hub)."""
+def push(pg):
+    """Wait for the next state push (the console polls the hub)."""
     t = pg.evaluate("cad.state.time")
     pg.wait_for_function("(t) => cad.state.time > t", arg=t, timeout=15000)
 
@@ -189,7 +189,8 @@ def idle_console(browser, site, speak=False):
     pg = open_console(browser, site, SM_CTX + (on if speak else ""))
     push(pg)
     pg.mouse.click(5, 5)                                       # the gesture that lets it run
-    pg.wait_for_function("window.__ctxs.length === 1 && window.__ctxs[0].state === 'running'")
+    # (it runs only FEED_IDLE_MS, 1.5 s: a slow poll could miss the moment, so its history says it ran)
+    pg.wait_for_function("window.__ctxs.length === 1 && window.__states.some(([s]) => s === 'running')")
     pg.wait_for_function("window.__ctxs[0].state === 'suspended'", timeout=5000)       # idle: suspended again
     return pg
 
