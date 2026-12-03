@@ -1717,12 +1717,12 @@ window.LivePlayer = (() => {
       let b = st.histNodes.get(h.k);
       if (!b) {
         b = btn("lp-h quiet sm", "", "", { k: h.k });
-        b.append(el("span", "chip lp-hu", h.rig), el("span", "lp-hc trunc", h.channel));
+        b.append(el("span", "chip lp-hu", h.rig), el("span", "lp-hc trunc", h.name));
         b.addEventListener("click", () => { location.hash = `#radio?source=${encodeURIComponent(h.source)}`; });
       }
       const when = typeof fmtTime === "function" ? fmtTime(h.since, true) : "";
-      b.title = [when, h.radio_id ? `radio ${h.radio_id}` : "", h.channel].filter(Boolean).join(" · ");
-      b.setAttribute("aria-label", `${h.rig} ${h.channel}`);
+      b.title = [when, h.radio_id ? `radio ${h.radio_id}` : "", h.name].filter(Boolean).join(" · ");
+      b.setAttribute("aria-label", `${h.rig} ${h.name}`);
       b.style.animationDuration = `${ms}ms`;
       b.style.animationDelay = `${-(now - h.at)}ms`;
       keep.set(h.k, b);

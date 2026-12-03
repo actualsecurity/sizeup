@@ -384,7 +384,7 @@ window.Radio = (() => {
         const k = `${e.key}|${rig}`;
         const h = st.hist.find((x) => x.k === k);
         if (h) { h.at = now; h.ended = !!e.ended; continue; }
-        st.hist.push({ k, rig, channel: ch(e), radio_id: e.radio_id || "", label: e.label || "", source: sourceKey(e),
+        st.hist.push({ k, rig, name: ch(e), radio_id: e.radio_id || "", label: e.label || "", source: sourceKey(e),
                        since: +e.talk_since || +e.since || now / 1000, at: now, first: now, ended: !!e.ended });
       }
     }
