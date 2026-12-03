@@ -160,7 +160,13 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
       - name: "Chromium and WebKit (tests/test_session_expiry.py runs the stale-tab reload in both; no Firefox)"
-        run: python -m playwright install --with-deps chromium webkit
+        # twice, a download or apt mirror stalled this step for 10+ minutes: each try is cut at 4 minutes, three tries
+        run: |
+          for try in 1 2 3; do
+            timeout 240 python -m playwright install --with-deps chromium webkit && exit 0
+            echo "::warning::playwright install try $try failed or stalled"
+          done
+          exit 1
       - name: "Roboto (the console's font stack names it; the layout tests measure text, and a runner's default font is wider)"
         run: sudo apt-get install -y --no-install-recommends fonts-roboto && fc-cache -f
       - name: "This shard's browser test files"
