@@ -947,7 +947,8 @@ accepted until the multi-station work lands; Add is for the existing station's o
 1. Cloudflare checks the Access service token and passes the request down the tunnel.
 2. `Hub.handle` calls `_principal` **before reading the body**:
    - a bearer starting `sz1.`: the id from the token picks the row; `sha256(bearer)` must equal the row's hash (or,
-     for 10 minutes after a Rotate, the previous one). A revoked row: refused;
+     after a Rotate, the previous one until the station first comes on the new one, 24 hours at most). A revoked row:
+     refused;
    - else the shared token: refused once retired, else it is the shared token's station;
    - else a status token, on `GET /api/station/status` only.
    Anything else: `401 {"error", "reason"}`.
@@ -974,24 +975,47 @@ route that isn't listed):
 | `GET /api/station/hello` (Test connection; answers `{station, token: own \| shared}`) | none sent |
 | `GET /api/station/status` (the deploy check; status tokens too) | none sent |
 
-**Refusals** (`401`, `reason`): `no_token`, `token_unknown` (wrong, mistyped, or a rotated one past its 10
-minutes), `token_revoked` (said only to the right token, so a guess learns nothing), `token_retired` (the shared
+**Refusals** (`401`, `reason`): `no_token`, `token_unknown` (wrong, mistyped, or a rotated one the station has
+replaced, or past its 24 hours), `token_revoked` (said only to the right token, so a guess learns nothing), `token_retired` (the shared
 token after Retire), `read_only` (a status token on a write), `id_mismatch`; and `409` `multi_station_off` (a
 second station, below). The station logs the reason and what to
 do, once when it starts and again if it changes (`hub link: hub refused this station (token_revoked): ...`;
 `sizeup/cloud/client.py`), never the token. With no shared token and no station added the hub answers `403`
 "station ingest is off".
 
+**Failed attempts** (#1069, `FailLimit` in `stations.py`): past 20 refusals in a minute from one client
+(Cloudflare's `CF-Connecting-IP`), that client's further refusals are a bare `429` (`reason: rate_limited`, not
+logged). The token is checked first, so a valid one is always served: a station behind the same NAT as a
+misconfigured one, or one that was just given its right token, is never limited. (The secret is 256 random bits behind
+Cloudflare Access, so guessing was never possible: the limit bounds the noise.)
+
 ### Managing stations
 
-**Settings > Station > Stations** (admins with a verified sign-in, the hub only): one row per station (name, id,
-token state, last seen) and the shared token's row.
+**Settings > Station > Stations** (admins with a verified sign-in, the hub only): one row per station and the shared
+token's row. Each station's row shows it the way Settings > Station > STT workers shows a worker (#1069,
+`sizeup/cloud/stationview.py`, `Hub.station_live`), one fact per cell, the details on hover:
+
+| column | from |
+|---|---|
+| State | `online` / `offline <since>` / `refused` (a second station until multi-station: its posts get `409`) / `never` (not seen since the hub started) |
+| Version | its build (`status.version.build`) against the hub's; green when the same, `· behind` once it has differed for Health's behind threshold (15 min; since when: `hub.sqlite` meta `station_behind`, kept across hub deploys, as #1032 keeps a GPU worker's) |
+| Up | since sizeup started on it (`status.health.started`) |
+| CPU · mem · disk | `status.health` |
+| Dongles | running / present (each dongle's job state) |
+| Outbox | events waiting to go up · the oldest's age; STT inputs and their lag on hover |
+| Live | the live-audio lane (#986): off / on / streams now; its counts and the station's caps on hover |
+| Errors 1h | error lines in the logs it shipped in the last hour (`—`: no logs from it, e.g. shipping off) |
+| Token | `own`, `own · on shared` (its own token added but the station still comes on the shared one), `rotated · old until …`, `revoked`; the shared row: `shared · <last used>` |
+
+Everything is keyed by the token's station id. A second station (its own token, refused until multi-station) still
+gets its row: its state post's status is read for the row only, nothing of it applied. The actions (Rename, Rotate,
+Revoke, Whisper in pool; Set id, Retire, Restore on the shared row) are in each row's ⋯ menu.
 
 | action | what happens |
 |---|---|
 | Add | a new id and name; the token and its status token are shown once, with Copy buttons, then never again |
 | Rename | the display name only; the id never changes |
-| Rotate | a new token **and a new status token** (shown once); the old ones keep working 10 minutes. Within those 10 minutes put the token on the station **and** the status token in the GitHub secret `SIZEUP_STATUS_TOKEN` (the card says so), or the next deploy check is refused |
+| Rotate | a new token **and a new status token** (shown once). The old token keeps working until the station first comes on the new one, 24 hours at most (#1069: never a lockout while someone gets to the station's PC); the old status token the whole 24 hours: put the new one in the GitHub secret `SIZEUP_STATUS_TOKEN` within that (the card says so), or the next deploy check is refused. A leaked token: Revoke (at once), then New token |
 | Revoke | refused from the station's next request, its previous token and status token too. New token (Rotate) brings it back with a fresh token |
 | Retire (shared token) | the shared token is refused from now on. It asks again if the shared token was used in the last 2 minutes (a station still runs on it) |
 | Restore (shared token) | undoes Retire (a station put back on the shared token, a rollback) |
@@ -1079,13 +1103,13 @@ gone on 45 s): Set id to the one the station says, or fix its `[station] id`.
 Nothing breaks at any step; the station is never refused in between.
 
 1. **Deploy this.** Nothing else to do: the station keeps posting on the shared token. Settings > Station > Stations
-   shows the shared token's row with the station's id, and "now" under Last seen. If it shows the station refused
+   shows the shared token's row with the station's id, `online` and `shared · now`. If it shows the station refused
    instead (`id_mismatch`: the configured id is wrong), use **Set id** ([above](#the-tokens-and-where-each-lives)).
 2. **Add** a station with **exactly that id** (the station's `[station] id`; never change that id). Copy the token,
    then the status token. (An id must be lower case letters, digits, `-` and `_`.)
 3. **On the station:** `sudo sizeup-station secrets`, paste the new token as the station token, Enter to keep the
-   Access pair. It restarts. Check: the station's row says "now" under Last seen, and the shared row's stops
-   moving; the station page's Hub row is connected.
+   Access pair. It restarts. Check: the station's row says `online` and Token `own` (not `own · on shared`), and the
+   shared row's last use stops moving; the station page's Hub row is connected.
 4. **The deploy check:** replace the GitHub secret `SIZEUP_STATUS_TOKEN` with the status token from step 2 (or set
    `SIZEUP_STATUS_TOKEN` on the hub as a separate SSM parameter). The old one is derived from the shared token and
    stops working when it is retired.
