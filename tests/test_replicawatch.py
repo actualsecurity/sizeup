@@ -21,7 +21,7 @@ from sizeup import replicawatch as rw
 from sizeup.leaderlock import S3Object
 from sizeup.replicawatch import Pusher, ReplicaWatch, WatchStore, integrity
 from tests.test_alarms import FakeNtfy
-from tests.test_handoff import CREDS, FakeS3, Task, World, finish, until
+from tests.test_handoff import CREDS, FakeS3, Task, World, finish, no_thread_outlives_its_test, until  # noqa: F401
 
 TOPIC = "sizeup-test-status-0000"        # made up: never a real topic
 KEY = "sizeup-hub/replica-watch.json"
@@ -41,24 +41,6 @@ def _notify_stays_local(monkeypatch):
         assert json.loads(req.data)["topic"] == TOPIC
         return real(req, *a, **kw)
     monkeypatch.setattr(notify, "urlopen", local_only)
-
-
-@pytest.fixture(autouse=True)
-def _no_replica_watch_thread_outlives_its_test(monkeypatch):
-    """#1087: a watch a test (or its Task) started is closed and joined at the end; one that will not end fails the test
-    (it would write after the test, into whatever test runs next on the worker)."""
-    started: list[ReplicaWatch] = []
-    real = ReplicaWatch.start
-
-    def start(self, sup):
-        started.append(self)
-        return real(self, sup)
-    monkeypatch.setattr(ReplicaWatch, "start", start)
-    yield
-    for w in started:
-        w.close(5.0)
-    alive = [t.name for t in threading.enumerate() if t.name == "replica-watch" and t.is_alive()]
-    assert not alive, f"replica-watch thread(s) outlived the test: {alive}"
 
 
 @pytest.fixture
