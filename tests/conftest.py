@@ -571,3 +571,9 @@ def _no_service_choices_past_a_test():
     sourcekeys._service_over, sourcekeys._service_from_hub = {}, False
     yield
     sourcekeys._service_over, sourcekeys._service_from_hub = {}, False
+
+
+# Test browsers never open an audio output (tests/browser_flags.py): every Chromium launch gets the audio-free flags
+from tests import browser_flags  # noqa: E402
+browser_flags.install()
+

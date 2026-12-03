@@ -21,7 +21,7 @@ from sizeup import replicawatch as rw
 from sizeup.leaderlock import S3Object
 from sizeup.replicawatch import Pusher, ReplicaWatch, WatchStore, integrity
 from tests.test_alarms import FakeNtfy
-from tests.test_handoff import CREDS, FakeS3, Task, World, finish, until
+from tests.test_handoff import CREDS, FakeS3, Task, World, finish, no_thread_outlives_its_test, until  # noqa: F401
 
 TOPIC = "sizeup-test-status-0000"        # made up: never a real topic
 KEY = "sizeup-hub/replica-watch.json"
@@ -1590,3 +1590,12 @@ def test_an_old_leaders_corrupt_file_is_never_masked_by_the_new_leaders_skip(tmp
     ok, msg = dc.wait_replicas(lambda: doc, BUILD, timeout=600, every=20, clock=c,
                                sleep=lambda s: setattr(c, "t", c.t + s), out=lambda m: None, warn=[])
     assert not ok and "hasn't verified cad" in msg
+
+
+def test_close_stops_and_joins_the_thread_and_is_safe_twice(tmp_path, ntfy):
+    w = watch_for(FakeS3(), "A", tmp_path, ntfy)
+    assert w.close() is True                                  # never started
+    sup = SimpleNamespace(role="draining", env=None, follow_done=set(), followers={}, no_replica=set())
+    t = w.start(sup)
+    assert w.close(5.0) is True and not t.is_alive()
+    assert w.close() is True

@@ -86,6 +86,7 @@ from sizeup.cad.dispatcher import AudioUnavailable
 from sizeup.cloud.aircraftlink import AircraftForwarder
 from sizeup.cloud.adapters import request_reset
 from sizeup.cloud.autoupdate import Watch
+from sizeup.cloud.clockreport import ClockReport
 from sizeup.cloud.client import REJECTED, Backoff, HubClient, HubError
 from sizeup.cloud.health import Metrics, station_metrics
 from sizeup.cloud.logship import LogShipper
@@ -318,6 +319,7 @@ class StationLink:
             app.wall_clock = WallSteps(log, path=self._caps_file.with_name(WALL_FILE) if self._caps_file else None,
                                        note=lambda text: self._outbox_note(text))
         self.wall: WallSteps = app.wall_clock
+        self.clock = ClockReport()                  # the state post's `clock` (#1071 S2; never raises)
         # the signal metrics (sizeup/cloud/metrics.py): sampled here, to the hub on their own thread, never the outbox
         self.metrics_link = MetricsLink(app, cfg, self._client, log, tick=self.wall.sample)
         # each transmission's / page's speech-to-text input: made off the radio path, into the outbox's own lane
@@ -340,9 +342,11 @@ class StationLink:
         capture = getattr(app, "live_audio", None)
         if capture is not None:
             capture.sink, capture.wanted = self.live_lane, self.live_want.wants
+            capture.codec = self.live_codec
         p25 = getattr(app, "live_p25", None)        # (#1036) P25 from the trunk-recorder live tap, the same lane
         if p25 is not None:
             p25.sink, p25.want = self.live_lane, self.live_want
+            p25.codec = self.live_codec
             self.live_want.on_change = p25.poke     # (its wanted file written at once on a change)
         self.stt_sent = 0
         app.events, app.link = self.emit, self
@@ -365,6 +369,10 @@ class StationLink:
         ob.notes = (list(getattr(ob, "notes", None) or []) + [{"at": time.time(), "text": text[:120]}])[-NOTES_KEPT:]
 
     hub_caps: frozenset = frozenset()       # what the hub says it knows ("caps" in its answers): "p25_systems" (#409)
+
+    def live_codec(self) -> str:
+        """The live chunks' codec: 16-bit PCM like the clips once the hub says live_pcm16, else mu-law (an older hub)."""
+        return "pcm16_8k" if livelane.PCM16_CAP in self.hub_caps else "mulaw8k"
 
     def _set_caps(self, caps) -> None:
         """What the hub says it knows: a list of strings (none: a hub without any). Anything else is never taken."""
@@ -748,6 +756,7 @@ class StationLink:
         if p25 is not None and p25.sink is getattr(self, "live_lane", None):
             p25.stop()                              # (its wanted file says nothing: trunk-recorder sends nothing)
             p25.sink = p25.want = None
+        self.clock.stop()
         self.wall.stop()                      # (the step count saved: a restart carries it on)
 
     # -- health -------------------------------------------------------------------------------------
@@ -760,7 +769,8 @@ class StationLink:
             self.log(f"hub link: connected to {self.cfg.cloud_hub_url}")
 
     def _fail(self, e: Exception) -> None:
-        refused = isinstance(e, HubError) and e.status in (401, 409) and str(e).startswith("hub refused this station")
+        refused = isinstance(e, HubError) and e.status in (401, 409, 429) \
+            and str(e).startswith("hub refused this station")
         with self._lock:
             first = self.error_since is None
             self.last_error = str(e)[:400 if refused else 200]
@@ -1118,7 +1128,7 @@ class StationLink:
             talking = self.app.live.state()
             paging = self.app.paging_state()            # a page going out now (a hub before #63 ignores it)
             body: dict = {"at": now, "boot_id": self.wall.post_boot_id, "wall_steps": steps, "proc": PROC_ID,
-                          "talking": talking, "paging": paging}
+                          "talking": talking, "paging": paging, "clock": self.clock.get()}
             if self._status_now or now - last_status >= STATUS_S:
                 tgs = self.app.tg.state() if self.app.p25 else []
                 sig = [(r["tg"], r["record"], r["main"], r.get("system"), r.get("tier")) for r in tgs]

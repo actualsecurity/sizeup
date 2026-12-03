@@ -184,6 +184,12 @@ class Segment:
     # Work left for the segment's worker (radio/am.py: the AGC and the tone notch), run by finish() before on_segment:
     # audio is the transmission's only once it has run
     pending: Callable[["Segment"], None] | None = field(default=None, repr=False, compare=False)
+    # Quality (#1071 S1, radio/quality.py): the level of each 50 ms frame of audio as the squelch measured it (FM: its
+    # quieting; AM: the carrier over the floor, dB) and the squelch's (open, close) levels then; AM: the fraction of its
+    # envelope's samples clipped, before the AGC. The `q` block is made from them on the segment's worker.
+    qs: list | None = field(default=None, repr=False, compare=False)
+    q_levels: tuple | None = field(default=None, repr=False, compare=False)
+    q_clip: float | None = field(default=None, repr=False, compare=False)
 
 
 def finish(seg: Segment) -> Segment:
@@ -1079,7 +1085,8 @@ class NoiseSquelch:
             # kept at its length with the audio blanked, so nothing reads the data tones as speech.
             audio = np.zeros(len(body) * FRAME, np.float32)
             t0 = start + i0 * FRAME / RATE
-            return Segment(t0, t0 + len(audio) / RATE, audio, quieting, bursts)
+            return Segment(t0, t0 + len(audio) / RATE, audio, quieting, bursts, qs=qs[i0:i1 + 1],
+                           q_levels=(self.open_db, self.close_db))
         audio = np.concatenate(body[lo:hi + 1]).astype(np.float32)
         t0 = start + (i0 + lo) * FRAME / RATE
         seg = Segment(t0, t0 + len(audio) / RATE, audio, quieting, bursts)
@@ -1090,6 +1097,7 @@ class NoiseSquelch:
         seg.q_max = float(max(qs[i0:i1 + 1]))
         seg.hiss_db = float(10 * np.log10(self.hiss)) if self.hiss > 0 else None
         seg.floor_db = self.floor
+        seg.qs, seg.q_levels = qs[i0 + lo:i0 + hi + 1], (self.open_db, self.close_db)   # (#1071: quality, its worker's)
         return seg
 
 

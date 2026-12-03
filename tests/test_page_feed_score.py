@@ -822,6 +822,9 @@ def test_decide():
     assert d(place="Sample Fitness", units="differ").decision == "weak"
     assert d(street="snapped", place="Sample Fitness", number="exact").decision == "weak"   # a misheard street
     assert d(family="differ", units="differ") is None                                   # two things against
+    # a page's type is a guess: never against the apparatus dispatched there (two or more, half the page's at least)
+    assert d(number="doubled", family="differ", shared=4, page_units=4).decision == "strong"
+    assert d(number="doubled", family="differ", shared=1, page_units=1).decision == "weak"
     for n in ("near", "misread", "other"):                                              # the street as typed: next door
         assert d(place="Sample Fitness", number=n) is None
     assert d(street="snapped", number="near").decision == "weak"                        # misheard: "near" neutral

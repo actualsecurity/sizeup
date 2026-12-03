@@ -17,10 +17,10 @@
     },
     "caps": {
       "type": "array",
-      "description": "Capability strings: what this hub understands. Each answer replaces the station's whole set, and the station keeps the last set on disk across restarts. An answer without `caps` clears the set. A station must ignore a string it does not know. Today: `p25_systems` (the hub files rows of other P25 systems: without it the station sends none), `stt_input` (the hub takes POST /api/station/stt), `stt_pool` (the hub takes clips handed to its speech-to-text pool), `traffic_pending` (#927: the hub takes a transmission waiting for the station's whisper at its close, `transcript_pending` `station`, and its text later as a `retext` with `fill`; without it the station sends one `traffic` after the text), `live_audio` (#986: the hub relays live audio from the key-up, POST /api/station/live, and its answers carry `live_want`).",
+      "description": "Capability strings: what this hub understands. Each answer replaces the station's whole set, and the station keeps the last set on disk across restarts. An answer without `caps` clears the set. A station must ignore a string it does not know. Today: `p25_systems` (the hub files rows of other P25 systems: without it the station sends none), `stt_input` (the hub takes POST /api/station/stt), `stt_pool` (the hub takes clips handed to its speech-to-text pool), `traffic_pending` (#927: the hub takes a transmission waiting for the station's whisper at its close, `transcript_pending` `station`, and its text later as a `retext` with `fill`; without it the station sends one `traffic` after the text), `live_audio` (#986: the hub relays live audio from the key-up, POST /api/station/live, and its answers carry `live_want`), `live_pcm16` (the hub relays, and its player plays, live chunks of codec `pcm16_8k`: without it the station sends `mulaw8k`).",
       "items": {"type": "string", "description": "One capability name, lower case with underscores."},
       "uniqueItems": true,
-      "x-known": ["p25_systems", "stt_input", "stt_pool", "traffic_pending", "live_audio"]
+      "x-known": ["p25_systems", "stt_input", "stt_pool", "traffic_pending", "live_audio", "live_pcm16"]
     },
     "pool": {
       "title": "The pool's word",

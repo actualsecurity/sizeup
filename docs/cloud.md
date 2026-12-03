@@ -947,7 +947,8 @@ accepted until the multi-station work lands; Add is for the existing station's o
 1. Cloudflare checks the Access service token and passes the request down the tunnel.
 2. `Hub.handle` calls `_principal` **before reading the body**:
    - a bearer starting `sz1.`: the id from the token picks the row; `sha256(bearer)` must equal the row's hash (or,
-     for 10 minutes after a Rotate, the previous one). A revoked row: refused;
+     after a Rotate, the previous one until the station first comes on the new one, 24 hours at most). A revoked row:
+     refused;
    - else the shared token: refused once retired, else it is the shared token's station;
    - else a status token, on `GET /api/station/status` only.
    Anything else: `401 {"error", "reason"}`.
@@ -974,24 +975,48 @@ route that isn't listed):
 | `GET /api/station/hello` (Test connection; answers `{station, token: own \| shared}`) | none sent |
 | `GET /api/station/status` (the deploy check; status tokens too) | none sent |
 
-**Refusals** (`401`, `reason`): `no_token`, `token_unknown` (wrong, mistyped, or a rotated one past its 10
-minutes), `token_revoked` (said only to the right token, so a guess learns nothing), `token_retired` (the shared
+**Refusals** (`401`, `reason`): `no_token`, `token_unknown` (wrong, mistyped, or a rotated one the station has
+replaced, or past its 24 hours), `token_revoked` (said only to the right token, so a guess learns nothing), `token_retired` (the shared
 token after Retire), `read_only` (a status token on a write), `id_mismatch`; and `409` `multi_station_off` (a
 second station, below). The station logs the reason and what to
 do, once when it starts and again if it changes (`hub link: hub refused this station (token_revoked): ...`;
 `sizeup/cloud/client.py`), never the token. With no shared token and no station added the hub answers `403`
 "station ingest is off".
 
+**Failed attempts** (#1069, `FailLimit` in `stations.py`): past 20 refusals in a minute from one client
+(Cloudflare's `CF-Connecting-IP`), that client's further unknown tokens are a `429` (`reason: rate_limited`, not
+logged; the station's log says to check its token). A known station's revoked or retired token always gets its own
+`401` reason. The token is checked first, so a valid one is always served: a station behind the same NAT as a
+misconfigured one, or one that was just given its right token, is never limited. (The secret is 256 random bits behind
+Cloudflare Access, so guessing was never possible: the limit bounds the noise.)
+
 ### Managing stations
 
-**Settings > Station > Stations** (admins with a verified sign-in, the hub only): one row per station (name, id,
-token state, last seen) and the shared token's row.
+**Settings > Station > Stations** (admins with a verified sign-in, the hub only): one row per station and the shared
+token's row. Each station's row shows it the way Settings > Station > STT workers shows a worker (#1069,
+`sizeup/cloud/stationview.py`, `Hub.station_live`), one fact per cell, the details on hover:
+
+| column | from |
+|---|---|
+| State | `online` / `offline <since>` / `refused` (a second station until multi-station: its posts get `409`) / `never` (not seen since the hub started) |
+| Version | its build (`status.version.build`) against the hub's; green when the same, `· behind` once it has differed for Health's behind threshold (15 min; since when: `hub.sqlite` meta `station_behind`, kept across hub deploys, as #1032 keeps a GPU worker's) |
+| Up | since sizeup started on it (`status.health.started`) |
+| CPU · mem · disk | `status.health` |
+| Dongles | running / present (each dongle's job state) |
+| Outbox | events waiting to go up · the oldest's age; STT inputs and their lag on hover |
+| Live | the live-audio lane (#986): off / on / streams now; its counts and the station's caps on hover |
+| Errors 1h | error lines in the logs it shipped in the last hour (`—`: no logs from it, e.g. shipping off) |
+| Token | `own`, `own · on shared` (its own token added but the station still comes on the shared one), `rotated · old until …`, `revoked`; the shared row: `shared · <last used>` |
+
+Everything is keyed by the token's station id. A second station (its own token, refused until multi-station) still
+gets its row: its state post's status is read for the row only, nothing of it applied. The actions (Rename, Rotate,
+Revoke, Whisper in pool; Set id, Retire, Restore on the shared row) are in each row's ⋯ menu.
 
 | action | what happens |
 |---|---|
 | Add | a new id and name; the token and its status token are shown once, with Copy buttons, then never again |
 | Rename | the display name only; the id never changes |
-| Rotate | a new token **and a new status token** (shown once); the old ones keep working 10 minutes. Within those 10 minutes put the token on the station **and** the status token in the GitHub secret `SIZEUP_STATUS_TOKEN` (the card says so), or the next deploy check is refused |
+| Rotate | a new token **and a new status token** (shown once). The old token keeps working until the station itself first posts on the new one (its state, events or job poll; a Test connection / hello doesn't count), 24 hours at most (#1069: never a lockout while someone gets to the station's PC). Rotated again before that, the station's token still opens (the never-used one in between ends); the old status token the whole 24 hours: put the new one in the GitHub secret `SIZEUP_STATUS_TOKEN` within that (the card says so), or the next deploy check is refused. A leaked token: Revoke (at once), then New token |
 | Revoke | refused from the station's next request, its previous token and status token too. New token (Rotate) brings it back with a fresh token |
 | Retire (shared token) | the shared token is refused from now on. It asks again if the shared token was used in the last 2 minutes (a station still runs on it) |
 | Restore (shared token) | undoes Retire (a station put back on the shared token, a rollback) |
@@ -1079,13 +1104,13 @@ gone on 45 s): Set id to the one the station says, or fix its `[station] id`.
 Nothing breaks at any step; the station is never refused in between.
 
 1. **Deploy this.** Nothing else to do: the station keeps posting on the shared token. Settings > Station > Stations
-   shows the shared token's row with the station's id, and "now" under Last seen. If it shows the station refused
+   shows the shared token's row with the station's id, `online` and `shared · now`. If it shows the station refused
    instead (`id_mismatch`: the configured id is wrong), use **Set id** ([above](#the-tokens-and-where-each-lives)).
 2. **Add** a station with **exactly that id** (the station's `[station] id`; never change that id). Copy the token,
    then the status token. (An id must be lower case letters, digits, `-` and `_`.)
 3. **On the station:** `sudo sizeup-station secrets`, paste the new token as the station token, Enter to keep the
-   Access pair. It restarts. Check: the station's row says "now" under Last seen, and the shared row's stops
-   moving; the station page's Hub row is connected.
+   Access pair. It restarts. Check: the station's row says `online` and Token `own` (not `own · on shared`), and the
+   shared row's last use stops moving; the station page's Hub row is connected.
 4. **The deploy check:** replace the GitHub secret `SIZEUP_STATUS_TOKEN` with the status token from step 2 (or set
    `SIZEUP_STATUS_TOKEN` on the hub as a separate SSM parameter). The old one is derived from the shared token and
    stops working when it is retired.
@@ -1362,8 +1387,10 @@ intel and the archive come from the complete recording posted at the close, exac
 
 - **Capture** (`sizeup/radio/liveaudio.py`): on the live tap, after the squelch. A stream starts once the squelch has
   keyed, so a noise opening makes no stream, and its chunk 0 begins at the 0.2 s pre-roll. It runs in 250 ms chunks of
-  8 kHz G.711 mu-law (the clip's band filter and de-emphasis, a slow AGC). The sid is `<label>-<start ms>`, the row's
-  id. At the end it sends `clip` (the clips it became, with offsets), `dropped` (no row) or `lost` (stopped, the
+  8 kHz G.711 mu-law (the clip's band filter and de-emphasis, and one gain per stream: the gain the channel's last
+  clips were given, from the first sample (a paging channel: its pages', apart from its voice-only transmissions),
+  drifting at most 6 dB at 1 dB/s by the speech it hears, tones left out, and down fast only while speech is being
+  soft-clipped; kept in `live_gains.json` beside the clips; #1050, #1059). The sid is `<label>-<start ms>`, the row's id. At the end it sends `clip` (the clips it became, with offsets), `dropped` (no row) or `lost` (stopped, the
   want lapsed, or cut for the cap). Key-up cuts and a paging continuation stay in one stream. It costs about 1.2 ms of
   one core per second of streamed audio on a current laptop, and about 0.01 ms with nothing wanted.
 - **Lane** (`sizeup/cloud/livelane.py`, thread `hub-live`): `POST /api/station/live` every 250 ms with every stream,
@@ -4799,13 +4826,23 @@ Best effort, beside the clip, never instead of it (`sizeup/cloud/liveaudio.py`; 
   station's channel keys (`fm:<label>`, `airband:<label>`, `p25:<system>:<tg>`; Record off never in it), goes to the
   station as `live_want {rev, lease_s: 8, channels}` in every answer to its state, events and live posts. `rev` is a
   millisecond epoch that only goes up, so a new leader after a handover never answers a lower one.
-- **The lane.** `POST /api/station/live`: ~250 ms chunks of 8 kHz mu-law per stream. The hub keeps them in memory only
-  (per stream 120 s or 1 MB, 16 MB in all, ended and closed streams' audio going first; at most 16 active streams, ended and closed ones not counted, at most 32 closed ones (the oldest ends lost), 64 kept in all (an ended one, then a closed one makes room, never an active one); an ended stream's ring 10 s, then freed; a closed stream (its audio complete, its end pending: a P25 emergency call's) waits 180 s for its end, then ends lost, and the player counts its clip heard if it played it whole; at the cap a stream wanted at Priority by anyone, or an emergency on a channel someone hears, beats one wanted only at Normal, then the kind (paging, FM and P25, airband); on a tie the active stream stays; a displaced stream gets `stop`, and an emergency nobody wants is refused as any unwanted stream); a channel nobody wants (3 s grace), Record off, another
+- **The lane.** `POST /api/station/live`: ~250 ms chunks of 8 kHz audio per stream: `pcm16_8k` (int16 little-endian,
+  the clip's own format; a station sends it only to a hub advertising the `live_pcm16` cap) or `mulaw8k` (G.711, the
+  first; still taken). A POST is at most 2 MB. The hub keeps them in memory only
+  (per stream 120 s or 3 MB, 32 MB in all, ended and closed streams' audio going first; at most 16 active streams, ended and closed ones not counted, at most 32 closed ones (the oldest ends lost), 64 kept in all (an ended one, then a closed one makes room, never an active one); an ended stream's ring 10 s, then freed; a closed stream (its audio complete, its end pending: a P25 emergency call's) waits 180 s for its end, then ends lost, and the player counts its clip heard if it played it whole; at the cap a stream wanted at Priority by anyone, or an emergency on a channel someone hears, beats one wanted only at Normal, then the kind (paging, FM and P25, airband); on a tie the active stream stays; a displaced stream gets `stop`, and an emergency nobody wants is refused as any unwanted stream); a channel nobody wants (3 s grace), Record off, another
   codec or a bad chunk is dropped and counted. A stream refused at its start stays refused (60 s, never created from a later chunk), and the answer's `stop: [sid]` names every sid the hub refused or no longer takes. Nothing of it is written to a store, a row, speech-to-text, intel,
   search or an export: the clip that comes at the close stays the record.
 - **The console.** The CAD push carries `live_audio {on, streams}`; `GET /api/live/<sid>` streams a ring as NDJSON
   (chunked) behind Access and the same context gate as the clip (403; `Want.may_hear` is the hook for role-limited sources later; the want heartbeat leaves such a source out and lists it in `refused`), at most 2 per person and 40 in all (429: the
-  clip plays). The player plays it through WebAudio with a 0.4 s jitter buffer (up to 1.5 s after underruns). At the
+  clip plays). The player decodes each chunk by its codec, resamples the stream to the AudioContext's rate as one
+  signal (a windowed sinc; WebAudio's own per-buffer resampling was linear and clicked at every 250 ms join) and plays
+  it sample after sample, its source's lead behind its first chunk (0.4 s to start with; learned per source in the
+  browser: grown by an underrun, shrunk slowly while steady, 0.15-0.8 s, fading back over a day). After an underrun it
+  plays again 0.1 s behind the late chunk (a second one: the grown lead). It asks for `codecs=pcm16_8k`; a GET without it
+  (a tab on an older player) gets 16-bit chunks as mu-law. Each stream
+  it finished goes to the hub on the next want heartbeat as `qos` (underruns, the silence put in, chunks missing or
+  unreadable, the spread of the chunks' lateness; only for streams that person's GETs opened; no person), counted
+  per station in the live line's `player[...]`. At the
   stream's end: `clip` marks its clips heard (a gap: the clip plays from where live stopped), `dropped` stops it with no
   clip, `lost` (or a handover, which drops every ring) plays the clip when it comes.
 - **Off.** `SIZEUP_LIVE_AUDIO=0` on the hub: no `live_audio` cap, no route, no `live_want`. A station without the cap,

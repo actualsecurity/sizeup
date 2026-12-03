@@ -115,7 +115,8 @@ def fm(st, label: str = "Fireground 1", mhz: float = 453.1, seconds: float = 3.0
     at = time.time() if at is None else at
     bursts = [] if radio is None else [encode(0x00 if emergency else 0x01, 0x80 if emergency else 0x00, radio)
                                        .astype(np.float32)]
-    seg = Segment(at, at + seconds, voice(seconds), 20.0, bursts)
+    seg = Segment(at, at + seconds, voice(seconds), 20.0, bursts, hiss_db=-31.4)
+    seg.qs, seg.q_levels = levels(seconds, 20.0), (10.0, 6.0)          # (the squelch's per-frame quieting, #1071)
     if cut:
         seg.split, seg.prev_start, seg.first_start = "gap", at - 4.0, at - 9.0
     st._segment(Channel(mhz, label), seg)
@@ -128,7 +129,8 @@ def page(st, label: str = "Paging 1", mhz: float = 460.1, at: float | None = Non
     from tests.test_app import tone, voice
     at = time.time() if at is None else at
     audio = np.concatenate([tone(716.1, 1.0), tone(600.9, 3.0), np.zeros(int(0.2 * RATE)), voice(6.0)]).astype(np.float32)
-    st._segment(Channel(mhz, label), Segment(at, at + len(audio) / RATE, audio, 25.0))
+    st._segment(Channel(mhz, label), Segment(at, at + len(audio) / RATE, audio, 25.0, hiss_db=-30.8,
+                                             qs=levels(len(audio) / RATE, 25.0), q_levels=(10.0, 6.0)))
 
 
 def airband(st, label: str = "Tower", mhz: float = 118.5, seconds: float = 4.0, at: float | None = None,
@@ -140,8 +142,16 @@ def airband(st, label: str = "Tower", mhz: float = 118.5, seconds: float = 4.0, 
     seg = Segment(at, at + seconds, voice(seconds), 2.0 if weak else 14.0, hiss_db=-52.3)
     seg.weak, seg.marginal, seg.tones = weak, False, [1004.0]
     seg.carrier_dbfs, seg.snr_db, seg.opened = -38.3, 11.5, "carrier"
+    seg.qs, seg.q_levels, seg.q_clip = levels(seconds, 2.0 if weak else 14.0), (3.5, 2.0), 0.0   # (radio/am.py, #1071)
     st._segment(Channel(mhz, label), seg)
     return f"{label.replace(' ', '')}-{int(at * 1000)}"
+
+
+def levels(seconds: float, db: float) -> list[float]:
+    """The level of each 50 ms frame as a squelch measures it (radio/fm.py Segment.qs, #1071): about db, wavering, with
+    a 0.15 s fade in the middle."""
+    n = max(1, int(round(seconds * 20)))
+    return [round(db + 2.0 * float(np.sin(k / 3.0)) - (16.0 if n // 2 <= k < n // 2 + 3 else 0.0), 2) for k in range(n)]
 
 
 def p25_call(st, name: str = "4101-1794990000_476075000.0-call_1", tg: int = 4101, radio: str = "990001",
@@ -151,8 +161,9 @@ def p25_call(st, name: str = "4101-1794990000_476075000.0-call_1", tg: int = 410
     from tests.test_app import voice
     at = time.time() if at is None else at
     return Call(name, tg, c.TALKGROUPS.get(tg, "East Dispatch"), at, at + seconds, [alias or radio], voice(seconds, 1), "",
-                [Turn(0.0, alias or radio, radio, alias, at=at, emergency=emergency)],
-                ids={alias or radio: (radio, alias)}, system=st.tg.county, emergency=emergency)
+                [Turn(0.0, alias or radio, radio, alias, at=at, emergency=emergency, errors=3, spikes=1, freq=476075000.0)],
+                ids={alias or radio: (radio, alias)}, system=st.tg.county, emergency=emergency, signal=-47.2,
+                noise=-109.5, freq=476075000.0, call_num=int(name.rsplit("_", 1)[1]), slot=1)
 
 
 def p25_grant_cut_call(st, name: str = "4101-1794990060_476075000.0-call_2", at: float | None = None):
@@ -176,7 +187,8 @@ def context_call(st, name: str = "7001-1794990000_770181250.0-call_2", tg: int =
     at = time.time() if at is None else at
     rt = st.systems["east"]
     call = Call(name, tg, rt.system.talkgroups[tg]["name"], at, at + seconds, [radio], voice(seconds, 1), "",
-                [Turn(0.0, radio, radio, "", at=at)], system="east")
+                [Turn(0.0, radio, radio, "", at=at, freq=770181250.0, samples=int(seconds * 8000))], system="east",
+                freq=770181250.0, call_num=int(name.rsplit("_", 1)[1]))
     call.late = late
     st._call_system(rt, call)
 

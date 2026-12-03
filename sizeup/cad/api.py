@@ -313,7 +313,8 @@ GET  /api/cad/logs?source=station|hub|all&unit=&level=&q=&start=&end=&limit=
                                           newest first, bounded (7 days, 500 rows); /status: set up or not, today's
                                           volume, the station's shipper. The hub's only; a signed-in admin only
 GET  /api/cad/stations                    Settings > Station > Stations (sizeup/cloud/stations.py): each station (id, name,
-                                          created, rotated, revoked, last used) and the shared token's state; never a hash.
+                                          created, rotated, revoked, last used, its live row: online, build / behind,
+                                          health, token it came on, #1069) and the shared token's state; never a hash.
                                           The hub's only; a signed-in admin only
 POST /api/cad/stations                    {action: add {id, name?} | rename {id, name} | rotate {id} | revoke {id} |
                                           retire_shared {force?} | restore_shared | shared_id {id: "" = the config's,
@@ -1414,7 +1415,7 @@ class CadApi:
             return _json(404, {"error": "stations are the hub's"})
         if (why := self._signed_admin(who)) is not None:
             return _json(403, {"error": why})
-        out = reg.panel()
+        out = reg.panel(getattr(self.cad, "stations_live", None))     # each station's row (#1069): online, build, health
         sw = getattr(self.cad, "stt_workers", None)          # each station's whisper in the STT pool (#639 phase 2)
         if sw is not None:
             on = sw.pool_settings().get("stations") or {}

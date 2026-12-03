@@ -20,6 +20,7 @@
         "fm": false,
         "call_id": "7001-1794990000_770181250.0-call_2",
         "turn": 0,
+        "q": {"err": 0, "spk": 0, "samples": 16000, "freq": 770181250, "call_num": 2, "src": 880001},
         "system": "east",
         "tier": "alert",
         "ours": false,

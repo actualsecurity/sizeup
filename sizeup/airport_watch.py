@@ -734,6 +734,8 @@ class AirportWatch:
         self.channels = Channels(())
         self.aircraft: Callable[[], list[dict]] = lambda: []
         self.incident_levels: frozenset[int] = frozenset(INCIDENT_LEVELS)
+        self.active: Callable[[], bool] = lambda: True    # live: False on a station forwarding to a hub (the CAD of
+                                                          # record raises the alert, push and incident, from the same transcript)
         self.enabled = True                               # [atc] enabled (the app's): the airband side only (heard_atc,
                                                           # tick); 60 Control's alert levels (heard_radio) always
         self.airport_names: tuple[str, ...] = OUR_AIRPORT    # ours, when another is named too ([atc] airport_names)

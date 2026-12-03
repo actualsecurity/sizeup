@@ -1,0 +1,6 @@
+{
+  "base": "station-state/valid/talking-only.json",
+  "patch": [
+    {"op": "add", "path": "/clock", "value": {"synced": true, "steered": true, "method": "gps", "source": "pps0", "offset_ms": 0.001, "stratum": 1, "last_sync_age_s": 0.5, "back_steps_1h": 0, "back_s_1h": 0.0}}
+  ]
+}

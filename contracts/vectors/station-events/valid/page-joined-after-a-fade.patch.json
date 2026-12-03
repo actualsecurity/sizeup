@@ -1,0 +1,46 @@
+{
+  "base": "station-events/valid/page.json",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/events/0/data/end",
+      "value": 1794990014.4
+    },
+    {
+      "op": "add",
+      "path": "/events/0/data/q/parts",
+      "value": [
+        {
+          "q20": 24.1,
+          "q50": 25.6,
+          "q_open": 26.5,
+          "q_close": 22.0,
+          "q_max": 27.0,
+          "quieted": 1.0,
+          "dropouts": 0.0,
+          "clip": 0.0,
+          "vsnr": 41.2,
+          "span": [
+            0.0,
+            10.2
+          ]
+        },
+        {
+          "q20": 12.8,
+          "q50": 14.9,
+          "q_open": 11.9,
+          "q_close": 23.5,
+          "q_max": 25.1,
+          "quieted": 0.94,
+          "dropouts": 0.02,
+          "clip": 0.0,
+          "vsnr": 33.0,
+          "span": [
+            11.4,
+            14.4
+          ]
+        }
+      ]
+    }
+  ]
+}

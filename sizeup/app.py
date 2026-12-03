@@ -82,6 +82,7 @@ from sizeup.radio.am import Extra as AmExtra
 from sizeup.radio.am import Schedule as AmSchedule
 from sizeup.radio.mdc1200 import decode as mdc_decode
 from sizeup.radio import fleetsync
+from sizeup.radio import quality
 from sizeup.cad import radios as radios_mod
 from sizeup.cad.radios import fm_system
 from sizeup.radio.p25 import GRANT_CUT, Call, CallIngest, Piece, split_call
@@ -106,7 +107,7 @@ from sizeup.talkers import hint_names, talker_prompt
 from sizeup import channels, stt_quality, stt_terms
 from sizeup import stt_correct
 from sizeup.stt import (CATCHUP, CATCHUP_MAX_CLIP_S, CATCHUP_NOTE, CLASS_NAMES, CONTEXT, CONTEXT_FALLBACK, HIGH, LIVE, LOW,
-                        RERUN, SHED, URGENT, Transcriber, WhisperClient, radio_voice, wav_bytes)
+                        RERUN, SHED, URGENT, Transcriber, WhisperClient, radio_voice, radio_voice_gain, wav_bytes)
 from sizeup.talkgroups import TalkgroupPrefs
 from sizeup import sourcekeys as sources, tiers
 from sizeup.tts import TtsService
@@ -206,6 +207,9 @@ def log(msg: str) -> None:
     # one write per message (print writes the text and the newline apart: another thread's line could fall between)
     sys.stdout.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
     sys.stdout.flush()
+
+
+quality.LOG = log                  # (#1071: a quality number that could not be measured is said here)
 
 
 # -- warm before the takeover (GitHub #264) ---------------------------------------------------------------------
@@ -728,8 +732,10 @@ class App:
         self.tap.on_emergency = self._fm_emergency      # the emergency button at the key-up (#128)
         # live audio from the key-up (#986, radio/liveaudio.py): only while the hub link says someone listens to the
         # channel (its live_want) and its Record switch is on; never the clip, which goes as always at the close
+        # (each stream at the gain its channel's clips were given, #1050: learnt in _keep_clip, kept across restarts)
         self.live_audio = LiveAudio(lambda label: self._kind.get(label, ""),
-                                    lambda label: self.channel_pref(label)["record"], log=log)
+                                    lambda label: self.channel_pref(label)["record"], log=log,
+                                    gains_path=(self.clips_dir.parent / "live_gains.json") if self.clips_dir else None)
         # ... and, on a sample of what was listened to, measured against its clip (radio/liveab.py: numbers in the log)
         self.live_audio.ab = LiveAB(self._clip_pcm, log=log) if getattr(cfg, "live_ab", True) else None
         self.tap.audio = self.live_audio
@@ -1022,6 +1028,7 @@ class App:
                 log(f"atc: WARNING the pre-alert rules didn't load ({type(e).__name__}): no HPN ATC pre-alerts")   # (never {e}: rule text)
         # ... and the ones that build up over several transmissions (#369, sizeup/airport_watch.py): an abnormal
         # go-around followed through its frequency changes (_atc, _atc_view), "alert level N" on 60 Control (the CAD's)
+        self.cad.airport_watch.active = lambda: not self.forwarding()   # the hub raises it, from the forwarded transcript
         self.cad.airport_watch.configure(cfg.channels, self._atc_aircraft, cfg.atc_alert_level_incident,
                                          enabled=cfg.atc_enabled, airport_names=cfg.atc_airport_names)
         # The emergency window (alarms.Windows): the button's talkgroup and radio kept this long, Record off or on
@@ -1181,6 +1188,8 @@ class App:
         for k in ("keyup", "radio_id", "unit"):          # a unit's key-up cut from a page (radio/page.py PageHold)
             if getattr(page, k, None):
                 d[k] = getattr(page, k)
+        if (q := quality.page_q(page)) is not None:  # (#1071: how well this station heard it, radio/quality.py)
+            d["q"] = q
         return d
 
     def _save_page(self, page: Page) -> None:
@@ -1219,10 +1228,14 @@ class App:
 
     # -- clips ----------------------------------------------------------------------------------
 
-    def _keep_clip(self, cid: str, audio: np.ndarray, processed: bool = False, protect: tuple[float, ...] = ()) -> None:
+    def _keep_clip(self, cid: str, audio: np.ndarray, processed: bool = False, protect: tuple[float, ...] = (),
+                   live: str = "", voice_only: bool = False) -> None:
         # Stored as heard through a radio speaker (de-emphasis, voice band, steady loudness),
         # not the raw discriminator output, which is quiet and dominated by CTCSS + hiss.
-        pcm = (np.clip(audio if processed else radio_voice(audio, protect=protect), -1, 1) * 32767).astype(np.int16)
+        # live: the channel's label, its live voice learns the clip's gain (#1050; an FM clip: its input is the live's;
+        # voice_only: a paging channel's transmission without tones), after the clip is kept
+        z, g = (audio, None) if processed else radio_voice_gain(audio, protect=protect)
+        pcm = (np.clip(z, -1, 1) * 32767).astype(np.int16)
         with self._lock:
             self.clips[cid] = (pcm, time.time())
             while len(self.clips) > 400:
@@ -1232,6 +1245,15 @@ class App:
                 (self.clips_dir / f"{cid}.wav").write_bytes(wav_bytes(pcm, RATE))
             except OSError:
                 pass
+        if live and g:
+            self._learn_live(live, cid, g, z, voice_only=voice_only)
+
+    def _learn_live(self, label: str, cid: str, gain: float, clip: np.ndarray, **kw) -> None:
+        """(#1050) the channel's live voice learns this clip's gain; never in the clip's way."""
+        try:
+            self.live_audio.learn(label, cid, gain, clip, **kw)
+        except Exception as e:  # noqa: BLE001
+            log(f"{label}: live gain not learnt: {type(e).__name__}: {e}")
 
     def _prompt(self, item) -> str:
         """whisper's prompt for one recording (_prompt_v); item.vocab_v: which list went in ("" none)."""
@@ -1624,6 +1646,8 @@ class App:
         t = Traffic(f"{ch.label.replace(' ', '')}-{int(seg.start * 1000)}", ch.label, seg.start, seg.end,
                     "", status="pending", unit=", ".join(units), rig=self.radios.rig_mdc(ids), radio_id=", ".join(ids))
         t.low_energy = low_energy  # type: ignore[attr-defined]
+        if (q := quality.segment_q(seg, "fm")) is not None:
+            t.q = q                # type: ignore[attr-defined]  (#1071: how well this station heard it, radio/quality.py)
         mark_clip(seg, t.id, seg.start, seg.end)        # (#986: its live stream hands over to this clip)
         if (link := keyup_link(ch.label, seg)) is not None:
             t.keyup = link         # type: ignore[attr-defined]  (a piece of a recording cut at key-ups, radio/fm.py)
@@ -1631,7 +1655,7 @@ class App:
             t.id_note = id_note    # type: ignore[attr-defined]
         self._keep_bursts(t.id, seg)
         t.raw_audio = seg.audio    # type: ignore[attr-defined]  (saved if it turns out to be a click)
-        self._keep_clip(t.id, seg.audio)
+        self._keep_clip(t.id, seg.audio, live="" if low_energy else ch.label)
         self._keep_source(t.id, seg.audio)
         if emergency:
             t.emergency = True                                   # type: ignore[attr-defined]
@@ -1666,13 +1690,18 @@ class App:
             t.notched_hz = list(seg.tones)                # type: ignore[attr-defined]
         if seg.hiss_db is not None:
             t.floor_dbfs = round(float(seg.hiss_db), 1)   # type: ignore[attr-defined]
+        if (q := quality.segment_q(seg, "airband")) is not None:
+            t.q = q                                       # type: ignore[attr-defined]  (#1071, radio/quality.py)
         log(f"{ch.label}: carrier {t.carrier_db:+.1f} dB over the floor"
             f" ({getattr(t, 'carrier_dbfs', '?')} / {getattr(t, 'floor_dbfs', '?')} dBFS), voice SNR "
             f"{'?' if getattr(t, 'snr_db', None) is None else f'{t.snr_db:.1f} dB'}, {seg.end - seg.start:.1f} s"
             + (", opened on a sustained weak carrier" if getattr(seg, "opened", "") == "sustained" else "")
             + (f", tones notched {', '.join(f'{f:g}' for f in seg.tones)} Hz" if getattr(seg, "tones", None) else ""))
         t.low_energy = speech_seconds(seg.audio) < MIN_SPEECH_S   # type: ignore[attr-defined]
-        self._keep_clip(t.id, radio_voice(seg.audio, deemph=False), processed=True)
+        z, g = radio_voice_gain(seg.audio, deemph=False)
+        self._keep_clip(t.id, z, processed=True)
+        if not t.low_energy and not getattr(seg, "weak", False) and getattr(seg, "carrier_dbfs", None) is not None:
+            self._learn_live(ch.label, t.id, g, z, carrier_dbfs=seg.carrier_dbfs)    # (#1050: its live gain)
         self._keep_source(t.id, seg.audio)
         if getattr(seg, "weak", False):
             t.stt = ""                                    # type: ignore[attr-defined]
@@ -1716,7 +1745,10 @@ class App:
         finished = {id(p) for p in done}
         for page, joined in touched:
             mark_clip(seg, page.id, page.start, page.end)   # (#986: its live stream hands over to the page)
-            self._keep_clip(page.id, page.audio, protect=_page_tone_hz(page))        # joined: the clip grows with the page
+            # joined: the clip grows with the page (#1050: a page with tones and a voice-only one teach apart; any tone
+            # heard, a continuation's too, makes it a page's)
+            hz = _page_tone_hz(page)
+            self._keep_clip(page.id, page.audio, protect=hz, live=ch.label, voice_only=not hz)
             if joined:
                 continue
             log(f"{ch.label}: {page.kind} " + (", ".join(t.describe() for t in page.tones) or "voice"))
@@ -2020,6 +2052,8 @@ class App:
                 # the whole call it is a key-up of (= cad/comms.py split_call); a part's turn is its transmission's (#986)
                 t.call_id, t.turn = call.id, (pc.turn if pc.turn is not None else k)  # type: ignore[attr-defined]
                 t.pairs = pc.pairs  # (radio ID, alias) per talker, for the hub's own rig lookup  # type: ignore[attr-defined]
+                if pc.q is not None:
+                    t.q = pc.q  # (#1071) trunk-recorder's errors, frequency, radio ID ...  # type: ignore[attr-defined]
                 if pc.via == GRANT_CUT:
                     t.cut = "grant"  # cut at a mid-call grant (#819): its talker is the granted radio  # type: ignore[attr-defined]
                 if late:
@@ -2087,6 +2121,8 @@ class App:
                             talkgroup=call.talkgroup, rig="", radio_id=", ".join(src for src, _t in pc.pairs if src))
                 t.fm = False  # type: ignore[attr-defined]
                 t.pairs = pc.pairs  # (radio ID, alias) per talker: the hub names them from its own registry  # type: ignore[attr-defined]
+                if pc.q is not None:
+                    t.q = pc.q  # (#1071) trunk-recorder's errors, frequency, radio ID ...  # type: ignore[attr-defined]
                 t.call_id, t.turn = call.id, (pc.turn if pc.turn is not None else k)  # type: ignore[attr-defined]
                 if pc.via == GRANT_CUT:
                     t.cut = "grant"  # cut at a mid-call grant (#819): its talker is the granted radio  # type: ignore[attr-defined]
@@ -6955,6 +6991,10 @@ class App:
                 self._page_done(page)
             except Exception as e:
                 log(f"page hold: {page.label} page not finalised: {type(e).__name__}: {e}")
+        try:
+            self.live_audio.gains.flush()   # (#1050) each channel's live gain, learnt since the last write
+        except Exception as e:  # noqa: BLE001
+            log(f"live gains not saved: {type(e).__name__}: {e}")
         if self.recorder:
             self.recorder.shutdown()           # its own service (the station) keeps running: the next sizeup adopts it
         if self.p25:

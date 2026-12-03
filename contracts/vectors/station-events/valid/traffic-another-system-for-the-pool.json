@@ -18,6 +18,7 @@
         "rig": "",
         "radio_id": "880001",
         "fm": false,
+        "q": {"err": 0, "spk": 0, "samples": 16000, "freq": 770181250, "call_num": 6, "src": 880001},
         "call_id": "7001-1794990100_770181250.0-call_6",
         "turn": 0,
         "system": "east",
