@@ -642,8 +642,15 @@ window.LivePlayer = (() => {
   // ---- playing -----------------------------------------------------------------------------------------------------
   function levels() {
     a.muted = b.muted = st.muted;
-    b.volume = st.volume;
-    a.volume = st.over ? st.volume * DUCK : st.volume;
+    const d = Date.now() < (st.duckUntil || 0) ? DUCK : 1;          // duck(): a console tone is sounding
+    b.volume = st.volume * d;
+    a.volume = (st.over ? st.volume * DUCK : st.volume) * d;
+  }
+  // The console's own tone (a new county-feed incident, radio.js): the player stays on, quieter for ms, then back.
+  function duck(ms) {
+    st.duckUntil = Date.now() + ms;
+    levels();
+    setTimeout(levels, ms + 30);
   }
   function url(t) {
     const u = `/api/audio/${encodeURIComponent(t.id)}.wav`;
@@ -1584,7 +1591,7 @@ window.LivePlayer = (() => {
 
   return {
     sourceControl, get on() { return st.on; }, get armed() { return st.armed; }, get prefs() { return st.p; },
-    toggle: toggleOn, setOn,
+    toggle: toggleOn, setOn, duck,
     // for tests/test_live_player_ui.py: the queue's state as numbers
     get debug() { const w = C.waiting(st.q); return { ...w, playing: (st.over || st.cur || {}).id || null, under: st.over && st.cur ? st.cur.id : null, paused: (st.cur && st.cur.stopped && st.cur.id) || (st.q.paused && st.q.paused.id), dropped: st.q.dropped, armed: st.armed, cursor: st.cursor, held: st.manual,
                        t: st.over ? b.currentTime : a.currentTime, under_t: a.currentTime,
