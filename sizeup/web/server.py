@@ -653,8 +653,9 @@ def swap_audit(cad, missing: str) -> dict:
 BODY_READ_S = 30.0       # a request body that stops coming for this long is incomplete (408)
 
 
-class _Incomplete(Exception):
-    """A request body shorter than its Content-Length: already answered 408 (Handler._read)."""
+class _Incomplete(BaseException):
+    """A request body shorter than its Content-Length: already answered 408 (Handler._read). A BaseException, so no
+    `except Exception` in a handler (the hub's _other_status) swallows it and answers a second time."""
 
 
 def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | None],

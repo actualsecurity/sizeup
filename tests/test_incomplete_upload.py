@@ -80,10 +80,71 @@ def test_a_full_but_bad_json_body_is_still_400_bad_json(hub, capsys):
     assert f"400 bad_json ({len(bad)} bytes)" in capsys.readouterr().out
 
 
-def test_a_refused_batch_says_its_seq_range(hub, capsys):
+def test_a_refused_batch_says_its_byte_count_when_it_is_not_a_batch(hub, capsys):
     body = json.dumps({"epoch": "e1", "events": "no"}).encode()
     assert _raw_post(hub, body, len(body))[1]["reason"] == "bad_batch"
-    assert "400 bad_batch" in capsys.readouterr().out
+    assert f"400 bad_batch ({len(body)} bytes)" in capsys.readouterr().out
+
+
+def _conn(hub):
+    host, port = hub.url.removeprefix("http://").split(":")
+    return socket.create_connection((host, int(port)), timeout=10)
+
+
+def test_a_steady_slow_upload_is_not_cut_by_the_idle_timeout(hub, monkeypatch, capsys):
+    """BODY_READ_S is an idle timeout, not a total deadline: bytes arriving every 0.2 s for ~3 s (timeout 0.5 s) are taken."""
+    import sizeup.web.server as server
+    monkeypatch.setattr(server, "BODY_READ_S", 0.5)
+    body = json.dumps({"epoch": "e1", "events": [], "pad": "x" * 15}).encode()
+    s = _conn(hub)
+    try:
+        s.sendall((f"POST /api/station/events HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n"
+                   f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n").encode())
+        step = max(1, len(body) // 15)
+        for i in range(0, len(body), step):
+            s.sendall(body[i:i + step])
+            time.sleep(0.2)
+        data = s.recv(65536)
+    finally:
+        s.close()
+    assert data.split()[1] == b"200", data[:200]
+    assert "incomplete upload" not in capsys.readouterr().out
+
+
+def test_the_socket_timeout_is_restored_after_a_body(hub, monkeypatch):
+    """A keep-alive connection idle for longer than BODY_READ_S after a POST is still served (the timeout is put back)."""
+    import sizeup.web.server as server
+    monkeypatch.setattr(server, "BODY_READ_S", 0.5)
+    body = b'{"epoch":"e1","events":[]}'
+    s = _conn(hub)
+    try:
+        s.sendall((f"POST /api/station/events HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n"
+                   f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n").encode() + body)
+        assert s.recv(65536).split()[1] == b"200"
+        time.sleep(2.0)
+        s.sendall(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+        assert s.recv(65536).split()[1] == b"200"
+    finally:
+        s.close()
+
+
+def test_a_second_station_with_a_short_body_gets_one_408_and_no_409(hub):
+    """_other_status reads the body inside an `except Exception`: it must not swallow the 408 and write a second answer."""
+    from tests.test_station_view import status
+    reg = hub.app.hub.stations
+    assert _raw_post(hub, json.dumps({"at": 1.0, "status": status(id="t")}).encode(), 0, path="/api/station/state")[0] == 200
+    other = reg.add("st-b", "B")
+    s = _conn(hub)
+    try:
+        s.sendall((f"POST /api/station/state HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {other}\r\n"
+                   f"Content-Type: application/json\r\nContent-Length: 500\r\n\r\n{{\"at\":").encode())
+        s.shutdown(socket.SHUT_WR)
+        data = b""
+        while chunk := s.recv(65536):
+            data += chunk
+    finally:
+        s.close()
+    assert data.count(b"HTTP/1.") == 1 and data.split()[1] == b"408", data[:300]
 
 
 def test_the_seq_range_of_a_parseable_batch(hub):
