@@ -73,8 +73,8 @@ address, the freshest position per aircraft, our receiver's position first for a
   (OpenSky) not used: its licence needs a written agreement for live operational use, its credits are far too
             few for a 5 s refresh, and it adds nothing over these.
 
-The emergency watch: a squawk 7500 / 7600 / 7700, or the aircraft's own emergency status, inside RADIUS_NM of HPN
-below WATCH_CEILING_FT, from a message no older than STALE_S, raises one alarm and one airport pre-alert in the queue
+The emergency watch: a squawk 7500 / 7600 / 7700, or the aircraft's own emergency status, inside the radius of HPN
+below the squawk push ceiling (WATCH_CEILING_FT by default), from a message no older than STALE_S, raises one alarm and one airport pre-alert in the queue
 (sizeup/cad/airport_alerts.py, source "adsb", #235: with everything known about the aircraft; the same item for the same emergency)
 (sizeup/cad/alarms.py, its push
 to the alerts topic, [alerts] ntfy_topic, when one is set) per aircraft per emergency, cleared when it has not
@@ -170,8 +170,26 @@ ELEV_FT = 439.0
 RUNWAY_ENDS = (("16/34", "16", 41.07555312, -73.71330558), ("16/34", "34", 41.06000083, -73.70140237),
                ("11/29", "11", 41.06705197, -73.71576050), ("11/29", "29", 41.06442797, -73.69999812))
 
-RADIUS_NM = 15.0              # the feed is asked for this much around HPN; "low" traffic inside it
-CEILING_FT = 6000.0           # below this (MSL) inside the radius: low traffic (shortfinal's focus.ceiling_ft)
+RADIUS_NM = 15.0              # the defaults of Settings > System > Aircraft area (and [aircraft] radius_nm / ceiling_ft);
+CEILING_FT = 6000.0           # what runs is the layer's radius_nm / ceiling_ft / watch_ceiling_ft (AircraftLayer.apply_area)
+# Settings > System > Aircraft area (section "aircraft_area", sizeup/cad/settings.py): the feed is asked for radius_nm
+# around HPN; inside it, below ceiling_ft (MSL) is local ("low") traffic, above it overhead (small, light grey, no label),
+# and the emergency watch alarms below watch_ceiling_ft (0 = no limit). Allowed (min, max) per key; 0 also for the watch.
+AREA_SECTION = "aircraft_area"
+AREA_KEYS = {"radius_nm": "Radius (nm)", "ceiling_ft": "Local ceiling (ft MSL)", "watch_ceiling_ft": "Squawk push ceiling (ft MSL)"}
+AREA_LIMITS = {"radius_nm": (3.0, 40.0), "ceiling_ft": (1000.0, 18000.0), "watch_ceiling_ft": (1000.0, 60000.0)}
+
+
+def area_value(key: str, v) -> float:
+    """One Aircraft area value, checked: a number in AREA_LIMITS (watch_ceiling_ft also 0 = no limit). ValueError."""
+    if key not in AREA_KEYS:
+        raise ValueError(f"key: {', '.join(AREA_KEYS)}")
+    lo, hi = AREA_LIMITS[key]
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+        raise ValueError(f"{key}: a number")
+    if not (lo <= v <= hi or (key == "watch_ceiling_ft" and v == 0)):
+        raise ValueError(f"{key}: {lo:g} to {hi:g}" + (" (0: no limit)" if key == "watch_ceiling_ft" else ""))
+    return float(v)
 FINAL_NM = 12.0               # lined up on a runway end this close: on final
 ARRIVAL_NM = 15.0             # inbound, descending and low enough this close: arriving
 RECEIVER_POLL_S = 2.0         # our receiver's files: cheap, local (the API feeds' rates: PRIMARY_S, SECONDARY_S below)
@@ -473,6 +491,7 @@ class Procedures:
 # ---- what each aircraft is doing at HPN (shortfinal common/phase.py) ---------------------------------------------------
 
 ARRIVING, DEPARTING, GROUND, OTHER_GROUND, LOW, OVERFLIGHT = "arriving", "departing", "ground", "other_ground", "low", "overflight"
+OVERHEAD = "overhead"          # inside the radius, above the local ceiling: its own light grey mark (public()'s "overhead")
 NEAR = "near"                  # by HPN, arriving or departing not clear from its track (#279: PhaseMemory)
 SHOWN = (ARRIVING, DEPARTING, NEAR, GROUND, LOW)      # drawn; an emergency is drawn whatever its phase
 GROUND_RADIUS_NM = 2.0
@@ -597,8 +616,8 @@ def classify(ac: Plane, procedures: Procedures | None = None, ceiling_ft: float 
             return Phase(ARRIVING, dist_nm=d, eta_s=_eta(d, gs))
         if d <= 8 and vr > 300 and agl < 5000 and abs(wrap180(trk - from_field)) < 60:
             return Phase(DEPARTING, dist_nm=d)
-    if alt is not None and alt < ceiling_ft and d <= radius_nm:
-        return Phase(LOW, dist_nm=d)
+    if alt is not None and d <= radius_nm:
+        return Phase(LOW if alt < ceiling_ft else OVERHEAD, dist_nm=d)
     return Phase(OVERFLIGHT, dist_nm=d)
 
 
@@ -1025,7 +1044,7 @@ class PhaseMemory:
             return self._leaving(h, now, fd, closing, climbing, opening)
         if p.kind == ARRIVING:
             return near                         # lined up, but level and not closing yet, or climbing, or opening
-        if now - self._departed.get(h, -1e9) < DEPARTED_KEEP_S and in_area and p.kind in (LOW, OVERFLIGHT):
+        if now - self._departed.get(h, -1e9) < DEPARTED_KEEP_S and in_area and p.kind in (LOW, OVERHEAD, OVERFLIGHT):
             return self._leaving(h, now, fd, returning, climbing, opening, flying)
         return p
 
@@ -1754,8 +1773,7 @@ WIRE = ("hex", "lat", "lon", "alt", "gs", "trk", "vr", "sq", "em", "fl", "sp", "
 WIRE_MAX = 300                 # aircraft per post (and kept on the hub): the nearest to HPN first
 FORWARD_FAST_S = 1.0           # the station posts at most this often while someone looks (or an emergency is on) ...
 FORWARD_SLOW_S = 5.0           # ... else this often (the emergency watch; an emergency squawk goes up at once)
-FORWARD_AREA = 1.5             # x the radius around HPN: what the hub's track store keeps (Tracks)
-FORWARD_CEILING_FT = 20000.0   # above this: overflights the map never draws and the watch never alarms on
+FORWARD_AREA = 1.5             # x the radius around HPN: what the hub's track store keeps (Tracks); the station sends it for the largest radius
 HEX = re.compile(r"~?[0-9a-f]{6}")
 
 
@@ -1923,7 +1941,7 @@ PREALERT_UPDATE_S = 15.0           # an open emergency's pre-alert gets its newe
 
 # The emergency watch (alarms): a squawk 7500 / 7600 / 7700 or the aircraft's own emergency status, inside the
 # radius and below WATCH_CEILING_FT (or on the ground), from a message no older than STALE_S.
-WATCH_CEILING_FT = 18000.0
+WATCH_CEILING_FT = 18000.0     # the default of Settings' "Squawk push ceiling" (AircraftLayer.watch_ceiling_ft; None: no limit)
 CLEAR_HOLD_S = 60.0                # not seen in emergency this long: ended (a flicker in between doesn't re-alarm)
 REALARM_S = 30 * 60.0              # the same aircraft and emergency again within this after it ended: no new alarm
 MAX_ALARMS = 6                     # at most this many aircraft alarms ...
@@ -1941,6 +1959,8 @@ class AircraftLayer:
                  station_feed: bool = False, primary: str = "", prefer: tuple[str, ...] = ()):
         self.enabled = bool(enabled)
         self.radius_nm, self.ceiling_ft = float(radius_nm), float(ceiling_ft)
+        self.watch_ceiling_ft: float | None = WATCH_CEILING_FT      # None: no limit
+        self.default_area = {"radius_nm": self.radius_nm, "ceiling_ft": self.ceiling_ft, "watch_ceiling_ft": WATCH_CEILING_FT}
         self.prefer = primary if primary in API_FEEDS else ""    # [aircraft] primary; "" = auto
         # the order the primary is chosen in: [aircraft] primary, then [aircraft] prefer, then PREFERENCE, then any
         # other API feed in feeds' order (a provider added later goes last unless named)
@@ -1989,6 +2009,7 @@ class AircraftLayer:
         self._thread: threading.Thread | None = None
         self.asked = 0.0
         self.view: list[dict] = []
+        self.overhead: list[dict] = []      # inside the radius above the local ceiling: drawn small and grey, nothing more
         self.wide: list[dict] = []          # beyond the map, for NY Approach's talkers (#260: approach_phase); never drawn
         self.wide_nm, self.wide_until = 0.0, 0.0
         self.phases: dict[str, Phase] = {}
@@ -2032,6 +2053,35 @@ class AircraftLayer:
                    devices=None if hub else devices, holder=None if hub else claims.holder, log=log,
                    watch=getattr(cfg, "aircraft_alarms", True), station_feed=hub,
                    primary=getattr(cfg, "aircraft_primary", ""), prefer=tuple(getattr(cfg, "aircraft_prefer", ()) or ()))
+
+    def apply_area(self, over: dict | None) -> None:
+        """Settings > System > Aircraft area, live: over = the edited values ({} / None: the config's). The feeds are asked
+        again at once when the radius changed; the phase memory and the watch read the new values from the next picture."""
+        over = over or {}
+        v = dict(self.default_area)
+        for k in AREA_KEYS:
+            if k in over:
+                try:
+                    v[k] = area_value(k, over[k])
+                except ValueError:
+                    pass                         # (refused when saved; a bad stored value is the default)
+        moved = v["radius_nm"] != self.radius_nm
+        self.radius_nm, self.ceiling_ft = v["radius_nm"], v["ceiling_ft"]
+        self.watch_ceiling_ft = v["watch_ceiling_ft"] or None
+        self.memory.radius_nm, self.memory.ceiling_ft = self.radius_nm, self.ceiling_ft
+        self.tracks.radius_nm = max(self.radius_nm, self.query_nm())
+        for f in self.feeds:
+            if isinstance(f, ApiFeed):
+                f.radius_nm = self.query_nm()
+                if moved:
+                    f.st["next"] = 0.0           # asked for the new radius now, not at its next turn
+        if moved:
+            self.log(f"aircraft: {self.radius_nm:g} nm around HPN (Settings)")
+        self._wake.set()
+
+    def area(self) -> dict:
+        """What the pages are told: the radius, the local ceiling and the squawk push ceiling (0: no limit)."""
+        return {"radius_nm": self.radius_nm, "ceiling_ft": self.ceiling_ft, "watch_ceiling_ft": self.watch_ceiling_ft or 0}
 
     @property
     def configured(self) -> bool:
@@ -2544,7 +2594,7 @@ class AircraftLayer:
             if not meaning or ac.seen > STALE_S:
                 continue
             alt = ac.altitude_ft
-            if nm(ARP[0], ARP[1], ac.lat, ac.lon) > self.radius_nm or (alt is not None and alt >= WATCH_CEILING_FT):
+            if nm(ARP[0], ARP[1], ac.lat, ac.lon) > self.radius_nm or (self.watch_ceiling_ft is not None and alt is not None and alt >= self.watch_ceiling_ft):
                 continue                         # outside the PCFD / HPN area of interest
             code = ac.squawk if ac.squawk in EMERGENCY_SQUAWKS else ac.emergency
             seen[f"{ac.hex}:{code}"] = (t, code, meaning)
@@ -2614,6 +2664,7 @@ class AircraftLayer:
         live = set()
         phases = {}
         wide = []
+        over = []
         far = self.widened(self.clock())
         for t in self.tracks.live():
             ac = t.plane
@@ -2630,6 +2681,11 @@ class AircraftLayer:
                                      "alt": ac.alt_baro if ac.alt_baro is not None else _r(ac.alt_geom), "gs": _r(ac.gs),
                                      "trk": _r(ac.track), "vr": _r(ac.vertical_rate), "phase": wp, "dist": _r(d, 1),
                                      "wide": True})
+                if ph.kind == OVERHEAD and not emerg:      # small and grey, no trail, no label: just where and how high
+                    over.append({"hex": ac.hex, "cs": ac.flight or ac.reg, "type": ac.type, "lat": round(ac.lat, 5),
+                                 "lon": round(ac.lon, 5), "alt": ac.alt_baro if ac.alt_baro is not None else _r(ac.alt_geom),
+                                 "gs": _r(ac.gs), "trk": _r(ac.track), "dist": _r(d, 1),
+                                 "age": round(max(0.0, now - t.pos_time), 1)})
                 continue
             reg = self.registry.lookup(ac.hex) if not ac.hex.startswith("~") else None
             m = AIRLINE_CALLSIGN.match(ac.flight or "")
@@ -2653,6 +2709,7 @@ class AircraftLayer:
             })
         self.memory.forget(live)
         self.phases = phases
+        self.overhead = sorted(over, key=lambda a: (a["dist"], a["hex"]))
         self.wide = sorted(wide, key=lambda a: (a["dist"], a["hex"]))
         order = {ARRIVING: 0, DEPARTING: 1, GROUND: 2, NEAR: 3, LOW: 4}
         out.sort(key=lambda a: (not a["emerg"], order.get(a["phase"], 5), a["dist"] if a["dist"] is not None else 1e9, a["hex"]))
@@ -2769,7 +2826,7 @@ class AircraftLayer:
 
     def public(self) -> dict:
         with self._lock:
-            view = list(self.view)
+            view, overhead = list(self.view), list(self.overhead)
         counts: dict[str, int] = {}
         for a in view:
             counts[a["phase"]] = counts.get(a["phase"], 0) + 1
@@ -2781,7 +2838,8 @@ class AircraftLayer:
                 "feeds": feeds, "credit": " + ".join(f["credit"] for f in (used or feeds) if f["credit"]),
                 "at": self.st["at"], "fetched": self.st["fetched"], "error": self.st["error"], "stale_s": STALE_S,
                 "drop_s": DROP_S, "airport": {"icao": ICAO, "lat": ARP[0], "lon": ARP[1]}, "registry": self.registry.public(),
-                "receiver": self.receiver_status(), "aircraft": view, "counts": counts, "atc": self._extra()}
+                "receiver": self.receiver_status(), "aircraft": view, "counts": counts, "atc": self._extra(),
+                "area": self.area(), "overhead": overhead}
 
     def _extra(self) -> dict | None:
         if self.extra is None:

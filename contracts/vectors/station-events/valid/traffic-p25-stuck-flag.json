@@ -20,6 +20,16 @@
         "fm": false,
         "call_id": "4102-1794990120_476075000.0-call_7",
         "turn": 0,
+        "q": {
+          "err": 3,
+          "spk": 1,
+          "freq": 476075000,
+          "slot": 1,
+          "call_num": 7,
+          "src": 990003,
+          "sig": -47.2,
+          "noise": -109.5
+        },
         "kept": "emergency",
         "flag_stuck": "990003",
         "stt": "",

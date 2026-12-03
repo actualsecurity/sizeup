@@ -416,7 +416,8 @@
         "alt_model": {"type": "string", "description": "The model that wrote `alt_text`. Present only when there is an alternative; the hub reads `alt_text` only when this is set."},
         "keyup": {"$ref": "#/$defs/keyup"},
         "radio_id": {"type": "string", "description": "The radio id(s) decoded on a unit's key-up cut from a page, joined with \", \". Present only when one was decoded."},
-        "unit": {"type": "string", "description": "Who keyed that key-up, as the station names them, joined with \", \". Present only with `radio_id`."}
+        "unit": {"type": "string", "description": "Who keyed that key-up, as the station names them, joined with \", \". Present only with `radio_id`."},
+        "q": {"$ref": "#/$defs/quality", "description": "How well this station heard it (#1071 S1): the analog keys of `quality`, over the whole page, and `parts` when it was joined from more than one transmission. Present when measured. The hub does not read it (page_from_dict leaves it out)."}
       }
     },
     "tone": {
@@ -590,7 +591,56 @@
         "group": {"type": "string", "description": "Another P25 system's: the talkgroup's group in that system's talkgroups file; \"\" when none.", "x-hub": "read"},
         "service_auto": {"type": "string", "description": "Another P25 system's: the service its talkgroups file gives the talkgroup, before any choice by an admin. The hub applies its own admins' choice over it.", "x-known": ["fire", "police", "ems", "transit", "air", "other"], "x-hub": "read"},
         "service": {"type": "string", "description": "Another P25 system's: the service the station used (the admins' choice it had then, else `service_auto`). The hub reads it only when `service_auto` is missing (an older station).", "x-known": ["fire", "police", "ems", "transit", "air", "other"], "x-hub": "read"},
-        "dept": {"type": "string", "description": "Another P25 system's: the talkgroup's department in that system's talkgroups file; \"\" when none.", "x-hub": "read"}
+        "dept": {"type": "string", "description": "Another P25 system's: the talkgroup's department in that system's talkgroups file; \"\" when none.", "x-hub": "read"},
+        "q": {"$ref": "#/$defs/quality", "description": "How well this station heard it (#1071 S1, sizeup/radio/quality.py), for a hub that gets the same transmission from more than one station to keep the best copy: an FM or airband channel's squelch levels, a P25 call's trunk-recorder counts. Present when measured (absent on a transmission from before it, and on one whose squelch kept no levels). Nothing reads it yet.", "x-hub": "kept"}
+      }
+    },
+    "quality": {
+      "title": "How well a copy was heard",
+      "description": "A transmission's `q` (sizeup/radio/quality.py), every key optional: an FM channel's (traffic, paging) and the airband's carry the analog keys, a P25 call's the P25 keys. Levels in dB to one decimal, fractions 0 to 1 to three decimals (`clip` to four); a value that could not be measured is left out.",
+      "x-complete": true,
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "q20": {"type": "number", "description": "Analog: the 20th percentile of its 50 ms frames' level, dB (FM: quieting under the idle hiss; airband: the carrier over the floor)."},
+        "q50": {"type": "number", "description": "Analog: the median of its frames' level, dB."},
+        "q_open": {"type": "number", "description": "Analog: the median level over its first 0.3 s, dB."},
+        "q_close": {"type": "number", "description": "Analog: the median level over its last 0.3 s, dB."},
+        "q_max": {"type": "number", "description": "Analog: its strongest frame's level, dB."},
+        "hiss": {"type": "number", "description": "Analog: what the level is measured from. FM: the idle hiss reference, relative dB; airband: the noise floor, dBFS."},
+        "quieted": {"type": "number", "minimum": 0, "maximum": 1, "description": "Analog: the fraction of its frames at or over the squelch's open level."},
+        "dropouts": {"type": "number", "minimum": 0, "maximum": 1, "description": "Analog: the fraction of its frames under the squelch's close level (the carrier gone inside it)."},
+        "clip": {"type": "number", "minimum": 0, "maximum": 1, "description": "Analog: the fraction of its samples at 0.98 of full scale or more, as demodulated (airband: the envelope before the AGC), before the clip's level is set."},
+        "vsnr": {"type": "number", "description": "Analog: the voice over the noise, dB. FM: the energy in the 300-3000 Hz band over that in the 4-7.5 kHz hiss band, on the frames the carrier was up (a relative number, for comparing copies of one transmission); airband: the voice's SNR (`snr_db`)."},
+        "parts": {"type": "array", "items": {"$ref": "#/$defs/quality_part"}, "description": "A page joined from more than one transmission (the carrier back after a fade): each one's own numbers, in order. The keys above are then over all of them together."},
+        "err": {"type": "integer", "minimum": 0, "description": "P25: trunk-recorder's voice error count for it (freqList / the part's `error_count`), summed over the transmissions in the clip."},
+        "spk": {"type": "integer", "minimum": 0, "description": "P25: trunk-recorder's spike count for it (`spike_count`)."},
+        "samples": {"type": "integer", "minimum": 0, "description": "P25: its audio samples as trunk-recorder recorded them (8 kHz). Only a transmission handed over as it ended (per_tx, #997): the call's JSON has none."},
+        "freq": {"type": "integer", "exclusiveMinimum": 0, "description": "P25: the voice channel it was on, Hz."},
+        "slot": {"type": "integer", "minimum": 0, "description": "P25: its TDMA slot (Phase 2); absent on Phase 1."},
+        "call_num": {"type": "integer", "minimum": 0, "description": "P25: trunk-recorder's call number (its file's `-call_<n>`): this station's own, never matched across stations."},
+        "src": {"type": "integer", "exclusiveMinimum": 0, "description": "P25: the radio ID the voice channel decoded for it; absent when it decoded none (a talker named from a grant is in `pairs` only)."},
+        "sig": {"type": "number", "description": "P25: the call's signal level, dB, as trunk-recorder measured it; absent when it measured none."},
+        "noise": {"type": "number", "description": "P25: the call's noise level, dB, with `sig`."}
+      }
+    },
+    "quality_part": {
+      "title": "One transmission of a page",
+      "description": "The analog numbers of one transmission a page was joined from (see `quality`), and where it lies in the page.",
+      "x-complete": true,
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "span": {"type": "array", "prefixItems": [{"type": "number", "minimum": 0, "description": "Where it starts, seconds into the page's clip."}, {"type": "number", "minimum": 0, "description": "Where it ends, seconds into the page's clip."}], "minItems": 2, "maxItems": 2, "description": "Where it lies in the page's clip, seconds: [start, end]."},
+        "q20": {"type": "number", "description": "As `quality`."},
+        "q50": {"type": "number", "description": "As `quality`."},
+        "q_open": {"type": "number", "description": "As `quality`."},
+        "q_close": {"type": "number", "description": "As `quality`."},
+        "q_max": {"type": "number", "description": "As `quality`."},
+        "quieted": {"type": "number", "minimum": 0, "maximum": 1, "description": "As `quality`."},
+        "dropouts": {"type": "number", "minimum": 0, "maximum": 1, "description": "As `quality`."},
+        "clip": {"type": "number", "minimum": 0, "maximum": 1, "description": "As `quality`."},
+        "vsnr": {"type": "number", "description": "As `quality`."}
       }
     },
     "feed_event": {

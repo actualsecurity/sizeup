@@ -50,7 +50,19 @@
         "model": "m.bin",
         "stt": "",
         "read_twice": false,
-        "vocab_v": ""
+        "vocab_v": "",
+        "q": {
+          "q20": 23.4,
+          "q50": 25.0,
+          "q_open": 26.5,
+          "q_close": 23.5,
+          "q_max": 27.0,
+          "hiss": -30.8,
+          "quieted": 0.99,
+          "dropouts": 0.0,
+          "clip": 0.0,
+          "vsnr": 40.8
+        }
       },
       "audio": null,
       "audio_dropped": false

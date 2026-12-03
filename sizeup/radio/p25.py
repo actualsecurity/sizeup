@@ -110,6 +110,7 @@ from typing import Callable
 import numpy as np
 
 from sizeup import tz
+from sizeup.radio import quality
 
 
 UNKNOWN_SRC = ("", "-1", "0")     # srcList "src" when no radio ID was decoded
@@ -128,6 +129,10 @@ class Turn:
     via: str = "srclist"          # srclist | grant (talker named by a live grant) | split (cut at a grant) | grant_cut (#819)
     emergency: bool = False       # srcList "emergency": this key-up was an emergency (P25 emergency button)
     tx: int = -1                  # its transmission's index in the call (srcList order; a cut's: the one it was cut from)
+    # (#1071, radio/quality.py) trunk-recorder's spike count and voice channel (Hz) for it; samples: a part's (#986)
+    spikes: int = 0
+    freq: float | None = None
+    samples: int | None = None
 
 
 @dataclass
@@ -155,6 +160,8 @@ class Call:
     part: int | None = None
     parts: frozenset = frozenset()
     part_tx: tuple = ()        # a part's transmissions: (k,), or a held no-ID silent key-up's and the next one's
+    call_num: int | None = None   # (#1071) trunk-recorder's call number (its file's "-call_<n>")
+    slot: int | None = None       # (#1071) its TDMA slot (Phase 2); None on Phase 1
 
     def __post_init__(self) -> None:
         self.turns = [t if isinstance(t, Turn) else Turn(float(t[0]), str(t[1])) for t in self.turns]
@@ -286,9 +293,26 @@ def parse_call(meta_path: Path, labels: dict[int, str], aliases: dict[str, str] 
         if not units or units[-1] != t.talker:
             units.append(t.talker)
     wav = meta_path.with_suffix(".wav")
-    return Call(meta_path.stem, int(tg), labels.get(tg) or f"TG {tg}", start, stop, units, None, str(wav), turns,
+    call = Call(meta_path.stem, int(tg), labels.get(tg) or f"TG {tg}", start, stop, units, None, str(wav), turns,
                 ids, str(d.get("short_name") or ""), _flag(d.get("emergency")), _flag(d.get("encrypted")), *_levels(d),
                 _num(d.get("freq")))
+    call.call_num, call.slot = _call_num(d, meta_path.stem), _slot(d.get("tdma_slot") if _flag(d.get("phase2_tdma"))
+                                                                   else None)
+    return call
+
+
+def _call_num(d: dict, stem: str) -> int | None:
+    """(#1071) trunk-recorder's call number: its JSON's, else its file name's ("-call_<n>")."""
+    n = d.get("call_num")
+    if isinstance(n, int) and not isinstance(n, bool) and n >= 0:
+        return n
+    m = CALL_NUM.search(stem)
+    return int(m.group(1)) if m else None
+
+
+def _slot(v) -> int | None:
+    """(#1071) A TDMA slot (0 / 1); None for none (-1, as the patch writes it on Phase 1) or anything else."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
 
 
 def _turns(d: dict, aliases: dict[str, str]) -> list[Turn]:
@@ -310,12 +334,14 @@ def _turns(d: dict, aliases: dict[str, str]) -> list[Turn]:
         f = freqs.get(pos) or {}
         turns.append(Turn(pos, talker_name(src, tag, aliases) if src else "", src, tag, _num(f.get("len")),
                           _num(s.get("time")), int(_num(f.get("error_count"), 0) or 0),
-                          emergency=_flag(s.get("emergency")), tx=i))
+                          emergency=_flag(s.get("emergency")), tx=i, spikes=int(_num(f.get("spike_count"), 0) or 0),
+                          freq=_num(f.get("freq"))))
     have = {t.pos for t in turns}
     for pos, f in freqs.items():
         if pos not in have:
             turns.append(Turn(pos, "", length=_num(f.get("len")), at=_num(f.get("time")),
-                              errors=int(_num(f.get("error_count"), 0) or 0)))
+                              errors=int(_num(f.get("error_count"), 0) or 0),
+                              spikes=int(_num(f.get("spike_count"), 0) or 0), freq=_num(f.get("freq"))))
     turns.sort(key=lambda t: t.pos)                          # stable: srcList order at equal positions
     return turns
 
@@ -438,7 +464,8 @@ def apply_grants(call: Call, grants: list[tuple[float, str]], aliases: dict[str,
             if src and src == t.src and k == len(segs) - 1:
                 talker, tag, via = t.talker, t.tag, "srclist"     # as the call JSON named it
             out.append(Turn(pos, talker, src, tag, round(nxt - pos, 2), t.at + (pos - t.pos),
-                            t.errors if k == 0 else 0, via, t.emergency and k == 0, t.tx))
+                            t.errors if k == 0 else 0, via, t.emergency and k == 0, t.tx,
+                            t.spikes if k == 0 else 0, t.freq))
         changed = True
     if changed:
         call.turns = out + [t for t in call.turns if t.at is None]
@@ -480,6 +507,7 @@ class Piece:
     emergency: bool = False    # the P25 emergency button: its srcList entry, or the call's flag on its first key-up
     tx: tuple = ()             # the call's transmissions it holds (Turn.tx; a merged fragment's too)
     turn: int | None = None    # its turn number when it isn't its place in the list (#986: a transmission's index)
+    q: dict | None = None      # (#1071) how well it was heard: trunk-recorder's counts for it (radio/quality.py p25_block)
 
 
 def has_voice(audio: np.ndarray, rate: int = RATE) -> bool:
@@ -512,13 +540,13 @@ def split_call(call: Call, rate: int = RATE) -> list[Piece]:
         stt = n >= MIN_STT_S * rate and not (n < SHORT_TURN_S * rate and not has_voice(audio, rate))
         return [Piece(f"{call.id}-t{call.part}", call.start, call.start + n / rate, t.talker if t else "", audio,
                       pairs_of(t, [t.talker] if t else []), stt, t.via if t else "srclist", call.emergency,
-                      tuple(call.part_tx) or (call.part,), call.part)]
+                      tuple(call.part_tx) or (call.part,), call.part, quality.p25_q([t], call))]
     if not turns or (len(turns) > 1 and all(t.pos <= 0 for t in turns)):
         # No positions (an old JSON shape): the talkers can't be placed in the audio.
         names = list(call.units)
         return part_rest(call, [Piece(call.id, call.start, call.end, ", ".join(names), audio, pairs_of(None, names),
                                       emergency=call.emergency or any(t.emergency for t in turns),
-                                      tx=tuple(t.tx for t in turns))])
+                                      tx=tuple(t.tx for t in turns), q=quality.p25_q(turns, call))])
     cuts = [(min(n, max(0, int(round(t.pos * rate)))), t) for t in turns]
     raw: list[list] = []                                     # [a, b, turn]
     for i, (a, t) in enumerate(cuts):
@@ -529,32 +557,35 @@ def split_call(call: Call, rate: int = RATE) -> list[Piece]:
         t = turns[-1]
         return part_rest(call, [Piece(call.id, call.start, call.end, t.talker, audio, pairs_of(t, [t.talker]),
                                       via=t.via, emergency=call.emergency or any(x.emergency for x in turns),
-                                      tx=tuple(x.tx for x in turns))])
+                                      tx=tuple(x.tx for x in turns), q=quality.p25_q(turns, call))])
     raw[0][0] = 0
     short = SHORT_TURN_S * rate
-    kept: list[list] = []                                    # [a, b, turn, emergency, transmissions]
+    kept: list[list] = []                                    # [a, b, turn, emergency, transmissions, turns]
     carry = None                                             # a leading fragment, for the next piece
     carry_em = False
     carry_tx: list[int] = []
+    carry_turns: list[Turn] = []
     for a, b, t in raw:
         if len(raw) > 1 and b - a < short and not t.src and not t.talker and not has_voice(audio[a:b], rate):
             if kept:
                 kept[-1][1] = b
                 kept[-1][3] = kept[-1][3] or t.emergency
                 kept[-1][4].append(t.tx)
+                kept[-1][5].append(t)
             else:
                 carry = a if carry is None else carry
                 carry_em = carry_em or t.emergency
                 carry_tx.append(t.tx)
+                carry_turns.append(t)
             continue
-        em, txs = t.emergency, [t.tx]
+        em, txs, held = t.emergency, [t.tx], [t]
         if carry is not None:
-            a, carry, em, txs = carry, None, em or carry_em, carry_tx + txs
-        kept.append([a, b, t, em, txs])
+            a, carry, em, txs, held = carry, None, em or carry_em, carry_tx + txs, carry_turns + held
+        kept.append([a, b, t, em, txs, held])
     if kept and call.emergency:      # 5.2.0: the call's flag, from the grant that opened it: its first key-up
         kept[0][3] = True
     out: list[Piece] = []
-    for k, (a, b, t, em, txs) in enumerate(kept):
+    for k, (a, b, t, em, txs, held) in enumerate(kept):
         cid = call.id if len(kept) == 1 else f"{call.id}-t{k}"
         start = t.at if t.at is not None else call.start + a / rate
         if out and start < out[-1].start:
@@ -562,7 +593,7 @@ def split_call(call: Call, rate: int = RATE) -> list[Piece]:
         clip = audio[a:b]
         stt = (b - a) >= MIN_STT_S * rate and not ((b - a) < short and not has_voice(clip, rate))
         out.append(Piece(cid, start, start + (b - a) / rate, t.talker, clip, pairs_of(t, [t.talker]), stt, t.via, em,
-                         tuple(dict.fromkeys(txs))))
+                         tuple(dict.fromkeys(txs)), q=quality.p25_q(held, call)))
     return part_rest(call, out)
 
 
@@ -574,8 +605,11 @@ def _join(held: Call, nxt: Call) -> Call:
     length before the next one's start, not the key-up's own start: the gap between them is not in the audio)."""
     audio = np.concatenate([held.audio, nxt.audio])
     start = nxt.end - len(audio) / RATE
-    t = nxt.turns[0]
+    t, h = nxt.turns[0], held.turns[0]
     t.pos, t.length, t.at = 0.0, round(len(audio) / RATE, 2), start
+    # (#1071) the clip's counts are both transmissions' (radio/quality.py)
+    t.errors, t.spikes = t.errors + h.errors, t.spikes + h.spikes
+    t.samples = t.samples + h.samples if t.samples is not None and h.samples is not None else None
     nxt.audio, nxt.start = audio, start
     nxt.part_tx = tuple(held.part_tx) + tuple(nxt.part_tx)
     return nxt
@@ -782,7 +816,8 @@ def apply_grant_cuts(call: Call, cuts: list[GrantCut], aliases: dict[str, str] |
             nxt = mine[i + 1].pos if i + 1 < len(mine) else end
             tag = alias_of(c.src) or ""
             out.append(Turn(c.pos, talker_name(c.src, tag, aliases), c.src, tag, round(nxt - c.pos, 2),
-                            (t.at + (c.pos - t.pos)) if t.at is not None else None, 0, GRANT_CUT, tx=t.tx))
+                            (t.at + (c.pos - t.pos)) if t.at is not None else None, 0, GRANT_CUT, tx=t.tx,
+                            freq=t.freq))
     call.turns = out
     call.units = []
     for t in call.turns:
@@ -1219,12 +1254,16 @@ class CallIngest:
         src = "" if src in UNKNOWN_SRC else src
         tag = self.alias_of(src) if src else ""
         length = len(audio) / RATE
+        samples = d.get("samples")
         turn = Turn(0.0, talker_name(src, tag, self.aliases) if src else "", src, tag, round(length, 2), start,
-                    int(_num(d.get("error_count"), 0) or 0), tx=k)
+                    int(_num(d.get("error_count"), 0) or 0), tx=k, spikes=int(_num(d.get("spike_count"), 0) or 0),
+                    freq=_num(d.get("freq")),
+                    samples=samples if isinstance(samples, int) and not isinstance(samples, bool) and samples >= 0
+                    else None)
         call = Call(cid, tg, self.labels.get(tg) or f"TG {tg}", start, max(stop, start + length),
                     [turn.talker] if turn.talker else [], audio, str(wav), [turn],
                     {turn.talker: (src, tag)} if turn.talker else {}, system, False, False, None, None,
-                    _num(d.get("freq")), part=k, part_tx=(k,))
+                    _num(d.get("freq")), part=k, part_tx=(k,), call_num=_call_num(d, cid), slot=_slot(d.get("slot")))
         if not src and self.grants is not None:
             try:
                 one = Call(cid, tg, call.label, start, call.end, [], None, "", [Turn(0.0, "", length=turn.length,

@@ -20,6 +20,7 @@
         "fm": false,
         "call_id": "4101-1794990060_476075000.0-call_2",
         "turn": 1,
+        "q": {"err": 0, "spk": 0},
         "cut": "grant",
         "stt": "",
         "vocab_v": "",

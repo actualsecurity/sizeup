@@ -82,6 +82,7 @@ from sizeup.radio.am import Extra as AmExtra
 from sizeup.radio.am import Schedule as AmSchedule
 from sizeup.radio.mdc1200 import decode as mdc_decode
 from sizeup.radio import fleetsync
+from sizeup.radio import quality
 from sizeup.cad import radios as radios_mod
 from sizeup.cad.radios import fm_system
 from sizeup.radio.p25 import GRANT_CUT, Call, CallIngest, Piece, split_call
@@ -206,6 +207,9 @@ def log(msg: str) -> None:
     # one write per message (print writes the text and the newline apart: another thread's line could fall between)
     sys.stdout.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
     sys.stdout.flush()
+
+
+quality.LOG = log                  # (#1071: a quality number that could not be measured is said here)
 
 
 # -- warm before the takeover (GitHub #264) ---------------------------------------------------------------------
@@ -1032,6 +1036,8 @@ class App:
         self.cad.alarms.on_clear = self._all_clear_sent
         # An aircraft emergency near HPN (a 7500 / 7600 / 7700 squawk, #155) raises the same alarm and push, on the
         # CAD of record only (a station forwarding to the hub leaves it to the hub).
+        self.cad.aircraft_layer = self.aircraft      # Settings > System > Aircraft area, live (sizeup/cad/settings.py)
+        self.aircraft.apply_area(getattr(self.cad, "aircraft_area_over", None))
         self.aircraft.on_emergency = lambda ev: None if self.forwarding() else self.cad.alarms.on_aircraft(ev)
         self.aircraft.on_clear = lambda ev, aid, why: self.cad.alarms.aircraft_cleared(ev, aid, why)
         # ... and an airport pre-alert in the queue with everything known about the aircraft (#235): HPN ATC's kind
@@ -1179,6 +1185,8 @@ class App:
         for k in ("keyup", "radio_id", "unit"):          # a unit's key-up cut from a page (radio/page.py PageHold)
             if getattr(page, k, None):
                 d[k] = getattr(page, k)
+        if (q := quality.page_q(page)) is not None:  # (#1071: how well this station heard it, radio/quality.py)
+            d["q"] = q
         return d
 
     def _save_page(self, page: Page) -> None:
@@ -1407,6 +1415,7 @@ class App:
         if not last or time.time() - last[1] > max_age_s:
             return []
         from sizeup.aircraft import ARP, RADIUS_NM, nm
+        radius = getattr(getattr(self, "aircraft", None), "radius_nm", RADIUS_NM)      # Settings > Aircraft area
         out = []
         for p in last[0].planes:
             if p.lat is None or p.lon is None or not (p.flight or "").strip():
@@ -1415,7 +1424,7 @@ class App:
             if alt != "ground" and isinstance(alt, (int, float)) and alt > ATC_CEILING_FT:
                 continue
             d = nm(ARP[0], ARP[1], p.lat, p.lon)
-            if d <= RADIUS_NM:
+            if d <= radius:
                 out.append({"hex": p.hex, "flight": p.flight.strip(), "reg": p.reg, "dist": round(d, 1),
                             "phase": "ground" if alt == "ground" else ""})
         return sorted(out, key=lambda a: a["dist"])
@@ -1634,6 +1643,8 @@ class App:
         t = Traffic(f"{ch.label.replace(' ', '')}-{int(seg.start * 1000)}", ch.label, seg.start, seg.end,
                     "", status="pending", unit=", ".join(units), rig=self.radios.rig_mdc(ids), radio_id=", ".join(ids))
         t.low_energy = low_energy  # type: ignore[attr-defined]
+        if (q := quality.segment_q(seg, "fm")) is not None:
+            t.q = q                # type: ignore[attr-defined]  (#1071: how well this station heard it, radio/quality.py)
         mark_clip(seg, t.id, seg.start, seg.end)        # (#986: its live stream hands over to this clip)
         if (link := keyup_link(ch.label, seg)) is not None:
             t.keyup = link         # type: ignore[attr-defined]  (a piece of a recording cut at key-ups, radio/fm.py)
@@ -1676,6 +1687,8 @@ class App:
             t.notched_hz = list(seg.tones)                # type: ignore[attr-defined]
         if seg.hiss_db is not None:
             t.floor_dbfs = round(float(seg.hiss_db), 1)   # type: ignore[attr-defined]
+        if (q := quality.segment_q(seg, "airband")) is not None:
+            t.q = q                                       # type: ignore[attr-defined]  (#1071, radio/quality.py)
         log(f"{ch.label}: carrier {t.carrier_db:+.1f} dB over the floor"
             f" ({getattr(t, 'carrier_dbfs', '?')} / {getattr(t, 'floor_dbfs', '?')} dBFS), voice SNR "
             f"{'?' if getattr(t, 'snr_db', None) is None else f'{t.snr_db:.1f} dB'}, {seg.end - seg.start:.1f} s"
@@ -2036,6 +2049,8 @@ class App:
                 # the whole call it is a key-up of (= cad/comms.py split_call); a part's turn is its transmission's (#986)
                 t.call_id, t.turn = call.id, (pc.turn if pc.turn is not None else k)  # type: ignore[attr-defined]
                 t.pairs = pc.pairs  # (radio ID, alias) per talker, for the hub's own rig lookup  # type: ignore[attr-defined]
+                if pc.q is not None:
+                    t.q = pc.q  # (#1071) trunk-recorder's errors, frequency, radio ID ...  # type: ignore[attr-defined]
                 if pc.via == GRANT_CUT:
                     t.cut = "grant"  # cut at a mid-call grant (#819): its talker is the granted radio  # type: ignore[attr-defined]
                 if late:
@@ -2103,6 +2118,8 @@ class App:
                             talkgroup=call.talkgroup, rig="", radio_id=", ".join(src for src, _t in pc.pairs if src))
                 t.fm = False  # type: ignore[attr-defined]
                 t.pairs = pc.pairs  # (radio ID, alias) per talker: the hub names them from its own registry  # type: ignore[attr-defined]
+                if pc.q is not None:
+                    t.q = pc.q  # (#1071) trunk-recorder's errors, frequency, radio ID ...  # type: ignore[attr-defined]
                 t.call_id, t.turn = call.id, (pc.turn if pc.turn is not None else k)  # type: ignore[attr-defined]
                 if pc.via == GRANT_CUT:
                     t.cut = "grant"  # cut at a mid-call grant (#819): its talker is the granted radio  # type: ignore[attr-defined]

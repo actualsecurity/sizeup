@@ -20,6 +20,16 @@
         "fm": false,
         "call_id": "4101-1794990000_476075000.0-call_1",
         "turn": 0,
+        "q": {
+          "err": 3,
+          "spk": 1,
+          "freq": 476075000,
+          "slot": 1,
+          "call_num": 1,
+          "src": 990001,
+          "sig": -47.2,
+          "noise": -109.5
+        },
         "stt": "",
         "vocab_v": "",
         "stt_prompt_time": false,

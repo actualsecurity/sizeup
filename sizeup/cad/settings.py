@@ -48,6 +48,10 @@ Reset to default = drop the override (one item, or a whole section).
     atc                            key "identify" -> true | false (default true): ATC talkers on the airband rows, "map" ->
                                    true | false (default true): the talker on the Aircraft map (#252, sizeup/atc_talkers.py;
                                    Settings > System > ATC talkers, admins)
+    aircraft_area                  key "radius_nm" (3-40), "ceiling_ft" (1,000-18,000 MSL), "watch_ceiling_ft" (1,000-60,000;
+                                   0: no limit) -> a number: the Aircraft layer's feed radius, the local / overhead split
+                                   and the squawk push ceiling (sizeup/aircraft.py AREA_KEYS; not set: the config's
+                                   [aircraft] radius_nm / ceiling_ft, 18,000; Settings > System > Aircraft area, admins)
     hub_errors                     key "on" -> true | false (default true), "per_signature" / "total" -> a count: the hub's
                                    own error spikes pushed to the status topic (#285, sizeup/errwatch.py; Settings >
                                    System > Hub error alerts, admins)
@@ -130,6 +134,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from sizeup import aircraft as aircraft_mod
 from sizeup import channels as channels_mod
 from sizeup import radionames, tz
 from sizeup.cad import alarms as alarms_mod
@@ -168,6 +173,9 @@ ATC_SECTION, ATC_KEYS = "atc", {"identify": "Identify ATC talkers", "map": "Show
                                  # #257 (sizeup/atc_vocab.py): the sizeup-atc vocabulary refreshed from the operators seen
                                  "vocab": "Refresh the ATC vocabulary from the traffic"}
 PAGE_SECTION[ATC_SECTION] = "system"
+# The Aircraft layer's area (sizeup/aircraft.py AREA_KEYS): Settings > System > Aircraft area, audited as System.
+AREA_SECTION = aircraft_mod.AREA_SECTION
+PAGE_SECTION[AREA_SECTION] = "system"
 # How the hydrants are drawn (#840, sizeup/cad/hydrants.py): Settings > Hydrants, audited as System.
 HYD_SECTION, HYD_KEYS = "hydrant_display", {"assume_c": "Untested hydrants: assume Class C"}
 PAGE_SECTION[HYD_SECTION] = "system"
@@ -700,6 +708,10 @@ class Editor:
         self.cad.atc_identify = bool(a.get("identify", True))           # sizeup/atc_talkers.py (#252): on by default
         self.cad.atc_map = bool(a.get("map", True))
         self.cad.atc_vocab_refresh = bool(a.get("vocab", True))
+        self.cad.aircraft_area_over = dict(ov.get(AREA_SECTION) or {})
+        layer = getattr(self.cad, "aircraft_layer", None)           # (set by the app: live, no restart)
+        if layer is not None:
+            layer.apply_area(self.cad.aircraft_area_over)
         was = getattr(self.cad, "hydrants_assume_c", True)        # (not set yet: the default, sizeup/cad/hydrants.py)
         self.cad.hydrants_assume_c = bool((ov.get(HYD_SECTION) or {}).get("assume_c", True))   # #840: on by default
         if was != self.cad.hydrants_assume_c and getattr(self.cad, "hydrants", None) is not None:
@@ -903,6 +915,7 @@ class Editor:
         out["tones"] = self.tones_page()
         out["camera_wall"] = self.wall_page()
         out["atc"] = self.atc_page(ov)
+        out["aircraft_area"] = self.area_page(ov)
         out["hub_errors"] = self.errors_page(ov)
         out["dongle_swap"] = self.swap_page(ov)
         out["map_display"] = self.mapd_page(ov)
@@ -1425,6 +1438,41 @@ class Editor:
                            [("system", f"{MAPD_SECTION}/{key}", f"{cur:g}", f"{v:g}")])
         return {**out, "map_display": self.mapd_page()}
 
+    def _area_defaults(self) -> dict:
+        layer = getattr(self.cad, "aircraft_layer", None)
+        return dict(getattr(layer, "default_area", None) or {"radius_nm": aircraft_mod.RADIUS_NM, "ceiling_ft": aircraft_mod.CEILING_FT,
+                                                              "watch_ceiling_ft": aircraft_mod.WATCH_CEILING_FT})
+
+    def area_page(self, ov: dict | None = None) -> dict:
+        """Settings > System > Aircraft area: each value, its default (the config's), range and whether it is edited."""
+        e = (self.section(AREA_SECTION) if ov is None else (ov.get(AREA_SECTION) or {}))
+        d = self._area_defaults()
+        return {k: {"label": lab, "value": e.get(k, d[k]), "default": d[k], "edited": k in e,
+                    "min": aircraft_mod.AREA_LIMITS[k][0], "max": aircraft_mod.AREA_LIMITS[k][1]}
+                for k, lab in aircraft_mod.AREA_KEYS.items()}
+
+    def _area_op(self, action: str, body: dict, op: str) -> dict:
+        """set {key: radius_nm | ceiling_ft | watch_ceiling_ft, value} | reset {key}: admins. watch_ceiling_ft 0: no limit."""
+        key = body.get("key")
+        if key not in aircraft_mod.AREA_KEYS:
+            raise CadError(f"key: {', '.join(aircraft_mod.AREA_KEYS)}")
+        d = self._area_defaults()[key]
+        cur = (self.overrides().get(AREA_SECTION) or {}).get(key, d)
+        if action == "reset":
+            v = d
+        elif action == "set":
+            try:
+                v = aircraft_mod.area_value(key, body.get("value"))
+            except ValueError as e:
+                raise CadError(str(e)) from None
+        else:
+            raise CadError("action: set or reset")
+        if v == cur:                                    # nothing changes: nothing written, nothing audited
+            return {"ok": True, "aircraft_area": self.area_page()}
+        out = self._commit([(AREA_SECTION, key, REMOVE if v == d else v)], op,
+                           [("system", f"{AREA_SECTION}/{key}", f"{cur:g}", f"{v:g}")])
+        return {**out, "aircraft_area": self.area_page()}
+
     def atc_page(self, ov: dict | None = None) -> dict:
         """Settings > System > ATC talkers (#252): each switch, its default (on) and whether it is edited."""
         a = (self.section(ATC_SECTION) if ov is None else (ov.get(ATC_SECTION) or {}))
@@ -1710,7 +1758,7 @@ class Editor:
               "import": self._import_op, "channels": self._channels_op, "stt": self._stt_op,
               channels_mod.SQUELCH_SECTION: self._squelch_op,
               "places": self._places_op, COMMON_SECTION: self._common_op, ADDR_SECTION: self._addresses_op, TONES_SECTION: self._tones_op, WALL_SECTION: self._wall_op, DS_SECTION: self._ds_op,
-              NOTIFY_SECTION: self._notify_op, ATC_SECTION: self._atc_op, HYD_SECTION: self._hyd_op, SWAP_SECTION: self._swap_op, REM_SECTION: self._rem_op, ERR_SECTION: self._errors_op, MAPD_SECTION: self._mapd_op, PREMISE_SECTION: self._premise_op, EM_SECTION: self._em_op, FM_MAIN_SECTION: self._fm_main_op, SIGNAL_SECTION: self._signal_op, FOLDERS_SECTION: self._folders_op, VIEWS_SECTION: self._views_op, SVC_SECTION: self._services_op, RET_SECTION: self._retention_op,
+              NOTIFY_SECTION: self._notify_op, ATC_SECTION: self._atc_op, AREA_SECTION: self._area_op, HYD_SECTION: self._hyd_op, SWAP_SECTION: self._swap_op, REM_SECTION: self._rem_op, ERR_SECTION: self._errors_op, MAPD_SECTION: self._mapd_op, PREMISE_SECTION: self._premise_op, EM_SECTION: self._em_op, FM_MAIN_SECTION: self._fm_main_op, SIGNAL_SECTION: self._signal_op, FOLDERS_SECTION: self._folders_op, VIEWS_SECTION: self._views_op, SVC_SECTION: self._services_op, RET_SECTION: self._retention_op,
               TRS_SECTION: lambda a, b, o: self._retention_op(a, b, o, TRS_SECTION), MUTE_SECTION: self._mutes_op, LOGS_SECTION: self._logs_op, DEPT_SECTION: self._dept_op, FT_SECTION: self._feed_types_op,
               NOTIF_SECTION: lambda a, b, o: self.cad.notif.settings_op(a, b, o), "alarms": lambda a, b, o: self.cad.alarms.settings_op(a, b, o),
               "intel": lambda a, b, o: self.cad.intel_admin.settings_op(a, b, o),
@@ -4169,6 +4217,14 @@ class Editor:
         a = ov.get(ATC_SECTION) or {}
         if set(a) - set(ATC_KEYS) or any(not isinstance(v, bool) for v in a.values()):
             raise CadError("overrides.atc: identify and map, true or false")
+        a = ov.get(AREA_SECTION) or {}
+        if not isinstance(a, dict):
+            raise CadError(f"overrides.{AREA_SECTION}: an object")
+        for k, v in a.items():
+            try:
+                aircraft_mod.area_value(k, v)
+            except ValueError as e:
+                raise CadError(f"overrides.{AREA_SECTION}: {e}") from None
         a = ov.get(HYD_SECTION) or {}
         if set(a) - set(HYD_KEYS) or any(not isinstance(v, bool) for v in a.values()):
             raise CadError(f"overrides.{HYD_SECTION}: assume_c, true or false")
