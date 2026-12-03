@@ -850,6 +850,27 @@
             "off": {"type": "boolean", "description": "The hub answered 404: the lane is off until its caps change."},
             "want": {"type": "object", "description": "The hub's live_want as held: {rev, channels, left_s}.", "additionalProperties": true},
             "capture": {"type": "object", "description": "The capture: {streams, chunks, encode_ms} (the reader threads' time spent encoding).", "additionalProperties": true},
+            "ab": {
+              "title": "Live vs clip A/B",
+              "description": "The live-vs-clip measurement (sizeup/radio/liveab.py LiveAB.stats; [radio] live_ab): a sample of the streams someone listened to, each compared with its clip on the station, the numbers in its log. Counts since the station started. Nothing is stored. A station before it sends none.",
+              "x-complete": true,
+              "type": "object",
+              "required": ["on"],
+              "additionalProperties": true,
+              "properties": {
+                "on": {"type": "boolean", "description": "Measuring ([radio] live_ab). Off: no other key."},
+                "sampled": {"type": "integer", "minimum": 0, "description": "Streams whose live audio was held (at most one per channel per 2 minutes; channels whose labels differ only in digits share it)."},
+                "compared": {"type": "integer", "minimum": 0, "description": "Streams compared with their longest clip (one log line each)."},
+                "no_clip": {"type": "integer", "minimum": 0, "description": "Sampled streams that ended with no clip (dropped, lost, cut): freed at once."},
+                "missing": {"type": "integer", "minimum": 0, "description": "Clips not compared: gone from memory, or under 1 s of overlap."},
+                "unaligned": {"type": "integer", "minimum": 0, "description": "Clips not compared: their best cross-correlation with live under 0.3 (not the same audio, as far as it can tell)."},
+                "busy": {"type": "integer", "minimum": 0, "description": "Streams not sampled or comparisons not made: too many held or queued."},
+                "errors": {"type": "integer", "minimum": 0, "description": "Comparisons that failed."},
+                "held": {"type": "integer", "minimum": 0, "description": "Live buffers held now (streams, and comparisons waiting)."},
+                "held_kb": {"type": "integer", "minimum": 0, "description": "Their size (mu-law bytes), KiB."},
+                "cpu_ms": {"type": "number", "minimum": 0, "description": "The worker's CPU time spent comparing (ms)."}
+              }
+            },
             "p25": {"type": "object", "description": "From #1036 PR 2 on, only on a station whose P25 live receiver is built (sizeup/radio/livep25.py LiveP25.stats): its counts (datagrams, bad, announced, never_announced, refused, gaps, ...), ends by reason, outcomes, streams open, the systems it streams and the wanted file's talkgroups by trunk-recorder system name.", "additionalProperties": true}
           }
         },

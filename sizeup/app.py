@@ -97,6 +97,7 @@ from sizeup.radio import groups as antenna
 from sizeup.radio import usbreset
 from sizeup.radio import replace as swap
 from sizeup.radio.page import VOICE_GUARD_S, Page, PageHold, assemble, decode_tones, page_from_dict, recording_note
+from sizeup.radio.liveab import LiveAB
 from sizeup.radio.liveaudio import LiveAudio, mark_clip
 from sizeup.radio.tap import LiveTap
 from sizeup.cad import tonelist
@@ -192,6 +193,7 @@ PUSH_CACHE_S = 5.0         # the pre-alerts' push sources read from the intel en
 STT_QUEUE_FILE = "stt-queue.json"   # ... and what still waits, saved here for the next start (beside clips/)
 MIN_SPEECH_S = 0.15      # less sound than this above the dead-air floor (and no tones) = a mic click
 STATIC_LOG_S = 300.0     # a paging channel's dropped static opens (App._static_open): said at most this often
+CARRIER_MODEL = "carrier with no tones or speech: not transcribed"   # a Page.carrier row's model (App._page_heard)
 LIVE_WATCH_S = 0.2       # FG1 talking watcher: how often the squelch is looked at (the MDC ID: radio/tap.py)
 ID_EDGE_S = 1.0          # an FG1 key-up with no ID: a burst is looked for this close to either end of the carrier (#163)
 NO_ID_MIN_QUIETING_DB = 20.0   # ... and "no ID sent" is said only of a carrier this strong (PCFD radios: ~40 dB at
@@ -717,6 +719,8 @@ class App:
         # channel (its live_want) and its Record switch is on; never the clip, which goes as always at the close
         self.live_audio = LiveAudio(lambda label: self._kind.get(label, ""),
                                     lambda label: self.channel_pref(label)["record"], log=log)
+        # ... and, on a sample of what was listened to, measured against its clip (radio/liveab.py: numbers in the log)
+        self.live_audio.ab = LiveAB(self._clip_pcm, log=log) if getattr(cfg, "live_ab", True) else None
         self.tap.audio = self.live_audio
         # each channel's finished transmissions, off its reader (radio/fm.py SegmentWorkers): one per channel, kept for
         # every receiver made of it (a dongle move), so they are handled in order and never two at once
@@ -1430,6 +1434,12 @@ class App:
         except OSError:
             pass
 
+    def _clip_pcm(self, cid: str) -> np.ndarray | None:
+        """A clip's PCM as kept in memory (_keep_clip: int16, RATE), or None (the live A/B: never from disk)."""
+        with self._lock:
+            hit = self.clips.get(cid)
+        return None if hit is None else hit[0]
+
     def clip(self, cid: str) -> bytes | None:
         # P25 ids carry trunk-recorder's timestamp ("307-1790954731.970_476112500.0-call_11-t2"):
         # dots are allowed, but nothing that could leave the clips folder.
@@ -1779,6 +1789,14 @@ class App:
         self.paging.finished(page.label, page.id, page.end)   # the page going out live hands over to this one
         if any(not t.names for t in page.tones):
             self._unknown_tones(page)                   # once per page (the live display never logs)
+        if page.carrier:
+            # a carrier with nothing on it (radio/page.py Page.carrier): its row, never speech-to-text (on the hub too,
+            # whatever the station sent), never the voice half of a tones-only page
+            page.raw, page.confidence, page.status = "", None, "no_speech"
+            page.stt, page.model = "", CARRIER_MODEL   # type: ignore[attr-defined]
+            self._page_to_cad(page)
+            self._save_page(page)
+            return False
         self._page_to_cad(page)                         # a row in Radio, with play, from now on (#64)
         if page.tones:
             # The tones a voice-only transmission after this may belong to: the last tones heard, whoever's (#183: a
@@ -2366,7 +2384,7 @@ class App:
             log(f"  {page.label}: tones of an earlier page in this recording left out: "
                 + ", ".join(t.describe() for t in page.tones if not any(t is m for m in page.message_tones)))
         tones_half = None
-        if page.kind == "voice":
+        if page.kind == "voice" and not page.carrier:     # (a carrier with nothing on it never takes them)
             prev = self._last_tones_only
             if prev and prev.label == page.label and page.start - prev.end < SPLIT_PAGE_S:
                 depts = prev.message_departments  # the voice half of a tones-only page
@@ -3122,7 +3140,7 @@ class App:
                     self._rerun_note.pop(cid, None)
                 promoted += 1                       # (running right now: its result is the one the person waits for)
         with self._lock:
-            pages = [p for p in self.pages if p.status != "no_voice"]
+            pages = [p for p in self.pages if p.status != "no_voice" and not p.carrier]
             busy = set(self._rerun_ids)
         for p in pages:
             if (want is None or p.id in want) and p.id not in busy and p.id not in seen:

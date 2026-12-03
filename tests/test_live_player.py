@@ -250,8 +250,9 @@ def test_the_page_loads_it_after_the_radio_scripts_and_the_board_has_none():
     assert 'id="lp-on" class="nav live-btn console-only"' in html and 'id="lp" class="lp console-only"' in html
     js = (STATIC / "live-player.js").read_text()
     assert "if (typeof BOARD !== \"undefined\" && BOARD) return null;" in js
-    # its own feed rides the state push: no interval of its own
-    assert "setInterval" not in js
+    # its own feed rides the state push; the only interval is the want heartbeat's, in a Worker (the page's own timers
+    # are throttled while hidden), the page's own only where there is no Worker
+    assert js.count("setInterval") == 2 and "new Worker(" in js
 
 
 # ---- live streams from the key-up (#986): the pure part -----------------------------------------------------------------
