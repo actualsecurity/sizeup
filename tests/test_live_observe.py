@@ -189,3 +189,58 @@ def test_the_live_line_follows_the_perf_lines_and_the_api_has_a_live_field(monke
         json.dumps(live)
     finally:
         p.stop()
+
+
+def test_a_lease_running_out_with_a_stream_on_air_is_counted_and_logged_an_explicit_leave_is_not():
+    """fix/live-lapse: a listener whose heartbeat stopped (its lease ran out) while a stream was on air on its channel
+    is a want lapse: counted (want_lapsed) and logged, in the "live" line too. Listen off ([]) is not a lapse."""
+    r, clock, lines = make()
+    r.want.heartbeat("tab-a", PERSON, ["fm:FG1"], True)
+    r.ingest(body(seqs=[0, 1]), "home")                          # a stream on air on FG1
+    clock.t += liveaudio.LISTENER_LEASE_S + 0.5                  # no heartbeat for the lease
+    assert r.want.size() == 0
+    assert r.stats.totals()["home"]["want_lapsed"] == 1
+    assert any("listener lease ran out with a stream on air sid=" in x for x in lines), lines
+    assert "want_lapsed=1" in r.live_line(300)
+    r2, clock2, _ = make()                                       # Listen off mid-stream: said, not lapsed
+    r2.want.heartbeat("tab-a", PERSON, ["fm:FG1"], True)
+    r2.ingest(body(seqs=[0, 1]), "home")
+    r2.want.heartbeat("tab-a", PERSON, [], True)
+    clock2.t += liveaudio.LISTENER_LEASE_S + 0.5
+    assert r2.want.size() == 0 and r2.stats.totals()["home"]["want_lapsed"] == 0
+    r3, clock3, _ = make()                                       # a lapse with nothing on air: not counted
+    r3.want.heartbeat("tab-a", PERSON, ["fm:FG1"], True)
+    clock3.t += liveaudio.LISTENER_LEASE_S + 0.5
+    assert r3.want.size() == 0 and not r3.stats.totals().get("home")
+
+
+def test_a_lapse_is_counted_only_when_nobody_else_wants_the_channel_and_its_stream_is_on_air(monkeypatch):
+    """want_lapsed is judged against what any listener still wants (before Record off and the cap) and only for a
+    stream still on air."""
+    r, clock, _ = make()
+    r.want.heartbeat("tab-a", PERSON, ["fm:FG1"], True)
+    r.want.heartbeat("tab-b", "who:other.example@example.org", ["fm:FG1"], True)
+    r.ingest(body(seqs=[0, 1]), "home")
+    clock.t += liveaudio.LISTENER_LEASE_S - 1
+    r.want.heartbeat("tab-b", "who:other.example@example.org", ["fm:FG1"], True)      # b goes on, a lapses
+    clock.t += 1.5
+    assert r.want.size() == 1 and r.want.listeners() == 1
+    assert r.stats.totals()["home"]["want_lapsed"] == 0
+    r2, clock2, _ = make()                                       # its stream already ended (clip): not a lapse
+    r2.want.heartbeat("tab-a", PERSON, ["fm:FG1"], True)
+    r2.ingest(body(seqs=[0, 1], end={"outcome": "clip", "clips": [{"id": "FG1-1800000000000", "offset_s": 0, "dur_s": 0.5}]}),
+              "home")
+    clock2.t += liveaudio.LISTENER_LEASE_S + 0.5
+    assert r2.want.size() == 0 and r2.stats.totals()["home"]["want_lapsed"] == 0
+    # judged before the cap: b still wants FG1, which the cap (1 channel, b's Priority FG2 first) leaves out of the set
+    r3, clock3, _ = make()
+    other = "who:other.example@example.org"
+    r3.want.heartbeat("tab-a", PERSON, ["fm:FG1"], True)
+    r3.want.heartbeat("tab-b", other, ["fm:FG1", "fm:FG2"], True, priority=["fm:FG2"])
+    r3.ingest(body(seqs=[0, 1]), "home")
+    clock3.t += liveaudio.LISTENER_LEASE_S - 1
+    r3.want.heartbeat("tab-b", other, ["fm:FG1", "fm:FG2"], True, priority=["fm:FG2"])
+    monkeypatch.setattr(liveaudio, "MAX_WANT_CHANNELS", 1)
+    clock3.t += 1.5                                              # a lapses
+    assert r3.want.signal()["channels"] == ["fm:FG2"] and r3.want.listeners() == 1
+    assert r3.stats.totals()["home"]["want_lapsed"] == 0

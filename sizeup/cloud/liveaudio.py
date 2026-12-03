@@ -151,7 +151,10 @@ STAT_KEYS = ("posts", "relayed", "created",
              "end_clip", "end_dropped", "end_lost",
              "stop_unwanted", "stop_record_off", "stop_cap", "stop_displaced", "stop_after_end", "stop_after_closed",
              "stop_bad", "stop_other",
-             "displaced", "closed", "closed_lost", "denied_want", "denied_get")
+             "displaced", "closed", "closed_lost", "denied_want", "denied_get", "want_lapsed")
+# the counters the "live" line shows by name when not 0 (want_lapsed, fix/live-lapse: a listener's lease ran out, its
+# heartbeat stopped, while a stream was on air on its channel)
+EXTRA_KEYS = ("displaced", "closed", "closed_lost", "denied_want", "denied_get", "want_lapsed")
 DROP_WHY = {"unwanted": "unwanted", "record_off": "record_off", "streams_cap": "cap", "displaced": "displaced",
             "after_end": "after_end", "after_closed": "after_closed",
             "bad": "bad", "bad_end": "bad", "codec": "bad"}      # anything else (duplicate, end_unknown, ...): other
@@ -266,6 +269,8 @@ class Want:
         self.changed_at = 0.0                                            # when the set last changed (#1027)
         self.on_change: Callable[[], None] = lambda: None
         self.on_edge: Callable[[int, int], None] = lambda before, after: None   # (#1027) the set's size, before and after
+        # channels that left the set because a listener's lease ran out (its heartbeat stopped), not because it said so
+        self.on_lapse: Callable[[frozenset], None] = lambda chans: None
 
     def _bump(self) -> None:
         self.rev = max(self.rev + 1, int(self.clock() * 1000))
@@ -326,13 +331,15 @@ class Want:
         """The union now (listeners past their lease dropped, Record off left out); a change moves rev."""
         now = self.clock()
         with self._lock:
+            expired = frozenset()
             for k in [k for k, v in self._listeners.items() if v[2] <= now]:
-                del self._listeners[k]
+                expired |= self._listeners.pop(k)[0]
             union = frozenset(c for v in self._listeners.values() for c in v[0])
             levels = {c: NORMAL for c in union}
             for v in self._listeners.values():
                 for c in v[1]:
                     levels[c] = PRIORITY
+        wanted_any = union                    # (a lapse is judged against what anyone still wants, before the filters)
         try:
             union = frozenset(c for c in union if self.record_ok(record_key(c)))
         except Exception:  # noqa: BLE001 - a settings read never streams what may be off: nothing then
@@ -366,6 +373,12 @@ class Want:
             try:
                 self.on_edge(before, len(union))
             except Exception:  # noqa: BLE001 - a log line is never in the way
+                pass
+        lapsed = expired - wanted_any
+        if lapsed:
+            try:
+                self.on_lapse(lapsed)
+            except Exception:  # noqa: BLE001 - a counter is never in the way
                 pass
         return union
 
@@ -442,6 +455,7 @@ class Relay:
         self.cpu_s = 0.0                             # the ingest's own CPU (thread time), for the measurements
         self.want.on_change = self._want_changed
         self.want.on_edge = self._want_edge
+        self.want.on_lapse = self._want_lapse
         self.stats = LiveStats(clock)                # (#1027) per station: posts, chunks, streams, stops
         self.refused_why: dict[str, str] = {}        # sid -> the drop reason it was refused for (stat key)
         self._lg = threading.Lock()
@@ -484,6 +498,16 @@ class Relay:
             self._say("edge", f"wanted set empty -> {after} channel{'s' if after != 1 else ''} (a listener is on)", 6)
         elif before > 0 and after == 0:
             self._say("edge", "wanted set -> empty (no listener; the station stops within its lease)", 6)
+
+    def _want_lapse(self, chans: frozenset) -> None:
+        """A listener's lease ran out (its heartbeat stopped: a frozen or closed tab, a network drop) and took channels
+        out of the set while a stream was on air on one of them: counted per stream (want_lapsed) and logged."""
+        with self.cond:
+            hit = [st for st in self.streams.values() if st.end is None and st.channel in chans]
+        for st in hit:
+            self.stats.add(self.stats.name(st.station), "want_lapsed")
+            self._say("lapse", f"listener lease ran out with a stream on air sid={st.sid} kind={st.kind} "
+                               "(no heartbeat for the lease: the stream ends)")
 
     def denied(self, where: str, n: int = 1, station: str = "hub") -> None:
         """(#1027) A signed-in reader refused a source it may not hear: "want" (left out of its heartbeat) or "get"
@@ -533,8 +557,7 @@ class Relay:
             parts.append(f"{name}[posts={t['posts']} last={f'{now - last:.0f}s' if last else '-'} relayed={t['relayed']}"
                          + (f" drop[{drops}]" if drops else "") + f" streams={t['created']} ended[clip={t['end_clip']} "
                          f"dropped={t['end_dropped']} lost={t['end_lost']}]" + (f" stop[{stops}]" if stops else "")
-                         + "".join(f" {k}={t[k]}" for k in ("displaced", "closed", "closed_lost", "denied_want", "denied_get")
-                                   if t[k]) + "]")
+                         + "".join(f" {k}={t[k]}" for k in EXTRA_KEYS if t[k]) + "]")
         if not parts and not (n or listeners or gets):
             return None
         return f"live {self._span(window_s)}: wanted={n} listeners={listeners} gets={gets} " + " ".join(parts)

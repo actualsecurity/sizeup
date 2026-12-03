@@ -76,6 +76,7 @@ from typing import Callable
 
 import numpy as np
 
+from sizeup.channels import static_db
 from sizeup.procenv import child_env
 
 RATE = 16000
@@ -133,8 +134,14 @@ CHAIN_S = MAX_FRAMES * FRAME / RATE   # a page and its continuations: no window 
 # (a hiss level learned high, a weak unmodulated carrier or a PC spur on the antenna, noise after a page
 # had opened the long hang) held the squelch open with the reference frozen: split every 2 minutes and
 # reopened at once. An open squelch with nothing in the voice band over the hiss band for STEADY_FRAMES is
-# not a transmission: it ends where the content did, and the hiss reference is relearned from what held it.
+# not a transmission: it ends where the content did, and the hiss reference is relearned from what held it. On a
+# paging channel a strong keyed carrier with nothing on it (over the static line, sizeup/channels.py) is kept as a
+# recording of its own (its first 30 s), never thrown away unheard; every hold is logged by the receiver. Relearned
+# from a carrier, the reference would hide a page keyed on it later (or just after it goes): so the carrier is watched
+# against the old reference while it lasts, and tones or speech on it open a transmission (_watch_carrier).
 STEADY_FRAMES = 20 * 30        # 30 s with no tones, speech or data
+PRE_CONTENT_FRAMES = 4         # a transmission opened by content on a held carrier starts 0.2 s before it
+CARRIER_ROW_S = 600.0          # a strong carrier with nothing on it: one recording per channel this often at most
 STEADY_DB = 3.0                # content: voice-band energy this far over the frame's own 4-7.5 kHz energy.
                                # Hiss is flat or falls toward the voice band (0 dB or under); voice under a
                                # weak carrier (8 dB of quieting, test_long_page_with_quieting_dips) 2-8 dB.
@@ -371,6 +378,16 @@ def speech_seconds(audio: np.ndarray, rate: int = RATE, margin_db: float = 8.0) 
     return float((e > floor + margin_db).sum() * blk / rate)
 
 
+@dataclass
+class _Carrier:
+    """The carrier a steady hold left on the channel (NoiseSquelch._watch_carrier)."""
+    levels: deque               # the hiss reference from before it (NoiseSquelch.levels, hiss)
+    hiss: float
+    start: float = 0.0          # when it opened the squelch
+    gone: int = 0               # frames under close_db against that reference
+    recent: deque = field(default_factory=lambda: deque(maxlen=20))   # (frame, content, quieting)
+
+
 class NoiseSquelch:
     """Streaming FM noise squelch. feed() 50 ms frames; get finished Segments back.
 
@@ -446,6 +463,14 @@ class NoiseSquelch:
         self.open_since: float | None = None   # wall clock: open continuously since (brief closes bridged)
         self._closed_n = 0                  # frame count when the squelch last closed
         self.relearned = 0                  # times the hiss reference was relearned from a steady hold (#116)
+        self.carrier_opens = 0              # ... and opened again by content on the carrier that held it
+        # ... the last one: (seconds open, median quieting dB, content before it, a carrier with nothing on it kept)
+        self.steady: tuple[float, float, bool, bool, bool] | None = None   # (..., not kept: one row per CARRIER_ROW_S)
+        self.carrier_gone: tuple[float, float] | None = None     # the held carrier went: (its length s, its start)
+        self._carrier_row_at: float | None = None               # the last "carrier" recording kept (CARRIER_ROW_S)
+        # After a steady hold: the carrier that held it, watched while closed (_watch_carrier): the hiss reference
+        # from before it, how long it has been under close_db against that, and its last frames (frame, content, q)
+        self._carrier: _Carrier | None = None
 
     @property
     def keyed(self) -> bool:
@@ -512,6 +537,8 @@ class NoiseSquelch:
         self._n += 1
         if not self.open and self.floor is None:
             self.levels.append(lvl)  # only idle frames teach the hiss level
+        if not self.open and self._carrier is not None and self._watch_carrier(frame, spec, lvl):
+            return None
         if self._n % 20 == 0 or self._n == LEARN_FRAMES:
             self.hiss = float(np.percentile(np.fromiter(self.levels, float), 80))
         q = 10 * np.log10(self.hiss / lvl) if self.hiss > 0 else 0.0
@@ -869,18 +896,80 @@ class NoiseSquelch:
         """The squelch has been open STEADY_FRAMES with nothing on it (#116): not a carrier anyone is using.
         The transmission, if it had tones, speech or data, ended at frame n (the last of them + the hang);
         the rest is dropped. The hiss reference is relearned from what held it open, so that level can't
-        open the squelch again (it comes back up by itself, as the idle level is learned, once that goes)."""
+        open the squelch again (it comes back up by itself, as the idle level is learned, once that goes).
+        Nothing at all on it: dropped, except a strong keyed carrier on a paging channel, kept whole ("carrier").
+        Either way self.steady says what it was (the receiver logs it: a hold never ends unseen)."""
         hold = [self.hiss * 10 ** (-v / 10) for v in self._qs[n:]]
-        if self._last_content >= 0:
+        held_s, q, start = len(self._frames) * FRAME / RATE, float(np.median(self._qs)), self._start
+        content, kept, capped, now = self._last_content >= 0, False, False, self.clock()
+        strong = self._paging and self.keyed and q >= static_db(self.open_db)
+        if content:
             seg = self._close(n, "steady")
-        else:                                       # nothing at all since it opened
+        elif strong and (self._carrier_row_at is None or now - self._carrier_row_at >= CARRIER_ROW_S):
+            # A paging channel keyed by a strong carrier (a transmitter, not a spur or a hiss learned high: the
+            # static line, sizeup/channels.py) with nothing heard on it: a recording all the same, never thrown
+            # away unheard (a page with no audio is still something on the air someone may want to play back;
+            # 29 s of it was a row already, 30 s left nothing at all). One per CARRIER_ROW_S: a carrier keyed
+            # over and over with nothing on it is one row, not one every 30 s.
+            seg = self._close(len(self._frames), "carrier")
+            kept = seg is not None
+            if kept:
+                self._carrier_row_at = now
+        else:                                       # nothing at all since it opened (strong: over the cap)
+            capped = strong
             self._frames, self._qs, self.open, self.continuing = [], [], False, False
             self._closed_n, self._cont_left, self._cont_run = self._n, 0, []
             seg = None
+        if self._carrier is None and self.hiss > 0:
+            # the reference from before the hold (never the relearned one: a hold opened over a held carrier, then
+            # held again, keeps the first carrier's reference)
+            self._carrier = _Carrier(self.levels, self.hiss, start)
         self.levels = deque(hold, maxlen=HISTORY_FRAMES)
         self.hiss = float(np.percentile(np.fromiter(self.levels, float), 80))
         self.relearned += 1
+        self.steady = (held_s, q, content, kept, capped)
         return seg
+
+    def _watch_carrier(self, frame: np.ndarray, spec: np.ndarray, lvl: float) -> bool:
+        """Closed after a steady hold (the hiss reference relearned from the carrier that held it): that carrier, frame
+        by frame, against the reference from before it. Content on it (tones or speech: STEADY_DB in DENSE_FRAMES of
+        the last 20, as an open squelch counts it) opens a transmission there, from PRE_CONTENT_FRAMES before the
+        first of it, with the old reference back: a page keyed on a carrier that was already up is never lost to the
+        relearned reference (under it, the carrier reads ~0 dB, and tones and speech add nothing at 4-7.5 kHz). The
+        carrier gone (under close_db against the old reference for the hang): the old reference is back at once, so
+        a page right after it opens as it would have before the hold. True: it opened."""
+        c = self._carrier
+        q = 10 * np.log10(c.hiss / lvl)
+        if q < self.close_db:
+            c.gone += 1
+            c.recent.clear()
+            if c.gone > HANG_FRAMES:
+                self._restore()
+                self.carrier_gone = (self.clock() - c.gone * FRAME / RATE - c.start, c.start)   # its real length
+            return False
+        c.gone = 0
+        c.recent.append((frame, float(spec[self._vb].mean()) >= lvl * 10 ** (STEADY_DB / 10), q))
+        if sum(x[1] for x in c.recent) < DENSE_FRAMES:
+            return False
+        run = list(c.recent)
+        first = next(i for i, x in enumerate(run) if x[1])
+        run = run[max(0, first - PRE_CONTENT_FRAMES):]
+        self._restore()
+        self._begin(run[0][0], run[0][2], self.clock() - len(run) * FRAME / RATE, up_db=self.close_db)
+        for f, _content, v in run[1:]:
+            self._frames.append(f)
+            self._qs.append(v)
+            self._said.append(_content)
+            self._idlike.append(False)
+            self._recent.append(_content)
+        self._last_content = len(self._frames) - 1
+        self.carrier_opens += 1
+        return True
+
+    def _restore(self) -> None:
+        """The hiss reference from before the steady hold, back (_watch_carrier)."""
+        c, self._carrier = self._carrier, None
+        self.levels, self.hiss = c.levels, c.hiss
 
     def _set_floor(self, q: float | None) -> None:
         self.floor, self._floor_gone, self._under = q, 0, []
@@ -1146,6 +1235,9 @@ class NfmReceiver:
         self._proc: subprocess.Popen | None = None
         self.clock: Callable[[], float] = time.time
         self._stuck: float | None = None        # busy_since of the open spell logged as stuck
+        self._steady_seen: tuple | None = None  # the squelch's last steady hold, logged (_watch_open)
+        self._carrier_opens_seen = 0            # ... and its opens on the held carrier (a new squelch: from 0)
+        self._gone_seen: tuple | None = None    # ... and the held carrier going (its real length)
         self._gone: float | None = None         # when its dongle went absent (logged once; once again when back, #547)
         # (#703) the app's: a stall with no audio at all since its rtl_fm started (on_stall), and audio (on_audio:
         # the first of each start). Each called from this receiver's own thread; one that raises is ignored.
@@ -1402,8 +1494,30 @@ class NfmReceiver:
 
     def _watch_open(self) -> None:
         """Log once when the squelch has been open continuously for STUCK_S (#116), and once when it
-        closes after that, with what held it: enough to tell a long page from a squelch held by noise."""
+        closes after that, with what held it: enough to tell a long page from a squelch held by noise. And a line
+        for each steady hold (NoiseSquelch._steady): what it was and whether anything of it was kept."""
         sq = self.squelch
+        st = getattr(sq, "steady", None)
+        if st is not None and st is not self._steady_seen:
+            self._steady_seen = st
+            held_s, q, content, kept, capped = st
+            self.on_event(f"{self.channel.label}: "
+                          + (f"nothing heard for 30 s on the carrier ({q:.1f} dB): the recording ends at its last "
+                             "sound" if content else
+                             f"carrier with no tones or speech cut at {held_s:.0f} s ({q:.1f} dB): "
+                             + ("kept as a recording" if kept else
+                                f"not kept (one such recording per {CARRIER_ROW_S / 60:.0f} min)" if capped else
+                                "dropped, not a transmission"))
+                          + "; watching it for tones or speech")
+        gone = getattr(sq, "carrier_gone", None)
+        if gone is not None and gone is not self._gone_seen:
+            self._gone_seen = gone
+            self.on_event(f"{self.channel.label}: the held carrier went after {_mmss(round(gone[0]))}")
+        n = getattr(sq, "carrier_opens", 0)
+        if n != self._carrier_opens_seen:
+            if n > self._carrier_opens_seen:
+                self.on_event(f"{self.channel.label}: tones or speech on the held carrier: recording")
+            self._carrier_opens_seen = n
         since = sq.busy_since
         if since is None:
             if self._stuck is not None:
