@@ -5,6 +5,6 @@
 # CI runs them in the `ui` job, not in the pytest shards: browsers are heavy, and they need Chromium installed.
 set -eu
 while read -r f; do
-  grep -qE 'playwright(\.sync_api|\.async_api)|sync_playwright|async_playwright|^from tests\.[a-z_0-9]+ import .*\b(browser|browser_page)\b' "$f" && echo "$f"
+  grep -qE 'playwright(\.sync_api|\.async_api)|sync_playwright|async_playwright|from tests\.[a-z_0-9]+ import .*\b(browser|browser_page)\b' "$f" && echo "$f"
 done | sort
 exit 0

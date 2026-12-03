@@ -191,7 +191,7 @@ jobs:
           PYTHONFAULTHANDLER: "1"
         run: |
           set -o pipefail
-          python -m pytest -q -p no:cacheprovider -n 1 --dist loadfile -rs \
+          python -m pytest -q -p no:cacheprovider -n 2 --dist loadfile -rs \
             --junitxml=/tmp/ui-junit.xml -o junit_family=xunit1 $(cat /tmp/ui-files.txt) | tee /tmp/ui-out.txt
       - name: "Skips and counts"
         if: always()

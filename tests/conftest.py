@@ -580,7 +580,7 @@ def _no_service_choices_past_a_test():
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
     report = yield
-    if report.skipped and browser_flags.missing_browser_skip(report) and os.environ.get("CI", "").lower() in ("true", "1"):
+    if report.skipped and browser_flags.missing_browser_skip(report) and browser_flags.in_ci():
         reason = browser_flags.skip_reason(report)
         report.outcome = "failed"
         report.longrepr = f"CI has Playwright and Chromium, so this UI test must not skip for the browser: {reason}"
@@ -590,4 +590,5 @@ def pytest_runtest_makereport(item, call):
 # Test browsers never open an audio output (tests/browser_flags.py): every Chromium launch gets the audio-free flags
 from tests import browser_flags  # noqa: E402
 browser_flags.install()
+browser_flags.scale_waits()
 

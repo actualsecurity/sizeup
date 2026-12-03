@@ -361,8 +361,12 @@ def test_in_a_browser_a_pin_click_selects_its_row_and_a_row_its_pin(tmp_path, mo
             pg.goto(base + "/cad#intel")
             if not pg.evaluate("() => !!document.createElement('canvas').getContext('webgl2')"):
                 pytest.skip("no WebGL in this Chromium")
-            pg.wait_for_function("() => IntelPage._mp.ready && IntelPage._mp.m.isSourceLoaded('il-pins') "
-                                 "&& IntelPage._mp.m.queryRenderedFeatures({ layers: ['il-pin'] }).length === 2")
+            try:
+                pg.wait_for_function("() => IntelPage._mp.ready && IntelPage._mp.m.isSourceLoaded('il-pins') "
+                                     "&& IntelPage._mp.m.queryRenderedFeatures({ layers: ['il-pin'] }).length === 2")
+            except Exception as e:  # noqa: BLE001
+                raise AssertionError("the pins never showed: " + str(pg.evaluate("() => ({ready: IntelPage._mp.ready, loaded: IntelPage._mp.m.isSourceLoaded('il-pins'), "
+                                                      "map: IntelPage._mp.m.loaded(), n: IntelPage._mp.m.queryRenderedFeatures({layers: ['il-pin']}).length})")) + str(errors)) from e
             ids = pg.eval_on_selector_all("#il-rows tr.il-row", "rs => rs.map((r) => Number(r.dataset.id))")
             # the second row's pin, clicked where the map draws it
             box = pg.locator("#il-map").bounding_box()

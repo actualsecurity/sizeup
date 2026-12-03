@@ -358,12 +358,14 @@ def test_in_a_browser_the_clock_tick_never_measures(header):
     header.set(QUIET)
     pg = header.page(1440)
     runs = pg.evaluate("HeaderFit.state().runs")
-    for _ in range(40):          # the page's own first measures (fonts, the first polls) settle before the clock is watched
+    quiet = 0
+    for _ in range(120):         # the page's own first measures (fonts, the first polls) settle before the clock is watched
         pg.wait_for_timeout(250)
         again = pg.evaluate("HeaderFit.state().runs")
-        if again == runs:
-            break
+        quiet = quiet + 1 if again == runs else 0
         runs = again
+        if quiet >= 8:           # two seconds with no measure
+            break
     t0 = pg.evaluate("document.getElementById('clock-local').textContent")
     pg.evaluate("""() => { window.__sz = []; const ro = new ResizeObserver((es) => es.forEach((e) => window.__sz.push([e.target.id || e.target.className, e.target.textContent, e.contentRect.width])));
                         document.querySelectorAll('body > header *').forEach((n) => ro.observe(n)); }""")

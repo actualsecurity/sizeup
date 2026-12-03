@@ -420,8 +420,12 @@ def test_in_a_browser_the_map_is_resized_by_its_edge_and_its_pins_at_one_point_b
             pg.goto(base + "/cad#intel")
             if not pg.evaluate("() => !!document.createElement('canvas').getContext('webgl2')"):
                 pytest.skip("no WebGL in this Chromium")
-            pg.wait_for_function("() => IntelPage._mp.ready && IntelPage._mp.m.isSourceLoaded('il-pins') "
-                                 "&& IntelPage._mp.m.queryRenderedFeatures({ layers: ['il-pin'] }).length === 3")
+            try:
+                pg.wait_for_function("() => IntelPage._mp.ready && IntelPage._mp.m.isSourceLoaded('il-pins') "
+                                     "&& IntelPage._mp.m.queryRenderedFeatures({ layers: ['il-pin'] }).length === 3")
+            except Exception as e:  # noqa: BLE001
+                raise AssertionError("the pins never showed: " + str(pg.evaluate("() => ({ready: IntelPage._mp.ready, loaded: IntelPage._mp.m.isSourceLoaded('il-pins'), "
+                                                      "map: IntelPage._mp.m.loaded(), n: IntelPage._mp.m.queryRenderedFeatures({layers: ['il-pin']}).length})")) + str(errors)) from e
             # every pin in view (fitted), the point with two badged once
             assert pg.evaluate("() => { const m = IntelPage._mp.m, b = m.getBounds(); return IntelPage._mp.data.pins"
                                ".every((p) => b.contains([p.lon, p.lat])); }")
