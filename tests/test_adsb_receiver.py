@@ -671,10 +671,13 @@ class PreWatch:
         return ly
 
     def feed(self, snap, dt=5.0):
-        self.clock.t += dt
-        self.ly.tracks.update(Snapshot(self.clock.t, snap.planes))
-        self.ly.view = self.ly._view()
-        self.ly._watch(self.clock.t)
+        """The snapshot, then the same aircraft's next message 2 s later: a squawk counts once a second ADS-B
+        message confirms it (#1070, aircraft.CONFIRM_S)."""
+        for step in (dt - 2.0, 2.0):
+            self.clock.t += step
+            self.ly.tracks.update(Snapshot(self.clock.t, snap.planes))
+            self.ly.view = self.ly._view()
+            self.ly._watch(self.clock.t)
 
     def items(self, source="adsb"):
         return [r for r in self.aa._rows("1 = 1", (), 100) if r["source"] == source]
