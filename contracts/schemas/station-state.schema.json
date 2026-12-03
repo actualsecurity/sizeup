@@ -40,13 +40,15 @@
       "additionalProperties": true,
       "required": ["synced"],
       "properties": {
-        "synced": {"type": ["boolean", "null"], "description": "True when the clock is synchronised to a reference, false when not, null when it could not be read (see `reason`)."},
+        "synced": {"type": ["boolean", "null"], "description": "True when the clock is disciplined: synchronised to a reference and steered (see `steered`). False when not, null when it could not be read (see `reason`)."},
+        "steered": {"type": "boolean", "description": "False when chronyd runs with -x (it watches, never steers) or the station is in a container or WSL2, where the host's own time sync rules (#788); then `synced` is false with `source` and `offset_ms` still filled in. Absent with `synced` null."},
         "method": {"type": "string", "x-known": ["chrony", "timedatectl", "adjtimex"], "description": "What answered. Absent with `synced` null."},
         "source": {"type": ["string", "null"], "description": "chrony's reference (name or address); else the method's name."},
         "offset_ms": {"type": ["number", "null"], "description": "The clock's offset from its reference, milliseconds (chrony's `System time`, or adjtimex's offset); null when the method does not say or the clock is not synced."},
         "stratum": {"type": ["integer", "null"], "minimum": 0, "description": "chrony's stratum; null from the other methods or when not synced."},
         "last_sync_age_s": {"type": ["number", "null"], "minimum": 0, "description": "Seconds since chrony last updated the clock from its reference; null from the other methods."},
-        "back_steps_1h": {"type": "integer", "minimum": 0, "description": "Backward steps of the wall clock seen in the last hour: the wall clock minus the boot clock moved back by more than 0.5 s (plus 10 % of the time between two samples) between two posts at most 30 s apart. Counts the 2 s corrections of #788 that `wall_steps` (beyond 5 s) never does. Absent when the watch failed."},
+        "back_steps_1h": {"type": "integer", "minimum": 0, "description": "Backward steps of the wall clock seen in the last hour: the wall clock minus the boot clock moved back by more than 0.5 s (plus 10 % of the time between two samples) between two posts at most 30 s apart. Counts the 2 s corrections of #788 that `wall_steps` (beyond 5 s) never does; the smaller ones are in `back_s_1h`. Absent when the watch failed."},
+        "back_s_1h": {"type": "number", "minimum": 0, "description": "Seconds the wall clock fell behind the boot clock in the last hour: the sum of every backward move of (wall clock - boot clock) between two posts at most 30 s apart. #788's signature is about 170 s/h (the boot clock's 4-5 % drift plus steps of 0.2-0.3 s that `back_steps_1h` misses). Absent when the watch failed."},
         "reason": {"type": "string", "maxLength": 200, "description": "Only with `synced` null: why each method failed."}
       }
     },

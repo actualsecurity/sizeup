@@ -750,6 +750,7 @@ class StationLink:
         if p25 is not None and p25.sink is getattr(self, "live_lane", None):
             p25.stop()                              # (its wanted file says nothing: trunk-recorder sends nothing)
             p25.sink = p25.want = None
+        self.clock.stop()
         self.wall.stop()                      # (the step count saved: a restart carries it on)
 
     # -- health -------------------------------------------------------------------------------------

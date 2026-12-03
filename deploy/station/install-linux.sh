@@ -1467,10 +1467,15 @@ packages() {
 
 # -- time sync: chrony (#1071 S2) ---------------------------------------------------------------------
 # Several stations match copies of one transmission by time, so a station's clock must be disciplined, not
-# stepped back by ~2 s now and then (#788). Installs and enables chrony with the distro's own config (an existing
-# one is kept; no other system setting changes) and, only once chrony is running, disables systemd-timesyncd so the
-# two don't fight. Safe to repeat; never fatal (a station without chrony still works, the clock report says so).
-# No systemd (CI, a WSL2 distro before its restart) is a no-op with a message.
+# stepped back by ~2 s now and then (#788). On a plain Linux station: installs and enables chrony with the distro's
+# own config (an existing one is kept; no other system setting changes).
+#   * On Ubuntu / Debian chrony and systemd-timesyncd both provide time-daemon and conflict: apt REMOVES timesyncd when
+#     it installs chrony, before chrony has run. So if chrony is not running afterwards, timesyncd is put back and
+#     enabled (a box is never left without a time daemon). Where both exist, timesyncd is disabled once chrony runs.
+#   * WSL2 and other containers: REPORT ONLY, nothing is installed or changed. chronyd there runs with -x (it
+#     watches, never steers) and would fight Hyper-V's own time sync (#788: the fix is the clocksource in .wslconfig
+#     and Windows' w32time). SYNC_IN_CONTAINER is never set.
+# Safe to repeat; never fatal. No systemd (CI, a WSL2 distro before its restart): a no-op with a message.
 time_sync() {
   step "time sync (chrony)"
   if [ "$CI_MODE" -eq 1 ] || [ "$HAVE_SYSTEMD" -eq 0 ]; then
@@ -1479,8 +1484,15 @@ time_sync() {
     say "time sync: skipped ($why)$(is_wsl && echo '; WSL2: turn systemd on in /etc/wsl.conf, then run this again')"
     return 0
   fi
+  if is_wsl || systemd-detect-virt --container --quiet 2>/dev/null; then
+    say "time sync: WSL2 / container: nothing changed (chrony there only watches the clock, it can't steer it). The clock is reported on the station's Health; to fix drift see issue #788 (clocksource in .wslconfig, Windows w32time)"
+    return 0
+  fi
+  local apt_opts=(-o DPkg::Lock::Timeout=60 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
   if ! dpkg-query -W -f '${db:Status-Status}' chrony 2>/dev/null | grep -qx installed; then
-    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends chrony; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -q "${apt_opts[@]}" || warn "time sync: apt-get update failed"
+    if ! apt-get install -y -q --no-install-recommends "${apt_opts[@]}" chrony; then
       warn "time sync: chrony did not install: the clock stays as it is (sizeup-station doctor shows it)"
       return 0
     fi
@@ -1488,7 +1500,15 @@ time_sync() {
   systemctl enable --quiet chrony.service 2>/dev/null || warn "time sync: could not enable chrony"
   systemctl is-active --quiet chrony.service || systemctl start chrony.service 2>/dev/null || true
   if ! systemctl is-active --quiet chrony.service; then
-    warn "time sync: chrony is not running$(is_wsl && echo ' (WSL2)'): systemd-timesyncd, if any, is left as it is"
+    # installing chrony removed systemd-timesyncd (they conflict): put it back so the box keeps a time daemon
+    warn "time sync: chrony is not running: putting systemd-timesyncd back"
+    export DEBIAN_FRONTEND=noninteractive
+    if apt-get install -y -q --no-install-recommends "${apt_opts[@]}" systemd-timesyncd \
+       && systemctl enable --now systemd-timesyncd.service 2>/dev/null; then
+      say "time sync: systemd-timesyncd is running again"
+    else
+      warn "time sync: could not bring systemd-timesyncd back: the box may have no time daemon"
+    fi
     return 0
   fi
   if systemctl is-active --quiet systemd-timesyncd.service 2>/dev/null || systemctl is-enabled --quiet systemd-timesyncd.service 2>/dev/null; then

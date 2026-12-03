@@ -7,12 +7,14 @@
   "paging": [],
   "clock": {
     "synced": true,
+    "steered": true,
     "method": "chrony",
     "source": "ntp1.example.net",
     "offset_ms": -0.012,
     "stratum": 3,
     "last_sync_age_s": 41.5,
-    "back_steps_1h": 0
+    "back_steps_1h": 0,
+    "back_s_1h": 0.0
   },
   "status": {
     "id": "st-north",
@@ -42,8 +44,8 @@
       {
         "label": "Fireground 1",
         "mhz": 453.1,
-        "state": "down",
-        "detail": "cannot start rtl_fm: not installed",
+        "state": "starting",
+        "detail": "",
         "restarts": 0,
         "open": false,
         "last_heard": null,
@@ -63,8 +65,8 @@
       {
         "label": "Tower",
         "mhz": 118.5,
-        "state": "down",
-        "detail": "cannot start rtl_fm: not installed",
+        "state": "starting",
+        "detail": "",
         "restarts": 0,
         "open": false,
         "last_heard": null,
@@ -266,7 +268,7 @@
         "unknown": [],
         "encrypted": [],
         "watched": [],
-        "split": {"would": 0, "split": 0, "flip": 0, "alias": 0, "calls": 0, "cut": 0, "since": 1794990000.0}
+        "split": {"would": 0, "split": 0, "flip": 0, "alias": 0, "calls": 0, "cut": 0, "since": 1794989999.0}
       }
     ],
     "reception": {

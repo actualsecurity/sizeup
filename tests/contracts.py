@@ -219,8 +219,8 @@ def scrub(name: str, body: dict, tmp: Path | str = "") -> dict:
         return o
     body = words(body)
     if "clock" in body:                 # this machine's: a chrony-synced station, the count the run saw (0)
-        body["clock"] = {"synced": True, "method": "chrony", "source": "ntp1.example.net", "offset_ms": -0.012,
-                         "stratum": 3, "last_sync_age_s": 41.5, "back_steps_1h": 0}
+        body["clock"] = {"synced": True, "steered": True, "method": "chrony", "source": "ntp1.example.net",
+                         "offset_ms": -0.012, "stratum": 3, "last_sync_age_s": 41.5, "back_steps_1h": 0, "back_s_1h": 0.0}
     st = body.get("status")
     if isinstance(st, dict):
         hl = st["health"]
