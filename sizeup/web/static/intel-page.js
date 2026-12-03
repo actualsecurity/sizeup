@@ -55,7 +55,7 @@ window.IntelPage = (() => {
                open: false, sel: null, hashRange: "", upto: null, uptoQs: null };
   // the map: m its MapLibre map, pins its IntelMap layer, key what it last read for, fit the filters it last fitted
   // moved: the viewer moved the map since it was last fitted (the pins changing then keep the view)
-  const mp = { on: null, m: null, pins: null, ready: false, key: "", seq: 0, fit: null, data: null, qs: "", pending: false,
+  const mp = { tseq: 0, on: null, m: null, pins: null, ready: false, key: "", seq: 0, fit: null, data: null, qs: "", pending: false,
                moved: false };
   const MAP_KEY = "sizeup.intelMap";
   const LEVELS = { push: "pushed", held: "at push, not pushed", map: "on the card and the map", log: "logged only",
@@ -551,6 +551,17 @@ window.IntelPage = (() => {
     if (r) r.tr.classList.add("il-sel");
     if (mp.pins) mp.pins.select(id);
     selLink();
+    trailRead(id);
+  }
+  // a selected squawk event: its aircraft's whole trail on the map (the hub keeps it; none once it has landed or left)
+  async function trailRead(id) {
+    const seq = ++mp.tseq;
+    const pin = id != null && mp.data && mp.data.pins.find((p) => p.id === id);
+    if (!pin || pin.category !== "squawk") { if (mp.pins) mp.pins.trail([]); return; }
+    try {
+      const t = await api("GET", `/api/cad/intel/squawk-trail?id=${id}`);
+      if (seq === mp.tseq && mp.pins) mp.pins.trail(t.trails || []);
+    } catch (_) { if (seq === mp.tseq && mp.pins) mp.pins.trail([]); }       // (no trail: the pin alone)
   }
   function selLink() {                         // a pin of another page selected: its More info from here
     const off = $("#il-map-sel"), id = st.sel, on = id != null && mp.on && !st.rows.has(id);

@@ -398,25 +398,31 @@ def test_the_station_sends_only_what_changed_nearest_first_and_only_what_the_hub
     d = Deltas()
     body, _ = d.build(snap, 100.0, True)
     hexes = [r[0] for r in body["ac"]]
-    assert body["full"] and len(hexes) == 10 and not {"a0f350", "a0f040", "a0f0ff"} & set(hexes)
+    # the hub's Settings choose the radius (up to 40 nm) and the ceilings (0 = no limit): the station sends out to 1.5 x 40 nm, at any altitude
+    assert body["full"] and len(hexes) == 12 and {"a0f350", "a0f040"} <= set(hexes) and "a0f0ff" not in hexes
+    far = Snapshot(snap.now, (Plane(hex="a0f099", lat=42.10, lon=-73.70, alt_baro=3000, seen=0.1, seen_pos=0.1),))
+    assert d.build(far, 100.0, True)[0]["ac"] == []                   # 62 nm: past what any Setting keeps
+    d = Deltas()
+    body, _ = d.build(snap, 100.0, True)
     dist = [A.nm(A.ARP[0], A.ARP[1], r[1], r[2]) for r in body["ac"]]
     assert dist == sorted(dist)                                       # nearest first
     assert all(len(str(r[1]).split(".")[1]) <= 5 for r in body["ac"])  # ~1 m
     d.sent_ok(body, snap, 100.0)
     assert d.build(snap, 101.0, True) == (None, False)                # nothing changed
     moved = readsb_snap(changes={"abedb1": {"lat": 41.0, "seen_pos": 0.0}})
+    moved = Snapshot(moved.now, moved.planes + extra)
     body, _ = d.build(moved, 102.0, True)
     assert [r[0] for r in body["ac"]] == ["abedb1"] and body["gone"] == [] and not body["full"]
     d.sent_ok(body, moved, 102.0)
     body, _ = d.build(moved, 100.0 + REFRESH_S, True)                 # still heard, unchanged: again every 5 s
-    assert len(body["ac"]) == 9 and "abedb1" not in [r[0] for r in body["ac"]]
+    assert len(body["ac"]) == 11 and "abedb1" not in [r[0] for r in body["ac"]]
     d.sent_ok(body, moved, 100.0 + REFRESH_S)
     fewer = Snapshot(moved.now, tuple(p for p in moved.planes if p.hex != "a9096a"))
     body, _ = d.build(fewer, 106.0, True)
     assert body["gone"] == ["a9096a"] and body["ac"] == []
     capped = Deltas(cap=3)
     body, _ = capped.build(snap, 100.0, True)
-    assert len(body["ac"]) == 3 and capped.dropped == 7
+    assert len(body["ac"]) == 3 and capped.dropped == 9
 
 
 def test_an_emergency_squawk_goes_at_once_and_the_rest_waits_for_the_hubs_interval():

@@ -114,8 +114,9 @@ HTTP (sizeup/web/server.py; any signed-in person, GET only):
                             feeds: [{... role, n, fresh, ok, at, shown, resting, healthy}], credit, at (the newest feed
                             time), fetched, error, stale_s, drop_s, airport, registry, receiver,
                             aircraft: [{hex, cs, flight, reg, reg_src, type, model, model_src, kind, cat, airline, lat, lon,
-                            alt, gs, trk, tr, vr, sq, emerg, phase, rwy, appr, dist, eta, age, pos, band, src, trail}],
-                            counts, atc: who talked on HPN Tower (#252, sizeup/atc_talkers.py map_payload) | null}
+                            alt, gs, trk, tr, vr, sq, emerg, sos (a CONFIRMED emergency now), phase, rwy, appr, dist, eta, age, pos, band, src, trail}],
+                            counts, atc: who talked on HPN Tower (#252, sizeup/atc_talkers.py map_payload) | null,
+                            sos_trails: [{hex, cs, on, pts: [[lon, lat]]}] each confirmed emergency's whole history in the radius}
 """
 
 from __future__ import annotations
@@ -220,6 +221,11 @@ TRAIL_S = 90.0                # trail kept and sent (feed seconds): short (short
 TRAIL_SPACING_M = 60.0        # a trail point after moving this far (shortfinal's TRAIL_SPACING_M) ...
 TRAIL_MAX_GAP_S = 15.0        # ... or after this long, so slow movers still get points (shortfinal's TRAIL_MAX_GAP_S)
 TRAIL_POINTS = 30             # per aircraft per answer, every one drawn; more are thinned, the newest kept
+# The emergency trail: every aircraft in the radius keeps a long, sparse history (so a squawk's trail can start from the
+# first time the hub saw it, not from the squawk), bounded: one point at most every HIST_SPACING_S, HIST_POINTS at most
+# (720 x 5 s = 1 h; the oldest let go), cleared when it leaves the radius, gone with its track after DROP_S.
+HIST_SPACING_S = 5.0
+HIST_POINTS = 720
 TURN_GAP_S = (1.0, 20.0)      # a turn rate from two fixes this far apart (closer: noise; further: it may have turned back)
 MAX_TURN_DPS = 3.0            # a standard-rate turn; a sharper reading is clamped to it
 JUMP_MIN_M = 1500.0
@@ -1066,6 +1072,7 @@ class Track:
     pos_time: float | None
     msg_time: float
     trail: deque = field(default_factory=deque)        # (feed time, lat, lon), oldest first
+    hist: deque = field(default_factory=lambda: deque(maxlen=HIST_POINTS))   # the long, sparse one (HIST_SPACING_S)
     jumps: int = 0
     turn: float | None = None                           # deg/s (+ right): the feed's, else from its last two fixes
 
@@ -1073,6 +1080,7 @@ class Track:
 class Tracks:
     def __init__(self, radius_nm: float = RADIUS_NM, drop_s: float = DROP_S):
         self.radius_nm, self.drop_s = radius_nm, drop_s
+        self.hist_nm: float | None = None               # the Setting's radius: the history is kept inside it (None: radius_nm)
         self.tracks: dict[str, Track] = {}
         self.now: float | None = None
 
@@ -1102,6 +1110,7 @@ class Tracks:
                     t.pos_time = pos_time
             if ac.has_position and pos_time is not None:
                 self._trail(t, pos_time, ac)
+                self._hist(t, pos_time, ac)
         for h, t in list(self.tracks.items()):
             last = t.pos_time if t.pos_time is not None else t.msg_time
             if self.now - last > self.drop_s:
@@ -1127,6 +1136,7 @@ class Tracks:
             return True
         t.jumps = 0
         t.trail.clear()              # it really is there: start its trail over, no spike
+        t.hist.clear()
         return False
 
     @staticmethod
@@ -1156,6 +1166,21 @@ class Tracks:
             trail[-1] = (when, last[1], last[2])
         while trail and when - trail[0][0] > TRAIL_S:
             trail.popleft()
+
+    def _hist(self, t: Track, when: float, ac: Plane) -> None:
+        """The long history (the emergency trail): a point at most every HIST_SPACING_S, a parked one refreshed in place,
+        none outside the radius (and what it had is let go: it left)."""
+        hist = t.hist
+        if nm(ARP[0], ARP[1], ac.lat, ac.lon) > (self.radius_nm if self.hist_nm is None else self.hist_nm):
+            hist.clear()
+            return
+        last = hist[-1] if hist else None
+        if last is not None and when - last[0] < HIST_SPACING_S:
+            return
+        if last is not None and metres(last[1], last[2], ac.lat, ac.lon) < 1.0:
+            hist[-1] = (when, last[1], last[2])
+        else:
+            hist.append((when, ac.lat, ac.lon))
 
     def live(self) -> list[Track]:
         return [t for t in self.tracks.values() if t.plane.has_position and t.pos_time is not None]
@@ -1781,8 +1806,7 @@ WIRE = ("hex", "lat", "lon", "alt", "gs", "trk", "vr", "sq", "em", "fl", "sp", "
 WIRE_MAX = 300                 # aircraft per post (and kept on the hub): the nearest to HPN first
 FORWARD_FAST_S = 1.0           # the station posts at most this often while someone looks (or an emergency is on) ...
 FORWARD_SLOW_S = 5.0           # ... else this often (the emergency watch; an emergency squawk goes up at once)
-FORWARD_AREA = 1.5             # x the radius around HPN: what the hub's track store keeps (Tracks)
-FORWARD_CEILING_FT = 20000.0   # above this: overflights the map never draws and the watch never alarms on
+FORWARD_AREA = 1.5             # x the radius around HPN: what the hub's track store keeps (Tracks); the station sends it for the largest radius
 HEX = re.compile(r"~?[0-9a-f]{6}")
 
 
@@ -2020,6 +2044,7 @@ class AircraftLayer:
         self.procedures = Procedures() if procedures is None else procedures
         self.memory = PhaseMemory(self.procedures, self.ceiling_ft, self.radius_nm)
         self.tracks = Tracks(self.radius_nm)
+        self.tracks.hist_nm = self.radius_nm
         self._lock = threading.Lock()
         self._fresh = threading.Condition(self._lock)
         self._wake = threading.Event()
@@ -2049,6 +2074,11 @@ class AircraftLayer:
         # cap: on the map and the Intel page, never pushed); shown: key -> when last seen, of those
         self.on_squawk: Callable[..., object] | None = None
         self.shown: dict[str, dict] = {}
+        # a confirmed emergency's whole history: hex -> {since, code}; kept after the squawk clears until the aircraft
+        # lands, leaves the radius or is gone (_sos_update); sos_on: the confirmed ones now; sos_trails: the answer's
+        self.sos: dict[str, dict] = {}
+        self.sos_on: set[str] = set()
+        self.sos_trails: list[dict] = []
         # its CAD pre-alert (sizeup/cad/airport_alerts.py AircraftPreAlerts, #235; one per emergency, with the alarm): set by the app
         self.prealerts = None
         # this is the CAD of record (not a station forwarding to the hub): only then the emergency watch reads the
@@ -2097,6 +2127,7 @@ class AircraftLayer:
         self.watch_ceiling_ft = v["watch_ceiling_ft"] or None
         self.memory.radius_nm, self.memory.ceiling_ft = self.radius_nm, self.ceiling_ft
         self.tracks.radius_nm = max(self.radius_nm, self.query_nm())
+        self.tracks.hist_nm = self.radius_nm
         for f in self.feeds:
             if isinstance(f, ApiFeed):
                 f.radius_nm = self.query_nm()
@@ -2777,6 +2808,40 @@ class AircraftLayer:
         for key in [k for k, at in self.ended.items() if now - at > REALARM_S]:
             del self.ended[key]
             self.ended_prealert.pop(key, None)
+        self._sos_update(now)
+
+    def _sos_update(self, now: float) -> None:
+        """The confirmed emergencies (emerg: under the push ceiling; shown: above it) and their trails. One that cleared
+        keeps its trail until the aircraft lands (on the ground, not in emergency), leaves the radius (its history
+        is let go there) or is gone."""
+        on = {k.split(":")[0] for k in (*self.emerg, *self.shown)}
+        for hx in on:
+            self.sos.setdefault(hx, {"since": now})
+        for hx in [h for h in self.sos if h not in on]:
+            t = self.tracks.tracks.get(hx)
+            if t is None or not t.plane.has_position or t.plane.alt_baro == "ground" or not t.hist:
+                del self.sos[hx]
+        trails = []
+        for hx in sorted(self.sos):
+            t = self.tracks.tracks.get(hx)
+            if t is None or not t.hist:
+                continue
+            pts = [[round(lon, 5), round(lat, 5)] for _, lat, lon in t.hist]
+            trails.append({"hex": hx, "cs": t.plane.flight or t.plane.reg or hx, "on": hx in on, "pts": pts})
+        with self._lock:
+            changed = on != self.sos_on
+            self.sos_on = on
+            self.sos_trails = trails
+            if changed:                      # one more message confirmed it (or it cleared): the view says so at once
+                self.view = self._view()
+            for a in self.view:
+                a["sos"] = a["hex"] in on
+
+    def sos_trail(self, hex_: str) -> list[dict]:
+        """The emergency trail of one aircraft (by ICAO address): [{hex, cs, on, pts: [[lon, lat], ...]}], [] for none."""
+        h = str(hex_).strip().lower()
+        with self._lock:
+            return [dict(x) for x in self.sos_trails if x["hex"] == h]
 
     # -- what the pages get ---------------------------------------------------------------------------------------------
 
@@ -2792,7 +2857,9 @@ class AircraftLayer:
             ac = t.plane
             live.add(ac.hex)
             ph = phases[ac.hex] = self.memory.phase(ac, now, t.trail)
-            emerg = ac.emergency_text
+            # red, largest and "EMERGENCY" only once confirmed (the watch's two-message rule, sos_on): one message is drawn as
+            # whatever the aircraft is doing, overhead when it is above the local ceiling
+            emerg = ac.emergency_text if ac.hex in self.sos_on else ""
             d = nm(ARP[0], ARP[1], ac.lat, ac.lon)
             if (ph.kind not in SHOWN and not emerg) or d > self.radius_nm * 1.5:   # the map's area, as before #260
                 if far and ph.kind not in SHOWN:
@@ -2823,6 +2890,7 @@ class AircraftLayer:
                 "kind": kind, "cat": ac.category, "airline": self.airlines.get(m.group(1), "") if m else "",
                 "lat": round(ac.lat, 5), "lon": round(ac.lon, 5), "alt": ac.alt_baro if ac.alt_baro is not None else _r(ac.alt_geom),
                 "gs": _r(ac.gs), "trk": _r(ac.track), "tr": _r(t.turn, 1), "vr": _r(ac.vertical_rate), "sq": ac.squawk, "emerg": emerg,
+                "sos": ac.hex in self.sos_on,
                 "phase": ph.kind, "rwy": ph.runway, "appr": ph.approach, "dist": _r(ph.dist_nm, 1),
                 "eta": _r(ph.eta_s) if now - t.pos_time <= STALE_S else None,      # never from an old position
                 "age": round(max(0.0, now - t.pos_time), 1), "pos": ac.source, "band": ac.band, "src": ac.feed,
@@ -2948,7 +3016,7 @@ class AircraftLayer:
 
     def public(self) -> dict:
         with self._lock:
-            view, overhead = list(self.view), list(self.overhead)
+            view, overhead, sos = list(self.view), list(self.overhead), list(self.sos_trails)
         counts: dict[str, int] = {}
         for a in view:
             counts[a["phase"]] = counts.get(a["phase"], 0) + 1
@@ -2961,7 +3029,7 @@ class AircraftLayer:
                 "at": self.st["at"], "fetched": self.st["fetched"], "error": self.st["error"], "stale_s": STALE_S,
                 "drop_s": DROP_S, "airport": {"icao": ICAO, "lat": ARP[0], "lon": ARP[1]}, "registry": self.registry.public(),
                 "receiver": self.receiver_status(), "aircraft": view, "counts": counts, "atc": self._extra(),
-                "area": self.area(), "overhead": overhead}
+                "area": self.area(), "overhead": overhead, "sos_trails": sos}
 
     def _extra(self) -> dict | None:
         if self.extra is None:
