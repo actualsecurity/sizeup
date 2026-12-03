@@ -5009,7 +5009,7 @@ The consoles are told before a handover, not by the dropped connection (`sizeup/
   "Updated", and the new build's chip and safe reload (#1042).
 * **Called off**: a beacon that says `gone` or isn't written for 20 s clears it (no "Updated"); a standby still there
   after 5 min isn't announced again. Standbys are kept per holder (two writing the one key in turn: a `gone` ends
-  only its own). A memwatch "soon" with no standby beacon behind it clears after 3 min, or at once on a `gone`.
+  only its own). A memwatch "soon" with no standby beacon behind it clears after 3 min, or at once on a fresh `gone` written since. Beacons older than 20 s (the key keeps its last write) are ignored.
 * The first deploy of this feature announces nothing (the old leader doesn't read the beacon yet).
 
 ### Rolling out hot/cold deploys

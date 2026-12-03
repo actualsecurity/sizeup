@@ -70,17 +70,18 @@ class Notice:
             at = float(doc.get("at") or 0)
         except (TypeError, ValueError):
             at = 0.0
-        if not h or h == me:
-            return
+        if not h or h == me or now - at > FRESH_S:
+            return                                # ours, or old (the key keeps its last write for good): not news
         with self._mu:
-            if role in ("starting", "standby") and now - at <= FRESH_S:
+            if role in ("starting", "standby"):
                 self._seen[h] = at
                 if h not in self._first:
                     self._first[h] = self._planned if self._planned is not None else now
                 self._planned = None              # the planned handover's standby (or another): it speaks from here
             elif role == "gone":
                 self._seen.pop(h, None)
-                self._planned = None              # a standby went away: nothing behind a planned "soon" either
+                if self._planned is not None and at >= self._planned:
+                    self._planned = None          # a standby went away since: nothing behind a planned "soon" either
             self._first = {k: t for k, t in self._first.items() if now - t <= 3600}
 
     def planned(self) -> None:

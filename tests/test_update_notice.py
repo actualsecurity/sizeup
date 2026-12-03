@@ -136,6 +136,20 @@ def test_a_planned_handover_with_no_standby_behind_it_clears_sooner():
     assert un.PLANNED_MAX_S < un.SOON_MAX_S and n.current() is None
 
 
+def test_an_old_gone_left_in_the_key_never_clears_a_planned_handover():
+    c = Clock()
+    n = Notice(clock=c)
+    n.beacon(beacon("task/a", clock=c), "task/me")
+    old = c.t - 3600                                        # a cancelled deploy's last write, still in the key
+    n.planned()
+    n.beacon(beacon("task/old-cancelled", role="gone", at=old, clock=c), "task/me")
+    assert n.current()["state"] == "soon"
+    n.beacon(beacon("task/a", role="gone", at=old, clock=c), "task/me")   # nor an announced standby's
+    assert n.current()["state"] == "soon" and n._seen.get("task/a")
+    n.beacon(beacon("task/x", role="gone", at=c.t - 5, clock=c), "task/me")   # fresh, but from before the ask
+    assert n.current()["state"] == "soon" and n._planned is not None
+
+
 def test_a_planned_handover_clears_on_a_gone_and_hands_over_to_its_standby():
     c = Clock()
     n = Notice(clock=c)
