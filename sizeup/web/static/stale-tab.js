@@ -94,6 +94,7 @@ window.StaleTab = (() => {
 
   function check() {
     if (!target || Date.now() - since < GRACE_MS) return;
+    if (window.LiveConn && LiveConn.lost()) return;     // no reload into a connection that is down: the page wouldn't load
     if (!allowed(target) || !safe()) return;
     leave({ build: target, at: Date.now() });         // before: a reload that fails or lands on the old build is not tried again
     location.reload();
