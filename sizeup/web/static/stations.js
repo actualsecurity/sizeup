@@ -40,7 +40,8 @@ const StationsCard = (() => {
 
   // a station's live cells (State .. Errors 1h) from the hub's row; "—" where it hasn't said
   function liveCells(lv) {
-    if (!lv || !lv.state) return [cell("never", "dim", "Not seen since the hub started"), ...blanks(LIVE_N - 1)];
+    if (!lv) return blanks(LIVE_N);                // (a hub without the rows: nothing to say)
+    if (!lv.state) return [cell("never", "dim", "Not seen since the hub started"), ...blanks(LIVE_N - 1)];
     const out = [];
     const st = lv.state;
     // (offline: since when, in the cell: "offline 14:02")

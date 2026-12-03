@@ -1136,8 +1136,8 @@ Until an admin retires it the shared token keeps working (the default), so no st
 token. Until multi-station lands the hub takes one station: a second one shows on Settings > Station > Stations
 (`refused`, with its build and health) but its events are refused.
 
-**Rotate** (⋯ > Rotate): a new token; the old one keeps working until the station first comes on the new one (24 h at
-most), so there's time to get to the station. **Revoke**: refused from its next request (a leaked token: Revoke, then
+**Rotate** (⋯ > Rotate): a new token; the old one keeps working until the station itself first posts on the new one
+(24 h at most), so there's time to get to the station. Trying the new token elsewhere first doesn't end the old one. **Revoke**: refused from its next request (a leaked token: Revoke, then
 New token).
 
 ## Station logs

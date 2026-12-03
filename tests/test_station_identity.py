@@ -132,11 +132,20 @@ def test_rotate_never_locks_the_station_out_the_old_token_ends_at_the_new_ones_f
     for _ in range(3):
         assert reg.resolve(old) == Principal("st-north", "own")
     assert reg.panel()["stations"][0]["old_token_live"] is True
-    assert reg.resolve(new) == Principal("st-north", "own")     # the station is on the new one: the old one ends
+    assert reg.resolve(new) == Principal("st-north", "own")     # a hello on the new one (an admin's test): nothing ends
+    assert reg.resolve(old).id == "st-north"
+    reg.settle(reg.resolve(new))                                 # the station itself posts on the new one: the old ends
     assert refused(reg.resolve, old) == "token_unknown"
     assert reg.resolve(status_token(old), read_only=True).id == "st-north"      # (until its grace ends)
     assert reg.panel()["stations"][0]["old_token_live"] is False
     assert any("on its new token" in m for m in logs) and all(new.split(".")[2] not in m for m in logs)
+    # rotated twice before the station switches (the first new token lost): the station's own token still opens
+    third = reg.rotate("st-north")
+    fourth = reg.rotate("st-north")
+    assert reg.resolve(new).id == "st-north" and refused(reg.resolve, third) == "token_unknown"
+    assert reg.resolve(fourth).id == "st-north"
+    reg.settle(reg.resolve(fourth))
+    assert refused(reg.resolve, new) == "token_unknown"
     # a revoke in between: neither works, the grace notwithstanding
     newer = reg.rotate("st-north")
     reg.revoke("st-north")

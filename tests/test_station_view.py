@@ -245,3 +245,32 @@ def test_a_rename_of_the_shared_tokens_station_moves_its_row(hub):
     assert set(rows) == {"st-renamed"} and rows["st-renamed"]["build"] == OLD_BUILD
     assert rows["st-renamed"]["errors_1h"] == 1 and rows["st-renamed"]["state"] == "online"
     assert json.loads(hub.app.mdb.get(sv.META_BEHIND))["st-renamed"]["run"] == OLD_BUILD
+
+
+def test_rotate_ends_the_old_token_only_once_the_station_itself_posts_on_the_new_one(hub):
+    reg = hub.app.hub.stations
+    old = reg.add("t")
+    new = reg.rotate("t")
+    assert call(hub.url + "/api/station/hello", token=new)[0] == 200          # an admin trying the new token
+    assert call(hub.url + "/api/station/jobs?wait=0", token=old)[0] == 200    # the station, still on the old one
+    assert call(hub.url + "/api/station/state", "POST", {"at": 1.0, "status": status(id="t")}, token=new)[0] == 200
+    assert call(hub.url + "/api/station/jobs?wait=0", token=old)[1]["reason"] == "token_unknown"
+
+
+def test_a_known_stations_revoked_token_is_always_told_why_and_the_station_says_so(hub):
+    from sizeup.cloud.client import HubClient, HubError
+    reg = hub.app.hub.stations
+    gone = reg.add("st-gone")
+    reg.revoke("st-gone")
+    url = hub.url + "/api/station/hello"
+    for _ in range(st_mod.FAIL_MAX + 5):
+        post(url, None, "sz1.t." + "Q" * 43, ip="198.51.100.7")
+    code, out = post(url, None, gone, ip="198.51.100.7")
+    assert code == 401 and out["reason"] == "token_revoked"                  # never hidden behind the 429
+    for _ in range(st_mod.FAIL_MAX + 1):
+        post(url, None, "sz1.t." + "Q" * 43)                                  # (the station's client: no CF header here)
+    c = HubClient(hub.url, "sz1.t." + "Q" * 43)
+    with pytest.raises(HubError) as e:
+        c.request("GET", "/api/station/hello")
+    assert e.value.status == 429 and "rate_limited" in str(e.value) and "SIZEUP_STATION_TOKEN" in str(e.value)
+

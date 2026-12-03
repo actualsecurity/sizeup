@@ -26,12 +26,15 @@ it proves). The payload's own id ("station" on events and logs, status "id" on s
 station from before this sends none on some posts): another id is refused (401, reason "id_mismatch") and logged once.
 Everything after uses the authenticated id (the log stream's name, sizeup/cloud/cwlogs.py; the status "id").
 
-Rotate never locks a station out (#1069): the old token keeps working until the station first comes on the new one,
-ROTATE_GRACE_S at most (time to reach the firehouse PC); its status token keeps the whole ROTATE_GRACE_S (the deploy
-check's GitHub secret). A leaked token is Revoked (at once), then given a New token.
+Rotate never locks a station out (#1069): the old token keeps working until the station itself first posts on the new
+one (state, events, the job poll: settle(); a hello, an admin's test, doesn't count), ROTATE_GRACE_S at most (time to
+reach the firehouse PC); its status token keeps the whole ROTATE_GRACE_S (the deploy check's GitHub secret). Rotated
+again before that, the token kept stays the station's (the never-used one in between ends). A leaked token is Revoked
+(at once), then given a New token.
 
 Failed attempts (FailLimit, #1069): past FAIL_MAX refusals in FAIL_WINDOW_S from one client (Cloudflare's
-CF-Connecting-IP), its further refusals are a bare 429 (no reason, not logged). A valid token is always served, so a
+CF-Connecting-IP), its further unknown tokens are a bare 429 (rate_limited, not logged; a known station's
+revoked or retired token always gets its reason, so its log says what to do). A valid token is always served, so a
 station behind the same NAT as a misconfigured one, or one just given its right token, is never locked out. (The secret
 is 256 random bits behind Cloudflare Access: the limit bounds the noise, guessing was never possible.)
 
@@ -109,7 +112,7 @@ import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from sizeup.cloud.health import status_token
@@ -180,6 +183,9 @@ class Principal:
     id: str
     via: str
     read_only: bool = False
+    # its own token's CURRENT one while a rotated-out one still opens: the hub ends the old one once the station itself
+    # posts on this one (settle(); never on a hello, an admin's test)
+    replaces: bool = field(default=False, compare=False)
 
 
 def digest(s: str) -> str:
@@ -533,9 +539,7 @@ class StationRegistry:
                 raise Refused("token_unknown")
             if row["revoked"] is not None:
                 raise Refused("token_revoked")
-            if cur and row["prev_hash"] is not None:
-                self._replaced(row)
-            return Principal(row["id"], "own")
+            return Principal(row["id"], "own", replaces=bool(cur and row["prev_hash"] is not None))
         if self.shared and hmac.compare_digest(bearer.encode(), self.shared.encode()):
             if self.retired() is not None:
                 raise Refused("token_retired")
@@ -561,19 +565,22 @@ class StationRegistry:
             raise Refused("read_only")
         return st
 
-    def _replaced(self, row: dict) -> None:
-        """A rotated station's first request on its new token: the old token ends now (its status token keeps the rest
-        of its grace, for the deploy check's secret). A bookkeeping write: on a fenced task the leader does it."""
+    def settle(self, p: Principal) -> None:
+        """The station itself posted on its new token (the hub calls this on its state, events and job polls, never on
+        a hello: an admin testing the token must not cut the station off): the rotated-out token ends now (its status
+        token keeps the rest of its grace, for the deploy check's secret). A bookkeeping write: on a fenced task the
+        leader does it."""
+        if not p.replaces or p.via != "own" or not p.id:
+            return
         from sizeup import fence as fence_mod
         try:
             with fence_mod.bookkeeping():
-                n = self._w("UPDATE stations SET prev_hash = NULL WHERE id = ? AND prev_hash = ?",
-                            (row["id"], row["prev_hash"]))
+                n = self._w("UPDATE stations SET prev_hash = NULL WHERE id = ? AND prev_hash IS NOT NULL", (p.id,))
         except Exception as e:  # noqa: BLE001 - the old token then ends at prev_until: never in the station's way
-            self.log(f"stations: {row['id']}: old token not ended yet: {type(e).__name__}")
+            self.log(f"stations: {p.id}: old token not ended yet: {type(e).__name__}")
             return
         if n:
-            self.log(f"stations: {row['id']} is on its new token: the old one is refused from now on")
+            self.log(f"stations: {p.id} is on its new token: the old one is refused from now on")
 
     def claim(self, p: Principal, claimed) -> str:
         """The station id a request may act as: the principal's. claimed: the id the payload names (None / "": an
@@ -679,10 +686,14 @@ class StationRegistry:
             raise StationError(f"no station {sid}")
         token = make_token(sid)
         now = self.clock()
-        if row["revoked"] is None:
-            prev = (row["hash"], row["status_hash"], now + ROTATE_GRACE_S)
-        else:
+        if row["revoked"] is not None:
             prev = (None, None, None)
+        elif row["prev_hash"] is not None and (row["prev_until"] or 0) > now:
+            # rotated again before the station came on the last new one: the token it really has stays the old one
+            # (the never-used one in between ends), so a second Rotate never cuts it off
+            prev = (row["prev_hash"], row["prev_status_hash"], row["prev_until"])
+        else:
+            prev = (row["hash"], row["status_hash"], now + ROTATE_GRACE_S)
         self._w("UPDATE stations SET hash = ?, status_hash = ?, prev_hash = ?, prev_status_hash = ?, prev_until = ?, "
                 "rotated = ?, revoked = NULL WHERE id = ?",
                 (digest(token), digest(status_token(token)), *prev, now, sid))

@@ -984,8 +984,9 @@ do, once when it starts and again if it changes (`hub link: hub refused this sta
 "station ingest is off".
 
 **Failed attempts** (#1069, `FailLimit` in `stations.py`): past 20 refusals in a minute from one client
-(Cloudflare's `CF-Connecting-IP`), that client's further refusals are a bare `429` (`reason: rate_limited`, not
-logged). The token is checked first, so a valid one is always served: a station behind the same NAT as a
+(Cloudflare's `CF-Connecting-IP`), that client's further unknown tokens are a `429` (`reason: rate_limited`, not
+logged; the station's log says to check its token). A known station's revoked or retired token always gets its own
+`401` reason. The token is checked first, so a valid one is always served: a station behind the same NAT as a
 misconfigured one, or one that was just given its right token, is never limited. (The secret is 256 random bits behind
 Cloudflare Access, so guessing was never possible: the limit bounds the noise.)
 
@@ -1015,7 +1016,7 @@ Revoke, Whisper in pool; Set id, Retire, Restore on the shared row) are in each 
 |---|---|
 | Add | a new id and name; the token and its status token are shown once, with Copy buttons, then never again |
 | Rename | the display name only; the id never changes |
-| Rotate | a new token **and a new status token** (shown once). The old token keeps working until the station first comes on the new one, 24 hours at most (#1069: never a lockout while someone gets to the station's PC); the old status token the whole 24 hours: put the new one in the GitHub secret `SIZEUP_STATUS_TOKEN` within that (the card says so), or the next deploy check is refused. A leaked token: Revoke (at once), then New token |
+| Rotate | a new token **and a new status token** (shown once). The old token keeps working until the station itself first posts on the new one (its state, events or job poll; a Test connection / hello doesn't count), 24 hours at most (#1069: never a lockout while someone gets to the station's PC). Rotated again before that, the station's token still opens (the never-used one in between ends); the old status token the whole 24 hours: put the new one in the GitHub secret `SIZEUP_STATUS_TOKEN` within that (the card says so), or the next deploy check is refused. A leaked token: Revoke (at once), then New token |
 | Revoke | refused from the station's next request, its previous token and status token too. New token (Rotate) brings it back with a fresh token |
 | Retire (shared token) | the shared token is refused from now on. It asks again if the shared token was used in the last 2 minutes (a station still runs on it) |
 | Restore (shared token) | undoes Retire (a station put back on the shared token, a rollback) |

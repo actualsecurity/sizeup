@@ -594,8 +594,10 @@ class Hub:
         try:
             return self.stations.resolve(given, read_only)
         except Refused as e:
-            # (counted only once refused: a valid token is never limited, sizeup/cloud/stations.py FailLimit)
-            if self.fails.failed((headers.get("CF-Connecting-IP") or "").strip()[:64] or "-"):
+            # (counted only once refused: a valid token is never limited, sizeup/cloud/stations.py FailLimit; a known
+            # station's revoked / retired token always gets its reason, so the station says what to do)
+            if e.reason in ("no_token", "token_unknown") and \
+                    self.fails.failed((headers.get("CF-Connecting-IP") or "").strip()[:64] or "-"):
                 return _json(429, {"error": "too many refused requests: wait a minute", "reason": "rate_limited"})
             m = TOKEN_ID.match(given)
             return self._refuse(e, m.group(1) if m and self.stations.row(m.group(1)) is not None else "")
@@ -638,7 +640,10 @@ class Hub:
                 and math.isfinite(at) else 0.0
             self.view.observe(sid, st, skew, self.build)
         except Exception as e:  # noqa: BLE001 - a display row: the station still gets its 409
-            self.log(f"hub: station {sid}: status not read for its row: {type(e).__name__}")
+            now = time.time()
+            if now - self._refused_said.get(("status_unread", sid), 0.0) >= REFUSAL_LOG_S:
+                self._refused_said[("status_unread", sid)] = now
+                self.log(f"hub: station {sid}: status not read for its row: {type(e).__name__}")
 
     def stations_view(self) -> dict[str, dict]:
         """Every station the hub knows now: id -> its row (station_live). The one read accessor for the Stations card
@@ -718,6 +723,8 @@ class Hub:
             # link works, so a second station or a wedged primary never keeps "connected" up)
             self._seen()
             self.view.seen(p.id, p.via)
+            if p.replaces and path in ("/api/station/state", "/api/station/events", "/api/station/jobs"):
+                self.stations.settle(p)          # the station itself is on its new token: the rotated-out one ends
         self.stations.touch(p)
         try:
             if method == "GET" and path == "/api/station/jobs":
@@ -865,7 +872,10 @@ class Hub:
             if sid:
                 st["id"] = sid                     # the authenticated id (what Health shows), never only the claimed one
             if who:
-                self.view.observe(who, st, self.skew, self.build)     # its row on the Stations card (#1069)
+                try:
+                    self.view.observe(who, st, self.skew, self.build)     # its row on the Stations card (#1069)
+                except Exception as e:  # noqa: BLE001 - a display row, never in the way of the station's post
+                    self.log(f"hub: station {who}: row not updated: {type(e).__name__}")
             if p is not None and p.via == "shared":
                 self.stations.reconfigured(claimed, st.get("config_id"))   # posting as the current id from its config
             tgs = st.pop("talkgroups", None)
