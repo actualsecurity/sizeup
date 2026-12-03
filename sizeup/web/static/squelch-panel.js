@@ -298,7 +298,8 @@ window.SquelchPanel = (() => {
     const key = f[0], out = [];
     if (c.limits && !ro() && (key === "open_db" || key === "close_db")) {
       const b = bounds(c, key, ranges);
-      const r = el("div", "sq-lim dim small", `${db(b.min)}–${db(b.max)}`);
+      const none = key === "open_db" && c.limits.open[0] > c.limits.open[1];   // nothing fits the guard now
+      const r = el("div", `sq-lim small ${none ? "warn" : "dim"}`, none ? "none now" : `${db(b.min)}–${db(b.max)}`);
       r.title = [b.whyMin, b.why].filter(Boolean).join("\n") || "What the guard allows now";
       out.push(r);
     }

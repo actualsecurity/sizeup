@@ -208,3 +208,26 @@ def test_the_squelch_page_gives_a_paging_channels_limits_now_the_same_as_the_gua
 def test_traffic_channels_have_no_guard_limits(app):  # noqa: F811
     fg1 = next(c for c in app.cad.settings.squelch_page()["channels"] if c["key"] == "FG1")
     assert "limits" not in fg1
+
+
+@pytest.mark.parametrize("pages,idle,opened", [([30.0] * 6 + [18.0] * 4, 9.0, None), ([30.0] * 12, 6.0, 12.0),
+                                               ([22.0] * 3, None, None), ([16.0] * 12, 4.0, None),
+                                               ([16.0] * 12, 9.0, None)])      # (the last: nothing fits now)
+def test_the_limits_are_exactly_what_the_guard_takes(app, pages, idle, opened):  # noqa: F811
+    """Every Open on the step grid: inside the GET's limits iff the guard (Settings._paging_guard, whatever its math)
+    takes it. The editor only shows the guard's numbers; a change to the guard moves them with it."""
+    app.cad.station_metrics_insight = Levels(paging_suggestion(pages), idle_max=idle)
+    if opened is not None:
+        post(app, open_db=opened)
+    s = app.cad.settings
+    row = south(app)
+    lo, hi = row["limits"]["open"]
+    cur = float((s.squelch_overrides().get("South 2") or {}).get("open_db") or row["default"]["open_db"])
+    took = []
+    for v in np.arange(4.0, 30.01, 0.5):
+        try:
+            s._paging_guard("South 2", float(v), row["default"], cur_open=cur)
+            took.append(float(v))
+        except CadError:
+            pass
+    assert took == [float(v) for v in np.arange(lo, hi + 0.01, 0.5)]
