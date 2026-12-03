@@ -96,5 +96,79 @@ window.FieldCheck = (() => {
     return run;
   }
 
-  return { unit, phone, showPhone, watch };
+  // Format a phone as it is typed. raw: the box's text; caret: its caret in raw. -> {text, caret, over}
+  // Digits only are kept, shown "(203", "(203) 455", "(203) 455-5555"; a leading 1 / +1 is dropped (as showPhone shows a stored
+  // number); after 10 digits only an extension marker (x, ext, #) is taken: " x123" (6 digits at most). `over`: digits left
+  // out (more than 10, or a longer extension) -> "" or the reason.
+  function formatPhone(raw, caret, opt = {}) {
+    raw = String(raw || "");
+    if (caret == null || caret > raw.length) caret = raw.length;
+    const main = [], ext = [];                       // [{c, src}]: the digit and where in raw it came from
+    let marker = -1, over = "", seen = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const c = raw[i];
+      if (/[0-9]/.test(c)) {
+        if (marker >= 0) { if (ext.length < EXT_MAX) ext.push({ c, src: i }); else over = `phone: extension ${EXT_MAX} digits at most`; }
+        else if (seen++ === 0 && c === "1" && opt.lead !== false) continue;                // the country code
+        else if (main.length < 10) main.push({ c, src: i });
+        else over = over || "phone: 10 digits, x for an extension";
+      } else if (marker < 0 && (main.length === 10 || (opt.anyMarker && main.length)) && /[xXeE#]/.test(c)) marker = i;
+    }
+    const out = [];                                  // [{c, src}] src null: a separator
+    const put = (s, src = null) => { for (const c of s) out.push({ c, src }); };
+    main.forEach((d, k) => {
+      if (k === 0) put("(");
+      if (k === 3) put(") ");
+      if (k === 6) put("-");
+      out.push(d);
+    });
+    if (marker >= 0) { put(main.length ? " " : ""); out.push({ c: "x", src: marker }); ext.forEach(d => out.push(d)); }
+    const text = out.map(o => o.c).join("");
+    let at = 0;
+    if (caret >= raw.length) at = text.length;
+    else if (caret > 0) {
+      const k = out.findLastIndex(o => o.src !== null && o.src < caret);
+      at = k >= 0 ? k + 1 : out.findIndex(o => o.src !== null);
+      if (at < 0) at = 0;
+    }
+    return { text, caret: at, over };
+  }
+
+  // Wire a phone box: format as you type (the caret stays; backspace over a separator takes the digit before it), then the
+  // checks of watch(). A paste with too many digits is cut to 10 and flagged.
+  function watchPhone(input, same) {
+    if (!input) return;
+    input.setAttribute("inputmode", "tel");
+    let over = "", last = input.value;
+    input.addEventListener("beforeinput", () => { last = input.value; });
+    input.addEventListener("input", ev => {
+      if (!(ev instanceof InputEvent) && !ev.isTrusted) return;       // a value set by the page itself is left as it is
+      const type = ev instanceof InputEvent ? ev.inputType || "" : "insertFromPaste";   // autofill: like a paste
+      const opt = { lead: !/\d/.test(last) || /^insertFromPaste|^insertFromDrop/.test(type), anyMarker: / x/.test(last) };
+      let raw = input.value, caret = input.selectionStart;
+      if (/^delete/.test(type) && caret != null && formatPhone(raw, caret, opt).text === last) {
+        // only a separator went (")" "-" " "...) and the format put it back: the digit beside it goes instead
+        const fwd = /Forward$/.test(type);
+        let i = fwd ? caret : caret - 1;
+        for (; i >= 0 && i < raw.length && !/\d/.test(raw[i]); i += fwd ? 1 : -1);
+        if (i >= 0 && i < raw.length) { raw = raw.slice(0, i) + raw.slice(i + 1); caret = i; }
+      }
+      const f = formatPhone(raw, caret, opt);
+      over = /^insertFromPaste|^insertFromDrop/.test(type) ? f.over : "";
+      input.value = f.text;
+      try { input.setSelectionRange(f.caret, f.caret); } catch (e) { /* not a text box */ }
+      last = f.text;
+    });
+    return watch(input, text => {
+      if (over) throw new Error(over);
+      try { return phone(text); } catch (e) {
+        const d = text.replace(/\D/g, "");
+        if (d.length > 0 && "01".includes(d[0])) throw new Error("phone: area code can't start with 0 or 1");
+        if (d.length > 3 && "01".includes(d[3])) throw new Error("phone: exchange can't start with 0 or 1");
+        throw e;
+      }
+    }, same);
+  }
+
+  return { unit, phone, showPhone, formatPhone, watchPhone, watch };
 })();
