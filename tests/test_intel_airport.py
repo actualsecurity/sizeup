@@ -531,3 +531,48 @@ def test_the_old_watch_pushes_whenever_intel_cannot():
     e, _sink, _clock = engine(mode="legacy")
     e.notifier = n
     assert e.airport_pushing() == "legacy"
+
+
+# -- the #1077 last review ------------------------------------------------------------------------------------------------
+
+LAST_REVIEW_MUST_PUSH = ["there's a fire on the aircraft", "fire, fire, fire", "we have flames"]
+LAST_REVIEW_NOT = ["we'll keep the jet down low", "Cessna down at the end, taxi via alpha",
+                   "emergency vehicles will return to the station", "the emergency equipment is returning to the station"]
+
+
+@pytest.mark.parametrize("text", LAST_REVIEW_MUST_PUSH)
+def test_last_review_wording_the_old_watch_pushed_the_pack_pushes(text):
+    assert _legacy_pushes(text)
+    e, sink, clock = engine()
+    feed(e, clock, [text])
+    assert pushed(sink)
+
+
+@pytest.mark.parametrize("text", LAST_REVIEW_NOT)
+def test_last_review_wording_that_is_not_an_aircraft_emergency_stays_quiet(text):
+    e, sink, clock = engine()
+    feed(e, clock, [text])
+    assert pushed(sink) == []
+
+
+def test_the_old_watch_pushes_when_the_pack_or_a_category_cannot():
+    from tests.test_intel import FakeNotifier
+
+    def fresh():
+        e, _s, _c = engine()
+        n = FakeNotifier()
+        n.enabled = True
+        e.notifier = n
+        return e
+    e = fresh()
+    assert e.airport_pushing() == "intel"
+    e = fresh()
+    e.pack("airport").mode = "map"
+    assert e.airport_pushing() == "legacy"
+    e = fresh()
+    e.pack("airport").mode = "off"
+    assert e.airport_pushing() == "legacy"
+    for mode in ("map", "off"):
+        e = fresh()
+        e.pack("airport").categories["fire"]["mode"] = mode
+        assert e.airport_pushing() == "legacy"
