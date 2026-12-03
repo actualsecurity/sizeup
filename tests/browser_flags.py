@@ -36,3 +36,16 @@ def install():
                 return __orig(self, *a, **kw)
             wrapped._audio_free = True
             setattr(bt, name, wrapped)
+
+
+def skip_reason(report) -> str:
+    """The reason of a skipped report (its longrepr is (file, line, "Skipped: reason"))."""
+    lr = report.longrepr
+    text = lr[2] if isinstance(lr, tuple) and len(lr) == 3 else str(lr)
+    return text.removeprefix("Skipped: ")
+
+
+def missing_browser_skip(report) -> bool:
+    """True for a skip because Playwright or a browser of it (Chromium, WebKit) is not there (not for a WebGL-less browser)."""
+    reason = skip_reason(report).lower()
+    return any(w in reason for w in ("playwright", "chromium", "webkit")) and "webgl" not in reason

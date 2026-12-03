@@ -14,7 +14,8 @@ dependencies = ["numpy>=1.26"]
 # picture; the hub image installs it
 docs = ["pypdfium2>=4.30,<6", "pypdf>=5,<8", "Pillow>=10"]
 dev = ["pytest>=8", "pytest-xdist>=3.5", "pypdfium2>=4.30,<6", "pypdf>=5,<8", "Pillow>=10",
-       "jsonschema>=4.20", "openapi-spec-validator>=0.7", "pyyaml>=6"]   # the last three: /api/v1's contract tests (#557)
+       "jsonschema>=4.20", "openapi-spec-validator>=0.7", "pyyaml>=6",   # the last three: /api/v1's contract tests (#557)
+       "playwright==1.65.2"]   # the UI tests' browser driver (#1093); CI installs its Chromium, the version keys the cache
 # radio pre-alert inference on Amazon Bedrock (sizeup/intel/infer.py): the Anthropic SDK's Mantle client + boto3
 intel-llm = ["anthropic[bedrock]==2.8.0"]
 

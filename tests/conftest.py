@@ -573,6 +573,20 @@ def _no_service_choices_past_a_test():
     sourcekeys._service_over, sourcekeys._service_from_hub = {}, False
 
 
+# -- a UI test that skips for want of a browser fails in CI (#1093) ---------------------------------------------------
+# CI installs Playwright + Chromium; a UI test there that skips with "no Playwright" / "no Chromium" means the install
+# broke and the browser tests silently stopped running. With CI set that skip is a failure. Locally it stays a skip.
+# (A skip for a missing WebGL is the machine's, not the install's: left alone.)
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if report.skipped and browser_flags.missing_browser_skip(report) and os.environ.get("CI", "").lower() in ("true", "1"):
+        reason = browser_flags.skip_reason(report)
+        report.outcome = "failed"
+        report.longrepr = f"CI has Playwright and Chromium, so this UI test must not skip for the browser: {reason}"
+    return report
+
+
 # Test browsers never open an audio output (tests/browser_flags.py): every Chromium launch gets the audio-free flags
 from tests import browser_flags  # noqa: E402
 browser_flags.install()
