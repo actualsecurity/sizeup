@@ -185,9 +185,10 @@ class Voice:
     never more than DRIFT_DB from the seed (plain_offset_db instead when no TONE_RUN of tone came: a paging channel's
     voice-only transmission). Tone blocks (a page's tones, a whine, a weak 990 Hz) are not speech: they never move it.
     The one fast move is down: while ESCAPE_FRAC of the last 0.5 s of speech is soft-clipped (a hot seed) it falls
-    ESCAPE_DB_S, past the drift's range, and never climbs back into the clipping. The gain moves per 20 ms block of the output, from what came before it, so it is the
-    same however the stream is cut into chunks (FM; AM's carrier is followed per chunk). The pre-roll (`lead`, the
-    hiss before the key-up, which the clip does not have) plays no louder than PRE_MAX. Peaks over the knee are
+    ESCAPE_DB_S, past the drift's range, and never climbs back into the clipping. The gain moves per 20 ms block of the
+    output, from what came before it, so it is the same however the stream is cut into chunks (FM; AM's carrier is
+    followed per chunk). The pre-roll (`lead`, the hiss before the key-up, which the clip does not have) plays no
+    louder than PRE_MAX. Peaks over the knee are
     soft-clipped as the clip's are (a key-up click, a too-loud tone): instant, so nothing pumps. Nothing is gated or
     notched (South 2's weak periodic 990 Hz tone plays as it is).
 
@@ -274,8 +275,8 @@ class Voice:
         return g
 
     def _step(self, e: float, tonal: bool, over: int = 0) -> None:
-        """One 20 ms block heard (over: its samples over ESCAPE_LEVEL): counted, and the next block's gain (a step of at most
-        DRIFT_DB_S per second up or down; down ESCAPE_DB_S while speech is being soft-clipped)."""
+        """One 20 ms block heard (over: its samples over ESCAPE_LEVEL): counted, and the next block's gain (a step of at
+        most DRIFT_DB_S per second up or down; down ESCAPE_DB_S while speech is being soft-clipped)."""
         self._g0 = self._g1
         self._blocks_in += 1
         if self._blocks_in * BLOCK <= self._lead:
