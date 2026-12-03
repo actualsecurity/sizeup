@@ -83,6 +83,7 @@ class P25System:
     probe_only: bool = False                          # a probe-only system (#436, sizeup/radio/probes.py): never a job
     grant: dict = field(default_factory=dict)         # its "sizeup" block's grant split keys (#819: wire_grant_split)
     per_tx: str = "off"                               # its "sizeup" block's "per_tx" (#986: sizeup/radio/p25.py, parts)
+    live: str = "off"                                 # its "sizeup" block's "live" (#1036: sizeup/radio/livep25.py)
 
     @property
     def jobs(self) -> tuple[str, ...]:
@@ -154,7 +155,8 @@ def load(directory: Path) -> P25System:
     return P25System(name, label, str(mine.get("name") or label), os.path.abspath(directory), os.path.abspath(cap),
                      sources, freqs, read_talkgroups(tgf, name), dict(mine.get("site") or {}),
                      dict(mine.get("reception") or {}) if isinstance(mine.get("reception"), dict) else {},
-                     grant={k: mine[k] for k in GRANT_KEYS if k in mine}, per_tx=per_tx_of(mine))
+                     grant={k: mine[k] for k in GRANT_KEYS if k in mine}, per_tx=per_tx_of(mine),
+                     live=live_of(mine))
 
 
 GRANT_KEYS = ("grant_split", "grant_split_tune")
@@ -165,6 +167,15 @@ def per_tx_of(conf: dict | None) -> str:
     from sizeup.radio.p25 import PER_TX_MODES
     mode = conf.get("per_tx") if isinstance(conf, dict) else None
     return mode if mode in PER_TX_MODES else "off"
+
+
+def live_of(conf: dict | None) -> str:
+    """A config.json "sizeup" block's live tap (#1036): "off" | "on", off unless it says. The station streams a system's
+    talkgroups live only with it "on" AND per_tx "on" (a stream's id is its part's); its trunk-recorder gets
+    SIZEUP_TR_LIVE (trunkrecd.live_mode) with it "on"."""
+    from sizeup.radio.trunkrecd import LIVE_MODES
+    mode = conf.get("live") if isinstance(conf, dict) else None
+    return mode if mode in LIVE_MODES else "off"
 
 
 def wire_grant_split(ingest, live, conf: dict | None, workdir: str | Path, state_path, file_name: str,

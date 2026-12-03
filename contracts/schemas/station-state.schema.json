@@ -849,7 +849,8 @@
             "paused": {"type": "boolean", "description": "New streams are paused (a live POST over 1 s)."},
             "off": {"type": "boolean", "description": "The hub answered 404: the lane is off until its caps change."},
             "want": {"type": "object", "description": "The hub's live_want as held: {rev, channels, left_s}.", "additionalProperties": true},
-            "capture": {"type": "object", "description": "The capture: {streams, chunks, encode_ms} (the reader threads' time spent encoding).", "additionalProperties": true}
+            "capture": {"type": "object", "description": "The capture: {streams, chunks, encode_ms} (the reader threads' time spent encoding).", "additionalProperties": true},
+            "p25": {"type": "object", "description": "From #1036 PR 2 on, only on a station whose P25 live receiver is built (sizeup/radio/livep25.py LiveP25.stats): its counts (datagrams, bad, announced, never_announced, refused, gaps, ...), ends by reason, outcomes, streams open, the systems it streams and the wanted file's talkgroups by trunk-recorder system name.", "additionalProperties": true}
           }
         },
         "stt_alert_rev": {

@@ -55,7 +55,8 @@ VIEWS = """const V = [{ id: "ours", name: "PCFD Primary", filter: { ours: true }
 
 def test_a_new_person_hears_the_our_calls_view_as_priority_and_nothing_else():
     got = run(rows() + VIEWS + "const d = p(null); out([d, [FG1, DISP, PD, MTA, TWR].map((t) => C.level(t, d, V, OURS))]);")
-    assert got[0] == {"rules": {"view:ours": "priority"}, "mode": "interrupt", "max_age": 60, "ours_only": False}
+    assert got[0] == {"rules": {"view:ours": "priority"}, "mode": "interrupt", "max_age": 60, "ours_only": False,
+                      "live": True}
     assert got[1] == ["priority", "priority", "off", "off", "off"]
 
 
@@ -234,8 +235,11 @@ def test_a_changed_choice_judges_what_waits_again():
 
 
 def test_bad_stored_choices_fall_back_to_the_defaults():
-    got = run("""out([p({ rules: { ours: "loud", "svc:fire": "normal" }, mode: "x", max_age: 5, ours_only: "yes" }), p([]), p("x")]);""")
-    assert got[0] == {"rules": {"svc:fire": "normal"}, "mode": "interrupt", "max_age": 60, "ours_only": False}
+    got = run("""out([p({ rules: { ours: "loud", "svc:fire": "normal" }, mode: "x", max_age: 5, ours_only: "yes", live: "no" }), p([]), p("x"),
+                     p({ live: false }).live, p({ live: 0 }).live]);""")
+    assert got[0] == {"rules": {"svc:fire": "normal"}, "mode": "interrupt", "max_age": 60, "ours_only": False,
+                      "live": True}
+    assert got[3] is False and got[4] is True         # Live: off only when stored false; anything else: on
     assert got[1]["rules"] == {"view:ours": "priority"} and got[2]["rules"] == {"view:ours": "priority"}
 
 

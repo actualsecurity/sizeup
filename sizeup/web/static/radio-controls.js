@@ -433,6 +433,7 @@ window.RadioControls = (() => {
   const RX_ENDED = { stopped: "stopped", failed: "failed", interrupted: "interrupted" };
   const RX_WHY = { stopped: "Stopped", failed: "Failed", interrupted: "Restored after a crash or restart" };
   const rxSt = { busy: false, error: "", key: "", histKey: "", sampleKey: "", editing: "", drawnEditing: "" };
+  if (window.StaleTab) StaleTab.editing("radio-notes", () => !!rxSt.editing);        // #1042
   const hms = (s) => { const n = Math.max(0, Math.floor(s || 0)); return n < 3600 ? mmss(n) : `${Math.floor(n / 3600)}:${String(Math.floor(n / 60) % 60).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}`; };
   const num = (v, unit = "") => (v == null ? "—" : `${v}${unit}`);
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -992,6 +993,7 @@ window.RadioControls = (() => {
   // list goes to POST /api/antenna-groups (the hub sends it to the station, which refuses what doesn't fit now).
 
   const ag = { edit: null, busy: false, error: "", key: "" };
+  if (window.StaleTab) StaleTab.editing("antenna-groups", () => !!ag.edit);          // #1042
 
   function agSdrName(sdr, s) {
     const o = ((sdr && sdr.sdrs) || []).find((d) => d.serial === s);

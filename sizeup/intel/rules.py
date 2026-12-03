@@ -77,7 +77,7 @@ phrases (the grammar above) one of which the trigger transmission (or the dispat
 transmissions) must say before that model's answer of the category raises anything (water_rescue: "water", "boat",
 "drowning" ...; the police pack's categories but aided and alarm each have theirs).
 
-A category with "fire_related": true (the police pack's fire_report, fire_call, hazmat, alarm) is checked for the FD
+A category with "fire_related": true (the police pack's fire_report, fire_call, hazmat, wires_down, alarm) is checked for the FD
 already being there before it pushes (engine.py _fire): one of our fire incidents at its place (dispatched: held at
 log, an FYI only when the police words add something; on scene: held, an FYI only for a safety change; cleared: a
 pre-alert as usual), or the words saying so ("the fire department is already working it"). The pack's "fd_present"

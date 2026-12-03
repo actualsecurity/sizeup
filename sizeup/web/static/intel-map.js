@@ -22,7 +22,7 @@ window.IntelMap = (() => {
   const KIND = {
     fire_report: "fire", fire_call: "fire", fd_call: "fire", working_fire: "fire", more_units: "fire", water_supply: "fire",
     mutual_aid: "fire", mayday: "mayday", evacuate: "mayday", collapse: "mayday", trapped: "rescue", rescue: "rescue",
-    aided: "ems", ems_call: "ems", mci: "ems", mva_injury: "crash", crash: "crash", pursuit: "crash", hazmat: "hazmat",
+    aided: "ems", ems_call: "ems", mci: "ems", mva_injury: "crash", crash: "crash", pursuit: "crash", hazmat: "hazmat", wires_down: "hazmat",
     water_rescue: "water", alarm: "alarm", weapons: "police", barricade: "police", assault: "police", officer: "police",
     dispute: "police", edp: "police",
   };

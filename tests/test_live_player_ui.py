@@ -234,7 +234,7 @@ def test_listening_choices_go_to_the_hub_and_come_back(browser, site):  # noqa: 
     assert ns == "listen"
     # (the rule from before the views, "ours", moved to the Our calls view's)
     assert body == {"rules": {"view:ours": "priority", "sys:metro": "normal", "view:police": "normal"}, "mode": "duck",
-                    "max_age": 90, "ours_only": True}
+                    "max_age": 90, "ours_only": True, "live": True}
     assert len(air.puts) <= 2                                      # a burst of clicks: one write (two at most)
     if SHOTS:
         pg.screenshot(path=f"{SHOTS}/live-player-listening.png")
@@ -320,3 +320,77 @@ def test_listening_is_the_rails_views_and_a_rename_follows_at_once(browser, site
     pg.evaluate("() => RadioViews.setMine({ ...RadioViews.mine(), hidden: ['all', 'police'] })")
     wait(pg, "() => [...document.querySelectorAll('#lp-panel .lp-hid .trunc')].some((n) => n.textContent === 'Police (hidden)')")
     assert not pg.errors, pg.errors
+
+
+def test_live_is_on_by_default_kept_on_the_hub_and_follows_the_person(browser, site):  # noqa: F811
+    """The dock's Live: on for a new person; off goes to the hub (listen.live) and comes back on a reload, in another
+    browser, and in this browser's other tabs at once. Its explanation is the hover only: the dock's words never change."""
+    air = Air()
+    air.prefs = {"signed_in": True, "id": 7, "prefs": {}}
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    assert pg.evaluate("() => LivePlayer.prefs.live") is True
+    assert pg.get_attribute("#lp-live", "aria-pressed") == "true"
+    assert pg.evaluate("() => document.getElementById('lp-live').tagName") == "BUTTON"
+    on_title = pg.get_attribute("#lp-live", "title")
+    text_on = pg.inner_text("#lp")
+    tab2 = pg.context.new_page()                                  # this browser's other tab
+    tab2.route(lambda url: "/api/me/prefs" in url, air.me)
+    tab2.route(lambda url: "/api/cad/comms" in url, air.comms)
+    tab2.route(lambda url: "/api/cad/whoami" in url, lambda route: route.fulfill(
+        status=200, body=json.dumps(WHO), content_type="application/json"))
+    tab2.goto(site.base + "/cad")
+    tab2.wait_for_function("typeof cad !== 'undefined' && window.LivePlayer && LivePlayer.prefs.live === true")
+    pg.focus("#lp-live")
+    pg.keyboard.press("Enter")                                    # keyboard: a button
+    wait(pg, "() => LivePlayer.prefs.live === false")
+    assert pg.get_attribute("#lp-live", "aria-pressed") == "false"
+    off_title = pg.get_attribute("#lp-live", "title")
+    assert on_title and off_title and on_title != off_title
+    assert pg.inner_text("#lp") == text_on                        # no new on-screen text: the hover says it
+    assert pg.inner_text("#lp-live").strip() == "Live"
+    tab2.wait_for_function("() => LivePlayer.prefs.live === false", timeout=3000)
+    deadline = time.time() + 6
+    while time.time() < deadline and not air.puts:
+        pg.wait_for_timeout(200)
+    assert air.puts and air.puts[-1][0] == "listen" and air.puts[-1][1]["live"] is False
+    pg2 = open_console(browser, site, air)                         # another device: the hub's copy
+    pg2.wait_for_function("() => LivePlayer.prefs.live === false")
+    assert pg2.get_attribute("#lp-live", "aria-pressed") == "false"
+    pg.reload()
+    pg.wait_for_function("typeof cad !== 'undefined' && window.LivePlayer && LivePlayer.prefs.live === false")
+    assert not pg.errors and not pg2.errors
+
+
+def test_a_tab_loading_while_a_click_is_unsaved_never_undoes_it(browser, site):  # noqa: F811
+    """#1044 review: tab A clicks Live; before its PUT is on the hub, tab B (this browser) loads, takes the hub's older
+    copy and writes it to this browser's storage. A ignores that (its click is not saved yet), its PUT keeps the click,
+    and once saved B follows A."""
+    air = Air()
+    air.prefs = {"signed_in": True, "id": 7, "prefs": {"listen": {"rules": {"view:ours": "priority"}}}}
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    held = []
+    pg.route(lambda url: "/api/me/prefs/" in url, lambda route: held.append(route) if route.request.method == "PUT"
+             else air.me(route))
+    pg.click("#lp-live")
+    wait(pg, "() => LivePlayer.prefs.live === false")
+    tab2 = pg.context.new_page()                                  # loads now: the hub still has the older copy
+    tab2.route(lambda url: "/api/me/prefs" in url, air.me)
+    tab2.route(lambda url: "/api/cad/comms" in url, air.comms)
+    tab2.route(lambda url: "/api/cad/whoami" in url, lambda route: route.fulfill(
+        status=200, body=json.dumps(WHO), content_type="application/json"))
+    tab2.goto(site.base + "/cad")
+    tab2.wait_for_function("typeof cad !== 'undefined' && window.LivePlayer && LivePlayer.prefs.live === true")
+    tab2.wait_for_function("() => JSON.parse(localStorage.getItem('sizeup.cad.listen')).live === true")
+    deadline = time.time() + 6
+    while time.time() < deadline and not held:
+        pg.wait_for_timeout(100)
+    assert held, "A's PUT never went"
+    assert pg.evaluate("() => LivePlayer.prefs.live") is False    # B's older copy did not undo A's click
+    for r in held:
+        air.me(r)
+    assert air.prefs["prefs"]["listen"]["live"] is False         # the hub keeps the click
+    tab2.wait_for_function("() => LivePlayer.prefs.live === false", timeout=5000)     # B follows once it is saved
+    assert pg.evaluate("() => LivePlayer.prefs.live") is False
+    assert not pg.errors

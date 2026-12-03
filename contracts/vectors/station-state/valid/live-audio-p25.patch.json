@@ -1,0 +1,55 @@
+{
+ "base": "station-state/valid/with-status-plain.json",
+ "patch": [
+  {
+   "op": "add",
+   "path": "/status/live_audio/p25",
+   "value": {
+    "datagrams": 120,
+    "bad": 0,
+    "errors": 0,
+    "orphans": 0,
+    "starts": 3,
+    "unwanted": 0,
+    "announced": 2,
+    "never_announced": 1,
+    "refused": 0,
+    "cut": 0,
+    "chunks": 110,
+    "gaps": 0,
+    "overlaps": 0,
+    "closed": 2,
+    "closed_lost": 0,
+    "want_writes": 9,
+    "want_errors": 0,
+    "other_rate": 0,
+    "ends": {
+     "normal": 2,
+     "encrypted": 0,
+     "ignored": 0,
+     "dropped": 0,
+     "unwanted": 0,
+     "idle": 0,
+     "replaced": 0,
+     "stopped": 0
+    },
+    "outcomes": {
+     "lost": 2,
+     "dropped": 0
+    },
+    "streams": 0,
+    "closed_held": 0,
+    "encode_ms": 4.2,
+    "systems": [
+     "mrrs",
+     "westchester"
+    ],
+    "want": {
+     "mrrs": [
+      101
+     ]
+    }
+   }
+  }
+ ]
+}

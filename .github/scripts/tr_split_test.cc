@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <fcntl.h>
 #include <functional>
 #include <iomanip>
 #include <map>
@@ -776,8 +777,8 @@ int live_main() {
         std::remove((temp_dir + "/live_want.json").c_str());
         nap(0.5);
       } else if (at == 12000) {
-        until = now_s() + 0.8;
-        want_file("test", 9211, 0.8);
+        until = now_s() + 2.0; // (#1036 review: 0.8 s was tight on a slow runner: 1.5 s left after the nap)
+        want_file("test", 9211, 2.0);
         nap(0.5);
       } else if (at == 16000) {
         nap(std::max(0.0, until - now_s()) + 0.5);
@@ -794,6 +795,48 @@ int live_main() {
               ss[1].pcm == wav.substr(44 + 2 * 12000, 2 * 4000) && spy.got.back().size() == 24 && spy.got.back()[5] == 3;
     live_result("live: the watcher thread: written, removed, lapsed", ok, why, got, ss);
     unwant();
+  }
+
+  // the sink's own until guard, alone: the watcher thread is held inside its read of live_want.json (a FIFO renamed into
+  // its place: it sees the file changed, opens it and waits there for a writer, holding its lock), so it can't clear
+  // the want; the sink lapses at the published until by itself, ignored at its first work() after it, nothing after
+  {
+    unwant();
+    Spy spy;
+    spy.bind_at();
+    t.clear(); every(t, RA, 0, 20000);
+    double until = 0;
+    std::string path = temp_dir + "/live_want.json", fifo = temp_dir + "/live_want.fifo";
+    bool held = false;
+    Got got = run("off", false, RA, 20000, t, [&](long at, StubCall &) {
+      spy.drain();
+      if (at == 4000) {
+        until = now_s() + 2.0;
+        want("test", 9211, 2.0); // published at once (sizeup_live_poll)
+        ::unlink(fifo.c_str());
+        held = ::mkfifo(fifo.c_str(), 0600) == 0 && ::rename(fifo.c_str(), path.c_str()) == 0;
+        nap(0.5); // the watcher's next look (200 ms) opens the FIFO and waits
+      } else if (at == 8000) {
+        nap(std::max(0.0, until - now_s()) + 0.3); // past until, the watcher still held
+      }
+    });
+    spy.close_it();
+    if (held) { // let the watcher go: a writer comes and goes, it reads nothing (nothing wanted), then the file goes
+      int w = ::open(path.c_str(), O_WRONLY);
+      if (w >= 0) {
+        ::close(w);
+      }
+      nap(0.3);
+    }
+    ::unlink(path.c_str());
+    unwant();
+    std::string why;
+    std::vector<Stream> ss = streams_of(spy.got, why);
+    std::string wav = got.txs.empty() ? "" : slurp(got.txs[0].filename);
+    bool ok = held && why.empty() && got.txs.size() == 1 && ss.size() == 1 && ss[0].offset == 4000 &&
+              ss[0].next == 8000 && ss[0].reason == 2 && ss[0].total == 8000 && ss[0].contiguous &&
+              ss[0].pcm == wav.substr(44 + 2 * 4000, 2 * 4000) && spy.got.back().size() == 24 && spy.got.back()[5] == 3;
+    live_result("live: the sink's until guard alone (the watcher held)", ok, why, got, ss);
   }
 
   // encrypted while a block is written (seen at its flush, not at the work()'s start): that block is never sent
