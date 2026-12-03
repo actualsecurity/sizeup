@@ -141,3 +141,18 @@ def test_a_bad_stored_value_is_the_default_and_import_refuses_it():
     doc["overrides"]["aircraft_area"] = {"radius_nm": 22, "watch_ceiling_ft": 0}
     c.settings.post("import", {"action": "apply", "settings": doc})
     assert ly.radius_nm == 22.0 and ly.watch_ceiling_ft is None
+
+
+def test_an_overhead_emergency_keeps_its_phase_label_and_the_tower_scope_and_the_page_know_the_phase():
+    from sizeup import atc_scope
+    from sizeup.cad import alarms
+    from pathlib import Path
+    ly = layer()
+    ly.tracks.update(Snapshot(T, (plane(hex="abc125", flight="SMP46", lat=41.00, lon=-73.66, alt_baro=9000, track=90.0,
+                                        squawk="7700"),)))
+    v = ly._view()
+    assert [a["cs"] for a in v] == ["SMP46"] and v[0]["phase"] == "overhead" and ly.overhead == []
+    assert atc_scope.TOWER.fits({"dist": 5.0, "phase": "overhead"}) and atc_scope.planes_for("HPN Tower", v)
+    assert alarms.PHASES["overhead"]
+    js = (Path(A.__file__).parent / "web" / "static" / "aircraft.js").read_text()
+    assert 'overhead: { token: "--dim", text: "Overhead"' in js
