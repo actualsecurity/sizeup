@@ -100,6 +100,89 @@ def test_draining_is_now_whatever_else():
     assert n.current()["state"] == "now"
 
 
+def test_two_standbys_on_the_one_key_never_flicker_and_each_gone_ends_only_its_own():
+    c = Clock()
+    n = Notice(clock=c)
+    first = c.t
+    for _ in range(3):                                      # A and B write the one key in turn
+        n.beacon(beacon("task/a", clock=c), "task/me")
+        c.t += 2.5
+        n.beacon(beacon("task/b", clock=c), "task/me")
+        c.t += 2.5
+        assert n.current() == {"state": "soon", "since": round(first)}
+    n.beacon(beacon("task/b", role="gone", clock=c), "task/me")   # B went away: A still comes
+    assert n.current() == {"state": "soon", "since": round(first)}
+    c.t += 2.5
+    n.beacon(beacon("task/a", clock=c), "task/me")
+    n.beacon(beacon("task/a", role="gone", clock=c), "task/me")   # then A too
+    assert n.current() is None
+
+
+def test_a_gone_from_a_task_never_announced_changes_nothing():
+    c = Clock()
+    n = Notice(clock=c)
+    n.beacon(beacon("task/a", clock=c), "task/me")
+    n.beacon(beacon("task/old", role="gone", clock=c), "task/me")
+    assert n.current()["state"] == "soon"
+
+
+def test_a_planned_handover_with_no_standby_behind_it_clears_sooner():
+    c = Clock()
+    n = Notice(clock=c)
+    n.planned()
+    c.t += un.PLANNED_MAX_S - 5
+    assert n.current()["state"] == "soon"
+    c.t += 10                                               # no standby beacon ever came: not the full SOON_MAX_S
+    assert un.PLANNED_MAX_S < un.SOON_MAX_S and n.current() is None
+
+
+def test_a_planned_handover_clears_on_a_gone_and_hands_over_to_its_standby():
+    c = Clock()
+    n = Notice(clock=c)
+    n.planned()
+    n.beacon(beacon("task/new", role="gone", clock=c), "task/me")  # the new task went away
+    assert n.current() is None
+    n.planned()
+    planned_at = c.t
+    c.t += 40
+    n.beacon(beacon("task/new", clock=c), "task/me")       # its standby shows: it speaks from here, since the ask
+    assert n.current() == {"state": "soon", "since": round(planned_at)}
+    c.t += un.PLANNED_MAX_S                                 # past the planned bound: still soon (the standby's)
+    n.beacon(beacon("task/new", clock=c), "task/me")
+    assert n.current()["state"] == "soon"
+    n.beacon(beacon("task/new", role="gone", clock=c), "task/me")
+    assert n.current() is None
+
+
+def test_the_drains_now_lands_after_a_slower_build_already_under_way():
+    """The broadcast thread's publish began before the drain (its state without "now") and is slow; the drain's
+    publish must land after it, so the last push says "now"."""
+    from sizeup.web.server import Broadcaster
+    n = Notice()
+    calls, release = [], threading.Event()
+
+    def state_fn():
+        u = n.current()
+        calls.append(u)
+        if len(calls) == 1:
+            release.wait(5)                                 # the slow build, begun before the drain
+        return {"update": u, "time": time.time()}
+    b = Broadcaster(state_fn)
+    slow = threading.Thread(target=b.publish)
+    slow.start()
+    while not calls:
+        time.sleep(0.01)
+    n.draining()
+    fast = threading.Thread(target=b.publish)
+    fast.start()
+    time.sleep(0.2)
+    release.set()
+    slow.join(5)
+    fast.join(5)
+    seq, sections, _ = b.snapshot()
+    assert json.loads(sections["update"][0])["state"] == "now"
+
+
 # -- the beacon and the watcher (S3 faked) ------------------------------------------------------------------------------
 
 class FakeObj:
@@ -239,4 +322,9 @@ def test_the_drains_last_push_says_updating_before_the_stream_ends(site):
     site.ws.drain(wait_s=2)
     t.join(10)
     assert not t.is_alive()                                 # the stream ended
-    assert events[-1].get("update", {}).get("state") == "now"
+    merged = {}                                             # as the page merges them (live.js liveMerge)
+    for e in events:
+        merged = {**merged, **e} if e.get("_delta") else dict(e)
+        for k in e.get("_gone", []):
+            merged.pop(k, None)
+    assert merged["update"]["state"] == "now"

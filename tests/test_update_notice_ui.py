@@ -10,8 +10,8 @@ from sizeup.updatenotice import Notice
 from tests.test_stale_tab_ui import FAST, NEW, OLD, chip_shown, deploy, reloaded
 from tests.test_settings_no_redraw import Site
 
-SOON = "sizeup will update in about a minute. It only takes a few seconds; nothing you're doing will be lost."
-NOW = "sizeup is updating, back in a few seconds"
+SOON = "sizeup will update in about a minute — it only takes a few seconds; nothing you're doing will be lost"
+NOW = "sizeup is updating — back in a few seconds"
 QUICK = "window.SIZEUP_UPDATE_QUIET_MS = 1500; window.SIZEUP_UPDATE_DONE_MS = 3000; "
 
 
@@ -99,11 +99,13 @@ def test_announced_then_the_pushes_stop_is_updating_and_their_return_updated(sit
 
 
 def test_a_deploy_called_off_clears_the_banner_without_updated(site, browser):
-    pg = open_page(browser, site)
+    pg = open_page(browser, site, "window.SIZEUP_UPDATE_DONE_MS = 600000;")   # an "Updated" would stay up: seen below
+    pg.evaluate("window.__phases = []; setInterval(() => window.__phases.push(UpdateNotice.phase), 50)")
     standby(site)
     assert banner(pg, "soon") == SOON
     standby(site, role="gone")                              # the standby stopped: no handover
     banner(pg, "")
+    assert "updated" not in pg.evaluate("window.__phases")
     time.sleep(2.5)                                         # and it stays off: never "Updated"
     assert pg.locator("#update-banner").is_hidden()
     assert pg.evaluate("UpdateNotice.phase") == ""

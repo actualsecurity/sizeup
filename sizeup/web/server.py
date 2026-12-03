@@ -348,6 +348,7 @@ class Broadcaster:
         self.boot = secrets.token_hex(4)
         self._wake = threading.Event()
         self._cond = threading.Condition()
+        self._building = threading.Lock()     # one publish at a time: the newest asked lands last (the drain's "now")
         self._seq = 0
         self._sections: dict[str, tuple[bytes, int]] = {}     # key -> (JSON, the seq it last changed at)
         self._gone: dict[str, int] = {}                      # key -> the seq it went away at
@@ -378,22 +379,24 @@ class Broadcaster:
             self._wake.clear()
 
     def publish(self, st: dict | None = None) -> int:
-        """Build the state now (or take st) and push it; returns its seq."""
-        try:
-            st = self.state_fn() if st is None else st
-            if not isinstance(st, dict):
-                raise TypeError(f"state is a {type(st).__name__}, not a dict")
-            parts = self._serialize(st)
-        except Exception as e:  # never let one bad state kill the display
-            parts = {"time": json.dumps(time.time()).encode(), "error": json.dumps(f"{type(e).__name__}: {e}").encode()}
-        with self._cond:
-            seq, prev = self._seq + 1, self._sections
-            sections = {k: (b, prev[k][1]) if k in prev and prev[k][0] == b else (b, seq) for k, b in parts.items()}
-            gone = {k: n for k, n in self._gone.items() if k not in sections}
-            gone.update({k: seq for k in prev if k not in sections})
-            self._seq, self._sections, self._gone = seq, sections, gone
-            self._cond.notify_all()
-        return seq
+        """Build the state now (or take st) and push it; returns its seq. One at a time (the broadcast thread's and
+        the drain's): a state built before something changed never lands after one built since."""
+        with self._building:
+            try:
+                st = self.state_fn() if st is None else st
+                if not isinstance(st, dict):
+                    raise TypeError(f"state is a {type(st).__name__}, not a dict")
+                parts = self._serialize(st)
+            except Exception as e:  # never let one bad state kill the display
+                parts = {"time": json.dumps(time.time()).encode(), "error": json.dumps(f"{type(e).__name__}: {e}").encode()}
+            with self._cond:
+                seq, prev = self._seq + 1, self._sections
+                sections = {k: (b, prev[k][1]) if k in prev and prev[k][0] == b else (b, seq) for k, b in parts.items()}
+                gone = {k: n for k, n in self._gone.items() if k not in sections}
+                gone.update({k: seq for k in prev if k not in sections})
+                self._seq, self._sections, self._gone = seq, sections, gone
+                self._cond.notify_all()
+            return seq
 
     def _serialize(self, st: dict) -> dict[str, bytes]:
         if not self.reuse:
@@ -1816,7 +1819,9 @@ class WebServer:
 
         def run() -> None:
             if self.cad_broadcaster and notice is not None:
-                self.cad_broadcaster.publish()   # ... that push, then a moment for the streams to send it
+                self.cad_broadcaster.publish()   # ... that push (after any build already under way: publish() is serial),
+                time.sleep(DRAIN_NOTICE_S)       # a moment for the streams to send it, and once more: whatever the
+                self.cad_broadcaster.publish()   # broadcast thread pushed meanwhile, the last push says "now"
                 time.sleep(DRAIN_NOTICE_S)
             jobs = getattr(self.station, "jobs", None)
             if jobs is not None and hasattr(jobs, "close"):

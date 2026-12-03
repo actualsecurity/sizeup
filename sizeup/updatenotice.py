@@ -20,7 +20,8 @@ the moment it stops standing by.
 Cleared, with no "Updated": a beacon not written for FRESH_S (the standby went away: a deploy rolled back or stopped), or
 SOON_MAX_S after this holder was first seen with no handover (a standby that never takes over). A memwatch planned
 handover (sizeup/cloud/memwatch.py) says "soon" as it asks ECS for the new task (planned()): its beacon follows ~40 s
-later; the same SOON_MAX_S bound clears it if none does.
+later and speaks from then on; with none in PLANNED_MAX_S, or a "gone", it clears. Standbys are kept per holder (two
+writing the one key in turn: a "gone" ends only its own).
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ BEACON_S = 5.0            # the standby writes its beacon this often
 POLL_S = 5.0              # the leader reads it this often
 FRESH_S = 20.0            # a beacon older than this: its task is gone (no handover after all)
 SOON_MAX_S = 300.0        # "soon" at most this long without a handover
+PLANNED_MAX_S = 180.0     # a planned handover's "soon" with no standby beacon at all: at most this long
 
 
 def _log(msg: str) -> None:
@@ -45,38 +47,45 @@ def _log(msg: str) -> None:
 
 class Notice:
     """What the consoles are told (current() goes into the CAD state push as "update"). Thread-safe; clock: wall
-    seconds (the beacon's "at" is another task's wall clock: Amazon Time Sync keeps them well under a second apart)."""
+    seconds (the beacon's "at" is another task's wall clock: Amazon Time Sync keeps them well under a second apart).
+    Standbys are kept per holder: two of them writing the one key in turn (ECS replacing a failed one) never flicker
+    the notice, and a "gone" ends only its own holder's."""
 
     def __init__(self, clock: Callable[[], float] = time.time) -> None:
         self.clock = clock
         self._mu = threading.Lock()
-        self._first: dict[str, float] = {}    # standby holder -> when this leader first saw it
-        self._standby: str = ""               # the holder announced now ("": none)
-        self._planned: float | None = None    # a memwatch planned handover asked at
+        self._first: dict[str, float] = {}    # standby holder -> when this leader first saw it (or the planned time)
+        self._seen: dict[str, float] = {}     # standby holder -> its newest fresh beacon's "at"
+        self._planned: float | None = None    # a memwatch planned handover asked at, no standby seen since
         self._now: float | None = None        # draining since
 
     def beacon(self, doc: dict | None, me: str) -> None:
-        """The standby beacon as read (None: none there). A fresh one of another task: soon (at most SOON_MAX_S)."""
+        """The standby beacon as read (None: none there). A fresh one of another task: soon (at most SOON_MAX_S after
+        that holder was first seen); its "gone": that holder's ends (and a planned handover's, if no standby took it)."""
         now = self.clock()
-        holder = ""
-        if isinstance(doc, dict) and doc.get("role") in ("starting", "standby"):
-            h = str(doc.get("holder") or "")
-            try:
-                at = float(doc.get("at") or 0)
-            except (TypeError, ValueError):
-                at = 0.0
-            if h and h != me and now - at <= FRESH_S:
-                holder = h
+        if not isinstance(doc, dict):
+            return
+        h, role = str(doc.get("holder") or ""), doc.get("role")
+        try:
+            at = float(doc.get("at") or 0)
+        except (TypeError, ValueError):
+            at = 0.0
+        if not h or h == me:
+            return
         with self._mu:
-            if holder:
-                first = self._first.setdefault(holder, now)
-                if now - first > SOON_MAX_S:
-                    holder = ""                   # it never took over: not announced again
-            self._standby = holder
-            self._first = {h: t for h, t in self._first.items() if now - t <= 3600}
+            if role in ("starting", "standby") and now - at <= FRESH_S:
+                self._seen[h] = at
+                if h not in self._first:
+                    self._first[h] = self._planned if self._planned is not None else now
+                self._planned = None              # the planned handover's standby (or another): it speaks from here
+            elif role == "gone":
+                self._seen.pop(h, None)
+                self._planned = None              # a standby went away: nothing behind a planned "soon" either
+            self._first = {k: t for k, t in self._first.items() if now - t <= 3600}
 
     def planned(self) -> None:
-        """A planned handover was just asked for (memwatch): soon, until its standby shows or SOON_MAX_S passes."""
+        """A planned handover was just asked for (memwatch): soon, until a standby shows (its beacon then speaks), one
+        goes away, or PLANNED_MAX_S passes with none."""
         with self._mu:
             self._planned = self.clock()
 
@@ -91,11 +100,10 @@ class Notice:
         with self._mu:
             if self._now is not None:
                 return {"state": "now", "since": round(self._now)}
-            since = []
-            if self._standby:
-                since.append(self._first[self._standby])
+            self._seen = {h: at for h, at in self._seen.items() if now - at <= FRESH_S}
+            since = [self._first[h] for h in self._seen if h in self._first and now - self._first[h] <= SOON_MAX_S]
             if self._planned is not None:
-                if now - self._planned <= SOON_MAX_S:
+                if now - self._planned <= PLANNED_MAX_S:
                     since.append(self._planned)
                 else:
                     self._planned = None

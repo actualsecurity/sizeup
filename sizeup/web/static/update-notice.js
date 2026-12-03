@@ -1,7 +1,7 @@
 // "Update coming" (sizeup/updatenotice.py): the state push's `update` says a new task is about to take over ("soon", about
 // a minute ahead) or that this one is handing over now ("now", its last push). Warn only: nothing waits for it.
 //   soon     "sizeup will update in about a minute ..."
-//   now      "sizeup is updating, back in a few seconds" (also: "soon", then the pushes stop: the handover has begun)
+//   now      "sizeup is updating — back in a few seconds" (also: "soon", then the pushes stop: the handover has begun)
 //   updated  the first state after a handover (no `update` in it, or the pushes came back): "Updated", for a few
 //            seconds; the new build's chip and the safe reload follow (stale-tab.js, #1042)
 //   (none)   cleared: a "soon" that ends with the pushes still flowing is a deploy that didn't happen: no "Updated"
@@ -13,8 +13,8 @@ window.UpdateNotice = (() => {
   const DONE_MS = num(window.SIZEUP_UPDATE_DONE_MS, 5000);        // "Updated" shown this long
   const NOW_MAX_MS = num(window.SIZEUP_UPDATE_NOW_MAX_MS, 180000); // "updating" at most this long (then the connection pill speaks)
   const TEXT = {
-    soon: "sizeup will update in about a minute. It only takes a few seconds; nothing you're doing will be lost.",
-    now: "sizeup is updating, back in a few seconds",
+    soon: "sizeup will update in about a minute — it only takes a few seconds; nothing you're doing will be lost",
+    now: "sizeup is updating — back in a few seconds",
     updated: "Updated",
   };
   let phase = "", lastAt = 0, nowAt = 0, doneTimer = null;
