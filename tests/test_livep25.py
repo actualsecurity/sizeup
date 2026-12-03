@@ -279,6 +279,23 @@ def test_a_transmission_from_its_start_has_no_pre_roll_and_its_parts_id(run_dir)
     assert 0.03 < float(np.sqrt(np.mean(y ** 2))) < 0.5                # the AGC: a steady level, never silence
 
 
+@pytest.mark.parametrize("codec,size", [("mulaw8k", 6000), ("pcm16_8k", 12000)])
+def test_p25_chunks_take_the_codec_from_the_hubs_caps_fixed_per_stream(run_dir, codec, size):
+    rx, ln, w, *_ = rig(run_dir, want=[sourcekeys.p25(COUNTY, 101)])
+    box = [codec]
+    rx.codec = lambda: box[0]
+    feed(rx, [d_start(k=2), *blocks(A_HI | 1, voice(3000))])
+    box[0] = "mulaw8k" if codec == "pcm16_8k" else "pcm16_8k"          # the caps change mid-stream: no effect
+    feed(rx, [*blocks(A_HI | 1, voice(3000), at=3000)])
+    [(sid, _s)] = ln._streams.items()
+    docs = sent(ln, sid)
+    assert docs and {d["codec"] for d in docs} == {codec}
+    assert sum(len(d["data"]) for d in docs) == size
+    if codec == "pcm16_8k":
+        from tests import contracts as k
+        assert all(len(d["data"]) * 1000 // 16000 == d["ms"] for d in docs)
+
+
 def test_a_want_added_mid_transmission_starts_at_its_offset(run_dir):
     rx, ln, w, *_ = rig(run_dir, want=[sourcekeys.p25("mrrs", 9001)])
     feed(rx, [d_start(tg=9001, system="mrrs", offset=6000), *blocks(A_HI | 1, voice(4000), at=6000)])
@@ -611,7 +628,9 @@ def test_through_the_real_hub_a_transmission_heard_live_is_heard_whole_never_rep
     assert row["closed"] is True and row["ended"] == {"outcome": "lost", "clips": []}
     stem2 = STEM.replace("call_4", "call_5")
     old, row2 = heard(f"{stem2}-t0", stem2, A_HI | 2, together=True)
-    assert old[-1] == {"end": {"outcome": "lost", "clips": []}} and row2["closed"] is True
+    # closed and lost in one post (the old way): the hub still answers closed (#1056 R1: a closed stream that ends lost
+    # is complete), so even then it is heard whole
+    assert old[-1] == {"closed": True} and not any("end" in m for m in old) and row2["closed"] is True
 
     def player(lines: list, row: dict) -> dict:
         """The player's L as its LiveSink leaves it (live-player.js ended): a seq jump is a gap, an end `lost` in the
@@ -629,7 +648,7 @@ def test_through_the_real_hub_a_transmission_heard_live_is_heard_whole_never_rep
           return [C.heardWhole(L), C.lostHeard(clip, losts), C.lostAt(clip, losts)];
         }}));""")
     assert got[0][:2] == [True, True]                                  # heard whole: its clip never plays again
-    assert got[1][:2] == [False, False] and got[1][2] > 0             # (the old way: resumed, its tail played twice)
+    assert got[1][:2] == [True, True]                                  # (the old way too: never its tail twice)
 
 
 def test_the_state_post_with_the_receiver_built_is_the_contracts(tmp_path, run_dir):

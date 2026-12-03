@@ -772,6 +772,15 @@ class ReplicaWatch:
         self.thread.start()
         return self.thread
 
+    def close(self, timeout: float = 5.0) -> bool:
+        """Stop the loop and wait (bounded) for its thread to end: its children are killed and its followers stopped
+        by then, so nothing of ours writes afterwards. True when the thread is gone (or never started)."""
+        self.stop.set()
+        t = self.thread
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout)
+        return t is None or not t.is_alive()
+
     def _loop(self, sup) -> None:
         nxt_standby = nxt_leader = None
         nxt_refresh = 0.0

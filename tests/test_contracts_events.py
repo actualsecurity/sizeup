@@ -22,6 +22,8 @@ import sizeup.app as appmod
 import sizeup.cloud.station as station_mod
 from sizeup.cad.dispatcher import wav_bytes
 from sizeup.cloud import hub as hub_mod
+from sizeup.radio import page as page_mod
+from sizeup.radio.fm import Segment
 from sizeup.radio.page import Page
 from sizeup.radio.tones import ToneEvent
 from tests import contracts as c
@@ -162,7 +164,7 @@ def test_every_post_of_a_station_with_everything_is_what_the_schema_says(ran):
 
 def test_every_event_type_was_sent_and_every_key_of_every_type(ran, ran_close):
     """What makes the sub-schemas complete (`x-complete`): the run sends every event type the schema knows, and of
-    each type every key its sub-schema names. For a transmission that is all 51 attributes of the Traffic object, each
+    each type every key its sub-schema names. For a transmission that is all 52 attributes of the Traffic object, each
     set by the path that sets it in the code (FM, a key-up cut, an emergency packet, P25, a P25 key-up cut at a mid-call
     grant, a P25 emergency with trunk-recorder's record, a stuck flag, the airband, another P25 system, the hub's
     engines)."""
@@ -173,13 +175,16 @@ def test_every_event_type_was_sent_and_every_key_of_every_type(ran, ran_close):
         if ev["type"] == "retext":
             seen["retext"] |= set(ev["data"])
     assert all(seen[k] for k in KINDS), [k for k in KINDS if not seen[k]]
-    assert seen["traffic"] | seen["alarm"] == set(TX) and len(TX) == 51
+    assert seen["traffic"] | seen["alarm"] == set(TX) and len(TX) == 52
     assert seen["traffic"] == set(TX) and "attach" not in seen["alarm"]
     assert set(TX) - seen["alarm"] >= {"attach", "raw", "confidence", "model", "stt", "stt_class", "transcript_pending"}
     for kind in ("retext", "rerun", "alt_text", "heard", "activity", "source_event", "source_health", "source_seen"):
         assert seen[kind] == set(DEFS[kind]["properties"]), kind
     always = set(DEFS["page_doc"]["required"])
-    assert seen["page"] == seen["page_text"] == always and len(always) == 22
+    assert seen["page"] == seen["page_text"] == always | {"q"} and len(always) == 22     # (q: #1071, when measured)
+    # (#1071) the quality block: an FM channel's and the airband's analog keys, a P25 call's own; all of them sent
+    q_keys = {k for ev in ran.events if ev["type"] in ("traffic", "page") for k in ev["data"].get("q", {})}
+    assert q_keys == set(DEFS["quality"]["properties"]) - {"parts"}
     feed = next(ev["data"]["event"] for ev in ran.events if ev["type"] == "source_event")
     assert set(feed) == set(DEFS["feed_event"]["properties"])
     # what each type always carries (`required`) is in every event of the type
@@ -190,7 +195,8 @@ def test_every_event_type_was_sent_and_every_key_of_every_type(ran, ran_close):
 
 def test_a_page_document_has_the_schemas_keys_and_no_other():
     """A page's document is built in one place (App._page_doc): with everything a page can carry (the other engine's
-    text, a unit's key-up cut from it and who keyed it) it has exactly the sub-schema's 27 keys."""
+    text, a unit's key-up cut from it and who keyed it, how well it was heard: #1071, joined from two transmissions)
+    it has exactly the sub-schema's 28 keys."""
     page = Page("page-0002", "Paging 1", 460.1, c.T0, c.T0 + 10.2, "page",
                 [ToneEvent("two_tone", 716.1, 600.9, 0.0, 4.05, ("Northfield FD",))], 4.2, None, 25.0, "done", lane.PAGED, 0.9)
     page.tone_seq = [{"hz": 716.1, "start": 0.0, "dur": 1.0, "role": "A"}]
@@ -198,8 +204,17 @@ def test_a_page_document_has_the_schemas_keys_and_no_other():
     page.alt_text, page.alt_model = "Northfield Fire, Engine 5", "other.bin"
     page.keyup = {"parent": "page-0001", "prev": "page-0001", "split": "id"}
     page.radio_id, page.unit, page.model, page.vocab_v, page.rerun_at = "7301", "7301", "m.bin", "terms-7", c.T0 + 60
+    page.audio = np.zeros(int(10.2 * 16000), np.float32)
+    for k, (a, b) in enumerate(((0.0, 6.0), (7.0, 10.2))):        # (joined after a fade: radio/page.py join)
+        seg = Segment(c.T0 + a, c.T0 + b, page.audio[int(a * 16000):int(b * 16000)], 25.0, hiss_db=-30.8,
+                      qs=lane.levels(b - a, 25.0), q_levels=(10.0, 6.0))
+        page.parts.append(dict(page_mod._part(seg, None if k == 0 else 1.0)))
     d = json.loads(json.dumps(appmod.App._page_doc(page)))
-    assert set(d) == set(DEFS["page_doc"]["properties"]) and len(d) == 27
+    assert set(d) == set(DEFS["page_doc"]["properties"]) and len(d) == 28
+    assert set(d["q"]) == set(DEFS["quality"]["properties"]) - {"err", "spk", "samples", "freq", "slot", "call_num",
+                                                                "src", "sig", "noise", "vsnr"}    # (silence: no vsnr)
+    assert [p["span"] for p in d["q"]["parts"]] == [[0.0, 6.0], [7.0, 10.2]]
+    assert set(d["q"]["parts"][0]) == set(DEFS["quality_part"]["properties"]) - {"vsnr"}
     post = {"epoch": lane.EPOCH, "station": c.STATION, "events": [
         {"seq": 1, "at": c.T0, "type": "page_text", "data": d, "audio": None, "audio_dropped": False}]}
     lane.conforms(post)
@@ -502,8 +517,8 @@ def test_the_walkers_reach_inside_each_events_data_by_its_type():
     assert lane.undeclared(post) == ["$.events[0].data.event.new_key", "$.events[1].data.new_key"]
     assert c.errors(lane.EVENTS, post) == []
     out, n = lane.with_unknown_keys(vectors["page.json"])
-    assert n == 6 and sorted(lane.undeclared(out)) == [
-        "$.events[0].data.from_the_future", "$.events[0].data.tone_seq[0].from_the_future",
+    assert n == 7 and sorted(lane.undeclared(out)) == [
+        "$.events[0].data.from_the_future", "$.events[0].data.q.from_the_future", "$.events[0].data.tone_seq[0].from_the_future",
         "$.events[0].data.tone_seq[1].from_the_future", "$.events[0].data.tones[0].from_the_future",
         "$.events[0].from_the_future", "$.from_the_future"]
     assert c.errors(lane.EVENTS, out) == []
@@ -636,7 +651,7 @@ OTHER = {"status": "no_speech", "stt": "both", "stt_class": "urgent", "tier": "t
          "text": "Ladder 2 responding", "pairs": [["990009", "Car 9"]], "evidence": {"emergency": 0}, "notched_hz": [],
          "keyup": {"parent": "another-clip", "prev": "", "split": ""}, "turn": 3, "call_id": "another-call",
          "model": "other.bin", "vocab_v": "terms-8", "alarm_key": "Fireground1-live-1", "flag_stuck": "Car 9 (990009)",
-         "rig": "E9"}
+         "rig": "E9", "q": {"q20": 3.5, "q50": 9.0, "err": 40}}
 # The keys the hub reads by name where the comparison below cannot see it (it compares what the hub stores, and these
 # act on something else or only together with another key): where, in the code as of b8cba174.
 READ_BY_READING = {
@@ -771,7 +786,7 @@ def test_which_keys_of_a_transmission_the_hub_reads(tmp_path):
             {k: seen_at[k] for k in seen_read & set(READ_BY_READING)})
         assert by_mark("replaced") == {"rig", "ours"} and all("read" not in found[k] for k in ("rig", "ours"))
         assert "replaced" in found["rig"]
-        assert by_mark("kept") == {"low_energy", "carrier_dbfs", "snr_db", "opened", "notched_hz", "floor_dbfs"}
+        assert by_mark("kept") == {"low_energy", "carrier_dbfs", "snr_db", "opened", "notched_hz", "floor_dbfs", "q"}
         assert all(found[k] == {"kept"} for k in by_mark("kept")), {k: found[k] for k in by_mark("kept")}
         untried = [k for k in TX if not found[k] and k != "id"]
         assert untried == ["transcript_pending"], untried            # (only on the two recordings left out)

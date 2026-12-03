@@ -25,6 +25,18 @@
         "opened": "carrier",
         "notched_hz": [1004.0],
         "floor_dbfs": -52.3,
+        "q": {
+          "q20": 12.3,
+          "q50": 14.0,
+          "q_open": 15.5,
+          "q_close": 14.7,
+          "q_max": 16.0,
+          "hiss": -52.3,
+          "quieted": 0.963,
+          "dropouts": 0.037,
+          "clip": 0.0,
+          "vsnr": 11.5
+        },
         "low_energy": false,
         "stt": "",
         "vocab_v": "",

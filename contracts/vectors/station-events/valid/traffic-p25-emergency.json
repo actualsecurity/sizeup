@@ -20,6 +20,16 @@
         "fm": false,
         "call_id": "4101-1794990050_476075000.0-call_3",
         "turn": 0,
+        "q": {
+          "err": 3,
+          "spk": 1,
+          "freq": 476075000,
+          "slot": 1,
+          "call_num": 3,
+          "src": 990002,
+          "sig": -47.2,
+          "noise": -109.5
+        },
         "emergency": true,
         "evidence": {
           "talkgroup": 4101,

@@ -18,7 +18,7 @@ from sizeup.radio.fm import FRAME, RATE, Channel, NoiseSquelch
 from sizeup.radio.liveab import LiveAB
 from sizeup.radio.liveaudio import OUT_RATE, LiveAudio, mark_clip, mulaw_decode, mulaw_encode
 from sizeup.radio.tap import LiveTap, TapSquelch
-from sizeup.stt import radio_voice
+from sizeup.stt import radio_voice, radio_voice_gain
 
 DT = FRAME / RATE
 
@@ -56,7 +56,7 @@ def tx(seconds=5.0, whine=0.0, seed=1):
 
 class Sink:
     def __init__(self):
-        self.admits, self.ends, self.n, self.refuse_after = [], {}, 0, None
+        self.admits, self.ends, self.n, self.refuse_after, self.codecs = [], {}, 0, None, set()
 
     def on(self):
         return True
@@ -67,6 +67,7 @@ class Sink:
 
     def chunk(self, sid, doc):
         self.n += 1
+        self.codecs.add(doc.get("codec"))
         return self.refuse_after is None or self.n <= self.refuse_after
 
     def end(self, sid, doc):
@@ -74,14 +75,19 @@ class Sink:
 
 
 class Rig:
-    """One FM channel: its squelch, the live tap and LiveAudio with a LiveAB, the clip made as App._keep_clip makes it."""
+    """One FM channel: its squelch, the live tap and LiveAudio with a LiveAB, the clip made as App._keep_clip makes it.
+    history: the channel has had clips (three other transmissions of the talker, learnt as App does, #1059), so a
+    stream starts at the gain its clips were given, not at the kind's default."""
 
-    def __init__(self, label="FG1", kind="traffic", ab=None, clock=None, want=True, **kw):
+    def __init__(self, label="FG1", kind="traffic", ab=None, clock=None, want=True, history=True, **kw):
         self.clock = clock or Clock()
         self.label, self.want = label, want
         self.lines: list[str] = []
         self.clips: dict[str, np.ndarray] = {}
         self.audio = LiveAudio(lambda _l: kind, lambda _l: True, clock=self.clock)
+        for k in range(3 if history else 0):
+            z, g = radio_voice_gain(tx(5.0, seed=11 + k)[3 * RATE:8 * RATE].astype(np.float32))
+            self.audio.learn(label, f"{label}-t{k}", g, z)
         self.sink = Sink()
         self.audio.sink = self.sink
         self.audio.wanted = lambda key: self.want
@@ -154,12 +160,25 @@ def test_a_listened_stream_is_compared_with_its_clip_and_freed():
     [line] = r.lines
     assert line.startswith(f"live A/B FG1 {r.sink.admits[0]['sid']} fm ")
     m = numbers(line)
-    # the live voice is the clip's band and de-emphasis with a slow AGC: close, never the same
+    # the live voice is the clip's band and de-emphasis at the gain the channel's clips were given (#1059), drifting
+    # slowly: close, never the same
     assert m["r"] > 0.8 and 15 < m["lag"] < 30                     # aligned: the FIRs' ~21 ms
     assert abs(m["level_d"]) < 3.0 and m["gain_std"] < 2.5 and m["lsd"] < 3.0
     assert m["tones"] == "none"
     assert r.ab.stats()["compared"] == 1 and r.ab.held() == (0, 0)
     assert r.ab.stats()["sampled"] == 1 and r.ab.stats()["cpu_ms"] > 0
+
+
+def test_a_pcm16_stream_is_compared_with_its_clip_not_counted_missing():
+    r = Rig()
+    r.audio.codec = lambda: "pcm16_8k"                             # the hub has live_pcm16
+    r.run(tx(5.0))
+    assert r.sink.codecs == {"pcm16_8k"}
+    [line] = r.lines
+    m = numbers(line)
+    assert m["r"] > 0.8 and abs(m["level_d"]) < 3.0
+    st = r.ab.stats()
+    assert st["compared"] == 1 and st["missing"] == 0 and r.ab.held() == (0, 0)
 
 
 def test_a_pumping_live_gain_shows_as_a_high_gain_std(monkeypatch):
@@ -410,6 +429,11 @@ def test_airband_through_the_carrier_squelch_is_compared_with_its_am_clip():
     rng = np.random.default_rng(233)
     clock, lines, clips = Clock(), [], {}
     audio = LiveAudio(lambda _l: "airband", lambda _l: True, clock=clock)
+    from sizeup.radio.am import agc
+    for k in range(3):                                              # (the channel's clips so far, learnt as App does)
+        e = 0.4 * (1 + 1.3 * speech(4.0, 20 + k)) + 0.005 * rng.standard_normal(RATE * 4)
+        z, g = radio_voice_gain(agc(e, 0.4), deemph=False)
+        audio.learn("HPN Tower", f"HPNTower-t{k}", g, z, carrier_dbfs=20 * np.log10(0.4))
     audio.sink, audio.wanted = Sink(), (lambda key: True)
     audio.ab = LiveAB(clips.get, log=lines.append, clock=clock, sync=True)
     tap = LiveTap(lambda _l: "airband", None, None, clock=clock)

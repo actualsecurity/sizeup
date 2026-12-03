@@ -60,6 +60,7 @@ from typing import Callable
 
 import numpy as np
 
+from sizeup.radio import quality
 from sizeup.radio.fm import _F, _VOICE, FRAME, HF_BAND, MAX_FRAMES, RATE, STEADY_DB, Segment
 from sizeup.radio.tones import ToneDetector, ToneEvent, TonePlan
 
@@ -193,7 +194,8 @@ def _tones(seg: Segment, plan: TonePlan) -> tuple[list[ToneEvent], list[dict]]:
 
 def _part(seg: Segment, gap: float | None = None) -> dict:
     return {"start": seg.start, "end": seg.end, "reason": seg.reason, "q_open": seg.q_open,
-            "q_close": seg.q_close, "hiss_db": seg.hiss_db, "floor_db": seg.floor_db, "gap": gap}
+            "q_close": seg.q_close, "hiss_db": seg.hiss_db, "floor_db": seg.floor_db, "gap": gap,
+            "q_stats": quality.part_stats(seg)}      # (#1071: the page's `q`, radio/quality.py page_block)
 
 
 def assemble(label: str, mhz: float, seg: Segment, plan: TonePlan,
@@ -361,9 +363,11 @@ def split_pages(seg: Segment, tones: list[ToneEvent], seq: list[dict]) -> list[P
     t0 = 0.0
     for k, (group, (c0, c1, why)) in enumerate(zip(groups, cuts + [(dur, dur, "")])):
         a = seg.audio[int(round(t0 * RATE)):int(round(c0 * RATE))]
+        k0 = int(round(t0 * RATE / FRAME))                 # (its frames' levels: radio/quality.py)
         piece = replace(seg, start=seg.start + t0, end=seg.start + t0 + len(a) / RATE, audio=a,
                         breaks=[(b0 - t0, b1 - t0) for b0, b1 in seg.breaks if t0 < b1 <= c0],
-                        bursts=seg.bursts if k == 0 else [])
+                        bursts=seg.bursts if k == 0 else [],
+                        qs=seg.qs[k0:k0 + max(1, int(round(len(a) / FRAME)))] if seg.qs is not None else None)
         if why:              # not the last piece: it ended on the next page's tones, nothing waits for it
             piece.reason, piece.hold_until = "tones", 0.0
         if k:
