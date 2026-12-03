@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from sizeup.aircraft import (ARP, EMERGENCY_SQUAWKS, AREA_LIMITS, FORWARD_AREA, FORWARD_FAST_S, FORWARD_SLOW_S,
+from sizeup.aircraft import (AREA_LIMITS, ARP, EMERGENCY_SQUAWKS, FORWARD_AREA, FORWARD_FAST_S, FORWARD_SLOW_S,
                              WIRE_MAX, ReceiverFeed, Snapshot, http_get, nm, wire)
 from sizeup.cloud.client import HubError
 from sizeup.radio import adsbd
