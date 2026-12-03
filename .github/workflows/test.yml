@@ -160,10 +160,19 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
       - name: "Chromium and WebKit (tests/test_session_expiry.py runs the stale-tab reload in both; no Firefox)"
-        # the apt mirror is sometimes very slow (10+ minutes for WebKit's ~150 MB of packages, twice): one long try; a
-        # killed apt leaves its lock, so no quick retry
+        # the apt mirror is sometimes very slow (10+ minutes for WebKit's ~150 MB of packages, three runs in six): each try
+        # is cut at 4 minutes, apt's lock cleared, and the next one goes on from the packages already downloaded
         timeout-minutes: 20
-        run: python -m playwright install --with-deps chromium webkit
+        run: |
+          for try in 1 2 3 4; do
+            timeout 240 python -m playwright install --with-deps chromium webkit && exit 0
+            echo "::warning::playwright install try $try failed or stalled"
+            sudo pkill -f "apt-get|dpkg" || true
+            sleep 3
+            sudo rm -f /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+            sudo dpkg --configure -a || true
+          done
+          exit 1
       - name: "Roboto (the console's font stack names it; the layout tests measure text, and a runner's default font is wider)"
         run: sudo apt-get install -y --no-install-recommends fonts-roboto && fc-cache -f
       - name: "This shard's browser test files"
