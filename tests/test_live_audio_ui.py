@@ -1872,8 +1872,11 @@ def test_a_closed_stream_joined_mid_transmission_that_ends_lost_plays_its_clip_w
     wait(pg, "() => LivePlayer.debug.waits === 1")
     site.relay.ingest({"v": 1, "station": "", "streams": [dict(base, chunks=[], end={"outcome": "lost", "clips": []})]})
     push(pg)
-    wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0.05", timeout=8000)
-    assert pg.evaluate("() => LivePlayer.debug.t") < 1.0           # whole: from its start
+    # whole, from its start: the first position seen (from where live stopped would be about 3 s into it; a loaded
+    # runner's late look may see up to a second or so of it played)
+    t = pg.wait_for_function(f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0.05 && LivePlayer.debug.t",
+                             timeout=8000).json_value()
+    assert t < 2.0, t
     wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
     pg.wait_for_timeout(500)
     assert len([u for u in fetched if sid in u]) == 1, fetched
