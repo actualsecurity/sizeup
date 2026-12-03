@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from sizeup import addrunit, phone as phones, polly, radionames, sourcekeys, tiers
+from sizeup import addrunit, phone as phones, polly, radionames, sourcekeys, tiers, updatenotice
 from sizeup.cad import airport, commonplaces, dispatcher, eta, export, feedtypes, mapview, radiofolders, radioviews, runcards
 from sizeup.cad.activity import Activity
 from sizeup.cad.prefs import Prefs
@@ -219,6 +219,7 @@ class Cad:
     def __init__(self, s: Settings, geocoder: Callable[[str], list[dict] | None] | None = None,
                  log: Callable[[str], None] = print, clock: Callable[[], float] = time.time):
         self.s, self.geocoder, self.log, self.clock = s, geocoder, log, clock
+        self.update_notice = updatenotice.Notice()     # "update coming" on the consoles (sizeup/updatenotice.py)
         self.lists = lists_mod.load(s.lists or None)          # ListsError: the file says what's wrong
         self.store = Store(s.db or ":memory:", clock=clock, lists=self.lists)
         for m in self.store.migrated:
@@ -592,7 +593,8 @@ class Cad:
                     airport_alerts=self.airport_alerts_state(now), intel=self.intel_state(now),
                     status_hints=self.status_hints(), oos_notices=self.oos_notices(), alarms=self.alarms_state(now), radio_ids=self.radio_ids(now),
                     dongle_swaps=self.dongle_swaps(), sources=self.sources_state(now), trains_rev=self._trains_rev(),
-                    build=os.environ.get("SIZEUP_BUILD", "").strip())   # #1042: a tab on another build offers a reload
+                    build=os.environ.get("SIZEUP_BUILD", "").strip(),   # #1042: a tab on another build offers a reload
+                    update=self.update_notice.current())               # "update coming" (sizeup/updatenotice.py)
 
     def _trains_rev(self) -> int | None:
         try:

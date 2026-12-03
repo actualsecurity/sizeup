@@ -501,6 +501,7 @@ class Broadcaster:
 
 
 DRAIN_S = 10.0          # SIGTERM: requests in flight get this long to finish
+DRAIN_NOTICE_S = 0.3    # ... after the push that says "updating", before the streams end
 UPDATING = json.dumps({"error": "the hub is updating: back in a few seconds", "updating": True}).encode()
 
 
@@ -1754,6 +1755,7 @@ class WebServer:
         # The CAD's own state push (the whole console rebuilt and sent once a second): not on a station,
         # whose page has no CAD (role = "station": its /api/cad/stream is refused).
         self.cad_broadcaster = Broadcaster(cad.cad.state, reuse=True) if cad is not None and role != "station" else None
+        self.cad_api = cad
         self.perf = perf                # sizeup/perf.py Perf (the hub, #425): each request thread's CPU as it ends
 
         class Httpd(ThreadingHTTPServer):
@@ -1808,8 +1810,14 @@ class WebServer:
         if self.gate.draining.is_set():
             return
         self.gate.draining.set()
+        notice = getattr(getattr(self.cad_api, "cad", None), "update_notice", None)
+        if notice is not None:
+            notice.draining()                    # the consoles' last push says "updating" (sizeup/updatenotice.py)
 
         def run() -> None:
+            if self.cad_broadcaster and notice is not None:
+                self.cad_broadcaster.publish()   # ... that push, then a moment for the streams to send it
+                time.sleep(DRAIN_NOTICE_S)
             jobs = getattr(self.station, "jobs", None)
             if jobs is not None and hasattr(jobs, "close"):
                 jobs.close()
