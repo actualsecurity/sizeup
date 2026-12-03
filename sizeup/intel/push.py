@@ -140,7 +140,7 @@ def compose(ev, pack_label: str, cat: dict, public_url: str = "", tz=None, doubt
     acl = aircraft_line(getattr(ev, "aircraft", None))
     body = "\n".join(x for x in (where or "location not heard", " · ".join(x for x in (when, ev.level, fd, heard) if x),
                                  acl) if x)
-    tags = [t for t in (cat.get("tag") or "", DOMAIN_TAG.get(ev.domain, "")) if t]
+    tags = list(dict.fromkeys(t for t in (cat.get("tag") or "", DOMAIN_TAG.get(ev.domain, "")) if t))   # (once each)
     click = ""
     if public_url and ev.id is not None:
         view = "police" if ev.domain == "police" else "all"

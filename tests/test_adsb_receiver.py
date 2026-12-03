@@ -756,7 +756,8 @@ def test_one_event_shows_once_through_a_flicker_its_end_coming_back_and_a_hub_re
 def test_the_prealert_keeps_the_alarms_rate_limit_and_drill_mode(tmp_path):
     w = PreWatch(tmp_path)
     w.aa.max_per_hour = 2                                             # ATC's limit doesn't fold aircraft into each other
-    planes = tuple(squawk(hex_=f"a0000{i}", lat=41.03 + i * 0.005).planes[0] for i in range(8))
+    planes = tuple(squawk(hex_=f"a0000{i}", sq="4655", emergency="minfuel", lat=41.03 + i * 0.005).planes[0]
+                   for i in range(8))                                 # (a squawk is never capped: #1070 review)
     w.feed(Snapshot(0, planes))
     assert len(w.cad.alarms.history()) == A.MAX_ALARMS == 6 and len(w.items()) == 6     # #169's: 6 an hour
     assert len({r["subject"] for r in w.items()}) == 6

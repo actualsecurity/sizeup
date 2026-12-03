@@ -838,11 +838,16 @@ def test_only_inside_the_area_below_18000_ft_and_from_a_fresh_message(tmp_path):
     assert w.alarms() == []
 
 
-def test_alarms_are_rate_limited(tmp_path):
+def test_alarms_are_rate_limited_but_never_a_squawk(tmp_path):
+    """MAX_ALARMS an hour holds the other emergency statuses (minimum fuel); an emergency squawk is never held by it
+    (#1070 review: "gospel")."""
     w = Watch(tmp_path)
-    planes = tuple(squawking(hex_=f"a0000{i}", lat=41.03 + i * 0.005).planes[0] for i in range(8))
+    planes = tuple(squawking(hex_=f"a0000{i}", squawk="4655", emergency="minfuel", lat=41.03 + i * 0.005).planes[0]
+                   for i in range(8))
     w.feed(Snapshot(0, planes))
     assert len(w.alarms()) == A.MAX_ALARMS == 6
+    w.feed(Snapshot(0, tuple(squawking(hex_=f"b0000{i}", lat=41.02 - i * 0.005).planes[0] for i in range(3))))
+    assert len(w.alarms()) == 9                             # over the cap: every squawk alarmed
 
 
 def test_drill_mode_marks_the_aircraft_alarm_and_its_push(tmp_path, ntfy):
@@ -889,6 +894,33 @@ def test_an_old_alarms_table_gets_the_new_columns(tmp_path):
 
 def test_the_app_wires_the_watch_to_the_alarms_on_the_cad_of_record_only():
     src = (Path(A.__file__).parent / "app.py").read_text()
-    assert ("self.aircraft.on_emergency = lambda ev: None if self.forwarding() else self.cad.alarms.on_aircraft(ev, "
-            "push=not sq_intel())") in src                  # (#1070 "intel": the intel squawk pre-alert pushes instead)
-    assert "self.aircraft.on_clear" in src
+    assert "wire_squawks(self.aircraft, self.cad.alarms, self.cad.intel, forwarding=self.forwarding)" in src   # (#1070)
+    from sizeup.intel.airport import wire_squawks
+
+    class Ly:
+        emerg: dict = {}
+
+    class Intel:
+        on_squawk_unsent = None
+
+        def squawk_paged(self, ev):
+            return False
+
+        def squawk_alarm_paged(self, ev):
+            pass
+
+        def squawk_to_intel(self):
+            return False
+
+        def squawk(self, *a, **k):
+            return None
+
+    class Alarms:
+        def on_aircraft(self, ev, push=True):
+            return 7
+
+    ly = Ly()
+    wire_squawks(ly, Alarms(), Intel(), forwarding=lambda: True)
+    assert ly.on_emergency({"hex": "e0e0e1", "code": "7700"}) is None        # a station forwarding: the hub does it
+    wire_squawks(ly, Alarms(), Intel(), forwarding=lambda: False)
+    assert ly.on_emergency({"hex": "e0e0e1", "code": "7700"}) == 7
