@@ -557,6 +557,7 @@ class Supervisor:
         self._warm_app_at: float | None = None
         self.litestream: Proc | None = None
         self.updating_srv: ThreadingHTTPServer | None = None
+        self._beat_stop = threading.Event()
         self._port_stop = threading.Event()
         self._port_thread: threading.Thread | None = None
         self.timing: Phases | None = None
@@ -915,7 +916,8 @@ class Supervisor:
         self.leader_file.unlink(missing_ok=True)       # never left over from anything
         self.check_litestream_version()
         self.control()
-        threading.Thread(target=self._beat, name="heartbeat", daemon=True).start()
+        beat = threading.Thread(target=self._beat, name="heartbeat", daemon=True)
+        beat.start()
         if self.watch is not None:
             self.watch.start(self)
         code: int | None = None
@@ -928,9 +930,9 @@ class Supervisor:
             self.failure = ("crashed", f"{type(e).__name__}: {e}")
             raise
         finally:
-            self._port_stop.set()
-            if self.updating_srv is not None:
-                self.updating_srv.shutdown()
+            self._beat_stop.set()                      # the heartbeat ends with the run, whatever the role it ended in
+            beat.join(3.0)
+            self.free_port()                           # (joins a take-port thread still binding: no server after the run)
             self._report(code)
         return code
 
@@ -950,12 +952,12 @@ class Supervisor:
             log(f"handoff: the failure couldn't be reported ({type(e).__name__}: {e})")
 
     def _beat(self) -> None:
-        while self.role not in ("done",):
+        while self.role not in ("done",) and not self._beat_stop.is_set():
             try:
                 self.heartbeat()
             except OSError:
                 pass
-            time.sleep(1.0)
+            self._beat_stop.wait(1.0)
 
     def _run(self) -> int:
         self.note("starting: following the replica, restoring the caches")

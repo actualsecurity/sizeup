@@ -516,6 +516,46 @@ class Task:
         return self.sup.leader_file
 
 
+def close(task: Task, timeout: float = 10.0) -> None:
+    """Fully stop a Task (a no-op if it ended): the supervisor told to end, its thread joined, bounded."""
+    if task.thread.is_alive():
+        task.sup.t.update(RETAKE_S=1e9, OVERLAP_S=0.1)
+        task.sup.on_term()
+        task.thread.join(timeout)
+    for srv in (getattr(task.sup, "control_srv", None), task.sup.updating_srv):
+        if srv is not None:
+            srv.shutdown()
+            srv.server_close()
+    close_watch = getattr(task.sup.watch, "close", None)
+    if close_watch is not None:
+        close_watch(5.0)
+
+
+@pytest.fixture(autouse=True)
+def no_thread_outlives_its_test(monkeypatch):
+    """#1087: every Task a test started is stopped and joined (its watch too), then any thread the test started must be
+    gone (bounded wait): a leftover supervisor thread keeps writing into the deleted tmp dir during the next test
+    on the worker (tests/test_live_ab.py's write watcher caught one)."""
+    before = {t.ident for t in threading.enumerate()}
+    tasks: list[Task] = []
+    real = Task.start
+
+    def start(self):
+        tasks.append(self)
+        return real(self)
+    monkeypatch.setattr(Task, "start", start)
+    yield
+    for t in tasks:
+        close(t)
+    end = time.monotonic() + 5.0
+    while True:
+        left = [t for t in threading.enumerate() if t.ident not in before and t.is_alive()]
+        if not left or time.monotonic() > end:
+            break
+        time.sleep(0.02)
+    assert not left, f"threads outlived the test: {[t.name for t in left]}"
+
+
 def finish(task: Task) -> int | None:
     """The end of a test: stop it quickly (no retake, a short overlap)."""
     task.sup.t.update(RETAKE_S=1e9, OVERLAP_S=0.1)
