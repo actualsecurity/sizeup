@@ -195,6 +195,7 @@ What `install-linux.sh` installs (Linux, and WSL on the Windows PC):
 | whisper model, SHA-256 checked; `whisper.bin` points at the one in use | `/opt/sizeup/models` |
 | config, from `config.station.toml` once and never overwritten (`config.toml.dist` = the current template) | `/etc/sizeup/config.toml` |
 | secrets `SIZEUP_STATION_TOKEN`, `SIZEUP_ACCESS_CLIENT_ID`, `SIZEUP_ACCESS_CLIENT_SECRET`, and an incident-source adapter's (root 0600) | `/etc/sizeup/station.env` |
+| time sync (#1071), plain Linux and Pi only: `chrony` with the distro's own config (an existing one is kept), enabled. On Ubuntu / Debian the package replaces `systemd-timesyncd`; if chrony then doesn't run, the installer puts timesyncd back. **WSL2 and containers: nothing is installed or changed** (chrony there can't steer the clock; see #788). Skipped with a message where systemd isn't running. The station reports its clock as `clock` in its state post | the `chrony` package and service |
 | what `update` fetches (repo, ref), the model, auto-update on / off | `/etc/sizeup/install.conf` |
 | state: CAD, outbox, `cloud.json`, captures, trunk-recorder's working dir | `/var/lib/sizeup` |
 | the services ([the table below](#the-services)); journald: kept across reboots, 200 MB at most, 30 days at most | `/etc/systemd/system/sizeup-*`, `/etc/systemd/journald.conf.d/sizeup.conf` |

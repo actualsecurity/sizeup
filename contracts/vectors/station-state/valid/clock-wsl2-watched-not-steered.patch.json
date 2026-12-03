@@ -1,0 +1,6 @@
+{
+  "base": "station-state/valid/talking-only.json",
+  "patch": [
+    {"op": "add", "path": "/clock", "value": {"synced": false, "steered": false, "method": "chrony", "source": "ntp1.example.net", "offset_ms": 2.5, "stratum": 3, "last_sync_age_s": 12.0, "back_steps_1h": 0, "back_s_1h": 168.4}}
+  ]
+}

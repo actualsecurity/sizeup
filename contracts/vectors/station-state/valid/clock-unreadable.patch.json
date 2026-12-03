@@ -1,0 +1,6 @@
+{
+  "base": "station-state/valid/talking-only.json",
+  "patch": [
+    {"op": "add", "path": "/clock", "value": {"synced": null, "reason": "chrony: FileNotFoundError; timedatectl: FileNotFoundError; adjtimex: OSError"}}
+  ]
+}
