@@ -8,6 +8,8 @@ on the station); this module is everything they are built against. Standard libr
 Station only: adapters are discovered, imported and run on the station (or all-in-one), never on the hub. The hub refuses
 with a hard check (sizeup/sources/runner.py require_station: HubRefused) before it looks at any entry point or module; it
 only receives the station's forwarded events through the outbox, and the adapters' credentials never leave the station.
+With several stations, a hub with the cap "adapter_pin" pins them to one: only that station runs them (sizeup/sources/
+pin.py, H3a of #1071); with a hub without it they run as before.
 
 Discovery (sizeup/sources/runner.py load_adapters), both at once, each factory called once at start:
 

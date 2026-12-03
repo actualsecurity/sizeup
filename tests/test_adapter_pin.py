@@ -1,0 +1,422 @@
+"""The adapter pin, the station's half (H3a of #1071, sizeup/sources/pin.py): the incident-source adapters run only on
+the station the hub pins them to, when the hub has the cap "adapter_pin"; as before when it hasn't. A fake adapter
+only: it starts a thread of its own at once, as a real one may, and makes no request (no network)."""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+import uuid
+
+import pytest
+
+from sizeup.app import make_app
+from sizeup.cloud.client import HubError
+from sizeup.sources import pin as pin_mod
+from sizeup.sources.pin import AdapterPin
+from tests.test_app import wait
+from tests.test_cloud import free_port, station_cfg
+from tests.test_link_robustness import FakeHub
+
+ADAPTER = '''
+import threading
+from sizeup.sources import Health
+MADE = []
+
+class Feed:
+    source, label, rank, poll_s = "fake", "Fake feed", 1, 30.0
+
+    def __init__(self):
+        self.closed = threading.Event()
+        self.reads = 0          # its own thread's work (a real adapter's requests): counted, never sent anywhere
+        self.polls = 0
+        self.pokes = []
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        while not self.closed.wait(0.01):
+            self.reads += 1
+
+    def poll(self):
+        self.polls += 1
+        return []
+
+    def health(self):
+        return Health("ok")
+
+    def poll_now(self, reason):
+        self.pokes.append(reason)
+
+    def close(self):
+        self.closed.set()
+
+def make(ctx):
+    f = Feed()
+    MADE.append(f)
+    return f
+'''
+
+STATE = "/api/station/state"
+
+
+def answer(caps=("p25_systems",), **kw) -> dict:
+    return {"ok": True, "build": "", "caps": list(caps), "station": "t", **kw}
+
+
+def pinned(hold) -> dict:
+    a = answer(caps=("p25_systems", pin_mod.CAP))
+    if hold is not None:
+        a[pin_mod.FIELD] = hold
+    return a
+
+
+class Station:
+    """A station app (role station, the link built, its threads not started) with the fake adapter installed by
+    module path; the pin kept beside its outbox in tmp_path/st."""
+
+    def __init__(self, tmp_path, monkeypatch, kept: dict | None = None):
+        name = f"pinfeed_{uuid.uuid4().hex[:8]}"
+        pkg = tmp_path / "adapters"
+        pkg.mkdir(exist_ok=True)
+        (pkg / f"{name}.py").write_text(ADAPTER)
+        monkeypatch.setattr(sys, "path", list(sys.path))
+        monkeypatch.setenv("SIZEUP_INCIDENT_SOURCES", f"{name}:make")
+        monkeypatch.setenv("SIZEUP_INCIDENT_SOURCES_PATH", str(pkg))
+        self.name = name
+        self.file = tmp_path / "st" / pin_mod.FILE
+        if kept is not None:
+            self.file.parent.mkdir(parents=True, exist_ok=True)
+            self.file.write_text(json.dumps(kept))
+        self.lines: list[str] = []
+        monkeypatch.setattr("sizeup.app.log", self._log)
+        self.app = make_app(station_cfg(tmp_path, f"http://127.0.0.1:{free_port()}",
+                                        cad_db=str(tmp_path / "st" / "cad.sqlite")))
+        self.app.adapter_pin.log = self._log
+
+    def _log(self, m):
+        self.lines.append(str(m))
+
+    @property
+    def made(self) -> list:
+        mod = sys.modules.get(self.name)
+        return mod.MADE if mod is not None else []
+
+    def start(self):
+        self.app.start_sources()
+        assert self.app.sources_loaded.wait(10)
+        return self
+
+    def runs(self) -> bool:
+        return self.app.sources_runner is not None
+
+    def answer(self, r: dict) -> None:
+        self.app.link.apply_answer(r)
+
+    def kept(self):
+        return json.loads(self.file.read_text()) if self.file.is_file() else None
+
+    def close(self):
+        app = self.app
+        app._stopping.set()
+        app._sources_wake.set()
+        if app.sources_runner is not None:
+            app.sources_runner.stop()
+        for f in self.made:
+            f.close()
+        app.cad.sources.stop()
+        app.cad.radiolog.stop()
+        app.cad.addrs.stop()
+
+
+@pytest.fixture
+def mk(tmp_path, monkeypatch):
+    made = []
+
+    def make(kept=None) -> Station:
+        st = Station(tmp_path, monkeypatch, kept)
+        made.append(st)
+        return st
+    yield make
+    for st in made:
+        st.close()
+
+
+def running_alone(st: Station) -> bool:
+    """One runner, its adapter the newest made, every older one closed."""
+    r = st.app.sources_runner
+    return (r is not None and st.made and r.runs[0].a is st.made[-1] and not st.made[-1].closed.is_set()
+            and all(f.closed.is_set() for f in st.made[:-1]))
+
+
+def stopped(st: Station) -> bool:
+    return st.app.sources_runner is None and all(f.closed.is_set() for f in st.made)
+
+
+# -- the rule -------------------------------------------------------------------------------------------------------
+
+
+def test_an_older_hub_without_the_cap_runs_them_as_today(mk):
+    st = mk().start()
+    assert wait(lambda: running_alone(st), 5) and st.app.adapter_pin.mode() == "as_today"
+    first = st.made[0]
+    st.answer(answer())                                    # no cap: nothing changes
+    st.answer(answer(adapter_hold=False))                  # (an adapter_hold without the cap is nothing)
+    time.sleep(0.2)
+    assert st.app.sources_runner.runs[0].a is first and not first.closed.is_set()
+    assert st.kept() is None                               # nothing kept: nothing changed
+
+
+def test_a_fresh_install_with_the_hub_down_runs_them_as_today(mk):
+    st = mk().start()                                      # no answer at all, nothing kept
+    assert wait(lambda: running_alone(st), 5) and len(st.made) == 1
+
+
+def test_the_cap_and_a_true_runs_them_and_the_runner_is_not_started_again(mk):
+    st = mk().start()
+    assert wait(lambda: running_alone(st), 5)
+    runner = st.app.sources_runner
+    st.answer(pinned(True))
+    assert st.app.adapter_pin.mode() == "holder" and st.kept() == {"cap": True, "hold": True}
+    time.sleep(0.2)
+    assert st.app.sources_runner is runner and len(st.made) == 1 and running_alone(st)
+
+
+def test_the_cap_and_a_false_never_starts_them(mk):
+    st = mk()
+    st.answer(pinned(False))                               # the hub's word before the load
+    st.start()
+    time.sleep(0.3)
+    assert st.made == [] and st.app.sources_runner is None
+    assert any("not started: county adapter: standby (pinned elsewhere)" in m for m in st.lines)
+
+
+def test_the_cap_with_no_hold_never_starts_them_fresh(mk):
+    st = mk()
+    st.answer(pinned(None))                                # the cap, adapter_hold left out
+    st.answer(pinned("yes"))                               # ... or of another type
+    st.start()
+    time.sleep(0.3)
+    assert st.made == [] and st.app.adapter_pin.mode() == "standby"
+
+
+def test_true_then_false_stops_them_and_false_then_true_starts_them_again(mk):
+    st = mk()
+    st.answer(pinned(True))
+    st.start()
+    assert wait(lambda: running_alone(st), 5)
+    first = st.made[0]
+    st.answer(pinned(False))
+    assert wait(lambda: stopped(st), 2)                    # the gate woke at once
+    reads = first.reads
+    time.sleep(0.1)
+    assert first.reads == reads                            # its own thread ended (close(): no request to stop)
+    assert st.kept() == {"cap": True, "hold": False}
+    assert sum("stopped: county adapter: standby (pinned elsewhere)" in m for m in st.lines) == 1
+    assert sum("county adapter: holder -> standby (pinned elsewhere)" in m for m in st.lines) == 1
+    moves = sum("->" in m for m in st.lines)
+    st.answer(pinned(False))                               # said again: nothing more
+    time.sleep(0.1)
+    assert sum("->" in m for m in st.lines) == moves
+    st.answer(pinned(True))
+    assert wait(lambda: running_alone(st) and len(st.made) == 2, 5)    # a new adapter: the closed one is never reused
+    assert any("started: county adapter: holder" in m for m in st.lines)
+
+
+def test_an_older_hub_after_a_false_runs_them_as_today(mk):
+    st = mk()
+    st.answer(pinned(False))
+    st.start()
+    time.sleep(0.2)
+    assert st.made == []
+    st.answer(answer())                                    # the hub without the cap (a rollback): as today
+    assert wait(lambda: running_alone(st), 5) and st.kept() == {"cap": False, "hold": None}
+
+
+# -- across restarts ---------------------------------------------------------------------------------------------------
+
+
+def test_a_restart_with_a_kept_true_and_the_hub_down_runs_them(mk):
+    st = mk(kept={"cap": True, "hold": True}).start()
+    assert wait(lambda: running_alone(st), 5) and st.app.adapter_pin.mode() == "holder"
+
+
+def test_a_restart_with_a_kept_false_does_not_run_them(mk):
+    st = mk(kept={"cap": True, "hold": False}).start()
+    time.sleep(0.3)
+    assert st.made == [] and st.app.sources_runner is None
+
+
+@pytest.mark.parametrize("text", ['["adapter_pin"]', '{"cap": "yes", "hold": true}', '{"cap": true, "hold": 1}',
+                                  '{"cap": tr'])
+def test_a_kept_file_of_another_shape_is_as_if_none(mk, text, tmp_path):
+    (tmp_path / "st").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "st" / pin_mod.FILE).write_text(text)
+    st = mk().start()
+    assert wait(lambda: running_alone(st), 5) and st.app.adapter_pin.mode() == "as_today"
+
+
+def test_the_pin_is_kept_whole_beside_the_hub_caps(tmp_path):
+    lines = []
+    p = AdapterPin(tmp_path / pin_mod.FILE, log=lines.append)
+    told = []
+    p.on_change = lambda: told.append(1)
+    assert p.mode() == "as_today" and p.run() and not (tmp_path / pin_mod.FILE).exists()
+    assert p.take(True, True) and told == [1]
+    assert json.loads((tmp_path / pin_mod.FILE).read_text()) == {"cap": True, "hold": True}
+    assert not p.take(True, True) and told == [1]              # unchanged: not written, not told
+    assert p.take(True, None) is False and p.hold is True      # left out: the last hold stands
+    assert p.take(True, "no") is False and p.hold is True      # another type: the same
+    assert p.take(True, False) and not p.run()
+    assert sorted(x.name for x in tmp_path.iterdir()) == [pin_mod.FILE]     # no temporary file left
+    again = AdapterPin(tmp_path / pin_mod.FILE, log=lines.append)
+    assert again.mode() == "standby" and not again.run()
+    assert any("as last said: county adapter: standby (pinned elsewhere)" in m for m in lines)
+    assert p.take(False, None) and p.run() and p.mode() == "as_today"
+    assert AdapterPin(tmp_path / pin_mod.FILE).mode() == "as_today"
+    mem = AdapterPin(None)                                     # no outbox on disk: in memory only
+    assert mem.take(True, False) and not mem.run()
+
+
+# -- the real state loop: one cycle, and silence --------------------------------------------------------------------
+
+
+@pytest.fixture
+def linked(mk, monkeypatch):
+    monkeypatch.setattr("sizeup.cloud.station.STATUS_S", 0.2)
+    monkeypatch.setattr("sizeup.cloud.station.RESTART_S", (0.05, 0.2))
+    st = mk()
+    fake = FakeHub()
+    fake.answers[STATE] = pinned(True)
+    st.app.link._client = fake.client
+    st.app.link.log = st.lines.append
+    st.app.link.start()
+    try:
+        yield st, fake
+    finally:
+        st.app.link.stop()
+
+
+def test_the_state_loop_stops_them_within_one_cycle_when_the_pin_moves(linked):
+    st, fake = linked
+    st.start()
+    assert wait(lambda: running_alone(st), 5)
+    n = fake.n(STATE)
+    fake.answers[STATE] = pinned(False)
+    t0 = time.monotonic()
+    assert wait(lambda: stopped(st), 5)
+    assert fake.n(STATE) - n <= 3 and time.monotonic() - t0 < 2.0     # the next post's answer (one 0.2 s cycle)
+    fake.answers[STATE] = pinned(True)
+    assert wait(lambda: running_alone(st) and len(st.made) == 2, 5)
+
+
+def test_a_silent_hub_after_a_true_keeps_them_running(linked):
+    st, fake = linked
+    st.start()
+    assert wait(lambda: running_alone(st) and st.app.adapter_pin.mode() == "holder", 5)
+    runner = st.app.sources_runner
+
+    def down(body):
+        raise HubError("hub said 503: unavailable", 503)
+    fake.answers[STATE] = down
+    n = fake.n(STATE)
+    assert wait(lambda: fake.n(STATE) - n >= 3, 20)            # several cycles of silence (backing off)
+    assert st.app.sources_runner is runner and running_alone(st) and st.app.adapter_pin.mode() == "holder"
+
+
+def test_a_silent_hub_after_a_false_never_starts_them(linked):
+    st, fake = linked
+    fake.answers[STATE] = pinned(False)
+    assert wait(lambda: st.app.adapter_pin.mode() == "standby", 5)
+    st.start()
+
+    def down(body):
+        raise HubError("hub said 503: unavailable", 503)
+    fake.answers[STATE] = down
+    n = fake.n(STATE)
+    assert wait(lambda: fake.n(STATE) - n >= 3, 20)
+    assert st.made == []
+
+
+# -- the extra polls, the sink, the status ---------------------------------------------------------------------------
+
+
+def test_the_extra_polls_respect_the_pin(mk):
+    st = mk()
+    st.answer(pinned(True))
+    st.start()
+    assert wait(lambda: running_alone(st), 5)
+    app = st.app
+    assert app.sources_poll_now("radio pre-alert") == 1                    # the holder: polled sooner
+    r = app.sources_runner
+    r.runs[0].triggered = float("-inf")                                    # (the trigger's own pacing out of the way)
+    r.runs[0].triggers.clear()
+    app.adapter_pin.on_change = lambda: None                               # the gate not yet run: the check holds alone
+    st.answer(pinned(False))
+    assert app.sources_runner is r                                         # (still there for now)
+    assert app.sources_poll_now("radio pre-alert") == 0                    # the hub's job, an airport alert
+    app.paging.on_ours()                                                   # paging tones of ours
+    app.cad.sources.trigger("radio pre-alert")                             # a pre-alert on this CAD
+    assert r.trigger("check") == 1 and r.runs[0].reason == "check"         # (only the pin held them back)
+    sent = []
+    app._emit = lambda kind, data: sent.append(kind)
+    app.apply_source = lambda kind, data: sent.append(kind)
+    app._source_out("source_health", {"source": "fake"})                   # a stopping runner's last word: dropped
+    assert sent == []
+
+
+def test_a_standby_station_polls_nothing_sooner(mk):
+    st = mk(kept={"cap": True, "hold": False}).start()
+    time.sleep(0.2)
+    assert st.app.sources_poll_now("paging tones") == 0 and st.made == []
+
+
+def test_the_station_status_says_the_pin(mk):
+    st = mk()
+    link = st.app.link
+    assert link.adapter()["pin"] == "as_today"
+    st.answer(pinned(False))
+    ad = link.adapter()
+    assert ad["pin"] == "standby" and ad["text"].endswith("county adapter: standby (pinned elsewhere)")
+    st.answer(pinned(True))
+    st.start()
+    assert wait(lambda: running_alone(st), 5)
+    ad = link.adapter()
+    assert ad["pin"] == "holder" and "county adapter: holder" in ad["text"]
+
+
+def test_the_stations_word_on_a_missing_hold_is_said_once(mk):
+    st = mk()
+    said = []
+    st.app.link.log = said.append
+    for _ in range(3):
+        st.answer(pinned(None))
+    assert sum("adapter_hold" in m for m in said) == 1
+    st.answer(pinned(True))
+    st.answer(pinned(None))
+    assert sum("adapter_hold" in m for m in said) == 2 and st.app.adapter_pin.hold is True
+
+
+def test_the_hub_has_no_pin_and_never_reads_one(tmp_path):
+    from tests.test_cloud import hub_cfg
+    app = make_app(hub_cfg(tmp_path))
+    try:
+        assert app.adapter_pin is None and app.sources_may_run()
+    finally:
+        app.stop()
+
+
+def test_a_pin_change_never_blocks_the_link(mk):
+    """The answer only sets the pin and wakes the gate: the stop runs on the gate's own thread."""
+    st = mk()
+    st.answer(pinned(True))
+    st.start()
+    assert wait(lambda: running_alone(st), 5)
+    slow = threading.Event()
+    st.made[0].close = lambda: (slow.wait(2), st.made[0].closed.set())    # an adapter slow to close
+    t0 = time.monotonic()
+    st.answer(pinned(False))
+    assert time.monotonic() - t0 < 0.5
+    slow.set()
+    assert wait(lambda: stopped(st), 5)

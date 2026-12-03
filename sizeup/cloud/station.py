@@ -91,6 +91,7 @@ from sizeup.cloud.health import Metrics, station_metrics
 from sizeup.cloud.logship import LogShipper
 from sizeup.cloud.metrics import MetricsLink
 from sizeup.cloud import livelane, sttinput
+from sizeup.sources.pin import CAP as PIN_CAP, FIELD as PIN_FIELD
 from sizeup.cloud.outbox import NOTES_KEPT, Outbox, open_outbox
 from sizeup.cloud.vessellink import VesselForwarder
 from sizeup.cloud.wallclock import FILE as WALL_FILE, WallSteps
@@ -212,7 +213,8 @@ ANSWER = {
     "live_want": (lambda v: isinstance(v, dict), "an object"),     # (#986) the channels someone is listening to now
 }
 # the rest of what the hub answers, as said when it isn't so
-OTHER = {"answer": (None, "an object"), "jobs": (None, "a list of objects"), "jobs[]": (None, "an object")}
+OTHER = {"answer": (None, "an object"), "jobs": (None, "a list of objects"), "jobs[]": (None, "an object"),
+         PIN_FIELD: (None, "true or false (with the cap adapter_pin)")}
 # ... and the pool's word (#639 phase 2), each of its fields so
 POOL = {"on": (lambda v: isinstance(v, bool), "true or false"), "worker": (lambda v: isinstance(v, bool), "true or false"),
         "ready": (_is_int, "an integer"), "max_s": (_is_num, "a number"),
@@ -454,6 +456,24 @@ class StationLink:
                 if f"{field}!" not in self.__dict__.setdefault("_answer_bad", set()):
                     self._answer_bad.add(f"{field}!")
                     self.log(f"hub link: the hub's {field} not applied: {type(e).__name__}: {str(e)[:120]}")
+        self._take_pin(r)
+
+    def _take_pin(self, r: dict) -> None:
+        """The adapter pin (H3a of #1071, sizeup/sources/pin.py): the hub's cap "adapter_pin" (its caps as last good)
+        and its adapter_hold, read here as sent (a hub before it sends neither: as before). Only an answer moves it."""
+        pin = getattr(self.app, "adapter_pin", None)
+        if pin is None:
+            return
+        cap = PIN_CAP in self.hub_caps
+        hold = r.get(PIN_FIELD)
+        if cap and not isinstance(hold, bool):
+            self._wrong(PIN_FIELD)             # (left out or another type: the last hold stands)
+        else:
+            self._good(PIN_FIELD)
+        try:
+            pin.take(cap, hold)
+        except Exception as e:  # noqa: BLE001 - never in the way of the link
+            self.log(f"hub link: the hub's {PIN_FIELD} not applied: {type(e).__name__}")
 
     def _left_out(self, r, had_status: bool) -> None:
         """The hub's word on what it left out of this post for its shape (its answer's "refused": ["status", "live"],
@@ -835,6 +855,11 @@ class StationLink:
             ad["text"] += " · " + ", ".join(f"{h['label'] or h['source']} {h['state'] or '?'}"
                                             + (f" ({h['reason']})" if h["reason"] and h["state"] != "ok" else "")
                                             for h in ad["health"])
+        pin = getattr(self.app, "adapter_pin", None)
+        if pin is not None:                     # (H3a of #1071) holder / standby (pinned elsewhere) / as today
+            ad["pin"] = pin.mode()
+            if ad.get("text") or runner is not None or pin.cap:
+                ad["text"] = " · ".join(x for x in (ad.get("text") or "", pin.word()) if x)
         said = [h for h in ad["health"] if h["state"] != "starting"]        # (not polled yet: no word either way)
         if ad.get("state") == "installed" and said:              # installed, and the runner says how it runs
             ad["state"] = "running" if all(h["state"] == "ok" for h in said) else "failing"

@@ -923,6 +923,11 @@
                 "repo": {"type": "string", "description": "The adapter repository's short name; \"\" when off."},
                 "commit": {"type": "string", "maxLength": 12, "description": "The installed commit, at most 12 hex characters; \"\" when none."},
                 "text": {"type": "string", "description": "A sentence for people."},
+                "pin": {
+                  "type": "string",
+                  "x-known": ["holder", "standby", "as_today"],
+                  "description": "The adapter pin (H3a of #1071), on a station: `holder` (the hub has the cap `adapter_pin` and its last answer said `adapter_hold: true`: the adapters run here), `standby` (the cap, and no true: pinned to another station, the adapters do not run here), `as_today` (no cap from the hub, or none ever kept: the adapters run as before the pin). The last word kept across restarts and while the hub is away."
+                },
                 "health": {
                   "type": "array",
                   "maxItems": 10,
