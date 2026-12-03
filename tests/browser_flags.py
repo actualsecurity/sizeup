@@ -12,6 +12,10 @@ from __future__ import annotations
 AUDIO_FREE_ARGS = ["--disable-audio-output"]
 
 
+# Software WebGL for the map tests (a CI runner has no GPU): ANGLE's SwiftShader, which current Chromium wants (--use-gl is gone).
+WEBGL_ARGS = ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"]
+
+
 def with_audio_free(args):
     """args plus the audio-free flags (once each)."""
     out = list(args or [])

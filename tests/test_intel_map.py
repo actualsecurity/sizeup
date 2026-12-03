@@ -16,6 +16,8 @@ import re
 
 import pytest
 
+from tests.browser_flags import WEBGL_ARGS
+
 from sizeup.cad.api import CadApi
 from sizeup.intel import eventlog
 from tests.test_intel_page import STATIC, T0, get, heard, listing, needs_node, run_node, save, site  # noqa: F401
@@ -345,7 +347,7 @@ def test_in_a_browser_a_pin_click_selects_its_row_and_a_row_its_pin(tmp_path, mo
     try:
         with sync_api.sync_playwright() as pw:
             try:
-                browser = pw.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])     # WebGL
+                browser = pw.chromium.launch(args=WEBGL_ARGS)     # WebGL
             except Exception as e:  # noqa: BLE001
                 pytest.skip(f"no Chromium for Playwright: {str(e).splitlines()[0]}")
             pg = browser.new_page(viewport={"width": 1440, "height": 1000})

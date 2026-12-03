@@ -143,7 +143,14 @@ def test_an_admin_puts_a_stations_whisper_in_the_stt_pool_from_its_row(site):
         assert item.get_attribute("aria-checked") == "false"
         item.click()
         pg.wait_for_function("() => !document.querySelector('#ui-menu')")
-        row.get_by_role("button", name="Actions: st-north").click()
+        for _ in range(20):          # the table redraws on its own poll, which can close a menu opened just before it
+            row.get_by_role("button", name="Actions: st-north").click()
+            try:
+                pg.wait_for_function("document.querySelector('[role=menuitemcheckbox]')?.getAttribute('aria-checked') === 'true'",
+                                     timeout=1500)
+                break
+            except Exception:  # noqa: BLE001
+                pg.keyboard.press("Escape")
         pg.wait_for_function("document.querySelector('[role=menuitemcheckbox]')?.getAttribute('aria-checked') === 'true'")
         assert site.cad.stt_workers.stations_on("st-north")
         shot(pg, "stations-whisper-in-pool")

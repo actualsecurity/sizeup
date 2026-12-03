@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.browser_flags import WEBGL_ARGS
+
 STATIC = Path(__file__).resolve().parent.parent / "sizeup" / "web" / "static"
 NODE = shutil.which("node") or shutil.which("node", path="/opt/homebrew/bin:/usr/local/bin")
 
@@ -207,7 +209,7 @@ def test_the_search_and_preplan_maps_have_a_size_in_a_browser(site):
     sync_api = pytest.importorskip("playwright.sync_api", reason="needs Playwright")
     pw = sync_api.sync_playwright().start()
     try:
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(args=WEBGL_ARGS)
     except Exception as e:  # noqa: BLE001
         pw.stop()
         pytest.skip(f"no Chromium for Playwright: {str(e).splitlines()[0]}")

@@ -161,6 +161,8 @@ jobs:
           key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
       - name: "Chromium and WebKit (tests/test_session_expiry.py runs the stale-tab reload in both; no Firefox)"
         run: python -m playwright install --with-deps chromium webkit
+      - name: "Roboto (the console's font stack names it; the layout tests measure text, and a runner's default font is wider)"
+        run: sudo apt-get install -y --no-install-recommends fonts-roboto && fc-cache -f
       - name: "This shard's browser test files"
         run: |
           set -eu
@@ -173,6 +175,7 @@ jobs:
         env:
           PYTHONFAULTHANDLER: "1"
         run: |
+          set -o pipefail
           python -m pytest -q -p no:cacheprovider -n 2 --dist loadfile -rs \
             --junitxml=/tmp/ui-junit.xml -o junit_family=xunit1 $(cat /tmp/ui-files.txt) | tee /tmp/ui-out.txt
       - name: "Skips and counts"
