@@ -82,6 +82,7 @@ REASONS = {"quiet": "quiet after hang", "max length": "max length", "stall": "st
            "stopped": "receiver stopped", "rtl_fm ended": "rtl_fm ended", "tones": "new page's tones",
            "drop": "dropped to a weaker carrier", "background": "background carrier",
            "steady": "nothing on the carrier for 30 s (noise held the squelch)",
+           "carrier": "a strong carrier with nothing on it for 30 s (kept)",
            "key-up": "the next key-up cut it off"}
 TONES_ONLY = "tones only, no message"
 
@@ -104,6 +105,9 @@ class Page:
     parts: list = field(default_factory=list, repr=False)  # per transmission in it: squelch diagnostics
     # Every tone heard, in order (#115): {hz, start (s into audio), dur, role: A | B | AB | long | "" (in no pair)}
     tone_seq: list = field(default_factory=list)
+    # A strong carrier with nothing on it, cut at 30 s (radio/fm.py NoiseSquelch._steady, reason "carrier"): kept to be
+    # played, never transcribed (speech-to-text invents words from noise), never anyone's page or an incident
+    carrier: bool = False
 
     @property
     def departments(self) -> list[str]:
@@ -149,7 +153,7 @@ class Page:
                            "start": round(t.start, 2), "end": round(t.end, 2)}      # s into the audio (#183)
                           for t in self.tones],
                 "raw": self.raw, "confidence": self.confidence, "voice_offset_s": round(self.voice_offset_s, 3),
-                "tone_seq": list(self.tone_seq)}
+                "tone_seq": list(self.tone_seq), **({"carrier": True} if self.carrier else {})}
 
 
 def page_from_dict(d: dict) -> Page:
@@ -159,6 +163,7 @@ def page_from_dict(d: dict) -> Page:
     p = Page(d["id"], d["label"], d["mhz"], d["start"], d["end"], d["kind"], tones, d.get("voice_offset_s", 0.0), None,
              d.get("quieting_db", 0.0), d.get("status", "done"), d.get("raw", ""), d.get("confidence"))
     p.tone_seq = list(d.get("tone_seq") or [])
+    p.carrier = bool(d.get("carrier"))
     p.dispatch = d.get("dispatch")  # type: ignore[attr-defined]
     p.history = d.get("history") or []  # type: ignore[attr-defined]
     p.rerun_at = d.get("rerun_at")  # type: ignore[attr-defined]
@@ -197,7 +202,8 @@ def assemble(label: str, mhz: float, seg: Segment, plan: TonePlan,
     if tones is None:
         tones, seq = _tones(seg, plan)
     page = Page(uuid.uuid4().hex[:10], label, mhz, seg.start, seg.end, "page" if tones else "voice",
-                tones, 0.0, seg.audio, seg.quieting_db, parts=[_part(seg)], tone_seq=list(seq or []))
+                tones, 0.0, seg.audio, seg.quieting_db, parts=[_part(seg)], tone_seq=list(seq or []),
+                carrier=not tones and getattr(seg, "reason", "") == "carrier")
     if tones:
         page.voice_offset_s = min(len(seg.audio) / RATE, max(t.end for t in tones) + VOICE_GUARD_S)
         if len(seg.audio) / RATE - page.voice_offset_s < MIN_VOICE_S:
