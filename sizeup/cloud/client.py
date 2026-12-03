@@ -25,6 +25,7 @@ REFUSED_HINT = {
                    "shared token's id on the hub (Settings > Station > Stations)",
     "read_only": "that is a status token: the station needs its station token",
     "multi_station_off": "the hub takes one station until multi-station lands: this one waits (its outbox keeps everything)",
+    "rate_limited": "too many refused requests from here: check SIZEUP_STATION_TOKEN (sizeup-station secrets)",
 }
 
 
@@ -220,7 +221,8 @@ class HubClient:
                 except (ValueError, AttributeError):
                     doc = None
                     msg = raw[:200].decode(errors="replace").strip() or r.reason
-                if (r.status == 401 and reason) or (r.status == 409 and reason == "multi_station_off"):
+                if (r.status == 401 and reason) or (r.status == 409 and reason == "multi_station_off") \
+                        or (r.status == 429 and reason == "rate_limited"):
                     # the hub refused this station's token (sizeup/cloud/stations.py): what and what to do, never the token
                     raise HubError(f"hub refused this station ({reason}): {msg}"
                                    + (f" · {REFUSED_HINT[reason]}" if reason in REFUSED_HINT else ""), r.status,

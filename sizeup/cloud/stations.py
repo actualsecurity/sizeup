@@ -26,9 +26,22 @@ it proves). The payload's own id ("station" on events and logs, status "id" on s
 station from before this sends none on some posts): another id is refused (401, reason "id_mismatch") and logged once.
 Everything after uses the authenticated id (the log stream's name, sizeup/cloud/cwlogs.py; the status "id").
 
+Rotate never locks a station out (#1069): the old token keeps working until the station itself first posts on the new
+one (state, events, the job poll: settle(); a hello, an admin's test, doesn't count), ROTATE_GRACE_S at most (time to
+reach the firehouse PC); its status token keeps the whole ROTATE_GRACE_S (the deploy check's GitHub secret). Rotated
+again before that, the token kept stays the station's (the never-used one in between ends). A leaked token is Revoked
+(at once), then given a New token.
+
+Failed attempts (FailLimit, #1069): past FAIL_MAX refusals in FAIL_WINDOW_S from one client (Cloudflare's
+CF-Connecting-IP), its further unknown tokens are a bare 429 (rate_limited, not logged; a known station's
+revoked or retired token always gets its reason, so its log says what to do). A valid token is always served, so a
+station behind the same NAT as a misconfigured one, or one just given its right token, is never locked out. (The secret
+is 256 random bits behind Cloudflare Access: the limit bounds the noise, guessing was never possible.)
+
 Refusals (401 JSON {error, reason}; the station's log says the reason, sizeup/cloud/client.py):
     no_token        no bearer
-    token_unknown   not a token this hub knows (wrong, mistyped, or a rotated one past its grace)
+    token_unknown   not a token this hub knows (wrong, mistyped, or a rotated one the station has replaced or that is
+                    past its ROTATE_GRACE_S)
     token_revoked   a station's own token, revoked by an admin (said only to the right token: a guess learns nothing)
     token_retired   the shared token, after an admin retired it
     read_only       a status token on anything but GET /api/station/status
@@ -40,7 +53,8 @@ effect at the next request too. Last used: in memory, written at most every TOUC
 
     python -m sizeup.cloud.stations [--state DIR] list
     python -m sizeup.cloud.stations [--state DIR] add <id> [--name NAME]       prints the token and its status token once
-    python -m sizeup.cloud.stations [--state DIR] rotate <id>                  ... a new pair; the old one ROTATE_GRACE_S more
+    python -m sizeup.cloud.stations [--state DIR] rotate <id>                  ... a new pair; the old token until the new
+                                                                               one's first use (ROTATE_GRACE_S at most)
     python -m sizeup.cloud.stations [--state DIR] revoke <id>                  refused from its next request
     python -m sizeup.cloud.stations [--state DIR] rename <id> <name>
     python -m sizeup.cloud.stations [--state DIR] retire-shared [--force] | restore-shared
@@ -97,7 +111,8 @@ import sqlite3
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 from typing import Callable
 
 from sizeup.cloud.health import status_token
@@ -106,7 +121,10 @@ PREFIX = "sz1"
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 TOKEN = re.compile(r"sz1\.([a-z0-9][a-z0-9_-]{0,39})\.([A-Za-z0-9_-]{43})")
 NAME_MAX = 60
-ROTATE_GRACE_S = 600.0      # a rotated token still works this long: time to put the new one in the station's env
+ROTATE_GRACE_S = 86400.0    # a rotated token still works until the new one's first use, this long at most (#1069)
+FAIL_WINDOW_S = 60.0        # failed station auth counted per client over this window (FailLimit)
+FAIL_MAX = 20               # ... past this many, its refusals are a bare 429 (a valid token still served)
+FAIL_KEYS_MAX = 1024        # clients tracked at most (the stalest dropped first)
 TOUCH_S = 300.0             # last used: written to hub.sqlite at most this often per station
 SHARED_BUSY_S = 120.0       # the shared token used this recently: Retire asks for force (a station still on it)
 OTHERS_SHOWN_S = 3600.0     # another station refused (multi-station off): said on Health and the card this long
@@ -165,6 +183,9 @@ class Principal:
     id: str
     via: str
     read_only: bool = False
+    # its own token's CURRENT one while a rotated-out one still opens: the hub ends the old one once the station itself
+    # posts on this one (settle(); never on a hello, an admin's test)
+    replaces: bool = field(default=False, compare=False)
 
 
 def digest(s: str) -> str:
@@ -177,6 +198,41 @@ def make_token(sid: str) -> str:
 
 def _same(a: str, b: str | None) -> bool:
     return hmac.compare_digest(a.encode(), (b or _DUMMY).encode())
+
+
+def grace_words(s: float = ROTATE_GRACE_S) -> str:
+    return f"{s / 3600:g} h" if s >= 3600 else f"{s / 60:g} min"
+
+
+class FailLimit:
+    """Failed station auth per client (#1069): failed(key) counts one and says whether the client is past FAIL_MAX in
+    FAIL_WINDOW_S. Only refusals are ever counted or limited: the caller resolves the token first, so a valid one is
+    always served (never a lockout)."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self.clock = clock
+        self._f: dict[str, deque] = {}
+        self._lock = threading.Lock()
+        self.limited = 0                      # refusals answered 429 since the start (Health / tests)
+
+    def failed(self, key: str) -> bool:
+        now = self.clock()
+        with self._lock:
+            q = self._f.get(key)
+            if q is None:
+                if len(self._f) >= FAIL_KEYS_MAX:
+                    for k in [k for k, v in self._f.items() if not v or now - v[-1] > FAIL_WINDOW_S]:
+                        del self._f[k]
+                    if len(self._f) >= FAIL_KEYS_MAX:
+                        del self._f[min(self._f, key=lambda k: self._f[k][-1])]
+                q = self._f[key] = deque(maxlen=FAIL_MAX + 1)
+            q.append(now)
+            while q and now - q[0] > FAIL_WINDOW_S:
+                q.popleft()
+            over = len(q) > FAIL_MAX
+            if over:
+                self.limited += 1
+            return over
 
 
 class StationRegistry:
@@ -483,7 +539,7 @@ class StationRegistry:
                 raise Refused("token_unknown")
             if row["revoked"] is not None:
                 raise Refused("token_revoked")
-            return Principal(row["id"], "own")
+            return Principal(row["id"], "own", replaces=bool(cur and row["prev_hash"] is not None))
         if self.shared and hmac.compare_digest(bearer.encode(), self.shared.encode()):
             if self.retired() is not None:
                 raise Refused("token_retired")
@@ -508,6 +564,23 @@ class StationRegistry:
         if not read_only:
             raise Refused("read_only")
         return st
+
+    def settle(self, p: Principal) -> None:
+        """The station itself posted on its new token (the hub calls this on its state, events and job polls, never on
+        a hello: an admin testing the token must not cut the station off): the rotated-out token ends now (its status
+        token keeps the rest of its grace, for the deploy check's secret). A bookkeeping write: on a fenced task the
+        leader does it."""
+        if not p.replaces or p.via != "own" or not p.id:
+            return
+        from sizeup import fence as fence_mod
+        try:
+            with fence_mod.bookkeeping():
+                n = self._w("UPDATE stations SET prev_hash = NULL WHERE id = ? AND prev_hash IS NOT NULL", (p.id,))
+        except Exception as e:  # noqa: BLE001 - the old token then ends at prev_until: never in the station's way
+            self.log(f"stations: {p.id}: old token not ended yet: {type(e).__name__}")
+            return
+        if n:
+            self.log(f"stations: {p.id} is on its new token: the old one is refused from now on")
 
     def claim(self, p: Principal, claimed) -> str:
         """The station id a request may act as: the principal's. claimed: the id the payload names (None / "": an
@@ -604,18 +677,23 @@ class StationRegistry:
         return token
 
     def rotate(self, sid, by: str = "") -> str:
-        """A new token for sid. The old one keeps working ROTATE_GRACE_S (not after a revoke: then never again);
-        a revoked station is active again with the new one."""
+        """A new token for sid. The old one keeps working until the station first uses the new one, ROTATE_GRACE_S at
+        most (its status token the whole ROTATE_GRACE_S); not after a revoke: then never again. A revoked station is
+        active again with the new one."""
         sid = self._id(sid)
         row = self.row(sid)
         if row is None:
             raise StationError(f"no station {sid}")
         token = make_token(sid)
         now = self.clock()
-        if row["revoked"] is None:
-            prev = (row["hash"], row["status_hash"], now + ROTATE_GRACE_S)
-        else:
+        if row["revoked"] is not None:
             prev = (None, None, None)
+        elif row["prev_hash"] is not None and (row["prev_until"] or 0) > now:
+            # rotated again before the station came on the last new one: the token it really has stays the old one
+            # (the never-used one in between ends), so a second Rotate never cuts it off
+            prev = (row["prev_hash"], row["prev_status_hash"], row["prev_until"])
+        else:
+            prev = (row["hash"], row["status_hash"], now + ROTATE_GRACE_S)
         self._w("UPDATE stations SET hash = ?, status_hash = ?, prev_hash = ?, prev_status_hash = ?, prev_until = ?, "
                 "rotated = ?, revoked = NULL WHERE id = ?",
                 (digest(token), digest(status_token(token)), *prev, now, sid))
@@ -668,14 +746,18 @@ class StationRegistry:
     # -- Settings > Station > Stations -----------------------------------------------------------------------------
 
     def panel(self, live: Callable[[str], dict] | None = None) -> dict:
-        """GET /api/cad/stations: each station (never a hash) and the shared token's state. live(id): {connected}."""
+        """GET /api/cad/stations: each station (never a hash) and the shared token's state. live(id): the hub's row for
+        that station (Hub.station_live: online, build, health; sizeup/cloud/stationview.py), under "live"."""
         now = self.clock()
         out = []
         for r in self.rows():
+            grace = (r["prev_until"] or 0) > now
             out.append({"id": r["id"], "name": r["name"], "created": r["created"], "created_by": r["created_by"],
                         "rotated": r["rotated"], "revoked": r["revoked"], "last_used": self.last_used(r["id"], r),
-                        "grace_until": r["prev_until"] if (r["prev_until"] or 0) > now else None,
-                        **((live or (lambda _sid: {}))(r["id"]))})
+                        "grace_until": r["prev_until"] if grace else None,
+                        # the old token still opens (the station hasn't come on the new one yet)
+                        "old_token_live": grace and r["prev_hash"] is not None,
+                        **({"live": live(r["id"])} if live is not None else {})})
         legacy = self.legacy_id()
         meta = self.mdb.get(META_LEGACY, "")
         own = next((r for r in out if r["id"] == legacy and r["revoked"] is None), None) if legacy else None
@@ -685,7 +767,8 @@ class StationRegistry:
                                                                    ("first use" if legacy else "")),
                            "config": self.configured_legacy,
                            "retired": self.retired(), "last_used": self.shared_used(),
-                           "own_token": own is not None, "aliases": self.aliases()},
+                           "own_token": own is not None, "aliases": self.aliases(),
+                           **({"live": live(legacy)} if live is not None and legacy else {})},
                 "others": self.others(),
                 "mismatch": self.mismatch(),
                 "grace_s": ROTATE_GRACE_S}
@@ -715,7 +798,8 @@ class StationRegistry:
             was = self.row(sid)
             token = self.rotate(sid, by)
             note(f"stations/{sid}", "revoked" if was and was["revoked"] is not None else "token in use",
-                 "new token" + ("" if was and was["revoked"] is not None else f" (old one {int(ROTATE_GRACE_S // 60)} min more)"))
+                 "new token" + ("" if was and was["revoked"] is not None else
+                                f" (old one until the station uses the new, {grace_words()} at most)"))
             # grace_s: the old token and its status token keep working this long (none after a revoke)
             return {"ok": True, "id": sid, "token": token, "status_token": status_token(token),
                     "grace_s": 0 if was and was["revoked"] is not None else ROTATE_GRACE_S}

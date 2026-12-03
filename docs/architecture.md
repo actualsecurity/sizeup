@@ -556,7 +556,7 @@ Packages:
 | `sizeup/cad/` | The CAD (see [the CAD](#the-cad)) |
 | `sizeup/intel/` | Radio intelligence: `rules`, `engine`, `events`, `model`, `place`, `policy`, `push`, `admin`, `infer`, `listen` |
 | `sizeup/sources/` | The incident-source adapter interface and the station's runner |
-| `sizeup/cloud/` | Hub and station: `hub`, `hubstore`, `stations` (each station's token and who a request is), `station`, `client`, `outbox`, `autoupdate`, `configupdate`, `health`, `access`, `stationmode`, `adapters`, `adapterssm`, `adapterpass` (the adapter's password written from the hub), `aircraftlink`, `vessellink`, `logread`, `logship`, `cwlogs` |
+| `sizeup/cloud/` | Hub and station: `hub`, `hubstore`, `stations` (each station's token and who a request is), `stationview` (each station's row on Settings > Station > Stations), `station`, `client`, `outbox`, `autoupdate`, `configupdate`, `health`, `access`, `stationmode`, `adapters`, `adapterssm`, `adapterpass` (the adapter's password written from the hub), `aircraftlink`, `vessellink`, `logread`, `logship`, `cwlogs` |
 | `sizeup/geo/` | The gazetteer, page location, place and intersection search |
 | `sizeup/web/` | `server.py` (stdlib HTTP, server-sent events) and `static/` (plain JS and CSS, MapLibre vendored) |
 
