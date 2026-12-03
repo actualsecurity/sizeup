@@ -71,6 +71,41 @@ def test_the_trail_starts_before_the_squawk_and_the_aircraft_is_marked():
     assert a["sos"] is True and a["emerg"] and a["hex"] == HEX
 
 
+def test_one_message_is_not_red_not_labelled_and_not_first_and_the_second_is():
+    w = Watch()
+    w.msg(squawk="1200", lat=41.02)
+    w.msg()                                                # one message of 7700
+    [a] = w.ly.public()["aircraft"]
+    assert a["emerg"] == "" and a["sos"] is False and a["phase"] != ""
+    w.msg()                                                # the second: confirmed, at once in the view
+    [a] = w.ly.public()["aircraft"]
+    assert a["sos"] is True and a["emerg"] == "squawk 7700 (emergency)"
+
+
+def test_an_unconfirmed_squawk_above_the_ceiling_is_the_grey_overhead_mark():
+    w = Watch()
+    w.msg(alt=12000)
+    pub = w.ly.public()
+    assert pub["aircraft"] == [] and [x["hex"] for x in pub["overhead"]] == [HEX]
+    w.msg(alt=12000)                                       # confirmed: drawn, red
+    pub = w.ly.public()
+    assert [x["sos"] for x in pub["aircraft"]] == [True] and pub["overhead"] == []
+
+
+def test_the_history_follows_the_settings_radius_not_the_widened_query_range():
+    w = Watch()
+    w.ly.widen(40.0, w.ly.clock())                         # NY Approach heard: the feeds and the track store reach 40 nm
+    w.ly.apply_area({"radius_nm": 3})
+    assert w.ly.tracks.radius_nm == 40.0 and w.ly.tracks.hist_nm == 3.0
+    tr = A.Tracks(40.0)                                    # the store as widened; the aircraft is 4 nm out
+    tr.hist_nm = 3.0
+    tr.update(Snapshot(T1, (plane(lat=41.00),)))
+    assert not tr.tracks[HEX].hist                         # outside the Setting's radius: no history
+    tr.hist_nm = 5.0
+    tr.update(Snapshot(T1 + 6, (plane(lat=41.00),)))
+    assert len(tr.tracks[HEX].hist) == 1
+
+
 def test_marked_at_any_altitude_and_never_overhead():
     for alt in (1500, 12000, 25000):                       # local, overhead, and above the push ceiling (shown, not pushed)
         w = Watch()
@@ -107,7 +142,7 @@ def test_the_trail_is_dropped_when_it_leaves_the_radius():
     w.msg()
     w.msg()
     assert len(w.ly.tracks.tracks[HEX].hist) == 2
-    w.ly.radius_nm = w.ly.tracks.radius_nm = 2.0           # the aircraft (2.4 nm out) is now outside the radius, still tracked
+    w.ly.radius_nm = w.ly.tracks.radius_nm = w.ly.tracks.hist_nm = 2.0           # the aircraft (2.4 nm out) is now outside the radius, still tracked
     w.msg()
     assert w.ly.tracks.tracks[HEX].hist.maxlen == A.HIST_POINTS and not w.ly.tracks.tracks[HEX].hist
     w.clear(lat=41.03)                                     # (the aircraft stays where it was)
@@ -205,3 +240,24 @@ def test_the_map_draws_a_confirmed_emergency_red_with_its_label_and_trail(tmp_pa
     assert a["hex"] not in o["plain"] and o["label"] == [True, True]                      # in the always-labelled source
     assert o["sos"] == [["LineString", 60, 0.95], ["LineString", 2, 0.6]]                  # the cleared one fainter
     assert o["trailLayer"] == ["line", "#EE6475"] and o["sets"] == 1
+
+
+@needs_node
+def test_a_confirmed_emergency_stays_red_when_it_is_also_alerted_and_an_unconfirmed_one_is_not_red(tmp_path):
+    d, ly, clock = hub_answer()
+    a = d["aircraft"][-1]
+    a.update(sos=True, emerg="squawk 7700 (emergency)")
+    b = d["aircraft"][0]
+    b.update(sos=False, emerg="")
+    o = run_node(tmp_path, ["motion.js", "glide.js", "mapfollow.js", "aircraft.js"], LOADED + r"""
+(async () => {
+  await AircraftLayer.load();
+  AircraftLayer.alerts([{ id: 1, level: "low", data: { aircraft: [{ hex: IN.hex }] } }]);
+  await flush(); m.draw(true);
+  out.alerted = hl().find((p) => p.hex === IN.hex);
+  out.other = main().includes(IN.other); out.otherHl = hl().some((p) => p.hex === IN.other);
+  console.log(JSON.stringify(out)); process.exit(0);
+})();
+""", map_input(d, hex=a["hex"], other=b["hex"], layerOn=True), pre=MAP)
+    assert o["alerted"]["color"] == "#EE6475" and o["alerted"]["ringc"] == "#EE6475" and o["alerted"]["ringw"] == 3
+    assert o["other"] and not o["otherHl"]                 # an unconfirmed one: an ordinary mark

@@ -1076,6 +1076,7 @@ class Track:
 class Tracks:
     def __init__(self, radius_nm: float = RADIUS_NM, drop_s: float = DROP_S):
         self.radius_nm, self.drop_s = radius_nm, drop_s
+        self.hist_nm: float | None = None               # the Setting's radius: the history is kept inside it (None: radius_nm)
         self.tracks: dict[str, Track] = {}
         self.now: float | None = None
 
@@ -1166,7 +1167,7 @@ class Tracks:
         """The long history (the emergency trail): a point at most every HIST_SPACING_S, a parked one refreshed in place,
         none outside the radius (and what it had is let go: it left)."""
         hist = t.hist
-        if nm(ARP[0], ARP[1], ac.lat, ac.lon) > self.radius_nm:
+        if nm(ARP[0], ARP[1], ac.lat, ac.lon) > (self.radius_nm if self.hist_nm is None else self.hist_nm):
             hist.clear()
             return
         last = hist[-1] if hist else None
@@ -2034,6 +2035,7 @@ class AircraftLayer:
         self.procedures = Procedures() if procedures is None else procedures
         self.memory = PhaseMemory(self.procedures, self.ceiling_ft, self.radius_nm)
         self.tracks = Tracks(self.radius_nm)
+        self.tracks.hist_nm = self.radius_nm
         self._lock = threading.Lock()
         self._fresh = threading.Condition(self._lock)
         self._wake = threading.Event()
@@ -2113,6 +2115,7 @@ class AircraftLayer:
         self.watch_ceiling_ft = v["watch_ceiling_ft"] or None
         self.memory.radius_nm, self.memory.ceiling_ft = self.radius_nm, self.ceiling_ft
         self.tracks.radius_nm = max(self.radius_nm, self.query_nm())
+        self.tracks.hist_nm = self.radius_nm
         for f in self.feeds:
             if isinstance(f, ApiFeed):
                 f.radius_nm = self.query_nm()
@@ -2770,8 +2773,11 @@ class AircraftLayer:
             pts = [[round(lon, 5), round(lat, 5)] for _, lat, lon in t.hist]
             trails.append({"hex": hx, "cs": t.plane.flight or t.plane.reg or hx, "on": hx in on, "pts": pts})
         with self._lock:
+            changed = on != self.sos_on
             self.sos_on = on
             self.sos_trails = trails
+            if changed:                      # one more message confirmed it (or it cleared): the view says so at once
+                self.view = self._view()
             for a in self.view:
                 a["sos"] = a["hex"] in on
 
@@ -2795,7 +2801,9 @@ class AircraftLayer:
             ac = t.plane
             live.add(ac.hex)
             ph = phases[ac.hex] = self.memory.phase(ac, now, t.trail)
-            emerg = ac.emergency_text
+            # red, largest and "EMERGENCY" only once confirmed (the watch's two-message rule, sos_on): one message is drawn as
+            # whatever the aircraft is doing, overhead when it is above the local ceiling
+            emerg = ac.emergency_text if ac.hex in self.sos_on else ""
             d = nm(ARP[0], ARP[1], ac.lat, ac.lon)
             if (ph.kind not in SHOWN and not emerg) or d > self.radius_nm * 1.5:   # the map's area, as before #260
                 if far and ph.kind not in SHOWN:

@@ -113,7 +113,7 @@ window.AircraftLayer = (() => {
     // smaller than the busiest phase, whatever it is doing; red, first (rank 0), its emergency on the label
     emergency: { scale: 1.3, label: 1.1, trail: 1.5 },
   };
-  function emphasis(a) { return a.emerg ? EMPHASIS.emergency : (EMPHASIS[a.phase] || EMPHASIS.low); }
+  function emphasis(a) { return a.sos ? EMPHASIS.emergency : (EMPHASIS[a.phase] || EMPHASIS.low); }
   // which feed each position came from (sizeup/aircraft.py combine(): our receiver first, then the freshest of the APIs)
   const SRC_NAME = { receiver: "Our receiver", adsblol: "adsb.lol", adsbfi: "adsb.fi" };
   const POS = { adsb: "ADS-B (its own GPS position)", mlat: "MLAT (located by receivers' timing)", tisb: "TIS-B (a radar position rebroadcast)",
@@ -200,7 +200,7 @@ window.AircraftLayer = (() => {
     const s = staleS(d), drop = (d && d.drop_s) || 60;
     return age <= s ? 1 : Math.max(0.25, 1 - 0.75 * (age - s) / Math.max(1, drop - s));
   }
-  function colour(a) { return a.emerg ? token("--err", "#EE6475") : token((PHASE[a.phase] || PHASE.low).token, "#9AA3AD"); }
+  function colour(a) { return a.sos ? token("--err", "#EE6475") : token((PHASE[a.phase] || PHASE.low).token, "#9AA3AD"); }
   function callsign(a) { return a.cs || (a.hex || "").replace(/^~/, "").toUpperCase(); }
   function phaseLine(a) {
     if (a.phase === "arriving") {
@@ -384,8 +384,8 @@ window.AircraftLayer = (() => {
       const last = reported[reported.length - 1];
       if (!last || last[0] !== a.lon || last[1] !== a.lat) reported.push([a.lon, a.lat]);   // its latest fix
       looks.set(a.hex, { kind, scale: size * em.scale, color: colour(a), cs: callsign(a), lscale: em.label, reported,
-                         detail: [a.emerg ? a.emerg.toUpperCase() : "", phaseLine(a), basics].filter(Boolean).join("\n"),
-                         rank: (a.emerg ? 0 : 10) + ({ arriving: 1, departing: 2, near: 3, ground: 4, low: 5 }[a.phase] || 6),
+                         detail: [a.sos && a.emerg ? a.emerg.toUpperCase() : "", phaseLine(a), basics].filter(Boolean).join("\n"),
+                         rank: (a.sos ? 0 : 10) + ({ arriving: 1, departing: 2, near: 3, ground: 4, low: 5 }[a.phase] || 6),
                          width: 2 * Math.min(em.trail, 1.2), trailOpacity: Math.min(0.8, 0.45 * em.trail) });
     }
     return looks;
@@ -667,8 +667,9 @@ window.AircraftLayer = (() => {
                                    : token("--text", "#E6EDF3") });
         }
         const feat = { type: "Feature", geometry: { type: "Point", coordinates: [mark.lon, mark.lat] }, properties: props };
-        if (alerted.by.has(a.hex) || this.following === a.hex) hl.push(this.lit(feat, a.hex, false));
-        else if (a.sos) hl.push(this.sos(feat, now));
+        const lit = alerted.by.has(a.hex) || this.following === a.hex;
+        // a confirmed emergency stays red whatever else it is: sos() after lit(), so an alert's colour never wins
+        if (lit || a.sos) hl.push(a.sos ? this.sos(lit ? this.lit(feat, a.hex, false) : feat, now) : this.lit(feat, a.hex, false));
         else marks.push(feat);
       }
       // an alerted (or followed) aircraft not in the answer: its last fix, hollow and faded, with its age
@@ -777,7 +778,7 @@ window.AircraftLayer = (() => {
       const age = ageNow(d, a), stale = age > staleS(d);
       const has = (v) => v !== null && v !== undefined;
       const lines = [];
-      if (a.emerg) lines.push(`EMERGENCY ${a.emerg}`);
+      if (a.sos && a.emerg) lines.push(`EMERGENCY ${a.emerg}`);
       // #278: an old position is said up top, in the warning colour, with the time it was reported (never only in the foot)
       const fixAt = (d.at || d.fetched || 0) - (a.age || 0);   // a.age is at the feed's time (d.at)
       if (stale) lines.push(h("div", "warn", `Stale · ${hms(fixAt)}`));
@@ -809,7 +810,7 @@ window.AircraftLayer = (() => {
         PHASE_TIP,
         [d.credit ? `Data: ${d.credit}` : "", (d.registry && d.registry.credit) || ""].filter(Boolean).join(" · "),
       ].filter(Boolean).join("\n");
-      return { title: callsign(a), sub: what.join(" · "), lines, foot, cls: a.emerg ? "ac-emerg" : "",
+      return { title: callsign(a), sub: what.join(" · "), lines, foot, cls: a.sos ? "ac-emerg" : "",
                icon: window.Icon ? Icon("aircraft") : null, tip };
     }
 
@@ -881,7 +882,7 @@ window.AircraftLayer = (() => {
       if (!d) { box.append(h("div", "ml-note", store.failed ? "Unavailable" : "Loading…")); return box; }
       if (!d.configured || d.note) { box.append(h("div", "ml-note", cap(d.note) || "Not configured")); return box; }
       const list = d.aircraft || [];
-      for (const a of list.filter((x) => x.emerg)) box.append(h("div", "ml-note ac-emerg", `${callsign(a)}: ${a.emerg}`));
+      for (const a of list.filter((x) => x.sos && x.emerg)) box.append(h("div", "ml-note ac-emerg", `${callsign(a)}: ${a.emerg}`));
       const ours = list.filter((a) => ["arriving", "departing", "near", "ground"].includes(a.phase)).slice(0, 8);
       if (ours.length) {
         const rows = h("div", "ac-list");

@@ -170,6 +170,8 @@ def test_an_emergency_is_shown_whatever_it_is_doing_and_first():
     ly = layer()
     ly.tracks.update(Snapshot(T1, (plane(hex="e00001", flight="TEST1", lat=41.00, lon=-73.66, alt_baro=12000, track=90.0, squawk="7700"),
                                    plane(hex="e00002", flight="TEST2", alt_baro="ground", gs=5.0))))
+    assert ly._view()[0]["emerg"] == "" and ly.overhead[0]["cs"] == "TEST1"      # one message: not confirmed, not red
+    ly.sos_on = {"e00001", "e00002"}                                              # the watch's second message
     v = ly._view()
     assert [a["cs"] for a in v] == ["TEST1", "TEST2"] and v[0]["emerg"] == "squawk 7700 (emergency)" and v[0]["phase"] == A.OVERHEAD
     assert Plane(hex="x", emergency="minfuel").emergency_text == "minimum fuel" and Plane(hex="x", emergency="none").emergency_text == ""
