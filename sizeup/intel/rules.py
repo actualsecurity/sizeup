@@ -59,7 +59,8 @@ burning smell with no address is no pre-alert yet; the read-back that places it 
 words, or a read-back by the call's talker or units within minutes). "words": the words that tie a later transmission
 to a category's event (default: every word of four letters or more in its rules' phrases). "defer_to": another
 category of the pack that wins when both would raise for one call (fire_call defers to fire_report), or a list of
-them (the airport pack's ARFF call defers to an emergency or a fire: whichever is open or over its threshold). "deescalate":
+them (the airport pack's ARFF call defers to an emergency or a fire: whichever is open or over its threshold; an airport
+pack's only to one that pushed, or would push in this window, and never to another aircraft's: engine.py _deferred). "deescalate":
 phrases (the grammar above) that mark the category's open event on the same source as "de-escalated" (the weapons
 category: "the gun was secured", "the firearm has been recovered"): a note on the event, never a push and never an end
 (engine.py _deescalate). "escalate" / "escalate_not": what says the category is live again after that note (the weapons
