@@ -582,9 +582,12 @@ class App:
         # SIZEUP_TR_LIVE), only for a system whose config.json says live "on" and per_tx "on"; None otherwise. The hub
         # link starts it (sizeup/cloud/station.py): with no link nothing is wanted.
         self.live_p25 = None
+        self.live_p25_clips = None            # (#1036 PR 3) its streams' ends: the clips their transmissions became
         if self.recorder is not None and os.environ.get(trunk_recorder.UNIT_ENV) == "1":
             from sizeup.radio import livep25
             self.live_p25 = livep25.make(cfg.p25_recorder_dir or ".", cfg.p25_systems, self.tg, log)
+            if self.live_p25 is not None:
+                self.live_p25_clips = livep25.ClipHandoff(self.live_p25)
         self._booting = False                 # start(): each system's dongles are handed over together
         # The reception test (#410, sizeup/radio/reception.py): one dongle lent to one side of such a system for a
         # while, measured instead of kept; the job it paused comes back after (and at a restart: start()).
@@ -2044,6 +2047,7 @@ class App:
             if not why:
                 self.tg.seen(call.talkgroup, dropped=True)
                 self._drop_recorder_files(call, keep_record)
+                self._p25_live_clips(self.tg.county, call, [])
                 return
             kept = "emergency"
             if not emergency:
@@ -2056,12 +2060,14 @@ class App:
             self._heard("p25", src, tag, call.start, call.label)
         key = channels.tg_key(call.talkgroup)
         eng = self.stt_engine(key)
+        made: list = []
         if call.audio is not None:
             # One row per key-up (issue #62): 60 Control and the unit it's talking to, a unit keying
             # twice, a radio with no ID; each piece is transcribed with only its own talker as the hint.
             for k, pc in enumerate(split_turns(call)):
                 if pc.id in taken:
                     continue
+                made.append(pc)
                 t = Traffic(pc.id, call.label, pc.start, pc.end, "", status="pending", unit=pc.talker,
                             talkgroup=call.talkgroup, rig=self.radios.rig_p25(pc.pairs),
                             radio_id=", ".join(src for src, _t in pc.pairs if src))
@@ -2094,6 +2100,7 @@ class App:
                     t.raw, t.confidence, t.status, t.model = "", None, "no_speech", ""  # type: ignore[attr-defined]
                     t.stt = ""  # type: ignore[attr-defined]
                     self._transcribed(t)
+        self._p25_live_clips(self.tg.county, call, made)
         self._drop_recorder_files(call, keep_record)  # sizeup's clip is the one copy kept
 
     def _call_system(self, rt, call: Call) -> None:
@@ -2109,6 +2116,7 @@ class App:
         if self._late_dup(call):                     # (#747)
             return
         if not part and self.reception.on_call(rt, call):   # a reception test (#410): counted there, nothing of it kept
+            self._p25_live_clips(name, call, [])
             return self._drop_recorder_files(call, False)
         tier = self.tg.tier(tg, name)
         if call.encrypted and tier in tiers.RECORDED:
@@ -2118,6 +2126,7 @@ class App:
         if tier not in tiers.RECORDED:               # off, or encrypted (never recorded: nothing to keep)
             self.tg.seen(tg, dropped=True, system=name)
             self._drop_recorder_files(call, False)
+            self._p25_live_clips(name, call, [])
             return
         if not part:
             self.tg.seen(tg, system=name)
@@ -2128,11 +2137,13 @@ class App:
         key = sources.channel_key(name, tg)
         eng = "off" if tier == tiers.RECORD else channels.effective(
             dict(self.channel_pref(key), transcribe=True), self.aws_ok(key)[0])
+        made: list = []
         if call.audio is not None:
             taken = getattr(call, "late_taken", None) or set()     # (#747) its key-ups logged before the restart
             for k, pc in enumerate(split_turns(call)):
                 if pc.id in taken:
                     continue
+                made.append(pc)
                 talker = (self.radios.talkers(name, pc.pairs, pc.talker) if name in radios_mod.OTHER_P25 else pc.talker)
                 t = Traffic(pc.id, call.label, pc.start, pc.end, "", status="pending", unit=talker,
                             talkgroup=call.talkgroup, rig="", radio_id=", ".join(src for src, _t in pc.pairs if src))
@@ -2165,7 +2176,16 @@ class App:
                     t.raw, t.confidence, t.status, t.model = "", None, "no_speech", ""  # type: ignore[attr-defined]
                     t.stt = ""  # type: ignore[attr-defined]
                     self._transcribed(t)
+        self._p25_live_clips(name, call, made)
         self._drop_recorder_files(call, False)
+
+    def _p25_live_clips(self, system: str, call: Call, made: list) -> None:
+        """(#1036 PR 3, radio/livep25.py ClipHandoff) The P25 live streams of this call's transmissions end with the
+        clips they became (made: the pieces that became rows, in this part or at this call's end; [] at an end that
+        kept nothing). Nothing without the live receiver; never in the way of the recording."""
+        h = self.live_p25_clips
+        if h is not None:
+            h.call(system, call, made)
 
     def _p25_activity(self, source: str, minute: int, calls: int, radios: list[str]) -> None:
         """A minute's key-ups on an encrypted talkgroup (#409): to the radio log's activity table (the hub's, from a
