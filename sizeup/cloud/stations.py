@@ -440,6 +440,10 @@ class StationRegistry:
         if sid == old and (sid or not had):
             return old, old
         target = sid or self.configured_legacy          # ("": back to the config's, or learned)
+        if target and target in self.pending_deletions():
+            # a deleted station's rows still being removed: never the live station's id until they are gone
+            raise StationError(f"{target} was deleted and its old metrics are still being removed: try again in a few "
+                               "minutes")
         ask = self.rename_question(old, target)
         if ask and not confirm:
             raise ConfirmNeeded(ask)

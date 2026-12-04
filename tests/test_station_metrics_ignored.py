@@ -310,3 +310,66 @@ def test_a_deletion_cut_short_is_resumed_by_the_janitor_and_blocks_a_re_add_unti
         assert store._read("SELECT COUNT(*) FROM raw WHERE station = ?", (REAL,))[0][0] == 5
     finally:
         hub.close()
+
+
+def test_a_pending_deleted_id_cant_become_the_shared_tokens_station(tmp_path):
+    reg, store, _ins = setup(tmp_path)
+    reg.add(STRAY)
+    stray_burst(store)
+    reg.revoke(STRAY)
+    reg.delete(STRAY)
+    with pytest.raises(StationError, match="still being removed"):
+        reg.set_shared_id(STRAY, "admin@example.org", confirm=True)
+    assert reg.legacy_id() == REAL and reg.metrics_ignored(STRAY)
+    reg.deletion_done(STRAY)
+    reg.set_shared_id(STRAY, "admin@example.org", confirm=True)       # once its rows are gone: an ordinary rename
+    assert reg.legacy_id() == STRAY
+
+
+def test_forget_station_asks_again_before_each_chunk(tmp_path):
+    _reg, store, _ins = setup(tmp_path)
+    stray_burst(store)                                        # 60 raw rows
+    asked = []
+
+    def ignored(sid):                                         # counted again after the second chunk (a racing change)
+        asked.append(sid)
+        return len(asked) <= 2
+    store.ignored = ignored
+    with pytest.raises(MetricsError, match="count"):
+        store.forget_station(STRAY, chunk=10)
+    assert store._read("SELECT COUNT(*) FROM raw WHERE station = ?", (STRAY,))[0][0] == 40   # two chunks, no more
+
+
+def test_a_backlog_is_removed_a_few_chunks_a_turn(tmp_path):
+    _reg, store, _ins = setup(tmp_path)
+    stray_burst(store)
+    assert store.forget_station(STRAY, chunk=10, max_chunks=3) == 30 and store.holds(STRAY)
+    calls = 1
+    while store.holds(STRAY) and calls < 10:
+        store.forget_station(STRAY, chunk=10, max_chunks=3)
+        calls += 1
+    assert not store.holds(STRAY) and calls == 3                      # 60 raw + its series row: 7 chunks, 3 a call
+
+
+def test_the_janitor_resumes_a_backlog_over_turns(tmp_path, monkeypatch):
+    from sizeup.cloud import hub as hub_mod
+    from sizeup.cloud import metricstore as ms
+    monkeypatch.setattr(hub_mod, "RESUME_CHUNKS", 1)
+    monkeypatch.setattr(ms, "RENAME_CHUNK", 2)
+    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id=REAL))
+    try:
+        app = hub.app
+        reg, store = app.hub.stations, app.metric_store
+        reg.add(STRAY)
+        now = time.time()
+        store.ingest(STRAY, [{"k": "floor", "s": "S2", "at": now - 120 + k, "q90": 9.1} for k in range(5)])
+        reg.revoke(STRAY)
+        reg.on_delete = None
+        reg.delete(STRAY)
+        turns = 0
+        while reg.pending_deletions() and turns < 20:
+            app.resume_station_deletions()
+            turns += 1
+        assert reg.pending_deletions() == [] and not store.holds(STRAY) and turns > 3
+    finally:
+        hub.close()

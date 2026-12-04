@@ -436,34 +436,43 @@ class MetricStore:
             self._told.add(new)
         return n
 
-    def forget_station(self, station: str, chunk: int = RENAME_CHUNK) -> int:
+    def forget_station(self, station: str, chunk: int | None = None, max_chunks: int | None = None) -> int:
         """A station deleted on the hub (sizeup/cloud/stations.py delete, #1113): all its rows gone (raw, events,
-        hourly, series), in chunks of `chunk` rows a transaction (the writer's lock let go between them). A copy
-        restored later may bring some back: ignored() leaves them out when read. The rows deleted (0: none, no file
-        made). fence.FencedWrite when this task isn't the leader; MetricsError for a station ignored() counts."""
+        hourly, series), in chunks of `chunk` (RENAME_CHUNK) rows a transaction (the writer's lock let go between them), at most
+        `max_chunks` of them (None: all; holds() says whether any are left). A copy restored later may bring some
+        back: ignored() leaves them out when read. The rows deleted (0: none, no file made). fence.FencedWrite when
+        this task isn't the leader; MetricsError for a station ignored() counts, asked again before EACH chunk (an
+        admin's change meanwhile never lets it delete a counted station's rows)."""
         station = _text(station, 64)
         if not station or not self._exists():
             return 0
-        if not self.ignored(station):
-            # never a counted station's rows (the live one's): only an id ignored() leaves out can be deleted
-            raise MetricsError(f"{station} is a station whose metrics count: not deleted")
-        n = 0
+        chunk = chunk or RENAME_CHUNK
+        n, chunks = 0, 0
         for table in ("raw", "events", "hourly", "series"):
-            while True:
+            while max_chunks is None or chunks < max_chunks:
                 with self._lock:
                     if not self.may_write():
                         fence_mod.refuse("station metrics")
+                    if not self.ignored(station):
+                        # never a counted station's rows (the live one's): only an id ignored() leaves out
+                        raise MetricsError(f"{station} is a station whose metrics count: not deleted")
                     db = self._open()
                     got = db.execute(f"DELETE FROM {table} WHERE station = ? AND ({_KEYS[table]}) IN (SELECT "
                                      f"{_KEYS[table]} FROM {table} WHERE station = ? LIMIT ?)",
                                      (station, station, chunk)).rowcount
                 n += got
+                chunks += 1 if got else 0          # (a table with none left costs nothing: on to the next)
                 if got < chunk:
                     break
         with self._lock:
             self._dirty = {k for k in self._dirty if k[0] != station}
         self._told.discard(station)
         return n
+
+    def holds(self, station: str) -> bool:
+        """Any row under this station id (an index lookup a table)."""
+        return any(self._read(f"SELECT 1 FROM {t} WHERE station = ? LIMIT 1", (station,))
+                   for t in ("raw", "events", "hourly", "series"))
 
     def copy_soon(self) -> None:
         """A copy to the bucket at the backup thread's next turn (after a rename: a takeover then restores it renamed)."""
