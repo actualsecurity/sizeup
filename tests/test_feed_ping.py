@@ -14,6 +14,15 @@ from sizeup.cad import feedping
 from sizeup.cad.feedping import FeedPing, NO_TYPE, TITLE, text
 from tests.test_incident_sources import Rig, T0
 
+@pytest.fixture(autouse=True)
+def no_street_lists(monkeypatch):
+    """No street lists unless a test loads them: another test's (set_streets is module state) would make every
+    invented street here unknown, so never said."""
+    from sizeup.cad import sources
+    monkeypatch.setattr(sources, "STREETS", {})
+    monkeypatch.setattr(sources, "_UNINDEXED", frozenset())
+
+
 SECRETS = ("Zelda Quimby", "555-0142", "gate code 7731", "ENGINE-ZZ9", "LADDER-QQ4", "ZQ-9917", "14:30", "1430", "Cross at Fake")
 
 
