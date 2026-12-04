@@ -503,3 +503,25 @@ def test_the_lead_never_goes_under_its_floor_or_over_its_cap():
       let h = 0.3; for (let i = 0; i < 40; i++) h = C.leadNext(h, { underruns: 3, spread: 2.5, chunks: 40 });
       out([l, h, C.LEAD.floor, C.LEAD.cap, C.leadStart({ lead: 9, at: 1 }, "fm", 1), C.leadStart({ lead: 0, at: 1 }, "fm", 1)]);""")
     assert got == pytest.approx([0.15, 0.8, 0.15, 0.8, 0.8, 0.15])
+
+
+def test_a_live_streams_talker_is_the_newest_key_up_on_its_channel_since_its_start():
+    """liveTalker: the push's `talking` entry on the stream's channel (FM: its label; P25: the talkgroup on its system),
+    keyed up from the stream's start on; the newest of them (a stream carries several key-ups). Another talkgroup on the
+    same system, or the same talkgroup on another system, is never it."""
+    got = run("""
+      const fm = { channel: "FG1", source: "fm:FG1", system: "fm", start: 1000 };
+      const pd = { channel: "PD Main", source: "p25:westchester:2222", system: "westchester", talkgroup: 2222, start: 1000 };
+      const T = [
+        { key: "fm:FG1:999.00:4100", system: "fm", channel: "FG1", radio_id: "4100", rig: "U90", talk_since: 990 },
+        { key: "fm:FG1:1001.00:4242", system: "fm", channel: "FG1", radio_id: "4242", rig: "U99", talk_since: 1001 },
+        { key: "fm:FG2:1003.00:4343", system: "fm", channel: "FG2", radio_id: "4343", rig: "U98", talk_since: 1003 },
+        { key: "p25:metro:7:4545", system: "p25", tg: 2222, radio_id: "4545", rig: "U97", talk_since: 1004 },
+        { key: "p25:westchester:8:4646", system: "p25", tg: 2222, radio_id: "4646", rig: "", talk_since: 1002 },
+        { key: "p25:westchester:9:4848", system: "p25", tg: 3333, radio_id: "4848", rig: "U95", talk_since: 1006 },
+      ];
+      const later = T.concat([{ key: "fm:FG1:1005.00:4747", system: "fm", channel: "FG1", radio_id: "4747", rig: "U96", talk_since: 1005 }]);
+      out([C.liveTalker(fm, T).radio_id, C.liveTalker(pd, T).radio_id, C.liveTalker(fm, later).rig,
+           C.liveTalker(fm, T.slice(0, 1)), C.liveTalker({ channel: "Tower", system: "airband", start: 1000 }, T)]);
+    """)
+    assert got == ["4242", "4646", "U96", None, None]

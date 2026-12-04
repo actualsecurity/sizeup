@@ -1371,6 +1371,18 @@
   .lp-p { --c: var(--warn); }
   .lp-live { --c: var(--ok); }
   .lp-queue { font-variant-numeric: tabular-nums; }
+  /* recent talkers (radio.js history): dimmed, in the dock's flow (never over its controls), each fading out */
+  .lp-hist { display: inline-flex; align-items: center; gap: var(--s-1); min-inline-size: 0; flex: 0 1 auto; overflow: hidden; }
+  .lp-hist[hidden] { display: none; }
+  .lp-h { display: inline-flex; align-items: center; gap: var(--s-1); flex: 0 1 auto; min-inline-size: 0; color: var(--dim);
+          font-size: var(--fs-xs); animation-name: lp-hfade; animation-timing-function: linear; animation-fill-mode: forwards; }
+  .lp-hu { color: var(--text-2); }
+  .lp-hc { min-inline-size: 0; }
+  @keyframes lp-hfade { from { opacity: 0.85; } to { opacity: 0.25; } }
+  @media (prefers-reduced-motion: reduce) { .lp-h { animation: none; opacity: 0.7; } }
+  @media (max-width: 640px) { .lp-hist > .lp-h:not(:first-child) { display: none; } }
+  /* Listen off: the dock holds only its recent talkers */
+  .lp.lp-idle > :not(.lp-hist) { display: none; }
   .lp-quick { flex: none; }
   /* Live (the dock's quick toggle): off is struck through and dimmed (finished clips only) */
   #lp-live[aria-pressed="false"] { text-decoration: line-through; opacity: 0.6; }
