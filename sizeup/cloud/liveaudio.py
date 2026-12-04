@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import binascii
 import json
+import math
 import os
 import re
 import threading
@@ -933,8 +934,14 @@ class Relay:
         for c in (e.get("clips") or [])[:20] if isinstance(e.get("clips"), list) else []:
             if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not CLIP_ID.fullmatch(c["id"]):
                 continue
-            num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else 0.0  # noqa: E731
-            clips.append({"id": c["id"], "offset_s": round(num(c.get("offset_s")), 3), "dur_s": round(num(c.get("dur_s")), 3)})
+            num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 else 0.0  # noqa: E731
+            dur = num(c.get("dur_s"))
+            # a clip may begin before its stream (a P25 clip's joined silent key-up, up to ~0.3 s): a negative offset_s is
+            # kept, bounded by the clip's own length if known, else 5 s; a non-finite one is 0
+            off = c.get("offset_s")
+            off = float(off) if isinstance(off, (int, float)) and not isinstance(off, bool) and math.isfinite(off) else 0.0
+            off = max(off, -(dur if dur > 0 else 5.0))
+            clips.append({"id": c["id"], "offset_s": round(off, 3), "dur_s": round(dur, 3)})
         return {"outcome": e["outcome"], "clips": clips if e["outcome"] == "clip" else []}
 
     def _end(self, st: Stream, end: dict, now: float) -> None:

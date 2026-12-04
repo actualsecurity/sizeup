@@ -504,3 +504,16 @@ def test_a_live_streams_talker_is_the_newest_key_up_on_its_channel_since_its_sta
            C.liveTalker(fm, T.slice(0, 1)), C.liveTalker({ channel: "Tower", system: "airband", start: 1000 }, T)]);
     """)
     assert got == ["4242", "4646", "U96", None, None]
+
+
+def test_a_clip_before_the_stream_start_resumes_at_the_right_point():
+    """A P25 clip may begin 0.2 s before its stream (negative offset_s): begun and the resume point are offset-corrected,
+    never a negative seek."""
+    clip = [{"id": "P-1", "offset_s": -0.2, "dur_s": 4.0}]
+    got = run(f"""const end = {{ outcome: "clip", clips: {json.dumps(clip)} }};
+        out([C.handoff({{ started: true, done: true, gap: true, played: 2.0, firstOff: 0 }}, end),
+             C.handoff({{ started: true, done: true, gap: true, played: 0.3, firstOff: 0 }}, end),
+             C.handoff({{ started: true, done: true, played: 4.0, firstOff: 0 }}, end)]);""")
+    assert got[0]["resume"] == {"P-1": pytest.approx(1.7)} and got[0]["heard"] == []
+    assert got[1]["resume"] == {"P-1": 0}
+    assert got[2]["heard"] == ["P-1"]

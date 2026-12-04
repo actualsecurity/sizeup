@@ -760,3 +760,14 @@ def test_to_mulaw_is_the_stations_encoder_for_every_int16_value():
     got = json.loads(liveaudio.to_mulaw(line))
     assert got["codec"] == "mulaw8k" and base64.b64decode(got["data"]) == mulaw_encode(pcm / 32767.0)
     assert liveaudio.to_mulaw(line.replace(b"pcm16_8k", b"mulaw8k")) == line.replace(b"pcm16_8k", b"mulaw8k")
+
+
+def test_clean_end_keeps_a_negative_clip_offset_within_its_bound():
+    from sizeup.cloud.liveaudio import Relay
+    clean = lambda off, dur: Relay._clean_end({"outcome": "clip", "clips": [{"id": "FG1-1800000000000", "offset_s": off, "dur_s": dur}]})["clips"][0]["offset_s"]  # noqa: E731
+    assert clean(-0.2, 3.0) == -0.2                 # a P25 clip's joined key-up: relayed unchanged
+    assert clean(-900.0, 3.0) == -3.0               # absurd: bounded by the clip's own length
+    assert clean(-900.0, 0) == -5.0                 # no length known: 5 s
+    assert clean(float("nan"), 3.0) == 0.0
+    assert clean(float("-inf"), 3.0) == 0.0
+    assert clean(float("inf"), 3.0) == 0.0
