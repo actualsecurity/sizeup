@@ -41,7 +41,7 @@ class LiveSite:
         self.relay.ours_of = lambda row: row.get("source") == "fm:FG1"
         self.cad.live_audio = self.relay.state
         self.ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                            lambda iid: False, cad=CadApi(self.cad), live=self.relay)
+                            cad=CadApi(self.cad), live=self.relay)
         self.relay.on_change = self.ws.poke
         threading.Thread(target=self.ws.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.ws.httpd.server_address[1]}"

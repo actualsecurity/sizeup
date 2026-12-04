@@ -75,7 +75,7 @@ class Site:
         for ch in ("FG1", "PC repeater"):
             self.audio.put(f"clip-{ch}", CLIP, at=time.time(), channel=ch)
         self.ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                            lambda iid: False, cad=CadApi(self.cad))
+                            cad=CadApi(self.cad))
         threading.Thread(target=self.ws.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.ws.httpd.server_address[1]}"
 

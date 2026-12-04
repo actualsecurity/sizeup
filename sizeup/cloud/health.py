@@ -141,6 +141,17 @@ Fire/EMS 15 or a paging channel the station has but nothing runs ("off:<job>"): 
 (priority 4, no reminders), "(no dongle runs it)" after a swap that left none; set Off by auto: urgent, as our dispatch
 lost.
 
+Every other P25 system the station runs (#409: MRRS, "context" or not) is a dispatch job of its own, "p25down:<label>"
+("MRRS down: crash-looping"), counted, pushed (urgent), reminded and cleared exactly as the county's, muted apart
+(kind "p25down": muting a known MRRS outage never mutes Fire/EMS 15 or paging, nor the reverse) (2026-12-03: MRRS
+crash-looped and then hung for 4 h, unseen). Down is the station's P25 signal (status "p25": "down": trunk-recorder not
+running, crash-looping or its service silent; "hung": running, its control channel under 2/s for a minute or nothing
+logged; sizeup/radio/trunkrecd.py), else, only from a station that sends no "p25" at all, the system's row (down; its
+control channel under 2/s a minute: hung; held by another app or off: neither). A system under a reception test is
+never in it.
+Never traffic: a quiet talkgroup is no fault. The county's own signal is one more cause of cover:Fire/EMS 15, never a
+second alert.
+
 A push that ntfy didn't take (the Notifier gave up after its retries) is tried again after PUSH_RETRY_S, up to
 PUSH_RETRIES times: before, a lost first push was marked sent, so the next word was the "Still:" 3 h later. A first push
 that failed after its alert cleared counts as never made (no "Recovered" for it); a recovery ("All clear",
@@ -260,7 +271,8 @@ MUTE_KINDS = {"adsb": "ADS-B receiver down", "whisper": "Speech-to-text down", "
               "job": "Channel not running", "sdr": "SDR gone", "noaudio": "SDR no audio", "group": "Antenna group short", "dup": "Duplicate dongle serial",
               "recorder": "trunk-recorder down", "trunk": "P25 trunk silent", "stuck": "Channel stuck open",
               "fault": "Channel processing errors",
-              "cover": "Dispatch coverage lost (urgent)", "off": "Dispatch channel Off",
+              "cover": "Dispatch coverage lost (urgent)", "p25down": "Other P25 system down (urgent)",
+              "off": "Dispatch channel Off",
               "silent": "Station silent", "id_mismatch": "Station rejected (id mismatch)", "behind": "Station behind the hub", "update": "Station update failed",
               "outbox": "Station's events backing up", "rejected": "Station event rejected (critical)",
               "rejected_minor": "Station event rejected (other)",
@@ -269,15 +281,19 @@ MUTE_KINDS = {"adsb": "ADS-B receiver down", "whisper": "Speech-to-text down", "
               "hub_errors": "Hub errors", "litestream": "Litestream too old",
               "replication_checks": "Takeover checks skipped",
               "metrics_shift": "Signal shift warnings"}   # #606: Health hints only, never pushed; muted: not shown
-MUTE_TIMED_ONLY = ("silent", "id_mismatch", "trunk", "job", "rejected", "cover", "off")   # critical ones: muted for a time
+MUTE_TIMED_ONLY = ("silent", "id_mismatch", "trunk", "job", "rejected", "cover", "p25down", "off")   # critical ones: muted for a time
                                                                                    # only, never until unmuted
 # the mute list's hover (Settings > System > Push notifications > Mute alerts)
 MUTE_HINTS = {"cover": "Fire/EMS 15 or paging lost 5 min: urgent push. Muting its causes (SDR gone, trunk-recorder down, "
                        "P25 trunk silent ...) doesn't mute it: to silence dispatch-lost pushes, mute this. Planned dongle "
                        "work: mute this for the time it takes (two short swaps within 10 min count together)",
               "trunk": "This alert only: to silence dispatch-lost pushes, mute \"Dispatch coverage\"",
+              "p25down": "Another P25 system (MRRS) down 5 min: urgent push. Fire/EMS 15 and paging stay on \"Dispatch "
+                         "coverage\": muting one never mutes the other",
               "silent": "Also mutes the station's dispatch-lost push (\"station silent\")",
               "off": "Fire/EMS 15 or paging switched Off: one push (urgent when auto set it Off)"}
+COVER_KINDS = ("cover", "p25down")   # dispatch coverage's alerts: our dispatch (cover:<job>), another P25 system
+                                     # (p25down:<label>): counted, pushed, reminded and cleared alike; muted apart
 REJECTED_RECENT_S = 24 * 3600.0     # a non-critical event the hub refused: a warning this long after its last refusal
 
 
@@ -745,6 +761,60 @@ def adsb_health(app) -> dict | None:
 
 # -- the hub's side ----------------------------------------------------------------------------------------------
 
+P25_STATES = ("ok", "down", "hung")
+
+
+CC_FALLBACK_HUNG_S = 60.0   # (a station before the signal) its control channel under 2/s this long: hung (trunkrecd's)
+
+
+def _p25_model(st: dict, skew: float = 0.0, snow: float | None = None) -> dict[str, dict]:
+    """Each P25 system the station runs: {name: {label, state: ok | down | hung, since (the hub's clock; None: not said),
+    reason, signal}}. From status["p25"] (the station's own judgement, trunkrecd.py: its process, a crash loop, its
+    control channel's decode rate; never traffic); for a system it doesn't name (a station before it), from its
+    row in status["p25_systems"] (its state, its control channel) when a dongle runs one of its jobs, ONLY when the
+    status has no "p25" at all: a station that sends it leaves out on purpose a system that is off, held by another app
+    (a handover) or under a reception test. snow: the station's now (the fallback's grace). The county's
+    ("westchester") is under its own name: its job is P25_JOB."""
+    from sizeup import sourcekeys
+    rows = {str(r.get("name")): r for r in st.get("p25_systems") or [] if isinstance(r, dict) and r.get("name")}
+    sig = st.get("p25") if isinstance(st.get("p25"), dict) else {}
+    out: dict[str, dict] = {}
+    num = (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v))
+
+    def _jobs(r: dict) -> list[str]:
+        return [str(j["job"])[:40] for j in r.get("jobs") or [] if isinstance(j, dict) and j.get("job")][:8]
+    for name, v in sig.items():
+        if not isinstance(v, dict) or v.get("state") not in P25_STATES:
+            continue
+        r = rows.get(str(name)) or {}
+        label = P25_JOB if name == sourcekeys.COUNTY else str(r.get("label") or name)
+        out[str(name)[:40]] = {"label": label[:40], "state": v["state"], "reason": str(v.get("reason") or "")[:160],
+                               "since": float(v["since"]) + skew if num(v.get("since")) else None, "signal": True,
+                               "jobs": _jobs(r)}
+    for name, r in rows.items():
+        if "p25" in st or not any(isinstance(j, dict) and j.get("sdr") for j in r.get("jobs") or []):
+            continue                                     # (the station's own signal, or none of its jobs has a dongle)
+        cc = r.get("cc") if isinstance(r.get("cc"), dict) else {}
+        state = str(r.get("state") or "")
+        if state in ("ok", "", "off", "held") or num(r.get("hold_until")):
+            low = num(cc.get("low_since")) and snow is not None and snow - cc["low_since"] >= CC_FALLBACK_HUNG_S
+            v = ("hung", "control channel not decoding") if state == "ok" and (low or num(cc.get("silent_since"))) \
+                else ("ok", "")
+        else:
+            v = ("down", f"trunk-recorder {state}" + (f": {r['detail']}" if r.get("detail") else ""))
+        out[name[:40]] = {"label": str(r.get("label") or name)[:40], "state": v[0], "reason": v[1][:160],
+                          "since": None, "signal": False, "jobs": _jobs(r)}
+    return out
+
+
+def _p25_cause(s: dict) -> str:
+    """A P25 system's down alert's cause, short (the push's title): "crash-looping", "control channel 0/s"."""
+    reason = s.get("reason") or ""
+    if s["state"] == "hung":
+        return reason if 0 < len(reason) <= 32 else "not decoding"
+    return "crash-looping" if reason.startswith("crash-looping") else "trunk-recorder down"
+
+
 def _part(t: float) -> int:
     """The 6-hour part of the day (station time zone) epoch t is in: 0 (00-06) .. 3 (18-24)."""
     from datetime import datetime
@@ -1106,6 +1176,7 @@ class StationHealth:
         out["hints"] = [{"channel": c["label"], "text": c["hint"]} for c in chans if c["hint"]]
         out["hints"] += gone_hints
         out["trunk"] = self._trunk_model(p25row, hl, snow) if p25row else None
+        out["p25"] = _p25_model(st, hub.skew, snow)
         ad = hl.get("adsb") if isinstance(hl.get("adsb"), dict) else None
         if ad is not None:                       # our ADS-B receiver (#235), its times on the hub's clock
             ad = dict(ad)
@@ -1477,13 +1548,24 @@ class StationHealth:
                                f" ({m['system']['disk_free'] / 1e9:.1f} GB free)" if m["system"].get("disk_free") else ""),
                            "since": now}
         lost = self._coverage(m, rec, out)
+        p25 = self._p25_lost(m, lost)
+        others = {s["label"] for s in (m.get("p25") or {}).values() if s["label"] != P25_JOB} | set(p25)
+
+        def key_of(job: str) -> str:
+            """Our dispatch's cover:<job>; another P25 system's p25down:<label> (its own mute kind)."""
+            return f"p25down:{job}" if job in others else f"cover:{job}"
         planned = self._planned(m, now)
         fresh = self._back_at is not None and now - self._back_at < JOB_GRACE_S
-        for key in sorted(set(self._cover) | {f"cover:{j}" for j in lost}):
+        sw = self._switch_window(m)
+        sw = (sw[0] + (self.hub.skew or 0.0), sw[1] + (self.hub.skew or 0.0)) if sw is not None else None
+        for key in sorted(set(self._cover) | {key_of(j) for j in lost}):
             if key == STATION_COVER:
                 continue
             job = key.split(":", 1)[1]
             cause, causes, since = lost.get(job, ("", [], None))
+            if key.startswith("p25down:") and since is not None and sw is not None and sw[0] <= since < sw[1]:
+                since = sw[1]                            # (another P25 system's: never backdated into the update's
+                                                         # switch; our dispatch's cover:<job> counts as it always did)
             c = self._cover.get(key) or {}
             going = bool(c.get("iv")) and c["iv"][-1][1] is None
             down = job in lost and (c.get("fired") is not None or not (
@@ -1492,14 +1574,18 @@ class StationHealth:
             if c is None:
                 continue
             cause = c.get("cause") or cause or "not running"
+            sys_ = p25.get(job) or c.get("p25")
+            if sys_:
+                c["p25"] = sys_                          # (kept for its text after it is back, until it settles)
+            text = (f"{job} (P25) {sys_['state']}: {sys_['reason'] or cause} · since {_hhmm(c['fired'])}" if sys_
+                    else f"{job} not running: {cause} · our dispatch not heard")
             out[key] = {"severity": "critical", "urgent": True, "title": f"{job} down: {cause}", "job": job,
                         "cause": cause, "since": c["fired"],
-                        "text": f"{job} not running: {cause} · our dispatch not heard"
-                                + ("" if job in lost else f" · running again since {_hhmm(c['ok'])}")}
+                        "text": text + ("" if job in lost else f" · running again since {_hhmm(c['ok'])}")}
         for job, (_cause, causes, _since) in lost.items():
             for k in causes:                             # once cover:<job> is pushed, not pushed each by itself
                 if out.get(k) is not None:
-                    out[k]["covered_by"] = f"cover:{job}"
+                    out[k]["covered_by"] = key_of(job)
         self._off_alerts(m, rec, held)
         for k in [k for k in self._first if k not in seen]:
             del self._first[k]                          # not holding any more: its clock starts again
@@ -1568,6 +1654,28 @@ class StationHealth:
         for g in m.get("groups") or []:                  # a group short only of lost dispatch jobs: theirs
             if g["short"] and all(j in out for j in g["short"]):
                 out[g["short"][0]][1].append(f"group:{g['name']}")
+        return out
+
+    def _p25_lost(self, m: dict, lost: dict) -> dict[str, dict]:
+        """Every other P25 system this station runs (#409: MRRS too, "context" or not) down or hung (m["p25"]: the
+        station's signal, else its row) joins `lost` as a dispatch job of its own, "p25down:<its label>": ONE alert per
+        system, counted, pushed (urgent), reminded and cleared exactly as the county's (its own mute kind) (2026-12-03: MRRS crash-looped,
+        then hung at 0/s, for 4 h with no word). The county's signal (down, hung) is one more cause of its own
+        cover:Fire/EMS 15, never a second alert. {label: its signal} for those that joined."""
+        out: dict[str, dict] = {}
+        for _name, s in (m.get("p25") or {}).items():
+            if s["state"] not in ("down", "hung"):
+                continue
+            job = s["label"]
+            if job == P25_JOB:
+                if job not in lost and job in self.dispatch_jobs(m):
+                    lost[job] = (_p25_cause(s), [f"job:{job}", "recorder", "trunk"], s["since"])
+                continue
+            jobs = s.get("jobs") or []
+            causes = [f"job:{j}" for j in jobs] + [f"group:{g['name']}" for g in m.get("groups") or []
+                                                   if g["short"] and all(x in jobs for x in g["short"])]
+            lost[job] = (_p25_cause(s), causes, s["since"])
+            out[job] = s
         return out
 
     def _station_cover(self, m: dict, now: float, out: dict, silent: bool, since: float | None) -> None:
@@ -2008,7 +2116,7 @@ class StationHealth:
                 self._settle(key, now, mutes)
                 settled = True
             # dispatch coverage first: a cause that fired it the same tick is then said by it alone
-            for a in sorted(self.active.values(), key=lambda a: alert_kind(a["key"]) != "cover"):
+            for a in sorted(self.active.values(), key=lambda a: alert_kind(a["key"]) not in COVER_KINDS):
                 if self._covered(a, mutes) or now < float(a.get("retry_at") or 0):
                     continue                             # a cause of lost dispatch coverage: pushed as that (cover:<job>)
                 if (not a.get("pushed") and (a.get("escalated") or a.get("urgent")
@@ -2042,7 +2150,7 @@ class StationHealth:
             return True                                  # (fired: pushed now, before its causes, or already)
         st = self.active.get(STATION_COVER) or {}
         silent = (self._cover.get(STATION_COVER) or {}).get("ok") is None      # (not back yet)
-        return alert_kind(a["key"]) == "cover" and a["key"] != STATION_COVER and bool(st.get("pushed")) and silent
+        return alert_kind(a["key"]) in COVER_KINDS and a["key"] != STATION_COVER and bool(st.get("pushed")) and silent
 
     @staticmethod
     def _is_muted(key: str, mutes: dict) -> bool:
@@ -2113,7 +2221,7 @@ class StationHealth:
         return sum(1 for t in a.get("flaps") or [] if 0 <= at - t < FLAP_WINDOW_S)
 
     def _settle_s(self, a: dict) -> float:
-        if alert_kind(a["key"]) == "cover":
+        if alert_kind(a["key"]) in COVER_KINDS:
             return 0.0                                   # (it cleared only after running again COVER_SETTLE_S straight)
         return SETTLE_FLAPPING_S if self._flaps(a, float(a["cleared"])) >= FLAP_N else SETTLE_S
 

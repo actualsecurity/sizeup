@@ -657,6 +657,23 @@
             }
           }
         },
+        "p25": {
+          "type": "object",
+          "description": "From the P25 down alert on: each P25 system this station runs (the county's while its job is expected, another while one of its jobs has a dongle and no reception test has it; never one that is off or held by another app), by its short name, as ok, down or hung (sizeup/app.py p25_status, judged by the trunk-recorder service, sizeup/radio/trunkrecd.py). Health's one P25 alert per system reads it (sizeup/cloud/health.py). {} when none runs; a station before it sends no key at all, and only then does the hub read the systems' rows.",
+          "additionalProperties": {
+            "title": "One P25 system's signal",
+            "description": "Whether the system's trunk-recorder runs and decodes its control channel. Never from traffic: a quiet talkgroup is no fault.",
+            "x-complete": true,
+            "type": "object",
+            "required": ["state", "since", "reason"],
+            "additionalProperties": true,
+            "properties": {
+              "state": {"type": "string", "x-known": ["ok", "down", "hung"], "description": "A word (open: a reader takes one it does not know as no signal). `ok`: running and decoding; `down`: trunk-recorder not running, crash-looping, or its service not reporting; `hung`: running, but its control channel decodes under 2 messages/s or nothing at all is logged."},
+              "since": {"type": "number", "minimum": 0, "exclusiveMaximum": 100000000000, "description": "When this state began, Unix seconds."},
+              "reason": {"type": "string", "maxLength": 160, "description": "Why, in a few words, radio ids removed; \"\" when ok."}
+            }
+          }
+        },
         "reception": {
           "title": "Reception test",
           "description": "The reception test (sizeup/radio/reception.py state): what can be tested, the running test, the past ones. null when this station has no P25 system to test.",
@@ -859,15 +876,17 @@
             "yielded": {"type": "integer", "minimum": 0, "description": "POSTs held back while an event waited in the outbox."},
             "refused_cap": {"type": "integer", "minimum": 0, "description": "Streams refused for the concurrent cap."},
             "refused_paused": {"type": "integer", "minimum": 0, "description": "Streams refused while the uplink was slow."},
+            "refused_unwanted": {"type": "integer", "minimum": 0, "description": "From #1036 PR 4: streams refused because no listener wants their key now (an emergency included: never streamed unwanted)."},
             "stopped": {"type": "integer", "minimum": 0, "description": "Streams the hub cut with `stop` in its answer."},
-            "cut": {"type": "integer", "minimum": 0, "description": "Streams cut for a higher tier's."},
+            "cut": {"type": "integer", "minimum": 0, "description": "Streams cut for a higher rank's (a key held at Priority or an emergency on a wanted key, then the kind)."},
             "posts": {"type": "integer", "minimum": 0, "description": "Live POSTs the hub answered."},
             "post_errors": {"type": "integer", "minimum": 0, "description": "Live POSTs that failed."},
             "bytes": {"type": "integer", "minimum": 0, "description": "Audio bytes sent."},
-            "streams": {"type": "integer", "minimum": 0, "description": "Streams open now."},
+            "streams": {"type": "integer", "minimum": 0, "description": "Streams open now with audio flowing (the ones on the cap, at most 8)."},
+            "closed": {"type": "integer", "minimum": 0, "description": "From #1036 PR 4: streams closed now (audio over, end pending): they hold no slot on the cap."},
             "paused": {"type": "boolean", "description": "New streams are paused (a live POST over 1 s)."},
             "off": {"type": "boolean", "description": "The hub answered 404: the lane is off until its caps change."},
-            "want": {"type": "object", "description": "The hub's live_want as held: {rev, channels, left_s}.", "additionalProperties": true},
+            "want": {"type": "object", "description": "The hub's live_want as held: {rev, channels, priority, left_s}.", "additionalProperties": true},
             "capture": {"type": "object", "description": "The capture: {streams, chunks, encode_ms, missed} (encode_ms: the reader threads' time spent encoding; missed: {reason: n} by refused | lane_off | record_off | unknown_kind | folded | late, transmissions the hub wanted that made no stream (late: one that started partway), each also said in the station's log).", "additionalProperties": true},
             "ab": {
               "title": "Live vs clip A/B",

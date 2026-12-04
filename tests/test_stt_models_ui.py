@@ -46,7 +46,7 @@ def site(tmp_path):
     state["talkgroups"][0]["service_auto"] = "fire"
     state["talkgroups"][2]["service_auto"] = "police"
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: dict(state, time=time.time()),
-                   lambda cid: None, lambda iid: False, cad=CadApi(cad), access=Access(), role="hub")
+                   lambda cid: None, cad=CadApi(cad), access=Access(), role="hub")
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     yield type("Site", (), {"base": f"http://127.0.0.1:{ws.httpd.server_address[1]}", "cad": cad})()
     ws.shutdown()

@@ -487,7 +487,7 @@ def test_the_incident_card_and_the_hydrants_on_the_map_in_a_browser(tmp_path):
     fonts = "https://tiles.openfreemap.org/fonts/"
     scene = {"timezone": "America/New_York", "home": {"center": [LON0 + 0.0008, LAT0 + 0.00135], "zoom": 17.0},
              "glyphs": fonts + "{fontstack}/{range}.pbf"}
-    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, lambda i: False, cad=CadApi(c), gis=g)
+    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, cad=CadApi(c), gis=g)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     shot = (lambda loc, name: loc.screenshot(path=os.path.join(shots, name))) if shots else (lambda loc, name: None)

@@ -1,0 +1,7 @@
+{
+  "base": "station-state/valid/with-status.json",
+  "patch": [
+    {"op": "replace", "path": "/status/p25/east", "value": {"state": "ok", "since": 1794989400.0, "reason": ""}},
+    {"op": "replace", "path": "/status/p25/countynet", "value": {"state": "ok", "since": 1794986400.0, "reason": ""}}
+  ]
+}

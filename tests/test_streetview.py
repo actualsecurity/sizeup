@@ -117,7 +117,7 @@ def test_the_key_is_never_logged(tmp_path, monkeypatch, capsys):
     api = CadApi(c)
     lines = []
     from sizeup.web.server import WebServer
-    ws = WebServer("127.0.0.1", 0, {}, dict, lambda cid: None, lambda i: False, cad=api, access_log=lines.append)
+    ws = WebServer("127.0.0.1", 0, {}, dict, lambda cid: None, cad=api, access_log=lines.append)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     try:
         body = urllib.request.urlopen(f"http://127.0.0.1:{ws.httpd.server_address[1]}/api/cad/streetview", timeout=5).read()

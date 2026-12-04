@@ -16,6 +16,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from sizeup.cloud import livelane
 from sizeup.cloud.livelane import LiveLane, LiveWant
 from sizeup.radio import liveaudio
 from sizeup.radio.fm import RATE
@@ -166,7 +167,7 @@ def test_a_page_folded_into_a_stream_the_lane_cut_is_said():
 def test_a_slow_last_post_never_pauses_the_idle_lane_for_good():
     clock = Clock(1000.0)
     want = LiveWant(clock=clock)
-    want.set(["fm:South 2"], 30.0)
+    want.set(["fm:South 2", "fm:FG1"], 30.0)        # (#1036 PR 4: the lane admits only wanted keys)
     lane = LiveLane(lambda t: None, lambda: "s", want, enabled=lambda: True, clock=clock)
     lane._slow = True                               # the last POST, before the lane went idle, took over SLOW_POST_S
     assert lane.admit({"sid": "South2-1", "kind": "paging", "key": "fm:South 2"})
@@ -263,7 +264,7 @@ def test_the_lane_forgets_its_last_refusal():
     want = LiveWant(clock=clock)
     want.set(["fm:South 2"], 30.0)
     lane = LiveLane(lambda t: None, lambda: "s", want, enabled=lambda: True, clock=clock)
-    lane._slow, lane._streams["x"] = True, None                     # (a stream up: the slow pause holds)
+    lane._slow, lane._streams["x"] = True, livelane._S({"sid": "x"}, 3, clock())   # (a stream up: the pause holds)
     assert not lane.admit({"sid": "South2-1", "kind": "paging", "key": "fm:South 2"}) and lane.last_refusal
     lane._slow = False
     del lane._streams["x"]

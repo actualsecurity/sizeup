@@ -45,6 +45,14 @@ def test_only_settings_mounts_the_card_and_the_station_page_has_none():
     assert "Reception" not in text("station.html").split("<main id=\"v-radios\"")[1].split("</main>")[0]
 
 
+def test_the_paged_incident_card_and_its_close_are_gone():
+    rc = text("radio-controls.js")
+    for gone in ("Paged incident", "renderIncident", "closeIncident", "n.inc", "st.closing", "/api/incident/"):
+        assert gone not in rc, gone
+    assert "paged incident" not in text("station.html") and "paged incident" not in text("station.js")
+    assert not any("/api/incident/" in p.read_text() for p in STATIC.glob("*.js"))     # nothing posts the removed close
+
+
 # -- the DOM ----------------------------------------------------------------------------------------------------------
 
 DOM = r"""

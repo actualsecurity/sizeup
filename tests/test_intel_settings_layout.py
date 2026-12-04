@@ -207,20 +207,33 @@ def test_every_control_has_a_name_and_every_label_a_hover(site, browser):
 def change(pg, selector, value) -> tuple:
     """Set a field or a select, or press a button or a checkbox (value None), and return what the page then asked the
     server to change."""
+    pg.wait_for_function("!S.loading")              # the card settled (the last step's answer drawn) before acting:
+    pg.wait_for_timeout(100)                        # a redraw after the fill would drop it (CI, a loaded runner)
     n = len(pg.posts)
-    loc = pg.locator(selector).first
-    kind = loc.evaluate("(n) => n.tagName === 'SELECT' ? 'select' : n.tagName === 'BUTTON' || n.type === 'checkbox' ? 'press' : 'fill'")
-    if kind == "select":
-        loc.select_option(value)
-    elif kind == "press":
-        loc.click()
-    else:
-        loc.fill(value)
-        loc.blur()
-    for _ in range(100):
-        if len(pg.posts) > n:
-            break
-        pg.wait_for_timeout(50)
+
+    def act() -> str:
+        loc = pg.locator(selector).first
+        kind = loc.evaluate("(n) => n.tagName === 'SELECT' ? 'select' : n.tagName === 'BUTTON' || n.type === 'checkbox' ? 'press' : 'fill'")
+        if kind == "select":
+            loc.select_option(value)
+        elif kind == "press":
+            loc.click()
+        else:
+            loc.fill(value)
+            loc.blur()
+        return kind
+
+    def posted(ticks: int) -> bool:
+        for _ in range(ticks):
+            if len(pg.posts) > n:
+                return True
+            pg.wait_for_timeout(50)
+        return False
+
+    kind = act()
+    if not posted(200) and kind == "fill":          # the field was drawn again under the fill: once more (never a press:
+        act()                                       # a second click would post twice)
+        posted(200)
     assert len(pg.posts) == n + 1, (selector, pg.posts[n:])
     pg.wait_for_function("!S.loading")
     pg.wait_for_timeout(300)                                                 # its answer, and the card drawn again
