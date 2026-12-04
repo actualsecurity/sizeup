@@ -305,7 +305,64 @@ def test_a_whistle_or_beat_on_a_dead_carrier_is_not_content(kind, cnr):
 
 
 HOLD_S = 300.0
+MAX_S = 120.0
 
+
+@pytest.mark.parametrize("cnr", [9, 10])
+def test_a_long_weak_page_is_kept_whole_across_its_max_length_pieces(cnr):
+    # 2fea8d16: a 270 s weak message after its tones was cut every 2 minutes (max length), and its second piece, with
+    # no tones of its own, was taken for a beating second carrier (the storm cap) and dropped, the rest with it: 120 s
+    # of 276 kept. A piece that goes straight on from one with tones (or STEADY_DB) is never a storm.
+    rng = np.random.default_rng(cnr)
+    msg = speech(270.0, 450.0, rng)
+    audio, t0 = keyed(np.concatenate([silence(0.3), tones(1500.0), silence(0.5), msg, silence(1.0)]), cnr,
+                      seed=40 + cnr)
+    segs, _, _ = run(audio)
+    assert [s.reason for s in segs] == ["max length", "max length", "quiet"]
+    assert segs[0].start - T0 <= t0 + 0.3 and segs[-1].end - T0 >= t0 + 4.8 + 270.0
+    assert all(abs(b.start - a.end) < 0.1 for a, b in zip(segs, segs[1:]))         # (no gap between the pieces)
+
+
+def test_a_held_carriers_lines_stay_bounded_over_a_long_hold():
+    # A strong carrier whose CTCSS tone leaks into the voice band (254.1 Hz, every frame a "tone" at 300 Hz) held 30
+    # minutes: the watch kept every frame's line event (2fea8d16: ~72,000 an hour), copied on each reader error and
+    # read by every _recheck. They are pruned to the last TONE_SPAN_S + LINE_GAP_S; a page on it after 30 minutes
+    # still opens, and its _recheck stays quick.
+    import time
+    from sizeup.radio.fm import LINE_GAP_FRAMES, TONE_SPAN_FRAMES
+    rng = np.random.default_rng(50)
+    pool = fm_link(ctcss(RATE * 10, 254.1, 750.0), 45, rng)
+    page = fm_link(np.concatenate([tones(1500.0), silence(0.5), speech(8.0, 700.0, rng)])
+                   + ctcss(int(RATE * 12.5), 254.1, 750.0), 45, rng)
+    clock = {"t": T0}
+    sq = NoiseSquelch(clock=lambda: clock["t"], **PAGING)
+    segs = []
+
+    def feed(x):
+        for i in range(0, len(x) - FRAME + 1, FRAME):
+            clock["t"] += FRAME / RATE
+            if (s := sq.feed(x[i:i + FRAME])) is not None:
+                segs.append(s)
+    feed(fm_link(silence(4.0), 0, rng, carrier=False))
+    for _ in range(int(30 * 60 / 10)):
+        feed(pool)
+    assert sq._carrier is not None and not sq.open
+    assert len(sq._carrier.lines.events) <= TONE_SPAN_FRAMES + 2 * LINE_GAP_FRAMES
+    slowest = []
+    recheck = sq._recheck
+
+    def timed():
+        t = time.perf_counter()
+        try:
+            return recheck()
+        finally:
+            slowest.append(time.perf_counter() - t)
+    sq._recheck = timed
+    feed(page)
+    for _ in range(4):
+        feed(pool)
+    assert sq.carrier_opens == 1 and any(s.reason != "carrier" for s in segs)
+    assert slowest and max(slowest) < 0.1
 
 @pytest.mark.parametrize("name,offset,cnr", [("2200 Hz", 2200.0, 12), ("600 Hz", 600.0, 20), ("drift", None, 15)])
 def test_a_second_carrier_beating_with_ours_makes_one_carrier_row_not_a_storm(name, offset, cnr):
@@ -323,8 +380,8 @@ def test_a_second_carrier_beating_with_ours_makes_one_carrier_row_not_a_storm(na
     extra = 10 ** ((cnr + rel_db) / 20) * np.exp(1j * 2 * np.pi * np.cumsum(f) / RATE)
     audio, _ = keyed(silence(HOLD_S), cnr, seed=3, extra=extra)
     segs, holds, sq = run(audio)
-    assert [s.reason for s in segs] == ["carrier"]
-    assert segs[0].end - segs[0].start <= STEADY_FRAMES * FRAME / RATE + 0.5      # (its first 30 s, as main's row)
+    assert [s.reason for s in segs] == ["carrier"]                 # (one row: its 2 minutes, never transcribed)
+    assert segs[0].end - segs[0].start <= MAX_S + 0.5
     assert not any(h[2] for h in holds)
 
 
