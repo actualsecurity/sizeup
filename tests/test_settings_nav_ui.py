@@ -172,9 +172,9 @@ def test_a_sub_tab_click_sets_the_hash_and_is_remembered(site, engine):
     pg.wait_for_function("location.hash === '#settings/app/console/records'")
     pg.wait_for_selector("#s-audit", state="attached")
     assert not pg.query_selector("#s-alarms")
-    pg.reload()
+    assert pg.errors == []
+    pg.reload()                                       # (what a reload cuts off may throw in WebKit: not asserted after it)
     pg.wait_for_function("location.hash === '#settings/app/console/records'")
-    assert [e for e in pg.errors if "access control checks" not in e] == []      # (WebKit: a fetch the reload cut off)
 
 
 def test_platform_is_hidden_from_a_dispatcher_and_its_hashes_fall_back(site, engine):
