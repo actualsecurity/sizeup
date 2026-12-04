@@ -156,7 +156,8 @@ def test_custom_keychain_names(tmp_path, keychain):
 
 
 def test_a_missing_token_is_explained_and_events_still_queue(tmp_path, keychain):
-    app = make_app(cfg_(tmp_path, cloud_role="station", cloud_hub_url="https://hub.example.org"))
+    nobody = f"http://127.0.0.1:{free_port()}"            # no hub there (never a real address: tests/netguard.py)
+    app = make_app(cfg_(tmp_path, cloud_role="station", cloud_hub_url=nobody))
     app.station.start()
     st = app.station.state()
     assert st["forward"] is True and st["running"] is False and st["status"]["state"] == "blocked"
@@ -171,7 +172,7 @@ def test_a_missing_token_is_explained_and_events_still_queue(tmp_path, keychain)
     keychain["sizeup-station-token"] = TOKEN
     r = app.station.test({})                               # Test connection looks again (and starts it)
     assert app.station.problem == "" and app.link is not None and app.link.running
-    assert r["ok"] is False                                # (no hub at hub.example.org from a test)
+    assert r["ok"] is False                                # (no hub listening there)
     app.station.stop()
 
 
