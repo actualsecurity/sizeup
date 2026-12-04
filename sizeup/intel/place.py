@@ -63,7 +63,7 @@ CROSS_CUE = re.compile(r"\b(?:corner of|intersection of|at the corner|block of)\
                        r"(?:st|street|ave|avenue|rd|road|pl|place|ln|lane|dr|drive|blvd|ct|court|pkwy|parkway|ter|terrace|way)\b",
                        re.I)
 # "Number 8, Zorbel": a house number said with "number" and the start of a street's name (the page locator's street stem)
-NUMBER_STEM = re.compile(r"\b(?:number|no\.?)\s+\d{1,5}[a-h]?\s*,?\s+[a-z]{4,}", re.I)
+NUMBER_STEM = re.compile(r"\b(?:number|no\.?)\s+\d{1,5}[a-h]?\s*,\s+[a-z]{4,}", re.I)
 KIND_PRECISION = {"address": "address", "intersection": "intersection", "landmark": "landmark", "street": "street"}
 RADIUS = {"address": 25.0, "intersection": 40.0, "landmark": 75.0, "street": 300.0, "block": 120.0, "town": 0.0, "none": 0.0}
 RANK = {"address": 0, "intersection": 1, "block": 2, "landmark": 3, "street": 4, "town": 5, "none": 6}

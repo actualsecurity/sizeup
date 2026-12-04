@@ -498,8 +498,10 @@ class PageLocator:
             num = self._house_number(tokens, k)
             if num is None:
                 continue
+            if not self._stem_cued(tokens, k) or self._time_like(num):
+                continue
             j = k + 1
-            if j < len(tokens) and tokens[j] == BOUNDARY and k and tokens[k - 1] in ("number", "no"):
+            if j < len(tokens) and tokens[j] == BOUNDARY and tokens[k - 1] in ("number", "no"):
                 j += 1
             words: list[str] = []
             while j < len(tokens) and len(words) < 2:
@@ -512,6 +514,18 @@ class PageLocator:
                 out.append((k, j, num, words))
         return out
 
+    @staticmethod
+    def _stem_cued(tokens: list[str], k: int) -> bool:
+        """A location cue right before the number (tokens[k]): at, to / respond to / going to, in front of, number, no."""
+        if k == 0:
+            return False
+        return tokens[k - 1] in ("at", "to", "number", "no") or tokens[max(0, k - 3):k] == ["in", "front", "of"]
+
+    @staticmethod
+    def _time_like(num: str) -> bool:
+        """A clock time or a code, not a house number: a leading zero ("0900"), or four digits in 0000-2359."""
+        return num.startswith("0") or (len(num) == 4 and num.isdigit() and int(num[:2]) <= 23 and int(num[2:]) <= 59)
+
     def _stem_index(self) -> dict[str, list[int]]:
         """A street's first word -> the streets starting with it."""
         if self._stem_first is None:
@@ -523,11 +537,11 @@ class PageLocator:
             self._stem_first = dict(idx)
         return self._stem_first
 
-    def _stem_street(self, words: list[str], num: str, pool, allowed, local) -> list[tuple]:
+    def _stem_street(self, words: list[str], num: str, pool, allowed, local, home=()) -> list[tuple]:
         """The one street a house number + the START of its name ("411 Quilltonia" for "411 Quilltonia Ridge Ave")
         means: exactly one street of the allowed towns starts with the words, none of them a GENERIC, COMMON,
-        radio or town word, and the number is on it (an address point, or inside its known numbers). -> [(street id,
-        muni, lat, lon, quality, "exact" | "street", number label)], empty when it is none or more than one."""
+        radio or town word, and the number is an address point of it, in one town (the home towns' first; two towns: none). -> [(street id,
+        muni, lat, lon, quality, number label)], empty when it is none or more than one."""
         digits = int("".join(c for c in num if c.isdigit()))
         suffix = "".join(c for c in num if c.isalpha())
         for n in (2, 1):
@@ -555,14 +569,10 @@ class PageLocator:
                     continue
                 res = self.gaz.locate_at(sid, muni, digits, suffix, "", local, None)
                 if res is not None and res[3] == "exact":
-                    out.append((sid, muni, res[0], res[1], res[2], "exact", res[4]))
-                    continue
-                nums = self.gaz.streets[sid].nums.get(muni)
-                if nums and nums[0] <= digits <= nums[-1]:
-                    pt = self.gaz._street_point(sid, muni)
-                    if pt is not None:
-                        out.append((sid, muni, pt[0], pt[1], 0.5, "street", num))
-            return out
+                    out.append((sid, muni, res[0], res[1], res[2], res[4]))
+            if home and len(out) > 1:
+                out = [r for r in out if r[1] in home] or out
+            return out if len(out) == 1 else []
         return []
 
     @staticmethod
@@ -967,7 +977,7 @@ class PageLocator:
         for start, end, num, words in self._stem_numbers(tokens):
             if start in read_at:
                 continue
-            for sid, muni, lat, lon, q, precision, label_num in self._stem_street(words, num, pool, allowed, local):
+            for sid, muni, lat, lon, q, label_num in self._stem_street(words, num, pool, allowed, local, home):
                 st = gaz.streets[sid]
                 P = tuple(float(v) for v in _xy(lat, lon))
                 checked, names = self._check_point(sid, P, groups)
@@ -975,13 +985,9 @@ class PageLocator:
                 score = W_NAME * STEM_SIM * q + cross_part(checked, STEM_SIM) + (tw or 0.0)
                 if tw is None:
                     score *= 0.5
-                exact = precision == "exact"
-                add(Reading(Match("address" if exact else "street", round(lat, 6), round(lon, 6),
-                                  f"{label_num} {st.name}, {muni}" if exact else f"{st.name}, {muni}",
-                                  muni, 0.0, cross_street=names[0] if names else None, street=st.name,
-                                  house_number=label_num if exact else None,
-                                  precision="exact" if exact else "street",
-                                  matched_text=f"{num} {' '.join(words)}"),
+                add(Reading(Match("address", round(lat, 6), round(lon, 6), f"{label_num} {st.name}, {muni}", muni, 0.0,
+                                  cross_street=names[0] if names else None, street=st.name, house_number=label_num,
+                                  precision="exact", matched_text=f"{num} {' '.join(words)}"),
                             score, STEM_SIM, checked, names, tw is not None, "street stem", {start}))
 
         cross_tokens = set()                       # the cross streets themselves are no place names
