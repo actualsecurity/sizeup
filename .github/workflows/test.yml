@@ -203,14 +203,49 @@ jobs:
         if: always()
         run: tail -n 3 /tmp/ui-out.txt || true
 
+  ui-firefox:
+    # Firefox for the sound tests only (tests/test_firefox_audio_ui.py): the ui job runs Chromium and WebKit, which
+    # accepted an unlock WAV that Firefox refuses ("Tap for sound" never cleared there). Firefox opens no audio device
+    # (cubeb's null context, tests/browser_flags.py); SIZEUP_NEED_FIREFOX makes a missing Firefox a failure, not a skip.
+    name: ui (firefox)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - name: Firefox
+        timeout-minutes: 12
+        run: |
+          for try in 1 2 3; do
+            timeout 240 python -m playwright install --with-deps firefox && exit 0
+            echo "::warning::playwright install try $try failed or stalled"
+            sudo pkill -f "apt-get|dpkg" || true
+            sleep 3
+            sudo rm -f /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+            sudo dpkg --configure -a || true
+          done
+          exit 1
+      - name: pytest (Firefox sound tests)
+        timeout-minutes: 10
+        env:
+          PYTHONFAULTHANDLER: "1"
+          SIZEUP_NEED_FIREFOX: "1"
+        run: python -m pytest -q -p no:cacheprovider -rs tests/test_firefox_audio_ui.py
+
   pytest:
-    # One check named `pytest`, as before: green only when every shard and every ui shard is.
-    needs: [shard, ui]
+    # One check named `pytest`, as before: green only when every shard, every ui shard and ui (firefox) are.
+    needs: [shard, ui, ui-firefox]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.shard.result }}" = "success" && test "${{ needs.ui.result }}" = "success"
+      - run: |
+          test "${{ needs.shard.result }}" = "success" && test "${{ needs.ui.result }}" = "success" \
+            && test "${{ needs['ui-firefox'].result }}" = "success"
 
   image:
     # The hub image (docs/cloud.md): build it and check it serves /healthz with no radios, no
