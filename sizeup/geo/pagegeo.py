@@ -92,6 +92,7 @@ SHORT_SITE_M = 150            # entries sharing a short name this close are one 
 SHORT_CUES = (("at",), ("in", "front", "of"), ("outside",), ("behind",), ("near",), ("across", "from"),
               ("next", "to"), ("inside",), ("out", "front", "of"), ("closer", "to"))
 SHORT_CUES_THE = (("to",), ("in",), ("at",))       # these only with "the"/"a" after them ("to the", "in the")
+STEM_SIM = 0.85               # a street said by the start of its name: how sure the name is
 SHORT_MIN = 4                 # a short name's letters, at least
 RADIO_WORDS = {"patrol", "alert", "medic", "strike", "current", "engine", "ladder", "rescue", "truck", "tower", "squad",
                "chief", "battalion", "central", "control", "page", "respond", "dispatch", "copy", "unit", "dispatch", "dispatcher", "headquarters", "hq", "base", "copy", "clear", "available", "respond",
@@ -246,6 +247,7 @@ class PageLocator:
         self._like_cache: dict[tuple[frozenset | None, str], tuple[str, ...]] = {}
         self._local: tuple[tuple, list[dict], dict[str, list[int]]] = ((), [], {})
         self._street_words: set[str] | None = None
+        self._stem_first: dict[str, list[int]] | None = None
         self._landmark_names: dict | None = None
         self.short_stats = (0, 0)       # (places given a short name, short names dropped as ambiguous) at the last build
 
@@ -487,6 +489,81 @@ class PageLocator:
         return self._meet_cache[key]
 
     # ------------------------------------------------------------------ reading the text
+
+    def _stem_numbers(self, tokens: list[str]) -> list[tuple[int, int, str, list[str]]]:
+        """Every house number followed by one or two words that could start a street's name ("411 Quilltonia", "number 8,
+        Zorbel"): (start, end, number, the words). A comma right after "number 8" is skipped."""
+        out = []
+        for k in range(len(tokens)):
+            num = self._house_number(tokens, k)
+            if num is None:
+                continue
+            j = k + 1
+            if j < len(tokens) and tokens[j] == BOUNDARY and k and tokens[k - 1] in ("number", "no"):
+                j += 1
+            words: list[str] = []
+            while j < len(tokens) and len(words) < 2:
+                w = tokens[j]
+                if w == BOUNDARY or w.isdigit() or w in STREET_STOP or w in NOT_A_STREET or w in TYPE_ABBRS:
+                    break
+                words.append(w)
+                j += 1
+            if words:
+                out.append((k, j, num, words))
+        return out
+
+    def _stem_index(self) -> dict[str, list[int]]:
+        """A street's first word -> the streets starting with it."""
+        if self._stem_first is None:
+            idx: dict[str, list[int]] = collections.defaultdict(list)
+            for sid, st in self.gaz.streets.items():
+                toks = [t for t in tokenize(st.name) if t != BOUNDARY]
+                if toks:
+                    idx[toks[0]].append(sid)
+            self._stem_first = dict(idx)
+        return self._stem_first
+
+    def _stem_street(self, words: list[str], num: str, pool, allowed, local) -> list[tuple]:
+        """The one street a house number + the START of its name ("411 Quilltonia" for "411 Quilltonia Ridge Ave")
+        means: exactly one street of the allowed towns starts with the words, none of them a GENERIC, COMMON,
+        radio or town word, and the number is on it (an address point, or inside its known numbers). -> [(street id,
+        muni, lat, lon, quality, "exact" | "street", number label)], empty when it is none or more than one."""
+        digits = int("".join(c for c in num if c.isdigit()))
+        suffix = "".join(c for c in num if c.isalpha())
+        for n in (2, 1):
+            stem = words[:n]
+            if len(stem) < n:
+                continue
+            if any(w in GENERIC or w in COMMON_WORDS or w in TOWN_WORDS or w in RADIO_WORDS or w in RADIO_WORDS_STEM
+                   or w.isdigit() or len(w) < SHORT_MIN for w in stem):
+                continue
+            names: dict[str, int] = {}
+            for sid in self._stem_index().get(stem[0], ()):
+                if pool is not None and not (self.towns_of[sid] & allowed):
+                    continue
+                toks = [t for t in tokenize(self.gaz.streets[sid].name) if t != BOUNDARY]
+                if toks[:n] == stem and len(toks) > n:
+                    names.setdefault(self.gaz.streets[sid].name.lower(), sid)
+            if len(names) > 1:
+                return []                                   # two streets share the stem: never a guess
+            if not names:
+                continue
+            sid = next(iter(names.values()))
+            out = []
+            for muni in self.gaz.address_towns(sid, local):
+                if allowed is not None and muni not in allowed:
+                    continue
+                res = self.gaz.locate_at(sid, muni, digits, suffix, "", local, None)
+                if res is not None and res[3] == "exact":
+                    out.append((sid, muni, res[0], res[1], res[2], "exact", res[4]))
+                    continue
+                nums = self.gaz.streets[sid].nums.get(muni)
+                if nums and nums[0] <= digits <= nums[-1]:
+                    pt = self.gaz._street_point(sid, muni)
+                    if pt is not None:
+                        out.append((sid, muni, pt[0], pt[1], 0.5, "street", num))
+            return out
+        return []
 
     @staticmethod
     def _house_number(tokens: list[str], k: int) -> str | None:
@@ -885,6 +962,27 @@ class PageLocator:
                                           cross_street=names[0], street=st.name, precision="between cross streets",
                                           matched_text=f"{num} {' '.join(words)}"),
                                     score, sim, "all", names, tw is not None, "between the cross streets", {start}))
+
+        read_at = set().union(*(r.reads for r in readings.values())) if readings else set()
+        for start, end, num, words in self._stem_numbers(tokens):
+            if start in read_at:
+                continue
+            for sid, muni, lat, lon, q, precision, label_num in self._stem_street(words, num, pool, allowed, local):
+                st = gaz.streets[sid]
+                P = tuple(float(v) for v in _xy(lat, lon))
+                checked, names = self._check_point(sid, P, groups)
+                tw = town(muni, (start, end))
+                score = W_NAME * STEM_SIM * q + cross_part(checked, STEM_SIM) + (tw or 0.0)
+                if tw is None:
+                    score *= 0.5
+                exact = precision == "exact"
+                add(Reading(Match("address" if exact else "street", round(lat, 6), round(lon, 6),
+                                  f"{label_num} {st.name}, {muni}" if exact else f"{st.name}, {muni}",
+                                  muni, 0.0, cross_street=names[0] if names else None, street=st.name,
+                                  house_number=label_num if exact else None,
+                                  precision="exact" if exact else "street",
+                                  matched_text=f"{num} {' '.join(words)}"),
+                            score, STEM_SIM, checked, names, tw is not None, "street stem", {start}))
 
         cross_tokens = set()                       # the cross streets themselves are no place names
         for i, t in enumerate(tokens):
