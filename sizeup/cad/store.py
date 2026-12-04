@@ -137,6 +137,8 @@ CREATE TABLE incidents (
   geo_alts TEXT NOT NULL DEFAULT '',    -- a page's location not confirmed (#176): JSON [{label, lat, lon, town, confidence, why}] to pick from
   address_raw TEXT NOT NULL DEFAULT '', -- the text a feed or page gave that address was made from (sources.normal_location):
                                         -- what matching reads (sources.match_address); '' when a person set the address
+  address_parsed INTEGER NOT NULL DEFAULT 1,  -- 0: a feed's location that read as no street and no "@" place (free
+                                        -- text, sources.location_parsed): shown, never pushed nor spoken
   unit TEXT NOT NULL DEFAULT '',        -- apartment / suite at the address, normalised ("Apt 3B", sizeup/addrunit.py); never
                                         -- part of address (that alone is geocoded, keyed and matched); '' = none
   caller_name TEXT NOT NULL DEFAULT '', -- NAME
@@ -601,6 +603,8 @@ class Store:
             self.db.execute("ALTER TABLE incidents ADD COLUMN location_qualifier TEXT NOT NULL DEFAULT ''")
         if icols and "unit" not in icols:                # the apartment / suite at the address (addrunit.py): old rows ''
             self.db.execute("ALTER TABLE incidents ADD COLUMN unit TEXT NOT NULL DEFAULT ''")
+        if icols and "address_parsed" not in icols:      # a feed's free-text location never pushed nor spoken: old rows 1
+            self.db.execute("ALTER TABLE incidents ADD COLUMN address_parsed INTEGER NOT NULL DEFAULT 1")
         tcols = {r["name"] for r in self.db.execute("PRAGMA table_info(radio_traffic)")}
         for col in ("alt_text", "alt_model"):            # the second transcript ("both": whisper next to AWS), 2026-10-08
             if tcols and col not in tcols:
@@ -1521,7 +1525,7 @@ class Store:
                         acft_eta: int | None = None, acft_runway: str = "", acft_souls: int | None = None,
                         acft_level: int | None = None, acft_fuel: str = "", acft_cargo: str = "", geo_alts: str = "",
                         place: str = "", place_address: str = "", address_raw: str = "",
-                        location_qualifier: str = "", unit: str = "") -> int:
+                        location_qualifier: str = "", unit: str = "", address_parsed: int = 1) -> int:
         """ACCEPT EVENT: entered by a person, numbered at once, PENDING until units go (or, a
         non-emergency one, listed under NON-EMERGENCY EVENTS until closed). One from a 60 Control
         page waits as queued, with no number, until someone accepts it. emergency None = from the
@@ -1545,13 +1549,15 @@ class Store:
                 "INSERT INTO incidents (number, type, subtype, type_note, emergency, received_via, until_at, priority, "
                 "address, cross_street, lat, lon, geo_label, caller_name, caller_address, phone, remarks, source, "
                 "source_ref, status, created_at, accepted_at, acft_type, acft_nature, acft_eta, acft_runway, acft_souls, "
-                "acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw, location_qualifier, unit) VALUES (?, ?, "
-                "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw, location_qualifier, unit, "
+                "address_parsed) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                "?, ?, ?)",
                 (number, type, subtype, type_note, int(bool(emergency)), received_via, until_at, priority, address,
                  cross_street, lat, lon, geo_label, caller_name, caller_address, phone, remarks, source, source_ref,
                  status, now, now if number else None, acft_type, acft_nature, acft_eta, acft_runway, acft_souls,
                  acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw if address else "",
-                 location_qualifier, unit))
+                 location_qualifier, unit, int(bool(address_parsed))))
             iid = cur.lastrowid
             L = self.lists
             what = (L.type_label(type, subtype) or "type not set") + (
@@ -1580,11 +1586,11 @@ class Store:
     EDITABLE = ("type", "subtype", "type_note", "emergency", "received_via", "until_at", "priority", "address",
                 "cross_street", "lat", "lon", "geo_label", "caller_name", "caller_address", "phone", "remarks",
                 *(c for c, _ in AIRPORT_COLUMNS), "map_layers", "geo_alts", "place", "place_address", "address_raw",
-                "location_qualifier", "unit")
+                "location_qualifier", "unit", "address_parsed")
     # changed, not spelled out in the log (place / place_address: the location's own line says them, #204; the
     # qualifier: said with the location, "location: IFO 12 Sample St")
     QUIET = ("lat", "lon", "geo_label", "remarks", "type_note", "until_at", "map_layers", "geo_alts", "place", "place_address",
-             "address_raw", "location_qualifier")
+             "address_raw", "location_qualifier", "address_parsed")
 
     def update_incident(self, iid: int, fields: dict, operator: str = "", log: bool = True, quiet: bool = False) -> dict:
         """Edit an event's facts. A new TYPE/SUBTYPE re-sorts it emergency / non-emergency from the
@@ -1606,6 +1612,8 @@ class Store:
             changes["location_qualifier"] = ""        # another address (a feed's, a page's): where at the old one goes
         if "address" in changes and "address_raw" not in fields and inc["address_raw"]:
             changes["address_raw"] = ""               # the address is no longer the one that text made (a person's): theirs
+        if "address" in changes and "address_parsed" not in fields and not inc["address_parsed"]:
+            changes["address_parsed"] = 1             # a person's address: an address
         if inc.get("geo_alts") and ("lat" in changes or "address" in changes) and "geo_alts" not in fields:
             changes["geo_alts"] = ""                  # a person placed it: the page's location doubt is settled (#176)
         t, s = changes.get("type", inc["type"]), changes.get("subtype", inc["subtype"])

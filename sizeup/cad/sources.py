@@ -555,9 +555,51 @@ def shown_location(s: str) -> str:
         street, town = _split_town(part)
         town = town or _town_text(s)
         return (proper_case(street) + (f", {town}" if town else ""))[:200]
-    m = re.search(r"@\s*([^():;\[\],@]+)", s)
-    name = " ".join(re.split(r"\s+-\s+", m.group(1))[0].split()) if m else ""
+    name = _at_name(s)
     return (f"@ {proper_case(name)}" if name else proper_case(s))[:200]
+
+
+def _at_name(s: str) -> str:
+    """The named place a location gives after its "@" ('@SAMPLE SCHOOL - REAR' -> 'SAMPLE SCHOOL'), '' for none."""
+    m = re.search(r"@\s*([^():;\[\],@]+)", s or "")
+    return " ".join(re.split(r"\s+-\s+", m.group(1))[0].split()) if m else ""
+
+
+STREET_NAME_MAX = 3       # location_parsed: a street's name is at most this many words before its suffix (a longer
+STREET_KNOWN_MAX = 6      # one, or one with no suffix, only a known street's, up to this many) ...
+STREET_TAIL_MAX = 3       # ... and at most this many after it (its town: "Sample Village", "Town of Sample")
+
+
+def _street_like(piece: str) -> bool:
+    """One street of a location's street part, read as a street: a suffix after a short name ("12 EXAMPLE AVE", "SAMPLE
+    RD OTHERTOWN"), or a known street's name (set_streets: "12 BROADWAY", "12 SAMPLE LUTHER EXAMPLE JR BLVD"). Never a
+    sentence ("CALLER REPORTS SMOKE BEHIND THE BARN", "CALLER STATES SMOKE ON EXAMPLE ST")."""
+    _, words, tail = _street_words(piece)
+    mapped = [ABBR.get(w.lower(), w.lower()) for w in words]
+    cut = _cut(mapped)
+    if cut is not None and len(tail) > STREET_TAIL_MAX:
+        return False
+    if cut is not None and 1 <= cut <= STREET_NAME_MAX:
+        return True
+    name = _street(piece)[3]
+    return bool(name) and (cut if cut is not None else len(words)) <= STREET_KNOWN_MAX and bool(_by_name(name))
+
+
+def location_parsed(s: str) -> bool:
+    """Does a feed's location read as an address: a highway's marker, a street (each street of an intersection) as
+    _street_like reads it, or a named place after its "@"? False for anything else (free text, which shown_location
+    gives as typed): the console still shows it, but the ntfy pre-alert and the console's voice never carry it (type
+    and address only: incidents.address_parsed)."""
+    s = (s or "").strip()
+    if not s:
+        return False
+    if highway(s) is not None:
+        return True
+    part = street_part(s)
+    pieces = [p for p in INTERSECTION.split(part) if p.strip()]
+    if pieces and all(_street_like(p) for p in pieces):
+        return True
+    return bool(_at_name(s))
 
 
 def _town_shown(words) -> str:
@@ -1542,7 +1584,7 @@ class Sources:
         name = cp.get("label") or proper_case(cp.get("name") or "")
         street = self.normal(cp["address"], data) if cp.get("address") else ""
         f = {"address": (f"{street} @ {name}" if street else f"@ {name}")[:200], "address_raw": loc, "place": name,
-             "place_address": street, "geo_alts": ""}
+             "place_address": street, "geo_alts": "", "address_parsed": 1}
         if pin and cp.get("lat") is not None and cp.get("lon") is not None:
             muni = cp.get("muni") or ""
             at = cp.get("at") or street or name
@@ -2047,7 +2089,8 @@ class Sources:
         named = self._common_fields(loc, data, "pin" not in self.manual(iid))
         if named is not None:
             return named
-        f = {"address": "", "address_raw": loc, "place": "", "place_address": "", "geo_alts": ""}
+        f = {"address": "", "address_raw": loc, "place": "", "place_address": "", "geo_alts": "",
+             "address_parsed": int(location_parsed(loc))}
         geo = self.store.incident(iid)["geo_label"]
         if "pin" not in self.manual(iid):
             g = self._point(iid, loc, data, label)
@@ -2406,7 +2449,8 @@ class Sources:
             self.cad._auto_geo(f)                            # placed as before: the feed's street part and known town
             if f.get("lat") is None:                         # else the common place named at the address
                 f.update(self._named_point(loc, data))
-            f.update(address=self.normal(loc, data, f.get("geo_label") or ""), address_raw=loc)
+            f.update(address=self.normal(loc, data, f.get("geo_label") or ""), address_raw=loc,
+                     address_parsed=int(location_parsed(loc)))   # free text: shown, never pushed nor spoken
             f.update(self._named_at(f["address"], loc))      # the name at it kept as the place
             f["unit"] = addrunit.split_trailing(loc)[1]      # an obvious apartment / suite, beside the text it is in
         # the remarks keep the feed's whole text (its unit, floor and named place), as they always have
@@ -2428,11 +2472,14 @@ class Sources:
 
     def _announce(self, iid: int) -> None:
         """The ntfy pre-alert (feedping.py) for a new feed incident: its type and subtype (their names, as the console
-        shows them) and address (with its unit), and nothing else of it, picked here by name. Never raises: a push
-        never stands in the way of the incident."""
+        shows them) and address (with its unit), and nothing else of it, picked here by name. The address only when it
+        read as one (address_parsed: a street or an "@" place), never a feed's free text. Never raises: a push never
+        stands in the way of the incident."""
         try:
             made = self.store.incident(iid) or {}
             addr, unit = str(made.get("address") or ""), str(made.get("unit") or "")
+            if not made.get("address_parsed"):              # free text, not an address: no location at all
+                addr, unit = "", ""
             if unit and unit.lower() not in addr.lower():
                 addr = f"{addr} {unit}".strip()
             typ, sub, L = str(made.get("type") or ""), str(made.get("subtype") or ""), self.cad.lists

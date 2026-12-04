@@ -261,3 +261,85 @@ def test_the_hook_passes_the_type_and_subtype_names_and_nothing_else_of_the_even
     blob = json.dumps(args)
     for sec in SECRETS:
         assert sec not in blob, sec
+
+
+# -- a feed's location that read as no street and no "@" place (free text): the push carries no location --------------
+FREE = "CALLER REPORTS SMOKE BEHIND THE BARN"
+
+
+def test_location_parsed_reads_a_street_or_an_at_place_never_free_text():
+    from sizeup.cad.sources import location_parsed, set_streets
+    assert location_parsed("12 EXAMPLE AVE")
+    assert location_parsed("12 EXAMPLE AVE : @SAMPLE PLACE")
+    assert location_parsed("@SAMPLE SCHOOL")
+    assert location_parsed("@SAMPLE SCHOOL (12 EXAMPLE AVE)")
+    assert location_parsed("12 NORTH EXAMPLE AVENUE APT 3B")
+    assert location_parsed("12-14 EXAMPLE AVE, SAMPLE VILLAGE")
+    assert location_parsed("EXAMPLE AVE & SAMPLE ST")
+    assert location_parsed("I-999 SB MM 5.7")
+    assert not location_parsed(FREE)
+    assert not location_parsed("CALLER STATES SMOKE COMING FROM EXAMPLE ST")
+    assert not location_parsed("2 PEOPLE TRAPPED IN CAR")
+    assert not location_parsed("EXAMPLE AVE CALLER REPORTS SMOKE BEHIND THE BARN")
+    assert not location_parsed("")
+    assert not location_parsed("CALLER REPORTS SMOKE ON EXAMPLE ST")
+    assert not location_parsed("12 SAMPLE LUTHER EXAMPLE JR BLVD") and not location_parsed("12 SAMPLEWAY")
+    try:                                                              # a known street: a longer name, or none at all
+        set_streets({"testville": ["Sample Luther Example Jr Blvd", "Sampleway"]})
+        assert location_parsed("12 SAMPLE LUTHER EXAMPLE JR BLVD") and location_parsed("12 SAMPLEWAY")
+        assert not location_parsed("CALLER REPORTS SMOKE ON SAMPLEWAY")
+    finally:
+        set_streets({})
+
+
+def _pushed(tmp_path, location):
+    rig = Rig(tmp_path)
+    n = FakeNotifier()
+    rig.cad.sources.on_new_feed = FeedPing(n, "", clock=lambda: rig.clock(), log=lambda m: None, schedule=Sched()).ping
+    rig.feed.put("ZQ-9930", type="ALARM/COMM", location=location, times={"dispatched": T0})
+    rig.poll()
+    [inc] = rig.incidents()
+    [m] = n.sent
+    return rig, inc, m["body"]
+
+
+def test_a_street_location_is_pushed(tmp_path):
+    _, inc, body = _pushed(tmp_path, "12 EXAMPLE AVE")
+    assert inc["address_parsed"] == 1 and "12 Example Ave" in inc["address"]
+    assert body == f"Alarm, Commercial, {inc['address']}"
+
+
+def test_an_at_place_is_pushed(tmp_path):
+    _, inc, body = _pushed(tmp_path, "@SAMPLE SCHOOL")
+    assert inc["address_parsed"] == 1 and "Sample School" in inc["address"]
+    assert body == f"Alarm, Commercial, {inc['address']}"
+
+
+def test_free_text_is_never_pushed_but_the_console_still_shows_it(tmp_path):
+    rig, inc, body = _pushed(tmp_path, FREE)
+    assert body == "Alarm, Commercial"
+    assert "smoke" not in body.lower() and "barn" not in body.lower()
+    assert inc["address_parsed"] == 0
+    assert inc["address"].lower() == FREE.lower()                     # the incident row shows it as before
+    st = rig.cad.state()
+    [shown] = [i for i in st["incidents"] if i["id"] == inc["id"]]
+    assert shown["address"].lower() == FREE.lower() and shown["address_parsed"] == 0
+
+
+def test_an_empty_location_is_pushed_as_before(tmp_path):
+    _, inc, body = _pushed(tmp_path, "")
+    assert inc["address"] == "" and body == "Alarm, Commercial"
+
+
+def test_a_later_street_or_a_persons_address_makes_it_an_address_again(tmp_path):
+    rig, inc, _ = _pushed(tmp_path, FREE)
+    rig.at(30)
+    rig.feed.change("ZQ-9930", location="12 EXAMPLE AVE")
+    rig.poll()
+    assert rig.incidents()[0]["address_parsed"] == 1
+    rig.at(60)
+    rig.feed.change("ZQ-9930", location=FREE)
+    rig.poll()
+    assert rig.incidents()[0]["address_parsed"] == 0
+    rig.cad.store.update_incident(inc["id"], {"address": "14 Example Ave"}, operator="tester")
+    assert rig.cad.store.incident(inc["id"])["address_parsed"] == 1
