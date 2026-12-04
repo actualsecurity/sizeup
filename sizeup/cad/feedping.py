@@ -1,9 +1,11 @@
 """An ntfy pre-alert when a NEW county-feed incident arrives (alerts topic, sizeup/notify.py ALERTS).
 
-HARD RULE: type and address only, never comments, caller, units or ids (admin decision 2026-12-03). ping() takes exactly
-two strings, the incident's type and its address (with its unit / apartment), picked by the caller; nothing else of the
-feed's event can reach a push from here. Each is stripped of control characters and cut to MAX_LEN. A missing part is
-the generic text. Nothing of either is ever logged ("feed pre-alert: sent").
+HARD RULE: type and address only, never comments, caller, units, times or ids (admin decision 2026-12-03). ping() takes
+exactly three strings, the incident's type, its subtype and its address (with its unit / apartment), picked by the
+caller; nothing else of the feed's event can reach a push from here. The body leads with the type: "Notification, Fire,
+12 Example St" (text()): each part stripped of control characters and cut to MAX_LEN, a missing one left out, the
+subtype left out when it is the type again (case aside); none at all: the generic text. As the console speaks it
+(radio.js feedWords). Nothing of any is ever logged ("feed pre-alert: sent").
 
 Rate limit: each new incident gets its own push; more than MAX_PER_WINDOW inside WINDOW_S are held back and sent as ONE
 "+N more incoming" summary when the window ends.
@@ -18,7 +20,7 @@ from typing import Callable
 
 TITLE = "Incoming page"
 NO_TYPE = "New call"
-NO_ADDRESS = "address not given"
+SEP = ", "
 MORE = "+{n} more incoming"
 TAGS = ("bell",)
 PRIORITY = 4
@@ -33,6 +35,19 @@ def clean(s, limit: int = MAX_LEN) -> str:
     if not isinstance(s, str):
         return ""
     return " ".join("".join(c if c.isprintable() else " " for c in s).split())[:limit].strip()
+
+
+def text(type_="", subtype="", address="") -> str:
+    """'Notification, Fire, 12 Example St': type, subtype (not a repeat of the type), address; the missing ones left
+    out; none: NO_TYPE."""
+    parts: list[str] = []
+    for p in (clean(type_), clean(subtype)):
+        if p and p.casefold() not in (q.casefold() for q in parts):
+            parts.append(p)
+    a = clean(address, MAX_ADDRESS)
+    if a:
+        parts.append(a)
+    return SEP.join(parts) or NO_TYPE
 
 
 class FeedPing:
@@ -57,10 +72,10 @@ class FeedPing:
         while self.sent and now - self.sent[0] >= self.window_s:
             self.sent.popleft()
 
-    def ping(self, type_: str = "", address: str = "") -> None:
-        """A new feed incident was made: its type and address, nothing else. Never raises."""
+    def ping(self, type_: str = "", subtype: str = "", address: str = "") -> None:
+        """A new feed incident was made: its type, subtype and address, nothing else. Never raises."""
         try:
-            title, body = TITLE, f"{clean(type_) or NO_TYPE} · {clean(address, MAX_ADDRESS) or NO_ADDRESS}"
+            title, body = TITLE, text(type_, subtype, address)
             with self._lock:
                 now = self.clock()
                 self._trim(now)
