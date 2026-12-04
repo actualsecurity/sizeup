@@ -149,6 +149,7 @@ EARLY_REL = 0.002
 EARLY_DB = 1.5
 EARLY_COMB_DB = 20.0        # (a strong peak: this close to the look's strongest; only these are cut, and a voice's comb
                             # is looked for among them; twice in the looks: a voice)
+EARLY_NEIGHBOURS = np.array([1 / 2, 1 / 3, 2 / 3, 3 / 4, 1 / 4, 3 / 2, 4 / 3, 5 / 4])   # (a voice's: see _early)
 EARLY_HARM = 4              # ... and it has under this many strong multiples (a voice's fundamental has a row of
                             # harmonics; a beat, its 2nd and maybe its 3rd: amtones' survey, 9 and 1 of 21)
 EARLY_FRAC = 0.6            # ... and the line and its multiples carry this share of the band's power in each of the
@@ -252,7 +253,8 @@ def voice_set(freqs: list[float]) -> set[int]:
     a, b = np.triu_indices(len(f), 1)
     p = ((f[b] - f[a])[:, None] / np.arange(1, 4)[None, :]).ravel()    # (the two may be 1-3 harmonics apart)
     low = np.repeat(f[a], 3)
-    p = np.unique(np.round(p[(p >= MEMORY_COMB_HZ[0]) & (p <= MEMORY_COMB_HZ[1]) & (p < low - 3.0)], 3))
+    p = np.unique(np.round(p[(p >= MEMORY_COMB_HZ[0]) & (p <= MEMORY_COMB_HZ[1]) & (p < low - 3.0)], 3))  # (to the mHz:
+    # the same pitch from several pairs, looked at once)
     if not len(p):
         return set()
     k = np.round(x[None, :] / p[:, None])
@@ -556,6 +558,13 @@ class LineNotch:
             row = int(((m >= 2) & (np.abs(sf - m * peaks[n][0]) <= np.maximum(3.0, 0.01 * sf))).sum())
             if row >= EARLY_HARM - 1 or n not in strong:
                 voice.add(n)
+            # (a voice's harmonic has its neighbours a pitch d away, h - 1 or h + 1 of h: a peak, any, at f x 1/2, 1/3,
+            # 2/3, 3/4, 1/4, 3/2, 4/3, 5/4 with d under the lowest peak: a hummed "mmm" with one formant has its other
+            # harmonics weak or under the roll-off, never all of them. A beat's own: d is the beat, the lowest)
+            f = peaks[n][0]
+            near = np.abs(pf[:, None] - f * EARLY_NEIGHBOURS[None, :]) <= np.maximum(3.0, 0.01 * f)
+            if np.any(near.any(axis=1) & (np.abs(pf - f) < pf.min() - 3.0)):
+                voice.add(n)
         tracks = []
         for n, (f, lv) in enumerate(peaks):
             t = next((t for t in self.e_tracks if abs(t["f"][-1] - f) <= 3.0), None)
@@ -577,7 +586,7 @@ class LineNotch:
             if self._loud(float(lv[-1]) + 20 * np.log10(NOTCH_WIN / EARLY_WIN)):
                 continue
             ln = _Line(f0, self._bw(f0, float(np.ptp(fr))), self._t, float(lv[-1]) + 20 * np.log10(NOTCH_WIN / EARLY_WIN))
-            ln.look, ln.early = self.looks, True
+            ln.look, ln.early, ln.steady = self.looks, True, 0      # (into the memory only once it has held 2.4 s)
             self.lines.append(ln)
             active += 1
 

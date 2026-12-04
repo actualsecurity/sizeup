@@ -71,8 +71,8 @@ BEATS = [(300.0, [(1, 0)]), (335.0, [(1, 0), (2, -10)]), (420.0, [(1, 0), (2, -6
 
 def test_a_beat_before_the_voice_is_cut_in_a_third_of_a_second():
     """HPN-like beats (300-500 Hz, with a 2nd and 3rd harmonic), from the key-up, the voice 0.15-0.3 s later, 1.8-6.5 s
-    transmissions, 10-20 dB of noise under the voice: cut 0.30 s in (was 1.0 s), the A/B's residual line (+24-36 dB)
-    gone or the 0.3 s before the cut."""
+    transmissions, 10-20 dB of noise under the voice: cut 0.30 s in (was 1.0 s; a voice starting 0.15 s in can put a
+    pitch neighbour by it and hold it to ~0.55 s), the A/B's residual line (+24-36 dB) gone or the time before the cut."""
     rows = []
     for (f, harm), seconds, speech_at, cnr in itertools.product(BEATS, (1.8, 3.0, 6.5), (0.15, 0.3), (20.0, 10.0)):
         seed = int(f) + int(seconds * 10)
@@ -84,8 +84,8 @@ def test_a_beat_before_the_voice_is_cut_in_a_third_of_a_second():
     t0s, r0s, t1s, r1s = (np.array([r[i] for r in rows], float) for i in range(4))
     print(f"\n{len(rows)} beats before the voice: cut {np.median(t0s):.2f} -> {np.median(t1s):.2f} s (max {t1s.max():.2f}); "
           f"A/B residual median {np.median(r0s):+.1f} -> {np.median(r1s):+.1f} dB (max {r1s.max():+.1f})")
-    assert t1s.max() <= 0.35 and t0s.min() >= 0.9
-    assert np.median(r1s) <= np.median(r0s) - 20 and r1s.max() <= 20.0
+    assert np.median(t1s) <= 0.31 and np.mean(t1s <= 0.35) >= 0.9 and t1s.max() <= 0.6 and t0s.min() >= 0.9
+    assert np.median(r1s) <= np.median(r0s) - 20 and r1s.max() <= 25.0
 
 
 def test_a_beat_that_starts_mid_speech_is_left_to_the_one_second_rule():
@@ -155,3 +155,49 @@ def test_the_first_occurrence_costs_little():
                                                                                    / (len(x) / FRAME))
     print(f"\nfirst-occurrence looks: +{(on - off) * 1e3:.4f} ms per 50 ms frame (the voice: {base * 1e3:.3f} ms)")
     assert on - off < 0.25 * base
+
+
+def hum(seconds, f0, seed, jitter, tremor, formant, bw=40.0):
+    """A hummed "mmm": one pitch (jitter, tremor at 5 Hz), its harmonics through one narrow nasal formant."""
+    rng = np.random.default_rng(seed)
+    n = int(seconds * RATE)
+    t = np.arange(n) / RATE
+    j = np.convolve(rng.standard_normal(n), np.ones(160) / np.sqrt(160), "same")
+    ph = 2 * np.pi * np.cumsum(f0 * (1 + tremor * np.sin(2 * np.pi * 5.0 * t + rng.uniform(0, 6.3))
+                                     + jitter * j / np.std(j))) / RATE
+    x = sum(1 / (1 + ((h * f0 - formant) / bw) ** 2) * np.sin(h * ph) for h in range(1, 40) if h * f0 < 3500)
+    x = x * np.minimum(1, np.minimum(t / 0.05, (seconds - t) / 0.05))
+    return 0.1 * x / np.sqrt(np.mean(x ** 2))
+
+
+def test_a_hummed_mmm_at_the_key_up_is_never_cut_by_it():
+    """A low hum (80-110 Hz) through one narrow formant at 250-300 Hz: its dominant harmonic (270-320 Hz, a beat's range)
+    carries the band and the harmonics either side are weak or under the roll-off, so no comb shows among the strong
+    peaks (it was cut at 0.3 s in 30-32 of 96). A peak a pitch away (f x 1/2 ... 5/4, the pitch under the lowest
+    peak) marks it a voice: never cut early."""
+    bad = []
+    for n, (f0, formant, jitter, tremor, cnr) in enumerate(itertools.product(
+            (80.0, 90.0, 100.0, 110.0), (250.0, 275.0, 300.0), (0.002, 0.005), (0.0, 0.003), (30.0, 15.0))):
+        x = envelope(np.concatenate([hum(1.5, f0, 500 + n, jitter, tremor, formant), voice(1.0, seed=500 + n, f0=f0)]),
+                     cnr, n)
+        a, b = first_cut(x)[1], first_cut(x, early=False)[1]
+        if a is not None and (b is None or a < b - 0.15):
+            bad.append((f0, formant, jitter, tremor, cnr, a, b))
+    assert bad == []
+
+
+def test_an_early_cut_line_is_remembered_only_once_it_has_held_2_4_s():
+    """A line cut early starts at no steadiness (as a remembered or recalled one): a 1.8 s transmission's beat is not
+    remembered (it held ~1.5 s), a 3 s one's is (2.4 s from its cut)."""
+    from sizeup.radio.livenotch import LineMemory
+    for seconds, kept in ((1.8, False), (2.0, False), (3.0, True)):
+        mem = LineMemory(lambda: 1000.0)
+        x = envelope(beat(335.0, [(1, 0)], seconds, 0.0, 0.3, 17), 20.0, 17)
+        v = Voice(True, lines="airband", memory=mem)
+        first = None
+        for i in range(0, len(x), FRAME):
+            v(x[i:i + FRAME])
+            if first is None and v.notch.notched:
+                first = (i + FRAME) / RATE
+        assert first is not None and first <= 0.35
+        assert bool(mem.snapshot()) == kept, seconds
