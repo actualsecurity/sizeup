@@ -4719,7 +4719,8 @@ class HubApp(App):
         def since_traffic() -> float | None:
             t = getattr(self, "traffic_at", None)
             return None if t is None else time.monotonic() - t
-        self.memwatch = MemWatch(notify, since_traffic, self.hub.log, planned=self.cad.update_notice.planned)
+        self.memwatch = MemWatch(notify, since_traffic, self.hub.log, planned=self.cad.update_notice.planned,
+                                 also=self.health.watchdog)   # the Health monitor's heartbeat and watchdog
         return self.memwatch
 
     def apply_station_renames(self) -> int:
