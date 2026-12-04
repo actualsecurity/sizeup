@@ -565,41 +565,178 @@ def _at_name(s: str) -> str:
     return " ".join(re.split(r"\s+-\s+", m.group(1))[0].split()) if m else ""
 
 
-STREET_NAME_MAX = 3       # location_parsed: a street's name is at most this many words before its suffix (a longer
-STREET_KNOWN_MAX = 6      # one, or one with no suffix, only a known street's, up to this many) ...
-STREET_TAIL_MAX = 3       # ... and at most this many after it (its town: "Sample Village", "Town of Sample")
+STREET_NAME_MAX = 3       # alert_location: a street's name words before its suffix (a longer one only a known street's)
+PLACE_WORDS_MAX = 5       # ... and an "@" place's words
+ALERT_MAX = 120           # ... and its text (the push's cap)
+_SAFE_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9'.]*|#[A-Za-z0-9-]+|\d+[A-Za-z]?-\d+[A-Za-z]?", re.ASCII)
+_ALERT_UNIT = frozenset({"Apt", "Unit", "Ste", "Rm", "Fl", "Bldg"})
 
 
-def _street_like(piece: str) -> bool:
-    """One street of a location's street part, read as a street: a suffix after a short name ("12 EXAMPLE AVE", "SAMPLE
-    RD OTHERTOWN"), or a known street's name (set_streets: "12 BROADWAY", "12 SAMPLE LUTHER EXAMPLE JR BLVD"). Never a
-    sentence ("CALLER REPORTS SMOKE BEHIND THE BARN", "CALLER STATES SMOKE ON EXAMPLE ST")."""
-    _, words, tail = _street_words(piece)
-    mapped = [ABBR.get(w.lower(), w.lower()) for w in words]
-    cut = _cut(mapped)
-    if cut is not None and len(tail) > STREET_TAIL_MAX:
+def _town_key(words) -> tuple[str, ...] | None:
+    """A known town's key (TOWN_OF) for these words ("SAMPLE VILLAGE", the county's "SAMPLE_V" split), else None."""
+    low = [w.lower() for w in words]
+    if len(low) >= 2 and low[-1] in TOWN_KIND:
+        low = [*TOWN_KIND[low[-1]], *low[:-1]]
+    key = tuple(low)
+    return key if key and key in TOWN_OF else None
+
+
+def _known_street(words: list[str]) -> bool:
+    """These words are exactly a known street (set_streets), its directions and suffix as listed (a missing suffix
+    fine), with no town folded into them."""
+    raw = [w.lower() for w in words]
+    if not raw or _strip_town(raw)[1]:
         return False
-    if cut is not None and 1 <= cut <= STREET_NAME_MAX:
-        return True
-    name = _street(piece)[3]
-    return bool(name) and (cut if cut is not None else len(words)) <= STREET_KNOWN_MAX and bool(_by_name(name))
+    _, pre, suffix, name, post = _street(" ".join(words))
+    return bool(name) and any(st[2] == name and _fits((pre, suffix, name, post), st) for _, st, _ in _by_name(name))
 
 
-def location_parsed(s: str) -> bool:
-    """Does a feed's location read as an address: a highway's marker, a street (each street of an intersection) as
-    _street_like reads it, or a named place after its "@"? False for anything else (free text, which shown_location
-    gives as typed): the console still shows it, but the ntfy pre-alert and the console's voice never carry it (type
-    and address only: incidents.address_parsed)."""
-    s = (s or "").strip()
+def _alert_tail(words: list[str]) -> tuple[str, str] | None:
+    """The words after a street: only a known town, a unit (addrunit: Apt / Unit / Ste / Rm / Fl / Bldg / #) and a
+    state code, in any order -> (town as shown, unit as normalised); None for any other word."""
+    town = unit = ""
+    i = 0
+    while i < len(words):
+        for n in (3, 2, 1):
+            chunk = words[i:i + n]
+            if len(chunk) < n:
+                continue
+            key = _town_key(chunk)
+            if key is not None and not town:
+                town, i = _title_town(list(key)), i + n
+                break
+            try:
+                u = addrunit.normalize(" ".join(chunk))
+            except addrunit.UnitError:
+                u = ""
+            if u and not unit and (u.startswith("#") or u.split(" ", 1)[0] in _ALERT_UNIT):
+                unit, i = u, i + n
+                break
+        else:
+            if words[i].lower() in STATE_CODES and i:
+                i += 1
+                continue
+            return None
+    return town, unit
+
+
+def _alert_street(piece: str, need_number: bool, last: bool) -> tuple[str, str, str] | None:
+    """One street of a location, read strictly -> (its text, a known town after it, a unit after it); None when it
+    is not one. A house number (need_number: an intersection's side may have none) and then a known street
+    (set_streets) or a suffix after at most STREET_NAME_MAX name words; after it only a direction, EXT, and (last:
+    the location's final street) a known town, a unit, a state code. Never anything else of the text."""
+    toks = piece.split()
+    if not toks or not all(_SAFE_WORD.fullmatch(t) for t in toks):
+        return None
+    num = toks.pop(0) if _house_no(toks[0]) or houserange.at_start(toks[0]) else ""
+    for end in range(len(toks), 0, -1):                    # a known street, the longest that fits
+        if _known_street(toks[:end]):
+            cut_end = end
+            break
+    else:
+        if need_number and not num:
+            return None
+        mapped = [ABBR.get(w.lower(), w.lower()) for w in toks]
+        cut = _cut(mapped)
+        if cut is None or not 1 <= len([w for w in mapped[:cut] if w not in DIRECTIONS]) <= STREET_NAME_MAX:
+            return None
+        cut_end = cut + 1
+        while cut_end < len(toks) and (mapped[cut_end] in DIRECTIONS or mapped[cut_end] in EXT):
+            cut_end += 1
+    if need_number and not num and not _known_street(toks[:cut_end]):
+        return None
+    rest = toks[cut_end:]
+    if rest and not last:
+        return None
+    tail = _alert_tail(rest)
+    if tail is None:
+        return None
+    return " ".join(x for x in (num, proper_case(" ".join(toks[:cut_end]))) if x), tail[0], tail[1]
+
+
+def _alert_place(text: str) -> str:
+    """'@SAMPLE SCHOOL ...' -> 'Sample School': the named place at the very start of the text, its words only (at
+    most PLACE_WORDS_MAX); '' for none."""
+    m = re.match(r"@\s*([^():;\[\],@]+)", text)
+    if not m:
+        return ""
+    words = re.split(r"\s+-\s+", m.group(1))[0].split()
+    if not 1 <= len(words) <= PLACE_WORDS_MAX or not all(_SAFE_WORD.fullmatch(w) for w in words):
+        return ""
+    return proper_case(" ".join(words))
+
+
+def alert_location(s: str, town: str = "") -> str:
+    """The location an alert may say (the ntfy pre-alert, the console's voice): built ONLY from what parsed, never
+    the feed's text as given (its free text, comments, notes). '' when nothing parsed: the alert then says the type
+    alone (the console still shows the location as before). Parsed:
+      a highway's marker or exit ("I-999 SB MM 5.7");
+      a house number and a street (_alert_street), or an intersection of streets ("Example Ave & Sample St"), with
+      only a known town, a unit, a direction after it ("12 Example Ave, Apt 3B, Sample Village");
+      an "@" place only where the county writes one: at the start ("@SAMPLE SCHOOL", "@SAMPLE SCHOOL (12 EXAMPLE
+      AVE)") or after " : " following a parsed street ("12 EXAMPLE AVE : @SAMPLE PLACE").
+    Anything after " - ", ";", in parentheses or brackets, after a comma (but a known town) is left out. town: the
+    feed's own town field, said only when it is a known town and the text names none."""
+    s = " ".join(str(s or "").split())
     if not s:
-        return False
-    if highway(s) is not None:
-        return True
-    part = street_part(s)
-    pieces = [p for p in INTERSECTION.split(part) if p.strip()]
-    if pieces and all(_street_like(p) for p in pieces):
-        return True
-    return bool(_at_name(s))
+        return ""
+    hw = highway(s)
+    if hw is not None:
+        return hw.shown()[:ALERT_MAX]
+    place, head = "", s
+    if s.startswith("@"):                                   # @PLACE, @PLACE (ADDRESS)
+        place = _alert_place(s)
+        m = re.match(r"@[^()]*\(([^)]*)\)", s)
+        head = m.group(1) if m and place else ""
+        if not place:
+            return ""
+    else:
+        parts = re.split(r"\s:\s*|\s*:\s*(?=@)", s, maxsplit=1)
+        head = parts[0]
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if rest.startswith("@"):
+            place = _alert_place(rest)
+        elif rest:                                          # "12 EXAMPLE AVE :APT 3B": a unit, and only a unit
+            tail = _alert_tail(rest.split())
+            if tail is not None and tail[1] and not tail[0]:
+                head = f"{head} {rest}"
+    head = re.split(r"\s+-\s+|;|@|\(|\[", head)[0]
+    head, *after = head.split(",")
+    said_town = ""
+    if after:
+        key = _town_key(re.findall(r"[A-Za-z0-9]+", after[0].replace("_", " ")))
+        said_town = _title_town(list(key)) if key else ""
+
+    def snake(m) -> str:
+        nonlocal said_town
+        key = _town_key(m.group(0).split("_"))
+        if key and not said_town:
+            said_town = _title_town(list(key))
+        return " "
+    head = re.sub(r"\b[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+\b", snake, head)
+    head = _joined_range(head.strip())[0]
+    street = ""
+    if head.strip():
+        pieces = [p.strip() for p in INTERSECTION.split(head)]
+        if any(not p for p in pieces):
+            return ""
+        got = [_alert_street(p, need_number=len(pieces) == 1, last=i == len(pieces) - 1) for i, p in enumerate(pieces)]
+        if any(g is None for g in got):
+            return ""
+        street = " & ".join(g[0] for g in got)
+        unit = got[-1][2]
+        said_town = got[-1][1] or said_town
+        if unit:
+            street = f"{street}, {unit}"
+    elif not s.startswith("@"):
+        return ""
+    if not said_town and town:
+        key = _town_key(_feed_town(town))
+        said_town = _title_town(list(key)) if key else ""
+    if not street and not place:
+        return ""
+    text = f"{street} @ {place}" if street and place else street or f"@ {place}"
+    return (text + (f", {said_town}" if said_town and street else ""))[:ALERT_MAX]
 
 
 def _town_shown(words) -> str:
@@ -1584,7 +1721,8 @@ class Sources:
         name = cp.get("label") or proper_case(cp.get("name") or "")
         street = self.normal(cp["address"], data) if cp.get("address") else ""
         f = {"address": (f"{street} @ {name}" if street else f"@ {name}")[:200], "address_raw": loc, "place": name,
-             "place_address": street, "geo_alts": "", "address_parsed": 1}
+             "place_address": street, "geo_alts": ""}
+        f["address_alert"] = f["address"]                 # a known place's own address and name: the alert may say it
         if pin and cp.get("lat") is not None and cp.get("lon") is not None:
             muni = cp.get("muni") or ""
             at = cp.get("at") or street or name
@@ -2090,7 +2228,7 @@ class Sources:
         if named is not None:
             return named
         f = {"address": "", "address_raw": loc, "place": "", "place_address": "", "geo_alts": "",
-             "address_parsed": int(location_parsed(loc))}
+             "address_alert": alert_location(loc, str(((data or {}).get("extra") or {}).get("town") or ""))}
         geo = self.store.incident(iid)["geo_label"]
         if "pin" not in self.manual(iid):
             g = self._point(iid, loc, data, label)
@@ -2449,8 +2587,8 @@ class Sources:
             self.cad._auto_geo(f)                            # placed as before: the feed's street part and known town
             if f.get("lat") is None:                         # else the common place named at the address
                 f.update(self._named_point(loc, data))
-            f.update(address=self.normal(loc, data, f.get("geo_label") or ""), address_raw=loc,
-                     address_parsed=int(location_parsed(loc)))   # free text: shown, never pushed nor spoken
+            f.update(address=self.normal(loc, data, f.get("geo_label") or ""), address_raw=loc,   # (shown as before)
+                     address_alert=alert_location(loc, str((data.get("extra") or {}).get("town") or "")))
             f.update(self._named_at(f["address"], loc))      # the name at it kept as the place
             f["unit"] = addrunit.split_trailing(loc)[1]      # an obvious apartment / suite, beside the text it is in
         # the remarks keep the feed's whole text (its unit, floor and named place), as they always have
@@ -2472,16 +2610,12 @@ class Sources:
 
     def _announce(self, iid: int) -> None:
         """The ntfy pre-alert (feedping.py) for a new feed incident: its type and subtype (their names, as the console
-        shows them) and address (with its unit), and nothing else of it, picked here by name. The address only when it
-        read as one (address_parsed: a street or an "@" place), never a feed's free text. Never raises: a push never
-        stands in the way of the incident."""
+        shows them) and its address_alert (alert_location: built only from what parsed, with its unit; '' for none),
+        nothing else of it, picked here by name: never the address as shown (a feed's free text may be in it). Never
+        raises: a push never stands in the way of the incident."""
         try:
             made = self.store.incident(iid) or {}
-            addr, unit = str(made.get("address") or ""), str(made.get("unit") or "")
-            if not made.get("address_parsed"):              # free text, not an address: no location at all
-                addr, unit = "", ""
-            if unit and unit.lower() not in addr.lower():
-                addr = f"{addr} {unit}".strip()
+            addr = str(made.get("address_alert") or "")    # what parsed (alert_location), never the feed's text
             typ, sub, L = str(made.get("type") or ""), str(made.get("subtype") or ""), self.cad.lists
             self.on_new_feed(L.name("event_types", typ) if typ else "", L.name("event_subtypes", sub) if sub else "",
                              addr)

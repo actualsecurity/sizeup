@@ -2,8 +2,8 @@
 
 HARD RULE: type and address only, never comments, caller, units, times or ids (admin decision 2026-12-03). ping() takes
 exactly three strings, the incident's type, its subtype and its address (with its unit / apartment), picked by the
-caller; nothing else of the feed's event can reach a push from here. The address is '' when the feed's location read
-as no street and no "@" place (free text: sources.location_parsed, incidents.address_parsed). The body leads with the type: "Notification, Fire,
+caller; nothing else of the feed's event can reach a push from here. The address is incidents.address_alert: built only
+from what parsed (sources.alert_location), never the feed's text as given; '' when nothing parsed. The body leads with the type: "Notification, Fire,
 12 Example St" (text()): each part stripped of control characters and cut to MAX_LEN, a missing one left out, the
 subtype left out when it is the type again (case aside); none at all: the generic text. As the console speaks it
 (radio.js feedWords). Nothing of any is ever logged ("feed pre-alert: sent").

@@ -26,7 +26,7 @@ NOTES = 4          # the warble's notes: oscillators started per tone
 
 def feed(site, address, n=[0]):
     n[0] += 1
-    return site.cad.store.create_incident(address=address, type="ALARM", source="CAD feed",
+    return site.cad.store.create_incident(address=address, address_alert=address, type="ALARM", source="CAD feed",
                                           source_ref=f"feed:county:T{n[0]}", status="queued")
 
 
@@ -295,11 +295,13 @@ def test_speech_says_type_then_subtype_then_address_from_the_hub(site, browser):
     abbreviations as before). Never its caller, phone or remarks, though the incident has them."""
     pg = open_console(browser, site, SPEAK_ON)
     push(pg)
-    site.cad.store.create_incident(address="12 Example St Apt 3B", type="NOTIF", subtype="WATER", source="CAD feed",
+    site.cad.store.create_incident(address="12 Example St Apt 3B", address_alert="12 Example St Apt 3B", type="NOTIF",
+                                   subtype="WATER", source="CAD feed",
                                    source_ref="feed:county:S1", status="queued", caller_name="Zelda Quimby",
                                    phone="555-0142", remarks="gate code 7731 at 14:30")
     pg.wait_for_function("window.__said.length >= 1", timeout=15000)
-    site.cad.store.create_incident(address="14 Example St", type="ALARM", source="CAD feed",
+    site.cad.store.create_incident(address="14 Example St", address_alert="14 Example St", type="ALARM",
+                                   source="CAD feed",
                                    source_ref="feed:county:S2", status="queued")                   # no subtype
     pg.wait_for_function("window.__said.length >= 2", timeout=15000)
     site.cad.store.create_incident(address="", type="NOTIF", subtype="WATER", source="CAD feed",
@@ -324,7 +326,7 @@ def test_speech_says_a_subtype_that_is_the_type_once_and_nothing_but_type_and_ad
              "units": ["ENGINE-ZZ9", "LADDER-QQ4"], "times": {"dispatched": "14:30"}, "dispatched_at": now,
              "number": "ZQ-9917", "cross_street": "Cross at Fake St"}
     incs = [dict(extra, id=9001, source="CAD feed", created_at=now, type="ALARM", subtype="COMM",
-                 address="12 Example St, Testville", address_parsed=1),
+                 address="12 Example St, Testville", address_alert="12 Example St, Testville"),
             dict(extra, id=9002, source="CAD feed", created_at=now, type="", subtype="", address="")]
     pg.evaluate("([incs, now]) => Radio.feedIncidents(incs, now)", [incs, now])
     pg.wait_for_function("window.__said.length >= 1", timeout=5000)
@@ -336,28 +338,26 @@ def test_speech_says_a_subtype_that_is_the_type_once_and_nothing_but_type_and_ad
     assert pg.errors == []
 
 
-# -- a feed's location that read as no street and no "@" place (free text): shown on the console, never spoken -------
-def test_speech_never_says_a_free_text_location_but_the_console_still_shows_it(site, browser):
-    """address_parsed 0 (sources.location_parsed: no street part, no "@" place): the type and subtype only, as the push
-    says them. A street and an "@" place are spoken as before; an empty location says the type alone."""
+# -- the voice says address_alert (what parsed: sources.alert_location), never the location as shown ------------------
+def test_speech_never_says_free_text_but_the_console_still_shows_it(site, browser):
+    """Incidents stored as the feed path stores them (address shown as given, address_alert from alert_location): a
+    free-text location is spoken as the type alone, a street followed by free text as the street alone, never its
+    words; a street, an "@" place and an empty location as before. The console still shows the location as given."""
     pg = open_console(browser, site, SPEAK_ON)
     push(pg)
-    free = "Caller Reports Smoke Behind The Barn"
-    site.cad.store.create_incident(address=free, address_parsed=0, type="NOTIF", subtype="WATER", source="CAD feed",
-                                   source_ref="feed:county:U1", status="queued")
-    pg.wait_for_function("window.__said.length >= 1", timeout=15000)
-    site.cad.store.create_incident(address="@ Sample School", type="ALARM", source="CAD feed",
-                                   source_ref="feed:county:U2", status="queued")
-    pg.wait_for_function("window.__said.length >= 2", timeout=15000)
-    site.cad.store.create_incident(address="12 Example St", type="ALARM", source="CAD feed",
-                                   source_ref="feed:county:U3", status="queued")
-    pg.wait_for_function("window.__said.length >= 3", timeout=15000)
-    site.cad.store.create_incident(address="", type="ALARM", source="CAD feed",
-                                   source_ref="feed:county:U4", status="queued")
-    pg.wait_for_function("window.__said.length >= 4", timeout=15000)
+    free = "CALLER REPORTS SMOKE BEHIND THE BARN"
+    cases = [(free, "Notification, Water"), ("12 EXAMPLE ST : CALLER SAYS SMOKE", "Notification, Water, 12 Example St"),
+             ("@SAMPLE SCHOOL", "Notification, Water, @ Sample School"),
+             ("12 EXAMPLE ST", "Notification, Water, 12 Example St"), ("", "Notification, Water")]
+    from sizeup.cad.sources import alert_location
+    for i, (loc, _) in enumerate(cases):
+        site.cad.store.create_incident(address=loc.title(), address_alert=alert_location(loc), type="NOTIF",
+                                       subtype="WATER", source="CAD feed", source_ref=f"feed:county:U{i}",
+                                       status="queued")
+        pg.wait_for_function(f"window.__said.length >= {i + 1}", timeout=15000)
     time.sleep(1.0)
     said = pg.evaluate("window.__said")
-    assert said == ["Notification, Water", "Alarm, @ Sample School", "Alarm, 12 Example St", "Alarm"], said
-    assert all("Smoke" not in w and "Barn" not in w for w in said)
-    pg.wait_for_function("(t) => document.body.innerText.includes(t)", arg=free, timeout=15000)   # the console shows it
+    assert said == [w for _, w in cases], said
+    assert all(x not in w.lower() for w in said for x in ("caller", "smoke", "barn", "says"))
+    pg.wait_for_function("(t) => document.body.innerText.includes(t)", arg=free.title(), timeout=15000)
     assert pg.errors == []

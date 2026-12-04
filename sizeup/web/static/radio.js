@@ -304,15 +304,15 @@ window.Radio = (() => {
   }
   // "Notification, Fire, 12 Example St": the type, the subtype (not when it is the type again), the address; a part
   // missing is left out. The commas are speechSynthesis's pauses (never read aloud); the address goes as it is. Nothing
-  // else of the incident (the county app's rule: type and address only). The address only when it read as one
-  // (address_parsed: a street or an "@" place); a feed's free text is shown on the console, never spoken
+  // else of the incident (the county app's rule: type and address only). The address is address_alert (built on the
+  // hub only from what parsed: sources.alert_location), never the address shown: a feed's free text is never spoken
   function feedWords(inc) {
     const nm = (list, c) => (c && typeof nameOf === "function" ? String(nameOf(list, c) || "").trim() : "");
     const parts = [];
     for (const p of [nm("event_types", inc.type), nm("event_subtypes", inc.subtype)]) {
       if (p && !parts.some((q) => q.toLowerCase() === p.toLowerCase())) parts.push(p);
     }
-    const a = inc.address_parsed ? String(inc.address || "").trim() : "";
+    const a = String(inc.address_alert || "").trim();
     if (a) parts.push(a);
     return parts.join(", ");
   }
