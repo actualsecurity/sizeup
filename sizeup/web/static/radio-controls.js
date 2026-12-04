@@ -50,7 +50,10 @@ window.RadioControls = (() => {
     + "Pinned (a station, a GPU worker, AWS): that engine first, then Auto · priority's order.\n"
     + "Compare: station whisper and AWS on every clip (\u21c4).\n"
     + "Grey: not available now (its fallback runs). Police: its own AWS limit.";
-  const ro = () => typeof canDo === "function" && !canDo("admin");
+  // The hub's own (record, transcribe, engine, receivers, the AWS limit and push) are a platform admin's; the department's
+  // (names, services, Main, the vocabulary phrases) an app admin's: the server checks each (sizeup/rbac.py)
+  const ro = () => typeof canDo === "function" && !canDo("platform");
+  const roApp = () => typeof canDo === "function" && !canDo("app");
   // Another P25 system's talkgroup: a tier, never Record / Main / Transcribe (#409). The hub has the station's
   // TalkgroupPrefs.state() rows, tier_set added on the way in (sizeup/cloud/hub.py); a row without it: by its tier
   const isOther = (r) => (r.tier_set !== undefined && r.tier_set !== null ? !!r.tier_set : r.tier != null);
@@ -261,7 +264,7 @@ window.RadioControls = (() => {
         lines.push(`state: ${state}${r.open ? " · squelch open" : ""}`);
         node.title = lines.join("\n");
         // the hub's Station row: opens Settings > Station > Health (#79), an admin's only (#203)
-        if (r.link && (typeof canDo !== "function" || canDo("admin"))) {
+        if (r.link && (typeof canDo !== "function" || canDo("platform"))) {
           node.classList.add("link");
           node.tabIndex = 0;
           node.setAttribute("role", "link");
@@ -1437,7 +1440,7 @@ window.RadioControls = (() => {
   }
   function onSwitch(e) {
     const b = e.target.closest("button.sw");
-    if (!b || b.disabled || ro()) return;
+    if (!b || b.disabled || (ro() && b.dataset.field !== "main")) return;
     if (b.classList.contains("gsw")) return setGroup(b.dataset.group, !b.classList.contains("on"));
     const li = b.closest(".tg-row");
     const other = li.dataset.fm !== "1" && talkgroups().find((x) => x.src === li.dataset.source && x.tier_set);
@@ -1599,7 +1602,7 @@ window.RadioControls = (() => {
   }
   function onRename(e) {
     const b = e.target.closest("button.tg-ren");
-    if (!b || b.disabled || ro() || st.names === null || !st.namesApi) return;
+    if (!b || b.disabled || roApp() || st.names === null || !st.namesApi) return;
     const li = b.closest(".tg-row");
     st.renaming = li.dataset.nkey;
     renderTalkgroups();
@@ -1682,7 +1685,7 @@ window.RadioControls = (() => {
   }
   async function onService(e) {
     const s = e.target.closest("select.tg-svc");
-    if (!s || s.disabled || ro() || !st.servicesApi || st.services === null) return;
+    if (!s || s.disabled || roApp() || !st.servicesApi || st.services === null) return;
     const li = s.closest(".tg-row"), key = li.dataset.nkey, want = s.value;
     if (!key || want === ((st.services || {})[key] || "")) return;
     st.svcPending.set(key, want);
@@ -1926,8 +1929,8 @@ window.RadioControls = (() => {
       if (x.fm) items.push({ g: x.id, fm: true, list: x.list });
       else items.push(...x.groups);
     }
-    const nameable = st.names !== null && !!st.namesApi && !lock;
-    const servable = st.services !== null && !!st.servicesApi && !lock;
+    const nameable = st.names !== null && !!st.namesApi && !roApp();
+    const servable = st.services !== null && !!st.servicesApi && !roApp();
     const modeled = !!st.models;
     const rowSig = (r) => JSON.stringify([shownName(r), shownShort(r), r.record, r.main, r.alerts, r.encrypted, r.count, r.last, r.dropped, !!r.pending, fmtTime(r.last),
                                          st.confirm === r.src, lock, r.transcribe, r.engine, r.effective, !!r.cpending, channelNote(r), r.tier,
@@ -2099,7 +2102,8 @@ window.RadioControls = (() => {
               + `${r.effective !== r.engine && r.transcribe ? ` (running: ${r.effective})` : ""}`
               + (eo && eo.title ? `\n${eo.title}` : "") + `\n\n${ENGINE_HELP}`;
             const onHub = (((st.state && st.state.channels) || {}).sync || {}).state === "hub";   // set on the hub, not here
-            recB.disabled = mainB.disabled = sttB.disabled = engS.disabled = lock;
+            recB.disabled = sttB.disabled = engS.disabled = lock;
+            mainB.disabled = roApp();             // Main: the app admins' (record, transcribe, engine: the platform's)
             if (r.fm) recB.disabled = recB.disabled || onHub;
             sttB.disabled = sttB.disabled || !r.record || onHub;
             engS.disabled = engS.disabled || !r.record || !r.transcribe || onHub;
@@ -2215,16 +2219,18 @@ window.RadioControls = (() => {
     const awsBox = n.vocabSkip.lastChild;
     setText(awsBox, v.aws.join(", ") + (v.skipped.length ? `\nNot sent: ${v.skipped.map((x) => `${x.phrase} (${x.why})`).join(", ")}` : ""));
     const enabled = d.aws && d.aws.enabled;
-    n.vocabSave.disabled = lock || st.vocabBusy || !st.vocabDirty;
-    n.vocabSuggest.disabled = lock || st.vocabBusy;
+    const lockApp = roApp();                  // the phrases: an app admin's; the push and the limits: a platform admin's
+    n.vocabSave.disabled = lockApp || st.vocabBusy || !st.vocabDirty;
+    n.vocabSuggest.disabled = lockApp || st.vocabBusy;
     n.vocabPush.disabled = lock || st.vocabBusy || !enabled || st.vocabDirty;
     n.vocabPush.title = !enabled ? "Amazon Transcribe runs on the hub: push from there" : st.vocabDirty ? "Save the list first" : "Send the saved list to Amazon Transcribe";
-    n.vocab.disabled = n.limit.disabled = n.limitSave.disabled = n.pdLimit.disabled = n.pdLimitSave.disabled = lock;
+    n.vocab.disabled = lockApp;
+    n.limit.disabled = n.limitSave.disabled = n.pdLimit.disabled = n.pdLimitSave.disabled = lock;
     n.catchup.disabled = n.catchupAge.disabled = n.catchupAgeSave.disabled = lock || !d.catchup;
   }
 
   async function saveVocab() {
-    if (ro()) return;
+    if (roApp()) return;
     st.vocabBusy = true;
     st.vocabMsg = "";
     renderVocab();

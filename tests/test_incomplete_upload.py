@@ -104,18 +104,21 @@ def _conn(hub):
 
 
 def test_a_steady_slow_upload_is_not_cut_by_the_idle_timeout(hub, monkeypatch, capsys):
-    """BODY_READ_S is an idle timeout, not a total deadline: bytes arriving every 0.2 s for ~3 s (timeout 0.5 s) are taken."""
+    """BODY_READ_S is an idle timeout, not a total deadline: bytes arriving every 0.1 s for ~1.9 s (timeout 1.5 s: the
+    whole upload outlasts it, no single gap comes near it) are taken. (With a 0.5 s timeout and 0.2 s gaps a loaded CI
+    machine stalling the client for 0.3 s made the hub answer 408 and close: the test's sendall got a BrokenPipeError.)"""
     import sizeup.web.server as server
-    monkeypatch.setattr(server, "BODY_READ_S", 0.5)
+    monkeypatch.setattr(server, "BODY_READ_S", 1.5)
     body = json.dumps({"epoch": "e1", "events": [], "pad": "x" * 15}).encode()
     s = _conn(hub)
     try:
         s.sendall((f"POST /api/station/events HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n"
                    f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n").encode())
-        step = max(1, len(body) // 15)
-        for i in range(0, len(body), step):
-            s.sendall(body[i:i + step])
-            time.sleep(0.2)
+        t0 = time.monotonic()
+        for i in range(0, len(body), 3):         # 3 bytes at a time, 0.1 s apart: ~1.9 s in all
+            s.sendall(body[i:i + 3])
+            time.sleep(0.1)
+        assert time.monotonic() - t0 > 1.5       # the whole upload outlasted the idle timeout
         code, data = _response(s)
     finally:
         s.close()

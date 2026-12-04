@@ -424,7 +424,7 @@ def j(res):
 
 def test_only_a_signed_in_admin_reads_or_manages_stations(admin):
     api, cad, reg = admin
-    assert "/api/cad/stations" in ADMIN_READS and needs("/api/cad/stations") == "admin"
+    assert "/api/cad/stations" in ADMIN_READS and needs("/api/cad/stations") == "platform"
     for who in (None, Identity(email=JORDAN)):
         assert api.get("/api/cad/stations", "", who)[0] == 403
         assert api.post("/api/cad/stations", json.dumps({"action": "add", "id": "st-x"}).encode(), who)[0] == 403

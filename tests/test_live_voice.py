@@ -566,28 +566,103 @@ def test_voice_only_paging_transmissions_never_make_a_page_loud(n_voice):
     assert np.mean(np.abs(ly) > liveaudio.KNEE) <= 0.005
 
 
-def test_a_voice_only_paging_transmission_drifts_to_its_own_level():
-    """F1's other side: a voice-only transmission on a paging channel starts at the pages' (quieter) gain, as a
-    stream can't know at its key-up whether tones follow; with no tones in it its drift aims at the voice-only clips'
-    offset, so it comes up toward its clip (at most 1 dB/s, at most 6 dB)."""
+def _s2_seed():
+    """An S2-like paging channel's seed (gain, offset, plain offset) from 8 pages and 8 voice-only key-ups, as App
+    teaches them: the pages' clips are set by their tones, their voice ~9 dB under a voice-only clip's."""
     a = liveaudio.LiveAudio(lambda _l: "paging", lambda _l: True, clock=FROZEN)
     for k in range(8):
         z, g = radio_voice_gain(page_tx(10 + k).astype(np.float32))
         a.learn("S2", f"p{k}", g, z)
         z, g = radio_voice_gain(speech(4.0, 50 + k).astype(np.float32))
         a.learn("S2", f"v{k}", g, z, voice_only=True)
-    gain, off, plain = a.gains.seed("S2", "paging")
-    x = speech(10.0, 99)
-    _z, g_clip = radio_voice_gain(x.astype(np.float32))
+    return a.gains.seed("S2", "paging")
+
+
+def _gains_db(monkeypatch, x, v):
+    """Stream x through v as the lane does: (its output, the gain applied to each output sample, dB)."""
+    got = traced(monkeypatch)
+    y = live(x, voice=v)
+    return y, 20 * np.log10(np.concatenate(got[v]))
+
+
+def test_a_voice_only_paging_transmission_comes_up_to_its_clip(monkeypatch):
+    """F1's other side, and the 2026-12-03 South 2 A/B (live 4-9 dB under the clip): a voice-only transmission on a
+    paging channel (a unit keying up, or a stream joined after the tones) starts at the pages' gain, as a stream can't
+    know at its key-up whether tones follow. Their clips put the voice ~9 dB under a voice-only clip's, more than the
+    drift's DRIFT_DB: on main it stopped at seed + 6 dB, 2.8 dB under its clip (South 2's real pages: 9 dB, so 3 dB
+    and more under, and the A/B's streams were shorter still). After VOICE_AFTER_S of speech with no tones its range
+    moves to the voice-only seed and it comes up at VOICE_DB_S: within 1.5 dB of its clip by the end, and never faster
+    than 2 dB/s (no audible step)."""
+    gain, off, plain = _s2_seed()
+    assert off < plain - 6                                              # (pages: much quieter)
+    x = speech(12.0, 99)
+    z, g_clip = radio_voice_gain(x.astype(np.float32))
+    v = Voice(False, gain, off, plain)
+    y, g = _gains_db(monkeypatch, x, v)
+    clip = np.asarray(z, float)[::2]
+    d = liveaudio.DELAY
+    end_live, end_clip = speech_dbfs(y[-3 * OUT_RATE:], OUT_RATE), speech_dbfs(clip[-3 * OUT_RATE - d:-d], OUT_RATE)
+    slope = np.diff(g) * OUT_RATE
+    print(f"\nvoice-only on a paging channel: seed {v.seed_db:.1f} dB, voice-only seed {v.voice_db:.1f}, at the end "
+          f"{v.gain_db:.1f}, its clip's {20 * np.log10(g_clip):.1f}; last 3 s live {end_live:.1f} dBFS, clip "
+          f"{end_clip:.1f}; steepest {slope.max():+.2f} / {slope.min():+.2f} dB/s")
+    assert v.voice and v.gain_db > v.seed_db + liveaudio.DRIFT_DB + 1   # (past main's cap)
+    assert abs(v.gain_db - 20 * np.log10(g_clip)) < 1.5
+    assert abs(end_live - end_clip) < 2.0
+    assert slope.max() <= liveaudio.VOICE_DB_S + 0.01 and slope.min() >= -liveaudio.DRIFT_DB_S - 0.01
+    assert np.all(g[:int(liveaudio.VOICE_AFTER_S * OUT_RATE)] <= v.seed_db + liveaudio.DRIFT_DB + 1e-9)
+
+
+def test_a_tone_page_never_takes_the_voice_range(monkeypatch):
+    """A page's tones come first: it is a page long before VOICE_AFTER_S of speech, so the voice-only seed never
+    touches it. Played with the S2 seed and with no voice-only history at all (plain = the pages' offset: the
+    voice-only seed is the seed), it is the same to the sample."""
+    gain, off, plain = _s2_seed()
+    x = page_tx(5)
+    v = Voice(False, gain, off, plain)
+    y, g = _gains_db(monkeypatch, x, v)
+    w = Voice(False, gain, off, off)
+    y0 = live(x, voice=w)
+    assert v.page and not v.voice and v.voice_db > v.seed_db + 6
+    assert np.array_equal(y, y0)
+    assert g.max() - g.min() < 1.0
+
+
+@pytest.mark.parametrize("amp", [0.3, 0.6])
+def test_a_late_page_after_a_voice_never_clips_its_tones(monkeypatch, amp):
+    """A voice that took the voice-only range (~9 dB over the pages'), then tones (a page after all): the tones would
+    play ~9 dB hot, past the knee. A tone past the knee is brought under it at once (on the tone, never the voice),
+    and once it is a page (TONE_RUN) the gain goes down to the pages' range at ESCAPE_HOT_DB_S: past the knee only in
+    the tones' first 40 ms or so, under 1% of all their samples; at the pages' range within 0.5 s."""
+    gain, off, plain = _s2_seed()
+    t = lambda s: np.arange(int(s * RATE)) / RATE                       # noqa: E731
+    x = np.concatenate([speech(12.0, 98), amp * np.sin(2 * np.pi * 707 * t(1.0)),
+                        amp * np.sin(2 * np.pi * 953 * t(3.0)), speech(4.0, 97)])
+    v = Voice(False, gain, off, plain)
+    y, g = _gains_db(monkeypatch, x, v)
+    d = liveaudio.DELAY
+    at = 12 * OUT_RATE + d                                               # (the tones, out)
+    tones = y[at:at + 4 * OUT_RATE]
+    print(f"\nlate tones x{amp}: gain before {g[at - 1]:.1f} dB, 0.5 s in {g[at + OUT_RATE // 2]:.1f} (seed "
+          f"{v.seed_db:.1f}); past the knee {np.mean(np.abs(tones) > liveaudio.KNEE):.2%}, first 0.1 s "
+          f"{np.mean(np.abs(tones[:OUT_RATE // 10]) > liveaudio.KNEE):.1%}")
+    assert g[at - 1] > v.seed_db + liveaudio.DRIFT_DB + 1               # (it was a voice: hot for tones)
+    assert v.page and not v.voice
+    assert np.mean(np.abs(tones) > liveaudio.KNEE) < 0.01
+    assert np.mean(np.abs(tones[OUT_RATE // 10:]) > liveaudio.KNEE) == 0
+    assert np.all(g[at + OUT_RATE // 2:] <= v.seed_db + liveaudio.DRIFT_DB + 1e-9)
+
+
+def test_hiss_holding_the_squelch_never_takes_the_voice_range():
+    """South 2, 2026-12-03 23:16Z: weak reception, the squelch held by hiss for 25 s before a page's tones. Steady
+    hiss louder than the floor it started on is not a voice (its levels hardly spread): the gain stays in the pages'
+    range."""
+    gain, off, plain = _s2_seed()
+    rng = np.random.default_rng(3)
+    x = np.concatenate([0.003 * rng.standard_normal(RATE), 0.05 * rng.standard_normal(20 * RATE)])
     v = Voice(False, gain, off, plain)
     live(x, voice=v)
-    print(f"\nvoice-only on a paging channel: seed {v.seed_db:.1f} dB, after 10 s {v.gain_db:.1f}, its clip's "
-          f"{20 * np.log10(g_clip):.1f} (offsets: pages {off:.1f}, voice-only {plain:.1f})")
-    assert off < plain - 3                                              # (pages: quieter)
-    assert v.gain_db > v.seed_db + 3 and v.gain_db <= v.seed_db + liveaudio.DRIFT_DB + 1e-9
-    v = Voice(False, gain, off, plain)
-    live(page_tx(5), voice=v)
-    assert abs(v.gain_db - v.seed_db) < 1.0                             # (a page: it stays at the pages' gain)
+    assert not v.voice and v.gain_db <= v.seed_db + liveaudio.DRIFT_DB + 1e-9
 
 
 @pytest.mark.parametrize("hot", [10.0, 20.0])

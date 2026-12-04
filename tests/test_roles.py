@@ -1,6 +1,7 @@
-"""Roles on the hub (sizeup/cad/api.py WRITES, Settings.standing()): enforced only for a person
-verified through Cloudflare Access. Admins change anything, dispatchers run calls, viewers look;
-nobody is locked out (no admin yet: anyone may; the last admin can't be taken away)."""
+"""Roles on the hub (sizeup/cad/api.py WRITES, sizeup/rbac.py, Settings.standing()): enforced only for a person
+verified through Cloudflare Access. Platform admins change anything, app admins the department's own, dispatchers run
+calls, viewers look; nobody is locked out (no platform admin yet: anyone may; the last one can't be taken away).
+The tiers' own tests (inventory, matrix, escalation, migration) are in tests/test_roles_tiers.py."""
 
 import json
 
@@ -13,6 +14,7 @@ from tests.test_cad import make_cad, uid
 from tests.test_settings import post
 
 CASEY, JORDAN, VAL, DEE = "casey@example.org", "jordan@example.org", "val@example.org", "dee@example.org"
+AMY = "amy@example.org"
 
 
 def call(api, path, body=None, email=None):
@@ -21,10 +23,10 @@ def call(api, path, body=None, email=None):
 
 
 def people(cad, admin=True):
-    """Casey (admin), Jordan (dispatcher), Val (viewer), Dee (a deactivated dispatcher)."""
+    """Casey (platform_admin), Amy (app_admin), Jordan (dispatcher), Val (viewer), Dee (a deactivated dispatcher)."""
     ids = {}
-    for name, email, role in (("Casey", CASEY, "admin" if admin else "dispatcher"), ("Jordan", JORDAN, "dispatcher"),
-                              ("Val", VAL, "viewer"), ("Dee", DEE, "dispatcher")):
+    for name, email, role in (("Casey", CASEY, "platform_admin" if admin else "dispatcher"), ("Amy", AMY, "app_admin"),
+                              ("Jordan", JORDAN, "dispatcher"), ("Val", VAL, "viewer"), ("Dee", DEE, "dispatcher")):
         ids[name] = post(cad, "users", action="add", name=name, email=email, role=role)["id"]
     post(cad, "users", action="deactivate", id=ids["Dee"])
     return ids
@@ -53,7 +55,7 @@ def settings_writes(cad, ids):
         ("/api/cad/settings/dispatch", {"action": "set", "key": "speed_mph", "value": 40}),
         ("/api/cad/settings/dispatch", {"action": "set", "key": "voice", "value": "af_heart"}),
         ("/api/cad/settings/users", {"action": "add", "name": "Pat"}),
-        ("/api/cad/settings/users", {"action": "edit", "id": ids["Jordan"], "role": "admin"}),
+        ("/api/cad/settings/users", {"action": "edit", "id": ids["Jordan"], "role": "app_admin"}),
         ("/api/cad/settings/users", {"action": "activate", "id": ids["Dee"]}),
         ("/api/cad/settings/runcards", {"action": "reset_section"}),
         ("/api/cad/settings/import", {"action": "dry_run", "settings": exp}),
@@ -71,25 +73,34 @@ def test_the_permission_map():
     for a in ("accept", "dismiss", "close", "reopen", "note", "recommend", "preview", "upgrade", "attach", "link", "return"):
         assert needs(f"/api/cad/incident/7/{a}") == "dispatch", a
     assert needs("/api/cad/unit/3/status") == needs("/api/incident/abc-1/close") == "dispatch"
-    for p in ("/api/cad/unit/3/station", "/api/cad/settings/users", "/api/cad/settings/import", "/api/cad/runcards",
-              "/api/cad/runcards/delete", "/api/cad/radios", "/api/cad/radios/delete", "/api/talkgroup",
-              "/api/talkgroup-group", "/api/mode", "/api/retranscribe"):
-        assert needs(p) == "admin", p
+    for p in ("/api/cad/unit/3/station", "/api/cad/settings/users", "/api/cad/runcards", "/api/cad/runcards/delete",
+              "/api/cad/radios", "/api/cad/radios/delete", "/api/cad/outside-units"):
+        assert needs(p) == "app", p
+    for p in ("/api/cad/settings/import", "/api/mode", "/api/retranscribe", "/api/cad/stations", "/api/cad/stt-workers",
+              "/api/cad/adapter-password", "/api/cad/health/dismiss", "/api/cad/perf/profile", "/api/cad/perf/mem",
+              "/api/cad/settings/notify", "/api/cad/settings/channels", "/api/cad/settings/audio_retention"):
+        assert needs(p) == "platform", p
     assert needs("/api/cad/settings/dispatch", {"action": "preview"}) == "read"
-    assert needs("/api/cad/settings/dispatch", {"action": "set"}) == "admin"
-    # not listed: admin (a new write route is safe until someone decides otherwise)
-    assert needs("/api/cad/incident/7/explode") == needs("/api/cad/something-new") == needs("/api/whatever") == "admin"
+    assert needs("/api/cad/settings/dispatch", {"action": "set"}) == "app"
+    # mixed routes are told by what they set (tests/test_roles_tiers.py has the rest)
+    assert needs("/api/cad/settings/stt", {"action": "set", "key": "vocabulary"}) == "app"
+    assert needs("/api/cad/settings/stt", {"action": "push"}) == "platform"
+    assert needs("/api/talkgroup", {"tg": 307, "main": True}) == "app"
+    assert needs("/api/talkgroup", {"tg": 307, "record": True}) == "platform"
+    # not listed: platform (a new write route is safe until someone decides otherwise)
+    assert needs("/api/cad/incident/7/explode") == needs("/api/cad/something-new") == needs("/api/whatever") == "platform"
+    assert needs("/api/cad/settings/something_new", {"action": "set"}) == "platform"
     # "read": a POST that changes nothing anyone relies on (a radio pre-alert vote, sizeup/intel: anyone signed in)
-    assert {need for _, need in WRITES} == {"dispatch", "admin", "read", "active"}
+    assert {need for _, need in WRITES} == {"dispatch", "app", "platform", "read", "active", "section", "body"}
     # ... and a panorama opened (street view's monthly limit counts it: anyone who may look at the map)
     assert [p.pattern for p, need in WRITES if need == "read"] == [r"/api/cad/streetview/open"]
     # "active": anyone signed in whose account is active (never a deactivated one): a vote on a radio pre-alert, a note
-    # on one (sizeup/intel/notes.py: its author or an admin edits it; done: admins)
+    # on one (sizeup/intel/notes.py: its author or an app admin edits it; done: app admins)
     assert [p.pattern for p, need in WRITES if need == "active"] == [r"/api/cad/intel/\d{1,9}/feedback",
                                                                     r"/api/cad/intel/(\d{1,9})/notes",
                                                                     r"/api/cad/intel/(\d{1,9})/aircraft",
                                                                     r"/api/cad/intel/notes/\d{1,9}"]
-    assert needs("/api/cad/intel/notes/7/done") == "admin" and needs("/api/cad/intel/notes/7") == "active"
+    assert needs("/api/cad/intel/notes/7/done") == "app" and needs("/api/cad/intel/notes/7") == "active"
 
 
 def test_whoami_says_the_role_and_that_it_is_enforced(api):
@@ -97,9 +108,15 @@ def test_whoami_says_the_role_and_that_it_is_enforced(api):
     me = json.loads(raw)
     assert (me["name"], me["role"], me["may"], me["active"], me["enforced"], me["bootstrap"], me["admins"]) == (
         "Jordan", "dispatcher", "dispatcher", True, True, False, ["Casey"])
+    assert (me["tier"], me["admin"]) == ("dispatch", False)
     dee = json.loads(api.get("/api/cad/whoami", "", Identity(email=DEE))[1])
     assert (dee["role"], dee["active"], dee["may"]) == ("dispatcher", False, "viewer")
-    assert json.loads(api.get("/api/cad/whoami", "", Identity(email=CASEY))[1])["may"] == "admin"
+    casey = json.loads(api.get("/api/cad/whoami", "", Identity(email=CASEY))[1])
+    assert (casey["may"], casey["tier"], casey["admin"]) == ("platform_admin", "platform", True)
+    # the legacy flag is true for a platform admin only: an old client never gains by it
+    amy = json.loads(api.get("/api/cad/whoami", "", Identity(email=AMY))[1])
+    assert (amy["may"], amy["tier"], amy["admin"], amy["role"]) == ("app_admin", "app", False, "app_admin")
+    assert json.loads(api.get("/api/cad/whoami", "", Identity(email=VAL))[1])["tier"] == "read"
     # someone new: added as a dispatcher, may what a dispatcher may
     new = json.loads(api.get("/api/cad/whoami", "", Identity(email="new@example.org"))[1])
     assert (new["name"], new["role"], new["may"]) == ("new@example.org", "dispatcher", "dispatcher")
@@ -121,12 +138,13 @@ def test_a_dispatcher_gets_403_on_every_settings_write_and_nothing_changes(api):
     for path, body in settings_writes(api.cad, api.ids):
         code, out = call(api, path, body, JORDAN)
         assert code == 403, (path, out)
-        assert out == {"error": "Admins only (you: dispatcher)"}
+        assert out["error"] in ("App admins only (you: dispatcher)", "Platform admins only (you: dispatcher)"), out
     assert (api.cad.settings.audit_log(), api.cad.settings.overrides(), api.cad.settings.operators(),
             api.cad.run_cards(), api.cad.radio_registry()["radios"]) == before
     assert len(api.logged) == len(settings_writes(api.cad, api.ids))
-    assert ("CAD activity: jordan@example.org: Refused: settings/users (needs admin; dispatcher) (POST /api/cad/settings/users)"
+    assert ("CAD activity: jordan@example.org: Refused: settings/users (needs app; dispatcher) (POST /api/cad/settings/users)"
             in "\n".join(api.logged))
+    assert ("Refused: settings/import (needs platform; dispatcher)" in "\n".join(api.logged))
     # the wording preview changes nothing: anyone may
     code, out = call(api, "/api/cad/settings/dispatch", {"action": "preview", "wording": {}}, JORDAN)
     assert code == 200 and out
@@ -176,17 +194,17 @@ def test_no_admin_yet_anyone_signed_in_may_then_only_the_admin(tmp_path):
     api.cad.log = lambda m: None
     ids = people(api.cad, admin=False)                           # Casey is a dispatcher too: nobody is an admin
     me = json.loads(api.get("/api/cad/whoami", "", Identity(email=JORDAN))[1])
-    assert (me["may"], me["bootstrap"], me["admins"]) == ("admin", True, [])
+    assert (me["may"], me["bootstrap"], me["admins"]) == ("platform_admin", True, [])    # (Amy, an app admin, doesn't end it)
     assert call(api, "/api/cad/settings/event_types", {"action": "edit", "code": "STRU", "item": {"name": "Fire"}}, VAL)[0] == 200
     assert call(api, "/api/cad/settings/users", {"action": "activate", "id": ids["Dee"]}, DEE)[0] == 200    # even Dee
     # an admin without a sign-in email doesn't count (can't be told apart from anyone typing a name)
-    post(api.cad, "users", action="add", name="Old admin", role="admin")
+    post(api.cad, "users", action="add", name="Old admin", role="platform_admin")
     assert json.loads(api.get("/api/cad/whoami", "", Identity(email=JORDAN))[1])["bootstrap"] is True
     # the first person makes themself admin: from then on it's theirs
-    assert call(api, "/api/cad/settings/users", {"action": "edit", "id": ids["Casey"], "role": "admin"}, CASEY)[0] == 200
-    code, out = call(api, "/api/cad/settings/users", {"action": "edit", "id": ids["Jordan"], "role": "admin"}, JORDAN)
+    assert call(api, "/api/cad/settings/users", {"action": "edit", "id": ids["Casey"], "role": "platform_admin"}, CASEY)[0] == 200
+    code, out = call(api, "/api/cad/settings/users", {"action": "edit", "id": ids["Jordan"], "role": "platform_admin"}, JORDAN)
     assert code == 403 and "you: dispatcher" in out["error"]
-    assert call(api, "/api/cad/settings/users", {"action": "edit", "id": ids["Jordan"], "role": "admin"}, CASEY)[0] == 200
+    assert call(api, "/api/cad/settings/users", {"action": "edit", "id": ids["Jordan"], "role": "platform_admin"}, CASEY)[0] == 200
     assert call(api, "/api/cad/settings/event_types", {"action": "reset_section"}, JORDAN)[0] == 200    # now an admin
 
 
@@ -202,12 +220,12 @@ def test_the_last_admin_cant_be_taken_away(api):
     # still fine: a rename, a callsign, the admin keeps their role
     assert call(api, "/api/cad/settings/users", {"action": "edit", "id": casey, "callsign": "2398"}, CASEY)[0] == 200
     # with a second admin, either may step down (not both)
-    assert call(api, "/api/cad/settings/users", {"action": "edit", "id": api.ids["Jordan"], "role": "admin"}, CASEY)[0] == 200
+    assert call(api, "/api/cad/settings/users", {"action": "edit", "id": api.ids["Jordan"], "role": "platform_admin"}, CASEY)[0] == 200
     assert call(api, "/api/cad/settings/users", {"action": "edit", "id": casey, "role": "dispatcher"}, CASEY)[0] == 200
     code, out = call(api, "/api/cad/settings/users", {"action": "deactivate", "id": api.ids["Jordan"]}, JORDAN)
     assert code == 409 and "Jordan is the last admin" in out["error"]
     # demoted, Casey is now a dispatcher like any other
-    assert call(api, "/api/cad/settings/users", {"action": "edit", "id": casey, "role": "admin"}, CASEY)[0] == 403
+    assert call(api, "/api/cad/settings/users", {"action": "edit", "id": casey, "role": "platform_admin"}, CASEY)[0] == 403
 
 
 def test_an_import_cant_remove_every_admin(api):
@@ -226,16 +244,17 @@ def test_an_import_cant_remove_every_admin(api):
     # one admin left in the file (or no operators in it at all): fine
     data = json.loads(json.dumps(api.cad.settings_export()))
     for o in data["operators"]:
-        o["role"] = "admin" if o["name"] == "Jordan" else "dispatcher"
+        o["role"] = "platform_admin" if o["name"] == "Jordan" else "dispatcher"
     assert call(api, "/api/cad/settings/import", {"action": "apply", "settings": data}, CASEY)[0] == 200
     assert [a["name"] for a in api.cad.settings.admins()] == ["Jordan"]
     data.pop("operators")
     assert call(api, "/api/cad/settings/import", {"action": "apply", "settings": data}, JORDAN)[0] == 200
 
 
-def test_an_unknown_write_route_is_admin_only(api):
+def test_an_unknown_write_route_is_platform_only(api):
     code, out = call(api, "/api/cad/something-new", {}, JORDAN)
-    assert code == 403 and "Admins only" in out["error"]
+    assert code == 403 and "Platform admins only" in out["error"]
+    assert call(api, "/api/cad/something-new", {}, AMY)[0] == 403                   # not even an app admin: deny by default
     assert call(api, "/api/cad/something-new", {}, CASEY)[0] == 404                  # allowed, then not found
     assert call(api, "/api/cad/incident/1/explode", {}, JORDAN)[0] == 403
 
@@ -257,11 +276,12 @@ def test_the_hub_enforces_roles_for_who_signed_in(keys, hub):  # noqa: F811
     as_ = lambda email: {"Cf-Access-Jwt-Assertion": jwt(keys[0], email=email)}
     me = req(hub.url + "/api/cad/whoami", headers=as_(JORDAN))[1]
     assert (me["role"], me["may"], me["enforced"], me["admins"]) == ("dispatcher", "dispatcher", True, ["Casey"])
+    assert (me["tier"], me["admin"]) == ("dispatch", False)
     # a dispatcher: calls yes, settings no (whatever operator the page claims)
     code, inc = req(hub.url + "/api/cad/incident", "POST", {"type": "STRU", "operator": "Casey"}, as_(JORDAN))
     assert code == 200
     code, out = req(hub.url + "/api/cad/settings/users", "POST", {"action": "add", "name": "Pat", "operator": "Casey"}, as_(JORDAN))
-    assert (code, out) == (403, {"error": "Admins only (you: dispatcher)"})
+    assert (code, out) == (403, {"error": "App admins only (you: dispatcher)"})
     # the radio switches forwarded to the station are settings too; the monitor's close is a call, removed: 410
     for path, body in (("/api/talkgroup", {"tg": 307, "record": True}), ("/api/talkgroup-group", {"group": "Fire", "main": True}),
                        ("/api/mode", {"mode": "trunk"}), ("/api/retranscribe", {"all": True})):

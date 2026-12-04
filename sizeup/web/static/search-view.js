@@ -125,7 +125,7 @@ window.SearchView = (() => {
       $("#sv-rows").replaceChildren(row0(`Search failed: ${e.message}`, 6));
     }
     const csv = $("#sv-csv");
-    show(csv, canDo("admin"));
+    show(csv, canDo("app"));
     csv.href = `/api/cad/search.csv?${params(st.q, 0)}`;
   }
   function row0(text, cols) {

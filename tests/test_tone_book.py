@@ -194,7 +194,7 @@ def test_viewers_and_dispatchers_read_admins_edit(tmp_path):
         for b in (body, {"action": "merge", "key": "harrison|ems", "into": {"places": ["Rye"], "service": "ems"}},
                   {"action": "entity", "key": "harrison|ems", "ours": True}):
             code_, out = call(api, "/api/cad/settings/tones", b, who)
-            assert code_ == 403 and "Admins only" in out["error"]
+            assert code_ == 403 and "admins only" in out["error"]
         code_, raw, _ = api.get("/api/cad/settings", "", Identity(email=who))
         assert code_ == 200 and "entities" in json.loads(raw)["tones"]
     assert call(api, "/api/cad/settings/tones", body, CASEY)[0] == 200

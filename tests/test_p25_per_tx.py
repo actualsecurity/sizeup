@@ -583,8 +583,8 @@ def test_a_crash_after_a_call_with_parts_never_makes_its_rows_again(two, tmp_pat
 def test_the_switch_is_per_system_off_unless_it_says_and_sets_the_patchs_env(tmp_path):
     from sizeup.radio import systems
     tr = ROOT / "deploy" / "trunk-recorder"
-    # the shipped rollout (#1036): `log` on both systems, then `on` system by system; a change here is a rollout step
-    shipped = {tr / "config.json": "log", tr / "systems" / "mrrs" / "config.json": "log"}
+    # the shipped rollout (#1036), step B (2026-12-02): MRRS `on`, the county still `log`; a change here is a rollout step
+    shipped = {tr / "config.json": "log", tr / "systems" / "mrrs" / "config.json": "on"}
     assert sorted(shipped) == sorted([tr / "config.json", *(tr / "systems").glob("*/config.json")])
     for conf, mode in shipped.items():
         assert json.loads(conf.read_text())["sizeup"].get("per_tx", "off") == mode, conf

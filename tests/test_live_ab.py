@@ -202,7 +202,16 @@ def test_a_pumping_live_gain_shows_as_a_high_gain_std(monkeypatch):
     assert float(r.lines[0].split(" range ")[1].split()[0]) > 9.0
 
 
-def test_a_steady_whine_the_clip_notched_is_reported_in_live():
+def test_a_steady_whine_the_clip_notched_is_cut_live_too():
+    """The live voice's notch (radio/livenotch.py, FM traffic: stt.notch_lines' rule): the A/B finds no tone left."""
+    r = Rig()
+    r.run(tx(5.0, whine=0.02))
+    assert numbers(r.lines[0])["tones"] == "none"
+
+
+def test_a_steady_whine_the_clip_notched_is_reported_in_live(monkeypatch):
+    """A tone live keeps and the clip notched (here: the live notch off) is what the A/B reports."""
+    monkeypatch.setattr(liveaudio, "NOTCH_RULE", {})
     r = Rig()
     r.run(tx(5.0, whine=0.02))
     m = numbers(r.lines[0])
@@ -265,10 +274,12 @@ def test_a_stream_with_no_clip_frees_its_buffer_and_gives_its_slot_back():
     r = Rig()
     r.run(tx(3.0), clip=False)
     assert list(r.sink.ends.values())[0]["outcome"] == "dropped"
-    assert r.lines == [] and r.ab.held() == (0, 0) and r.ab.stats()["no_clip"] == 1
+    [ln] = r.lines
+    assert ln.startswith("live A/B FG1 FG1-") and ln.endswith(" fm: not compared: ended dropped")
+    assert r.ab.held() == (0, 0) and r.ab.stats()["no_clip"] == 1
     r.clock.t += 5.0
     r.run(tx(3.0, seed=2))                                          # within 2 min, but the slot was given back
-    assert len(r.lines) == 1 and r.ab.stats()["sampled"] == 2
+    assert len(r.lines) == 2 and " r " in r.lines[1] and r.ab.stats()["sampled"] == 2
 
 
 def test_a_lost_stream_frees_its_buffer():
@@ -277,14 +288,15 @@ def test_a_lost_stream_frees_its_buffer():
     r.run(x[:int(4.5 * RATE)])                                      # keyed, mid-transmission
     assert r.ab.held()[0] == 1 and r.ab.held()[1] > 0
     r.sq.flush()                                                    # the receiver stopped
-    assert r.ab.held() == (0, 0) and r.ab.stats()["no_clip"] == 1 and r.lines == []
+    assert r.ab.held() == (0, 0) and r.ab.stats()["no_clip"] == 1 and r.lines[0].endswith("not compared: ended lost")
 
 
 def test_a_stream_the_lane_cut_is_not_compared():
     r = Rig()
     r.sink.refuse_after = 4                                         # the lane took 4 chunks, then cut it
     r.run(tx(4.0))
-    assert r.lines == [] and r.ab.held() == (0, 0) and r.ab.stats()["no_clip"] == 1
+    [ln] = r.lines
+    assert ln.endswith("not compared: ended lost") and r.ab.held() == (0, 0) and r.ab.stats()["no_clip"] == 1
 
 
 def test_sampling_is_one_per_channel_per_two_minutes_and_only_what_was_listened_to():
@@ -347,7 +359,9 @@ def test_the_worker_compares_off_the_capture_thread_and_logs_the_hourly_medians(
     assert ab.held() == (0, 0) and not any(ln.startswith("live A/B hour") for ln in lines)
     clock.t += liveab.SUMMARY_S
     ab._summaries()
-    [hour] = [ln for ln in lines if ln.startswith("live A/B hour")]
+    [hour] = [ln for ln in lines if ln.startswith("live A/B hour FG1")]
+    assert [ln for ln in lines if ln.startswith("live A/B hour:")] == [
+        "live A/B hour: 3 sampled, 3 compared in 60 min"]                   # (the hour's counts: nothing skipped)
     assert hour.startswith("live A/B hour FG1: 3 tx, level ") and " lsd " in hour and " edges " in hour
 
 
@@ -544,7 +558,9 @@ def test_audio_that_does_not_correlate_is_counted_unaligned_and_left_out():
     for k in range(0, len(live), 2000):
         ab.add("s", 100.0 + k / OUT_RATE, mulaw_encode(live[k:k + 2000]))
     ab.end("s", "clip", [("x", 100.0, 105.0)])
-    assert lines == [] and ab.stats()["unaligned"] == 1 and ab.stats()["compared"] == 0 and not ab._hour
+    [ln] = lines                                                    # (a line saying so, no measurement, no median)
+    assert ln.startswith("live A/B FG1 s fm: not compared: unaligned (r 0.") and " clip 5.00 s)" in ln
+    assert ab.stats()["unaligned"] == 1 and ab.stats()["compared"] == 0 and not ab._hour
     assert ab.held() == (0, 0)
 
 
@@ -607,3 +623,72 @@ def test_the_station_status_survives_a_failing_stats():
     link = StationLink.__new__(StationLink)
     link.app = type("A", (), {"live_audio": Cap()})()
     assert link.live_stats()["ab"] == {"on": True}
+
+
+def test_sampled_but_none_compared_in_an_hour_says_why_once():
+    clock, lines = Clock(), []
+    ab = LiveAB(lambda cid: None, log=lines.append, clock=clock, sync=True)
+    assert ab.begin("South 2", "paging", "a")
+    ab.add("a", 100.0, b"\xff" * 16000)
+    ab.end("a", "clip", [("South2-1", 100.0, 102.0)])               # (its clip not in memory: missing)
+    assert lines == ["live A/B South 2 a paging: not compared: clip missing (not in memory)"]
+    assert not ab.begin("South 2", "paging", "a2")                  # (within its 2 minutes: not sampled)
+    clock.t += 130
+    assert ab.begin("FG1", "fm", "b")
+    ab.end("b", "dropped", [])
+    assert lines[-1] == "live A/B FG1 b fm: not compared: ended dropped"
+    clock.t += liveab.SUMMARY_S
+    ab._summaries()
+    [why] = [ln for ln in lines if ln.startswith("live A/B warning")]
+    assert why == ("live A/B warning: none of 2 sampled stream(s) compared in 62 min: ended without a clip 1, "
+                   "clip missing 1; not sampled 1 (the channel's 2 min slot)")
+    from sizeup import logscrub
+    assert logscrub.level(6, why) == "warning"
+    clock.t += liveab.SUMMARY_S
+    ab._summaries()
+    assert len([ln for ln in lines if ln.startswith("live A/B warning")]) == 1   # (once: a new hour starts at a stream)
+
+
+def test_a_clip_under_a_second_of_overlap_is_counted_short_and_said():
+    lines, clips = [], {}
+    ab = LiveAB(clips.get, log=lines.append, clock=Clock(), sync=True)
+    x = speech(3.0)
+    clips["c"] = (np.clip(x, -1, 1) * 32767).astype(np.int16)
+    assert ab.begin("FG1", "fm", "s")
+    ab.add("s", 100.0, mulaw_encode(x[::2][:int(0.6 * OUT_RATE)]))   # (0.6 s of live: the lane cut it short)
+    ab.end("s", "clip", [("c", 100.0, 103.0)])
+    [ln] = lines
+    assert ln.startswith("live A/B FG1 s fm: not compared: short (0.") and "live 0.60 s, clip 3.00 s" in ln
+    assert ab.stats()["short"] == 1 and ab.stats()["missing"] == 0 and ab.stats()["compared"] == 0
+
+
+def test_an_hour_with_a_comparison_counts_every_reason_and_an_idle_hour_says_nothing():
+    r = Rig()
+    r.run(tx(4.0))
+    r.clock.t += 5.0
+    r.run(tx(3.0, seed=2))                                          # (the channel's slot: not sampled)
+    r.clock.t += 130.0
+    r.run(tx(3.0, seed=3), clip=False)                              # (sampled, no clip)
+    assert r.ab.stats()["compared"] == 1
+    r.clock.t += liveab.SUMMARY_S
+    r.ab._summaries()
+    [hour] = [ln for ln in r.lines if ln.startswith("live A/B hour:")]
+    assert hour.startswith("live A/B hour: 2 sampled, 1 compared in 6") and hour.endswith(
+        " min; not compared: ended without a clip 1; not sampled 1 (the channel's 2 min slot)")
+    assert not [ln for ln in r.lines if "warning" in ln]
+    n = len(r.lines)
+    idle = LiveAB(lambda cid: None, log=r.lines.append, clock=Clock(), sync=True)
+    idle._summaries(force=True)
+    assert len(r.lines) == n
+
+
+def test_the_worker_starts_with_the_first_sample_so_its_hourly_lines_come_without_a_clip():
+    ab = LiveAB(lambda cid: None, clock=Clock())
+    assert ab._thread is None
+    assert ab.begin("FG1", "fm", "a")
+    assert ab._thread is not None and ab._thread.is_alive()
+
+
+def test_a_begin_that_raises_is_counted():
+    ab = LiveAB(lambda cid: None, clock=lambda: 1 / 0, sync=True)
+    assert not ab.begin("FG1", "fm", "a") and ab.n["errors"] == 1

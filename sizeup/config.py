@@ -82,6 +82,9 @@ class ChannelCfg:
     # Key-ups (KEYUP_SPLIT_S / KEYUP_JUMP_DB above): None: by kind
     split_s: float | None = None
     jump_db: float | None = None
+    # kind given in the config (False: left out, "traffic" by default): the live voice's tone notch only on a kind
+    # that was given (radio/livenotch.py, #1125: a channel of unknown use never has a steady tone cut out)
+    kind_set: bool = True
 
     @property
     def keyups(self) -> str:
@@ -1536,7 +1539,7 @@ def load(path: str | Path) -> Config:
                                    float(drop) if drop else None,
                                    float(hang) if hang is not None else None,
                                    float(cont) if cont is not None else None,
-                                   split_s=split, jump_db=jump))
+                                   split_s=split, jump_db=jump, kind_set="kind" in c))
     labels = [c.label for c in channels]
     if len(set(labels)) != len(labels):
         raise ConfigError("radio.channels: two channels have the same label")

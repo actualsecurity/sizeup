@@ -164,7 +164,7 @@ window.RadioViews = (() => {
 
   // ---- the editor -------------------------------------------------------------------------------------------------
 
-  const isAdmin = () => typeof canDo !== "function" || canDo("admin");
+  const isAdmin = () => typeof canDo !== "function" || canDo("app");
   function badge(v) {
     const svc = service(v);
     const b = el("span", `rn-svc rn-${svc || "any"}`, v.mark || "·");
