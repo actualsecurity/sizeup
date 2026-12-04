@@ -440,10 +440,13 @@ class MetricStore:
         """A station deleted on the hub (sizeup/cloud/stations.py delete, #1113): all its rows gone (raw, events,
         hourly, series), in chunks of `chunk` rows a transaction (the writer's lock let go between them). A copy
         restored later may bring some back: ignored() leaves them out when read. The rows deleted (0: none, no file
-        made). fence.FencedWrite when this task isn't the leader."""
+        made). fence.FencedWrite when this task isn't the leader; MetricsError for a station ignored() counts."""
         station = _text(station, 64)
         if not station or not self._exists():
             return 0
+        if not self.ignored(station):
+            # never a counted station's rows (the live one's): only an id ignored() leaves out can be deleted
+            raise MetricsError(f"{station} is a station whose metrics count: not deleted")
         n = 0
         for table in ("raw", "events", "hourly", "series"):
             while True:

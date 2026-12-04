@@ -57,8 +57,8 @@ effect at the next request too. Last used: in memory, written at most every TOUC
                                                                                one's first use (ROTATE_GRACE_S at most)
     python -m sizeup.cloud.stations [--state DIR] revoke <id>                  refused from its next request
     python -m sizeup.cloud.stations [--state DIR] delete <id>                  a revoked one's entry removed (its
-                                                                               metrics left out when read; the card's
-                                                                               Delete also removes them)
+                                                                               metrics left out when read, removed at
+                                                                               the hub's next janitor turn)
     python -m sizeup.cloud.stations [--state DIR] rename <id> <name>
     python -m sizeup.cloud.stations [--state DIR] retire-shared [--force] | restore-shared
     python -m sizeup.cloud.stations [--state DIR] reset-shared-id [--id ID]    the shared token's station: set, or cleared
@@ -714,6 +714,9 @@ class StationRegistry:
         sid, name = self._id(sid), self._name(name)
         if self.row(sid) is not None:
             raise StationError(f"{sid} exists: Rotate issues it a new token")
+        if (self.deleted().get(sid) or {}).get("pending"):
+            # its old rows still being removed: a new station's must never mix with them (the hub's janitor finishes)
+            raise StationError(f"{sid} was deleted and its old metrics are still being removed: try again in a few minutes")
         token = make_token(sid)
         try:
             self._w("INSERT INTO stations (id, name, hash, status_hash, created, created_by) VALUES (?, ?, ?, ?, ?, ?)",
@@ -770,8 +773,20 @@ class StationRegistry:
             return {}
         return {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
 
+    def pending_deletions(self) -> list[str]:
+        """Deleted stations whose metric rows the hub hasn't finished removing (the leader's janitor resumes them)."""
+        return [k for k, v in self.deleted().items() if v.get("pending")]
+
+    def deletion_done(self, sid: str) -> None:
+        """Its metric rows removed (or nothing left to remove): a new station may take the id."""
+        d = self.deleted()
+        if sid in d and d[sid].get("pending"):
+            d[sid] = {k: v for k, v in d[sid].items() if k != "pending"}
+            self._set_deleted(d)
+
     def _set_deleted(self, d: dict[str, dict]) -> None:
-        keep = dict(sorted(d.items(), key=lambda kv: kv[1].get("at") or 0)[-DELETED_MAX:])
+        old = sorted(d.items(), key=lambda kv: (bool(kv[1].get("pending")), kv[1].get("at") or 0))
+        keep = dict(sorted(old[-DELETED_MAX:], key=lambda kv: kv[1].get("at") or 0))   # (a pending one kept first)
         if keep:
             self.mdb.put(META_DELETED, json.dumps(keep, separators=(",", ":")))
         else:
@@ -780,16 +795,22 @@ class StationRegistry:
 
     def delete(self, sid, by: str = "") -> None:
         """A revoked station's entry removed (#1113): its row and token hash go (a minimal record stays, so its token
-        is still refused as revoked), and on_delete drops what the hub keeps under its id (its signal metrics). Never an
-        active token: revoke it first."""
+        is still refused as revoked), and on_delete drops what the hub keeps under its id (its signal metrics; "pending"
+        until done, resumed by the leader's janitor, and the id can't be added again until then). Never an active token
+        (revoke it first), nor the shared token's station while that token is in use."""
         sid = self._id(sid)
         row = self.row(sid)
         if row is None:
             raise StationError(f"no station {sid}")
         if row["revoked"] is None:
             raise StationError(f"{sid} is active: revoke it first")
+        if self.shared and self.retired() is None and (sid == self.legacy_id() or sid in self.aliases()):
+            # the shared token still serves this id: its metrics are the live station's (metrics_ignored counts them)
+            raise StationError(f"{sid} is the shared token's station (still in use): its revoked own token stays listed "
+                               "until the shared token is retired")
         self._w("DELETE FROM stations WHERE id = ?", (sid,))
-        self._set_deleted({**self.deleted(), sid: {"at": self.clock(), "by": by or "", "hash": row["hash"]}})
+        self._set_deleted({**self.deleted(), sid: {"at": self.clock(), "by": by or "", "hash": row["hash"],
+                                                   "pending": True}})
         self._used.pop(sid, None)
         self._written.pop(sid, None)
         self.forget(sid)

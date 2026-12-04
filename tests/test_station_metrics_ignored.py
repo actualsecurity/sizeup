@@ -19,7 +19,7 @@ from sizeup.cloud import metricsinsight as mi
 from sizeup.cloud import sttarrival
 from sizeup.cloud.access import Identity
 from sizeup.cloud.client import HubClient
-from sizeup.cloud.metricstore import MetricStore
+from sizeup.cloud.metricstore import MetricsError, MetricStore
 from sizeup.cloud.stations import Refused, StationError, StationRegistry
 from sizeup.cloud.hubstore import MonitorDb
 from tests.test_cad import make_cad
@@ -183,6 +183,10 @@ def test_delete_is_for_a_revoked_station_only_and_its_token_stays_refused(tmp_pa
     assert e.value.reason == "token_unknown"
     assert "hash" not in json.dumps(reg.panel())
     assert reg.metrics_ignored(STRAY)
+    assert reg.pending_deletions() == [STRAY]
+    with pytest.raises(StationError, match="still being removed"):
+        reg.add(STRAY)                                        # never mixed with its old rows
+    reg.deletion_done(STRAY)
     reg.add(STRAY)                                            # the id given to a new station: it counts from now on
     assert not reg.metrics_ignored(STRAY) and STRAY not in reg.deleted()
 
@@ -202,10 +206,14 @@ def test_forget_station_removes_all_its_rows_in_chunks_and_nothing_else(tmp_path
         assert store._read(f"SELECT COUNT(*) FROM {t} WHERE station = ?", (STRAY,))[0][0] == 0
         assert store._read(f"SELECT COUNT(*) FROM {t} WHERE station = ?", (REAL,))[0][0] == before[t]
     assert store.forget_station(STRAY) == 0
+    with pytest.raises(MetricsError, match="count"):
+        store.forget_station(REAL)                            # a counted station's rows: never
+    assert store._read("SELECT COUNT(*) FROM raw WHERE station = ?", (REAL,))[0][0] == before["raw"]
+    stray_burst(store)
     store.may_write = lambda: False
     from sizeup import fence as fence_mod
     with pytest.raises(fence_mod.FencedWrite):
-        store.forget_station(REAL)
+        store.forget_station(STRAY)
 
 
 def test_the_hub_ignores_a_revoked_stray_and_the_cards_delete_removes_its_metrics(tmp_path):
@@ -240,3 +248,65 @@ def test_the_card_offers_delete_for_a_revoked_station():
     from pathlib import Path
     js = (Path(__file__).resolve().parent.parent / "sizeup/web/static/stations.js").read_text()
     assert 'action: "delete"' in js and "revoke it first" not in js
+
+
+def test_delete_never_takes_the_shared_tokens_live_station(tmp_path):
+    """The review's probe: after a shared -> own migration attempt, a revoked own token with the shared token's id (or a
+    former id of it) while the shared token is in use: Delete refused, its rows and the paging guard untouched."""
+    reg, store, ins = setup(tmp_path)
+    paging_week(store, REAL)
+    alone = ins.paging_levels("S2")
+    rows = store._read("SELECT COUNT(*) FROM raw WHERE station = ?", (REAL,))[0][0]
+    reg.add(REAL)
+    reg.revoke(REAL)
+    with pytest.raises(StationError, match="shared token's station"):
+        reg.delete(REAL)
+    reg.set_shared_id("station-b", "admin@example.org", confirm=True)      # REAL is now a former id (an alias)
+    with pytest.raises(StationError, match="shared token's station"):
+        reg.delete(REAL)
+    assert reg.row(REAL) is not None and reg.pending_deletions() == []
+    assert store._read("SELECT COUNT(*) FROM raw WHERE station = ?", (REAL,))[0][0] == rows
+    reg.set_shared_id(REAL, "admin@example.org", confirm=True)
+    assert ins.paging_levels("S2") == alone
+    reg.retire_shared(force=True)                             # the shared token retired: then it's an ordinary revoked one
+    reg.delete(REAL)
+    assert reg.pending_deletions() == [REAL]
+
+
+def test_forget_station_takes_the_exact_id_only(tmp_path):
+    _reg, store, _ins = setup(tmp_path)
+    stray_burst(store)
+    put(store, "st-stray-2", "S2", floor_minutes(NOW - 3600, 30, kind="paging"))
+    put(store, "st-stra", "S2", floor_minutes(NOW - 3600, 20, kind="paging"))
+    store.forget_station(STRAY)
+    left = dict(store._read("SELECT station, COUNT(*) FROM raw GROUP BY station"))
+    assert left == {"st-stray-2": 30, "st-stra": 20}
+
+
+def test_a_deletion_cut_short_is_resumed_by_the_janitor_and_blocks_a_re_add_until_then(tmp_path):
+    hub = HubRun(hub_cfg(tmp_path, cloud_legacy_station_id=REAL))
+    try:
+        app = hub.app
+        reg, store = app.hub.stations, app.metric_store
+        reg.add(STRAY)
+        now = time.time()
+        store.ingest(STRAY, [{"k": "floor", "s": "S2", "at": now - 120 + k, "q90": 9.1} for k in range(5)])
+        store.ingest(REAL, [{"k": "floor", "s": "S2", "at": now - 120 + k, "q90": 9.0} for k in range(5)])
+        reg.revoke(STRAY)
+        reg.on_delete = None                                  # the hub stopped before its thread ran (a failover)
+        reg.delete(STRAY)
+        assert reg.pending_deletions() == [STRAY]
+        with pytest.raises(StationError, match="still being removed"):
+            reg.add(STRAY)
+        assert store.index()["series"] and {s["station"] for s in store.index()["series"]} == {REAL}   # ignored meanwhile
+        store.may_write = lambda: False                       # a standby's turn: nothing, still pending
+        assert app.resume_station_deletions() == 0 and reg.pending_deletions() == [STRAY]
+        store.may_write = lambda: True
+        app.metrics_turn()                                    # the leader's janitor
+        assert reg.pending_deletions() == []
+        assert {s["station"] for s in store.index(everyone=True)["series"]} == {REAL}
+        reg.add(STRAY)                                        # now the id may be a new station's: nothing old under it
+        assert store._read("SELECT COUNT(*) FROM raw WHERE station = ?", (STRAY,))[0][0] == 0
+        assert store._read("SELECT COUNT(*) FROM raw WHERE station = ?", (REAL,))[0][0] == 5
+    finally:
+        hub.close()

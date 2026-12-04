@@ -1545,6 +1545,7 @@ class HubApp(App):
         self._stt_arrival_cache = None
         self.health.stt_arrival = self.stt_arrival_stats
         self._renaming = threading.Lock()                  # apply_station_renames: one at a time
+        self._forgetting = threading.Lock()                # forget_station_metrics: one at a time
         app_mod._mark("hub")
 
     def _perf_sizes(self) -> None:
@@ -4755,25 +4756,42 @@ class HubApp(App):
 
     def forget_station_metrics(self, sid: str) -> int:
         """A deleted station's signal metrics removed (Hub._station_deleted, #1113), and what was worked out from them.
-        On a standby (fenced) nothing: its rows stay ignored when read. The rows deleted."""
-        ins = getattr(self, "metric_insight", None)
-        if ins is not None:
-            ins.forget_station(sid)
+        Only while its deletion is pending (StationRegistry.pending_deletions), which it ends; on a standby (fenced), or
+        when it fails, it stays pending (the leader's janitor resumes it: resume_station_deletions) and its rows stay
+        ignored when read. The rows deleted."""
+        from sizeup.cloud.metricstore import MetricsError
+        reg = self.hub.stations
         store = getattr(self, "metric_store", None)
         if store is None:
             return 0
-        try:
-            n = store.forget_station(sid)
-        except fence_mod.FencedWrite:
-            return 0
-        except Exception as e:  # noqa: BLE001 - its rows are ignored when read anyway
-            self.hub.log(f"stations: {sid}: station metrics not deleted: {type(e).__name__}: {e}")
-            return 0
+        with self._forgetting:                     # (the delete's thread and the janitor's resume: one at a time)
+            if sid not in reg.pending_deletions():
+                return 0
+            try:
+                n = store.forget_station(sid)
+            except fence_mod.FencedWrite:
+                return 0                           # not the leader: the next one's janitor resumes it
+            except MetricsError as e:              # counted again (an admin made it the shared token's id): kept
+                self.hub.log(f"stations: {sid}: station metrics kept: {e}")
+                reg.deletion_done(sid)
+                return 0
+            except Exception as e:  # noqa: BLE001 - its rows are ignored when read anyway; resumed at the next turn
+                self.hub.log(f"stations: {sid}: station metrics not deleted: {type(e).__name__}: {e}")
+                return 0
+            reg.deletion_done(sid)
+        ins = getattr(self, "metric_insight", None)
+        if ins is not None:
+            ins.forget_station(sid)
         if n:
             self.hub.log(f"stations: station metrics: {n} row(s) of deleted {sid} removed")
             store.copy_soon()
         self._stt_arrival_cache = None
         return n
+
+    def resume_station_deletions(self) -> int:
+        """Deleted stations whose rows weren't all removed (a restart, a failover, the CLI's delete): finished now (the
+        janitor's turn). The rows deleted."""
+        return sum(self.forget_station_metrics(sid) for sid in self.hub.stations.pending_deletions())
 
     def _metrics_backup(self) -> None:
         """The station metrics' copies (sizeup/cloud/metricstore.py backup_turn): settle from the bucket, then a copy
@@ -4817,6 +4835,7 @@ class HubApp(App):
         """The janitor's station-metrics turn: the renames, then the rollups and retention (maintain), which wait for
         the next turn while a move runs (a rollup of a move half done would be wrong). None: skipped for a move."""
         self.apply_station_renames()
+        self.resume_station_deletions()
         if not self._renaming.acquire(blocking=False):
             return None
         try:
