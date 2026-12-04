@@ -2192,13 +2192,15 @@ class App:
     def p25_status(self) -> dict:
         """The station status's "p25" (Health's "<system> down"): {<system>: {state: ok | down | hung, since, reason}}
         for each P25 system this station runs: the county's while its job is expected, another while one of its jobs
-        has a dongle (trunk_recorder.p25_signal). {} with none."""
+        has a dongle and no reception test has it (trunk_recorder.p25_signal). {} with none."""
         out: dict[str, dict] = {}
         assigned = set((self.assign or {}).values())
         if self.recorder is not None and self.p25 is not None and (not self.shared or P25_MODE in assigned):
             if (sig := trunk_recorder.p25_signal(self.recorder)) is not None:
                 out[sources.COUNTY] = sig
         for rt in self.systems.values():
+            if rt.probe is not None:
+                continue                                 # (#410) a reception test has it: a weak site is no outage
             if rt.running(assigned) and (sig := trunk_recorder.p25_signal(rt.recorder)) is not None:
                 out[rt.system.name] = sig
         return out

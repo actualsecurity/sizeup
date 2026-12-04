@@ -6,8 +6,8 @@ no P25 condition but the county's.
 The station side (sizeup/radio/trunkrecd.py): the usbfs limit looked at before each start (a fake sysfs here), a
 crash loop said as one status and a summary line every few minutes, a start that hangs restarted by the watchdog, and
 the P25 signal (status "p25": ok / down / hung, since, reason) from its process and control channel only. The hub
-side (sizeup/cloud/health.py): every P25 system the station runs is a dispatch job of its own, "cover:<label>",
-pushed, reminded and cleared exactly as the county's, one alert per system. No hardware, no real data: made-up
+side (sizeup/cloud/health.py): every other P25 system the station runs is a dispatch job of its own,
+"p25down:<label>", pushed, reminded and cleared exactly as the county's, one alert per system, muted apart. No hardware, no real data: made-up
 serials, systems and times."""
 from __future__ import annotations
 
@@ -168,15 +168,18 @@ def test_a_start_that_hangs_at_0_per_s_is_hung_and_the_watchdog_restarts_it(tmp_
 def test_the_signal_never_comes_from_traffic_only_from_the_control_channel(tmp_path):
     """A quiet system decodes its control channel all day: ok however long no call comes; a short dip under 2/s is no
     change; a minute under it is hung."""
-    _county, mrrs, _pop, _logs, _d = service(tmp_path)
+    _county, mrrs, pop, _logs, _d = service(tmp_path)
     ask_system(tmp_path, {0: "pd-a"})
     mrrs.step(1000.0, mono=1000.0)
-    t = 1000.0
-    while t < 1000.0 + 2 * 3600:                         # 2 h, no call at all, every rate logged and healthy
-        mrrs.watchdog.line(RATE40, t)
+    feed(mrrs, TR_START, 1001.0)                         # its start's own lines: every rate logged (warn rate -1)
+    t, said = 1003.0, set()
+    while t < 1000.0 + 2 * 3600:                         # 2 h, no call at all: a healthy rate line every 3 s
+        feed(mrrs, [RATE40], t)
+        if round(t - 1003.0) % 60 == 0:                  # (a step a minute)
+            said.add(mrrs.step(t, mono=t)["p25"]["state"])
         t += 3.0
-    mrrs.watchdog.cc_all = True
-    assert mrrs.step(t, mono=t)["p25"] == {"state": "ok", "since": t, "reason": ""}
+    assert said == {"ok"} and len(pop.started) == 1      # never hung, never restarted by the watchdog
+    assert mrrs.step(t, mono=t)["p25"]["state"] == "ok"
     for k in range(5):                                   # a 15 s dip
         mrrs.watchdog.line(RATE0, t + 3 * k)
     assert mrrs.step(t + 15, mono=t + 15)["p25"]["state"] == "ok"
@@ -225,15 +228,15 @@ def todays(t):
 def test_todays_outage_is_one_urgent_alert_within_5_min_reminded_and_cleared(tmp_path):
     r = Rig(channels=PAGING)
     run(r, 0, COVER_DOWN_S - TICK, lambda: todays(r.hub.now - T0 + TICK))
-    assert urgent(r) == [] and not any(k.startswith("cover:") for k in r.keys())
+    assert urgent(r) == [] and not any(k.startswith(("cover:", "p25down:")) for k in r.keys())
     run(r, COVER_DOWN_S, COVER_DOWN_S, lambda: todays(COVER_DOWN_S))
     m = r.n.msgs[-1]
     assert m["title"] == "MRRS down 5 min: crash-looping · PCFD station" and m["priority"] == 5
     assert "MRRS (P25) down: crash-looping: 3 exits in 2 min, last: (error) Source 0 has stopped" in m["body"]
     assert "since " + H._hhmm(T0) in m["body"] and "dispatch" not in m["body"]
     (a,) = [a for a in r.h.alerts() if "MRRS" in a["key"] or "mrrs" in a["key"]]   # ONE alert for the system
-    assert a["key"] == "cover:MRRS" and a["severity"] == "critical" and a["since"] == T0
-    assert r.keys() == ["cover:MRRS"]                                    # nothing else (the county, paging: fine)
+    assert a["key"] == "p25down:MRRS" and a["severity"] == "critical" and a["since"] == T0
+    assert r.keys() == ["p25down:MRRS"]                                    # nothing else (the county, paging: fine)
     run(r, COVER_DOWN_S + TICK, 40 * 60, lambda: todays(600))
     assert urgent(r) == ["MRRS down 5 min: crash-looping", "Still: MRRS down 35 min: crash-looping"]
     # back: "All clear" once it has decoded 2 min straight, and only then
@@ -255,18 +258,23 @@ def test_hung_counts_as_down_and_an_idle_system_never_alerts():
         return with_mrrs({**OK, "mrrs": {"state": "hung", "since": T0 + 3 * 3600, "reason": "control channel 0/s"}},
                          heard=r.hub.now)
     run(r, 3 * 3600 + TICK, 3 * 3600 + COVER_DOWN_S, hung)
-    assert urgent(r) == ["MRRS down 5 min: control channel 0/s"] and r.keys() == ["cover:MRRS"]
+    assert urgent(r) == ["MRRS down 5 min: control channel 0/s"] and r.keys() == ["p25down:MRRS"]
 
 
 def test_a_station_before_the_signal_falls_back_to_the_systems_row():
     r = Rig(channels=PAGING)
     down = with_mrrs(row_state="down")
     run(r, 0, COVER_DOWN_S, down)
-    assert urgent(r) == ["MRRS down 5 min: trunk-recorder down"] and r.keys() == ["cover:MRRS"]
+    assert urgent(r) == ["MRRS down 5 min: trunk-recorder down"] and r.keys() == ["p25down:MRRS"]
+    # its control channel under 2/s: hung only after the station's own minute of grace, then the 5 min
     r = Rig(channels=PAGING)
     deaf = with_mrrs(cc={"rate": 0.0, "low_since": T0, "last_low": T0, "retunes": 9, "last_retune": T0,
                          "silent_since": None})
-    run(r, 0, COVER_DOWN_S, deaf)
+    run(r, 0, 55, deaf)
+    assert all(s["state"] == "ok" for s in r.h.model(T0 + 55)["p25"].values())
+    run(r, 60, H.CC_FALLBACK_HUNG_S + COVER_DOWN_S - TICK, deaf)
+    assert urgent(r) == []
+    run(r, H.CC_FALLBACK_HUNG_S + COVER_DOWN_S, H.CC_FALLBACK_HUNG_S + COVER_DOWN_S, deaf)
     assert urgent(r) == ["MRRS down 5 min: control channel not decoding"]
     r = Rig(channels=PAGING)
     run(r, 0, 3600, lambda: with_mrrs(heard=r.hub.now))   # running, decoding: never
@@ -312,3 +320,58 @@ def test_the_station_sends_its_signal_in_the_contracts_shape(tmp_path):
     # the service gone quiet: down since its last report
     sig = rec.p25_signal(u, now=1001.0 + trunkrecd.STALE_S + 30)
     assert sig["state"] == "down" and sig["since"] == 1001.0 and "isn't reporting" in sig["reason"]
+
+
+def test_a_dongle_held_by_another_app_is_a_handover_never_a_page():
+    """The review's case: MRRS's dongle handed to shortfinal (or the ADS-B / AIS decoder). The station's signal leaves a
+    held system out; its row says "held". Neither the signal's absence nor the row is an outage, with or without the
+    station's "p25" key."""
+    for p25 in (None, {**OK}):                           # a station before the signal; one that sends it without MRRS
+        r = Rig(channels=PAGING)
+        run(r, 0, 2 * 3600, lambda: with_mrrs(p25, row_state="held", heard=r.hub.now))
+        assert r.n.msgs == [] and r.keys() == [], p25
+    # and a row that says "down" is no outage either when the station sends its own signal (it judged MRRS off)
+    r = Rig(channels=PAGING)
+    run(r, 0, 3600, lambda: with_mrrs({**OK}, row_state="down", heard=r.hub.now))
+    assert r.n.msgs == []
+
+
+def test_a_system_under_a_reception_test_is_never_in_the_signal(tmp_path):
+    """#410: a reception test gives the system a dongle job (app.assign) at a site that may decode nothing: that is the
+    test's finding, never "MRRS down" for the hours it runs."""
+    from types import SimpleNamespace
+    import sizeup.app as appmod
+    from sizeup.radio import recorder as rec
+    calls = []
+
+    def signal(r):
+        calls.append(r)
+        return {"state": "hung", "since": T0, "reason": "control channel 0/s"}
+    rt = SimpleNamespace(probe=object(), recorder="mrrs-recorder", running=lambda assigned: [0],
+                         system=SimpleNamespace(name="mrrs"))
+    app = SimpleNamespace(assign={"00000201": "MRRS 770"}, recorder=None, p25=None, shared=True, systems={"mrrs": rt})
+    orig = rec.p25_signal
+    rec.p25_signal = signal
+    try:
+        assert appmod.App.p25_status(app) == {} and calls == []
+        rt.probe = None                                  # the test over: judged again
+        assert appmod.App.p25_status(app) == {"mrrs": signal(None)}
+    finally:
+        rec.p25_signal = orig
+
+
+def test_muting_a_known_mrrs_outage_never_mutes_fire_ems_15_nor_the_reverse():
+    from tests.test_dispatch_coverage import p25_gone
+    both = lambda: dict(p25_gone(), p25={**OK, "mrrs": {"state": "down", "since": T0, "reason": "crash-looping"}},
+                        **{k: v for k, v in with_mrrs().items() if k == "p25_systems"})
+    assert H.alert_kind("p25down:MRRS") == "p25down" and H.alert_kind("cover:Fire/EMS 15") == "cover"
+    assert "p25down" in H.MUTE_KINDS and "p25down" in H.MUTE_HINTS and "p25down" in H.MUTE_TIMED_ONLY
+    r = Rig(channels=PAGING)
+    r.h.mutes = lambda: {"p25down": {"until": T0 + 24 * 3600}}
+    run(r, 0, COVER_DOWN_S, both)
+    assert urgent(r) == ["Fire/EMS 15 down 5 min: SDR 103 gone"]          # the county still pages
+    assert {"cover:Fire/EMS 15", "p25down:MRRS"} <= set(r.keys())         # (MRRS on Health, not pushed)
+    r = Rig(channels=PAGING)
+    r.h.mutes = lambda: {"cover": {"until": T0 + 24 * 3600}}
+    run(r, 0, COVER_DOWN_S, both)
+    assert urgent(r) == ["MRRS down 5 min: crash-looping"]               # MRRS still pages
