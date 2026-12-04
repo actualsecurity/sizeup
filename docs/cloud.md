@@ -256,7 +256,12 @@ source error: it never applies) or `apply_failed` (it may apply once the hub is 
 station resends the post. The hub refuses a whole batch only when it can't read it: `413 {reason: too_large,
 max_bytes}` or `400 {reason: bad_json | bad_batch}`.
 
-The station treats 400 / 413 / 422 as "refused for good":
+The station treats 400 / 413 / 422 as "refused for good", except `400 bad_json` first: the station always writes JSON,
+so the body was damaged on the way (a restart once cut an upload mid-body, #1110). A batch of two or more events with
+no quarantined copy in it goes again whole and unchanged once, at once (never a wait: every event behind it, a new page
+too, would wait with it); then it is split as below. The hub never parsed it, and it skips any event at or under its
+cursor, so a resend never applies an event twice. A body the hub got cut short is `408 incomplete_body` (#1111),
+retried unchanged like a 5xx: never split or quarantined.
 
 - It splits the batch in halves (by size too, for a 413) until the refused event is alone. Everything behind it goes
   on in order.
@@ -267,7 +272,12 @@ The station treats 400 / 413 / 422 as "refused for good":
   500 rows the oldest non-critical go; over 50 MB of clips the oldest clips go (the rows stay); a clip over 8 MB isn't
   kept.
 - A page, its text, an alarm or a `source_event` (not one the hub calls malformed) is critical: it is sent again as a
-  new event after 10 min, 30 min, then hourly, for 8 tries or 24 h, then "stuck" until a person drops it.
+  new event after 10 min, 30 min, then hourly, for 8 tries or 24 h, then "stuck" until a person drops it. Any other
+  event refused as `bad_json`, a recording too, is sent again the same way (never its fault, never stranded): a
+  warning on Health with its next try while it has tries, critical once stuck. At most 100 of those are being sent
+  again at once (the oldest beyond go stuck, said in the log), and a stuck one may go to keep the quarantine at 500
+  rows (the station's own store keeps its clip). A copy sent again goes as a new event, so it can reach the hub after
+  later events (a late `retext`, `heard` or `activity`; the hub handles a late one).
 - A `source_event` is a snapshot. A quarantined one is dropped once the feed has sent a newer report of the same event,
   and the hub ignores a report more than 2 min older than the one it applied (`source_reports.seen_at`; within 2 min
   it is applied, so the station's clock stepping back never drops a newer one). A copy the quarantine sends again
@@ -525,7 +535,7 @@ works from the rows alone and the panel says so.
 | *channel* stuck open | the squelch open without a break (#116's `stuck`, 2 min) | warning |
 | P25 trunk silent | trunk-recorder running but no call on **any** talkgroup for `p25_silent_min` (20 min; `p25_silent_night_min`, 60 min, for a silence that reaches 00-06; longer when the system's learned gaps say so), or trunk-recorder losing the control channel (decode rate under 2/s) for 2 min (below) | critical |
 | Station's events backing up | the oldest event waiting on the station is `outbox_min` (5 min) old: it couldn't reach the hub. The hub can't see that while it happens, so it shows when the station is back, from the age of the oldest event it reports, and clears as it drains | warning |
-| Station event rejected by hub: *type* | a page, its text, an alarm or an incident source's event the hub refuses for good, held in the station's quarantine ([What flows](#what-flows)): sent again every 10 min to 1 h, then stuck until `sizeup-station quarantine drop`; "Station alarm delivered late, not raised" for one taken too late | critical |
+| Station event rejected by hub: *type* | a page, its text, an alarm or an incident source's event the hub refuses for good (or another type refused as `bad_json`, once stuck after its tries; a warning while it is still sent again), held in the station's quarantine ([What flows](#what-flows)): sent again every 10 min to 1 h, then stuck until `sizeup-station quarantine drop`; "Station alarm delivered late, not raised" for one taken too late | critical |
 | Station event rejected by hub: *type* (other) | another type refused, for 24 h after it was refused (`rejected_minor`) | warning |
 | Station disk full | over `disk_pct` (90%) full; critical from 97% | warning |
 | Speech-to-text behind | the station's whisper queue: its oldest clip that matters (not a shed context clip) waiting 10 min; one episode until it has been under 2 min for 15 min. Pushed once, when the oldest has waited 20 min | warning |
@@ -1275,26 +1285,55 @@ checked in `CadApi.post` and, for the monitor's own POSTs, in `server.py`):
 
 | Role | May |
 |---|---|
-| admin | everything |
+| platform_admin | everything: the hub itself (push topics and other secrets, station / STT-worker / adapter tokens, AWS spend and engine per channel, audio and transcript retention, logs, receivers and radio hardware, data-source schedules, import, deleting attachments, every platform admin's account) |
+| app_admin | the department's own: Settings lists, run cards, units, dispatch wording and tones, places and addresses, hydrants, radio names / services / folders / views / Main, alarms, intel rules, map and display, premise levels, transcript corrections, the vocabulary phrases, and users **below** platform (add / edit / deactivate dispatchers, viewers and app admins). Everything a dispatcher may. Never grants platform_admin, never touches a platform admin's row |
 | dispatcher | run calls: create / edit / accept / dismiss / close events, notes, recommend, preview, dispatch, upgrade, attach, return, put a transmission on an event, unit status on the board, close the paged incident (Settings > Radios). **No** Settings of any kind (lists, run cards, units and their home station, dispatch wording / tones / channels / voice / arrival estimates, users, import, reset), the radio-ID registry, the talkgroup / mode switches or re-running speech-to-text |
 | viewer | look only (no writes) |
 | deactivated (any role) | look only, "Your account is deactivated" |
 
-A refused write is a `403 {"error": "Only an admin can change settings (you are a dispatcher)"}` (and
-the like), logged on the hub and in the person's activity (below: `CAD activity: <email>: Refused:
-settings/users (needs admin; dispatcher) (POST /api/cad/settings/users) ip=...`). A write
-route not in `WRITES` is admin only until someone decides otherwise. Reads are not limited: everyone
-signed in sees the console, Settings (read-only), the records, the CSV exports and the settings
+Each POST needs a level: `read` < `active` < `dispatch` < `app` < `platform`. platform_admin has all five,
+app_admin up to `app`, dispatcher up to `dispatch`, a viewer `read` (an active viewer also `active`: a vote
+or a note on a radio pre-alert). `sizeup/rbac.py` holds the tables: `SECTION_TIER` (every
+`/api/cad/settings/<section>`), `READ_TIER` (the GETs above read) and the mixed routes by what the body sets
+(`stt`: the vocabulary phrases are `app`, the push and the AWS limits `platform`; `/api/talkgroup`,
+`/api/talkgroup-group`: Main is `app`, record / tier / transcribe / alerts `platform`). A refused write is a
+`403 {"error": "Platform admins only (you: app_admin)"}` (and the like), logged on the hub and in the person's
+activity (below: `CAD activity: <email>: Refused: settings/notify (needs platform; app_admin) (POST
+/api/cad/settings/notify) ip=...`). A write route, settings section or read not classified is `platform`
+(deny by default); `tests/test_roles_tiers.py` fails when one has no explicit tier. The users section checks the
+actor again where the row changes (`Settings._users_op`): an app admin can't create or promote to
+platform_admin, nor edit, rename, re-email, demote or deactivate one; a role change to or from platform_admin
+has its own entry in the users audit. Import is platform only.
+
+`/api/cad/whoami` says `may` (the role that counts now), `tier` (platform | app | dispatch | read) and the
+legacy `admin` boolean, true for a platform admin only (never for an app admin, so a client reading `admin`
+neither gains nor loses; an old console page left open that compares `may` to `"admin"` shows read-only until it
+is reloaded, the server's checks are unchanged). The mobile API (`/api/v1`) gates on those levels and gives
+an app admin and a platform admin the same content (premise and pre-plan levels read both as `admin`).
+Existing `admin` users became `platform_admin` in the store (`operators.role`, on open: idempotent); an
+import of a file from before (role `admin`) maps to platform_admin, an export writes the new names. A few reads are
+limited (`READ_TIER`: the push topics, health, perf, stations, STT workers, the adapter password, metrics, reception
+and the activity of others are platform; the intel rules and export, the hydrant list, the search and pre-plan CSVs,
+the transcript corrections and the radio activity are app). The rest are not: everyone
+signed in sees the console, Settings (read-only), the records and the settings
 export (the same users and emails Settings already shows them).
 
-**No admin yet:** until there is an *active admin with a sign-in email*, anyone signed in may do what
-an admin does, so the first person can set things up (Settings says "No admin yet: anyone signed in
+**Rollback hazard (2026-12-03):** the store rewrites `operators.role` `admin` to `platform_admin` when it opens.
+A build from before the tiers, run on that database (a rollback, or a Litestream restore of a file migrated by
+this build), finds no `admin`, so it is in the "no admin yet" state below: **everyone signed in may change
+everything**. Do not roll back or restore to a pre-tier build after the migration without first resetting the roles
+(`UPDATE operators SET role = 'admin' WHERE role = 'platform_admin'; UPDATE operators SET role = 'viewer' WHERE role = 'app_admin';`
+on the file the old build will open), before it starts.
+
+**No admin yet:** until there is an *active platform admin with a sign-in email*, anyone signed in may do what
+a platform admin does, so the first person can set things up (Settings says "No admin yet: anyone signed in
 can change settings. Make someone an admin."). Someone signing in for the first time is added as a
 dispatcher. **No lockout:** once there is such an admin, the last one can't be demoted, deactivated or
 have their email removed, and a settings import can't leave none (`409`, dry run included): make
 someone else an admin first.
 
-The console shows it (`cad.js` `applyRoles`): for a dispatcher Settings is read-only (every control
+The console shows it (`cad.js` `canDo`, `applyRoles`; the server is the check, the page only hides or disables): an
+app admin sees the platform-only cards disabled or gone and no platform_admin choice in the role picker. For a dispatcher Settings is read-only (every control
 off but the section tabs, filters, records and export) under "Settings are read-only for dispatchers
 — ask an admin (Alex)"; for a viewer or a deactivated user every action on the dispatch screen is
 off too, under a banner. Without Access (all-in-one, the station, a hub without the keys) the role is
@@ -1312,7 +1351,7 @@ route, the incident number when there is one, the visitor's address (`Cf-Connect
 |---|---|---|
 | `signin` | once per Access login (the token's `jti` / `nonce` / `iat`), not per request | Signed in |
 | `action` | every write that went through (`CadApi.post`, and the monitor's own POSTs) | Created 26-000015 STRU/RESD at 1 Main Street · Dispatched 26-000014: E60, L31 · Set E60 to OS (pump) · Changed settings: users/Sam role · Talkgroup 307: record on |
-| `refused` | every 403 from the roles above, and the last-admin 409 | Refused: settings/users (needs admin; dispatcher) |
+| `refused` | every 403 from the roles above, and the last-admin 409 | Refused: settings/users (needs app; dispatcher) |
 | `search` | a Search page query or its CSV (#403), the pre-plan CSV | the filters and the count |
 
 Summaries name what changed, never whole bodies or setting values (those stay in the settings
@@ -1402,7 +1441,9 @@ intel and the archive come from the complete recording posted at the close, exac
   8 kHz G.711 mu-law (the clip's band filter and de-emphasis, and one gain per stream: the gain the channel's last
   clips were given, from the first sample (a paging channel: its pages', apart from its voice-only transmissions),
   drifting at most 6 dB at 1 dB/s by the speech it hears, tones left out, and down fast only while speech is being
-  soft-clipped; kept in `live_gains.json` beside the clips; #1050, #1059). The sid is `<label>-<start ms>`, the row's id. At the end it sends `clip` (the clips it became, with offsets), `dropped` (no row) or `lost` (stopped, the
+  soft-clipped; a paging stream with 3 s of speech and no tones moves its range to the voice-only clips' gain and
+  comes up to it at 2 dB/s, and tones after that bring it straight back down; kept in `live_gains.json` beside the
+  clips; #1050, #1059). The sid is `<label>-<start ms>`, the row's id. At the end it sends `clip` (the clips it became, with offsets), `dropped` (no row) or `lost` (stopped, the
   want lapsed, or cut for the cap). Key-up cuts and a paging continuation stay in one stream. It costs about 1.2 ms of
   one core per second of streamed audio on a current laptop, and about 0.01 ms with nothing wanted.
 - **Lane** (`sizeup/cloud/livelane.py`, thread `hub-live`): `POST /api/station/live` every 250 ms with every stream,
@@ -4393,7 +4434,7 @@ became a "voice" page: a Radio row, an AWS transcription.
 | Static gate | `App._static_open`: a paging open is static only when **no tone was heard at all** (no pair and no lone tone: `decode_tones`' sequence is empty), it has **under 0.15 s of speech** (`speech_seconds`; static measures 0.0, a short spoken "disregard" ~0.6, a 0.6 s weak word ~0.27), it is **shorter than 2 s**, and its **strongest quieting is under min(running Open + 4, 15) dB** (raising the Open never widens the gate). It is recorded as a `noise` metric only: no page, no Radio row, no speech-to-text, no incident. A continuation (a page back after a fade), a piece cut at a key-up or one with an ID burst is never static. Counted per channel and logged at most every 5 min. Constants: `channels.PAGING_STATIC_*`, `PAGING_SPEECH_S` |
 | Metric kinds (#973) | Each paging transmission's metric is sorted (`App._page_metric_kind`, marked `pc`): `page`; `tones_other`, whose only content is a tone pair none of ours names with nothing said after it (a weak transmitter's periodic tone, kept with its clip and the unknown-pair learning, drawn in its own colour on Settings > Radios > Signal); `noise`, no tone and no speech (static, a silent carrier). Only `page` makes the page level, the shift check and the "Pages at open" rollups. Once 10 sorted pages are in the window, only sorted ones count, so older long unknown-tone or silent "pages" no longer drag the level down. A sorted page always counts, however short and weak (the gate already kept it: a spoken word, a lone tone); a new page keyed inside the last one's continuation window with tones of its own is a page's own opening, never a continuation, in the metrics |
 | Open / Close | Settings > Radios > Squelch, admins only (`POST /api/cad/settings/squelch`), audited as Radios (who, when, old → new). Paging takes Open and Close only (Min stays the receiver's). Open alone keeps a Close set before while it still fits, else Open less the default hysteresis (under the tails' ceiling), but never under the Close running now and always under the Open. Empty Open or Default: back to the receiver's |
-| Guard | `Settings._paging_guard`, from the hub's signal metrics for the channel (`Insight.paging_levels`, since its last SDR or gain change, under 24 h too). Open ≥ the idle max (p90 of idle minutes' max, from 30 idle minutes) + 2 dB. Open ≤ `open_ceiling` = min(the weakest page at open, their median − 6) − 3 dB, from at least 10 pages of their own (a continuation re-opened at Close, so it never counts here); fewer: at most the default + 6. Close ≤ `close_ceiling` = every page's quieting at close (continuations too), p10 − 3 dB (Close also re-opens a fading page's continuation). While readings from before the sorting still set the Open ceiling, the card says so ("tightens until 10 new pages"). No idle numbers: never under the default. An import is held to the same guard |
+| Guard | `Settings._paging_guard`, from the hub's signal metrics for the channel (`Insight.paging_levels`: the last 7 days, or since its last SDR or gain change). **Only a raise is checked: lowering (or keeping) the Open is always allowed** (a too-low Open costs static rows, which the static gate drops; a too-high one costs pages). A raise needs an Open ceiling, and Open ≤ `open_ceiling` = min(the weakest toned page at open, their median − 6) − 3 dB. Toned pages: `tn` 1 (a tone pair or a lone tone heard, any department), pooled across every station that reports the channel (one with a few weak ones pulls it down; a station with none, such as an id seen once, changes nothing). Never a voice-only key-up (`tn` 0), `tones_other` or a continuation. Held, left out: measured against a hiss reference relearned from a carrier (6 dB or more under the channel's own) *and* with a body 10 dB over the others' ceiling. The minimum, not a percentile: one real weak page is never voted out. No ceiling, so no raise over the running Open (or the default), while: page records with no `tn` at all are in the window (a station from before the flag, and the 7 days after it updates: a week's weak pages never drop out because a few hours of strong flagged ones arrived); under 24 h since an SDR / gain change; over 10 % of the toned pages held; under 10 toned pages. The refusal names the weakest page and the real span: "Open 13 dB is over 4.5 dB: the weakest page in 7 d opened at 7.7 dB (14:05); pages could be missed". A raise is also at most +3 dB a day (below). Close (when raised over the running one) ≤ `close_ceiling` = every page's quieting at close, p10 − 3 dB. Warnings, never refusals (`guard.warn`, the card must show them): an Open under the idle max + 2 dB; a raise that stops recording tone-only signals none of ours (the 990 Hz beacon). An import is held to the same guard |
 | Raises | At most +3 dB over the lowest Open of the last 24 h (the channel's audit rows, read by key; a row with no Open of its own, as an import's has no old value, counts as the receiver's default). The refusal says until when ("Open up to 13 dB until 14:05 tomorrow"). The metrics only hold pages that opened the squelch: after a raise the weak ones under it are gone, and the next ceiling would be higher. Steps a day apart keep each raise checked against pages heard at the Open before it |
 | Warning | On the card, an Open input running within 6 dB of the pages' median is amber; the guard and the levels are on its hover |
 | Station | Sent with the channel choices (`set_channel_prefs`' squelch) and applied on the running receiver at once, the other channels untouched. Only to a station whose status says `channels.squelch_paging_ok`; an older one is sent the traffic channels' squelch only, and the card says "update it to apply the paging squelch" |
@@ -4860,7 +4901,7 @@ Best effort, beside the clip, never instead of it (`sizeup/cloud/liveaudio.py`; 
   plays again 0.1 s behind the late chunk (a second one: the grown lead). It asks for `codecs=pcm16_8k`; a GET without it
   (a tab on an older player) gets 16-bit chunks as mu-law. Each stream
   it finished goes to the hub on the next want heartbeat as `qos` (underruns, the silence put in, chunks missing or
-  unreadable, the spread of the chunks' lateness; only for streams that person's GETs opened; no person), counted
+  unreadable, the spread of the chunks' lateness, and a stream it ended by a watchdog (`gu`, `why`: get / end / gone, `gaveup=` in the line); only for streams that person's GETs opened; no person), counted
   per station in the live line's `player[...]`. At the
   stream's end: `clip` marks its clips heard (a gap: the clip plays from where live stopped), `dropped` stops it with no
   clip, `lost` (or a handover, which drops every ring) plays the clip when it comes.

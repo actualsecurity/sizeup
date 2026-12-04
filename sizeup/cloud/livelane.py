@@ -11,7 +11,9 @@ the `live_audio` cap the state post goes at least every POLL_S, so the first lis
     LiveLane    one thread ("hub-live"): every POST_EVERY_S, one POST with every stream's new chunks and ends, one POST in
                 flight, POST_TIMEOUT_S at most. A chunk older than CHUNK_MAX_AGE_S is dropped (counted), never retried;
                 an end is kept up to END_KEEP_S. Per stream at most STREAM_CHUNKS queued (drop-oldest), at most
-                MAX_STREAMS streams: memory is bounded whatever the uplink does.
+                MAX_STREAMS streams with audio flowing; closed ones (#1036: no slot, no chunks, their end pending) are
+                bounded by their source (sizeup/radio/livep25.py MAX_TRACKED, its hold) and END_KEEP_S once ended:
+                memory is bounded whatever the uplink does.
 
 Priority on the uplink: events > live > STT inputs.
     events      the lane sends nothing while an event has waited in the outbox over EVENT_YIELD_S (its chunks age out);
@@ -35,9 +37,11 @@ The uplink at the cap (measured, tests/test_livelane_tiers.py): 8 streams of 16-
 in the POSTs' JSON with base64, ~45 KB a POST; the worst POST (every queue full after a 2 s stall) ~350 KB, built in
 ~2 ms. Mu-law, for a hub without live_pcm16, is half that. SLOW_POST_S and POST_TIMEOUT_S hold at 8:
     SLOW_POST_S     a live POST that took over it (or one in flight that long) pauses new streams until a POST is quick
-                    again. A POST carries the audio of the time the last one took, so with a load of L KB/s, an uplink
-                    of B and a round trip R it settles at R / (1 - L/B): over 1 s exactly when B < L / (1 - R), the
-                    uplink no longer carrying what streams now (~200 KB/s at 8 streams, R 0.1 s), whatever the count
+                    again, or until the lane has nothing left to post (no POST would come to lift it: a slow last POST
+                    once refused every stream after it). A POST carries the audio of the time the last one took, so
+                    with a load of L KB/s, an uplink of B and a round trip R it settles at R / (1 - L/B): over 1 s
+                    exactly when B < L / (1 - R), the uplink no longer carrying what streams now (~200 KB/s at 8
+                    streams, R 0.1 s), whatever the count
     POST_TIMEOUT_S  = CHUNK_MAX_AGE_S: audio later than that is useless. The worst POST on an uplink that just carries
                     8 streams (~200 KB/s) takes ~1.8 s, inside it
 """
@@ -70,6 +74,8 @@ LEASE_MAX_S = 60.0              # a lease the hub sends longer than this is take
 STT_MIN_EVERY_S = 1.0           # the STT lane's floor under a live backlog
 TIERS = {"paging": 3, "fm": 2, "p25": 2, "airband": 1}     # the kind, at the cap after the level (the hub's KIND_RANK)
 PRIORITY, NORMAL = 2, 1         # a wanted key's level (live_want.priority, or an emergency on it); 0: not wanted
+WANT_LOG_WINDOW_S, WANT_LOG_BURST = 60.0, 6    # LiveWant's log lines: at most this many of a kind a minute
+WANT_LOG_KEYS = 12              # ... and the first this many channels of a change
 
 
 def _is_int(v) -> bool:
@@ -86,6 +92,10 @@ class LiveWant:
         self.ignored = 0                                            # answers with a lower rev
         self._lock = threading.Lock()                               # (answers come on three threads)
         self.on_change: Callable[[], None] | None = None
+        # the station's log (StationLink): the held set's changes ("live want: +fm:South 2 -fm:FG1") and answers
+        # ignored for a stale rev, WANT_LOG_BURST lines a minute per kind, the rest counted into the next
+        self.log: Callable[[str], None] | None = None
+        self._said: dict[str, list] = {}                            # kind -> [window start, lines, not said]
 
     def update(self, doc) -> bool:
         """One answer's live_want. True if taken. Absent / malformed: nothing changes (the lease runs down). Its optional
@@ -103,17 +113,50 @@ class LiveWant:
         with self._lock:
             if self.rev is not None and rev < self.rev:
                 self.ignored += 1
-                return False
-            was = self._set[0]
-            self.rev = rev
-            keys = frozenset(chans)
-            self._set = (keys, self.clock() + min(float(lease), LEASE_MAX_S), prio & keys)
-        if self._set[0] != was and self.on_change is not None:
-            try:
-                self.on_change()
-            except Exception:  # noqa: BLE001
-                pass
+                held = self.rev
+                stale = True
+            else:
+                stale = False
+                was = self._set[0]
+                self.rev = rev
+                keys = frozenset(chans)
+                self._set = (keys, self.clock() + min(float(lease), LEASE_MAX_S), prio & keys)
+                now = self._set[0]
+        if stale:
+            self._say("ignored", f"live want: an answer's want ignored (rev {rev} under the held {held})")
+            return False
+        if now != was:
+            diff = [f"+{c}" for c in sorted(now - was)] + [f"-{c}" for c in sorted(was - now)]
+            more = f" (+{len(diff) - WANT_LOG_KEYS} more)" if len(diff) > WANT_LOG_KEYS else ""
+            self._say("change", f"live want: {' '.join(diff[:WANT_LOG_KEYS])}{more} -> {len(now)} channel(s), rev {rev}")
+            if self.on_change is not None:
+                try:
+                    self.on_change()
+                except Exception:  # noqa: BLE001
+                    pass
         return True
+
+    def _say(self, kind: str, text: str) -> None:
+        """One log line, at most WANT_LOG_BURST of a kind per WANT_LOG_WINDOW_S; the rest counted into the next."""
+        log = self.log
+        if log is None:
+            return
+        t = self.clock()
+        with self._lock:
+            w = self._said.get(kind)
+            skipped = 0
+            if w is None or t - w[0] >= WANT_LOG_WINDOW_S:
+                skipped = w[2] if w else 0
+                self._said[kind] = [t, 1, 0]
+            elif w[1] < WANT_LOG_BURST:
+                w[1] += 1
+            else:
+                w[2] += 1
+                return
+        try:
+            log(text + (f" (+{skipped} not said)" if skipped else ""))
+        except Exception:  # noqa: BLE001 - a log line is never in the way
+            pass
 
     def set(self, channels, lease_s: float, rev: int | None = None, priority=()) -> bool:
         """The adapter's form: these channels for lease_s (rev: the next one when not given), `priority` among them."""
@@ -182,11 +225,22 @@ class LiveLane:
         self.counts = {"sent": 0, "late": 0, "failed": 0, "overflow": 0, "yielded": 0, "refused_cap": 0,
                        "refused_paused": 0, "refused_unwanted": 0, "cut": 0, "stopped": 0, "posts": 0, "post_errors": 0, "bytes": 0}
         self.last_post_s: float | None = None
+        self.last_refusal = ""          # why admit() last said no (the capture's "live wanted, no stream" line)
 
     # -- the capture side (reader threads) -----------------------------------------------------------------------------
 
     def on(self) -> bool:
         return not self.off and self.enabled() and self.want.any()
+
+    def why_off(self) -> str:
+        """Why on() is False now ("" when it is on): for the capture's log line."""
+        if self.off:
+            return "the hub has no live route"
+        if not self.enabled():
+            return "the hub's live_audio cap not seen"
+        if not self.want.any():
+            return "the want lapsed"
+        return ""
 
     def paused(self) -> bool:
         f = self._inflight
@@ -202,19 +256,33 @@ class LiveLane:
         """Audio still flowing: not ended, not `closed` (#1036: a stream waiting for its end holds no slot)."""
         return s.end is None and s.meta.get("closed") is not True
 
+    def _will_post(self) -> bool:
+        """(lock held) A POST is still to come: a stream with audio flowing, chunks queued, an end to send (a hub-stopped
+        one sends nothing) or a `closed` not yet taken. A closed stream already posted, waiting for its end, is not one:
+        a slow closing POST must not hold the pause until that end (up to the hub's 180 s hold)."""
+        return any(not s.silent and (s.q or s.end is not None or self._holds_slot(s)
+                                     or (s.meta.get("closed") is True and s.closed_at is None))
+                   for s in self._streams.values())
+
     def admit(self, meta: dict) -> bool:
         """A new stream (liveaudio / livep25 _announce). False: not now (the lane off, its key not wanted, a slow uplink,
         the cap). An emergency whose key nobody wants is never admitted, as any unwanted key."""
+        self.last_refusal = ""
         if not self.on():
+            self.last_refusal = self.why_off() or "off"
             return False
         tier = TIERS.get(meta.get("kind"), 0)
         with self._lock:
             mine = self._rank(meta, tier)
             if not mine[0]:
                 self.counts["refused_unwanted"] += 1
+                self.last_refusal = "its key is not wanted now"
                 return False
+            if self._slow and self._inflight is None and not self._will_post():
+                self._slow = False      # (nothing left to post: no quick POST would ever come to lift the pause)
             if self.paused():
                 self.counts["refused_paused"] += 1
+                self.last_refusal = "a slow uplink: new streams paused"
                 return False
             active = [s for s in self._streams.values() if self._holds_slot(s)]
             if len(active) >= MAX_STREAMS:
@@ -222,6 +290,7 @@ class LiveLane:
                 lower = [x for x in ranked if x[0] < mine]
                 if not lower:
                     self.counts["refused_cap"] += 1
+                    self.last_refusal = f"the stream cap: {len(active)} streams up"
                     return False
                 v = min(lower, key=lambda x: x[:2])[2]                  # the lowest rank, its newest
                 v.cut, v.end, v.end_at = True, {"outcome": "lost", "clips": []}, self.clock()

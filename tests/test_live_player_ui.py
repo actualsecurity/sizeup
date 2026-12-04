@@ -58,6 +58,10 @@ class Air:
             self.rows += rows
             self.cursor += len(rows)
             body = {"rows": rows, "cursor": self.cursor, "reload": False, "gone": []}
+        elif "at" in q:                                          # a page around that time on those sources
+            at, srcs = float(q["at"][0]), set(",".join(q.get("source", [])).split(","))
+            rows = [t for t in self.rows if t["source"] in srcs and abs(t["start"] - at) <= 60][-20:]
+            body = {"rows": rows, "cursor": self.cursor, "older": False, "next": "", "reload": False, "gone": []}
         else:
             body = {"rows": self.rows[-20:], "cursor": self.cursor, "older": False, "next": "", "reload": False, "gone": []}
         route.fulfill(status=200, body=json.dumps(body), content_type="application/json")

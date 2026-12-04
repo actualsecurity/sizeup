@@ -98,6 +98,17 @@ def strip(notes):
     return [{k: v for k, v in n.items() if k not in ("wall", "state")} for n in notes]
 
 
+def same_siren(a, b, tol=0.005):
+    """The same notes and steps; times (rounded to ms from the context's clock) within tol s: 0.98 vs 0.979 on CI."""
+    a, b = strip(a), strip(b)
+    assert len(a) == len(b), (a, b)
+    for x, y in zip(a, b):
+        assert (x["type"], x["hz"]) == (y["type"], y["hz"]), (a, b)
+        assert abs(x["at"] - y["at"]) <= tol, (a, b)
+        assert [s[:2] for s in x["steps"]] == [s[:2] for s in y["steps"]], (a, b)
+        assert all(abs(s[2] - t[2]) <= tol for s, t in zip(x["steps"], y["steps"])), (a, b)
+
+
 def test_idle_the_sirens_context_is_suspended_never_while_an_alarm_is_open(site, browser):  # noqa: F811
     pg = siren_console(browser, site)
     pg.wait_for_function("window.__ctxs[0].state === 'suspended'", timeout=8000)     # unlocked, nothing open: idle
@@ -123,7 +134,7 @@ def test_an_alarm_from_a_suspended_context_sounds_as_soon_and_the_same_as_from_a
     pg.wait_for_function("window.__ctxs[0].state === 'suspended'", timeout=15000)
     pg.evaluate("() => { window.__notes = []; }")
     _, woken, t_woke = first_burst(pg, site, "FG1-3")         # suspended while idle: the burst wakes it
-    assert strip(woken) == strip(running)                     # the same siren, note for note
+    same_siren(woken, running)                                # the same siren, note for note
     assert [n["hz"] for n in woken] == [1180, 740, 1180, 740] and {n["type"] for n in woken} == {"square"}
     assert t_woke <= t_run + 100, (t_run, t_woke)
     pg.wait_for_function("window.__ctxs[0].state === 'running'", timeout=2000)

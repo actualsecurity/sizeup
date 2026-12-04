@@ -32,7 +32,7 @@ window.Reminders = (() => {
   function mayAck() {                 // the console: dispatchers and admins; the wall board: only someone signed in as one
     if (!BOARD) return canDo("dispatch");
     const w = cad.who;
-    return !!(w && w.active !== false && (w.may === "admin" || w.may === "dispatcher"));
+    return !!(w && w.active !== false && ["platform_admin", "app_admin", "dispatcher"].includes(w.may));
   }
   const mins = (s) => Math.max(0, Math.floor(s / 60));
   function label(it, now, short) {

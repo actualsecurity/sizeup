@@ -436,7 +436,7 @@ def test_hydrant_actions_are_admins_and_the_sub_type_dispatchers(tmp_path):
     people(a.cad)
     rules(a.cad, OOS_RULE)
     iid = notification(a.cad, "HYD 9001 OOS")
-    assert needs(f"/api/cad/incident/{iid}/hydrants") == "admin" and needs(f"/api/cad/incident/{iid}/notif") == "dispatch"
+    assert needs(f"/api/cad/incident/{iid}/hydrants") == "app" and needs(f"/api/cad/incident/{iid}/notif") == "dispatch"
     for email in (JORDAN, VAL):
         assert call(a, f"/api/cad/incident/{iid}/hydrants", {"action": "apply"}, email)[0] == 403
     assert call(a, f"/api/cad/incident/{iid}/notif", {"kind": "ROAD"}, VAL)[0] == 403
@@ -461,7 +461,7 @@ def test_the_scripts_are_wired():
     assert html.index('src="/static/cad.js"') < html.index("/static/notif.js")
     src = (static / "notif.js").read_text()
     assert 'post(inc, "hydrants"' in src and 'post(inc, "notif"' in src and '"/api/cad/incident/${inc.id}/${path}"' not in src
-    assert "`/api/cad/incident/${inc.id}/${path}`" in src and 'may("admin")' in src
+    assert "`/api/cad/incident/${inc.id}/${path}`" in src and 'may("app")' in src
     for line in src.splitlines():
         assert not re.search(r"console\.\w+\(", line), line
 

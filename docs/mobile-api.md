@@ -84,7 +84,7 @@ For the app developer.
 About 117 documented routes in `cad/api.py`, 26 in `server.py`, 9 in `cloud/hub.py` and about 25 in the layer modules:
 roughly 175. Auth is Cloudflare Access for people. GET routes are open to anyone signed in unless listed in
 `ADMIN_READS` (`cad/api.py:351-365`). POST routes are checked against `WRITES` (`cad/api.py:370-401`; `needs()` 680,
-`permit()` 695, `MAY` 403). Roles are viewer, dispatcher and admin (`settings.py:107`, `standing()` 2702).
+`permit()` 695, `MAY` 403). Roles are viewer, dispatcher, app_admin and platform_admin (`sizeup/rbac.py`; the old `admin` is platform_admin). `/whoami` carries `may` (the role), `tier` (platform | app | dispatch | read) and the legacy `admin` boolean, true for a platform admin only; gate on `may`/`tier`, not on `admin`. The v1 reads give an app admin and a platform admin the same content (premise and pre-plan levels read both as admin); Settings and the station routes are never in v1.
 
 | Domain | Main routes | Auth | Shape |
 |---|---|---|---|

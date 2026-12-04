@@ -98,6 +98,7 @@ def test_an_unselected_emergency_is_never_streamed():
     ln = lane(clock, ["p25:county:101"])
     assert not ln.admit(p25(999, emergency=True))                        # room on the cap, but nobody wants it
     assert ln.counts["refused_unwanted"] == 1 and p25(999)["sid"] not in ln._streams
+    assert ln.last_refusal == "its key is not wanted now"                # (#1136's reason, for the capture's log line)
     assert not ln.chunk(p25(999)["sid"], chunk(0))
     keys = [f"p25:county:{t}" for t in range(101, 109)]
     ln = lane(clock, keys)
@@ -288,3 +289,30 @@ def test_eight_pcm16_streams_fit_the_post_timeouts(kind, block_ms):
     assert trips_below < 210_000
     # ...and on an uplink just over that, the worst POST still finishes inside the timeout (= the chunks' max age)
     assert worst / trips_below + rtt < livelane.POST_TIMEOUT_S == livelane.CHUNK_MAX_AGE_S
+
+
+# -- a slow closing POST never pauses the lane until the closed stream's end ---------------------------------------------
+
+def test_a_slow_closing_post_then_a_closed_stream_waiting_for_its_end_lets_a_priority_stream_in():
+    clock = Clock(0.0)
+    keys = ["p25:county:101", "p25:county:102"]
+    ln = lane(clock, keys, priority=["p25:county:102"])
+    assert ln.admit(p25(101)) and ln.chunk(p25(101)["sid"], chunk(0)) and ln.close(p25(101)["sid"])
+    assert ln.send_once(FakeClient(clock, slow_s=livelane.SLOW_POST_S + 0.5))       # the closing POST, slow
+    assert ln._streams[p25(101)["sid"]].closed_at is not None and ln._slow          # posted: waiting for its end
+    clock.t += 1
+    assert ln.admit(p25(102)), ln.last_refusal                                       # nothing left to post: no pause
+    assert ln.counts["refused_paused"] == 0 and not ln.paused()
+
+
+def test_the_pause_holds_while_a_post_is_still_to_come():
+    clock = Clock(0.0)
+    keys = ["p25:county:101", "p25:county:102", "p25:county:103"]
+    ln = lane(clock, keys)
+    assert ln.admit(p25(101)) and ln.chunk(p25(101)["sid"], chunk(0))
+    assert ln.send_once(FakeClient(clock, slow_s=livelane.SLOW_POST_S + 0.5))
+    assert not ln.admit(p25(102)) and ln.last_refusal == "a slow uplink: new streams paused"   # 101 still flowing
+    assert ln.close(p25(101)["sid"])
+    assert not ln.admit(p25(102))                                                    # its `closed` not yet posted
+    assert ln.stop([p25(101)["sid"]]) == 1                                           # the hub stopped it: silent
+    assert ln.admit(p25(103))                                                        # a silent one holds no pause

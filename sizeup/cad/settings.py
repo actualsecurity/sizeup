@@ -141,6 +141,7 @@ from sizeup.cad import alarms as alarms_mod
 from sizeup.cad import commonplaces, dispatcher, eta, feedtypes, mapview, radiofolders, radioviews, reminders, runcards, tonelist
 from sizeup.cad import lists as lists_mod
 from sizeup.cad import notif as notif_mod
+from sizeup import rbac
 from sizeup.cad.lists import CLASSES, CODE, COLOR, LIST_SECTIONS, LONG_CODE, RESPONSES, ROLES, ListsError
 from sizeup.cad.store import OPERATOR_MAX, SCHEMA_VERSION, TZ, CadError
 from sizeup import audiostore, errwatch, polly, sourcekeys
@@ -152,7 +153,7 @@ from sizeup.radio.tones import pair_key
 from sizeup.tts import KOKORO_VOICES
 
 FORMAT, FORMAT_VERSION = "sizeup-cad-settings", 1
-OPERATOR_ROLES = ("admin", "dispatcher", "viewer")
+OPERATOR_ROLES = rbac.ROLES        # platform_admin > app_admin > dispatcher > viewer (sizeup/rbac.py); "admin" = platform_admin
 REMOVE = object()
 EMAIL = re.compile(r"[^@\s<>]{1,64}@[^@\s<>]{1,190}\.[^@\s<>]{1,63}")
 
@@ -184,12 +185,12 @@ PAGE_SECTION[HYD_SECTION] = "system"
 # 60 s after their dongle went, only when the station marks the swap "auto" (App._auto_ok: one new dongle fits, in the
 # old one's USB port, first seen after it went, the job running nowhere, the same tuner; a push says so). Off by
 # default: a person's "Use it" only.
-# A paging channel's squelch (Settings > Radios > Squelch, admins, audited as Radios; Settings._paging_guard): its Open
-# at least PAGING_IDLE_GAP_DB over the recent idle max, at most the pages' ceiling (metricsinsight open_ceiling); with
-# under GUARD_PAGES pages to check against, at most PAGING_BLIND_RAISE_DB over the receiver's default.
-# A raise: at most PAGING_STEP_DB over the lowest Open of the last PAGING_STEP_S (the metrics only see pages that opened
-# the squelch: steps a day apart keep the weak tail in view). Close: under the pages' close-side tail.
-PAGING_IDLE_GAP_DB, PAGING_BLIND_RAISE_DB = 2.0, 6.0
+# A paging channel's squelch (Settings > Radios > Squelch, admins, audited as Radios; Settings._paging_guard): lowering
+# its Open is always allowed (under the idle max + PAGING_IDLE_GAP_DB: a warning, static opens). A raise: at most the
+# toned pages' ceiling (metricsinsight open_ceiling); with under GUARD_PAGES toned pages to check it against, refused;
+# and at most PAGING_STEP_DB over the lowest Open of the last PAGING_STEP_S (the metrics only see pages that opened the
+# squelch: steps a day apart keep the weak tail in view). Close: under the pages' close-side tail.
+PAGING_IDLE_GAP_DB = 2.0
 PAGING_STEP_DB, PAGING_STEP_S = 3.0, 24 * 3600.0
 SWAP_SECTION, SWAP_KEYS = "dongle_swap", {"auto_critical": "Auto-replace a gone dongle for Fire/EMS 15 and paging"}
 PAGE_SECTION[SWAP_SECTION] = "radios"
@@ -565,8 +566,17 @@ class AliasNeedsConfirm(CadError):
 
 
 class LastAdmin(CadError):
-    """A change that would leave no active admin with a sign-in email (409: nobody could change
+    """A change that would leave no active platform admin with a sign-in email (409: nobody could change
     Settings again). Only checked where roles are enforced (the hub with Cloudflare Access)."""
+
+
+class TierRefused(CadError):
+    """A write above the actor's tier (403): the route's level is in need, the actor's role in role. CadApi.permit
+    refuses these first; this is the same check again where the write happens (defence in depth)."""
+
+    def __init__(self, msg: str, need: str = "", role: str = ""):
+        super().__init__(msg)
+        self.need, self.role = need, role
 
 
 def body_places(body: dict) -> list[str]:
@@ -589,7 +599,14 @@ def _without_imported(ov: dict) -> dict:
 
 
 def _is_admin(o: dict) -> bool:
-    return o.get("role") == "admin" and bool(o.get("active")) and bool(o.get("email"))
+    """An active platform admin with a sign-in email: the ones the bootstrap and the last-admin guard count."""
+    return rbac.role_of(o.get("role")) == "platform_admin" and bool(o.get("active")) and bool(o.get("email"))
+
+
+def _refuse(actor: str | None, need: str, what: str) -> None:
+    """TierRefused unless the actor (a role; None: not enforced, no verified person) reaches need."""
+    if actor is not None and not rbac.reaches(actor, need):
+        raise TierRefused(f"{rbac.TITLE[need]} ({what}; you: {rbac.role_of(actor)})", need, rbac.role_of(actor))
 
 
 class Editor:
@@ -911,6 +928,8 @@ class Editor:
         out["dispatch"] = self._dispatch_page(L, ov)
         out["reminders"] = reminders.page(ov.get(REM_SECTION))
         out["operators"] = self.operators()
+        out["operator_roles"] = list(OPERATOR_ROLES)
+        out["tiers"] = self.tiers()
         out["system"] = self._system(ov, places=len(self._places_cached()[2]))      # (ov is without them)
         out["tones"] = self.tones_page()
         out["camera_wall"] = self.wall_page()
@@ -926,6 +945,16 @@ class Editor:
         out["audio_retention"] = self.retention_page(ov)
         out["station_logs"] = self.logs_page(ov)
         return out
+
+    @staticmethod
+    def tiers() -> dict:
+        """What each write needs (sizeup/rbac.py), for the page: sections (every settings section -> app | platform;
+        a section not listed: the default), stt_vocabulary (the one stt action an app admin may make), reads (the GETs
+        above read), routes (the other POSTs: pattern, need). Cosmetic: the server checks every write itself."""
+        from sizeup.cad import api as api_mod
+        return {"default": "platform", "levels": list(rbac.LEVELS), "sections": dict(rbac.SECTION_TIER),
+                "stt_vocabulary": "app", "reads": dict(rbac.READ_TIER),
+                "routes": [{"pattern": rx.pattern, "need": need} for rx, need in api_mod.WRITES]}
 
     def logs_page(self, ov: dict | None = None) -> dict:
         """Settings > Station > Logs: each setting, its default and whether it is edited."""
@@ -1744,16 +1773,10 @@ class Editor:
 
     # -- edits ------------------------------------------------------------------------------------------
 
-    def post(self, section: str, body: dict, guard: bool = False) -> dict:
-        """guard: roles are enforced (the hub with Cloudflare Access): users and import may not take
-        away the last active admin with a sign-in email (LastAdmin)."""
-        op = _text(body.get("operator"), "operator", OPERATOR_MAX, required=False)
-        action = body.get("action")
-        if not isinstance(action, str):
-            raise CadError("action: required")
-        if section in LIST_SECTIONS:
-            return self._list_op(section, action, body, op)
-        fn = {"event_class": self._class_op, "status_flow": self._flow_op, "type_subtypes": self._map_op, "geo_town_order": self._towns_op, "units": self._units_op,
+    def ops(self) -> dict:
+        """Every settings section that is not a list: its op (post() below). tests/test_roles.py checks each has a tier
+        in rbac.SECTION_TIER."""
+        return {"event_class": self._class_op, "status_flow": self._flow_op, "type_subtypes": self._map_op, "geo_town_order": self._towns_op, "units": self._units_op,
               "dispatch": self._dispatch_op, "users": self._users_op, "runcards": self._cards_op,
               "import": self._import_op, "channels": self._channels_op, "stt": self._stt_op,
               channels_mod.SQUELCH_SECTION: self._squelch_op,
@@ -1762,11 +1785,24 @@ class Editor:
               TRS_SECTION: lambda a, b, o: self._retention_op(a, b, o, TRS_SECTION), MUTE_SECTION: self._mutes_op, LOGS_SECTION: self._logs_op, DEPT_SECTION: self._dept_op, FT_SECTION: self._feed_types_op,
               NOTIF_SECTION: lambda a, b, o: self.cad.notif.settings_op(a, b, o), "alarms": lambda a, b, o: self.cad.alarms.settings_op(a, b, o),
               "intel": lambda a, b, o: self.cad.intel_admin.settings_op(a, b, o),
-              FIX_SECTION: lambda a, b, o: self.cad.stt_fix.settings_op(a, b, o)}.get(section)
+              FIX_SECTION: lambda a, b, o: self.cad.stt_fix.settings_op(a, b, o)}
+
+    def post(self, section: str, body: dict, guard: bool = False, actor: str | None = None) -> dict:
+        """guard: roles are enforced (the hub with Cloudflare Access): users and import may not take
+        away the last active platform admin with a sign-in email (LastAdmin). actor: the role of who is asking (CadApi
+        passes it for a verified person): the section's tier is checked here too, as CadApi.permit did (TierRefused)."""
+        _refuse(actor, rbac.section_need(section, body), f"settings/{section}")
+        op = _text(body.get("operator"), "operator", OPERATOR_MAX, required=False)
+        action = body.get("action")
+        if not isinstance(action, str):
+            raise CadError("action: required")
+        if section in LIST_SECTIONS:
+            return self._list_op(section, action, body, op)
+        fn = self.ops().get(section)
         if fn is None:
             raise CadError(f"no settings section {section!r}")
         if section in ("users", "import"):
-            return fn(action, body, op, guard)
+            return fn(action, body, op, guard, actor)
         return fn(action, body, op)
 
     def _clean_item(self, sec: str, raw, code: str) -> dict:
@@ -3130,45 +3166,69 @@ class Editor:
         return low + PAGING_STEP_DB, (max(when) + PAGING_STEP_S if when and cur_open > low else None)
 
     def _paging_guard(self, key: str, open_db: float, dflt: dict, close_db: float | None = None,
-                      cur_open: float | None = None) -> dict:
-        """A paging channel's Open / Close checked against what it hears (sizeup/cloud/metricsinsight.py paging_levels,
-        the hub's signal metrics, from GUARD_PAGES pages: fewer, the blind limits):
-            Open    at least PAGING_IDLE_GAP_DB over the recent idle max (under it the squelch opens on the idle noise);
-                    at most open_ceiling = min(the weakest page, their median - 6 dB) - 3 dB (over it weak pages go
-                    unheard). No idle numbers: never under the receiver's default; no pages: at most
-                    PAGING_BLIND_RAISE_DB over it.
-            raise   (cur_open: what runs now) at most PAGING_STEP_DB over the lowest Open of the last 24 h: the metrics
-                    only see the pages that opened the squelch, so after a raise the weak ones under it are gone from
-                    them, and the next ceiling would be higher (a ratchet); a day at each step keeps it slow and seen
-            Close   (when given) at most close_ceiling = the pages' quieting at close, p10 - 3 dB (Close also re-opens a
-                    fading page's continuation: over its tail the page is cut).
-        CadError, else the levels."""
+                      cur_open: float | None = None, cur_close: float | None = None) -> dict:
+        """A paging channel's Open / Close checked against what it hears (sizeup/cloud/metricsinsight.py paging_levels:
+        the hub's signal metrics, every station that reports the channel pooled). A squelch must never let the channel
+        miss a page, so only a RAISE is checked. The accept rules (#1128's card mirrors them):
+            lower   an Open at or under the one running (cur_open; none: the receiver's default): always accepted.
+                    Under the idle max + PAGING_IDLE_GAP_DB: a warning only (static opens; the static gate drops them)
+            raise   accepted only when ALL hold:
+                    - an Open ceiling exists (metricsinsight page_ceiling). None, and so no raise over max(running,
+                      default), while: page records with no tone flag ("tn") are still in the window (a station from
+                      before it, or the 7 days after it updated); the window spans under 24 h since an RF event; more
+                      than 10 % of the toned pages are held; under GUARD_PAGES toned pages (pooled across stations)
+                    - Open <= open_ceiling = min(the weakest toned page at open, their median - 6 dB) - 3 dB over the
+                      window (7 days, or since the RF event), the weakest page named in the refusal
+                    - Open <= the lowest Open of the last 24 h + PAGING_STEP_DB: the metrics only see the pages that
+                      opened the squelch, so after a raise the weak ones under it are gone from them (a ratchet)
+                    A raise that stops recording tone-only signals none of ours (the 990 Hz beacon, `others`): a warning
+            Close   a raise over the Close running now: at most close_ceiling = the pages' quieting at close, p10 - 3 dB
+                    (Close also re-opens a fading page's continuation: over its tail the page is cut); lower: always
+        CadError, else the levels: {idle_max, page_db, page_min, page_min_at, open_ceiling, close_ceiling, untagged,
+        pages, warn}."""
         lv = self._paging_levels(key)
         idle, ceil, cceil = lv.get("idle_max"), lv.get("open_ceiling"), lv.get("close_ceiling")
         base = float(dflt.get("open_db") or 10.0)
-        if idle is not None and open_db < idle + PAGING_IDLE_GAP_DB:
-            raise CadError(f"Open {open_db:g} dB is under the idle max {idle:g} + {PAGING_IDLE_GAP_DB:g} dB: "
-                           "it would open on the noise")
-        if idle is None and open_db < base:
-            raise CadError(f"no idle numbers to check a lower Open against (default {base:g} dB)")
-        if ceil is not None and open_db > ceil:
-            raise CadError(f"Open {open_db:g} dB is over {ceil:g} dB (the weakest page {lv.get('page_min')} dB, "
-                           f"median {lv.get('page_db')} dB): pages could be missed")
-        if ceil is None and open_db > base + PAGING_BLIND_RAISE_DB:
-            raise CadError(f"under {metricsinsight.GUARD_PAGES} recent pages to check against: Open "
-                           f"{base + PAGING_BLIND_RAISE_DB:g} dB at most")
-        if cur_open is not None and open_db > cur_open:
+        running = base if cur_open is None else float(cur_open)
+        d = lv.get("days")
+        days = f"{d:g} d" if isinstance(d, (int, float)) and not isinstance(d, bool) else \
+            f"{metricsinsight.SUGGEST_DAYS:g} d"
+        warn: list[str] = []
+        if open_db > running:
+            if ceil is None:
+                top = max(running, base)
+                if open_db > top:
+                    why = {"untagged": "page readings without the tone flag are still in the window",
+                           "settling": "under 24 h since the channel's SDR / gain change",
+                           "held": "too many pages were measured in held-carrier episodes"}.get(
+                        lv.get("why_none") or "",
+                        f"under {metricsinsight.GUARD_PAGES} toned pages in {days} to check a raise against")
+                    raise CadError(f"{why}: Open {top:g} dB at most (lower is always allowed)")
+            elif open_db > ceil:
+                at = lv.get("page_min_at")
+                when = f" ({metricsinsight.when(at, self.store.clock())})" if isinstance(at, (int, float)) else ""
+                raise CadError(f"Open {open_db:g} dB is over {ceil:g} dB: the weakest page in {days} opened at "
+                               f"{lv.get('page_min')} dB{when}; pages could be missed")
             now = self.store.clock()
-            top, until = self._paging_step(key, base, cur_open, now)
+            top, until = self._paging_step(key, base, running, now)
             if open_db > top:
                 if until is None:
                     raise CadError(f"Open up to {top:g} dB now ({PAGING_STEP_DB:g} dB a day): raise it in steps")
                 day = "" if tz.clock(until, "%Y-%m-%d") == tz.clock(now, "%Y-%m-%d") else " tomorrow"
                 raise CadError(f"Open up to {top:g} dB until {tz.hhmm(until)}{day} ({PAGING_STEP_DB:g} dB a day)")
-        if close_db is not None and cceil is not None and close_db > cceil:
+            others = [v for v in (lv.get("others") or []) if isinstance(v, (int, float))]
+            cut = [v for v in others if v < open_db]
+            if cut:
+                warn.append(f"would stop recording {len(cut)} of {len(others)} tone-only signals not ours in {days} "
+                            f"(the 990 Hz beacon; weakest {min(others):g} dB)")
+        if idle is not None and open_db < idle + PAGING_IDLE_GAP_DB:
+            warn.append(f"Open {open_db:g} dB is under the idle max {idle:g} + {PAGING_IDLE_GAP_DB:g} dB: "
+                        "it may open on the noise")
+        if (close_db is not None and cceil is not None and close_db > cceil
+                and (cur_close is None or close_db > float(cur_close))):
             raise CadError(f"Close {close_db:g} dB is over {cceil:g} dB (the pages' tails): pages would be cut")
-        return {k: lv.get(k) for k in ("idle_max", "page_db", "page_min", "open_ceiling", "close_ceiling", "untagged")} | {
-            "pages": int(lv.get("pages") or 0)}
+        return {k: lv.get(k) for k in metricsinsight.GUARD_KEYS} | {"pages": int(lv.get("pages") or 0),
+                                                                   "warn": warn}
 
     def _paging_squelch_set(self, key: str, body: dict, op: str, ov: dict, dflt: dict) -> dict:
         """A paging channel's squelch (admins, audited as Radios): Open, and Close, inside _paging_guard; open_db null:
@@ -3212,7 +3272,7 @@ class Editor:
             if vals["close_db"] >= vals["open_db"]:
                 raise CadError(f"close {vals['close_db']:g} dB: under open ({vals['open_db']:g} dB)")
             guard = self._paging_guard(key, vals["open_db"], dflt, vals["close_db"] if given else None,
-                                       cur_open=float(before.get("open_db") or 10.0))
+                                       cur_open=float(before.get("open_db") or 10.0), cur_close=before.get("close_db"))
             if vals == (ov.get(key) or {}):
                 return {"ok": True, "guard": guard}
             out = self._commit([(channels_mod.SQUELCH_SECTION, key, vals)], op,
@@ -3249,9 +3309,11 @@ class Editor:
                     if not c or "open_db" not in c:
                         raise CadError("Open / Close only")
                     d = ctx.squelch_defaults(k) if ctx is not None else {}
-                    cur = (self.squelch_overrides().get(k) or {}).get("open_db", d.get("open_db"))
+                    run = {**d, **(self.squelch_overrides().get(k) or {})}
+                    cur, cc = run.get("open_db"), run.get("close_db")
                     self._paging_guard(k, c["open_db"], d, c.get("close_db"),
-                                       cur_open=float(cur) if isinstance(cur, (int, float)) else None)
+                                       cur_open=float(cur) if isinstance(cur, (int, float)) else None,
+                                       cur_close=float(cc) if isinstance(cc, (int, float)) else None)
                 except CadError as e:
                     notes.append(f"squelch {k}: skipped (paging: {e})")
                     continue
@@ -4037,9 +4099,9 @@ class Editor:
              or (None if self.store.may_write() else self._unlinked(p["email"]))      # fenced: as the leader would
              or {"role": "dispatcher", "active": 1})
         admins = self.admins()
-        active = bool(r["active"])
-        may = "admin" if not admins else r["role"] if active and r["role"] in OPERATOR_ROLES else "viewer"
-        return {**p, "role": r["role"], "active": active, "may": may, "bootstrap": not admins,
+        active, role = bool(r["active"]), rbac.role_of(r["role"])
+        may = "platform_admin" if not admins else role if active and role in OPERATOR_ROLES else "viewer"
+        return {**p, "role": role, "active": active, "may": may, "bootstrap": not admins,
                 "admins": [a["name"] for a in admins]}
 
     def standing_readonly(self, email: str) -> dict:
@@ -4054,9 +4116,9 @@ class Editor:
              or self._unlinked(email)                       # entered by hand with this email as its name: as it is
              or {"role": "viewer", "active": 1})            # not known: the least
         admins = self.admins()
-        active = bool(r["active"])
-        may = "admin" if not admins else r["role"] if active and r["role"] in OPERATOR_ROLES else "viewer"
-        return {"email": email, "role": r["role"], "active": active, "may": may, "bootstrap": not admins}
+        active, role = bool(r["active"]), rbac.role_of(r["role"])
+        may = "platform_admin" if not admins else role if active and role in OPERATOR_ROLES else "viewer"
+        return {"email": email, "role": role, "active": active, "may": may, "bootstrap": not admins}
 
     def whoami(self, email: str) -> dict:
         """GET /api/cad/whoami: the signed-in person ("access", roles enforced), or nobody known
@@ -4064,7 +4126,11 @@ class Editor:
         if not email:
             return {"email": "", "name": "", "callsign": "", "source": "none", "role": "", "enforced": False}
         st = self.standing(email)
+        # may: the role that counts now (platform_admin | app_admin | dispatcher | viewer); tier: the highest level it
+        # reaches (platform | app | dispatch | read); admin: the legacy flag, true for a platform admin only (a client
+        # from before the tiers read may == "admin": it neither gains nor loses anything)
         return {k: st[k] for k in ("email", "name", "callsign", "role", "active", "may", "bootstrap", "admins")} | {
+            "admin": st["may"] == "platform_admin", "tier": rbac.tier_of(st["may"]),
             "source": "access", "enforced": True}
 
     def _keep_an_admin(self, after: list[dict], why: str) -> None:
@@ -4079,15 +4145,27 @@ class Editor:
             raise CadError("email: the address they sign in with (name@example.org)")
         if v and self.store.one("SELECT 1 AS x FROM operators WHERE email = ? AND id != ?", (v, oid or -1)):
             raise CadError(f"{v} is already another operator's email")
+        if v and self.store.one("SELECT 1 AS x FROM operators WHERE name = ? AND id != ?", (v, oid or -1)):
+            # person() links a hand-entered operator named by an email to that email's first sign-in: never pre-claimed
+            raise CadError(f"{v} is already another operator's name")
         return v
 
-    def _users_op(self, action: str, body: dict, op: str, guard: bool = False) -> dict:
+    def _users_op(self, action: str, body: dict, op: str, guard: bool = False, actor: str | None = None) -> dict:
+        """actor: the role of who is asking (CadApi passes it for a verified person; None: not enforced). An app admin
+        adds and edits dispatchers, viewers and app admins, and never creates, grants, touches, renames, re-emails,
+        deactivates or demotes a platform admin (the same rule as CadApi.permit, again where the row changes)."""
         now = self.store.clock()
+        actor = None if actor is None else rbac.role_of(actor)
+        by_app = actor is not None and actor != "platform_admin"
+        if by_app:
+            _refuse(actor, "app", "users")
 
         def role_of(v, dflt):
-            v = v or dflt
+            v = rbac.role_of(v or dflt)
             if v not in OPERATOR_ROLES:
                 raise CadError(f"role: one of {', '.join(OPERATOR_ROLES)}")
+            if by_app and v == "platform_admin":
+                raise TierRefused(f"{rbac.TITLE['platform']} (granting platform_admin; you: {actor})", "platform", actor)
             return v
         if action == "add":
             name = _text(body.get("name"), "name", 60)
@@ -4101,11 +4179,16 @@ class Editor:
                 self._audit(db, now, op, "users", name, None, {"role": role, "active": True,
                                                                  **({"email": email} if email else {}),
                                                                  **({"callsign": callsign} if callsign else {})})
+                if role == "platform_admin":
+                    self._audit(db, now, op, "users", f"{name} (platform_admin)", None, "granted")
             return self._operator(oid)
         oid = body.get("id")
         if not isinstance(oid, int) or isinstance(oid, bool):
             raise CadError("id: the operator's id")
         cur = self._operator(oid)
+        cur["role"] = rbac.role_of(cur["role"])
+        if by_app and cur["role"] == "platform_admin":      # whatever the change: a platform admin's row
+            raise TierRefused(f"{rbac.TITLE['platform']} (a platform admin's account; you: {actor})", "platform", actor)
         new = dict(cur)
         if action == "edit":
             if "name" in body:
@@ -4137,6 +4220,8 @@ class Editor:
             db.execute("UPDATE operators SET name = ?, role = ?, active = ?, email = ?, callsign = ?, updated_at = ? WHERE id = ?",
                        (new["name"], new["role"], int(new["active"]), new["email"], new["callsign"], now, oid))
             self._audit(db, now, op, "users", cur["name"], {k: a for k, (a, _) in diff.items()}, {k: b for k, (_, b) in diff.items()})
+            if "platform_admin" in (cur["role"], new["role"]) and "role" in diff:     # its own entry
+                self._audit(db, now, op, "users", f"{cur['name']} (platform_admin)", cur["role"], new["role"])
         return self._operator(oid)
 
     def _operator(self, oid: int) -> dict:
@@ -4399,7 +4484,8 @@ class Editor:
                 if not isinstance(o, dict):
                     raise CadError(f"operators[{i}]: an object")
                 o["name"] = _text(o.get("name"), f"operators[{i}].name", 60)
-                if o.get("role", "dispatcher") not in OPERATOR_ROLES or not isinstance(o.get("active", True), bool):
+                o["role"] = rbac.role_of(o.get("role", "dispatcher"))      # a file from before the tiers says "admin"
+                if o["role"] not in OPERATOR_ROLES or not isinstance(o.get("active", True), bool):
                     raise CadError(f"operators[{i}]: role one of {', '.join(OPERATOR_ROLES)}, active true/false")
                 if o["name"].lower() in names:
                     raise CadError(f"operators: {o['name']} twice")
@@ -4413,7 +4499,8 @@ class Editor:
                 emails.add(o["email"])
         return ov, cards, ops, L
 
-    def _import_op(self, action: str, body: dict, op: str, guard: bool = False) -> dict:
+    def _import_op(self, action: str, body: dict, op: str, guard: bool = False, actor: str | None = None) -> dict:
+        _refuse(actor, "platform", "import")         # it replaces everything, the users and their roles too
         if action not in ("dry_run", "apply"):
             raise CadError("action: dry_run or apply")
         self._import_notes = []

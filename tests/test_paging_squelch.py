@@ -205,8 +205,8 @@ def test_our_pair_is_a_page(app):
 
 def test_tones_other_never_sets_the_page_level():
     floor = floor_minutes(NOW - 7 * DAY, 7 * 1440, q90=lambda k, r: r.gauss(5.0, 0.4), kind="paging")
-    pages = [dict(d, pc=1) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [30.0] * 12, kind="page")]
-    other = [dict(d, pc=1, dur=4.7) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [13.0] * 300, kind="tones_other", seed=9)]
+    pages = [dict(d, pc=1, tn=1) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [30.0] * 12, kind="page")]
+    other = [dict(d, pc=1, tn=1, dur=4.7) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [13.0] * 300, kind="tones_other", seed=9)]
     out = mi.suggest(floor, pages + other, CFG, NOW)
     assert out["pages"] == 12 and out["page_db"] == 30.0 and out["page_min"] == 30.0
     assert mi.check_levels(pages, pages + other, CFG, paging=True) == []
@@ -217,9 +217,10 @@ def test_tones_other_never_sets_the_page_level():
 # -- the guard ---------------------------------------------------------------------------------------------------------
 
 def paging_suggestion(qos, extra=(), idle_q90=5.0, classified=True):
-    """mi.suggest over 7 days of a paging channel's floor and pages at open `qos` (at close: 5 dB under)."""
+    """mi.suggest over 7 days of a paging channel's floor and toned pages ("tn") at open `qos` (at close: 5 dB under)."""
     floor = floor_minutes(NOW - 7 * DAY, 7 * 1440, q90=lambda k, r: r.gauss(idle_q90, 0.3), kind="paging")
-    pages = [dict(d, pc=1) if classified else d for d in transmissions(NOW - 7 * DAY, 7 * DAY, list(qos), kind="page")]
+    pages = [dict(d, pc=1, tn=1) if classified else dict(d, tn=1)
+             for d in transmissions(NOW - 7 * DAY, 7 * DAY, list(qos), kind="page")]
     return mi.suggest(floor, pages + list(extra), CFG, NOW)
 
 
@@ -227,7 +228,7 @@ class Levels:
     """Stands in for the hub's metric insight (Insight.paging_levels): the numbers of a suggestion."""
 
     def __init__(self, sugg=None, **lv):
-        keys = ("idle_max", "page_db", "page_min", "open_ceiling", "close_ceiling", "untagged")
+        keys = mi.GUARD_KEYS + ("pages_held", "others", "days", "why_none")
         self.lv = {**{k: (sugg or {}).get(k) for k in keys}, "pages": (sugg or {}).get("pages", 0), **lv}
         self.forgot = []
 
@@ -242,8 +243,8 @@ def post(app, **body):
     return app.cad.settings.post("squelch", {"action": "set", "key": "South 2", "operator": ADMIN, **body})
 
 
-def test_u1_one_strong_page_is_not_enough_to_raise_far():
-    """One 35 dB page: no page level (under GUARD_PAGES): the blind limit, default + 6."""
+def test_u1_one_strong_page_is_no_ceiling():
+    """One 35 dB page: no page level (under GUARD_PAGES): no ceiling (the guard refuses raises)."""
     out = paging_suggestion([35.0])
     assert out["page_db"] is None and out["open_ceiling"] is None and out["close_ceiling"] is None
     assert paging_suggestion([30.0] * mi.GUARD_PAGES)["open_ceiling"] == 21.0      # min(30, 30 - 6) - 3
@@ -260,10 +261,11 @@ def test_u2_the_ceiling_follows_the_weak_tail_not_the_median(app):
     assert app._receiver("South 2").squelch.params[0] == 13.0
 
 
-def test_open_is_guarded_by_the_idle_max_and_the_ceiling(app):
+def test_open_is_guarded_by_the_ceiling_and_warned_near_the_idle_max(app):
     app.cad.station_metrics_insight = Levels(paging_suggestion([30.0] * 12), idle_max=9.0)
-    with pytest.raises(CadError, match="idle max 9"):
-        post(app, open_db=10.5)                                     # 9 + 2 = 11 at least
+    r = post(app, open_db=10.5)                                     # under 9 + 2: a warning, never a refusal
+    assert any("idle max 9" in w for w in r["guard"]["warn"])
+    app.cad.settings.post("squelch", {"action": "reset", "key": "South 2", "operator": ADMIN})
     with pytest.raises(CadError, match="under open"):
         post(app, open_db=12, close_db=12)
     assert app.cad.settings.squelch_overrides() == {} and app._receiver("South 2").squelch.params == (10.0, 6.0, 6)
@@ -308,23 +310,25 @@ def test_u4_close_stays_under_the_pages_tails_and_is_kept_on_an_open_edit(app):
 
 
 def test_u5_polluted_history_never_counts_once_the_station_sorts_its_pages():
-    """Long "pages" from before the sorting (an unknown tone, a silent carrier, ~12 dB) would drag the level down; once
-    GUARD_PAGES sorted pages are there, only those count."""
+    """Long "pages" from before the sorting (an unknown tone, a silent carrier, ~12 dB), with no tone flag, never set
+    the ceiling: only toned pages do."""
     old = [dict(d, dur=4.7) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [12.0] * 40, kind="page", seed=11)]
     mixed = paging_suggestion([30.0] * 12, extra=old)
-    assert mixed["pages"] == 12 and mixed["page_min"] == 30.0 and mixed["open_ceiling"] == 21.0
-    unsorted = paging_suggestion([30.0] * 12, extra=old, classified=False)          # (a station from before)
-    assert unsorted["page_min"] == 12.0
+    assert mixed["pages"] == 12 and mixed["page_min"] == 30.0           # never among the toned pages ...
+    assert mixed["open_ceiling"] is None and mixed["why_none"] == "untagged"     # ... and no ceiling while they're there
+    tagged = [dict(d, pc=1, tn=0) for d in old]                         # the same, sorted by a station that flags tones
+    assert paging_suggestion([30.0] * 12, extra=tagged)["open_ceiling"] == 21.0
 
 
-def test_without_numbers_it_stays_near_the_default(app):
-    """No idle numbers: never under the default; under GUARD_PAGES pages: at most 6 dB over it (and 3 a day)."""
-    with pytest.raises(CadError, match="no idle numbers"):
-        post(app, open_db=9.5)
-    with pytest.raises(CadError, match="^under 10 recent pages to check against: Open 16 dB at most"):
-        post(app, open_db=16.5)
-    post(app, open_db=13, close_db=9)
-    assert app._receiver("South 2").squelch.params == (13.0, 9.0, 6)
+def test_without_numbers_a_raise_is_refused_and_a_lower_open_allowed(app):
+    """No numbers (a fresh hub, too few toned pages, no station with any): fail safe, no raise at all; lower always."""
+    with pytest.raises(CadError, match="^under 10 toned pages in 7 d to check a raise against: Open 10 dB at most"):
+        post(app, open_db=10.5)
+    post(app, open_db=8, close_db=5)
+    assert app._receiver("South 2").squelch.params == (8.0, 5.0, 6)
+    post(app, open_db=10, close_db=6)                               # back up to the default: allowed
+    with pytest.raises(CadError, match="Open 10 dB at most"):
+        post(app, open_db=11)
 
 
 def test_a_change_is_audited_who_when_old_and_new_and_reset_goes_back(app):
@@ -346,7 +350,7 @@ def test_a_change_is_audited_who_when_old_and_new_and_reset_goes_back(app):
 
 def test_only_admins_may_set_it():
     from sizeup.cad.api import needs
-    assert needs("/api/cad/settings/squelch") == "admin"
+    assert needs("/api/cad/settings/squelch") == "platform"
 
 
 def test_an_import_keeps_a_paging_squelch_only_inside_its_guard(app):
@@ -373,13 +377,13 @@ def test_the_hub_sends_the_paging_squelch_and_the_station_applies_it_live(tmp_pa
         assert wait(lambda: any(c["key"] == "South 2" and c["editable"]
                                 for c in hub.get("/api/cad/squelch")["channels"]), 10)
         fg1 = st._receiver("FG1").squelch.params
-        code, _ = hub_post(hub, "squelch", {"action": "set", "key": "South 2", "open_db": 13, "close_db": 9})
-        assert code == 200
-        assert wait(lambda: st._receiver("South 2").squelch.params == (13.0, 9.0, 6), 10)
+        code, _ = hub_post(hub, "squelch", {"action": "set", "key": "South 2", "open_db": 9, "close_db": 5})
+        assert code == 200                                          # (lower: always; no pages to check a raise)
+        assert wait(lambda: st._receiver("South 2").squelch.params == (9.0, 5.0, 6), 10)
         assert st._receiver("FG1").squelch.params == fg1                # the other channels untouched
         assert st.cad.settings.audit_log("radios")[0]["operator"] == "hub"
         assert wait(lambda: hub.get("/api/state")["channels"]["sync"]["state"] == "applied", 10)
-        assert hub_post(hub, "squelch", {"action": "set", "key": "South 2", "open_db": 25})[0] >= 400   # no pages: 16 at most
+        assert hub_post(hub, "squelch", {"action": "set", "key": "South 2", "open_db": 13})[0] >= 400   # no pages: no raise
         assert hub_post(hub, "squelch", {"action": "reset", "key": "South 2"})[0] == 200
         assert wait(lambda: st._receiver("South 2").squelch.params == (10.0, 6.0, 6), 10)
     finally:
@@ -440,7 +444,8 @@ def test_real_page_tells_static_from_pages():
 
 def test_static_never_counts_as_pages_and_frequent_static_suggests_a_raise():
     floor = floor_minutes(NOW - 7 * DAY, 7 * 1440, q90=lambda k, r: r.gauss(5.0, 0.4), kind="paging")
-    pages = transmissions(NOW - 7 * DAY, 7 * DAY, [random.Random(k).uniform(28, 32) for k in range(20)], kind="page")
+    pages = [dict(d, tn=1) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [random.Random(k).uniform(28, 32)
+                                                                          for k in range(20)], kind="page")]
     noise = static_pages(200)
     out = mi.suggest(floor, pages + noise, CFG, NOW)
     assert out["pages"] == 20 and out["static"] == 200 and 28 <= out["page_db"] <= 32
@@ -458,7 +463,8 @@ def test_static_never_counts_as_pages_and_frequent_static_suggests_a_raise():
 
 def test_the_guard_numbers_come_before_a_day_of_data():
     floor = floor_minutes(NOW - 3 * 3600, 180, q90=lambda k, r: r.gauss(9.0, 0.3), kind="paging")
-    out = mi.suggest(floor, transmissions(NOW - 3 * 3600, 3 * 3600, [30.0, 31.0, 29.0] * 4, kind="page"), CFG, NOW)
+    tx = [dict(d, tn=1) for d in transmissions(NOW - 3 * 3600, 3 * 3600, [30.0, 31.0, 29.0] * 4, kind="page")]
+    out = mi.suggest(floor, tx, CFG, NOW)
     assert out["state"] == "short" and out["idle_max"] is not None and 9.5 <= out["idle_max"] <= 11.0
     assert out["page_db"] == 30.0 and out["open_ceiling"] == 21.0    # the pages' median at open; min(29, 24) - 3
 
@@ -516,7 +522,7 @@ def test_a2_one_weak_page_in_twenty_holds_the_open_ceiling():
 
 def test_a2_continuations_count_for_close_only():
     """A page back after a fade re-opens at Close: its level at open is low and says nothing about the Open."""
-    conts = [dict(d, pc=1, cont=1, qc=7.0) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [8.0] * 4, kind="page", seed=13)]
+    conts = [dict(d, pc=1, tn=0, cont=1, qc=7.0) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [8.0] * 4, kind="page", seed=13)]
     out = paging_suggestion([30.0] * 20, extra=conts)
     assert out["pages"] == 20 and out["page_min"] == 30.0 and out["open_ceiling"] == 21.0
     assert out["close_ceiling"] == 4.0                                  # the continuations' tails (7) - 3
@@ -524,8 +530,9 @@ def test_a2_continuations_count_for_close_only():
 
 def test_untagged_history_is_flagged_for_the_card():
     old = [dict(d, dur=4.7) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [12.0] * 4, kind="page", seed=11)]
-    assert paging_suggestion([30.0] * 6, extra=old, classified=True)["untagged"]        # 6 sorted: not enough alone
-    assert not paging_suggestion([30.0] * 12, extra=old)["untagged"]                     # 12 sorted: only those
+    assert paging_suggestion([30.0] * 6, extra=old, classified=True)["untagged"]
+    assert paging_suggestion([30.0] * 12, extra=old)["untagged"]                         # while they're in the window
+    assert not paging_suggestion([30.0] * 12)["untagged"]
 
 
 def test_a_short_weak_word_is_speech():
@@ -537,11 +544,15 @@ def test_a_short_weak_word_is_speech():
 
 # -- final: a page's own weak opening always on the Open side; an Open edit never drags Close down -----------------------
 
-def test_sorted_short_weak_pages_count_on_the_open_side():
-    """A kept 1.6 s spoken open or a lone tone A (sorted "page", pc) at 12.5 dB is a page: the station's gate kept it."""
-    weak_kept = [dict(d, pc=1, dur=1.6, qx=13.5) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [12.5] * 3, kind="page", seed=17)]
-    assert all(channels.real_page(d, 10.0) for d in weak_kept)
-    out = paging_suggestion([30.0] * 20, extra=weak_kept)
+def test_short_weak_toned_pages_count_on_the_open_side_and_voice_key_ups_do_not():
+    """A short weak page with tones (sorted "page", "tn") at 12.5 dB sets the ceiling; a 1.6 s voice-only key-up at
+    2-10 dB (kept by the station's gate, no tones: no page) never does (with them the ceiling sat under the idle max)."""
+    weak_kept = [dict(d, pc=1, tn=1, dur=1.6, qx=13.5)
+                 for d in transmissions(NOW - 7 * DAY, 7 * DAY, [12.5] * 3, kind="page", seed=17)]
+    key_ups = [dict(d, pc=1, tn=0, dur=1.6, qx=14.5) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [2.2, 5.0, 9.0], kind="page",
+                                                                      seed=18)]
+    assert all(channels.real_page(d, 10.0) for d in weak_kept + key_ups)
+    out = paging_suggestion([30.0] * 20, extra=weak_kept + key_ups)
     assert out["pages"] == 23 and out["page_min"] == 12.5 and out["open_ceiling"] == 9.5     # min(12.5, 24) - 3
 
 
@@ -558,9 +569,10 @@ def test_a_new_page_inside_the_continuation_window_is_not_a_continuation(tmp_pat
     for s1 in segs:
         a._segment(SOUTH, s1)
     recs = [r for r in a.metrics.batch()[1] if r.get("k") == "tx"]
-    assert [(r["kind"], r.get("cont"), r.get("pc")) for r in recs] == [("page", None, 1), ("page", None, 1)]
+    assert [(r["kind"], r.get("cont"), r.get("pc"), r.get("tn")) for r in recs] == [("page", None, 1, 1),
+                                                                                    ("page", None, 1, 1)]
     assert recs[1]["qo"] < 16.0
-    out = paging_suggestion([30.0] * 20, extra=[dict(recs[1], at=NOW - DAY)])
+    out = paging_suggestion([30.0] * 20, extra=[dict(recs[1], at=NOW - DAY, hiss=2.4)])     # (the synthetic floor's hiss)
     assert out["page_min"] == recs[1]["qo"]
 
 
@@ -576,3 +588,160 @@ def test_an_open_edit_never_lowers_the_running_close(app):
     assert app.cad.settings.squelch_overrides()["South 2"] == {"open_db": 12.0, "close_db": 9.0}
     post(app, open_db=9.5)                                          # Close never reaches the Open
     assert app.cad.settings.squelch_overrides()["South 2"] == {"open_db": 9.5, "close_db": 9.0}
+
+
+# -- the Open ceiling follows the weakest real pages ----------------------------------------------------------------------
+# A day like this (all numbers made up): ~60 toned pages at ~31 dB, and seven weak ones opening at 7.7-12.9 dB. An Open
+# of 13 would miss them: the guard refuses it, naming the weakest and when.
+
+WEAK_DAY = [11.6, 10.3, 9.9, 10.2, 7.7, 8.8, 12.9]
+
+
+def test_todays_pattern_refuses_a_raise_to_13_naming_the_weakest_page(app):
+    out = paging_suggestion([31.0] * 60 + WEAK_DAY)
+    weakest = next(d for d in transmissions(NOW - 7 * DAY, 7 * DAY, [31.0] * 60 + WEAK_DAY, kind="page") if d["qo"] == 7.7)
+    assert out["pages"] == 67 and out["page_min"] == 7.7 and out["page_min_at"] == weakest["at"]
+    assert out["open_ceiling"] == 4.5                                   # min(7.7, 31 - 6) - 3
+    app.cad.station_metrics_insight = Levels(out, idle_max=2.4)
+    with pytest.raises(CadError, match=r"^Open 13 dB is over 4\.5 dB: the weakest page in 7 d opened at 7\.7 dB "
+                                       r"\((\w{3} \d+ )?\d\d:\d\d\); pages could be missed$"):
+        post(app, open_db=13, close_db=9)
+    assert app.cad.settings.squelch_overrides() == {} and app._receiver("South 2").squelch.params[0] == 10.0
+
+
+def test_lowering_is_always_allowed_even_over_the_ceiling_and_into_the_idle_max(app):
+    """13 set while the numbers allowed it; now the pages say 4.5 and the idle max 12: going back down is never refused
+    (a too-low Open costs static rows, a too-high one costs pages), only warned about."""
+    app.cad.station_metrics_insight = Levels(paging_suggestion([30.0] * 12), idle_max=2.4)
+    post(app, open_db=13, close_db=9)
+    app.cad.station_metrics_insight = Levels(paging_suggestion([31.0] * 60 + WEAK_DAY), idle_max=12.0)
+    r = post(app, open_db=10, close_db=6)
+    assert app._receiver("South 2").squelch.params == (10.0, 6.0, 6)
+    assert any("idle max 12" in w for w in r["guard"]["warn"])
+    with pytest.raises(CadError, match="weakest page"):
+        post(app, open_db=10.5)
+    app.cad.station_metrics_insight = Levels()                          # no numbers at all: lower still
+    post(app, open_db=9, close_db=5)
+    assert app._receiver("South 2").squelch.params == (9.0, 5.0, 6)
+
+
+def test_only_toned_pages_count_voice_key_ups_and_the_beacon_never_do():
+    voice_only = [dict(d, pc=1, tn=0, dur=1.2) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [2.2] * 30, kind="page", seed=5)]
+    beacon = [dict(d, pc=1, tn=1, dur=4.3) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [7.7, 9.6, 12.1] * 10,
+                                                                   kind=channels.TONES_OTHER, seed=6)]
+    out = paging_suggestion([31.0] * 20, extra=voice_only + beacon)
+    assert out["pages"] == 20 and out["page_min"] == 31.0 and out["open_ceiling"] == 22.0
+    assert out["others"][0] == 7.7 and len(out["others"]) == 30
+
+
+def test_a_page_read_against_a_relearned_reference_with_a_strong_body_is_held():
+    """A page measured against a reference relearned from a held carrier (well under the channel's own 2.4) whose body
+    was strong (qx far over the others' ceiling) opened on what came before it: left out, counted as held. Either alone
+    is no evidence: it counts."""
+    def weak(hiss, qx, n=2, seed=8):
+        return [dict(d, pc=1, tn=1, hiss=hiss, q=30.2, qx=qx, why="steady")
+                for d in transmissions(NOW - 7 * DAY, 7 * DAY, [11.6, 10.2][:n], kind="page", seed=seed)]
+    out = paging_suggestion([31.0] * 20, extra=weak(-5.0, 43.6))
+    assert out["pages"] == 20 and out["pages_held"] == 2 and out["page_min"] == 31.0 and out["open_ceiling"] == 22.0
+    assert paging_suggestion([31.0] * 20, extra=weak(14.1, 43.6))["page_min"] == 10.2    # a reference over it: counts
+    assert paging_suggestion([31.0] * 20, extra=weak(-5.0, 20.0))["page_min"] == 10.2    # a weak body: counts
+    lots = paging_suggestion([31.0] * 20, extra=weak(-5.0, 43.6) + weak(-5.0, 43.6, n=1, seed=9))
+    assert lots["pages_held"] == 3 and lots["open_ceiling"] is None and lots["why_none"] == "held"   # 3 of 23: > 10 %
+
+
+def test_a_raise_that_would_cut_the_beacon_says_so(app):
+    beacon = [dict(d, pc=1, tn=1, dur=4.3) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [7.7, 9.6, 10.5, 12.1, 14.0],
+                                                                   kind=channels.TONES_OTHER, seed=6)]
+    app.cad.station_metrics_insight = Levels(paging_suggestion([31.0] * 20, extra=beacon), idle_max=2.4)
+    r = post(app, open_db=11)
+    assert r["guard"]["warn"] == ["would stop recording 3 of 5 tone-only signals not ours in 7 d "
+                                  "(the 990 Hz beacon; weakest 7.7 dB)"]
+    assert app._receiver("South 2").squelch.params[0] == 11.0           # the admin decides: a warning, not a refusal
+
+
+def test_combine_levels_pools_the_toned_pages_and_ignores_a_station_without_any():
+    full = paging_suggestion([31.0] * 60 + WEAK_DAY)
+    empty = {"minutes": 1, "pages": 0, "idle_max": None, "open_ceiling": None, "close_ceiling": None, "page_min": None}
+    one = mi.combine_levels([full, empty])
+    assert one["open_ceiling"] == 4.5 and one["page_min"] == 7.7 and one["page_min_at"] == full["page_min_at"]
+    assert mi.combine_levels([]) is None and mi.combine_levels([empty])["open_ceiling"] is None
+
+
+def test_a_station_with_a_few_weak_toned_pages_pulls_the_pooled_ceiling_down():
+    """A: 12 toned pages at 31. B: 9 (too few alone), one of them at 7.7: the pooled 21 set's weakest is 7.7."""
+    a = paging_suggestion([31.0] * 12)
+    b = paging_suggestion([30.0] * 8 + [7.7], idle_q90=7.0)
+    assert a["open_ceiling"] == 22.0 and b["open_ceiling"] is None and b["why_none"] == "few"
+    both = mi.combine_levels([a, b])
+    assert both["pages"] == 21 and both["page_min"] == 7.7 and both["open_ceiling"] == 4.5
+    assert both["idle_max"] == max(a["idle_max"], b["idle_max"])
+    assert b["close_ceiling"] is None and both["close_ceiling"] == a["close_ceiling"]
+    old = dict(paging_suggestion([31.0] * 12, extra=[{"k": "tx", "at": NOW - DAY, "kind": "page", "qo": 30.0}]))
+    assert mi.combine_levels([a, old])["why_none"] == "untagged"        # any station's untagged pages: no ceiling
+
+
+def test_a_station_id_seen_once_never_blinds_the_guard(tmp_path):
+    """A second station id that sent one floor record for the channel (the same dongle, a minute) used to make the
+    channel "two stations": no numbers, and the guard fell back to default + 6, letting a raise over weak pages through.
+    Its numbers are ignored now: the real station's ceiling holds."""
+    from sizeup.cloud.metricstore import MetricStore
+    store = MetricStore(tmp_path / "metrics.sqlite", clock=lambda: NOW)
+    floor = [dict(d, s="South 2") for d in floor_minutes(NOW - 7 * DAY, 7 * 1440, q90=lambda k, r: r.gauss(5.0, 0.3),
+                                                          kind="paging")]
+    pages = [dict(d, s="South 2", pc=1, tn=1) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [31.0] * 60 + WEAK_DAY,
+                                                                      kind="page")]
+    for i in range(0, len(floor), 2000):
+        store.ingest("st-main", floor[i:i + 2000])
+    store.ingest("st-main", pages)
+    store.ingest("st-once", [dict(floor[-1], at=NOW - 3 * 3600)])
+    ins = mi.Insight(store, clock=lambda: NOW, log=lambda s: None)
+    assert {st for st, s in ins._live(NOW) if s == "South 2"} == {"st-main", "st-once"}
+    lv = ins.paging_levels("South 2", NOW)
+    assert lv["open_ceiling"] == 4.5 and lv["page_min"] == 7.7 and lv["pages"] == 67
+
+
+def test_the_deployment_transition_never_drops_the_weeks_weak_pages(app):
+    """The regression the tone flag could bring: a week of sorted pages with no "tn" (a station from before it), weak
+    ones among them, then the update and a few hours of strong flagged pages. Those alone would give a 21 dB ceiling
+    and let 10 -> 13 through: no ceiling until the untagged week has left the window."""
+    week = [dict(d, pc=1) for d in transmissions(NOW - 7 * DAY, 7 * DAY - 4 * 3600, [31.0] * 40 + WEAK_DAY, kind="page")]
+    fresh = [dict(d, pc=1, tn=1) for d in transmissions(NOW - 4 * 3600, 4 * 3600, [31.0] * 12, kind="page", seed=4)]
+    floor = floor_minutes(NOW - 7 * DAY, 7 * 1440, q90=lambda k, r: r.gauss(5.0, 0.3), kind="paging")
+    out = mi.suggest(floor, week + fresh, CFG, NOW)
+    assert out["pages"] == 12 and out["untagged"] and out["open_ceiling"] is None and out["why_none"] == "untagged"
+    app.cad.station_metrics_insight = Levels(out, idle_max=2.4)
+    with pytest.raises(CadError, match="^page readings without the tone flag are still in the window: Open 10 dB at most"):
+        post(app, open_db=13, close_db=9)
+    post(app, open_db=9, close_db=5)                                    # lower: always
+    later = mi.suggest(floor, fresh, CFG, NOW)                          # a week on: only flagged pages in the window
+    assert later["open_ceiling"] == 22.0
+
+
+def test_no_ceiling_for_a_day_after_an_rf_change_and_the_span_is_named(app):
+    floor = floor_minutes(NOW - 7 * DAY, 7 * 1440, q90=lambda k, r: r.gauss(5.0, 0.3), kind="paging")
+    pages = [dict(d, pc=1, tn=1) for d in transmissions(NOW - 6 * 3600, 6 * 3600, [31.0] * 20, kind="page")]
+    fresh = mi.suggest(floor, pages, CFG, NOW, since={"at": NOW - 6 * 3600, "ev": "sdr"})
+    assert fresh["open_ceiling"] is None and fresh["why_none"] == "settling" and fresh["page_min"] == 31.0
+    app.cad.station_metrics_insight = Levels(fresh, idle_max=2.4)
+    with pytest.raises(CadError, match="^under 24 h since the channel's SDR / gain change: Open 10 dB at most"):
+        post(app, open_db=11)
+    weak = [dict(d, pc=1, tn=1) for d in transmissions(NOW - 2 * DAY, 2 * DAY, [31.0] * 20 + [9.0], kind="page")]
+    two = mi.suggest(floor, weak, CFG, NOW, since={"at": NOW - 2 * DAY, "ev": "sdr"})
+    assert two["open_ceiling"] == 6.0 and two["days"] == 2.0
+    app.cad.station_metrics_insight = Levels(two, idle_max=2.4)
+    with pytest.raises(CadError, match=r"the weakest page in 2 d opened at 9\.0 dB"):
+        post(app, open_db=11)
+
+
+def test_a_lone_tone_marks_a_page_toned_and_a_voice_only_one_not(tmp_path):
+    """A weak page that lost its B tone (a lone A, no pair decoded) is still a toned page ("tn" 1); a voice-only
+    transmission is "tn" 0, never missing (no "tn" at all is a station from before the flag)."""
+    from sizeup.cloud.metrics import Collector
+    a = App(base(clips_dir=str(tmp_path / "clips")))
+    a.metrics = Collector()
+    [lone] = squelch_segments(a, np.concatenate([hiss(3.0), weak(tone(349.1, 1.0)), hiss(3.0)]))
+    [spoken] = squelch_segments(a, np.concatenate([hiss(3.0), weak(voice(3.0)), hiss(3.0)]), t0=2_000_000_100.0)
+    for s1 in (lone, spoken):
+        a._segment(SOUTH, s1)
+    recs = [r for r in a.metrics.batch()[1] if r.get("k") == "tx"]
+    assert [(r["kind"], r["tn"]) for r in recs] == [("page", 1), ("page", 0)]
