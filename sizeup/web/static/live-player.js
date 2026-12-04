@@ -442,7 +442,9 @@ window.LivePlayer = (() => {
   const DKEY = "sizeup.cad.listen.device";        // this device's own: on, volume, muted (never on the hub)
   const DUCK = 0.25;                              // a Normal one under a Priority one (duck): this share of the volume
   const NEW_SLACK_S = 10;                         // a row this much older than when it was armed still counts as new
-  const SILENT = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+  // 10 ms of real silence (16-bit, 8 kHz): Firefox refuses a WAV with no samples (play(): NotSupportedError, whatever
+  // its autoplay setting), so an empty one never unlocked sound there. tests/test_firefox_audio_ui.py
+  const SILENT = "data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
   const LVL_TEXT = { priority: "Priority", normal: "Normal", off: "Off" };
   const LVL_MARK = { priority: "P", normal: "N", off: "–" };
   const SVC = { fire: "Fire", police: "Police", ems: "EMS", transit: "Transit", air: "Air", other: "Other" };
