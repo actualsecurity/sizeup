@@ -1,0 +1,80 @@
+name: ui
+
+# The browser tests, called by test.yml twice: `ui` on push and merge_group (in parallel with the shards, as before) and
+# `ui-pr` on pull_request (after the shards pass: the runners are saturated by PR runs). One body, so they cannot drift.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  ui:
+    # The browser tests (#1093: they skipped on CI for want of Playwright), in two shards of whole files, two workers each
+    # (browsers are heavy). Which files: tools/ci_ui_files.sh (the ones that drive Playwright); the pytest shards leave
+    # them out. tests/conftest.py makes a skip for a missing browser a failure when CI is set. Every Chromium launch
+    # carries the audio-free flags (tests/browser_flags.py, #1083).
+    name: ui (${{ matrix.shard }}/2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - id: pw
+        run: |
+          echo "version=$(python -c 'import importlib.metadata as m; print(m.version("playwright"))')" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS}" >> "$GITHUB_OUTPUT"      # (the Ubuntu release: WebKit's build is per release; not the weekly image version)
+      - uses: actions/cache@v4
+        id: browsers
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.image }}-${{ steps.pw.outputs.version }}
+      - name: "Chromium and WebKit (tests/test_session_expiry.py runs the stale-tab reload in both; no Firefox)"
+        # the apt mirror is sometimes very slow (10+ minutes for WebKit's ~150 MB of packages, three runs in six): each try
+        # is cut at 4 minutes, apt's lock cleared, and the next one goes on from the packages already downloaded
+        timeout-minutes: 20
+        run: |
+          for try in 1 2 3 4; do
+            timeout 240 python -m playwright install --with-deps chromium webkit && exit 0
+            echo "::warning::playwright install try $try failed or stalled"
+            sudo pkill -f "apt-get|dpkg" || true
+            sleep 3
+            sudo rm -f /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+            sudo dpkg --configure -a || true
+          done
+          exit 1
+      - name: "Roboto (the console's font stack names it; the layout tests measure text, and a runner's default font is wider)"
+        run: |
+          for try in 1 2 3; do
+            sudo apt-get update -q || true
+            sudo apt-get install -y --no-install-recommends fonts-roboto && break
+            sleep 5
+          done
+          fc-cache -f
+          fc-list | grep -qi roboto || { echo "::error::Roboto is not installed"; exit 1; }
+      - name: "This shard's browser test files"
+        run: |
+          set -eu
+          python tools/ci_shard.py --files | bash tools/ci_ui_files.sh > /tmp/ui-all.txt
+          awk -v s=${{ matrix.shard }} 'NR % 2 == s % 2' /tmp/ui-all.txt > /tmp/ui-files.txt
+          echo "ui shard ${{ matrix.shard }}/2: $(wc -l < /tmp/ui-files.txt) of $(wc -l < /tmp/ui-all.txt) files"
+          test -s /tmp/ui-files.txt
+      - name: pytest (browser tests)
+        timeout-minutes: 25
+        env:
+          PYTHONFAULTHANDLER: "1"
+        run: |
+          set -o pipefail
+          python -m pytest -q -p no:cacheprovider -n 2 --dist loadfile -rs \
+            --junitxml=/tmp/ui-junit.xml -o junit_family=xunit1 $(cat /tmp/ui-files.txt) | tee /tmp/ui-out.txt
+      - name: "Skips and counts"
+        if: always()
+        run: tail -n 3 /tmp/ui-out.txt || true
