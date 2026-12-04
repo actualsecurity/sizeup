@@ -44,10 +44,18 @@ window.el = (tag, c, t) => { const e = document.createElement(tag); if (c) e.cla
                              if (t !== undefined && t !== null) e.textContent = t; return e; };
 window.canDo = () => true;
 window.operator = () => "KM";
+window.applyPosts = true;           // the stub hub takes a save into what its next GET answers (off: a GET behind)
 window.api = async (m, p, b) => {
-  if (m === "POST") { posts.push(b); if (refuse) throw new Error(refuse);
-                      return window.warnNext ? { ok: true, guard: { warn: warnNext } } : { ok: true }; }
-  return window.squelchData;
+  if (m === "POST") {
+    posts.push(b); if (refuse) throw new Error(refuse);
+    const row = squelchData.channels.find((c) => c.key === b.key);
+    if (applyPosts && row) for (const f of ["open_db", "close_db", "min_open_s"]) if (f in b) {
+      if (b[f] === null) delete row.set[f]; else row.set[f] = b[f];
+      row.running[f] = b[f] ?? row.default[f];
+    }
+    return window.warnNext ? { ok: true, guard: { warn: warnNext } } : { ok: true };
+  }
+  return JSON.parse(JSON.stringify(window.squelchData));     // new objects each poll, as the hub's are
 };
 """
 
@@ -186,3 +194,54 @@ def test_the_guards_warning_on_a_taken_save_is_said_under_the_field(page):
     n = note(page, "South 2", "Open")
     assert n.inner_text() == "Open 10 dB is under the idle max 9 + 2 dB: it may open on the noise"
     assert "warn" in n.get_attribute("class") and "bad" not in n.get_attribute("class")
+
+
+@pytest.mark.parametrize("hub_behind", [False, True])
+def test_a_close_edited_after_an_open_in_the_same_focus_goes_with_the_new_open(page, hub_behind):
+    """Review of #1128: the row a field was drawn from is not redrawn while focus stays in the table; a Close saved
+    after lowering Open carried the old Open (13), setting the Open back. Whether or not the GET shows the first save
+    yet, the second carries 12.5."""
+    if hub_behind:
+        page.evaluate("applyPosts = false")
+    o = field(page, "South 2", "Open")
+    o.focus()
+    page.keyboard.press("ArrowDown")                 # 13 -> 12.5
+    assert posts(page) == [{"action": "set", "key": "South 2", "open_db": 12.5, "operator": "KM"}]
+    page.wait_for_timeout(500)                       # (a poll's answer, the table not redrawn: focus is in it)
+    page.keyboard.press("Tab")                       # to Close, focus still in the table
+    page.keyboard.press("ArrowDown")                 # 9 -> 8.5
+    sent = posts(page)
+    assert len(sent) == 2 and (sent[1]["close_db"], sent[1]["open_db"]) == (8.5, 12.5)
+
+
+def test_an_open_set_back_to_the_default_with_a_close_keeps_the_close(page):
+    """Review of #1128: open_db null drops a paging channel's whole entry on the hub (the Close with it): with a Close
+    in the same save, the default Open is sent instead."""
+    o, c = field(page, "South 2", "Open"), field(page, "South 2", "Close")
+    o.fill("")
+    o.press("Tab")                                   # (the change: Open back to the default)
+    c.fill("7")
+    c.press("Enter")
+    page.locator("body").click()
+    [p] = posts(page)
+    assert (p["open_db"], p["close_db"]) == (10.0, 7)
+
+
+def test_an_empty_field_is_not_filled_on_focus_and_a_step_starts_from_its_default(page):
+    o = field(page, "FG1", "Open")
+    o.focus()
+    assert o.input_value() == "" and o.get_attribute("placeholder") == "10"
+    page.locator("body").click()
+    assert posts(page) == []
+    o.focus()
+    page.keyboard.press("ArrowUp")
+    assert o.input_value() == "10.5"
+
+
+def test_the_notes_are_tied_to_their_field_and_announced(page):
+    o = field(page, "South 2", "Open")
+    ids = o.get_attribute("aria-describedby").split()
+    assert [page.locator(f"#{i}").count() for i in ids] == [1, 1]
+    why = page.locator(f"#{ids[1]}")
+    assert "sq-why" in why.get_attribute("class") and why.get_attribute("aria-live") == "polite"
+    assert "sq-lim" in page.locator(f"#{ids[0]}").get_attribute("class")

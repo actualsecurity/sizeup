@@ -22,7 +22,8 @@
 window.SquelchPanel = (() => {
   const POLL_MS = 3000, SUGG_MS = 600000;
   const st = { box: null, timer: null, data: null, error: "", sig: "", sugg: null, suggAt: 0,
-    inputs: {}, vals: {}, pend: {}, why: {} };   // the editor: its fields, values not saved yet, their timers, notes
+    inputs: {}, vals: {}, pend: {}, why: {}, sent: {} };   // the editor: its fields, values not saved yet, their
+    // timers, notes, and what was saved that the GET may not show yet ({key: {field: value, null: the default}})
   const FIELDS = [["open_db", "Open", "dB", "Quieting under the idle hiss that opens the squelch (dB). Higher: fewer noise opens, weak carriers missed."],
     ["close_db", "Close", "dB", "Stays open above this quieting (dB), under Open."],
     ["min_open_s", "Min", "s", "Carrier shorter than this: nothing kept, never shown as TX (s)."]];
@@ -43,6 +44,7 @@ window.SquelchPanel = (() => {
       try {
         st.data = await api("GET", "/api/cad/squelch");
         st.error = "";
+        caught();
       } catch (e) {
         st.error = `Couldn't load: ${e.message}`;
       }
@@ -156,18 +158,39 @@ window.SquelchPanel = (() => {
   const ins = (key) => (st.inputs[key] = st.inputs[key] || {});
   const r2 = (v) => Math.round(v * 100) / 100;
   const has = (v) => v !== null && v !== undefined;
-  // a field's value now: typed and not saved yet, else as set, else as running, else the default
-  const now = (c, f) => c.set[f] ?? c.running[f] ?? c.default[f];
+  // The row as the last GET says it, never the one a field was drawn from (no redraw while a field has focus, and
+  // each poll answers new objects), with what was saved since over it (a save the GET doesn't show yet)
+  const rowOf = (c) => ((st.data && st.data.channels) || []).find((x) => x.key === c.key) || c;
+  function setOf(c) {
+    const out = { ...(rowOf(c).set || {}) };
+    for (const [f, v] of Object.entries(st.sent[c.key] || {})) if (v === null) delete out[f]; else out[f] = v;
+    return out;
+  }
+  // a field's value now: typed and not saved yet, else as set (or just saved), else as running, else the default
+  function now(c, f) {
+    const r = rowOf(c), sent = st.sent[c.key] || {};
+    if (sent[f] === null) return r.default[f];             // just set back to the default
+    return setOf(c)[f] ?? r.running[f] ?? r.default[f];
+  }
   function eff(c, f) {
     const v = (st.vals[c.key] || {})[f];
-    if (v !== undefined) return v === "" ? c.default[f] : Number(v);
+    if (v !== undefined) return v === "" ? rowOf(c).default[f] : Number(v);
     return now(c, f);
+  }
+  // a poll's answer: saved values it shows now are no longer carried
+  function caught() {
+    for (const [key, sent] of Object.entries(st.sent)) {
+      const r = ((st.data && st.data.channels) || []).find((x) => x.key === key);
+      if (!r) continue;
+      for (const [f, v] of Object.entries(sent)) if ((r.set || {})[f] === (v === null ? undefined : v)) delete sent[f];
+      if (!Object.keys(sent).length) delete st.sent[key];
+    }
   }
 
   // {min, max, why the max, why the min} a field may take now: its range, Close under Open, a paging channel's limits
   function bounds(c, field, ranges) {
     const [lo, hi, step] = ranges[field] || [0, 100, 0.1];
-    const lim = c.limits;
+    const lim = rowOf(c).limits;
     let min = lo, max = hi, why = "", whyMin = "";
     if (field === "open_db" && lim) {
       if (lim.open[0] > min) { min = lim.open[0]; whyMin = lim.open_min_why || ""; }
@@ -231,21 +254,26 @@ window.SquelchPanel = (() => {
     for (const [f] of FIELDS) if (f in vals) body[f] = vals[f] === "" ? null : Number(vals[f]);
     if (Object.keys(body).length === 2) return;
     body.operator = typeof operator === "function" ? operator() : "";
-    // paging: Close goes with the Open it is under (one not set yet: the running one)
-    if (paging(c) && "close_db" in body && !("open_db" in body)) body.open_db = c.set.open_db ?? c.running.open_db;
+    const r = rowOf(c);
+    // paging: Close goes with the Open it is under (as set now, or just saved; none set: the running one); an Open
+    // set back to the default with a Close: the default Open, so the Close is kept (null drops the whole entry)
+    if (paging(c) && "close_db" in body && !("open_db" in body)) body.open_db = now(c, "open_db");
+    if (paging(c) && body.open_db === null && has(body.close_db)) body.open_db = r.default.open_db;
     // never close ≥ open (the server refuses it): the clamp keeps them apart, this is the last look
-    const o = "open_db" in body ? body.open_db ?? c.default.open_db : now(c, "open_db");
-    const cl = "close_db" in body ? body.close_db ?? c.default.close_db : now(c, "close_db");
+    const o = "open_db" in body ? body.open_db ?? r.default.open_db : now(c, "open_db");
+    const cl = "close_db" in body ? body.close_db ?? r.default.close_db : now(c, "close_db");
     if (typeof o === "number" && typeof cl === "number" && cl >= o) {
       note(key, "close_db", `Close < Open (${db(o)} dB)`);
       st.sig = "";
       return;
     }
     try {
-      const r = await api("POST", "/api/cad/settings/squelch", body);
+      const res = await api("POST", "/api/cad/settings/squelch", body);
       st.error = "";
+      const sent = (st.sent[key] = st.sent[key] || {});
+      for (const [f] of FIELDS) if (f in body) sent[f] = body[f];
       if (st.why[key] && st.why[key].refused) delete st.why[key];   // (a stop's note stays: it says why it stopped)
-      const warn = (r && r.guard && r.guard.warn) || [];            // taken, with a warning (paging: the guard's)
+      const warn = (res && res.guard && res.guard.warn) || [];            // taken, with a warning (paging: the guard's)
       if (warn.length) st.why[key] = { field: "open_db" in vals ? "open_db" : Object.keys(vals)[0], msg: warn.join("; ") };
     } catch (e) {
       st.why[key] = { field: "open_db" in vals ? "open_db" : Object.keys(vals)[0], msg: e.message, refused: true };
@@ -274,7 +302,7 @@ window.SquelchPanel = (() => {
     const b = bounds(c, key, ranges);      // a spinner stops at what may be set now
     Object.assign(i, { type: "number", min: b.min, max: b.max, step, disabled: ro() || locked });
     ins(c.key)[key] = i;
-    const set = c.set[key];
+    const set = setOf(c)[key];             // (with a save the GET doesn't show yet)
     const dflt = c.default[key];
     i.value = set === undefined ? "" : set;
     i.placeholder = dflt === undefined || dflt === null ? "" : String(dflt);
@@ -296,11 +324,17 @@ window.SquelchPanel = (() => {
         + `\n${DEAD_CARRIER}` : "")
       + (near ? `\nWithin ${PAGE_GAP_DB} dB of the pages: pages could be missed` : "");
     i.setAttribute("aria-label", `${c.key} ${f[1]}`);
-    // empty (the default): a step starts from the default, never from the range's bottom
-    i.addEventListener("focus", () => { if (i.value === "" && i.placeholder) i.value = i.placeholder; });
+    i.setAttribute("aria-describedby", `${fid(c.key, key)}-lim ${fid(c.key, key)}-why`);
+    // empty (the default, shown as the placeholder): a step starts from the default, never from the range's bottom
+    // (the field is filled only as the step happens: an arrow key, or a press on the spinner)
+    const fromDefault = () => { if (i.value === "" && i.placeholder) i.value = i.placeholder; };
+    i.addEventListener("keydown", (e) => { if (["ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(e.key)) fromDefault(); });
+    i.addEventListener("pointerdown", (e) => { if (e.offsetX > i.clientWidth - 22) fromDefault(); });
     i.addEventListener("change", () => changed(c, f, ranges));
     return i;
   }
+
+  const fid = (key, f) => `sq-${String(key).replace(/[^A-Za-z0-9_-]/g, "_")}-${f}`;
 
   // under a field: the range a paging channel's guard allows now (why on hover), and why it stopped or was refused
   function under(c, f, ranges) {
@@ -308,6 +342,7 @@ window.SquelchPanel = (() => {
     if (c.limits && !ro() && (key === "open_db" || key === "close_db")) {
       const b = bounds(c, key, ranges);
       const r = el("div", "sq-lim dim small", `${db(b.min)}–${db(b.max)}`);
+      r.id = `${fid(c.key, key)}-lim`;
       r.title = [b.whyMin, b.why, key === "open_db" ? DEAD_CARRIER : ""].filter(Boolean).join("\n")
         || "What the guard allows now";
       out.push(r);
@@ -315,6 +350,8 @@ window.SquelchPanel = (() => {
     const n = st.why[c.key];
     const w = el("div", `sq-why small ${n && n.refused ? "bad" : "warn"}`, n && n.field === key ? n.msg : "");
     if (n && n.refused && n.field === key && key === "open_db" && paging(c)) w.title = DEAD_CARRIER;
+    w.id = `${fid(c.key, key)}-why`;
+    w.setAttribute("aria-live", "polite");
     ins(c.key)[`why_${key}`] = w;
     out.push(w);
     return out;
