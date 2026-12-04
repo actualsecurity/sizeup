@@ -4119,6 +4119,9 @@ class Editor:
             raise CadError("email: the address they sign in with (name@example.org)")
         if v and self.store.one("SELECT 1 AS x FROM operators WHERE email = ? AND id != ?", (v, oid or -1)):
             raise CadError(f"{v} is already another operator's email")
+        if v and self.store.one("SELECT 1 AS x FROM operators WHERE name = ? AND id != ?", (v, oid or -1)):
+            # person() links a hand-entered operator named by an email to that email's first sign-in: never pre-claimed
+            raise CadError(f"{v} is already another operator's name")
         return v
 
     def _users_op(self, action: str, body: dict, op: str, guard: bool = False, actor: str | None = None) -> dict:

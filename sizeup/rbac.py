@@ -31,7 +31,7 @@ TITLE = {"platform": "Platform admins only", "app": "App admins only", "dispatch
 
 def role_of(v) -> str:
     """A stored or sent role as one of ROLES ("admin" -> platform_admin); anything else comes back unchanged."""
-    return LEGACY_ROLES.get(v, v)
+    return LEGACY_ROLES.get(v, v) if isinstance(v, str) else v
 
 
 def reaches(may: str, need: str) -> bool:
@@ -85,6 +85,8 @@ SECTION_TIER = {
 READ_SECTION_ACTIONS = {("dispatch", "preview")}     # the wording on a sample event: changes nothing
 # stt: only the vocabulary phrases are the department's
 _STT_APP_ACTIONS = {("set", "vocabulary"), ("reset", "vocabulary")}
+# intel: the pre-alert rules and packs are the department's; every infer_* key (and the "infer" switch) is spend
+INFER_PREFIX = "infer"
 # POST /api/talkgroup, /api/talkgroup-group: Main is the department's view; record / tier / transcribe / alerts are
 # the receivers' (STT and disk)
 BODY_ROUTES = ("/api/talkgroup", "/api/talkgroup-group")
@@ -93,12 +95,18 @@ _PLATFORM_FIELDS = ("record", "tier", "transcribe", "alerts")
 
 def section_need(section: str, body: dict | None = None) -> str:
     """The level a POST to /api/cad/settings/<section> needs: SECTION_TIER, "platform" when unknown. stt by key."""
-    if isinstance(body, dict) and (section, body.get("action")) in READ_SECTION_ACTIONS:
-        return "read"
     need = SECTION_TIER.get(section, "platform")
-    if section == "stt" and need == "platform" and isinstance(body, dict):
-        if (body.get("action"), body.get("key")) in _STT_APP_ACTIONS:
-            return "app"
+    if not isinstance(body, dict):
+        return need
+    action, key = body.get("action"), body.get("key")
+    if not isinstance(action, str) or not isinstance(key, (str, type(None))):
+        return "platform"            # not a shape any op takes (a list, a dict): the higher tier, and the op says 400
+    if (section, action) in READ_SECTION_ACTIONS:
+        return "read"
+    if section == "stt" and (action, key) in _STT_APP_ACTIONS:
+        return "app"
+    if section == "intel" and action in ("set", "reset") and isinstance(key, str) and key.startswith(INFER_PREFIX):
+        return "platform"            # the inference stage: provider, model, region, caps, budgets, prices (AWS spend)
     return need
 
 

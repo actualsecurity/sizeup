@@ -1022,7 +1022,7 @@ def summarize(path: str, body: dict, out, c) -> tuple[str, str] | None:
 def needs(path: str, body: dict | None = None) -> str:
     """"read" | "active" | "dispatch" | "app" | "platform": what a POST to path needs. Not listed: platform. A mixed
     route is told by its body (a settings section's action, a talkgroup's switches): no body, the higher."""
-    if body is not None and (path, body.get("action")) in READ_ACTIONS:
+    if body is not None and isinstance(body.get("action"), str) and (path, body["action"]) in READ_ACTIONS:
         return "read"
     need = next((need for rx, need in WRITES if rx.fullmatch(path)), "platform")
     if need == "section":
@@ -1072,8 +1072,8 @@ class CadApi:
         """A users write that grants platform_admin or changes a platform admin's row (what an app admin may not). The
         same rule is in Settings._users_op, where it counts for a direct call too."""
         role = body.get("role")
-        if role is not None and rbac.role_of(role) == "platform_admin":
-            return True
+        if role is not None and (not isinstance(role, str) or rbac.role_of(role) == "platform_admin"):
+            return True                    # (a role that isn't a string is no role any op takes: the higher)
         oid = body.get("id")
         if isinstance(oid, int) and not isinstance(oid, bool):
             try:

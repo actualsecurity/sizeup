@@ -1308,6 +1308,13 @@ the transcript corrections and the radio activity are app). The rest are not: ev
 signed in sees the console, Settings (read-only), the records and the settings
 export (the same users and emails Settings already shows them).
 
+**Rollback hazard (2026-12-03):** the store rewrites `operators.role` `admin` to `platform_admin` when it opens.
+A build from before the tiers, run on that database (a rollback, or a Litestream restore of a file migrated by
+this build), finds no `admin`, so it is in the "no admin yet" state below: **everyone signed in may change
+everything**. Do not roll back or restore to a pre-tier build after the migration without first resetting the roles
+(`UPDATE operators SET role = 'admin' WHERE role = 'platform_admin'; UPDATE operators SET role = 'viewer' WHERE role = 'app_admin';`
+on the file the old build will open), before it starts.
+
 **No admin yet:** until there is an *active platform admin with a sign-in email*, anyone signed in may do what
 a platform admin does, so the first person can set things up (Settings says "No admin yet: anyone signed in
 can change settings. Make someone an admin."). Someone signing in for the first time is added as a

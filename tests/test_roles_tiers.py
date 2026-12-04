@@ -507,3 +507,57 @@ def test_the_settings_page_carries_the_tiers_for_the_ui(api):
     assert t["sections"] == rbac.SECTION_TIER and t["default"] == "platform" and t["levels"] == list(LEVELS)
     assert t["reads"] == rbac.READ_TIER and {r["need"] for r in t["routes"]} <= {*LEVELS, "section", "body"}
     assert api.cad.settings_get()["operator_roles"] == list(OPERATOR_ROLES)
+
+
+# -- review fixes ------------------------------------------------------------------------------------------------
+
+def test_intel_inference_keys_are_platform_and_the_rules_stay_app(api):
+    from sizeup.intel import infer as infer_mod
+    from sizeup.intel import policy as policy_mod
+    for k in infer_mod.DEFAULTS:                       # a new infer_* key is platform with no edit here: the prefix rule
+        assert k.startswith(rbac.INFER_PREFIX), f"{k}: an inference key outside the infer prefix is unclassified"
+        for action in ("set", "reset"):
+            assert needs("/api/cad/settings/intel", {"action": action, "key": k}) == "platform", (action, k)
+    for k in ("infer_provider", "infer_model", "infer_region", "infer_daily_cap", "infer_budget_usd", "infer_usd_in",
+              "infer_usd_out", "infer_pd_bedrock", "infer_pd_bedrock_budget_usd"):
+        assert k in infer_mod.DEFAULTS
+    for k in policy_mod.DEFAULTS:
+        assert needs("/api/cad/settings/intel", {"action": "set", "key": k}) == "app", k
+    for body in ({"action": "pack", "pack": "x"}, {"action": "rule", "id": "r"}, {"action": "category"}, {"action": "local"}):
+        assert needs("/api/cad/settings/intel", body) == "app", body
+    before = api.cad.settings.overrides()
+    for k in infer_mod.DEFAULTS:                       # an app admin's attempts, every key, both actions
+        for body in ({"action": "set", "key": k, "value": 1}, {"action": "reset", "key": k}):
+            code, out = call(api, "/api/cad/settings/intel", body, AMY)
+            assert code == 403 and "Platform admins only" in out["error"], (k, body)
+    assert api.cad.settings.overrides() == before
+    assert call(api, "/api/cad/settings/intel", {"action": "set", "key": "infer_budget_usd", "value": 1}, CASEY)[0] != 403
+
+
+def test_a_body_of_the_wrong_shape_is_the_higher_tier_not_a_500(api):
+    for body in ({"action": ["set"]}, {"action": {"a": 1}}, {"action": "set", "key": ["infer_model"]}, {"action": 5}):
+        for sec in ("intel", "stt", "dispatch", "users"):
+            assert needs(f"/api/cad/settings/{sec}", body) == "platform", (sec, body)
+        code, out = call(api, "/api/cad/settings/intel", body, AMY)
+        assert code == 403, body
+        assert call(api, "/api/cad/settings/intel", body, CASEY)[0] == 400                   # the op says what it wants
+    assert needs("/api/cad/settings/dispatch", {"action": ["preview"]}) == "platform"
+    assert needs("/api/cad/something", {"action": ["x"]}) == "platform"
+    for role in (["platform_admin"], {"r": 1}, 5):
+        code, out = users(api, AMY, action="edit", id=api.ids["Val"], role=role)
+        assert code == 403, role
+        code, out = users(api, CASEY, action="edit", id=api.ids["Val"], role=role)
+        assert code == 400, role
+    assert rbac.role_of(["x"]) == ["x"]
+
+
+def test_an_email_cant_be_another_rows_name(api):
+    s = api.cad.settings
+    post_id = s._users_op("add", {"name": "hand@example.org", "role": "platform_admin"}, "Casey", False, "platform_admin")["id"]
+    for who in (AMY, CASEY):
+        code, out = users(api, who, action="edit", id=api.ids["Val"], email="hand@example.org")
+        assert code == 400 and "another operator's name" in out["error"], who
+        code, out = users(api, who, action="add", name="Pat", email="HAND@example.org")
+        assert code == 400 and "another operator's name" in out["error"], who
+    assert s._operator(post_id)["email"] == "" and s._operator(api.ids["Val"])["email"] == VAL
+    assert users(api, AMY, action="edit", id=api.ids["Val"], email="val2@example.org")[0] == 200       # an ordinary change
