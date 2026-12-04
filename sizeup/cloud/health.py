@@ -52,9 +52,10 @@ notice when it clears:
                   incident source's event the hub refuses for good, held in the station's
                   quarantine (sizeup/cloud/outbox.py): sent again slowly, then stuck until a
                   person drops it; "Station alarm delivered late, not raised" for one the hub
-                  took too late (sizeup/cad/alarms.py MAX_AGE_S); also any type (a recording)
-                  refused as bad_json, sent again the same way (outbox.py RESEND_REASONS)
-    rejected_minor:<type> another type refused, for REJECTED_RECENT_S after its last refusal   warning
+                  took too late (sizeup/cad/alarms.py MAX_AGE_S); also any other type (a
+                  recording) refused as bad_json once it is stuck after its tries (RESEND_REASONS)
+    rejected_minor:<type> another type refused, for REJECTED_RECENT_S after its last refusal,   warning
+                  or refused as bad_json and still being sent again (its next try)
                   (its own mute kind: muting it never hides a critical one)
     disk          the station's disk over disk_pct (90) full                               warning (critical
                                                                                            from DISK_CRITICAL)
@@ -187,6 +188,7 @@ from urllib.parse import quote
 from sizeup import tz
 from sizeup.channels import CHATTER_PER_MIN
 from sizeup.cloud.autoupdate import public, same_build, short
+from sizeup.cloud.outbox import CRITICAL_KINDS
 
 TICK_S = 5.0
 JOB_GRACE_S = 60.0          # a dongle's job may be down this long (a restart, a switch) before it is an alert
@@ -327,6 +329,9 @@ def _rejected_alerts(q: dict, now: float) -> dict[str, dict]:
     out: dict[str, dict] = {}
     rows = q.get("rows") or []
     for kind, c in (q.get("kinds") or {}).items():
+        if kind not in CRITICAL_KINDS:
+            out.update(_resent_alerts(kind, c, rows, now))
+            continue
         crit = [r for r in rows if r["kind"] == kind and r["critical"]]
         if c["critical"]:
             late = c["late"] == c["critical"]
@@ -350,6 +355,43 @@ def _rejected_alerts(q: dict, now: float) -> dict[str, dict]:
                 "text": f"{minor} kept on the station, not sent again" + (f" · {last['reason']}" if last else "")
                         + (f": {last['error']}" if last and last["error"] else ""),
                 "since": c["minor_first"] or c["minor_last"]}
+    return out
+
+
+def _resent_alerts(kind: str, c: dict, rows: list[dict], now: float) -> dict[str, dict]:
+    """Another type (a recording, ...) refused: its rows sent again (any type the hub could not read, bad_json: outbox.py
+    RESEND_REASONS) are a warning while they still have tries, with the next one, beside the ones kept and never sent
+    again ("rejected_minor:<type>"); critical ("rejected:<type>", with Dismiss) only once one is stuck, no more tries."""
+    out: dict[str, dict] = {}
+    mine = [r for r in rows if r["kind"] == kind]
+    stuck = c["stuck"]
+    resending = max(0, c["critical"] - stuck - c["late"])
+    minor = c["n"] - c["critical"]
+    if stuck:
+        last = max((r for r in mine if r["state"] == "stuck"), key=lambda r: r["last_at"], default=None)
+        out[f"rejected:{kind}"] = {
+            "severity": "critical", "title": f"Station event rejected by hub: {kind}",
+            "text": f"{stuck} stuck on the station (no more tries)" + (f" · {last['reason']}" if last else "")
+                    + (f": {last['error']}" if last and last["error"] else ""),
+            "since": c["critical_first"] or min((r["first_at"] for r in mine if r["critical"]), default=now),
+            "dismiss": kind}
+    recent = minor > 0 and c["minor_last"] is not None and now - c["minor_last"] <= REJECTED_RECENT_S
+    if resending or recent:
+        parts = []
+        if resending:
+            nxt = min((r["next_at"] for r in mine if r["critical"] and r["next_at"] is not None), default=None)
+            last = max((r for r in mine if r["critical"] and r["state"] == "held"), key=lambda r: r["last_at"],
+                       default=None)
+            parts.append(f"{resending} sent again" + (f" · {last['reason']}" if last else "")
+                         + (f" · next try {_hhmm(nxt)}" if nxt else ""))
+        if recent:
+            last = max((r for r in mine if not r["critical"]), key=lambda r: r["last_at"], default=None)
+            parts.append(f"{minor} kept on the station, not sent again" + (f" · {last['reason']}" if last else "")
+                         + (f": {last['error']}" if last and last["error"] else ""))
+        since = [t for t in ((c["critical_first"] if resending else None), (c["minor_first"] or c["minor_last"])
+                             if recent else None) if t is not None]
+        out[f"rejected_minor:{kind}"] = {"severity": "warning", "title": f"Station event rejected by hub: {kind}",
+                                         "text": " · ".join(parts), "since": min(since, default=now)}
     return out
 
 

@@ -1,5 +1,6 @@
-"""A batch the hub could not read (400 bad_json: the body was damaged on the way) is sent again whole before it is split,
-and an event quarantined as bad_json (a recording too) is sent again on the critical schedule, never stranded
+"""A batch the hub could not read (400 bad_json: the body was damaged on the way) is sent again whole once, at once, before
+it is split (never a wait: the lane, new pages too, is behind it), and an event quarantined as bad_json (a recording
+too) is sent again on the quarantine's slow schedule, never stranded
 (sizeup/cloud/station.py _bad_json, sizeup/cloud/outbox.py RESEND_REASONS, #1110). A 408 (a body cut short, #1111) is
 retried unchanged. Invented calls only."""
 
@@ -16,7 +17,7 @@ from sizeup.cloud import outbox as outbox_mod
 from sizeup.cloud import station as station_mod
 from sizeup.cloud.client import Backoff, HubError, dumps
 from tests.test_cloud import HubRun, all_traffic, hub_cfg
-from tests.test_outbox_poison import T, FakeHub, link, page, traffic  # noqa: F401 (link: the fixture)
+from tests.test_outbox_poison import T, FakeHub, alerts, link, page, traffic  # noqa: F401 (link: the fixture)
 
 BAD_JSON = {"error": "bad request: not JSON (JSONDecodeError)", "reason": "bad_json"}
 
@@ -31,6 +32,7 @@ class Damaging(FakeHub):
         self.damaged, self.cut, self.r408, self.everything = set(damaged), cut, r408, everything
         self.sent: list[list[int]] = []
         self.audio: dict[str, bytes | None] = {}
+        self.on_bad = None                  # called on each bad_json answer (a new event queued meanwhile)
 
     def request(self, method, path, body=None, timeout=None, **kw):
         evs = body["events"]
@@ -42,6 +44,8 @@ class Damaging(FakeHub):
         if self.cut or self.everything or any(e["data"].get("id") in self.damaged for e in evs):
             self.cut = max(0, self.cut - 1)
             self.posts += 1
+            if self.on_bad is not None:
+                self.on_bad()
             raise HubError(f"hub said 400: {BAD_JSON['error']}", 400, None, "bad_json", dict(BAD_JSON))
         r = super().request(method, path, body, timeout, **kw)
         for e in evs:
@@ -107,7 +111,7 @@ def test_a_body_damaged_on_the_way_is_sent_again_whole_and_every_event_lands_onc
             link.outbox.add("traffic", traffic(k, now), b"RIFF" + bytes(400))
         rh = RealHub(hub.app.hub, cut=1)
         waits = run(link, rh)
-        assert waits == [station_mod.BAD_JSON_RESEND_S[0], 0.0]             # one wait, then the same batch again
+        assert waits == [0.0, 0.0]                                         # never a wait
         assert rh.sent[0] == rh.sent[1] and len(rh.sent) == 2              # whole, unchanged, never split
         got = Counter(t["id"] for t in all_traffic(hub.app.state()))
         assert set(ids) <= set(got) and all(got[i] == 1 for i in ids)      # every one, once
@@ -130,24 +134,58 @@ def test_a_body_damaged_on_the_way_is_sent_again_whole_and_every_event_lands_onc
         hub.close()
 
 
-def test_repeated_bad_json_is_sent_whole_n_times_then_split_and_the_innocent_events_land(link):
+def test_repeated_bad_json_is_sent_whole_once_then_split_and_the_innocent_events_land(link):
     ids = [traffic(k)["id"] for k in range(20)]
     for k in range(20):
         link.outbox.add("traffic", traffic(k), b"RIFF" + bytes(300))
     hub = Damaging(damaged={ids[7]})
     waits = run(link, hub, now=T)
-    n = len(station_mod.BAD_JSON_RESEND_S)
-    assert waits[:n] == list(station_mod.BAD_JSON_RESEND_S) and sum(waits[:n]) <= 90   # ~1 min of resends
-    assert all(w == 0 for w in waits[n:])                              # then split at once, never waiting again
-    assert hub.sent[:n + 1] == [hub.sent[0]] * (n + 1) and len(hub.sent[0]) == 20      # the whole batch, n + 1 posts
+    assert set(waits) == {0.0}                                         # never a wait
+    assert hub.sent[0] == hub.sent[1] and len(hub.sent[0]) == 20       # the whole batch again, once
+    assert hub.sent[2] != hub.sent[0]                                  # then split
     assert hub.got == ids[:7] + ids[8:]                                # the innocent ones, in order
-    assert len(hub.sent) < n + 1 + 20                                  # split in halves, not one post per event
+    assert len(hub.sent) < 2 + 20                                      # split in halves, not one post per event
     q = link.outbox.summary()
     row = q["rows"][0]
     assert (q["n"], row["kind"], row["reason"], row["critical"]) == (1, "traffic", "bad_json", True)
     assert row["next_at"] == T + outbox_mod.RETRY_S[0] and row["state"] == "held"
-    assert any("still could not read 20 event(s) after 3 resend(s)" in s for s in link.logs_said)
-    assert any("CRITICAL" in s and "traffic" in s and "sent again in 10 min" in s for s in link.logs_said)
+    assert sum("could not read 20 event(s) (400 bad_json" in s for s in link.logs_said) == 1
+    assert any("still could not read 20 event(s) after 1 resend(s)" in s for s in link.logs_said)
+    assert any("could not read a traffic" in s and "sent again in 10 min" in s for s in link.logs_said)
+    assert not any("CRITICAL" in s for s in link.logs_said)            # a recording sent again later: not critical yet
+
+
+def test_one_event_alone_is_never_resent_whole_it_goes_to_the_quarantine_at_once(link):
+    link.outbox.add("traffic", traffic(0), None)
+    hub = Damaging(damaged={traffic(0)["id"]})
+    assert set(run(link, hub, now=T)) == {0.0}
+    assert hub.sent == [[1], []]                                       # its post, then the empty probe: no resend
+    assert link.outbox.summary()["rows"][0]["reason"] == "bad_json"
+
+
+def test_a_page_queued_during_a_bad_json_episode_and_beside_a_requeued_copy_goes_with_no_wait(link):
+    """The lane is never held: no wait > 0 in a bad_json episode, nor when a quarantined copy is refused again."""
+    for k in range(5):
+        link.outbox.add("traffic", traffic(k), None)
+    hub = Damaging(damaged={traffic(2)["id"]})
+    queued = []
+
+    def a_page_comes():
+        if not queued:
+            queued.append(link.outbox.add("page", page(9), None))
+    hub.on_bad = a_page_comes
+    waits = run(link, hub, now=T)
+    assert set(waits) == {0.0} and queued
+    assert hub.got == [traffic(k)["id"] for k in (0, 1, 3, 4)] + [page(9)["id"]]
+    # Its copy goes again beside a new page: refused again, the page acked, no wait, no whole resend (a qid row).
+    link.outbox.add("page", page(10), None)
+    n = len(hub.sent)
+    waits = run(link, hub, now=T + 601)
+    assert set(waits) == {0.0}
+    assert hub.got[-1] == page(10)["id"] and link.outbox.pending()[0] == 0
+    assert hub.sent[n][-1] != hub.sent[n + 1][-1] or len(hub.sent[n + 1]) < len(hub.sent[n])     # split at once
+    row = link.outbox.summary()["rows"][0]
+    assert (row["reason"], row["tries"], row["state"]) == ("bad_json", 2, "held")
 
 
 def test_a_quarantined_bad_json_recording_is_sent_again_later_and_lands_with_its_clip(link):
@@ -202,7 +240,7 @@ def test_a_408_between_bad_json_resends_keeps_the_same_batch(link):
         link.outbox.add("traffic", traffic(k), None)
     hub = Damaging(cut=1)
     backoff = Backoff(jitter=lambda a, b: 1.0)
-    assert link._forward_once(hub, backoff) == station_mod.BAD_JSON_RESEND_S[0]
+    assert link._forward_once(hub, backoff) == 0.0
     link.outbox.add("traffic", traffic(4), None)                        # came meanwhile: not in the resent batch
     hub.r408 = 1
     assert link._forward_once(hub, backoff) == 1.0
@@ -250,8 +288,8 @@ def test_an_event_the_hub_never_reads_is_tried_a_bounded_number_of_times_then_st
     posts = hub.posts
     assert run(link, hub, now=t + 30 * 24 * 3600) == [] and hub.posts == posts       # never sent again
     assert any("CRITICAL" in s and "not sent again" in s for s in link.logs_said)
-    # each try: its whole-batch resends, then it alone (one copy goes alone): a handful of posts, never unbounded
-    assert posts <= (outbox_mod.CRITICAL_TRIES + 1) * (len(station_mod.BAD_JSON_RESEND_S) + 2) + 10
+    # each try: the copy alone (never resent whole), then the probe: a handful of posts, never unbounded
+    assert posts <= (outbox_mod.CRITICAL_TRIES + 1) * 3 + 10
 
 
 def test_a_hub_that_reads_nothing_holds_every_event_never_quarantines_them(link):
@@ -272,4 +310,50 @@ def test_a_page_refused_as_bad_json_is_still_critical(tmp_path):
     ob.add("page", page(1), None)
     q = ob.quarantine(ob.batch(meta=True)[0], "bad_json", "x", now=T)
     assert q["critical"] and q["next_at"] == T + outbox_mod.RETRY_S[0]
+    ob.close()
+
+
+# -- Health, and the bound ------------------------------------------------------------------------------------------
+
+
+def test_a_recording_being_sent_again_is_a_warning_with_its_next_try_and_critical_only_once_stuck(link):
+    link.outbox.add("traffic", traffic(0), None)
+    link.outbox.add("traffic", traffic(1), None)
+    hub = Damaging(damaged={traffic(1)["id"]})
+    run(link, hub, now=T)
+    a = alerts(link)
+    assert "rejected:traffic" not in a
+    w = a["rejected_minor:traffic"]
+    assert w["severity"] == "warning" and "1 sent again" in w["text"] and "bad_json" in w["text"]
+    assert "next try" in w["text"]
+    t = T
+    for _ in range(40):
+        t += 3 * 3600
+        run(link, hub, now=t, steps=50)
+    a = alerts(link, dt=t - T)
+    assert a["rejected:traffic"]["severity"] == "critical" and a["rejected:traffic"]["dismiss"] == "traffic"
+    assert "1 stuck" in a["rejected:traffic"]["text"] and "rejected_minor:traffic" not in a
+    # A page refused as bad_json: critical while it is sent again, as any page.
+    link.outbox.add("page", page(5), None)
+    hub.damaged.add(page(5)["id"])
+    run(link, hub, now=t)
+    assert alerts(link, dt=t - T)["rejected:page"]["severity"] == "critical"
+
+
+def test_bad_json_rows_being_sent_again_are_capped_and_the_quarantine_stays_bounded(tmp_path, monkeypatch):
+    monkeypatch.setattr(outbox_mod, "RESEND_HELD", 3)
+    monkeypatch.setattr(outbox_mod, "QUARANTINE_ROWS", 6)
+    said = []
+    ob = outbox_mod.Outbox(tmp_path / "o.sqlite", log=said.append)
+    ob.add("page", page(0), None)
+    for k in range(1, 12):
+        ob.add("traffic", traffic(k), None)
+    for row in ob.batch(meta=True):
+        ob.quarantine(row, "bad_json", "bad request: not JSON", now=T)
+    s = ob.summary(limit=50)
+    held = [r for r in s["rows"] if r["kind"] == "traffic" and r["state"] == "held"]
+    assert len(held) == 3 and all(r["next_at"] for r in held)          # the newest 3 still sent again
+    assert s["n"] <= 6 and s["kinds"]["page"]["critical"] == 1         # bounded; the page never goes
+    assert ob.resend_capped == 8 and any("stuck" in x for x in said)
+    assert [x["kind"] for x in ob.requeue_due(now=T + 601)].count("traffic") == 3
     ob.close()

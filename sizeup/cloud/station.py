@@ -14,8 +14,8 @@
                        for good (400 / 413 / 422) is split until the event it refuses is alone, which is
                        quarantined (outbox.py; a critical one sent again slowly, and a critical alert on the
                        hub), so the events behind it still go (_forward_once, _rejected). A batch it could not
-                       read (400 bad_json: damaged on the way) is sent again whole first (_bad_json, #1110); a
-                       408 (a body cut short, #1111) is retried unchanged like a 5xx
+                       read (400 bad_json: damaged on the way) is sent again whole once, at once, first
+                       (_bad_json, #1110); a 408 (a body cut short, #1111) is retried unchanged like a 5xx
     state thread       POST /api/station/state: who is talking now and a page going out now (paging:
                        each tone pair as it decodes), pushed the moment it changes
                        (sub-second; latest wins, never queued) and every 5 s the radio / SDR / STT /
@@ -94,7 +94,7 @@ from sizeup.cloud.health import Metrics, station_metrics
 from sizeup.cloud.logship import LogShipper
 from sizeup.cloud.metrics import MetricsLink
 from sizeup.cloud import livelane, sttinput
-from sizeup.cloud.outbox import NOTES_KEPT, Outbox, open_outbox
+from sizeup.cloud.outbox import CRITICAL_KINDS, NOTES_KEPT, Outbox, open_outbox
 from sizeup.cloud.vessellink import VesselForwarder
 from sizeup.cloud.wallclock import FILE as WALL_FILE, WallSteps
 from sizeup.tts import VoiceCfg
@@ -105,11 +105,13 @@ TALKGROUPS_S = 30.0      # the talkgroup list (big, slow to change): this often,
 JOB_WAIT_S = 25          # long poll; Cloudflare allows 100 s
 CONNECTED_S = 15.0       # no answer from the hub this long = not connected (the station's own header)
 # A batch the hub could not read (400 bad_json): the station's own encoder always writes JSON, so it was damaged on the
-# way (a restart cut an upload mid-body once, #1110). Sent again whole, unchanged, after each of these waits (~1 min);
-# only then split like any other refusal (_rejected). Its one event refused alone: quarantined as bad_json, sent again
-# on the critical schedule whatever its type (outbox.py RESEND_REASONS), so a recording is never stranded
+# way (#1110; a body cut short is a 408 since #1111, so a bad_json left is most likely the same again). Sent again whole
+# and unchanged once, at once (never a wait: the events lane, new pages too, is held behind it, the hub's cursor being
+# strict), then split like any other refusal (_rejected); never for one event alone or a batch holding a quarantined
+# copy (qid). The one event refused alone: quarantined as bad_json, sent again on the quarantine's slow schedule
+# whatever its type (outbox.py RESEND_REASONS), so a recording is never stranded
 BAD_JSON = "bad_json"
-BAD_JSON_RESEND_S = (5.0, 15.0, 40.0)
+BAD_JSON_RESENDS = 1
 CALLS = ("set_mode", "set_talkgroup", "set_talkgroup_group", "retranscribe", "set_channel_prefs",
          "emergency_all_clear",       # an alarm's All clear on the hub: the emergency window here closes (#128)
          "transcribe_now",            # the hub's fallback when Amazon Transcribe can't: whisper at live priority (#195)
@@ -907,9 +909,9 @@ class StationLink:
         In order, the oldest first. A batch the hub refuses for good (client.REJECTED: 400 / 413 / 422) is split
         (_rejected) until the event it refuses is alone, which goes to the quarantine (outbox.py) so everything behind
         it still goes; the critical ones are sent again on a slow schedule and raise a critical alert on the hub
-        (health.py "rejected"). A batch the hub could not read (400 bad_json) is sent again whole a few times first
-        (_bad_json), and quarantined bad_json is sent again whatever its type. Anything else (5xx, a 408 body cut short,
-        network, a refused token) is retried as it is, with backoff."""
+        (health.py "rejected"). A batch the hub could not read (400 bad_json) is sent again whole once, at once
+        (_bad_json), and quarantined bad_json is sent again later whatever its type. Anything else (5xx, a 408 body cut
+        short, network, a refused token) is retried as it is, with backoff."""
         for q in self.outbox.requeue_due(now):
             if q["superseded"]:
                 self.log(f"hub link: a {q['kind']} the hub refused is dropped: the feed has a newer report of it")
@@ -993,21 +995,24 @@ class StationLink:
 
     def _bad_json(self, rows: list[dict], e: HubError) -> float | None:
         """The hub could not read this batch (400 bad_json): damaged on the way, never the events' fault (the station
-        writes JSON). The same events again, whole and unchanged, after BAD_JSON_RESEND_S[try]: the wait. None once
-        those tries are spent: split it (_rejected) like any other refusal. The hub applied none of it (it never parsed
-        it), and it skips an event at or under its cursor anyway (hub.py _events): a resend never applies one twice."""
+        writes JSON). The same events again, whole and unchanged, BAD_JSON_RESENDS time(s), at once: 0. None: split it
+        (_rejected) like any other refusal: the tries are spent, it is one event alone (the split would only quarantine
+        it, to be sent again later), or it holds a quarantined copy (qid: sent again already). Never a wait: the lane,
+        a new page too, would be held behind it. The hub applied none of it (it never parsed it), and it skips an event
+        at or under its cursor anyway (hub.py _events): a resend never applies one twice."""
+        if len(rows) < 2 or any(isinstance(r.get("qid"), int) for r in rows):
+            return None
         rs = self._resend
         if rs is None or rs["lo"] != rows[0]["seq"]:
             rs = self._resend = {"lo": rows[0]["seq"], "n": len(rows), "tries": 0}
-        if rs["tries"] >= len(BAD_JSON_RESEND_S):
+        if rs["tries"] >= BAD_JSON_RESENDS:
             self.log(f"hub link: the hub still could not read {len(rows)} event(s) after {rs['tries']} resend(s) "
                      f"({BAD_JSON}): splitting them")
             return None
-        wait = BAD_JSON_RESEND_S[rs["tries"]]
         rs["tries"] += 1
         self.log(f"hub link: the hub could not read {len(rows)} event(s) (400 {BAD_JSON}: damaged on the way): "
-                 f"sending them again whole in {wait:.0f} s ({rs['tries']}/{len(BAD_JSON_RESEND_S)})")
-        return wait
+                 "sending them again whole")
+        return 0.0
 
     def _rejected(self, client: HubClient, rows: list[dict], e: HubError, now: float | None = None) -> float | None:
         """The hub refused this batch for good. Split it in halves (by size, too, for a 413) until the event it refuses
@@ -1065,6 +1070,10 @@ class StationLink:
         said = "" if row["type"] in ("source_event", "source_health", "source_seen") else f": {error[:160]}"
         if q["state"] == "dropped":
             self.log(f"hub link: the hub refused a {row['type']} a person had dropped meanwhile: gone")
+        elif q["critical"] and row["type"] not in CRITICAL_KINDS and q["state"] != "stuck":
+            # (any type the hub could not read: sent again later, never stranded; a warning on Health until stuck)
+            self.log(f"hub link: the hub could not read a {row['type']} ({reason}{said}); kept on the station, sent "
+                     f"again in {int((q['next_at'] - (now or time.time())) // 60)} min (refused {q['tries']} time(s))")
         elif q["critical"] and q["state"] == "stuck":
             self.log(f"hub link: CRITICAL: the hub refused a {row['type']} again ({reason}{said}); refused {q['tries']} "
                      "time(s): kept on the station, not sent again (sizeup-station quarantine)")
