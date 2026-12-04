@@ -1475,6 +1475,33 @@ intel and the archive come from the complete recording posted at the close, exac
   for each reason and the streams not sampled for the channel's 2 min slot. It is a `live A/B warning: ...` when none was compared. Nothing is stored.
   Counts are in the status (`live_audio.ab`).
 
+### P25 live (#1036)
+
+Digital talkgroups use the same lane as FM, from the key-up. The patched trunk-recorder sends each transmission of a
+wanted talkgroup as it is written (`deploy/trunk-recorder/README.md`, "Live tap"); `sizeup/radio/livep25.py` receives it.
+
+- **Wanted.** A talkgroup is wanted when a listener has it at Priority or Normal and the lane is on: the hub puts
+  `p25:<system>:<tg>` in `live_want.channels` (Record on, a tier that records, not encrypted). The station writes the
+  system's wanted talkgroups to `live_want.json` for trunk-recorder. Nothing wanted or a lapsed lease: nothing sent. An
+  emergency streams only on a wanted key (it then ranks as Priority); on an unwanted key it never streams.
+- **Switches.** Per system, in its trunk-recorder `config.json`: `"sizeup": {"live": "on"}` (default `off`), **and**
+  `per_tx: on` (a stream's id is its part's, `<call>-t<k>`). `per_tx` `log`/`off` means no stream for that system.
+- **Clip hand-off.** A stream ends with its clip: `clip` (id, `offset_s`: the clip's air start minus the stream's start,
+  at least -0.3 s), so the player never plays both. A closed stream with no clip ends `lost` after 180 s (CLOSED_HOLD_S). A key-up or fragment that is no row of its own ends `dropped`; an
+  encrypted call ends `dropped` at once; a gap, a cut or a lapsed want ends `lost`.
+- **Cap and tiers.** 8 streams in all, FM and P25 together (#1145). At the cap a new stream of a higher rank cuts the
+  newest of the lowest rank (it ends `lost`); at an equal rank the new one is refused. Rank is the listener's level
+  (Priority > Normal), then the kind: paging > FM = P25 > airband. A closed stream (audio over, end pending) holds no slot.
+- **Logs.** Station: `p25 live: on for <systems>` at start and an hourly `p25 live: last hour: N datagrams (bad),
+  N streams announced, N never announced (silent), N refused; ended: ...` (counts only). trunk-recorder logs
+  `sizeup live: last hour: ...` (sent, dropped, ended encrypted). **Health:** Settings > Station > Stations, Live column
+  (streams now; sent, failed, refused on hover). The station state `live_audio` carries the P25 counts.
+- **On or off for a system.** Edit its `config.json` `live` and deploy. MRRS (`deploy/trunk-recorder/systems/mrrs`):
+  only its trunk-recorder restarts, between calls. The county (`deploy/trunk-recorder/config.json`): the whole
+  sizeup-trunk-recorder service restarts at the update (MRRS with it). Every deploy restarts sizeup-station (one county
+  adapter log-on, [restarts spend log-ons](../deploy/station/README.md)); the receiver binds `live.sock` at that start.
+  Off: the key is removed and the next start does not bind it. Still needs `per_tx: on`.
+
 ## Config
 
 Station (optional: the station page's Settings does the same; see `deploy/station/README.md`):

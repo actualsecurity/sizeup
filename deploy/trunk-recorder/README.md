@@ -262,6 +262,14 @@ wanted file. It streams a system only with `live: on` **and** `per_tx: on`, beca
   - The trunk-recorders of all systems (one per system) may share the run dir and the socket. Stream ids are unique
     across them: each process draws a random 32-bit number at start for the id's high half, and counts in the low
     half.
+- **Which talkgroups, and what the station does with a stream** (`sizeup/radio/livep25.py`): a talkgroup is wanted when a
+  listener has it at Priority or Normal; an emergency streams only on a wanted talkgroup. A stream ends with its clip
+  (`clip`, `offset_s` at least -0.3 s); a key-up or fragment that is no row of its own, or an encrypted call, ends
+  dropped. The lane holds 8 streams, FM and P25 together (lane cap 8, #1145): Priority before Normal, then paging > FM =
+  P25 > airband. The station logs `p25 live: ...` lines; Settings > Station > Stations, Live column. See
+  `docs/cloud.md`, "P25 live".
+- **Turning it on or off:** set `live` to `on` / `off` in the system's `config.json` (with `per_tx: on`) and deploy.
+  That restarts that system's trunk-recorder (MRRS: between calls; the county: the whole service, via `tr_sig`).
 - **Counts:** hourly, in trunk-recorder's log, with no radio IDs: `sizeup live: last hour: 812 datagrams sent, 0
   dropped, 14 streams (0 ended encrypted)`.
 
