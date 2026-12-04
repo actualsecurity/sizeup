@@ -24,7 +24,8 @@ The cap: MAX_STREAMS concurrent streams (4 x 128 kbit/s of 16-bit PCM = 512 kbit
 8 streams ~170 KB/s; mu-law, for a hub without live_pcm16, is half that), the highest tier first
 (paging > fire traffic > airband): a new stream of a higher tier takes the place of the newest of the lowest tier (its
 end goes as "lost": the listener falls back to the clip); otherwise a new one is refused. A live POST that took over
-SLOW_POST_S (or one in flight that long) pauses new streams until a POST is quick again.
+SLOW_POST_S (or one in flight that long) pauses new streams until a POST is quick again, or until the lane has
+nothing left to post (no POST would come to lift it: a slow last POST once refused every stream after it).
 """
 
 from __future__ import annotations
@@ -153,11 +154,22 @@ class LiveLane:
         self.counts = {"sent": 0, "late": 0, "failed": 0, "overflow": 0, "yielded": 0, "refused_cap": 0,
                        "refused_paused": 0, "cut": 0, "stopped": 0, "posts": 0, "post_errors": 0, "bytes": 0}
         self.last_post_s: float | None = None
+        self.last_refusal = ""          # why admit() last said no (the capture's "live wanted, no stream" line)
 
     # -- the capture side (reader threads) -----------------------------------------------------------------------------
 
     def on(self) -> bool:
         return not self.off and self.enabled() and self.want.any()
+
+    def why_off(self) -> str:
+        """Why on() is False now ("" when it is on): for the capture's log line."""
+        if self.off:
+            return "the hub has no live route"
+        if not self.enabled():
+            return "the hub's live_audio cap not seen"
+        if not self.want.any():
+            return "the want lapsed"
+        return ""
 
     def paused(self) -> bool:
         f = self._inflight
@@ -166,17 +178,22 @@ class LiveLane:
     def admit(self, meta: dict) -> bool:
         """A new stream (liveaudio _announce). False: not now (the cap, a slow uplink, the lane off)."""
         if not self.on():
+            self.last_refusal = self.why_off() or "off"
             return False
         tier = TIERS.get(meta.get("kind"), 0)
         with self._lock:
+            if self._slow and self._inflight is None and not self._streams:
+                self._slow = False      # (nothing left to post: no quick POST would ever come to lift the pause)
             if self.paused():
                 self.counts["refused_paused"] += 1
+                self.last_refusal = "a slow uplink: new streams paused"
                 return False
             active = [s for s in self._streams.values() if s.end is None]
             if len(active) >= MAX_STREAMS:
                 lower = [s for s in active if s.tier < tier]
                 if not lower:
                     self.counts["refused_cap"] += 1
+                    self.last_refusal = f"the stream cap: {len(active)} streams up"
                     return False
                 v = min(lower, key=lambda s: (s.tier, -s.since))        # the lowest tier, its newest
                 v.cut, v.end, v.end_at = True, {"outcome": "lost", "clips": []}, self.clock()

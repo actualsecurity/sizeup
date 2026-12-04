@@ -29,6 +29,11 @@ A stream:
                   dropped  none became a row (noise, under the minimum, static, Record off)
                   lost     the receiver stopped, the want lapsed mid-transmission, or the lane cut it for its cap
 
+A wanted channel's transmission that makes no stream (the hub wants it, the squelch keyed, and still nothing goes up:
+the lane refused it, the station's own Record or kind says no, it was folded into a stream the lane had cut) is said
+in the log once per transmission, "<label>: live wanted, no stream: <reason>" (at most one line per channel and reason
+every MISS_LOG_S, the rest counted into the next), and counted in stats()["missed"]: never a silent gap again.
+
 One stream per carrier: key-up cuts inside it (radio/fm.py keyups) and a paging continuation (back within continue_s,
 the same page or the next page's tones: PageHold) stay in the same stream, each piece a clip of its own in the end.
 """
@@ -95,6 +100,7 @@ PRE_MAX = TARGET / 2        # a stream's pre-roll (the hiss before the key-up) a
 PRE_RAMP = OUT_RATE // 200  # ... then into the stream's gain over 5 ms
 DELAY = (ALIAS_TAPS // 2) // 2 + BAND_TAPS // 2   # the filters' delay, samples out
 DEEMPH_TAU = 750e-6         # FM de-emphasis (stt.DEEMPH_TAU)
+MISS_LOG_S = 600.0          # "live wanted, no stream" (LiveAudio._missed): a channel's line per reason at most this often
 
 
 def want_key(kind: str, label: str) -> str:
@@ -559,6 +565,7 @@ class _Stream:
     ended: bool = False
     codec: str = CODEC              # fixed at the stream's start (a hub's caps changing never mixes codecs in one stream)
     ab: bool = False                # sampled for the live-vs-clip A/B (radio/liveab.py): its chunks held till its end
+    why: str = ""                   # refused: the lane's reason (LiveLane.last_refusal), for the "no stream" line
 
 
 @dataclass
@@ -597,6 +604,9 @@ class LiveAudio:
         self._locks: dict[str, threading.Lock] = {}     # one per channel: its frames, its stream, its end
         self._locks_lock = threading.Lock()
         self._errors = 0
+        self.missed: dict[str, int] = {}                # "live wanted, no stream", by reason (stats)
+        self._miss_at: dict[str, float] = {}            # label -> the squelch start of the last transmission said
+        self._miss_log: dict[tuple[str, str], list] = {}    # (label, reason) -> [last line at, not said since]
         self.chunks = 0             # encoded
         self.encode_s = 0.0         # ... the time it took (the reader thread's)
 
@@ -620,12 +630,21 @@ class LiveAudio:
 
     def wants(self, label: str) -> bool:
         """Stream this channel now: a hub link that takes it, the hub wants it, and its Record switch is on."""
+        return not self._why_not(label)
+
+    def _why_not(self, label: str) -> str:
+        """"" when wants(label); else why not: "no hub link", "not wanted" (the hub doesn't ask for it: no line), or a
+        reason of this station's own while the hub does ask (_missed says those)."""
         w, s = self.wanted, self.sink
         if w is None or s is None:
-            return False
+            return "no hub link"
         kind = self._kind(label)
-        if not kind or not w(want_key(kind, label)) or not s.on():
-            return False
+        if not w(want_key(kind or "fm", label)):
+            return "not wanted"
+        if not kind:
+            return f"unknown kind {self.kind(label)!r} here"
+        if not s.on():
+            return "the live lane is off (" + self._lane_why(s) + ")"
         now = self.clock()
         p = self._pref.get(label)
         if p is None or abs(now - p[0]) > PREF_TTL_S:
@@ -634,7 +653,44 @@ class LiveAudio:
             except Exception:  # noqa: BLE001 - unknown: not streamed
                 rec = False
             p = self._pref[label] = (now, rec)
-        return p[1]
+        return "" if p[1] else "Record is off on this station"
+
+    @staticmethod
+    def _lane_why(s) -> str:
+        try:
+            got = getattr(s, "why_off", None)
+            return str(got() if callable(got) else "") or "?"
+        except Exception:  # noqa: BLE001
+            return "?"
+
+    def _missed(self, label: str, start: float, why: str) -> None:
+        """A transmission the hub wanted made no stream (start: its squelch start): said once for it, counted."""
+        try:
+            if self._miss_at.get(label) == start:
+                return                                      # (this transmission: said already)
+            self._miss_at[label] = start
+            reason = why.split(" (", 1)[0]
+            self.missed[reason] = self.missed.get(reason, 0) + 1
+            now = self.clock()
+            k = (label, reason)
+            m = self._miss_log.get(k)
+            if m is not None and now - m[0] < MISS_LOG_S:
+                m[1] += 1
+                return
+            more = m[1] if m is not None else 0
+            self._miss_log[k] = [now, 0]
+            if self.log is not None:
+                self.log(f"{label}: live wanted, no stream: {why}" + (f" (+{more} more since the last line)" if more else ""))
+        except Exception:  # noqa: BLE001 - a log line never stops the reader
+            pass
+
+    @staticmethod
+    def _carrier_up(sq) -> bool:
+        """The squelch has a transmission now (keyed: min_open_s of carrier; AM: open), not a noise opening."""
+        try:
+            return bool(sq.open) and bool(getattr(sq, "keyed", True))
+        except Exception:  # noqa: BLE001
+            return False
 
     # -- the reader's side ---------------------------------------------------------------------------------------------
 
@@ -642,9 +698,12 @@ class LiveAudio:
         """One frame after squelch.feed(frame) (seg: the transmission that feed finished). Never raises."""
         c = self._ch.get(label)
         if c is None or (c.stream is None and not c.pre):
-            if not self.wants(label):
+            why = self._why_not(label)
+            if why:
                 if c is not None:
                     c.was_open = bool(sq.open)
+                if why not in ("not wanted", "no hub link") and self._carrier_up(sq):
+                    self._missed(label, float(getattr(sq, "_start", 0.0)), why)   # (the hub asks: never silent)
                 return                                  # (the idle path: nothing kept, nothing encoded)
         try:
             with self._lock_of(label):
@@ -712,6 +771,8 @@ class LiveAudio:
             elif st.closed:
                 st.closed = False                       # back within the continuation window: the same stream
             if st.refused:
+                if st.started and self._carrier_up(sq) and float(getattr(sq, "_start", st.start)) != st.start:
+                    self._missed(label, float(getattr(sq, "_start", 0.0)), f"it went on in {st.sid}, which the lane or the hub cut")
                 c.was_open = True
                 return
             if st.frames and abs(st.t0 + len(st.frames) * dt - t) > dt / 2:
@@ -733,6 +794,7 @@ class LiveAudio:
                     return
                 self._announce(st)
                 if st.refused:
+                    self._missed(label, st.start, "the lane refused it (" + (st.why or "?") + ")")
                     c.was_open = True
                     return
             while len(st.frames) >= CHUNK_FRAMES and not st.refused:
@@ -758,6 +820,7 @@ class LiveAudio:
         meta = {"sid": st.sid, "kind": st.kind, "key": want_key(st.kind, st.label), "source": st.label,
                 "system": "airband" if st.kind == "airband" else "fm", "channel": st.label, "start": round(st.start, 3),
                 "provisional": st.kind != "airband"}
+        st.why = ""
         if self.sink is not None and self.sink.admit(meta):
             st.started = True
             self._by_sid[st.sid] = st
@@ -765,6 +828,15 @@ class LiveAudio:
                 st.ab = self.ab.begin(st.label, st.kind, st.sid, getattr(st, "codec", CODEC))
         else:
             st.refused, st.frames = True, []
+            st.why = "no hub link" if self.sink is None else self._lane_why_admit(self.sink)
+
+    @staticmethod
+    def _lane_why_admit(s) -> str:
+        try:
+            got = getattr(s, "last_refusal", "")
+            return str(got() if callable(got) else got or "")
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _chunk(self, st: _Stream, n: int | None = None) -> None:
         frames = st.frames[:n] if n else st.frames
@@ -861,4 +933,5 @@ class LiveAudio:
 
     def stats(self) -> dict:
         open_ = sum(1 for c in list(self._ch.values()) if c.stream is not None and c.stream.started)
-        return {"streams": open_, "chunks": self.chunks, "encode_ms": round(self.encode_s * 1000, 1)}
+        return {"streams": open_, "chunks": self.chunks, "encode_ms": round(self.encode_s * 1000, 1),
+                "missed": dict(self.missed)}
