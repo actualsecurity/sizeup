@@ -8,49 +8,66 @@ harmonics over one aircraft's transmissions played as a loud tone over the voice
 
 The same rule, on what has been heard so far:
 
-    look      every NOTCH_HOP (100 ms) of the band's output (8 kHz, before the gain), its last NOTCH_WIN (256 ms):
+    look      every NOTCH_HOP (200 ms) of the band's output (8 kHz, before the gain), its last NOTCH_WIN (256 ms):
               Hann, 3.9 Hz bins. A peak is a local maximum `over` dB above the mean (dB) of its +/-`neigh` Hz,
-              itself left out (amtones: 10 dB over +/-80 Hz, to 3.3 kHz; notch_lines: 15 dB over +/-40 Hz, to 3.66). Its
-              frequency from its phase's step since the last look (a fraction of a Hz: the notch must sit on it).
-    a line    a peak (+/-1 bin, amtones' "near") in each of the last NOTCH_LOOK looks (0.5 s; amtones: 60% of the
-              frames and TONE_MIN_S, 0.5 s), its frequency within NOTCH_SPREAD_HZ (and NOTCH_SPREAD_REL of it) across
-              them and its level within NOTCH_LEVEL_DB. A voice's harmonics move with its pitch and swell and stop
-              with its syllables: not a line.
+              itself left out (amtones: 10 dB over +/-80 Hz, to 3.3 kHz; notch_lines: 15 dB over +/-40 Hz, to 3.66).
+              Its frequency from its phase's step since the last look (a fraction of a Hz: the notch must sit on it).
+    a line    a peak (+/-1 bin, amtones' "near") in each of the last NOTCH_LOOK looks (over 1 s of audio), its
+              frequency within NOTCH_SPREAD_HZ and NOTCH_SPREAD_REL of it across them, its level within
+              NOTCH_LEVEL_DB. A voice's harmonics move with its pitch and swell and stop with its syllables; a held
+              vowel ("fiiive", "niner", a filled pause) is shorter and drifts: not a line (2 of 60 synthetic held
+              vowels were cut, the clip's detone cut 18).
     notch     each line (TONE_MAX at most, the strongest first) gets amtones' notch: 2nd order, f0 / TONE_Q wide (FM:
               notch_lines' 10 Hz), widened to the line's drift, run twice (|H|^2, like detone's forward-backward
               pass). Causal IIR: no added delay. Faded in over NOTCH_RAMP (its state starts at rest, so the cut also
               builds up over its own time constant): no click.
-    release   a line not seen for NOTCH_GONE looks (0.3 s) is faded out over NOTCH_RAMP, then dropped.
+    follow    each look, the line must still be there: a peak within FOLLOW_HZ of it at FOLLOW_DB of its level (a
+              voice passing near it is not it). Retuned as it drifts.
+    release   NOTCH_GONE looks without it (0.4 s): faded out over NOTCH_RAMP, then dropped (about 0.45 s after the
+              line ends, the voice going on or not). Back within RECALL looks (a weak line under a loud word): cut
+              again at once.
+    FM alert  a line on FM traffic within ALERT_DB of the voice's loudness or over it, at the stream's gain, is a
+              signal (an evacuation or alert tone on a fireground channel), never cut for the rest of the stream:
+              the whine is a background line under the voice.
 
 Looked for on the band's output before any notch, so a notched line is still seen for as long as it is on the air.
 Decided at fixed points in the stream (every NOTCH_HOP of output from its first sample), so the output is the same
-however the stream is cut into chunks. A line is notched about 0.5-0.7 s after it starts: the stretch before that
-plays as it is. A drifting line is followed (retuned as it moves, the notch only ever wider).
+however the stream is cut into chunks. A line is cut about 1.1 s after it starts: the stretch before that plays as it
+is.
 
-Paging: never notched. A page tone is a steady line, and so is South 2's weak 990 Hz tone (#1064 keeps a page's tones
-out of the clip's notch); Voice gets a rule only for airband and FM traffic, chosen by the channel's kind.
+Only on airband and FM traffic, and only on a channel whose kind was given in the config (LiveAudio.kind_set): never
+on paging. A page tone is a steady line, and so is South 2's weak 990 Hz tone (#1064 keeps a page's tones out of the
+clip's notch), and a channel left to the default kind may be anything.
 
-numpy only (the station's venv has it). About 0.1 ms per 50 ms of output on the dev Mac (under load), three lines cut.
+numpy only (the station's venv has it). Its cost: about the live voice's own, three lines cut (airband).
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-from sizeup.radio.amtones import TONE_BAND, TONE_MAX, TONE_NEIGH_HZ, TONE_OVER_DB, TONE_Q, TONE_SPREAD_HZ
+from sizeup.radio.amtones import TONE_BAND, TONE_MAX, TONE_NEIGH_HZ, TONE_OVER_DB, TONE_Q
 
 RATE = 8000                 # the band's output (liveaudio.OUT_RATE)
 NOTCH_WIN = 2048            # 256 ms: the spectrum a line is looked for in (3.9 Hz bins) ...
-NOTCH_HOP = RATE // 10      # ... every 100 ms of output
-NOTCH_LOOK = 5              # a line: a peak in NOTCH_SEEN of the last NOTCH_LOOK looks (0.5 s) ...
-NOTCH_SEEN = 5
+NOTCH_HOP = RATE // 5       # ... every 200 ms of output
+NOTCH_LOOK = 5              # a line: a peak in NOTCH_SEEN of the last NOTCH_LOOK looks (0.8 s apart: over 1 s of
+NOTCH_SEEN = 5              # audio with the window; a held vowel, "fiiive", "niner", a filled pause, is shorter) ...
 NOTCH_SPREAD_HZ = 3.0       # ... its frequency within this across them (a beat drifts 0.3-11 Hz over a whole
-                            # transmission: well under this in half a second) ...
-NOTCH_SPREAD_REL = 0.006    # ... and within this share of it (a low voice harmonic moves only a few Hz)
+                            # transmission: well under this in a second) ...
+NOTCH_SPREAD_REL = 0.004    # ... and within this share of it (a held vowel's harmonic drifts ~1% a second; the
+                            # beats, 0.1-0.5%)
 NOTCH_LEVEL_DB = 4.0        # ... and its level within this (a voice's harmonic swells and stops with each syllable)
-FOLLOW_BINS = 2             # a line is still there: a peak within this many bins of it (+/-7.8 Hz; it is retuned
-                            # each look, and a beat drifts well under 1 Hz in one)
-NOTCH_GONE = 3              # released after this many looks without it (0.3 s)
+FOLLOW_BINS = 2             # a line is still there: a peak within this many bins of it ...
+FOLLOW_HZ = NOTCH_SPREAD_HZ  # ... this close to it (it is retuned each look; a beat drifts under 1 Hz in one) ...
+FOLLOW_DB = 6.0             # ... and this close to its level (a voice passing the line's frequency: not it)
+NOTCH_GONE = 2              # released after this many looks without it (0.2-0.4 s, the window's tail after that)
+RECALL = 5                  # a line let go comes back at once (one look) if it is there again within this many looks
+                            # (1 s): a weak line under a loud word misses a look or two, and is not cut again only
+                            # a second later
+ALERT_DB = 6.0              # FM: a line within this of the voice's loudness (TARGET, after the stream's gain) or over
+                            # it is a signal (an evacuation or alert tone), never cut; the whine is under the voice
+TARGET_DBFS = -16.0         # (liveaudio.TARGET, stt.TARGET_DBFS: the voice's loudness)
 NOTCH_RAMP = RATE // 25     # faded in and out over 40 ms
 SPLIT_GROWTH = 1e6          # (the one-pole's block form: at most this growth of r^-n in one piece)
 
@@ -59,16 +76,17 @@ TOP_HZ = 3300.0             # airband: looked for up to here, the live band's fl
 FM_TOP_HZ = 3660.0          # FM traffic: to the live band's top (3.7 kHz, its +/-40 Hz inside it): FG1's whine comb
                             # reaches there (3141.5, 3441.5, 3541.5 Hz, 40 dB over their neighbourhood, 2026-12-03)
 
-# The rules, by kind: (band Hz, over dB, neighbourhood Hz, Q, narrowest notch Hz)
+# The rules, by kind: (band Hz, over dB, neighbourhood Hz, Q, narrowest notch Hz, a loud line is a signal)
 LINE_RULES = {
     # radio/amtones.py: 150-3500 Hz (here to TOP_HZ), 10 dB over +/-80 Hz, Q 30
-    "airband": ((TONE_BAND[0], min(TONE_BAND[1], TOP_HZ)), TONE_OVER_DB, TONE_NEIGH_HZ, TONE_Q, 0.0),
+    "airband": ((TONE_BAND[0], min(TONE_BAND[1], TOP_HZ)), TONE_OVER_DB, TONE_NEIGH_HZ, TONE_Q, 0.0, False),
     # stt.notch_lines: LINE_BAND 1.5-5.5 kHz (here to FM_TOP_HZ), LINE_OVER_DB 15 over +/-40 Hz, +/-LINE_HALF_HZ
     # (5 Hz): 10 Hz wide
-    "fm": ((1500.0, FM_TOP_HZ), 15.0, 40.0, float("inf"), 10.0),
+    "fm": ((1500.0, FM_TOP_HZ), 15.0, 40.0, float("inf"), 10.0, True),
 }
 
 _WIN = np.hanning(NOTCH_WIN)
+_WSUM = float(_WIN.sum())
 _F = np.fft.rfftfreq(NOTCH_WIN, 1 / RATE)
 _DF = float(_F[1])
 _PM1 = np.arange(-1, 2)[None, :]
@@ -82,8 +100,8 @@ class _Line:
     The looks decide (f0, bw, on: at once, for the next look's decisions); what they decided is applied to the audio
     from the sample after the look (events), when the call's audio is run through the line (run)."""
 
-    def __init__(self, f0: float, bw: float, at: int):
-        self.f0, self.bw, self.on, self.gone = f0, bw, True, 0
+    def __init__(self, f0: float, bw: float, at: int, level: float):
+        self.f0, self.bw, self.on, self.gone, self.level = f0, bw, True, 0, level
         self.s = [0j, 0j]
         self.mix = 0.0              # 0: not cut, 1: cut (ramped toward 1 while _on, toward 0 after)
         self._on = True
@@ -159,7 +177,10 @@ class LineNotch:
     cut; the same out, sample for sample."""
 
     def __init__(self, rule: str):
-        (lo, hi), self.over, neigh, self.q, self.min_bw = LINE_RULES[rule]
+        (lo, hi), self.over, neigh, self.q, self.min_bw, self.alert = LINE_RULES[rule]
+        self.gain: float | None = None          # the stream's gain now (Voice): FM's alert rule (ALERT_DB) ...
+        self.signals: list[float] = []          # ... and the lines it found loud: never cut in this stream (the gain
+                                                # coming down under a loud tone must not turn it into "whine")
         k = max(3, int(round(neigh / _DF)))
         b0, b1 = max(int(np.ceil(lo / _DF)), k + 1), min(int(hi / _DF), len(_F) - k - 2)
         self.k, self.b0, self.b1 = k, b0, b1
@@ -175,6 +196,7 @@ class LineNotch:
         self.row = 0
         self.prev: np.ndarray | None = None     # the last look's spectrum (complex), for the phase's step
         self.lines: list[_Line] = []
+        self.gone: list[list] = []              # lines let go lately: [f0, bw, level, looks since]
         self._t = 0                             # (the look's place in the call now being taken)
 
     @property
@@ -218,27 +240,41 @@ class LineNotch:
             self._peaks(r)
             self.count += self.near[r]
         seen = self.near[r]
-        for ln in self.lines:                               # followed: seen this look (within its width), or going
+        for ln in self.lines:                               # followed: seen this look, steady, or let go
             if not ln.on:
                 continue
             j = int(round(ln.f0 / _DF)) - self.b0
             lo, hi = max(0, j - FOLLOW_BINS), min(len(seen), j + FOLLOW_BINS + 1)
-            if lo >= hi or not seen[lo:hi].any():
+            fr, lv = self.freq[r, lo:hi], self.level[r, lo:hi]
+            ok = np.isfinite(fr) & (np.abs(fr - ln.f0) <= FOLLOW_HZ) & (np.abs(lv - ln.level) <= FOLLOW_DB)
+            if not ok.any():
                 ln.gone += 1
                 if ln.gone >= NOTCH_GONE:
                     ln.off(self._t)
+                    self.gone.append([ln.f0, ln.bw, ln.level, 0])
                 continue
-            ln.gone = 0
-            f_now = float(self.freq[r, lo + int(np.argmax(self.level[r, lo:hi]))])    # (its peak this look)
-            fr = self.freq[:, lo:hi]
-            fr = fr[np.isfinite(fr)]
-            spread = float(fr.max() - fr.min())
-            if spread > TONE_SPREAD_HZ:
-                continue                                    # (a voice passing it: not followed)
-            bw = max(self._bw(f_now, spread), ln.bw)        # (the notch only ever wider)
-            if abs(f_now - ln.f0) > ln.bw / 40 or bw > ln.bw:   # (0.4 Hz off a 16 Hz notch: 50 dB)
-                ln.tune(f_now, bw, self._t)                 # (a drifting beat: followed)
+            i = int(np.argmax(np.where(ok, lv, -np.inf)))
+            if self._loud(float(lv[i])):
+                self.signals.append(ln.f0)
+                ln.off(self._t)                             # (FM: as loud as the voice now: a signal, let through)
+                continue
+            ln.gone, ln.level, f_now = 0, float(lv[i]), float(fr[i])
+            if abs(f_now - ln.f0) > ln.bw / 40:            # (0.4 Hz off a 16 Hz notch: 50 dB)
+                ln.tune(f_now, ln.bw, self._t)              # (a drifting beat: followed)
         active = sum(ln.on for ln in self.lines)
+        for g in list(self.gone):                           # a line let go lately, back: cut again at once
+            g[3] += 1
+            j = int(round(g[0] / _DF)) - self.b0
+            lo, hi = max(0, j - FOLLOW_BINS), min(len(seen), j + FOLLOW_BINS + 1)
+            fr, lv = self.freq[r, lo:hi], self.level[r, lo:hi]
+            ok = np.isfinite(fr) & (np.abs(fr - g[0]) <= FOLLOW_HZ) & (np.abs(lv - g[2]) <= FOLLOW_DB)
+            if ok.any() and active < TONE_MAX and not any(ln.on and abs(ln.f0 - g[0]) <= g[1] for ln in self.lines):
+                i = int(np.argmax(np.where(ok, lv, -np.inf)))
+                self.lines.append(_Line(float(fr[i]), g[1], self._t, float(lv[i])))
+                active += 1
+                self.gone.remove(g)
+            elif g[3] >= RECALL:
+                self.gone.remove(g)
         if active >= TONE_MAX:
             return
         cand = np.flatnonzero(self.count >= NOTCH_SEEN)
@@ -267,8 +303,21 @@ class LineNotch:
             f0 = float(last.mean()) if len(last) else float(fs[i])      # (where it is now)
             if any(ln.on and abs(f0 - ln.f0) <= max(ln.bw, 3 * _DF) for ln in self.lines):
                 continue                                    # (that line's: already cut)
-            self.lines.append(_Line(f0, self._bw(f0, float(spread[i])), self._t))
+            if any(abs(f0 - g) <= 3 * _DF for g in self.signals):
+                continue                                    # (FM: a signal heard in this stream)
+            if self._loud(float(lmean[i])):
+                self.signals.append(f0)
+                continue                                    # (FM: a signal, not whine)
+            self.lines.append(_Line(f0, self._bw(f0, float(spread[i])), self._t, float(lmean[i])))
             active += 1
+
+    def _loud(self, level_db: float) -> bool:
+        """FM (ALERT_DB): a line of this peak level (dB, the window's spectrum) is within ALERT_DB of the voice's
+        loudness or over it, at the stream's gain: a sine of amplitude A peaks at A * sum(window) / 2."""
+        if not self.alert or not self.gain:
+            return False
+        rms = 10 ** (level_db / 20) * 2 / _WSUM / np.sqrt(2) * self.gain
+        return 20 * np.log10(rms + 1e-15) >= TARGET_DBFS - ALERT_DB
 
     def _bw(self, f0: float, spread: float) -> float:
         """amtones.notch_gain's width: f0 / Q or the drift and 4 Hz, whichever is wider (FM: 10 Hz at least)."""

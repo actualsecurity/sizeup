@@ -216,13 +216,14 @@ class Voice:
     however the stream is cut into chunks (FM; AM's carrier is followed per chunk, from the first sample after the
     pre-roll). The pre-roll (`lead`, the hiss before the key-up, which the clip does not have) plays no louder than
     PRE_MAX. Peaks over the knee are soft-clipped as the clip's are (a key-up click, a too-loud tone): instant, so
-    nothing pumps. Nothing is gated. `lines` (by the stream's kind, NOTCH_RULE: airband and FM traffic, never paging):
-    the clip's steady-tone notches, streamed (radio/livenotch.py: an aircraft's heterodyne as radio/amtones.py detone
-    finds it, FM's whine lines as stt.notch_lines does), on the band's output before the gain, so the gain never hears
-    a tone the clip has not got. A paging stream has none: South 2's weak periodic 990 Hz tone and a page's tones play
-    as they are.
+    nothing pumps. Nothing is gated. `lines` (LiveAudio: by the stream's kind, NOTCH_RULE, airband and FM traffic,
+    never paging, and only on a channel whose kind was given): the clip's steady-tone notches, streamed
+    (radio/livenotch.py: an aircraft's heterodyne as radio/amtones.py detone finds it, FM's whine lines as
+    stt.notch_lines does, never an FM line as loud as the voice: an alert tone), on the band's output before the gain,
+    so the gain never hears a tone the clip has not got. A paging stream has none: South 2's weak periodic 990 Hz tone
+    and a page's tones play as they are.
 
-    About 0.08 ms per 50 ms frame on the dev Mac (numpy's direct convolution), about 0.1 ms more with a notch rule."""
+    About 0.08 ms per 50 ms frame on the dev Mac (numpy's direct convolution); a notch rule costs about as much again."""
 
     def __init__(self, am: bool = False, gain: float | None = None, offset_db: float | None = None,
                  plain_offset_db: float | None = None, lead: int = 0, lines: str | None = None):
@@ -386,6 +387,7 @@ class Voice:
         if not len(y):
             return y
         if self.notch is not None:
+            self.notch.gain = self._g1                  # (FM: a line as loud as the voice is a signal, not whine)
             y = self.notch(y)
         z = y * self.gains(y)
         return soft_clip(z)
@@ -592,8 +594,11 @@ class LiveAudio:
     key -> the hub wants it now (LiveWant.wants)."""
 
     def __init__(self, kind: Callable[[str], str], record: Callable[[str], bool],
-                 clock: Callable[[], float] = time.time, log: Callable[[str], None] | None = None, gains_path=None):
+                 clock: Callable[[], float] = time.time, log: Callable[[str], None] | None = None, gains_path=None,
+                 kind_set: Callable[[str], bool] | None = None):
         self.kind, self.record, self.clock, self.log = kind, record, clock, log
+        # the channel's kind was given (App: in the config; None: `kind` is): only then its streams get a tone notch
+        self.kind_set = kind_set
         self.gains = GainBook(gains_path, clock)    # each channel's gain, from its clips (learn): a stream starts at it
         self.sink = None
         self.wanted: Callable[[str], bool] | None = None
@@ -625,6 +630,15 @@ class LiveAudio:
 
     def _kind(self, label: str) -> str:
         return KINDS.get(self.kind(label), "")
+
+    def _notch_rule(self, label: str, kind: str) -> str | None:
+        """The stream's tone notch (radio/livenotch.py): by its kind (NOTCH_RULE: never paging), and only on a channel
+        whose kind was given (a channel left to the default "traffic" may be anything: nothing is cut)."""
+        try:
+            given = self.kind_set is None or bool(self.kind_set(label))
+        except Exception:  # noqa: BLE001 - unknown: no notch
+            given = False
+        return NOTCH_RULE.get(kind) if given else None
 
     def wants(self, label: str) -> bool:
         """Stream this channel now: a hub link that takes it, the hub wants it, and its Record switch is on."""
@@ -714,7 +728,7 @@ class LiveAudio:
                 lead = list(c.pre) if not c.was_open else []        # (joined mid-transmission: from this frame)
                 st = c.stream = _Stream(sid if not k else f"{sid}.{k + 1}", label, kind, start,
                                         Voice(kind == "airband", *self.gains.seed(label, kind), lead=len(lead) * FRAME,
-                                              lines=NOTCH_RULE.get(kind)))
+                                              lines=self._notch_rule(label, kind)))
                 st.codec = self._codec()
                 st.frames, st.t0 = lead, t - len(lead) * dt
                 c.pre.clear()

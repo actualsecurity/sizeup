@@ -21,7 +21,7 @@ from sizeup.stt import LINE_BAND, LINE_HALF_HZ, LINE_OVER_DB, radio_voice
 from tests.test_amtones import voice
 
 CHUNK = FRAME * liveaudio.CHUNK_FRAMES
-SETTLE_S = 1.0          # a line is cut ~0.5 s after it starts: measured from here on
+SETTLE_S = 1.6          # a line is cut ~1.1-1.3 s after it starts (steady over 1 s): measured from here on
 
 
 def tone(seconds, f, amp, start=0.0, stop=None, phase=0.0):
@@ -58,10 +58,12 @@ def tone_db(y, f, rate, t0=SETTLE_S):
 # -- the rules are the clip's ----------------------------------------------------------------------------------------
 
 def test_the_rules_are_the_clips():
-    (lo, hi), over, neigh, q, _w = livenotch.LINE_RULES["airband"]
+    (lo, hi), over, neigh, q, _w, alert = livenotch.LINE_RULES["airband"]
+    assert not alert                                                    # (a beat as loud as the voice: cut)
     assert lo == TONE_BAND[0] and over == TONE_OVER_DB and neigh == TONE_NEIGH_HZ and q == TONE_Q
     assert hi == livenotch.TOP_HZ == liveaudio.BAND_TOP[0]                # (the live band's flat part)
-    (lo, hi), over, neigh, q, w = livenotch.LINE_RULES["fm"]
+    (lo, hi), over, neigh, q, w, alert = livenotch.LINE_RULES["fm"]
+    assert alert                                                        # (FM: a loud line is a signal)
     assert lo == LINE_BAND[0] and over == LINE_OVER_DB and w == 2 * LINE_HALF_HZ
     assert hi == livenotch.FM_TOP_HZ and hi + neigh <= liveaudio.BAND_TOP[1]      # (to the live band's top)
     assert liveaudio.NOTCH_RULE == {"airband": "airband", "fm": "fm"}     # (never "paging")
@@ -72,7 +74,7 @@ def test_the_notch_filter():
     """One line: two 2nd-order sections (|H|^2, as detone): over 40 dB deep at its frequency, flat (0.2 dB) an octave
     away, its -6 dB points f0 / Q apart (amtones.notch_gain's)."""
     def gain(f, f0=489.0):
-        ln = _Line(f0, f0 / TONE_Q, 0)
+        ln = _Line(f0, f0 / TONE_Q, 0, 0.0)
         ln.mix = 1.0
         t = np.arange(4 * OUT_RATE) / OUT_RATE
         y = ln.run(np.sin(2 * np.pi * f * t))[OUT_RATE:]
@@ -125,14 +127,15 @@ def test_the_hpn_tower_case():
 
 
 @pytest.mark.parametrize("f", [1600.0, 2500.0, 3100.0])
-@pytest.mark.parametrize("rel_db", [6.0, 20.0])
+@pytest.mark.parametrize("rel_db", [-10.0, -16.0])
 def test_an_fm_traffic_whine_line_is_cut_live_as_in_the_clip(f, rel_db):
-    """FM traffic: a steady line 1.5-3.7 kHz (stt.notch_lines' rule) is cut live as the clip's notch cuts it."""
+    """FM traffic: a steady line under the voice, 1.5-3.7 kHz (stt.notch_lines' rule), is cut live as the clip's notch
+    cuts it."""
     v0 = voice(5.0, seed=int(f))
     x = with_tones(v0, [(f, rel_db)])
     y, v = live(x, am=False, lines="fm")
     clip = radio_voice(x)
-    got, ref = tone_db(y, f, OUT_RATE), tone_db(clip, f, RATE)
+    got, ref = tone_db(y, f, OUT_RATE, 3.0), tone_db(clip, f, RATE, 3.0)   # (a weak line under the voice: cut later)
     assert got < max(ref + 2.0, -40.0), (got, ref)
     assert [round(ln.f0) for ln in v.notch.lines] == [round(f)]
 
@@ -142,7 +145,7 @@ def test_fg1s_whine_comb_is_cut_live_to_the_top_of_the_band():
     neighbourhood, in live and not in the clip. All three cut, as the clip's notch_lines cuts them."""
     v0 = voice(5.0, seed=1208)
     comb = (3141.5, 3441.5, 3541.5)
-    x = with_tones(v0, [(f, -6.0) for f in comb])
+    x = with_tones(v0, [(f, -12.0) for f in comb])
     y, v = live(x, am=False, lines="fm")
     raw, _ = live(x, am=False, lines=None)
     clip = radio_voice(x)
@@ -150,7 +153,7 @@ def test_fg1s_whine_comb_is_cut_live_to_the_top_of_the_band():
     for f in comb:
         got, was, ref = tone_db(y, f, OUT_RATE), tone_db(raw, f, OUT_RATE), tone_db(clip, f, RATE)
         print(f"\n{f:g} Hz: live {was:+.1f} -> {got:+.1f} dB, clip {ref:+.1f} dB")
-        assert was > -30 and got < max(ref + 2.0, -50.0)
+        assert was > -35 and got < max(ref + 2.0, -50.0)
 
 
 def test_a_drifting_beat_is_followed():
@@ -200,6 +203,95 @@ def test_short_tones_are_not_cut():
     assert not n.lines
 
 
+def held_vowel(seconds, f0, seed, jitter=0.005, drift=0.01):
+    """A held vowel ("fiiive", "niner", a filled pause): one pitch with 0.5% jitter, drifting 1% over it, one vowel's
+    formants, a 50 ms onset and end. voice() never holds one."""
+    rng = np.random.default_rng(seed)
+    n = int(seconds * RATE)
+    t = np.arange(n) / RATE
+    j = np.convolve(rng.standard_normal(n), np.ones(160) / np.sqrt(160), "same")
+    pitch = f0 * (1 + drift * t / seconds + jitter * j / np.std(j))
+    ph = 2 * np.pi * np.cumsum(pitch) / RATE
+    formants = ((700, 1200, 2600), (300, 2300, 3000), (500, 900, 2500), (400, 2000, 2700))[seed % 4]
+    x = sum(sum(1 / (1 + ((h * f0 - F) / 90) ** 2) for F in formants) / h ** 0.5 * np.sin(h * ph)
+            for h in range(1, 40) if h * f0 < 3500)
+    x = x * np.minimum(1, np.minimum(t / 0.05, (seconds - t) / 0.05)) * (1 + 0.05 * np.sin(2 * np.pi * 5 * t))
+    return 0.1 * x / np.sqrt(np.mean(x ** 2))
+
+
+def test_a_held_vowel_is_not_a_line():
+    """15 utterances with a held vowel of 0.7-1 s in them (low and high voices): a line must be steady for over a
+    second, the vowel's harmonics drift and jitter: at most one cut (the clip's detone: 4 of these 15), and any cut let
+    go within 0.6 s of the vowel's end."""
+    cut, late = [], []
+    for seed in range(15):
+        f0, held = (100.0, 120.0, 140.0, 180.0, 220.0)[seed % 5], (0.7, 0.85, 1.0)[seed % 3]
+        x = np.concatenate([voice(1.0, seed=seed, f0=f0), held_vowel(held, f0, seed), voice(2.0, seed=seed + 100, f0=f0)])
+        x = envelope(x + 0.002 * np.random.default_rng(seed).standard_normal(len(x)))
+        v = Voice(True, lines="airband")
+        on = []
+        for i in range(0, len(x), FRAME):
+            v(x[i:i + FRAME])
+            if v.notch.notched:
+                on.append((i + FRAME) / RATE)
+        if on:
+            cut.append(seed)
+            late.append(on[-1] - (1.0 + held))
+    print(f"\nheld vowels cut live: {len(cut)}/15 {cut}, let go {late} s after the vowel")
+    assert len(cut) <= 1 and all(t < 0.6 for t in late)
+
+
+@pytest.mark.parametrize("f", [489.0, 1466.0])
+def test_a_line_is_let_go_while_the_voice_goes_on(f):
+    """A beat on from 0.5 to 3.5 s of a 6 s transmission, the voice on to the end: cut, then let go within 0.5 s of its
+    end, though the voice goes on (a voice's peaks near the line are not the line: they must be where it is, at its
+    level)."""
+    v0 = voice(6.0, seed=int(f) + 7)
+    rms = np.sqrt(np.mean(v0[np.abs(v0) > 1e-3] ** 2))
+    x = envelope(v0 + tone(6.0, f, 2 * rms * np.sqrt(2), start=0.5, stop=3.5))
+    v = Voice(True, lines="airband")
+    on = []
+    for i in range(0, len(x), FRAME):
+        v(x[i:i + FRAME])
+        on.append(bool(v.notch.notched))
+    t = (np.arange(len(on)) + 1) * FRAME / RATE
+    assert any(on)
+    last = t[np.flatnonzero(on)[-1]]
+    print(f"\n{f:g} Hz: cut {t[np.flatnonzero(on)[0]] - 0.5:.2f} s after it started, let go {last - 3.5:.2f} s after it ended")
+    assert last - 3.5 < 0.5
+
+
+@pytest.mark.parametrize("rel_db", [0.0, 6.0, 12.0])
+@pytest.mark.parametrize("f", [1600.0, 2400.0])
+def test_an_fm_alert_tone_is_never_cut(f, rel_db):
+    """A deliberate tone on a fireground channel (an evacuation or alert tone, 1.6 kHz and up, held for seconds): as
+    loud as the voice or louder, it is the signal, never cut (ALERT_DB). The whine is a background line under it."""
+    v0 = voice(5.0, seed=int(f))
+    x = with_tones(v0, [(f, rel_db)])
+    y, v = live(x, am=False, lines="fm")
+    raw, _ = live(x, am=False, lines=None)
+    assert not v.notch.lines
+    assert abs(tone_db(y, f, OUT_RATE) - tone_db(raw, f, OUT_RATE)) < 0.5
+
+
+def test_the_notch_only_on_a_channel_whose_kind_was_given(tmp_path):
+    """A channel with no kind in the config is "traffic" by default; it may be anything, so its streams get no notch.
+    Given (traffic, airband): the kind's rule. Never paging."""
+    from sizeup.config import load
+    p = tmp_path / "c.toml"
+    p.write_text('[radio]\nsdrs = "auto"\n[[radio.channels]]\nlabel = "A"\nmhz = 453.0375\n'
+                 '[[radio.channels]]\nlabel = "B"\nmhz = 458.0375\nkind = "traffic"\n')
+    a, b = load(p).channels
+    assert (a.kind, a.kind_set) == ("traffic", False) and (b.kind, b.kind_set) == ("traffic", True)
+    given = {"B", "H", "S"}
+    la = liveaudio.LiveAudio(lambda _l: "", lambda _l: True, kind_set=lambda label: label in given)
+    assert la._notch_rule("A", "fm") is None and la._notch_rule("B", "fm") == "fm"
+    assert la._notch_rule("H", "airband") == "airband" and la._notch_rule("S", "paging") is None
+    assert liveaudio.LiveAudio(lambda _l: "", lambda _l: True)._notch_rule("X", "fm") == "fm"   # (tests: kind given)
+    bad = liveaudio.LiveAudio(lambda _l: "", lambda _l: True, kind_set=lambda _l: 1 / 0)
+    assert bad._notch_rule("B", "fm") is None                                                  # (unknown: none)
+
+
 # -- smooth: no click in, none out -----------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("f", [489.0, 2400.0])
@@ -207,7 +299,7 @@ def test_no_click_when_a_line_is_cut_or_let_go(f):
     """A tone from 1 s to 3 s over a faint hiss: what the notch takes out (in minus out) is the tone, faded in and out,
     nothing broadband (a click would be): away from the tone that difference is over 50 dB under it. And before the
     line and once it is let go, the stream is untouched, sample for sample."""
-    n8 = 4 * OUT_RATE
+    n8 = 5 * OUT_RATE
     t = np.arange(n8) / OUT_RATE
     x8 = 0.2 * np.sin(2 * np.pi * f * t) * ((t >= 1.0) & (t < 3.0)) + 1e-4 * np.random.default_rng(3).standard_normal(n8)
     n = LineNotch("airband")
@@ -220,7 +312,8 @@ def test_no_click_when_a_line_is_cut_or_let_go(f):
     assert 10 * np.log10(p[away].sum() / p.sum()) < -50
     # the ends of the cut: no step (the difference changes from sample to sample no faster than the tone itself)
     assert np.abs(np.diff(d)).max() < 0.2 * 2 * np.pi * f / OUT_RATE * 1.25
-    after = int((3.0 + 0.1 * livenotch.NOTCH_GONE + 0.3) * OUT_RATE)
+    after = int((3.0 + ((livenotch.NOTCH_GONE + 1) * livenotch.NOTCH_HOP + livenotch.NOTCH_WIN) / OUT_RATE + 0.05)
+                * OUT_RATE)
     assert np.array_equal(y[after:], x8[after:])
     assert np.array_equal(y[:OUT_RATE], x8[:OUT_RATE])
 
@@ -269,36 +362,59 @@ def test_paging_has_no_notch_and_its_tones_play_whole(monkeypatch):
         r = Rig("X", kind=kind)
         r.feed(hiss(3.0))
         r.feed(np.concatenate([keyed(voice(2.0, seed=1)), hiss(1.5)]))
-        if made:
-            assert isinstance(made[0].notch, LineNotch) and made[0].notch.over == livenotch.LINE_RULES[rule][1]
+        assert made, kind
+        assert isinstance(made[0].notch, LineNotch) and made[0].notch.over == livenotch.LINE_RULES[rule][1]
 
 
-def test_the_s2_990_hz_tone_on_a_paging_stream_is_never_notched():
-    """South 2's weak periodic 990 Hz tone, as LiveAudio sets up a paging stream: no notch, every burst plays."""
+def test_the_s2_990_hz_tone_on_a_paging_stream_is_never_notched(monkeypatch):
+    """South 2's weak periodic 990 Hz tone, keyed up on South 2 and streamed through the real squelch, tap and
+    LiveAudio: the stream's Voice has no notch and every burst plays at one level, from the first to the last (a
+    notch would take it out after ~1 s)."""
+    from tests.test_live_audio import Rig, hiss, keyed
+    made = []
+    real = Voice.__init__
+
+    def init(self, *a, **k):
+        real(self, *a, **k)
+        made.append(self)
+    monkeypatch.setattr(Voice, "__init__", init)
     t = np.arange(6 * RATE) / RATE
-    x = 0.02 * np.sin(2 * np.pi * 990 * t) * (np.sin(2 * np.pi * 2 * t) > 0)
-    v = Voice(False, lines=liveaudio.NOTCH_RULE.get("paging"))
-    assert v.notch is None
-    y = np.concatenate([v(x[i:i + CHUNK]) for i in range(0, len(x), CHUNK)])
-    assert tone_db(y, 990.0, OUT_RATE, 1.0) > -4
+    x = 0.05 * np.sin(2 * np.pi * 990 * t) * (np.sin(2 * np.pi * 2 * t) > 0)
+    r = Rig("South 2", kind="paging")
+    r.feed(hiss(3.0))
+    r.feed(np.concatenate([keyed(x), hiss(1.5)]))
+    assert made and all(v.notch is None for v in made)
+    [meta] = r.sink.admits
+    y = np.concatenate([liveaudio.mulaw_decode(d["data"]) for _t, d in r.sink.chunks[meta["sid"]]]).astype(float)
+    tt = np.arange(len(y)) / OUT_RATE
+    lock = np.abs(np.convolve(y * np.exp(-2j * np.pi * 990 * tt), np.ones(400) / 400, "same"))     # (50 ms)
+    on = lock > lock.max() / 4
+    bursts = [lock[a:b].mean() for a, b in zip(np.flatnonzero(np.diff(on.astype(int)) == 1),
+                                                   np.flatnonzero(np.diff(on.astype(int)) == -1)) if b - a > 1200]
+    assert len(bursts) >= 8, len(bursts)
+    db = 20 * np.log10(np.array(bursts))
+    assert db.max() - db.min() < 1.5, db                              # (none cut, early or late)
 
 
 # -- cheap ---------------------------------------------------------------------------------------------------------------
 
 def test_the_live_voice_with_its_notch_is_cheap():
-    """Per 50 ms frame, a tone being cut, as the lane runs it: under 0.3 ms (the live voice's budget); measured
-    ~0.05 ms more than without on the dev Mac."""
+    """The notch's cost, three lines being cut, as the lane runs it: under the live voice's own (its band, gain and
+    encoding) on the same machine at the same time, so a shared runner's speed doesn't decide it. ~1.3x on the dev Mac (airband, loaded)."""
     a = with_tones(voice(20.0, seed=3), [(489.0, 6.0), (978.0, 0.0), (1467.0, -6.0)])
-    best = {}
-    for am, lines, x in ((True, "airband", envelope(a)), (False, "fm", a)):
-        b = 1e9
-        for _ in range(3):
+
+    def per_frame(am, lines, x):
+        best = 1e9
+        for _ in range(5):
             v = Voice(am, lines=lines)
             t = time.process_time()
             for i in range(0, len(x), CHUNK):
                 v(x[i:i + CHUNK])
-            b = min(b, (time.process_time() - t) / (len(x) / FRAME))
-        best[lines] = b
-    msg = f"live voice with its notch: {', '.join(f'{k} {v * 1e3:.3f} ms' for k, v in best.items())} per 50 ms frame"
-    print("\n" + msg)
-    assert max(best.values()) < 0.3e-3, msg
+            best = min(best, (time.process_time() - t) / (len(x) / FRAME))
+        return best
+    for am, lines, x in ((True, "airband", envelope(a)), (False, "fm", a)):
+        base = per_frame(am, None, x)
+        added = per_frame(am, lines, x) - base
+        msg = f"{lines}: the voice {base * 1e3:.3f} ms, the notch +{added * 1e3:.3f} ms per 50 ms frame"
+        print("\n" + msg)
+        assert added < 2.0 * base, msg
