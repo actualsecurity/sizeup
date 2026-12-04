@@ -156,10 +156,14 @@ jobs:
         shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.14"        # (no `cache: pip`: that step wants lsb_release, which the image lacks)
-      - run: python -m pip install -e ".[dev]"      # (pip's own script has the toolcache's host path as its shebang)
+      # Python 3.14 from uv's standalone builds: setup-python's host-built one has no ssl against this image's OpenSSL
+      - name: "Python 3.14 (uv)"
+        run: |
+          python3 -m pip install -q --break-system-packages uv
+          uv venv --python 3.14 /opt/venv
+          echo "/opt/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=/opt/venv" >> "$GITHUB_ENV"
+      - run: uv pip install -q -e ".[dev]"
       - name: "The pinned Playwright and the image's browsers agree"
         run: python -c "import importlib.metadata as m; assert m.version('playwright') == '1.65.2', m.version('playwright')"
       - name: "Roboto (the console's font stack names it; the layout tests measure text, and a default font is wider)"
