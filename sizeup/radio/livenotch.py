@@ -26,6 +26,13 @@ The same rule, on what has been heard so far:
     release   NOTCH_GONE looks without it (0.4 s): faded out over NOTCH_RAMP, then dropped (about 0.45 s after the
               line ends, the voice going on or not). A line that was cut for RECALL_HELD looks and is back within
               RECALL looks (a weak line under a loud word), RECALL_SEEN looks in a row: cut again, once.
+    memory    (#1143) each channel's lines confirmed by the >1 s rule, the last MEMORY_S (5 min) of them, MEMORY_MAX
+              at most (LineMemory, kept by LiveAudio; a stream reads it at its start): an aircraft's beat comes back
+              with its next transmission (HPN Tower's are 2-3 s: the >1 s rule let half of each play). In the
+              stream's first MEMORY_START looks, a remembered line seen MEMORY_SEEN looks in a row, each within
+              MEMORY_HZ / MEMORY_REL of it and MEMORY_DB of its level, and not in a steady comb (a held vowel's
+              harmonic has the vowel's next ones beside it), is cut then (0.4 s). Such a line goes back into the
+              memory only once it has held as long as a new one must. Release and recall as above.
     FM alert  a line on FM traffic within ALERT_DB of the voice's loudness or over it, at the stream's seed gain, is a
               signal (an evacuation or alert tone on a fireground channel), never cut for the rest of the stream:
               the whine is a background line under the voice.
@@ -43,6 +50,10 @@ numpy only (the station's venv has it). Its cost: about the live voice's own, th
 """
 
 from __future__ import annotations
+
+import threading
+import time
+from typing import Callable
 
 import numpy as np
 
@@ -64,6 +75,20 @@ FOLLOW_DB = 6.0             # ... and this close to its level (a voice passing t
 NOTCH_GONE = 2              # released after this many looks without it (0.2-0.4 s, the window's tail after that)
 RECALL = 5                  # a line let go comes back early (RECALL_SEEN looks in a row, not the 1 s a new line
 RECALL_SEEN = 2             # needs) if it is there again within RECALL looks (1 s): a weak line under a loud word
+MEMORY_S = 300.0            # a channel's confirmed lines (LineMemory): kept this long after they were last confirmed
+MEMORY_MAX = 8              # ... this many at most (the oldest go)
+MEMORY_SEEN = 2             # a remembered line, back: cut after this many looks in a row (not NOTCH_SEEN) ...
+MEMORY_HZ = 2.0             # ... each within this of it, and MEMORY_REL of it (a beat drifts slowly from one
+MEMORY_REL = 0.004          #     transmission to the next: followed, each confirmation moving it) ...
+MEMORY_STEP_HZ = 1.0        # ... the two within this of each other ...
+MEMORY_START = 5            # ... and only in the stream's first looks (1 s): a beat is there from the key-up, as long
+                            # as the carrier; a voice's harmonic that lands on it later in the transmission (a held
+                            # vowel) is left to the >1 s rule
+MEMORY_COMB = (1, 2, 3, 4)  # ... and not if it sits in a steady comb: a peak at f +/- f / k for one of these k in both
+MEMORY_COMB_REL = 0.015     #     looks (within this of where it should be, moving under MEMORY_COMB_STEP between
+MEMORY_COMB_STEP = 0.006    #     them): a held vowel's harmonic has the vowel's next ones beside it; a beat has none
+MEMORY_DB = 4.0             # ... and within this of its level (a voice's harmonic, one of many, is weaker than a beat
+                            # loud enough to have been cut)
 RECALL_HELD = 3             # misses a look or two. Only a line that was cut for RECALL_HELD looks, and once: a held
                             # vowel's harmonic cut by mistake is let go with the vowel and stays let go, the voice's
                             # harmonics near it after are not it
@@ -106,6 +131,7 @@ class _Line:
         self.f0, self.bw, self.on, self.gone, self.level = f0, bw, True, 0, level
         self.held = 0               # looks it was followed on
         self.recalled = False       # cut again after it was let go (RECALL: once only)
+        self.confirmed = True       # it passed the >1 s rule (a remembered or recalled line: once followed that long)
         self.s = [0j, 0j]
         self.mix = 0.0              # 0: not cut, 1: cut (ramped toward 1 while _on, toward 0 after)
         self._on = True
@@ -176,11 +202,41 @@ class _Line:
         return np.concatenate(out) if len(out) > 1 else (out[0] if out else x)
 
 
+class LineMemory:
+    """A channel's lines confirmed by the >1 s rule (NOTCH_LOOK looks) lately: an aircraft's beat comes back with each
+    of its transmissions (2-3 s at HPN Tower: the >1 s rule let half of each play, #1143), so a remembered line is cut
+    after MEMORY_SEEN looks. Only confirmed lines go in (never one look, never a remembered line until it has held
+    as long as a new one must); each confirmation moves it (drift) and keeps it MEMORY_S more; MEMORY_MAX at most.
+    One per channel (LiveAudio), never for paging; a stream reads it once, at its start."""
+
+    def __init__(self, clock: Callable[[], float] = time.time):
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._lines: list[dict] = []            # {f0, bw, level, t}
+
+    def snapshot(self) -> list[dict]:
+        now = self.clock()
+        with self._lock:
+            self._lines = [m for m in self._lines if now - m["t"] <= MEMORY_S]
+            return [dict(m) for m in self._lines]
+
+    def confirm(self, f0: float, bw: float, level: float) -> None:
+        now = self.clock()
+        with self._lock:
+            for m in self._lines:
+                if abs(m["f0"] - f0) <= max(MEMORY_HZ, bw / 2):
+                    m.update(f0=f0, bw=max(m["bw"], bw), level=level, t=now)
+                    return
+            self._lines.append({"f0": f0, "bw": bw, "level": level, "t": now})
+            if len(self._lines) > MEMORY_MAX:
+                self._lines.remove(min(self._lines, key=lambda m: m["t"]))
+
+
 class LineNotch:
     """A stream's steady-tone notch (rule: "airband" or "fm", LINE_RULES). __call__ the band's output in order, any
     cut; the same out, sample for sample."""
 
-    def __init__(self, rule: str):
+    def __init__(self, rule: str, memory: LineMemory | None = None):
         (lo, hi), self.over, neigh, self.q, self.min_bw, self.alert = LINE_RULES[rule]
         self.gain: float | None = None          # the stream's seed gain (Voice): FM's alert rule (ALERT_DB) ...
         self.signals: list[float] = []          # ... and the lines it found loud: never cut in this stream (the gain
@@ -202,6 +258,9 @@ class LineNotch:
         self.lines: list[_Line] = []
         self.gone: list[dict] = []              # lines let go lately, to be cut again early (RECALL)
         self._t = 0                             # (the look's place in the call now being taken)
+        self.memory = memory                    # the channel's confirmed lines (None: none kept) ...
+        self.known = [dict(m, seen=0, last=None, used=False) for m in (memory.snapshot() if memory else [])]
+        self.looks = 0                          # (looks taken in this stream)
 
     @property
     def notched(self) -> list[float]:
@@ -236,6 +295,7 @@ class LineNotch:
     def _look(self) -> None:
         """One look: this window's peaks into the ring, then lines started, followed and released."""
         r = self.row = (self.row + 1) % NOTCH_LOOK
+        self.looks += 1
         self.count -= self.near[r]
         self.near[r] = False
         self.freq[r] = np.nan
@@ -265,6 +325,9 @@ class LineNotch:
                 continue
             ln.gone, ln.level, f_now = 0, float(lv[i]), float(fr[i])
             ln.held += 1
+            ln.confirmed = ln.confirmed or ln.held >= NOTCH_LOOK    # (a remembered or recalled line: held as long)
+            if self.memory is not None and ln.confirmed:
+                self.memory.confirm(f_now, ln.bw, ln.level)
             if abs(f_now - ln.f0) > ln.bw / 40:            # (0.4 Hz off a 16 Hz notch: 50 dB)
                 ln.tune(f_now, ln.bw, self._t)              # (a drifting beat: followed)
         active = sum(ln.on for ln in self.lines)
@@ -289,9 +352,39 @@ class LineNotch:
             self.gone.remove(g)
             if active < TONE_MAX and not any(ln.on and abs(ln.f0 - g["f0"]) <= g["bw"] for ln in self.lines):
                 ln = _Line(g["f0"], g["bw"], self._t, g["level"])
-                ln.recalled = True
+                ln.recalled, ln.confirmed = True, False
                 self.lines.append(ln)
                 active += 1
+        for k in self.known:                                # a remembered line, back: cut after MEMORY_SEEN looks
+            if k["used"] or self.looks > MEMORY_START:
+                continue
+            j = int(round(k["f0"] / _DF)) - self.b0
+            lo, hi = max(0, j - FOLLOW_BINS), min(len(seen), j + FOLLOW_BINS + 1)
+            fr, lv = self.freq[r, lo:hi], self.level[r, lo:hi]
+            ok = (np.isfinite(fr) & (np.abs(fr - k["f0"]) <= min(MEMORY_HZ, MEMORY_REL * k["f0"]))
+                  & (np.abs(lv - k["level"]) <= MEMORY_DB))
+            if not ok.any():
+                k["seen"], k["last"] = 0, None
+                continue
+            i = int(np.argmax(np.where(ok, lv, -np.inf)))
+            f_now, l_now = float(fr[i]), float(lv[i])
+            steady = k["last"] is not None and abs(f_now - k["last"]) <= MEMORY_STEP_HZ
+            k["seen"], k["last"] = (k["seen"] + 1 if steady else 1), f_now
+            if k["seen"] < MEMORY_SEEN or active >= TONE_MAX:
+                continue
+            if any(ln.on and abs(ln.f0 - f_now) <= max(ln.bw, 3 * _DF) for ln in self.lines):
+                k["used"] = True                            # (cut already)
+                continue
+            if self._comb(f_now, r):
+                continue                                    # (a held vowel's harmonic: left to the >1 s rule)
+            if self._loud(l_now) or any(abs(f_now - x) <= 3 * _DF for x in self.signals):
+                k["used"] = True                            # (FM: a signal, never cut)
+                continue
+            ln = _Line(f_now, k["bw"], self._t, l_now)
+            ln.confirmed = False                            # (it goes back in only once it has held over 1 s)
+            self.lines.append(ln)
+            k["used"] = True
+            active += 1
         if active >= TONE_MAX:
             return
         cand = np.flatnonzero(self.count >= NOTCH_SEEN)
@@ -326,7 +419,26 @@ class LineNotch:
                 self.signals.append(f0)
                 continue                                    # (FM: a signal, not whine)
             self.lines.append(_Line(f0, self._bw(f0, float(spread[i])), self._t, float(lmean[i])))
+            if self.memory is not None:
+                self.memory.confirm(f0, self._bw(f0, float(spread[i])), float(lmean[i]))
             active += 1
+
+    def _comb(self, f0: float, r: int) -> bool:
+        """A steady peak at f0 +/- f0 / k (MEMORY_COMB) in this look and the one before: f0 is one of a voice's steady
+        harmonics (a held vowel), not a lone beat."""
+        p = (r - 1) % NOTCH_LOOK
+        for k in MEMORY_COMB:
+            for n in (f0 - f0 / k, f0 + f0 / k):
+                j = int(round(n / _DF)) - self.b0
+                w = max(1, int(np.ceil(MEMORY_COMB_REL * n / _DF)))
+                lo, hi = max(0, j - w), min(self.freq.shape[1], j + w + 1)
+                if lo >= hi:
+                    continue
+                a, b = self.freq[r, lo:hi], self.freq[p, lo:hi]
+                a, b = a[np.isfinite(a)], b[np.isfinite(b)]
+                if len(a) and len(b) and np.abs(a[:, None] - b[None, :]).min() <= MEMORY_COMB_STEP * n:
+                    return True
+        return False
 
     def _loud(self, level_db: float) -> bool:
         """FM (ALERT_DB): a line of this peak level (dB, the window's spectrum) is within ALERT_DB of the voice's

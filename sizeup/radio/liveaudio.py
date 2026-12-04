@@ -53,7 +53,7 @@ from typing import Callable
 import numpy as np
 
 from sizeup.radio.fm import FRAME, RATE
-from sizeup.radio.livenotch import LineNotch
+from sizeup.radio.livenotch import LineMemory, LineNotch
 
 OUT_RATE = 8000
 CODEC = "mulaw8k"           # the old hub's (and the default): 8-bit G.711
@@ -254,9 +254,10 @@ class Voice:
     About 0.08 ms per 50 ms frame on the dev Mac (numpy's direct convolution); a notch rule costs about as much again."""
 
     def __init__(self, am: bool = False, gain: float | None = None, offset_db: float | None = None,
-                 plain_offset_db: float | None = None, lead: int = 0, lines: str | None = None):
+                 plain_offset_db: float | None = None, lead: int = 0, lines: str | None = None,
+                 memory: LineMemory | None = None):
         self.am, self.h = am, _BAND[am]
-        self.notch = LineNotch(lines) if lines else None   # the clip's steady-tone notch, streamed (radio/livenotch.py)
+        self.notch = LineNotch(lines, memory) if lines else None   # the clip's steady-tone notch, streamed (radio/livenotch.py)
         self.hist: np.ndarray | None = None     # the last ALIAS_TAPS - 1 samples in (16 kHz)
         self.hist8: np.ndarray | None = None    # ... and BAND_TAPS - 1 after 2:1
         self.carrier: float | None = None   # AM: the carrier's level
@@ -674,6 +675,7 @@ class LiveAudio:
         self.kind, self.record, self.clock, self.log = kind, record, clock, log
         # the channel's kind was given (App: in the config; None: `kind` is): only then its streams get a tone notch
         self.kind_set = kind_set
+        self.memories: dict[str, LineMemory] = {}       # each channel's confirmed lines (radio/livenotch.py, #1143)
         self.gains = GainBook(gains_path, clock)    # each channel's gain, from its clips (learn): a stream starts at it
         self.sink = None
         self.wanted: Callable[[str], bool] | None = None
@@ -888,9 +890,11 @@ class LiveAudio:
                 c.sids[sid] = k + 1
                 kind = self._kind(label)
                 lead = list(c.pre) if not c.was_open else []        # (joined mid-transmission: from this frame)
+                rule = self._notch_rule(label, kind)
+                memory = self.memories.setdefault(label, LineMemory(self.clock)) if rule else None
                 st = c.stream = _Stream(sid if not k else f"{sid}.{k + 1}", label, kind, start,
                                         Voice(kind == "airband", *self.gains.seed(label, kind), lead=len(lead) * FRAME,
-                                              lines=self._notch_rule(label, kind)))
+                                              lines=rule, memory=memory))
                 st.codec = self._codec()
                 st.frames, st.t0 = lead, t - len(lead) * dt
                 c.pre.clear()
