@@ -464,7 +464,7 @@ window.LivePlayer = (() => {
     // waits: radio log rows waiting for a stream's end; resumeAt: {clip id: s} (live stopped there); losts: streams lost
     // after they played some; firstAudible: {sid: ms}, the first sample out (the measurements)
     live: new Map(), ticks: new Set(), waits: [], pend: [], clipsMissed: 0, resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
-    wantSig: "", wantAt: 0, wantSent: false,
+    wantSig: "", wantAt: 0, wantSent: false, wantSeq: 0,   // wantSeq: the heartbeat's count (the hub drops one overtaken)
     liveWas: true, liveSince: 0,                   // Live (st.p.live) as last applied; on again: streams from then only
   };
   st.liveWas = st.p.live;
@@ -1543,7 +1543,7 @@ window.LivePlayer = (() => {
     try {
       fetch("/api/live/want", { method: "POST", credentials: "same-origin", keepalive: true,
                                 headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ id: TAB, sources: keys, priority: prio,
+                                body: JSON.stringify({ id: TAB, seq: ++st.wantSeq, sources: keys, priority: prio,
                                                        ...(qos.length ? { qos: qos.splice(0) } : {}) }) }).catch(() => null);
     } catch (_) { /* the next tick */ }
   }
@@ -1580,7 +1580,7 @@ window.LivePlayer = (() => {
     try {
       fetch("/api/live/want", { method: "POST", credentials: "same-origin", keepalive: true,
                                 headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ id: TAB, sources: [], ...(qos.length ? { qos: qos.splice(0) } : {}) }) });
+                                body: JSON.stringify({ id: TAB, seq: ++st.wantSeq, sources: [], ...(qos.length ? { qos: qos.splice(0) } : {}) }) });
     } catch (_) { /* its lease runs out */ }
   });
 

@@ -4878,7 +4878,9 @@ Best effort, beside the clip, never instead of it (`sizeup/cloud/liveaudio.py`; 
 - **Demand first.** The console's Listen player, while on and armed with WebAudio (not paused, nor held for a clip
   played by hand or a sign-in: then `[]` at once, and clips until the next transmission after it plays again), posts `POST /api/live/want {id,
   sources}` every 2 s (at once on a change, `[]` when Listen goes off or the tab closes): the sources its person's
-  Listening holds at Priority or Normal. A listener counts for 6 s after its last heartbeat. The union, as the
+  Listening holds at Priority or Normal. A listener counts for 6 s after its last heartbeat. Each heartbeat carries
+  `seq`, the tab's count: one overtaken by a later one (a closing tab's `[]` handled before its last beat) is dropped,
+  never putting the tab back for a lease. The union, as the
   station's channel keys (`fm:<label>`, `airband:<label>`, `p25:<system>:<tg>`; Record off never in it), goes to the
   station as `live_want {rev, lease_s: 8, channels}` in every answer to its state, events and live posts. `rev` is a
   millisecond epoch that only goes up, so a new leader after a handover never answers a lower one.

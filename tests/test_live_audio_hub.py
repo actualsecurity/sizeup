@@ -146,6 +146,34 @@ def test_one_persons_tab_never_takes_anothers_place():
     assert w.signal()["channels"] == ["fm:FG1"] and w.listeners() == 1
 
 
+def test_a_heartbeat_overtaken_by_a_later_one_of_its_tab_changes_nothing():
+    """A closing tab's [] handled before its last beat, still in flight (two keepalive POSTs, out of order): the late beat
+    never puts the tab back in the set for a lease. One without a seq (an older page) is taken as before."""
+    clock = Clock()
+    w = Want(clock=clock)
+    w.heartbeat("tab-0001", "who:a@x", ["fm:FG1"], True, seq=1)
+    w.heartbeat("tab-0001", "who:a@x", [], True, seq=3)                       # the tab closed
+    assert w.heartbeat("tab-0001", "who:a@x", ["fm:FG1"], True, seq=2) == frozenset()     # its beat before, late
+    assert w.signal()["channels"] == [] and w.listeners() == 0
+    w.heartbeat("tab-0002", "who:a@x", ["fm:FG1", "fm:FG2"], True, seq=5)
+    assert w.heartbeat("tab-0002", "who:a@x", ["fm:FG1"], True, seq=4) == frozenset({"fm:FG1", "fm:FG2"})
+    assert w.heartbeat("tab-0002", "who:a@x", ["fm:FG1"], True, seq=5) == frozenset({"fm:FG1", "fm:FG2"})   # (a repeat)
+    w.heartbeat("tab-0002", "who:a@x", ["fm:FG2"], True, seq=6)
+    assert w.signal()["channels"] == ["fm:FG2"]
+    w.heartbeat("tab-0001", "who:b@x", ["fm:FG1"], True, seq=1)               # another person's tab of the same id
+    w.heartbeat("tab-0003", "who:a@x", ["fm:FG3"], True)                      # no seq
+    assert w.signal()["channels"] == ["fm:FG1", "fm:FG2", "fm:FG3"]
+
+
+def test_the_hub_drops_a_want_heartbeat_overtaken_by_its_tabs_release(hub):
+    _post(hub.url, "/api/live/want", {"id": "tab-0009", "seq": 1, "sources": ["fm:FG1"]})
+    _post(hub.url, "/api/live/want", {"id": "tab-0009", "seq": 3, "sources": []})
+    code, got = _post(hub.url, "/api/live/want", {"id": "tab-0009", "seq": 2, "sources": ["fm:FG1"]})
+    assert code == 200 and got["channels"] == 0
+    code, st = _post(hub.url, "/api/station/state", {"at": time.time(), "talking": [], "paging": []})
+    assert code == 200 and st["live_want"]["channels"] == []
+
+
 def test_the_hub_asks_only_for_channels_it_has(hub):
     _post(hub.url, "/api/live/want", {"id": "tab-0001", "sources": ["fm:FG1", "fm:Nowhere", "air:FG1", "tg:99999",
                                                                    "fm:South 2"]})

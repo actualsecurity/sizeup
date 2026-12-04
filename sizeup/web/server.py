@@ -12,7 +12,7 @@ GET  /api/audio/<id>.wav       a page or transmission clip
 GET  /api/live/<sid>?from=<seq>[&wait=0]  the hub only: a live stream from the key-up (#986, sizeup/cloud/liveaudio.py),
                                NDJSON, chunked, as it comes; behind Access and the same context gate as the clip (403);
                                at most 2 per person and 40 in all (429: the player plays the clip)
-POST /api/live/want {id, sources, priority?}  the hub only: the Listen player's heartbeat, what this listener wants live
+POST /api/live/want {id, seq?, sources, priority?}  the hub only: the Listen player's heartbeat, what this listener wants live
                                now (priority: those it holds at Priority, which win at the stream cap); a source this
                                person may not hear is left out and listed in the answer's "refused"
 POST /api/incident/<id>/close  close an incident by hand
@@ -938,7 +938,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 live.release(person)
 
         def _live_want(self) -> None:
-            """POST /api/live/want {id, sources, priority?, qos?} (#986): this listener's wanted sources now ([]: stopped);
+            """POST /api/live/want {id, seq?, sources, priority?, qos?} (#986): this listener's wanted sources now ([]: stopped);
             qos: how the streams it finished played (Relay.player_qos)."""
             from sizeup.cloud import liveaudio
             raw = self._body(64 * 1024)
@@ -957,7 +957,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             refused: list = []
             got = live.want.heartbeat(d["id"], self._person(), d.get("sources") or [], context_ok,
                                       priority=d.get("priority") if isinstance(d.get("priority"), list) else None,
-                                      who=self.who, refused=refused)
+                                      who=self.who, refused=refused,
+                                      seq=d["seq"] if type(d.get("seq")) is int and d["seq"] >= 0 else None)
             live.denied("want", len(refused))      # (each heartbeat: the count is beats x sources, never who or which)
             if d.get("qos") is not None:
                 live.player_qos(d.get("qos"), self._person())   # (how the streams it opened played: numbers only)
