@@ -35,6 +35,7 @@ def stream(x, memory, am=True, lines="airband"):
         out.append(v(x[i:i + FRAME]))
         if first is None and v.notch.notched:
             first = (i + FRAME) / RATE
+    v.finish()                                                          # (LiveAudio: the clip made)
     return np.concatenate(out), first
 
 
@@ -199,3 +200,86 @@ def test_the_same_however_the_stream_is_cut():
     yb = np.concatenate([b(x[i:i + 5 * FRAME]) for i in range(0, len(x), 5 * FRAME)])
     assert np.allclose(a.notch.notched, b.notch.notched, atol=0.01) and len(a.notch.notched) == 1   # (AM: its carrier per chunk)
     assert len(ya) == len(yb)
+
+
+def recurring(tones, n=4):
+    """n transmissions of 2.5 s, 30 s apart, with these beats [(Hz, dB over the voice)] drifting 0.1% each time:
+    [(cut at s, A/B residual dB)] with the memory."""
+    clock = Clock()
+    mem = LineMemory(clock)
+    got = []
+    for k in range(n):
+        tt = [(f * (1 + 0.001 * k), rel) for f, rel in tones]
+        a = with_tones(voice(2.5, seed=200 + k), tt)
+        y, first = stream(envelope(a), mem)
+        got.append((first, residual(y, a, tt[0][0])))
+        clock.t += 30.0
+    return got, mem
+
+
+def test_a_beat_with_its_harmonics_is_cut_fast_too():
+    """A beat's own 2nd and 3rd harmonics (amtones' survey: a 2nd on 9 of 21 real tones) are not a voice's comb: 335 Hz
+    with its 2nd at -10 dB, and the #1126 HPN case (488.6 Hz, its 2nd and 3rd), cut 0.4 s in from the 2nd
+    transmission, all their lines remembered."""
+    for tones in ([(335.0, 6.0), (670.0, -4.0)], [(488.6, 6.0), (977.2, 0.0), (1465.8, -8.0)]):
+        got, mem = recurring(tones)
+        print(f"\n{tones[0][0]:g} Hz and harmonics: {[(round(a, 2), b) for a, b in got]}")
+        assert len(mem.snapshot()) == len(tones)
+        assert got[0][0] > 0.9 and all(first <= 0.45 for first, _r in got[1:])
+
+
+def test_a_held_vowel_on_any_harmonic_of_a_remembered_line_is_cut_no_more_than_without():
+    """A held vowel at the key-up (1.0 s, drift 0-1%, tremor 0-1%, pitch 100 or 130 Hz), a remembered beat exactly on
+    its harmonic h, for h = 2 to 8 (a comb guard looking for f +/- f / k, k <= 4, missed h = 5 and 7): the voice's
+    pitch spacing beside it is found whatever h; cut no more often than with no memory."""
+    clock = Clock()
+    bases = {}
+
+    def fresh(fl):
+        if fl not in bases:
+            m0 = LineMemory(clock)
+            stream(envelope(with_tones(voice(2.5, seed=5), [(fl, 6.0)])), m0)
+            bases[fl] = m0.snapshot()
+        mem = LineMemory(clock)
+        for m in bases[fl]:
+            mem.confirm(m["f0"], m["bw"], m["level"])
+        return mem
+    rows = []
+    for h in range(2, 9):
+        w = wo = 0
+        for i, (pitch, drift, tremor) in enumerate(itertools.product((100.0, 130.0), (0.0, 0.01), (0.0, 0.01))):
+            seed = 1000 * h + i
+            x = np.concatenate([held_vowel(1.0, pitch, seed, drift, tremor), voice(1.0, seed=seed, f0=pitch)])
+            x = envelope(x + 0.002 * np.random.default_rng(seed).standard_normal(len(x)))
+            w += stream(x, fresh(h * pitch))[1] is not None
+            wo += stream(x, None)[1] is not None
+        rows.append((h, w, wo))
+    print(f"\nheld vowel on harmonic h of a remembered line, cut with memory / without (of 8): {rows}")
+    assert all(w <= wo for _h, w, wo in rows)
+
+
+def test_a_held_vowel_cut_by_the_one_second_rule_is_never_remembered():
+    """A 1.75 s held vowel at the key-up is cut by the >1 s rule (its harmonics are steady) and let go after it: it
+    never held 2.4 s nor to the end of the transmission, so it never goes into the memory."""
+    cut = 0
+    for s in range(10):
+        f0 = (100.0, 120.0, 150.0, 180.0)[s % 4]
+        mem = LineMemory(Clock())
+        x = envelope(np.concatenate([held_vowel(1.75, f0, 3000 + s, 0.0, 0.0), voice(1.0, seed=3000 + s, f0=f0)]))
+        cut += stream(x, mem)[1] is not None
+        assert mem.snapshot() == [], s
+    assert cut >= 5                                                     # (the >1 s rule did cut them)
+
+
+def test_a_two_second_transmissions_beat_is_remembered_at_its_end():
+    """A 2 s transmission's beat is cut at ~1 s and held 1 s, not 2.4 s: remembered when the transmission ends with it
+    still cut (finish: LiveAudio, once its clip is made), not before."""
+    mem = LineMemory(Clock())
+    a = with_tones(voice(2.0, seed=41), [(410.0, 6.0)])
+    v = Voice(True, lines="airband", memory=mem)
+    x = envelope(a)
+    for i in range(0, len(x), FRAME):
+        v(x[i:i + FRAME])
+    assert v.notch.notched and mem.snapshot() == []
+    v.finish()
+    assert [round(m["f0"]) for m in mem.snapshot()] == [410]
