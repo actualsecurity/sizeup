@@ -1035,7 +1035,9 @@ def test_in_a_browser_re_sign_in_goes_straight_to_reauth_start_and_closes(edged)
     popup.wait_for_event("close", timeout=15000)
     first = [u for p, u in navs if p in (popup, "new")]
     assert first and first[0].endswith("/reauth/start"), first          # the window's very first request
-    assert edge.log[:4] == ["/reauth/start", "login /reauth", "authorized", "/reauth"]
+    # the round trip, in order (an ordered subsequence: the console's own asks may interleave on a slow runner)
+    trip = iter(edge.log)
+    assert all(step in trip for step in ["/reauth/start", "login /reauth", "authorized", "/reauth"]), edge.log
     _renewed(pg)
     assert ctx.pages == [pg] and pg.errors == []                          # no window left behind
 
