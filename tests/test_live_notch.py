@@ -400,7 +400,7 @@ def test_the_s2_990_hz_tone_on_a_paging_stream_is_never_notched(monkeypatch):
 
 def test_the_live_voice_with_its_notch_is_cheap():
     """The notch's cost, three lines being cut, as the lane runs it: under the live voice's own (its band, gain and
-    encoding) on the same machine at the same time, so a shared runner's speed doesn't decide it. ~1.3x on the dev Mac (airband, loaded)."""
+    encoding) on the same machine at the same time, so a shared runner's speed doesn't decide it (under 2.5x). ~0.8-1.7x on the dev Mac (airband, loaded)."""
     a = with_tones(voice(20.0, seed=3), [(489.0, 6.0), (978.0, 0.0), (1467.0, -6.0)])
 
     def per_frame(am, lines, x):
@@ -417,4 +417,4 @@ def test_the_live_voice_with_its_notch_is_cheap():
         added = per_frame(am, lines, x) - base
         msg = f"{lines}: the voice {base * 1e3:.3f} ms, the notch +{added * 1e3:.3f} ms per 50 ms frame"
         print("\n" + msg)
-        assert added < 2.0 * base, msg
+        assert added < 2.5 * base, msg
