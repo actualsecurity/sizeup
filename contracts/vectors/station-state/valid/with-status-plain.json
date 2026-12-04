@@ -100,6 +100,7 @@
       "sig": "0b022a41e225"
     },
     "p25_systems": [],
+    "p25": {},
     "reception": null,
     "stt_terms": {"v": "", "sets": {}},
     "outbox": {

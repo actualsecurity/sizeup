@@ -657,6 +657,23 @@
             }
           }
         },
+        "p25": {
+          "type": "object",
+          "description": "From the P25 down alert on: each P25 system this station runs (the county's while its job is expected, another while one of its jobs has a dongle and no reception test has it; never one that is off or held by another app), by its short name, as ok, down or hung (sizeup/app.py p25_status, judged by the trunk-recorder service, sizeup/radio/trunkrecd.py). Health's one P25 alert per system reads it (sizeup/cloud/health.py). {} when none runs; a station before it sends no key at all, and only then does the hub read the systems' rows.",
+          "additionalProperties": {
+            "title": "One P25 system's signal",
+            "description": "Whether the system's trunk-recorder runs and decodes its control channel. Never from traffic: a quiet talkgroup is no fault.",
+            "x-complete": true,
+            "type": "object",
+            "required": ["state", "since", "reason"],
+            "additionalProperties": true,
+            "properties": {
+              "state": {"type": "string", "x-known": ["ok", "down", "hung"], "description": "A word (open: a reader takes one it does not know as no signal). `ok`: running and decoding; `down`: trunk-recorder not running, crash-looping, or its service not reporting; `hung`: running, but its control channel decodes under 2 messages/s or nothing at all is logged."},
+              "since": {"type": "number", "minimum": 0, "exclusiveMaximum": 100000000000, "description": "When this state began, Unix seconds."},
+              "reason": {"type": "string", "maxLength": 160, "description": "Why, in a few words, radio ids removed; \"\" when ok."}
+            }
+          }
+        },
         "reception": {
           "title": "Reception test",
           "description": "The reception test (sizeup/radio/reception.py state): what can be tested, the running test, the past ones. null when this station has no P25 system to test.",

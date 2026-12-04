@@ -271,6 +271,10 @@
         "split": {"would": 0, "split": 0, "flip": 0, "alias": 0, "calls": 0, "cut": 0, "since": 1794989999.0}
       }
     ],
+    "p25": {
+      "countynet": {"state": "down", "since": 1794990000.0, "reason": "trunk-recorder not installed"},
+      "east": {"state": "down", "since": 1794990000.0, "reason": "trunk-recorder not installed"}
+    },
     "reception": {
       "systems": [
         {
