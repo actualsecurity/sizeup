@@ -2799,6 +2799,7 @@ async function dispatch() {
       showSent(`${r.kind === "add-on" ? "Add-on" : "Dispatch"} #${r.dispatch_id}: ${how}`
         + (r.moved.length ? `. Moved ${r.moved.join(", ")}` : ""), r);
       $("#r-full").checked = false;
+      if (cad.rec) cad.rec.byFull = null;
       setTimeout(() => recommend(), 300);
     } catch (e) {
       flash($("#r-error"), e.message);
