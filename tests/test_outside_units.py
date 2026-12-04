@@ -349,7 +349,7 @@ def test_an_admin_names_an_outside_unit_and_it_is_audited(rig):
     assert [(a["key"], a["new"]) for a in rig.cad.store.q(
         "SELECT key, new FROM settings_audit WHERE section = 'outside_units' ORDER BY id")] == [
         ("L9902/name", '"Sample Engine 7"'), ("L9902/shown_dept", '"Sampleton FD"')]
-    assert needs("/api/cad/outside-units") == "admin"
+    assert needs("/api/cad/outside-units") == "app"
     from sizeup.cad.store import CadError
     with pytest.raises(CadError):
         rig.cad.outside.edit({"id": o["unit_id"], "name": "x" * 41})

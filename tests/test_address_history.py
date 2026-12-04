@@ -379,7 +379,7 @@ def test_search_is_audited_with_who_filters_and_count(api):
 def test_viewers_search_admins_export(api):
     assert get(api, "/api/cad/search", "", VAL)[0] == 200
     code, out = get(api, "/api/cad/search.csv", "", VAL)
-    assert code == 403 and "Admins only" in out["error"]
+    assert code == 403 and "admins only" in out["error"]
     assert get(api, "/api/cad/search.csv", "", JORDAN)[0] == 403
     code, raw = get(api, "/api/cad/search.csv", "unit=E60", CASEY)
     lines = raw.decode("utf-8-sig").splitlines()
