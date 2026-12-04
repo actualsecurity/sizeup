@@ -188,7 +188,9 @@ def test_an_alarm_while_a_suspend_is_still_in_flight_sounds_at_once(site, browse
     pg.wait_for_function("window.__suspends >= 1", timeout=8000)                 # idle: suspend() asked, still running
     assert pg.evaluate("window.__ctxs[0].state") == "running"
     _, notes, took = first_burst(pg, site, "FG1-6")
-    assert {n["state"] for n in notes} == {"running"} and [n["at"] for n in notes] == [0.02, 0.34, 0.66, 0.98]
+    assert {n["state"] for n in notes} == {"running"}, notes
+    ats = [n["at"] for n in notes]                             # at once: from now on the context's clock (ms-rounded:
+    assert all(abs(x - y) <= 0.005 for x, y in zip(ats, [0.02, 0.34, 0.66, 0.98])) and len(ats) == 4, ats   # 0.979 on CI)
     pg.wait_for_timeout(1500)                                  # sound OK all along: no tap asked for
     assert pg.evaluate("""() => { const p = document.querySelector('.alarm-pill');
                                   return (!p || p.hidden) && !document.querySelector('.alarm-unlock'); }""")

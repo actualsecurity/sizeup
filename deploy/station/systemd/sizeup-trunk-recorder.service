@@ -8,7 +8,7 @@
 [Unit]
 Description=sizeup station: trunk-recorder (the county P25 system, on the dongle sizeup gives Fire/EMS 15)
 Documentation=file:///opt/sizeup/current/deploy/station/README.md
-After=systemd-udevd.service
+After=systemd-udevd.service sizeup-usbfs.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -25,6 +25,11 @@ Environment=LD_LIBRARY_PATH=/opt/sizeup/rtl-sdr/lib:/opt/sizeup/trunk-recorder/l
 Environment=PATH=/opt/sizeup/rtl-sdr/bin:/opt/sizeup/trunk-recorder/bin:/usr/local/bin:/usr/bin:/bin
 RuntimeDirectory=sizeup-trunk-recorder
 RuntimeDirectoryMode=0755
+# The kernel's usbfs buffer limit to 0 (no limit) before trunk-recorder starts (#269; 2026-12-03: MRRS's two dongles
+# died "Source 0 has stopped receiving samples" every start at the 16 MB default after a WSL restart): "+" runs it as
+# root, outside the sandbox below. A missing or read-only file is said and ignored: it always exits 0 ("-": never stops
+# the start). trunkrecd.py looks again before each start and says it when it is still too small.
+ExecStartPre=-+/usr/bin/python3 -I /usr/local/lib/sizeup/adsbd.py usbfs
 ExecStart=/usr/bin/python3 -I /usr/local/lib/sizeup/trunkrecd.py run
 Restart=always
 RestartSec=5

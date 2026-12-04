@@ -504,6 +504,11 @@
   .sq-table .sq-in.warn { border-color: var(--warn); color: var(--warn); }   /* paging: Open near the pages */
   .sq-table td.warn { color: var(--warn); font-weight: 600; }
   .sq-table .sq-sugg { white-space: nowrap; }
+  .sq-table .sq-lim { font-variant-numeric: tabular-nums; }
+  .sq-table .sq-why:empty { display: none; }
+  .sq-table .sq-why { max-inline-size: 16em; white-space: normal; }
+  .sq-table .sq-why.warn { color: var(--warn); }
+  .sq-table .sq-why.bad { color: var(--err); font-weight: 600; }
   .sq-table .sq-sugg .warn { color: var(--warn); }
 
   /* Settings > Radios > Signal (signal-panel.js, signal-chart.js; #606): small SVG charts on the tokens */

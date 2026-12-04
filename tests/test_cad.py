@@ -1094,7 +1094,7 @@ def server(monkeypatch):
     geocoder = stub_geocoder(("209 Westchester Ave, Port Chester", "Port Chester", 0.93))
     cad = Cad(Settings(), geocoder=geocoder, log=lambda m: None)
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                   lambda iid: False, cad=CadApi(cad))
+                   cad=CadApi(cad))
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
 

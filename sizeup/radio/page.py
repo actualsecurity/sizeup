@@ -394,7 +394,7 @@ def read_twice(text: str) -> bool | None:
     return best >= 0.6
 
 
-def recording_note(page: Page) -> str:
+def recording_note(page: Page, pl: str = "") -> str:
     """One log line per paging recording end (journalctl on the station): enough to tell why the
     next cut-off page ended where it did (GitHub #61), and what the squelch's content rules saw in it (fm.content_note:
     the HF ratio and the level over its own dead air of its dead air, tones and speech)."""
@@ -415,7 +415,7 @@ def recording_note(page: Page) -> str:
             f"{' (' + last['split'] + ')' if last.get('split') else ''}"
             f"{' · ' + TONES_ONLY if page.kind == 'page' and page.status == 'no_voice' else ''} · quieting {db(first.get('q_open'))} "
             f"at open, {db(last.get('q_close'))} at close · idle hiss {db(last.get('hiss_db'))} (relative){floor} · "
-            f"{cal + ' · ' if cal else ''}{joined}")
+            f"{cal + ' · ' if cal else ''}{joined}{' · ' + pl if pl else ''}")
 
 
 class PageHold:
