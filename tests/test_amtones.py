@@ -98,6 +98,57 @@ def test_a_tone_and_its_harmonics_from_the_am_detector():
         assert db(power_at(x, f), power_at(y, f)) > 20
 
 
+def test_a_weak_harmonic_under_the_voice_is_notched_too(monkeypatch):
+    """HPN Tower, 2026-12-03: a beat at 488.7 Hz and its 2nd harmonic were notched, its 3rd (1465 Hz) was over 10 dB
+    in under half the frames (the voice under it) and stayed in the clip and the speech-to-text input at +14 dB. A found
+    tone's harmonics need only HARM_OVER_DB (6 dB) in the same share of the frames."""
+    cases = [voice(3.0, seed=40 + s) + tone(3.0, 489.0, 0.15) + tone(3.0, 978.0, 0.05) + tone(3.0, 1467.0, 0.01)
+             for s in range(6)]
+    for x in cases:
+        got = sorted(f for f, _s in find_tones(x))
+        assert len(got) == 3 and np.allclose(got, [489, 978, 1467], atol=2.0), got
+        assert db(power_at(x, 1467.0), power_at(detone(x), 1467.0)) > 20
+    monkeypatch.setattr(amtones, "HARM_OVER_DB", 99.0)                # (without the harmonics' rule: one is missed)
+    assert any(len(find_tones(x)) < 3 for x in cases)
+
+
+def held_vowel(seconds, f0, seed, jitter=0.005, drift=0.01):
+    """A held vowel ("fiiive", "niner", a filled pause): one pitch, 0.5% jitter, drifting 1% over it, one vowel."""
+    rng = np.random.default_rng(seed)
+    n = int(seconds * RATE)
+    t = np.arange(n) / RATE
+    j = np.convolve(rng.standard_normal(n), np.ones(160) / np.sqrt(160), "same")
+    ph = 2 * np.pi * np.cumsum(f0 * (1 + drift * t / seconds + jitter * j / np.std(j))) / RATE
+    formants = ((700, 1200, 2600), (300, 2300, 3000), (500, 900, 2500), (400, 2000, 2700))[seed % 4]
+    x = sum(sum(1 / (1 + ((h * f0 - F) / 90) ** 2) for F in formants) / h ** 0.5 * np.sin(h * ph)
+            for h in range(1, 40) if h * f0 < 3500)
+    x = x * np.minimum(1, np.minimum(t / 0.05, (seconds - t) / 0.05))
+    return 0.1 * x / np.sqrt(np.mean(x ** 2))
+
+
+def test_the_harmonics_rule_never_notches_a_clean_transmission(monkeypatch):
+    """Harmonics are looked for only off a tone the rule above found: over 30 utterances with a held vowel, the
+    transmissions notched are the same with the harmonics rule as without it (on a held vowel's harmonic taken for a
+    tone, it adds the voice's: about 40% more notches there, #1140)."""
+    xs = [np.concatenate([voice(1.0, seed=s, f0=f0), held_vowel(d, f0, s), voice(1.0, seed=s + 100, f0=f0)])
+          for s, (f0, d) in enumerate((f0, d) for f0 in (100.0, 120.0, 140.0, 180.0, 220.0) for d in (0.7, 0.85, 1.0)
+                                      for _ in range(2))]
+    got = [find_tones(x) for x in xs]
+    monkeypatch.setattr(amtones, "HARM_OVER_DB", 99.0)
+    before = [find_tones(x) for x in xs]
+    print(f"\nheld vowels: {sum(map(bool, got))}/30 notched, {sum(map(len, got))} notches "
+          f"({sum(map(len, before))} without the harmonics rule)")
+    assert [bool(g) for g in got] == [bool(b) for b in before]
+
+
+@pytest.mark.parametrize("f", [255.0, 300.5, 420.0, 489.0, 604.0])
+def test_a_lone_tone_gets_no_harmonic_notches(f):
+    """A tone with no harmonics over the voice: one notch, never one at 2x, 3x ... on the voice's own harmonics."""
+    for seed in range(16):
+        got = find_tones(voice(4.0, seed=seed) + tone(4.0, f, 0.1))
+        assert len(got) == 1 and abs(got[0][0] - f) < 1.5, got
+
+
 def test_a_tone_drifting_through_the_transmission():
     """The oscillator warming: the real clips drifted 1-3 Hz across one. The notch widens to the drift."""
     v = voice(4.0, seed=4)
