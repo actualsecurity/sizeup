@@ -370,6 +370,33 @@ def test_the_same_page_twice_on_a_held_carrier_keeps_both_pages_tones():
     assert covers(segs, t0 + 35.2, t0 + 39.0) and covers(segs, second + 0.2, second + 4.0)     # both pairs whole
 
 
+@pytest.mark.parametrize("cnr", [8, 12])
+def test_a_held_carriers_watch_carried_over_a_reader_error_keeps_its_lines(cnr):
+    # A squelch made again after a processing error (#1156: NfmReceiver._carry) keeps the old one's held carrier,
+    # with its dead air, its lines and its frame count (_n): a page keyed on the held carrier after that still opens
+    # with its tones, and a whistle that held it is still no tone.
+    from sizeup.radio.fm import NfmReceiver
+    rng = np.random.default_rng(cnr)
+    page = np.concatenate([tones(1000.0), silence(0.5), speech(8.0, 600.0, rng)])
+    whistle = 300.0 * (np.arange(int(RATE * 40.0)) / RATE % 1 < 0.5) * sine(600.0, 40.0, 1.0)
+    audio, t0 = keyed(np.concatenate([whistle, page, silence(10.0)]), cnr, seed=30 + cnr)
+    clock = {"t": T0}
+    sq = NoiseSquelch(clock=lambda: clock["t"], **PAGING)
+    segs, swapped = [], False
+    for i in range(0, len(audio) - FRAME + 1, FRAME):
+        clock["t"] += FRAME / RATE
+        if not swapped and sq._carrier is not None and clock["t"] - T0 >= t0 + 36.0:
+            new = NoiseSquelch(clock=lambda: clock["t"], **PAGING)
+            NfmReceiver._carry(None, sq, new)
+            assert new._carrier is sq._carrier and new._n == sq._n
+            sq, swapped = new, True
+        if (s := sq.feed(audio[i:i + FRAME])) is not None:
+            segs.append(s)
+    assert swapped and sq.carrier_opens == 1
+    assert covers(segs, t0 + 40.2, t0 + 40.0 + len(page) / RATE - 0.5)          # the page, from its tones
+    assert all(s.reason != "max length" for s in segs)
+
+
 def test_the_990_hz_tone_recurring_on_a_long_hold_is_kept_every_time():
     d = np.concatenate([silence(10.0), sine(990.0, 4.7, 800.0), silence(60.0), sine(990.0, 4.7, 800.0), silence(60.0),
                         sine(990.0, 4.7, 800.0), silence(35.0)])
