@@ -268,7 +268,10 @@ window.ListenCore = (() => {
     // FM and paging: chunk 0 sits 0.2 s before the open, P25 at its start (no pre-roll): 0.3 s, so a real mid-carrier
     // join (speech lost, no clip) is never taken as heard
     const slack = slackOf(L);
-    const begun = (c) => !(+L.firstOff > +c.offset_s + slack);
+    // a negative offset_s is the clip's silent key-up before the stream began: never in the stream, so `begun` is judged
+    // from 0 (the resume point below keeps the raw offset)
+    // (more than 1 s before the stream: speech the stream never carried, so not begun: it plays whole)
+    const begun = (c) => +c.offset_s >= -1 && !(+L.firstOff > Math.max(0, +c.offset_s) + slack);
     if (L.skipped) { out.heard = clips.map((c) => c.id); return out; }
     if (L.done && !L.gap && !L.failed) { out.heard = clips.filter(begun).map((c) => c.id); return out; }
     const at = +L.played || 0;

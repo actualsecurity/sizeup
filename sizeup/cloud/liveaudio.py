@@ -55,6 +55,7 @@ from __future__ import annotations
 import binascii
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -218,6 +219,8 @@ def to_mulaw(line: bytes) -> bytes:
     d["codec"], d["data"] = "mulaw8k", base64.b64encode((~(sign | (exp << 4) | mant) & 0xFF).astype(np.uint8).tobytes()).decode()
     return json.dumps(d, separators=(",", ":")).encode() + b"\n"
 
+
+MAX_PRE_S = 1.0                          # a clip may begin this much before its stream (a joined silent key-up; #1146 sends <= 0.3)
 
 class LiveStats:
     """Per station: totals and per-minute buckets of the relay's counters (STAT_KEYS, a fixed set). At most
@@ -1019,8 +1022,15 @@ class Relay:
         for c in (e.get("clips") or [])[:20] if isinstance(e.get("clips"), list) else []:
             if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not CLIP_ID.fullmatch(c["id"]):
                 continue
-            num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else 0.0  # noqa: E731
-            clips.append({"id": c["id"], "offset_s": round(num(c.get("offset_s")), 3), "dur_s": round(num(c.get("dur_s")), 3)})
+            off, dur = c.get("offset_s"), c.get("dur_s")
+            if any(not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) for v in (off, dur)):
+                continue                         # a clip missing from the end just plays: the safe side
+            # a clip may begin before its stream (a P25 clip's joined silent key-up, up to ~0.3 s): a negative offset_s is
+            # kept (up to MAX_PRE_S before: more would be speech the stream never carried). A clip of no length, or one that ended before the stream began, cannot be right:
+            # dropped, so it plays rather than being marked heard
+            if dur <= 0 or off + dur <= 0 or off < -MAX_PRE_S:
+                continue
+            clips.append({"id": c["id"], "offset_s": round(float(off), 3), "dur_s": round(float(dur), 3)})
         return {"outcome": e["outcome"], "clips": clips if e["outcome"] == "clip" else []}
 
     def _end(self, st: Stream, end: dict, now: float) -> None:

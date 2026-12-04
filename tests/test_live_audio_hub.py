@@ -812,6 +812,18 @@ def test_to_mulaw_is_the_stations_encoder_for_every_int16_value():
     assert liveaudio.to_mulaw(line.replace(b"pcm16_8k", b"mulaw8k")) == line.replace(b"pcm16_8k", b"mulaw8k")
 
 
+def test_clean_end_keeps_a_negative_clip_offset_within_its_bound():
+    clean = lambda off, dur: Relay._clean_end({"outcome": "clip", "clips": [{"id": "FG1-1800000000000", "offset_s": off, "dur_s": dur}]})["clips"]  # noqa: E731
+    assert clean(-0.2, 3.0)[0]["offset_s"] == -0.2     # a P25 clip's joined key-up: relayed unchanged
+    assert clean(-1.0, 30.0)[0]["offset_s"] == -1.0   # the most a key-up may precede
+    assert clean(-1.5, 30.0) == [] and clean(-9.0, 30.0) == []   # speech the stream never carried: dropped, plays
+    assert clean(-0.3, 0.3) == []                      # ended before the stream began
+    assert clean(-900.0, 3.0) == []
+    assert clean(1.0, 0) == [] and clean(1.0, -1.0) == []   # no length: dropped, never marked heard
+    for bad in (float("nan"), float("inf"), float("-inf"), None, "1"):
+        assert clean(bad, 3.0) == [] and clean(0.0, bad) == []
+
+
 def test_a_stream_a_player_gave_up_is_counted_by_why_and_in_the_live_line():
     """#1051: a stuck stream a player's watchdog ended (its GET quiet, its end known but its audio not done, gone from
     the push) is counted, so a stuck-then-rescued stream shows in the logs: gaveup=N(get=.. end=.. gone=..)."""
