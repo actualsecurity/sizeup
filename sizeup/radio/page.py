@@ -406,7 +406,10 @@ def recording_note(page: Page) -> str:
     joined = (f"{len(gaps)} continuation(s) joined (gap {', '.join(f'{g:.1f}' for g in gaps)} s)"
               if gaps else "no continuation")
     floor = f" · background carrier {db(last['floor_db'])}" if last.get("floor_db") is not None else ""
-    cal = content_note(page.audio)
+    try:                    # (a diagnostic: never in the way of the page, which is saved and sent after this line)
+        cal = content_note(page.audio)
+    except Exception as e:  # noqa: BLE001
+        cal = f"content ? ({type(e).__name__})"
     return (f"{page.label} recording end: {page.kind} {page.end - page.start:.1f} s · "
             f"{REASONS.get(last.get('reason') or '', last.get('reason') or 'ended')}"
             f"{' (' + last['split'] + ')' if last.get('split') else ''}"

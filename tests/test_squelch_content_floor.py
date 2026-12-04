@@ -266,6 +266,62 @@ def test_content_is_seen_soon_after_it_starts_on_a_weak_carrier(cnr, what):
     assert segs and not sq.content_seen and sq.content_at is not None      # closed: no longer "seen" (a new open resets)
 
 
+LINE_S = 120.0
+
+
+def _line(kind):
+    """Deviation for LINE_S of a dead carrier's whistle or beat (no page on it): a line whose level swings, one sweeping
+    across the voice band's lower edge, or one pulsing on and off once a second."""
+    t = np.arange(int(LINE_S * RATE)) / RATE
+    if kind.startswith("swing"):
+        depth, dev = {"swing30": (0.3, 150.0), "swing60": (0.6, 300.0)}[kind]
+        return dev * (1 + depth * np.sin(2 * np.pi * 0.5 * t)) * np.sin(2 * np.pi * 400.0 * t)
+    if kind == "sweep":                                  # 150 <-> 700 Hz every 4 s
+        f = 150 + 550 * 0.5 * (1 - np.cos(2 * np.pi * t / 4.0))
+        return 300.0 * np.sin(2 * np.pi * np.cumsum(f) / RATE)
+    hz, duty = {"pulse2200": (2200.0, 0.5), "pulse600": (600.0, 0.5), "pulse2200short": (2200.0, 0.2)}[kind]
+    return 300.0 * (t % 1 < duty) * np.sin(2 * np.pi * hz * t)
+
+
+@pytest.mark.parametrize("kind,cnr", [("swing30", 20), ("swing60", 12), ("sweep", 12), ("sweep", 20),
+                                      ("pulse2200", 12), ("pulse600", 20), ("pulse2200short", 12)])
+def test_a_whistle_or_beat_on_a_dead_carrier_is_not_content(kind, cnr):
+    # (no change from main) a line whose level swings sits on the dead air at its low and well over it at its high; a
+    # sweep or a pulsing beat comes back to the same bins again and again. Each passed the tone rule on most frames
+    # before the persistence guard (_Lines): 120 s of it was cut into max-length recordings, never the one "carrier"
+    # row main makes. A tone counts only for its first TONE_MAX_S at its bin, within TONE_SPAN_S; the 30 s rule takes
+    # the rest back, and the hold is cut at 30 s, nothing on it, as on main.
+    seen = []
+    audio, _ = keyed(_line(kind), cnr, seed=7)
+    segs, holds, sq = run(audio, seen)
+    assert [s.reason for s in segs] == ["carrier"] and [(round(h[0]), h[2]) for h in holds] == [(30, False)]
+    assert sq.content_at is None and not sq.content_seen
+
+
+def test_a_stack_of_tones_on_a_weak_carrier_held_past_30_s_is_kept():
+    # three pairs one after the other (12 s of tones, every one at its own bins, each well under TONE_MAX_S): all
+    # content, so the 30 s rule cuts where they end, as for one pair
+    stack = np.concatenate([np.concatenate([sine(a, 1.0, 1000.0), sine(b, 3.0, 1000.0)])
+                            for a, b in ((349.1, 311.1), (584.8, 1153.4), (788.5, 1472.9))])
+    audio, t0 = keyed(np.concatenate([silence(0.3), stack, silence(35.0)]), 8, seed=11)
+    segs, holds, _ = run(audio)
+    assert [s.reason for s in segs] == ["steady"] and holds[0][2] and covers(segs, t0 + 0.3, t0 + 12.3)
+
+
+def test_the_recording_note_never_fails_on_its_calibration(monkeypatch):
+    # a diagnostic: an error in it is said in the line, never in the way of the page (saved and sent after it)
+    from tests.test_page import held_pages
+    from sizeup.radio import page as pagemod
+    audio, _ = keyed(np.concatenate([silence(0.3), tones(1500.0), silence(2.0)]), 12, seed=2)
+    (page,) = held_pages(run(audio)[0])
+
+    def boom(audio):
+        raise ValueError("bad audio")
+    monkeypatch.setattr(pagemod, "content_note", boom)
+    note = pagemod.recording_note(page)
+    assert "content ? (ValueError)" in note and note.endswith("no continuation")
+
+
 def test_the_recording_note_has_the_content_calibration():
     from tests.test_page import held_pages
     from sizeup.radio.page import recording_note

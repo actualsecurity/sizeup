@@ -156,15 +156,25 @@ STEADY_DB = 3.0                # content: voice-band energy this far over the fr
 #   own 4-7.5 kHz band, and risen RISE_DB more than that band has over its own dead air: hiss rising as a carrier fades
 #   rises in both bands alike, and is flat at most (a flat hiss reads 0 +- 0.7 dB a frame: the guard alone passes
 #   ~40 % of it); speech and tones rise in the voice band only;
-# - or it is a tone: TONE_SHARE of its voice band within +-25 Hz of the band's peak, TONE_OVER_DB over that dead air (a
-#   steady whistle, a beat note or a CTCSS tone's leakage is the dead air itself, never over it). No HF guard: a tone on
-#   a weak carrier can read under its hiss band, and a weak tone (South 2's periodic 990 Hz) is never gated.
+# - or it is a tone: TONE_SHARE of its voice band within +-25 Hz of the band's peak, TONE_OVER_DB over that dead air,
+#   and not a line that persists (_Lines). A whistle, a beat note or a CTCSS tone's leakage at a constant level is the
+#   dead air itself, never over it; but one whose level swings (a beat pulsing, a line +-30 %) or that sweeps across
+#   bins sits on the floor at its low and over it at its high. So a tone counts only while, at its peak bin (+-1), it has
+#   been there under TONE_MAX_S in all and within a TONE_SPAN_S span, in this transmission (and the page it continues,
+#   or the held carrier it opened on). A page's tones are ~1-5 s each (South 2's periodic 990 Hz: 4.7 s) and never
+#   come back, so they are never gated; the 30 s rule (_recheck) takes back a line's frames once it is over either.
+#   No HF guard on a tone: one on a weak carrier can read under its hiss band.
 HF_GUARD_DB = 0.0
 RISE_DB = SPEECH_DB / 2
 TONE_OVER_DB = 3.0
+TONE_MAX_S = 10.0              # a line at one bin (+-1) this long in all ...
+TONE_SPAN_S = 20.0             # ... or there again this long after it was first: not a page's tone
+LINE_SHARE = 0.3               # a frame counts as the line being there with this much of the voice band at its peak
 FLOOR_PCT = 5                  # the dead air: this percentile of the voice band since the squelch opened ...
 FLOOR_FRAMES = 10              # ... once there are this many frames (before: STEADY_DB only; the 30 s rule looks at
-                               # the whole transmission again against its final floor before it cuts: _recheck)
+                               # the whole transmission again against its final floor before it cuts, and every
+                               # RECHECK_FRAMES once it has been open STEADY_FRAMES: _recheck)
+RECHECK_FRAMES = 40            # (2 s: ~1 ms a look at a 2-minute transmission's frames)
 DENSE_FRAMES = 3               # content in 3 of the last 20 frames (an MDC burst is ~3.5): not a stray frame
 BUSY_GAP_FRAMES = 20           # closed this briefly (a max-length split, a flicker): still "open continuously"
 # Key-ups (module doc): a transmission cut where a new key-up came in under the hang
@@ -401,32 +411,109 @@ def tone_share(S: np.ndarray) -> np.ndarray:
     return (p[rows, k] + p[rows, k + 1] + p[rows, k + 2]) / (v.sum(axis=1) + 1e-30)
 
 
-def content_mask(S: np.ndarray, qs, close_db: float, floors: tuple[float, float] | None) -> np.ndarray:
-    """Which frames (rows of power spectra) carry tones or speech, as the squelch counts them (STEADY_DB and the
-    floor rules above). qs: each frame's quieting (the floor rule needs the carrier: close_db); floors: the
-    transmission's dead air (_floors: its voice band and its 4-7.5 kHz band, dB), None: STEADY_DB only."""
-    v = S[:, _VOICE].mean(axis=1) + 1e-20
-    h = S[:, _HF].mean(axis=1) + 1e-20
-    out = v >= h * 10 ** (STEADY_DB / 10)
-    if floors is None or not len(S):
-        return out
-    over = 10 * np.log10(v) - floors[0]
-    rise = over - (10 * np.log10(h) - floors[1])
-    out |= ((np.asarray(qs, float) >= close_db) & (over >= SPEECH_DB) & (v >= h * 10 ** (HF_GUARD_DB / 10))
-            & (rise >= RISE_DB))
-    maybe = ~out & (over >= TONE_OVER_DB)
-    if maybe.any():
-        out[maybe] = tone_share(S[maybe]) >= TONE_SHARE
-    return out
+_NV = int(_VOICE.sum())                 # voice-band bins (a frame's peak: 0.._NV-1)
+TONE_MAX_FRAMES = round(TONE_MAX_S * RATE / FRAME)
+TONE_SPAN_FRAMES = round(TONE_SPAN_S * RATE / FRAME)
+
+
+def _frame_stats(S: np.ndarray) -> np.ndarray:
+    """Per row of power spectra (50 ms frames): [voice band dB, 4-7.5 kHz band dB, tone share, peak bin (voice band),
+    0] (the last column: the open squelch's own speech verdict, NoiseSquelch._stats; 0 here)."""
+    if not len(S):
+        return np.zeros((0, 5))
+    v = S[:, _VOICE]
+    return np.column_stack([10 * np.log10(v.mean(axis=1) + 1e-20), 10 * np.log10(S[:, _HF].mean(axis=1) + 1e-20),
+                            tone_share(S), np.argmax(v, axis=1), np.zeros(len(S))])
+
+
+def _stat_floors(st: np.ndarray) -> tuple[float, float] | None:
+    """The dead air in these frames (_frame_stats): (voice band, 4-7.5 kHz band), each the FLOOR_PCT percentile, dB."""
+    if not len(st):
+        return None
+    return float(np.percentile(st[:, 0], FLOOR_PCT)), float(np.percentile(st[:, 1], FLOOR_PCT))
 
 
 def _floors(S: np.ndarray) -> tuple[float, float] | None:
-    """The dead air in these frames' power spectra: (voice band, 4-7.5 kHz band), each the FLOOR_PCT percentile of its
-    band's mean power, dB; None: no frames."""
-    if not len(S):
-        return None
-    return (float(np.percentile(10 * np.log10(S[:, _VOICE].mean(axis=1) + 1e-20), FLOOR_PCT)),
-            float(np.percentile(10 * np.log10(S[:, _HF].mean(axis=1) + 1e-20), FLOOR_PCT)))
+    """The dead air in these frames' power spectra (_stat_floors); None: no frames."""
+    return _stat_floors(_frame_stats(S))
+
+
+class _Lines:
+    """Where single tones (lines) have been in a transmission: per voice-band bin, how many frames had it as their peak
+    (with LINE_SHARE of the band there), and the first and last of them (absolute frame numbers, NoiseSquelch._n). A
+    tone counts as content only while its bin (+-1) is under TONE_MAX_FRAMES and TONE_SPAN_FRAMES (module doc)."""
+
+    def __init__(self):
+        self.count = np.zeros(_NV, int)
+        self.first = np.full(_NV, np.iinfo(np.int64).max, np.int64)
+        self.last = np.full(_NV, -1, np.int64)
+
+    def copy(self) -> "_Lines":
+        out = _Lines()
+        out.count, out.first, out.last = self.count.copy(), self.first.copy(), self.last.copy()
+        return out
+
+    def add(self, k, n, share) -> None:
+        """Frames at peak bins k (absolute frame numbers n, tone shares share): one, or arrays of them."""
+        if np.isscalar(share):
+            if share >= LINE_SHARE:
+                k, n = int(k), int(n)
+                self.count[k] += 1
+                self.first[k] = min(self.first[k], n)
+                self.last[k] = max(self.last[k], n)
+            return
+        k, n = np.atleast_1d(np.asarray(k, int)), np.atleast_1d(np.asarray(n, np.int64))
+        on = np.atleast_1d(np.asarray(share, float)) >= LINE_SHARE
+        k, n = k[on], n[on]
+        np.add.at(self.count, k, 1)
+        np.minimum.at(self.first, k, n)
+        np.maximum.at(self.last, k, n)
+
+    def ok(self, k, now=None) -> np.ndarray:
+        """Per peak bin k: under both limits at its bin +-1 (now: the frame being judged as it comes in; None: every
+        frame there has been, the whole transmission's verdict)."""
+        if now is not None and np.isscalar(k):          # (one frame as it comes in: just its bin +-1)
+            lo, hi = max(0, int(k) - 1), int(k) + 2
+            c = int(self.count[lo:hi].sum())
+            return bool(c <= TONE_MAX_FRAMES and (c == 0 or now - int(self.first[lo:hi].min()) <= TONE_SPAN_FRAMES))
+        c = np.convolve(self.count, np.ones(3, int), mode="same")
+        big = np.iinfo(np.int64).max
+        f = np.pad(self.first, 1, constant_values=big)
+        f = np.minimum(np.minimum(f[:-2], f[1:-1]), f[2:])
+        if now is None:
+            g = np.pad(self.last, 1, constant_values=-1)
+            last = np.maximum(np.maximum(g[:-2], g[1:-1]), g[2:])
+        else:
+            last = np.full(_NV, now, np.int64)
+        span = np.where(c > 0, last - np.minimum(f, last), 0)
+        good = (c <= TONE_MAX_FRAMES) & (span <= TONE_SPAN_FRAMES)
+        return good[np.asarray(k, int)]
+
+
+def content_flags(st: np.ndarray, qs, close_db: float, floors: tuple[float, float] | None,
+                  lines: _Lines | None = None) -> np.ndarray:
+    """Which frames (_frame_stats) carry tones or speech, as the squelch counts them (STEADY_DB and the floor rules
+    above). qs: each frame's quieting (the floor rule needs the carrier: close_db); floors: the transmission's dead air
+    (_stat_floors), None: STEADY_DB only; lines: where lines have been (default: these frames, as one transmission)."""
+    v, h, share, k = st[:, 0], st[:, 1], st[:, 2], st[:, 3].astype(int)
+    out = v - h >= STEADY_DB
+    if floors is None or not len(st):
+        return out
+    over = v - floors[0]
+    rise = over - (h - floors[1])
+    tonal = share >= TONE_SHARE                 # (a tone is judged as one, never as speech: a loud whistle is no voice)
+    out |= (~tonal & (np.asarray(qs, float) >= close_db) & (over >= SPEECH_DB) & (v - h >= HF_GUARD_DB)
+            & (rise >= RISE_DB))
+    if lines is None:
+        lines = _Lines()
+        lines.add(k, np.arange(len(st)), share)
+    out |= tonal & (over >= TONE_OVER_DB) & lines.ok(k)
+    return out
+
+
+def content_mask(S: np.ndarray, qs, close_db: float, floors: tuple[float, float] | None) -> np.ndarray:
+    """content_flags for rows of power spectra (50 ms frames)."""
+    return content_flags(_frame_stats(S), qs, close_db, floors)
 
 
 def _dense_last(flags) -> int:
@@ -490,7 +577,8 @@ class _Carrier:
     gone: int = 0               # frames under close_db against that reference
     # (frame, content, quieting, voice band dB, 4-7.5 kHz band dB)
     recent: deque = field(default_factory=lambda: deque(maxlen=20))
-    floors: tuple | None = None  # its dead air (_floors): content on it is measured against that
+    floors: tuple | None = None  # its dead air (_floors): content on it is measured against that ...
+    lines: "_Lines | None" = None  # ... and the lines on it (a whistle on it is never a page's tone)
 
 
 class NoiseSquelch:
@@ -556,6 +644,13 @@ class NoiseSquelch:
         self._vdb: list[float] = []         # each frame's voice band and 4-7.5 kHz band (dB), for the dead air ...
         self._hdb: list[float] = []
         self._floors: tuple[float, float] | None = None   # ... (_floors, once there are FLOOR_FRAMES)
+        self._stats: list[tuple] = []       # _frame_stats of _frames (a prefix of them: _recheck fills the rest) ...
+        self._st = np.zeros((0, 5))         # ... as an array, as far as _recheck has looked
+        self._lines = _Lines()              # lines in it so far (and in what it continues: _carry)
+        self._carry = _Lines()
+        self._prev_lines: _Lines | None = None   # the last one closed's, for a continuation of it
+        self._checked = 0                   # frames there were at the last _recheck ...
+        self._lines_all: _Lines | None = None   # ... and the lines it found (every frame's, the carry's)
         self._said: list[bool] = []
         self._idlike: list[bool] = []
         self._idb = (f >= ID_BAND[0]) & (f <= ID_BAND[1])
@@ -724,7 +819,9 @@ class NoiseSquelch:
                     while n < len(self._qs) and self._qs[n] > self.floor + EDGE_DB:
                         n += 1
                     return self._close(n, "drop")
-        if len(self._frames) - 1 - self._last_content >= STEADY_FRAMES and not self._recheck():
+        k = len(self._frames)
+        if (k - 1 - self._last_content >= STEADY_FRAMES or (k >= STEADY_FRAMES and k - self._checked >= RECHECK_FRAMES)) \
+                and not self._recheck():
             return self._steady(min(len(self._frames), self._last_content + 1 + HANG_FRAMES))
         if len(self._frames) >= MAX_FRAMES:
             return self._close(len(self._frames), "max length")
@@ -749,13 +846,18 @@ class NoiseSquelch:
             self._cands.append([k - self._quiet_run, k, False, None])
         self._quiet_run = 0 if q >= self.close_db else self._quiet_run + 1
         vband = float(spec[self._vb].mean())
-        self._vdb.append(10 * np.log10(vband + 1e-20))
-        self._hdb.append(10 * np.log10(lvl))
+        vdb, hdb = 10 * np.log10(vband + 1e-20), 10 * np.log10(lvl)
+        self._vdb.append(vdb)
+        self._hdb.append(hdb)
         k = len(self._vdb)
         if k >= FLOOR_FRAMES and (k < 4 * FLOOR_FRAMES or k % FLOOR_FRAMES == 0):    # (then every 0.5 s: it settles)
             self._floors = (float(np.percentile(self._vdb, FLOOR_PCT)), float(np.percentile(self._hdb, FLOOR_PCT)))
-        floored = self._floor_content(spec, vband, lvl, q, self._floors)
-        self._recent.append(floored or vband >= lvl * 10 ** (STEADY_DB / 10))
+        share, peak = self._peak(spec)
+        self._lines.add(peak, self._n, share)
+        floored = self._floor_content(vdb, hdb, share, peak, q, self._floors, self._lines, self._n, self.close_db)
+        if len(self._stats) == len(self._frames) - 1:   # (its own speech verdict kept: the floor only falls after it)
+            self._stats.append((vdb, hdb, share, peak, float(floored == "speech")))
+        self._recent.append(bool(floored) or vband >= lvl * 10 ** (STEADY_DB / 10))
         self._said.append(self._recent[-1] and q >= self.close_db)   # something on the carrier (_worth)
         if self.keyups == "traffic":    # most of the voice band in the ID band: worth a look for a burst (_idish)
             self._idlike.append(float(spec[self._idb].sum()) >= ID_SHARE * float(spec[self._vb].sum()))
@@ -770,28 +872,57 @@ class NoiseSquelch:
                 self._content += 1
                 self._live = self._live or self._content >= CONTENT_FRAMES
 
-    def _floor_content(self, spec: np.ndarray, vband: float, lvl: float, q: float,
-                       floors: tuple[float, float] | None) -> bool:
-        """One frame against the dead air (floors: _floors; None: not known yet): speech or a tone on the carrier, by
-        the floor rules (as content_mask, without its STEADY_DB rule)."""
+    def _peak(self, spec: np.ndarray) -> tuple[float, int]:
+        """A frame's tone share (tone_share) and its voice-band peak bin."""
+        v = spec[self._vb]
+        k = int(np.argmax(v))
+        return float(v[max(0, k - 1):k + 2].sum() / (v.sum() + 1e-30)), k
+
+    @staticmethod
+    def _floor_content(vdb: float, hdb: float, share: float, peak: int, q: float, floors: tuple[float, float] | None,
+                       lines: _Lines, now: int, close_db: float | None = None) -> str:
+        """One frame against the dead air (floors: _floors; None: not known yet), by the floor rules (as content_flags,
+        without its STEADY_DB rule), the line it may be judged as it comes in (lines so far, now): "speech", "tone" or
+        "" (neither)."""
         if floors is None:
-            return False
-        over = 10 * np.log10(vband + 1e-20) - floors[0]
-        if (q >= self.close_db and over >= SPEECH_DB and vband >= lvl * 10 ** (HF_GUARD_DB / 10)
-                and over - (10 * np.log10(lvl) - floors[1]) >= RISE_DB):
-            return True
-        return over >= TONE_OVER_DB and float(tone_share(spec[None])[0]) >= TONE_SHARE
+            return ""
+        over = vdb - floors[0]
+        if share >= TONE_SHARE:                         # a tone: judged as one only (content_flags)
+            return "tone" if over >= TONE_OVER_DB and bool(lines.ok(peak, now)) else ""
+        if (q >= close_db and over >= SPEECH_DB and vdb - hdb >= HF_GUARD_DB
+                and over - (hdb - floors[1]) >= RISE_DB):
+            return "speech"
+        return ""
 
     def _recheck(self) -> bool:
-        """The 30 s rule is about to cut: the whole transmission looked at again against its dead air as it is now
-        (its first frames were judged against a floor still settling, or none: a page keyed straight into its tones).
-        True: tones or speech since, so nothing to cut yet; _last_content moved up to the last of them either way."""
-        S = np.abs(np.fft.rfft(np.stack(self._frames) * self._win, axis=1)) ** 2
-        last = _dense_last(content_mask(S, self._qs, self.close_db, _floors(S)))
-        self._last_content = max(self._last_content, last)
-        if last >= 0 and self.content_at is None:
-            self.content_at = self._start + len(self._frames) * FRAME / RATE    # (seen now)
-        return len(self._frames) - 1 - self._last_content < STEADY_FRAMES
+        """The whole transmission looked at again, against its dead air and its lines as they are now: before the 30 s
+        rule cuts (its first frames were judged against a floor still settling, or none: a page keyed straight into
+        its tones), and every RECHECK_FRAMES once it has been open STEADY_FRAMES (a line that has gone on too long is
+        taken back from the start: a whistle that swings or sweeps is never content). _last_content is set from it
+        (speech the squelch saw as it came in stays). True: tones or speech in the last STEADY_FRAMES."""
+        n = len(self._frames)
+        self._checked = n
+        if len(self._stats) > n:
+            self._stats = []
+        if len(self._stats) < n:            # frames added without _track (a reopen, a continuation, a held carrier's)
+            rest = np.stack(self._frames[len(self._stats):])
+            self._stats += [tuple(r) for r in _frame_stats(np.abs(np.fft.rfft(rest * self._win, axis=1)) ** 2)]
+        if self._st.shape[0] > n:
+            self._st = np.zeros((0, 5))
+        if self._st.shape[0] < n:                       # (only the rows since the last look converted)
+            self._st = np.vstack([self._st, np.asarray(self._stats[self._st.shape[0]:n], float)])
+        st = self._st
+        lines = self._carry.copy()
+        lines.add(st[:, 3], self._n - n + 1 + np.arange(n), st[:, 2])
+        self._lines_all = lines
+        flags = content_flags(st, self._qs, self.close_db, _stat_floors(st), lines) | (st[:, 4] > 0)
+        last = _dense_last(flags)
+        self._last_content = last
+        if last < 0:
+            self.content_at = None                  # (a line taken back: nothing seen after all)
+        elif self.content_at is None:
+            self.content_at = self._start + n * FRAME / RATE    # (seen now)
+        return n - 1 - self._last_content < STEADY_FRAMES
 
     # -- key-ups (module doc) ---------------------------------------------------------------------------------------
 
@@ -990,6 +1121,8 @@ class NoiseSquelch:
         self._content, self._live, self._breaks, self.continuing = 0, False, [], False
         self._recent.clear()
         self._vdb, self._hdb, self._floors = [], [], None
+        self._stats, self._lines, self._carry, self._checked, self._lines_all = [], _Lines(), _Lines(), 0, None
+        self._st = np.zeros((0, 5))
         self._said = [False]                # per frame: tones / speech on the carrier (the voice band over its hiss)
         self._idlike = [False]              # per frame: ID-band heavy (traffic key-ups only)
         self._last_content = -1
@@ -1000,6 +1133,8 @@ class NoiseSquelch:
     def _resume(self) -> None:
         """The transmission just opened came back inside the continuation window: it continues the last."""
         self.continuing, self._live, self._chain_start = True, self._cont_live, self._cont_chain
+        if self._prev_lines is not None:                # (its lines go on counting: a whistle can't requalify)
+            self._carry, self._lines = self._prev_lines.copy(), self._prev_lines.copy()
         if self.keyups and self._last is not None:      # a new key-up instead? (_keyup_check: level, ID)
             self._cands.append([0, 0, False, self._last[2]])
 
@@ -1020,6 +1155,7 @@ class NoiseSquelch:
         ring = self.keyups == "paging" and self._ringing(n)     # (a continuation after it: not a key-up of its own)
         self._frames, self._qs, self.open, self.continuing = [], [], False, False
         self._closed_n = self._n
+        self._prev_lines = self._lines.copy()
         for g0, g1 in breaks:   # carrier gone (hiss) inside the hang: silence, as a radio's squelch would
             frames[g0:g1] = [np.zeros_like(f) for f in frames[g0:g1]]
         seg = self._segment(frames, qs, start, self._up_db, breaks, after)
@@ -1079,6 +1215,7 @@ class NoiseSquelch:
             self._carrier = _Carrier(self.levels, self.hiss, start)
         if self._carrier is not None:
             self._carrier.floors = floors               # (the carrier that held it this time)
+            self._carrier.lines = (self._lines_all or self._lines).copy()
         self.levels = deque(hold, maxlen=HISTORY_FRAMES)
         self.hiss = float(np.percentile(np.fromiter(self.levels, float), 80))
         self.relearned += 1
@@ -1105,8 +1242,14 @@ class NoiseSquelch:
             return False
         c.gone = 0
         vband = float(spec[self._vb].mean())
-        said = vband >= lvl * 10 ** (STEADY_DB / 10) or self._floor_content(spec, vband, lvl, q, c.floors)
-        c.recent.append((frame, said, q, 10 * np.log10(vband + 1e-20), 10 * np.log10(lvl)))
+        vdb, hdb = 10 * np.log10(vband + 1e-20), 10 * np.log10(lvl)
+        share, peak = self._peak(spec)
+        if c.lines is None:
+            c.lines = _Lines()
+        c.lines.add(peak, self._n, share)
+        said = vband >= lvl * 10 ** (STEADY_DB / 10) or bool(
+            self._floor_content(vdb, hdb, share, peak, q, c.floors, c.lines, self._n, self.close_db))
+        c.recent.append((frame, said, q, vdb, hdb))
         if sum(x[1] for x in c.recent) < DENSE_FRAMES:
             return False
         run = list(c.recent)
@@ -1115,6 +1258,7 @@ class NoiseSquelch:
         self._restore()
         self._begin(run[0][0], run[0][2], self.clock() - len(run) * FRAME / RATE, up_db=self.close_db)
         self._vdb, self._hdb = [x[3] for x in run[1:]], [x[4] for x in run[1:]]
+        self._carry, self._lines = c.lines.copy(), c.lines.copy()   # (a whistle on the held carrier stays one)
         for f, _content, v, _vdb, _hdb in run[1:]:
             self._frames.append(f)
             self._qs.append(v)
