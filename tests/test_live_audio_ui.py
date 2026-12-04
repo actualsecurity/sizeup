@@ -2105,9 +2105,10 @@ def reload(pg):
 
 def test_what_a_reload_cut_is_owed_for_carry_ms_from_the_first_reload_not_the_last(browser, site):  # noqa: F811
     """Review of #1127: a tab left on Tap for sound across reloads keeps each item's first time; CARRY_MS after it, the
-    item is let go (shortened here: 6 s; reloads at 0 and 3 s, the click at 6.5 s)."""
+    item is let go (shortened here: 15 s; reloads at 0 and 3 s, the click 15.5 s on: a loaded runner's slow reloads
+    once ate a 6 s one before the second check)."""
     air = Air()
-    pg = _console_without(browser, site, air, "window.SIZEUP_LISTEN_CARRY_MS = 6000;")
+    pg = _console_without(browser, site, air, "window.SIZEUP_LISTEN_CARRY_MS = 15000;")
     armed_and_wanting(pg, site)
     sid, _ = _cut_by_a_reload(pg, site)
     first = time.time()
@@ -2115,7 +2116,7 @@ def test_what_a_reload_cut_is_owed_for_carry_ms_from_the_first_reload_not_the_la
     pg.wait_for_timeout(3000)
     reload(pg)
     assert pg.evaluate("() => [LivePlayer.armed, LivePlayer.owed]") == [False, 1]       # carried again, its time kept
-    pg.wait_for_timeout(max(0.0, first + 6.5 - time.time()) * 1000)
+    pg.wait_for_timeout(max(0.0, first + 15.5 - time.time()) * 1000)
     assert pg.evaluate("() => LivePlayer.owed") == 0
     listen_on(pg)
     assert pg.evaluate("() => LivePlayer.carry") is None
