@@ -84,8 +84,6 @@ def test_a_threshold_change_mid_transmission_keeps_it_whole_and_the_live_stream_
     assert end["outcome"] == "clip" and [c["id"] for c in end["clips"]] == [sid_of("FG1", seg.start)]
 
 
-@pytest.mark.xfail(strict=True, raises=IndexError,
-                   reason="NoiseSquelch._segment with Close raised over the whole open span: fixed in fix/reader-threads-survive")
 def test_a_change_that_closes_an_open_squelch_is_a_normal_close_never_an_abort():
     """A weak carrier (~12 dB of quieting) open at 10 / 6; Close raised over it: the hang runs out and it closes as any
     transmission does ("quiet"), what was heard kept, the live stream ending with that clip."""
