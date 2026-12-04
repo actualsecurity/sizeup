@@ -4753,6 +4753,7 @@ class App:
                          "default": r.get("squelch_default") or self.squelch_defaults(key),
                          "running": {f: r.get(f) for f in channels.SQUELCH},
                          "hiss_db": r.get("hiss_db"), "quieting_db": r.get("quieting_db"), "floor_db": r.get("floor_db"),
+                         "carrier_db": r.get("carrier_db"),
                          "short_per_min": r.get("short_per_min"), "keyups": r.get("keyups")})
         ed = {r["key"] for r in rows if r["editable"]}
         orphans = [{"key": k, "set": v} for k, v in sorted(self._sq_ov.items()) if k not in ed]   # renamed, gone, paging

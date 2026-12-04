@@ -533,6 +533,29 @@ class NoiseSquelch:
         return float(spec[self._hf].mean()) + 1e-12
 
     @property
+    def carrier_held(self) -> bool:
+        """Closed after a steady hold, the carrier that held it still on the channel (_watch_carrier): hiss and
+        quieting are then against the reference relearned from that carrier, not the idle hiss."""
+        return self._carrier is not None
+
+    @property
+    def idle_hiss_db(self) -> float | None:
+        """The idle hiss (relative dB, a power level, not quieting): during a held carrier the reference from before
+        it (_Carrier.hiss), never the one relearned from the carrier. What Settings and the metrics show as the hiss."""
+        c = self._carrier
+        if c is not None and c.hiss > 0:
+            return float(10 * np.log10(c.hiss))
+        return self.hiss_db
+
+    @property
+    def carrier_db(self) -> float | None:
+        """During a held carrier: its quieting against the idle hiss from before it (what held the squelch), else None."""
+        c = self._carrier
+        if c is None or c.hiss <= 0 or not self._lvl:
+            return None
+        return float(10 * np.log10(c.hiss / self._lvl))
+
+    @property
     def quieting_db(self) -> float | None:
         """Current quieting (dB below the hiss), for a live meter."""
         if not self._lvl or self.hiss <= 0:
@@ -1413,7 +1436,9 @@ class NfmReceiver:
     def status(self) -> dict:
         sq = self.squelch
         q = sq.quieting_db
-        hiss = sq.hiss_db
+        # the idle hiss: during a held carrier the one from before it, never the one relearned from the carrier (#1057)
+        hiss = getattr(sq, "idle_hiss_db", sq.hiss_db)
+        held = getattr(sq, "carrier_db", None)
         since = sq.busy_since if sq.open else None
         open_s = max(0.0, self.clock() - since) if since is not None else None
         out = {"label": self.channel.label, "mhz": self.channel.mhz, "state": self.state,
@@ -1429,6 +1454,8 @@ class NfmReceiver:
                "close_db": sq.params[1] if hasattr(sq, "params") else sq.close_db,
                "hiss_db": round(hiss, 1) if hiss is not None else None,
                "floor_db": round(sq.floor, 1) if sq.floor is not None else None}
+        if held is not None:                    # a held carrier (closed, watched): its quieting against the idle hiss
+            out["carrier_db"] = round(held, 1)
         if hasattr(sq, "min_frames"):           # the noise squelch (Settings > Radios > Squelch): not airband's
             out["min_open_s"] = round(sq.params[2] * FRAME / RATE, 2)
             out["short_per_min"] = round(sq.short_per_min(self.clock()), 1)
