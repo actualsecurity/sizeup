@@ -1521,7 +1521,6 @@ SPY = """() => {
 }"""
 
 
-@pytest.mark.flaky(issue=1106)
 def test_a_pcm16_stream_plays_as_one_continuous_signal_at_the_contexts_rate_and_reports_how_it_played(browser, site):  # noqa: F811
     air = Air()
     pg = open_console(browser, site, air)
