@@ -501,7 +501,7 @@ def test_health_shows_the_trailing_time_match_rate(tmp_path):
     people(cad)
     cad.cloud = lambda: {"role": "hub", "state": "ok", "word": "", "detail": "connected"}
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                   lambda iid: False, cad=CadApi(cad), access=Access(), role="hub", station_health=_Health())
+                   cad=CadApi(cad), access=Access(), role="hub", station_health=_Health())
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     site = type("Site", (), {"base": f"http://127.0.0.1:{ws.httpd.server_address[1]}", "cad": cad})()
     try:

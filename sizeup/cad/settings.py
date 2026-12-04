@@ -192,6 +192,13 @@ PAGE_SECTION[HYD_SECTION] = "system"
 # squelch: steps a day apart keep the weak tail in view). Close: under the pages' close-side tail.
 PAGING_IDLE_GAP_DB = 2.0
 PAGING_STEP_DB, PAGING_STEP_S = 3.0, 24 * 3600.0
+
+
+def _g(v) -> str:
+    """A number as 13 or 12.5 ("?" for none)."""
+    return f"{v:g}" if isinstance(v, (int, float)) and not isinstance(v, bool) else "?"
+
+
 SWAP_SECTION, SWAP_KEYS = "dongle_swap", {"auto_critical": "Auto-replace a gone dongle for Fire/EMS 15 and paging"}
 PAGE_SECTION[SWAP_SECTION] = "radios"
 # What flashes when a call or a unit is left too long (sizeup/cad/reminders.py): Settings > Dispatch, audited as Dispatch.
@@ -3230,6 +3237,54 @@ class Editor:
         return {k: lv.get(k) for k in metricsinsight.GUARD_KEYS} | {"pages": int(lv.get("pages") or 0),
                                                                    "warn": warn}
 
+    @staticmethod
+    def _until(until: float, now: float) -> str:
+        """18:16, or 18:16 tomorrow."""
+        day = "" if tz.clock(until, "%Y-%m-%d") == tz.clock(now, "%Y-%m-%d") else " tomorrow"
+        return f"{tz.hhmm(until)}{day}"
+
+    def _paging_limits(self, key: str, dflt: dict, ov: dict) -> dict:
+        """What _paging_guard takes for a paging channel's Open / Close right now, for the Squelch editor (GET
+        /api/cad/squelch "limits"): {open: [min, max], close: [min, max], open_max_why, close_max_why, until (when the
+        step limit lifts, or None), noise_under (an Open under it: the guard warns, static opens)}, on the step grid.
+        The guard's own numbers and rules (it still checks every save; tests/test_squelch_apply_live.py sweeps every
+        value against it): a lower Open always; a raise up to the toned pages' ceiling (none: refused) and the step
+        limit; Close raised up to the pages' tails."""
+        lo_o, _hi_o, st_o = channels_mod.SQUELCH["open_db"]
+        lo_c, _hi_c, st_c = channels_mod.SQUELCH["close_db"]
+        down = lambda v, s: math.floor(v / s + 1e-9) * s           # noqa: E731
+        lv = self._paging_levels(key)
+        idle, ceil, cceil = lv.get("idle_max"), lv.get("open_ceiling"), lv.get("close_ceiling")
+        base = float(dflt.get("open_db") or 10.0)
+        cur = {**{f: dflt.get(f) for f in channels_mod.PAGING_FIELDS}, **(ov.get(key) or {})}
+        running = float(cur.get("open_db") or 10.0)              # (as _paging_squelch_set passes it)
+        d = lv.get("days")
+        days = f"{d:g} d" if isinstance(d, (int, float)) and not isinstance(d, bool) else f"{metricsinsight.SUGGEST_DAYS:g} d"
+        if ceil is None:
+            cap = max(running, base)
+            cap_why = {"untagged": f"no raise until untagged page readings leave the {days} window",
+                       "settling": "no raise until 24 h after the SDR / gain change",
+                       "held": "no raise: too many pages measured in held carriers"}.get(
+                lv.get("why_none") or "", f"no raise until {metricsinsight.GUARD_PAGES} toned pages in {days}")
+            cap_why = f"Open ≤ {down(cap, st_o):g} dB: {cap_why}"
+        else:
+            cap, cap_why = ceil, f"Open ≤ {down(ceil, st_o):g} dB: weakest page {_g(lv.get('page_min'))} dB, would be missed"
+        now = self.store.clock()
+        top, until = self._paging_step(key, base, running, now)
+        step_why = (f"Open ≤ {down(top, st_o):g} dB " + (f"until {self._until(until, now)}" if until is not None else "now")
+                    + f" ({PAGING_STEP_DB:g} dB/day)")
+        rmax, why = (cap, cap_why) if cap <= top else (top, step_why)
+        omax = max(running, down(rmax, st_o))                     # (at or under what runs: always)
+        cc = cur.get("close_db")
+        cmax, cmax_why = 30.0, ""
+        if cceil is not None:
+            m = max(float(cceil), float(cc)) if isinstance(cc, (int, float)) else float(cceil)
+            cmax, cmax_why = m, f"Close ≤ {down(m, st_c):g} dB: the pages' tails"
+        return {"open": [lo_o, omax], "close": [lo_c, max(lo_c, down(cmax, st_c))],
+                "open_min_why": "", "open_max_why": why, "close_max_why": cmax_why,
+                "noise_under": idle + PAGING_IDLE_GAP_DB if idle is not None else None,
+                "until": until if rmax == top and cap > top else None}
+
     def _paging_squelch_set(self, key: str, body: dict, op: str, ov: dict, dflt: dict) -> dict:
         """A paging channel's squelch (admins, audited as Radios): Open, and Close, inside _paging_guard; open_db null:
         back to the default. Close not given: the one set if it still fits under the new Open and the pages' tails,
@@ -3337,7 +3392,17 @@ class Editor:
     def squelch_page(self) -> dict:
         """GET /api/cad/squelch: each FM channel's squelch as set and as running, the noise floor, the short opens."""
         ctx = self.cad.radio_ctx
-        return ctx.squelch_state() if ctx is not None else {"channels": [], "sync": {"state": "local", "detail": ""}}
+        if ctx is None:
+            return {"channels": [], "sync": {"state": "local", "detail": ""}}
+        out = ctx.squelch_state()
+        ov = self.squelch_overrides()
+        for row in out.get("channels") or []:
+            if row.get("kind") == "paging" and row.get("editable"):   # the guard's limits now, with why
+                try:
+                    row["limits"] = self._paging_limits(row["key"], row.get("default") or {}, ov)
+                except Exception:  # noqa: BLE001 - the editor without limits; every save is still guarded
+                    pass
+        return out
 
     def replace_channels(self, prefs: dict, operator: str) -> bool:
         """The whole channel map as the hub sent it (the station applying the CAD of record's choices).

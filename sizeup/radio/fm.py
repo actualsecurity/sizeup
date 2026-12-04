@@ -476,6 +476,7 @@ class NoiseSquelch:
         self.relearned = 0                  # times the hiss reference was relearned from a steady hold (#116)
         self.carrier_opens = 0              # ... and opened again by content on the carrier that held it
         # ... the last one: (seconds open, median quieting dB, content before it, a carrier with nothing on it kept)
+        self.steady_audio: np.ndarray | None = None     # the last HOLD_PL_S of that hold (a copy), for the log's PL
         self.steady: tuple[float, float, bool, bool, bool] | None = None   # (..., not kept: one row per CARRIER_ROW_S)
         self.carrier_gone: tuple[float, float] | None = None     # the held carrier went: (its length s, its start)
         self._carrier_row_at: float | None = None               # the last "carrier" recording kept (CARRIER_ROW_S)
@@ -530,6 +531,29 @@ class NoiseSquelch:
     def hf_level(self, frame: np.ndarray) -> float:
         spec = np.abs(np.fft.rfft(frame * self._win)) ** 2
         return float(spec[self._hf].mean()) + 1e-12
+
+    @property
+    def carrier_held(self) -> bool:
+        """Closed after a steady hold, the carrier that held it still on the channel (_watch_carrier): hiss and
+        quieting are then against the reference relearned from that carrier, not the idle hiss."""
+        return self._carrier is not None
+
+    @property
+    def idle_hiss_db(self) -> float | None:
+        """The idle hiss (relative dB, a power level, not quieting): during a held carrier the reference from before
+        it (_Carrier.hiss), never the one relearned from the carrier. What Settings and the metrics show as the hiss."""
+        c = self._carrier
+        if c is not None and c.hiss > 0:
+            return float(10 * np.log10(c.hiss))
+        return self.hiss_db
+
+    @property
+    def carrier_db(self) -> float | None:
+        """During a held carrier: its quieting against the idle hiss from before it (what held the squelch), else None."""
+        c = self._carrier
+        if c is None or c.hiss <= 0 or not self._lvl:
+            return None
+        return float(10 * np.log10(c.hiss / self._lvl))
 
     @property
     def quieting_db(self) -> float | None:
@@ -922,6 +946,8 @@ class NoiseSquelch:
         hold = [self.hiss * 10 ** (-v / 10) for v in self._qs[n:]]
         held_s, q, start = len(self._frames) * FRAME / RATE, float(np.median(self._qs)), self._start
         content, kept, capped, now = self._last_content >= 0, False, False, self.clock()
+        # (log only) the last HOLD_PL_S of the held carrier, copied before the frames go: the receiver's CTCSS estimate
+        self.steady_audio = np.concatenate(self._frames[-HOLD_PL_FRAMES:]) if self._frames else None
         strong = self._paging and self.keyed and q >= static_db(self.open_db)
         if content:
             seg = self._close(n, "steady")
@@ -1126,6 +1152,8 @@ CTCSS_HZ = (67.0, 69.3, 71.9, 74.4, 77.0, 79.7, 82.5, 85.4, 88.5, 91.5, 94.8, 97
 CTCSS_OVER_DB = 12.0           # a tone's line this far over the 60-260 Hz band's median: something is there
 CTCSS_MARGIN_DB = 6.0          # ... and this far over the next tone (not its own line) and mains hum: which tone
 CTCSS_TOL_HZ = 0.6             # a radio's tone this close to its nominal
+HOLD_PL_S = 4.0                # a steady hold's last 4 s of audio kept for the log's CTCSS estimate (measurement only)
+HOLD_PL_FRAMES = int(HOLD_PL_S * RATE / FRAME)
 CTCSS_MAX_S = 4.0              # looked for in the first 4 s
 CTCSS_RUN_S = 0.4              # dead air between words: runs at least this long, each its own spectrum
 HUM_HZ = (60.0, 120.0, 180.0, 240.0)
@@ -1198,6 +1226,19 @@ def pl_text(est: tuple[str, float | None]) -> str:
     """'PL est. 100', 'PL est. none', 'PL est. unsure': for a log line."""
     v, hz = est
     return f"PL est. {hz:g}" if v == "tone" else f"PL est. {v}"
+
+
+def pl_tag(est: tuple[str, float | None]) -> str:
+    """'PL 156.7' | 'PL none' | 'PL ?' (unsure, or no estimate): the same tokens on the recording-end and hold lines (a regex "PL \\S+" finds them)."""
+    v, hz = est
+    return f"PL {hz:g}" if v == "tone" and hz else "PL none" if v == "none" else "PL ?"
+
+
+def safe_pl_tag(audio: np.ndarray | None) -> str:
+    try:
+        return pl_tag(ctcss_estimate(audio)) if audio is not None else "PL ?"
+    except Exception:  # noqa: BLE001 - a diagnostic, never in the way of the log line
+        return "PL ?"
 
 
 def _attach_raw(e: BaseException, sq, frames: list, qs: list, start: float) -> None:
@@ -1284,8 +1325,13 @@ class NfmReceiver:
         self._stuck: float | None = None        # busy_since of the open spell logged as stuck
         self._steady_seen: tuple | None = None  # the squelch's last steady hold, logged (_watch_open)
         self._carrier_opens_seen = 0            # ... and its opens on the held carrier (a new squelch: from 0)
+        self._pl_pool = None                    # (log only) the CTCSS estimate of a hold, off the reader thread
+        self._hold_pl = "PL ?"                  # the last steady hold's, for the "held carrier went" line
         self._gone_seen: tuple | None = None    # ... and the held carrier going (its real length)
         self._gone: float | None = None         # when its dongle went absent (logged once; once again when back, #547)
+        # when this episode of down/absent began and its restarts then: "running again" is said at the first audio after
+        self._down_since: float | None = None
+        self._down_restarts = 0
         # (#703) the app's: a stall with no audio at all since its rtl_fm started (on_stall), and audio (on_audio:
         # the first of each start). Each called from this receiver's own thread; one that raises is ignored.
         self.on_stall: Callable[[], None] | None = None
@@ -1301,6 +1347,7 @@ class NfmReceiver:
 
     def _absent(self, detail: str) -> None:
         """Its dongle isn't there (looked for again every 15 s): said once, not at every look (#547)."""
+        self._went_down()
         if self._gone is None:
             self._gone = self.clock()
             self.on_event(f"{self.channel.label}: {detail} (looking again every 15 s)")
@@ -1312,6 +1359,15 @@ class NfmReceiver:
         if self._gone is not None:
             self.on_event(f"{self.channel.label}: dongle '{self.device_name}' back after {_mmss(self.clock() - self._gone)}")
             self._gone = None
+        if self._down_since is not None:        # (flag check only: the first chunk of a start, never per frame)
+            self.on_event(f"{self.channel.label} running again after {_mmss(self.clock() - self._down_since)} "
+                          f"({self.restarts - self._down_restarts} restarts)")
+            self._down_since = None
+
+    def _went_down(self, restarted: int = 0) -> None:
+        """The first down (or absent) of an episode: where "running again" measures from."""
+        if self._down_since is None:
+            self._down_since, self._down_restarts = self.clock(), self.restarts - restarted
 
     def _hook(self, fn) -> None:
         try:
@@ -1380,7 +1436,9 @@ class NfmReceiver:
     def status(self) -> dict:
         sq = self.squelch
         q = sq.quieting_db
-        hiss = sq.hiss_db
+        # the idle hiss: during a held carrier the one from before it, never the one relearned from the carrier (#1057)
+        hiss = getattr(sq, "idle_hiss_db", sq.hiss_db)
+        held = getattr(sq, "carrier_db", None)
         since = sq.busy_since if sq.open else None
         open_s = max(0.0, self.clock() - since) if since is not None else None
         out = {"label": self.channel.label, "mhz": self.channel.mhz, "state": self.state,
@@ -1396,6 +1454,8 @@ class NfmReceiver:
                "close_db": sq.params[1] if hasattr(sq, "params") else sq.close_db,
                "hiss_db": round(hiss, 1) if hiss is not None else None,
                "floor_db": round(sq.floor, 1) if sq.floor is not None else None}
+        if held is not None:                    # a held carrier (closed, watched): its quieting against the idle hiss
+            out["carrier_db"] = round(held, 1)
         if hasattr(sq, "min_frames"):           # the noise squelch (Settings > Radios > Squelch): not airband's
             out["min_open_s"] = round(sq.params[2] * FRAME / RATE, 2)
             out["short_per_min"] = round(sq.short_per_min(self.clock()), 1)
@@ -1460,6 +1520,7 @@ class NfmReceiver:
                                               start_new_session=True, env=child_env())
                 threading.Thread(target=self._drain, args=(self._proc,), daemon=True).start()
             except OSError as e:
+                self._went_down()
                 self.state, self.detail = "down", f"cannot start {self._program()}: {e}"
                 self._stop.wait(backoff)
                 backoff = min(backoff * 2, 15)
@@ -1486,6 +1547,7 @@ class NfmReceiver:
                 self._stop.wait(15.0)
                 continue
             self.restarts += 1
+            self._went_down(1)
             self.state = "down"
             if not got and ("usb_claim_interface" in err or "Failed to open" in err):
                 self.detail = f"dongle '{self.device_name}' busy (in use by another program?)"
@@ -1605,6 +1667,23 @@ class NfmReceiver:
         except Exception as e:  # noqa: BLE001 - _run's own processing (the flush at the audio's end): never ends it
             self._processing_error(e)
 
+    def _pl_job(self, fn: Callable[[], None]) -> None:
+        """A hold's log line, in order, on one worker (the CTCSS estimate is a few ms of FFT, never on the reader)."""
+        if self._pl_pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._pl_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hold-pl")
+
+        def run() -> None:
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001 - a diagnostic: said, never lost silently
+                self.on_event(f"{self.channel.label}: hold log line failed: {type(e).__name__}: {e}")
+        self._pl_pool.submit(run)
+
+    def _hold_say(self, msg: str, audio: np.ndarray | None) -> None:
+        self._hold_pl = safe_pl_tag(audio)
+        self.on_event(f"{msg}; {self._hold_pl}; watching it for tones or speech")
+
     def _watch_open(self) -> None:
         """Log once when the squelch has been open continuously for STUCK_S (#116), and once when it
         closes after that, with what held it: enough to tell a long page from a squelch held by noise. And a line
@@ -1614,22 +1693,24 @@ class NfmReceiver:
         if st is not None and st is not self._steady_seen:
             self._steady_seen = st
             held_s, q, content, kept, capped = st
-            self.on_event(f"{self.channel.label}: "
-                          + (f"nothing heard for 30 s on the carrier ({q:.1f} dB): the recording ends at its last "
-                             "sound" if content else
-                             f"carrier with no tones or speech cut at {held_s:.0f} s ({q:.1f} dB): "
-                             + ("kept as a recording" if kept else
-                                f"not kept (one such recording per {CARRIER_ROW_S / 60:.0f} min)" if capped else
-                                "dropped, not a transmission"))
-                          + "; watching it for tones or speech")
+            audio, sq.steady_audio = getattr(sq, "steady_audio", None), None
+            msg = (f"{self.channel.label}: "
+                   + (f"nothing heard for 30 s on the carrier ({q:.1f} dB): the recording ends at its last "
+                      "sound" if content else
+                      f"carrier with no tones or speech cut at {held_s:.0f} s ({q:.1f} dB): "
+                      + ("kept as a recording" if kept else
+                         f"not kept (one such recording per {CARRIER_ROW_S / 60:.0f} min)" if capped else
+                         "dropped, not a transmission")))
+            self._pl_job(lambda: self._hold_say(msg, audio))
         gone = getattr(sq, "carrier_gone", None)
         if gone is not None and gone is not self._gone_seen:
             self._gone_seen = gone
-            self.on_event(f"{self.channel.label}: the held carrier went after {_mmss(round(gone[0]))}")
+            self._pl_job(lambda: self.on_event(f"{self.channel.label}: the held carrier went after "
+                                               f"{_mmss(round(gone[0]))}; {self._hold_pl}"))
         n = getattr(sq, "carrier_opens", 0)
         if n != self._carrier_opens_seen:
             if n > self._carrier_opens_seen:
-                self.on_event(f"{self.channel.label}: tones or speech on the held carrier: recording")
+                self._pl_job(lambda: self.on_event(f"{self.channel.label}: tones or speech on the held carrier: recording"))
             self._carrier_opens_seen = n
         since = sq.busy_since
         if since is None:

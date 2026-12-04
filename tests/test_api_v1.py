@@ -36,7 +36,7 @@ class Access:
 
 
 def serve(**kw):
-    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, lambda i: False, **kw)
+    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, **kw)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, f"http://127.0.0.1:{srv.httpd.server_address[1]}"
 

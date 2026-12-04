@@ -217,7 +217,7 @@ Not installed by it: AIS-catcher ([AIS receiver](#ais-receiver)).
 | `sizeup-adsb.service` | `sizeup` | readsb, only on the dongle named for ADS-B. Idle until one is named ([below](#ads-b-receiver)). |
 | `sizeup-ais.service` | `sizeup` | AIS-catcher, only on the dongle `[vessels.receiver]` names. Idle until then ([below](#ais-receiver)). |
 | `sizeup-logread.service` | `sizeup-logs` | Reads the journal's `sizeup-*` entries for the log shipping ([below](#station-logs)). |
-| `sizeup-usbfs.service` | root | At boot: no usbfs memory limit (`usbfs_memory_mb` = 0, #269). |
+| `sizeup-usbfs.service` | root | At boot: no usbfs memory limit (`usbfs_memory_mb` = 0, #269). The udev rule `61-sizeup-usbfs.rules` sets it again when usbcore loads or a dongle comes. |
 | `sizeup-health.timer` / `.service` | root | Every minute: `/healthz`; 3 failures in a row restart sizeup-station ([below](#health-checks)). |
 | `sizeup-update.path` / `.timer` / `.service` | root | The auto-updater ([Updating](#updating)). |
 
@@ -865,9 +865,14 @@ update restarts it only when the decoder or its unit changed.
 USB transfer memory (#269): every dongle on the host (readsb, each rtl_fm, trunk-recorder) shares the kernel's
 `usbfs_memory_mb` (16 MB by default). With about six dongles it runs out and readsb dies a few seconds in with
 `Failed to submit transfer`, `echo 0 > /sys/module/usbcore/parameters/usbfs_memory_mb` and `rtlsdr_read_async returned
-unexpectedly` (the cause shows as `usbfs`). The station sets it to 0 (no limit) as root: install-linux.sh (now, and
-`/etc/modprobe.d/sizeup-usbfs.conf` where usbcore is a module), `sizeup-usbfs.service` at every boot (WSL2's usbcore is
-built in), and sizeup-adsb's `ExecStartPre=+`. A missing or read-only file is noted and never stops anything.
+unexpectedly` (the cause shows as `usbfs`); trunk-recorder on two dongles (MRRS) exits `Source 0 has stopped receiving
+samples` a few seconds after every start. The station sets it to 0 (no limit) as root: install-linux.sh (now, and
+`/etc/modprobe.d/sizeup-usbfs.conf` where usbcore is a module), `sizeup-usbfs.service` at every boot, the udev rule
+`/etc/udev/rules.d/61-sizeup-usbfs.rules` when usbcore loads and when an RTL-SDR is added (on WSL2 usbcore may load only
+when usbipd attaches the dongles, after boot: `sizeup-usbfs` then finds no file and the 16 MB default comes back with
+them), and the `ExecStartPre=+` of sizeup-station, sizeup-trunk-recorder and sizeup-adsb. trunkrecd.py looks before
+every start and says `usbfs_memory_mb is 16: dongles can't stream (#269); run: sudo systemctl restart sizeup-usbfs`.
+A missing or read-only file is noted and never stops anything.
 `sizeup-station status` and `doctor`, Settings > Radios and the hub's Health show the value. If readsb still dies
 that way twice in a row, it is restarted with smaller USB transfers (`--sdr-buffer-size 32`, KiB, instead of 128).
 
@@ -1219,6 +1224,7 @@ Start with `sudo sizeup-station doctor`: each `FAIL` line says what to do. Then 
 | A dongle's row says "held" | `~/.local/state/rtl-claims/<serial>.json` (`/var/lib/sizeup/.local/state/rtl-claims/` on the station) | Another app (shortfinal) or sizeup's own ADS-B / AIS decoder has it: switch it Off there. [docs/handoff-shortfinal-dongles.md](../../docs/handoff-shortfinal-dongles.md). |
 | A red box: two dongles share a serial | `doctor`, "librtlsdr sees" | [Two dongles, one serial](#two-dongles-one-serial). |
 | A dongle got the wrong job | The station page, Radios | Pick its job by hand: a person's choice is kept. [Dongles get a job by themselves](#dongles-get-a-job-by-themselves). |
+| A P25 system "crash-looping" (`p25 mrrs: down N min: trunk-recorder exits every ~6s: ... Source 0 has stopped receiving samples`) | `cat /sys/module/usbcore/parameters/usbfs_memory_mb`, `journalctl -u sizeup-trunk-recorder` | Not 0: `sudo systemctl restart sizeup-usbfs sizeup-trunk-recorder` (#269). Health's "<system> down" clears once it has decoded 2 min. |
 | Fire/EMS 15 quiet, "trunk-recorder down" or "P25 trunk silent" | `status` (`p25:`), `journalctl -u sizeup-trunk-recorder`, `/var/lib/sizeup/trunk-recorder/trunk-recorder.log` | `sudo systemctl restart sizeup-trunk-recorder`; the dongle and its antenna. [trunk-recorder](#trunk-recorder-its-own-service). |
 | An FM channel opens on noise, or misses weak carriers | The hub's Settings > Radios > Squelch: Short/min | [Squelch](#squelch). |
 | ADS-B: readsb dies with `Failed to submit transfer` | `status` (`adsb:` shows `usbfs_memory_mb`) | `sudo systemctl restart sizeup-usbfs sizeup-adsb`. [ADS-B receiver](#ads-b-receiver). |
@@ -1375,7 +1381,7 @@ station's name (Port Chester FD South End; the id `pcfd-hq` on hover), the hub l
 forwarding) and links to the CAD on the hub. Three views:
 
 * **Radios**: the receivers, speech-to-text and the Hub row; each dongle's job (and whether shortfinal
-  holds it; two dongles on one serial: a red box with the fix, [above](#two-dongles-one-serial)); the paged incident; Channels (record, transcribe, engine: set on the hub while this
+  holds it; two dongles on one serial: a red box with the fix, [above](#two-dongles-one-serial)); Channels (record, transcribe, engine: set on the hub while this
   forwards, locked here); the AWS vocabulary; re-run speech-to-text; the disk.
 * **Monitor**: the pages and transmissions this station heard, newest first, with the audio, the talker
   (rig and radio ID), the channel and the transcript. Channels on AWS say "Transcribed on the hub

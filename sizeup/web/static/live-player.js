@@ -268,7 +268,10 @@ window.ListenCore = (() => {
     // FM and paging: chunk 0 sits 0.2 s before the open, P25 at its start (no pre-roll): 0.3 s, so a real mid-carrier
     // join (speech lost, no clip) is never taken as heard
     const slack = slackOf(L);
-    const begun = (c) => !(+L.firstOff > +c.offset_s + slack);
+    // a negative offset_s is the clip's silent key-up before the stream began: never in the stream, so `begun` is judged
+    // from 0 (the resume point below keeps the raw offset)
+    // (more than 1 s before the stream: speech the stream never carried, so not begun: it plays whole)
+    const begun = (c) => +c.offset_s >= -1 && !(+L.firstOff > Math.max(0, +c.offset_s) + slack);
     if (L.skipped) { out.heard = clips.map((c) => c.id); return out; }
     if (L.done && !L.gap && !L.failed) { out.heard = clips.filter(begun).map((c) => c.id); return out; }
     const at = +L.played || 0;
@@ -464,7 +467,7 @@ window.LivePlayer = (() => {
     // waits: radio log rows waiting for a stream's end; resumeAt: {clip id: s} (live stopped there); losts: streams lost
     // after they played some; firstAudible: {sid: ms}, the first sample out (the measurements)
     live: new Map(), ticks: new Set(), waits: [], pend: [], clipsMissed: 0, resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
-    wantSig: "", wantAt: 0, wantSent: false,
+    wantSig: "", wantAt: 0, wantSent: false, wantSeq: 0,   // wantSeq: the heartbeat's count (the hub drops one overtaken)
     liveWas: true, liveSince: 0,                   // Live (st.p.live) as last applied; on again: streams from then only
   };
   st.liveWas = st.p.live;
@@ -1543,7 +1546,7 @@ window.LivePlayer = (() => {
     try {
       fetch("/api/live/want", { method: "POST", credentials: "same-origin", keepalive: true,
                                 headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ id: TAB, sources: keys, priority: prio,
+                                body: JSON.stringify({ id: TAB, seq: ++st.wantSeq, sources: keys, priority: prio,
                                                        ...(qos.length ? { qos: qos.splice(0) } : {}) }) }).catch(() => null);
     } catch (_) { /* the next tick */ }
   }
@@ -1580,7 +1583,7 @@ window.LivePlayer = (() => {
     try {
       fetch("/api/live/want", { method: "POST", credentials: "same-origin", keepalive: true,
                                 headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ id: TAB, sources: [], ...(qos.length ? { qos: qos.splice(0) } : {}) }) });
+                                body: JSON.stringify({ id: TAB, seq: ++st.wantSeq, sources: [], ...(qos.length ? { qos: qos.splice(0) } : {}) }) });
     } catch (_) { /* its lease runs out */ }
   });
 

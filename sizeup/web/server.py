@@ -12,10 +12,10 @@ GET  /api/audio/<id>.wav       a page or transmission clip
 GET  /api/live/<sid>?from=<seq>[&wait=0]  the hub only: a live stream from the key-up (#986, sizeup/cloud/liveaudio.py),
                                NDJSON, chunked, as it comes; behind Access and the same context gate as the clip (403);
                                at most 2 per person and 40 in all (429: the player plays the clip)
-POST /api/live/want {id, sources, priority?}  the hub only: the Listen player's heartbeat, what this listener wants live
+POST /api/live/want {id, seq?, sources, priority?}  the hub only: the Listen player's heartbeat, what this listener wants live
                                now (priority: those it holds at Priority, which win at the stream cap); a source this
                                person may not hear is left out and listed in the answer's "refused"
-POST /api/incident/<id>/close  close an incident by hand
+POST /api/incident/<id>/close  removed: 410 (the Paged incident card is gone; a page still makes its CAD event)
 POST /api/talkgroup {"source": "p25:<system>:<tg>" | "tg": 307 (the county's), "record": bool?, "main": bool?, "tier": str?,
                      "transcribe": bool?, "alerts": bool?}
      per-talkgroup switches (state "talkgroups"; tier: #409); a bare number another system lists is refused.
@@ -661,7 +661,7 @@ class _Incomplete(BaseException):
 
 
 def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | None],
-                 close_incident: Callable[[str], bool], set_mode: Callable[[str], str | None] | None = None,
+                 set_mode: Callable[[str], str | None] | None = None,
                  set_talkgroup: Callable[..., str | None] | None = None,
                  set_talkgroup_group: Callable[..., str | None] | None = None, retranscribe=None,
                  cad=None, cad_b: Broadcaster | None = None, station=None, health: bytes = b'{"ok":true}',
@@ -938,7 +938,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 live.release(person)
 
         def _live_want(self) -> None:
-            """POST /api/live/want {id, sources, priority?, qos?} (#986): this listener's wanted sources now ([]: stopped);
+            """POST /api/live/want {id, seq?, sources, priority?, qos?} (#986): this listener's wanted sources now ([]: stopped);
             qos: how the streams it finished played (Relay.player_qos)."""
             from sizeup.cloud import liveaudio
             raw = self._body(64 * 1024)
@@ -957,7 +957,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             refused: list = []
             got = live.want.heartbeat(d["id"], self._person(), d.get("sources") or [], context_ok,
                                       priority=d.get("priority") if isinstance(d.get("priority"), list) else None,
-                                      who=self.who, refused=refused)
+                                      who=self.who, refused=refused,
+                                      seq=d["seq"] if type(d.get("seq")) is int and d["seq"] >= 0 else None)
             live.denied("want", len(refused))      # (each heartbeat: the count is beats x sources, never who or which)
             if d.get("qos") is not None:
                 live.player_qos(d.get("qos"), self._person())   # (how the streams it opened played: numbers only)
@@ -1649,11 +1650,9 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 self._did(path, body)
                 return self._send(200, json.dumps(out).encode(), "application/json")
             if path.startswith("/api/incident/") and path.endswith("/close"):
-                ok = close_incident(path[len("/api/incident/"):-len("/close")])
-                if ok:
-                    self._did(path)
-                return self._send(200 if ok else 404, b'{"ok":%s}' % (b"true" if ok else b"false"),
-                                  "application/json")
+                # removed (the monitor's "Paged incident" card): kept so an old page gets a clear answer; the permission
+                # check (cad/api.py WRITES: dispatch) has run before this
+                return self._send(410, b'{"error":"removed; nothing to close"}', "application/json")
             self._send(404, b"not found\n", "text/plain")
 
         def _permit_body(self, path: str, body) -> tuple | None:
@@ -1881,7 +1880,7 @@ MEM_PATH = "/api/cad/perf/mem"   # what grows in the hub's memory (sizeup/memdia
 
 class WebServer:
     def __init__(self, host: str, port: int, scene: dict, state_fn: Callable[[], dict],
-                 clip: Callable[[str], bytes | None], close_incident: Callable[[str], bool],
+                 clip: Callable[[str], bytes | None],
                  set_mode: Callable[[str], str | None] | None = None,
                  set_talkgroup: Callable[..., str | None] | None = None,
                  set_talkgroup_group: Callable[..., str | None] | None = None,
@@ -1919,7 +1918,7 @@ class WebServer:
                         perf.thread_exit()
 
         self.httpd = Httpd((host, port), bind_and_activate=listener is None, RequestHandlerClass=make_handler(
-            json.dumps(scene, separators=(",", ":")).encode(), self.broadcaster, clip, close_incident, set_mode,
+            json.dumps(scene, separators=(",", ":")).encode(), self.broadcaster, clip, set_mode,
             set_talkgroup, set_talkgroup_group, retranscribe, cad, self.cad_broadcaster, station,
             json.dumps(health or {"ok": True}, separators=(",", ":")).encode(), access, access_log, station_mode, role,
             roads, gis, trains, weather, station_health, aircraft=aircraft, roadwork=roadwork, set_adsb=set_adsb,
