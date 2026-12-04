@@ -5,8 +5,9 @@ own and hands what changed to sink(kind, data):
 
     "source_event"   {source, label, rank, seen_at, first_seen, event: FeedEvent.as_dict()}: a new event, or one that
                      changed since it was last sent (the whole event: the hub works out what changed)
-    "source_health"  {source, label, rank, state, reason, since, at, stopped}: on every change, and every HEARTBEAT_S.
-                     stopped: the adapter's own health() says "failing" (the hub shows it at once, no hysteresis)
+    "source_health"  {source, label, rank, state, reason, since, at, stopped, until}: on every change, and every
+                     HEARTBEAT_S. stopped: the adapter's own health() says "failing" (the hub shows it at once, no
+                     hysteresis). until: when its stop lifts, its own word (Health.until, #1112), else None
     "source_seen"    {source, label, rank, at, ids, complete}: the event ids in the last good poll's snapshot, every
                      SEEN_EVERY_S (the hub flags an open report the feed no longer lists)
 
@@ -201,6 +202,7 @@ class _Run:
         self.sent: dict[str, dict] = {}            # event_id -> the event as last sent
         self.first: dict[str, float] = {}          # event_id -> when first seen here
         self.health: tuple | None = None           # (state, reason) last sent
+        self.until: float | None = None            # ... and when its stop lifts, its own word (#1112)
         self.health_at = NEVER
         self.error = ""                            # poll() raised: why
         self.fails = 0
@@ -357,16 +359,20 @@ class SourceRunner:
             h = Health("failing", f"health(): {type(e).__name__}")
         if r.error and h.state == "ok":                 # poll() raised though health() says ok: it isn't
             h = Health("failing" if r.fails >= RAISE_FAILING_AFTER else "backing_off", r.error)
+        until = getattr(h, "until", None)               # (#1112) only a time to come
+        if not isinstance(until, (int, float)) or isinstance(until, bool) or not math.isfinite(until) or until <= now:
+            until = None
         key = (h.state, h.reason)
-        if key == r.health and t - r.health_at < HEARTBEAT_S:
+        if key == r.health and until == r.until and t - r.health_at < HEARTBEAT_S:
             return
         if key != r.health:
             reason = one_line(h.reason or "")           # one line: a newline in it would be an entry of its own
             self.log(f"incident sources: {one_line(a.label)}: {h.state.replace('_', ' ')}"
                      + (f" ({reason})" if reason else ""))
-        r.health, r.health_at = key, t
+        r.health, r.health_at, r.until = key, t, until
         self.sink("source_health", {"source": a.source, "label": a.label, "rank": a.rank, "state": h.state,
-                                    "reason": h.reason[:200], "since": h.since, "at": now, "stopped": stopped})
+                                    "reason": h.reason[:200], "since": h.since, "at": now, "stopped": stopped,
+                                    "until": float(until) if until is not None else None})
 
     # -- threads ---------------------------------------------------------------------------------------------------
 

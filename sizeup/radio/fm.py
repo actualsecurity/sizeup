@@ -60,6 +60,10 @@ squelch and the live tap (radio/tap.py: the talker, the emergency alarm, a page 
 worker thread runs on_segment (App._segment: the ID decode of the whole transmission, its clip) in the order the
 transmissions ended. A 2-minute transmission took about 1 s there on a fast PC (about 4 s on the station's i5), while
 rtl_fm's pipe holds about 2 s of audio: the reader stalled and audio could be lost with the carrier up.
+
+A processing error never ends the reader (radio/readerguard.py): only rtl_fm's end or a stop does. The open
+transmission is closed (what was heard kept if it can be, else dropped with the reason logged), the squelch starts
+over, the error is logged and counted (status: errors, faulted at readerguard.FAULT_N a minute) and reading goes on.
 """
 
 from __future__ import annotations
@@ -78,6 +82,7 @@ import numpy as np
 
 from sizeup.channels import static_db
 from sizeup.procenv import child_env
+from sizeup.radio.readerguard import ReaderErrors
 
 RATE = 16000
 FRAME = RATE // 20             # 50 ms
@@ -1064,8 +1069,11 @@ class NoiseSquelch:
         # Carrier-up span: from the first fully quieted frame to the last frame still above the
         # hold-open level. (Ending at the last *fully* quieted frame cut a 60 s South 2 page at 17 s:
         # quieting dips under open_db during long pages while the carrier is still up.)
-        up = [i for i, v in enumerate(qs) if v >= (self.open_db if up_db is None else up_db)]
-        held = [i for i, v in enumerate(qs) if v >= self.close_db]
+        up_db = self.open_db if up_db is None else up_db
+        up = [i for i, v in enumerate(qs) if v >= up_db]
+        # (never over the level it opened at: a squelch save mid-transmission raising Close over every frame of it
+        # left this empty, an IndexError that ended the channel's reader)
+        held = [i for i, v in enumerate(qs) if v >= min(self.close_db, up_db)]
         if not up:
             return None
         i0, i1 = up[0], held[-1]
@@ -1280,6 +1288,8 @@ class NfmReceiver:
         self.workers: SegmentWorkers | None = None
         self.segments: SegmentWorkers | None = None
         self._thread: threading.Thread | None = None
+        # its reader's processing errors (module doc): never the end of it
+        self.errors = ReaderErrors(f"{channel.label} reader", lambda m: self.on_event(m))
 
     def _absent(self, detail: str) -> None:
         """Its dongle isn't there (looked for again every 15 s): said once, not at every look (#547)."""
@@ -1385,7 +1395,11 @@ class NfmReceiver:
         if hasattr(sq, "min_frames"):           # the noise squelch (Settings > Radios > Squelch): not airband's
             out["min_open_s"] = round(sq.params[2] * FRAME / RATE, 2)
             out["short_per_min"] = round(sq.short_per_min(self.clock()), 1)
-        if sq.holding and self.state == "ok":
+        out.update(self.errors.status())        # errors, error, faulted: from its first processing error
+        if out.get("faulted") and self.state == "ok":
+            out["word"] = "errors"
+            out["detail"] = f"{self.detail} · processing errors: {self.errors.last}"
+        elif sq.holding and self.state == "ok":
             # Between a page's carrier dropping and the continuation window ending: not "RX" (nothing
             # is on the air), but not idle either; RX comes back if the page does (GitHub #61).
             out["word"] = "RX hold"
@@ -1452,9 +1466,9 @@ class NfmReceiver:
             stalled = self.detail if self.detail in ("rtl_fm stalled", "rtl_sdr stalled") else ""
             # Mid-transmission when the audio stopped: keep what was heard (and say why it ended). Before
             # the kill (up to 3 s for a hung rtl_fm), so RX goes out as soon as the audio is known gone.
-            self._flush("stopped" if self._stop.is_set() else
-                        "stall" if stalled else "rtl_fm ended")
-            self._watch_open()
+            self._safely(lambda: self._flush("stopped" if self._stop.is_set() else
+                                             "stall" if stalled else "rtl_fm ended"))
+            self._safely(self._watch_open)
             self._kill()
             if self._stop.is_set():
                 break
@@ -1523,9 +1537,37 @@ class NfmReceiver:
             while len(buf) >= need:
                 frame = np.frombuffer(buf[:need], dtype="<i2").astype(np.float64) / 32768.0
                 buf = buf[need:]
-                self._deliver(self.squelch.feed(frame))
-            self._watch_open()
+                try:
+                    self._deliver(self.squelch.feed(frame))
+                except Exception as e:  # noqa: BLE001 - a processing error never ends the reader (module doc)
+                    self._processing_error(e)
+            self._safely(self._watch_open)
         return got
+
+    def _processing_error(self, e: Exception) -> None:
+        """A processing error on the reader: logged and counted (self.errors), the open transmission ended safely (what
+        was heard kept if it can be, else dropped, said why), the squelch made again (its per-transmission state, and
+        whatever state led to the error, gone). The reader goes back to its pipe."""
+        self.errors.hit(e)
+        try:
+            self._flush("error")
+        except Exception as e2:  # noqa: BLE001 - the same state again: what was open is lost, and said so
+            self.on_event(f"{self.channel.label}: the open transmission was dropped after a processing error "
+                          f"(closing it failed too: {type(e2).__name__}: {e2})")
+        try:
+            self._fresh_squelch()
+        except Exception as e3:  # noqa: BLE001
+            self.errors.hit(e3, "squelch not made again")
+
+    def _fresh_squelch(self) -> None:
+        """A new squelch after a processing error (as at an rtl_fm start: it learns the hiss again, 2 s)."""
+        self.squelch = self.new_squelch()
+
+    def _safely(self, fn: Callable[[], None]) -> None:
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 - _run's own processing (the flush at the audio's end): never ends it
+            self._processing_error(e)
 
     def _watch_open(self) -> None:
         """Log once when the squelch has been open continuously for STUCK_S (#116), and once when it
