@@ -763,11 +763,11 @@ def test_to_mulaw_is_the_stations_encoder_for_every_int16_value():
 
 
 def test_clean_end_keeps_a_negative_clip_offset_within_its_bound():
-    from sizeup.cloud.liveaudio import Relay
-    clean = lambda off, dur: Relay._clean_end({"outcome": "clip", "clips": [{"id": "FG1-1800000000000", "offset_s": off, "dur_s": dur}]})["clips"][0]["offset_s"]  # noqa: E731
-    assert clean(-0.2, 3.0) == -0.2                 # a P25 clip's joined key-up: relayed unchanged
-    assert clean(-900.0, 3.0) == -3.0               # absurd: bounded by the clip's own length
-    assert clean(-900.0, 0) == -5.0                 # no length known: 5 s
-    assert clean(float("nan"), 3.0) == 0.0
-    assert clean(float("-inf"), 3.0) == 0.0
-    assert clean(float("inf"), 3.0) == 0.0
+    clean = lambda off, dur: Relay._clean_end({"outcome": "clip", "clips": [{"id": "FG1-1800000000000", "offset_s": off, "dur_s": dur}]})["clips"]  # noqa: E731
+    assert clean(-0.2, 3.0)[0]["offset_s"] == -0.2     # a P25 clip's joined key-up: relayed unchanged
+    assert clean(-9.0, 30.0)[0]["offset_s"] == -5.0    # absurd: bounded
+    assert clean(-0.3, 0.3) == []                      # ended before the stream began
+    assert clean(-900.0, 3.0) == []
+    assert clean(1.0, 0) == [] and clean(1.0, -1.0) == []   # no length: dropped, never marked heard
+    for bad in (float("nan"), float("inf"), float("-inf"), None, "1"):
+        assert clean(bad, 3.0) == [] and clean(0.0, bad) == []
