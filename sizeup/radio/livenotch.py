@@ -24,9 +24,9 @@ The same rule, on what has been heard so far:
     follow    each look, the line must still be there: a peak within FOLLOW_HZ of it at FOLLOW_DB of its level (a
               voice passing near it is not it). Retuned as it drifts.
     release   NOTCH_GONE looks without it (0.4 s): faded out over NOTCH_RAMP, then dropped (about 0.45 s after the
-              line ends, the voice going on or not). Back within RECALL looks (a weak line under a loud word): cut
-              again at once.
-    FM alert  a line on FM traffic within ALERT_DB of the voice's loudness or over it, at the stream's gain, is a
+              line ends, the voice going on or not). A line that was cut for RECALL_HELD looks and is back within
+              RECALL looks (a weak line under a loud word), RECALL_SEEN looks in a row: cut again, once.
+    FM alert  a line on FM traffic within ALERT_DB of the voice's loudness or over it, at the stream's seed gain, is a
               signal (an evacuation or alert tone on a fireground channel), never cut for the rest of the stream:
               the whine is a background line under the voice.
 
@@ -62,9 +62,11 @@ FOLLOW_BINS = 2             # a line is still there: a peak within this many bin
 FOLLOW_HZ = NOTCH_SPREAD_HZ  # ... this close to it (it is retuned each look; a beat drifts under 1 Hz in one) ...
 FOLLOW_DB = 6.0             # ... and this close to its level (a voice passing the line's frequency: not it)
 NOTCH_GONE = 2              # released after this many looks without it (0.2-0.4 s, the window's tail after that)
-RECALL = 5                  # a line let go comes back at once (one look) if it is there again within this many looks
-                            # (1 s): a weak line under a loud word misses a look or two, and is not cut again only
-                            # a second later
+RECALL = 5                  # a line let go comes back early (RECALL_SEEN looks in a row, not the 1 s a new line
+RECALL_SEEN = 2             # needs) if it is there again within RECALL looks (1 s): a weak line under a loud word
+RECALL_HELD = 3             # misses a look or two. Only a line that was cut for RECALL_HELD looks, and once: a held
+                            # vowel's harmonic cut by mistake is let go with the vowel and stays let go, the voice's
+                            # harmonics near it after are not it
 ALERT_DB = 6.0              # FM: a line within this of the voice's loudness (TARGET, after the stream's gain) or over
                             # it is a signal (an evacuation or alert tone), never cut; the whine is under the voice
 TARGET_DBFS = -16.0         # (liveaudio.TARGET, stt.TARGET_DBFS: the voice's loudness)
@@ -102,6 +104,8 @@ class _Line:
 
     def __init__(self, f0: float, bw: float, at: int, level: float):
         self.f0, self.bw, self.on, self.gone, self.level = f0, bw, True, 0, level
+        self.held = 0               # looks it was followed on
+        self.recalled = False       # cut again after it was let go (RECALL: once only)
         self.s = [0j, 0j]
         self.mix = 0.0              # 0: not cut, 1: cut (ramped toward 1 while _on, toward 0 after)
         self._on = True
@@ -178,7 +182,7 @@ class LineNotch:
 
     def __init__(self, rule: str):
         (lo, hi), self.over, neigh, self.q, self.min_bw, self.alert = LINE_RULES[rule]
-        self.gain: float | None = None          # the stream's gain now (Voice): FM's alert rule (ALERT_DB) ...
+        self.gain: float | None = None          # the stream's seed gain (Voice): FM's alert rule (ALERT_DB) ...
         self.signals: list[float] = []          # ... and the lines it found loud: never cut in this stream (the gain
                                                 # coming down under a loud tone must not turn it into "whine")
         k = max(3, int(round(neigh / _DF)))
@@ -196,7 +200,7 @@ class LineNotch:
         self.row = 0
         self.prev: np.ndarray | None = None     # the last look's spectrum (complex), for the phase's step
         self.lines: list[_Line] = []
-        self.gone: list[list] = []              # lines let go lately: [f0, bw, level, looks since]
+        self.gone: list[dict] = []              # lines let go lately, to be cut again early (RECALL)
         self._t = 0                             # (the look's place in the call now being taken)
 
     @property
@@ -251,7 +255,8 @@ class LineNotch:
                 ln.gone += 1
                 if ln.gone >= NOTCH_GONE:
                     ln.off(self._t)
-                    self.gone.append([ln.f0, ln.bw, ln.level, 0])
+                    if ln.held >= RECALL_HELD and not ln.recalled:
+                        self.gone.append({"f0": ln.f0, "bw": ln.bw, "level": ln.level, "since": 0, "seen": 0})
                 continue
             i = int(np.argmax(np.where(ok, lv, -np.inf)))
             if self._loud(float(lv[i])):
@@ -259,22 +264,34 @@ class LineNotch:
                 ln.off(self._t)                             # (FM: as loud as the voice now: a signal, let through)
                 continue
             ln.gone, ln.level, f_now = 0, float(lv[i]), float(fr[i])
+            ln.held += 1
             if abs(f_now - ln.f0) > ln.bw / 40:            # (0.4 Hz off a 16 Hz notch: 50 dB)
                 ln.tune(f_now, ln.bw, self._t)              # (a drifting beat: followed)
         active = sum(ln.on for ln in self.lines)
-        for g in list(self.gone):                           # a line let go lately, back: cut again at once
-            g[3] += 1
-            j = int(round(g[0] / _DF)) - self.b0
+        for g in list(self.gone):                           # a line let go lately, back: cut again early, once
+            g["since"] += 1
+            j = int(round(g["f0"] / _DF)) - self.b0
             lo, hi = max(0, j - FOLLOW_BINS), min(len(seen), j + FOLLOW_BINS + 1)
             fr, lv = self.freq[r, lo:hi], self.level[r, lo:hi]
-            ok = np.isfinite(fr) & (np.abs(fr - g[0]) <= FOLLOW_HZ) & (np.abs(lv - g[2]) <= FOLLOW_DB)
-            if ok.any() and active < TONE_MAX and not any(ln.on and abs(ln.f0 - g[0]) <= g[1] for ln in self.lines):
-                i = int(np.argmax(np.where(ok, lv, -np.inf)))
-                self.lines.append(_Line(float(fr[i]), g[1], self._t, float(lv[i])))
+            ok = np.isfinite(fr) & (np.abs(fr - g["f0"]) <= FOLLOW_HZ) & (np.abs(lv - g["level"]) <= FOLLOW_DB)
+            if not ok.any():
+                g["seen"] = 0                               # (in a row)
+                if g["since"] >= RECALL:
+                    self.gone.remove(g)
+                continue
+            i = int(np.argmax(np.where(ok, lv, -np.inf)))
+            g["f0"], g["level"], g["seen"] = float(fr[i]), float(lv[i]), g["seen"] + 1
+            if self._loud(g["level"]) or any(abs(g["f0"] - x) <= 3 * _DF for x in self.signals):
+                self.gone.remove(g)                         # (FM: a signal now)
+                continue
+            if g["seen"] < RECALL_SEEN:
+                continue
+            self.gone.remove(g)
+            if active < TONE_MAX and not any(ln.on and abs(ln.f0 - g["f0"]) <= g["bw"] for ln in self.lines):
+                ln = _Line(g["f0"], g["bw"], self._t, g["level"])
+                ln.recalled = True
+                self.lines.append(ln)
                 active += 1
-                self.gone.remove(g)
-            elif g[3] >= RECALL:
-                self.gone.remove(g)
         if active >= TONE_MAX:
             return
         cand = np.flatnonzero(self.count >= NOTCH_SEEN)

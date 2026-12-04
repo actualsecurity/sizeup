@@ -241,6 +241,61 @@ def test_a_held_vowel_is_not_a_line():
     assert len(cut) <= 1 and all(t < 0.6 for t in late)
 
 
+def test_a_held_vowels_cut_is_not_brought_back_by_the_voice_after_it():
+    """A held vowel cut by mistake, then the same voice going on (a monotone one: its harmonics near the line, at its
+    level, now and then): the cut is let go with the vowel and never comes back. No cut later than 0.5 s after the
+    vowel's end, over 30 utterances (a recall from one look re-cut a 268 Hz line 1.25 and 2 s after one)."""
+    worst = []
+    for seed in range(30):
+        f0, held = (100.0, 120.0, 134.0, 180.0, 220.0)[seed % 5], (0.7, 0.85, 1.0)[seed % 3]
+        x = np.concatenate([voice(1.0, seed=seed, f0=f0), held_vowel(held, f0, seed),
+                            voice(3.0, seed=seed + 100, f0=f0, move=0.04)])
+        x = envelope(x + 0.002 * np.random.default_rng(seed).standard_normal(len(x)))
+        v = Voice(True, lines="airband")
+        last = None
+        for i in range(0, len(x), FRAME):
+            v(x[i:i + FRAME])
+            if v.notch.notched:
+                last = (i + FRAME) / RATE - (1.0 + held)
+        if last is not None:
+            worst.append(round(last, 2))
+    print(f"\nheld vowels cut, then the voice: the last cut {worst} s after the vowel")
+    assert all(t <= 0.5 for t in worst), worst
+
+
+def test_a_beat_that_pauses_is_cut_again_early():
+    """A beat that drops out for 0.6 s (its carrier faded, a loud word over a weak one) and comes back: cut again two
+    looks after it is back (0.4 s and the window), not after the 1 s a new line needs. Once: a second gap is a new line."""
+    v0 = voice(7.0, seed=77)
+    rms = np.sqrt(np.mean(v0[np.abs(v0) > 1e-3] ** 2))
+    a = v0 + tone(7.0, 700.0, 2 * rms * np.sqrt(2), start=0.3, stop=3.0) + tone(7.0, 700.0, 2 * rms * np.sqrt(2),
+                                                                                start=3.6, stop=7.0)
+    x = envelope(a)
+    v = Voice(True, lines="airband")
+    on = []
+    for i in range(0, len(x), FRAME):
+        v(x[i:i + FRAME])
+        on.append(bool(v.notch.notched))
+    t = (np.arange(len(on)) + 1) * FRAME / RATE
+    on = np.array(on)
+    back = t[(t > 3.6) & on]
+    assert len(back) and back[0] - 3.6 < 0.8, back[:1]
+    assert not on[(t > 3.0 + 0.5) & (t < 3.6)].any()                   # (let go in the gap)
+    print(f"\ncut again {back[0] - 3.6:.2f} s after it came back")
+
+
+def test_fms_alert_rule_is_the_same_however_the_stream_is_cut():
+    """FM's loud-or-not is judged at the stream's seed gain, not the gain of the moment: frame by frame or 250 ms at a
+    time, the same lines, the same output."""
+    v0 = voice(5.0, seed=31)
+    x = with_tones(v0, [(1900.0, -12.0), (2600.0, 3.0)])                 # (a whine, and a tone near the voice's level)
+    a, va = live(x, am=False, lines="fm", chunk=FRAME)
+    b, vb = live(x, am=False, lines="fm", chunk=CHUNK)
+    assert va.notch.gain == vb.notch.gain == 10 ** (va.seed_db / 20)
+    assert va.notch.notched == vb.notch.notched and va.notch.signals == vb.notch.signals
+    assert np.allclose(a, b, atol=1e-9)
+
+
 @pytest.mark.parametrize("f", [489.0, 1466.0])
 def test_a_line_is_let_go_while_the_voice_goes_on(f):
     """A beat on from 0.5 to 3.5 s of a 6 s transmission, the voice on to the end: cut, then let go within 0.5 s of its

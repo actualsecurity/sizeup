@@ -238,6 +238,8 @@ class Voice:
         self.offset_db = SEED[kind][1] if offset_db is None else float(offset_db)
         self.plain_offset_db = self.offset_db if plain_offset_db is None else float(plain_offset_db)
         self.ceiling_db = self.seed_db + DRIFT_DB   # (lowered by an escape: never back up into the clipping)
+        if self.notch is not None:                  # FM: a line as loud as the voice is a signal, not whine; judged at
+            self.notch.gain = 10 ** (self.seed_db / 20)    # the stream's seed (its clips' gain: the same however cut)
         self._run = 0                           # tone blocks in a row now
         self.page = False                       # a run of TONE_RUN heard: a page (its offset)
         self._clipped: deque = deque(maxlen=ESCAPE_BLOCKS)   # speech blocks' samples over the knee
@@ -387,7 +389,6 @@ class Voice:
         if not len(y):
             return y
         if self.notch is not None:
-            self.notch.gain = self._g1                  # (FM: a line as loud as the voice is a signal, not whine)
             y = self.notch(y)
         z = y * self.gains(y)
         return soft_clip(z)
