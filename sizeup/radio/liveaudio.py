@@ -435,12 +435,6 @@ class Voice:
         self.ceiling_db = min(self.ceiling_db, max(self.gain_db, floor_db))
         self._g1 = 10 ** (self.gain_db / 20)
 
-    def finish(self) -> None:
-        """The transmission is over, its clip made: its notch's lines there all through it go into the channel's
-        memory (radio/livenotch.py LineNotch.finish)."""
-        if self.notch is not None:
-            self.notch.finish()
-
     def _over_carrier(self, x: np.ndarray) -> np.ndarray:
         """AM: the envelope over its carrier, followed per piece (0.7 / 0.3), ramped across it (no step at a chunk's
         edge: a fading carrier clicked). The carrier is the transmission's: followed from the first samples after the
@@ -1059,11 +1053,6 @@ class LiveAudio:
         if st.ab and self.ab is not None:
             st.ab = False
             self.ab.end(st.sid, "lost" if st.refused else outcome, [(cid, a, b) for cid, (a, b) in st.clips.items()])
-        if outcome == "clip":
-            try:
-                st.voice.finish()                       # (a beat there all through it: the channel's line memory)
-            except Exception as e:  # noqa: BLE001 - never in the way of the end
-                self._error(e)
         st.ended = True
         st.frames = []
         st.closed_at = st.closed_at or self.clock()

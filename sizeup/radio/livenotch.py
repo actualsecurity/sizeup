@@ -26,15 +26,14 @@ The same rule, on what has been heard so far:
     release   NOTCH_GONE looks without it (0.4 s): faded out over NOTCH_RAMP, then dropped (about 0.45 s after the
               line ends, the voice going on or not). A line that was cut for RECALL_HELD looks and is back within
               RECALL looks (a weak line under a loud word), RECALL_SEEN looks in a row: cut again, once.
-    memory    (#1143) each channel's lines that held 2.4 s or a whole transmission from its key-up (a beat; never a
-              held vowel cut by the >1 s rule), the last MEMORY_S (5 min) of them, MEMORY_MAX
-              at most (LineMemory, kept by LiveAudio; a stream reads it at its start): an aircraft's beat comes back
-              with its next transmission (HPN Tower's are 2-3 s: the >1 s rule let half of each play). In the
-              stream's first MEMORY_START looks, a remembered line seen MEMORY_SEEN looks in a row, each within
+    memory    (#1143) each channel's lines that held MEMORY_HOLD looks (2.4 s: a beat; never a held vowel cut by the
+              >1 s rule, never a voice's harmonics, voice_set), the last MEMORY_S (5 min) of them, MEMORY_MAX at most
+              (LineMemory, kept by LiveAudio; a stream reads it at its start): an aircraft's beat comes back with its
+              next transmission (HPN Tower's are 2-3 s: the >1 s rule let half of each play; a longer one seeds it).
+              In the stream's first MEMORY_START looks, a remembered line seen MEMORY_SEEN looks in a row, each within
               MEMORY_HZ / MEMORY_REL of it and MEMORY_DB of its level, and not in a steady comb a voice's pitch apart
-              (a held vowel's harmonic, any one, has the vowel's next ones beside it; a beat's own harmonics are not
-              counted), is cut then (0.4 s). A line goes into the memory only once it has been steady MEMORY_HOLD
-              looks (2 s). Release and recall as above.
+              (a held vowel's harmonic, any one, has the vowel's next ones beside it; the line's own multiples and
+              submultiples are not counted), is cut then (0.4 s). Release and recall as above.
     FM alert  a line on FM traffic within ALERT_DB of the voice's loudness or over it, at the stream's seed gain, is a
               signal (an evacuation or alert tone on a fireground channel), never cut for the rest of the stream:
               the whine is a background line under the voice.
@@ -53,6 +52,7 @@ numpy only (the station's venv has it). Its cost: about the live voice's own, th
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from typing import Callable
@@ -90,11 +90,12 @@ MEMORY_COMB_HZ = (80.0, 300.0)   # ... and not if it sits in a steady comb, a vo
 MEMORY_COMB_REL = 0.015     #     looks, moving under MEMORY_COMB_STEP between them) at f - d and f + d, or f + d and
 MEMORY_COMB_STEP = 0.006    #     f + 2d, or f - d and f - 2d, d in MEMORY_COMB_HZ (each within MEMORY_COMB_REL of d,
                             #     3 Hz at least): a held vowel's harmonic, any one, has the vowel's next ones beside
-                            #     it; a beat has none. Its own harmonics (a remembered line's multiples) are not them
+                            #     it; a beat has none. The line's own multiples and submultiples are not them
 MEMORY_HOLD = 12            # a line goes into the memory once it has been steady this many looks (2.4 s, the >1 s
-                            # rule's 5 counted), or (finish) when it was cut from the key-up (by look MEMORY_FROM) to
-                            # the end of the transmission: a 2-3 s transmission's beat; a 1.75 s held vowel cut by
-MEMORY_FROM = NOTCH_LOOK + 1  # the >1 s rule is let go before the voice after it ends, and never goes in
+                            # rule's 5 counted): a beat in a transmission that long (HPN's recur: a long one seeds
+                            # it); a held vowel shorter, never
+MEMORY_VOICE = 3            # never remembered, never cut fast: MEMORY_VOICE lines or more on one comb k x d, d a
+                            # voice's pitch (MEMORY_COMB_HZ) under the lowest (a beat's own: d is the lowest)
 MEMORY_DB = 4.0             # ... and within this of its level (a voice's harmonic, one of many, is weaker than a beat
                             # loud enough to have been cut)
 RECALL_HELD = 3             # misses a look or two. Only a line that was cut for RECALL_HELD looks, and once: a held
@@ -211,12 +212,32 @@ class _Line:
         return np.concatenate(out) if len(out) > 1 else (out[0] if out else x)
 
 
+def voice_set(freqs: list[float]) -> set[int]:
+    """The indexes of the lines that are a voice's harmonics: MEMORY_VOICE or more of them on one comb k x d (k >= 2,
+    with no common factor), d a voice's pitch (MEMORY_COMB_HZ) under the lowest of them. A beat's harmonics are its own
+    multiples (their spacing the lowest), never this."""
+    out: set[int] = set()
+    f = sorted(freqs)
+    for a in range(len(f)):
+        for b in range(a + 1, len(f)):
+            for n in range(1, 4):                           # (the two may be n harmonics apart)
+                p = (f[b] - f[a]) / n
+                if not MEMORY_COMB_HZ[0] <= p <= MEMORY_COMB_HZ[1] or p >= f[a] - 3.0:
+                    continue
+                on = [i for i, x in enumerate(freqs)
+                      if round(x / p) >= 2 and abs(x - round(x / p) * p) <= max(3.0, MEMORY_COMB_REL * p)]
+                # (and p their own spacing: k with no common factor. 335, 670, 1005 sit on 167.5 Hz's k = 2, 4, 6:
+                # a comb of 335 Hz, the lowest, a beat's)
+                if len(on) >= MEMORY_VOICE and math.gcd(*(int(round(freqs[i] / p)) for i in on)) == 1:
+                    out.update(on)
+    return out
+
+
 class LineMemory:
     """A channel's lines that held lately: an aircraft's beat comes back with each of its transmissions (2-3 s at HPN
     Tower: the >1 s rule let half of each play, #1143), so a remembered line is cut after MEMORY_SEEN looks. Only a
-    line steady MEMORY_HOLD looks (2.4 s), or cut from the key-up to the end of a transmission (LineNotch.finish),
-    goes in (never one look, never a held vowel the >1 s rule cut); each confirmation moves it (drift) and keeps it
-    MEMORY_S more; MEMORY_MAX at most.
+    line steady MEMORY_HOLD looks (2.4 s) goes in (never one look, never a held vowel the >1 s rule cut), and never a
+    voice's harmonics (voice_set); each confirmation moves it (drift) and keeps it MEMORY_S more; MEMORY_MAX at most.
     One per channel (LiveAudio), never for paging; a stream reads it once, at its start."""
 
     def __init__(self, clock: Callable[[], float] = time.time):
@@ -237,7 +258,12 @@ class LineMemory:
                 if abs(m["f0"] - f0) <= max(MEMORY_HZ, bw / 2):
                     m.update(f0=f0, bw=max(m["bw"], bw), level=level, t=now)
                     return
-            self._lines.append({"f0": f0, "bw": bw, "level": level, "t": now})
+            lines = self._lines + [{"f0": f0, "bw": bw, "level": level, "t": now}]
+            voice = voice_set([m["f0"] for m in lines])
+            if len(lines) - 1 in voice:                     # (a voice's harmonics: none of them kept)
+                self._lines = [m for i, m in enumerate(self._lines) if i not in voice]
+                return
+            self._lines = lines
             if len(self._lines) > MEMORY_MAX:
                 self._lines.remove(min(self._lines, key=lambda m: m["t"]))
 
@@ -269,7 +295,9 @@ class LineNotch:
         self.gone: list[dict] = []              # lines let go lately, to be cut again early (RECALL)
         self._t = 0                             # (the look's place in the call now being taken)
         self.memory = memory                    # the channel's confirmed lines (None: none kept) ...
-        self.known = [dict(m, seen=0, last=None, used=False) for m in (memory.snapshot() if memory else [])]
+        known = memory.snapshot() if memory else []
+        voice = voice_set([m["f0"] for m in known])         # (a voice's harmonics, should any be there: never cut fast)
+        self.known = [dict(m, seen=0, last=None, used=i in voice) for i, m in enumerate(known)]
         self.looks = 0                          # (looks taken in this stream)
 
     @property
@@ -391,7 +419,7 @@ class LineNotch:
                 k["used"] = True                            # (FM: a signal, never cut)
                 continue
             ln = _Line(f_now, k["bw"], self._t, l_now)
-            ln.steady, ln.look = 0, self.looks              # (it goes back in only once it has held 2.4 s, or finish)
+            ln.steady, ln.look = 0, self.looks              # (it goes back in only once it has held 2.4 s)
             self.lines.append(ln)
             k["used"] = True
             active += 1
@@ -432,30 +460,18 @@ class LineNotch:
             self.lines[-1].look = self.looks
             active += 1
 
-    def finish(self) -> None:
-        """The transmission is over (LiveAudio: its clip made): a line cut from its key-up (by look MEMORY_FROM) and
-        still cut at its end was there all through it: remembered (a 2 s transmission's beat has no 2.4 s)."""
-        if self.memory is None:
-            return
-        for ln in self.lines:
-            if ln.on and ln.look <= MEMORY_FROM and ln.steady >= NOTCH_LOOK:
-                self.memory.confirm(ln.f0, ln.bw, ln.level)
-
     def _comb(self, f0: float, r: int) -> bool:
         """f0 is one of a voice's steady harmonics (a held vowel), not a lone beat: steady peaks (this look and the one
-        before) a pitch d apart beside it (MEMORY_COMB_HZ), not counting a remembered or cut line's own harmonics."""
+        before) a pitch d apart beside it (MEMORY_COMB_HZ), not counting f0's own multiples and submultiples."""
         p = (r - 1) % NOTCH_LOOK
         a, b = np.unique(np.round(self.freq[r][np.isfinite(self.freq[r])], 2)), self.freq[p][np.isfinite(self.freq[p])]
         if not len(a) or not len(b):
             return False
         q = a[np.abs(a[:, None] - b[None, :]).min(axis=1) <= MEMORY_COMB_STEP * a]   # (steady: in both looks)
-        own = [o for o in [k["f0"] for k in self.known] + [ln.f0 for ln in self.lines if ln.on] if abs(o - f0) > 3.0]
         keep = []
-        for x in q:                                         # (a beat's own harmonics: f0's multiples, and another
-            tol = max(3.0, MEMORY_COMB_REL * x)             #  remembered or cut line's multiples and submultiples)
-            if any(abs(x - m * f0) <= tol for m in range(2, 9)):
-                continue
-            if any(abs(x - m * o) <= tol or abs(x - o / m) <= tol for o in own for m in range(1, 9)):
+        for x in q:                                         # (a beat's own harmonics: f0's multiples and submultiples)
+            tol = max(3.0, MEMORY_COMB_REL * x)
+            if any(abs(x - m * f0) <= tol or abs(x - f0 / m) <= tol for m in range(2, 9)):
                 continue
             keep.append(x)
         if not keep:

@@ -13,7 +13,7 @@ from sizeup.radio.amtones import detone
 from sizeup.radio.fm import FRAME, RATE
 from sizeup.radio.liveab import residual_tones
 from sizeup.radio.liveaudio import Voice
-from sizeup.radio.livenotch import LineMemory
+from sizeup.radio.livenotch import LineMemory, LineNotch
 from sizeup.stt import radio_voice
 from tests.test_amtones import voice
 from tests.test_live_notch import envelope, with_tones
@@ -35,7 +35,6 @@ def stream(x, memory, am=True, lines="airband"):
         out.append(v(x[i:i + FRAME]))
         if first is None and v.notch.notched:
             first = (i + FRAME) / RATE
-    v.finish()                                                          # (LiveAudio: the clip made)
     return np.concatenate(out), first
 
 
@@ -60,7 +59,7 @@ def test_a_recurring_beat_is_cut_fast_from_the_second_transmission():
     got = []
     for k in range(4):
         f = 335.0 + 0.3 * k
-        a = beat_tx(k, f)
+        a = beat_tx(k, f, seconds=3.0 if k == 0 else 2.5)              # (a 3 s one seeds it: 2.4 s steady)
         y, first = stream(envelope(a), mem)
         y0, first0 = stream(envelope(a), None)
         got.append((first, residual(y, a, f), first0, residual(y0, a, f)))
@@ -104,18 +103,20 @@ def test_only_confirmed_lines_are_remembered_and_at_most_eight():
     short = v0 + 2 * rms * np.sqrt(2) * np.sin(2 * np.pi * 700 * t) * (t < 0.7)
     stream(envelope(short), mem)
     assert mem.snapshot() == []
-    stream(envelope(beat_tx(0)), mem)
+    stream(envelope(beat_tx(0, seconds=3.0)), mem)
     [m] = mem.snapshot()
     t0 = m["t"]
     clock.t += 30.0
     a = with_tones(voice(1.0, seed=9), [(335.0, 6.0)])[:int(0.75 * RATE)]
     _y, first = stream(envelope(a), mem)                                # (cut fast, gone before it held 1 s)
     assert first is not None and mem.snapshot()[0]["t"] == t0
-    for i in range(12):
+    fs = [600.0 * 1.17 ** i for i in range(12)]                         # (no voice's comb among them, nor with 335)
+    assert livenotch.voice_set([335.0] + fs) == set()
+    for f in fs:
         clock.t += 1.0
-        mem.confirm(500.0 + 40 * i, 16.0, 40.0)
+        mem.confirm(f, 16.0, 40.0)
     assert len(mem.snapshot()) == livenotch.MEMORY_MAX
-    assert min(m["f0"] for m in mem.snapshot()) > 600.0                 # (the oldest went)
+    assert min(m["f0"] for m in mem.snapshot()) > fs[3] + 1              # (the oldest went, the 335 Hz line first)
 
 
 def held_vowel(seconds, f0, seed, drift, tremor, jitter=0.005):
@@ -210,7 +211,7 @@ def recurring(tones, n=4):
     got = []
     for k in range(n):
         tt = [(f * (1 + 0.001 * k), rel) for f, rel in tones]
-        a = with_tones(voice(2.5, seed=200 + k), tt)
+        a = with_tones(voice(3.0 if k == 0 else 2.5, seed=200 + k), tt)
         y, first = stream(envelope(a), mem)
         got.append((first, residual(y, a, tt[0][0])))
         clock.t += 30.0
@@ -271,15 +272,63 @@ def test_a_held_vowel_cut_by_the_one_second_rule_is_never_remembered():
     assert cut >= 5                                                     # (the >1 s rule did cut them)
 
 
-def test_a_two_second_transmissions_beat_is_remembered_at_its_end():
-    """A 2 s transmission's beat is cut at ~1 s and held 1 s, not 2.4 s: remembered when the transmission ends with it
-    still cut (finish: LiveAudio, once its clip is made), not before."""
-    mem = LineMemory(Clock())
-    a = with_tones(voice(2.0, seed=41), [(410.0, 6.0)])
-    v = Voice(True, lines="airband", memory=mem)
-    x = envelope(a)
-    for i in range(0, len(x), FRAME):
-        v(x[i:i + FRAME])
-    assert v.notch.notched and mem.snapshot() == []
-    v.finish()
-    assert [round(m["f0"]) for m in mem.snapshot()] == [410]
+def test_a_vowel_only_transmission_is_never_remembered():
+    """A transmission that is only a held vowel ("uhhh", 1.2-2 s, any pitch): its harmonics may be cut by the >1 s rule,
+    never remembered (under 2.4 s steady; and never a voice's harmonics, voice_set)."""
+    for s in range(12):
+        f0, held = (100.0, 120.0, 150.0, 180.0)[s % 4], (1.2, 1.5, 2.0)[s % 3]
+        mem = LineMemory(Clock())
+        stream(envelope(held_vowel(held, f0, 4000 + s, 0.0, 0.0) + 0.002 * np.random.default_rng(s).standard_normal(
+            int(held * RATE))), mem)
+        assert mem.snapshot() == [], (f0, held)
+
+
+def test_a_voices_harmonics_are_never_remembered_nor_cut_fast():
+    """voice_set: 3 or more lines on one comb whose pitch (80-300 Hz) is under the lowest, harmonic numbers with no
+    common factor; a beat's own harmonics (335 / 670 / 1005: 335 Hz's comb) are not. Confirming a third of a talker's
+    harmonics drops them all; a memory that holds them anyway (poisoned) never fast-cuts that talker's next "uhhh"."""
+    from sizeup.radio.livenotch import voice_set
+    assert voice_set([300.0, 400.0, 500.0]) == {0, 1, 2} and voice_set([300.0, 500.0, 700.0]) == {0, 1, 2}
+    assert voice_set([335.0, 670.0, 1005.0]) == set() and voice_set([488.6, 977.2, 1465.8]) == set()
+    assert voice_set([250.0, 500.0, 750.0]) == set() and voice_set([330.0, 440.0]) == set()
+    clock = Clock()
+    mem = LineMemory(clock)
+    for f in (360.0, 480.0, 600.0):                                     # (a 120 Hz talker's 3rd, 4th, 5th)
+        mem.confirm(f, 12.0, 40.0)
+    assert mem.snapshot() == []
+    # poisoned anyway: that talker's 3rd to 7th harmonics at the level of its held vowel's
+    for f in (360.0, 480.0, 600.0, 720.0, 840.0):
+        mem._lines.append({"f0": f, "bw": 12.0, "level": 45.0, "t": clock.t})
+    assert all(k["used"] for k in LineNotch("airband", mem).known)         # (all ignored)
+    worse = 0
+    for s in range(10):
+        y = envelope(np.concatenate([held_vowel(1.2, 120.0, 5000 + s, 0.0, 0.0), voice(1.0, seed=5000 + s, f0=120.0)]))
+        a, b = stream(y, mem)[1], stream(y, None)[1]
+        worse += a is not None and (b is None or a < b - 0.1)
+    assert worse == 0
+
+
+def test_the_harmonic_grid_with_a_busy_memory_is_cut_no_more_than_without():
+    """The h = 2..8 grid (a held vowel at the key-up on harmonic h of a remembered line), with that line alone and with
+    a busy memory (also 335 / 670 / 1005 Hz and 488.6 / 977.2 / 1465.8 Hz beats): no more cuts than with no memory."""
+    clock = Clock()
+    m0 = LineMemory(clock)
+    stream(envelope(with_tones(voice(3.0, seed=5), [(1000.0, 6.0)])), m0)
+    [ref] = m0.snapshot()
+    busy = [(335.0, 670.0, 1005.0), (488.6, 977.2, 1465.8)]
+    rows = []
+    for h in range(2, 9):
+        counts = [0, 0, 0]
+        for i, (pitch, tremor) in enumerate(itertools.product((100.0, 130.0), (0.0, 0.01))):
+            seed = 7000 + 10 * h + i
+            x = envelope(np.concatenate([held_vowel(1.0, pitch, seed, 0.0, tremor), voice(1.0, seed=seed, f0=pitch)]))
+            for j, extra in enumerate(((), [f for fam in busy for f in fam])):
+                mem = LineMemory(clock)
+                mem.confirm(h * pitch, ref["bw"], ref["level"])
+                for f in extra:
+                    mem.confirm(f, ref["bw"], ref["level"])
+                counts[j] += stream(x, mem)[1] is not None
+            counts[2] += stream(x, None)[1] is not None
+        rows.append((h, *counts))
+    print(f"\nh: cut with the line alone / with a busy memory / with none (of 4): {rows}")
+    assert all(a <= c and b <= c for _h, a, b, c in rows)
