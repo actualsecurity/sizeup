@@ -30,13 +30,26 @@ never make a channel worse: when in doubt, the running Open stays and Apply isn'
                pages are "page" records only: never "noise" (static, a silent carrier) or "tones_other" (a tone pair none
                of ours with nothing said, #973); once GUARD_PAGES of them are sorted by the station (App._page_metric_kind,
                "pc"), only sorted ones; one from before that matches the static gate (channels.real_page) is static
-    idle_max   (also before 24 h: from GUARD_IDLE_MIN idle minutes) the p90 of the idle minutes' max. With GUARD_PAGES
-               pages of their own (never a continuation: it re-opened at Close, so it opens low): page_db their median
-               quieting at open, page_min the weakest, open_ceiling = min(page_min, page_db - PAGE_GAP_DB) -
-               PAGING_GAP_DB; close_ceiling = every page's (continuations too) quieting at close, p10 - PAGING_GAP_DB (a
-               Close over the tails' cuts them, and re-opens a fading page's continuation later); fewer: all None.
-               untagged: older, unsorted readings still among them (the ceiling moves once GUARD_PAGES sorted ones are in).
-               The paging guard reads them (Insight.paging_levels)
+    idle_max   (also before 24 h: from GUARD_IDLE_MIN idle minutes) the p90 of the idle minutes' max (sampled while
+               closed: never over the running Open)
+    ceiling    the paging guard's Open ceiling (page_ceiling; several stations: their toned pages pooled,
+               combine_levels), from the window's (SUGGEST_DAYS, or since its RF event) TONED pages: "page" records with
+               "tn" 1 (a tone pair or a lone tone heard: a page, any department, ours or not; App._page_segment), each
+               at its own quieting at open ("qo"). Never a voice-only key-up (1-5 s blips read 2-10 dB: no page), never
+               "tones_other" (the 990 Hz beacon: listed as `others`, the guard warns when an Open would stop recording
+               it), never a continuation (it re-opened at Close). Held (_held_pages, counted as pages_held, left out):
+               measured against a hiss reference relearned from a carrier, HELD_HISS_DB under the channel's own, AND
+               with a body (qx) HELD_BODY_DB over the others' ceiling: what opened the squelch before it, not its level.
+               With GUARD_PAGES kept: page_db their median, page_min the weakest (page_min_at when), open_ceiling =
+               min(page_min, page_db - PAGE_GAP_DB) - PAGING_GAP_DB. The minimum, not a percentile: a bogus low
+               reading only refuses raises (lowering is always allowed), one real weak page must never be voted out.
+               No ceiling (why_none; the guard refuses raises, fail safe): page records with no "tn" at all still in
+               the window ("untagged": a station from before it, or the SUGGEST_DAYS after it updated: an old weak page
+               must never drop out because a few hours of strong flagged ones arrived), under MIN_WINDOW_S since the RF
+               event, over HELD_MAX_SHARE of them held, or under GUARD_PAGES kept
+    close_ceiling  every real transmission's (continuations too) quieting at close, p10 - PAGING_GAP_DB (a Close over
+               the tails cuts them, and re-opens a fading page's continuation later); under GUARD_PAGES: None.
+               The paging guard reads them (Insight.paging_levels: the most careful across stations, combine_levels)
     Apply      sends what it was worked out for (expect: the suggestion's own cur_open / cur_close); the hub refuses it
                if another runs now, or if the channel's suggestion no longer offers Apply (Insight.applicable())
     restart    a station squelch event within SETTLE_S of its restart that only puts back what ran before it is no
@@ -113,7 +126,11 @@ RF_EVENTS = ("sdr", "gain")   # what changes what a channel hears: its suggestio
 REAL_KINDS = ("voice", "burst", "page")   # never "noise" (a paging channel's static too: App._static_open)
 GUARD_IDLE_MIN = 30            # idle minutes before idle_max is given (the paging guard; under 24 h too)
 PAGE_GAP_DB = 6.0              # a paging Open stays this far under the pages' median (the guard's, sizeup/cad/settings.py)
-GUARD_PAGES = 10               # pages before page_db / the ceilings are given (fewer: the guard's blind limit)
+GUARD_PAGES = 10               # toned pages before page_db / the Open ceiling are given (fewer: the guard refuses raises)
+HELD_HISS_DB = 6.0             # a page measured against a hiss reference this far under the channel's own ...
+HELD_BODY_DB = 10.0            # ... whose strongest quieting is this far over the others' ceiling: held, not its level
+HELD_MAX_SHARE = 0.1           # more of the toned pages held than this: no ceiling (fail safe)
+MIN_WINDOW_S = 86400.0         # the guard's window must span this much (after an RF event): else no ceiling
 PAGING_STATIC_PER_DAY = 12.0   # static opens a day on a paging channel: frequent (a raise may be suggested)
 STEP = 0.5                     # the Squelch card's step (sizeup/channels.py SQUELCH)
 OPEN_RANGE, CLOSE_RANGE = (4.0, 30.0), (2.0, 28.0)
@@ -197,6 +214,52 @@ def _settings_now(floor: list[dict]) -> dict:
     return {}
 
 
+def _ceiling_of(vals: list[float]) -> float:
+    return _step_down(min(min(vals), median(vals) - PAGE_GAP_DB) - PAGING_GAP_DB)
+
+
+def _held_pages(toned: list[dict], ref: float | None) -> tuple[list[tuple[float, float]], list[dict]]:
+    """Toned pages -> ([(quieting at open, at)] the ceiling may use, weakest first; the held ones left out).
+
+    Held: measured against a hiss reference relearned from a carrier (radio/fm.py NoiseSquelch._steady relearns it from
+    what held the squelch: lower than the channel's own, ref = the floor records' median hiss, by HELD_HISS_DB or more)
+    AND with a body that shows the page itself was strong (its strongest quieting qx at least HELD_BODY_DB over the
+    ceiling the others give): its quieting at open is what opened the squelch before it, not its own. Both, or it
+    counts; no ceiling from the others (too few): none is held (each counts)."""
+    vals = [(v, float(d["at"]), d) for d in toned
+            if (v := _num(d.get("qo") if d.get("qo") is not None else d.get("q"))) is not None]
+    cand = [x for x in vals if ref is not None and (h := _num(x[2].get("hiss"))) is not None and h <= ref - HELD_HISS_DB]
+    ids = {id(x[2]) for x in cand}
+    rest = [x for x in vals if id(x[2]) not in ids]
+    would = _ceiling_of([v for v, _t, _d in rest]) if len(rest) >= GUARD_PAGES else None
+    held = [x for x in cand if would is not None
+            and (b := _num(x[2].get("qx") if x[2].get("qx") is not None else x[2].get("q"))) is not None
+            and b >= would + HELD_BODY_DB]
+    out_ids = {id(x[2]) for x in held}
+    kept = sorted(((v, t) for v, t, d in vals if id(d) not in out_ids), key=lambda x: x[0])
+    return kept, [d for _v, _t, d in held]
+
+
+def page_ceiling(toned_qo: list, held: int, untagged: bool, window_s: float, days: float) -> dict:
+    """The guard's Open-side numbers from the toned pages kept ([[qo, at]], any order; held: how many were left out
+    as held), one station's or several pooled (combine_levels). The ceiling, or None with why_none:
+        untagged   page records with no tone flag still in the window (a station from before "tn", or the days
+                   after it updated: their weak pages could be any; none until "tn" covers the whole window)
+        settling   under MIN_WINDOW_S since the channel's RF event (what it hears changed: too little seen)
+        held       more than HELD_MAX_SHARE of the toned pages held (the exclusion is doing the work: not trusted)
+        few        under GUARD_PAGES toned pages kept
+    page_db / page_min / page_min_at (the weakest and when) from GUARD_PAGES kept, whatever the ceiling."""
+    vals = sorted(((float(v), float(t)) for v, t in toned_qo), key=lambda x: x[0])
+    enough = len(vals) >= GUARD_PAGES
+    why = ("untagged" if untagged else "settling" if window_s < MIN_WINDOW_S
+           else "held" if held > HELD_MAX_SHARE * (len(vals) + held) else "few" if not enough else "")
+    vs = [v for v, _t in vals]
+    return {"pages": len(vals), "pages_held": held, "untagged": bool(untagged), "days": days,
+            "page_db": _r(median(vs)) if enough else None, "page_min": _r(vs[0]) if enough else None,
+            "page_min_at": vals[0][1] if enough else None,
+            "open_ceiling": None if why else _ceiling_of(vs), "why_none": why}
+
+
 def _step_up(v: float) -> float:
     return math.ceil(v / STEP - 1e-9) * STEP
 
@@ -212,6 +275,9 @@ def _when(t: float, now: float) -> str:
     if tz.clock(t, "%Y-%m-%d") == tz.clock(now, "%Y-%m-%d"):
         return tz.hhmm(t)
     return f"{tz.clock(t, '%b')} {int(tz.clock(t, '%d', '0'))} {tz.hhmm(t)}"
+
+
+when = _when        # (the paging guard's refusal names its weakest page's time: sizeup/cad/settings.py)
 
 
 def suggest(floor: list[dict], tx: list[dict], cfg: dict, now: float, span_s: float = SUGGEST_DAYS * 86400.0,
@@ -237,9 +303,18 @@ def suggest(floor: list[dict], tx: list[dict], cfg: dict, now: float, span_s: fl
     sorted_ = paging and sum(1 for d in real if d.get("pc") and not d.get("cont")) >= GUARD_PAGES
     if sorted_:
         real = [d for d in real if d.get("pc")]          # (sorted by the station: no unknown tones, no silent carrier)
-    # the Open side: a page's own opening, never a continuation (it re-opened at Close, so its level at open is low)
-    ro = [v for d in real if not d.get("cont") and (v := _num(d.get("qo") if d.get("qo") is not None else d.get("q")))
-          is not None] if paging else []
+    # the Open side (the guard's ceiling, module doc "ceiling"): toned pages only ("tn", App._page_segment), each at
+    # its own opening, never a continuation (it re-opened at Close); held: _held_pages
+    ref = median([v for d in floor if (v := _num(d.get("hiss"))) is not None])
+    toned = [d for d in real if d.get("kind") == "page" and d.get("tn") and not d.get("cont")] if paging else []
+    tro, held = _held_pages(toned, ref)
+    # a tone pair none of ours with nothing said (#973: the 990 Hz beacon): no page, never the ceiling, but what an Open
+    # over it stops recording (the guard says so)
+    others = sorted(v for d in tx if d.get("kind") == channels_mod.TONES_OTHER and not d.get("cont")
+                    and (v := _num(d.get("qo"))) is not None) if paging else []
+    # page records from a station that doesn't flag its tones yet ("tn" absent, not 0): their weak pages could be any
+    untagged = paging and any(d.get("kind") == "page" and "tn" not in d for d in tx)
+    window_s = min(span_s, now - since["at"]) if since else span_s
     rq = [v for d in real if (v := _num(d.get("qo") if d.get("qo") is not None else d.get("q"))) is not None]
     rc = [v for d in real if (v := _num(d.get("qc"))) is not None]
     nq = [v for d in tx if d.get("kind") == "noise" and (v := _num(d.get("q"))) is not None]
@@ -255,15 +330,14 @@ def suggest(floor: list[dict], tx: list[dict], cfg: dict, now: float, span_s: fl
                  "hist": {"idle": _hist(q90), "real": _hist(rq), "noise": _hist(nq)}}
     # the paging guard's numbers (Insight.paging_levels), before 24 h too: what the window has since its event
     out["idle_max"] = _r(pct(qmax, 90)) if len(idle) >= GUARD_IDLE_MIN and qmax else None
-    enough = paging and len(ro) >= GUARD_PAGES
-    out["page_db"] = _r(median(ro)) if enough else None
-    out["page_min"] = _r(min(ro)) if enough else None
-    out["open_ceiling"] = _step_down(min(min(ro), median(ro) - PAGE_GAP_DB) - PAGING_GAP_DB) if enough else None
     out["close_ceiling"] = _step_down(pct(rc, 10) - PAGING_GAP_DB) if paging and len(rc) >= GUARD_PAGES else None
     if paging:
-        out["pages"], out["static"] = len(ro), len(static)
-        # older readings (from before the station sorted its pages) still in what sets the ceiling
-        out["untagged"] = enough and not sorted_ and any(not d.get("pc") for d in real)
+        out["static"], out["others"] = len(static), [_r(v) for v in others]
+        out["toned_qo"] = [[_r(v), t] for v, t in tro]           # (combine_levels pools them across stations)
+        out["window_s"] = window_s
+        out.update(page_ceiling(out["toned_qo"], len(held), untagged, window_s, days))
+    else:
+        out.update(page_ceiling([], 0, False, window_s, days))
     if len(floor) < MIN_FLOOR_MIN or len(idle) < MIN_IDLE_MIN:
         hrs = len(floor) / 60.0
         out.update(state="short", why=(f"not enough data since {EVENTS.get(since['ev'], since['ev'])} {_when(since['at'], now)}"
@@ -577,6 +651,32 @@ def check_cc(before: list[dict], after: list[dict], cfg: dict) -> list[dict]:
     return []
 
 
+GUARD_KEYS = ("idle_max", "page_db", "page_min", "page_min_at", "open_ceiling", "close_ceiling", "untagged")
+
+
+def combine_levels(rows: list[dict]) -> dict | None:
+    """The guard's numbers from each reporting station's suggestion (Insight.paging_levels), the most careful: the
+    toned pages of every station that has any pooled (a station with a few weak ones pulls the ceiling down; the
+    GUARD_PAGES count is the pooled set's), page_ceiling's rules over the pool (any station with untagged page
+    records, or settling: no ceiling; the span reported, `days`, the weakest page's station's); the highest idle max,
+    the lowest Close ceiling. A station with no toned page and no page record at all (an id seen once) changes
+    nothing. None with no rows."""
+    if not rows:
+        return None
+    have = [r for r in rows if r.get("toned_qo")]
+    pool = [x for r in have for x in r["toned_qo"]]
+    weak = min(have, key=lambda r: min(v for v, _t in r["toned_qo"])) if have else None
+    out = page_ceiling(pool, sum(int(r.get("pages_held") or 0) for r in rows), any(r.get("untagged") for r in rows),
+                       min((r.get("window_s") or MIN_WINDOW_S for r in have), default=MIN_WINDOW_S),
+                       (weak or rows[0]).get("days"))
+    idle = [r["idle_max"] for r in rows if r.get("idle_max") is not None]
+    out["idle_max"] = max(idle) if idle else None
+    cc = [r["close_ceiling"] for r in rows if r.get("close_ceiling") is not None]
+    out["close_ceiling"] = min(cc) if cc else None
+    out["others"] = sorted(v for r in rows for v in (r.get("others") or []))
+    return out
+
+
 class Insight:
     """The hub's: suggestions (kept CACHE_S), the shifts (from the janitor's turn), the 24 h sparks. store: the
     MetricStore; section(): the settings section (thresholds)."""
@@ -710,15 +810,13 @@ class Insight:
 
     def paging_levels(self, subject: str, now: float | None = None) -> dict | None:
         """The paging guard's numbers for a channel (sizeup/cad/settings.py _paging_guard): {idle_max, page_db,
-        page_min, open_ceiling, close_ceiling, untagged, pages}, each None when its window has too little; None when no one
-        station reports the channel."""
+        page_min, page_min_at, open_ceiling, close_ceiling, untagged, pages, pages_held, others, days, why_none}, each
+        None when its window has too little (why_none: why there is no Open ceiling, page_ceiling); None when no station
+        reports the channel. Several stations reporting it (more SDR stations, or a station id seen once): their toned
+        pages pooled, the most careful of the rest (combine_levels); a station with nothing never makes the guard blind."""
         now = self.clock() if now is None else now
         rows = [r for r in (self.suggestion(st, s, now) for st, s in self._live(now) if s == subject) if r.get("minutes")]
-        if len(rows) != 1:
-            return None
-        s = rows[0]
-        return {**{k: s.get(k) for k in ("idle_max", "page_db", "page_min", "open_ceiling", "close_ceiling", "untagged")},
-                "pages": int(s.get("pages") or 0)}
+        return combine_levels(rows)
 
     def forget(self, subject: str) -> None:
         """A channel's squelch changed (Settings): its suggestion worked out again at the next look."""
@@ -740,7 +838,7 @@ class Insight:
         """view=squelch: each FM / AM channel's suggestion (Settings > Radios > Squelch and Signal); a station with no
         floor records of it in the window left out (_live)."""
         now = self.clock() if now is None else now
-        rows = [self.suggestion(st, s, now) for st, s in self._live(now)]
+        rows = [{k: v for k, v in self.suggestion(st, s, now).items() if k != "toned_qo"} for st, s in self._live(now)]
         return {"channels": rows, "settings": self.cfg(), "at": now}
 
     # -- the shifts -------------------------------------------------------------------------------------------------

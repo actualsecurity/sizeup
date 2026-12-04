@@ -320,10 +320,10 @@ def test_the_status_never_reads_the_value(hub):
 
 
 def test_admins_only_and_refused_before_the_body_is_read(hub):
-    assert needs("/api/cad/adapter-password") == "admin" and "/api/cad/adapter-password" in ADMIN_READS
+    assert needs("/api/cad/adapter-password") == "platform" and "/api/cad/adapter-password" in ADMIN_READS
     for who in (JORDAN, VAL):
         code, out, raw = post(hub, {"password": SECRET, "again": SECRET}, who=who)
-        assert code == 403 and "Admins only" in out["error"]
+        assert code == 403 and "admins only" in out["error"]
         assert get(hub, who)[0] == 403
     assert post(hub, {"password": SECRET, "again": SECRET}, who=None)[0] == 401        # never without a person
     assert get(hub, None)[0] == 401

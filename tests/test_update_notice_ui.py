@@ -202,7 +202,9 @@ def test_after_updated_a_later_outage_is_connection_lost(site, browser):
 
 
 def test_updating_that_outstays_its_bound_becomes_connection_lost(site, browser):
-    pg = open_page(browser, site, CONN + "window.SIZEUP_UPDATE_NOW_MAX_MS = 2500;")
+    # the bound runs from "now": long enough that a slow runner's handover and bar still read "updating" (2.5 s was
+    # outstayed on CI before the bar was read), short enough to wait out
+    pg = open_page(browser, site, CONN + "window.SIZEUP_UPDATE_NOW_MAX_MS = 6000;")
     standby(site)
     banner(pg, "soon")
     site.cad.update_notice.draining()

@@ -1098,7 +1098,7 @@ function clipUrl(t, withTones) {
 }
 function pageMenuItems(t) {
   const out = t.voice_at > 0 ? [{ label: "Play with tones", disabled: t.has_audio === false, run: () => play(clipUrl(t, true)) }] : [];
-  if (t.page && canDo("admin")) out.push({ label: "Re-read tones", disabled: t.has_audio === false, run: () => rereadTones(t) });
+  if (t.page && canDo("app")) out.push({ label: "Re-read tones", disabled: t.has_audio === false, run: () => rereadTones(t) });
   return out;
 }
 // The page's recording through the tone decoder again (#115: a page decoded before a decoder fix): its pairs matched
@@ -1411,7 +1411,7 @@ function radioRow(t, ctx = {}) {
   if (!BOARD) {
     const acts = el("span", "feed-acts");
     for (const e of t.events || []) if (e.id !== ctx.current) acts.append(evChip(e));
-    if ((t.page === "unknown" || oursNamed(t)) && canDo("admin")) acts.append(nameTonesButton(t));
+    if ((t.page === "unknown" || oursNamed(t)) && canDo("app")) acts.append(nameTonesButton(t));
     const m = txMenu(t, ctx);
     if (busy) { m.setAttribute("aria-busy", "true"); m.title = "Re-transcribing…"; }
     acts.append(m);
@@ -1726,10 +1726,12 @@ function txMenuItems(t) {
     if (t.emergency) items.push({ label: "All clear", hint: "ends the emergency window", run: () => alarmTx(t, "clear") });
     items.push("-");
   }
-  if (canDo("admin")) {
+  if (canDo("platform")) {            // (POST /api/retranscribe: STT spend, a platform admin's)
     const waiting = rerunWaiting(t);
     items.push({ label: waiting ? "Re-transcribing…" : "Re-transcribe", disabled: t.has_audio === false || waiting,
                  hint: t.has_audio === false ? "audio expired" : "", run: () => rerunTx(t) });
+  }
+  if (canDo("app")) {
     if (window.SttFix) items.push({ label: "Correct transcript", run: () => SttFix.open(t) });   // stt-fix.js
   }
   items.push({ label: "Copy text", disabled: !t.text, run: () => copyText(t) });
@@ -4569,11 +4571,13 @@ async function loadWho(fresh) {
 // through Cloudflare Access (sizeup/cad/api.py WRITES); this only shows it: Settings read-only for a
 // dispatcher, every action off for a viewer or a deactivated user, each with a banner naming the
 // admins. Without Access (whoami enforced: false) nothing changes.
-function canDo(need) {             // "dispatch" (run calls) | "admin" (Settings, the radios) | "active" (a vote, a note)
-  const w = cad.who;
+// The roles (platform_admin > app_admin > dispatcher > viewer) and the levels they reach (sizeup/rbac.py MAY).
+const CAN = { platform_admin: ["dispatch", "app", "platform"], app_admin: ["dispatch", "app"], dispatcher: ["dispatch"] };
+function canDo(need) {             // "dispatch" (run calls) | "app" (the department's Settings) | "platform" (the hub: tokens,
+  const w = cad.who;               // spend, retention, hardware, import) | "active" (a vote, a note); "admin" is "app"
   if (!w || !w.enforced) return true;
   if (need === "active") return w.active !== false || !!w.bootstrap;     // anyone signed in, never a deactivated account
-  return w.may === "admin" || (need === "dispatch" && w.may === "dispatcher");
+  return (CAN[w.may] || []).includes(need === "admin" ? "app" : need);
 }
 function askAdmin() {
   const a = (cad.who && cad.who.admins) || [];
@@ -4598,14 +4602,19 @@ function roLockAll() {             // every render, and whatever appears later (
   if (!cad.who || !cad.who.enforced) return;
   const main = document.querySelector(".cad-main");
   if (!canDo("dispatch")) roLock(main, RO_DISPATCH);
-  if (!canDo("admin")) {
+  if (!canDo("app")) {
     roLock($("#settings .s-content"), "button, input, select, textarea", RO_SETTINGS_KEEP);
+  } else if (!canDo("platform")) {       // an app admin: what is only the platform's (data-tier="platform": an import, a platform admin's row)
+    for (const n of document.querySelectorAll("#settings .s-content [data-tier=platform]")) {
+      roLock(n, "button, input, select, textarea", RO_SETTINGS_KEEP);
+      if (n.matches("button, input, select, textarea") && !n.disabled) { n.disabled = true; n.dataset.ro = "1"; }
+    }
   }
 }
 function applyRoles() {
   const w = cad.who;
   if (!w || !w.enforced) return;
-  const viewOnly = !canDo("dispatch"), roSettings = !canDo("admin");
+  const viewOnly = !canDo("dispatch"), roSettings = !canDo("app");
   document.body.classList.toggle("ro-dispatch", viewOnly);
   document.body.classList.toggle("ro-settings", roSettings);
   const banner = $("#role-banner");
@@ -4631,7 +4640,7 @@ document.addEventListener("visibilitychange", () => {     // back from another t
   if (document.visibilityState === "visible" && cad.who) loadWho(true);
 });
 // Settings, the Radios editor and the feed draw on their own too: lock what appears.
-new MutationObserver(() => { if (cad.who && cad.who.enforced && !canDo("admin")) roLockAll(); })
+new MutationObserver(() => { if (cad.who && cad.who.enforced && !canDo("platform")) roLockAll(); })
   .observe(document.body, { childList: true, subtree: true });
 
 async function boot() {

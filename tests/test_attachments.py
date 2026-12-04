@@ -225,7 +225,7 @@ def test_only_an_admin_deletes_and_the_record_stays(tmp_path):
                JORDAN)[1]["attachment"]["id"]
     objs = a.public(a.row(aid))["objects"]
     path = f"/api/cad/attachments/{aid}/delete"
-    assert needs(path) == "admin"
+    assert needs(path) == "platform"
     assert call(api, path, {}, JORDAN)[0] == 403 and call(api, path, {}, VAL)[0] == 403
     assert [m for m, _ in a.fake.calls if m == "DELETE"] == []                   # nobody else deletes anything
     code, out = call(api, path, {}, CASEY)

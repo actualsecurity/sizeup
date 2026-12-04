@@ -4,7 +4,7 @@
   "title": "Station state post",
   "description": "The body of POST /api/station/state, as the station sends it today (StationLink._state, sizeup/cloud/station.py). The latest post wins and nothing is queued: it is the station's heartbeat, who is talking now, the page going out now and, about every 5 s, its whole status. Plain JSON, never gzipped, with a Content-Length; the hub takes at most 4 MiB. Times are Unix seconds (a fraction allowed), never milliseconds. Two variants: without `status` (sent at once when the talkers change, and every 2 s while someone talks) and with `status`.",
   "x-status": "as-built",
-  "x-version": 2,
+  "x-version": 3,
   "x-complete": true,
   "type": "object",
   "required": ["at", "talking", "paging"],
@@ -868,7 +868,7 @@
             "paused": {"type": "boolean", "description": "New streams are paused (a live POST over 1 s)."},
             "off": {"type": "boolean", "description": "The hub answered 404: the lane is off until its caps change."},
             "want": {"type": "object", "description": "The hub's live_want as held: {rev, channels, left_s}.", "additionalProperties": true},
-            "capture": {"type": "object", "description": "The capture: {streams, chunks, encode_ms} (the reader threads' time spent encoding).", "additionalProperties": true},
+            "capture": {"type": "object", "description": "The capture: {streams, chunks, encode_ms, missed} (encode_ms: the reader threads' time spent encoding; missed: {reason: n} by refused | lane_off | record_off | unknown_kind | folded | late, transmissions the hub wanted that made no stream (late: one that started partway), each also said in the station's log).", "additionalProperties": true},
             "ab": {
               "title": "Live vs clip A/B",
               "description": "The live-vs-clip measurement (sizeup/radio/liveab.py LiveAB.stats; [radio] live_ab): a sample of the streams someone listened to, each compared with its clip on the station, the numbers in its log. Counts since the station started. Nothing is stored. A station before it sends none.",
@@ -963,8 +963,24 @@
                         "maxLength": 120,
                         "description": "`starting` before the first report, then the runner's word (`ok`, `backing_off`, `failing`, ...)."
                       },
-                      "reason": {"type": "string", "maxLength": 120, "description": "Why, when not ok; \"\" otherwise."}
+                      "reason": {"type": "string", "maxLength": 120, "description": "Why, when not ok; \"\" otherwise."},
+                      "until": {"type": ["number", "null"], "minimum": 0, "exclusiveMaximum": 100000000000, "description": "From #1112 on: when its stop lifts, the adapter's own word, Unix seconds; null when it does not say."}
                     }
+                  }
+                },
+                "start_hold": {"type": "number", "minimum": 0, "exclusiveMaximum": 100000000000, "description": "From #1112 on: the adapters' start is held after restarts until this time, Unix seconds (only while held)."},
+                "logons": {
+                  "title": "Log-ons a restart spends",
+                  "description": "From #1112 on: the adapters' starts within their log-on budget's window, as the station counts them (only once an adapter has started here).",
+                  "x-complete": true,
+                  "type": "object",
+                  "required": ["left", "of", "window_s", "low"],
+                  "additionalProperties": true,
+                  "properties": {
+                    "left": {"type": "integer", "minimum": 0, "description": "Starts left in the window."},
+                    "of": {"type": "integer", "minimum": 1, "description": "Starts the window takes."},
+                    "window_s": {"type": "number", "minimum": 0, "description": "The window, seconds."},
+                    "low": {"type": "boolean", "description": "Few left: Health and the warnings say so."}
                   }
                 }
               }

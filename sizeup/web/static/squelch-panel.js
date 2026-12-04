@@ -21,7 +21,7 @@ window.SquelchPanel = (() => {
   const FIELDS = [["open_db", "Open", "dB", "Quieting under the idle hiss that opens the squelch (dB). Higher: fewer noise opens, weak carriers missed."],
     ["close_db", "Close", "dB", "Stays open above this quieting (dB), under Open."],
     ["min_open_s", "Min", "s", "Carrier shorter than this: nothing kept, never shown as TX (s)."]];
-  const ro = () => typeof canDo === "function" && !canDo("admin");
+  const ro = () => typeof canDo === "function" && !canDo("platform");
   const num = (v, d = 1) => (v === null || v === undefined ? "—" : Number(v).toFixed(d));
   const db = (v) => (v === null || v === undefined ? "—" : String(Math.round(Number(v) * 10) / 10));   // 13, 12.5
 

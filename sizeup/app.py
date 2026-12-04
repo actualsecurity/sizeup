@@ -582,9 +582,12 @@ class App:
         # SIZEUP_TR_LIVE), only for a system whose config.json says live "on" and per_tx "on"; None otherwise. The hub
         # link starts it (sizeup/cloud/station.py): with no link nothing is wanted.
         self.live_p25 = None
+        self.live_p25_clips = None            # (#1036 PR 3) its streams' ends: the clips their transmissions became
         if self.recorder is not None and os.environ.get(trunk_recorder.UNIT_ENV) == "1":
             from sizeup.radio import livep25
             self.live_p25 = livep25.make(cfg.p25_recorder_dir or ".", cfg.p25_systems, self.tg, log)
+            if self.live_p25 is not None:
+                self.live_p25_clips = livep25.ClipHandoff(self.live_p25)
         self._booting = False                 # start(): each system's dongles are handed over together
         # The reception test (#410, sizeup/radio/reception.py): one dongle lent to one side of such a system for a
         # while, measured instead of kept; the job it paused comes back after (and at a restart: start()).
@@ -609,6 +612,7 @@ class App:
         self._groups_file = self._mode_file.with_name(antenna.FILE) if self._mode_file and self.shared else None
         self.groups, self._groups_problem = antenna.load(self._groups_file)
         self._kind = {c.label: c.kind for c in cfg.channels}     # (also below; _parkable needs it now)
+        self._kind_set = {c.label for c in cfg.channels if getattr(c, "kind_set", True)}   # (kind given in the config)
         self._unpark_unparkable()
         if self._groups_problem:               # never silently: the dongles run unlocked until the groups are saved
             log(f"sdr: CRITICAL antenna groups dropped: {self._groups_problem}; every dongle runs unlocked until "
@@ -664,6 +668,7 @@ class App:
         self._mode_lock = threading.RLock()
         self.switching = False
         self._kind = {c.label: c.kind for c in cfg.channels}
+        self._kind_set = {c.label for c in cfg.channels if getattr(c, "kind_set", True)}
         # (#747: its high-water mark beside the station's state, so calls written while sizeup was down come in late)
         self.p25 = (CallIngest(cfg.p25_dir, cfg.p25_talkgroups, self._call, {**cfg.unit_callsigns, **cfg.p25_aliases}, on_event=log,
                                name=P25_MODE,
@@ -735,7 +740,8 @@ class App:
         # (each stream at the gain its channel's clips were given, #1050: learnt in _keep_clip, kept across restarts)
         self.live_audio = LiveAudio(lambda label: self._kind.get(label, ""),
                                     lambda label: self.channel_pref(label)["record"], log=log,
-                                    gains_path=(self.clips_dir.parent / "live_gains.json") if self.clips_dir else None)
+                                    gains_path=(self.clips_dir.parent / "live_gains.json") if self.clips_dir else None,
+                                    kind_set=lambda label: label in self._kind_set)
         # ... and, on a sample of what was listened to, measured against its clip (radio/liveab.py: numbers in the log)
         self.live_audio.ab = LiveAB(self._clip_pcm, log=log) if getattr(cfg, "live_ab", True) else None
         self.tap.audio = self.live_audio
@@ -800,6 +806,11 @@ class App:
         # started in start() (never on the hub: it has none). Their events go to the hub's outbox, or the CAD here.
         self.sources_runner = None
         self.sources_loaded = threading.Event()   # their load is over (a runner or none): station logs wait for it (#548)
+        # (#1112) their start times across restarts (sizeup/sources/starts.py, set in start_sources), and when a start
+        # held after restarts goes ahead (None: none held)
+        self.source_starts = None
+        self.sources_hold_until: float | None = None
+        self.sources_loads = 0                    # loads begun: the log shipper builds its adapter names again (#548)
         # The map caches kept across hub restarts (sizeup/cachesync.py, #229): on a new Fargate task, the county GIS
         # layers, the camera lists, Metro-North's stations and the FAA registry come back from the S3 backups bucket.
         # Since #251 that happens in the background after the CAD serves (start_layers -> _load_layers), and the
@@ -1596,15 +1607,17 @@ class App:
             pass
 
     def _metric_tx(self, label: str, kind: str, seg: Segment, ids: bool = False, am: bool = False,
-                   classified: bool = False, cont: bool | None = None) -> None:
+                   classified: bool = False, cont: bool | None = None, tones: bool = False) -> None:
         """A transmission's numbers for the hub's signal metrics (sizeup/cloud/metrics.py): a dict queued, nothing else;
-        never in the way of the transmission. classified: a paging channel's, sorted by _page_metric_kind."""
+        never in the way of the transmission. classified: a paging channel's, sorted by _page_metric_kind; tones: a tone
+        pair or a lone tone heard in it (a weak page that lost its B tone too: the paging guard's Open ceiling counts
+        only those)."""
         m = self.metrics
         if m is None:
             return
         try:
             m.tx(label, kind, seg, ids=ids, am=am, **({"classified": True} if classified else {}),
-                 **({"cont": cont} if cont is not None else {}))
+                 **({"cont": cont} if cont is not None else {}), **({"tones": True} if tones else {}))
         except Exception:  # noqa: BLE001 - a metric, never the radio path's problem
             pass
 
@@ -1732,7 +1745,7 @@ class App:
         # (a new page keyed inside the last one's continuation window, its own tones: not a continuation, its level
         # at open is a page's own: PageHold makes it a page of its own too)
         self._metric_tx(ch.label, self._page_metric_kind(seg, decoded), seg, classified=True,
-                        cont=bool(seg.cont and not decoded[0]))
+                        cont=bool(seg.cont and not decoded[0]), tones=bool(decoded[0] or decoded[1]))
         if not self.channel_pref(ch.label)["record"]:   # Settings > Radios: not recorded (receiver keeps running)
             log(f"{ch.label}: {assemble(ch.label, ch.mhz, seg, self.plan, *decoded).kind} not recorded "
                 "(Record is off in Settings > Radios)")
@@ -2034,6 +2047,7 @@ class App:
             if not why:
                 self.tg.seen(call.talkgroup, dropped=True)
                 self._drop_recorder_files(call, keep_record)
+                self._p25_live_clips(self.tg.county, call, [])
                 return
             kept = "emergency"
             if not emergency:
@@ -2046,12 +2060,14 @@ class App:
             self._heard("p25", src, tag, call.start, call.label)
         key = channels.tg_key(call.talkgroup)
         eng = self.stt_engine(key)
+        made: list = []
         if call.audio is not None:
             # One row per key-up (issue #62): 60 Control and the unit it's talking to, a unit keying
             # twice, a radio with no ID; each piece is transcribed with only its own talker as the hint.
             for k, pc in enumerate(split_turns(call)):
                 if pc.id in taken:
                     continue
+                made.append(pc)
                 t = Traffic(pc.id, call.label, pc.start, pc.end, "", status="pending", unit=pc.talker,
                             talkgroup=call.talkgroup, rig=self.radios.rig_p25(pc.pairs),
                             radio_id=", ".join(src for src, _t in pc.pairs if src))
@@ -2084,6 +2100,7 @@ class App:
                     t.raw, t.confidence, t.status, t.model = "", None, "no_speech", ""  # type: ignore[attr-defined]
                     t.stt = ""  # type: ignore[attr-defined]
                     self._transcribed(t)
+        self._p25_live_clips(self.tg.county, call, made)
         self._drop_recorder_files(call, keep_record)  # sizeup's clip is the one copy kept
 
     def _call_system(self, rt, call: Call) -> None:
@@ -2099,6 +2116,7 @@ class App:
         if self._late_dup(call):                     # (#747)
             return
         if not part and self.reception.on_call(rt, call):   # a reception test (#410): counted there, nothing of it kept
+            self._p25_live_clips(name, call, [])
             return self._drop_recorder_files(call, False)
         tier = self.tg.tier(tg, name)
         if call.encrypted and tier in tiers.RECORDED:
@@ -2108,6 +2126,7 @@ class App:
         if tier not in tiers.RECORDED:               # off, or encrypted (never recorded: nothing to keep)
             self.tg.seen(tg, dropped=True, system=name)
             self._drop_recorder_files(call, False)
+            self._p25_live_clips(name, call, [])
             return
         if not part:
             self.tg.seen(tg, system=name)
@@ -2118,11 +2137,13 @@ class App:
         key = sources.channel_key(name, tg)
         eng = "off" if tier == tiers.RECORD else channels.effective(
             dict(self.channel_pref(key), transcribe=True), self.aws_ok(key)[0])
+        made: list = []
         if call.audio is not None:
             taken = getattr(call, "late_taken", None) or set()     # (#747) its key-ups logged before the restart
             for k, pc in enumerate(split_turns(call)):
                 if pc.id in taken:
                     continue
+                made.append(pc)
                 talker = (self.radios.talkers(name, pc.pairs, pc.talker) if name in radios_mod.OTHER_P25 else pc.talker)
                 t = Traffic(pc.id, call.label, pc.start, pc.end, "", status="pending", unit=talker,
                             talkgroup=call.talkgroup, rig="", radio_id=", ".join(src for src, _t in pc.pairs if src))
@@ -2155,7 +2176,16 @@ class App:
                     t.raw, t.confidence, t.status, t.model = "", None, "no_speech", ""  # type: ignore[attr-defined]
                     t.stt = ""  # type: ignore[attr-defined]
                     self._transcribed(t)
+        self._p25_live_clips(name, call, made)
         self._drop_recorder_files(call, False)
+
+    def _p25_live_clips(self, system: str, call: Call, made: list) -> None:
+        """(#1036 PR 3, radio/livep25.py ClipHandoff) The P25 live streams of this call's transmissions end with the
+        clips they became (made: the pieces that became rows, in this part or at this call's end; [] at an end that
+        kept nothing). Nothing without the live receiver; never in the way of the recording."""
+        h = self.live_p25_clips
+        if h is not None:
+            h.call(system, call, made)
 
     def _p25_activity(self, source: str, minute: int, calls: int, radios: list[str]) -> None:
         """A minute's key-ups on an encrypted talkgroup (#409): to the radio log's activity table (the hub's, from a
@@ -6916,10 +6946,29 @@ class App:
         require_station(role)                      # HubRefused: a hard check, before anything is looked at
         root = Path(self.cfg.cad_db).parent if self.cfg.cad_db else Path(".")
         env = dict(os.environ)                     # as it is now: the thread may start late
+        from sizeup.cloud.logship import adapters_expected
+        from sizeup.sources.starts import FILE as STARTS_FILE, StartLog
+        self.source_starts = StartLog(Path(self.cfg.cloud_outbox).with_name(STARTS_FILE) if self.cfg.cloud_outbox
+                                      else root / STARTS_FILE, log=log)
 
         def load() -> None:                        # off the start path: a slow or hanging factory never holds it up
             try:
-                adapters = load_adapters(context_for(root, log), log=log, env=env, role=role)
+                if self._sources_restart_hold():   # (#1112) the app stopped during the hold
+                    return
+                # kept before any factory is called (one may log on at once), when there is an adapter to start
+                started = self.source_starts.record() if adapters_expected(env=env) else None
+                self.sources_loads += 1            # (#548) the log shipper holds again and names them anew
+                ctx_for, called = context_for(root, log), []
+
+                def ctx(where):                    # asked right before each factory is called
+                    called.append(where)
+                    return ctx_for(where)
+                adapters = load_adapters(ctx, log=log, env=env, role=role)
+                if adapters:
+                    self.source_starts.learn(adapters)
+                elif started is not None and not called:
+                    # no factory was called: nothing spent. One that ran (and raised) may have logged on: it counts
+                    self.source_starts.forget(started)
                 if adapters and not self._stopping.is_set():
                     self.sources_runner = SourceRunner(adapters, self._source_out, log=log, role=role,
                                                        target=self.forwarding, env=env).start()
@@ -6932,6 +6981,31 @@ class App:
             finally:
                 self.sources_loaded.set()          # after sources_runner: the log shipper's markers are complete
         threading.Thread(target=load, name="sources-load", daemon=True).start()
+
+    def _sources_restart_hold(self) -> bool:
+        """(#1112) The adapters' first start after restarts waits while the recent starts crowd their log-on budget
+        (sizeup/sources/starts.py; never the first starts of a window: a boot, a restart). Said once, with when it lifts;
+        the station's log shipper goes on meanwhile (nothing of an adapter is loaded yet). True: the app stopped."""
+        starts = self.source_starts
+        until = starts.hold_until() if starts is not None else 0.0
+        if not until:
+            return False
+        _, w = starts.budget()
+        self.sources_hold_until = until
+        log(f"incident sources: start held until about {tz.hhmm(until)}: {len(starts.recent())} starts in the last "
+            f"{w / 60:g} min (each restart spends a log-on)")
+        self.sources_loaded.set()                  # (none loaded yet: no adapter name to keep out of the logs)
+        end = time.monotonic() + max(0.0, until - time.time())     # (a wall clock stepped meanwhile never moves it)
+        try:
+            while not self._stopping.is_set() and (left := end - time.monotonic()) > 0:
+                self._stopping.wait(min(left, 60.0))
+        finally:
+            self.sources_hold_until = None
+        if self._stopping.is_set():
+            return True
+        self.sources_loaded.clear()                # the load holds the log shipper again until it is over (#548)
+        log("incident sources: start hold over")
+        return False
 
     def sources_poll_now(self, reason: str = "") -> int:
         """Paging tones of ours, a radio pre-alert, an airport alert (here, or the hub's job): the adapters poll now

@@ -268,7 +268,7 @@ def test_the_settings_are_audited_exported_and_imported(tmp_path):
                 post(cad, "import", action="dry_run", settings=doc)
         # admins only, like the rest of Settings
         from sizeup.cad.api import needs
-        assert needs("/api/cad/settings/camera_wall", {"action": "set"}) == "admin"
+        assert needs("/api/cad/settings/camera_wall", {"action": "set"}) == "app"
     finally:
         h.close()
 

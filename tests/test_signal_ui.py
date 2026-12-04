@@ -215,7 +215,7 @@ def squelch_data(admin=True, status=200):
     sugg = mi.suggest(floor_minutes(NOW - 7 * DAY, 7 * 1440), transmissions(NOW - 7 * DAY, 7 * DAY, [20.0] * 212),
                       mi.DEFAULTS, NOW)
     page = mi.suggest(floor_minutes(NOW - 7 * DAY, 7 * 1440, kind="paging"),
-                      [dict(d, pc=1) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [22.0] * 30, kind="page")],
+                      [dict(d, pc=1, tn=1) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [22.0] * 30, kind="page")],
                       mi.DEFAULTS, NOW)
     row = lambda key, kind, run=(10.0, 6.0): {"key": key, "kind": kind, "editable": kind in ("traffic", "paging"), "set": {},
                              "state": "ok",

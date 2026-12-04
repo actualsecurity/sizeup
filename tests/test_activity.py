@@ -15,7 +15,7 @@ from sizeup.cad.api import CadApi
 from sizeup.cloud.access import Identity
 from tests.test_access import hub, jwks, keys, jwt, req, verifier  # noqa: F401  (fixtures)
 from tests.test_cad import make_cad, uid
-from tests.test_roles import CASEY, DEE, JORDAN, VAL, call, people
+from tests.test_roles import AMY, CASEY, DEE, JORDAN, VAL, call, people
 
 IP, UA = "203.0.113.9", "Mozilla/5.0 (Macintosh) Chrome/129"
 
@@ -119,10 +119,10 @@ def test_refusals_are_logged(api):
     assert code == 409                                                                  # the last admin
     got = [(r["email"], r["kind"], r["summary"], r["incident_number"], r["ok"]) for r in reversed(rows(api, kind="refused"))]
     assert got == [
-        (JORDAN, "refused", "Refused: settings/users (needs admin; dispatcher)", None, False),
+        (JORDAN, "refused", "Refused: settings/users (needs app; dispatcher)", None, False),
         (VAL, "refused", f"Refused: incident/{inc['id']}/note (needs dispatch; viewer)", inc["number"], False),
         (DEE, "refused", f"Refused: incident/{inc['id']}/note (needs dispatch; dispatcher, deactivated)", inc["number"], False),
-        (CASEY, "refused", "Refused: settings/users (the last admin)", None, False),
+        (CASEY, "refused", "Refused: settings/users (the last platform admin)", None, False),
     ]
 
 
@@ -153,12 +153,12 @@ def test_your_own_activity_and_an_admin_everyones(api):
     assert [s["email"] for s in out["seen"]] == [JORDAN] and out["seen"][0]["last_ip"] == IP
     assert get(api, "/api/cad/activity", f"email={JORDAN}&kind=refused", JORDAN)[1]["rows"][0]["kind"] == "refused"
     code, out = get(api, "/api/cad/activity", f"email={CASEY}", JORDAN)
-    assert code == 403 and "Admins only" in out["error"]
+    assert code == 403 and "admins only" in out["error"]
     assert get(api, "/api/cad/activity", "", VAL)[1]["rows"] == []                          # a viewer: theirs (none)
     # Casey (admin): anyone's, or everyone's
     code, out = get(api, "/api/cad/activity", "", CASEY)
     assert code == 200 and out["all"] and {r["email"] for r in out["rows"]} == {JORDAN, CASEY}
-    assert {s["email"] for s in out["seen"]} == {CASEY, JORDAN, VAL, DEE}
+    assert {s["email"] for s in out["seen"]} == {CASEY, AMY, JORDAN, VAL, DEE}
     assert [r["kind"] for r in get(api, "/api/cad/activity", f"email={JORDAN}&kind=action", CASEY)[1]["rows"]] == ["action"]
     assert len(get(api, "/api/cad/activity", "limit=1", CASEY)[1]["rows"]) == 1
     assert get(api, "/api/cad/activity", f"since={api.clock.t + 1}", CASEY)[1]["rows"] == []
@@ -168,7 +168,7 @@ def test_your_own_activity_and_an_admin_everyones(api):
 def test_the_csv_is_for_admins(api):
     call(api, "/api/cad/incident", {"type": "STRU", "address": "209 Westchester Ave"}, JORDAN)
     code, out = get(api, "/api/cad/export/activity.csv", "", JORDAN)
-    assert code == 403 and "Admins only" in out["error"]
+    assert code == 403 and "admins only" in out["error"]
     code, raw = get(api, "/api/cad/export/activity.csv", f"email={JORDAN}", CASEY)
     assert code == 200
     table = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"))))
@@ -237,7 +237,7 @@ def test_the_hub_logs_who_signed_in_and_what_they_did(keys, hub):  # noqa: F811
     assert [(r["kind"], r["summary"], r["ip"], r["ua"]) for r in reversed(out["rows"])] == [
         ("signin", "Signed in", IP, UA),
         ("action", f"Created {inc['number']} STRU at 209 Westchester Ave", IP, UA),
-        ("refused", "Refused: talkgroup (needs admin; dispatcher)", IP, UA)]
+        ("refused", "Refused: talkgroup (needs platform; dispatcher)", IP, UA)]
     assert req(hub.url + "/api/cad/activity?email=" + CASEY, headers=as_(JORDAN))[0] == 403
     assert req(hub.url + "/api/cad/export/activity.csv", headers=as_(JORDAN))[0] == 403
     code, out = req(hub.url + "/api/cad/activity?email=" + CASEY, headers=as_(CASEY))

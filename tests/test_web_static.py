@@ -102,16 +102,16 @@ def test_every_post_the_scripts_make_is_in_the_permission_map():
     """The POSTs the page makes (a transmission's menu: add to / remove from an event, re-transcribe; Settings > Radios' switches,
     closing the paged incident) need what the server enforces (sizeup/cad/api.py WRITES)."""
     scripts = "".join(js(n) for n in JS_FILES)
-    for path, literal, role in (("/api/retranscribe", '"/api/retranscribe"', "admin"),
-                                ("/api/talkgroup", '"/api/talkgroup"', "admin"),
-                                ("/api/talkgroup-group", '"/api/talkgroup-group"', "admin"),
-                                ("/api/mode", '"/api/mode"', "admin"),
+    for path, literal, role in (("/api/retranscribe", '"/api/retranscribe"', "platform"),
+                                ("/api/talkgroup", '"/api/talkgroup"', "platform"),          # (no body: the higher; Main alone is app)
+                                ("/api/talkgroup-group", '"/api/talkgroup-group"', "platform"),
+                                ("/api/mode", '"/api/mode"', "platform"),
                                 ("/api/cad/incident/12/link", "`/api/cad/incident/${inc.id}/link`", "dispatch"),
                                 ("/api/cad/incident/12/unlink", "`/api/cad/incident/${e.id}/unlink`", "dispatch"),
-                                ("/api/cad/settings/tones", '"/api/cad/settings/tones"', "admin"),
-                                ("/api/cad/settings/notify", '"/api/cad/settings/notify"', "admin"),   # the push topics' test push
+                                ("/api/cad/settings/tones", '"/api/cad/settings/tones"', "app"),
+                                ("/api/cad/settings/notify", '"/api/cad/settings/notify"', "platform"),   # the push topics' test push
                                 ("/api/cad/datasources/gis:hydrants/refresh",
-                                 "`/api/cad/datasources/${encodeURIComponent(s.key)}/refresh`", "admin"),
+                                 "`/api/cad/datasources/${encodeURIComponent(s.key)}/refresh`", "platform"),
                                 ("/api/incident/abc/close", "`/api/incident/${encodeURIComponent(id)}/close`", "dispatch")):
         assert literal in scripts, f"no script posts to {path}"
         assert needs(path) == role, path
@@ -184,7 +184,7 @@ def test_no_health_banner_on_the_console_or_the_board_and_health_is_an_admins_ta
     ok = re.search(r"^function sPlaceOk\(g, place\) \{(.*?)^\}", s, re.S | re.M).group(1)
     assert 'g === "platform" && !sPlatform()' in ok and "sIsHub() === (place.need" in ok
     body = re.search(r"^function sHealth\(panel\) \{(.*?)^\}", s, re.S | re.M).group(1)
-    assert body.index('canDo("admin")') < body.index("StationHealth.mount(panel)")
+    assert body.index('canDo("platform")') < body.index("StationHealth.mount(panel)")
     # the old places (a push's link, a bookmark) land on the tab (S_LEGACY); the hub's state decides before anything is rewritten
     assert 'health: "platform/health/health"' in s and '"system/health": "platform/health/health"' in s
     assert 'if (place.need && cad.state) return' in s
@@ -194,7 +194,7 @@ def test_no_health_banner_on_the_console_or_the_board_and_health_is_an_admins_ta
         assert f'"{href}"' in health, href
     # the Station row (Settings > Radios > Receivers) links there for an admin only
     rc = js("radio-controls.js")
-    assert 'if (r.link && (typeof canDo !== "function" || canDo("admin")))' in rc
+    assert 'if (r.link && (typeof canDo !== "function" || canDo("platform")))' in rc
     # the alarms keep their own on-screen alarm for everyone: alarm.js on every page of cad.html, on each state push
     assert '<script src="/static/alarm.js"></script>' in html and "cad.hooks.push(update)" in js("alarm.js")
 
@@ -219,7 +219,7 @@ def test_one_menu_component_with_its_keys_on_every_transmission_row():
     items = re.search(r"^function txMenuItems\(t\) \{(.*?)^\}", cad, re.S | re.M).group(1)
     for label in ('"Add to event"', "Remove from ${n}", "(auto: ${whyText(", '"Re-transcribe"', '"Copy text"'):
         assert label in items, label
-    assert items.index('canDo("dispatch")') < items.index('"Add to event"') and 'canDo("admin")' in items
+    assert items.index('canDo("dispatch")') < items.index('"Add to event"') and 'canDo("platform")' in items and 'canDo("app")' in items
     assert 'radioRow(t, { scope: "feed" })' in js("cad-feed.js")
     assert 'radioRow(t, { scope: "rv" })' in js("radio-view.js")
     assert 'radioRow(x.t, { scope: "inc", current: inc.id })' in cad
@@ -266,7 +266,7 @@ def test_one_play_button_on_page_rows_skips_the_tones():
     assert "function clipUrl(t, withTones)" in cad and "#t=${Number(t.voice_at).toFixed(2)}" in cad
     row = re.search(r"^function radioRow\(t, ctx = \{\}\) \{(.*?)^\}", cad, re.S | re.M).group(1)
     assert row.count('el("button", "play")') == 1 and "playBtn(b, clipUrl(t, false))" in row
-    assert "pageNote(t)" in row and 'nameTonesButton(t)' in row and 'canDo("admin")' in row.split("nameTonesButton")[0]
+    assert "pageNote(t)" in row and 'nameTonesButton(t)' in row and 'canDo("app")' in row.split("nameTonesButton")[0]
     items = re.search(r"^function txMenuItems\(t\) \{(.*?)^\}", cad, re.S | re.M).group(1)
     assert "pageMenuItems(t)" in items and '"Play with tones"' in cad
     pages = re.search(r"^function renderSourcePages\(inc\) \{(.*?)^\}", cad, re.S | re.M).group(1)

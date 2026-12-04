@@ -338,7 +338,7 @@ def test_the_labels_and_formula_guard_are_read(cad):
 
 def test_only_admins_write(api):
     for p in ("/api/cad/hydrants", "/api/cad/hydrants/c990001", "/api/cad/hydrants/h1", "/api/cad/hydrants/import"):
-        assert needs(p) == "admin", p
+        assert needs(p) == "app", p
     for email in (JORDAN, VAL):
         code, out = call(api, "/api/cad/hydrants/c990001", {"status": "oos"}, email)
         assert code == 403, (email, out)
@@ -607,7 +607,7 @@ def test_the_script_wires_the_layer_card_editor_and_settings():
     assert "Hydrants.iconExpr()" in gis and "Hydrants.show(" in gis and "Hydrants.legend(" in gis
     assert '"/api/cad/hydrants/import"' in src and "/api/cad/hydrants.csv" in src and 'action: "preview"' in src
     assert "draggable: true" in src and "reset_position" in src and 'act(h, "remove")' in src
-    assert 'canDo("admin")' in src                                           # editing: admins only (the hub refuses others)
+    assert 'canDo("app")' in src                                           # editing: admins only (the hub refuses others)
     html = (STATIC / "cad.html").read_text()
     assert '<script src="/static/hydrants.js"></script>' in html and 'id="d-hydrants"' in html and 'id="s-hydrants"' in html
     assert html.index('src="/static/cad.js"') < html.index("/static/hydrants.js")       # cad.js's helpers first
@@ -1174,7 +1174,7 @@ def test_search_through_the_api_for_anyone_signed_in(api):
         assert code == 200 and [r["key"] for r in out["rows"]] == ["c990002"] and out["filters"] == ["OOS"], email
     assert get(api, "/api/cad/hydrants/search?q=9001&limit=1")[1]["total"] == 2
     assert get(api, "/api/cad/hydrants/search?q=9001&limit=x")[0] == 400
-    assert needs("/api/cad/hydrants/search") == "admin"                      # (a POST there: refused)
+    assert needs("/api/cad/hydrants/search") == "app"                      # (a POST there: refused)
     assert call(api, "/api/cad/hydrants/search", {}, CASEY)[0] == 400
     assert HYDRANT.fullmatch("/api/cad/hydrants/search")
 

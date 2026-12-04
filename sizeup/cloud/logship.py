@@ -217,6 +217,10 @@ class LogShipper:
         if complete is None:
             complete = (lambda: True) if markers is not None else (lambda: markers_complete(self.app))
         self._complete_fn = complete
+        # the app's adapter loads begun (App.sources_loads): a later load (the adapter pin moved here, H3a of #1071) is
+        # held for and named again at once, as the first one is, never left to the MARKERS_S cache
+        self._loads_fn = (lambda: 0) if markers is not None else (lambda: int(getattr(self.app, "sources_loads", 0) or 0))
+        self._loads = 0
         self._markers: set[str] = set()
         self._markers_at: float | None = None
         self._complete = False                 # the markers name every adapter (only then are they cached)
@@ -274,14 +278,21 @@ class LogShipper:
         """What names the adapter in a line. Cached MARKERS_S only once complete (#548: a set made before the runner
         existed lacks its source ids); until then made again every INCOMPLETE_S."""
         now = self.clock()
-        if self._markers_at is None or now - self._markers_at >= (MARKERS_S if self._complete else INCOMPLETE_S):
+        try:
+            loads = self._loads_fn()
+        except Exception:  # noqa: BLE001
+            loads = self._loads
+        if loads != self._loads:                        # a load begun since: hold again until it is over
+            self._complete, self._gave_up, self._hold_since = False, False, None
+        if (self._markers_at is None or loads != self._loads
+                or now - self._markers_at >= (MARKERS_S if self._complete else INCOMPLETE_S)):
             try:                                        # first: complete means the set below came after the load
-                done = self._complete or bool(self._complete_fn())     # (once complete, always: the load is over)
+                done = self._complete or bool(self._complete_fn())     # (complete until the next load begins)
             except Exception:  # noqa: BLE001
                 done = False
             try:
                 self._markers = {m.lower() for m in (self._markers_fn() or ()) if m}
-                self._markers_at, self._complete = now, done
+                self._markers_at, self._complete, self._loads = now, done, loads
             except Exception:  # noqa: BLE001 - the old set stays (a complete one stays complete); made again later
                 self._markers_at = now
             if self._thread is not None:

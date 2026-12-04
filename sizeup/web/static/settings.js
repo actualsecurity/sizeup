@@ -59,9 +59,6 @@ const S_NAV = [
     ["data", "Data sources", { p: "data" }],
     ["access", "Access", { p: "system", cards: ["backup", "audit", "styleguide"] }]]],
 ];
-// SHIM until the roles PR lands (platform_admin, canDo("platform")): cad.js canDo() answers an unknown need as the admin
-// test, so today this is the admins'. When canDo knows "platform", delete this line and use canDo("platform") in sPlaceOk.
-const sPlatform = () => canDo("platform");
 // Every old hash (#settings/<key>[/<rest>]) and where it lands (old links in pushes, bookmarks, docs); a trailing "/*"
 // carries the rest along. The ?query stays (sLegacy, sRoute).
 const S_LEGACY = {
@@ -87,7 +84,7 @@ const sSubs = (sec) => (Array.isArray(sec[2]) ? sec[2] : null);
 // A place is shown to this person: Platform to platform admins only; a hub-only tab on the hub (before the state says,
 // it is: nothing is chosen or rewritten until then); the activity where there is a sign-in.
 function sPlaceOk(g, place) {
-  if (g === "platform" && !sPlatform()) return false;
+  if (g === "platform" && !canDo("platform")) return false;
   if (place.need === "who") return !!cad.who;
   if (place.need && cad.state) return sIsHub() === (place.need === "hub");
   return true;
@@ -143,7 +140,9 @@ const S_LISTS = [["event_types", "Event types"], ["event_subtypes", "Event subty
 const S_ROLES = [["", "Committed (on a call)"], ["free", "Available (in service)"], ["dispatched", "Dispatched (set on dispatch)"],
   ["enroute", "Responding (first en route)"], ["onscene", "On location (first on scene)"], ["oos", "Unavailable (out of service)"]];
 const S_RESPONSES = [["fire", "Fire"], ["mutual_aid", "Mutual aid"], ["agency", "Other agency"]];
-const S_OP_ROLES = [["admin", "Admin"], ["dispatcher", "Dispatcher"], ["viewer", "Viewer"]];
+const S_OP_ROLES = [["platform_admin", "Platform admin"], ["app_admin", "App admin"], ["dispatcher", "Dispatcher"], ["viewer", "Viewer"]];
+// What this person may grant or touch (cosmetic: the server refuses an app admin the platform_admin role and any platform admin's row)
+const sRoleChoices = () => (canDo("platform") ? S_OP_ROLES : S_OP_ROLES.filter(([k]) => k !== "platform_admin"));
 
 // ---- small builders -----------------------------------------------------------------------------
 
@@ -458,7 +457,7 @@ function sRefresh() {
   if (window.Alarm && $("#s-alarms")) sCardMount($("#s-alarms"), Alarm.mountSettings);
   if (window.IntelSettings && $("#s-intel")) sCardMount($("#s-intel"), IntelSettings.mount);
   const kept = $("#s-audio-retention"), wall = $("#s-camera-wall");
-  if (kept && S.data.audio_retention) sCardSwap(kept, sAudioRetention(S.data.audio_retention));
+  if (kept && S.data.audio_retention && canDo("platform")) sCardSwap(kept, sAudioRetention(S.data.audio_retention));
   if (wall && S.data.camera_wall) sCardSwap(wall, sCameraWall(S.data.camera_wall));
 }
 
@@ -635,9 +634,9 @@ function sRadios() {
   const em = $("#settings-emergencies");
   if (em && S.rtab === "emergencies" && S.data.radio_emergencies) em.replaceChildren(sEmergencies(S.data.radio_emergencies));
   const th = $("#settings-signal-thresholds");
-  if (th && S.rtab === "signal" && S.data.signal_metrics && sIsHub()) th.replaceChildren(sSignalThresholds(S.data.signal_metrics));
+  if (th && S.rtab === "signal" && S.data.signal_metrics && sIsHub() && canDo("platform")) th.replaceChildren(sSignalThresholds(S.data.signal_metrics));
   const sw = $("#settings-dongle-swap");
-  if (sw && S.rtab === "receivers" && S.data.dongle_swap && sIsHub()) sw.replaceChildren(sDongleSwap(S.data.dongle_swap));
+  if (sw && S.rtab === "receivers" && S.data.dongle_swap && sIsHub() && canDo("platform")) sw.replaceChildren(sDongleSwap(S.data.dongle_swap));
 }
 
 // A gone dongle's jobs to a new one (sizeup/radio/replace.py): offered on Health and the console, moved by a person's
@@ -651,7 +650,7 @@ function sDongleSwap(d) {
     + "Audited.")));
   card.id = "s-dongle-swap";
   const [lab, cb] = sCheck(v.label, v.value, "Off: always asked");
-  cb.disabled = !canDo("admin");
+  cb.disabled = !canDo("app");
   cb.addEventListener("change", () => sPost("dongle_swap", { action: "set", key: "auto_critical", value: cb.checked },
     `${v.label}: ${cb.checked ? "on" : "off"}`));
   card.append(lab);
@@ -670,13 +669,13 @@ function sSignalThresholds(d) {
     const n = el("input", "s-num");
     n.type = "number"; n.min = String(v.min); n.max = String(v.max); n.step = "0.5";
     n.value = String(v.value);
-    n.disabled = !canDo("admin");
+    n.disabled = !canDo("app");
     n.setAttribute("aria-label", v.label);
     n.addEventListener("change", () => sPost("signal_metrics", { action: "set", key, value: Number(n.value) },
       `${v.label}: ${n.value}`));
     const row = el("div", "row");
     row.append(el("span", "s-eta-l", v.label), n, sState(v.edited ? "edited" : "default"), el("span", "spacer"));
-    if (v.edited && canDo("admin")) row.append(sBtn("Reset", `Default: ${v.default}`,
+    if (v.edited && canDo("app")) row.append(sBtn("Reset", `Default: ${v.default}`,
       () => sPost("signal_metrics", { action: "reset", key }, `${v.label}: ${v.default}`)));
     card.append(row);
   }
@@ -697,7 +696,7 @@ function sEmergencies(e) {
   row.append(el("span", "s-eta-l", "Prominent"));
   for (const k of e.choices) {
     const [lab, cb] = sCheck(S_EM_LABELS[k] || k, e.prominent.includes(k));
-    cb.disabled = !canDo("admin");
+    cb.disabled = !canDo("app");
     cb.addEventListener("change", () => {
       const v = e.choices.filter((x) => (x === k ? cb.checked : e.prominent.includes(x)));
       sPost("radio_emergencies", { action: "set", key: "prominent", value: v },
@@ -706,7 +705,7 @@ function sEmergencies(e) {
     row.append(lab);
   }
   row.append(sState(e.edited ? "edited" : "default"), el("span", "spacer"));
-  if (e.edited && canDo("admin")) row.append(sBtn("Reset", `Default: ${e.default.map((x) => S_EM_LABELS[x] || x).join(", ")}`,
+  if (e.edited && canDo("app")) row.append(sBtn("Reset", `Default: ${e.default.map((x) => S_EM_LABELS[x] || x).join(", ")}`,
     () => sPost("radio_emergencies", { action: "reset", key: "prominent" }, "Prominent emergencies: default")));
   card.append(row);
   return card;
@@ -1764,7 +1763,7 @@ function sCommonPlaces() {
   file.accept = ".xlsx,.csv";
   file.hidden = true;
   file.addEventListener("change", () => sCommonFile(file));
-  const admin = !cad.who || cad.who.may === "admin";          // the server refuses anyone else
+  const admin = canDo("app");          // the server refuses anyone else
   const pick = admin ? sBtn(im.names ? "Re-import" : "Import", "Address, Common Place, Mun (.xlsx or .csv)",
     () => file.click(), im.names ? "" : "primary") : null;
   const remove = admin && im.names ? sBtn("Remove", "", () => sAsk(`Remove the ${im.names} imported names?`,
@@ -2448,7 +2447,7 @@ function sUsers(panel) {
       sInput(o.callsign, 20, "Callsign", (v) => {
         if (v !== o.callsign) sPost("users", { action: "edit", id: o.id, callsign: v }, `${who}: callsign ${v || "removed"}`);
       }, "s-callsign"),
-      sSelect(S_OP_ROLES, o.role, (v) => sPost("users", { action: "edit", id: o.id, role: v }, `${who}: ${v}`), "Role"),
+      sSelect(o.role === "platform_admin" ? S_OP_ROLES : sRoleChoices(), o.role, (v) => sPost("users", { action: "edit", id: o.id, role: v }, `${who}: ${v}`), "Role"),
       unnamed ? el("span", "chip s-state pending", "no name") : null,
       el("span", `chip s-state ${o.active ? "added" : "retired"}`, o.active ? "active" : "inactive"),
       cad.who && o.email ? Object.assign(el("span", "s-seen dim small", sSeenText(o.email)), { title: sSeenTip(o.email) }) : null,
@@ -2461,6 +2460,7 @@ function sUsers(panel) {
         () => sPost("users", { action: "deactivate", id: o.id }, `${who} deactivated`))
         : sBtn("Activate", "", () => sPost("users", { action: "activate", id: o.id }, `${who} activated`)));
     [...li.childNodes].forEach((n) => { if (n.nodeType === 3) n.remove(); });   // the nulls above
+    if (o.role === "platform_admin") li.dataset.tier = "platform";     // an app admin may not touch it (locked in cad.js roLockAll)
     for (const sp of li.querySelectorAll(".s-seen")) sp.dataset.email = o.email;
     ol.append(li);
   }
@@ -2469,7 +2469,7 @@ function sUsers(panel) {
   const name = sInput("", 60, "Name", null, "s-name");
   const email = sInput("", 254, "Email (optional)", null, "s-email");
   const callsign = sInput("", 20, "Callsign", null, "s-callsign");
-  const role = sSelect(S_OP_ROLES, "dispatcher", null, "Role");
+  const role = sSelect(sRoleChoices(), "dispatcher", null, "Role");
   const add = el("button", "primary", "Add");
   add.type = "submit";
   f.append(name, email, callsign, role, add);
@@ -2483,10 +2483,11 @@ function sUsers(panel) {
       + "this list. A first sign-in is added under its email, as a dispatcher: give them a name."
     : "Behind Cloudflare Access (the hub) the sign-in email picks the operator. Here anyone at the console picks a name.";
   const roles = cad.who && cad.who.enforced
-    ? "Admin: everything. Dispatcher: runs calls, no Settings. Viewer or deactivated: read-only. Until there is an active "
-      + "admin with a sign-in email, anyone signed in can change everything; after that the last admin can't be demoted or deactivated."
-    : "Roles are recorded here, not enforced. On the hub (Cloudflare Access) they are: admin everything, dispatcher runs calls, "
-      + "viewer read-only.";
+    ? "Platform admin: everything, incl. tokens, spend, retention, import. App admin: the department's Settings and users "
+      + "below platform. Dispatcher: runs calls, no Settings. Viewer or deactivated: read-only. Until there is an active "
+      + "platform admin with a sign-in email, anyone signed in can change everything; after that the last one can't be demoted or deactivated."
+    : "Roles are recorded here, not enforced. On the hub (Cloudflare Access) they are: platform admin everything, app admin "
+      + "the department's Settings, dispatcher runs calls, viewer read-only.";
   const act = S.place.part === "activity";
   if (act && cad.who) {                  // signed in through Cloudflare Access: there is activity to show
     const card = sCard(null);
@@ -2508,7 +2509,7 @@ function sUsers(panel) {
 const S_ACT_KINDS = [["", "All"], ["signin", "Sign-ins"], ["action", "Actions"], ["refused", "Refused"], ["search", "Searches"]];
 const S_ACT_LIMIT = 300;
 
-function sActAll() { return !!(cad.who && cad.who.may === "admin"); }
+function sActAll() { return !!(cad.who && cad.who.may === "platform_admin"); }       // everyone's activity: a platform admin's
 function sActMine(email) { return !!(cad.who && email === cad.who.email); }
 function sAgo(unix) {
   const s = Math.max(0, serverNow() - unix);
@@ -2624,6 +2625,7 @@ function sSystem(panel) {
   fileIn.type = "file";
   fileIn.accept = ".json,application/json";
   fileIn.setAttribute("aria-label", "Settings file to import");
+  fileIn.dataset.tier = "platform";          // an import replaces everything, users and roles too: a platform admin's
   fileIn.addEventListener("change", () => sImportFile(fileIn));
   const imp = el("div", "s-import");
   imp.id = "s-import";
@@ -2656,17 +2658,17 @@ function sSystem(panel) {
   const cards = [["about", () => about], ["alarms", () => alarms], ["pushes", () => pushes], ["intel", () => intel],
     ["atc", () => sy && S.data.atc ? sAtcTalkers(S.data.atc) : null],
     ["aircraft", () => sy && S.data.aircraft_area ? sAircraftArea(S.data.aircraft_area) : null],
-    ["hub_errors", () => sy && S.data.hub_errors && sIsHub() ? sHubErrors(S.data.hub_errors) : null],
+    ["hub_errors", () => sy && S.data.hub_errors && sIsHub() && canDo("platform") ? sHubErrors(S.data.hub_errors) : null],
     ["map", () => sy && S.data.map_display ? sMapDisplay(S.data.map_display) : null],
     ["premise", () => sy && S.data.premise_visibility ? sPremiseVisibility(S.data.premise_visibility) : null],
-    ["retention", () => sy && S.data.audio_retention && canDo("admin") ? sAudioRetention(S.data.audio_retention) : null],
-    ["stt_fix", () => sy && canDo("admin") && window.SttFix ? SttFix.card() : null],        // transcript corrections (stt-fix.js)
+    ["retention", () => sy && S.data.audio_retention && canDo("platform") ? sAudioRetention(S.data.audio_retention) : null],
+    ["stt_fix", () => sy && canDo("app") && window.SttFix ? SttFix.card() : null],        // transcript corrections (stt-fix.js)
     ["records", () => sCard(sCardHead("Records"), recs, counts)],
     ["camera", () => S.data.camera_wall ? sCameraWall(S.data.camera_wall) : null],
     ["datafile", () => sCard(sCardHead("Data file"), file)],
     ["backup", () => backup],
     ["audit", () => sCard(sCardHead("Audit log", "", sel), audit)],
-    ["styleguide", () => canDo("admin") ? sCard(sCardHead("Style guide", "", sHelp("Every component in every state, on the tokens: "
+    ["styleguide", () => canDo("app") ? sCard(sCardHead("Style guide", "", sHelp("Every component in every state, on the tokens: "
       + "check a change to the look here first.")), (() => {
       const a = el("a", "nav", "Open the style guide");
       a.href = "#styleguide";
@@ -2708,7 +2710,7 @@ function sAtcTalkers(a) {
     const v = a[key];
     if (!v) continue;
     const [lab, cb] = sCheck(v.label, v.value, hints[key]);
-    cb.disabled = !canDo("admin") || (key === "map" && !a.identify.value);
+    cb.disabled = !canDo("app") || (key === "map" && !a.identify.value);
     cb.addEventListener("change", () => sPost("atc", { action: "set", key, value: cb.checked },
       `${v.label}: ${cb.checked ? "on" : "off"}`));
     card.append(lab);
@@ -2726,7 +2728,7 @@ function sHubErrors(e) {
       + `At most hourly per error; 'back to normal' after ${e.quiet_min} quiet min.`)));
   card.id = "s-hub-errors";
   const [lab, cb] = sCheck(e.on.label, e.on.value, "Off: still counted on Settings > Station > Health, nothing pushed");
-  cb.disabled = !canDo("admin");
+  cb.disabled = !canDo("app");
   cb.addEventListener("change", () => sPost("hub_errors", { action: "set", key: "on", value: cb.checked },
     `${e.on.label}: ${cb.checked ? "on" : "off"}`));
   card.append(lab);
@@ -2735,13 +2737,13 @@ function sHubErrors(e) {
     const n = el("input", "s-num");
     n.type = "number"; n.min = String(v.min); n.max = String(v.max); n.step = "1";
     n.value = String(v.value);
-    n.disabled = !canDo("admin");
+    n.disabled = !canDo("app");
     n.setAttribute("aria-label", v.label);
     n.addEventListener("change", () => sPost("hub_errors", { action: "set", key, value: Number(n.value) },
       `${v.label}: ${n.value}`));
     const row = el("div", "row");
     row.append(el("span", "s-eta-l", v.label), n, sState(v.edited ? "edited" : "default"), el("span", "spacer"));
-    if (v.edited && canDo("admin")) row.append(sBtn("Reset", `Default: ${v.default}`,
+    if (v.edited && canDo("app")) row.append(sBtn("Reset", `Default: ${v.default}`,
       () => sPost("hub_errors", { action: "reset", key }, `${v.label}: ${v.default}`)));
     card.append(row);
   }
@@ -2761,7 +2763,7 @@ function sPremiseVisibility(d) {
     const s = el("select");
     for (const c of v.choices) s.append(new Option(names[c] || c, c));
     s.value = v.value;
-    s.disabled = !canDo("admin");
+    s.disabled = !canDo("app");
     s.setAttribute("aria-label", `${v.label}: who sees it`);
     s.addEventListener("change", () => sPost("premise_visibility", { action: "set", key, value: s.value },
       `${v.label}: ${names[s.value]}`));
@@ -2791,7 +2793,7 @@ function sAircraftArea(d) {
     const n = el("input", "s-num");
     n.type = "number"; n.min = String(v.min); n.max = String(v.max); n.step = key === "radius_nm" ? "1" : "500";
     n.value = String(v.value || v.min);
-    n.disabled = !canDo("admin") || (key === "watch_ceiling_ft" && !v.value);
+    n.disabled = !canDo("app") || (key === "watch_ceiling_ft" && !v.value);
     n.setAttribute("aria-label", v.label);
     n.title = hints[key];
     n.addEventListener("change", () => sPost("aircraft_area", { action: "set", key, value: Number(n.value) },
@@ -2799,13 +2801,13 @@ function sAircraftArea(d) {
     row.append(el("span", "s-eta-l", v.label), n);
     if (key === "watch_ceiling_ft") {
       const [lab, cb] = sCheck("No limit", !v.value, "Every emergency squawk inside the radius alarms, at any altitude");
-      cb.disabled = !canDo("admin");
+      cb.disabled = !canDo("app");
       cb.addEventListener("change", () => sPost("aircraft_area", { action: "set", key, value: cb.checked ? 0 : (d.watch_ceiling_ft.default || 18000) },
         `${v.label}: ${cb.checked ? "no limit" : "limited"}`));
       row.append(lab);
     }
     row.append(sState(v.edited ? "edited" : "default"), el("span", "spacer"));
-    if (v.edited && canDo("admin")) row.append(sBtn("Reset", `Default: ${v.default || "no limit"}`,
+    if (v.edited && canDo("app")) row.append(sBtn("Reset", `Default: ${v.default || "no limit"}`,
       () => sPost("aircraft_area", { action: "reset", key }, `${v.label}: ${v.default || "no limit"}`)));
     card.append(row);
   }
@@ -2824,13 +2826,13 @@ function sMapDisplay(d) {
     const n = el("input", "s-num");
     n.type = "number"; n.min = String(v.min); n.max = String(v.max); n.step = "0.5";
     n.value = String(v.value);
-    n.disabled = !canDo("admin");
+    n.disabled = !canDo("app");
     n.setAttribute("aria-label", v.label);
     n.addEventListener("change", () => sPost("map_display", { action: "set", key, value: Number(n.value) },
       `${v.label}: ${n.value}`));
     const row = el("div", "row");
     row.append(el("span", "s-eta-l", v.label), n, sState(v.edited ? "edited" : "default"), el("span", "spacer"));
-    if (v.edited && canDo("admin")) row.append(sBtn("Reset", `Default: ${v.default}`,
+    if (v.edited && canDo("app")) row.append(sBtn("Reset", `Default: ${v.default}`,
       () => sPost("map_display", { action: "reset", key }, `${v.label}: ${v.default}`)));
     card.append(row);
   }
@@ -2918,7 +2920,7 @@ function sStationPanel(panel) {
   if (S.stab === "link") sStation();
 }
 function sHealth(panel) {
-  if (!canDo("admin")) {
+  if (!canDo("platform")) {
     panel.replaceChildren(...sHead("Health"), el("p", "empty", `Admins only. ${askAdmin()}`));
     return;
   }
@@ -2983,7 +2985,7 @@ async function sPushPost(card, key, label, body, done, input) {
 }
 async function sPushes(card) {
   if (!card) return;
-  if (!canDo("admin")) { card.hidden = true; return; }
+  if (!canDo("platform")) { card.hidden = true; return; }       // the topics' names are secret: a platform admin's
   const seq = ++S.pushSeq;
   let d;
   try {
@@ -3059,7 +3061,7 @@ async function sPushes(card) {
     sBtn("Save", "This server, from Settings (empty: the default)", () => sPushPost(card, "server", "ntfy server", { action: "server", key: "server", value: srv.value.trim() }, "ntfy server saved", srv), "primary"),
     el("span", "dim small", `In effect: ${d.server.value} (${S_PUSH_FROM[d.server.source] || d.server.source})`));
   kids.push(sRow, sPushErrLine("server"));
-  if (S.data.alert_mutes) kids.push(...sMutes(S.data.alert_mutes));
+  if (S.data.alert_mutes && canDo("platform")) kids.push(...sMutes(S.data.alert_mutes));
   card.hidden = false;
   // In place (sMorph): a line that changed changes; a field with the focus or typed text is never replaced.
   const next = el("div");
@@ -3087,7 +3089,7 @@ function sMutes(m) {
     if (k.hint) lab.title = `${k.hint}. ${lab.title}`;
     const sel = sSelect(k.timed_only ? S_MUTE_FOR.slice(1) : S_MUTE_FOR, "24", null, `${k.label}: mute for`);
     if (k.timed_only) sel.title = "Critical: muted for a time only";
-    cb.disabled = sel.disabled = !canDo("admin");
+    cb.disabled = sel.disabled = !canDo("platform");
     cb.addEventListener("change", () => sPost("alert_mutes", cb.checked
       ? { action: "mute", key: k.key, hours: sel.value ? Number(sel.value) : null }
       : { action: "unmute", key: k.key }, `${k.label}: ${cb.checked ? "muted" : "pushed"}`));

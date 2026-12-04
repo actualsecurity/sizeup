@@ -496,7 +496,7 @@ def test_admins_and_dispatchers_read_viewers_dont(api):
 
 def test_only_admins_refresh_with_a_clear_answer_when_too_soon_and_an_audit_entry(api):
     path = "/api/cad/datasources/gis%3Ahydrants/refresh"
-    assert needs(path) == needs("/api/cad/datasources/aircraft:registry/refresh") == "admin"
+    assert needs(path) == needs("/api/cad/datasources/aircraft:registry/refresh") == "platform"
     for who in (JORDAN, VAL):
         code, out = call(api, path, {}, who)
         assert code == 403 and api.pull.calls == 0
