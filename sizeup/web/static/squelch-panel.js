@@ -23,7 +23,8 @@ window.SquelchPanel = (() => {
   const POLL_MS = 3000, SUGG_MS = 600000;
   const st = { box: null, timer: null, data: null, error: "", sig: "", sugg: null, suggAt: 0,
     inputs: {}, vals: {}, pend: {}, why: {}, sent: {} };   // the editor: its fields, values not saved yet, their
-    // timers, notes, and what was saved that the GET may not show yet ({key: {field: value, null: the default}})
+    // timers, notes, and what was saved that the GET may not show yet ({key: {vals: {field: value, null: the default},
+    // polls: GETs seen since}})
   const FIELDS = [["open_db", "Open", "dB", "Quieting under the idle hiss that opens the squelch (dB). Higher: fewer noise opens, weak carriers missed."],
     ["close_db", "Close", "dB", "Stays open above this quieting (dB), under Open."],
     ["min_open_s", "Min", "s", "Carrier shorter than this: nothing kept, never shown as TX (s)."]];
@@ -161,14 +162,15 @@ window.SquelchPanel = (() => {
   // The row as the last GET says it, never the one a field was drawn from (no redraw while a field has focus, and
   // each poll answers new objects), with what was saved since over it (a save the GET doesn't show yet)
   const rowOf = (c) => ((st.data && st.data.channels) || []).find((x) => x.key === c.key) || c;
+  const sentOf = (key) => (st.sent[key] || { vals: {} }).vals;
   function setOf(c) {
     const out = { ...(rowOf(c).set || {}) };
-    for (const [f, v] of Object.entries(st.sent[c.key] || {})) if (v === null) delete out[f]; else out[f] = v;
+    for (const [f, v] of Object.entries(sentOf(c.key))) if (v === null) delete out[f]; else out[f] = v;
     return out;
   }
   // a field's value now: typed and not saved yet, else as set (or just saved), else as running, else the default
   function now(c, f) {
-    const r = rowOf(c), sent = st.sent[c.key] || {};
+    const r = rowOf(c), sent = sentOf(c.key);
     if (sent[f] === null) return r.default[f];             // just set back to the default
     return setOf(c)[f] ?? r.running[f] ?? r.default[f];
   }
@@ -177,15 +179,25 @@ window.SquelchPanel = (() => {
     if (v !== undefined) return v === "" ? rowOf(c).default[f] : Number(v);
     return now(c, f);
   }
-  // a poll's answer: saved values it shows now are no longer carried
+  // A poll's answer: a saved value it shows is no longer carried. Shown: as set (to the step: the hub rounds), or not
+  // set and the default (the hub keeps no entry for a default). Whatever happens, SENT_POLLS answers on the GET is the
+  // truth again (a value the hub stored otherwise, another admin's change since)
+  const SENT_POLLS = 3;
   function caught() {
-    for (const [key, sent] of Object.entries(st.sent)) {
+    const ranges = (st.data && st.data.ranges) || {};
+    for (const [key, s] of Object.entries(st.sent)) {
       const r = ((st.data && st.data.channels) || []).find((x) => x.key === key);
-      if (!r) continue;
-      for (const [f, v] of Object.entries(sent)) if ((r.set || {})[f] === (v === null ? undefined : v)) delete sent[f];
-      if (!Object.keys(sent).length) delete st.sent[key];
+      s.polls += 1;
+      if (!r || s.polls >= SENT_POLLS) { delete st.sent[key]; continue; }
+      for (const [f, v] of Object.entries(s.vals)) {
+        const got = (r.set || {})[f], step = (ranges[f] || [0, 0, 0.01])[2];
+        const same = (a, b) => has(a) && has(b) && Math.abs(snap(a, step) - snap(b, step)) < 1e-6;
+        if (v === null ? got === undefined : same(got, v) || (got === undefined && same(r.default[f], v))) delete s.vals[f];
+      }
+      if (!Object.keys(s.vals).length) delete st.sent[key];
     }
   }
+  const snap = (v, step) => r2(Math.round(v / step) * step);
 
   // {min, max, why the max, why the min} a field may take now: its range, Close under Open, a paging channel's limits
   function bounds(c, field, ranges) {
@@ -212,7 +224,8 @@ window.SquelchPanel = (() => {
     const vals = (st.vals[c.key] = st.vals[c.key] || {});
     if (i.value.trim() !== "") {
       const b = bounds(c, key, ranges);
-      const v = Number(i.value);
+      const v = snap(Number(i.value), (ranges[key] || [0, 100, 0.01])[2]);   // what the hub keeps: shown as it runs
+      i.value = String(v);
       if (v > b.max) { i.value = String(b.max); note(c.key, key, b.why || `${label} ≤ ${b.max} ${unit}`); }
       else if (v < b.min) { i.value = String(b.min); note(c.key, key, b.whyMin || `${label} ≥ ${b.min} ${unit}`); }
       else note(c.key, key, "");
@@ -267,15 +280,18 @@ window.SquelchPanel = (() => {
       st.sig = "";
       return;
     }
+    // carried from now (a second edit during a slow save reads it), taken back if refused
+    const before = st.sent[key] ? { vals: { ...st.sent[key].vals }, polls: st.sent[key].polls } : null;
+    const s = (st.sent[key] = { vals: { ...sentOf(key) }, polls: 0 });
+    for (const [f] of FIELDS) if (f in body) s.vals[f] = body[f];
     try {
       const res = await api("POST", "/api/cad/settings/squelch", body);
       st.error = "";
-      const sent = (st.sent[key] = st.sent[key] || {});
-      for (const [f] of FIELDS) if (f in body) sent[f] = body[f];
       if (st.why[key] && st.why[key].refused) delete st.why[key];   // (a stop's note stays: it says why it stopped)
       const warn = (res && res.guard && res.guard.warn) || [];            // taken, with a warning (paging: the guard's)
       if (warn.length) st.why[key] = { field: "open_db" in vals ? "open_db" : Object.keys(vals)[0], msg: warn.join("; ") };
     } catch (e) {
+      if (before) st.sent[key] = before; else delete st.sent[key];
       st.why[key] = { field: "open_db" in vals ? "open_db" : Object.keys(vals)[0], msg: e.message, refused: true };
     }
     st.sig = "";

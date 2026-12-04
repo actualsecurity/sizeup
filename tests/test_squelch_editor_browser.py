@@ -47,11 +47,15 @@ window.operator = () => "KM";
 window.applyPosts = true;           // the stub hub takes a save into what its next GET answers (off: a GET behind)
 window.api = async (m, p, b) => {
   if (m === "POST") {
-    posts.push(b); if (refuse) throw new Error(refuse);
+    posts.push(b);
+    if (window.postDelay) await new Promise((ok) => setTimeout(ok, postDelay));
+    if (refuse) throw new Error(refuse);
     const row = squelchData.channels.find((c) => c.key === b.key);
+    // as the hub keeps it: rounded to the step, and a traffic value equal to the default not kept as an override
     if (applyPosts && row) for (const f of ["open_db", "close_db", "min_open_s"]) if (f in b) {
-      if (b[f] === null) delete row.set[f]; else row.set[f] = b[f];
-      row.running[f] = b[f] ?? row.default[f];
+      const step = squelchData.ranges[f][2], v = b[f] === null ? null : Math.round(b[f] / step) * step;
+      if (v === null || (row.kind === "traffic" && v === row.default[f])) delete row.set[f]; else row.set[f] = v;
+      row.running[f] = v ?? row.default[f];
     }
     return window.warnNext ? { ok: true, guard: { warn: warnNext } } : { ok: true };
   }
@@ -245,3 +249,46 @@ def test_the_notes_are_tied_to_their_field_and_announced(page):
     why = page.locator(f"#{ids[1]}")
     assert "sq-why" in why.get_attribute("class") and why.get_attribute("aria-live") == "polite"
     assert "sq-lim" in page.locator(f"#{ids[0]}").get_attribute("class")
+
+
+def test_a_value_off_the_step_is_shown_as_it_will_run(page):
+    """Delta review of #1128: the hub rounds to the step (12.3 -> 12.5): the field shows what runs, before and after."""
+    o = field(page, "FG1", "Open")
+    o.fill("12.3")
+    o.press("Enter")
+    assert o.input_value() == "12.5"
+    page.locator("body").click()
+    assert posts(page)[0]["open_db"] == 12.5
+    page.wait_for_timeout(3500)                      # a poll and a redraw
+    assert field(page, "FG1", "Open").input_value() == "12.5"
+
+
+def test_a_value_the_hub_keeps_no_entry_for_never_hides_a_later_change(page):
+    """Delta review of #1128: FG1's Open set to its default (10) is no override on the hub; another admin then sets
+    12: the field shows 12, not the 10 sent before."""
+    o = field(page, "FG1", "Open")
+    o.fill("12")
+    o.press("Enter")
+    page.locator("body").click()
+    posts(page)
+    o.fill("10")                                     # back to the default, typed
+    o.press("Enter")
+    page.locator("body").click()
+    assert posts(page)[-1]["open_db"] == 10
+    page.wait_for_timeout(3500)
+    page.evaluate("() => { const r = squelchData.channels.find((c) => c.key === 'FG1'); r.set.open_db = 12; "
+                  "r.running.open_db = 12; }")      # another admin
+    page.wait_for_timeout(3500)
+    assert field(page, "FG1", "Open").input_value() == "12"
+
+
+def test_a_second_edit_during_a_slow_save_reads_the_first(page):
+    """Delta review of #1128: what is being saved is carried from the start of the save, not its answer."""
+    page.evaluate("postDelay = 2500")
+    field(page, "South 2", "Open").focus()
+    page.keyboard.press("ArrowDown")                 # 13 -> 12.5, its save slow
+    page.wait_for_timeout(900)                       # (sent, not answered)
+    page.keyboard.press("Tab")
+    page.keyboard.press("ArrowDown")                 # Close 9 -> 8.5 while the Open's save waits
+    sent = posts(page, 3500)
+    assert len(sent) == 2 and (sent[1]["open_db"], sent[1]["close_db"]) == (12.5, 8.5)
