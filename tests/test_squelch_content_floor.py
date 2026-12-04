@@ -21,13 +21,17 @@ PAGING = dict(hang_s=1.5, continue_s=3.0)       # config defaults for kind = "pa
 T0 = 1000.0
 
 
-def fm_link(dev_hz, cnr_db, rng, carrier=True):
+def fm_link(dev_hz, cnr_db, rng, carrier=True, extra=None):
     """dev_hz (Hz, per sample) over an FM link at cnr_db, demodulated as rtl_fm does (polar discriminator, its scale:
-    angle / pi / 2, no de-emphasis). carrier=False: no carrier, the discriminator's wideband hiss."""
+    angle / pi / 2, no de-emphasis). carrier=False: no carrier, the discriminator's wideband hiss. extra: a second
+    carrier on the channel (its complex baseband, per sample, against the noise's unit power), before the
+    discriminator."""
     n = len(dev_hz)
     x = (rng.standard_normal(n + 1) + 1j * rng.standard_normal(n + 1)) / np.sqrt(2)
     if carrier:
         x = x + 10 ** (cnr_db / 20) * np.exp(1j * 2 * np.pi * np.concatenate([[0.0], np.cumsum(dev_hz)]) / RATE)
+    if extra is not None:
+        x[1:] += extra
     return np.angle(x[1:] * np.conj(x[:-1])) / np.pi * 0.5
 
 
@@ -79,11 +83,12 @@ def speech(s, dev_rms, rng, pause=0.35, limit=2500.0):
     return np.clip(out, -limit, limit)
 
 
-def keyed(dev, cnr, seed, before=4.0, after=6.0, tone=156.7, tone_dev=600.0):
-    """Hiss, then a carrier at cnr carrying dev (and a CTCSS tone), then hiss: (audio, when the carrier came up)."""
+def keyed(dev, cnr, seed, before=4.0, after=6.0, tone=156.7, tone_dev=600.0, extra=None):
+    """Hiss, then a carrier at cnr carrying dev (and a CTCSS tone; extra: fm_link's), then hiss: (audio, when the
+    carrier came up)."""
     rng = np.random.default_rng(seed)
     return np.concatenate([fm_link(silence(before), 0, rng, carrier=False),
-                           fm_link(dev + ctcss(len(dev), tone, tone_dev), cnr, rng),
+                           fm_link(dev + ctcss(len(dev), tone, tone_dev), cnr, rng, extra=extra),
                            fm_link(silence(after), 0, rng, carrier=False)]), before
 
 
@@ -294,8 +299,111 @@ def test_a_whistle_or_beat_on_a_dead_carrier_is_not_content(kind, cnr):
     seen = []
     audio, _ = keyed(_line(kind), cnr, seed=7)
     segs, holds, sq = run(audio, seen)
-    assert [s.reason for s in segs] == ["carrier"] and [(round(h[0]), h[2]) for h in holds] == [(30, False)]
+    assert [s.reason for s in segs] == ["carrier"] and holds and not any(h[2] for h in holds)
+    assert holds[0][0] <= 45.0      # (at 30 s, or once the line's episode is over TONE_SPAN_S; a later hold: no row)
     assert sq.content_at is None and not sq.content_seen
+
+
+HOLD_S = 300.0
+
+
+@pytest.mark.parametrize("name,offset,cnr", [("2200 Hz", 2200.0, 12), ("600 Hz", 600.0, 20), ("drift", None, 15)])
+def test_a_second_carrier_beating_with_ours_makes_one_carrier_row_not_a_storm(name, offset, cnr):
+    # A real second carrier on the channel (not a tone in our modulation): it beats with ours in the discriminator,
+    # broadband (a tone share ~0.2, so the line guard never sees it), its level pulsing at ~1 Hz between 25 and 8 dB
+    # under ours (FG1's background carrier pulsed ~1 Hz). The floor rule took that for speech, so a 5-minute hold was
+    # max-length recordings one after another (and a watch-open on the held carrier). Two minutes of only the floor
+    # rule's speech (no tone, nothing over the HF band) on a paging channel is cut as a carrier (one row per
+    # CARRIER_ROW_S, the rest dropped), and the held carrier it leaves opens only for tones or STEADY_DB content:
+    # one "carrier" row, as on main.
+    n = int(HOLD_S * RATE)
+    t = np.arange(1, n + 1) / RATE
+    rel_db = -25 + 17 * 0.5 * (1 + np.sin(2 * np.pi * 1.0 * t))
+    f = np.full(n, offset) if offset is not None else 500 + 1000 * t / HOLD_S       # (drift: 500 -> 1500 Hz)
+    extra = 10 ** ((cnr + rel_db) / 20) * np.exp(1j * 2 * np.pi * np.cumsum(f) / RATE)
+    audio, _ = keyed(silence(HOLD_S), cnr, seed=3, extra=extra)
+    segs, holds, sq = run(audio)
+    assert [s.reason for s in segs] == ["carrier"]
+    assert segs[0].end - segs[0].start <= STEADY_FRAMES * FRAME / RATE + 0.5      # (its first 30 s, as main's row)
+    assert not any(h[2] for h in holds)
+
+
+def _pages(case):
+    """A weak page (CNR 8, its message ~450 Hz RMS) in shapes a real one takes: the tones read again after the
+    message, the same pair keyed again ~20 s later (twice), a 12 s long B tone, the same pair four times back to back."""
+    rng = np.random.default_rng(8)
+    if case == "re-tone":
+        return np.concatenate([silence(0.3), tones(1000.0), silence(0.5), speech(28.0, 450.0, rng), tones(1000.0),
+                               silence(0.5), speech(5.0, 450.0, rng), silence(1.0)]), 43.3
+    if case == "3x":
+        return np.concatenate([silence(0.3)] + [np.concatenate([tones(1000.0), silence(16.0)]) for _ in range(3)]
+                              + [silence(20.0)]), 44.3
+    if case == "long-b":
+        return np.concatenate([silence(0.3), sine(349.1, 1.0, 1000.0), sine(311.1, 12.0, 1000.0), silence(35.0)]), 13.3
+    return np.concatenate([silence(0.3)] + [tones(1000.0)] * 4 + [silence(35.0)]), 16.3
+
+
+@pytest.mark.parametrize("case", ["re-tone", "3x", "long-b", "4x"])
+def test_a_page_tone_keyed_again_or_held_long_still_counts(case):
+    # 6bd77158: a tone's guard ran from the first time its bin was ever heard and never let go, so a page's own tones
+    # heard again (re-toned after its message, keyed again) or held long were taken for a whistle: the page cut at the
+    # first ones (20.8 s of 62.5) or dropped whole. Now per episode: a bin gone LINE_GAP_S starts a new one, and one
+    # episode may run TONE_MAX_S / TONE_SPAN_S (a 12 s B tone, four pairs back to back: 16 s). Kept as 8f872ee7 kept it.
+    d, end = _pages(case)
+    audio, t0 = keyed(d, 8, seed=21)
+    segs, _, _ = run(audio)
+    assert covers(segs, t0 + 0.3, t0 + end - 0.3)
+
+
+def test_the_same_page_twice_on_a_held_carrier_keeps_both_pages_tones():
+    # 6bd77158: the first page's tones were folded into the held carrier's lines, so the same tones two minutes later
+    # were a "line": the second page opened 4.5-5.7 s late, its department's tones lost. Only the hold's own frames
+    # are the carrier's lines now, and episodes end after LINE_GAP_S.
+    rng = np.random.default_rng(9)
+
+    def page():
+        return np.concatenate([tones(1000.0), silence(0.5), speech(10.0, 450.0, rng)])
+    d = np.concatenate([silence(35.0), page(), silence(120.0), page(), silence(10.0)])
+    audio, t0 = keyed(d, 8, seed=22)
+    segs, _, sq = run(audio)
+    second = t0 + 35.0 + 14.5 + 120.0
+    assert covers(segs, t0 + 35.2, t0 + 39.0) and covers(segs, second + 0.2, second + 4.0)     # both pairs whole
+
+
+def test_the_990_hz_tone_recurring_on_a_long_hold_is_kept_every_time():
+    d = np.concatenate([silence(10.0), sine(990.0, 4.7, 800.0), silence(60.0), sine(990.0, 4.7, 800.0), silence(60.0),
+                        sine(990.0, 4.7, 800.0), silence(35.0)])
+    audio, t0 = keyed(d, 9, seed=23)
+    segs, _, _ = run(audio)
+    for at in (10.0, 74.7, 139.4):
+        assert covers(segs, t0 + at + 0.2, t0 + at + 4.7)
+
+
+def test_speech_the_squelch_saw_as_it_came_in_is_never_taken_back(monkeypatch):
+    # Every frame's own verdict is kept from its first (6bd77158: the stats were a frame short from the start, so none
+    # was, and _recheck could lower _last_content under speech the stream had seen). Here _recheck sees nothing at all
+    # (content_flags stubbed): the speech the stream saw still ends the transmission, not the dead air before it.
+    from sizeup.radio import fm
+    rng = np.random.default_rng(4)
+    msg = speech(6.0, 700.0, rng)
+    audio, t0 = keyed(np.concatenate([silence(2.0), msg, silence(36.0)]), 12, seed=24)
+    clock = {"t": T0}
+    sq = NoiseSquelch(clock=lambda: clock["t"], **PAGING)
+    for i in range(0, int((t0 + 6.0) * RATE), FRAME):
+        clock["t"] += FRAME / RATE
+        sq.feed(audio[i:i + FRAME])
+    assert sq.open and len(sq._stats) == len(sq._frames) and sum(r[4] for r in sq._stats) > 0
+
+    def nothing(st, *a, parts=False, **kw):
+        z = np.zeros(len(st), bool)
+        return (z, z) if parts else z
+    monkeypatch.setattr(fm, "content_flags", nothing)
+    segs = []
+    for i in range(int((t0 + 6.0) * RATE) // FRAME * FRAME, len(audio) - FRAME + 1, FRAME):
+        clock["t"] += FRAME / RATE
+        if (s := sq.feed(audio[i:i + FRAME])) is not None:
+            segs.append(s)
+    assert [s.reason for s in segs] == ["steady"] and covers(segs, t0 + 2.2, t0 + 7.5)
 
 
 def test_a_stack_of_tones_on_a_weak_carrier_held_past_30_s_is_kept():
