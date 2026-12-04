@@ -270,7 +270,7 @@ def test_wanted_set_diff_uses_the_hub_resolver_and_falls_back_to_the_key():
     r, clock, lines = make()
     r.name_of = lambda k: {"p25:mrrs:9": "Dispatch A"}.get(k, "")
     r.want.heartbeat("t", PERSON, ["p25:mrrs:9", "fm:FG1"], True)
-    assert lines[0] == "live: wanted set 0 -> 2 (+FG1, +Dispatch A)"
+    assert lines[0] == "live: wanted set 0 -> 2 (+fm:FG1, +Dispatch A)"
     r2, _, l2 = make()
     r2.name_of = lambda k: 1 / 0
     r2.want.heartbeat("t", PERSON, ["fm:FG1"], True)
