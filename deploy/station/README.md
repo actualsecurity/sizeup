@@ -736,6 +736,13 @@ channel, and the Fire/EMS 15 row stays "ok" through the update.
   in `tr_sig`: the service and the county's trunk-recorder stay up, and that system's supervisor restarts only its own
   trunk-recorder, between calls: while it records one it waits (`p25 mrrs: MRRS's config changed: trunk-recorder
   restarts after its call ...`), 5 min at most, then restarts anyway and says so (#647).
+* **P25 live (#1036).** A system whose `config.json` says `"sizeup": {"live": "on"}` **and** `"per_tx": "on"` can be
+  heard from the key-up. sizeup-station binds `/run/sizeup/p25-live/live.sock` at start and writes `live_want.json`
+  there (the talkgroups someone is listening to); trunk-recorder streams only those. The station logs `p25 live: on for
+  <systems>` at start and an hourly `p25 live: last hour: ...` (counts only); trunk-recorder's log has `sizeup live:
+  last hour: ...`. The cap is 8 streams (#1145). Changing `live` restarts that system's trunk-recorder (MRRS: between
+  calls; the county: the whole service, `tr_sig`). Details: `deploy/trunk-recorder/README.md` "Live tap",
+  `docs/cloud.md` "P25 live".
 * **Checking it.** `sizeup-station status` has a `p25:` line (the service, its state, the dongle, trunk-recorder's
   pid); `doctor` checks it runs; `sizeup-station logs` includes it (`journalctl -u sizeup-trunk-recorder`: one line per
   start, stop and exit). `python3 -I /usr/local/lib/sizeup/trunkrecd.py print` shows the command line it would run.
