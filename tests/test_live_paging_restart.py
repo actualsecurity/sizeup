@@ -113,7 +113,7 @@ def test_a_wanted_page_the_lane_refuses_is_said_once_with_why(tmp_path):
     assert not sink.admits
     assert lines == ["South 2: live wanted, no stream: the lane refused it (the stream cap: 4 streams up)"]
     run(app, "South 2", clock, np.concatenate([hiss(3.0), page(), hiss(6.0)]))    # the next one: counted, not said
-    assert len(lines) == 1 and app.live_audio.stats()["missed"] == {"the lane refused it": 2}
+    assert len(lines) == 1 and app.live_audio.stats()["missed"] == {"refused": 2}
     clock.t += liveaudio.MISS_LOG_S
     run(app, "South 2", clock, np.concatenate([hiss(3.0), page(), hiss(6.0)]))
     assert lines[-1].endswith("(+1 more since the last line)")
@@ -159,7 +159,8 @@ def test_a_page_folded_into_a_stream_the_lane_cut_is_said():
     r.sink.ends[meta["sid"]] = {"outcome": "lost", "clips": []}     # the lane cuts it: chunk() says no from now on
     r.feed(np.concatenate([first[int(2.0 * RATE):], hiss(2.2), keyed(voice(2.0)), hiss(2.0)]))
     assert len(r.segs) == 2 and r.segs[1].cont
-    assert lines == [f"South 2: live wanted, no stream: it went on in {meta['sid']}, which the lane or the hub cut"]
+    assert lines == [f"South 2: live wanted, no stream: folded into a stream the lane or the hub cut ({meta['sid']})"]
+    assert r.audio.stats()["missed"] == {"folded": 1}         # (the reason's key: never the sid, a fixed set)
 
 
 def test_a_slow_last_post_never_pauses_the_idle_lane_for_good():
@@ -174,3 +175,108 @@ def test_a_slow_last_post_never_pauses_the_idle_lane_for_good():
     assert lane.last_refusal == "a slow uplink: new streams paused"
     want.set([], 30.0)
     assert not lane.on() and lane.why_off() == "the want lapsed"
+
+
+def test_the_missed_counts_have_a_fixed_set_of_keys():
+    r = Rig("South 2", "paging", hang_s=1.5, continue_s=3.0)
+    r.audio.log = lambda _m: None
+    for k, detail in enumerate(["South2-1", "South2-2", "x" * 40]):
+        r.audio._missed("South 2", float(k), "folded", detail)
+        r.audio._missed("South 2", float(k), "refused", detail)      # (the same transmission: once)
+    r.audio._missed("South 2", 9.0, "made-up", "")
+    r.audio._flush_miss("South 2")
+    assert set(r.audio.stats()["missed"]) <= set(liveaudio.MISS_WHY) and r.audio.stats()["missed"] == {"folded": 3}
+    assert {k for _l, k in r.audio._miss_log} == {"folded"}
+
+
+def test_a_page_already_up_when_the_lane_comes_on_says_late_not_missed():
+    r = Rig("South 2", "paging", hang_s=1.5, continue_s=3.0)
+    lines = []
+    r.audio.log = lines.append
+    r.sink.open = False                                             # the lane off at the key-up ...
+    def each(rig):
+        if rig.sq.open and rig.clock.t - rig.sq._start > 2.0:
+            rig.sink.open = True                                    # ... and on 2 s into the page
+    r.feed(np.concatenate([hiss(3.0), page(4.0), hiss(4.0)]), each)
+    [meta] = r.sink.admits                                          # a partial stream: from where it came on
+    assert len(lines) == 1 and lines[0].startswith("South 2: live started 2.")
+    assert lines[0].endswith("late: the live lane is off (?)") and "no stream" not in lines[0]
+    assert r.audio.stats()["missed"] == {"late": 1}
+
+
+def test_an_airband_noise_opening_is_never_a_miss_but_a_held_carrier_is():
+    clock = Clock(1000.0)
+    lines = []
+    audio = liveaudio.LiveAudio(lambda _l: "airband", lambda _l: False, clock=clock, log=lines.append)
+    audio.sink, audio.wanted = Sink(clock), (lambda key: True)     # the hub asks; Record is off here
+
+    class Sq:                                                       # an AM squelch: open, no `keyed`
+        open, _start = True, 1000.0
+        _levels = [0.0] * 4                                         # 0.2 s of carrier: a noise opening
+
+    for _ in range(4):
+        clock.t += DT
+        audio.frame("HPN Tower", np.zeros(320), Sq)
+    Sq._levels = [0.0] * 12                                         # 0.6 s: a transmission
+    audio.frame("HPN Tower", np.zeros(320), Sq)
+    Sq.open = False
+    audio.frame("HPN Tower", np.zeros(320), Sq)
+    assert lines == ["HPN Tower: live wanted, no stream: Record is off on this station"]
+
+
+def test_a_transmission_while_the_last_stream_settles_is_still_said():
+    """The lock path (the channel's earlier stream still settling, or its pre-roll kept): a transmission the hub wants
+    that this station won't stream is said there too."""
+    r = Rig("South 2", "paging", hang_s=1.5, continue_s=3.0)
+    lines = []
+    r.audio.log = lines.append
+    r.feed(np.concatenate([hiss(3.0), page(4.0), hiss(0.5)]))       # a stream, its transmission not handled yet
+    assert r.sink.admits and r.audio._ch["South 2"].stream is not None
+    r.record = False                                                # Record off on this station from here on
+    r.clock.t += 2.0
+    r.feed(np.concatenate([hiss(4.0), page(4.0), hiss(4.0)]))
+    assert "South 2: live wanted, no stream: Record is off on this station" in lines
+
+
+def test_the_held_want_says_its_changes_and_stale_answers():
+    clock = Clock(1000.0)
+    lines = []
+    want = LiveWant(clock=clock)
+    want.log = lines.append
+    assert want.update({"rev": 5, "lease_s": 8, "channels": ["fm:FG1", "fm:South 2"]})
+    assert want.update({"rev": 5, "lease_s": 8, "channels": ["fm:FG1", "fm:South 2"]})     # a renewal: nothing said
+    assert want.update({"rev": 6, "lease_s": 8, "channels": ["fm:FG1", "airband:HPN Tower"]})
+    assert not want.update({"rev": 4, "lease_s": 8, "channels": ["fm:South 2"]})
+    assert lines == ["live want: +fm:FG1 +fm:South 2 -> 2 channel(s), rev 5",
+                     "live want: +airband:HPN Tower -fm:South 2 -> 2 channel(s), rev 6",
+                     "live want: an answer's want ignored (rev 4 under the held 6)"]
+    for k in range(20):                                             # a flood: a few lines a minute, the rest counted
+        want.update({"rev": 7 + k, "lease_s": 8, "channels": [f"fm:C{k}"]})
+    assert len(lines) == 3 + 4                                       # (6 changes a minute, the stale one apart)
+    clock.t += 61
+    want.update({"rev": 99, "lease_s": 8, "channels": []})
+    assert lines[-1].endswith("(+16 not said)")
+
+
+def test_the_lane_forgets_its_last_refusal():
+    clock = Clock(1000.0)
+    want = LiveWant(clock=clock)
+    want.set(["fm:South 2"], 30.0)
+    lane = LiveLane(lambda t: None, lambda: "s", want, enabled=lambda: True, clock=clock)
+    lane._slow, lane._streams["x"] = True, None                     # (a stream up: the slow pause holds)
+    assert not lane.admit({"sid": "South2-1", "kind": "paging", "key": "fm:South 2"}) and lane.last_refusal
+    lane._slow = False
+    del lane._streams["x"]
+    assert lane.admit({"sid": "South2-2", "kind": "paging", "key": "fm:South 2"}) and lane.last_refusal == ""
+
+
+def test_a_streamed_transmission_cut_by_record_off_midway_is_never_called_missed():
+    r = Rig("South 2", "paging", hang_s=1.5, continue_s=3.0)
+    lines = []
+    r.audio.log = lines.append
+    def each(rig):
+        if rig.sq.open and rig.clock.t - rig.sq._start > 2.0:
+            rig.record = False                                      # Record off 2 s into a streamed page
+    r.feed(np.concatenate([hiss(3.0), page(4.0), hiss(4.0)]), each)
+    [meta] = r.sink.admits
+    assert r.sink.ends[meta["sid"]]["outcome"] == "dropped" and not lines and not r.audio.missed

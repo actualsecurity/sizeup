@@ -868,7 +868,7 @@
             "paused": {"type": "boolean", "description": "New streams are paused (a live POST over 1 s)."},
             "off": {"type": "boolean", "description": "The hub answered 404: the lane is off until its caps change."},
             "want": {"type": "object", "description": "The hub's live_want as held: {rev, channels, left_s}.", "additionalProperties": true},
-            "capture": {"type": "object", "description": "The capture: {streams, chunks, encode_ms, missed} (encode_ms: the reader threads' time spent encoding; missed: {reason: n}, transmissions the hub wanted that made no stream, each also said in the station's log).", "additionalProperties": true},
+            "capture": {"type": "object", "description": "The capture: {streams, chunks, encode_ms, missed} (encode_ms: the reader threads' time spent encoding; missed: {reason: n} by refused | lane_off | record_off | unknown_kind | folded | late, transmissions the hub wanted that made no stream (late: one that started partway), each also said in the station's log).", "additionalProperties": true},
             "ab": {
               "title": "Live vs clip A/B",
               "description": "The live-vs-clip measurement (sizeup/radio/liveab.py LiveAB.stats; [radio] live_ab): a sample of the streams someone listened to, each compared with its clip on the station, the numbers in its log. Counts since the station started. Nothing is stored. A station before it sends none.",
