@@ -473,10 +473,27 @@ def station_adapter(a) -> dict | None:
     source's health. Only these keys pass (the station sends no URL or credential; nothing else is shown either)."""
     if not isinstance(a, dict) or a.get("state") in (None, "", "off"):
         return None
-    health = [{k: str(h.get(k) or "")[:120] for k in ("source", "label", "state", "reason")}
+    health = [{**{k: str(h.get(k) or "")[:120] for k in ("source", "label", "state", "reason")}, "until": _time(h.get("until"))}
               for h in (a.get("health") if isinstance(a.get("health"), list) else []) if isinstance(h, dict)][:10]
-    return {"state": str(a.get("state"))[:20], "repo": str(a.get("repo") or "")[:40],
-            "commit": str(a.get("commit") or "")[:12], "text": str(a.get("text") or "")[:400], "health": health}
+    out = {"state": str(a.get("state"))[:20], "repo": str(a.get("repo") or "")[:40],
+           "commit": str(a.get("commit") or "")[:12], "text": str(a.get("text") or "")[:400], "health": health}
+    # (#1112) a start held after restarts (when it goes ahead), and the log-ons a restart would spend
+    if _time(a.get("start_hold")) is not None:
+        out["start_hold"] = _time(a.get("start_hold"))
+    lo = a.get("logons")
+    if isinstance(lo, dict) and all(_int_ok(lo.get(k)) for k in ("left", "of")):
+        out["logons"] = {"left": lo["left"], "of": lo["of"], "window_s": _time(lo.get("window_s")),
+                         "low": lo.get("low") is True}
+    return out
+
+
+def _time(v) -> float | None:
+    """A positive finite number (epoch seconds, or seconds), else None."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 else None
+
+
+def _int_ok(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 1000
 
 
 class Metrics:
