@@ -24,7 +24,8 @@ The cap: MAX_STREAMS concurrent streams (4 x 128 kbit/s of 16-bit PCM = 512 kbit
 8 streams ~170 KB/s; mu-law, for a hub without live_pcm16, is half that), the highest tier first
 (paging > fire traffic > airband): a new stream of a higher tier takes the place of the newest of the lowest tier (its
 end goes as "lost": the listener falls back to the clip); otherwise a new one is refused. A live POST that took over
-SLOW_POST_S (or one in flight that long) pauses new streams until a POST is quick again.
+SLOW_POST_S (or one in flight that long) pauses new streams until a POST is quick again, or until the lane has
+nothing left to post (no POST would come to lift it: a slow last POST once refused every stream after it).
 """
 
 from __future__ import annotations
@@ -54,6 +55,8 @@ MAX_STOP = 64                   # the schema's bound on an answer's stop list
 LEASE_MAX_S = 60.0              # a lease the hub sends longer than this is taken as this
 STT_MIN_EVERY_S = 1.0           # the STT lane's floor under a live backlog
 TIERS = {"paging": 3, "fm": 2, "airband": 1}
+WANT_LOG_WINDOW_S, WANT_LOG_BURST = 60.0, 6    # LiveWant's log lines: at most this many of a kind a minute
+WANT_LOG_KEYS = 12              # ... and the first this many channels of a change
 
 
 def _is_int(v) -> bool:
@@ -70,6 +73,10 @@ class LiveWant:
         self.ignored = 0                                            # answers with a lower rev
         self._lock = threading.Lock()                               # (answers come on three threads)
         self.on_change: Callable[[], None] | None = None
+        # the station's log (StationLink): the held set's changes ("live want: +fm:South 2 -fm:FG1") and answers
+        # ignored for a stale rev, WANT_LOG_BURST lines a minute per kind, the rest counted into the next
+        self.log: Callable[[str], None] | None = None
+        self._said: dict[str, list] = {}                            # kind -> [window start, lines, not said]
 
     def update(self, doc) -> bool:
         """One answer's live_want. True if taken. Absent / malformed: nothing changes (the lease runs down)."""
@@ -83,16 +90,49 @@ class LiveWant:
         with self._lock:
             if self.rev is not None and rev < self.rev:
                 self.ignored += 1
-                return False
-            was = self._set[0]
-            self.rev = rev
-            self._set = (frozenset(chans), self.clock() + min(float(lease), LEASE_MAX_S))
-        if self._set[0] != was and self.on_change is not None:
-            try:
-                self.on_change()
-            except Exception:  # noqa: BLE001
-                pass
+                held = self.rev
+                stale = True
+            else:
+                stale = False
+                was = self._set[0]
+                self.rev = rev
+                self._set = (frozenset(chans), self.clock() + min(float(lease), LEASE_MAX_S))
+                now = self._set[0]
+        if stale:
+            self._say("ignored", f"live want: an answer's want ignored (rev {rev} under the held {held})")
+            return False
+        if now != was:
+            diff = [f"+{c}" for c in sorted(now - was)] + [f"-{c}" for c in sorted(was - now)]
+            more = f" (+{len(diff) - WANT_LOG_KEYS} more)" if len(diff) > WANT_LOG_KEYS else ""
+            self._say("change", f"live want: {' '.join(diff[:WANT_LOG_KEYS])}{more} -> {len(now)} channel(s), rev {rev}")
+            if self.on_change is not None:
+                try:
+                    self.on_change()
+                except Exception:  # noqa: BLE001
+                    pass
         return True
+
+    def _say(self, kind: str, text: str) -> None:
+        """One log line, at most WANT_LOG_BURST of a kind per WANT_LOG_WINDOW_S; the rest counted into the next."""
+        log = self.log
+        if log is None:
+            return
+        t = self.clock()
+        with self._lock:
+            w = self._said.get(kind)
+            skipped = 0
+            if w is None or t - w[0] >= WANT_LOG_WINDOW_S:
+                skipped = w[2] if w else 0
+                self._said[kind] = [t, 1, 0]
+            elif w[1] < WANT_LOG_BURST:
+                w[1] += 1
+            else:
+                w[2] += 1
+                return
+        try:
+            log(text + (f" (+{skipped} not said)" if skipped else ""))
+        except Exception:  # noqa: BLE001 - a log line is never in the way
+            pass
 
     def set(self, channels, lease_s: float, rev: int | None = None) -> bool:
         """The adapter's form: these channels for lease_s (rev: the next one when not given)."""
@@ -153,11 +193,22 @@ class LiveLane:
         self.counts = {"sent": 0, "late": 0, "failed": 0, "overflow": 0, "yielded": 0, "refused_cap": 0,
                        "refused_paused": 0, "cut": 0, "stopped": 0, "posts": 0, "post_errors": 0, "bytes": 0}
         self.last_post_s: float | None = None
+        self.last_refusal = ""          # why admit() last said no (the capture's "live wanted, no stream" line)
 
     # -- the capture side (reader threads) -----------------------------------------------------------------------------
 
     def on(self) -> bool:
         return not self.off and self.enabled() and self.want.any()
+
+    def why_off(self) -> str:
+        """Why on() is False now ("" when it is on): for the capture's log line."""
+        if self.off:
+            return "the hub has no live route"
+        if not self.enabled():
+            return "the hub's live_audio cap not seen"
+        if not self.want.any():
+            return "the want lapsed"
+        return ""
 
     def paused(self) -> bool:
         f = self._inflight
@@ -165,18 +216,24 @@ class LiveLane:
 
     def admit(self, meta: dict) -> bool:
         """A new stream (liveaudio _announce). False: not now (the cap, a slow uplink, the lane off)."""
+        self.last_refusal = ""
         if not self.on():
+            self.last_refusal = self.why_off() or "off"
             return False
         tier = TIERS.get(meta.get("kind"), 0)
         with self._lock:
+            if self._slow and self._inflight is None and not self._streams:
+                self._slow = False      # (nothing left to post: no quick POST would ever come to lift the pause)
             if self.paused():
                 self.counts["refused_paused"] += 1
+                self.last_refusal = "a slow uplink: new streams paused"
                 return False
             active = [s for s in self._streams.values() if s.end is None]
             if len(active) >= MAX_STREAMS:
                 lower = [s for s in active if s.tier < tier]
                 if not lower:
                     self.counts["refused_cap"] += 1
+                    self.last_refusal = f"the stream cap: {len(active)} streams up"
                     return False
                 v = min(lower, key=lambda s: (s.tier, -s.since))        # the lowest tier, its newest
                 v.cut, v.end, v.end_at = True, {"outcome": "lost", "clips": []}, self.clock()

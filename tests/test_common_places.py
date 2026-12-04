@@ -330,7 +330,7 @@ def test_only_admins_import(cad):
     people(cad)
     body = json.dumps({"action": "preview", "file": b64(xlsx([HEADER, *ROWS])), "filename": "list.xlsx"}).encode()
     code, raw, _ = CadApi(cad).post("/api/cad/settings/common_places", body, Identity(email=VAL))
-    assert code == 403 and "Admins only" in json.loads(raw)["error"]
+    assert code == 403 and "admins only" in json.loads(raw)["error"]
     code, raw, _ = CadApi(cad).post("/api/cad/settings/common_places", body, Identity(email=CASEY))
     assert code == 200 and json.loads(raw)["counts"]["names"] == 6
 

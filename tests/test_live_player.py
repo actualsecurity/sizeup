@@ -505,6 +505,18 @@ def test_the_lead_never_goes_under_its_floor_or_over_its_cap():
     assert got == pytest.approx([0.15, 0.8, 0.15, 0.8, 0.8, 0.15])
 
 
+def test_the_spread_is_measured_from_the_most_on_time_chunk_and_the_backlog_counts_by_its_newest():
+    """ListenCore.spreadOf: each chunk's arrival less its air offset, against the most on-time one (never chunk 0's: a
+    late chunk 0 made the rest look early); the ring's backlog at the GET (within 50 ms of the first) by its newest."""
+    got = run("""out([
+      C.spreadOf([]),
+      C.spreadOf([[10.4, 0], [10.5, 0.25], [10.75, 0.5], [11.0, 0.75]]),          // chunk 0 0.15 s late, the rest on time
+      C.spreadOf([[10.25, 0], [10.5, 0.25], [11.1, 0.5], [11.1, 0.75]]),          // a stall: 0.35 s
+      C.spreadOf([[20.0, 0], [20.01, 0.25], [20.02, 0.5], [20.25, 0.75], [20.5, 1.0]]),   // a 0.75 s backlog, then on time
+    ]);""")
+    assert got == pytest.approx([0, 0.15, 0.35, 0.02], abs=1e-9)    # (the backlog: 0, 0.25 behind; counted by 0.5's)
+
+
 def test_a_live_streams_talker_is_the_newest_key_up_on_its_channel_since_its_start():
     """liveTalker: the push's `talking` entry on the stream's channel (FM: its label; P25: the talkgroup on its system),
     keyed up from the stream's start on; the newest of them (a stream carries several key-ups). Another talkgroup on the

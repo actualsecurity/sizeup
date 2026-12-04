@@ -180,7 +180,7 @@ window.Preplan = (() => {
   }
   const pstate = () => (window.cad && cad.state && cad.state.preplan) || { gen: 0, restricted: [] };
   const mayMore = () => { const w = window.cad && cad.who; return !w || !w.enforced || w.may !== "viewer"; };
-  const STANDING = { viewer: 0, dispatcher: 1, admin: 2 };
+  const STANDING = { viewer: 0, dispatcher: 1, app_admin: 2, platform_admin: 2, admin: 2 };   // both admin roles read as "admin"
   const standing = () => { const w = window.cad && cad.who; return !w || !w.enforced ? 2 : STANDING[w.may] || 0; };
   const mayKind = (k) => { const need = (pstate().levels || {})[k]; return !need || standing() >= (STANDING[need] || 0); };
   // the push's copy, or this person's own (a restricted kind, a closed call): asked once per call, place and generation
@@ -582,8 +582,8 @@ window.Preplan = (() => {
     st.search.where = (where || "").trim();
     show($("#sv-pp-add"), !!st.search.where && canDo("dispatch"));
     const csv = $("#sv-pp-csv");
-    show(csv, canDo("admin"));
-    if (!st.search.where && !canDo("admin")) {
+    show(csv, canDo("app"));
+    if (!st.search.where && !canDo("app")) {
       st.search.data = null;
       st.search.err = "Type an address";
       renderSearch(true);

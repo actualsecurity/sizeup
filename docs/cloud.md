@@ -1285,26 +1285,55 @@ checked in `CadApi.post` and, for the monitor's own POSTs, in `server.py`):
 
 | Role | May |
 |---|---|
-| admin | everything |
+| platform_admin | everything: the hub itself (push topics and other secrets, station / STT-worker / adapter tokens, AWS spend and engine per channel, audio and transcript retention, logs, receivers and radio hardware, data-source schedules, import, deleting attachments, every platform admin's account) |
+| app_admin | the department's own: Settings lists, run cards, units, dispatch wording and tones, places and addresses, hydrants, radio names / services / folders / views / Main, alarms, intel rules, map and display, premise levels, transcript corrections, the vocabulary phrases, and users **below** platform (add / edit / deactivate dispatchers, viewers and app admins). Everything a dispatcher may. Never grants platform_admin, never touches a platform admin's row |
 | dispatcher | run calls: create / edit / accept / dismiss / close events, notes, recommend, preview, dispatch, upgrade, attach, return, put a transmission on an event, unit status on the board, close the paged incident (Settings > Radios). **No** Settings of any kind (lists, run cards, units and their home station, dispatch wording / tones / channels / voice / arrival estimates, users, import, reset), the radio-ID registry, the talkgroup / mode switches or re-running speech-to-text |
 | viewer | look only (no writes) |
 | deactivated (any role) | look only, "Your account is deactivated" |
 
-A refused write is a `403 {"error": "Only an admin can change settings (you are a dispatcher)"}` (and
-the like), logged on the hub and in the person's activity (below: `CAD activity: <email>: Refused:
-settings/users (needs admin; dispatcher) (POST /api/cad/settings/users) ip=...`). A write
-route not in `WRITES` is admin only until someone decides otherwise. Reads are not limited: everyone
-signed in sees the console, Settings (read-only), the records, the CSV exports and the settings
+Each POST needs a level: `read` < `active` < `dispatch` < `app` < `platform`. platform_admin has all five,
+app_admin up to `app`, dispatcher up to `dispatch`, a viewer `read` (an active viewer also `active`: a vote
+or a note on a radio pre-alert). `sizeup/rbac.py` holds the tables: `SECTION_TIER` (every
+`/api/cad/settings/<section>`), `READ_TIER` (the GETs above read) and the mixed routes by what the body sets
+(`stt`: the vocabulary phrases are `app`, the push and the AWS limits `platform`; `/api/talkgroup`,
+`/api/talkgroup-group`: Main is `app`, record / tier / transcribe / alerts `platform`). A refused write is a
+`403 {"error": "Platform admins only (you: app_admin)"}` (and the like), logged on the hub and in the person's
+activity (below: `CAD activity: <email>: Refused: settings/notify (needs platform; app_admin) (POST
+/api/cad/settings/notify) ip=...`). A write route, settings section or read not classified is `platform`
+(deny by default); `tests/test_roles_tiers.py` fails when one has no explicit tier. The users section checks the
+actor again where the row changes (`Settings._users_op`): an app admin can't create or promote to
+platform_admin, nor edit, rename, re-email, demote or deactivate one; a role change to or from platform_admin
+has its own entry in the users audit. Import is platform only.
+
+`/api/cad/whoami` says `may` (the role that counts now), `tier` (platform | app | dispatch | read) and the
+legacy `admin` boolean, true for a platform admin only (never for an app admin, so a client reading `admin`
+neither gains nor loses; an old console page left open that compares `may` to `"admin"` shows read-only until it
+is reloaded, the server's checks are unchanged). The mobile API (`/api/v1`) gates on those levels and gives
+an app admin and a platform admin the same content (premise and pre-plan levels read both as `admin`).
+Existing `admin` users became `platform_admin` in the store (`operators.role`, on open: idempotent); an
+import of a file from before (role `admin`) maps to platform_admin, an export writes the new names. A few reads are
+limited (`READ_TIER`: the push topics, health, perf, stations, STT workers, the adapter password, metrics, reception
+and the activity of others are platform; the intel rules and export, the hydrant list, the search and pre-plan CSVs,
+the transcript corrections and the radio activity are app). The rest are not: everyone
+signed in sees the console, Settings (read-only), the records and the settings
 export (the same users and emails Settings already shows them).
 
-**No admin yet:** until there is an *active admin with a sign-in email*, anyone signed in may do what
-an admin does, so the first person can set things up (Settings says "No admin yet: anyone signed in
+**Rollback hazard (2026-12-03):** the store rewrites `operators.role` `admin` to `platform_admin` when it opens.
+A build from before the tiers, run on that database (a rollback, or a Litestream restore of a file migrated by
+this build), finds no `admin`, so it is in the "no admin yet" state below: **everyone signed in may change
+everything**. Do not roll back or restore to a pre-tier build after the migration without first resetting the roles
+(`UPDATE operators SET role = 'admin' WHERE role = 'platform_admin'; UPDATE operators SET role = 'viewer' WHERE role = 'app_admin';`
+on the file the old build will open), before it starts.
+
+**No admin yet:** until there is an *active platform admin with a sign-in email*, anyone signed in may do what
+a platform admin does, so the first person can set things up (Settings says "No admin yet: anyone signed in
 can change settings. Make someone an admin."). Someone signing in for the first time is added as a
 dispatcher. **No lockout:** once there is such an admin, the last one can't be demoted, deactivated or
 have their email removed, and a settings import can't leave none (`409`, dry run included): make
 someone else an admin first.
 
-The console shows it (`cad.js` `applyRoles`): for a dispatcher Settings is read-only (every control
+The console shows it (`cad.js` `canDo`, `applyRoles`; the server is the check, the page only hides or disables): an
+app admin sees the platform-only cards disabled or gone and no platform_admin choice in the role picker. For a dispatcher Settings is read-only (every control
 off but the section tabs, filters, records and export) under "Settings are read-only for dispatchers
 — ask an admin (Alex)"; for a viewer or a deactivated user every action on the dispatch screen is
 off too, under a banner. Without Access (all-in-one, the station, a hub without the keys) the role is
@@ -1322,7 +1351,7 @@ route, the incident number when there is one, the visitor's address (`Cf-Connect
 |---|---|---|
 | `signin` | once per Access login (the token's `jti` / `nonce` / `iat`), not per request | Signed in |
 | `action` | every write that went through (`CadApi.post`, and the monitor's own POSTs) | Created 26-000015 STRU/RESD at 1 Main Street · Dispatched 26-000014: E60, L31 · Set E60 to OS (pump) · Changed settings: users/Sam role · Talkgroup 307: record on |
-| `refused` | every 403 from the roles above, and the last-admin 409 | Refused: settings/users (needs admin; dispatcher) |
+| `refused` | every 403 from the roles above, and the last-admin 409 | Refused: settings/users (needs app; dispatcher) |
 | `search` | a Search page query or its CSV (#403), the pre-plan CSV | the filters and the count |
 
 Summaries name what changed, never whole bodies or setting values (those stay in the settings
@@ -4868,7 +4897,7 @@ Best effort, beside the clip, never instead of it (`sizeup/cloud/liveaudio.py`; 
   plays again 0.1 s behind the late chunk (a second one: the grown lead). It asks for `codecs=pcm16_8k`; a GET without it
   (a tab on an older player) gets 16-bit chunks as mu-law. Each stream
   it finished goes to the hub on the next want heartbeat as `qos` (underruns, the silence put in, chunks missing or
-  unreadable, the spread of the chunks' lateness; only for streams that person's GETs opened; no person), counted
+  unreadable, the spread of the chunks' lateness, and a stream it ended by a watchdog (`gu`, `why`: get / end / gone, `gaveup=` in the line); only for streams that person's GETs opened; no person), counted
   per station in the live line's `player[...]`. At the
   stream's end: `clip` marks its clips heard (a gap: the clip plays from where live stopped), `dropped` stops it with no
   clip, `lost` (or a handover, which drops every ring) plays the clip when it comes.
