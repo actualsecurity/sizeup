@@ -4868,7 +4868,7 @@ Best effort, beside the clip, never instead of it (`sizeup/cloud/liveaudio.py`; 
   plays again 0.1 s behind the late chunk (a second one: the grown lead). It asks for `codecs=pcm16_8k`; a GET without it
   (a tab on an older player) gets 16-bit chunks as mu-law. Each stream
   it finished goes to the hub on the next want heartbeat as `qos` (underruns, the silence put in, chunks missing or
-  unreadable, the spread of the chunks' lateness; only for streams that person's GETs opened; no person), counted
+  unreadable, the spread of the chunks' lateness, and a stream it ended by a watchdog (`gu`, `why`: get / end / gone, `gaveup=` in the line); only for streams that person's GETs opened; no person), counted
   per station in the live line's `player[...]`. At the
   stream's end: `clip` marks its clips heard (a gap: the clip plays from where live stopped), `dropped` stops it with no
   clip, `lost` (or a handover, which drops every ring) plays the clip when it comes.

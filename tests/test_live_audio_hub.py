@@ -782,3 +782,23 @@ def test_to_mulaw_is_the_stations_encoder_for_every_int16_value():
     got = json.loads(liveaudio.to_mulaw(line))
     assert got["codec"] == "mulaw8k" and base64.b64decode(got["data"]) == mulaw_encode(pcm / 32767.0)
     assert liveaudio.to_mulaw(line.replace(b"pcm16_8k", b"mulaw8k")) == line.replace(b"pcm16_8k", b"mulaw8k")
+
+
+def test_a_stream_a_player_gave_up_is_counted_by_why_and_in_the_live_line():
+    """#1051: a stuck stream a player's watchdog ended (its GET quiet, its end known but its audio not done, gone from
+    the push) is counted, so a stuck-then-rescued stream shows in the logs: gaveup=N(get=.. end=.. gone=..)."""
+    r = relay()
+    for k, why in enumerate(("get", "get", "end", "gone", "nonsense")):
+        r.fetched("who:a@x", f"FG1-{k}")
+    assert r.player_qos([{"sid": "FG1-0", "u": 0, "gu": 1, "why": "get"}, {"sid": "FG1-1", "gu": 1, "why": "get"},
+                         {"sid": "FG1-2", "gu": 1, "why": "end"}, {"sid": "FG1-3", "gu": 1, "why": "gone"},
+                         {"sid": "FG1-4", "gu": 1, "why": "nonsense"}], "who:a@x") == 5
+    r.fetched("who:a@x", "FG1-9")
+    r.player_qos([{"sid": "FG1-9", "u": 0}], "who:a@x")                         # played out: no give-up
+    t = r.stats.window(300)["hub"]
+    assert (t["q_streams"], t["q_gaveup"], t["q_gu_get"], t["q_gu_end"], t["q_gu_gone"]) == (6, 5, 2, 1, 1)
+    assert "gaveup=5(get=2 end=1 gone=1)]" in r.live_line(300)
+    r2 = relay()
+    r2.fetched("who:a@x", "FG1-0")
+    r2.player_qos([{"sid": "FG1-0", "u": 0}], "who:a@x")
+    assert "gaveup" not in r2.live_line(300)
