@@ -365,6 +365,7 @@ class StationLink:
         # live audio (#986, sizeup/cloud/livelane.py): only the channels the hub says someone listens to now, best
         # effort, never the outbox; the app's capture (sizeup/radio/liveaudio.py) streams into it while the link runs
         self.live_want = livelane.LiveWant()
+        self.live_want.log = log                    # (its changes and stale answers, said: where a want diverged)
         self.live_lane = livelane.LiveLane(self._client, lambda: self.station_id, self.live_want,
                                            enabled=lambda: livelane.CAP in self.hub_caps, events_wait=self._events_wait,
                                            on_answer=self._take_want, log=log)
@@ -1178,6 +1179,7 @@ class StationLink:
                "sdr": app.sdr(), "rerun": dict(app.rerun, pending=len(app._rerun_ids - app._catchup_ids)),
                "channels": app.channels_applied(),
                "p25_systems": app.p25_systems_state(),       # (#409) the other P25 systems: jobs, state, activity
+               "p25": app.p25_status(),                      # each P25 system it runs: ok / down / hung (Health)
                "reception": app.reception.state(),           # (#410) the reception test: its numbers, the history
                "stt_terms": app.stt_terms_applied(),         # the term lists the hub sent ({v, sets}: versions only)
                "outbox": {"pending": n, "oldest": oldest, "dropped_audio": self.outbox.dropped_audio,

@@ -451,7 +451,7 @@ def test_views_are_for_signed_in_admins_and_bounded(tmp_path):
     cad.station_metrics_insight = mi.Insight(s, log=lambda m: None)
     for who in (None, Identity(email=""), Identity(email=JORDAN)):
         code, raw, _ = api.get("/api/cad/metrics", "view=squelch", who)
-        assert code == 403 and b"FG1" not in raw and json.loads(raw)["error"].startswith("Admins only")
+        assert code == 403 and b"FG1" not in raw and "admins only" in json.loads(raw)["error"]
     code, raw, _ = api.get("/api/cad/metrics", "view=squelch", Identity(email=CASEY))
     out = json.loads(raw)
     assert code == 200 and [c["subject"] for c in out["channels"]] == ["FG1"] and out["channels"][0]["open"] == 10.0

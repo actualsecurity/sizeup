@@ -427,12 +427,12 @@ def test_only_an_admin_changes_channels_on_the_hub(tmp_path):
     api = CadApi(make_cad(tmp_path))
     api.cad.log = lambda m: None
     people(api.cad)
-    assert needs("/api/cad/settings/channels") == needs("/api/cad/settings/stt") == "admin"
+    assert needs("/api/cad/settings/channels") == needs("/api/cad/settings/stt") == "platform"
     for path, body in (("/api/cad/settings/channels", {"action": "set", "key": "FG1", "engine": "local"}),
                        ("/api/cad/settings/stt", {"action": "set", "key": "aws_monthly_limit_usd", "value": 5}),
                        ("/api/cad/settings/stt", {"action": "push"})):
         code, raw, _ = api.post(path, json.dumps(body).encode(), Identity(email=JORDAN))
-        assert code == 403 and json.loads(raw)["error"] == "Admins only (you: dispatcher)"
+        assert code == 403 and json.loads(raw)["error"] == "Platform admins only (you: dispatcher)"
     assert api.cad.settings.channel_overrides() == {}
     code, raw, _ = api.post("/api/cad/settings/channels", json.dumps({"action": "set", "key": "FG1", "engine": "local"}).encode(),
                             Identity(email=CASEY))

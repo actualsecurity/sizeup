@@ -158,7 +158,7 @@ window.Notif = (() => {
     const on = !!inc && (inc.type === TYPE || !!n);
     show(box, on);
     if (!on) return;
-    const admin = open && may("admin"), disp = open && may("dispatch");
+    const admin = open && may("app"), disp = open && may("dispatch");
     const s = JSON.stringify([inc.id, n, open, admin, disp, (L().notification_kinds || []).length]);
     if (box._sig === s) return;
     box._sig = s;

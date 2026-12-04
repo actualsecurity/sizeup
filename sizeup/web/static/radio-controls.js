@@ -1,15 +1,14 @@
 // Settings > Radios, the station's receivers (moved here from the old monitor page, user 2026-10-08:
 // the console is where things are done, the monitor only shows): each receiver's state, the SDR
-// switch (one dongle hears one thing at a time), the incident the station opened from the last page
-// (closed by hand here), the Channels table (FG1, FG2, South 2, then every talkgroup): Record, Main (up
-// front in Radio, attached to that incident), Transcribe and the speech-to-text Engine (Local =
+// switch (one dongle hears one thing at a time), the Channels table (FG1, FG2, South 2, then every
+// talkgroup): Record, Main (up front in Radio), Transcribe and the speech-to-text Engine (Local =
 // whisper on the station, AWS = Amazon Transcribe from the hub, Both = compare; sizeup/channels.py),
 // with whether the station applied them and what AWS cost this month; the AWS custom vocabulary;
 // re-running speech-to-text on every recording, and the disk. The ADS-B dongle (#235) shows as "ADS-B receiver
 // (reserved)" with its decoder's state: never a radio; an admin names or releases it (with a confirm). All from the monitor state (/api/state,
 // polled every 2 s while this section is open) and /api/cad/stt (the vocabulary);
 // every switch is a POST the server allows admins only (sizeup/cad/api.py WRITES): for anyone else the
-// controls are locked here too (cad.js roLock). Closing the paged incident is a dispatcher's.
+// controls are locked here too (cad.js roLock).
 // The reception test (#410, #436, POST /api/reception): one dongle lent to a P25 system (the county's site, or a side
 // of another system) for a while; its numbers, a verdict, the calls it captured to listen to, and the past tests with
 // their antenna notes. Settings > Radios > Receivers only: never another tab, never the station's own page. Its state
@@ -30,7 +29,7 @@ window.RadioControls = (() => {
   const RADIO_STATE = { ok: "", off: "off", absent: "absent", down: "down", starting: "starting", ambiguous: "serial shared" };
   const st = { box: null, state: null, timer: 0, pending: new Map(), cpending: new Map(), fmMain: {}, error: "", sdrBusy: false, sdrError: "",
                adsbBusy: false, adsbError: "",
-               rerunBusy: false, rerunMsg: "", confirm: null, confirmTimer: 0, closing: null, closeTimer: 0, n: {},
+               rerunBusy: false, rerunMsg: "", confirm: null, confirmTimer: 0, n: {},
                stt: null, sttTimer: 0, vocabMsg: "", vocabBusy: false, vocabDirty: false,
                names: null, shorts: {}, namesRev: null, namesBusy: false, renaming: "", namePending: new Map(), shortPending: new Map(),
                services: null, servicesRev: null, servicesBusy: false, svcPending: new Map(), svcWaiting: new Set(),
@@ -51,7 +50,10 @@ window.RadioControls = (() => {
     + "Pinned (a station, a GPU worker, AWS): that engine first, then Auto · priority's order.\n"
     + "Compare: station whisper and AWS on every clip (\u21c4).\n"
     + "Grey: not available now (its fallback runs). Police: its own AWS limit.";
-  const ro = () => typeof canDo === "function" && !canDo("admin");
+  // The hub's own (record, transcribe, engine, receivers, the AWS limit and push) are a platform admin's; the department's
+  // (names, services, Main, the vocabulary phrases) an app admin's: the server checks each (sizeup/rbac.py)
+  const ro = () => typeof canDo === "function" && !canDo("platform");
+  const roApp = () => typeof canDo === "function" && !canDo("app");
   // Another P25 system's talkgroup: a tier, never Record / Main / Transcribe (#409). The hub has the station's
   // TalkgroupPrefs.state() rows, tier_set added on the way in (sizeup/cloud/hub.py); a row without it: by its tier
   const isOther = (r) => (r.tier_set !== undefined && r.tier_set !== null ? !!r.tier_set : r.tier != null);
@@ -130,10 +132,6 @@ window.RadioControls = (() => {
         n.rxCard = tab("receivers", card("Reception test", RX_HELP, n.rx));
         n.rxCard.hidden = true;
       } else n.rxCard = null;
-      n.inc = el("div", "row");
-      n.close = el("button", "ro-ok", "Close");        // a dispatcher's (ro-ok: not locked with the admin switches)
-      n.close.type = "button";
-      n.close.addEventListener("click", closeIncident);
       const rerunRow = el("div", "row");
       rerunRow.append(n.rerun, n.rerunMsg);
       box.replaceChildren(
@@ -148,10 +146,8 @@ window.RadioControls = (() => {
              + "Held to hh:mm: a P25 system whose dongle dropped out again soon after it came back; it starts by itself "
              + "then.", n.radios, n.dups, n.sdr, n.ag, n.adsb, n.storage)),
         ...(n.rxCard ? [n.rxCard] : []),
-        tab("receivers", card("Paged incident", "The incident the station opened from the last page: Main traffic attaches to it until it "
-             + "goes quiet. Close it when the call is over.", n.inc)),
         tab("channels", card("Channels", "Record: keeps its transmissions (off for FG1, FG2 or South 2: the receiver keeps running, squelch, "
-             + "MDC IDs and Talking now stay live, nothing is kept).\nMain: up front in Radio and on our incident; "
+             + "MDC IDs and Talking now stay live, nothing is kept).\nMain: up front in Radio; "
              + "the rest are folded under Other talkgroups.\nTranscribe: speech-to-text at all.\nEngine:\n" + ENGINE_HELP,
              n.sync, n.limitHit, n.cost, n.systems, n.tiers, tools, n.tgErr, n.groups)),
         tab("vocabulary", card("Vocabulary", "Words Amazon Transcribe should expect: unit names, places, streets. AWS takes letters only, "
@@ -202,7 +198,6 @@ window.RadioControls = (() => {
 
   function render() {
     renderRadios();
-    renderIncident();
     renderSdr();
     renderGroups();
     renderAdsb();
@@ -269,7 +264,7 @@ window.RadioControls = (() => {
         lines.push(`state: ${state}${r.open ? " · squelch open" : ""}`);
         node.title = lines.join("\n");
         // the hub's Station row: opens Settings > Station > Health (#79), an admin's only (#203)
-        if (r.link && (typeof canDo !== "function" || canDo("admin"))) {
+        if (r.link && (typeof canDo !== "function" || canDo("platform"))) {
           node.classList.add("link");
           node.tabIndex = 0;
           node.setAttribute("role", "link");
@@ -1185,51 +1180,6 @@ window.RadioControls = (() => {
     st.n.storage.title = `${s.audio_files} audio files` + (s.deleted ? `, ${s.deleted} removed at the last cleanup` : "");
   }
 
-  // ---- the paged incident: two clicks to close (a stray tap must not close a working incident) -----------
-
-  function renderIncident() {
-    const inc = ((st.state && st.state.incidents) || []).find((i) => i.status === "active");
-    const n = st.n;
-    if (!inc) {
-      if (n.inc.dataset.id !== "") { n.inc.dataset.id = ""; n.inc.replaceChildren(el("span", "dim", "None")); }
-      st.closing = null;
-      return;
-    }
-    const g = inc.geo;               // a location the page doesn't confirm is said so (#176)
-    const where = (g && g.label && (g.confirmed === false ? `${inc.location || g.label} (location unconfirmed)` : g.label))
-      || inc.location || "No location";
-    const sig = JSON.stringify([inc.id, inc.incident_type, where, inc.opened, st.closing === inc.id]);
-    if (n.inc.dataset.id !== sig) {
-      n.inc.dataset.id = sig;
-      setText(n.close, st.closing === inc.id ? "Confirm close" : "Close");
-      n.close.classList.toggle("danger", st.closing === inc.id);
-      n.inc.replaceChildren(el("b", "", inc.incident_type || "Unknown"), el("span", "", where),
-                            el("span", "dim", `since ${fmtTime(inc.opened)}`), el("span", "spacer"), n.close);
-    }
-    n.close.dataset.id = inc.id;
-    n.close.disabled = typeof canDo === "function" && !canDo("dispatch");
-  }
-  async function closeIncident() {
-    const id = st.n.close.dataset.id;
-    if (!id || st.n.close.disabled) return;
-    if (st.closing !== id) {
-      st.closing = id;
-      clearTimeout(st.closeTimer);
-      st.closeTimer = setTimeout(() => { st.closing = null; renderIncident(); }, 5000);
-      return renderIncident();
-    }
-    clearTimeout(st.closeTimer);
-    st.closing = null;
-    st.n.close.disabled = true;
-    try {
-      const r = await fetch(`/api/incident/${encodeURIComponent(id)}/close`, { method: "POST" });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    } catch (err) {
-      UI.toast(`Close failed: ${err.message}`, "err");
-    }
-    poll();
-  }
-
   // ---- re-run speech-to-text ----------------------------------------------------------------------------
 
   function renderRerun() {
@@ -1490,7 +1440,7 @@ window.RadioControls = (() => {
   }
   function onSwitch(e) {
     const b = e.target.closest("button.sw");
-    if (!b || b.disabled || ro()) return;
+    if (!b || b.disabled || (ro() && b.dataset.field !== "main")) return;
     if (b.classList.contains("gsw")) return setGroup(b.dataset.group, !b.classList.contains("on"));
     const li = b.closest(".tg-row");
     const other = li.dataset.fm !== "1" && talkgroups().find((x) => x.src === li.dataset.source && x.tier_set);
@@ -1652,7 +1602,7 @@ window.RadioControls = (() => {
   }
   function onRename(e) {
     const b = e.target.closest("button.tg-ren");
-    if (!b || b.disabled || ro() || st.names === null || !st.namesApi) return;
+    if (!b || b.disabled || roApp() || st.names === null || !st.namesApi) return;
     const li = b.closest(".tg-row");
     st.renaming = li.dataset.nkey;
     renderTalkgroups();
@@ -1735,7 +1685,7 @@ window.RadioControls = (() => {
   }
   async function onService(e) {
     const s = e.target.closest("select.tg-svc");
-    if (!s || s.disabled || ro() || !st.servicesApi || st.services === null) return;
+    if (!s || s.disabled || roApp() || !st.servicesApi || st.services === null) return;
     const li = s.closest(".tg-row"), key = li.dataset.nkey, want = s.value;
     if (!key || want === ((st.services || {})[key] || "")) return;
     st.svcPending.set(key, want);
@@ -1979,8 +1929,8 @@ window.RadioControls = (() => {
       if (x.fm) items.push({ g: x.id, fm: true, list: x.list });
       else items.push(...x.groups);
     }
-    const nameable = st.names !== null && !!st.namesApi && !lock;
-    const servable = st.services !== null && !!st.servicesApi && !lock;
+    const nameable = st.names !== null && !!st.namesApi && !roApp();
+    const servable = st.services !== null && !!st.servicesApi && !roApp();
     const modeled = !!st.models;
     const rowSig = (r) => JSON.stringify([shownName(r), shownShort(r), r.record, r.main, r.alerts, r.encrypted, r.count, r.last, r.dropped, !!r.pending, fmtTime(r.last),
                                          st.confirm === r.src, lock, r.transcribe, r.engine, r.effective, !!r.cpending, channelNote(r), r.tier,
@@ -2152,7 +2102,8 @@ window.RadioControls = (() => {
               + `${r.effective !== r.engine && r.transcribe ? ` (running: ${r.effective})` : ""}`
               + (eo && eo.title ? `\n${eo.title}` : "") + `\n\n${ENGINE_HELP}`;
             const onHub = (((st.state && st.state.channels) || {}).sync || {}).state === "hub";   // set on the hub, not here
-            recB.disabled = mainB.disabled = sttB.disabled = engS.disabled = lock;
+            recB.disabled = sttB.disabled = engS.disabled = lock;
+            mainB.disabled = roApp();             // Main: the app admins' (record, transcribe, engine: the platform's)
             if (r.fm) recB.disabled = recB.disabled || onHub;
             sttB.disabled = sttB.disabled || !r.record || onHub;
             engS.disabled = engS.disabled || !r.record || !r.transcribe || onHub;
@@ -2268,16 +2219,18 @@ window.RadioControls = (() => {
     const awsBox = n.vocabSkip.lastChild;
     setText(awsBox, v.aws.join(", ") + (v.skipped.length ? `\nNot sent: ${v.skipped.map((x) => `${x.phrase} (${x.why})`).join(", ")}` : ""));
     const enabled = d.aws && d.aws.enabled;
-    n.vocabSave.disabled = lock || st.vocabBusy || !st.vocabDirty;
-    n.vocabSuggest.disabled = lock || st.vocabBusy;
+    const lockApp = roApp();                  // the phrases: an app admin's; the push and the limits: a platform admin's
+    n.vocabSave.disabled = lockApp || st.vocabBusy || !st.vocabDirty;
+    n.vocabSuggest.disabled = lockApp || st.vocabBusy;
     n.vocabPush.disabled = lock || st.vocabBusy || !enabled || st.vocabDirty;
     n.vocabPush.title = !enabled ? "Amazon Transcribe runs on the hub: push from there" : st.vocabDirty ? "Save the list first" : "Send the saved list to Amazon Transcribe";
-    n.vocab.disabled = n.limit.disabled = n.limitSave.disabled = n.pdLimit.disabled = n.pdLimitSave.disabled = lock;
+    n.vocab.disabled = lockApp;
+    n.limit.disabled = n.limitSave.disabled = n.pdLimit.disabled = n.pdLimitSave.disabled = lock;
     n.catchup.disabled = n.catchupAge.disabled = n.catchupAgeSave.disabled = lock || !d.catchup;
   }
 
   async function saveVocab() {
-    if (ro()) return;
+    if (roApp()) return;
     st.vocabBusy = true;
     st.vocabMsg = "";
     renderVocab();

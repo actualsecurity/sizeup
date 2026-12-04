@@ -174,7 +174,7 @@ connected" / "Hub unreachable" / "Hub not sending" / "Not forwarding") and a lin
 
 | view | what's on it |
 |---|---|
-| **Radios** (`/`, `#radios`) | the CAD's Settings > Radios (`radio-controls.js`): receivers, speech-to-text and the Hub row; each dongle's job (and who else holds it: shortfinal's claims); the paged incident; Channels (record, transcribe, engine; set on the hub while forwarding, then locked here); vocabulary; re-run speech-to-text; the disk |
+| **Radios** (`/`, `#radios`) | the CAD's Settings > Radios (`radio-controls.js`): receivers, speech-to-text and the Hub row; each dongle's job (and who else holds it: shortfinal's claims); Channels (record, transcribe, engine; set on the hub while forwarding, then locked here); vocabulary; re-run speech-to-text; the disk |
 | **Monitor** (`#monitor`, also `/monitor`) | the pages and transmissions this station heard, newest first: play, time, talker (rig and radio ID), channel, the transcript and the model that wrote it ("Transcribed on the hub (AWS)" for channels on AWS); search and a channel filter |
 | **Settings** (`#settings`) | the **Hub link** card (`hublink.js`, the same card as the CAD's Settings → Station → Hub link): Forward to hub on / off, the hub URL, Test connection, the status, the last contact, what waits in the outbox, the last error, where each secret came from (never a value); **This station**: id, name, role, version, build, and the `sizeup-station` commands for the rest (`status`, `doctor`, `logs -f`) |
 
@@ -226,7 +226,7 @@ same App code, so the hub's monitor and CAD come out as they would locally.
 |---|---|---|---|
 | `page` | `_segment` (paging channel) | the page (tones, departments, times) + its clip; `stt: "aws"` (no `page_text` follows) / `"both"` | `_page_heard`: listed; a tones-only page waits for its voice; "aws": Amazon Transcribe reads the voice, then the dispatch is parsed |
 | `page_text` | `_transcribed` | the page's transcript | `_transcribed`: parses the dispatch itself → monitor incident → **pending CAD event** (`from_monitor`) |
-| `traffic` | `_transcribed` | a finished transmission: times, channel / talkgroup, talker, radio IDs (P25: ID + alias per talker), transcript, model, whether it attaches to our incident + its clip; `transcript_pending: "aws"` (no text: the station skipped whisper) or `stt: "both"` | rig from the **hub's** radio registry, then `_transcribed`: monitor + CAD communications log (links to events); "aws" / "both": Amazon Transcribe on the clip (below) |
+| `traffic` | `_transcribed` | a finished transmission: times, channel / talkgroup, talker, radio IDs (P25: ID + alias per talker), transcript, model, whether it is Main (`attach`: kept on the event, ignored by the monitor) + its clip; `transcript_pending: "aws"` (no text: the station skipped whisper) or `stt: "both"` | rig from the **hub's** radio registry, then `_transcribed`: monitor + CAD communications log (links to events); "aws" / "both": Amazon Transcribe on the clip (below) |
 | `retext` | `_retext` | new text for a page / transmission (a re-run) | `_retext`: monitor, page dispatch, CAD log; old text kept in history |
 | `rerun` | `_rerun_finish` | a re-run is over, whatever came of it: `result` changed / same / failed: why | `_rerun_finish`: the transmission's `rerun_at` / `rerun_result` (the ⋯ menu's Re-transcribe waits for it) |
 | `alt_text` | `_set_alt` | "both" re-run: the station's whisper text as the alternative | `_set_alt`: kept to compare, the text (AWS's) stays |
@@ -473,7 +473,7 @@ pages of its own ([the station page](#the-station-page)).
 | Station slow to render | After 20 s, text only; a late answer is discarded. |
 | Hub redeployed | A hot/cold handoff ([Deploys](#deploys-the-hotcold-handoff)): the new task waits warm beside the old one, which drains, puts its last changes in S3 and hands over. The page shows "Reconnecting… (update in progress)" for the drain plus the takeover (about 35–60 s, see "What a person sees" under Deploys) and carries on; the station retries within seconds. Nothing written is lost (every change is confirmed in S3 before the lock is released). Lost: the in-memory "talking now" and station status (back within 5 s), a tones-only page waiting for its separate voice transmission. Received clips survive (in `audio.sqlite`: [Audio retention](#audio-retention)). The new app serves the CAD at once and reads the map layers' caches (already restored by the standby) in the background: each layer says "loading" for a few seconds. A hub that crashes: the lease runs out in 35 s and a standby (if any) takes over; else ECS starts a task that restores cold (as before: minutes). Either way a crash (not a deploy) loses up to ~30 s of the newest writes: [How often the replica is written](#how-often-the-replica-is-written). |
 | Clocks differ | Transmission times are the station's clock; the hub warns in the Station row above 5 s. Keep both on NTP. |
-| Late delivery | Events that arrive after an outage are applied as they arrive: the monitor attaches traffic to whatever incident is active then; the CAD links by the transmission's own time. |
+| Late delivery | Events that arrive after an outage are applied as they arrive: the monitor lists traffic loose (it files under no incident); the CAD links by the transmission's own time. |
 | A station update doesn't come up | Switched back to the release that ran before within 90 s; that build isn't tried again until the hub moves on. The Station row says "update to ... failed". |
 | A station update fails its preflight | Never switched to: the station keeps running, untouched. Same report. |
 | The station goes quiet, falls behind, a dongle or program stops | An alert: Settings → Station → Health (admins), log, push to the status topic, a recovery notice when it's back ([Station health and alerts](#station-health-and-alerts)). |
@@ -1285,26 +1285,55 @@ checked in `CadApi.post` and, for the monitor's own POSTs, in `server.py`):
 
 | Role | May |
 |---|---|
-| admin | everything |
-| dispatcher | run calls: create / edit / accept / dismiss / close events, notes, recommend, preview, dispatch, upgrade, attach, return, put a transmission on an event, unit status on the board, close the paged incident (Settings > Radios). **No** Settings of any kind (lists, run cards, units and their home station, dispatch wording / tones / channels / voice / arrival estimates, users, import, reset), the radio-ID registry, the talkgroup / mode switches or re-running speech-to-text |
+| platform_admin | everything: the hub itself (push topics and other secrets, station / STT-worker / adapter tokens, AWS spend and engine per channel, audio and transcript retention, logs, receivers and radio hardware, data-source schedules, import, deleting attachments, every platform admin's account) |
+| app_admin | the department's own: Settings lists, run cards, units, dispatch wording and tones, places and addresses, hydrants, radio names / services / folders / views / Main, alarms, intel rules, map and display, premise levels, transcript corrections, the vocabulary phrases, and users **below** platform (add / edit / deactivate dispatchers, viewers and app admins). Everything a dispatcher may. Never grants platform_admin, never touches a platform admin's row |
+| dispatcher | run calls: create / edit / accept / dismiss / close events, notes, recommend, preview, dispatch, upgrade, attach, return, put a transmission on an event, unit status on the board. **No** Settings of any kind (lists, run cards, units and their home station, dispatch wording / tones / channels / voice / arrival estimates, users, import, reset), the radio-ID registry, the talkgroup / mode switches or re-running speech-to-text |
 | viewer | look only (no writes) |
 | deactivated (any role) | look only, "Your account is deactivated" |
 
-A refused write is a `403 {"error": "Only an admin can change settings (you are a dispatcher)"}` (and
-the like), logged on the hub and in the person's activity (below: `CAD activity: <email>: Refused:
-settings/users (needs admin; dispatcher) (POST /api/cad/settings/users) ip=...`). A write
-route not in `WRITES` is admin only until someone decides otherwise. Reads are not limited: everyone
-signed in sees the console, Settings (read-only), the records, the CSV exports and the settings
+Each POST needs a level: `read` < `active` < `dispatch` < `app` < `platform`. platform_admin has all five,
+app_admin up to `app`, dispatcher up to `dispatch`, a viewer `read` (an active viewer also `active`: a vote
+or a note on a radio pre-alert). `sizeup/rbac.py` holds the tables: `SECTION_TIER` (every
+`/api/cad/settings/<section>`), `READ_TIER` (the GETs above read) and the mixed routes by what the body sets
+(`stt`: the vocabulary phrases are `app`, the push and the AWS limits `platform`; `/api/talkgroup`,
+`/api/talkgroup-group`: Main is `app`, record / tier / transcribe / alerts `platform`). A refused write is a
+`403 {"error": "Platform admins only (you: app_admin)"}` (and the like), logged on the hub and in the person's
+activity (below: `CAD activity: <email>: Refused: settings/notify (needs platform; app_admin) (POST
+/api/cad/settings/notify) ip=...`). A write route, settings section or read not classified is `platform`
+(deny by default); `tests/test_roles_tiers.py` fails when one has no explicit tier. The users section checks the
+actor again where the row changes (`Settings._users_op`): an app admin can't create or promote to
+platform_admin, nor edit, rename, re-email, demote or deactivate one; a role change to or from platform_admin
+has its own entry in the users audit. Import is platform only.
+
+`/api/cad/whoami` says `may` (the role that counts now), `tier` (platform | app | dispatch | read) and the
+legacy `admin` boolean, true for a platform admin only (never for an app admin, so a client reading `admin`
+neither gains nor loses; an old console page left open that compares `may` to `"admin"` shows read-only until it
+is reloaded, the server's checks are unchanged). The mobile API (`/api/v1`) gates on those levels and gives
+an app admin and a platform admin the same content (premise and pre-plan levels read both as `admin`).
+Existing `admin` users became `platform_admin` in the store (`operators.role`, on open: idempotent); an
+import of a file from before (role `admin`) maps to platform_admin, an export writes the new names. A few reads are
+limited (`READ_TIER`: the push topics, health, perf, stations, STT workers, the adapter password, metrics, reception
+and the activity of others are platform; the intel rules and export, the hydrant list, the search and pre-plan CSVs,
+the transcript corrections and the radio activity are app). The rest are not: everyone
+signed in sees the console, Settings (read-only), the records and the settings
 export (the same users and emails Settings already shows them).
 
-**No admin yet:** until there is an *active admin with a sign-in email*, anyone signed in may do what
-an admin does, so the first person can set things up (Settings says "No admin yet: anyone signed in
+**Rollback hazard (2026-12-03):** the store rewrites `operators.role` `admin` to `platform_admin` when it opens.
+A build from before the tiers, run on that database (a rollback, or a Litestream restore of a file migrated by
+this build), finds no `admin`, so it is in the "no admin yet" state below: **everyone signed in may change
+everything**. Do not roll back or restore to a pre-tier build after the migration without first resetting the roles
+(`UPDATE operators SET role = 'admin' WHERE role = 'platform_admin'; UPDATE operators SET role = 'viewer' WHERE role = 'app_admin';`
+on the file the old build will open), before it starts.
+
+**No admin yet:** until there is an *active platform admin with a sign-in email*, anyone signed in may do what
+a platform admin does, so the first person can set things up (Settings says "No admin yet: anyone signed in
 can change settings. Make someone an admin."). Someone signing in for the first time is added as a
 dispatcher. **No lockout:** once there is such an admin, the last one can't be demoted, deactivated or
 have their email removed, and a settings import can't leave none (`409`, dry run included): make
 someone else an admin first.
 
-The console shows it (`cad.js` `applyRoles`): for a dispatcher Settings is read-only (every control
+The console shows it (`cad.js` `canDo`, `applyRoles`; the server is the check, the page only hides or disables): an
+app admin sees the platform-only cards disabled or gone and no platform_admin choice in the role picker. For a dispatcher Settings is read-only (every control
 off but the section tabs, filters, records and export) under "Settings are read-only for dispatchers
 — ask an admin (Alex)"; for a viewer or a deactivated user every action on the dispatch screen is
 off too, under a banner. Without Access (all-in-one, the station, a hub without the keys) the role is
@@ -1322,7 +1351,7 @@ route, the incident number when there is one, the visitor's address (`Cf-Connect
 |---|---|---|
 | `signin` | once per Access login (the token's `jti` / `nonce` / `iat`), not per request | Signed in |
 | `action` | every write that went through (`CadApi.post`, and the monitor's own POSTs) | Created 26-000015 STRU/RESD at 1 Main Street · Dispatched 26-000014: E60, L31 · Set E60 to OS (pump) · Changed settings: users/Sam role · Talkgroup 307: record on |
-| `refused` | every 403 from the roles above, and the last-admin 409 | Refused: settings/users (needs admin; dispatcher) |
+| `refused` | every 403 from the roles above, and the last-admin 409 | Refused: settings/users (needs app; dispatcher) |
 | `search` | a Search page query or its CSV (#403), the pre-plan CSV | the filters and the count |
 
 Summaries name what changed, never whole bodies or setting values (those stay in the settings
@@ -1419,7 +1448,11 @@ intel and the archive come from the complete recording posted at the close, exac
   one core per second of streamed audio on a current laptop, and about 0.01 ms with nothing wanted.
 - **Lane** (`sizeup/cloud/livelane.py`, thread `hub-live`): `POST /api/station/live` every 250 ms with every stream,
   one POST in flight, a 2 s timeout. It is best effort: a chunk is never resent and never sent after 2 s, and an end is
-  resent for up to 10 s. The cap is 4 streams (4 x 64 kbit/s), paging > fire traffic > airband. A POST over 1 s
+  resent for up to 10 s. Only a key the hub wants now is streamed. The cap is 8 streams with audio flowing (a `closed`
+  one, its end pending, holds no slot; 8 x 128 kbit/s of 16-bit PCM, ~180 KB/s in the POSTs), ranked by the key's level
+  (Priority in `live_want.priority`, else Normal; an emergency ranks as Priority, but only on a wanted key: an
+  emergency nobody wants is never streamed), then paging > fire traffic = P25 > airband. A higher rank cuts the
+  lowest rank's newest stream (`lost`: the clip plays); at an equal rank the new one is refused. A POST over 1 s
   pauses new streams. It holds while an event has waited 1 s in the outbox. The STT lane waits for live, except a
   pre-alert or fireground input, which waits only for the POST in flight, and it still gets a POST every second.
   Counts are in the status (`live_audio`), and so is the STT lane's lag (`stt_input.lag_s`).
@@ -1521,7 +1554,7 @@ at the top) and per talkgroup, each with
 | switch | on | off |
 |---|---|---|
 | Record | the transmission is kept (clip, monitor, CAD log) and forwarded | FM: the receiver keeps running (squelch, MDC IDs, Talking now stay live), nothing is kept or forwarded. Talkgroup: its existing Record switch (calls dropped on arrival) |
-| Main | (talkgroups) up front in Radio, attached to our incident | folded under Other talkgroups |
+| Main | (talkgroups) up front in Radio | folded under Other talkgroups |
 | Transcribe | speech-to-text with the Engine | kept without text ("Not transcribed") |
 | Engine | **Local**: whisper.cpp large-v3 on the station (whisper-server, `127.0.0.1:8179`). **AWS**: Amazon Transcribe streaming, called from the hub with its task role; the station skips whisper and sends the clip with `transcript_pending: "aws"`. **Both**: whisper on the station and AWS on the hub; AWS's text is the transcript, whisper's is kept (`alt_text`, `alt_model`) and shown with ⇄ in the Radio view | |
 
@@ -4849,7 +4882,9 @@ Best effort, beside the clip, never instead of it (`sizeup/cloud/liveaudio.py`; 
 - **Demand first.** The console's Listen player, while on and armed with WebAudio (not paused, nor held for a clip
   played by hand or a sign-in: then `[]` at once, and clips until the next transmission after it plays again), posts `POST /api/live/want {id,
   sources}` every 2 s (at once on a change, `[]` when Listen goes off or the tab closes): the sources its person's
-  Listening holds at Priority or Normal. A listener counts for 6 s after its last heartbeat. The union, as the
+  Listening holds at Priority or Normal. A listener counts for 6 s after its last heartbeat. Each heartbeat carries
+  `seq`, the tab's count: one overtaken by a later one (a closing tab's `[]` handled before its last beat) is dropped,
+  never putting the tab back for a lease. The union, as the
   station's channel keys (`fm:<label>`, `airband:<label>`, `p25:<system>:<tg>`; Record off never in it), goes to the
   station as `live_want {rev, lease_s: 8, channels}` in every answer to its state, events and live posts. `rev` is a
   millisecond epoch that only goes up, so a new leader after a handover never answers a lower one.
@@ -4868,7 +4903,7 @@ Best effort, beside the clip, never instead of it (`sizeup/cloud/liveaudio.py`; 
   plays again 0.1 s behind the late chunk (a second one: the grown lead). It asks for `codecs=pcm16_8k`; a GET without it
   (a tab on an older player) gets 16-bit chunks as mu-law. Each stream
   it finished goes to the hub on the next want heartbeat as `qos` (underruns, the silence put in, chunks missing or
-  unreadable, the spread of the chunks' lateness; only for streams that person's GETs opened; no person), counted
+  unreadable, the spread of the chunks' lateness, and a stream it ended by a watchdog (`gu`, `why`: get / end / gone, `gaveup=` in the line); only for streams that person's GETs opened; no person), counted
   per station in the live line's `player[...]`. At the
   stream's end: `clip` marks its clips heard (a gap: the clip plays from where live stopped), `dropped` stops it with no
   clip, `lost` (or a handover, which drops every ring) plays the clip when it comes.

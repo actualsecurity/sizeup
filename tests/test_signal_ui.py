@@ -280,7 +280,10 @@ const south = all(box, (n) => n.tag === "input" && (n.attrs["aria-label"] || "")
 const inputs = south.map((n) => ({ l: n.attrs["aria-label"], disabled: n.disabled, warn: n.className.includes("warn"),
                                    title: n.title }));
 const close = south.find((n) => n.attrs["aria-label"] === "South 2 Close");
+const timers = [];
+global.setTimeout = (f, ms) => { if (ms === 700) timers.push(f); return 0; };   // the editor's one save per edit
 close.value = "13"; close.on.change[0]();
+while (timers.length) timers.shift()();
 for (let i = 0; i < 10; i++) await flush();
 const notes = all(box, (n) => (n.textContent || "").includes("older readings")).map((n) => n.textContent);
 console.log(JSON.stringify({ inputs, posted, notes }));
@@ -295,8 +298,8 @@ def test_paging_open_and_close_are_editable_for_an_admin_with_the_guard_on_hover
     out = run(tmp_path, PAGING_ROW, data)
     o, c, m = out["inputs"]
     assert (o["l"], o["disabled"], c["disabled"], m["disabled"]) == ("South 2 Open", False, False, True)
-    assert o["warn"] and "Guard: idle max" in o["title"] and "to 13 dB (pages: weakest 22, median 22)" in o["title"]
-    assert "+3 dB a day at most" in o["title"]
+    assert o["warn"] and "Guard: lower always; raises to 13 dB (pages: weakest 22, median 22)" in o["title"]
+    assert "+3 dB a day at most" in o["title"] and "Under idle max" in o["title"] and "cut at 30 s anyway" in o["title"]
     assert "pages could be missed" in o["title"] and not c["warn"]
     assert out["posted"] == [["/api/cad/settings/squelch", {"action": "set", "key": "South 2", "close_db": 13,
                                                             "open_db": 17, "operator": "KM"}]]

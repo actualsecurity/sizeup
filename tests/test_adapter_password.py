@@ -101,7 +101,7 @@ def hub(tmp_path):
     ssm, clock, logs, access_log = FakeSsm(), Clock(), [], []
     ap = AdapterPassword(NAME, KEY, region="us-east-1", send=ssm, clock=clock, log=logs.append,
                          creds=lambda: aws.Credentials("AKIDEXAMPLE", "wJalrXUtnFEMIexample"))
-    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, lambda i: False, cad=api, access=Access(),
+    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, cad=api, access=Access(),
                     access_log=access_log.append, role="hub", adapter_password=ap)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.httpd.server_address[1]}"
@@ -257,7 +257,7 @@ def test_without_the_parameters_the_hub_runs_the_card_says_not_configured_and_no
     cad = make_cad(tmp_path)
     people(cad)
     ap = lookup_ap(ssm, clock)
-    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, lambda i: False, cad=CadApi(cad), access=Access(),
+    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, cad=CadApi(cad), access=Access(),
                     role="hub", adapter_password=ap)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     h = type("Hub", (), {"url": f"http://127.0.0.1:{srv.httpd.server_address[1]}"})()
@@ -320,10 +320,10 @@ def test_the_status_never_reads_the_value(hub):
 
 
 def test_admins_only_and_refused_before_the_body_is_read(hub):
-    assert needs("/api/cad/adapter-password") == "admin" and "/api/cad/adapter-password" in ADMIN_READS
+    assert needs("/api/cad/adapter-password") == "platform" and "/api/cad/adapter-password" in ADMIN_READS
     for who in (JORDAN, VAL):
         code, out, raw = post(hub, {"password": SECRET, "again": SECRET}, who=who)
-        assert code == 403 and "Admins only" in out["error"]
+        assert code == 403 and "admins only" in out["error"]
         assert get(hub, who)[0] == 403
     assert post(hub, {"password": SECRET, "again": SECRET}, who=None)[0] == 401        # never without a person
     assert get(hub, None)[0] == 401

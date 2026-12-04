@@ -136,14 +136,14 @@ def test_the_hub_sends_a_sources_reset_job_and_the_station_runs_it(tmp_path):
 
 
 def test_reset_is_admin_only_and_logs_who_asked(tmp_path):
-    assert needs("/api/sources/reset") == "admin"
+    assert needs("/api/sources/reset") == "platform"
     api = CadApi(make_cad(tmp_path))
     api.cad.log = lambda m: None
     people(api.cad)
     assert api.permit("/api/sources/reset", Identity(email=CASEY)) is None                    # an admin: yes
     for who in (JORDAN, VAL):                                                                 # a dispatcher, a viewer
         code, raw, _ = api.permit("/api/sources/reset", Identity(email=who))
-        assert code == 403 and b"Admins only" in raw
+        assert code == 403 and b"admins only" in raw
     # the hub logs who asked (the Access identity), never more than the source and the answer
     from sizeup.cloud.hub import Hub
     logs, sent = [], []

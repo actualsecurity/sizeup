@@ -680,7 +680,7 @@ window.RadioNav = (() => {
   }
   // ---- Edit (admins): the folders for the department --------------------------------------------------------
 
-  const mayEdit = () => typeof canDo !== "function" || canDo("admin");
+  const mayEdit = () => typeof canDo !== "function" || canDo("app");
   const esc = (v) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(v) : String(v).replace(/["\\]/g, "\\$&"));
   function iconBtn(text, label, data, off = false) {
     const b = el("button", "quiet sm icon", text);

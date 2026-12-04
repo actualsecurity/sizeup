@@ -338,7 +338,7 @@ def test_the_labels_and_formula_guard_are_read(cad):
 
 def test_only_admins_write(api):
     for p in ("/api/cad/hydrants", "/api/cad/hydrants/c990001", "/api/cad/hydrants/h1", "/api/cad/hydrants/import"):
-        assert needs(p) == "admin", p
+        assert needs(p) == "app", p
     for email in (JORDAN, VAL):
         code, out = call(api, "/api/cad/hydrants/c990001", {"status": "oos"}, email)
         assert code == 403, (email, out)
@@ -607,7 +607,7 @@ def test_the_script_wires_the_layer_card_editor_and_settings():
     assert "Hydrants.iconExpr()" in gis and "Hydrants.show(" in gis and "Hydrants.legend(" in gis
     assert '"/api/cad/hydrants/import"' in src and "/api/cad/hydrants.csv" in src and 'action: "preview"' in src
     assert "draggable: true" in src and "reset_position" in src and 'act(h, "remove")' in src
-    assert 'canDo("admin")' in src                                           # editing: admins only (the hub refuses others)
+    assert 'canDo("app")' in src                                           # editing: admins only (the hub refuses others)
     html = (STATIC / "cad.html").read_text()
     assert '<script src="/static/hydrants.js"></script>' in html and 'id="d-hydrants"' in html and 'id="s-hydrants"' in html
     assert html.index('src="/static/cad.js"') < html.index("/static/hydrants.js")       # cad.js's helpers first
@@ -640,7 +640,7 @@ def test_the_maps_card_editor_call_and_settings_in_a_browser(tmp_path):
     fonts = "https://tiles.openfreemap.org/fonts/"
     scene = {"timezone": "America/New_York", "home": {"center": [LON0 + 0.0008, LAT0 + 0.00135], "zoom": 17.0},
              "glyphs": fonts + "{fontstack}/{range}.pbf"}
-    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, lambda iid: False, cad=CadApi(c), gis=g)
+    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, cad=CadApi(c), gis=g)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     shot = (lambda loc, name: loc.screenshot(path=os.path.join(shots, name))) if shots else (lambda loc, name: None)
@@ -864,7 +864,7 @@ def test_every_hydrant_is_drawn_with_an_empty_overlay_in_a_browser(tmp_path, ass
         c.settings.post("hydrant_display", {"action": "set", "key": "assume_c", "value": False})
     scene = {"timezone": "America/New_York", "home": {"center": [LON0 + 0.0003, LAT0 + 0.0009], "zoom": 17.0},
              "glyphs": "https://tiles.invalid/fonts/{fontstack}/{range}.pbf"}
-    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, lambda iid: False, cad=CadApi(c), gis=g)
+    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, cad=CadApi(c), gis=g)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     pw = sync_api.sync_playwright().start()
@@ -1174,7 +1174,7 @@ def test_search_through_the_api_for_anyone_signed_in(api):
         assert code == 200 and [r["key"] for r in out["rows"]] == ["c990002"] and out["filters"] == ["OOS"], email
     assert get(api, "/api/cad/hydrants/search?q=9001&limit=1")[1]["total"] == 2
     assert get(api, "/api/cad/hydrants/search?q=9001&limit=x")[0] == 400
-    assert needs("/api/cad/hydrants/search") == "admin"                      # (a POST there: refused)
+    assert needs("/api/cad/hydrants/search") == "app"                      # (a POST there: refused)
     assert call(api, "/api/cad/hydrants/search", {}, CASEY)[0] == 400
     assert HYDRANT.fullmatch("/api/cad/hydrants/search")
 
@@ -1234,7 +1234,7 @@ def test_show_on_map_search_and_the_at_chip_in_a_browser(tmp_path):
     fonts = "https://tiles.openfreemap.org/fonts/"
     scene = {"timezone": "America/New_York", "home": {"center": [LON0 + 0.0008, LAT0 + 0.00135], "zoom": 16.0},
              "glyphs": fonts + "{fontstack}/{range}.pbf"}
-    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, lambda iid: False, cad=CadApi(c), gis=g)
+    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, cad=CadApi(c), gis=g)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     shot = (lambda loc, name: loc.screenshot(path=os.path.join(shots, name))) if shots else (lambda loc, name: None)
@@ -1353,7 +1353,7 @@ def test_the_at_search_offers_hydrants_in_a_browser(tmp_path):
     iid = iid["id"] if isinstance(iid, dict) else iid
     scene = {"timezone": "America/New_York", "home": {"center": [LON0, LAT0], "zoom": 16.0},
              "glyphs": "https://tiles.invalid/fonts/{fontstack}/{range}.pbf"}
-    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, lambda iid: False, cad=CadApi(c), gis=g)
+    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, cad=CadApi(c), gis=g)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     pw = sync_api.sync_playwright().start()

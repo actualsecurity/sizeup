@@ -86,7 +86,7 @@ def site(tmp_path):
     cad.stt_workers_live = lambda wid: {"state": "online", "model": "large-v3-turbo-q5_0", "seen": time.time(), **UPDATE}
     cad.cloud = lambda: {"role": "hub", "state": "ok", "word": "", "detail": "connected"}
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                   lambda iid: False, cad=CadApi(cad), access=Access(), role="hub", station_health=FakeHealth())
+                   cad=CadApi(cad), access=Access(), role="hub", station_health=FakeHealth())
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     yield type("Site", (), {"base": f"http://127.0.0.1:{ws.httpd.server_address[1]}", "reg": reg, "cad": cad})()
     ws.shutdown()

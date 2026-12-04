@@ -336,6 +336,8 @@ class Decoder:
         self.status = {"at": now, "state": state, "detail": detail, "sdr": self.sdr,
                        "pid": self.proc.pid if self.proc is not None else None, "since": self.since,
                        "restarts": self.restarts, "held_by": None, **self.keeper.stats(), **kw}
+        if getattr(self, "line_errors", 0):
+            self.status["line_errors"] = self.line_errors     # lines of its output that raised (line_error)
 
     def stop(self, why: str = "") -> None:
         p, self.proc = self.proc, None

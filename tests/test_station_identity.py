@@ -424,7 +424,7 @@ def j(res):
 
 def test_only_a_signed_in_admin_reads_or_manages_stations(admin):
     api, cad, reg = admin
-    assert "/api/cad/stations" in ADMIN_READS and needs("/api/cad/stations") == "admin"
+    assert "/api/cad/stations" in ADMIN_READS and needs("/api/cad/stations") == "platform"
     for who in (None, Identity(email=JORDAN)):
         assert api.get("/api/cad/stations", "", who)[0] == 403
         assert api.post("/api/cad/stations", json.dumps({"action": "add", "id": "st-x"}).encode(), who)[0] == 403
@@ -491,7 +491,7 @@ def test_the_new_token_answer_is_not_cached(tmp_path):
         def identify(self, headers):
             e = headers.get("X-Test-User")
             return Identity(email=e) if e else None
-    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, lambda i: False, cad=CadApi(cad), access=Access(),
+    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, cad=CadApi(cad), access=Access(),
                     role="hub")
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:

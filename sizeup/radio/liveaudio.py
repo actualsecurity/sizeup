@@ -29,6 +29,12 @@ A stream:
                   dropped  none became a row (noise, under the minimum, static, Record off)
                   lost     the receiver stopped, the want lapsed mid-transmission, or the lane cut it for its cap
 
+A wanted channel's transmission that makes no stream (the hub wants it, the squelch keyed, and still nothing goes up:
+the lane refused it, the station's own Record or kind says no, it was folded into a stream the lane or the hub had cut)
+is said in the log once per transmission, when it ends: "<label>: live wanted, no stream: <reason> (<detail>)", or,
+when a stream did start partway through it, "<label>: live started N s late: <reason>" (at most one line per channel
+and reason every MISS_LOG_S, the rest counted into the next). Counted in stats()["missed"] by MISS_WHY's keys only.
+
 One stream per carrier: key-up cuts inside it (radio/fm.py keyups) and a paging continuation (back within continue_s,
 the same page or the next page's tones: PageHold) stay in the same stream, each piece a clip of its own in the end.
 """
@@ -47,6 +53,7 @@ from typing import Callable
 import numpy as np
 
 from sizeup.radio.fm import FRAME, RATE
+from sizeup.radio.livenotch import LineNotch
 
 OUT_RATE = 8000
 CODEC = "mulaw8k"           # the old hub's (and the default): 8-bit G.711
@@ -58,6 +65,8 @@ SETTLE_MAX_S = 30.0         # closed, a transmission still not handled this long
 PREF_TTL_S = 1.0            # a channel's Record switch, looked at again this often (only while it is wanted)
 AIRBAND_MIN_S = 0.5         # the AM squelch has no `keyed`: an opening streams only once it has lasted this long
 KINDS = {"traffic": "fm", "paging": "paging", "airband": "airband"}    # the channel's kind -> the stream's
+NOTCH_RULE = {"airband": "airband", "fm": "fm"}   # a stream's kind -> its steady-tone notch (radio/livenotch.py):
+                            # never paging (a page tone, South 2's 990 Hz, is a steady line)
 ALIAS_TAPS = 63             # the anti-alias before 2:1 (16 kHz): flat to 3.5 kHz, out by 4.3 (see _alias)
 BAND_TAPS = 301             # the voice filter after it (8 kHz): stt.radio_voice's band and de-emphasis (see _band)
 LOW_EDGE = (225.0, 300.0)   # its bottom's raised cosine (stt.radio_voice: 200-300 Hz; see _band)
@@ -101,6 +110,15 @@ PRE_MAX = TARGET / 2        # a stream's pre-roll (the hiss before the key-up) a
 PRE_RAMP = OUT_RATE // 200  # ... then into the stream's gain over 5 ms
 DELAY = (ALIAS_TAPS // 2) // 2 + BAND_TAPS // 2   # the filters' delay, samples out
 DEEMPH_TAU = 750e-6         # FM de-emphasis (stt.DEEMPH_TAU)
+MISS_LOG_S = 600.0          # "live wanted, no stream" (LiveAudio._missed): a channel's line per reason at most this often
+MISS_WHY = {                # its reasons (the keys of stats()["missed"]: a fixed set) -> the line's words
+    "refused": "the lane refused it",
+    "lane_off": "the live lane is off",
+    "record_off": "Record is off on this station",
+    "unknown_kind": "the channel's kind is unknown here",
+    "folded": "folded into a stream the lane or the hub cut",
+    "late": "it started late",               # (the lane came on mid-transmission: a partial stream, not "no stream")
+}
 
 
 def want_key(kind: str, label: str) -> str:
@@ -226,15 +244,19 @@ class Voice:
     however the stream is cut into chunks (FM; AM's carrier is followed per chunk, from the first sample after the
     pre-roll). The pre-roll (`lead`, the hiss before the key-up, which the clip does not have) plays no louder than
     PRE_MAX. Peaks over the knee are soft-clipped as the clip's are (a key-up click, a too-loud tone): instant, so
-    nothing pumps. Nothing is gated or notched (South 2's weak periodic 990 Hz tone plays as it is).
+    nothing pumps. Nothing is gated. `lines` (LiveAudio: by the stream's kind, NOTCH_RULE, airband and FM traffic,
+    never paging, and only on a channel whose kind was given): the clip's steady-tone notches, streamed
+    (radio/livenotch.py: an aircraft's heterodyne as radio/amtones.py detone finds it, FM's whine lines as
+    stt.notch_lines does, never an FM line as loud as the voice: an alert tone), on the band's output before the gain,
+    so the gain never hears a tone the clip has not got. A paging stream has none: South 2's weak periodic 990 Hz tone
+    and a page's tones play as they are.
 
-    About 0.08 ms per 50 ms frame on the dev Mac (numpy's direct convolution). Not done live: the clip's
-    whole-transmission tone notches (stt.notch_lines: FM's whine, 1.5-5.5 kHz; radio/amtones.py: an aircraft's
-    heterodyne), found only over the whole transmission, each one its own pitch."""
+    About 0.08 ms per 50 ms frame on the dev Mac (numpy's direct convolution); a notch rule costs about as much again."""
 
     def __init__(self, am: bool = False, gain: float | None = None, offset_db: float | None = None,
-                 plain_offset_db: float | None = None, lead: int = 0):
+                 plain_offset_db: float | None = None, lead: int = 0, lines: str | None = None):
         self.am, self.h = am, _BAND[am]
+        self.notch = LineNotch(lines) if lines else None   # the clip's steady-tone notch, streamed (radio/livenotch.py)
         self.hist: np.ndarray | None = None     # the last ALIAS_TAPS - 1 samples in (16 kHz)
         self.hist8: np.ndarray | None = None    # ... and BAND_TAPS - 1 after 2:1
         self.carrier: float | None = None   # AM: the carrier's level
@@ -248,6 +270,8 @@ class Voice:
         self.voice = False                      # VOICE_AFTER_S of speech and no tones: a voice (its range: voice_db's)
         self._speech_n = 0                      # speech blocks heard
         self.ceiling_db = self.seed_db + DRIFT_DB   # (lowered by an escape: never back up into the clipping)
+        if self.notch is not None:                  # FM: a line as loud as the voice is a signal, not whine; judged at
+            self.notch.gain = 10 ** (self.seed_db / 20)    # the stream's seed (its clips' gain: the same however cut)
         self._run = 0                           # tone blocks in a row now
         self.page = False                       # a run of TONE_RUN heard: a page (its offset)
         self._clipped: deque = deque(maxlen=ESCAPE_BLOCKS)   # speech blocks' samples over the knee
@@ -437,6 +461,8 @@ class Voice:
         y = self.band(x)
         if not len(y):
             return y
+        if self.notch is not None:
+            y = self.notch(y)
         z = y * self.gains(y)
         return soft_clip(z)
 
@@ -617,6 +643,7 @@ class _Stream:
     ended: bool = False
     codec: str = CODEC              # fixed at the stream's start (a hub's caps changing never mixes codecs in one stream)
     ab: bool = False                # sampled for the live-vs-clip A/B (radio/liveab.py): its chunks held till its end
+    why: str = ""                   # refused: the lane's reason (LiveLane.last_refusal), for the "no stream" line
 
 
 @dataclass
@@ -642,8 +669,11 @@ class LiveAudio:
     key -> the hub wants it now (LiveWant.wants)."""
 
     def __init__(self, kind: Callable[[str], str], record: Callable[[str], bool],
-                 clock: Callable[[], float] = time.time, log: Callable[[str], None] | None = None, gains_path=None):
+                 clock: Callable[[], float] = time.time, log: Callable[[str], None] | None = None, gains_path=None,
+                 kind_set: Callable[[str], bool] | None = None):
         self.kind, self.record, self.clock, self.log = kind, record, clock, log
+        # the channel's kind was given (App: in the config; None: `kind` is): only then its streams get a tone notch
+        self.kind_set = kind_set
         self.gains = GainBook(gains_path, clock)    # each channel's gain, from its clips (learn): a stream starts at it
         self.sink = None
         self.wanted: Callable[[str], bool] | None = None
@@ -655,6 +685,10 @@ class LiveAudio:
         self._locks: dict[str, threading.Lock] = {}     # one per channel: its frames, its stream, its end
         self._locks_lock = threading.Lock()
         self._errors = 0
+        self.missed: dict[str, int] = {}                # "live wanted, no stream", by MISS_WHY key (stats)
+        self._miss_at: dict[str, float] = {}            # label -> the squelch start of the last transmission noted
+        self._pend: dict[str, tuple] = {}               # label -> (start, key, detail): said when the carrier ends
+        self._miss_log: dict[tuple[str, str], list] = {}    # (label, key) -> [last line at, not said since]
         self.chunks = 0             # encoded
         self.encode_s = 0.0         # ... the time it took (the reader thread's)
 
@@ -676,14 +710,32 @@ class LiveAudio:
     def _kind(self, label: str) -> str:
         return KINDS.get(self.kind(label), "")
 
+    def _notch_rule(self, label: str, kind: str) -> str | None:
+        """The stream's tone notch (radio/livenotch.py): by its kind (NOTCH_RULE: never paging), and only on a channel
+        whose kind was given (a channel left to the default "traffic" may be anything: nothing is cut)."""
+        try:
+            given = self.kind_set is None or bool(self.kind_set(label))
+        except Exception:  # noqa: BLE001 - unknown: no notch
+            given = False
+        return NOTCH_RULE.get(kind) if given else None
+
     def wants(self, label: str) -> bool:
         """Stream this channel now: a hub link that takes it, the hub wants it, and its Record switch is on."""
+        return not self._why_not(label)[0]
+
+    def _why_not(self, label: str) -> tuple[str, str]:
+        """("", "") when wants(label); else (why, detail): "no_link", "not_wanted" (the hub doesn't ask: no line), or a
+        MISS_WHY key of this station's own while the hub does ask (_missed says those)."""
         w, s = self.wanted, self.sink
         if w is None or s is None:
-            return False
+            return "no_link", ""
         kind = self._kind(label)
-        if not kind or not w(want_key(kind, label)) or not s.on():
-            return False
+        if not w(want_key(kind or "fm", label)):
+            return "not_wanted", ""
+        if not kind:
+            return "unknown_kind", repr(self.kind(label))
+        if not s.on():
+            return "lane_off", self._lane_why(s)
         now = self.clock()
         p = self._pref.get(label)
         if p is None or abs(now - p[0]) > PREF_TTL_S:
@@ -692,17 +744,87 @@ class LiveAudio:
             except Exception:  # noqa: BLE001 - unknown: not streamed
                 rec = False
             p = self._pref[label] = (now, rec)
-        return p[1]
+        return ("", "") if p[1] else ("record_off", "")
+
+    @staticmethod
+    def _lane_why(s) -> str:
+        try:
+            got = getattr(s, "why_off", None)
+            return str(got() if callable(got) else "") or "?"
+        except Exception:  # noqa: BLE001
+            return "?"
+
+    def _missed(self, label: str, start: float, key: str, detail: str = "") -> None:
+        """A transmission the hub wanted made no stream (start: its squelch start; key: MISS_WHY's): noted once for it,
+        said when its carrier ends (_flush_miss), unless a stream starts in it first (_late)."""
+        try:
+            if self._miss_at.get(label) == start or key not in MISS_WHY:
+                return                                      # (this transmission: noted already)
+            self._flush_miss(label)                         # (one before it, never said yet)
+            self._miss_at[label] = start
+            self._pend[label] = (start, key, detail)
+        except Exception:  # noqa: BLE001 - a log line never stops the reader
+            pass
+
+    def _late(self, label: str, start: float, at: float) -> None:
+        """A stream started at air time `at` in a transmission noted as missed: it started late, it wasn't missed."""
+        p = self._pend.get(label)
+        if p is not None and p[0] == start:
+            del self._pend[label]
+            self._say(label, "late", f"live started {max(0.0, at - start):.1f} s late: {MISS_WHY[p[1]]}"
+                      + (f" ({p[2]})" if p[2] else ""))
+
+    def _flush_miss(self, label: str) -> None:
+        p = self._pend.pop(label, None)
+        if p is not None:
+            _start, key, detail = p
+            self._say(label, key, f"live wanted, no stream: {MISS_WHY[key]}" + (f" ({detail})" if detail else ""))
+
+    def _say(self, label: str, key: str, text: str) -> None:
+        """Counted under key; one line per channel and key every MISS_LOG_S, the rest counted into the next."""
+        try:
+            self.missed[key] = self.missed.get(key, 0) + 1
+            now = self.clock()
+            k = (label, key)
+            m = self._miss_log.get(k)
+            if m is not None and now - m[0] < MISS_LOG_S:
+                m[1] += 1
+                return
+            more = m[1] if m is not None else 0
+            self._miss_log[k] = [now, 0]
+            if self.log is not None:
+                self.log(f"{label}: {text}" + (f" (+{more} more since the last line)" if more else ""))
+        except Exception:  # noqa: BLE001 - a log line never stops the reader
+            pass
+
+    def _carrier_up(self, sq, kind: str = "") -> bool:
+        """The squelch has a transmission now, not a noise opening: FM keyed (min_open_s of carrier); AM open with
+        AIRBAND_MIN_S of its carrier (as a stream would start: _frame)."""
+        try:
+            if not sq.open or not bool(getattr(sq, "keyed", True)):
+                return False
+            if kind != "airband":
+                return True
+            lv = getattr(sq, "_levels", None)
+            held = len(lv) * FRAME / RATE if lv is not None else self.clock() - float(getattr(sq, "_start", 0.0))
+            return held >= AIRBAND_MIN_S
+        except Exception:  # noqa: BLE001
+            return False
 
     # -- the reader's side ---------------------------------------------------------------------------------------------
 
     def frame(self, label: str, frame: np.ndarray, sq, seg=None) -> None:
         """One frame after squelch.feed(frame) (seg: the transmission that feed finished). Never raises."""
+        if self._pend and label in self._pend and not sq.open:
+            self._flush_miss(label)                     # (its carrier ended: the missed transmission is said now)
         c = self._ch.get(label)
         if c is None or (c.stream is None and not c.pre):
-            if not self.wants(label):
+            why, detail = self._why_not(label)
+            if why:
                 if c is not None:
                     c.was_open = bool(sq.open)
+                if why in MISS_WHY and self._carrier_up(sq, self._kind(label)):
+                    self._missed(label, float(getattr(sq, "_start", 0.0)), why, detail)   # (the hub asks: never silent)
                 return                                  # (the idle path: nothing kept, nothing encoded)
         try:
             with self._lock_of(label):
@@ -724,6 +846,7 @@ class LiveAudio:
                     if seg is not None and st.started:
                         seg.live_sid = st.sid
                     self._end(c, st, "lost")
+            self._flush_miss(label)
         except Exception as e:  # noqa: BLE001
             self._error(e)
 
@@ -734,7 +857,8 @@ class LiveAudio:
 
     def _frame(self, label: str, frame: np.ndarray, sq, seg) -> None:
         c = self._ch.setdefault(label, _Chan())
-        want = self.wants(label)
+        why, detail = self._why_not(label)
+        want = not why
         st = c.stream
         is_open = bool(sq.open)
         if st is not None and seg is not None and st.started and not st.refused and not st.ended:
@@ -747,6 +871,8 @@ class LiveAudio:
         if not want:
             c.pre.clear()
             c.was_open = is_open
+            if why in MISS_WHY and self._carrier_up(sq, self._kind(label)):
+                self._missed(label, float(getattr(sq, "_start", 0.0)), why, detail)   # (the hub asks: never silent)
             if st is not None:
                 self._settled(c, st)
             return
@@ -763,13 +889,16 @@ class LiveAudio:
                 kind = self._kind(label)
                 lead = list(c.pre) if not c.was_open else []        # (joined mid-transmission: from this frame)
                 st = c.stream = _Stream(sid if not k else f"{sid}.{k + 1}", label, kind, start,
-                                        Voice(kind == "airband", *self.gains.seed(label, kind), lead=len(lead) * FRAME))
+                                        Voice(kind == "airband", *self.gains.seed(label, kind), lead=len(lead) * FRAME,
+                                              lines=self._notch_rule(label, kind)))
                 st.codec = self._codec()
                 st.frames, st.t0 = lead, t - len(lead) * dt
                 c.pre.clear()
             elif st.closed:
                 st.closed = False                       # back within the continuation window: the same stream
             if st.refused:
+                if st.started and self._carrier_up(sq) and float(getattr(sq, "_start", st.start)) != st.start:
+                    self._missed(label, float(getattr(sq, "_start", 0.0)), "folded", st.sid)
                 c.was_open = True
                 return
             if st.frames and abs(st.t0 + len(st.frames) * dt - t) > dt / 2:
@@ -791,8 +920,12 @@ class LiveAudio:
                     return
                 self._announce(st)
                 if st.refused:
+                    self._missed(label, st.start, "refused", st.why or "?")
                     c.was_open = True
                     return
+                if self._pend:
+                    self._late(label, st.start, t)      # (noted missed earlier in this transmission: it started late)
+                self._miss_at[label] = st.start         # (streamed: never "no stream" for it, whatever comes after)
             while len(st.frames) >= CHUNK_FRAMES and not st.refused:
                 self._chunk(st, CHUNK_FRAMES)
             c.was_open = True
@@ -816,6 +949,7 @@ class LiveAudio:
         meta = {"sid": st.sid, "kind": st.kind, "key": want_key(st.kind, st.label), "source": st.label,
                 "system": "airband" if st.kind == "airband" else "fm", "channel": st.label, "start": round(st.start, 3),
                 "provisional": st.kind != "airband"}
+        st.why = ""
         if self.sink is not None and self.sink.admit(meta):
             st.started = True
             self._by_sid[st.sid] = st
@@ -823,6 +957,15 @@ class LiveAudio:
                 st.ab = self.ab.begin(st.label, st.kind, st.sid, getattr(st, "codec", CODEC))
         else:
             st.refused, st.frames = True, []
+            st.why = "no hub link" if self.sink is None else self._lane_why_admit(self.sink)
+
+    @staticmethod
+    def _lane_why_admit(s) -> str:
+        try:
+            got = getattr(s, "last_refusal", "")
+            return str(got() if callable(got) else got or "")
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _chunk(self, st: _Stream, n: int | None = None) -> None:
         frames = st.frames[:n] if n else st.frames
@@ -919,4 +1062,5 @@ class LiveAudio:
 
     def stats(self) -> dict:
         open_ = sum(1 for c in list(self._ch.values()) if c.stream is not None and c.stream.started)
-        return {"streams": open_, "chunks": self.chunks, "encode_ms": round(self.encode_s * 1000, 1)}
+        return {"streams": open_, "chunks": self.chunks, "encode_ms": round(self.encode_s * 1000, 1),
+                "missed": dict(self.missed)}

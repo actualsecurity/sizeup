@@ -36,7 +36,7 @@ def hub(static, monkeypatch):
     monkeypatch.setattr(dispatcher, "tts", lambda text, voice="", rate_wpm=0: np.full(8000, 0.1, np.float32))
     monkeypatch.setattr(server, "STATIC_DIR", static)
     ws = server.WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": time.time()},
-                          lambda cid: None, lambda iid: False, cad=CadApi(Cad(Settings(), log=lambda m: None)))
+                          lambda cid: None, cad=CadApi(Cad(Settings(), log=lambda m: None)))
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     port = ws.httpd.server_address[1]
 

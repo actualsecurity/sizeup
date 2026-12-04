@@ -287,7 +287,7 @@ def test_the_button_before_the_transcript_links_by_rig_then_takes_the_words(tmp_
 def test_acknowledge_is_for_dispatchers_and_admins(tmp_path):
     api = CadApi(make_cad(tmp_path))
     people(api.cad)
-    assert needs("/api/cad/alarm/1/ack") == "dispatch" and needs("/api/cad/settings/alarms") == "admin"
+    assert needs("/api/cad/alarm/1/ack") == "dispatch" and needs("/api/cad/settings/alarms") == "app"
     a = api.cad.alarms.on_traffic(tx(text="mayday mayday"))
 
     def post(path, body, email):
