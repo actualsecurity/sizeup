@@ -132,29 +132,36 @@ def test_fm_and_lines_after_the_first_moments_are_as_before():
 
 
 def test_the_first_occurrence_costs_little():
-    """Its looks run only for the first EARLY_SPAN of a stream: over a 20 s stream, under a quarter of the voice's own
-    cost (the CPU test in test_live_notch.py has the notch's whole)."""
+    """Its looks run only for the first EARLY_SPAN of a stream: over a 20 s stream, under half the voice's own cost
+    (~0.1x on the dev Mac; looks that ran the whole stream would be ~30x more). With and without are measured in
+    alternate rounds (the same load), and a fresh measurement is taken up to 3 times, so a loaded shared runner doesn't
+    decide it (the CPU test in test_live_notch.py has the notch's whole)."""
     a = beat(488.6, BEATS[3][1], 20.0, 0.0, 0.3, 3)
     x = envelope(a)
+    frames = len(x) / FRAME
 
-    def per_frame(early):
-        best = 1e9
-        for _ in range(3):
-            t0 = time.process_time()
-            first_cut(x, early=early)
-            best = min(best, (time.process_time() - t0) / (len(x) / FRAME))
-        return best
-    on, off = per_frame(True), per_frame(False)
-    base = 0.0
-    for _ in range(3):
+    def cut(early):
+        t0 = time.process_time()
+        first_cut(x, early=early)
+        return (time.process_time() - t0) / frames
+
+    def voice_only():
         v = Voice(True)
         t0 = time.process_time()
         for i in range(0, len(x), FRAME):
             v(x[i:i + FRAME])
-        base = (time.process_time() - t0) / (len(x) / FRAME) if not base else min(base, (time.process_time() - t0)
-                                                                                   / (len(x) / FRAME))
-    print(f"\nfirst-occurrence looks: +{(on - off) * 1e3:.4f} ms per 50 ms frame (the voice: {base * 1e3:.3f} ms)")
-    assert on - off < 0.25 * base
+        return (time.process_time() - t0) / frames
+    msgs = []
+    for _attempt in range(3):
+        on = off = base = 1e9
+        for _ in range(3):                                           # interleaved: all three see the same load
+            on, off, base = min(on, cut(True)), min(off, cut(False)), min(base, voice_only())
+        msgs.append(f"first-occurrence looks: +{(on - off) * 1e3:.4f} ms per 50 ms frame "
+                    f"(the voice: {base * 1e3:.3f} ms)")
+        if on - off < 0.5 * base:
+            break
+    print("\n" + msgs[-1])
+    assert on - off < 0.5 * base, msgs
 
 
 def hum(seconds, f0, seed, jitter, tremor, formant, bw=40.0):
