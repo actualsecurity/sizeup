@@ -59,6 +59,7 @@ window.api = async (m, p, b) => {
     }
     return window.warnNext ? { ok: true, guard: { warn: warnNext } } : { ok: true };
   }
+  if (window.churn) for (const c of squelchData.channels) c.quieting_db = Math.round((c.quieting_db + 0.1) * 10) / 10;
   return JSON.parse(JSON.stringify(window.squelchData));     // new objects each poll, as the hub's are
 };
 """
@@ -292,3 +293,36 @@ def test_a_second_edit_during_a_slow_save_reads_the_first(page):
     page.keyboard.press("ArrowDown")                 # Close 9 -> 8.5 while the Open's save waits
     sent = posts(page, 3500)
     assert len(sent) == 2 and (sent[1]["open_db"], sent[1]["close_db"]) == (12.5, 8.5)
+
+
+def test_a_save_slower_than_the_polls_never_shows_the_old_value(page):
+    """Final review of #1128: a 10 s save, the table redrawn at every poll (the GET changes each time): the field never
+    shows the Open from before it (the polls don't count while a save is unanswered)."""
+    page.evaluate("postDelay = 10000; churn = true")
+    o = field(page, "South 2", "Open")
+    o.fill("12.5")
+    o.press("Enter")
+    page.locator("body").click()
+    seen = []
+    for _ in range(11):
+        page.wait_for_timeout(1000)
+        seen.append(field(page, "South 2", "Open").input_value())
+    assert "13" not in seen and seen[-1] == "12.5", seen
+    assert len(page.evaluate("posts")) == 1
+
+
+def test_two_refused_saves_on_a_channel_leave_what_runs(page):
+    """Final review of #1128: two saves on one channel, both refused: each takes back only its own fields, so what
+    shows after is what runs (13 / 9), never a refused value."""
+    page.evaluate("postDelay = 3000; refuse = 'Open up to 13 dB now (3 dB a day): raise it in steps'")
+    o, c = field(page, "South 2", "Open"), field(page, "South 2", "Close")
+    o.fill("12.5")
+    o.press("Enter")
+    page.locator("body").click()
+    page.wait_for_timeout(1500)                      # the Open's save sent, not answered
+    c.fill("8.5")
+    c.press("Enter")
+    page.locator("body").click()
+    page.wait_for_timeout(6000)                      # both refused, then a poll and a redraw
+    assert len(page.evaluate("posts")) == 2
+    assert (field(page, "South 2", "Open").input_value(), field(page, "South 2", "Close").input_value()) == ("13", "9")

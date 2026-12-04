@@ -24,7 +24,7 @@ window.SquelchPanel = (() => {
   const st = { box: null, timer: null, data: null, error: "", sig: "", sugg: null, suggAt: 0,
     inputs: {}, vals: {}, pend: {}, why: {}, sent: {} };   // the editor: its fields, values not saved yet, their
     // timers, notes, and what was saved that the GET may not show yet ({key: {vals: {field: value, null: the default},
-    // polls: GETs seen since}})
+    // polls: GETs seen since the last save was answered, inflight: saves not answered yet}})
   const FIELDS = [["open_db", "Open", "dB", "Quieting under the idle hiss that opens the squelch (dB). Higher: fewer noise opens, weak carriers missed."],
     ["close_db", "Close", "dB", "Stays open above this quieting (dB), under Open."],
     ["min_open_s", "Min", "s", "Carrier shorter than this: nothing kept, never shown as TX (s)."]];
@@ -187,6 +187,7 @@ window.SquelchPanel = (() => {
     const ranges = (st.data && st.data.ranges) || {};
     for (const [key, s] of Object.entries(st.sent)) {
       const r = ((st.data && st.data.channels) || []).find((x) => x.key === key);
+      if (s.inflight > 0) continue;            // a save not answered yet: the GET can't show it, nothing counts
       s.polls += 1;
       if (!r || s.polls >= SENT_POLLS) { delete st.sent[key]; continue; }
       for (const [f, v] of Object.entries(s.vals)) {
@@ -280,10 +281,13 @@ window.SquelchPanel = (() => {
       st.sig = "";
       return;
     }
-    // carried from now (a second edit during a slow save reads it), taken back if refused
-    const before = st.sent[key] ? { vals: { ...st.sent[key].vals }, polls: st.sent[key].polls } : null;
-    const s = (st.sent[key] = { vals: { ...sentOf(key) }, polls: 0 });
-    for (const [f] of FIELDS) if (f in body) s.vals[f] = body[f];
+    // carried from now (a second edit during a slow save reads it); refused: this save's fields taken back, those
+    // still holding its value (never another save's)
+    const s = (st.sent[key] = st.sent[key] || { vals: {}, polls: 0, inflight: 0 });
+    const prev = {};
+    for (const [f] of FIELDS) if (f in body) { if (f in s.vals) prev[f] = s.vals[f]; s.vals[f] = body[f]; }
+    s.polls = 0;
+    s.inflight += 1;
     try {
       const res = await api("POST", "/api/cad/settings/squelch", body);
       st.error = "";
@@ -291,8 +295,14 @@ window.SquelchPanel = (() => {
       const warn = (res && res.guard && res.guard.warn) || [];            // taken, with a warning (paging: the guard's)
       if (warn.length) st.why[key] = { field: "open_db" in vals ? "open_db" : Object.keys(vals)[0], msg: warn.join("; ") };
     } catch (e) {
-      if (before) st.sent[key] = before; else delete st.sent[key];
+      for (const [f] of FIELDS) {
+        if (!(f in body) || s.vals[f] !== body[f]) continue;
+        if (f in prev) s.vals[f] = prev[f]; else delete s.vals[f];
+      }
       st.why[key] = { field: "open_db" in vals ? "open_db" : Object.keys(vals)[0], msg: e.message, refused: true };
+    } finally {
+      s.inflight -= 1;
+      if (!s.inflight && !Object.keys(s.vals).length && st.sent[key] === s) delete st.sent[key];
     }
     st.sig = "";
     poll();
