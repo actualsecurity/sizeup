@@ -3132,34 +3132,46 @@ class Editor:
     def _paging_guard(self, key: str, open_db: float, dflt: dict, close_db: float | None = None,
                       cur_open: float | None = None, cur_close: float | None = None) -> dict:
         """A paging channel's Open / Close checked against what it hears (sizeup/cloud/metricsinsight.py paging_levels:
-        the hub's signal metrics, the most careful across the stations that report it). A squelch must never let the
-        channel miss a page, so only a RAISE is checked; lowering (or keeping) the Open is always allowed:
-            raise   (over cur_open, what runs now; none: the receiver's default)
-                    at most open_ceiling = min(the weakest toned page at open, their median - 6 dB) - 3 dB, over the
-                    last 7 days (metricsinsight "ceiling"); with under GUARD_PAGES toned pages to check it against:
-                    refused (fail safe), and never over the default when nothing runs; and at most PAGING_STEP_DB over
-                    the lowest Open of the last 24 h: the metrics only see the pages that opened the squelch, so after
-                    a raise the weak ones under it are gone from them (a ratchet); a day at each step keeps it slow
-            Close   (when given, and over the Close running now) at most close_ceiling = the pages' quieting at close,
-                    p10 - 3 dB (Close also re-opens a fading page's continuation: over its tail the page is cut).
-        Warnings (never refusals, in "warn"): an Open into the idle max + PAGING_IDLE_GAP_DB (static opens: the static
-        gate drops them), a raise that stops recording tone-only signals none of ours (the 990 Hz beacon).
-        CadError, else the levels."""
+        the hub's signal metrics, every station that reports the channel pooled). A squelch must never let the channel
+        miss a page, so only a RAISE is checked. The accept rules (#1128's card mirrors them):
+            lower   an Open at or under the one running (cur_open; none: the receiver's default): always accepted.
+                    Under the idle max + PAGING_IDLE_GAP_DB: a warning only (static opens; the static gate drops them)
+            raise   accepted only when ALL hold:
+                    - an Open ceiling exists (metricsinsight page_ceiling). None, and so no raise over max(running,
+                      default), while: page records with no tone flag ("tn") are still in the window (a station from
+                      before it, or the 7 days after it updated); the window spans under 24 h since an RF event; more
+                      than 10 % of the toned pages are held; under GUARD_PAGES toned pages (pooled across stations)
+                    - Open <= open_ceiling = min(the weakest toned page at open, their median - 6 dB) - 3 dB over the
+                      window (7 days, or since the RF event), the weakest page named in the refusal
+                    - Open <= the lowest Open of the last 24 h + PAGING_STEP_DB: the metrics only see the pages that
+                      opened the squelch, so after a raise the weak ones under it are gone from them (a ratchet)
+                    A raise that stops recording tone-only signals none of ours (the 990 Hz beacon, `others`): a warning
+            Close   a raise over the Close running now: at most close_ceiling = the pages' quieting at close, p10 - 3 dB
+                    (Close also re-opens a fading page's continuation: over its tail the page is cut); lower: always
+        CadError, else the levels: {idle_max, page_db, page_min, page_min_at, open_ceiling, close_ceiling, untagged,
+        pages, warn}."""
         lv = self._paging_levels(key)
         idle, ceil, cceil = lv.get("idle_max"), lv.get("open_ceiling"), lv.get("close_ceiling")
         base = float(dflt.get("open_db") or 10.0)
         running = base if cur_open is None else float(cur_open)
-        days = lv.get("days") or metricsinsight.SUGGEST_DAYS
+        d = lv.get("days")
+        days = f"{d:g} d" if isinstance(d, (int, float)) and not isinstance(d, bool) else \
+            f"{metricsinsight.SUGGEST_DAYS:g} d"
         warn: list[str] = []
         if open_db > running:
             if ceil is None:
-                if open_db > max(running, base):
-                    raise CadError(f"under {metricsinsight.GUARD_PAGES} toned pages in {days:g} d to check a raise "
-                                   f"against: Open {max(running, base):g} dB at most (lower is always allowed)")
+                top = max(running, base)
+                if open_db > top:
+                    why = {"untagged": "page readings without the tone flag are still in the window",
+                           "settling": "under 24 h since the channel's SDR / gain change",
+                           "held": "too many pages were measured in held-carrier episodes"}.get(
+                        lv.get("why_none") or "",
+                        f"under {metricsinsight.GUARD_PAGES} toned pages in {days} to check a raise against")
+                    raise CadError(f"{why}: Open {top:g} dB at most (lower is always allowed)")
             elif open_db > ceil:
                 at = lv.get("page_min_at")
                 when = f" ({metricsinsight.when(at, self.store.clock())})" if isinstance(at, (int, float)) else ""
-                raise CadError(f"Open {open_db:g} dB is over {ceil:g} dB: the weakest page in {days:g} d opened at "
+                raise CadError(f"Open {open_db:g} dB is over {ceil:g} dB: the weakest page in {days} opened at "
                                f"{lv.get('page_min')} dB{when}; pages could be missed")
             now = self.store.clock()
             top, until = self._paging_step(key, base, running, now)
@@ -3171,7 +3183,7 @@ class Editor:
             others = [v for v in (lv.get("others") or []) if isinstance(v, (int, float))]
             cut = [v for v in others if v < open_db]
             if cut:
-                warn.append(f"would stop recording {len(cut)} of {len(others)} tone-only signals not ours in {days:g} d "
+                warn.append(f"would stop recording {len(cut)} of {len(others)} tone-only signals not ours in {days} "
                             f"(the 990 Hz beacon; weakest {min(others):g} dB)")
         if idle is not None and open_db < idle + PAGING_IDLE_GAP_DB:
             warn.append(f"Open {open_db:g} dB is under the idle max {idle:g} + {PAGING_IDLE_GAP_DB:g} dB: "
