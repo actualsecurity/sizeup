@@ -36,8 +36,7 @@
   .chip.hl-bad { --c: var(--err); }
   .chip.hl-warn { --c: var(--warn); }
 
-  /* ---- Settings > Station: its tabs, and Logs (logs.js) ------------------------------------------------- */
-  #s-station-tabs { margin-block-end: var(--gutter); }
+  /* ---- Settings > Platform: Health and Logs (logs.js) ------------------------------------------------- */
   .s-station-part { display: flex; flex-direction: column; gap: var(--gutter); }
   .s-station-part[hidden] { display: none; }
   .lg-status { flex-wrap: wrap; gap: var(--s-1) var(--s-3); margin-block-end: var(--s-2); }

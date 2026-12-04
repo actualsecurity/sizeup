@@ -1464,9 +1464,10 @@ class Sources:
         # on_page_swept(card, incident id, page record): a page's card a feed's event took (_sweep_pages): the CAD
         # enriches the incident as for a page that joined it (transcript, cross streets, 60 Control mode's units)
         self.on_page_swept: Callable[[dict, int, dict], None] | None = None
-        # on_new_feed(type, address): a feed's NEW event just made an incident (never an update); exactly those two
-        # strings, by design: the ntfy pre-alert (sizeup/cad/feedping.py) carries type and address only
-        self.on_new_feed: Callable[[str, str], None] | None = None
+        # on_new_feed(type, subtype, address): a feed's NEW event just made an incident (never an update); exactly
+        # those three strings (the type's and subtype's names), by design: the ntfy pre-alert (sizeup/cad/feedping.py)
+        # carries type and address only
+        self.on_new_feed: Callable[[str, str, str], None] | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._backfill_thread: threading.Thread | None = None
@@ -2426,14 +2427,17 @@ class Sources:
         return iid
 
     def _announce(self, iid: int) -> None:
-        """The ntfy pre-alert (feedping.py) for a new feed incident: its type and address (with its unit), and nothing
-        else of it, picked here by name. Never raises: a push never stands in the way of the incident."""
+        """The ntfy pre-alert (feedping.py) for a new feed incident: its type and subtype (their names, as the console
+        shows them) and address (with its unit), and nothing else of it, picked here by name. Never raises: a push
+        never stands in the way of the incident."""
         try:
             made = self.store.incident(iid) or {}
             addr, unit = str(made.get("address") or ""), str(made.get("unit") or "")
             if unit and unit.lower() not in addr.lower():
                 addr = f"{addr} {unit}".strip()
-            self.on_new_feed(str(made.get("type") or ""), addr)
+            typ, sub, L = str(made.get("type") or ""), str(made.get("subtype") or ""), self.cad.lists
+            self.on_new_feed(L.name("event_types", typ) if typ else "", L.name("event_subtypes", sub) if sub else "",
+                             addr)
         except Exception as e:  # noqa: BLE001
             self.log(f"incident sources: feed pre-alert: {type(e).__name__}")
 

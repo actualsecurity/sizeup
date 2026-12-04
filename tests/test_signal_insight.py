@@ -277,7 +277,7 @@ def test_a_step_after_an_sdr_change_is_warned_once_and_a_step_without_an_event_i
     ins.turn()
     hints = ins.hints()
     assert len(hints) == 1 and hints[0]["kind"] == "metrics_shift" and hints[0]["level"] == "warn"
-    assert hints[0]["channel"] == "FG1" and hints[0]["link"] == f"#settings/radios/signal?s=FG1&at={int(t)}"
+    assert hints[0]["channel"] == "FG1" and hints[0]["link"] == f"#settings/platform/stations/signal?s=FG1&at={int(t)}"
 
 
 def test_no_warning_until_half_an_hour_after_and_none_after_two_days(tmp_path):

@@ -168,6 +168,74 @@ def _name(n: str) -> str:
     return n[n.index("(") + 1:-1] if n.startswith("Thread-") and n.endswith(")") and "(" in n else n
 
 
+# -- tests never reach the network (tests/netguard.py) -----------------------------------------------------------------
+# Installed here, at import, in every process (the controller and each pytest-xdist worker): a connect, sendto or DNS
+# lookup for anything but this machine is refused in every thread, and the test it happened in fails at teardown.
+# A test that genuinely needs the network: @pytest.mark.network.
+from tests import netguard  # noqa: E402
+
+netguard.install()
+
+
+@pytest.fixture(autouse=True)
+def _no_network(request):
+    """A reach for the network refused by tests/netguard.py (since the last test: a thread left running is charged to
+    the next one) fails the test, even when the code under test swallowed the error. @pytest.mark.network opts out."""
+    marked = request.node.get_closest_marker(netguard.MARK) is not None
+    netguard.allow(marked)
+    yield
+    netguard.allow(False)
+    hits = netguard.take()
+    if hits and not marked:
+        pytest.fail("a test reached for the network, refused:\n  " + "\n  ".join(dict.fromkeys(hits)) + "\n" + netguard.HINT,
+                    pytrace=False)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _sources_off_for_the_session(tmp_path_factory):
+    """The data sources' default addresses off, and no keys from the environment, for the whole session: a module- or
+    session-scoped fixture's app is built BEFORE the per-test fixtures below run (pytest sets up wider scopes first), so
+    without this it got 511NY's, the Thruway's and the county's real addresses and its roads thread fetched the real
+    camera list, then swept the real snapshots (CI run 47309030010: nyssnapshot.com, from a module-scoped hub such as
+    tests/test_audio_range.py's). The per-test fixtures below still set the same values for every test (and wrap each
+    fetch). The machine's own state too: no real RTL-SDR claims folder, dongle or Keychain."""
+    import subprocess
+
+    import sizeup.aircraft as aircraft
+    import sizeup.cachesync as cachesync
+    import sizeup.cloud.stationmode as sm
+    import sizeup.radio.adsbd as adsbd
+    import sizeup.radio.claims as claims
+    import sizeup.radio.sdr as sdr
+    import sizeup.roadprojects as rw
+    import sizeup.roads as roads
+    import sizeup.trains as trains
+    import sizeup.weather as weather
+    with pytest.MonkeyPatch.context() as mp:
+        for name in ("SIZEUP_511NY_USER", "SIZEUP_511NY_PASS", "SIZEUP_MTA_KEY", "SIZEUP_ALERT_TOPIC", "SIZEUP_STATUS_TOPIC",
+                     "SIZEUP_STATUS_TOKEN", "LITESTREAM_BUCKET", "LITESTREAM_PATH", "LITESTREAM_REGION", "SIZEUP_CACHE_S3",
+                     "SIZEUP_STATION_TOKEN", "SIZEUP_ACCESS_CLIENT_ID", "SIZEUP_ACCESS_CLIENT_SECRET"):
+            mp.delenv(name, raising=False)
+        for mod, attrs in ((roads, {"NY511_URLS": {}, "THRUWAY_URLS": {}, "COUNTY_URLS": {}}),
+                           (rw, {"THRUWAY_CAPITAL_URL": "", "NYSDOT_URL": "", "CTDOT_URL": "", "NOTICE_FEEDS": ()}),
+                           (trains, {"RT_URL": "", "GTFS_URL": ""}),
+                           (aircraft, {"ADSBLOL_URL": "", "ADSBFI_URL": "", "FAA_URL": ""})):
+            for attr, value in attrs.items():
+                mp.setattr(mod, attr, value)
+        start = weather.Weather.start
+        mp.setattr(weather.Weather, "start", lambda self: self if self.fetch is weather.http_get else start(self))
+        mp.setattr(sm, "RUN", lambda args, **kw: subprocess.CompletedProcess(args, 44, "", "not found"))
+        mp.setattr(sdr, "_load", lambda rtl_fm="": None)
+        mp.setattr(adsbd, "_load", lambda: None)
+        mp.setattr(claims, "DIR", tmp_path_factory.mktemp("session-claims") / "rtl-claims")
+        mp.setattr(claims, "helpers", lambda: set())
+
+        def refuse(method, url, *a, **kw):
+            raise AssertionError(f"a test tried to reach S3 ({method} {url.split('?')[0]}): fakes only")
+        mp.setattr(cachesync, "_send", refuse)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _outbound_not_armed():
     """A test that runs sizeup.app.main() arms the outbound guard (sizeup/outbound.py): never past that test."""
@@ -506,6 +574,7 @@ def pytest_configure(config):            # replay's markers (imported above) and
     replay.pytest_configure(config)
     config.addinivalue_line("markers", "hand_dispatch_gate: keep the 60 Control refusal of a dispatch by hand (automode)")
     config.addinivalue_line("markers", "flaky(issue): a known flaky test (its GitHub issue): one retry when its call fails")
+    config.addinivalue_line("markers", "network: the test may reach the network (tests/netguard.py refuses it otherwise)")
     _stack_on_signals(config)                                     # (#740, above)
 
 

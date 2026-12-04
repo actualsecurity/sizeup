@@ -1,13 +1,14 @@
 """The ntfy pre-alert for a new county-feed incident (sizeup/cad/feedping.py), and the hook that calls it.
 
-HARD RULE: type and address only, never comments, caller, units or ids (admin decision 2026-12-03). Synthetic data only."""
+HARD RULE: type and address only, never comments, caller, units, times or ids (admin decision 2026-12-03). The body leads
+with the type: "Notification, Water, 12 Example St". Synthetic data only."""
 
 from __future__ import annotations
 
 import json
 
 from sizeup.cad import feedping
-from sizeup.cad.feedping import FeedPing, NO_ADDRESS, NO_TYPE, TITLE
+from sizeup.cad.feedping import FeedPing, NO_TYPE, TITLE, text
 from tests.test_incident_sources import Rig, T0
 
 SECRETS = ("Zelda Quimby", "555-0142", "gate code 7731", "ENGINE-ZZ9", "LADDER-QQ4", "ZQ-9917", "14:30", "1430", "Cross at Fake")
@@ -40,41 +41,57 @@ def make(clock):
 def test_the_push_is_the_type_and_the_address_only():
     clock = [1000.0]
     p, n, _ = make(clock)
-    p.ping("Alarm / Comm", "12 Example Ave Apt 3")
+    p.ping("Alarm", "Commercial", "12 Example Ave Apt 3")
     [m] = n.sent
-    assert (m["title"], m["body"]) == (TITLE, "Alarm / Comm \u00b7 12 Example Ave Apt 3") and TITLE == "Incoming page"
+    assert (m["title"], m["body"]) == (TITLE, "Alarm, Commercial, 12 Example Ave Apt 3") and TITLE == "Incoming page"
     assert m["click"] == "https://sizeup.example/cad" and m["who"] is None and m["priority"] == 4 and m["tags"] == ["bell"]
     assert not m["kw"]
     import inspect
-    assert list(inspect.signature(FeedPing.ping).parameters) == ["self", "type_", "address"]      # only those two
+    assert list(inspect.signature(FeedPing.ping).parameters) == ["self", "type_", "subtype", "address"]   # only those
 
 
-def test_missing_type_or_address_fall_back_to_the_generic_text():
+def test_the_body_is_type_then_subtype_then_address_each_missing_part_left_out():
+    assert text("Notification", "Water", "12 Example St, Testville") == "Notification, Water, 12 Example St, Testville"
+    assert text("Notification", "", "12 Example St") == "Notification, 12 Example St"          # no subtype
+    assert text("Notification", "Water", "") == "Notification, Water"                          # no address
+    assert text("Notification", "Water", "   ") == "Notification, Water"
+    assert text("", "Water", "12 Example St") == "Water, 12 Example St"                         # no type
+    assert text("", "", "1 Fake St") == "1 Fake St"
+    assert text(None, None, None) == text("", "", "") == NO_TYPE                                 # nothing: the generic text
+
+
+def test_a_subtype_that_is_the_type_again_is_said_once():
+    assert text("Alarm", "Alarm", "12 Example St") == "Alarm, 12 Example St"
+    assert text("Alarm", "  aLaRm ", "12 Example St") == "Alarm, 12 Example St"                 # case and spaces aside
+    assert text("Alarm", "Alarms", "12 Example St") == "Alarm, Alarms, 12 Example St"           # only the same word
+
+
+def test_missing_parts_reach_the_push_left_out():
     p, n, _ = make([0.0])
-    p.ping("", "")
-    p.ping(None, "1 Fake St")
-    p.ping("MVA", "  ")
-    assert [m["body"] for m in n.sent] == [f"{NO_TYPE} \u00b7 {NO_ADDRESS}", f"{NO_TYPE} \u00b7 1 Fake St", f"MVA \u00b7 {NO_ADDRESS}"]
+    p.ping("", "", "")
+    p.ping(None, None, "1 Fake St")
+    p.ping("MVA", "", "  ")
+    assert [m["body"] for m in n.sent] == [NO_TYPE, "1 Fake St", "MVA"]
 
 
 def test_text_is_one_line_printable_and_capped():
     p, n, _ = make([0.0])
-    p.ping("Fire\x00\x1b[31m\n\rAlarm", "9 Fake St\t" + "x" * 500)
+    p.ping("Fire\x00\x1b[31m\n\rAlarm", "Sub" + "y" * 500, "9 Fake St\t" + "x" * 500)
     body = n.sent[0]["body"]
     assert "\n" not in body and "\x00" not in body and "\x1b" not in body and "\t" not in body
-    t, a = body.split(" \u00b7 ")
-    assert len(t) <= 200 and len(a) <= 120 and t.startswith("Fire")
+    t, s, a = body.split(", ")
+    assert len(t) <= 200 and len(s) <= 200 and len(a) <= 120 and t.startswith("Fire") and a.startswith("9 Fake St")
 
 
 def test_each_incident_is_its_own_push_up_to_the_cap_then_one_summary():
     clock = [1000.0]
     p, n, s = make(clock)
     for i in range(6):
-        p.ping("MVA", f"{i} Fake St")
+        p.ping("MVA", "", f"{i} Fake St")
         clock[0] += 1
-    assert len(n.sent) == 6 and not s.jobs and n.sent[5]["body"] == "MVA \u00b7 5 Fake St"
+    assert len(n.sent) == 6 and not s.jobs and n.sent[5]["body"] == "MVA, 5 Fake St"
     for i in range(4):
-        p.ping("MVA", f"{i} Hidden Rd")
+        p.ping("MVA", "", f"{i} Hidden Rd")
         clock[0] += 1
     assert len(n.sent) == 6 and len(s.jobs) == 1               # held, one timer
     delay, fn = s.jobs[0]
@@ -83,7 +100,7 @@ def test_each_incident_is_its_own_push_up_to_the_cap_then_one_summary():
     assert len(n.sent) == 7 and n.sent[6]["body"] == "+4 more incoming"
     assert all("Hidden" not in m["body"] for m in n.sent)      # the held ones' text is not kept
     clock[0] += 120
-    p.ping("MVA", "7 Fake St")                                  # a quiet minute later: at once
+    p.ping("MVA", "", "7 Fake St")                                  # a quiet minute later: at once
     assert len(n.sent) == 8
 
 
@@ -91,23 +108,23 @@ def test_off_without_a_topic_and_never_raises():
     clock = [0.0]
     p, n, _ = make(clock)
     n.enabled = False
-    p.ping("MVA", "1 Fake St")
+    p.ping("MVA", "", "1 Fake St")
     assert n.sent == []
     p.notifier = None
-    p.ping("MVA", "1 Fake St")
+    p.ping("MVA", "", "1 Fake St")
 
     class Boom(FakeNotifier):
         def send(self, *a, **k):
             raise RuntimeError("ZQ-9917 12 Example Ave")
     lines = []
     q = FeedPing(Boom(), "", clock=lambda: 5.0, log=lines.append, schedule=Sched())
-    q.ping("ALARM", "12 Example Ave")
+    q.ping("ALARM", "", "12 Example Ave")
     assert lines == ["feed pre-alert: not sent: RuntimeError"]       # the class, never the message
 
 
 def test_the_log_never_has_the_type_or_the_address():
     lines = []
-    FeedPing(FakeNotifier(), "", clock=lambda: 5.0, log=lines.append, schedule=Sched()).ping("Zebra Fire", "77 Quux Blvd")
+    FeedPing(FakeNotifier(), "", clock=lambda: 5.0, log=lines.append, schedule=Sched()).ping("Zebra Fire", "Quux", "77 Quux Blvd")
     assert lines == ["feed pre-alert: sent"]
 
 
@@ -126,12 +143,15 @@ def test_a_new_feed_incident_pings_once_with_type_and_address_and_nothing_else(t
     assert len(n.sent) == 1
     m = n.sent[0]
     inc = rig.incidents()[0]
-    assert inc["type"] in m["body"] and inc["address"] in m["body"] and m["title"] == "Incoming page"
+    L = rig.cad.lists
+    assert (inc["type"], inc["subtype"]) == ("ALARM", "COMM")
+    assert m["body"] == f"Alarm, Commercial, {inc['address']}" and m["title"] == "Incoming page"
+    assert L.name("event_types", "ALARM") == "Alarm" and L.name("event_subtypes", "COMM") == "Commercial"
     blob = json.dumps(m)
     for sec in SECRETS:
         assert sec not in blob, sec
     assert str(inc["source_ref"]) not in blob and "feed:" not in blob
-    assert all(inc["type"] not in l and inc["address"] not in l for l in lines)
+    assert all("Alarm" not in l and inc["address"] not in l for l in lines)
     rig.at(60)
     clock[0] = rig.clock()
     rig.feed.change("ZQ-9917", units=("ENGINE-ZZ9", "LADDER-QQ4", "E62"))
@@ -158,13 +178,13 @@ def test_an_old_call_first_seen_late_is_never_pushed(tmp_path):
 def test_the_hook_passes_the_unit_with_the_address_and_a_failing_hook_never_stops_the_incident(tmp_path):
     rig = Rig(tmp_path)
     got = []
-    rig.cad.sources.on_new_feed = lambda t, a: got.append((t, a))
+    rig.cad.sources.on_new_feed = lambda t, s, a: got.append((t, s, a))
     rig.feed.put("ZQ-9920", type="MVA", location="12 EXAMPLE AVE :APT 3B", times={"dispatched": T0})
     rig.poll()
-    [(t, a)] = got
-    assert t and "Apt 3B" in a and "12" in a
+    [(t, s, a)] = got
+    assert t == "MVA" and s == "" and "Apt 3B" in a and "12" in a
 
-    def boom(t, a):
+    def boom(t, s, a):
         raise RuntimeError("x")
     rig.cad.sources.on_new_feed = boom
     rig.feed.put("ZQ-9921", type="MVA", location="400 SAMPLE ST", times={"dispatched": T0})
@@ -195,11 +215,11 @@ def test_a_failed_schedule_never_raises_and_a_later_window_pushes_again():
     def bad(delay, fn):
         raise RuntimeError("can't start new thread")
     p = FeedPing(n, "", clock=lambda: clock[0], log=lambda m: None, schedule=bad, cap=1)
-    p.ping("A", "1 Fake St")
-    p.ping("B", "2 Fake St")                   # held; the schedule fails (logged, never raised)
+    p.ping("A", "", "1 Fake St")
+    p.ping("B", "", "2 Fake St")                   # held; the schedule fails (logged, never raised)
     assert len(n.sent) == 1
     clock[0] += 61
-    p.ping("C", "3 Fake St")
+    p.ping("C", "", "3 Fake St")
     assert len(n.sent) == 2
 
 
@@ -213,11 +233,31 @@ def test_a_failed_schedule_is_not_stuck_and_the_summary_comes_later():
         if len(calls) == 1:
             raise RuntimeError("can't start new thread")
     p = FeedPing(n, "", clock=lambda: clock[0], log=lambda m: None, schedule=flaky, cap=1)
-    p.ping("A", "1 Fake St")
-    p.ping("B", "2 Fake St")
+    p.ping("A", "", "1 Fake St")
+    p.ping("B", "", "2 Fake St")
     assert not p.waiting
-    p.ping("C", "3 Fake St")                   # held again; the schedule works now
+    p.ping("C", "", "3 Fake St")                   # held again; the schedule works now
     assert p.waiting and len(calls) == 2
     clock[0] += 61
     calls[1]()
     assert n.sent[-1]["body"] == "+2 more incoming"
+
+
+def test_the_hook_passes_the_type_and_subtype_names_and_nothing_else_of_the_event(tmp_path):
+    """The primary type (the incident's type) and the subtype (its subtype), as the console names them, then the
+    address: never the comments, caller, units, times or the event's id, however much of them the feed sends."""
+    rig = Rig(tmp_path)
+    got = []
+    rig.cad.sources.on_new_feed = lambda *a: got.append(a)
+    rig.feed.put("ZQ-9922", type="NOTIF/WATER", location="12 EXAMPLE ST", units=("ENGINE-ZZ9",),
+                 times={"dispatched": T0}, comments=((T0 + 5, "Caller Zelda Quimby 555-0142 at 14:30"),),
+                 extra={"caller": "Zelda Quimby", "phone": "555-0142", "cross": "Cross at Fake St"})
+    rig.poll()
+    [args] = got
+    inc = rig.incidents()[0]
+    assert (inc["type"], inc["subtype"]) == ("NOTIF", "WATER")
+    assert args == ("Notification", "Water", inc["address"])
+    assert text(*args) == f"Notification, Water, {inc['address']}"
+    blob = json.dumps(args)
+    for sec in SECRETS:
+        assert sec not in blob, sec

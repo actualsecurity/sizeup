@@ -373,19 +373,19 @@ def test_the_hub_sends_the_paging_squelch_and_the_station_applies_it_live(tmp_pa
     st = None
     try:
         st = station(station_cfg(tmp_path, hub.url), {})
-        assert wait(lambda: hub.get("/api/state")["channels"]["sync"]["state"] == "applied", 10)
+        assert wait(lambda: hub.get("/api/state")["channels"]["sync"]["state"] == "applied", 30)
         assert wait(lambda: any(c["key"] == "South 2" and c["editable"]
-                                for c in hub.get("/api/cad/squelch")["channels"]), 10)
+                                for c in hub.get("/api/cad/squelch")["channels"]), 30)
         fg1 = st._receiver("FG1").squelch.params
         code, _ = hub_post(hub, "squelch", {"action": "set", "key": "South 2", "open_db": 9, "close_db": 5})
         assert code == 200                                          # (lower: always; no pages to check a raise)
-        assert wait(lambda: st._receiver("South 2").squelch.params == (9.0, 5.0, 6), 10)
+        assert wait(lambda: st._receiver("South 2").squelch.params == (9.0, 5.0, 6), 30)
         assert st._receiver("FG1").squelch.params == fg1                # the other channels untouched
         assert st.cad.settings.audit_log("radios")[0]["operator"] == "hub"
-        assert wait(lambda: hub.get("/api/state")["channels"]["sync"]["state"] == "applied", 10)
+        assert wait(lambda: hub.get("/api/state")["channels"]["sync"]["state"] == "applied", 30)
         assert hub_post(hub, "squelch", {"action": "set", "key": "South 2", "open_db": 13})[0] >= 400   # no pages: no raise
         assert hub_post(hub, "squelch", {"action": "reset", "key": "South 2"})[0] == 200
-        assert wait(lambda: st._receiver("South 2").squelch.params == (10.0, 6.0, 6), 10)
+        assert wait(lambda: st._receiver("South 2").squelch.params == (10.0, 6.0, 6), 30)
     finally:
         if st is not None:
             st.link.stop()

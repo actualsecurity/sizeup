@@ -4175,7 +4175,7 @@ async function deleteCard() {
 }
 
 function openRunCards() {           // the header button: Settings > Run cards
-  location.hash = "#settings/runcards";
+  location.hash = "#settings/app/runcards";
 }
 function showRunCards() {           // settings.js, when the Run cards section opens
   const cards = (cad.state && cad.state.run_cards) || [];

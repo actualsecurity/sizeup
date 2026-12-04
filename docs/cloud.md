@@ -176,7 +176,7 @@ connected" / "Hub unreachable" / "Hub not sending" / "Not forwarding") and a lin
 |---|---|
 | **Radios** (`/`, `#radios`) | the CAD's Settings > Radios (`radio-controls.js`): receivers, speech-to-text and the Hub row; each dongle's job (and who else holds it: shortfinal's claims); Channels (record, transcribe, engine; set on the hub while forwarding, then locked here); vocabulary; re-run speech-to-text; the disk |
 | **Monitor** (`#monitor`, also `/monitor`) | the pages and transmissions this station heard, newest first: play, time, talker (rig and radio ID), channel, the transcript and the model that wrote it ("Transcribed on the hub (AWS)" for channels on AWS); search and a channel filter |
-| **Settings** (`#settings`) | the **Hub link** card (`hublink.js`, the same card as the CAD's Settings → Station → Hub link): Forward to hub on / off, the hub URL, Test connection, the status, the last contact, what waits in the outbox, the last error, where each secret came from (never a value); **This station**: id, name, role, version, build, and the `sizeup-station` commands for the rest (`status`, `doctor`, `logs -f`) |
+| **Settings** (`#settings`) | the **Hub link** card (`hublink.js`, the same card as the CAD's Settings → Platform → Stations → Hub link): Forward to hub on / off, the hub URL, Test connection, the status, the last contact, what waits in the outbox, the last error, where each secret came from (never a value); **This station**: id, name, role, version, build, and the `sizeup-station` commands for the rest (`status`, `doctor`, `logs -f`) |
 
 What it doesn't have: the dispatch console, events, run cards, the CAD's lists and users, the dispatch
 voice settings, the wall board. `/cad` redirects to the station page (`/?from=cad`, which then says
@@ -629,8 +629,8 @@ it changes nothing.
   still shows on Health ("Muted", and the muted kinds in its header); it isn't pushed. One pushed before it was muted still gets its "Recovered". Audited as
   System. Default: none.
 
-**The panel:** Settings → **Station → Health**, a tab shown to admins on the hub (also the Station row in
-Settings → Radios → Receivers, for an admin; the old links `#settings/health` and `#settings/system/health` land there): links
+**The panel:** Settings → **Platform → Health**, shown to platform admins on the hub (also the Station row in
+Settings → Platform → Stations → Receivers; the old links `#settings/health`, `#settings/system/health` and `#settings/station/health` land there: settings.js `S_LEGACY` maps every old `#settings/...` hash): links
 to Push notifications and Amazon Transcribe's row in Data sources, then the alerts now, the hints, then the station (connected, last state post,
 clock difference, sizeup and machine up since), the version (station and hub builds, the state, the last
 update with its timings and log line, failed builds), the outbox and the system (CPU, load, memory, disk,
@@ -1474,6 +1474,33 @@ intel and the archive come from the complete recording posted at the close, exac
   unaligned with its r). An hour after the first admitted stream, `live A/B hour: <n> sampled, <k> compared ...` gives the count
   for each reason and the streams not sampled for the channel's 2 min slot. It is a `live A/B warning: ...` when none was compared. Nothing is stored.
   Counts are in the status (`live_audio.ab`).
+
+### P25 live (#1036)
+
+Digital talkgroups use the same lane as FM, from the key-up. The patched trunk-recorder sends each transmission of a
+wanted talkgroup as it is written (`deploy/trunk-recorder/README.md`, "Live tap"); `sizeup/radio/livep25.py` receives it.
+
+- **Wanted.** A talkgroup is wanted when a listener has it at Priority or Normal and the lane is on: the hub puts
+  `p25:<system>:<tg>` in `live_want.channels` (Record on, a tier that records, not encrypted). The station writes the
+  system's wanted talkgroups to `live_want.json` for trunk-recorder. Nothing wanted or a lapsed lease: nothing sent. An
+  emergency streams only on a wanted key (it then ranks as Priority); on an unwanted key it never streams.
+- **Switches.** Per system, in its trunk-recorder `config.json`: `"sizeup": {"live": "on"}` (default `off`), **and**
+  `per_tx: on` (a stream's id is its part's, `<call>-t<k>`). `per_tx` `log`/`off` means no stream for that system.
+- **Clip hand-off.** A stream ends with its clip: `clip` (id, `offset_s`: the clip's air start minus the stream's start,
+  at least -0.3 s), so the player never plays both. A closed stream with no clip ends `lost` after 180 s (CLOSED_HOLD_S). A key-up or fragment that is no row of its own ends `dropped`; an
+  encrypted call ends `dropped` at once; a gap, a cut or a lapsed want ends `lost`.
+- **Cap and tiers.** 8 streams in all, FM and P25 together (#1145). At the cap a new stream of a higher rank cuts the
+  newest of the lowest rank (it ends `lost`); at an equal rank the new one is refused. Rank is the listener's level
+  (Priority > Normal), then the kind: paging > FM = P25 > airband. A closed stream (audio over, end pending) holds no slot.
+- **Logs.** Station: `p25 live: on for <systems>` at start and an hourly `p25 live: last hour: N datagrams (bad),
+  N streams announced, N never announced (silent), N refused; ended: ...` (counts only). trunk-recorder logs
+  `sizeup live: last hour: ...` (sent, dropped, ended encrypted). **Health:** Settings > Station > Stations, Live column
+  (streams now; sent, failed, refused on hover). The station state `live_audio` carries the P25 counts.
+- **On or off for a system.** Edit its `config.json` `live` and deploy. MRRS (`deploy/trunk-recorder/systems/mrrs`):
+  only its trunk-recorder restarts, between calls. The county (`deploy/trunk-recorder/config.json`): the whole
+  sizeup-trunk-recorder service restarts at the update (MRRS with it). Every deploy restarts sizeup-station (one county
+  adapter log-on, [restarts spend log-ons](../deploy/station/README.md)); the receiver binds `live.sock` at that start.
+  Off: the key is removed and the next start does not bind it. Still needs `per_tx: on`.
 
 ## Config
 

@@ -290,7 +290,7 @@
     const head = el("div", "s-head view-head");
     head.append(el("h2", "view-title", "Style guide"), el("span", "dim small", "style.css components on the tokens"), el("span", "spacer"));
     const back = el("a", "nav", "Settings");
-    back.href = "#settings/system";
+    back.href = "#settings/platform/access";
     head.append(back);
     const kids = [head];
     if (!canDo("app")) kids.push(el("div", "notice", "Admins only"));
