@@ -182,7 +182,7 @@ def test_no_health_banner_on_the_console_or_the_board_and_health_is_an_admins_ta
     assert '<section id="s-station" class="s-panel" data-s="station" hidden>' in html
     assert '<div id="s-station-health" class="s-station-part" data-stab="health" hidden></div>' in html
     ok = re.search(r"^function sPlaceOk\(g, place\) \{(.*?)^\}", s, re.S | re.M).group(1)
-    assert 'g === "platform" && !sPlatform()' in ok and "sIsHub() === (place.need" in ok
+    assert 'g === "platform" && !canDo("platform")' in ok and "sIsHub() === (place.need" in ok
     body = re.search(r"^function sHealth\(panel\) \{(.*?)^\}", s, re.S | re.M).group(1)
     assert body.index('canDo("platform")') < body.index("StationHealth.mount(panel)")
     # the old places (a push's link, a bookmark) land on the tab (S_LEGACY); the hub's state decides before anything is rewritten
