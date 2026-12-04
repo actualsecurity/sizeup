@@ -1,15 +1,14 @@
 // Settings > Radios, the station's receivers (moved here from the old monitor page, user 2026-10-08:
 // the console is where things are done, the monitor only shows): each receiver's state, the SDR
-// switch (one dongle hears one thing at a time), the incident the station opened from the last page
-// (closed by hand here), the Channels table (FG1, FG2, South 2, then every talkgroup): Record, Main (up
-// front in Radio, attached to that incident), Transcribe and the speech-to-text Engine (Local =
+// switch (one dongle hears one thing at a time), the Channels table (FG1, FG2, South 2, then every
+// talkgroup): Record, Main (up front in Radio), Transcribe and the speech-to-text Engine (Local =
 // whisper on the station, AWS = Amazon Transcribe from the hub, Both = compare; sizeup/channels.py),
 // with whether the station applied them and what AWS cost this month; the AWS custom vocabulary;
 // re-running speech-to-text on every recording, and the disk. The ADS-B dongle (#235) shows as "ADS-B receiver
 // (reserved)" with its decoder's state: never a radio; an admin names or releases it (with a confirm). All from the monitor state (/api/state,
 // polled every 2 s while this section is open) and /api/cad/stt (the vocabulary);
 // every switch is a POST the server allows admins only (sizeup/cad/api.py WRITES): for anyone else the
-// controls are locked here too (cad.js roLock). Closing the paged incident is a dispatcher's.
+// controls are locked here too (cad.js roLock).
 // The reception test (#410, #436, POST /api/reception): one dongle lent to a P25 system (the county's site, or a side
 // of another system) for a while; its numbers, a verdict, the calls it captured to listen to, and the past tests with
 // their antenna notes. Settings > Radios > Receivers only: never another tab, never the station's own page. Its state
@@ -30,7 +29,7 @@ window.RadioControls = (() => {
   const RADIO_STATE = { ok: "", off: "off", absent: "absent", down: "down", starting: "starting", ambiguous: "serial shared" };
   const st = { box: null, state: null, timer: 0, pending: new Map(), cpending: new Map(), fmMain: {}, error: "", sdrBusy: false, sdrError: "",
                adsbBusy: false, adsbError: "",
-               rerunBusy: false, rerunMsg: "", confirm: null, confirmTimer: 0, closing: null, closeTimer: 0, n: {},
+               rerunBusy: false, rerunMsg: "", confirm: null, confirmTimer: 0, n: {},
                stt: null, sttTimer: 0, vocabMsg: "", vocabBusy: false, vocabDirty: false,
                names: null, shorts: {}, namesRev: null, namesBusy: false, renaming: "", namePending: new Map(), shortPending: new Map(),
                services: null, servicesRev: null, servicesBusy: false, svcPending: new Map(), svcWaiting: new Set(),
@@ -133,10 +132,6 @@ window.RadioControls = (() => {
         n.rxCard = tab("receivers", card("Reception test", RX_HELP, n.rx));
         n.rxCard.hidden = true;
       } else n.rxCard = null;
-      n.inc = el("div", "row");
-      n.close = el("button", "ro-ok", "Close");        // a dispatcher's (ro-ok: not locked with the admin switches)
-      n.close.type = "button";
-      n.close.addEventListener("click", closeIncident);
       const rerunRow = el("div", "row");
       rerunRow.append(n.rerun, n.rerunMsg);
       box.replaceChildren(
@@ -151,10 +146,8 @@ window.RadioControls = (() => {
              + "Held to hh:mm: a P25 system whose dongle dropped out again soon after it came back; it starts by itself "
              + "then.", n.radios, n.dups, n.sdr, n.ag, n.adsb, n.storage)),
         ...(n.rxCard ? [n.rxCard] : []),
-        tab("receivers", card("Paged incident", "The incident the station opened from the last page: Main traffic attaches to it until it "
-             + "goes quiet. Close it when the call is over.", n.inc)),
         tab("channels", card("Channels", "Record: keeps its transmissions (off for FG1, FG2 or South 2: the receiver keeps running, squelch, "
-             + "MDC IDs and Talking now stay live, nothing is kept).\nMain: up front in Radio and on our incident; "
+             + "MDC IDs and Talking now stay live, nothing is kept).\nMain: up front in Radio; "
              + "the rest are folded under Other talkgroups.\nTranscribe: speech-to-text at all.\nEngine:\n" + ENGINE_HELP,
              n.sync, n.limitHit, n.cost, n.systems, n.tiers, tools, n.tgErr, n.groups)),
         tab("vocabulary", card("Vocabulary", "Words Amazon Transcribe should expect: unit names, places, streets. AWS takes letters only, "
@@ -205,7 +198,6 @@ window.RadioControls = (() => {
 
   function render() {
     renderRadios();
-    renderIncident();
     renderSdr();
     renderGroups();
     renderAdsb();
@@ -1186,51 +1178,6 @@ window.RadioControls = (() => {
     const oldest = age == null ? "no audio" : `oldest ${age < 1 ? Math.round(age * 60) + " min" : age.toFixed(1) + " h"}`;
     setText(st.n.storage, `Disk: ${size}, ${oldest}, audio kept ${s.audio_hours} h, text ${s.history_hours} h`);
     st.n.storage.title = `${s.audio_files} audio files` + (s.deleted ? `, ${s.deleted} removed at the last cleanup` : "");
-  }
-
-  // ---- the paged incident: two clicks to close (a stray tap must not close a working incident) -----------
-
-  function renderIncident() {
-    const inc = ((st.state && st.state.incidents) || []).find((i) => i.status === "active");
-    const n = st.n;
-    if (!inc) {
-      if (n.inc.dataset.id !== "") { n.inc.dataset.id = ""; n.inc.replaceChildren(el("span", "dim", "None")); }
-      st.closing = null;
-      return;
-    }
-    const g = inc.geo;               // a location the page doesn't confirm is said so (#176)
-    const where = (g && g.label && (g.confirmed === false ? `${inc.location || g.label} (location unconfirmed)` : g.label))
-      || inc.location || "No location";
-    const sig = JSON.stringify([inc.id, inc.incident_type, where, inc.opened, st.closing === inc.id]);
-    if (n.inc.dataset.id !== sig) {
-      n.inc.dataset.id = sig;
-      setText(n.close, st.closing === inc.id ? "Confirm close" : "Close");
-      n.close.classList.toggle("danger", st.closing === inc.id);
-      n.inc.replaceChildren(el("b", "", inc.incident_type || "Unknown"), el("span", "", where),
-                            el("span", "dim", `since ${fmtTime(inc.opened)}`), el("span", "spacer"), n.close);
-    }
-    n.close.dataset.id = inc.id;
-    n.close.disabled = typeof canDo === "function" && !canDo("dispatch");
-  }
-  async function closeIncident() {
-    const id = st.n.close.dataset.id;
-    if (!id || st.n.close.disabled) return;
-    if (st.closing !== id) {
-      st.closing = id;
-      clearTimeout(st.closeTimer);
-      st.closeTimer = setTimeout(() => { st.closing = null; renderIncident(); }, 5000);
-      return renderIncident();
-    }
-    clearTimeout(st.closeTimer);
-    st.closing = null;
-    st.n.close.disabled = true;
-    try {
-      const r = await fetch(`/api/incident/${encodeURIComponent(id)}/close`, { method: "POST" });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    } catch (err) {
-      UI.toast(`Close failed: ${err.message}`, "err");
-    }
-    poll();
   }
 
   // ---- re-run speech-to-text ----------------------------------------------------------------------------

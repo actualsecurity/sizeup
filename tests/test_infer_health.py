@@ -38,7 +38,7 @@ def site(tmp_path):
     people(cad)
     cad.cloud = lambda: {"role": "hub", "state": "ok", "word": "", "detail": "connected"}
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                   lambda iid: False, cad=CadApi(cad), access=Access(), role="hub", station_health=InferHealth())
+                   cad=CadApi(cad), access=Access(), role="hub", station_health=InferHealth())
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     yield type("Site", (), {"base": f"http://127.0.0.1:{ws.httpd.server_address[1]}", "cad": cad})()
     ws.shutdown()
@@ -85,7 +85,7 @@ def workers_site(tmp_path):
                                         "llm": "qwen2.5-7b-instruct-q4_k_m" if wid == "gpu-1" else ""}
     cad.cloud = lambda: {"role": "hub", "state": "ok", "word": "", "detail": "connected"}
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                   lambda iid: False, cad=CadApi(cad), access=Access(), role="hub", station_health=InferHealth())
+                   cad=CadApi(cad), access=Access(), role="hub", station_health=InferHealth())
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     yield type("Site", (), {"base": f"http://127.0.0.1:{ws.httpd.server_address[1]}", "cad": cad, "reg": reg})()
     ws.shutdown()

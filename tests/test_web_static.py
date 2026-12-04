@@ -99,8 +99,7 @@ def test_one_type_scale_and_header_for_console_and_board():
 
 
 def test_every_post_the_scripts_make_is_in_the_permission_map():
-    """The POSTs the page makes (a transmission's menu: add to / remove from an event, re-transcribe; Settings > Radios' switches,
-    closing the paged incident) need what the server enforces (sizeup/cad/api.py WRITES)."""
+    """The POSTs the page makes (a transmission's menu: add to / remove from an event, re-transcribe; Settings > Radios' switches) need what the server enforces (sizeup/cad/api.py WRITES)."""
     scripts = "".join(js(n) for n in JS_FILES)
     for path, literal, role in (("/api/retranscribe", '"/api/retranscribe"', "platform"),
                                 ("/api/talkgroup", '"/api/talkgroup"', "platform"),          # (no body: the higher; Main alone is app)
@@ -111,8 +110,7 @@ def test_every_post_the_scripts_make_is_in_the_permission_map():
                                 ("/api/cad/settings/tones", '"/api/cad/settings/tones"', "app"),
                                 ("/api/cad/settings/notify", '"/api/cad/settings/notify"', "platform"),   # the push topics' test push
                                 ("/api/cad/datasources/gis:hydrants/refresh",
-                                 "`/api/cad/datasources/${encodeURIComponent(s.key)}/refresh`", "platform"),
-                                ("/api/incident/abc/close", "`/api/incident/${encodeURIComponent(id)}/close`", "dispatch")):
+                                 "`/api/cad/datasources/${encodeURIComponent(s.key)}/refresh`", "platform")):
         assert literal in scripts, f"no script posts to {path}"
         assert needs(path) == role, path
 

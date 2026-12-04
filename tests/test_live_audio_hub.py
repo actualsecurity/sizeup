@@ -429,7 +429,7 @@ def site():
     servers = []
 
     def make(access):
-        ws = WebServer("127.0.0.1", 0, {}, lambda: {"time": 0}, lambda cid: None, lambda iid: False, access=access,
+        ws = WebServer("127.0.0.1", 0, {}, lambda: {"time": 0}, lambda cid: None, access=access,
                        role="hub", live=r)
         threading.Thread(target=ws.serve_forever, daemon=True).start()
         servers.append(ws)
