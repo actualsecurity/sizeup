@@ -607,7 +607,10 @@ def _known_street(words: list[str]) -> bool:
     if not raw or _strip_town(raw)[1]:
         return False
     _, pre, suffix, name, post = _street(" ".join(words))
-    return bool(name) and any(st[2] == name and _fits((pre, suffix, name, post), st) for _, st, _ in _by_name(name))
+    if not name:                       # "The Avenue": no name words to index it by (set_streets): as written, exactly
+        said = " ".join(raw)
+        return any(n.lower() == said for n in _UNINDEXED)
+    return any(st[2] == name and _fits((pre, suffix, name, post), st) for _, st, _ in _by_name(name))
 
 
 def _alert_tail(words: list[str]) -> tuple[str, str] | None:
@@ -702,7 +705,9 @@ def alert_location(s: str, town: str = "", place: Callable[[str], str] | None = 
       an "@" place only where the county writes one: at the start ("@SAMPLE SCHOOL", "@SAMPLE SCHOOL (12 EXAMPLE
       AVE)") or after " : " following a parsed street ("12 EXAMPLE AVE : @SAMPLE PLACE"), and only a known one
       (place: a name -> its listed name, '' for none; None: no place is ever said). An unknown one is left out.
-    An intersection, with the street lists loaded (set_streets), only of known streets.
+    With the street lists loaded (set_streets: the hub, app.py street_source) every street must be a known one: a
+    street outside them is not said (the alert says the type alone). Only with no lists: a suffix after a short name
+    with no STREET_STOP word.
     Anything after " - ", ";", in parentheses or brackets, after a comma (but a known town) is left out. town: the
     feed's own town field, said only when it is a known town and the text names none."""
     s = " ".join(str(s or "").split())
@@ -747,7 +752,7 @@ def alert_location(s: str, town: str = "", place: Callable[[str], str] | None = 
         if any(not p for p in pieces):
             return ""
         cross = len(pieces) > 1
-        got = [_alert_street(p, need_number=not cross, last=i == len(pieces) - 1, known_only=cross and bool(STREETS))
+        got = [_alert_street(p, need_number=not cross, last=i == len(pieces) - 1, known_only=bool(STREETS))
                for i, p in enumerate(pieces)]
         if any(g is None for g in got):
             return ""
@@ -1370,20 +1375,25 @@ def same_place_halved(a: str, b: str, heard_a: bool = True, heard_b: bool = True
 
 _CROSS: dict = {}                                  # cross_as_mapped's answers per street list ("of": that list, None: its names)
 STREETS: dict[str, list[tuple[str, tuple, str]]] = {}   # town -> [(name words, (pre, suffix, name, post), as written)]: the gazetteer's
+_UNINDEXED: frozenset = frozenset()    # known streets whose name is only "the" and a suffix ("The Avenue"), as written
                                                    # streets (set_streets); empty: no street list, no snapping
 APPARATUS: set[str] = set()                        # the board's units, norm_unit (set_apparatus): run-together splits
 
 
 def set_streets(by_town) -> None:
     """The known streets of each town ({town: [street name]}, the gazetteer's: sizeup/geo/gazetteer.py)."""
-    global STREETS
+    global STREETS, _UNINDEXED
     out: dict[str, list[tuple[str, tuple, str]]] = {}
+    unindexed: set[str] = set()
     for town, names in (by_town or {}).items():
         for n in names or ():
             num, pre, suffix, name, post = _street(str(n))
             if name and not num:
                 out.setdefault(str(town).lower(), []).append((" ".join(sorted(name)), (pre, suffix, name, post), str(n).strip()))
+            elif not name and not num and str(n).strip():
+                unindexed.add(str(n).strip())      # "The Avenue": known, as written (alert_location's _known_street)
     STREETS = out
+    _UNINDEXED = frozenset(unindexed)
 
 
 def set_apparatus(codes) -> None:

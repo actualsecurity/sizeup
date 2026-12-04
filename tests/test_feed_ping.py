@@ -376,7 +376,11 @@ def test_alert_location_a_known_town_and_a_known_street_only():
         assert alert_location("12 SAMPLEWAY") == "12 Sampleway" and alert_location("SAMPLEWAY") == "Sampleway"
         assert alert_location("CALLER REPORTS SMOKE ON SAMPLEWAY") == ""
         assert alert_location("12 SAMPLEWAY CALLER REPORTS SMOKE") == ""
-        assert alert_location("EXAMPLE AVE & SAMPLE ST") == ""     # street lists loaded: an intersection of known ones
+        assert alert_location("EXAMPLE AVE & SAMPLE ST") == ""     # street lists loaded: known streets only
+        for loc in ("12 EXAMPLE AVE", "12 KIDS PLAYING RD", "12 SHOTS HEARD PL", "12 HE COLLAPSED ST", "12 DEAD BODY CT",
+                    "12 SAMPLEWAY APT SMOKE KIDS"):
+            assert alert_location(loc) == "", loc
+        assert alert_location("12 SAMPLEWAY APT SMOKE") == "12 Sampleway"
         both = "SAMPLEWAY & SAMPLE LUTHER EXAMPLE JR BLVD"
         assert alert_location(both) == "Sampleway & Sample Luther Example Jr Blvd"
     finally:
@@ -426,6 +430,25 @@ def test_a_common_place_pushes_its_own_address(tmp_path):
     assert inc["address_alert"] == inc["address"]
     assert "40 Example Rd" in inc["address"] and "Sample School" in inc["address"]
     assert m["body"] == f"Alarm, Commercial, {inc['address']}" and "smoke" not in m["body"].lower()
+
+
+def test_the_hub_says_a_known_place_by_its_listed_name(tmp_path):
+    """Sources._alert looks a typed "@" place up in the department's names (common_place, local_places) and says the
+    LISTED name, never the words the feed typed; a name nobody listed is not said."""
+    rig = Rig(tmp_path)
+    rig.cad.local_places = lambda: [{"key": "sample grade school", "name": "Sample Grade School", "aliases": ["SMPL SCH"],
+                                     "address": "40 Example Rd", "lat": None, "lon": None}]
+    src = rig.cad.sources
+    assert src._alert("12 EXAMPLE AVE : @SMPL SCH", None) == "12 Example Ave @ Sample Grade School"
+    assert src._alert("@SMPL SCH (12 EXAMPLE AVE)", None) == "12 Example Ave @ Sample Grade School"
+    assert src._alert("12 EXAMPLE AVE : @CALLER SAYS SMOKE", None) == "12 Example Ave"
+    n = FakeNotifier()
+    src.on_new_feed = FeedPing(n, "", clock=lambda: rig.clock(), log=lambda m: None, schedule=Sched()).ping
+    rig.feed.put("ZQ-9932", type="ALARM/COMM", location="12 EXAMPLE AVE : @SMPL SCH", times={"dispatched": T0})
+    rig.poll()
+    [inc] = rig.incidents()
+    assert inc["address_alert"] == "12 Example Ave @ Sample Grade School"
+    assert [m["body"] for m in n.sent] == ["Alarm, Commercial, 12 Example Ave @ Sample Grade School"]
 
 
 def test_a_later_location_is_parsed_again_and_a_persons_address_clears_it(tmp_path):
