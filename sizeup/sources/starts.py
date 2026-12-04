@@ -9,13 +9,14 @@ while the recent starts crowd the budget:
     budget       (count, window_s): the adapter's own `logon_budget` when it has one (an optional attribute, e.g.
                  logon_budget = (count, window_s) on its class; the tightest of all adapters is kept in the file for the
                  next start, which comes before any adapter is made), else BUDGET
-    free         the first FREE starts in a window are never held: a boot, and one restart
+    free         the first FREE starts in a window are never held: a boot, and a couple of restarts
     spacing      a start after those waits window / count after the one before it
     cap          and at most count - KEEP starts in any window (KEEP left to the adapter's own log-ons, e.g. a session
                  that expires), when that still leaves FREE
 
 A file that can't be read (corrupt, another shape) is ignored: nothing held, said once in the log. A start time later
-than now (the wall clock stepped back) counts as now; one more than a window ahead is dropped.
+than now (the wall clock stepped back) counts as now; one more than a window ahead is dropped. So a clock stepped back
+stretches a hold by as much as the step, never past a window (hold_until's cap).
 
 `python -m sizeup.sources.starts warn PATH` prints the warning `sizeup-station` gives before a command that restarts
 the station (nothing when no adapter was ever started here).
@@ -32,8 +33,9 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 FILE = "source_starts.json"     # beside the outbox (state/outbox.sqlite)
-BUDGET = (4, 3600.0)            # starts per window when no adapter says (generic, not any one source's)
-FREE = 2                        # starts in a window never held: a boot and one restart
+BUDGET = (6, 3600.0)            # starts per window when no adapter says (generic, not any one source's): deploys
+                                # 12 min apart or more are never held
+FREE = 3                        # starts in a window never held: a boot and a couple of restarts (deploys)
 KEEP = 1                        # of a budget, this many left to the adapter's own log-ons (when FREE still fits)
 LOW = 1                         # this many left, or fewer: "low"
 KEPT_MAX = 50                   # start times kept in the file
@@ -107,7 +109,8 @@ class StartLog:
         return self.learned or BUDGET
 
     def recent(self, now: float | None = None) -> list[float]:
-        """The starts within the window, oldest first (one later than now counts as now)."""
+        """The starts within the window, oldest first. One later than now counts as now: after the wall clock stepped
+        back that stretches a hold by the step, at most to a window from now (hold_until), never past it."""
         now = self.clock() if now is None else now
         _, w = self.budget()
         return sorted(min(t, now) for t in self.starts if now - w < t <= now + w)

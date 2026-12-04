@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,18 +45,24 @@ def starts_at(tmp_path, *times, budget=None) -> Path:
 
 # -- the hold ------------------------------------------------------------------------------------------------------------
 
-def test_the_first_start_of_a_boot_and_one_restart_are_never_held(tmp_path):
+def test_a_boot_and_a_couple_of_restarts_are_never_held(tmp_path):
     clock = Clock()
     log = StartLog(tmp_path / FILE, clock=clock)
     assert log.hold_until() == 0.0                       # nothing kept: a first boot
     log.record()
-    clock.t += 60                                        # one restart a minute later
-    assert StartLog(tmp_path / FILE, clock=clock).hold_until() == 0.0
-    # a third start in the window is spaced from the second
-    StartLog(tmp_path / FILE, clock=clock).record()
-    clock.t += 60
+    for _ in range(FREE - 1):                            # restarts a minute apart
+        clock.t += 60
+        log = StartLog(tmp_path / FILE, clock=clock)
+        assert log.hold_until() == 0.0
+        log.record()
+    clock.t += 60                                        # the next start in the window is spaced from the last
     n, w = BUDGET
-    assert StartLog(tmp_path / FILE, clock=clock).hold_until() == pytest.approx(T0 + 60 + w / n)
+    assert StartLog(tmp_path / FILE, clock=clock).hold_until() == pytest.approx(T0 + 60 * (FREE - 1) + w / n)
+
+
+def test_deploys_12_min_apart_are_never_held(tmp_path):
+    made = simulate(tmp_path / FILE, [T0 + i * 720.0 for i in range(12)], [])
+    assert made == [T0 + i * 720.0 for i in range(12)]
 
 
 def simulate(path: Path, restarts: list[float], lines: list[str]) -> list[float]:
@@ -77,10 +84,9 @@ def test_a_restart_loop_of_9_restarts_in_25_min_spaces_the_starts_and_never_burs
     restarts = [T0 + i * 170.0 for i in range(9)]       # 9 restarts in about 25 min, then it settles
     made = simulate(tmp_path / FILE, restarts, lines)
     n, w = BUDGET
-    assert made[:2] == restarts[:2]                       # a boot and one restart: at once
-    assert len(made) == 4 and made[2] == restarts[1] + w / n and made[3] == made[0] + w
-    for a, b in zip(made[1:], made[2:]):
-        assert b - a >= w / n                             # spaced after the first two
+    assert made[:FREE] == restarts[:FREE]                 # a boot and a couple of restarts: at once
+    assert made[FREE:] == [restarts[FREE - 1] + w / n, restarts[FREE - 1] + 2 * w / n]   # then spaced window/count
+    assert made[-1] - restarts[-1] < 15 * 60              # and it runs soon after the loop ends
     for t in made:                                        # never more than the station's share in any window
         assert sum(1 for x in made if t <= x < t + w) <= allowed(n) < n
     assert not lines                                      # (nothing unreadable)
@@ -119,7 +125,8 @@ def test_a_budget_attribute_that_raises_says_nothing():
 
 
 def test_a_small_budget_keeps_the_first_boot_and_holds_the_rest():
-    assert allowed(1) == 1 and allowed(2) == 2 and allowed(3) == 2 and allowed(4) == 3 and FREE == 2
+    assert allowed(1) == 1 and allowed(2) == 2 and allowed(3) == 3 and allowed(4) == 3 and allowed(6) == 5
+    assert FREE == 3 and BUDGET == (6, 3600.0)
 
 
 def test_a_budget_of_one_holds_a_restart_a_window(tmp_path):
@@ -164,9 +171,9 @@ def test_a_file_that_cannot_be_written_is_said_never_raised(tmp_path):
 
 def test_a_wall_clock_stepped_back_counts_a_later_start_as_now(tmp_path):
     n, w = BUDGET
-    p = starts_at(tmp_path, T0 + 600, T0 + 660, T0 + 10 * w)   # two "later" starts, and one far ahead (nonsense)
+    p = starts_at(tmp_path, T0 + 600, T0 + 620, T0 + 660, T0 + 10 * w)   # three "later" starts, one far ahead (nonsense)
     log = StartLog(p, clock=Clock(T0))
-    assert log.recent() == [T0, T0]
+    assert log.recent() == [T0, T0, T0]
     assert log.hold_until() == T0 + w / n
 
 
@@ -183,14 +190,14 @@ def test_the_warning_says_what_is_left_and_when_a_start_would_go(tmp_path):
     assert starts_mod.warning(StartLog(tmp_path / FILE, clock=Clock())) == ""    # no adapter ever started: nothing
     p = starts_at(tmp_path, T0)
     assert starts_mod.warning(StartLog(p), now=T0 + 60) == \
-        "Note: a restart spends an incident-adapter log-on: 2/3 log-ons left (60 min)"
-    p = starts_at(tmp_path, T0, T0 + 60)
+        "Note: a restart spends an incident-adapter log-on: 4/5 log-ons left (60 min)"
+    p = starts_at(tmp_path, T0, T0 + 60, T0 + 120, T0 + 180)
     n, w = BUDGET
-    st = StartLog(p).status(T0 + 120)
-    assert st == {"left": 1, "of": 3, "window_s": w, "low": True, "next_hold": T0 + 60 + w / n}
-    assert starts_mod.warning(StartLog(p), now=T0 + 120) == (
-        "Note: a restart spends an incident-adapter log-on: 1/3 log-ons left (60 min); its start would be held until "
-        f"about {tz.hhmm(T0 + 60 + w / n)}")
+    st = StartLog(p).status(T0 + 240)
+    assert st == {"left": 1, "of": 5, "window_s": w, "low": True, "next_hold": T0 + 180 + w / n}
+    assert starts_mod.warning(StartLog(p), now=T0 + 240) == (
+        "Note: a restart spends an incident-adapter log-on: 1/5 log-ons left (60 min); its start would be held until "
+        f"about {tz.hhmm(T0 + 180 + w / n)}")
 
 
 def test_the_cli_module_prints_the_warning_and_nothing_without_a_file(tmp_path):
@@ -199,7 +206,7 @@ def test_the_cli_module_prints_the_warning_and_nothing_without_a_file(tmp_path):
                               env={"PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=30)
     starts_at(tmp_path, time.time() - 60)
     out = run("warn", str(tmp_path / FILE))
-    assert out.returncode == 0 and out.stdout.startswith("Note: a restart spends an incident-adapter log-on: 2/3")
+    assert out.returncode == 0 and out.stdout.startswith("Note: a restart spends an incident-adapter log-on: 4/5")
     out = run("warn", str(tmp_path / "none.json"))
     assert out.returncode == 0 and out.stdout == ""
     assert run().returncode == 2
@@ -287,11 +294,11 @@ def test_the_station_says_the_adapters_limit_and_when_it_lifts():
 
 def test_the_station_says_a_held_start_and_a_low_budget(tmp_path):
     now = time.time()
-    p = starts_at(tmp_path, now - 120, now - 60)
-    ad = adapter_line(hold=now + 840, starts=StartLog(p))
-    assert ad["text"] == (f"adapter abc1234 · start held (restarts): back about {tz.hhmm(now + 840)}"
-                          " · 1/3 log-ons left (60 min)")
-    assert ad["start_hold"] == now + 840 and ad["logons"] == {"left": 1, "of": 3, "window_s": 3600.0, "low": True}
+    p = starts_at(tmp_path, now - 240, now - 180, now - 120, now - 60)
+    ad = adapter_line(hold=now + 540, starts=StartLog(p))
+    assert ad["text"] == (f"adapter abc1234 · start held (restarts): back about {tz.hhmm(now + 540)}"
+                          " · 1/5 log-ons left (60 min)")
+    assert ad["start_hold"] == now + 540 and ad["logons"] == {"left": 1, "of": 5, "window_s": 3600.0, "low": True}
     ad = adapter_line(hold=now - 5, starts=StartLog(starts_at(tmp_path, now - 60)))   # a hold over, plenty left
     assert ad["text"] == "adapter abc1234" and "start_hold" not in ad and ad["logons"]["low"] is False
 
@@ -362,8 +369,25 @@ def make(ctx):
 """
 
 
+RAISING = """
+LOGONS = []
+def make(ctx):
+    LOGONS.append(ctx)                 # it logged on, then broke
+    raise RuntimeError("after its log-on")
+"""
+
+
 @pytest.fixture
 def station(tmp_path, monkeypatch):
+    yield from _station(tmp_path, monkeypatch, FACTORY)
+
+
+@pytest.fixture
+def raising(tmp_path, monkeypatch):
+    yield from _station(tmp_path, monkeypatch, RAISING)
+
+
+def _station(tmp_path, monkeypatch, factory: str):
     """An app whose adapter is a fake one (a module path), its log caught."""
     from sizeup import app as appmod
     from sizeup.app import make_app
@@ -371,7 +395,7 @@ def station(tmp_path, monkeypatch):
     pkg = tmp_path / "adapters"
     pkg.mkdir()
     name = f"restart_feed_{abs(hash(str(tmp_path))) % 10**8}"
-    (pkg / f"{name}.py").write_text(FACTORY)
+    (pkg / f"{name}.py").write_text(factory)
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setenv("SIZEUP_INCIDENT_SOURCES", f"{name}:make")
     monkeypatch.setenv("SIZEUP_INCIDENT_SOURCES_PATH", str(pkg))
@@ -384,7 +408,8 @@ def station(tmp_path, monkeypatch):
         apps.append(a)
         return a
     yield SimpleNamespace(make=make, lines=lines, path=tmp_path / "aio" / FILE,
-                          made=lambda: getattr(sys.modules.get(name), "MADE", []))
+                          made=lambda: getattr(sys.modules.get(name), "MADE", []),
+                          logons=lambda: getattr(sys.modules.get(name), "LOGONS", []))
     for a in apps:
         a._stopping.set()
         if a.sources_runner is not None:
@@ -404,7 +429,7 @@ def test_a_normal_boot_starts_at_once_and_keeps_the_start_and_the_budget(station
 def test_restarts_that_crowd_the_budget_hold_the_start_before_any_adapter_is_made(station):
     now = time.time()
     station.path.parent.mkdir(parents=True)
-    starts_at(station.path.parent, now - 120, now - 60)
+    starts_at(station.path.parent, now - 180, now - 120, now - 60)
     app = station.make()
     app.start_sources()
     assert app.sources_loaded.wait(10)                    # the log shipper goes on during the hold
@@ -415,10 +440,10 @@ def test_restarts_that_crowd_the_budget_hold_the_start_before_any_adapter_is_mad
     lift = now - 60 + w / n
     assert app.sources_hold_until == pytest.approx(lift)
     held = [x for x in station.lines if "start held" in x]
-    assert held == [f"incident sources: start held until about {tz.hhmm(lift)}: 2 starts in the last 60 min "
+    assert held == [f"incident sources: start held until about {tz.hhmm(lift)}: 3 starts in the last 60 min "
                     "(each restart spends a log-on)"]
     assert app.sources_runner is None and station.made() == []     # no factory called: no log-on
-    assert len(json.loads(station.path.read_text())["starts"]) == 2
+    assert len(json.loads(station.path.read_text())["starts"]) == 3 and app.sources_loads == 0
     app._stopping.set()                                   # stopping during the hold: nothing started
     deadline = time.monotonic() + 10
     while app.sources_hold_until is not None and time.monotonic() < deadline:
@@ -427,16 +452,76 @@ def test_restarts_that_crowd_the_budget_hold_the_start_before_any_adapter_is_mad
 
 
 def test_a_hold_that_lifts_starts_the_adapters(station, monkeypatch):
-    monkeypatch.setattr(starts_mod, "BUDGET", (4, 248.0))     # spacing of 62 s: lifts 2 s from now
+    monkeypatch.setattr(starts_mod, "BUDGET", (6, 372.0))     # spacing of 62 s: lifts 2 s from now
     app = station.make()
     now = time.time()
     station.path.parent.mkdir(parents=True, exist_ok=True)
-    starts_at(station.path.parent, now - 120, now - 60)
+    starts_at(station.path.parent, now - 180, now - 120, now - 60)
     app.start_sources()
     deadline = time.monotonic() + 15
     while app.sources_runner is None and time.monotonic() < deadline:
         time.sleep(0.05)
     assert app.sources_runner is not None and len(station.made()) == 1 and app.sources_hold_until is None
     assert any(x == "incident sources: start hold over" for x in station.lines)
-    assert app.sources_loaded.wait(5)
-    assert len(json.loads(station.path.read_text())["starts"]) == 3
+    assert app.sources_loaded.wait(5) and app.sources_loads == 1       # (the log shipper held again for the load)
+    assert len(json.loads(station.path.read_text())["starts"]) == 4
+
+
+def test_a_factory_that_raised_after_logging_on_still_counts_and_restarts_are_held(raising):
+    """forget() only when no factory was called: one that ran and raised may have spent a log-on."""
+    for i in range(FREE):                                 # a restart loop: each start's factory logs on, then raises
+        app = raising.make()
+        app.start_sources()
+        assert app.sources_loaded.wait(10) and app.sources_runner is None
+        deadline = time.monotonic() + 10
+        while len(raising.logons()) < i + 1 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(raising.logons()) == i + 1
+        assert len(json.loads(raising.path.read_text())["starts"]) == i + 1     # kept: never forgotten
+        app._stopping.set()
+    app = raising.make()                                  # the next restart: held, no factory called
+    app.start_sources()
+    deadline = time.monotonic() + 10
+    while app.sources_hold_until is None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert app.sources_hold_until is not None and len(raising.logons()) == FREE
+    assert any("start held until about" in x for x in raising.lines)
+
+
+def test_a_start_with_no_adapter_installed_is_taken_back(tmp_path, monkeypatch):
+    from sizeup import app as appmod
+    from sizeup.app import make_app
+    from tests.test_cloud import base
+    monkeypatch.setattr(appmod, "log", lambda m: None)
+    monkeypatch.setattr("sizeup.cloud.logship.adapters_expected", lambda entry_points=None, env=None: True)
+    monkeypatch.delenv("SIZEUP_INCIDENT_SOURCES", raising=False)
+    app = make_app(base(cad_db=str(tmp_path / "aio" / "cad.sqlite")))
+    try:
+        app.start_sources()
+        assert app.sources_loaded.wait(10) and app.sources_runner is None
+        assert json.loads((tmp_path / "aio" / FILE).read_text())["starts"] == []    # no factory called: nothing spent
+    finally:
+        app._stopping.set()
+        app.cad.sources.stop()
+
+
+def test_the_log_shipper_holds_again_for_the_load_after_a_hold_and_names_the_adapter_at_once(tmp_path, monkeypatch):
+    """#548: the markers latched complete during the hold (no adapter yet) are made again as soon as a load begins
+    (App.sources_loads), and lines wait until it is over, never left to the MARKERS_S cache."""
+    from sizeup.cloud.logship import INCOMPLETE_S, MARKERS_S, LogShipper
+    monkeypatch.setenv("SIZEUP_INCIDENT_SOURCES", "example_adapter:make")   # an adapter is expected here
+    now = [T0]
+    app = SimpleNamespace(sources_loaded=threading.Event(), sources_loads=0, sources_runner=None)
+    s = LogShipper(SimpleNamespace(station_id="t", cloud_outbox=""), lambda t: None, log=lambda m: None,
+                   clock=lambda: now[0], handoff=tmp_path / "handoff", app=app)
+    app.sources_loaded.set()                              # the hold: nothing loaded, the shipper goes on
+    assert not s.holding() and "demo feed" not in s.markers()
+    now[0] += 1
+    app.sources_loaded.clear()                            # the hold is over: the load begins
+    app.sources_loads += 1
+    assert s.holding()                                    # held again at once (not after MARKERS_S)
+    app.sources_runner = SimpleNamespace(runs=[SimpleNamespace(a=SimpleNamespace(source="demo", label="Demo feed"))])
+    app.sources_loaded.set()                              # the load is over
+    now[0] += INCOMPLETE_S
+    assert not s.holding() and {"demo", "demo feed"} <= s.markers()
+    assert INCOMPLETE_S < MARKERS_S

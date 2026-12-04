@@ -804,6 +804,7 @@ class App:
         # held after restarts goes ahead (None: none held)
         self.source_starts = None
         self.sources_hold_until: float | None = None
+        self.sources_loads = 0                    # loads begun: the log shipper builds its adapter names again (#548)
         # The map caches kept across hub restarts (sizeup/cachesync.py, #229): on a new Fargate task, the county GIS
         # layers, the camera lists, Metro-North's stations and the FAA registry come back from the S3 backups bucket.
         # Since #251 that happens in the background after the CAD serves (start_layers -> _load_layers), and the
@@ -6931,11 +6932,18 @@ class App:
                     return
                 # kept before any factory is called (one may log on at once), when there is an adapter to start
                 started = self.source_starts.record() if adapters_expected(env=env) else None
-                adapters = load_adapters(context_for(root, log), log=log, env=env, role=role)
+                self.sources_loads += 1            # (#548) the log shipper holds again and names them anew
+                ctx_for, called = context_for(root, log), []
+
+                def ctx(where):                    # asked right before each factory is called
+                    called.append(where)
+                    return ctx_for(where)
+                adapters = load_adapters(ctx, log=log, env=env, role=role)
                 if adapters:
                     self.source_starts.learn(adapters)
-                elif started is not None:
-                    self.source_starts.forget(started)  # none loaded: nothing spent
+                elif started is not None and not called:
+                    # no factory was called: nothing spent. One that ran (and raised) may have logged on: it counts
+                    self.source_starts.forget(started)
                 if adapters and not self._stopping.is_set():
                     self.sources_runner = SourceRunner(adapters, self._source_out, log=log, role=role,
                                                        target=self.forwarding, env=env).start()
@@ -6951,7 +6959,7 @@ class App:
 
     def _sources_restart_hold(self) -> bool:
         """(#1112) The adapters' first start after restarts waits while the recent starts crowd their log-on budget
-        (sizeup/sources/starts.py; never the first start of a boot, nor one restart). Said once, with when it lifts;
+        (sizeup/sources/starts.py; never the first starts of a window: a boot, a restart). Said once, with when it lifts;
         the station's log shipper goes on meanwhile (nothing of an adapter is loaded yet). True: the app stopped."""
         starts = self.source_starts
         until = starts.hold_until() if starts is not None else 0.0

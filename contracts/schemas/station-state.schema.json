@@ -962,11 +962,11 @@
                         "description": "`starting` before the first report, then the runner's word (`ok`, `backing_off`, `failing`, ...)."
                       },
                       "reason": {"type": "string", "maxLength": 120, "description": "Why, when not ok; \"\" otherwise."},
-                      "until": {"type": ["number", "null"], "minimum": 0, "description": "From #1112 on: when its stop lifts, the adapter's own word, Unix seconds; null when it does not say."}
+                      "until": {"type": ["number", "null"], "minimum": 0, "exclusiveMaximum": 100000000000, "description": "From #1112 on: when its stop lifts, the adapter's own word, Unix seconds; null when it does not say."}
                     }
                   }
                 },
-                "start_hold": {"type": "number", "minimum": 0, "description": "From #1112 on: the adapters' start is held after restarts until this time, Unix seconds (only while held)."},
+                "start_hold": {"type": "number", "minimum": 0, "exclusiveMaximum": 100000000000, "description": "From #1112 on: the adapters' start is held after restarts until this time, Unix seconds (only while held)."},
                 "logons": {
                   "title": "Log-ons a restart spends",
                   "description": "From #1112 on: the adapters' starts within their log-on budget's window, as the station counts them (only once an adapter has started here).",
