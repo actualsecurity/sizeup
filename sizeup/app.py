@@ -73,7 +73,7 @@ from sizeup.cad.api import CadApi
 from sizeup.dispatch import parse, split_joined
 from sizeup.incidents import IncidentStore, Traffic
 from sizeup.radio.fm import (CLOSE_DB, MIN_OPEN_S, RATE, Channel, NfmReceiver, Segment, ctcss_estimate, id_burst_frames,
-                              pl_text, speech_seconds, voice_floor_db)
+                              pl_text, safe_pl_tag, speech_seconds, voice_floor_db)
 from sizeup.radio.fm import SegmentWorkers
 from sizeup.radio.fm import _mmss as fm_mmss
 from sizeup.radio import fm as fm_mod
@@ -1824,7 +1824,7 @@ class App:
 
     def _page_done(self, page: Page) -> None:
         """A paging recording is complete: save it, send it to the hub, transcribe it."""
-        log(recording_note(page))
+        log(recording_note(page, safe_pl_tag(page.audio)))
         heard = self._page_heard(page)
         eng = self._stt_way(self.stt_engine(page.label), page.label) if heard else ""
         eng = "local" if eng == "local_bg" else eng         # (a page is never handed over as background work)
