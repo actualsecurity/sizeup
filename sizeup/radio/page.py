@@ -61,7 +61,7 @@ from typing import Callable
 import numpy as np
 
 from sizeup.radio import quality
-from sizeup.radio.fm import _F, _VOICE, FRAME, HF_BAND, MAX_FRAMES, RATE, STEADY_DB, Segment
+from sizeup.radio.fm import _F, _VOICE, FRAME, HF_BAND, MAX_FRAMES, RATE, STEADY_DB, Segment, content_note
 from sizeup.radio.tones import ToneDetector, ToneEvent, TonePlan
 
 VOICE_GUARD_S = 0.15   # skip this much after the last tone (tone tail, squelch-tail clicks)
@@ -396,7 +396,8 @@ def read_twice(text: str) -> bool | None:
 
 def recording_note(page: Page, pl: str = "") -> str:
     """One log line per paging recording end (journalctl on the station): enough to tell why the
-    next cut-off page ended where it did (GitHub #61)."""
+    next cut-off page ended where it did (GitHub #61), and what the squelch's content rules saw in it (fm.content_note:
+    the HF ratio and the level over its own dead air of its dead air, tones and speech)."""
     first, last = (page.parts[0], page.parts[-1]) if page.parts else ({}, {})
 
     def db(v):
@@ -405,11 +406,16 @@ def recording_note(page: Page, pl: str = "") -> str:
     joined = (f"{len(gaps)} continuation(s) joined (gap {', '.join(f'{g:.1f}' for g in gaps)} s)"
               if gaps else "no continuation")
     floor = f" · background carrier {db(last['floor_db'])}" if last.get("floor_db") is not None else ""
+    try:                    # (a diagnostic: never in the way of the page, which is saved and sent after this line)
+        cal = content_note(page.audio)
+    except Exception as e:  # noqa: BLE001
+        cal = f"content ? ({type(e).__name__})"
     return (f"{page.label} recording end: {page.kind} {page.end - page.start:.1f} s · "
             f"{REASONS.get(last.get('reason') or '', last.get('reason') or 'ended')}"
             f"{' (' + last['split'] + ')' if last.get('split') else ''}"
             f"{' · ' + TONES_ONLY if page.kind == 'page' and page.status == 'no_voice' else ''} · quieting {db(first.get('q_open'))} "
-            f"at open, {db(last.get('q_close'))} at close · idle hiss {db(last.get('hiss_db'))} (relative){floor} · {joined}{' · ' + pl if pl else ''}")
+            f"at open, {db(last.get('q_close'))} at close · idle hiss {db(last.get('hiss_db'))} (relative){floor} · "
+            f"{cal + ' · ' if cal else ''}{joined}{' · ' + pl if pl else ''}")
 
 
 class PageHold:
