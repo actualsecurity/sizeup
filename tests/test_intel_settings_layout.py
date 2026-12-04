@@ -111,7 +111,7 @@ def open_intel(browser, site, width, height=900, touch=False, many=False):
     pg.on("pageerror", lambda e: pg.errors.append(str(e)))
     pg.on("request", lambda r: pg.posts.append((r.url.rsplit("/", 1)[1], r.post_data_json))
           if r.method == "POST" and "/api/cad/settings/" in r.url else None)
-    pg.goto(site.base + "/cad#settings/system")
+    pg.goto(site.base + "/cad#settings/app/console/alerts")
     pg.fill("#operator", "JD")
     pg.wait_for_selector(f"{CARD} table")
     pg.wait_for_function("!S.loading")

@@ -12,7 +12,7 @@
 //              before the views (ours, svc:, kept where no view took it); none: Off. A new person: the Our calls view
 //              Priority, the rest Off. Listening's groups are those views: rename one and Listening says so at once.
 //   Our calls  the seeded view "ours", by its id (its name whatever it is now: the toggle says "<name> only"): its
-//              filter. Its "Our calls" item is the channels and talkgroups with Main on in Settings > Radios >
+//              filter. Its "Our calls" item is the channels and talkgroups with Main on in Settings > App > Radio >
 //              Channels, and nothing else (the hub says so on each row: `ours`, Cad.row_ours); the hovers list them
 //              by their one name (RadioNames) with where to change the view and the Main switches.
 //   Levels     Priority plays first, is never dropped and, as chosen (mode): interrupts a Normal one (which resumes
@@ -83,7 +83,7 @@ window.ListenCore = (() => {
     if (t.talkgroup !== undefined && t.talkgroup !== null) return `p25:${t.system || "westchester"}:${t.talkgroup}`;
     return (t.service === "air" || t.system === "airband" ? "air:" : "fm:") + String(t.channel || "");   // a key, not a label
   }
-  const isOurs = (t) => !!t.ours;                  // Main on in Settings > Radios (the hub's, as of now)
+  const isOurs = (t) => !!t.ours;                  // Main on in Settings > App > Radio (the hub's, as of now)
   const mhzKey = (t) => (+t.mhz > 0 ? `mhz:${+t.mhz}` : "");
   const sysOf = (t) => String(t.system || (sourceOf(t).startsWith("air:") ? "airband" : sourceOf(t).startsWith("fm:") ? "analog" : "westchester"));
   const len = (x) => (Array.isArray(x) ? x.length : 0);
@@ -964,7 +964,7 @@ window.LivePlayer = (() => {
     st.p = p;
     rejudged();
   });
-  // a view renamed, added, reordered, hidden (the rail's ✎, Settings > Radios > Views): Listening follows at once
+  // a view renamed, added, reordered, hidden (the rail's ✎, Settings > App > Radio > Views): Listening follows at once
   if (RV()) RV().onChange(() => { if (!migrated()) rejudged(); });
 
   // ---- playing -----------------------------------------------------------------------------------------------------
@@ -1587,7 +1587,7 @@ window.LivePlayer = (() => {
     } catch (_) { /* its lease runs out */ }
   });
 
-  // A clip playing or waiting, come again (a label changed in Settings > Radios > Radio IDs: the hub's rows reload):
+  // A clip playing or waiting, come again (a label changed in Settings > App > Radio > Radio IDs: the hub's rows reload):
   // its talker as the hub names it now, on the now-playing line too
   function relabel(rows) {
     const by = new Map(rows.filter((t) => t && t.id).map((t) => [t.id, t]));
@@ -2000,14 +2000,14 @@ window.LivePlayer = (() => {
     for (const v of vs) {
       const links = [];
       const edit = el("a", "btn sm quiet", "Edit");
-      edit.href = "#settings/radios/views";
+      edit.href = "#settings/app/radio/views";
       edit.dataset.act = "edit-views";
       edit.title = "Edit views (✎ on the Radio rail, or Settings › Radios › Views)";
       edit.setAttribute("aria-label", `Edit views (${v.name})`);
       links.push(edit);
       if ((v.filter || {}).ours) {
         const main = el("a", "btn sm quiet", "Main");
-        main.href = "#settings/radios/channels";
+        main.href = "#settings/app/radio/channels";
         main.dataset.act = "edit-main";
         main.title = "Which channels are Main: Settings › Radios › Channels";
         main.setAttribute("aria-label", "Which channels are Main");

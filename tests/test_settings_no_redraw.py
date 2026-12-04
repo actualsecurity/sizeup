@@ -256,7 +256,9 @@ def page(site):
         pg.on("pageerror", lambda e: pg.errors.append(str(e)))
         pg.on("request", lambda r: pg.posts.append((r.url.rsplit("/", 1)[1], r.post_data_json))
               if r.method == "POST" and "/api/cad/settings/" in r.url else None)
-        pg.goto(site.base + "/cad#settings/system")
+        pg.goto(site.base + ("/cad#settings/system" if REF else "/cad#settings/platform/alerts"))
+        if not REF:
+            show_all_system_cards(pg)
         if not REF:
             # what moves with the calls read again on every rev, as before the slower clock (sHook S_POLL): these tests
             # are about how a reread lands; test_settings_reload.py is about when one happens
@@ -268,6 +270,17 @@ def page(site):
         yield pg
         assert pg.errors == []
         browser.close()
+
+
+# The System panel's cards are spread over places now (Console, Platform); these tests are about how every one of them
+# takes a reread, so they put the whole old page together: the place's cards, all of them.
+ALL_SYSTEM_CARDS = ["about", "alarms", "pushes", "intel", "atc", "aircraft", "hub_errors", "map", "premise", "retention", "stt_fix",
+                    "records", "camera", "datafile", "backup", "audit", "styleguide"]
+
+
+def show_all_system_cards(pg):
+    pg.wait_for_function("() => S.data && S.place && !S.loading")
+    pg.evaluate("(c) => { S.place = { ...S.place, cards: c }; sRender(true); }", ALL_SYSTEM_CARDS)
 
 
 FIELD = "#s-pushes input[aria-label^='Alerts topic']"
@@ -542,6 +555,7 @@ def test_each_button_does_what_it_says_after_another_admin_changes_the_row(site,
         assert site.j("POST", "/api/cad/settings/notify", {"action": "off", "key": key, "operator": "KM"})[0] == 200
     page.reload()
     page.fill("#operator", "JD")
+    show_all_system_cards(page)
     page.wait_for_selector(FIELD)
     scroll_to_pushes(page)
     assert buttons(page, ROW) == ["Save", "Use default", "Send test push"] and buttons(page, RING_ROW) == ["Save", "Clear"]

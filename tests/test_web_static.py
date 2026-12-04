@@ -174,23 +174,21 @@ def test_no_health_banner_on_the_console_or_the_board_and_health_is_an_admins_ta
     health = js("health.js")
     assert "cad.hooks" not in health and "renderBanner" not in health and "alert-banners" not in health
     assert not re.search(r"cloud\)?\.alerts|cloud && c\.alerts", "".join(js(n) for n in JS_FILES))   # nothing reads it
-    # the tab: Settings > Station > Health, an admin's on the hub, its content refused to anyone else
+    # the tab: Settings > Platform > Health, a platform admin's on the hub, its content refused to anyone else
     s = js("settings.js")
-    assert '["station", "Station"]' in s and '["health", "Health"]' in s
+    assert '["health", "Health", { p: "station", stab: "health", need: "hub" }]' in s
     assert '<section id="s-station" class="s-panel" data-s="station" hidden>' in html
     assert '<div id="s-station-health" class="s-station-part" data-stab="health" hidden></div>' in html
-    tabs = re.search(r"^function sStationTabs\(\) \{(.*?)^\}", s, re.S | re.M).group(1)
-    assert 'canDo("platform")' in tabs and "sIsHub()" in tabs
+    ok = re.search(r"^function sPlaceOk\(g, place\) \{(.*?)^\}", s, re.S | re.M).group(1)
+    assert 'g === "platform" && !canDo("platform")' in ok and "sIsHub() === (place.need" in ok
     body = re.search(r"^function sHealth\(panel\) \{(.*?)^\}", s, re.S | re.M).group(1)
     assert body.index('canDo("platform")') < body.index("StationHealth.mount(panel)")
-    # the old places (a push's link, a bookmark) land on the tab
-    assert 'sec === "health" || (sec === "system" && m[2] === "health")' in s and '"#settings/station/health"' in s
-    # a cold open of #settings/station/health on the hub routes before the first state: no tab chosen, no hash rewritten
-    pick = re.search(r"^function sStationPick\(\) \{(.*?)^\}", s, re.S | re.M).group(1)
-    assert pick.index("if (!cad.state) return false;") < pick.index("history.replaceState")
+    # the old places (a push's link, a bookmark) land on the tab (S_LEGACY); the hub's state decides before anything is rewritten
+    assert 'health: "platform/health/health"' in s and '"system/health": "platform/health/health"' in s
+    assert 'if (place.need && cad.state) return' in s
     assert "StationHealth.mount" not in re.search(r"^function sSystem\(panel\) \{(.*?)^\}", s, re.S | re.M).group(1)
     # the links to the related Data sources row and Push notifications
-    for href in ("#settings/system/pushes", "#settings/data/transcribe"):
+    for href in ("#settings/platform/alerts", "#settings/platform/data/transcribe"):
         assert f'"{href}"' in health, href
     # the Station row (Settings > Radios > Receivers) links there for an admin only
     rc = js("radio-controls.js")

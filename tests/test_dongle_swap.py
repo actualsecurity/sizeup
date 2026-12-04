@@ -108,7 +108,7 @@ def test_a_swap_is_offered_after_60_s_on_health_and_the_console_and_use_it_moves
     assert (card["missing"], card["pick"], card["jobs"]) == ("uhf-a", "nw-1", [P25])
     a = next(a for a in r.h.alerts() if a["key"] == "sdr:uhf-a")
     assert a["title"] == "SDR V3 #1 gone" and P25 in a["text"] and a["text"].endswith("· new SDR nw-1 fits")
-    assert a["who"]["link"] == "#settings/radios/receivers?sdr=uhf-a"
+    assert a["who"]["link"] == "#settings/platform/stations/receivers?sdr=uhf-a"
     # Use it
     assert app.replace_sdr("uhf-a", "nw-1") is None
     g = next(g for g in app.groups if g.name == "UHF")
@@ -235,7 +235,7 @@ def test_the_gone_alert_push_links_to_its_row_in_receivers(rig):
     r.at(0, status=station_status(sdr=app.sdr()))
     r.at(120, status=station_status(sdr=app.sdr()))
     m = next(m for m in r.n.msgs if m["title"].startswith("SDR V3 #1 gone"))
-    assert m["click"] == "https://hub.example/cad#settings/radios/receivers?sdr=uhf-a"
+    assert m["click"] == "https://hub.example/cad#settings/platform/stations/receivers?sdr=uhf-a"
     assert "Fire/EMS 15" in m["title"] and "Fire/EMS 15 on SDR V3 #3 (UHF)" in m["body"]
 
 
