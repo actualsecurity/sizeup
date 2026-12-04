@@ -141,6 +141,7 @@ NOT_DISPLAY = {
     ("cad-feed.js", "encodeURIComponent(f.channel)"): "a link's filter: the real label",
     ("health.js", "x.channel"): "a station health hint's subject (a receiver, the station), not a radio source",
     ("radio-nav.js", "e.channel"): "a source key being built (fm:<label>, air:<label>)",
+    ("radio.js", 'e.channel || ""'): "a source key being built (fm:<label>: the recent talkers' link)",
 }
 TEMPLATE = re.compile(r"\$\{((?:[^{}]|\{[^{}]*\})*?\.channel\b(?:[^{}]|\{[^{}]*\})*?)\}")
 EL_TEXT = re.compile(r'\bel\(\s*"[a-z0-9]+",\s*[`"][^`"]*[`"],\s*([^()]*\.channel)\s*\)')

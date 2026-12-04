@@ -1424,7 +1424,10 @@ intel and the archive come from the complete recording posted at the close, exac
   0.3) is counted `unaligned` and left out. At its end it is
   compared with its clip (the PCM the clip's WAV got, from memory) on a worker thread, and both are dropped. One
   `live A/B ...` line per stream (its longest clip) in the station log (level, gain pumping and attack, octave tilt, residual tones,
-  chunk-edge steps, the limiter, the floor), and a `live A/B hour ...` line of medians per channel. Nothing is stored.
+  chunk-edge steps, the limiter, the floor), and a `live A/B hour ...` line of medians per channel. A sampled stream that is not compared gets a
+  `live A/B <label> <sid> <kind>: not compared: <why>` line (ended without a clip, clip missing, under 1 s of overlap,
+  unaligned with its r). An hour after the first admitted stream, `live A/B hour: <n> sampled, <k> compared ...` gives the count
+  for each reason and the streams not sampled for the channel's 2 min slot. It is a `live A/B warning: ...` when none was compared. Nothing is stored.
   Counts are in the status (`live_audio.ab`).
 
 ## Config
