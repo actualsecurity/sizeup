@@ -396,7 +396,7 @@ class Want:
         diff = None
         with self._lock:
             before = len(self._set)          # (a change of level alone: the same size, no edge)
-            old_levels = dict(self._levels)
+            old_levels = self._levels         # (replaced below, never mutated: no copy per call)
             if union != self._set:
                 self.changed_at = now
                 for c in self._set - union:
