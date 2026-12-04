@@ -25,7 +25,9 @@
 //   Feed       the transmissions come from the state push, never a timer of its own: when the push's comms_rev moves,
 //              one GET /api/cad/comms?view=all&type=radio&changed=<cursor> (only what changed since; the hub decides
 //              what this person may hear, #419), only while it is on and armed. Nothing from before it was armed.
-//   Dock       a strip under the console while on: now playing (service, channel, talker, elapsed), the queue,
+//   Dock       a strip under the console while on: now playing (service, channel, the talking unit as the talk alerts
+//              name it: a live stream's per key-up, retalk; an unknown radio only in the hover; elapsed), the recent
+//              talkers (radio.js history; with Listen off the dock holds only them, while any), the queue,
 //              play/pause, skip, mute, volume, the quick toggles, Listening (the choices) and Go to (the Radio view's
 //              row). Keys: M mute, ] skip. Elapsed is drawn from the audio's own timeupdate (no ticking timer), and a
 //              state push redraws nothing unless what it shows changed.
@@ -202,6 +204,25 @@ window.ListenCore = (() => {
     return { id: `live:${s.sid}`, sid: s.sid, live: true, kind: s.kind, source: s.source, system: s.system,
              channel: s.channel, talkgroup: s.talkgroup, service: s.service, ours: s.ours, emergency: !!s.emergency,
              start: +s.start || 0 };
+  }
+  // Who is talking on a live stream now: the push's newest `talking` entry (sizeup/radio/live.py: the radio ID and the
+  // rig the hub names it, the same as the talk alerts) on its channel (FM: the label; P25: the talkgroup on its system),
+  // keyed up from the stream's start on (slack s before it). A stream carries several key-ups (FM: one carrier, its
+  // MDC IDs; P25: a call's turns): the newest wins. null: none heard yet
+  function liveTalker(row, talking, slack = 1.5) {
+    let best = null, bestAt = -Infinity;
+    for (const e of talking || []) {
+      if (!e || !row) continue;
+      if (row.talkgroup !== undefined && row.talkgroup !== null && row.talkgroup !== "") {
+        const sys = String(e.key || "").split(":")[1];
+        if (e.system !== "p25" || +e.tg !== +row.talkgroup || (sys && row.system && sys !== row.system)) continue;
+      } else if (e.system !== "fm" || e.channel !== row.channel) continue;
+      const at = +e.talk_since || +e.since || 0;
+      if (at < +row.start - slack || at <= bestAt) continue;
+      best = e;
+      bestAt = at;
+    }
+    return best;
   }
   // The sources this person hears now (Priority or Normal): what the hub asks the station to stream (sources: GET
   // /api/cad/comms/sources)
@@ -394,7 +415,7 @@ window.ListenCore = (() => {
     return clampLead(lead);
   }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
-           make, add, next, rejudge, waiting, liveRow, wanted, holds, handoff, lostAt, lostHeard, heardWhole, joinedLate,
+           make, add, next, rejudge, waiting, liveRow, liveTalker, wanted, holds, handoff, lostAt, lostHeard, heardWhole, joinedLate,
            CODECS, decodeChunk, Resampler, LEAD, leadStart, leadNext };
 })();
 
@@ -1477,8 +1498,25 @@ window.LivePlayer = (() => {
     st.busy = false;
     if (st.again) { st.again = false; pull(); }
   }
+  // A live stream playing: its talker now (per key-up, as the push names it), on the now-playing line
+  function retalk() {
+    const talking = (typeof cad !== "undefined" && cad.state && cad.state.talking) || [];
+    let hit = false;
+    for (const it of [st.over, st.cur]) {
+      if (!it || !it.live) continue;
+      const e = C.liveTalker(it.row, talking);
+      if (!e) continue;
+      const tx = { key: e.key, rig: e.rig || "", radio_id: e.radio_id || "", alias: e.alias || "" };
+      if (it.tx && it.tx.key === tx.key && it.tx.rig === tx.rig && it.tx.radio_id === tx.radio_id) continue;
+      it.tx = tx;
+      hit = true;
+    }
+    if (hit) paint(true);
+  }
   function onPush() {
     onLive();
+    retalk();
+    paintHist();
     wantTick(false);
     if (!st.on || !st.armed) return;
     const rev = (cad.state && cad.state.comms_rev) || "";
@@ -1572,7 +1610,10 @@ window.LivePlayer = (() => {
     m.title = SVC[service] || "Other";
     return m;
   }
-  const talker = (t) => t.rig || t.talker || t.radio_id || "";
+  // the unit a transmission is from, as the talk alerts name it (a live one: its key-up now, retalk; a clip: its row's
+  // rig, else the talker heard): "" unknown (its radio ID only in the hover)
+  const unitOf = (it) => (it.live ? (it.tx && it.tx.rig) || "" : it.row.rig || it.row.talker || "");
+  const ridOf = (it) => String((it.live ? it.tx && it.tx.radio_id : it.row.radio_id) || "");
   // the channel's name: the one the admins set (RadioNames, when the page has it), else the row's own
   const chName = (t) => (window.RadioNames && RadioNames.short(t)) || t.channel || C.sourceOf(t);
   const chTitle = (t) => (window.RadioNames && RadioNames.title(t)) || t.channel || "";
@@ -1583,6 +1624,7 @@ window.LivePlayer = (() => {
     const w = C.waiting(st.q);
     if (st.over && st.cur) w.normal++;             // the Normal one under a Priority one waits too
     const sig = JSON.stringify([st.on, st.armed, st.blocked, st.held, st.manual, st.paused, st.muted, st.volume, it && it.id,
+                                it && it.tx, it && it.row.rig, it && it.row.talker,
                                 it && it.lvl, w, st.q.dropped, st.p.ours_only, st.p.live, st.panel, st.oursSig]);
     if (!force && sig === st.sig) return;
     st.sig = sig;
@@ -1603,19 +1645,20 @@ window.LivePlayer = (() => {
       lv.title = st.p.live ? "Live: plays from the key-up, before the clip is done. Click for finished clips only"
         : "Live off: finished clips only. Click to play from the key-up (from the next transmission)";
     }
-    if (dock.hidden === st.on) dock.hidden = !st.on;
+    dockShown();
     if (!st.on) { closePanel(); return; }
     // now playing
     const np = $id("lp-now");
     if (it) {
-      const t = it.row, who = talker(t);
+      const t = it.row, who = unitOf(it), rid = ridOf(it);
       np.replaceChildren(mark(t.service), el("span", "lp-ch trunc", chName(t)),
-                         ...(who ? [el("span", "lp-who trunc", who)] : []),
+                         ...(who ? [el("span", "chip lp-who trunc", who)] : []),
                          el("span", "lp-t", st.elapsed || "0:00"));
       np.lastChild.id = "lp-elapsed";
       if (it.lvl === "priority") np.prepend(el("span", "badge lp-p", "P"));
       if (it.live) { const m = el("span", "badge lp-live", "Live"); m.title = "From the key-up"; np.prepend(m); }
-      np.title = `${chTitle(t)}${who ? ` · ${who}` : ""} · ${typeof fmtTime === "function" ? fmtTime(t.start, true) : ""}`
+      np.title = `${chTitle(t)}${who ? ` · ${who}` : ""}${rid && rid !== who ? ` · radio ${rid}` : ""}`
+        + ` · ${typeof fmtTime === "function" ? fmtTime(t.start, true) : ""}`
         + (it.lvl === "priority" ? " · Priority" : "")
         + (st.over && st.cur ? (st.cur.stopped ? " · a Normal one paused under it" : " · over a Normal one, quieter") : "");
     } else {
@@ -1654,6 +1697,46 @@ window.LivePlayer = (() => {
     if (ov) { setLabel(q, `${ov.name} only`); q.title = viewTitle(ov, `Only ${ov.name}`); }
     $id("lp-set").setAttribute("aria-expanded", String(st.panel));
   }
+
+  // The dock: shown while on, and while off only for the recent talkers (nothing else of it: .lp-idle)
+  function dockShown() {
+    const dock = $id("lp");
+    if (!dock) return;
+    const hist = !!st.histN;
+    if (dock.hidden !== (!st.on && !hist)) dock.hidden = !st.on && !hist;
+    dock.classList.toggle("lp-idle", !st.on);
+  }
+  // ---- recent talkers (Radio.history, radio.js): who spoke last, dimmed, each fading out; a click: its channel's rows -
+  function paintHist() {
+    const box = $id("lp-hist");
+    if (!box || !window.Radio || !Radio.history) return;
+    const now = Date.now(), ms = Radio.HIST.ms, hs = Radio.history(now);
+    st.histNodes = st.histNodes || new Map();
+    const keep = new Map();
+    const nodes = hs.map((h) => {
+      let b = st.histNodes.get(h.k);
+      if (!b) {
+        b = btn("lp-h quiet sm", "", "", { k: h.k });
+        b.append(el("span", "chip lp-hu", h.rig), el("span", "lp-hc trunc", h.name));
+        b.addEventListener("click", () => { location.hash = `#radio?source=${encodeURIComponent(h.source)}`; });
+      }
+      const when = typeof fmtTime === "function" ? fmtTime(h.since, true) : "";
+      b.title = [when, h.radio_id ? `radio ${h.radio_id}` : "", h.name].filter(Boolean).join(" · ");
+      b.setAttribute("aria-label", `${h.rig} ${h.name}`);
+      b.style.animationDuration = `${ms}ms`;
+      b.style.animationDelay = `${-(now - h.at)}ms`;
+      keep.set(h.k, b);
+      return b;
+    });
+    st.histNodes = keep;
+    if (nodes.length !== box.children.length || nodes.some((n, i) => box.children[i] !== n)) box.replaceChildren(...nodes);
+    box.hidden = !nodes.length;
+    st.histN = nodes.length;
+    clearTimeout(st.histT);
+    if (hs.length) st.histT = setTimeout(paintHist, Math.max(50, Math.min(...hs.map((h) => h.at + ms - now)) + 20));
+    dockShown();
+  }
+  if (window.Radio) Radio.onHistory = paintHist;
 
   // ---- Listening: the choices ----------------------------------------------------------------------------------------
   async function loadSources(force) {
@@ -1954,7 +2037,7 @@ window.LivePlayer = (() => {
   paint(true);
 
   return {
-    sourceControl, get on() { return st.on; }, get armed() { return st.armed; }, get prefs() { return st.p; },
+    sourceControl, paintHist, get on() { return st.on; }, get armed() { return st.armed; }, get prefs() { return st.p; },
     toggle: toggleOn, setOn, duck,
     // for tests/test_live_player_ui.py: the queue's state as numbers
     get debug() { const w = C.waiting(st.q); return { ...w, playing: (st.over || st.cur || {}).id || null, under: st.over && st.cur ? st.cur.id : null, paused: (st.cur && st.cur.stopped && st.cur.id) || (st.q.paused && st.q.paused.id), dropped: st.q.dropped, armed: st.armed, pending: st.pend.length, clipsMissed: st.clipsMissed, cursor: st.cursor, held: st.manual,

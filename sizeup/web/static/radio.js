@@ -11,6 +11,7 @@
 //   Radio.talkingFor(rig)       the entry for a rig transmitting now (unit board highlight), or null
 //   Radio.rigTag(t)             "E63 · 6301" for a transmission row
 //   Radio.mountAlerts(box)      the "🔔 Alerts" button + its settings (kept in this browser)
+//   Radio.history()             the recent talkers (the talk alerts' units), newest first: the player bar's history
 "use strict";
 
 window.Radio = (() => {
@@ -357,19 +358,67 @@ window.Radio = (() => {
     const want = chosen();
     let rang = false;
     for (const [rig, e] of fresh) {
-      if (!want.has(rig)) continue;
-      toast(`${e.ended ? "" : "TX "}${rig} ${ch(e)}${e.ended ? " ended" : ""}`,
-            [e.radio_id ? `radio ${e.radio_id}` : "", e.label || ""].filter(Boolean).join(", "));
+      if (!want.has(rig) || alerted(rig, e)) continue;
+      // one first seen already over (an MDC post-ID: the ID comes on release) alerts as a key-up, only late (the
+      // admin, 2026-12-03): the same TX toast and chime, never an "ended" one
+      toast(`TX ${rig} ${ch(e)}`, [e.radio_id ? `radio ${e.radio_id}` : "", e.label || ""].filter(Boolean).join(", "));
       if (!rang) { ring(); rang = true; }
     }
+  }
+  // Once per transmission: a radio that sends its ID at key-up and again on release may come back as another entry
+  // (its release's start a moment off the carrier's): the same rig on the same channel starting within SAME_TX_S of
+  // one already alerted is that one
+  const SAME_TX_S = 2;
+  st.alerted = [];
+  function alerted(rig, e) {
+    const c = ch(e), at = +e.since || +e.talk_since || 0;
+    if (st.alerted.some((a) => a.rig === rig && a.c === c && Math.abs(a.at - at) < SAME_TX_S)) return true;
+    st.alerted = [...st.alerted.slice(-49), { rig, c, at }];
+    return false;
+  }
+
+  // ---- recent talkers (the player bar's history, live-player.js): who spoke last, for a short while ------------------
+  // The talk alerts' units (chosen(): the same rigs, as the hub names them), whether the alerts are on or not, newest
+  // first, HIST_MAX at most, each gone HIST_MS after it was last on the air. Never a sound.
+  const HIST = { max: 4, ms: 45000 };
+  st.hist = [];
+  function sourceKey(e) {         // the Radio view's source key (sizeup/sourcekeys.py): fm:<label>, p25:<system>:<tg>
+    if (e.system === "p25") return `p25:${String(e.key || "").split(":")[1] || "westchester"}:${e.tg}`;
+    return `fm:${e.channel || ""}`;
+  }
+  function noteHistory(entries, now = Date.now()) {
+    if (!st.rigs) return;          // (chosen() needs the unit list: the next state)
+    const want = chosen();
+    for (const e of entries) {
+      for (const rig of (e.rig || "").split(/,\s*/).filter(Boolean)) {
+        if (!want.has(rig)) continue;
+        const k = `${e.key}|${rig}`;
+        const h = st.hist.find((x) => x.k === k);
+        if (h) { h.at = now; h.ended = !!e.ended; continue; }
+        st.hist.push({ k, rig, name: ch(e), radio_id: e.radio_id || "", label: e.label || "", source: sourceKey(e),
+                       since: +e.talk_since || +e.since || now / 1000, at: now, first: now, ended: !!e.ended });
+      }
+    }
+    st.hist.sort((a, b) => b.first - a.first || b.since - a.since);      // (one push's: by when each keyed up)
+    st.hist = st.hist.slice(0, HIST.max);
+  }
+  // the talkers still shown now, newest first
+  function history(now = Date.now()) {
+    st.hist = st.hist.filter((h) => now - h.at < HIST.ms);
+    return st.hist.slice();
   }
 
   function update(talking, paging) {
     st.talking = Array.isArray(talking) ? talking : [];
     st.paging = Array.isArray(paging) ? paging : [];
     renderStrip();
-    if (st.alerts.on && !st.rigs) loadRigs();
+    if (!st.rigs && (st.alerts.on || st.talking.some((e) => e.rig))) loadRigs().then(() => { noteHistory(st.talking); histChanged(); });
     alertNew(st.talking);
+    noteHistory(st.talking);
+    histChanged();
+  }
+  function histChanged() {
+    if (typeof st.onHist === "function") { try { st.onHist(); } catch (_) { /* never breaks the push */ } }
   }
 
   // ---- the alert settings ------------------------------------------------------------------------
@@ -492,7 +541,8 @@ window.Radio = (() => {
     }
     if (!st.rigs.length) grid.append(el("div", "dim", "No unit list"));
     const note = el("div", "dim small", "This browser only");
-    note.title = "A toast when a chosen unit keys up (P25: when the radio is named; FG1 / FG2: when its MDC or FleetSync ID decodes). "
+    note.title = "A toast when a chosen unit keys up (P25: when the radio is named; FG1 / FG2: when its MDC or FleetSync ID decodes while it talks; "
+      + "an ID that only comes on release: the same toast, when it decodes). "
       + "Phone pre-alert: a toast (and the chime, when on) when Tapout hears the HQ phone ring, even with talk alerts off.";
     p.replaceChildren(head, opts, quick, grid, note);
     if (!a.on) grid.classList.add("off");
@@ -518,6 +568,7 @@ window.Radio = (() => {
     return box.childNodes.length ? box : null;
   }
 
-  return { update, feedIncidents, talkingFor, rigTag, mountAlerts, label, chipClass, who, shown, toast, prealert, fillPaging, pageTags, shortName,
-           get talking() { return st.talking; }, get paging() { return st.paging; } };
+  return { update, feedIncidents, history, HIST, talkingFor, rigTag, mountAlerts, label, chipClass, who, shown, toast, prealert, fillPaging, pageTags, shortName,
+           get talking() { return st.talking; }, get paging() { return st.paging; },
+           set onHistory(f) { st.onHist = f; } };
 })();

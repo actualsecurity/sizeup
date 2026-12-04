@@ -1056,8 +1056,14 @@ def test_in_a_browser_a_blocked_popup_opens_a_tab_that_still_renews(edged):
         try:
             assert "Signed in" in tab.locator("main").inner_text()
         except Exception as e:  # noqa: BLE001
-            if not tab.is_closed():                                          # (it may close itself between the check and the read)
+            # the tab closes itself once it has said so: between the check and the read, or while the read is under way
+            # (Playwright's TargetClosedError, before the page's own closed flag is set). Any other failure stays one.
+            if not (tab.is_closed() or "has been closed" in str(e)):
                 raise
+            # closed before its text could be read: it must still have signed in. The opener's session was renewed above
+            # (_renewed); and the edge saw the whole round trip: the login, the authorization, and the return to /reauth
+            # with the new cookie (the page that says "Signed in")
+            assert "authorized" in edge.log and edge.log[-1] == "/reauth", edge.log
     assert pg.errors == []
 
 
