@@ -207,7 +207,9 @@ jobs:
     # Firefox for the sound tests only (tests/test_firefox_audio_ui.py): the ui job runs Chromium and WebKit, which
     # accepted an unlock WAV that Firefox refuses ("Tap for sound" never cleared there). Firefox opens no audio device
     # (cubeb's null context, tests/browser_flags.py); SIZEUP_NEED_FIREFOX makes a missing Firefox a failure, not a skip.
+    # Only after the pytest shards pass: one runner fewer per PR while they run (the queue), none for a failing PR.
     name: ui (firefox)
+    needs: shard
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
