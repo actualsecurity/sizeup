@@ -1448,15 +1448,11 @@ intel and the archive come from the complete recording posted at the close, exac
   one core per second of streamed audio on a current laptop, and about 0.01 ms with nothing wanted.
 - **Lane** (`sizeup/cloud/livelane.py`, thread `hub-live`): `POST /api/station/live` every 250 ms with every stream,
   one POST in flight, a 2 s timeout. It is best effort: a chunk is never resent and never sent after 2 s, and an end is
-<<<<<<< HEAD
-  resent for up to 10 s. The cap is 8 streams (#1145; 8 x 64 kbit/s): Priority before Normal, then paging > fire traffic = P25 > airband ([P25 live](#p25-live-1036)). A POST over 1 s
-=======
   resent for up to 10 s. Only a key the hub wants now is streamed. The cap is 8 streams with audio flowing (a `closed`
   one, its end pending, holds no slot; 8 x 128 kbit/s of 16-bit PCM, ~180 KB/s in the POSTs), ranked by the key's level
   (Priority in `live_want.priority`, else Normal; an emergency ranks as Priority, but only on a wanted key: an
   emergency nobody wants is never streamed), then paging > fire traffic = P25 > airband. A higher rank cuts the
   lowest rank's newest stream (`lost`: the clip plays); at an equal rank the new one is refused. A POST over 1 s
->>>>>>> refs/remotes/o/main
   pauses new streams. It holds while an event has waited 1 s in the outbox. The STT lane waits for live, except a
   pre-alert or fireground input, which waits only for the POST in flight, and it still gets a POST every second.
   Counts are in the status (`live_audio`), and so is the STT lane's lag (`stt_input.lag_s`).
