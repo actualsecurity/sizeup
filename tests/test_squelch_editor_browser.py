@@ -52,15 +52,27 @@ window.api = async (m, p, b) => {
 """
 
 
-@pytest.fixture
-def page():
+@pytest.fixture(scope="module")
+def browser():
+    """One Chromium for the file (audio-free: conftest.py installs tests/browser_flags.py), closed however it ends."""
     sync_api = pytest.importorskip("playwright.sync_api", reason="needs Playwright (pip install playwright; playwright install chromium)")
     with sync_api.sync_playwright() as pw:
         try:
-            browser = pw.chromium.launch()           # audio-free: conftest.py installs tests/browser_flags.py
+            b = pw.chromium.launch()
         except Exception as e:  # noqa: BLE001
             pytest.skip(f"no Chromium for Playwright: {str(e).splitlines()[0]}")
-        pg = browser.new_page(viewport={"width": 1366, "height": 800})
+        try:
+            yield b
+        finally:
+            b.close()
+
+
+@pytest.fixture
+def page(browser):
+    """The panel on a page of its own context, closed however the test ends (a failure included)."""
+    ctx = browser.new_context(viewport={"width": 1366, "height": 800})
+    try:
+        pg = ctx.new_page()
         pg.set_default_timeout(10000)
         pg.route("**/*", lambda route: route.abort())                       # nothing off this page
         pg.errors = []
@@ -72,7 +84,8 @@ def page():
         pg.wait_for_selector("input[aria-label='FG1 Open']")
         yield pg
         assert pg.errors == []
-        browser.close()
+    finally:
+        ctx.close()
 
 
 def field(pg, key, name):
