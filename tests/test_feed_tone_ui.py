@@ -342,12 +342,13 @@ def test_speech_says_a_subtype_that_is_the_type_once_and_nothing_but_type_and_ad
 def test_speech_never_says_free_text_but_the_console_still_shows_it(site, browser):
     """Incidents stored as the feed path stores them (address shown as given, address_alert from alert_location): a
     free-text location is spoken as the type alone, a street followed by free text as the street alone, never its
-    words; a street, an "@" place and an empty location as before. The console still shows the location as given."""
+    words; an "@" place nobody listed and a unit's word are never said; a street and an empty location as before.
+    The console still shows the location as given."""
     pg = open_console(browser, site, SPEAK_ON)
     push(pg)
     free = "CALLER REPORTS SMOKE BEHIND THE BARN"
     cases = [(free, "Notification, Water"), ("12 EXAMPLE ST : CALLER SAYS SMOKE", "Notification, Water, 12 Example St"),
-             ("@SAMPLE SCHOOL", "Notification, Water, @ Sample School"),
+             ("@SAMPLE SCHOOL", "Notification, Water"), ("12 EXAMPLE ST APT SMOKE", "Notification, Water, 12 Example St"),
              ("12 EXAMPLE ST", "Notification, Water, 12 Example St"), ("", "Notification, Water")]
     from sizeup.cad.sources import alert_location
     for i, (loc, _) in enumerate(cases):
