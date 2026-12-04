@@ -271,6 +271,8 @@ def _no_real_dongles(monkeypatch):
     monkeypatch.setattr(sdr, "_load", lambda rtl_fm="": None)
     monkeypatch.setattr(sdr, "_cache", (0.0, []))
     monkeypatch.setattr(adsbd, "_load", lambda: None)
+    import sizeup.radio.trunkrecd as trunkrecd
+    monkeypatch.setattr(trunkrecd, "SYS_ROOT", "/nonexistent-sysfs")   # (this machine's usbfs limit: a test's own fake)
 
 
 @pytest.fixture(autouse=True)

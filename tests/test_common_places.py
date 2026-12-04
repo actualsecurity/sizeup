@@ -342,7 +342,7 @@ def test_the_server_takes_a_spreadsheet_bigger_than_a_json_post(cad):
     from sizeup.web import server
     assert server.MAX_COMMON_PLACES_BODY >= cp.MAX_BYTES * 4 // 3 > server.MAX_CAD_BODY
     ws = server.WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                          lambda iid: False, cad=CadApi(cad))
+                          cad=CadApi(cad))
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     text = "Address,Common Place,Mun\n" + "".join(f"{n} NOWHERE RD,SAMPLE SPOT {n},PORT_CHESTER\n" for n in range(2000))
@@ -723,7 +723,7 @@ def test_the_settings_card_previews_and_applies(cad, tmp_path):
     sync_api = pytest.importorskip("playwright.sync_api", reason="needs Playwright (pip install playwright)")
     from sizeup.web.server import WebServer
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                   lambda iid: False, cad=CadApi(cad))
+                   cad=CadApi(cad))
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     post(cad, "places", action="set", name="the Waterfront", place={"label": "Example Park", "lat": 41.002, "lon": -73.68})

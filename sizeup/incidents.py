@@ -265,9 +265,10 @@ class IncidentStore:
         return self.geocode(d, list(tone_departments)) if self._geo_tones else self.geocode(d)
 
     def on_traffic(self, t: Traffic, attach: bool = True, save: bool = True) -> Incident | None:
-        """attach=False: context traffic (another battalion's talkgroup) goes to the loose list. save=False: a loose one
-        is written with the next save (#927: a station's row at its close, saved with its text), one on an incident now. An
-        id already here is never added twice: that row is updated in place."""
+        """Traffic always goes to the loose list (attach is accepted and ignored: nothing files under an incident any
+        more). save=False: it is written with the next save (#927: a station's row at its close, saved with its text).
+        An id already here is never added twice: that row is updated in place (rows an old file filed under an incident
+        too)."""
         with self._lock:                 # (one row per id: the same transmission shown again is updated in place)
             have = next(((i, x) for i in self.incidents for x in i.traffic if x.id == t.id), None) or next(
                 ((None, x) for x in self.loose if x.id == t.id), None)
@@ -278,16 +279,11 @@ class IncidentStore:
             if save or have[0] is not None:
                 self.save()
             return have[0]
-        inc = self.active() if attach else None
         with self._lock:
-            if inc is not None:
-                inc.traffic.append(t)
-                inc.updated = max(inc.updated, t.end)
-            else:
-                self.loose.append(t)
-        if save or inc is not None:
+            self.loose.append(t)
+        if save:
             self.save()
-        return inc
+        return None
 
     def retext(self, tid: str, text: str, status: str, confidence: float | None = None,
                model: str = "", at: float | None = None, alt: dict | None = None) -> bool:
