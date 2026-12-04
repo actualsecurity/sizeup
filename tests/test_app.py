@@ -679,7 +679,14 @@ def test_a_page_that_fades_and_comes_back_is_one_page_sent_once(tmp_path, capsys
     assert len(page.audio) / RATE == pytest.approx(cont.end - first.start, abs=0.01)
     assert app.clip(page.id) is not None and len(app.clip(page.id)) > 2 * RATE * 13
     assert wait(lambda: app.store.active() is not None)
-    out = capsys.readouterr().out
-    assert "South 2 recording end: page 14.2 s · quiet after hang" in out and "1 continuation(s) joined (gap 2.0 s)" in out
+    # the recording-end line is written by the PL worker after the page is sent (#1148): wait for it, never race it
+    want = ("South 2 recording end: page 14.2 s · quiet after hang", "1 continuation(s) joined (gap 2.0 s)")
+    out = ""
+
+    def logged() -> bool:
+        nonlocal out
+        out += capsys.readouterr().out
+        return all(w in out for w in want)
+    assert wait(logged), out
     app._release_pages(now=cont.hold_until + 60)
     assert [k for k, _d, _c in sent].count("page") == 1
