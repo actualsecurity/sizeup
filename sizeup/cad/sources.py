@@ -188,6 +188,7 @@ sizeup/sources/runner.py (they come here as "source_event" / "source_health" thr
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -268,7 +269,8 @@ CREATE TABLE IF NOT EXISTS source_health (
   held_state TEXT,                      -- ... the bad state shown when it began: shown until the ok run has held
   held_reason TEXT,
   ok_at REAL,                           -- the hub's clock: the last "ok" report (the pill's hover)
-  stopped INTEGER                       -- 1: the adapter's own health() said "failing" (shown at once)
+  stopped INTEGER,                      -- 1: the adapter's own health() said "failing" (shown at once)
+  until REAL                            -- when its stop lifts, the adapter's own word (#1112; the station's clock)
 );
 CREATE TABLE IF NOT EXISTS source_reports (
   source TEXT NOT NULL,                 -- the adapter's source id, or 'paging'
@@ -1475,7 +1477,8 @@ class Sources:
                                ("source_reports", "seen_at REAL"),
                                ("source_health", "bad_since REAL"), ("source_health", "ok_since REAL"),
                                ("source_health", "held_state TEXT"), ("source_health", "held_reason TEXT"),
-                               ("source_health", "ok_at REAL"), ("source_health", "stopped INTEGER")):
+                               ("source_health", "ok_at REAL"), ("source_health", "stopped INTEGER"),
+                               ("source_health", "until REAL")):
                 have = {r[1] for r in self.store.db.execute(f"PRAGMA table_info({table})")}
                 if col.split()[0] not in have:
                     self.store.db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
@@ -1626,7 +1629,9 @@ class Sources:
         """A "source_health" from the station: kept when newer than the one we have. The hysteresis' clocks (the hub's):
         bad_since, the start of a bad run, cleared only once "ok" has held PROMOTE_S (an ok that hasn't never resets
         it); ok_since, the start of the current ok run; held_*, the bad state shown when that ok run began (still shown
-        until it has held). stopped: the adapter's own health() says "failing" (shown at once)."""
+        until it has held). stopped: the adapter's own health() says "failing" (shown at once). until: when its stop
+        lifts, the adapter's word (#1112). A report the station's clock dates before the one kept is refused, unless the
+        kept one is REPORT_STALE_S old on the hub's clock: a station clock stepped back never silences it (#788)."""
         src = str(d.get("source") or "")
         state = str(d.get("state") or "")
         at = d.get("at")
@@ -1635,11 +1640,14 @@ class Sources:
         rank = d.get("rank") if isinstance(d.get("rank"), int) and 1 <= d.get("rank") <= 99 else 1
         label = str(d.get("label") or src)[:60]
         reason = str(d.get("reason") or "")[:200]
+        until = d.get("until")
+        until = (float(until) if isinstance(until, (int, float)) and not isinstance(until, bool) and math.isfinite(until)
+                 and until > 0 else None)
         ok = state == "ok"
         with self._lock:
             now = self.clock()
             old = self.store.one("SELECT *, COALESCE(received, at) AS got FROM source_health WHERE source = ?", (src,))
-            if old is not None and float(at) < old["at"]:
+            if old is not None and float(at) < old["at"] and now - old["got"] <= REPORT_STALE_S:
                 return                                       # an older report arriving late: the newer one stands
             fresh = (None if ok else now - DEMOTE_S), (now if ok else None), None, None   # bad_since, ok_since, held:
             #                                                                    nothing shown before, so shown as it is
@@ -1669,16 +1677,17 @@ class Sources:
                     bad_since = min(now - DEMOTE_S, bad_since if bad_since is not None else now)
             with self.store.tx() as db:
                 db.execute("INSERT INTO source_health (source, label, rank, state, reason, since, at, received, bad_since, "
-                           "ok_since, held_state, held_reason, ok_at, stopped) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                           "ok_since, held_state, held_reason, ok_at, stopped, until) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                            "ON CONFLICT(source) DO UPDATE SET label = excluded.label, rank = excluded.rank, "
                            "state = excluded.state, reason = excluded.reason, since = excluded.since, at = excluded.at, "
                            "received = excluded.received, bad_since = excluded.bad_since, ok_since = excluded.ok_since, "
                            "held_state = excluded.held_state, held_reason = excluded.held_reason, ok_at = excluded.ok_at, "
-                           "stopped = excluded.stopped",
+                           "stopped = excluded.stopped, until = excluded.until",
                            (src, label, rank, state, reason, d.get("since") if isinstance(d.get("since"), (int, float))
                             else None, float(at), now, bad_since, ok_since, held_state, held_reason,
                             now if ok else (old["ok_at"] if old is not None else None),
-                            1 if state == "failing" and d.get("stopped") is True else 0))
+                            1 if state == "failing" and d.get("stopped") is True else 0, until))
             self._note_acting(now)
 
     @staticmethod
@@ -1710,21 +1719,24 @@ class Sources:
         return "ok", (f"{state.replace('_', ' ')} {_dur(now - bad_since)}" + (f": {reason}" if reason else ""))[:200], False
 
     def tiers(self, now: float | None = None) -> list[dict]:
-        """Every tier, best first: {source, label, rank, state, reason, at, ok_at, healthy, acting}. A feed's state is
-        _shown()'s (the hysteresis); ok_at: when its last "ok" report came (the hub's clock)."""
+        """Every tier, best first: {source, label, rank, state, reason, at, ok_at, healthy, acting, until}. A feed's
+        state is _shown()'s (the hysteresis); ok_at: when its last "ok" report came (the hub's clock); until: when its
+        stop lifts, the adapter's word (#1112), only while it is not ok and the time is still to come."""
         now = self.clock() if now is None else now
         out = []
         for r in self.store.q("SELECT *, COALESCE(received, at) AS got FROM source_health WHERE COALESCE(received, at) >= ? "
                               "ORDER BY rank, source", (now - FORGET_S,)):
             state, reason, settled = self._shown(r, now)
+            until = r["until"] if state not in ("ok", "stale") and r["until"] and r["until"] > now else None
             out.append({"source": r["source"], "label": r["label"], "rank": r["rank"], "state": state, "reason": reason,
-                        "at": r["at"], "ok_at": r["ok_at"], "settled": settled, "healthy": state == "ok"})
+                        "at": r["at"], "ok_at": r["ok_at"], "settled": settled, "healthy": state == "ok", "until": until})
         try:
             pok = bool(self.paging_ok())
         except Exception:  # noqa: BLE001
             pok = False
         out.append({"source": PAGING, "label": PAGING_LABEL, "rank": PAGING_RANK, "state": "ok" if pok else "failing",
-                    "reason": "" if pok else "station offline", "at": now, "ok_at": None, "settled": True, "healthy": pok})
+                    "reason": "" if pok else "station offline", "at": now, "ok_at": None, "settled": True, "healthy": pok,
+                    "until": None})
         acting = next((t for t in out if t["healthy"]), None)
         for t in out:
             t["acting"] = t is acting

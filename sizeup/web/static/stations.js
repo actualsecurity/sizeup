@@ -236,6 +236,13 @@ const StationsCard = (() => {
     row.append(btn("Copy token", "primary", () => copy(f.token)), btn("Copy status token", "", () => copy(f.status)),
       btn("Done", "", () => { fresh = null; render(); }));
     box.append(head, tok, st);
+    // (#1112) putting it on the station restarts it: one incident-adapter log-on, and what is left when it says
+    const lo = (((last && last.stations) || []).find((s) => s.id === f.id) || {}).live || {};
+    const lg = lo.logons;
+    const spend = el("p", "small" + (lg && lg.low ? " hl-warn" : ""),
+      "Station restart spends an adapter log-on" + (lg ? ` · ${lg.left}/${lg.of} left` : ""));
+    spend.title = "Each sizeup restart logs the incident adapter on again; too many in an hour stop the feed until its limit lifts";
+    box.append(spend);
     if (f.rotated && f.grace) {
       box.append(el("p", "small", `New status token too: update GitHub SIZEUP_STATUS_TOKEN within ${graceWords(f.grace)}`));
     }

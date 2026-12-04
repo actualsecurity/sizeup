@@ -95,6 +95,7 @@ from sizeup.cloud import livelane, sttinput
 from sizeup.cloud.outbox import NOTES_KEPT, Outbox, open_outbox
 from sizeup.cloud.vessellink import VesselForwarder
 from sizeup.cloud.wallclock import FILE as WALL_FILE, WallSteps
+from sizeup.sources.starts import budget_text
 from sizeup.tts import VoiceCfg
 
 LIVE_REFRESH_S = 2.0     # while someone is talking the snapshot is re-sent this often (the hub drops one older than 8 s)
@@ -178,8 +179,21 @@ def source_rows(runner) -> list[dict]:
     for r in runner.runs:
         a, h = r.a, r.health
         out.append({"source": a.source, "label": a.label, "state": h[0] if h else "starting",
-                    "reason": (h[1] if h else "") or ""})
+                    "reason": (h[1] if h else "") or "", "until": getattr(r, "until", None) if h else None})
     return out
+
+
+def _until(v, now: float) -> float | None:
+    """A time still to come (epoch seconds), else None."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > now else None
+
+
+def health_text(h: dict) -> str:
+    """One source as the adapter line says it: "County feed failing (log-on limit: back about 14:05)" (#1112)."""
+    out = f"{h['label'] or h['source']} {h['state'] or '?'}"
+    if h.get("until"):
+        return out + f" ({h['reason'] or 'stopped'}: back about {tz.hhmm(h['until'])})"
+    return out + (f" ({h['reason']})" if h["reason"] and h["state"] != "ok" else "")
 
 
 POOL_CAP = "stt_pool"      # the hub takes clips handed to its pool (sizeup/cloud/hub.py POOL_CAP, #639 phase 2)
@@ -839,12 +853,28 @@ class StationLink:
             if getattr(self, "_rows_said", "") != type(e).__name__:
                 self._rows_said = type(e).__name__
                 self.log(f"hub link: incident sources' health not read: {type(e).__name__}")
-        ad["health"] = [{k: str(r.get(k) or "")[:120] for k in ("source", "label", "state", "reason")}
-                        for r in rows if isinstance(r, dict)][:10]
+        now = time.time()
+        ad["health"] = [{**{k: str(r.get(k) or "")[:120] for k in ("source", "label", "state", "reason")},
+                         "until": _until(r.get("until"), now)} for r in rows if isinstance(r, dict)][:10]
         if ad["health"] and ad.get("text"):
-            ad["text"] += " · " + ", ".join(f"{h['label'] or h['source']} {h['state'] or '?'}"
-                                            + (f" ({h['reason']})" if h["reason"] and h["state"] != "ok" else "")
-                                            for h in ad["health"])
+            ad["text"] += " · " + ", ".join(health_text(h) for h in ad["health"])
+        # (#1112) the adapters' start held after restarts, and the log-ons a restart would spend (low: said)
+        more = []
+        hold = _until(getattr(self.app, "sources_hold_until", None), now)
+        if hold is not None:
+            ad["start_hold"] = hold
+            more.append(f"start held (restarts): back about {tz.hhmm(hold)}")
+        starts = getattr(self.app, "source_starts", None)
+        try:
+            st = starts.status(now) if starts is not None else None
+        except Exception:  # noqa: BLE001 - a report: never in the way of the status
+            st = None
+        if st is not None:
+            ad["logons"] = {k: st[k] for k in ("left", "of", "window_s", "low")}
+            if st["low"]:
+                more.append(budget_text(st))
+        if more:
+            ad["text"] = " · ".join(x for x in (ad.get("text") or "", *more) if x)
         said = [h for h in ad["health"] if h["state"] != "starting"]        # (not polled yet: no word either way)
         if ad.get("state") == "installed" and said:              # installed, and the runner says how it runs
             ad["state"] = "running" if all(h["state"] == "ok" for h in said) else "failing"

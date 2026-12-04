@@ -4,7 +4,7 @@
   "title": "Station state post",
   "description": "The body of POST /api/station/state, as the station sends it today (StationLink._state, sizeup/cloud/station.py). The latest post wins and nothing is queued: it is the station's heartbeat, who is talking now, the page going out now and, about every 5 s, its whole status. Plain JSON, never gzipped, with a Content-Length; the hub takes at most 4 MiB. Times are Unix seconds (a fraction allowed), never milliseconds. Two variants: without `status` (sent at once when the talkers change, and every 2 s while someone talks) and with `status`.",
   "x-status": "as-built",
-  "x-version": 2,
+  "x-version": 3,
   "x-complete": true,
   "type": "object",
   "required": ["at", "talking", "paging"],
@@ -881,10 +881,12 @@
                 "sampled": {"type": "integer", "minimum": 0, "description": "Streams whose live audio was held (at most one per channel per 2 minutes; channels whose labels differ only in digits share it)."},
                 "compared": {"type": "integer", "minimum": 0, "description": "Streams compared with their longest clip (one log line each)."},
                 "no_clip": {"type": "integer", "minimum": 0, "description": "Sampled streams that ended with no clip (dropped, lost, cut): freed at once."},
-                "missing": {"type": "integer", "minimum": 0, "description": "Clips not compared: gone from memory, or under 1 s of overlap."},
+                "missing": {"type": "integer", "minimum": 0, "description": "Clips not compared: gone from memory."},
+                "short": {"type": "integer", "minimum": 0, "description": "Clips not compared: under 1 s of overlap with live."},
                 "unaligned": {"type": "integer", "minimum": 0, "description": "Clips not compared: their best cross-correlation with live under 0.3 (not the same audio, as far as it can tell)."},
                 "busy": {"type": "integer", "minimum": 0, "description": "Streams not sampled or comparisons not made: too many held or queued."},
                 "errors": {"type": "integer", "minimum": 0, "description": "Comparisons that failed."},
+                "skipped": {"type": "integer", "minimum": 0, "description": "Admitted streams not sampled: another of the channel's was within its 2 minutes."},
                 "held": {"type": "integer", "minimum": 0, "description": "Live buffers held now (streams, and comparisons waiting)."},
                 "held_kb": {"type": "integer", "minimum": 0, "description": "Their size (mu-law bytes), KiB."},
                 "cpu_ms": {"type": "number", "minimum": 0, "description": "The worker's CPU time spent comparing (ms)."}
@@ -961,8 +963,24 @@
                         "maxLength": 120,
                         "description": "`starting` before the first report, then the runner's word (`ok`, `backing_off`, `failing`, ...)."
                       },
-                      "reason": {"type": "string", "maxLength": 120, "description": "Why, when not ok; \"\" otherwise."}
+                      "reason": {"type": "string", "maxLength": 120, "description": "Why, when not ok; \"\" otherwise."},
+                      "until": {"type": ["number", "null"], "minimum": 0, "exclusiveMaximum": 100000000000, "description": "From #1112 on: when its stop lifts, the adapter's own word, Unix seconds; null when it does not say."}
                     }
+                  }
+                },
+                "start_hold": {"type": "number", "minimum": 0, "exclusiveMaximum": 100000000000, "description": "From #1112 on: the adapters' start is held after restarts until this time, Unix seconds (only while held)."},
+                "logons": {
+                  "title": "Log-ons a restart spends",
+                  "description": "From #1112 on: the adapters' starts within their log-on budget's window, as the station counts them (only once an adapter has started here).",
+                  "x-complete": true,
+                  "type": "object",
+                  "required": ["left", "of", "window_s", "low"],
+                  "additionalProperties": true,
+                  "properties": {
+                    "left": {"type": "integer", "minimum": 0, "description": "Starts left in the window."},
+                    "of": {"type": "integer", "minimum": 1, "description": "Starts the window takes."},
+                    "window_s": {"type": "number", "minimum": 0, "description": "The window, seconds."},
+                    "low": {"type": "boolean", "description": "Few left: Health and the warnings say so."}
                   }
                 }
               }

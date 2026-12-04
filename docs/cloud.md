@@ -1403,7 +1403,9 @@ intel and the archive come from the complete recording posted at the close, exac
   8 kHz G.711 mu-law (the clip's band filter and de-emphasis, and one gain per stream: the gain the channel's last
   clips were given, from the first sample (a paging channel: its pages', apart from its voice-only transmissions),
   drifting at most 6 dB at 1 dB/s by the speech it hears, tones left out, and down fast only while speech is being
-  soft-clipped; kept in `live_gains.json` beside the clips; #1050, #1059). The sid is `<label>-<start ms>`, the row's id. At the end it sends `clip` (the clips it became, with offsets), `dropped` (no row) or `lost` (stopped, the
+  soft-clipped; a paging stream with 3 s of speech and no tones moves its range to the voice-only clips' gain and
+  comes up to it at 2 dB/s, and tones after that bring it straight back down; kept in `live_gains.json` beside the
+  clips; #1050, #1059). The sid is `<label>-<start ms>`, the row's id. At the end it sends `clip` (the clips it became, with offsets), `dropped` (no row) or `lost` (stopped, the
   want lapsed, or cut for the cap). Key-up cuts and a paging continuation stay in one stream. It costs about 1.2 ms of
   one core per second of streamed audio on a current laptop, and about 0.01 ms with nothing wanted.
 - **Lane** (`sizeup/cloud/livelane.py`, thread `hub-live`): `POST /api/station/live` every 250 ms with every stream,
@@ -1425,7 +1427,10 @@ intel and the archive come from the complete recording posted at the close, exac
   0.3) is counted `unaligned` and left out. At its end it is
   compared with its clip (the PCM the clip's WAV got, from memory) on a worker thread, and both are dropped. One
   `live A/B ...` line per stream (its longest clip) in the station log (level, gain pumping and attack, octave tilt, residual tones,
-  chunk-edge steps, the limiter, the floor), and a `live A/B hour ...` line of medians per channel. Nothing is stored.
+  chunk-edge steps, the limiter, the floor), and a `live A/B hour ...` line of medians per channel. A sampled stream that is not compared gets a
+  `live A/B <label> <sid> <kind>: not compared: <why>` line (ended without a clip, clip missing, under 1 s of overlap,
+  unaligned with its r). An hour after the first admitted stream, `live A/B hour: <n> sampled, <k> compared ...` gives the count
+  for each reason and the streams not sampled for the channel's 2 min slot. It is a `live A/B warning: ...` when none was compared. Nothing is stored.
   Counts are in the status (`live_audio.ab`).
 
 ## Config

@@ -76,6 +76,12 @@ TONE_RUN = 15               # (a stream with 0.3 s of tone in one run is a page:
                             # a voice's odd tone-like block is never that long)
 DRIFT_DB_S = 1.0            # ... at most this fast ...
 DRIFT_DB = 6.0              # ... and this far from its seed
+VOICE_AFTER_S = 3.0         # a paging stream with this much speech and no TONE_RUN yet is a voice (a unit keying up, or
+                            # joined after the tones): its drift's range moves to the voice-only seed (voice_db) ...
+VOICE_SPREAD_DB = 4.0       # ... (a voice: its speech blocks' levels this spread, not steady hiss over the floor) ...
+VOICE_DB_S = 2.0            # ... and it comes up to it this fast (a smooth ramp, only while speech is heard)
+LATE_TONE_RUN = 2           # a voice's tone this many blocks in a row past the knee (a late page): its peak to ...
+LATE_TONE_PEAK = 0.9 * KNEE  # ... this at once (then, a page, down ESCAPE_HOT_DB_S to the pages' range)
 ESCAPE_BLOCKS = 25          # a hot gain: of the samples of the last 0.5 s of speech blocks ...
 ESCAPE_LEVEL = KNEE         # ... soft-clipped (a clip's speech: 0.1-0.7% of all its samples) ...
 ESCAPE_FRAC, ESCAPE_DB_S = 0.03, 12.0     # ... this many: down this fast (and past the drift's range) ...
@@ -206,10 +212,17 @@ class Voice:
     measure: the RMS of the 20 ms blocks 8 dB over the floor, not OUTLIER_DB over their median, plus the channel's
     `offset_db`, see clip_offset_db), never more than DRIFT_DB from the seed (plain_offset_db instead when no TONE_RUN
     of tone came: a paging channel's voice-only transmission). Tone blocks (a page's tones, a whine, a weak 990 Hz) are
-    not speech: they never move it. The one fast move is down: once ESCAPE_FRAC of the last 0.5 s of speech has been
-    soft-clipped for ESCAPE_PERSIST speech blocks in a row (a hot seed; a static burst is over by then and left to the
-    soft clip) it falls ESCAPE_DB_S, past the drift's range; its ceiling comes back up at DRIFT_DB_S after ESCAPE_COOL
-    without clipping. The gain moves per 20 ms block of the output, from what came before it, so it is the same
+    not speech: they never move it. A paging stream is seeded at the pages' gain, whose clips are set by their tones,
+    the voice ~9 dB under TARGET (South 2); once it has had VOICE_AFTER_S of speech with no TONE_RUN (a voice-only
+    key-up, or a stream joined after the tones), and its speech's levels spread as a voice's do (not steady hiss), it
+    is a voice: its range moves to DRIFT_DB round the voice-only seed (voice_db: the seed less the pages' offset plus
+    the voice-only one, when that is higher) and it comes up at VOICE_DB_S (capped at seed + DRIFT_DB, a South 2
+    voice-only stream stayed 3-9 dB under its clip). A tone past the knee after that (a late page) is brought under it
+    at once, and as a page it goes down at ESCAPE_HOT_DB_S to the pages' range, on the tone blocks themselves. The
+    other fast move is down too: once ESCAPE_FRAC of the last 0.5 s of speech has been soft-clipped for ESCAPE_PERSIST
+    speech blocks in a row (a hot seed; a static burst is over by then and left to the soft clip) it falls ESCAPE_DB_S,
+    past the drift's range; its ceiling comes back up at DRIFT_DB_S after ESCAPE_COOL without clipping. The gain moves
+    per 20 ms block of the output, from what came before it, so it is the same
     however the stream is cut into chunks (FM; AM's carrier is followed per chunk, from the first sample after the
     pre-roll). The pre-roll (`lead`, the hiss before the key-up, which the clip does not have) plays no louder than
     PRE_MAX. Peaks over the knee are soft-clipped as the clip's are (a key-up click, a too-loud tone): instant, so
@@ -230,6 +243,10 @@ class Voice:
         self.seed_db = float(min(max(g_db, GAIN_DB[0]), GAIN_DB[1]))
         self.offset_db = SEED[kind][1] if offset_db is None else float(offset_db)
         self.plain_offset_db = self.offset_db if plain_offset_db is None else float(plain_offset_db)
+        # the voice-only seed: the gain that puts the voice where the voice-only clips have it (other kinds: the seed)
+        self.voice_db = float(min(max(self.seed_db - self.offset_db + self.plain_offset_db, GAIN_DB[0]), GAIN_DB[1]))
+        self.voice = False                      # VOICE_AFTER_S of speech and no tones: a voice (its range: voice_db's)
+        self._speech_n = 0                      # speech blocks heard
         self.ceiling_db = self.seed_db + DRIFT_DB   # (lowered by an escape: never back up into the clipping)
         self._run = 0                           # tone blocks in a row now
         self.page = False                       # a run of TONE_RUN heard: a page (its offset)
@@ -288,7 +305,7 @@ class Voice:
             g = out[b * BLOCK:(b + 1) * BLOCK] = self._g0 + (self._g1 - self._g0) * ramp
             if b < nb:
                 over = int(np.count_nonzero(peak[b] * g > ESCAPE_LEVEL))
-                self._step(float(e[b]), bool(tonal[b]), over)
+                self._step(float(e[b]), bool(tonal[b]), over, float(peak[b].max()))
         self._part = buf[nb * BLOCK:].copy()
         g = out[j0:len(buf)]
         p0, self._out = self._out, self._out + len(y)
@@ -301,9 +318,10 @@ class Voice:
                 g[m:m + k] = np.minimum(g[m:m + k], cap + (g[m:m + k] - cap) * np.arange(1, k + 1) / k)
         return g
 
-    def _step(self, e: float, tonal: bool, over: int = 0) -> None:
-        """One 20 ms block heard (over: its samples over ESCAPE_LEVEL): counted, and the next block's gain (a step of at
-        most DRIFT_DB_S per second up or down; down ESCAPE_DB_S while speech is being soft-clipped)."""
+    def _step(self, e: float, tonal: bool, over: int = 0, peak: float = 0.0) -> None:
+        """One 20 ms block heard (over: its samples over ESCAPE_LEVEL; peak: its largest, before the gain): counted,
+        and the next block's gain (a step of at most DRIFT_DB_S per second up or down, a voice's VOICE_DB_S up; down
+        ESCAPE_DB_S while speech is being soft-clipped)."""
         self._g0 = self._g1
         self._blocks_in += 1
         if self._blocks_in * BLOCK <= self._lead:
@@ -316,6 +334,19 @@ class Voice:
         if not tonal:
             self._ns[i] += 1
             self._e2[i] += e * e
+        if self.voice and self.page:
+            self.voice = False                  # tones after all (a late page): the pages' range again
+        if self.voice and tonal and self._run >= LATE_TONE_RUN and over >= ESCAPE_OVER and peak > 0:
+            # a tone at the voice-only gain past the knee (a late page's, before it is TONE_RUN long): under the knee
+            # over the next block, as the soft limiter would, on the tone itself (a tone's onset; never the voice's)
+            self.gain_db = max(min(self.gain_db, 20 * np.log10(LATE_TONE_PEAK / peak)), GAIN_DB[0])
+            self.ceiling_db = min(self.ceiling_db, self.gain_db)
+            self._g1 = 10 ** (self.gain_db / 20)
+            self._cool = 0
+            return
+        if self.gain_db > self._top() + 1e-9:
+            self._fall(ESCAPE_HOT_DB_S, self._top())             # (a late page: down to the pages' range)
+            return
         floor = int(np.searchsorted(np.cumsum(self._n), 0.05 * self._blocks))
         a = floor + int(SPEECH_OVER_DB * 2) + 1                  # (the bins over the floor + 8 dB)
         speech = not tonal and i >= a
@@ -338,8 +369,15 @@ class Voice:
                 return
         if not self._hot_run:
             self._cool += 1                                     # (no clipping this long: the ceiling comes back up)
-            if self._cool >= ESCAPE_COOL and self.ceiling_db < self.seed_db + DRIFT_DB:
-                self.ceiling_db = min(self.ceiling_db + step, self.seed_db + DRIFT_DB)
+            if self._cool >= ESCAPE_COOL and self.ceiling_db < self._top():
+                self.ceiling_db = min(self.ceiling_db + step, self._top())
+        if speech:
+            self._speech_n += 1
+            if (not self.page and not self.voice and self._speech_n >= VOICE_AFTER_S * 50
+                    and self.voice_db > self.seed_db + 0.1 and self._spread(a) >= VOICE_SPREAD_DB):
+                self.voice = True                               # (no tones: a voice; its range moves, never the gain)
+                if self.ceiling_db >= self.seed_db + DRIFT_DB - 1e-9:
+                    self.ceiling_db = self._top()               # (never escaped: no clipping to keep under)
         ns = self._ns[a:]
         n = ns.sum()
         if not speech or n < DRIFT_AFTER_S * 50:
@@ -348,8 +386,28 @@ class Voice:
         n = ns[:top].sum()                                                       # burst, not the voice)
         off = self.offset_db if self.page else self.plain_offset_db
         want = 20 * np.log10(TARGET / np.sqrt(self._e2[a:a + top].sum() / n)) + off
-        want = min(max(want, self.seed_db - DRIFT_DB), self.seed_db + DRIFT_DB, self.ceiling_db)
-        self.gain_db += min(max(want - self.gain_db, -step), step)
+        want = min(max(want, self._top() - 2 * DRIFT_DB), self._top(), self.ceiling_db)
+        up = VOICE_DB_S * BLOCK / OUT_RATE if self.voice else step
+        self.gain_db += min(max(want - self.gain_db, -step), up)
+        self._g1 = 10 ** (self.gain_db / 20)
+
+    def _spread(self, a: int) -> float:
+        """The speech blocks' levels (bins from a): their interquartile range, dB (a voice's syllables: 6 dB or more;
+        steady hiss holding the squelch, louder than the floor it started on: 1 dB or so)."""
+        c = np.cumsum(self._ns[a:])
+        if not len(c) or c[-1] <= 0:
+            return 0.0
+        q1, q3 = np.searchsorted(c, (0.25 * c[-1], 0.75 * c[-1]))
+        return float(q3 - q1) / 2
+
+    def _top(self) -> float:
+        """The drift's top: DRIFT_DB over the seed (a voice: over the voice-only seed)."""
+        return (self.voice_db if self.voice else self.seed_db) + DRIFT_DB
+
+    def _fall(self, rate_db_s: float, floor_db: float) -> None:
+        """Down at rate_db_s, to floor_db at most, the ceiling with it."""
+        self.gain_db = max(self.gain_db - rate_db_s * BLOCK / OUT_RATE, floor_db, GAIN_DB[0])
+        self.ceiling_db = min(self.ceiling_db, max(self.gain_db, floor_db))
         self._g1 = 10 ** (self.gain_db / 20)
 
     def _over_carrier(self, x: np.ndarray) -> np.ndarray:

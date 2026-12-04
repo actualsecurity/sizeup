@@ -800,6 +800,11 @@ class App:
         # started in start() (never on the hub: it has none). Their events go to the hub's outbox, or the CAD here.
         self.sources_runner = None
         self.sources_loaded = threading.Event()   # their load is over (a runner or none): station logs wait for it (#548)
+        # (#1112) their start times across restarts (sizeup/sources/starts.py, set in start_sources), and when a start
+        # held after restarts goes ahead (None: none held)
+        self.source_starts = None
+        self.sources_hold_until: float | None = None
+        self.sources_loads = 0                    # loads begun: the log shipper builds its adapter names again (#548)
         # The map caches kept across hub restarts (sizeup/cachesync.py, #229): on a new Fargate task, the county GIS
         # layers, the camera lists, Metro-North's stations and the FAA registry come back from the S3 backups bucket.
         # Since #251 that happens in the background after the CAD serves (start_layers -> _load_layers), and the
@@ -6916,10 +6921,29 @@ class App:
         require_station(role)                      # HubRefused: a hard check, before anything is looked at
         root = Path(self.cfg.cad_db).parent if self.cfg.cad_db else Path(".")
         env = dict(os.environ)                     # as it is now: the thread may start late
+        from sizeup.cloud.logship import adapters_expected
+        from sizeup.sources.starts import FILE as STARTS_FILE, StartLog
+        self.source_starts = StartLog(Path(self.cfg.cloud_outbox).with_name(STARTS_FILE) if self.cfg.cloud_outbox
+                                      else root / STARTS_FILE, log=log)
 
         def load() -> None:                        # off the start path: a slow or hanging factory never holds it up
             try:
-                adapters = load_adapters(context_for(root, log), log=log, env=env, role=role)
+                if self._sources_restart_hold():   # (#1112) the app stopped during the hold
+                    return
+                # kept before any factory is called (one may log on at once), when there is an adapter to start
+                started = self.source_starts.record() if adapters_expected(env=env) else None
+                self.sources_loads += 1            # (#548) the log shipper holds again and names them anew
+                ctx_for, called = context_for(root, log), []
+
+                def ctx(where):                    # asked right before each factory is called
+                    called.append(where)
+                    return ctx_for(where)
+                adapters = load_adapters(ctx, log=log, env=env, role=role)
+                if adapters:
+                    self.source_starts.learn(adapters)
+                elif started is not None and not called:
+                    # no factory was called: nothing spent. One that ran (and raised) may have logged on: it counts
+                    self.source_starts.forget(started)
                 if adapters and not self._stopping.is_set():
                     self.sources_runner = SourceRunner(adapters, self._source_out, log=log, role=role,
                                                        target=self.forwarding, env=env).start()
@@ -6932,6 +6956,31 @@ class App:
             finally:
                 self.sources_loaded.set()          # after sources_runner: the log shipper's markers are complete
         threading.Thread(target=load, name="sources-load", daemon=True).start()
+
+    def _sources_restart_hold(self) -> bool:
+        """(#1112) The adapters' first start after restarts waits while the recent starts crowd their log-on budget
+        (sizeup/sources/starts.py; never the first starts of a window: a boot, a restart). Said once, with when it lifts;
+        the station's log shipper goes on meanwhile (nothing of an adapter is loaded yet). True: the app stopped."""
+        starts = self.source_starts
+        until = starts.hold_until() if starts is not None else 0.0
+        if not until:
+            return False
+        _, w = starts.budget()
+        self.sources_hold_until = until
+        log(f"incident sources: start held until about {tz.hhmm(until)}: {len(starts.recent())} starts in the last "
+            f"{w / 60:g} min (each restart spends a log-on)")
+        self.sources_loaded.set()                  # (none loaded yet: no adapter name to keep out of the logs)
+        end = time.monotonic() + max(0.0, until - time.time())     # (a wall clock stepped meanwhile never moves it)
+        try:
+            while not self._stopping.is_set() and (left := end - time.monotonic()) > 0:
+                self._stopping.wait(min(left, 60.0))
+        finally:
+            self.sources_hold_until = None
+        if self._stopping.is_set():
+            return True
+        self.sources_loaded.clear()                # the load holds the log shipper again until it is over (#548)
+        log("incident sources: start hold over")
+        return False
 
     def sources_poll_now(self, reason: str = "") -> int:
         """Paging tones of ours, a radio pre-alert, an airport alert (here, or the hub's job): the adapters poll now
