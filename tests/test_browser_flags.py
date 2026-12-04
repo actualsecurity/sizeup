@@ -14,6 +14,14 @@ def test_flags_added_once():
     assert "--disable-audio-output" in AUDIO_FREE_ARGS and "--mute-audio" not in AUDIO_FREE_ARGS   # mute opens the real device
 
 
+def test_firefox_gets_the_null_audio_context():
+    """Firefox opens no audio device: cubeb's null context, whatever prefs a test passes."""
+    from tests.browser_flags import with_firefox_audio_free
+    assert with_firefox_audio_free(None) == {"media.cubeb.force_null_context": True}
+    assert with_firefox_audio_free({"media.autoplay.default": 1, "media.cubeb.force_null_context": False}) == {
+        "media.autoplay.default": 1, "media.cubeb.force_null_context": True}
+
+
 def test_every_launch_is_wrapped():
     """Playwright's launches carry the flags (conftest installs them), so a new launch in any test is covered."""
     sync_api = pytest.importorskip("playwright.sync_api")
@@ -43,6 +51,7 @@ def test_the_ci_guard_names_only_a_missing_browser():
     assert missing_browser_skip(_skipped("no Chromium for Playwright: Executable doesn't exist"))
     assert not missing_browser_skip(_skipped("no WebGL in this Chromium"))
     assert not missing_browser_skip(_skipped("needs the radio"))
+    assert not missing_browser_skip(_skipped("no Firefox for Playwright: x"))     # (only the ui-firefox job installs it)
 
 
 def test_the_ci_guard_turns_the_skip_into_a_failure_only_with_ci_set(monkeypatch):

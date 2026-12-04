@@ -246,7 +246,7 @@ def test_use_it_is_an_admins_audited_action(rig, monkeypatch):
     from sizeup.cloud.access import Identity
     from sizeup.cloud.station import CALLS
     from tests.test_p25_systems import _post, _serve
-    assert "replace_sdr" in CALLS and needs("/api/sdr-replace") == "admin"
+    assert "replace_sdr" in CALLS and needs("/api/sdr-replace") == "platform"
     body = {"missing": "uhf-a", "new": "nw-1", "jobs": [P25], "group": "UHF"}
     assert summarize("/api/sdr-replace", body, body, None)[0] == \
         "Used new SDR nw-1 for gone SDR uhf-a (Fire/EMS 15), group UHF"

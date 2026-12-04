@@ -652,6 +652,8 @@ class Decoder:
         if changed:
             self.log(f"adsb: {state}" + (f": {detail}" if detail else ""))
         self.status = {"state": state, "detail": detail, "since": now if changed else self.status.get("since"), **kw}
+        if getattr(self, "line_errors", 0):
+            self.status["line_errors"] = self.line_errors     # lines of its output that raised (line_error)
 
     def stop(self, why: str = "") -> None:
         p, self.proc = self.proc, None

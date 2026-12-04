@@ -1253,8 +1253,8 @@ def test_the_station_reports_it_and_the_hub_may_ask_for_it(lab):
     assert (h["id"], h["status"], h["why"], h["restored"]) == ("0123456789ab", "stopped", "stopped by a person", "Off again")
     assert "by" not in h and "by" not in json.loads(app.reception.history_file.read_text())[0]
     assert reception.ended_text(h) == "Reception test stopped (stopped by a person): MRRS 770 on SDR spare · Off again"
-    # the POST is an admin's (no rule of its own: admin), the reads an admin's, and the start is in the activity
-    assert not any(rx.fullmatch("/api/reception") for rx, _need in WRITES)
+    # the POST is a platform admin's (its own rule), the reads a platform admin's, and the start is in the activity
+    assert [need for rx, need in WRITES if rx.fullmatch("/api/reception")] == ["platform"]
     assert {"/api/reception", "/api/reception/sample"} <= set(ADMIN_READS)
     say = next(fn for rx, fn in DOES if rx.fullmatch("/api/reception"))
     assert say(None, {"action": "start", "job": "MRRS 770", "sdr": "air", "pause": "HPN Tower"}, {}, None)[0] == (
@@ -1345,7 +1345,7 @@ def test_on_the_hub_only_an_admin_sees_or_runs_a_reception_test(keys, access_hub
     for who in (JORDAN, VAL, DEE):
         for path in ("/api/reception", "/api/reception/sample?id=0123456789ab"):
             code, out = req(h.url + path, headers=as_(who))
-            assert code == 403 and out["error"].startswith("Admins only") and "whip" not in json.dumps(out), (who, path)
+            assert code == 403 and "admins only" in out["error"] and "whip" not in json.dumps(out), (who, path)
         code, out = req(h.url + "/api/reception", "POST", {"action": "start", "job": "MRRS 770", "sdr": "00000104"},
                         headers=as_(who))
         assert code == 403, who

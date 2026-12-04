@@ -343,7 +343,7 @@ def test_naming_it_takes_an_admin_and_a_confirm_and_the_hub_sends_it_to_the_stat
     from sizeup.cad.api import WRITES
     from sizeup.cloud.station import CALLS
     appmod, c, plugged = station_app
-    assert next(role for rx, role in WRITES if rx.fullmatch("/api/adsb-receiver")) == "admin"
+    assert next(role for rx, role in WRITES if rx.fullmatch("/api/adsb-receiver")) == "platform"
     assert "set_adsb_receiver" in CALLS
     app = appmod.App(c)
     server = appmod.make_server(app)
