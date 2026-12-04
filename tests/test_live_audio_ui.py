@@ -1991,17 +1991,14 @@ def test_the_new_builds_reload_waits_while_a_stream_this_tab_hears_is_on_the_air
     assert not pg.errors, pg.errors
 
 
-def _cut_by_a_reload(pg, site, seconds=6.0, cut=None):
-    """FG1 on the air (its chunks posted now, no end yet), played here partway, then the tab reloaded -> (sid, t0).
-    cut (a list): the time just before the reload is appended (the carry's items are first owed at or after it)."""
+def _cut_by_a_reload(pg, site, seconds=6.0):
+    """FG1 on the air (its chunks posted now, no end yet), played here partway, then the tab reloaded -> (sid, t0)."""
     from tests.live_fake_station import chunk, stream
     t0 = time.time()
     sid = f"FG1-{int(t0 * 1000)}"
     site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [chunk(k, t0 - 0.2 + k * 0.25)
                                                                                 for k in range(int(seconds / 0.25))])]})
     wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 1.2")
-    if cut is not None:
-        cut.append(time.time())
     reload(pg)
     return sid, t0
 
@@ -2013,22 +2010,18 @@ def reload(pg):
 
 def test_what_a_reload_cut_is_owed_for_carry_ms_from_the_first_reload_not_the_last(browser, site):  # noqa: F811
     """Review of #1127: a tab left on Tap for sound across reloads keeps each item's first time; CARRY_MS after it, the
-    item is let go (shortened here: 10 s; reloads at 0 and 3 s: let go before 10 s after the second).
-    Timed from just before the first reload (its pagehide is the item's first time), never from after it: two slow
-    reloads on CI took the old 6 s bound before the second was read."""
+    item is let go (shortened here: 6 s; reloads at 0 and 3 s, the click at 6.5 s)."""
     air = Air()
-    pg = _console_without(browser, site, air, "window.SIZEUP_LISTEN_CARRY_MS = 10000;")
+    pg = _console_without(browser, site, air, "window.SIZEUP_LISTEN_CARRY_MS = 6000;")
     armed_and_wanting(pg, site)
-    cut = []
-    sid, _ = _cut_by_a_reload(pg, site, cut=cut)
-    first = cut[0]
+    sid, _ = _cut_by_a_reload(pg, site)
+    first = time.time()
     assert pg.evaluate("() => LivePlayer.owed") == 1
-    pg.wait_for_timeout(max(0.0, first + 3.0 - time.time()) * 1000)
-    second = time.time()
+    pg.wait_for_timeout(3000)
     reload(pg)
     assert pg.evaluate("() => [LivePlayer.armed, LivePlayer.owed]") == [False, 1]       # carried again, its time kept
-    pg.wait_for_function("() => LivePlayer.owed === 0", timeout=15000)
-    assert time.time() < second + 10.0                      # let go CARRY_MS after the first reload, not the second
+    pg.wait_for_timeout(max(0.0, first + 6.5 - time.time()) * 1000)
+    assert pg.evaluate("() => LivePlayer.owed") == 0
     listen_on(pg)
     assert pg.evaluate("() => LivePlayer.carry") is None
     assert not pg.errors, pg.errors
