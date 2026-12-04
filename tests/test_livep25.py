@@ -123,14 +123,18 @@ def feed(rx, dgs):
 
 # -- the supervisor: SIZEUP_TR_LIVE per system ---------------------------------------------------------------------
 
-def test_live_is_per_system_off_unless_it_says_and_ships_off_everywhere(tmp_path):
+def test_live_is_per_system_off_unless_it_says_and_ships_on_for_mrrs_only(tmp_path):
     from sizeup.radio import systems
     tr = ROOT / "deploy" / "trunk-recorder"
     confs = [tr / "config.json", *(tr / "systems").glob("*/config.json")]
-    for conf in confs:                                  # this PR turns nothing on: a change here is a rollout step
-        assert json.loads(conf.read_text())["sizeup"].get("live", "off") == "off", conf
-        assert trunkrecd.live_mode(["trunk-recorder", "--config=config.json"], conf.parent) == "off"
-    assert systems.load(tr / "systems" / "mrrs").live == "off"
+    shipped = {tr / "config.json": "off", tr / "systems" / "mrrs" / "config.json": "on"}   # a change here is a rollout step
+    assert sorted(shipped) == sorted(confs)
+    for conf, mode in shipped.items():
+        assert json.loads(conf.read_text())["sizeup"].get("live", "off") == mode, conf
+        assert trunkrecd.live_mode(["trunk-recorder", "--config=config.json"], conf.parent) == mode
+        if mode == "on":                                # live also needs per_tx on, or the station never streams it
+            assert trunkrecd.per_tx_mode(["trunk-recorder", "--config=config.json"], conf.parent) == "on"
+    assert systems.load(tr / "systems" / "mrrs").live == "on"
     assert systems.live_of({"live": "on"}) == "on" and systems.live_of({"live": "yes"}) == "off"
     assert systems.live_of(None) == "off" and systems.live_of({}) == "off"
     for mode, want in (("on", "on"), ("off", "off"), ("maybe", "off"), (None, "off")):
