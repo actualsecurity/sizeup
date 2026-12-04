@@ -184,6 +184,27 @@ def test_normal_ones_too_old_are_dropped_priority_never():
     assert got == ["none", ["p1"], 2]
 
 
+def test_a_normal_clip_a_reload_cut_is_owed_never_too_old():
+    """A clip a reload cut (carried into the reloaded page, played once the person taps for sound, often minutes later):
+    never dropped as too old, a Normal one included; others of its age still are."""
+    got = run("""
+      const pr = p({ max_age: 60 }), q = C.make();
+      const owed = C.add(q, { id: "cut", start: 100, lvl: "normal", row: {}, owed: true }, 230, pr);
+      const old = C.add(q, { id: "old", start: 100, lvl: "normal", row: {} }, 230, pr);
+      out([owed, old, C.next(q, 400, pr).id, q.dropped]);
+    """)
+    assert got == ["play", "none", "cut", 1]
+
+
+def test_a_lost_clip_is_found_by_its_sid_or_its_source_and_start():
+    got = run("""
+      const losts = [{ sid: "S-1", source: "fm:PG", start: 100, played: 20 }];
+      out([!!C.lostOf({ id: "S-1", source: "fm:X", start: 0 }, losts), !!C.lostOf({ id: "c9", source: "fm:PG", start: 102 }, losts),
+           !!C.lostOf({ id: "c9", source: "fm:PG", start: 104 }, losts), C.lostAt({ id: "c9", source: "fm:PG", start: 100 }, losts)]);
+    """)
+    assert got == [True, True, False, 19.5]
+
+
 def test_too_many_normal_ones_drop_the_oldest():
     got = run("""
       const pr = p({}), q = C.make();
@@ -482,6 +503,18 @@ def test_the_lead_never_goes_under_its_floor_or_over_its_cap():
       let h = 0.3; for (let i = 0; i < 40; i++) h = C.leadNext(h, { underruns: 3, spread: 2.5, chunks: 40 });
       out([l, h, C.LEAD.floor, C.LEAD.cap, C.leadStart({ lead: 9, at: 1 }, "fm", 1), C.leadStart({ lead: 0, at: 1 }, "fm", 1)]);""")
     assert got == pytest.approx([0.15, 0.8, 0.15, 0.8, 0.8, 0.15])
+
+
+def test_the_spread_is_measured_from_the_most_on_time_chunk_and_the_backlog_counts_by_its_newest():
+    """ListenCore.spreadOf: each chunk's arrival less its air offset, against the most on-time one (never chunk 0's: a
+    late chunk 0 made the rest look early); the ring's backlog at the GET (within 50 ms of the first) by its newest."""
+    got = run("""out([
+      C.spreadOf([]),
+      C.spreadOf([[10.4, 0], [10.5, 0.25], [10.75, 0.5], [11.0, 0.75]]),          // chunk 0 0.15 s late, the rest on time
+      C.spreadOf([[10.25, 0], [10.5, 0.25], [11.1, 0.5], [11.1, 0.75]]),          // a stall: 0.35 s
+      C.spreadOf([[20.0, 0], [20.01, 0.25], [20.02, 0.5], [20.25, 0.75], [20.5, 1.0]]),   // a 0.75 s backlog, then on time
+    ]);""")
+    assert got == pytest.approx([0, 0.15, 0.35, 0.02], abs=1e-9)    # (the backlog: 0, 0.25 behind; counted by 0.5's)
 
 
 def test_a_live_streams_talker_is_the_newest_key_up_on_its_channel_since_its_start():

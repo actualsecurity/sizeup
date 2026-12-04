@@ -364,6 +364,28 @@ def test_record_off_on_the_hub_drops_a_wanted_channel(hub):
     assert got["dropped"] == {"record_off": 2} and app.hub.relay.streams == {}
 
 
+def test_the_hub_logs_a_talkgroups_listed_name_and_an_fm_label(hub):
+    """The wanted-set log line names a P25 channel by the station's listed name (else label, else the key) and an
+    fm channel by its label, through the hub's own resolver."""
+    hb, lines = hub.app.hub, []
+    hb.relay.log = lines.append
+    hb.talkgroups = [{"source": "p25:mrrs:9", "system": "mrrs", "tg": 9, "name": "Dispatch A"},
+                     {"source": "p25:mrrs:10", "system": "mrrs", "tg": 10, "label": "Tac B"},
+                     {"source": "p25:mrrs:11", "system": "mrrs", "tg": 11}]
+    hb.relay.want.heartbeat("tab-1", "who:a@x", ["p25:mrrs:9", "p25:mrrs:10", "p25:mrrs:11"], True)
+    assert "live: wanted set 0 -> 3 (+Tac B, +p25:mrrs:11, +Dispatch A)" in lines, lines
+    assert hb._live_name("fm:FG1") == "FG1" and hb._live_name("p25:other:1") == "p25:other:1"
+
+
+def test_the_listener_id_in_the_debug_read_differs_across_boots():
+    ids = []
+    for _ in range(2):
+        w = Want()
+        w.heartbeat("tab-1", "who:a@x", ["fm:FG1"], True)
+        ids.append(w.contributions()[0]["listener"])
+    assert ids[0] != ids[1]
+
+
 # -- the stream endpoint's gate ----------------------------------------------------------------------------------------
 class Access:
     def identify(self, headers):
@@ -772,3 +794,23 @@ def test_clean_end_keeps_a_negative_clip_offset_within_its_bound():
     assert clean(1.0, 0) == [] and clean(1.0, -1.0) == []   # no length: dropped, never marked heard
     for bad in (float("nan"), float("inf"), float("-inf"), None, "1"):
         assert clean(bad, 3.0) == [] and clean(0.0, bad) == []
+
+
+def test_a_stream_a_player_gave_up_is_counted_by_why_and_in_the_live_line():
+    """#1051: a stuck stream a player's watchdog ended (its GET quiet, its end known but its audio not done, gone from
+    the push) is counted, so a stuck-then-rescued stream shows in the logs: gaveup=N(get=.. end=.. gone=..)."""
+    r = relay()
+    for k, why in enumerate(("get", "get", "end", "gone", "nonsense")):
+        r.fetched("who:a@x", f"FG1-{k}")
+    assert r.player_qos([{"sid": "FG1-0", "u": 0, "gu": 1, "why": "get"}, {"sid": "FG1-1", "gu": 1, "why": "get"},
+                         {"sid": "FG1-2", "gu": 1, "why": "end"}, {"sid": "FG1-3", "gu": 1, "why": "gone"},
+                         {"sid": "FG1-4", "gu": 1, "why": "nonsense"}], "who:a@x") == 5
+    r.fetched("who:a@x", "FG1-9")
+    r.player_qos([{"sid": "FG1-9", "u": 0}], "who:a@x")                         # played out: no give-up
+    t = r.stats.window(300)["hub"]
+    assert (t["q_streams"], t["q_gaveup"], t["q_gu_get"], t["q_gu_end"], t["q_gu_gone"]) == (6, 5, 2, 1, 1)
+    assert "gaveup=5(get=2 end=1 gone=1)]" in r.live_line(300)
+    r2 = relay()
+    r2.fetched("who:a@x", "FG1-0")
+    r2.player_qos([{"sid": "FG1-0", "u": 0}], "who:a@x")
+    assert "gaveup" not in r2.live_line(300)
