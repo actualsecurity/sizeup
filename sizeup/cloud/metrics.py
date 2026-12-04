@@ -14,7 +14,8 @@ Records (one small JSON object each; "k" its kind, "s" its subject, "at" its tim
             when read: half the bytes)
     tx      each transmission as the squelch closed it (App._segment): kind voice | page | burst (only a radio-ID burst)
             | noise (kept, no speech, no ID; a paging channel's static) | tones_other (a paging channel's tone pair none
-            of ours, nothing said after it: #973; "pc" 1 marks a paging channel's sorted this way), its start, length ("dur"), quieting / carrier over the floor ("q"), at
+            of ours, nothing said after it: #973; "pc" 1 marks a paging channel's sorted this way, "tn" 1 one with a tone
+            decoded: the paging guard's pages), its start, length ("dur"), quieting / carrier over the floor ("q"), at
             open and close ("qo", "qc"), its strongest ("qx"), the hiss it was measured against ("hiss"; AM: "floor" dBFS, "cf" the carrier
             dBFS, "snr" the voice's SNR), a background carrier ("bg"), why it ended ("why"), an ID decoded ("id")
     cc      each P25 system's control channel, each minute ("s": "p25" the county's, "p25:<system>" another's): the
@@ -132,10 +133,11 @@ class Collector:
                   "ev": ev, "d": str(detail)[:300]})
 
     def tx(self, label: str, kind: str, seg, ids: bool = False, am: bool = False, classified: bool = False,
-           cont: bool | None = None) -> None:
+           cont: bool | None = None, tones: bool = False) -> None:
         """One transmission as its squelch closed it (radio/fm.py / radio/am.py Segment): numbers only, never audio.
         classified: a paging channel's, its kind from App._page_metric_kind ("pc": 1; one without it is from before).
-        cont: whether it continues the transmission before ("cont": 1); None: the segment's own Segment.cont."""
+        cont: whether it continues the transmission before ("cont": 1); None: the segment's own Segment.cont.
+        tones: a paging transmission with tones decoded (a page, Page.kind) ("tn": 1; the paging guard's pages)."""
         r: dict = {"k": "tx", "s": str(label)[:80], "at": round(float(seg.start), 3),
                    "dur": round(float(seg.end - seg.start), 2), "kind": kind, "q": _r1(seg.quieting_db)}
         for key, attr in (("qo", "q_open"), ("qc", "q_close"), ("qx", "q_max"), ("floor" if am else "hiss", "hiss_db"),
@@ -153,6 +155,8 @@ class Collector:
             r["cont"] = 1
         if classified:
             r["pc"] = 1
+        if tones:
+            r["tn"] = 1
         self.add(r)
 
 
