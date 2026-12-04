@@ -56,6 +56,9 @@ effect at the next request too. Last used: in memory, written at most every TOUC
     python -m sizeup.cloud.stations [--state DIR] rotate <id>                  ... a new pair; the old token until the new
                                                                                one's first use (ROTATE_GRACE_S at most)
     python -m sizeup.cloud.stations [--state DIR] revoke <id>                  refused from its next request
+    python -m sizeup.cloud.stations [--state DIR] delete <id>                  a revoked one's entry removed (its
+                                                                               metrics left out when read; the card's
+                                                                               Delete also removes them)
     python -m sizeup.cloud.stations [--state DIR] rename <id> <name>
     python -m sizeup.cloud.stations [--state DIR] retire-shared [--force] | restore-shared
     python -m sizeup.cloud.stations [--state DIR] reset-shared-id [--id ID]    the shared token's station: set, or cleared
@@ -143,6 +146,8 @@ META_ALIASES = "station_legacy_aliases"
 META_RENAMES = "station_renames"
 META_RETIRED = "station_shared_retired"
 META_SHARED_USED = "station_shared_used"
+META_DELETED = "station_deleted"     # deleted stations: id -> {at, by, hash} (its token still refused as revoked)
+DELETED_MAX = 32                     # ... the newest kept
 _DUMMY = hashlib.sha256(b"sizeup: no such station").hexdigest()
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS stations (
@@ -260,6 +265,7 @@ class StationRegistry:
         self._mismatch: dict | None = None        # the last id_mismatch refusal: {said, token, at, since, n}
         self._refusals: dict[str, dict] = {}      # each token id's refusals now (refused()): its row says so
         self.on_rename: Callable[[str, str], None] | None = None   # the hub's: move what it keys by the id
+        self.on_delete: Callable[[str], None] | None = None        # the hub's: drop what it keeps per station id
         self._reconf_since: float | None = None   # reconfigured(): posting as the current id from its config since
         self._lock = threading.Lock()
 
@@ -540,6 +546,10 @@ class StationRegistry:
             h = digest(bearer)
             cur = _same(h, row["hash"] if row else None)
             prev = _same(h, row["prev_hash"] if row and (row["prev_until"] or 0) > now else None)
+            if not row and m:
+                gone = self.deleted().get(m.group(1))
+                if gone is not None and _same(h, gone.get("hash")):
+                    raise Refused("token_revoked", "deleted")       # its row deleted (#1113): still said as revoked
             if not row or not (cur or prev):
                 raise Refused("token_unknown")
             if row["revoked"] is not None:
@@ -710,6 +720,8 @@ class StationRegistry:
                     (sid, name, digest(token), digest(status_token(token)), self.clock(), by or ""))
         except sqlite3.IntegrityError:
             raise StationError(f"{sid} exists: Rotate issues it a new token") from None
+        if sid in self.deleted():                 # the id again, a new station: its metrics count from now on
+            self._set_deleted({k: v for k, v in self.deleted().items() if k != sid})
         self.log(f"stations: {sid} added by {by or 'someone'}")
         return token
 
@@ -748,6 +760,66 @@ class StationRegistry:
         self._w("UPDATE stations SET revoked = ?, prev_hash = NULL, prev_status_hash = NULL, prev_until = NULL "
                 "WHERE id = ?", (self.clock(), sid))
         self.log(f"stations: {sid} revoked by {by or 'someone'}")
+
+    def deleted(self) -> dict[str, dict]:
+        """The stations deleted (#1113): id -> {at, by, hash} (hub.sqlite meta, the newest DELETED_MAX). The hash only
+        so that token is still refused as revoked; never shown."""
+        try:
+            d = json.loads(self.mdb.get(META_DELETED, "") or "{}")
+        except ValueError:
+            return {}
+        return {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
+
+    def _set_deleted(self, d: dict[str, dict]) -> None:
+        keep = dict(sorted(d.items(), key=lambda kv: kv[1].get("at") or 0)[-DELETED_MAX:])
+        if keep:
+            self.mdb.put(META_DELETED, json.dumps(keep, separators=(",", ":")))
+        else:
+            with self.mdb._lock:
+                self.mdb.db.execute("DELETE FROM meta WHERE key = ?", (META_DELETED,))
+
+    def delete(self, sid, by: str = "") -> None:
+        """A revoked station's entry removed (#1113): its row and token hash go (a minimal record stays, so its token
+        is still refused as revoked), and on_delete drops what the hub keeps under its id (its signal metrics). Never an
+        active token: revoke it first."""
+        sid = self._id(sid)
+        row = self.row(sid)
+        if row is None:
+            raise StationError(f"no station {sid}")
+        if row["revoked"] is None:
+            raise StationError(f"{sid} is active: revoke it first")
+        self._w("DELETE FROM stations WHERE id = ?", (sid,))
+        self._set_deleted({**self.deleted(), sid: {"at": self.clock(), "by": by or "", "hash": row["hash"]}})
+        self._used.pop(sid, None)
+        self._written.pop(sid, None)
+        self.forget(sid)
+        self.log(f"stations: {sid} deleted by {by or 'someone'}")
+        if self.on_delete is not None:
+            try:
+                self.on_delete(sid)
+            except Exception as e:  # noqa: BLE001 - its rows are ignored when read anyway (metrics_ignored)
+                self.log(f"stations: {sid}: its kept data not dropped: {type(e).__name__}: {e}")
+
+    def metrics_ignored(self, sid: str) -> bool:
+        """What the hub keeps per station id (its signal metrics: sizeup/cloud/metricstore.py, and all that is worked
+        out from them) left out for this id, at read time: a station whose own token is revoked or that was deleted, or
+        an id that is none of this hub's stations (not a station's own, not the shared token's or one of its former
+        ids), once the hub knows any. Nothing is deleted: a station given a token again counts again. The shared token's
+        station (and its former ids) always counts while that token is in use, even with a revoked own token."""
+        if not sid:
+            return False
+        legacy = self.legacy_id()
+        if sid == legacy or sid in self.aliases():
+            if self.shared and self.retired() is None:
+                return False
+        row = self.row(sid) if ID.fullmatch(sid) else None
+        if row is not None:
+            return row["revoked"] is not None
+        if sid in self.deleted():
+            return True
+        if not legacy and not self._q("SELECT 1 FROM stations LIMIT 1"):
+            return False                          # nothing known yet (a hub before any station): all count
+        return sid != legacy and sid not in self.aliases()
 
     def rename(self, sid, name, by: str = "") -> tuple[str, str]:
         sid, name = self._id(sid), self._name(name)
@@ -811,6 +883,12 @@ class StationRegistry:
                 "refusals": self.refusals(),
                 "grace_s": ROTATE_GRACE_S}
 
+    def forget(self, sid: str) -> None:
+        """A station deleted: its refusals and "other station" mark gone from memory (its card row is gone)."""
+        with self._lock:
+            self._refusals.pop(sid, None)
+        self._others.pop(sid, None)
+
     def refused_other(self, sid: str) -> None:
         """A station other than the primary was refused (multi-station isn't on yet): for Health and the card."""
         self._others[sid] = self.clock()
@@ -821,7 +899,7 @@ class StationRegistry:
         return {k: v for k, v in self._others.items() if now - v < within}
 
     def act(self, body: dict, by: str = "", note: Callable[[str, object, object], None] | None = None) -> dict:
-        """POST /api/cad/stations {action: add {id, name?} | rename {id, name} | rotate {id} | revoke {id} |
+        """POST /api/cad/stations {action: add {id, name?} | rename {id, name} | rotate {id} | revoke {id} | delete {id} |
         retire_shared {force?} | restore_shared | shared_id {id, confirm?}}. The answer of add / rotate carries the token and its status
         token: the only time they exist outside the station. note(key, old, new): the Settings audit (never a token)."""
         a = str(body.get("action") or "")
@@ -845,6 +923,11 @@ class StationRegistry:
             sid = self._id(body.get("id"))
             self.revoke(sid, by)
             note(f"stations/{sid}", "active", "revoked")
+            return {"ok": True, "id": sid}
+        if a == "delete":
+            sid = self._id(body.get("id"))
+            self.delete(sid, by)
+            note(f"stations/{sid}", "revoked", "deleted")
             return {"ok": True, "id": sid}
         if a == "rename":
             sid = self._id(body.get("id"))
@@ -872,7 +955,7 @@ class StationRegistry:
                      + (" (override cleared: the config's)" if old == new else "")
                      + (f" (confirmed: {', '.join(why)})" if why and body.get("confirm") is True else ""))
             return {"ok": True, "station": new, "aliases": self.aliases()}
-        raise StationError("action: add, rename, rotate, revoke, retire_shared, restore_shared or shared_id")
+        raise StationError("action: add, rename, rotate, revoke, delete, retire_shared, restore_shared or shared_id")
 
 
 # -- the CLI (an emergency, inside the hub task) ----------------------------------------------------------------------
@@ -930,6 +1013,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--name", default="")
     sub.add_parser("rotate").add_argument("id")
     sub.add_parser("revoke").add_argument("id")
+    sub.add_parser("delete").add_argument("id")
     p = sub.add_parser("rename")
     p.add_argument("id")
     p.add_argument("name")

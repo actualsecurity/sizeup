@@ -347,6 +347,7 @@ class Hub:
         self.stations = StationRegistry(app.mdb, self.token, getattr(cfg, "cloud_status_token", ""),
                                         getattr(cfg, "cloud_legacy_station_id", ""), log=log)
         self.stations.on_rename = self._station_renamed
+        self.stations.on_delete = self._station_deleted
         self._refused_said: dict[tuple[str, str], float] = {}
         self.fails = FailLimit()                 # failed station auth per client: a bare 429 past it (#1069)
         # each station's row on Settings > Station > Stations (#1069, sizeup/cloud/stationview.py): keyed by the token's id
@@ -712,6 +713,15 @@ class Hub:
         move = getattr(self.app, "apply_station_renames", None)
         if move is not None:
             threading.Thread(target=move, name="station-rename", daemon=True).start()
+
+    def _station_deleted(self, sid: str) -> None:
+        """A revoked station deleted (#1113, StationRegistry.delete): its row on the Stations card goes; its signal metrics
+        in the background (HubApp.forget_station_metrics: chunked), never on the admin's request. Until then, and for a
+        copy restored later that still has them, they are left out when read (StationRegistry.metrics_ignored)."""
+        self.view.forget(sid)
+        drop = getattr(self.app, "forget_station_metrics", None)
+        if drop is not None:
+            threading.Thread(target=drop, args=(sid,), name="station-delete", daemon=True).start()
 
     def handle(self, method: str, path: str, query: str, headers, body: Callable[[int], bytes | None] | None):
         if path.startswith(STT_API):                 # a GPU worker (#639): its own token, never a station's; not "seen"
@@ -1520,6 +1530,9 @@ class HubApp(App):
         self.metric_store = MetricStore(state / "metrics.sqlite" if state else ":memory:", may_write=self._may_write_audio,
                                         log=log, audit=self._metrics_audit, backup=S3Copies.from_env() if state else None)
         self.cad.station_metrics = self.metric_store
+        # a revoked, deleted or unknown station's rows left out wherever they are read: the paging guard's "exactly one
+        # station reports it", the suggestions, sparks, shifts, the STT arrival stats, the Signal graphs' station list
+        self.metric_store.ignored = self.hub.stations.metrics_ignored
         self.health.metrics = self.metric_store.health     # Settings > Station > Health: a warning if copies stall
         # #606: the suggested squelch, Health's sparks (GET /api/cad/metrics?view=) and the shift warnings (Health hints)
         from sizeup.cloud.metricsinsight import SECTION as SIGNAL_SECTION, Insight
@@ -4739,6 +4752,28 @@ class HubApp(App):
             return 0                               # not the leader now: the next one does it
         finally:
             self._renaming.release()
+
+    def forget_station_metrics(self, sid: str) -> int:
+        """A deleted station's signal metrics removed (Hub._station_deleted, #1113), and what was worked out from them.
+        On a standby (fenced) nothing: its rows stay ignored when read. The rows deleted."""
+        ins = getattr(self, "metric_insight", None)
+        if ins is not None:
+            ins.forget_station(sid)
+        store = getattr(self, "metric_store", None)
+        if store is None:
+            return 0
+        try:
+            n = store.forget_station(sid)
+        except fence_mod.FencedWrite:
+            return 0
+        except Exception as e:  # noqa: BLE001 - its rows are ignored when read anyway
+            self.hub.log(f"stations: {sid}: station metrics not deleted: {type(e).__name__}: {e}")
+            return 0
+        if n:
+            self.hub.log(f"stations: station metrics: {n} row(s) of deleted {sid} removed")
+            store.copy_soon()
+        self._stt_arrival_cache = None
+        return n
 
     def _metrics_backup(self) -> None:
         """The station metrics' copies (sizeup/cloud/metricstore.py backup_turn): settle from the bucket, then a copy

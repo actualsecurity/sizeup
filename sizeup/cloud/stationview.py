@@ -250,6 +250,21 @@ class StationView:
             out["behind"] = bh
         return out
 
+    def forget(self, sid: str) -> None:
+        """A station deleted (#1113): its row, error count and behind clock gone."""
+        with self._lock:
+            for d in (self._st, self._errs, self._logs_at, self._batches):
+                d.pop(sid, None)
+            saved = self._saved()
+            if sid in saved:
+                saved.pop(sid)
+                try:
+                    from sizeup import fence as fence_mod
+                    with fence_mod.bookkeeping():
+                        self.mdb.put(META_BEHIND, json.dumps(saved, sort_keys=True))
+                except Exception:  # noqa: BLE001 - bookkeeping: an id no one posts as is never shown
+                    pass
+
     def rename(self, old: str, new: str) -> None:
         """The shared token's station renamed (StationRegistry.set_shared_id): its row, error count and behind clock move
         to the new id (as the hub's status does), unless the new id has a row of its own."""

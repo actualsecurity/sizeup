@@ -1010,14 +1010,15 @@ token's row. Each station's row shows it the way Settings > Station > STT worker
 
 Everything is keyed by the token's station id. A second station (its own token, refused until multi-station) still
 gets its row: its state post's status is read for the row only, nothing of it applied. The actions (Rename, Rotate,
-Revoke, Whisper in pool; Set id, Retire, Restore on the shared row) are in each row's ⋯ menu.
+Revoke, Whisper in pool; New token, Delete on a revoked row; Set id, Retire, Restore on the shared row) are in each row's ⋯ menu.
 
 | action | what happens |
 |---|---|
 | Add | a new id and name; the token and its status token are shown once, with Copy buttons, then never again |
 | Rename | the display name only; the id never changes |
 | Rotate | a new token **and a new status token** (shown once). The old token keeps working until the station itself first posts on the new one (its state, events or job poll; a Test connection / hello doesn't count), 24 hours at most (#1069: never a lockout while someone gets to the station's PC). Rotated again before that, the station's token still opens (the never-used one in between ends); the old status token the whole 24 hours: put the new one in the GitHub secret `SIZEUP_STATUS_TOKEN` within that (the card says so), or the next deploy check is refused. A leaked token: Revoke (at once), then New token |
-| Revoke | refused from the station's next request, its previous token and status token too. New token (Rotate) brings it back with a fresh token |
+| Revoke | refused from the station's next request, its previous token and status token too. New token (Rotate) brings it back with a fresh token. Its signal metrics stop counting at once (kept, not deleted): a revoked, deleted or unknown station id never stands beside the real one in the paging guard's "one station reports it", the suggestions, sparks, shifts, the STT arrival stats or the Signal graphs (`StationRegistry.metrics_ignored`) |
+| Delete (revoked only, #1113) | its entry and token hash go (a minimal record keeps its token refused as revoked), and its signal metrics are removed in the background; the CLI's `delete` leaves the rows (they stay ignored) |
 | Retire (shared token) | the shared token is refused from now on. It asks again if the shared token was used in the last 2 minutes (a station still runs on it) |
 | Restore (shared token) | undoes Retire (a station put back on the shared token, a rollback) |
 | Set id (shared token) | renames the shared token's station; empty: back to the config's ([above](#the-tokens-and-where-each-lives)). Never a lockout: [below](#renaming-the-shared-tokens-station). While its station is connected (seen in the last 10 minutes) it asks first; the audit says it was confirmed |

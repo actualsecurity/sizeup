@@ -300,7 +300,10 @@ const StationsCard = (() => {
         : s.old_token_live ? `rotated · old until ${when(s.grace_until)}` : "own";
       // its actions in a "⋯" menu (13 columns: buttons would push the table off the card)
       const acts = menuCell(`Actions: ${s.id}`, () => {
-        if (s.revoked) return [{ label: "New token", run: () => act({ action: "rotate", id: s.id }, "") }];
+        if (s.revoked) return [{ label: "New token", run: () => act({ action: "rotate", id: s.id }, "") },
+          { label: "Delete", danger: true, run: async () => {
+            if (await UI.confirm(`Delete ${s.id}? Its entry and its signal metrics go; its token stays refused.`, { ok: "Delete" })) act({ action: "delete", id: s.id }, `${s.id} deleted`);
+          } }];
         const items = [];
         if (s.pool_whisper !== undefined) {               // its whisper in the STT pool (#639 phase 2), off by default
           items.push({ label: "Whisper in pool", checked: !!s.pool_whisper,
