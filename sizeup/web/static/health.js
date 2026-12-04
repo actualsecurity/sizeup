@@ -172,7 +172,7 @@ const StationHealth = (() => {
     const mutedEl = muted.length ? el("span", "chip hl-warn", `Muted: ${muted.map((x) => x.label + (x.until ? ` until ${when(x.until)}` : "")).join(", ")}`) : null;
     if (mutedEl) mutedEl.title = "Shown here, not pushed (Settings > Platform > Alerts)";
     // #278: why it is off and where to set it, behind an "i" (a tap on a tablet; a title alone never shows there)
-    if (!n.on && window.Help && Help.info) pushEl.append(" ", Help.info("No status topic in effect. Set one in Settings > System > Push notifications, SSM /sizeup-hub/status-topic or [alerts]"));
+    if (!n.on && window.Help && Help.info) pushEl.append(" ", Help.info("No status topic in effect. Set one in Settings > Platform > Alerts, SSM /sizeup-hub/status-topic or [alerts]"));
     // sizeup/outbound.py: a hub not under its supervisor (a restored copy run by hand) pushes nothing and reaches no AWS
     const out = d.outbound || {};
     const obEl = out.on === false ? el("span", "chip hl-warn", "Outbound off") : null;
@@ -202,7 +202,7 @@ const StationHealth = (() => {
         if (x.link) {                  // a signal shift (#606): the chart at that time
           const a = el("a", "nav", "Chart");
           a.href = x.link;
-          a.title = "Settings > Radios > Signal, the 24 h around it";
+          a.title = "Settings > Platform > Stations > Signal, the 24 h around it";
           p.append(" ", a);
         }
         box.append(p);
@@ -537,7 +537,7 @@ const StationHealth = (() => {
         ["Since the hub started", `${er.total} since ${when(er.since)}, ${er.signatures} kind${er.signatures === 1 ? "" : "s"}`
           + (er.dropped ? ` (${er.dropped} lines not read: too many at once)` : "")],
         ["Push", (er.on ? `on: one error over ${er.per_signature} or all over ${er.total_limit} in ${er.window_min} min`
-          : "off (Settings > System > Hub error alerts)") + (er.alerting ? "; alerting now" : ""), er.alerting ? "hl-bad" : ""],
+          : "off (Settings > Platform > Alerts)") + (er.alerting ? "; alerting now" : ""), er.alerting ? "hl-bad" : ""],
         ["Last notices", (er.pushes || []).slice(0, 3).map((p) => `${when(p.at)} ${p.title}`).join("; ")],
       ]));
       if ((er.top || []).length) kids.push(table(["Source", "Type", "Last message (digits stripped)", "Last 5 min", "This spike", "Since", "Last", "Total"],

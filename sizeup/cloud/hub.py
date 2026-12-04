@@ -465,7 +465,7 @@ class Hub:
         admins' (Settings > Station > Health, GET /api/cad/health, #203); the page links the row there for an admin."""
         h = self.health()
         return {"label": "Station", "mhz": None, "state": h["state"], "word": h["word"],
-                "detail": h["detail"] + " · Station health: Settings > Station > Health (admins)",
+                "detail": h["detail"] + " · Station health: Settings > Platform > Health",
                 "open": False, "quieting_db": None, "restarts": 0, "last_heard": self.last_seen,
                 "link": "#settings/platform/health/health"}
 

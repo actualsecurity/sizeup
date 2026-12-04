@@ -53,7 +53,7 @@ CARDS = {
     "Records": "app/console/records", "Style guide": "platform/access", "Map display": "app/console/general",
     "Camera wall": "app/console/general", "Aircraft area": "app/console/general", "Address notes": "app/console/general", "Emergency alarms": "app/console/alerts",
     "Transcript corrections": "app/console/records", "Reception test": "platform/stations/receivers",
-    "Paged incident": "platform/stations/receivers",
+    "Paged incident": "platform/stations/receivers", "Intel": "app/console/alerts",
     "ATC talkers": "app/console/alerts", "Operators": "app/users/people", "Receivers": "platform/stations/receivers",
     "Channels": "app/radio/channels", "Vocabulary": "app/radio/vocabulary", "Speech-to-text": "platform/stt/engines",
     "Squelch": "platform/stations/squelch", "Radio IDs": "app/radio/ids", "Views": "app/radio/views",
@@ -203,4 +203,53 @@ def test_every_card_is_still_on_some_page(site, engine):
             found[path] = pg.evaluate("() => [...document.querySelectorAll('#settings .s-panel:not([hidden]) h2')]"
                                       ".map((h) => h.textContent.trim())")
         assert title in found[path], (title, path, found[path])
+    assert pg.errors == []
+
+
+def test_a_bare_group_lands_on_its_first_place_and_old_remembered_values_still_work(site, engine):
+    pg = open_as(engine, site, CASEY)
+    pg.evaluate("() => { for (const k of Object.keys(localStorage)) if (k.startsWith('sizeup.cad.settings')) localStorage.removeItem(k); }")
+    go(pg, "#settings/platform")
+    pg.wait_for_function("location.hash === '#settings/platform/health/health'")
+    go(pg, "#settings/app")
+    pg.wait_for_function("location.hash === '#settings/app/lists'")
+    # a value stored by the old page (a section key) opens where it now is
+    for old, new in (("radios", "app/radio/channels"), ("station", "platform/health/health"), ("system", "app/console/general")):
+        pg.evaluate("(v) => localStorage.setItem('sizeup.cad.settings', v)", old)
+        pg.evaluate("() => { history.pushState(null, '', location.pathname); window.dispatchEvent(new HashChangeEvent('hashchange')); }")
+        pg.wait_for_function("document.querySelector('#settings').hidden")
+        go(pg, "#settings")
+        pg.wait_for_function("(w) => location.hash.startsWith('#settings/' + w)", arg=new)
+    other = open_as(engine, site, JORDAN)
+    go(other, "#settings/platform")
+    other.wait_for_function("location.hash === '#settings/app/lists'")
+
+
+def test_channels_and_vocabulary_parts_show_the_names_or_the_engines(site, engine):
+    """The parts are CSS on box[data-part] (settings.css): the hub here has no channels, so the controls are stood in by
+    bare elements of the classes radio-controls.js gives them; the vocabulary card's own parts are the real ones."""
+    pg = open_as(engine, site, CASEY)
+    stand_in = """() => { const b = document.querySelector('#settings-radio-controls'); document.querySelectorAll('#standin').forEach((n) => n.remove());
+      const d = document.createElement('div'); d.id = 'standin';
+      d.innerHTML = '<select class="tg-eng"></select><select class="tg-mod"></select><button data-field="record"></button>'
+        + '<button data-field="transcribe"></button><div class="rc-sync">sync</div><div class="rc-cost">cost</div><p class="rc-limit">limit</p>'
+        + '<button data-field="main"></button><select class="tg-svc"></select>';
+      b.append(d); }"""
+
+    def shown(sel):
+        return pg.evaluate("(s) => [...document.querySelectorAll('#settings-radio-controls ' + s)]"
+                           ".filter((n) => getComputedStyle(n).display !== 'none').length", sel)
+    for h in ("app/radio/channels", "app/radio/vocabulary"):
+        go(pg, f"#settings/{h}")
+        pg.wait_for_function("(h) => location.hash === '#settings/' + h && document.querySelector('#settings-radio-controls').dataset.part === 'names'", arg=h)
+        pg.wait_for_selector("#settings-radio-controls .vocab-text", state="attached")
+        pg.evaluate(stand_in)
+        assert shown("#standin :is(.tg-eng, .tg-mod, [data-field=record], [data-field=transcribe], .rc-sync, .rc-cost, .rc-limit)") == 0, h
+        assert shown("#standin :is([data-field=main], .tg-svc)") == 2 and shown(".vocab-ph-engines") == 0, h
+    go(pg, "#settings/platform/stt/channels")
+    pg.wait_for_function("document.querySelector('#settings-radio-controls').dataset.part === 'engines'")
+    pg.evaluate(stand_in)
+    assert shown("#standin :is(.tg-eng, .tg-mod, [data-field=record], [data-field=transcribe], .rc-sync, .rc-cost, .rc-limit)") == 7
+    assert shown("#standin :is([data-field=main], .tg-svc)") == 0
+    assert shown(".vocab-ph-engines") > 0 and shown(".vocab-text") == 0 and shown(".vocab-ph-names") == 0
     assert pg.errors == []

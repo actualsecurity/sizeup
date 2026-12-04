@@ -97,7 +97,7 @@ function sSecOk(g, sec) { const s = sSubs(sec); return s ? s.some((x) => sSubOk(
 // The place for a path: [group, section, sub|null, rest] or null (not there, or not for this person).
 function sFind(path) {
   const [g, k, sub, ...rest] = path.split("/");
-  const sec = sSecs(g).find((x) => x[0] === k);
+  const sec = k ? sSecs(g).find((x) => x[0] === k) : sSecs(g).find((x) => sSecOk(g, x));          // (bare group: its first)
   if (!sec || !sSecOk(g, sec)) return null;
   const subs = sSubs(sec);
   if (!subs) return [g, sec, null, [sub, ...rest].filter(Boolean).join("/")];
