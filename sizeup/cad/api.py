@@ -317,6 +317,7 @@ GET  /api/cad/stations                    Settings > Station > Stations (sizeup/
                                           health, token it came on, #1069) and the shared token's state; never a hash.
                                           The hub's only; a signed-in admin only
 POST /api/cad/stations                    {action: add {id, name?} | rename {id, name} | rotate {id} | revoke {id} |
+                                          delete {id} (a revoked one; never the shared token's station) |
                                           retire_shared {force?} | restore_shared | shared_id {id: "" = the config's,
                                           confirm?}}: a signed-in admin only. shared_id while its station is live:
                                           409 {error: the question, confirm: true} until sent with confirm. add / rotate

@@ -139,6 +139,7 @@ JSON = "application/json"
 MAX_EVENTS_BODY = 32 * 1024 * 1024
 MAX_STATE_BODY = 4 * 1024 * 1024
 MAX_RESULT_BODY = 16 * 1024 * 1024
+RESUME_CHUNKS = 10                    # a deleted station's rows: chunks (of 20,000) a janitor turn at most (#1113)
 MAX_AIRCRAFT_BODY = 512 * 1024        # 300 aircraft as JSON are ~30 KB; gzipped, a few
 MAX_VESSELS_BODY = 512 * 1024         # 500 vessel records as JSON are ~150 KB; gzipped, far less
 MAX_LOGS_BODY = 4 * 1024 * 1024       # a station log batch, gzipped (sizeup/cloud/logship.py: ~512 KB before gzip)
@@ -347,6 +348,7 @@ class Hub:
         self.stations = StationRegistry(app.mdb, self.token, getattr(cfg, "cloud_status_token", ""),
                                         getattr(cfg, "cloud_legacy_station_id", ""), log=log)
         self.stations.on_rename = self._station_renamed
+        self.stations.on_delete = self._station_deleted
         self._refused_said: dict[tuple[str, str], float] = {}
         self.fails = FailLimit()                 # failed station auth per client: a bare 429 past it (#1069)
         # each station's row on Settings > Station > Stations (#1069, sizeup/cloud/stationview.py): keyed by the token's id
@@ -722,6 +724,15 @@ class Hub:
         move = getattr(self.app, "apply_station_renames", None)
         if move is not None:
             threading.Thread(target=move, name="station-rename", daemon=True).start()
+
+    def _station_deleted(self, sid: str) -> None:
+        """A revoked station deleted (#1113, StationRegistry.delete): its row on the Stations card goes; its signal metrics
+        in the background (HubApp.forget_station_metrics: chunked), never on the admin's request. Until then, and for a
+        copy restored later that still has them, they are left out when read (StationRegistry.metrics_ignored)."""
+        self.view.forget(sid)
+        drop = getattr(self.app, "forget_station_metrics", None)
+        if drop is not None:
+            threading.Thread(target=drop, args=(sid,), name="station-delete", daemon=True).start()
 
     def handle(self, method: str, path: str, query: str, headers, body: Callable[[int], bytes | None] | None):
         if path.startswith(STT_API):                 # a GPU worker (#639): its own token, never a station's; not "seen"
@@ -1530,6 +1541,9 @@ class HubApp(App):
         self.metric_store = MetricStore(state / "metrics.sqlite" if state else ":memory:", may_write=self._may_write_audio,
                                         log=log, audit=self._metrics_audit, backup=S3Copies.from_env() if state else None)
         self.cad.station_metrics = self.metric_store
+        # a revoked, deleted or unknown station's rows left out wherever they are read: the paging guard's "exactly one
+        # station reports it", the suggestions, sparks, shifts, the STT arrival stats, the Signal graphs' station list
+        self.metric_store.ignored = self.hub.stations.metrics_ignored
         self.health.metrics = self.metric_store.health     # Settings > Station > Health: a warning if copies stall
         # #606: the suggested squelch, Health's sparks (GET /api/cad/metrics?view=) and the shift warnings (Health hints)
         from sizeup.cloud.metricsinsight import SECTION as SIGNAL_SECTION, Insight
@@ -1542,6 +1556,7 @@ class HubApp(App):
         self._stt_arrival_cache = None
         self.health.stt_arrival = self.stt_arrival_stats
         self._renaming = threading.Lock()                  # apply_station_renames: one at a time
+        self._forgetting = threading.Lock()                # forget_station_metrics: one at a time
         app_mod._mark("hub")
 
     def _perf_sizes(self) -> None:
@@ -4751,6 +4766,48 @@ class HubApp(App):
         finally:
             self._renaming.release()
 
+    def forget_station_metrics(self, sid: str, max_chunks: int | None = None) -> int:
+        """A deleted station's signal metrics removed (Hub._station_deleted, #1113), and what was worked out from them.
+        Only while its deletion is pending (StationRegistry.pending_deletions), which it ends; on a standby (fenced), or
+        when it fails, it stays pending (the leader's janitor resumes it: resume_station_deletions) and its rows stay
+        ignored when read. The rows deleted."""
+        from sizeup.cloud.metricstore import MetricsError
+        reg = self.hub.stations
+        store = getattr(self, "metric_store", None)
+        if store is None:
+            return 0
+        with self._forgetting:                     # (the delete's thread and the janitor's resume: one at a time)
+            if sid not in reg.pending_deletions():
+                return 0
+            try:
+                n = store.forget_station(sid, max_chunks=max_chunks)
+            except fence_mod.FencedWrite:
+                return 0                           # not the leader: the next one's janitor resumes it
+            except MetricsError as e:              # counted again (an admin made it the shared token's id): kept
+                self.hub.log(f"stations: {sid}: station metrics kept: {e}")
+                reg.deletion_done(sid)
+                return 0
+            except Exception as e:  # noqa: BLE001 - its rows are ignored when read anyway; resumed at the next turn
+                self.hub.log(f"stations: {sid}: station metrics not deleted: {type(e).__name__}: {e}")
+                return 0
+            if store.holds(sid):                   # (the turn's budget spent: the next turn goes on)
+                return n
+            reg.deletion_done(sid)
+        ins = getattr(self, "metric_insight", None)
+        if ins is not None:
+            ins.forget_station(sid)
+        if n:
+            self.hub.log(f"stations: station metrics: {n} row(s) of deleted {sid} removed")
+            store.copy_soon()
+        self._stt_arrival_cache = None
+        return n
+
+    def resume_station_deletions(self) -> int:
+        """Deleted stations whose rows weren't all removed (a restart, a failover, the CLI's delete): finished now (the
+        janitor's turn), RESUME_CHUNKS chunks a station a turn at most (a backlog never holds up the turn's rollups:
+        the next turn goes on). The rows deleted."""
+        return sum(self.forget_station_metrics(sid, RESUME_CHUNKS) for sid in self.hub.stations.pending_deletions())
+
     def _metrics_backup(self) -> None:
         """The station metrics' copies (sizeup/cloud/metricstore.py backup_turn): settle from the bucket, then a copy
         every 3 h. The leader's only (the store checks); never takes anything down."""
@@ -4793,6 +4850,7 @@ class HubApp(App):
         """The janitor's station-metrics turn: the renames, then the rollups and retention (maintain), which wait for
         the next turn while a move runs (a rollup of a move half done would be wrong). None: skipped for a move."""
         self.apply_station_renames()
+        self.resume_station_deletions()
         if not self._renaming.acquire(blocking=False):
             return None
         try:

@@ -813,7 +813,8 @@ class Insight:
         page_min, page_min_at, open_ceiling, close_ceiling, untagged, pages, pages_held, others, days, why_none}, each
         None when its window has too little (why_none: why there is no Open ceiling, page_ceiling); None when no station
         reports the channel. Several stations reporting it (more SDR stations, or a station id seen once): their toned
-        pages pooled, the most careful of the rest (combine_levels); a station with nothing never makes the guard blind."""
+        pages pooled, the most careful of the rest (combine_levels); a station with nothing never makes the guard blind.
+        A revoked, deleted or unknown station's rows never count at all (MetricStore.ignored)."""
         now = self.clock() if now is None else now
         rows = [r for r in (self.suggestion(st, s, now) for st, s in self._live(now) if s == subject) if r.get("minutes")]
         return combine_levels(rows)
@@ -823,6 +824,25 @@ class Insight:
         with self._lock:
             for k in [k for k in self._sugg if k[1] == subject]:
                 del self._sugg[k]
+
+    def _counted(self) -> Callable[[str], bool]:
+        """station -> counted: the store's index leaves out a revoked, deleted or unknown station (MetricStore.ignored),
+        and so does all worked out from it; this for what was worked out before it was (the shifts in force)."""
+        k = getattr(self.store, "_kept", None)
+        return k() if k is not None else (lambda st: True)
+
+    def _shifts(self) -> list[dict]:
+        kept = self._counted()
+        return [f for f in self.found if not f.get("station") or kept(f["station"])]
+
+    def forget_station(self, station: str) -> None:
+        """A station deleted (sizeup/cloud/hub.py, #1113): what was worked out from its rows dropped now."""
+        with self._lock:
+            for k in [k for k in self._sugg if k[0] == station]:
+                del self._sugg[k]
+            self._spark = None
+            self.found = [f for f in self.found if f.get("station") != station]
+            self._drift = [f for f in self._drift if f.get("station") != station]
 
     def renamed(self, old: str, new: str) -> None:
         """A station renamed (its rows moved to `new`, sizeup/cloud/hub.py apply_station_renames): what was worked out
@@ -963,7 +983,7 @@ class Insight:
         return [{"channel": f["subject"], "level": f.get("level") or "warn", "kind": "metrics_shift", "text": f["text"],
                  "at": f["at"], **({"title": f["title"]} if f.get("title") else {}),
                  "link": f"#settings/radios/signal?s={quote(f['subject'], safe='')}&at={int(f['at'])}"}
-                for f in sorted(self.found, key=lambda f: -f["at"])]
+                for f in sorted(self._shifts(), key=lambda f: -f["at"])]
 
     # -- Health's sparks --------------------------------------------------------------------------------------------
 
@@ -1014,5 +1034,5 @@ class Insight:
         if name == "spark":
             return self.spark(now)
         if name == "shifts":
-            return {"shifts": self.found, "at": self.turned_at, "settings": self.cfg()}
+            return {"shifts": self._shifts(), "at": self.turned_at, "settings": self.cfg()}
         raise ValueError("view: squelch, spark or shifts")
