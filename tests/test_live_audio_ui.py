@@ -1886,3 +1886,232 @@ def test_a_stream_while_a_suspend_is_still_in_flight_is_heard_live_never_frozen(
     done = pg.evaluate("() => performance.now()")
     assert not [x for x in pg.evaluate("() => window.__realSuspends") if t < x < done]   # never frozen under it
     assert not pg.errors, pg.errors
+
+
+def test_a_dropped_stream_then_a_new_one_after_the_idle_suspend_is_heard_live(browser, site):  # noqa: F811
+    """A stream dropped while it plays (a receiver restart on a squelch save: outcome dropped) frees the player; the
+    context is suspended once idle (CTX_IDLE_MS), and the next stream on the channel resumes it and is heard live from
+    its lead, no underrun, the player playing it (not stuck on the dropped one)."""
+    from tests.live_fake_station import chunk, stream
+    air = Air()
+    pg = _console_without(browser, site, air, CTXS)
+    pg.evaluate(SPY)
+    armed_and_wanting(pg, site)
+    t0 = time.time()
+    sid = f"FG1-{int(t0 * 1000)}"
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [chunk(k, t0 - 0.2 + k * 0.25) for k in range(8)])]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.firstAudible['{sid}'] > 0")
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [], end={"outcome": "dropped", "clips": []})]})
+    wait(pg, "() => !LivePlayer.debug.playing && LivePlayer.debug.priority === 0 && LivePlayer.debug.normal === 0", timeout=6000)
+    wait(pg, "() => window.__ctxs.length === 1 && window.__ctxs[0].state === 'suspended'", timeout=6000)
+    pg.evaluate("() => { window.__sched = []; }")
+    sched = fg1_key_up(pg, site)
+    assert sched, sched
+    assert sched[0]["state"] == "running"                       # resumed before its first sample
+    ctx = sched[0]["ctx"]
+    assert all(abs(b["when"] - (a["when"] + a["n"] / ctx)) < 0.5 / ctx for a, b in zip(sched, sched[1:]))   # no underrun
+    assert sum(s["n"] for s in sched) == pytest.approx(10 * 0.25 * ctx, abs=64)       # all of it, heard
+    assert not pg.errors, pg.errors
+
+
+@pytest.mark.parametrize("came", ["before_tap", "after_tap"])
+def test_a_stream_a_reload_cut_plays_its_clip_once_after_the_tap_from_where_live_stopped(browser, site, came):  # noqa: F811
+    """2026-12-03: a page cut partway by a reload (the browser's, or a new build's, #1042). The reloaded page waits
+    for one click (Tap for sound, pulsing) and then took only what was new: the clip of the cut stream, older than
+    NEW_SLACK_S by then, never played. Now the tab carries what it owed over the reload: once armed, the clip plays from
+    where live stopped, whether it was logged before the click (prime) or after (a push), never as too old, and once."""
+    from tests.live_fake_station import chunk, stream
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    t0 = time.time()
+    sid = f"FG1-{int(t0 * 1000)}"
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [chunk(k, t0 - 0.2 + k * 0.25) for k in range(24)])]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 1.2")
+    pg.reload()
+    pg.wait_for_function("typeof cad !== 'undefined' && cad.state && window.LivePlayer")
+    assert pg.evaluate("() => LivePlayer.on && !LivePlayer.armed && LivePlayer.owed === 1")
+    tap = pg.evaluate("() => { const b = document.getElementById('lp-on'); "
+                      "return [b.classList.contains('blocked'), getComputedStyle(b).animationName, b.textContent.trim()]; }")
+    assert tap == [True, "lptap", "Tap for sound"]
+    # the transmission ends, its clip is logged; the click comes more than NEW_SLACK_S after it began
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [], end={
+        "outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 6.0}]})]})
+    row = air.heard(sid, "fm:FG1", "fire", True, 6, "FG1", start=t0)
+    if came == "before_tap":                                      # on the newest page when Listen gets its click
+        air.pending.remove(row)
+        air.rows.append(row)
+    pg.wait_for_timeout(max(0.0, t0 + 11.5 - time.time()) * 1000)
+    listen_on(pg)
+    if came == "after_tap":
+        push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0", timeout=8000)
+    first = pg.evaluate("() => LivePlayer.debug.t")
+    assert 0.6 < first < 4.0, first                               # from where live stopped (1.2 s and more), not 0
+    assert pg.evaluate("() => LivePlayer.owed") == 0
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=12000)
+    push(pg)
+    pg.wait_for_timeout(500)
+    assert not pg.evaluate("() => LivePlayer.debug.playing")     # once
+    pg.reload()                                                   # nothing owed now: nothing carried
+    pg.wait_for_function("typeof cad !== 'undefined' && cad.state && window.LivePlayer")
+    assert pg.evaluate("() => LivePlayer.owed") == 0
+    assert not pg.errors, pg.errors
+
+
+def test_a_reload_with_nothing_owed_carries_nothing_and_listen_off_forgets_it(browser, site):  # noqa: F811
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    pg.reload()
+    pg.wait_for_function("typeof cad !== 'undefined' && cad.state && window.LivePlayer")
+    assert pg.evaluate("() => [LivePlayer.on, LivePlayer.armed, LivePlayer.owed, sessionStorage.getItem('sizeup.cad.listen.carry')]") \
+        == [True, False, 0, None]
+    assert not pg.errors, pg.errors
+
+
+def test_the_new_builds_reload_waits_while_a_stream_this_tab_hears_is_on_the_air(browser, site):  # noqa: F811
+    """#1042's safe moment: not while a stream on a channel this tab hears is on the air (taken live here or not: its
+    clip is owed), nor while one waits for its clip; one on a channel it doesn't hear, or ended, doesn't hold it."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    got = pg.evaluate("""() => {
+      const was = cad.state, now = Date.now() / 1000;
+      const on = (s) => { cad.state = Object.assign({}, was, { live_audio: { on: true, streams: [s] } });
+                          const r = [LivePlayer.busy(), StaleTab.safe()]; cad.state = was; return r; };
+      const fg1 = { sid: "FG1-x", source: "fm:FG1", channel: "FG1", kind: "fm", service: "fire", system: "analog", ours: 1, start: now };
+      const pd = { sid: "PD-x", source: "p25:westchester:2222", talkgroup: 2222, system: "westchester", service: "police", ours: 0, start: now };
+      return [LivePlayer.busy(), on(fg1), on(pd), on({ ...fg1, ended: { outcome: "clip", clips: [] } })];
+    }""")
+    assert got[0] is False
+    assert got[1] == [True, False]
+    assert got[2][0] is False
+    assert got[3][0] is False
+    assert not pg.errors, pg.errors
+
+
+def _cut_by_a_reload(pg, site, seconds=6.0):
+    """FG1 on the air (its chunks posted now, no end yet), played here partway, then the tab reloaded -> (sid, t0)."""
+    from tests.live_fake_station import chunk, stream
+    t0 = time.time()
+    sid = f"FG1-{int(t0 * 1000)}"
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [chunk(k, t0 - 0.2 + k * 0.25)
+                                                                                for k in range(int(seconds / 0.25))])]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 1.2")
+    reload(pg)
+    return sid, t0
+
+
+def reload(pg):
+    pg.reload()
+    pg.wait_for_function("typeof cad !== 'undefined' && cad.state && window.LivePlayer")
+
+
+def test_what_a_reload_cut_is_owed_for_carry_ms_from_the_first_reload_not_the_last(browser, site):  # noqa: F811
+    """Review of #1127: a tab left on Tap for sound across reloads keeps each item's first time; CARRY_MS after it, the
+    item is let go (shortened here: 6 s; reloads at 0 and 3 s, the click at 6.5 s)."""
+    air = Air()
+    pg = _console_without(browser, site, air, "window.SIZEUP_LISTEN_CARRY_MS = 6000;")
+    armed_and_wanting(pg, site)
+    sid, _ = _cut_by_a_reload(pg, site)
+    first = time.time()
+    assert pg.evaluate("() => LivePlayer.owed") == 1
+    pg.wait_for_timeout(3000)
+    reload(pg)
+    assert pg.evaluate("() => [LivePlayer.armed, LivePlayer.owed]") == [False, 1]       # carried again, its time kept
+    pg.wait_for_timeout(max(0.0, first + 6.5 - time.time()) * 1000)
+    assert pg.evaluate("() => LivePlayer.owed") == 0
+    listen_on(pg)
+    assert pg.evaluate("() => LivePlayer.carry") is None
+    assert not pg.errors, pg.errors
+
+
+def test_an_owed_clip_pushed_off_the_newest_page_by_busy_traffic_still_plays(browser, site):  # noqa: F811
+    """Review of #1127: prime reads only the newest 20 rows; 30 others logged after the owed clip and before the click
+    push it off. The owed clip is asked for where it is (its source, around its start) and plays."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    sid, t0 = _cut_by_a_reload(pg, site)
+    site.relay.ingest({"v": 1, "station": "", "streams": [{"sid": sid, "kind": "fm", "key": "fm:FG1", "source": "fm:FG1",
+                       "system": "fm", "channel": "FG1", "start": t0, "chunks": [],
+                       "end": {"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 6.0}]}}]})
+    row = air.heard(sid, "fm:FG1", "fire", True, 6, "FG1", start=t0)
+    air.pending.remove(row)
+    air.rows.append(row)
+    for k in range(30):                                            # busy traffic after it, on another channel
+        other = air.heard(f"o{k}", "p25:westchester:1111", "fire", True, 1, "Fire Dispatch", talkgroup=1111, start=t0 + 1 + k * 0.1)
+        air.pending.remove(other)
+        air.rows.append(other)
+    listen_on(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{sid}'", timeout=8000)
+    assert pg.evaluate("() => LivePlayer.owed") == 0
+    assert not pg.errors, pg.errors
+
+
+def test_a_clip_only_stream_whose_clip_came_is_not_carried_as_well(browser, site):  # noqa: F811
+    """Review of #1127: B keys up while A plays (clip only); B's clip comes and waits in the queue; the tab reloads.
+    Carried: A (cut partway) and B's clip, never B's stream too (its clip would play twice)."""
+    air = Air()
+    pg = overlap_console(browser, site, air)
+    s0 = time.time()
+    a = f"p25:westchester:2222:{int(s0 * 1000)}"
+    p25_stream(site, a, 2222, s0, 8.0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{a}'")
+    tb = time.time()
+    b = f"HPNTower-{int(tb * 1000)}"
+    site.station.key_up(b, "HPN Tower", 1.0, kind="airband", start=tb)           # its end not here yet
+    wait(pg, "() => LivePlayer.debug.pending === 1")
+    assert pg.evaluate("() => LivePlayer.busy()")
+    site.station.join()
+    air.heard(b, "air:HPN Tower", "air", False, 1, "HPN Tower", system="airband", mhz=118.575, start=tb)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.pending === 0 && LivePlayer.debug.playing === 'live:{a}' && LivePlayer.debug.normal === 1")
+    reload(pg)
+    assert pg.evaluate("() => LivePlayer.carry") == {"streams": [{"sid": a, "whole": False}], "clips": [b]}
+    assert not pg.errors, pg.errors
+
+
+def test_a_closed_stream_heard_whole_before_a_reload_never_plays_its_clip(browser, site):  # noqa: F811
+    """Review of #1127: a closed stream played to its end here, its end not come when the tab reloads: carried as heard
+    whole; its clip, when it comes, is not played (not even its last half second), nor its stream again."""
+    air = Air()
+    fetched = []
+    pg = police_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    s0 = time.time()
+    sid = f"c{int(s0)}-t1"
+    closed_pd(site, sid, s0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    air.heard(sid, "p25:westchester:2222", "police", False, 1.5, "PD Main", talkgroup=2222, start=s0)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.waits === 1")
+    assert pg.evaluate("() => LivePlayer.busy()")                  # a row waiting for its stream's end
+    reload(pg)
+    assert pg.evaluate("() => LivePlayer.carry") == {"streams": [{"sid": sid, "whole": True}], "clips": []}
+    listen_on(pg)
+    push(pg)
+    wait(pg, f"() => LivePlayer.seen('{sid}')", timeout=8000)
+    never(pg, "() => !!LivePlayer.debug.playing", seconds=1.5)
+    assert not fetched, fetched
+    assert pg.evaluate("() => LivePlayer.owed") == 0
+    assert not pg.errors, pg.errors
+
+
+def test_only_a_reload_of_the_page_takes_what_it_owed(browser, site):  # noqa: F811
+    """Review of #1127: a navigation to the console (not a reload: a link, a tab reopened or duplicated, Back) never
+    takes another page's carry."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    from tests.live_fake_station import chunk, stream
+    t0 = time.time()
+    sid = f"FG1-{int(t0 * 1000)}"
+    site.relay.ingest({"v": 1, "station": "", "streams": [stream(sid, "FG1", t0, [chunk(k, t0 - 0.2 + k * 0.25) for k in range(24)])]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 1.2")
+    pg.goto(site.base + "/cad")
+    pg.wait_for_function("typeof cad !== 'undefined' && cad.state && window.LivePlayer")
+    assert pg.evaluate("() => [LivePlayer.on, LivePlayer.owed, sessionStorage.getItem('sizeup.cad.listen.carry')]") == [True, 0, None]
+    assert not pg.errors, pg.errors

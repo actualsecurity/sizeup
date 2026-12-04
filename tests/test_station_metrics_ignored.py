@@ -57,8 +57,8 @@ def paging_week(store, station, subject="S2"):
     """A paging channel's week of floor records and pages, as the real station sends them."""
     put(store, station, subject, floor_minutes(NOW - 7 * DAY, 7 * 1440, q90=lambda k, r: r.gauss(9.5, 0.4),
                                                kind="paging"))
-    put(store, station, subject, transmissions(NOW - 7 * DAY, 7 * DAY,
-                                               [random.Random(k).uniform(18, 26) for k in range(40)], kind="page"))
+    put(store, station, subject, [dict(d, pc=1, tn=1) for d in transmissions(
+        NOW - 7 * DAY, 7 * DAY, [random.Random(k).uniform(18, 26) for k in range(40)], kind="page")])
 
 
 def stray_burst(store, subject="S2"):
@@ -105,9 +105,10 @@ def test_a_revoked_stray_never_blinds_the_paging_guard(tmp_path):
     assert alone is not None and alone["pages"] > 0           # one station reports it: the guard has its numbers
     reg.add(STRAY)
     stray_burst(store)
-    assert ins.paging_levels("S2") is None                    # two active stations: no one station's numbers (as before)
+    assert {st for st, s in ins._live(NOW) if s == "S2"} == {REAL, STRAY}   # active: a station like any other
     reg.revoke(STRAY)
-    assert ins.paging_levels("S2") == alone                   # the revoked one never counts: "exactly one" again
+    assert {st for st, s in ins._live(NOW) if s == "S2"} == {REAL}
+    assert ins.paging_levels("S2") == alone                   # the revoked one never counts
     assert [c["station"] for c in ins.squelch(NOW)["channels"]] == [REAL]
     assert {r["station"] for r in ins.spark(NOW)["subjects"]} == {REAL}
     assert {s["station"] for s in store.index()["series"]} == {REAL}
@@ -373,3 +374,26 @@ def test_the_janitor_resumes_a_backlog_over_turns(tmp_path, monkeypatch):
         assert reg.pending_deletions() == [] and not store.holds(STRAY) and turns > 3
     finally:
         hub.close()
+
+
+def test_pooled_stations_and_a_revoked_stray_at_once(tmp_path):
+    """#1133 pools the toned pages of every station reporting a channel (a station with weak ones pulls the Open ceiling
+    down; one with none changes nothing). A revoked stray's pages are never in the pool: an active second station's
+    weak pages pull it down, the same station revoked leaves the real station's ceiling alone."""
+    reg, store, ins = setup(tmp_path)
+    floor = floor_minutes(NOW - 7 * DAY, 7 * 1440, q90=lambda k, r: r.gauss(5.0, 0.3), kind="paging")
+    put(store, REAL, "S2", floor)
+    put(store, REAL, "S2", [dict(d, pc=1, tn=1) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [31.0] * 12,
+                                                                        kind="page")])
+    alone = ins.paging_levels("S2")
+    assert alone["pages"] == 12 and alone["open_ceiling"] == 22.0
+    reg.add(STRAY)
+    put(store, STRAY, "S2", floor_minutes(NOW - 2 * DAY, 2 * 1440, q90=lambda k, r: r.gauss(5.0, 0.3), kind="paging"))
+    put(store, STRAY, "S2", [dict(d, pc=1, tn=1) for d in transmissions(NOW - 2 * DAY, 2 * DAY, [30.0] * 8 + [7.7],
+                                                                         kind="page", seed=5)])
+    pooled = ins.paging_levels("S2")
+    assert pooled["pages"] == 21 and pooled["page_min"] == 7.7 and pooled["open_ceiling"] < alone["open_ceiling"]
+    reg.revoke(STRAY)
+    assert ins.paging_levels("S2") == alone                   # its weak pages out of the pool: the real ceiling holds
+    put(store, "st-once", "S2", [dict(floor[-1], at=NOW - 3 * 3600)])     # an unknown id seen once: nothing either
+    assert ins.paging_levels("S2") == alone
