@@ -166,14 +166,15 @@ jobs:
       - run: uv pip install -q -e ".[dev]"
       - name: "The pinned Playwright and the image's browsers agree"
         run: python -c "import importlib.metadata as m; assert m.version('playwright') == '1.65.2', m.version('playwright')"
-      - name: "Roboto (the console's font stack names it; the layout tests measure text, and a default font is wider)"
-        # one small package (the only apt left in this job)
+      - name: "Roboto 2.138 (the console's font stack names it; the layout tests measure text, and a default font is wider)"
+        # the release zip, not apt (nothing in this job touches an apt mirror); Debian's fonts-roboto is this same 2.138
         run: |
           for try in 1 2 3; do
-            apt-get update -q || true
-            apt-get install -y --no-install-recommends fonts-roboto && break
+            curl -fsSL -o /tmp/roboto.zip https://github.com/googlefonts/roboto/releases/download/v2.138/roboto-unhinted.zip && break
             sleep 5
           done
+          mkdir -p /usr/local/share/fonts/roboto
+          python -c "import zipfile; z = zipfile.ZipFile('/tmp/roboto.zip'); [z.extract(n, '/usr/local/share/fonts/roboto') for n in z.namelist() if n.endswith('.ttf')]"
           fc-cache -f
           fc-list | grep -qi roboto || { echo "::error::Roboto is not installed"; exit 1; }
       - name: "This shard's browser test files"
