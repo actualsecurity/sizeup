@@ -42,6 +42,8 @@ notice when it clears:
                   another app, its job down). See "Dispatch coverage" below
     cover:station the station silent past COVER_DOWN_S: all its dispatch jobs, one alert           critical, urgent
     stuck:<chan>  a channel's squelch open without a break (#116's flag)                   warning
+    fault:<chan>  a channel's reader hitting processing errors (sizeup/radio/readerguard.py:   critical
+                  FAULT_N a minute): it reads on, but transmissions may be cut or lost
     trunk         "P25 trunk silent" (#258): trunk-recorder running but no call on ANY       critical
                   talkgroup for the trunk window, or the control channel lost (its decode
                   rate under 2/s) for CC_LOST_S: see "The P25 trunk" below
@@ -52,8 +54,10 @@ notice when it clears:
                   incident source's event the hub refuses for good, held in the station's
                   quarantine (sizeup/cloud/outbox.py): sent again slowly, then stuck until a
                   person drops it; "Station alarm delivered late, not raised" for one the hub
-                  took too late (sizeup/cad/alarms.py MAX_AGE_S)
-    rejected_minor:<type> another type refused, for REJECTED_RECENT_S after its last refusal   warning
+                  took too late (sizeup/cad/alarms.py MAX_AGE_S); also any other type (a
+                  recording) refused as bad_json once it is stuck after its tries (RESEND_REASONS)
+    rejected_minor:<type> another type refused, for REJECTED_RECENT_S after its last refusal,   warning
+                  or refused as bad_json and still being sent again (its next try)
                   (its own mute kind: muting it never hides a critical one)
     disk          the station's disk over disk_pct (90) full                               warning (critical
                                                                                            from DISK_CRITICAL)
@@ -186,6 +190,7 @@ from urllib.parse import quote
 from sizeup import tz
 from sizeup.channels import CHATTER_PER_MIN
 from sizeup.cloud.autoupdate import public, same_build, short
+from sizeup.cloud.outbox import CRITICAL_KINDS
 
 TICK_S = 5.0
 JOB_GRACE_S = 60.0          # a dongle's job may be down this long (a restart, a switch) before it is an alert
@@ -249,6 +254,7 @@ MUTE_SECTION = "alert_mutes"    # the CAD settings section of the mutes (sizeup/
 MUTE_KINDS = {"adsb": "ADS-B receiver down", "whisper": "Speech-to-text down", "stt_backlog": "Speech-to-text behind",
               "job": "Channel not running", "sdr": "SDR gone", "noaudio": "SDR no audio", "group": "Antenna group short", "dup": "Duplicate dongle serial",
               "recorder": "trunk-recorder down", "trunk": "P25 trunk silent", "stuck": "Channel stuck open",
+              "fault": "Channel processing errors",
               "cover": "Dispatch coverage lost (urgent)", "off": "Dispatch channel Off",
               "silent": "Station silent", "id_mismatch": "Station rejected (id mismatch)", "behind": "Station behind the hub", "update": "Station update failed",
               "outbox": "Station's events backing up", "rejected": "Station event rejected (critical)",
@@ -326,6 +332,9 @@ def _rejected_alerts(q: dict, now: float) -> dict[str, dict]:
     out: dict[str, dict] = {}
     rows = q.get("rows") or []
     for kind, c in (q.get("kinds") or {}).items():
+        if kind not in CRITICAL_KINDS:
+            out.update(_resent_alerts(kind, c, rows, now))
+            continue
         crit = [r for r in rows if r["kind"] == kind and r["critical"]]
         if c["critical"]:
             late = c["late"] == c["critical"]
@@ -349,6 +358,43 @@ def _rejected_alerts(q: dict, now: float) -> dict[str, dict]:
                 "text": f"{minor} kept on the station, not sent again" + (f" · {last['reason']}" if last else "")
                         + (f": {last['error']}" if last and last["error"] else ""),
                 "since": c["minor_first"] or c["minor_last"]}
+    return out
+
+
+def _resent_alerts(kind: str, c: dict, rows: list[dict], now: float) -> dict[str, dict]:
+    """Another type (a recording, ...) refused: its rows sent again (any type the hub could not read, bad_json: outbox.py
+    RESEND_REASONS) are a warning while they still have tries, with the next one, beside the ones kept and never sent
+    again ("rejected_minor:<type>"); critical ("rejected:<type>", with Dismiss) only once one is stuck, no more tries."""
+    out: dict[str, dict] = {}
+    mine = [r for r in rows if r["kind"] == kind]
+    stuck = c["stuck"]
+    resending = max(0, c["critical"] - stuck - c["late"])
+    minor = c["n"] - c["critical"]
+    if stuck:
+        last = max((r for r in mine if r["state"] == "stuck"), key=lambda r: r["last_at"], default=None)
+        out[f"rejected:{kind}"] = {
+            "severity": "critical", "title": f"Station event rejected by hub: {kind}",
+            "text": f"{stuck} stuck on the station (no more tries)" + (f" · {last['reason']}" if last else "")
+                    + (f": {last['error']}" if last and last["error"] else ""),
+            "since": c["critical_first"] or min((r["first_at"] for r in mine if r["critical"]), default=now),
+            "dismiss": kind}
+    recent = minor > 0 and c["minor_last"] is not None and now - c["minor_last"] <= REJECTED_RECENT_S
+    if resending or recent:
+        parts = []
+        if resending:
+            nxt = min((r["next_at"] for r in mine if r["critical"] and r["next_at"] is not None), default=None)
+            last = max((r for r in mine if r["critical"] and r["state"] == "held"), key=lambda r: r["last_at"],
+                       default=None)
+            parts.append(f"{resending} sent again" + (f" · {last['reason']}" if last else "")
+                         + (f" · next try {_hhmm(nxt)}" if nxt else ""))
+        if recent:
+            last = max((r for r in mine if not r["critical"]), key=lambda r: r["last_at"], default=None)
+            parts.append(f"{minor} kept on the station, not sent again" + (f" · {last['reason']}" if last else "")
+                         + (f": {last['error']}" if last and last["error"] else ""))
+        since = [t for t in ((c["critical_first"] if resending else None), (c["minor_first"] or c["minor_last"])
+                             if recent else None) if t is not None]
+        out[f"rejected_minor:{kind}"] = {"severity": "warning", "title": f"Station event rejected by hub: {kind}",
+                                         "text": " · ".join(parts), "since": min(since, default=now)}
     return out
 
 
@@ -473,10 +519,27 @@ def station_adapter(a) -> dict | None:
     source's health. Only these keys pass (the station sends no URL or credential; nothing else is shown either)."""
     if not isinstance(a, dict) or a.get("state") in (None, "", "off"):
         return None
-    health = [{k: str(h.get(k) or "")[:120] for k in ("source", "label", "state", "reason")}
+    health = [{**{k: str(h.get(k) or "")[:120] for k in ("source", "label", "state", "reason")}, "until": _time(h.get("until"))}
               for h in (a.get("health") if isinstance(a.get("health"), list) else []) if isinstance(h, dict)][:10]
-    return {"state": str(a.get("state"))[:20], "repo": str(a.get("repo") or "")[:40],
-            "commit": str(a.get("commit") or "")[:12], "text": str(a.get("text") or "")[:400], "health": health}
+    out = {"state": str(a.get("state"))[:20], "repo": str(a.get("repo") or "")[:40],
+           "commit": str(a.get("commit") or "")[:12], "text": str(a.get("text") or "")[:400], "health": health}
+    # (#1112) a start held after restarts (when it goes ahead), and the log-ons a restart would spend
+    if _time(a.get("start_hold")) is not None:
+        out["start_hold"] = _time(a.get("start_hold"))
+    lo = a.get("logons")
+    if isinstance(lo, dict) and all(_int_ok(lo.get(k)) for k in ("left", "of")):
+        out["logons"] = {"left": lo["left"], "of": lo["of"], "window_s": _time(lo.get("window_s")),
+                         "low": lo.get("low") is True}
+    return out
+
+
+def _time(v) -> float | None:
+    """A positive finite number (epoch seconds, or seconds), else None."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 else None
+
+
+def _int_ok(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 1000
 
 
 class Metrics:
@@ -997,6 +1060,9 @@ class StationHealth:
                           "mhz": r.get("mhz"), "state": r.get("state"), "word": r.get("word") or "",
                           "detail": str(r.get("detail") or "")[:200], "open": bool(r.get("open")),
                           "open_s": r.get("open_s"), "stuck": bool(r.get("stuck")), "quieting_db": r.get("quieting_db"),
+                          "faulted": bool(r.get("faulted")), "errors": r.get("errors") if isinstance(
+                              r.get("errors"), int) and not isinstance(r.get("errors"), bool) else None,
+                          "error": str(r.get("error") or "")[:200],
                           "short_per_min": short if isinstance(short, (int, float)) else None,
                           "restarts": r.get("restarts", 0), "last_heard": heard + hub.skew if heard else None,
                           "quiet_s": quiet, "typical_gap_s": typical, "gaps": len(gaps), "hint": hint})
@@ -1378,6 +1444,12 @@ class StationHealth:
                     "text": f"{c['label']} squelch open since {_hhmm(now - float(c['open_s'] or 0))} · "
                             "likely noise (check squelch, antenna)",
                     "since": now - float(c["open_s"] or 0)}      # (no running duration in the text: the panel counts)
+            if c.get("faulted"):
+                out[f"fault:{c['label']}"] = {
+                    "severity": "critical", "title": f"{c['label']} processing errors",
+                    "text": f"{c['label']}: its reader keeps hitting errors ({c.get('errors') or '?'} so far; last: "
+                            f"{c.get('error') or '?'}) · transmissions may be cut or lost; see the station log",
+                    "since": now}
         ob = m["outbox"]
         if ob["pending"] and ob["age_s"] is not None and ob["age_s"] >= self.outbox_s:
             out["outbox"] = {"severity": "warning", "title": "Station's events backing up",
