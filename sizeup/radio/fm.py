@@ -1197,7 +1197,7 @@ def pl_text(est: tuple[str, float | None]) -> str:
 
 
 def pl_tag(est: tuple[str, float | None]) -> str:
-    """'PL 156.7' | 'PL none' | 'PL ?' (unsure, or no estimate): the same tokens on every line CloudWatch counts."""
+    """'PL 156.7' | 'PL none' | 'PL ?' (unsure, or no estimate): the same tokens on the recording-end and hold lines (a regex "PL \\S+" finds them)."""
     v, hz = est
     return f"PL {hz:g}" if v == "tone" and hz else "PL none" if v == "none" else "PL ?"
 
@@ -1567,7 +1567,13 @@ class NfmReceiver:
         if self._pl_pool is None:
             from concurrent.futures import ThreadPoolExecutor
             self._pl_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hold-pl")
-        self._pl_pool.submit(fn)
+
+        def run() -> None:
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001 - a diagnostic: said, never lost silently
+                self.on_event(f"{self.channel.label}: hold log line failed: {type(e).__name__}: {e}")
+        self._pl_pool.submit(run)
 
     def _hold_say(self, msg: str, audio: np.ndarray | None) -> None:
         self._hold_pl = safe_pl_tag(audio)
@@ -1599,7 +1605,7 @@ class NfmReceiver:
         n = getattr(sq, "carrier_opens", 0)
         if n != self._carrier_opens_seen:
             if n > self._carrier_opens_seen:
-                self.on_event(f"{self.channel.label}: tones or speech on the held carrier: recording")
+                self._pl_job(lambda: self.on_event(f"{self.channel.label}: tones or speech on the held carrier: recording"))
             self._carrier_opens_seen = n
         since = sq.busy_since
         if since is None:

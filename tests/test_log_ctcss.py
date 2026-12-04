@@ -65,14 +65,14 @@ def test_both_hold_lines_have_the_pl_of_the_carrier(pl, want):
     assert [s.reason for s in segs] == ["carrier"]
 
 
-def test_logging_changes_nothing_in_the_squelch():
+def test_segments_are_the_same_with_and_without_the_hold_watch():
     audio = np.concatenate([hiss(4.0), keyed(voice_like(3.0)), hiss(2.0), carrier(int(35 * RATE), 26.0), hiss(4.0)])
     a = run_squelch(audio, **PAGING)
     events, b, _r = _hold_lines(audio)
     assert [(s.reason, round(s.end - s.start, 3)) for s in a] == [(s.reason, round(s.end - s.start, 3)) for s in b]
     for x, y in zip(a, b):
         assert np.array_equal(x.audio, y.audio) and x.quieting_db == y.quieting_db
-    # the squelch's own state is the same with the copy taken or not: every segment above came out byte-identical
+    # (the same audio through the squelch alone and through the receiver's watch: identical segments; vs main, see the PR)
 
 
 def test_hold_audio_is_a_bounded_copy_and_costs_little():
@@ -89,3 +89,30 @@ def test_hold_audio_is_a_bounded_copy_and_costs_little():
     for _ in range(5):
         safe_pl_tag(held)
     assert (time.process_time() - t0) / 5 < 0.25          # one estimate per hold (a 30 s hold at most): far under a frame budget
+
+
+def test_a_page_goes_to_the_hub_before_its_pl_is_estimated(tmp_path):
+    from sizeup import app as appmod
+    from sizeup.app import App
+    from tests.appcfg import cfg
+    app = App(cfg(tmp_path))
+    app._kind = {"South 2": "paging"}
+    order = []
+    app.events = lambda kind, data, clip=None: order.append(kind)
+    real = appmod.safe_pl_tag
+    appmod.safe_pl_tag = lambda a: (order.append("pl"), real(a))[1]
+    try:
+        (page,) = held_pages(run_squelch(_page(156.7), **PAGING))
+        app._page_done(page)
+        app._keyup_pool.shutdown()                        # the PL job has run
+    finally:
+        appmod.safe_pl_tag = real
+    assert "page" in order and "pl" in order and order.index("page") < order.index("pl")
+
+
+def test_a_failed_hold_line_is_said_not_lost():
+    events = []
+    r = NfmReceiver("rtl_fm", "", None, S2, lambda c, s: None, events.append, **PAGING)
+    r._pl_job(lambda: 1 / 0)
+    r._pl_pool.shutdown()
+    assert any("hold log line failed: ZeroDivisionError" in e for e in events)

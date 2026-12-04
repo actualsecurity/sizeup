@@ -1824,7 +1824,7 @@ class App:
 
     def _page_done(self, page: Page) -> None:
         """A paging recording is complete: save it, send it to the hub, transcribe it."""
-        log(recording_note(page, safe_pl_tag(page.audio)))
+        note, audio = recording_note(page), page.audio     # (its PL is estimated after the page is sent: _page_pl)
         heard = self._page_heard(page)
         eng = self._stt_way(self.stt_engine(page.label), page.label) if heard else ""
         eng = "local" if eng == "local_bg" else eng         # (a page is never handed over as background work)
@@ -1832,10 +1832,18 @@ class App:
         if eng == "aws" and self.forwarding():
             page.status = "remote"          # the hub transcribes it (Amazon Transcribe)
         self._emit("page", self._page_doc(page), page.id)
+        self._keyup_pool.submit(self._page_pl, note, audio)     # after the hub has it: never in its way
         if not heard:
             return
         self._keep_source(page.id, page.voice)
         self._stt(page, page.voice, eng, page.label)
+
+    def _page_pl(self, note: str, audio) -> None:
+        """The recording-end line with the CTCSS estimate of the page's audio (on the key-up pool, log only)."""
+        try:
+            log(f"{note} · {safe_pl_tag(audio)}")
+        except Exception as e:  # noqa: BLE001 - a diagnostic: say so, never lose the line
+            log(f"{note} · PL ? ({type(e).__name__})")
 
     def _release_pages(self, now: float | None = None) -> None:
         """Pages whose continuation window has passed (or is still being added to, while the squelch
