@@ -323,6 +323,71 @@ def test_a_long_weak_page_is_kept_whole_across_its_max_length_pieces(cnr):
     assert all(abs(b.start - a.end) < 0.1 for a, b in zip(segs, segs[1:]))         # (no gap between the pieces)
 
 
+def _beat(t, cnr, offset=2200.0):
+    """A second carrier offset Hz from ours, its level pulsing at 1 Hz between 25 and 8 dB under ours (fm_link's extra),
+    at times t (s)."""
+    rel_db = -25 + 17 * 0.5 * (1 + np.sin(2 * np.pi * t))
+    return 10 ** ((cnr + rel_db) / 20) * np.exp(1j * 2 * np.pi * offset * t)
+
+
+def _run_beat_hold(cnr, hold_s, first=None, seed=60):
+    """hiss, then a carrier held hold_s with a second carrier beating with it (from the end of `first`, deviation sent
+    before it, if any), then hiss: made and fed a minute at a time. -> (segments, holds, the squelch, carrier up at)."""
+    rng = np.random.default_rng(seed)
+    clock = {"t": T0}
+    sq = NoiseSquelch(clock=lambda: clock["t"], **PAGING)
+    segs, holds = [], []
+
+    def feed(x):
+        for i in range(0, len(x) - FRAME + 1, FRAME):
+            clock["t"] += FRAME / RATE
+            if (s := sq.feed(x[i:i + FRAME])) is not None:
+                segs.append(s)
+            if sq.steady is not None and (not holds or holds[-1] is not sq.steady):
+                holds.append(sq.steady)
+    feed(fm_link(silence(4.0), 0, rng, carrier=False))
+    n0 = 0 if first is None else len(first)
+    total = n0 + int(hold_s * RATE)
+    step = 60 * RATE
+    for a in range(0, total, step):
+        b = min(total, a + step)
+        dev = np.zeros(b - a)
+        if a < n0:
+            dev[:min(b, n0) - a] = first[a:min(b, n0)]
+        t = np.arange(a + 1, b + 1) / RATE
+        extra = np.where(t >= n0 / RATE, _beat(t, cnr), 0)
+        feed(fm_link(dev + ctcss(b - a), cnr, rng, extra=extra))
+    feed(fm_link(silence(6.0), 0, rng, carrier=False))
+    if (s := sq.flush()) is not None:
+        segs.append(s)
+    return segs, holds, sq, 4.0
+
+
+def test_a_page_then_minutes_of_a_beating_carrier_is_not_recorded_for_good():
+    # f3b53b1e: a page's strength passed from piece to piece for as long as the hold lasted, so a page and then 8
+    # minutes of a second carrier beating with ours was 8 minutes of max-length recordings for speech-to-text (main:
+    # the page, the beat nothing). Strength now carries one piece on (a long message's next 2 minutes), never further:
+    # the beat after that is a storm, one carrier row, and the held carrier opens for nothing but tones or STEADY_DB.
+    # (Still more than main here: the beat goes on being "speech" against the page's own dead air in its first piece.)
+    rng = np.random.default_rng(12)
+    page = np.concatenate([silence(0.3), tones(1500.0), silence(0.5), speech(20.0, 700.0, rng)])
+    segs, _, _, t0 = _run_beat_hold(12, 480.0, first=page)
+    assert covers(segs, t0 + 0.3, t0 + len(page) / RATE)                       # the page
+    reasons = [s.reason for s in segs]
+    assert reasons.count("max length") <= 2 and reasons.count("carrier") <= 1
+    assert sum(s.end - s.start for s in segs if s.reason != "carrier") <= 2 * MAX_S + 1.0
+
+
+@pytest.mark.parametrize("cnr", [11, 12])
+def test_a_beating_carrier_alone_makes_the_rows_main_makes(cnr):
+    # f3b53b1e kept every storm piece whole at any level: 2 minutes a row (main: 30 s, and nothing under the static
+    # line). A storm with no tones or STEADY_DB anywhere in its chain is main's carrier now: its first 30 s, one row
+    # per CARRIER_ROW_S, under the static line nothing.
+    segs, holds, _, _ = _run_beat_hold(cnr, 360.0, seed=70 + cnr)
+    assert [s.reason for s in segs] == ["carrier"] and segs[0].end - segs[0].start <= STEADY_FRAMES * FRAME / RATE + 0.5
+    assert not any(h[2] for h in holds)
+
+
 def test_a_held_carriers_lines_stay_bounded_over_a_long_hold():
     # A strong carrier whose CTCSS tone leaks into the voice band (254.1 Hz, every frame a "tone" at 300 Hz) held 30
     # minutes: the watch kept every frame's line event (2fea8d16: ~72,000 an hour), copied on each reader error and

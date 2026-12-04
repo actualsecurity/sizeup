@@ -172,7 +172,8 @@ STEADY_DB = 3.0                # content: voice-band energy this far over the fr
 #   never goes away that long: the 30 s rule (_recheck) takes its frames back. A tonal frame is never speech.
 #   No HF guard on a tone: one on a weak carrier can read under its hiss band.
 # A second carrier beating with ours demodulates broadband (no line) and, pulsing, can pass the speech rule for good:
-# on a paging channel two minutes of only the floor rule's speech is cut as a carrier, not a recording (feed: storm).
+# on a paging channel two minutes of only the floor rule's speech is cut as a carrier, not a recording (feed: storm),
+# unless it goes straight on from a piece with tones or STEADY_DB content of its own (one piece of a long page).
 HF_GUARD_DB = 0.0
 RISE_DB = SPEECH_DB / 2
 TONE_OVER_DB = 3.0
@@ -715,8 +716,12 @@ class NoiseSquelch:
         self._recent_said: deque[bool] = deque(maxlen=20)   # (_recent without the tones)
         self._strong_last = -1              # ... and the last by STEADY_DB or as a tone (_recheck): a storm, if none
         self._saw_strong = False            # (as it came in: dense content by STEADY_DB or as a tone)
-        self._chain_strong = False          # it goes on from one that had them (a max-length piece, a continuation) ...
-        self._prev_strong = False           # ... the last one closed did
+        # A max-length piece (or a continuation) that goes straight on from one with tones or STEADY_DB content of its
+        # OWN is no storm: one piece of grace, never passed on further (a page then minutes of a beating carrier would
+        # be recorded for good). _chain_had: some piece of this max-length chain had them (a storm piece of it is kept
+        # whole, capped: _steady).
+        self._chain_strong = self._chain_had = False
+        self._prev_strong = self._prev_had = self._prev_own = False   # ... the last one closed (max length / any)
         self._lines = _Lines()              # lines in it so far (and in what it continues: _carry)
         self._carry = _Lines()
         self._prev_lines: _Lines | None = None   # the last one closed's, for a continuation of it
@@ -905,9 +910,10 @@ class NoiseSquelch:
                     # Two minutes of "speech" by the floor rule alone, no tone and nothing over the HF band, and not
                     # the rest of a page that had them (a long message: its next 2 minutes): a second carrier beating
                     # with ours (it demodulates broadband, pulsing; FG1's pulsed at ~1 Hz) holds the squelch open for
-                    # good, and every 2 minutes would be a recording. Kept as a carrier row (never transcribed), one
-                    # per CARRIER_ROW_S (_steady, storm); the held carrier then opens only for tones or STEADY_DB.
-                    return self._steady(min(len(self._frames), HANG_FRAMES), storm=True)
+                    # good, and every 2 minutes would be a recording. Nothing on it, as on main (_steady, storm: a
+                    # strong one's first 30 s a carrier row, one per CARRIER_ROW_S; a long page's later piece: kept
+                    # whole as a carrier row); the held carrier then opens only for tones or STEADY_DB.
+                    return self._steady(min(len(self._frames), HANG_FRAMES), storm=True, whole=self._chain_had)
             return self._close(len(self._frames), "max length")
         if self._quiet_run > (self._hang_live if self._live else HANG_FRAMES):
             return self._close(len(self._frames), "quiet")
@@ -1209,7 +1215,8 @@ class NoiseSquelch:
 
     def _begin(self, frame: np.ndarray, q: float, start: float, up_db: float | None = None) -> None:
         if not self.open:   # (open again straight after a max-length cut: the same transmission's next piece)
-            self._chain_strong = self._prev_strong and self._n - self._closed_n <= BUSY_GAP_FRAMES
+            near = self._n - self._closed_n <= BUSY_GAP_FRAMES
+            self._chain_strong, self._chain_had = self._prev_strong and near, self._prev_had and near
         if not self.open and (self.open_since is None or self._n - self._closed_n > BUSY_GAP_FRAMES):
             self.open_since = start
         self.open, self._start, self._chain_start = True, start, start
@@ -1234,7 +1241,7 @@ class NoiseSquelch:
     def _resume(self) -> None:
         """The transmission just opened came back inside the continuation window: it continues the last."""
         self.continuing, self._live, self._chain_start = True, self._cont_live, self._cont_chain
-        self._chain_strong = self._prev_strong
+        self._chain_strong = self._chain_had = self._prev_own
         if self._prev_lines is not None:                # (its lines go on counting: a whistle can't requalify)
             self._carry, self._lines = self._prev_lines.prune(self._n).copy(), self._prev_lines.copy()
         if self.keyups and self._last is not None:      # a new key-up instead? (_keyup_check: level, ID)
@@ -1258,7 +1265,9 @@ class NoiseSquelch:
         self._frames, self._qs, self.open, self.continuing = [], [], False, False
         self._closed_n = self._n
         self._prev_lines = self._lines.copy()
-        self._prev_strong = self._chain_strong or self._saw_strong or self._strong_last >= 0
+        own = self._saw_strong or self._strong_last >= 0              # (its own: never what it inherited)
+        cut = reason == "max length"
+        self._prev_own, self._prev_strong, self._prev_had = own, own and cut, (own or self._chain_had) and cut
         for g0, g1 in breaks:   # carrier gone (hiss) inside the hang: silence, as a radio's squelch would
             frames[g0:g1] = [np.zeros_like(f) for f in frames[g0:g1]]
         try:
@@ -1287,21 +1296,23 @@ class NoiseSquelch:
                 seg.hold_until = self.clock() + self._cont_frames * FRAME / RATE
         return seg
 
-    def _steady(self, n: int, storm: bool = False) -> Segment | None:
+    def _steady(self, n: int, storm: bool = False, whole: bool = False) -> Segment | None:
         """The squelch has been open STEADY_FRAMES with nothing on it (#116): not a carrier anyone is using.
         The transmission, if it had tones, speech or data, ended at frame n (the last of them + the hang);
         the rest is dropped. The hiss reference is relearned from what held it open, so that level can't
         open the squelch again (it comes back up by itself, as the idle level is learned, once that goes).
         Nothing at all on it: dropped, except a strong keyed carrier on a paging channel, kept whole ("carrier").
         Either way self.steady says what it was (the receiver logs it: a hold never ends unseen). storm: two minutes
-        of the floor rule's speech only (feed): a carrier row, kept whole at any level, under the same cap."""
+        of the floor rule's speech only (feed): nothing on it, as on main (a strong one: its first 30 s a carrier row,
+        under the cap); whole: a piece of a chain that had tones or STEADY_DB (a long page's), kept whole as a carrier
+        row at any level, under the same cap."""
         hold = [self.hiss * 10 ** (-v / 10) for v in self._qs[n:]]
         held = self._frames[n:] or self._frames                         # (the dead air of what held it)
         floors = _floors(np.abs(np.fft.rfft(np.stack(held) * self._win, axis=1)) ** 2) if held else None
         lines = (self._lines_all or self._lines).since(self._n - len(self._frames) + 1 + n)   # (the held part's only)
         held_s, q, start = len(self._frames) * FRAME / RATE, float(np.median(self._qs)), self._start
         content, kept, capped, now = self._last_content >= 0 and not storm, False, False, self.clock()
-        strong = (self._paging and self.keyed and q >= static_db(self.open_db)) or storm
+        strong = (self._paging and self.keyed and q >= static_db(self.open_db)) or whole
         if content:
             seg = self._close(n, "steady")
         elif strong and (self._carrier_row_at is None or now - self._carrier_row_at >= CARRIER_ROW_S):
@@ -1310,14 +1321,15 @@ class NoiseSquelch:
             # away unheard (a page with no audio is still something on the air someone may want to play back;
             # 29 s of it was a row already, 30 s left nothing at all). One per CARRIER_ROW_S: a carrier keyed
             # over and over with nothing on it is one row, not one every 30 s.
-            seg = self._close(len(self._frames), "carrier")     # (storm: all 2 minutes, whatever its level)
+            seg = self._close(STEADY_FRAMES if storm and not whole else len(self._frames), "carrier")
             kept = seg is not None
             if kept:
                 self._carrier_row_at = now
         else:                                       # nothing at all since it opened (strong: over the cap)
             capped = strong
             self._frames, self._qs, self.open, self.continuing = [], [], False, False
-            self._closed_n, self._cont_left, self._cont_run, self._prev_strong = self._n, 0, [], False
+            self._closed_n, self._cont_left, self._cont_run = self._n, 0, []
+            self._prev_strong = self._prev_had = self._prev_own = False
             seg = None
         if self._carrier is None and self.hiss > 0:
             # the reference from before the hold (never the relearned one: a hold opened over a held carrier, then
@@ -1403,7 +1415,8 @@ class NoiseSquelch:
                           or speech_seconds(np.concatenate(self._frames[:n])) >= BACKGROUND_SPEECH_S
                           or sum(v >= floor + self.drop_db for v in qs) >= self.min_frames):
             self._frames, self._qs, self.open = [], [], False      # the background all along
-            self._closed_n, self._prev_strong = self._n, False
+            self._closed_n = self._n
+            self._prev_strong = self._prev_had = self._prev_own = False
             return None
         if max(qs) >= floor + 2 * EDGE_DB:  # a stronger key-up: the background's start isn't part of it
             stop = max(1, n - BACKGROUND_STEP)
