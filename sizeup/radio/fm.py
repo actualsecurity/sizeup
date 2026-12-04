@@ -882,7 +882,12 @@ class NoiseSquelch:
         self._closed_n = self._n
         for g0, g1 in breaks:   # carrier gone (hiss) inside the hang: silence, as a radio's squelch would
             frames[g0:g1] = [np.zeros_like(f) for f in frames[g0:g1]]
-        seg = self._segment(frames, qs, start, self._up_db, breaks, after)
+        try:
+            seg = self._segment(frames, qs, start, self._up_db, breaks, after)
+        except Exception as e:
+            # (its state is already cleared: the frames go with the error, untrimmed, for the receiver to keep)
+            _attach_raw(e, self, frames, qs, start)
+            raise
         if seg is not None and piece is not None:
             self._mark(seg, piece)
         if seg is not None:
@@ -1191,6 +1196,18 @@ def pl_text(est: tuple[str, float | None]) -> str:
     return f"PL est. {hz:g}" if v == "tone" else f"PL est. {v}"
 
 
+def _attach_raw(e: BaseException, sq, frames: list, qs: list, start: float) -> None:
+    """An error closing a transmission (NoiseSquelch._close): its frames as heard, untrimmed, on the error
+    (e.segment, reason "error"), so the receiver keeps them (NfmReceiver._processing_error). Never raises."""
+    try:
+        if len(frames) >= max(1, sq.min_frames):
+            audio = np.concatenate(frames).astype(np.float32)
+            e.segment = Segment(start, start + len(audio) / RATE, audio, float(np.median(qs)), reason="error",
+                                qs=list(qs), q_levels=(sq.open_db, sq.close_db))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def min_frames(min_open_s: float | None) -> int:
     """min_open_s in whole frames (None: MIN_FRAMES)."""
     return MIN_FRAMES if min_open_s is None else max(1, round(float(min_open_s) * RATE / FRAME))
@@ -1214,6 +1231,12 @@ class Channel:
     mhz: float
     label: str                 # "South 2", "FG1"
     ctcss: float | None = None
+
+
+# A squelch made again after a processing error (NfmReceiver._processing_error) keeps these of the old one (_carry),
+# unless it raised again within REBUILD_S: then it starts over (the old state may be what raises)
+CARRY = ("levels", "hiss", "_n", "_carrier", "_carrier_row_at", "floor", "_floor_gone")
+REBUILD_S = 5.0
 
 
 def readable(fd: int, wait_s: float) -> bool:
@@ -1267,6 +1290,7 @@ class NfmReceiver:
         self._thread: threading.Thread | None = None
         # its reader's processing errors (module doc): never the end of it
         self.errors = ReaderErrors(f"{channel.label} reader", lambda m: self.on_event(m))
+        self._errored: dict[int, float] = {}    # per squelch (_slots): its last processing error (monotonic)
 
     def _absent(self, detail: str) -> None:
         """Its dongle isn't there (looked for again every 15 s): said once, not at every look (#547)."""
@@ -1517,24 +1541,51 @@ class NfmReceiver:
             self._safely(self._watch_open)
         return got
 
-    def _processing_error(self, e: Exception) -> None:
-        """A processing error on the reader: logged and counted (self.errors), the open transmission ended safely (what
-        was heard kept if it can be, else dropped, said why), the squelch made again (its per-transmission state, and
-        whatever state led to the error, gone). The reader goes back to its pipe."""
+    def _processing_error(self, e: Exception, k: int = 0) -> None:
+        """A processing error on the reader (k: the squelch it was in, _slots): logged and counted (self.errors), its
+        open transmission ended safely (what was heard kept if it can be: an error closing it carries its frames,
+        e.segment; else dropped, said why), and that squelch made again (its per-transmission state, and whatever state
+        led to the error, gone) keeping its reference (_carry). The reader goes back to its pipe."""
         self.errors.hit(e)
+        channel, sq = self._slots()[k]
         try:
-            self._flush("error")
+            raw = getattr(e, "segment", None)
+            if raw is not None:
+                self._deliver(raw, channel)
+            self._deliver(sq.flush("error"), channel)
         except Exception as e2:  # noqa: BLE001 - the same state again: what was open is lost, and said so
-            self.on_event(f"{self.channel.label}: the open transmission was dropped after a processing error "
+            self.on_event(f"{channel.label}: the open transmission was dropped after a processing error "
                           f"(closing it failed too: {type(e2).__name__}: {e2})")
+        now = time.monotonic()
+        again = now - self._errored.get(k, -1e9) < REBUILD_S
+        self._errored[k] = now
         try:
-            self._fresh_squelch()
+            new = self._make_slot(k)
+            if not again:               # a repeat within REBUILD_S: the old state may be what raises, none of it kept
+                self._carry(sq, new)
+            self._set_slot(k, new)
         except Exception as e3:  # noqa: BLE001
             self.errors.hit(e3, "squelch not made again")
 
-    def _fresh_squelch(self) -> None:
-        """A new squelch after a processing error (as at an rtl_fm start: it learns the hiss again, 2 s)."""
-        self.squelch = self.new_squelch()
+    def _slots(self) -> list[tuple[Channel, object]]:
+        """(channel, squelch) of each frequency this receiver hears (radio/am.py: several)."""
+        return [(self.channel, self.squelch)]
+
+    def _make_slot(self, k: int):
+        return self.new_squelch()
+
+    def _set_slot(self, k: int, sq) -> None:
+        self.squelch = sq
+
+    def _carry(self, old, new) -> None:
+        """What a squelch made again after an error keeps of the old one: its hiss reference and how far it has learned
+        (else it learns again from whatever is on the air: a carrier taken for the hiss, the channel deaf), a held
+        carrier's watch (#1057: its pre-hold reference) and a background carrier's floor. Only a sane reference."""
+        hiss = getattr(old, "hiss", 0.0)
+        if not (isinstance(hiss, float) and np.isfinite(hiss) and hiss > 0):
+            return
+        for name in CARRY:
+            setattr(new, name, getattr(old, name))
 
     def _safely(self, fn: Callable[[], None]) -> None:
         try:

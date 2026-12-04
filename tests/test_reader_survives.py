@@ -128,14 +128,15 @@ def test_a_forced_error_in_feed_mid_transmission_is_logged_counted_and_the_next_
     counted(r, fed, once_open)
     r.start()
     try:
-        assert wait(lambda: len(fed) == len(audio) // FRAME and len(got) == 2)
+        assert wait(lambda: len(fed) == len(audio) // FRAME and len(got) == 3)
         assert r._thread.is_alive() and r.state == "ok"
         st = r.status()
     finally:
         r.stop()
         r.drain(10)
-    first, second = got
+    first, rest, second = got
     assert first.reason == "error" and 0.4 < first.end - first.start < 0.7   # what was heard before it: kept
+    assert rest.reason == "quiet" and 1.3 < rest.end - rest.start < 2.0     # its reference kept: the rest of it too
     assert second.reason == "quiet" and 1.8 < second.end - second.start < 2.8
     assert r.errors.count == 1 and st["errors"] == 1 and "RuntimeError: forced in feed" in st["error"]
     assert not st["faulted"] and "word" not in st
@@ -330,3 +331,162 @@ def test_the_readsb_drain_reads_on_past_a_line_that_raises():
     d._drain(io.BytesIO(b"one\nbad\ntwo\n"))
     assert list(d.lines) == ["one", "bad", "two"] and d.line_errors == 1
     assert logged[:1] == ["readsb: one"] and "readsb: two" in logged
+
+
+# -- review: what a squelch made again keeps (its reference), and what an error inside a close keeps ----------------
+
+def pumped(r, audio, fail):
+    """r's own _pump on this audio through a pipe (tests/test_segment_workers.py), its squelch failing as fail(sq)
+    says; the receiver fed by hand (no rtl_fm, no workers: on_segment at once)."""
+    from tests.test_segment_workers import pump
+    fed = []
+    counted(r, fed, fail)
+    r.squelch = r.new_squelch()
+    t = pump(r, audio)
+    t.join(60)
+    assert not t.is_alive()
+    return fed
+
+
+def once(pred):
+    hit = []
+
+    def fail(sq):
+        if not hit and pred(sq):
+            hit.append(1)
+            return True
+        return False
+    return fail, hit
+
+
+def test_an_error_mid_transmission_keeps_the_reference_and_the_rest_of_it_and_the_next_are_recorded():
+    from tests.test_page import keyed, voice_like
+    audio = np.concatenate([hiss(4.0), keyed(voice_like(8.0)), hiss(3.0), keyed(voice_like(2.0)), hiss(2.0)])
+    got, events = [], []
+    r = NfmReceiver("rtl_fm", "", None, Channel(453.0375, "FG1"), lambda ch, seg: got.append(seg), events.append)
+    fail, hit = once(lambda sq: sq.open and len(sq._frames) == 60)          # 3 s into the 8 s transmission
+    pumped(r, audio, fail)
+    assert hit and r.errors.count == 1
+    assert [s.reason for s in got] == ["error", "quiet", "quiet"]
+    first, rest, nxt = got
+    assert 2.8 < first.end - first.start < 3.2 and 4.5 < rest.end - rest.start < 5.6   # the 8 s: all of it kept
+    assert 1.7 < nxt.end - nxt.start < 2.6
+
+
+def test_an_error_during_a_held_carrier_keeps_its_watch_and_a_page_on_it_is_recorded():
+    from tests.test_page import PAGING
+    from tests.test_paging_steady_hold import on_carrier, page_content
+    audio = np.concatenate([hiss(4.0), on_carrier(np.zeros(int(40.0 * RATE)), 26.0), on_carrier(page_content(), 26.0),
+                            hiss(6.0)])
+    got = []
+    r = NfmReceiver("rtl_fm", "", None, Channel(470.2, "South 2"), lambda ch, seg: got.append(seg), **PAGING)
+    fail, hit = once(lambda sq: not sq.open and getattr(sq, "_carrier", None) is not None and sq._n > 40 * 20)
+    pumped(r, audio, fail)
+    assert hit and r.errors.count == 1 and r.squelch.carrier_opens == 1          # opened by the page on the carrier
+    page = got[-1]
+    assert 9.0 < page.end - page.start < 12.0                                    # tones + voice, from its start
+
+
+def test_an_error_inside_the_close_keeps_the_transmission_untrimmed():
+    audio = np.concatenate([hiss(4.0), carrier(RATE * 3, 30.0), hiss(3.0)])
+    got = []
+    r = NfmReceiver("rtl_fm", "", None, Channel(453.0375, "FG1"), lambda ch, seg: got.append(seg))
+    make = r.new_squelch
+
+    def broken():
+        sq = make()
+        sq._segment = lambda *a, **k: [][-1]                                     # IndexError, as the bug's
+        return sq
+    r.new_squelch = broken
+    pumped(r, audio, None)
+    assert r.errors.count == 1 and "IndexError" in r.errors.last
+    (seg,) = got
+    assert seg.reason == "error" and 3.0 < seg.end - seg.start < 3.6            # the carrier and the hang, untrimmed
+
+
+def pump_bytes(r, data: bytes):
+    """r._pump on these bytes as the channelizer writes them (float32, channels in turn), then its flush."""
+    import os
+    from tests.test_segment_workers import _Pipe
+    rd, wr = os.pipe()
+    view = memoryview(data)
+
+    def write():
+        try:
+            n = 0
+            while n < len(view):
+                n += os.write(wr, view[n:n + 65536])
+        finally:
+            os.close(wr)
+
+    def read():
+        try:
+            r._pump(_Pipe(rd))
+            r._flush("rtl_fm ended")
+        finally:
+            os.close(rd)
+    threading.Thread(target=write, daemon=True).start()
+    t = threading.Thread(target=read, daemon=True)
+    t.start()
+    return t
+
+
+def test_an_error_on_one_airband_frequency_never_cuts_another():
+    from sizeup.radio.am import CarrierSquelch
+    from tests.test_airband_multichannel import APP, APP3, approach, local
+    from tests.test_atc import envelope
+    erng = np.random.default_rng(11)
+    clock = [local(2026, 7, 1, 12)]
+    got = []
+    r, events = approach(clock)
+    r.on_segment = lambda ch, seg: got.append((ch.label, seg))
+    assert len(r.active) == 2
+    a = envelope([(3.0, 0.01, False), (4.0, 0.05, True), (2.0, 0.01, False)], erng)
+    b = envelope([(3.0, 0.01, False), (4.0, 0.05, True), (2.0, 0.01, False)], erng)
+    pcm = np.stack([np.concatenate(a), np.concatenate(b)])
+    blocks = [pcm[:, i:i + FRAME] for i in range(0, pcm.shape[1] - FRAME + 1, FRAME)]
+    raw = np.frombuffer(b"".join(x.astype("<f4").tobytes() for x in blocks), dtype="<f4")
+    make, hit = r._make_subs, []
+
+    def subs(first):
+        out = make(first)
+        sq = out[1].squelch
+        feed = sq.feed
+
+        def failing(frame):
+            if not hit and sq.open and sq._n > 80:                             # 1 s into 124.65's transmission
+                hit.append(1)
+                raise RuntimeError("forced on 124.65")
+            return feed(frame)
+        sq.feed = failing
+        return out
+    r._make_subs = subs
+    r.squelch = CarrierSquelch(3.5)
+    t = pump_bytes(r, raw.tobytes())
+    t.join(60)
+    assert hit and r.errors.count == 1
+    other = [s for lab, s in got if lab == APP]
+    mine = [s for lab, s in got if lab == APP3]
+    assert len(other) == 1 and other[0].reason != "error" and 3.8 < other[0].end - other[0].start < 5.0
+    assert [s.reason for s in mine][0] == "error" and len(mine) == 2
+
+
+def test_a_tap_error_after_feed_returned_a_transmission_never_loses_it():
+    from sizeup.radio.tap import LiveTap, TapSquelch
+    logs = []
+    tap = LiveTap(lambda label: "traffic", log=logs.append)
+    tap.audio = SimpleNamespace(frame=lambda *a: (_ for _ in ()).throw(RuntimeError("live audio")))
+    sq = TapSquelch(fm.NoiseSquelch(), tap, Channel(453.0375, "FG1"))
+    audio = np.concatenate([hiss(4.0), carrier(RATE * 2, 30.0), hiss(2.0)])
+    segs = [s for i in range(0, len(audio) - FRAME + 1, FRAME) if (s := sq.feed(audio[i:i + FRAME])) is not None]
+    assert len(segs) == 1 and 1.8 < segs[0].end - segs[0].start < 2.8 and "live audio" in logs[0]
+
+
+def test_a_persistent_error_rebuilds_from_scratch_but_a_single_one_keeps_the_reference():
+    r = NfmReceiver("rtl_fm", "", None, Channel(453.0375, "FG1"), lambda ch, seg: None)
+    sq = r.squelch
+    sq.hiss, sq._n = 0.5, 5000
+    r._processing_error(RuntimeError("one"))
+    assert r.squelch is not sq and r.squelch.hiss == 0.5 and r.squelch._n == 5000      # kept: it can open at once
+    r._processing_error(RuntimeError("again"))                                         # within REBUILD_S
+    assert r.squelch.hiss == 0.0 and r.squelch._n == 0

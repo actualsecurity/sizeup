@@ -126,10 +126,13 @@ class TapSquelch:
 
     def feed(self, frame: np.ndarray):
         seg = self._sq.feed(frame)
-        self._tap.frame(self._ch, frame, self._sq, seg is not None)
-        audio = getattr(self._tap, "audio", None)
-        if audio is not None:               # live audio (#986, radio/liveaudio.py): idle unless the hub wants it
-            audio.frame(self._ch.label, frame, self._sq, seg)
+        try:
+            self._tap.frame(self._ch, frame, self._sq, seg is not None)
+            audio = getattr(self._tap, "audio", None)
+            if audio is not None:           # live audio (#986, radio/liveaudio.py): idle unless the hub wants it
+                audio.frame(self._ch.label, frame, self._sq, seg)
+        except Exception as e:  # noqa: BLE001 - the tap must never lose the transmission feed() just returned
+            self._tap.failed(e)
         return seg
 
     def flush(self, reason: str = "stopped"):
@@ -177,6 +180,15 @@ class LiveTap:
             self._errors += 1
             if self.log is not None and self._errors in (1, 10, 100):
                 self.log(f"live tap error ({self._errors}): {type(e).__name__}: {e}")
+
+    def failed(self, e: BaseException) -> None:
+        """A tap or live-audio error around a frame (TapSquelch.feed): counted and logged as frame()'s. Never raises."""
+        try:
+            self._errors += 1
+            if self.log is not None and self._errors in (1, 10, 100):
+                self.log(f"live tap error ({self._errors}): {type(e).__name__}: {e}")
+        except Exception:  # noqa: BLE001
+            pass
 
     def stopped(self, channel) -> None:
         """The receiver's audio stopped (TapSquelch.flush): whatever was open there is closed. Never raises."""
