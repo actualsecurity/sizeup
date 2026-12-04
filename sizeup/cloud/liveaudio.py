@@ -206,6 +206,8 @@ def to_mulaw(line: bytes) -> bytes:
     return json.dumps(d, separators=(",", ":")).encode() + b"\n"
 
 
+MAX_PRE_S = 1.0                          # a clip may begin this much before its stream (a joined silent key-up; #1146 sends <= 0.3)
+
 class LiveStats:
     """Per station: totals and per-minute buckets of the relay's counters (STAT_KEYS, a fixed set). At most
     STAT_MAX_STATIONS stations x STAT_MINUTES buckets x len(STAT_KEYS) numbers, whatever arrives."""
@@ -938,11 +940,11 @@ class Relay:
             if any(not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) for v in (off, dur)):
                 continue                         # a clip missing from the end just plays: the safe side
             # a clip may begin before its stream (a P25 clip's joined silent key-up, up to ~0.3 s): a negative offset_s is
-            # kept (at most 5 s before). A clip of no length, or one that ended before the stream began, cannot be right:
+            # kept (up to MAX_PRE_S before: more would be speech the stream never carried). A clip of no length, or one that ended before the stream began, cannot be right:
             # dropped, so it plays rather than being marked heard
-            if dur <= 0 or off + dur <= 0:
+            if dur <= 0 or off + dur <= 0 or off < -MAX_PRE_S:
                 continue
-            clips.append({"id": c["id"], "offset_s": round(max(float(off), -5.0), 3), "dur_s": round(float(dur), 3)})
+            clips.append({"id": c["id"], "offset_s": round(float(off), 3), "dur_s": round(float(dur), 3)})
         return {"outcome": e["outcome"], "clips": clips if e["outcome"] == "clip" else []}
 
     def _end(self, st: Stream, end: dict, now: float) -> None:

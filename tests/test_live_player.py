@@ -518,3 +518,9 @@ def test_a_clip_before_the_stream_start_resumes_at_the_right_point():
     cut = h(-0.3, {"started": True, "done": True, "gap": True, "played": 2.0, "firstOff": 0.02})
     assert cut["resume"] == {"P-1": pytest.approx(2.0 + 0.3 - 0.5)} and cut["heard"] == []
     assert h(-0.3, {"started": True, "done": True, "gap": True, "played": 0.3, "firstOff": 0})["resume"] == {"P-1": pytest.approx(0.1)}
+
+
+def test_a_clip_starting_seconds_before_its_stream_is_not_marked_heard():
+    clip = [{"id": "P-1", "offset_s": -3.0, "dur_s": 5.0}]
+    got = run(f"""out(C.handoff({{ started: true, done: true, played: 5.0, firstOff: 0 }}, {{ outcome: "clip", clips: {json.dumps(clip)} }}));""")
+    assert got["heard"] == [] and got["resume"] == {}

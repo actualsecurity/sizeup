@@ -765,7 +765,8 @@ def test_to_mulaw_is_the_stations_encoder_for_every_int16_value():
 def test_clean_end_keeps_a_negative_clip_offset_within_its_bound():
     clean = lambda off, dur: Relay._clean_end({"outcome": "clip", "clips": [{"id": "FG1-1800000000000", "offset_s": off, "dur_s": dur}]})["clips"]  # noqa: E731
     assert clean(-0.2, 3.0)[0]["offset_s"] == -0.2     # a P25 clip's joined key-up: relayed unchanged
-    assert clean(-9.0, 30.0)[0]["offset_s"] == -5.0    # absurd: bounded
+    assert clean(-1.0, 30.0)[0]["offset_s"] == -1.0   # the most a key-up may precede
+    assert clean(-1.5, 30.0) == [] and clean(-9.0, 30.0) == []   # speech the stream never carried: dropped, plays
     assert clean(-0.3, 0.3) == []                      # ended before the stream began
     assert clean(-900.0, 3.0) == []
     assert clean(1.0, 0) == [] and clean(1.0, -1.0) == []   # no length: dropped, never marked heard

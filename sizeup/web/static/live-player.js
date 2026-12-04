@@ -269,7 +269,8 @@ window.ListenCore = (() => {
     const slack = slackOf(L);
     // a negative offset_s is the clip's silent key-up before the stream began: never in the stream, so `begun` is judged
     // from 0 (the resume point below keeps the raw offset)
-    const begun = (c) => !(+L.firstOff > Math.max(0, +c.offset_s) + slack);
+    // (more than 1 s before the stream: speech the stream never carried, so not begun: it plays whole)
+    const begun = (c) => +c.offset_s >= -1 && !(+L.firstOff > Math.max(0, +c.offset_s) + slack);
     if (L.skipped) { out.heard = clips.map((c) => c.id); return out; }
     if (L.done && !L.gap && !L.failed) { out.heard = clips.filter(begun).map((c) => c.id); return out; }
     const at = +L.played || 0;
