@@ -121,9 +121,12 @@ def test_a_clip_played_by_hand_loads(firefox, site):  # noqa: F811
     air = Air()
     air.secs["h1"] = 2
     pg = console(firefox, site, air)
-    pg.evaluate("() => { document.body.click(); play('/api/audio/h1.wav'); }")
-    wait(pg, "() => player.readyState >= 1")
-    assert pg.evaluate("player.error") is None and "NotSupportedError" not in pg.evaluate("window.__playErrors")
+    pg.evaluate("""() => { window.__meta = null; player.addEventListener('loadedmetadata', () => { window.__meta = player.duration; },
+                                                       { once: true }); document.body.click(); play('/api/audio/h1.wav'); }""")
+    # its metadata read (the WAV decodes: 2 s). (What happens after depends on an audio device: on Linux, cubeb's null
+    # context then fails the element, which a real Firefox, with a device, does not)
+    wait(pg, "() => window.__meta !== null")
+    assert abs(pg.evaluate("window.__meta") - 2) < 0.05
 
 
 def test_every_unlock_sound_decodes_in_firefox(firefox):
