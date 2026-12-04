@@ -609,6 +609,7 @@ class App:
         self._groups_file = self._mode_file.with_name(antenna.FILE) if self._mode_file and self.shared else None
         self.groups, self._groups_problem = antenna.load(self._groups_file)
         self._kind = {c.label: c.kind for c in cfg.channels}     # (also below; _parkable needs it now)
+        self._kind_set = {c.label for c in cfg.channels if getattr(c, "kind_set", True)}   # (kind given in the config)
         self._unpark_unparkable()
         if self._groups_problem:               # never silently: the dongles run unlocked until the groups are saved
             log(f"sdr: CRITICAL antenna groups dropped: {self._groups_problem}; every dongle runs unlocked until "
@@ -664,6 +665,7 @@ class App:
         self._mode_lock = threading.RLock()
         self.switching = False
         self._kind = {c.label: c.kind for c in cfg.channels}
+        self._kind_set = {c.label for c in cfg.channels if getattr(c, "kind_set", True)}
         # (#747: its high-water mark beside the station's state, so calls written while sizeup was down come in late)
         self.p25 = (CallIngest(cfg.p25_dir, cfg.p25_talkgroups, self._call, {**cfg.unit_callsigns, **cfg.p25_aliases}, on_event=log,
                                name=P25_MODE,
@@ -735,7 +737,8 @@ class App:
         # (each stream at the gain its channel's clips were given, #1050: learnt in _keep_clip, kept across restarts)
         self.live_audio = LiveAudio(lambda label: self._kind.get(label, ""),
                                     lambda label: self.channel_pref(label)["record"], log=log,
-                                    gains_path=(self.clips_dir.parent / "live_gains.json") if self.clips_dir else None)
+                                    gains_path=(self.clips_dir.parent / "live_gains.json") if self.clips_dir else None,
+                                    kind_set=lambda label: label in self._kind_set)
         # ... and, on a sample of what was listened to, measured against its clip (radio/liveab.py: numbers in the log)
         self.live_audio.ab = LiveAB(self._clip_pcm, log=log) if getattr(cfg, "live_ab", True) else None
         self.tap.audio = self.live_audio
