@@ -111,6 +111,7 @@ import numpy as np
 
 from sizeup import tz
 from sizeup.radio import quality
+from sizeup.radio.readerguard import ReaderErrors
 
 
 UNKNOWN_SRC = ("", "-1", "0")     # srcList "src" when no radio ID was decoded
@@ -882,6 +883,8 @@ class CallIngest:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.state, self.detail, self.last_call = "starting", "", 0.0
+        # its poll's processing errors (radio/readerguard.py): counted and logged, never the end of its thread
+        self.errors = ReaderErrors(f"p25 {name} ingest", lambda m: self.on_event(m))
         # Live grants (radio/live.py LiveTalk.grants): (system, talkgroup, t0, t1) -> [(time, radio ID)],
         # and the alias trunk-recorder logged for a radio ID. Set by the app; without them the call
         # JSON alone says who talked.
@@ -997,7 +1000,7 @@ class CallIngest:
     def status(self) -> dict:
         return {"label": self.name, "mhz": None, "state": self.state,
                 "detail": self.detail, "open": False, "quieting_db": None, "restarts": 0,
-                "last_heard": self.last_call or None}
+                "last_heard": self.last_call or None, **self.errors.status()}
 
     def _rel(self, p: Path) -> str:
         try:
@@ -1511,6 +1514,12 @@ class CallIngest:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            self.poll()
+            try:
+                self.poll()
+            except Exception as e:  # noqa: BLE001 - never the ingest's end: the next poll looks again
+                self.errors.hit(e)
             self._stop.wait(self.poll_s)
-        self._save_mark(force=True)
+        try:
+            self._save_mark(force=True)
+        except Exception as e:  # noqa: BLE001
+            self.errors.hit(e)
