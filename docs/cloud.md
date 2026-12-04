@@ -256,7 +256,12 @@ source error: it never applies) or `apply_failed` (it may apply once the hub is 
 station resends the post. The hub refuses a whole batch only when it can't read it: `413 {reason: too_large,
 max_bytes}` or `400 {reason: bad_json | bad_batch}`.
 
-The station treats 400 / 413 / 422 as "refused for good":
+The station treats 400 / 413 / 422 as "refused for good", except `400 bad_json` first: the station always writes JSON,
+so the body was damaged on the way (a restart once cut an upload mid-body, #1110). A batch of two or more events with
+no quarantined copy in it goes again whole and unchanged once, at once (never a wait: every event behind it, a new page
+too, would wait with it); then it is split as below. The hub never parsed it, and it skips any event at or under its
+cursor, so a resend never applies an event twice. A body the hub got cut short is `408 incomplete_body` (#1111),
+retried unchanged like a 5xx: never split or quarantined.
 
 - It splits the batch in halves (by size too, for a 413) until the refused event is alone. Everything behind it goes
   on in order.
@@ -267,7 +272,12 @@ The station treats 400 / 413 / 422 as "refused for good":
   500 rows the oldest non-critical go; over 50 MB of clips the oldest clips go (the rows stay); a clip over 8 MB isn't
   kept.
 - A page, its text, an alarm or a `source_event` (not one the hub calls malformed) is critical: it is sent again as a
-  new event after 10 min, 30 min, then hourly, for 8 tries or 24 h, then "stuck" until a person drops it.
+  new event after 10 min, 30 min, then hourly, for 8 tries or 24 h, then "stuck" until a person drops it. Any other
+  event refused as `bad_json`, a recording too, is sent again the same way (never its fault, never stranded): a
+  warning on Health with its next try while it has tries, critical once stuck. At most 100 of those are being sent
+  again at once (the oldest beyond go stuck, said in the log), and a stuck one may go to keep the quarantine at 500
+  rows (the station's own store keeps its clip). A copy sent again goes as a new event, so it can reach the hub after
+  later events (a late `retext`, `heard` or `activity`; the hub handles a late one).
 - A `source_event` is a snapshot. A quarantined one is dropped once the feed has sent a newer report of the same event,
   and the hub ignores a report more than 2 min older than the one it applied (`source_reports.seen_at`; within 2 min
   it is applied, so the station's clock stepping back never drops a newer one). A copy the quarantine sends again
@@ -525,7 +535,7 @@ works from the rows alone and the panel says so.
 | *channel* stuck open | the squelch open without a break (#116's `stuck`, 2 min) | warning |
 | P25 trunk silent | trunk-recorder running but no call on **any** talkgroup for `p25_silent_min` (20 min; `p25_silent_night_min`, 60 min, for a silence that reaches 00-06; longer when the system's learned gaps say so), or trunk-recorder losing the control channel (decode rate under 2/s) for 2 min (below) | critical |
 | Station's events backing up | the oldest event waiting on the station is `outbox_min` (5 min) old: it couldn't reach the hub. The hub can't see that while it happens, so it shows when the station is back, from the age of the oldest event it reports, and clears as it drains | warning |
-| Station event rejected by hub: *type* | a page, its text, an alarm or an incident source's event the hub refuses for good, held in the station's quarantine ([What flows](#what-flows)): sent again every 10 min to 1 h, then stuck until `sizeup-station quarantine drop`; "Station alarm delivered late, not raised" for one taken too late | critical |
+| Station event rejected by hub: *type* | a page, its text, an alarm or an incident source's event the hub refuses for good (or another type refused as `bad_json`, once stuck after its tries; a warning while it is still sent again), held in the station's quarantine ([What flows](#what-flows)): sent again every 10 min to 1 h, then stuck until `sizeup-station quarantine drop`; "Station alarm delivered late, not raised" for one taken too late | critical |
 | Station event rejected by hub: *type* (other) | another type refused, for 24 h after it was refused (`rejected_minor`) | warning |
 | Station disk full | over `disk_pct` (90%) full; critical from 97% | warning |
 | Speech-to-text behind | the station's whisper queue: its oldest clip that matters (not a shed context clip) waiting 10 min; one episode until it has been under 2 min for 15 min. Pushed once, when the oldest has waited 20 min | warning |
