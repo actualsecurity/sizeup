@@ -7,6 +7,7 @@ from __future__ import annotations
 import itertools
 
 import numpy as np
+import pytest
 
 from sizeup.radio import livenotch
 from sizeup.radio.amtones import detone
@@ -17,6 +18,13 @@ from sizeup.radio.livenotch import LineMemory, LineNotch
 from sizeup.stt import radio_voice
 from tests.test_amtones import voice
 from tests.test_live_notch import envelope, with_tones
+
+
+@pytest.fixture(autouse=True)
+def _no_first_occurrence(monkeypatch):
+    """The memory's own tests: the first-occurrence looks (a beat before the voice, cut in ~0.3 s) off, so a line never
+    seen before waits the >1 s rule, the baseline the memory is measured against."""
+    monkeypatch.setattr(livenotch, "EARLY_SEEN", 10 ** 6)
 
 
 class Clock:

@@ -273,6 +273,7 @@ class Voice:
         self.ceiling_db = self.seed_db + DRIFT_DB   # (lowered by an escape: never back up into the clipping)
         if self.notch is not None:                  # FM: a line as loud as the voice is a signal, not whine; judged at
             self.notch.gain = 10 ** (self.seed_db / 20)    # the stream's seed (its clips' gain: the same however cut)
+            self.notch.start = lead // (RATE // OUT_RATE) + DELAY if lead > 0 else 0   # (the carrier's first sample)
         self._run = 0                           # tone blocks in a row now
         self.page = False                       # a run of TONE_RUN heard: a page (its offset)
         self._clipped: deque = deque(maxlen=ESCAPE_BLOCKS)   # speech blocks' samples over the knee
