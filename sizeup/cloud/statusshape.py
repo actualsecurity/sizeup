@@ -73,10 +73,11 @@ STT_QUEUE = {**{k: ONUM for k in ("queued", "urgent", "oldest_s", "service_s", "
 HEALTH = {k: ODICT for k in ("jobs", "recorder", "whisper", "stt_queue", "reception", "usb", "heard", "adsb",
                              "link_restarts")}
 TALKGROUP = {"tg": INT}
+P25_SIGNAL = {"state": STR, "since": ONUM, "reason": OSTR}   # status.p25[<system>] (Health's P25 alert reads them)
 
 TOP: dict[str, tuple] = {
     "id": STR, "config_id": OSTR, "name": OSTR,
-    "radios": LIST, "sdr": ODICT, "rerun": DICT, "channels": DICT, "p25_systems": LIST, "reception": ODICT,
+    "radios": LIST, "sdr": ODICT, "rerun": DICT, "channels": DICT, "p25_systems": LIST, "p25": DICT, "reception": ODICT,
     "stt_terms": DICT, "outbox": DICT, "stt_input": DICT, "pool_worker": DICT, "stt_alert_rev": INT, "caps": LIST,
     "version": DICT, "logship": DICT, "metrics": DICT, "health": DICT, "talkgroups": LIST,
 }
@@ -125,6 +126,11 @@ def problem(status) -> str | None:
                 return f"status.{k}[{i}]: an object"
             if bad := _fields(r, spec, f"status.{k}[{i}]"):
                 return bad
+    for name, v in (status.get("p25") or {}).items():
+        if not isinstance(v, dict):
+            return "status.p25.*: objects"
+        if bad := _fields(v, P25_SIGNAL, "status.p25.*"):
+            return bad
     jobs = (status.get("health") or {}).get("jobs") or {}
     for j, v in jobs.items():
         if not isinstance(v, dict):

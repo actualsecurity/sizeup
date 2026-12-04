@@ -1919,6 +1919,11 @@ activate() {
     install -m 0644 "$sys/systemd/$t" "/etc/systemd/system/$t"
   done
   install -D -m 0644 "$sys/systemd/journald-sizeup.conf" /etc/systemd/journald.conf.d/sizeup.conf
+  # no usbfs buffer limit the moment usbcore loads or a dongle comes (#269; WSL2 loads usbcore only then): every update
+  if [ -f "$sys/61-sizeup-usbfs.rules" ]; then
+    install -D -m 0644 "$sys/61-sizeup-usbfs.rules" /etc/udev/rules.d/61-sizeup-usbfs.rules
+    [ "$CI_MODE" -eq 1 ] || udevadm control --reload-rules 2>/dev/null || true
+  fi
   install -d -m 2755 -o root -g systemd-journal /var/log/journal 2>/dev/null || install -d -m 2755 /var/log/journal
   # the journal reader (sizeup-logread, docs/station-logs.md): a user of its own in systemd-journal, never the sizeup user
   if [ -f "$sys/systemd/sizeup-logread.service" ]; then
@@ -2236,6 +2241,8 @@ echo "$OPT/rtl-sdr/lib" > /etc/ld.so.conf.d/00-sizeup-rtlsdr.conf
 # by default, and with about six dongles it runs out ("Failed to submit transfer", readsb "lost the USB device"). 0 =
 # no limit: modprobe.d where usbcore is a module (at its next load), now through /sys (usbcore built in: WSL2, Pi OS),
 # and every boot and readsb start by sizeup-usbfs.service and sizeup-adsb's ExecStartPre. Missing or read-only: noted.
+# udev: no usbfs limit as usbcore loads or a dongle comes (#269: WSL2 loads usbcore only then; on every update too)
+[ ! -f "$SELF_DIR/61-sizeup-usbfs.rules" ] || install -D -m 0644 "$SELF_DIR/61-sizeup-usbfs.rules" /etc/udev/rules.d/61-sizeup-usbfs.rules
 cat > /etc/modprobe.d/sizeup-usbfs.conf <<'EOF'
 # sizeup (#269): no usbfs buffer limit, for many RTL-SDRs on one host (sizeup-usbfs.service sets it when built in)
 options usbcore usbfs_memory_mb=0

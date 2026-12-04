@@ -1178,6 +1178,7 @@ class StationLink:
                "sdr": app.sdr(), "rerun": dict(app.rerun, pending=len(app._rerun_ids - app._catchup_ids)),
                "channels": app.channels_applied(),
                "p25_systems": app.p25_systems_state(),       # (#409) the other P25 systems: jobs, state, activity
+               "p25": app.p25_status(),                      # each P25 system it runs: ok / down / hung (Health)
                "reception": app.reception.state(),           # (#410) the reception test: its numbers, the history
                "stt_terms": app.stt_terms_applied(),         # the term lists the hub sent ({v, sets}: versions only)
                "outbox": {"pending": n, "oldest": oldest, "dropped_audio": self.outbox.dropped_audio,
