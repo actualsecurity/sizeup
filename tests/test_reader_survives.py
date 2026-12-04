@@ -482,11 +482,65 @@ def test_a_tap_error_after_feed_returned_a_transmission_never_loses_it():
     assert len(segs) == 1 and 1.8 < segs[0].end - segs[0].start < 2.8 and "live audio" in logs[0]
 
 
-def test_a_persistent_error_rebuilds_from_scratch_but_a_single_one_keeps_the_reference():
+def test_errors_keep_the_reference_until_the_reader_is_faulted_then_it_starts_over():
     r = NfmReceiver("rtl_fm", "", None, Channel(453.0375, "FG1"), lambda ch, seg: None)
-    sq = r.squelch
-    sq.hiss, sq._n = 0.5, 5000
-    r._processing_error(RuntimeError("one"))
-    assert r.squelch is not sq and r.squelch.hiss == 0.5 and r.squelch._n == 5000      # kept: it can open at once
-    r._processing_error(RuntimeError("again"))                                         # within REBUILD_S
-    assert r.squelch.hiss == 0.0 and r.squelch._n == 0
+    r.squelch.hiss, r.squelch._n = 0.5, 5000
+    for k in range(readerguard.FAULT_N - 1):                     # errors back to back, short of a fault: all kept
+        r._processing_error(RuntimeError(f"error {k}"))
+        assert r.squelch.hiss == 0.5 and r.squelch._n == 5000 and not r.errors.faulted
+    r._processing_error(RuntimeError("faulted"))                 # faulted: made from scratch (Health's alert too)
+    assert r.errors.faulted and r.squelch.hiss == 0.0 and r.squelch._n == 0
+
+
+def at_frames(*ks):
+    """fail(sq) raising at these frame numbers of the audio (fail is asked once a frame)."""
+    n = [-1]
+
+    def fail(sq):
+        n[0] += 1
+        return n[0] in ks
+    return fail
+
+
+def test_a_page_with_errors_2_s_apart_is_kept_whole():
+    from tests.test_page import PAGING, south2_page
+    page = south2_page()
+    audio = np.concatenate([hiss(4.0), page, hiss(6.0)])
+    got = []
+    r = NfmReceiver("rtl_fm", "", None, Channel(470.2, "South 2"), lambda ch, seg: got.append(seg), **PAGING)
+    pumped(r, audio, at_frames(6 * 20, 8 * 20))                  # 2 s and 4 s into the page
+    assert r.errors.count == 2 and not r.errors.faulted
+    assert [s.reason for s in got][:2] == ["error", "error"]
+    assert sum(s.end - s.start for s in got) >= len(page) / RATE - 0.5    # (fed faster than real time: lengths only)
+
+
+def test_errors_at_36_and_38_s_on_a_held_carrier_never_lose_the_page_at_44_s():
+    from tests.test_page import PAGING
+    from tests.test_paging_steady_hold import on_carrier, page_content
+    content = page_content()
+    audio = np.concatenate([hiss(4.0), on_carrier(np.zeros(int(40.0 * RATE)), 26.0), on_carrier(content, 26.0),
+                            hiss(6.0)])
+    got = []
+    r = NfmReceiver("rtl_fm", "", None, Channel(470.2, "South 2"), lambda ch, seg: got.append(seg), **PAGING)
+    pumped(r, audio, at_frames(36 * 20, 38 * 20))
+    assert r.errors.count == 2 and r.squelch.carrier_opens == 1
+    pages = [s for s in got if s.reason not in ("carrier", "error")]
+    assert any(abs((s.end - s.start) - len(content) / RATE) < 1.0 for s in pages)   # the page, tones and voice
+
+
+def test_a_close_that_fails_again_on_the_flush_still_keeps_what_was_heard():
+    audio = np.concatenate([hiss(4.0), carrier(RATE * 3, 30.0), hiss(3.0)])
+    got, events = [], []
+    r = NfmReceiver("rtl_fm", "", None, Channel(453.0375, "FG1"), lambda ch, seg: got.append(seg), events.append)
+    make = r.new_squelch
+
+    def broken():
+        sq = make()
+        sq._segment = lambda *a, **k: [][-1]
+        return sq
+    r.new_squelch = broken
+    pumped(r, audio, at_frames(4 * 20 + 30))                     # a forced error 1.5 s in: its flush's close raises
+    # what the failed flush closed (1.5 s), then the rest of the carrier, whose own close fails the same way: both kept
+    assert [s.reason for s in got] == ["error", "error"] and 1.4 < got[0].end - got[0].start < 1.7
+    assert 3.2 < sum(s.end - s.start for s in got) < 3.7
+    assert any("closing the open transmission failed" in e and "kept as heard" in e for e in events)

@@ -600,7 +600,11 @@ class NoiseSquelch:
                         self._frames.append(f)
                         self._qs.append(v)
                     self._set_floor(level)
-                    seg = self._segment(frames, qs, start, up)
+                    try:
+                        seg = self._segment(frames, qs, start, up)
+                    except Exception as e:      # (the earlier part is out of _frames already: kept with the error)
+                        _attach_raw(e, self, frames, qs, start)
+                        raise
                     if seg is not None and piece is not None:   # a piece cut from a key-up before it: kept, linked
                         self._mark(seg, piece)
                         return seg
@@ -1233,10 +1237,14 @@ class Channel:
     ctcss: float | None = None
 
 
-# A squelch made again after a processing error (NfmReceiver._processing_error) keeps these of the old one (_carry),
-# unless it raised again within REBUILD_S: then it starts over (the old state may be what raises)
-CARRY = ("levels", "hiss", "_n", "_carrier", "_carrier_row_at", "floor", "_floor_gone")
-REBUILD_S = 5.0
+# A squelch made again after a processing error (NfmReceiver._processing_error) keeps these of the old one (_carry)
+# while its reference checks out, unless the reader is faulted (readerguard): then it starts over, deaf until it has
+# learned again, and Health says so at the same time
+CARRY = ("levels", "hiss", "_n", "_carrier_row_at", "floor", "_floor_gone")
+
+
+def _sane(hiss) -> bool:
+    return isinstance(hiss, float) and bool(np.isfinite(hiss)) and hiss > 0
 
 
 def readable(fd: int, wait_s: float) -> bool:
@@ -1290,7 +1298,6 @@ class NfmReceiver:
         self._thread: threading.Thread | None = None
         # its reader's processing errors (module doc): never the end of it
         self.errors = ReaderErrors(f"{channel.label} reader", lambda m: self.on_event(m))
-        self._errored: dict[int, float] = {}    # per squelch (_slots): its last processing error (monotonic)
 
     def _absent(self, detail: str) -> None:
         """Its dongle isn't there (looked for again every 15 s): said once, not at every look (#547)."""
@@ -1553,15 +1560,18 @@ class NfmReceiver:
             if raw is not None:
                 self._deliver(raw, channel)
             self._deliver(sq.flush("error"), channel)
-        except Exception as e2:  # noqa: BLE001 - the same state again: what was open is lost, and said so
-            self.on_event(f"{channel.label}: the open transmission was dropped after a processing error "
-                          f"(closing it failed too: {type(e2).__name__}: {e2})")
-        now = time.monotonic()
-        again = now - self._errored.get(k, -1e9) < REBUILD_S
-        self._errored[k] = now
+        except Exception as e2:  # noqa: BLE001 - closing it failed too: its frames if that close carried them
+            raw2 = getattr(e2, "segment", None)
+            try:
+                if raw2 is not None:
+                    self._deliver(raw2, channel)
+            except Exception:  # noqa: BLE001
+                raw2 = None
+            self.on_event(f"{channel.label}: closing the open transmission failed after a processing error "
+                          f"({type(e2).__name__}: {e2}): " + ("kept as heard" if raw2 is not None else "dropped"))
         try:
             new = self._make_slot(k)
-            if not again:               # a repeat within REBUILD_S: the old state may be what raises, none of it kept
+            if not self.errors.faulted:  # faulted: the old state may be what raises, none of it kept (Health says so)
                 self._carry(sq, new)
             self._set_slot(k, new)
         except Exception as e3:  # noqa: BLE001
@@ -1581,11 +1591,13 @@ class NfmReceiver:
         """What a squelch made again after an error keeps of the old one: its hiss reference and how far it has learned
         (else it learns again from whatever is on the air: a carrier taken for the hiss, the channel deaf), a held
         carrier's watch (#1057: its pre-hold reference) and a background carrier's floor. Only a sane reference."""
-        hiss = getattr(old, "hiss", 0.0)
-        if not (isinstance(hiss, float) and np.isfinite(hiss) and hiss > 0):
+        if not _sane(getattr(old, "hiss", 0.0)):
             return
         for name in CARRY:
             setattr(new, name, getattr(old, name))
+        held = getattr(old, "_carrier", None)
+        if held is not None and _sane(getattr(held, "hiss", 0.0)):
+            new._carrier = held
 
     def _safely(self, fn: Callable[[], None]) -> None:
         try:
