@@ -838,10 +838,11 @@ def test_known_deviation_a_job_is_handed_out_once_and_a_late_result_is_refused(l
     h = live.hub.app.hub
     assert live.call("GET", ROUTE + "?wait=0") == (200, {"jobs": []})
     said: list = []
+    ttl = 3.0       # (long enough that a loaded runner's polls still find the job; the caller then waits it out)
 
     def caller():
         try:
-            said.append(h.remote("set_adsb_receiver", "", timeout=0.6))
+            said.append(h.remote("set_adsb_receiver", "", timeout=ttl))
         except StationOffline as e:
             said.append(e)
     t = threading.Thread(target=caller, name="contracts-caller", daemon=True)
@@ -854,7 +855,7 @@ def test_known_deviation_a_job_is_handed_out_once_and_a_late_result_is_refused(l
     late = live.call("POST", f"{ROUTE}/{first['jobs'][0]['id']}", {"ok": True, "result": None})
     if J1_A_JOB_IS_HANDED_OUT_ONCE_AND_A_LATE_RESULT_IS_404:
         assert second == {"jobs": []}
-        assert isinstance(said[0], StationOffline) and str(said[0]) == "the station didn't answer in 0.6 s"
+        assert isinstance(said[0], StationOffline) and str(said[0]) == f"the station didn't answer in {ttl:g} s"
         assert late == (404, {"error": "no such job (it timed out)"})
     else:
         assert second == first and late == (200, {"ok": True})

@@ -5,10 +5,10 @@
     paging channel (South 2) --squelch--> transmission --tones?--> Page (held a few seconds in case the
         carrier comes back after a fade: radio/page.py PageHold, GitHub #61)
         page whose tones are one of ours (#80) --STT--> dispatch parse --> incident (geocoded)
-        voice-only transmission --STT--> dispatcher traffic (attached to the active incident),
+        voice-only transmission --STT--> dispatcher traffic (the loose list),
             or the voice half of a tones-only page sent as a separate transmission
-    traffic channels (FG1)    --squelch--> transmission --STT--> traffic on the active incident
-    P25 (trunk-recorder dir)  --call--> STT --> traffic on the active incident (unit IDs kept)
+    traffic channels (FG1)    --squelch--> transmission --STT--> traffic (the loose list)
+    P25 (trunk-recorder dir)  --call--> STT --> traffic (the loose list; unit IDs kept)
     incident for Port Chester --> an event in the CAD (/cad, sizeup/cad/) waiting for a person to accept it
     every transmission: its radio ID (MDC / P25) -> the rig it's on (sizeup/cad/radios.py) -> the CAD's
         communications log, linked to the events that rig is assigned to (/cad#radio, sizeup/cad/comms.py)
@@ -73,7 +73,7 @@ from sizeup.cad.api import CadApi
 from sizeup.dispatch import parse, split_joined
 from sizeup.incidents import IncidentStore, Traffic
 from sizeup.radio.fm import (CLOSE_DB, MIN_OPEN_S, RATE, Channel, NfmReceiver, Segment, ctcss_estimate, id_burst_frames,
-                              pl_text, speech_seconds, voice_floor_db)
+                              pl_text, safe_pl_tag, speech_seconds, voice_floor_db)
 from sizeup.radio.fm import SegmentWorkers
 from sizeup.radio.fm import _mmss as fm_mmss
 from sizeup.radio import fm as fm_mod
@@ -1832,7 +1832,7 @@ class App:
 
     def _page_done(self, page: Page) -> None:
         """A paging recording is complete: save it, send it to the hub, transcribe it."""
-        log(recording_note(page))
+        note, audio = recording_note(page), page.audio     # (its PL is estimated after the page is sent: _page_pl)
         heard = self._page_heard(page)
         eng = self._stt_way(self.stt_engine(page.label), page.label) if heard else ""
         eng = "local" if eng == "local_bg" else eng         # (a page is never handed over as background work)
@@ -1840,10 +1840,18 @@ class App:
         if eng == "aws" and self.forwarding():
             page.status = "remote"          # the hub transcribes it (Amazon Transcribe)
         self._emit("page", self._page_doc(page), page.id)
+        self._keyup_pool.submit(self._page_pl, note, audio)     # after the hub has it: never in its way
         if not heard:
             return
         self._keep_source(page.id, page.voice)
         self._stt(page, page.voice, eng, page.label)
+
+    def _page_pl(self, note: str, audio) -> None:
+        """The recording-end line with the CTCSS estimate of the page's audio (on the key-up pool, log only)."""
+        try:
+            log(f"{note} · {safe_pl_tag(audio)}")
+        except Exception as e:  # noqa: BLE001 - a diagnostic: say so, never lose the line
+            log(f"{note} · PL ? ({type(e).__name__})")
 
     def _release_pages(self, now: float | None = None) -> None:
         """Pages whose continuation window has passed (or is still being added to, while the squelch
@@ -2214,6 +2222,22 @@ class App:
                 r["transcribe"], r["alerts"] = sw["transcribe"], sw["alerts"]
         return rows
 
+    def p25_status(self) -> dict:
+        """The station status's "p25" (Health's "<system> down"): {<system>: {state: ok | down | hung, since, reason}}
+        for each P25 system this station runs: the county's while its job is expected, another while one of its jobs
+        has a dongle and no reception test has it (trunk_recorder.p25_signal). {} with none."""
+        out: dict[str, dict] = {}
+        assigned = set((self.assign or {}).values())
+        if self.recorder is not None and self.p25 is not None and (not self.shared or P25_MODE in assigned):
+            if (sig := trunk_recorder.p25_signal(self.recorder)) is not None:
+                out[sources.COUNTY] = sig
+        for rt in self.systems.values():
+            if rt.probe is not None:
+                continue                                 # (#410) a reception test has it: a weak site is no outage
+            if rt.running(assigned) and (sig := trunk_recorder.p25_signal(rt.recorder)) is not None:
+                out[rt.system.name] = sig
+        return out
+
     def p25_systems_state(self) -> list[dict]:
         """state()["p25_systems"] (#409): each other system with its jobs and dongles, what runs, its control channel,
         the unknown talkgroups seen on it and its encrypted activity. [] with none (the hub shows its station's)."""
@@ -2448,7 +2472,7 @@ class App:
             self._corr_put(item, self._corr_of(traffic_key(item), item.text))
             self._emit("traffic", dict(item.as_dict(), attach=attach, pairs=pairs), item.id)
             # (#927: a station's row at its close, loose, is written with its fill: one write of incidents.json)
-            self.store.on_traffic(item, attach=attach, save=getattr(item, "transcript_pending", "") != "station")
+            self.store.on_traffic(item, save=getattr(item, "transcript_pending", "") != "station")
             self._to_cad(item)
             if not getattr(item, "system", ""):      # another system's traffic (#409) raises none of our alarms
                 self._alarm(item, getattr(item, "unclear_text", None) if item.status == stt_quality.UNCLEAR else None)
@@ -4729,6 +4753,7 @@ class App:
                          "default": r.get("squelch_default") or self.squelch_defaults(key),
                          "running": {f: r.get(f) for f in channels.SQUELCH},
                          "hiss_db": r.get("hiss_db"), "quieting_db": r.get("quieting_db"), "floor_db": r.get("floor_db"),
+                         "carrier_db": r.get("carrier_db"),
                          "short_per_min": r.get("short_per_min"), "keyups": r.get("keyups")})
         ed = {r["key"] for r in rows if r["editable"]}
         orphans = [{"key": k, "set": v} for k, v in sorted(self._sq_ov.items()) if k not in ed]   # renamed, gone, paging
@@ -6544,7 +6569,7 @@ class App:
     def set_talkgroup(self, tg: int, record: bool | None = None, main: bool | None = None,
                       tier: str | None = None, system: str = "", transcribe: bool | None = None,
                       alerts: bool | None = None) -> str | None:
-        """POST /api/talkgroup: record = keep its calls; main = main list + attach to our incident. Another system's
+        """POST /api/talkgroup: record = keep its calls; main = main list. Another system's
         talkgroup (#409: `system`, "" = the county's): tier = alert | text | record | off | activity, or the switches
         transcribe / alerts (with record), written as the tier they make (tiers.from_switches). The county's
         Transcribe is its channel choice (/api/cad/settings/channels) and it has no Alerts: refused here."""
@@ -6662,10 +6687,6 @@ class App:
         if hub is not None:
             out.append(hub)                          # [cloud] station: the hub connection
         return out
-
-    def close_incident(self, iid: str) -> bool:
-        """POST /api/incident/<id>/close (the monitor's incident, not the CAD's)."""
-        return self.store.close(iid)
 
     def _hide_context(self, st: dict) -> dict:
         """The state as served where nobody is signed in (the station's own page, all-in-one, a hub without Access;
@@ -7314,7 +7335,7 @@ def adapter_password(cfg: Config):
 
 def make_server(app: App, fence=None, listener=None) -> WebServer:
     cfg = app.cfg
-    server = WebServer(cfg.host, cfg.port, app.scene(), app.state, app.clip, app.close_incident, app.set_mode,
+    server = WebServer(cfg.host, cfg.port, app.scene(), app.state, app.clip, app.set_mode,
                        app.set_talkgroup, app.set_talkgroup_group, app.retranscribe, cad=CadApi(app.cad),
                        station=getattr(app, "hub", None), health=health_info(cfg), access=access_verifier(cfg),
                        access_log=log if cfg.cloud_role == "hub" else None, station_mode=app.station,

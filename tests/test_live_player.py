@@ -537,3 +537,23 @@ def test_a_live_streams_talker_is_the_newest_key_up_on_its_channel_since_its_sta
            C.liveTalker(fm, T.slice(0, 1)), C.liveTalker({ channel: "Tower", system: "airband", start: 1000 }, T)]);
     """)
     assert got == ["4242", "4646", "U96", None, None]
+
+
+def test_a_clip_before_the_stream_start_resumes_at_the_right_point():
+    """A P25 clip may begin before its stream (negative offset_s, its silent key-up): `begun` is judged from 0 (the
+    stream's first sample may sit a little after it), the resume point keeps the raw offset, never a negative seek."""
+    def h(off, state):
+        clip = [{"id": "P-1", "offset_s": off, "dur_s": 4.0}]
+        return run(f"""out(C.handoff({json.dumps(state)}, {{ outcome: "clip", clips: {json.dumps(clip)} }}));""")
+
+    for off in (-0.2, -0.3, -0.5):                       # heard whole, front trimmed (firstOff 0.02): no replay
+        assert h(off, {"started": True, "done": True, "played": 4.0, "firstOff": 0.02})["heard"] == ["P-1"]
+    cut = h(-0.3, {"started": True, "done": True, "gap": True, "played": 2.0, "firstOff": 0.02})
+    assert cut["resume"] == {"P-1": pytest.approx(2.0 + 0.3 - 0.5)} and cut["heard"] == []
+    assert h(-0.3, {"started": True, "done": True, "gap": True, "played": 0.3, "firstOff": 0})["resume"] == {"P-1": pytest.approx(0.1)}
+
+
+def test_a_clip_starting_seconds_before_its_stream_is_not_marked_heard():
+    clip = [{"id": "P-1", "offset_s": -3.0, "dur_s": 5.0}]
+    got = run(f"""out(C.handoff({{ started: true, done: true, played: 5.0, firstOff: 0 }}, {{ outcome: "clip", clips: {json.dumps(clip)} }}));""")
+    assert got["heard"] == [] and got["resume"] == {}

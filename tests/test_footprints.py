@@ -410,7 +410,7 @@ def test_the_call_map_the_large_map_and_the_overview_light_the_building(tmp_path
     home = ll(200, 40)
     scene = {"timezone": "America/New_York", "home": {"center": [home[1], home[0]], "zoom": 16.2},
              "glyphs": fonts + "{fontstack}/{range}.pbf"}
-    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, lambda iid: False, cad=CadApi(c), gis=g)
+    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, cad=CadApi(c), gis=g)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     shot = (lambda loc, name: loc.screenshot(path=os.path.join(shots, name))) if shots else (lambda loc, name: None)
@@ -505,7 +505,7 @@ def test_the_wall_board_lights_every_open_call(tmp_path):
     home = ll(40, 20)
     scene = {"timezone": "America/New_York", "home": {"center": [home[1], home[0]], "zoom": 17},
              "glyphs": "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf"}     # (asked for, never fetched)
-    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, lambda iid: False, cad=CadApi(c), gis=g)
+    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, cad=CadApi(c), gis=g)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     pw = sync_api.sync_playwright().start()

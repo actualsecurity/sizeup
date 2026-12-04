@@ -101,7 +101,7 @@ def hub(tmp_path):
     ssm, clock, logs, access_log = FakeSsm(), Clock(), [], []
     ap = AdapterPassword(NAME, KEY, region="us-east-1", send=ssm, clock=clock, log=logs.append,
                          creds=lambda: aws.Credentials("AKIDEXAMPLE", "wJalrXUtnFEMIexample"))
-    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, lambda i: False, cad=api, access=Access(),
+    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, cad=api, access=Access(),
                     access_log=access_log.append, role="hub", adapter_password=ap)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.httpd.server_address[1]}"
@@ -257,7 +257,7 @@ def test_without_the_parameters_the_hub_runs_the_card_says_not_configured_and_no
     cad = make_cad(tmp_path)
     people(cad)
     ap = lookup_ap(ssm, clock)
-    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, lambda i: False, cad=CadApi(cad), access=Access(),
+    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, cad=CadApi(cad), access=Access(),
                     role="hub", adapter_password=ap)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     h = type("Hub", (), {"url": f"http://127.0.0.1:{srv.httpd.server_address[1]}"})()
