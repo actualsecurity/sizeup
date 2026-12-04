@@ -376,6 +376,16 @@ class Hub:
         if liveaudio.enabled():
             self.relay = liveaudio.Relay(liveaudio.Want(record_ok=self._record_ok, known=self._live_known), log=log)
             self.relay.station_live = lambda: self.connected() and liveaudio.station_has(self.status)
+            self.relay.name_of = self._live_name
+
+    def _live_name(self, channel: str) -> str:
+        """A live channel key's display name for the logs: its label, a talkgroup's name when the station lists one."""
+        got = None if channel.startswith(("fm:", "airband:")) else sourcekeys.parse(channel)
+        if got is not None:
+            for r in self.talkgroups or []:
+                if isinstance(r, dict) and r.get("tg") == got[1] and (r.get("system") or sourcekeys.COUNTY) == got[0]:
+                    return str(r.get("name") or r.get("label") or channel)
+        return liveaudio.channel_name(channel)
 
     def _live_known(self, channel: str) -> bool:
         """A live channel key this hub has: one of its FM (traffic, paging) or airband channels, or a talkgroup the
