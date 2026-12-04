@@ -1219,7 +1219,7 @@ window.MapLayers = (() => {
     if (d.stopped) { el.rec.textContent = "Rec stopped"; el.rec.title = d.stopped; }
     // Keep is a dispatcher's or an admin's (the server refuses a viewer: sizeup/cad/api.py WRITES)
     const w = typeof cad !== "undefined" && cad && cad.who;
-    el.keep.hidden = !!(w && w.enforced && w.may !== "admin" && w.may !== "dispatcher");
+    el.keep.hidden = !!(w && w.enforced && !["platform_admin", "app_admin", "dispatcher"].includes(w.may));
     el.keep.setAttribute("aria-pressed", String(!!d.pinned));
     el.keep.classList.toggle("on", !!d.pinned);
     el.keep.title = d.pinned ? `Kept until ${d.pinned_until ? when(d.pinned_until) : "you stop it"}` : "Keep recording this camera for 24 h";

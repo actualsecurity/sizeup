@@ -271,6 +271,10 @@
         "split": {"would": 0, "split": 0, "flip": 0, "alias": 0, "calls": 0, "cut": 0, "since": 1794989999.0}
       }
     ],
+    "p25": {
+      "countynet": {"state": "down", "since": 1794990000.0, "reason": "trunk-recorder not installed"},
+      "east": {"state": "down", "since": 1794990000.0, "reason": "trunk-recorder not installed"}
+    },
     "reception": {
       "systems": [
         {
@@ -421,15 +425,17 @@
       "yielded": 0,
       "refused_cap": 0,
       "refused_paused": 0,
+      "refused_unwanted": 0,
       "cut": 0,
       "stopped": 0,
       "posts": 0,
       "post_errors": 0,
       "bytes": 0,
       "streams": 0,
+      "closed": 0,
       "paused": false,
       "off": false,
-      "want": {"rev": null, "channels": [], "left_s": 0.0},
+      "want": {"rev": null, "channels": [], "priority": [], "left_s": 0.0},
       "capture": {"streams": 0, "chunks": 0, "encode_ms": 0.0},
       "ab": {
         "on": true,

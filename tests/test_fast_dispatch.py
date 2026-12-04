@@ -149,7 +149,7 @@ def test_over_http_the_request_does_not_wait_for_a_slow_voice(voice):
     from sizeup.web.server import WebServer
     cad = make_cad()
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                   lambda iid: False, cad=CadApi(cad))
+                   cad=CadApi(cad))
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     try:
         base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"

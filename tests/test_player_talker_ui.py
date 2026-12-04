@@ -18,12 +18,12 @@ from tests.test_reminders_ui import browser  # noqa: F401  (fixture)
 UNITS = ["U91", "U92", "U93", "U94", "U95", "U96", "U97", "U98", "U99"]       # the talk alerts' units (this browser's choice)
 ALERTS = ("try { localStorage.setItem('sizeup.alerts', JSON.stringify({ on: %s, chime: true, units: %s })); } catch (e) {}"
           % ("true", str(UNITS).replace("'", '"')))
-# the alerts' chime counted, nothing heard: an <audio> play of a long data: WAV (the chime; the unlock's is a short one)
+# the alerts' chime counted, nothing heard: an <audio> play of a long data: WAV (the chime; the unlock's, 10 ms, is ~300 chars)
 CHIME_STUB = """
 window.__chimes = 0;
 const __play = HTMLMediaElement.prototype.play;
 HTMLMediaElement.prototype.play = function () {
-  if (String(this.src).startsWith('data:audio/wav') && String(this.src).length > 200) { window.__chimes++; return Promise.resolve(); }
+  if (String(this.src).startsWith('data:audio/wav') && String(this.src).length > 1000) { window.__chimes++; return Promise.resolve(); }
   return __play.call(this);
 };
 """

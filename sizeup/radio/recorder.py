@@ -166,6 +166,44 @@ class ControlChannel:
                 "retunes": self.retunes, "last_retune": self.last_retune, "silent_since": since}
 
 
+P25_STATES = ("ok", "down", "hung")
+
+
+def p25_signal(rec, now: float | None = None) -> dict | None:
+    """status["p25"][<system>] (contracts/schemas/station-state.schema.json; Health's "<system> down",
+    sizeup/cloud/health.py): {"state": "ok" | "down" | "hung", "since": when that state began (Unix s), "reason"}.
+    On the station the trunk-recorder service judges it (trunkrecd.py Supervisor._judge: its process, a crash loop, its
+    control channel's decode rate; never traffic) and this passes it on; the service not reporting is "down" since
+    its last report. A bench's own trunk-recorder: from its state and control channel. None: nothing to say (off)."""
+    now = time.time() if now is None else now
+    memo = rec.__dict__.setdefault("_p25_memo", {})
+    if isinstance(rec, UnitRecorder):
+        st = trunkrecd.read_status(str(rec.status_path), now)
+        if st is not None and not st.get("stale"):
+            sig = st.get("p25")
+            if not isinstance(sig, dict) or sig.get("state") not in P25_STATES:
+                return None
+            since = sig.get("since")
+            return {"state": sig["state"], "since": float(since) if isinstance(since, (int, float))
+                    and not isinstance(since, bool) else now, "reason": str(sig.get("reason") or "")[:160]}
+        at = st.get("at") if st else None
+        state, reason = "down", f"the trunk-recorder service isn't reporting (systemctl status {trunkrecd.UNIT})"
+        if isinstance(at, (int, float)) and not isinstance(at, bool):
+            memo.update(state=state, since=min(float(at), now))
+    else:
+        rs, cc = rec.status(), rec.cc.status()
+        if rs.get("state") == "off":
+            memo.clear()
+            return None
+        state, reason = (("down", str(rs.get("detail") or rs.get("state") or "not running")) if rs.get("state") != "ok"
+                         else ("hung", f"control channel {cc['rate'] or 0:g}/s") if cc.get("low_since") is not None
+                         else ("hung", "no control channel decode") if cc.get("silent_since") is not None
+                         else ("ok", ""))
+    if memo.get("state") != state:
+        memo.update(state=state, since=now)
+    return {"state": state, "since": memo["since"], "reason": reason[:160]}
+
+
 def _new_minute() -> dict:
     return {"n": 0, "sum": 0.0, "lo": None, "hi": None, "retunes": 0, "uncovered": {}}
 

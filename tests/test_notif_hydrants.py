@@ -436,7 +436,7 @@ def test_hydrant_actions_are_admins_and_the_sub_type_dispatchers(tmp_path):
     people(a.cad)
     rules(a.cad, OOS_RULE)
     iid = notification(a.cad, "HYD 9001 OOS")
-    assert needs(f"/api/cad/incident/{iid}/hydrants") == "admin" and needs(f"/api/cad/incident/{iid}/notif") == "dispatch"
+    assert needs(f"/api/cad/incident/{iid}/hydrants") == "app" and needs(f"/api/cad/incident/{iid}/notif") == "dispatch"
     for email in (JORDAN, VAL):
         assert call(a, f"/api/cad/incident/{iid}/hydrants", {"action": "apply"}, email)[0] == 403
     assert call(a, f"/api/cad/incident/{iid}/notif", {"kind": "ROAD"}, VAL)[0] == 403
@@ -461,7 +461,7 @@ def test_the_scripts_are_wired():
     assert html.index('src="/static/cad.js"') < html.index("/static/notif.js")
     src = (static / "notif.js").read_text()
     assert 'post(inc, "hydrants"' in src and 'post(inc, "notif"' in src and '"/api/cad/incident/${inc.id}/${path}"' not in src
-    assert "`/api/cad/incident/${inc.id}/${path}`" in src and 'may("admin")' in src
+    assert "`/api/cad/incident/${inc.id}/${path}`" in src and 'may("app")' in src
     for line in src.splitlines():
         assert not re.search(r"console\.\w+\(", line), line
 
@@ -487,7 +487,7 @@ def test_the_incident_card_and_the_hydrants_on_the_map_in_a_browser(tmp_path):
     fonts = "https://tiles.openfreemap.org/fonts/"
     scene = {"timezone": "America/New_York", "home": {"center": [LON0 + 0.0008, LAT0 + 0.00135], "zoom": 17.0},
              "glyphs": fonts + "{fontstack}/{range}.pbf"}
-    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, lambda i: False, cad=CadApi(c), gis=g)
+    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, cad=CadApi(c), gis=g)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     shot = (lambda loc, name: loc.screenshot(path=os.path.join(shots, name))) if shots else (lambda loc, name: None)

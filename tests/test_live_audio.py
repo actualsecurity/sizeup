@@ -502,7 +502,7 @@ def test_a_full_stream_queue_drops_the_oldest_and_memory_is_bounded():
 
 def test_the_cap_and_the_tiers():
     clock = Clock(0.0)
-    ln = lane(clock)
+    ln = lane(clock, want=("fm:FG1", "fm:FG2", "fm:HPN", "fm:South 2"))
     for i in range(livelane.MAX_STREAMS):
         clock.t += 1
         assert ln.admit(meta(f"FG1-{i}"))
@@ -513,12 +513,12 @@ def test_the_cap_and_the_tiers():
     assert cut.cut and cut.end == {"outcome": "lost", "clips": []}
     assert not ln.chunk(f"FG1-{livelane.MAX_STREAMS - 1}", chunk(0))   # the capture stops encoding it
     assert sum(1 for s in ln._streams.values() if s.end is None) == livelane.MAX_STREAMS
-    assert livelane.MAX_STREAMS * 8000 * 8 == 256_000               # the uplink cap: 4 x 64 kbit/s
+    assert livelane.MAX_STREAMS * 8000 * 16 == 1_024_000            # the uplink cap: 8 x 128 kbit/s (pcm16; mu-law half)
 
 
 def test_a_slow_post_pauses_new_streams():
     clock = Clock(0.0)
-    ln = lane(clock)
+    ln = lane(clock, want=("fm:FG1", "fm:FG2"))
     ln.admit(meta("FG1-1"))
     ln.chunk("FG1-1", chunk(0))
     ln.send_once(FakeClient(clock, slow_s=livelane.SLOW_POST_S + 0.2))

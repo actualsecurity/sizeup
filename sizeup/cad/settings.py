@@ -141,6 +141,7 @@ from sizeup.cad import alarms as alarms_mod
 from sizeup.cad import commonplaces, dispatcher, eta, feedtypes, mapview, radiofolders, radioviews, reminders, runcards, tonelist
 from sizeup.cad import lists as lists_mod
 from sizeup.cad import notif as notif_mod
+from sizeup import rbac
 from sizeup.cad.lists import CLASSES, CODE, COLOR, LIST_SECTIONS, LONG_CODE, RESPONSES, ROLES, ListsError
 from sizeup.cad.store import OPERATOR_MAX, SCHEMA_VERSION, TZ, CadError
 from sizeup import audiostore, errwatch, polly, sourcekeys
@@ -152,7 +153,7 @@ from sizeup.radio.tones import pair_key
 from sizeup.tts import KOKORO_VOICES
 
 FORMAT, FORMAT_VERSION = "sizeup-cad-settings", 1
-OPERATOR_ROLES = ("admin", "dispatcher", "viewer")
+OPERATOR_ROLES = rbac.ROLES        # platform_admin > app_admin > dispatcher > viewer (sizeup/rbac.py); "admin" = platform_admin
 REMOVE = object()
 EMAIL = re.compile(r"[^@\s<>]{1,64}@[^@\s<>]{1,190}\.[^@\s<>]{1,63}")
 
@@ -191,6 +192,13 @@ PAGE_SECTION[HYD_SECTION] = "system"
 # squelch: steps a day apart keep the weak tail in view). Close: under the pages' close-side tail.
 PAGING_IDLE_GAP_DB = 2.0
 PAGING_STEP_DB, PAGING_STEP_S = 3.0, 24 * 3600.0
+
+
+def _g(v) -> str:
+    """A number as 13 or 12.5 ("?" for none)."""
+    return f"{v:g}" if isinstance(v, (int, float)) and not isinstance(v, bool) else "?"
+
+
 SWAP_SECTION, SWAP_KEYS = "dongle_swap", {"auto_critical": "Auto-replace a gone dongle for Fire/EMS 15 and paging"}
 PAGE_SECTION[SWAP_SECTION] = "radios"
 # What flashes when a call or a unit is left too long (sizeup/cad/reminders.py): Settings > Dispatch, audited as Dispatch.
@@ -565,8 +573,17 @@ class AliasNeedsConfirm(CadError):
 
 
 class LastAdmin(CadError):
-    """A change that would leave no active admin with a sign-in email (409: nobody could change
+    """A change that would leave no active platform admin with a sign-in email (409: nobody could change
     Settings again). Only checked where roles are enforced (the hub with Cloudflare Access)."""
+
+
+class TierRefused(CadError):
+    """A write above the actor's tier (403): the route's level is in need, the actor's role in role. CadApi.permit
+    refuses these first; this is the same check again where the write happens (defence in depth)."""
+
+    def __init__(self, msg: str, need: str = "", role: str = ""):
+        super().__init__(msg)
+        self.need, self.role = need, role
 
 
 def body_places(body: dict) -> list[str]:
@@ -589,7 +606,14 @@ def _without_imported(ov: dict) -> dict:
 
 
 def _is_admin(o: dict) -> bool:
-    return o.get("role") == "admin" and bool(o.get("active")) and bool(o.get("email"))
+    """An active platform admin with a sign-in email: the ones the bootstrap and the last-admin guard count."""
+    return rbac.role_of(o.get("role")) == "platform_admin" and bool(o.get("active")) and bool(o.get("email"))
+
+
+def _refuse(actor: str | None, need: str, what: str) -> None:
+    """TierRefused unless the actor (a role; None: not enforced, no verified person) reaches need."""
+    if actor is not None and not rbac.reaches(actor, need):
+        raise TierRefused(f"{rbac.TITLE[need]} ({what}; you: {rbac.role_of(actor)})", need, rbac.role_of(actor))
 
 
 class Editor:
@@ -911,6 +935,8 @@ class Editor:
         out["dispatch"] = self._dispatch_page(L, ov)
         out["reminders"] = reminders.page(ov.get(REM_SECTION))
         out["operators"] = self.operators()
+        out["operator_roles"] = list(OPERATOR_ROLES)
+        out["tiers"] = self.tiers()
         out["system"] = self._system(ov, places=len(self._places_cached()[2]))      # (ov is without them)
         out["tones"] = self.tones_page()
         out["camera_wall"] = self.wall_page()
@@ -926,6 +952,16 @@ class Editor:
         out["audio_retention"] = self.retention_page(ov)
         out["station_logs"] = self.logs_page(ov)
         return out
+
+    @staticmethod
+    def tiers() -> dict:
+        """What each write needs (sizeup/rbac.py), for the page: sections (every settings section -> app | platform;
+        a section not listed: the default), stt_vocabulary (the one stt action an app admin may make), reads (the GETs
+        above read), routes (the other POSTs: pattern, need). Cosmetic: the server checks every write itself."""
+        from sizeup.cad import api as api_mod
+        return {"default": "platform", "levels": list(rbac.LEVELS), "sections": dict(rbac.SECTION_TIER),
+                "stt_vocabulary": "app", "reads": dict(rbac.READ_TIER),
+                "routes": [{"pattern": rx.pattern, "need": need} for rx, need in api_mod.WRITES]}
 
     def logs_page(self, ov: dict | None = None) -> dict:
         """Settings > Station > Logs: each setting, its default and whether it is edited."""
@@ -1744,16 +1780,10 @@ class Editor:
 
     # -- edits ------------------------------------------------------------------------------------------
 
-    def post(self, section: str, body: dict, guard: bool = False) -> dict:
-        """guard: roles are enforced (the hub with Cloudflare Access): users and import may not take
-        away the last active admin with a sign-in email (LastAdmin)."""
-        op = _text(body.get("operator"), "operator", OPERATOR_MAX, required=False)
-        action = body.get("action")
-        if not isinstance(action, str):
-            raise CadError("action: required")
-        if section in LIST_SECTIONS:
-            return self._list_op(section, action, body, op)
-        fn = {"event_class": self._class_op, "status_flow": self._flow_op, "type_subtypes": self._map_op, "geo_town_order": self._towns_op, "units": self._units_op,
+    def ops(self) -> dict:
+        """Every settings section that is not a list: its op (post() below). tests/test_roles.py checks each has a tier
+        in rbac.SECTION_TIER."""
+        return {"event_class": self._class_op, "status_flow": self._flow_op, "type_subtypes": self._map_op, "geo_town_order": self._towns_op, "units": self._units_op,
               "dispatch": self._dispatch_op, "users": self._users_op, "runcards": self._cards_op,
               "import": self._import_op, "channels": self._channels_op, "stt": self._stt_op,
               channels_mod.SQUELCH_SECTION: self._squelch_op,
@@ -1762,11 +1792,24 @@ class Editor:
               TRS_SECTION: lambda a, b, o: self._retention_op(a, b, o, TRS_SECTION), MUTE_SECTION: self._mutes_op, LOGS_SECTION: self._logs_op, DEPT_SECTION: self._dept_op, FT_SECTION: self._feed_types_op,
               NOTIF_SECTION: lambda a, b, o: self.cad.notif.settings_op(a, b, o), "alarms": lambda a, b, o: self.cad.alarms.settings_op(a, b, o),
               "intel": lambda a, b, o: self.cad.intel_admin.settings_op(a, b, o),
-              FIX_SECTION: lambda a, b, o: self.cad.stt_fix.settings_op(a, b, o)}.get(section)
+              FIX_SECTION: lambda a, b, o: self.cad.stt_fix.settings_op(a, b, o)}
+
+    def post(self, section: str, body: dict, guard: bool = False, actor: str | None = None) -> dict:
+        """guard: roles are enforced (the hub with Cloudflare Access): users and import may not take
+        away the last active platform admin with a sign-in email (LastAdmin). actor: the role of who is asking (CadApi
+        passes it for a verified person): the section's tier is checked here too, as CadApi.permit did (TierRefused)."""
+        _refuse(actor, rbac.section_need(section, body), f"settings/{section}")
+        op = _text(body.get("operator"), "operator", OPERATOR_MAX, required=False)
+        action = body.get("action")
+        if not isinstance(action, str):
+            raise CadError("action: required")
+        if section in LIST_SECTIONS:
+            return self._list_op(section, action, body, op)
+        fn = self.ops().get(section)
         if fn is None:
             raise CadError(f"no settings section {section!r}")
         if section in ("users", "import"):
-            return fn(action, body, op, guard)
+            return fn(action, body, op, guard, actor)
         return fn(action, body, op)
 
     def _clean_item(self, sec: str, raw, code: str) -> dict:
@@ -3194,6 +3237,54 @@ class Editor:
         return {k: lv.get(k) for k in metricsinsight.GUARD_KEYS} | {"pages": int(lv.get("pages") or 0),
                                                                    "warn": warn}
 
+    @staticmethod
+    def _until(until: float, now: float) -> str:
+        """18:16, or 18:16 tomorrow."""
+        day = "" if tz.clock(until, "%Y-%m-%d") == tz.clock(now, "%Y-%m-%d") else " tomorrow"
+        return f"{tz.hhmm(until)}{day}"
+
+    def _paging_limits(self, key: str, dflt: dict, ov: dict) -> dict:
+        """What _paging_guard takes for a paging channel's Open / Close right now, for the Squelch editor (GET
+        /api/cad/squelch "limits"): {open: [min, max], close: [min, max], open_max_why, close_max_why, until (when the
+        step limit lifts, or None), noise_under (an Open under it: the guard warns, static opens)}, on the step grid.
+        The guard's own numbers and rules (it still checks every save; tests/test_squelch_apply_live.py sweeps every
+        value against it): a lower Open always; a raise up to the toned pages' ceiling (none: refused) and the step
+        limit; Close raised up to the pages' tails."""
+        lo_o, _hi_o, st_o = channels_mod.SQUELCH["open_db"]
+        lo_c, _hi_c, st_c = channels_mod.SQUELCH["close_db"]
+        down = lambda v, s: math.floor(v / s + 1e-9) * s           # noqa: E731
+        lv = self._paging_levels(key)
+        idle, ceil, cceil = lv.get("idle_max"), lv.get("open_ceiling"), lv.get("close_ceiling")
+        base = float(dflt.get("open_db") or 10.0)
+        cur = {**{f: dflt.get(f) for f in channels_mod.PAGING_FIELDS}, **(ov.get(key) or {})}
+        running = float(cur.get("open_db") or 10.0)              # (as _paging_squelch_set passes it)
+        d = lv.get("days")
+        days = f"{d:g} d" if isinstance(d, (int, float)) and not isinstance(d, bool) else f"{metricsinsight.SUGGEST_DAYS:g} d"
+        if ceil is None:
+            cap = max(running, base)
+            cap_why = {"untagged": f"no raise until untagged page readings leave the {days} window",
+                       "settling": "no raise until 24 h after the SDR / gain change",
+                       "held": "no raise: too many pages measured in held carriers"}.get(
+                lv.get("why_none") or "", f"no raise until {metricsinsight.GUARD_PAGES} toned pages in {days}")
+            cap_why = f"Open ≤ {down(cap, st_o):g} dB: {cap_why}"
+        else:
+            cap, cap_why = ceil, f"Open ≤ {down(ceil, st_o):g} dB: weakest page {_g(lv.get('page_min'))} dB, would be missed"
+        now = self.store.clock()
+        top, until = self._paging_step(key, base, running, now)
+        step_why = (f"Open ≤ {down(top, st_o):g} dB " + (f"until {self._until(until, now)}" if until is not None else "now")
+                    + f" ({PAGING_STEP_DB:g} dB/day)")
+        rmax, why = (cap, cap_why) if cap <= top else (top, step_why)
+        omax = max(running, down(rmax, st_o))                     # (at or under what runs: always)
+        cc = cur.get("close_db")
+        cmax, cmax_why = 30.0, ""
+        if cceil is not None:
+            m = max(float(cceil), float(cc)) if isinstance(cc, (int, float)) else float(cceil)
+            cmax, cmax_why = m, f"Close ≤ {down(m, st_c):g} dB: the pages' tails"
+        return {"open": [lo_o, omax], "close": [lo_c, max(lo_c, down(cmax, st_c))],
+                "open_min_why": "", "open_max_why": why, "close_max_why": cmax_why,
+                "noise_under": idle + PAGING_IDLE_GAP_DB if idle is not None else None,
+                "until": until if rmax == top and cap > top else None}
+
     def _paging_squelch_set(self, key: str, body: dict, op: str, ov: dict, dflt: dict) -> dict:
         """A paging channel's squelch (admins, audited as Radios): Open, and Close, inside _paging_guard; open_db null:
         back to the default. Close not given: the one set if it still fits under the new Open and the pages' tails,
@@ -3301,7 +3392,17 @@ class Editor:
     def squelch_page(self) -> dict:
         """GET /api/cad/squelch: each FM channel's squelch as set and as running, the noise floor, the short opens."""
         ctx = self.cad.radio_ctx
-        return ctx.squelch_state() if ctx is not None else {"channels": [], "sync": {"state": "local", "detail": ""}}
+        if ctx is None:
+            return {"channels": [], "sync": {"state": "local", "detail": ""}}
+        out = ctx.squelch_state()
+        ov = self.squelch_overrides()
+        for row in out.get("channels") or []:
+            if row.get("kind") == "paging" and row.get("editable"):   # the guard's limits now, with why
+                try:
+                    row["limits"] = self._paging_limits(row["key"], row.get("default") or {}, ov)
+                except Exception:  # noqa: BLE001 - the editor without limits; every save is still guarded
+                    pass
+        return out
 
     def replace_channels(self, prefs: dict, operator: str) -> bool:
         """The whole channel map as the hub sent it (the station applying the CAD of record's choices).
@@ -4063,9 +4164,9 @@ class Editor:
              or (None if self.store.may_write() else self._unlinked(p["email"]))      # fenced: as the leader would
              or {"role": "dispatcher", "active": 1})
         admins = self.admins()
-        active = bool(r["active"])
-        may = "admin" if not admins else r["role"] if active and r["role"] in OPERATOR_ROLES else "viewer"
-        return {**p, "role": r["role"], "active": active, "may": may, "bootstrap": not admins,
+        active, role = bool(r["active"]), rbac.role_of(r["role"])
+        may = "platform_admin" if not admins else role if active and role in OPERATOR_ROLES else "viewer"
+        return {**p, "role": role, "active": active, "may": may, "bootstrap": not admins,
                 "admins": [a["name"] for a in admins]}
 
     def standing_readonly(self, email: str) -> dict:
@@ -4080,9 +4181,9 @@ class Editor:
              or self._unlinked(email)                       # entered by hand with this email as its name: as it is
              or {"role": "viewer", "active": 1})            # not known: the least
         admins = self.admins()
-        active = bool(r["active"])
-        may = "admin" if not admins else r["role"] if active and r["role"] in OPERATOR_ROLES else "viewer"
-        return {"email": email, "role": r["role"], "active": active, "may": may, "bootstrap": not admins}
+        active, role = bool(r["active"]), rbac.role_of(r["role"])
+        may = "platform_admin" if not admins else role if active and role in OPERATOR_ROLES else "viewer"
+        return {"email": email, "role": role, "active": active, "may": may, "bootstrap": not admins}
 
     def whoami(self, email: str) -> dict:
         """GET /api/cad/whoami: the signed-in person ("access", roles enforced), or nobody known
@@ -4090,7 +4191,11 @@ class Editor:
         if not email:
             return {"email": "", "name": "", "callsign": "", "source": "none", "role": "", "enforced": False}
         st = self.standing(email)
+        # may: the role that counts now (platform_admin | app_admin | dispatcher | viewer); tier: the highest level it
+        # reaches (platform | app | dispatch | read); admin: the legacy flag, true for a platform admin only (a client
+        # from before the tiers read may == "admin": it neither gains nor loses anything)
         return {k: st[k] for k in ("email", "name", "callsign", "role", "active", "may", "bootstrap", "admins")} | {
+            "admin": st["may"] == "platform_admin", "tier": rbac.tier_of(st["may"]),
             "source": "access", "enforced": True}
 
     def _keep_an_admin(self, after: list[dict], why: str) -> None:
@@ -4105,15 +4210,27 @@ class Editor:
             raise CadError("email: the address they sign in with (name@example.org)")
         if v and self.store.one("SELECT 1 AS x FROM operators WHERE email = ? AND id != ?", (v, oid or -1)):
             raise CadError(f"{v} is already another operator's email")
+        if v and self.store.one("SELECT 1 AS x FROM operators WHERE name = ? AND id != ?", (v, oid or -1)):
+            # person() links a hand-entered operator named by an email to that email's first sign-in: never pre-claimed
+            raise CadError(f"{v} is already another operator's name")
         return v
 
-    def _users_op(self, action: str, body: dict, op: str, guard: bool = False) -> dict:
+    def _users_op(self, action: str, body: dict, op: str, guard: bool = False, actor: str | None = None) -> dict:
+        """actor: the role of who is asking (CadApi passes it for a verified person; None: not enforced). An app admin
+        adds and edits dispatchers, viewers and app admins, and never creates, grants, touches, renames, re-emails,
+        deactivates or demotes a platform admin (the same rule as CadApi.permit, again where the row changes)."""
         now = self.store.clock()
+        actor = None if actor is None else rbac.role_of(actor)
+        by_app = actor is not None and actor != "platform_admin"
+        if by_app:
+            _refuse(actor, "app", "users")
 
         def role_of(v, dflt):
-            v = v or dflt
+            v = rbac.role_of(v or dflt)
             if v not in OPERATOR_ROLES:
                 raise CadError(f"role: one of {', '.join(OPERATOR_ROLES)}")
+            if by_app and v == "platform_admin":
+                raise TierRefused(f"{rbac.TITLE['platform']} (granting platform_admin; you: {actor})", "platform", actor)
             return v
         if action == "add":
             name = _text(body.get("name"), "name", 60)
@@ -4127,11 +4244,16 @@ class Editor:
                 self._audit(db, now, op, "users", name, None, {"role": role, "active": True,
                                                                  **({"email": email} if email else {}),
                                                                  **({"callsign": callsign} if callsign else {})})
+                if role == "platform_admin":
+                    self._audit(db, now, op, "users", f"{name} (platform_admin)", None, "granted")
             return self._operator(oid)
         oid = body.get("id")
         if not isinstance(oid, int) or isinstance(oid, bool):
             raise CadError("id: the operator's id")
         cur = self._operator(oid)
+        cur["role"] = rbac.role_of(cur["role"])
+        if by_app and cur["role"] == "platform_admin":      # whatever the change: a platform admin's row
+            raise TierRefused(f"{rbac.TITLE['platform']} (a platform admin's account; you: {actor})", "platform", actor)
         new = dict(cur)
         if action == "edit":
             if "name" in body:
@@ -4163,6 +4285,8 @@ class Editor:
             db.execute("UPDATE operators SET name = ?, role = ?, active = ?, email = ?, callsign = ?, updated_at = ? WHERE id = ?",
                        (new["name"], new["role"], int(new["active"]), new["email"], new["callsign"], now, oid))
             self._audit(db, now, op, "users", cur["name"], {k: a for k, (a, _) in diff.items()}, {k: b for k, (_, b) in diff.items()})
+            if "platform_admin" in (cur["role"], new["role"]) and "role" in diff:     # its own entry
+                self._audit(db, now, op, "users", f"{cur['name']} (platform_admin)", cur["role"], new["role"])
         return self._operator(oid)
 
     def _operator(self, oid: int) -> dict:
@@ -4425,7 +4549,8 @@ class Editor:
                 if not isinstance(o, dict):
                     raise CadError(f"operators[{i}]: an object")
                 o["name"] = _text(o.get("name"), f"operators[{i}].name", 60)
-                if o.get("role", "dispatcher") not in OPERATOR_ROLES or not isinstance(o.get("active", True), bool):
+                o["role"] = rbac.role_of(o.get("role", "dispatcher"))      # a file from before the tiers says "admin"
+                if o["role"] not in OPERATOR_ROLES or not isinstance(o.get("active", True), bool):
                     raise CadError(f"operators[{i}]: role one of {', '.join(OPERATOR_ROLES)}, active true/false")
                 if o["name"].lower() in names:
                     raise CadError(f"operators: {o['name']} twice")
@@ -4439,7 +4564,8 @@ class Editor:
                 emails.add(o["email"])
         return ov, cards, ops, L
 
-    def _import_op(self, action: str, body: dict, op: str, guard: bool = False) -> dict:
+    def _import_op(self, action: str, body: dict, op: str, guard: bool = False, actor: str | None = None) -> dict:
+        _refuse(actor, "platform", "import")         # it replaces everything, the users and their roles too
         if action not in ("dry_run", "apply"):
             raise CadError("action: dry_run or apply")
         self._import_notes = []

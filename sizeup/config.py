@@ -82,6 +82,9 @@ class ChannelCfg:
     # Key-ups (KEYUP_SPLIT_S / KEYUP_JUMP_DB above): None: by kind
     split_s: float | None = None
     jump_db: float | None = None
+    # kind given in the config (False: left out, "traffic" by default): the live voice's tone notch only on a kind
+    # that was given (radio/livenotch.py, #1125: a channel of unknown use never has a steady tone cut out)
+    kind_set: bool = True
 
     @property
     def keyups(self) -> str:
@@ -119,7 +122,7 @@ class Config:
     p25_talkgroups: dict[int, str] = field(default_factory=dict)
     tones_file: str = ""                       # the tone list file read into tones ([radio] tones_file), "" for none
     p25_incident_talkgroups: frozenset[int] = frozenset({307, 333})
-    p25_tg_info: dict[int, dict] = field(default_factory=dict)   # tg -> {name, group, encrypted}  # attach to our incident (others: context)
+    p25_tg_info: dict[int, dict] = field(default_factory=dict)   # tg -> {name, group, encrypted}  # main list (others: context)
     p25_tg_file_rows: int = 0      # rows the county's talkgroups file gave (0: no file; the [p25] talkgroups only)
     p25_aliases: dict[str, str] = field(default_factory=dict)
     p25_emergency_window_min: float = 10.0   # the emergency button keeps its talkgroup and radio this long (#128)
@@ -1536,7 +1539,7 @@ def load(path: str | Path) -> Config:
                                    float(drop) if drop else None,
                                    float(hang) if hang is not None else None,
                                    float(cont) if cont is not None else None,
-                                   split_s=split, jump_db=jump))
+                                   split_s=split, jump_db=jump, kind_set="kind" in c))
     labels = [c.label for c in channels]
     if len(set(labels)) != len(labels):
         raise ConfigError("radio.channels: two channels have the same label")

@@ -166,7 +166,7 @@ window.IntelPage = (() => {
 
   // the export of what the filters select (admins: ADMIN_READS on the hub; the links show only for an admin)
   function exports() {
-    const admin = typeof canDo !== "function" || canDo("admin");
+    const admin = typeof canDo !== "function" || canDo("app");
     const qs = params(st.q, 0).toString();
     for (const f of ["csv", "jsonl"]) {
       const a = $(`#il-${f}`);

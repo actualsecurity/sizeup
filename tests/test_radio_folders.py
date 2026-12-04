@@ -86,7 +86,7 @@ def test_names_are_saved_with_the_folders_audited_and_only_shown(tmp_path):
 def test_the_folders_are_an_admin_setting_audited_exported_and_in_the_tree(tmp_path):
     cad = make_cad(tmp_path)
     cad.comms.context_broadcast = True          # as on the hub behind Access: every reader is signed in (#419)
-    assert needs("/api/cad/settings/radio_folders") == "admin"
+    assert needs("/api/cad/settings/radio_folders") == "app"
     assert cad.state()["radio_folders"] == "" and cad.comms_sources()["folders"] is None       # the automatic grouping
     out = cad.settings_post("radio_folders", {"action": "set", "base": "", "folders": LAYOUT["folders"], "operator": "Lt. Test"})
     rev = radiofolders.rev(LAYOUT)
@@ -229,7 +229,7 @@ const fold = (rows, custom) => N.folders(rows, custom).map((g) => [g.id, g.name,
   // ---- Edit: admins only ----
   st.railSig = ""; T.render();
   out.notAdmin = $("#rn-edit").hidden;
-  global.canDo = (need) => need === "admin";
+  global.canDo = (need) => need === "app";
   st.railSig = ""; T.render();
   out.admin = $("#rn-edit").hidden;
   $("#rn-edit").fire("click");

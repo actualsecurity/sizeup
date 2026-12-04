@@ -11,7 +11,7 @@
   const HOLD_MS = 30000;                   // answered: hidden until the state drops it, or this long at most
   const hasCad = () => typeof cad !== "undefined";
   const board = () => typeof BOARD !== "undefined" && BOARD;
-  const mayAnswer = () => !board() && (typeof canDo !== "function" || canDo("admin"));
+  const mayAnswer = () => !board() && (typeof canDo !== "function" || canDo("platform"));
   function all() {
     const rows = (hasCad() && cad.state && cad.state.dongle_swaps) || [];
     const now = Date.now();
