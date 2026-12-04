@@ -244,3 +244,61 @@ def test_a_lapse_is_counted_only_when_nobody_else_wants_the_channel_and_its_stre
     clock3.t += 1.5                                              # a lapses
     assert r3.want.signal()["channels"] == ["fm:FG2"] and r3.want.listeners() == 1
     assert r3.stats.totals()["home"]["want_lapsed"] == 0
+
+
+def diff_lines(lines):
+    return [x for x in lines if x.startswith("live: wanted set") and "->" in x and "(" in x and "empty" not in x]
+
+
+def test_wanted_set_diff_lines_name_added_removed_and_level_changes():
+    r, clock, lines = make()
+    r.want.heartbeat("tab-a", PERSON, ["fm:FG1", "fm:South 2"], True)
+    r.want.heartbeat("tab-b", "who:other.example@example.org", ["fm:FG2"], True)
+    assert "live: wanted set 0 -> 2 (+FG1, +South 2)" in lines and "live: wanted set 2 -> 3 (+FG2)" in lines
+    r.want.heartbeat("tab-a", PERSON, ["fm:FG1", "fm:South 2"], True, priority=["fm:South 2"])
+    assert lines[-1] == "live: wanted set 3 -> 3 (South 2 normal->priority)"
+    r.want.heartbeat("tab-a", PERSON, ["fm:FG1"], True)
+    assert lines[-1] == "live: wanted set 3 -> 2 (-South 2)"
+    assert any("empty ->" in x for x in lines)                   # the edge lines stay
+    clock.t += 1
+    r.want.heartbeat("tab-a", PERSON, [], True)
+    r.want.heartbeat("tab-b", "who:other.example@example.org", [], True)
+    assert "live: wanted set 2 -> 1 (-FG1)" in lines and "live: wanted set 1 -> 0 (-FG2)" in lines and any("-> empty" in x for x in lines)
+
+
+def test_wanted_set_diff_uses_the_hub_resolver_and_falls_back_to_the_key():
+    r, clock, lines = make()
+    r.name_of = lambda k: {"p25:mrrs:9": "Dispatch A"}.get(k, "")
+    r.want.heartbeat("t", PERSON, ["p25:mrrs:9", "fm:FG1"], True)
+    assert lines[0] == "live: wanted set 0 -> 2 (+fm:FG1, +Dispatch A)"
+    r2, _, l2 = make()
+    r2.name_of = lambda k: 1 / 0
+    r2.want.heartbeat("t", PERSON, ["fm:FG1"], True)
+    assert l2[0] == "live: wanted set 0 -> 1 (+fm:FG1)"
+
+
+def test_wanted_set_diff_lines_are_rate_limited_with_a_suppressed_count():
+    r, clock, lines = make()
+    for i in range(30):
+        r.want.heartbeat("t", PERSON, ["fm:FG1"] if i % 2 == 0 else ["fm:FG2"], True)
+    assert len(diff_lines(lines)) == liveaudio.LOG_BURST
+    clock.t += liveaudio.LOG_WINDOW_S + 1
+    r.want.heartbeat("t", PERSON, ["fm:FG1"], True)
+    assert diff_lines(lines)[-1].endswith("(+10 suppressed)"), lines[-3:]
+
+
+def test_the_debug_read_lists_each_listeners_wants_without_a_person():
+    r, clock, lines = make()
+    r.want.heartbeat("tab-a", PERSON, ["fm:FG1", "fm:South 2"], True, priority=["fm:South 2"])
+    r.want.heartbeat("tab-b", "who:other.example@example.org", ["fm:FG1"], True)
+    r.ingest(body(seqs=[0]), "home")
+    w = r.live_snapshot()["want"]
+    assert len(w["listeners"]) == 2 and len({x["listener"] for x in w["listeners"]}) == 2
+    a = next(x for x in w["listeners"] if len(x["channels"]) == 2)
+    assert a["channels"] == [{"key": "fm:FG1", "level": "normal"}, {"key": "fm:South 2", "level": "priority"}]
+    assert a["lease_left_s"] == liveaudio.LISTENER_LEASE_S
+    sent = w["sent"]["home"]
+    assert sent["rev"] == r.want.signal()["rev"] and [c["name"] for c in sent["channels"]] == ["FG1", "South 2"]
+    assert sent["priority"] == ["fm:South 2"]
+    dump = json.dumps(w)
+    assert "example" not in dump and "who:" not in dump and "tab-a" not in dump and "tab-b" not in dump

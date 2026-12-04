@@ -364,6 +364,28 @@ def test_record_off_on_the_hub_drops_a_wanted_channel(hub):
     assert got["dropped"] == {"record_off": 2} and app.hub.relay.streams == {}
 
 
+def test_the_hub_logs_a_talkgroups_listed_name_and_an_fm_label(hub):
+    """The wanted-set log line names a P25 channel by the station's listed name (else label, else the key) and an
+    fm channel by its label, through the hub's own resolver."""
+    hb, lines = hub.app.hub, []
+    hb.relay.log = lines.append
+    hb.talkgroups = [{"source": "p25:mrrs:9", "system": "mrrs", "tg": 9, "name": "Dispatch A"},
+                     {"source": "p25:mrrs:10", "system": "mrrs", "tg": 10, "label": "Tac B"},
+                     {"source": "p25:mrrs:11", "system": "mrrs", "tg": 11}]
+    hb.relay.want.heartbeat("tab-1", "who:a@x", ["p25:mrrs:9", "p25:mrrs:10", "p25:mrrs:11"], True)
+    assert "live: wanted set 0 -> 3 (+Tac B, +p25:mrrs:11, +Dispatch A)" in lines, lines
+    assert hb._live_name("fm:FG1") == "FG1" and hb._live_name("p25:other:1") == "p25:other:1"
+
+
+def test_the_listener_id_in_the_debug_read_differs_across_boots():
+    ids = []
+    for _ in range(2):
+        w = Want()
+        w.heartbeat("tab-1", "who:a@x", ["fm:FG1"], True)
+        ids.append(w.contributions()[0]["listener"])
+    assert ids[0] != ids[1]
+
+
 # -- the stream endpoint's gate ----------------------------------------------------------------------------------------
 class Access:
     def identify(self, headers):

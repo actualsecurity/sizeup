@@ -826,21 +826,24 @@ class AmReceiver(NfmReceiver):
             got, last = True, time.monotonic()
             buf += chunk
             while len(buf) >= need:
-                if multi:                                # FRAME float32 samples per channel, channels in turn, 16 kHz
-                    self._multi_ok = True
-                    x = np.frombuffer(buf[:need], dtype="<f4").astype(np.float64).reshape(n, FRAME)
+                try:
+                    if multi:                            # FRAME float32 samples per channel, channels in turn, 16 kHz
+                        self._multi_ok = True
+                        x = np.frombuffer(buf[:need], dtype="<f4").astype(np.float64).reshape(n, FRAME)
+                        buf = buf[need:]
+                        win_frames += 1
+                        self._deliver(self.squelch.feed(x[0]), self.subs[0].channel)
+                        for k in range(1, n):
+                            s = self.subs[k]
+                            self._deliver(s.squelch.feed(x[k]), s.channel)
+                        continue
+                    x = np.frombuffer(buf[:need], dtype="<i2").astype(np.float64) / 32768.0
                     buf = buf[need:]
-                    win_frames += 1
-                    self._deliver(self.squelch.feed(x[0]), self.subs[0].channel)
-                    for k in range(1, n):
-                        s = self.subs[k]
-                        self._deliver(s.squelch.feed(x[k]), s.channel)
-                    continue
-                x = np.frombuffer(buf[:need], dtype="<i2").astype(np.float64) / 32768.0
-                buf = buf[need:]
-                frame = self._up(x)
-                if len(frame) == FRAME:
-                    self._deliver(self.squelch.feed(frame))
+                    frame = self._up(x)
+                    if len(frame) == FRAME:
+                        self._deliver(self.squelch.feed(frame))
+                except Exception as e:  # noqa: BLE001 - a processing error never ends the reader (radio/fm.py's doc)
+                    self._processing_error(e)
             if multi:
                 tnow = time.monotonic()
                 if win_t is None:
@@ -848,7 +851,7 @@ class AmReceiver(NfmReceiver):
                 elif tnow - win_t >= DROP_WINDOW_S:
                     self._rate_window(round(100.0 * win_frames * FRAME / RATE / (tnow - win_t), 1), tnow - win_t)
                     win_t, win_frames = tnow, 0
-            self._watch_open()
+            self._safely(self._watch_open)
             if (self.schedule is not None or self.extras) and time.monotonic() - self._checked >= RETUNE_CHECK_S:
                 self._checked = time.monotonic()
                 want = self.retune_due()
@@ -856,6 +859,13 @@ class AmReceiver(NfmReceiver):
                     self._retune_to = want
                     return got
         return got
+
+    def _fresh_squelch(self) -> None:
+        """After a processing error: each frequency's squelch made again (fm.py NfmReceiver._processing_error)."""
+        self.squelch = self.new_squelch()
+        if self.subs:
+            self.subs = self._make_subs(self.squelch)
+            self._stuck_subs = {}
 
     def _rate_window(self, pct: float, secs: float) -> None:
         """One DROP_WINDOW_S window's output against real time (#307: not logged every window, ~2,900 lines a day at

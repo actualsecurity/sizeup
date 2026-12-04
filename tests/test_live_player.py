@@ -184,6 +184,27 @@ def test_normal_ones_too_old_are_dropped_priority_never():
     assert got == ["none", ["p1"], 2]
 
 
+def test_a_normal_clip_a_reload_cut_is_owed_never_too_old():
+    """A clip a reload cut (carried into the reloaded page, played once the person taps for sound, often minutes later):
+    never dropped as too old, a Normal one included; others of its age still are."""
+    got = run("""
+      const pr = p({ max_age: 60 }), q = C.make();
+      const owed = C.add(q, { id: "cut", start: 100, lvl: "normal", row: {}, owed: true }, 230, pr);
+      const old = C.add(q, { id: "old", start: 100, lvl: "normal", row: {} }, 230, pr);
+      out([owed, old, C.next(q, 400, pr).id, q.dropped]);
+    """)
+    assert got == ["play", "none", "cut", 1]
+
+
+def test_a_lost_clip_is_found_by_its_sid_or_its_source_and_start():
+    got = run("""
+      const losts = [{ sid: "S-1", source: "fm:PG", start: 100, played: 20 }];
+      out([!!C.lostOf({ id: "S-1", source: "fm:X", start: 0 }, losts), !!C.lostOf({ id: "c9", source: "fm:PG", start: 102 }, losts),
+           !!C.lostOf({ id: "c9", source: "fm:PG", start: 104 }, losts), C.lostAt({ id: "c9", source: "fm:PG", start: 100 }, losts)]);
+    """)
+    assert got == [True, True, False, 19.5]
+
+
 def test_too_many_normal_ones_drop_the_oldest():
     got = run("""
       const pr = p({}), q = C.make();
