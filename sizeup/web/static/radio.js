@@ -302,9 +302,18 @@ window.Radio = (() => {
     });
     feedIdle();
   }
+  // "Notification, Fire, 12 Example St": the type, the subtype (not when it is the type again), the address; a part
+  // missing is left out. The commas are speechSynthesis's pauses (never read aloud); the address goes as it is. Nothing
+  // else of the incident (the county app's rule: type and address only)
   function feedWords(inc) {
-    const t = typeof typeLabel === "function" ? String(typeLabel(inc.type, inc.subtype) || "").split(" / ").pop() : "";
-    return [t.startsWith("?") ? "" : t, inc.address || ""].filter(Boolean).join(", ");
+    const nm = (list, c) => (c && typeof nameOf === "function" ? String(nameOf(list, c) || "").trim() : "");
+    const parts = [];
+    for (const p of [nm("event_types", inc.type), nm("event_subtypes", inc.subtype)]) {
+      if (p && !parts.some((q) => q.toLowerCase() === p.toLowerCase())) parts.push(p);
+    }
+    const a = String(inc.address || "").trim();
+    if (a) parts.push(a);
+    return parts.join(", ");
   }
   function feedSpeak(list) {
     const ss = window.speechSynthesis;
