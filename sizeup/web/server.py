@@ -128,7 +128,8 @@ Hub with [cloud] access_team + access_aud (sizeup/cloud/access.py): every reques
 (401 otherwise: defence in depth should the origin ever be reached around Access), and the CAD API
 gets who it is (the operator on every write, GET /api/cad/whoami). Every POST is then checked against
 that person's role (sizeup/cad/api.py WRITES: the CAD's own in CadApi.post, the rest here before
-anything is read): the talkgroup / mode switches and retranscribe are admin only.
+anything is read): the mode switch and retranscribe are platform admins' ("admin" below means that), a talkgroup's Main
+is an app admin's, its record / tier / transcribe / alerts a platform admin's (rbac.talkgroup_need, checked in the handler).
 Each verified request also goes to that person's activity (sizeup/cad/activity.py): their sign-in
 (once per Access login), when they were last seen, what they did and what they were refused, with
 the address (Cf-Connecting-Ip) and browser it came from.
@@ -168,6 +169,7 @@ from sizeup import sourcekeys
 from sizeup.api.v1 import errors as v1_errors
 from sizeup.api.v1.handler import V1
 from sizeup.cad import prefs as prefs_mod
+from sizeup import rbac
 from sizeup.web import bundle as bundle_mod
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -1423,13 +1425,16 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 return self._send(*cad.post(path, self._read(n), self.who, self._client()),
                                   {"Cache-Control": "no-store"} if path in ("/api/cad/stations", "/api/cad/stt-workers")
                                   else None)   # a new token
-            if self.who is not None and cad is not None and (refused := cad.permit(path, self.who, client=self._client())):
+            if path not in BODY_TIERED and self.who is not None and cad is not None and (
+                    refused := cad.permit(path, self.who, client=self._client())):
                 self.close_connection = True     # the body is left unread
                 return self._send(*refused)
             if path == "/api/talkgroup" and set_talkgroup is not None:
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
                     body = json.loads(self._read(min(n, 1024)) or b"{}")
+                    if refused := self._permit_body(path, body):       # Main is the app tier's, the switches the platform's
+                        return self._send(*refused)
                     # the switches beside the tier (only when sent: a setter from before them takes five arguments)
                     sw = {k: body[k] for k in ("transcribe", "alerts") if body.get(k) is not None}
                     if any(not isinstance(v, bool) for v in sw.values()):
@@ -1462,6 +1467,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
                     body = json.loads(self._read(min(n, 1024)) or b"{}")
+                    if refused := self._permit_body(path, body):
+                        return self._send(*refused)
                     err = set_talkgroup_group(str(body["group"]), body.get("record"), body.get("main"))
                 except (ValueError, KeyError, TypeError) as e:
                     err = f"bad request: {e}"
@@ -1578,7 +1585,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 self._did(path, body)
                 return self._send(200, json.dumps({"queued": queued}).encode(), "application/json")
             if path == "/api/sources/reset" and (station is not None or station_mode is not None):
-                # an incident source's reset() (#301): on the hub an admin's (cad.permit above: not in WRITES), sent to
+                # an incident source's reset() (#301): on the hub a platform admin's (cad.permit above: WRITES), sent to
                 # the station as a job; on the station, sudo sizeup-station adapter reset. JSON with X-Sizeup-Action:
                 # reset only (a page elsewhere can't send that without a CORS preflight), one per source per 5 min.
                 ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -1649,6 +1656,13 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                                   "application/json")
             self._send(404, b"not found\n", "text/plain")
 
+        def _permit_body(self, path: str, body) -> tuple | None:
+            """cad.permit for a route whose tier depends on what the body sets (rbac.BODY_ROUTES: talkgroup Main is
+            app, record / tier / transcribe / alerts platform); a body that isn't an object is the higher tier."""
+            if self.who is None or cad is None:
+                return None
+            return cad.permit(path, self.who, body if isinstance(body, dict) else {}, client=self._client())
+
         def _mem(self, path: str) -> None:
             """POST /api/cad/perf/mem {"do": "start"|"snap"|"stop"} (sizeup/memdiag.py): an admin's. snap answers with
             the diff against the snapshot before it (file:line, type names and numbers only)."""
@@ -1698,7 +1712,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             self._send(200, json.dumps(out, separators=(",", ":")).encode(), "application/json", {"Cache-Control": "no-store"})
 
         def _health_dismiss(self, path: str) -> None:
-            """POST /api/cad/health/dismiss {kind} (admins: cad.permit, not in WRITES; JSON with X-Sizeup-Action: dismiss
+            """POST /api/cad/health/dismiss {kind} (platform admins: cad.permit, WRITES; JSON with X-Sizeup-Action: dismiss
             only): Health's Dismiss on "Station event rejected by hub: <kind>" (or a late alarm). The station drops its
             stuck and late events of that kind (a quarantine_dismiss call); audited on the hub (Hub.dismiss_rejected)."""
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -1858,6 +1872,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
 
 # /reauth/start (#818): the Access app cookie (sizeup/cloud/access.py COOKIE) dropped, so the edge signs in again
 DROP_ACCESS_COOKIE = "CF_Authorization=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; HttpOnly; SameSite=None"
+BODY_TIERED = rbac.BODY_ROUTES     # POSTs whose tier is told by the body: permitted inside their handler (_permit_body)
 ADAPTER_PASSWORD = "/api/cad/adapter-password"
 ADAPTER_PASSWORD_BODY = 65536   # two values of at most 4 KB each, JSON-escaped
 PROFILE_WAIT_S = 60.0   # POST /api/cad/perf/profile answers with the profile up to this long; longer: 202, then GET

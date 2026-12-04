@@ -25,7 +25,9 @@
 //   Feed       the transmissions come from the state push, never a timer of its own: when the push's comms_rev moves,
 //              one GET /api/cad/comms?view=all&type=radio&changed=<cursor> (only what changed since; the hub decides
 //              what this person may hear, #419), only while it is on and armed. Nothing from before it was armed.
-//   Dock       a strip under the console while on: now playing (service, channel, talker, elapsed), the queue,
+//   Dock       a strip under the console while on: now playing (service, channel, the talking unit as the talk alerts
+//              name it: a live stream's per key-up, retalk; an unknown radio only in the hover; elapsed), the recent
+//              talkers (radio.js history; with Listen off the dock holds only them, while any), the queue,
 //              play/pause, skip, mute, volume, the quick toggles, Listening (the choices) and Go to (the Radio view's
 //              row). Keys: M mute, ] skip. Elapsed is drawn from the audio's own timeupdate (no ticking timer), and a
 //              state push redraws nothing unless what it shows changed.
@@ -143,7 +145,8 @@ window.ListenCore = (() => {
     return { pq: [], nq: [], playing: null, paused: null, dropped: 0, seen: new Set() };
   }
   const byStart = (a, b) => a.start - b.start;
-  const stale = (it, now, p) => it.lvl !== "priority" && now - it.start > p.max_age;
+  // (owed: a clip a reload cut, carried into the reloaded page: never too old, as a Priority one)
+  const stale = (it, now, p) => it.lvl !== "priority" && !it.owed && now - it.start > p.max_age;
   // A new transmission: queued by its level. What the player should do now: play (nothing playing), interrupt (a
   // Normal one is playing: pause it for this), duck (play this over it), queue (it waits) or none (not played).
   function add(q, it, now, p) {
@@ -202,6 +205,25 @@ window.ListenCore = (() => {
     return { id: `live:${s.sid}`, sid: s.sid, live: true, kind: s.kind, source: s.source, system: s.system,
              channel: s.channel, talkgroup: s.talkgroup, service: s.service, ours: s.ours, emergency: !!s.emergency,
              start: +s.start || 0 };
+  }
+  // Who is talking on a live stream now: the push's newest `talking` entry (sizeup/radio/live.py: the radio ID and the
+  // rig the hub names it, the same as the talk alerts) on its channel (FM: the label; P25: the talkgroup on its system),
+  // keyed up from the stream's start on (slack s before it). A stream carries several key-ups (FM: one carrier, its
+  // MDC IDs; P25: a call's turns): the newest wins. null: none heard yet
+  function liveTalker(row, talking, slack = 1.5) {
+    let best = null, bestAt = -Infinity;
+    for (const e of talking || []) {
+      if (!e || !row) continue;
+      if (row.talkgroup !== undefined && row.talkgroup !== null && row.talkgroup !== "") {
+        const sys = String(e.key || "").split(":")[1];
+        if (e.system !== "p25" || +e.tg !== +row.talkgroup || (sys && row.system && sys !== row.system)) continue;
+      } else if (e.system !== "fm" || e.channel !== row.channel) continue;
+      const at = +e.talk_since || +e.since || 0;
+      if (at < +row.start - slack || at <= bestAt) continue;
+      best = e;
+      bestAt = at;
+    }
+    return best;
   }
   // The sources this person hears now (Priority or Normal): what the hub asks the station to stream (sources: GET
   // /api/cad/comms/sources)
@@ -393,9 +415,22 @@ window.ListenCore = (() => {
     }
     return clampLead(lead);
   }
+  // How far a stream's chunks' lateness spread (the uplink's jitter, as the player saw it): lags [[arrival s, air
+  // offset s], ...] in arrival order; each chunk's arrival less its air offset, the most on time of them the baseline
+  // (never chunk 0's: a late chunk 0 made the rest look early). The ring's backlog at the GET (chunks that came within
+  // 50 ms of the first one) counts only by its newest
+  function spreadOf(lags) {
+    const L = lags || [];
+    if (!L.length) return 0;
+    let k = 0;
+    while (k + 1 < L.length && L[k + 1][0] - L[0][0] < 0.05) k++;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = k; i < L.length; i++) { const lag = L[i][0] - L[i][1]; lo = Math.min(lo, lag); hi = Math.max(hi, lag); }
+    return Math.max(0, hi - lo);
+  }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
-           make, add, next, rejudge, waiting, liveRow, wanted, holds, handoff, lostAt, lostHeard, heardWhole, joinedLate,
-           CODECS, decodeChunk, Resampler, LEAD, leadStart, leadNext };
+           make, add, next, rejudge, waiting, liveRow, liveTalker, wanted, holds, handoff, lostOf, lostAt, lostHeard, heardWhole, joinedLate,
+           CODECS, decodeChunk, Resampler, LEAD, leadStart, leadNext, spreadOf };
 })();
 
 window.LivePlayer = (() => {
@@ -407,7 +442,9 @@ window.LivePlayer = (() => {
   const DKEY = "sizeup.cad.listen.device";        // this device's own: on, volume, muted (never on the hub)
   const DUCK = 0.25;                              // a Normal one under a Priority one (duck): this share of the volume
   const NEW_SLACK_S = 10;                         // a row this much older than when it was armed still counts as new
-  const SILENT = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+  // 10 ms of real silence (16-bit, 8 kHz): Firefox refuses a WAV with no samples (play(): NotSupportedError, whatever
+  // its autoplay setting), so an empty one never unlocked sound there. tests/test_firefox_audio_ui.py
+  const SILENT = "data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
   const LVL_TEXT = { priority: "Priority", normal: "Normal", off: "Off" };
   const LVL_MARK = { priority: "P", normal: "N", off: "–" };
   const SVC = { fire: "Fire", police: "Police", ems: "EMS", transit: "Transit", air: "Air", other: "Other" };
@@ -431,6 +468,44 @@ window.LivePlayer = (() => {
     liveWas: true, liveSince: 0,                   // Live (st.p.live) as last applied; on again: streams from then only
   };
   st.liveWas = st.p.live;
+  // ---- a reload with Listen on: what this tab owed ------------------------------------------------------------------
+  // A reload (the browser's, or a new build's, #1042) cuts what plays or waits: a stream partway, a stream waiting for
+  // its clip, a clip playing or queued. The reloaded page waits for one click (Tap for sound) and then takes only what
+  // is new (prime: from then on), so those clips were lost (2026-12-03: a page cut live by a reload never played,
+  // live or after). The tab carries them over the reload (sessionStorage: this tab only; at most CARRY_MAX, for
+  // CARRY_MS) and offers them once armed, as a lost stream's clip: from where live stopped, whole when its start was
+  // never heard here (joinedLate), never dropped as too old. One offered is let go: nothing plays twice.
+  // Each item keeps the time it was first owed (t): carried again by another reload, it still goes CARRY_MS after that.
+  // Only a reload of this page takes it (not a tab duplicated or reopened, which copy sessionStorage, nor a page come
+  // back by Back: their navigation is not "reload"); a page restored from the back/forward cache drops it
+  const CARRY_KEY = "sizeup.cad.listen.carry", CARRY_MAX = 20;
+  const CARRY_MS = +window.SIZEUP_LISTEN_CARRY_MS > 0 ? +window.SIZEUP_LISTEN_CARRY_MS : 300000;
+  const fresh = (x) => Date.now() - (+x.t || 0) < CARRY_MS;
+  function reloaded() {
+    try {
+      const nav = performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
+      if (nav) return nav.type === "reload";
+      return !!(performance.navigation && performance.navigation.type === 1);
+    } catch (_) { return false; }
+  }
+  function carryLoad() {
+    let v = null;
+    try { v = JSON.parse(sessionStorage.getItem(CARRY_KEY) || "null"); sessionStorage.removeItem(CARRY_KEY); } catch (_) { v = null; }
+    if (!st.on || !v || typeof v !== "object" || !reloaded()) return null;
+    const ok = (x) => !!x && typeof x === "object" && fresh(x);
+    const streams = (Array.isArray(v.streams) ? v.streams : []).filter((l) => ok(l) && l.source && Number.isFinite(+l.start))
+      .slice(0, CARRY_MAX).map((l) => ({ sid: String(l.sid || ""), source: String(l.source), start: +l.start, t: +l.t,
+                                         played: Math.max(0, +l.played || 0), whole: l.whole === true, carried: true, at: +l.t }));
+    const clips = (Array.isArray(v.clips) ? v.clips : []).filter((c) => ok(c) && c.id).slice(0, CARRY_MAX)
+      .map((c) => ({ id: String(c.id), source: String(c.source || ""), start: +c.start || 0, at: Math.max(0, +c.at || 0), t: +c.t }));
+    return streams.length || clips.length ? { streams, clips } : null;
+  }
+  st.carry = carryLoad();
+  st.cutSids = new Set(st.carry ? st.carry.streams.map((l) => l.sid).filter(Boolean) : []);   // (onLive)
+  if (st.carry) {
+    st.losts.push(...st.carry.streams);            // (lostAt: from where live stopped)
+    for (const c of st.carry.clips) if (c.at > 0) st.resumeAt[c.id] = c.at;
+  }
   // ---- live audio from the key-up (#986): WebAudio, an adaptive lead per source -----------------------------------
   // A stream plays from the hub's ring (GET /api/live/<sid>: NDJSON, 8 kHz chunks, mu-law or 16-bit PCM) as it comes,
   // resampled to the AudioContext's rate as one signal (ListenCore.Resampler) and scheduled sample after sample: the
@@ -692,31 +767,28 @@ window.LivePlayer = (() => {
         await new Promise((ok) => setTimeout(ok, 300));
       }
     }
-    // How far the chunks' lateness spread (the uplink's jitter, as this player saw it): each chunk's arrival less its air
-    // offset, the most on time of them the baseline (never chunk 0's: a late chunk 0 made the rest look early). The
-    // ring's backlog at the GET (chunks that came together with the first one) counts only by its newest
-    function spread() {
-      const L = S.lags;
-      if (!L.length) return 0;
-      let k = 0;
-      while (k + 1 < L.length && L[k + 1][0] - L[0][0] < 0.05) k++;
-      let lo = Infinity, hi = -Infinity;
-      for (let i = k; i < L.length; i++) { const lag = L[i][0] - L[i][1]; lo = Math.min(lo, lag); hi = Math.max(hi, lag); }
-      return Math.max(0, hi - lo);
-    }
-    function stop(abort = true) {
-      if (S.stopped) return;
-      if (S.started) {
-        S.spread = spread();
+    // how it played here, for the hub's live lines, once (its stop, or the page leaving while it plays)
+    function report() {
+      if (!S.started || S.reported) return;
+      S.reported = true;
+      {
+        S.spread = C.spreadOf(S.lags);
         const lead = C.leadNext(lead0, { underruns: S.underruns, spread: S.spread, chunks: S.chunks.length });
         learned(source, lead);
         // how it played here, for the hub's live lines (no person, no page: the stream's id and a few numbers; lead0_ms
         // the lead it started at, lead_ms the source's after it)
         qos.push({ sid, u: S.underruns, gap_ms: Math.round(S.silence * 1000), sg: S.seqGaps, bad: S.bad,
                    lead0_ms: Math.round(lead0 * 1000), lead_ms: Math.round(lead * 1000),
-                   sp_ms: Math.round((S.spread || 0) * 1000), s: Math.round(position() * 10) / 10 });
+                   sp_ms: Math.round((S.spread || 0) * 1000), s: Math.round(position() * 10) / 10,
+                   // ended here by a watchdog (#1051: a stuck stream rescued): "get" (its GET quiet GIVEUP_MS), "end"
+                   // (its end known, END_WAIT_MS past its audio), "gone" (gone from the push, the same wait)
+                   ...(S.gaveUp ? { gu: 1, why: S.gaveUp } : {}) });
         if (qos.length > QOS_MAX) qos.splice(0, qos.length - QOS_MAX);
       }
+    }
+    function stop(abort = true) {
+      if (S.stopped) return;
+      report();
       S.stopped = true;
       st.ticks.delete(tick);
       clearTimeout(S.fin);
@@ -738,6 +810,7 @@ window.LivePlayer = (() => {
         const dry = S.idx >= S.chunks.length && x.currentTime >= S.next;
         if (!S.end && !S.closed && dry && Date.now() - (S.arrived || S.born) > GIVEUP_MS) {
           S.gap = true;
+          S.gaveUp = S.gaveUp || "get";
           if (ctrl) ctrl.abort();
           if (!S.chunks.length) { fail(0); return; }
           lost();
@@ -751,6 +824,7 @@ window.LivePlayer = (() => {
     read();
     return {
       get state() { return S; },
+      report,
       // s of audio it has and has not played yet: what is scheduled, and the chunks not resampled yet (HORIZON_S)
       ahead() {
         let n = Math.max(0, S.next - x.currentTime);
@@ -1116,22 +1190,103 @@ window.LivePlayer = (() => {
     let act = "none";
     for (const t of [...rows].sort((x, y) => x.start - y.start)) {
       if (t.kind === "note" || !t.id) continue;
-      if (t.start < st.since - NEW_SLACK_S) { st.q.seen.add(t.id); continue; }    // from before it was armed: never
+      const owe = carried(t);                                                    // a reload cut it: it plays
+      if (t.start < st.since - NEW_SLACK_S && !owe) { st.q.seen.add(t.id); continue; }    // from before it was armed: never
       if (t.status === "no_speech") { st.q.seen.add(t.id); continue; }            // a key-up
       if (t.has_audio === false) continue;                                       // its audio isn't here yet: next time
       if (st.q.seen.has(t.id)) continue;
-      if (C.lostHeard(t, st.losts, [...st.live.keys()])) { st.q.seen.add(t.id); continue; }            // its closed stream was heard whole
+      if (C.lostHeard(t, st.losts, [...st.live.keys()])) {                     // its closed stream was heard whole
+        st.q.seen.add(t.id);
+        if (owe) carryDone(owe);
+        continue;
+      }
       const pend = pendOf(t);
       if (pend) st.pend = st.pend.filter((x) => x !== pend);
       const L = holder(t);
       if (L) { if (!st.waits.some((h) => h.row.id === t.id)) st.waits.push({ row: t, L, at: t0 }); continue; }
       const at = st.resumeAt[t.id] || C.lostAt(t, st.losts);
       delete st.resumeAt[t.id];
-      const r = C.add(st.q, { id: t.id, start: t.start, lvl: levelOf(t), row: t, at }, t0, st.p);
+      const lost = C.lostOf(t, st.losts);
+      if (lost) lost.used = true;                   // its clip came (a reload doesn't carry it again)
+      if (owe) carryDone(owe);
+      const r = C.add(st.q, { id: t.id, start: t.start, lvl: levelOf(t), row: t, at, owed: !!owe }, t0, st.p);
       if (r === "interrupt" || r === "duck" || (r === "play" && act === "none")) act = r;
     }
     if (act === "interrupt" || act === "duck") priorityOver();
     pump();
+  }
+  // a row a reload cut (st.carry): {clip} or {stream}; null: none (or the carry too old)
+  function carried(t) {
+    const c = carryNow();
+    if (!c) return null;
+    const clip = c.clips.find((x) => x.id === t.id);
+    if (clip) return { clip };
+    const stream = C.lostOf(t, c.streams);
+    return stream ? { stream } : null;
+  }
+  // the carry, its items older than CARRY_MS let go
+  function carryNow() {
+    const c = st.carry;
+    if (!c) return null;
+    c.streams = c.streams.filter(fresh);
+    c.clips = c.clips.filter(fresh);
+    if (!c.streams.length && !c.clips.length) st.carry = null;
+    return st.carry;
+  }
+  function carryDone(k) {
+    if (!st.carry) return;
+    st.carry.clips = st.carry.clips.filter((x) => x !== k.clip);
+    st.carry.streams = st.carry.streams.filter((x) => x !== k.stream);
+    if (!st.carry.clips.length && !st.carry.streams.length) st.carry = null;
+  }
+  // Leaving (a reload, a new build's reload): what this tab owes, for the page that comes next (st.carry)
+  function carrySave() {
+    try {
+      if (!st.on) { sessionStorage.removeItem(CARRY_KEY); return; }
+      const streams = [], clips = [], at = Date.now(), t0 = now();
+      const c = carryNow();                         // (first: their own first time kept)
+      if (c) { streams.push(...c.streams); clips.push(...c.clips); }
+      const elOf = (L) => (st.over && st.over.live === L ? b : st.cur && st.cur.live === L ? a : null);
+      for (const L of st.live.values()) {           // taken here (playing, queued, clip only) and not decided yet
+        if (L.settled || (L.off && !L.clipOnly)) continue;
+        // clip only: owed only while its clip is still on its way (one come is queued, playing or played: a clip)
+        if (L.clipOnly && (!st.pend.some((x) => x.L === L) || clipHere(L, t0))) continue;
+        const el = elOf(L);
+        let played = L.played || 0;
+        if (el && el.sink) {
+          const S = el.sink.state;
+          played = Math.max(played, el.currentTime || 0);
+          L.missedStart = L.missedStart || !!S.missedStart;
+          if (S.firstOff !== undefined && L.firstOff === undefined) L.firstOff = S.firstOff;
+        }
+        // heard live to its end, its end not here yet (closed): heard whole, its clip never played again
+        streams.push({ sid: L.sid, source: L.row.source, start: L.row.start, t: at, whole: C.heardWhole(L),
+                       played: L.started && !C.joinedLate(L) ? played : 0 });
+      }
+      for (const l of st.losts) {                   // lost here, its clip not come yet
+        if (l.used || l.carried || l.whole || l.o === "dropped" || !(at - (l.at || 0) < CARRY_MS)) continue;
+        streams.push({ sid: l.sid, source: l.source, start: l.start, played: l.played, t: l.at });
+      }
+      const clip = (it, t) => {
+        if (it && !it.live && it.id && it.row) clips.push({ id: it.id, source: C.sourceOf(it.row), start: +it.row.start || 0, at: t || 0, t: at });
+      };
+      if (!st.manual) { clip(st.cur, a.currentTime); clip(st.over, b.currentTime); }
+      for (const it of [st.q.paused, ...st.q.pq, ...st.q.nq]) clip(it, it && it.at);
+      const uniq = (xs, k) => xs.filter((x, i) => xs.findIndex((y) => k(y) === k(x)) === i).slice(0, CARRY_MAX);
+      const out = { streams: uniq(streams, (x) => x.sid || `${x.source}@${x.start}`), clips: uniq(clips, (x) => x.id) };
+      if (out.streams.length || out.clips.length) sessionStorage.setItem(CARRY_KEY, JSON.stringify(out));
+      else sessionStorage.removeItem(CARRY_KEY);
+    } catch (_) { /* no sessionStorage: nothing carried */ }
+  }
+  window.addEventListener("pagehide", carrySave);
+  window.addEventListener("pageshow", (e) => {      // back from the back/forward cache: this page goes on, nothing to take
+    if (e.persisted) { try { sessionStorage.removeItem(CARRY_KEY); } catch (_) { /* none */ } }
+  });
+  // A stream on the air on a channel this tab hears (on, allowed sound): its clip is owed even when not taken live here
+  function onAir() {
+    if (!st.on || !st.armed) return false;
+    const la = (typeof cad !== "undefined" && cad.state && cad.state.live_audio) || null;
+    return ((la && la.streams) || []).some((s) => s && s.sid && !s.ended && levelOf(C.liveRow(s)) !== "off");
   }
   // A new stream whose clip is already here: one playing (or played in the last minute) means the stream is not played
   // (the clip is what was heard); one waiting in the queue moves to the stream's waits (its end decides it)
@@ -1189,6 +1344,8 @@ window.LivePlayer = (() => {
         // Live off: clips only; on again: from the next key-up
         if (s.ended || +s.start < st.since - NEW_SLACK_S || !liveOk() || st.paused || st.held || st.manual
             || !st.p.live || +s.start < st.liveSince) continue;
+        // heard (or cut) on this tab before a reload: its clip is owed (st.carry), never its ring again from the start
+        if (st.cutSids.has(s.sid)) continue;
         L = { sid: s.sid, row: C.liveRow(s), started: false, played: 0, at: t0 };
         st.live.set(s.sid, L);
         const lvl = levelOf(L.row);
@@ -1214,7 +1371,7 @@ window.LivePlayer = (() => {
       }
     }
     for (const L of st.live.values()) {
-      if (!here.has(L.sid) && !L.end) { L.end = { outcome: "lost", clips: [] }; settle(L); }
+      if (!here.has(L.sid) && !L.end) { L.end = { outcome: "lost", clips: [] }; L.gone = true; settle(L); }
       if (L.settled && t0 - L.at > 180) st.live.delete(L.sid);
     }
     pendSweep(t0);
@@ -1296,6 +1453,7 @@ window.LivePlayer = (() => {
       // under a Priority one, or paused (held, a hand play): judged again when it plays on (play)
       if ((st.over && on === a) || (on.sink && on.sink.state.paused)) { L.watch = 0; return; }
       L.gap = true;
+      if (on.sink) on.sink.state.gaveUp = on.sink.state.gaveUp || (L.gone ? "gone" : "end");
       ended(on);
     }, left * 1000 + END_WAIT_MS);
   }
@@ -1322,7 +1480,7 @@ window.LivePlayer = (() => {
     if ((L.end.outcome === "lost" || L.end.outcome === "dropped") && L.started && L.played > 0) {
       // (its beginning never played here: the clip whole, lostAt 0)
       st.losts.push({ sid: L.sid, source: L.row.source, start: L.row.start, played: C.joinedLate(L) ? 0 : L.played,
-                      whole: C.heardWhole(L) });
+                      whole: C.heardWhole(L), o: L.end.outcome, at: Date.now() });
       if (st.losts.length > 20) st.losts.shift();
     }
     if (h.dequeue) {
@@ -1412,12 +1570,17 @@ window.LivePlayer = (() => {
       return w;
     } catch (_) { return fallback(); }
   })();
-  window.addEventListener("pagehide", () => {     // a closed tab: out of the set now, not at the end of its lease
-    if (!st.wantSent) return;
+  // A closed (or reloaded) tab: out of the set now, not at the end of its lease, and the qos of its streams with it: the
+  // ones that ended since the last heartbeat, and one still playing (reported as it stands: the page is going; a page
+  // kept for the back button plays on and reports at its end)
+  window.addEventListener("pagehide", (e) => {
+    if (!(e && e.persisted)) for (const el of [a, b]) if (el.sink) el.sink.report();   // (the page is going)
+    if (!st.wantSent && !qos.length) return;
     st.wantSent = false;
     try {
       fetch("/api/live/want", { method: "POST", credentials: "same-origin", keepalive: true,
-                                headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: TAB, sources: [] }) });
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ id: TAB, sources: [], ...(qos.length ? { qos: qos.splice(0) } : {}) }) });
     } catch (_) { /* its lease runs out */ }
   });
 
@@ -1448,9 +1611,25 @@ window.LivePlayer = (() => {
     try {
       const d = await get("/api/cad/comms?view=all&type=radio&limit=20");
       if (gen !== st.gen) return;
-      for (const t of d.rows || []) st.q.seen.add(t.id);
+      // what a reload cut: a page around each one on its source (newer traffic may have pushed it off the newest page)
+      const rows = [...(d.rows || [])], c = carryNow();
+      const where = c ? [...c.streams.filter((l) => !l.whole), ...c.clips].filter((x) => x.source && x.start > 0) : [];
+      const asked = new Set();
+      for (const x of where) {
+        const k = `${x.source}@${Math.round(x.start)}`;
+        if (asked.has(k)) continue;
+        asked.add(k);
+        try {
+          const r = await get(`/api/cad/comms?view=all&type=radio&limit=20&source=${encodeURIComponent(x.source)}&at=${encodeURIComponent(x.start)}`);
+          rows.push(...(r.rows || []));
+        } catch (_) { /* the push brings it if it comes later */ }
+        if (gen !== st.gen) return;
+      }
+      const owed = rows.filter((t, i) => t && t.id && rows.findIndex((u) => u && u.id === t.id) === i && carried(t));
+      for (const t of d.rows || []) if (!owed.some((o) => o.id === t.id)) st.q.seen.add(t.id);
       st.cursor = d.cursor || 0;
       st.rev = (typeof cad !== "undefined" && cad.state && cad.state.comms_rev) || "";
+      if (owed.length) offer(owed);                // a reload cut them: now, from where live stopped
     } catch (_) { /* the next push asks again */ }
   }
   async function pull() {
@@ -1477,8 +1656,25 @@ window.LivePlayer = (() => {
     st.busy = false;
     if (st.again) { st.again = false; pull(); }
   }
+  // A live stream playing: its talker now (per key-up, as the push names it), on the now-playing line
+  function retalk() {
+    const talking = (typeof cad !== "undefined" && cad.state && cad.state.talking) || [];
+    let hit = false;
+    for (const it of [st.over, st.cur]) {
+      if (!it || !it.live) continue;
+      const e = C.liveTalker(it.row, talking);
+      if (!e) continue;
+      const tx = { key: e.key, rig: e.rig || "", radio_id: e.radio_id || "", alias: e.alias || "" };
+      if (it.tx && it.tx.key === tx.key && it.tx.rig === tx.rig && it.tx.radio_id === tx.radio_id) continue;
+      it.tx = tx;
+      hit = true;
+    }
+    if (hit) paint(true);
+  }
   function onPush() {
     onLive();
+    retalk();
+    paintHist();
     wantTick(false);
     if (!st.on || !st.armed) return;
     const rev = (cad.state && cad.state.comms_rev) || "";
@@ -1522,6 +1718,7 @@ window.LivePlayer = (() => {
     wantTick(true);                                // nothing wanted from this tab now
     st.cur = st.over = null;
     st.cursor = null;                              // on again: from then, never what was heard while it was off
+    st.carry = null;                               // (nor what a reload cut)
     st.paused = false;
     closePanel();
     paint(true);
@@ -1572,7 +1769,10 @@ window.LivePlayer = (() => {
     m.title = SVC[service] || "Other";
     return m;
   }
-  const talker = (t) => t.rig || t.talker || t.radio_id || "";
+  // the unit a transmission is from, as the talk alerts name it (a live one: its key-up now, retalk; a clip: its row's
+  // rig, else the talker heard): "" unknown (its radio ID only in the hover)
+  const unitOf = (it) => (it.live ? (it.tx && it.tx.rig) || "" : it.row.rig || it.row.talker || "");
+  const ridOf = (it) => String((it.live ? it.tx && it.tx.radio_id : it.row.radio_id) || "");
   // the channel's name: the one the admins set (RadioNames, when the page has it), else the row's own
   const chName = (t) => (window.RadioNames && RadioNames.short(t)) || t.channel || C.sourceOf(t);
   const chTitle = (t) => (window.RadioNames && RadioNames.title(t)) || t.channel || "";
@@ -1583,6 +1783,7 @@ window.LivePlayer = (() => {
     const w = C.waiting(st.q);
     if (st.over && st.cur) w.normal++;             // the Normal one under a Priority one waits too
     const sig = JSON.stringify([st.on, st.armed, st.blocked, st.held, st.manual, st.paused, st.muted, st.volume, it && it.id,
+                                it && it.tx, it && it.row.rig, it && it.row.talker,
                                 it && it.lvl, w, st.q.dropped, st.p.ours_only, st.p.live, st.panel, st.oursSig]);
     if (!force && sig === st.sig) return;
     st.sig = sig;
@@ -1592,7 +1793,8 @@ window.LivePlayer = (() => {
       head.classList.toggle("blocked", st.on && !st.armed);
       head.setAttribute("aria-pressed", String(st.on));
       head.title = !st.on ? "Live audio: what you listen to (Listening), on every view"
-        : !st.armed ? "Tap for sound (the browser needs a click)" : "Live audio on: click to stop";
+        : !st.armed ? "Tap for sound (the browser needs a click)" + (st.carry ? ": what the reload cut plays then" : "")
+          : "Live audio on: click to stop";
       const lbl = head.querySelector(".lbl");      // the header's: an icon, words only while it needs the click
       if (lbl) { lbl.textContent = st.on && !st.armed ? "Tap for sound" : ""; lbl.hidden = !lbl.textContent; }
       else head.textContent = st.on && !st.armed ? "Tap for sound" : "Listen";
@@ -1603,19 +1805,20 @@ window.LivePlayer = (() => {
       lv.title = st.p.live ? "Live: plays from the key-up, before the clip is done. Click for finished clips only"
         : "Live off: finished clips only. Click to play from the key-up (from the next transmission)";
     }
-    if (dock.hidden === st.on) dock.hidden = !st.on;
+    dockShown();
     if (!st.on) { closePanel(); return; }
     // now playing
     const np = $id("lp-now");
     if (it) {
-      const t = it.row, who = talker(t);
+      const t = it.row, who = unitOf(it), rid = ridOf(it);
       np.replaceChildren(mark(t.service), el("span", "lp-ch trunc", chName(t)),
-                         ...(who ? [el("span", "lp-who trunc", who)] : []),
+                         ...(who ? [el("span", "chip lp-who trunc", who)] : []),
                          el("span", "lp-t", st.elapsed || "0:00"));
       np.lastChild.id = "lp-elapsed";
       if (it.lvl === "priority") np.prepend(el("span", "badge lp-p", "P"));
       if (it.live) { const m = el("span", "badge lp-live", "Live"); m.title = "From the key-up"; np.prepend(m); }
-      np.title = `${chTitle(t)}${who ? ` · ${who}` : ""} · ${typeof fmtTime === "function" ? fmtTime(t.start, true) : ""}`
+      np.title = `${chTitle(t)}${who ? ` · ${who}` : ""}${rid && rid !== who ? ` · radio ${rid}` : ""}`
+        + ` · ${typeof fmtTime === "function" ? fmtTime(t.start, true) : ""}`
         + (it.lvl === "priority" ? " · Priority" : "")
         + (st.over && st.cur ? (st.cur.stopped ? " · a Normal one paused under it" : " · over a Normal one, quieter") : "");
     } else {
@@ -1654,6 +1857,46 @@ window.LivePlayer = (() => {
     if (ov) { setLabel(q, `${ov.name} only`); q.title = viewTitle(ov, `Only ${ov.name}`); }
     $id("lp-set").setAttribute("aria-expanded", String(st.panel));
   }
+
+  // The dock: shown while on, and while off only for the recent talkers (nothing else of it: .lp-idle)
+  function dockShown() {
+    const dock = $id("lp");
+    if (!dock) return;
+    const hist = !!st.histN;
+    if (dock.hidden !== (!st.on && !hist)) dock.hidden = !st.on && !hist;
+    dock.classList.toggle("lp-idle", !st.on);
+  }
+  // ---- recent talkers (Radio.history, radio.js): who spoke last, dimmed, each fading out; a click: its channel's rows -
+  function paintHist() {
+    const box = $id("lp-hist");
+    if (!box || !window.Radio || !Radio.history) return;
+    const now = Date.now(), ms = Radio.HIST.ms, hs = Radio.history(now);
+    st.histNodes = st.histNodes || new Map();
+    const keep = new Map();
+    const nodes = hs.map((h) => {
+      let b = st.histNodes.get(h.k);
+      if (!b) {
+        b = btn("lp-h quiet sm", "", "", { k: h.k });
+        b.append(el("span", "chip lp-hu", h.rig), el("span", "lp-hc trunc", h.name));
+        b.addEventListener("click", () => { location.hash = `#radio?source=${encodeURIComponent(h.source)}`; });
+      }
+      const when = typeof fmtTime === "function" ? fmtTime(h.since, true) : "";
+      b.title = [when, h.radio_id ? `radio ${h.radio_id}` : "", h.name].filter(Boolean).join(" · ");
+      b.setAttribute("aria-label", `${h.rig} ${h.name}`);
+      b.style.animationDuration = `${ms}ms`;
+      b.style.animationDelay = `${-(now - h.at)}ms`;
+      keep.set(h.k, b);
+      return b;
+    });
+    st.histNodes = keep;
+    if (nodes.length !== box.children.length || nodes.some((n, i) => box.children[i] !== n)) box.replaceChildren(...nodes);
+    box.hidden = !nodes.length;
+    st.histN = nodes.length;
+    clearTimeout(st.histT);
+    if (hs.length) st.histT = setTimeout(paintHist, Math.max(50, Math.min(...hs.map((h) => h.at + ms - now)) + 20));
+    dockShown();
+  }
+  if (window.Radio) Radio.onHistory = paintHist;
 
   // ---- Listening: the choices ----------------------------------------------------------------------------------------
   async function loadSources(force) {
@@ -1954,7 +2197,7 @@ window.LivePlayer = (() => {
   paint(true);
 
   return {
-    sourceControl, get on() { return st.on; }, get armed() { return st.armed; }, get prefs() { return st.p; },
+    sourceControl, paintHist, get on() { return st.on; }, get armed() { return st.armed; }, get prefs() { return st.p; },
     toggle: toggleOn, setOn, duck,
     // for tests/test_live_player_ui.py: the queue's state as numbers
     get debug() { const w = C.waiting(st.q); return { ...w, playing: (st.over || st.cur || {}).id || null, under: st.over && st.cur ? st.cur.id : null, paused: (st.cur && st.cur.stopped && st.cur.id) || (st.q.paused && st.q.paused.id), dropped: st.q.dropped, armed: st.armed, pending: st.pend.length, clipsMissed: st.clipsMissed, cursor: st.cursor, held: st.manual,
@@ -1964,6 +2207,10 @@ window.LivePlayer = (() => {
                        firstAudible: { ...st.firstAudible }, wanted: [...(st.wantKeys || [])], wantedPriority: [...(st.wantPrio || [])] }; },
     seen: (id) => st.q.seen.has(id),
     // read-only (#1042, stale-tab.js): sound is playing, streaming, held or waiting: a reload would cut it
-    busy: () => !!(st.cur || st.over || st.live.size || st.held || st.paused || st.manual || st.q.pq.length || st.q.nq.length),
+    // also a clip on its way (clip only), rows waiting for a stream's end, a stream on the air it hears (2026-12-03)
+    busy: () => !!(st.cur || st.over || st.live.size || st.held || st.paused || st.manual || st.q.pq.length || st.q.nq.length
+                   || st.pend.length || st.waits.length || onAir()),
+    get owed() { const c = carryNow(); return c ? c.streams.length + c.clips.length : 0; },
+    get carry() { const c = carryNow(); return c ? { streams: c.streams.map((l) => ({ sid: l.sid, whole: l.whole })), clips: c.clips.map((x) => x.id) } : null; },
   };
 })();

@@ -305,7 +305,7 @@ CREATE TABLE IF NOT EXISTS settings_overrides (
 CREATE TABLE IF NOT EXISTS operators (  -- who works the console
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  role TEXT NOT NULL DEFAULT 'dispatcher',   -- admin | dispatcher | viewer (not enforced yet)
+  role TEXT NOT NULL DEFAULT 'dispatcher',   -- platform_admin | app_admin | dispatcher | viewer (legacy: admin)
   active INTEGER NOT NULL DEFAULT 1,
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL,
@@ -696,6 +696,11 @@ class Store:
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
                 self.migrated.append(f"operators.{col} (Cloudflare Access sign-in)")
         self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS operators_email ON operators(email) WHERE email != ''")
+        # roles in tiers (2026-12-03, sizeup/rbac.py): every "admin" is a platform_admin. Checked on every open, like the
+        # columns above: with none left it changes nothing, so running it again is safe (a standby replica never writes)
+        if self.may_write() and self.db.execute("SELECT 1 FROM operators WHERE role = 'admin' LIMIT 1").fetchone():
+            n = self.db.execute("UPDATE operators SET role = 'platform_admin' WHERE role = 'admin'").rowcount
+            self.migrated.append(f"operators.role: {n} admin -> platform_admin")
         for col, decl in (("last_seen", "REAL"), ("last_ip", "TEXT NOT NULL DEFAULT ''"), ("last_ua", "TEXT NOT NULL DEFAULT ''")):
             if col not in cols:                          # when each was last seen (sizeup/cad/activity.py)
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} {decl}")

@@ -46,6 +46,7 @@ import sys
 import threading
 import time
 import tomllib
+import traceback
 from collections import deque
 from pathlib import Path
 
@@ -57,6 +58,8 @@ AIS_CATCHER = "/opt/sizeup/ais-catcher/bin/AIS-catcher"   # else AIS-catcher on 
 LIBRTLSDR = ("/opt/sizeup/rtl-sdr/lib/librtlsdr.so.0", "librtlsdr.so.0", "/opt/homebrew/lib/librtlsdr.dylib")
 APP, MODE = "sizeup", "ais"
 SERIAL_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+NAME = "ais"
+LINE_ERROR_LOG_S = 300.0       # a line that raised: logged the first time, then a count at most this often
 
 STEP_S = 2.0
 WRITE_S = 2.0
@@ -228,6 +231,23 @@ def group(m: dict) -> str | None:
     return None
 
 
+def line_error(owner, e: BaseException, log, now: float) -> None:
+    """A line its reader couldn't process: counted (owner.line_errors), logged with its traceback the first time, then
+    at most every LINE_ERROR_LOG_S with the count. Never raises: the reader goes on to the next line."""
+    try:
+        owner.line_errors = getattr(owner, "line_errors", 0) + 1
+        said = getattr(owner, "_line_error_said", None)
+        if said is None:
+            owner._line_error_said = now
+            tb = "".join(traceback.format_exception(type(e), e, e.__traceback__)).rstrip()
+            log(f"{NAME}: a line of its output raised {type(e).__name__}: {e}; the reader goes on\n{tb}")
+        elif now - said >= LINE_ERROR_LOG_S:
+            owner._line_error_said = now
+            log(f"{NAME}: {owner.line_errors} lines of its output raised so far (last: {type(e).__name__}: {e})")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class Keeper:
     """Each MMSI's latest message of each kind, trimmed, with when it was heard. Thread-safe."""
 
@@ -316,6 +336,8 @@ class Decoder:
         self.status = {"at": now, "state": state, "detail": detail, "sdr": self.sdr,
                        "pid": self.proc.pid if self.proc is not None else None, "since": self.since,
                        "restarts": self.restarts, "held_by": None, **self.keeper.stats(), **kw}
+        if getattr(self, "line_errors", 0):
+            self.status["line_errors"] = self.line_errors     # lines of its output that raised (line_error)
 
     def stop(self, why: str = "") -> None:
         p, self.proc = self.proc, None
@@ -336,8 +358,11 @@ class Decoder:
     def _reader(self, proc) -> None:
         try:
             for raw in proc.stdout:
-                self.keeper.line(raw if isinstance(raw, str) else raw.decode("utf-8", "replace"), self.clock())
-        except (OSError, ValueError):
+                try:
+                    self.keeper.line(raw if isinstance(raw, str) else raw.decode("utf-8", "replace"), self.clock())
+                except Exception as e:  # noqa: BLE001 - a line that raises is never the reader's end
+                    line_error(self, e, self.log, time.monotonic())
+        except (OSError, ValueError):           # its pipe gone: the end of its output
             pass
 
     def step(self, now: float | None = None) -> dict:

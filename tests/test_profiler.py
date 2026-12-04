@@ -737,7 +737,7 @@ def test_only_an_admin_reads_the_cpu_table_or_runs_a_profile(keys, access_hub): 
     for who in (JORDAN, VAL, DEE):                                     # a dispatcher, a viewer, a deactivated dispatcher
         for path in ("/api/cad/perf", "/api/cad/perf/profile", "/api/cad/perf/profile?format=folded"):
             code, out = req(h.url + path, headers=as_(keys[0], who))
-            assert code == 403 and out["error"].startswith("Admins only") and "threads" not in out, (who, path)
+            assert code == 403 and "admins only" in out["error"] and "threads" not in out, (who, path)
         code, out = req(h.url + "/api/cad/perf/profile", "POST", {"seconds": 1}, as_(keys[0], who))
         assert code == 403 and "error" in out and "folded" not in out, who
     assert h.app.perf.last_profile is None and h.app.perf.snapshot()["profile"]["running"] is False     # none ran
@@ -748,7 +748,7 @@ def test_only_an_admin_reads_the_cpu_table_or_runs_a_profile(keys, access_hub): 
     rows = h.app.cad.activity.rows()                                   # who profiled, and who was refused, in the activity
     said = {(r["email"], r["summary"]) for r in rows}
     assert (CASEY, "Profiled the hub's CPU (1.0 s)") in said
-    assert (JORDAN, "Refused: perf/profile (needs admin; dispatcher)") in said
+    assert (JORDAN, "Refused: perf/profile (needs platform; dispatcher)") in said
 
 
 def test_the_hub_counts_its_threads_and_requests_and_says_nothing_of_anyone(keys, access_hub):  # noqa: F811

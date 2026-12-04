@@ -845,7 +845,8 @@ Slots go in order. A kind takes the next available unit of that kind (regular ap
 <!-- the style guide (styleguide.js, /cad#styleguide): every component in every state; Settings > System links it -->
 <main id="styleguide" class="styleguide" hidden></main>
 
-<!-- the live player (live-player.js): under every view while Listen is on; the page never reloads between views, so
+<!-- the live player (live-player.js): under every view while Listen is on (off: only its recent talkers, while any);
+     the page never reloads between views, so
      what plays goes on as you move around -->
 <div id="lp" class="lp console-only" role="region" aria-label="Live audio" hidden>
   <button id="lp-pp" class="sm icon" type="button"></button>
@@ -853,6 +854,7 @@ Slots go in order. A kind takes the next available unit of that kind (regular ap
   <span id="lp-now" class="lp-now"></span>
   <span id="lp-queue" class="chip lp-queue" hidden></span>
   <a id="lp-go" class="btn sm quiet" href="#radio" title="Its row in Radio" hidden>Go to</a>
+  <span id="lp-hist" class="lp-hist" role="group" aria-label="Recent talkers" hidden></span>
   <span class="spacer"></span>
   <span class="seg lp-quick" role="group" aria-label="Quick">
     <button id="lp-live" class="sm" type="button" aria-pressed="true" title="Live: plays from the key-up, before the clip is done. Click for finished clips only">Live</button>
