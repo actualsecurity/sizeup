@@ -215,7 +215,7 @@ def squelch_data(admin=True, status=200):
     sugg = mi.suggest(floor_minutes(NOW - 7 * DAY, 7 * 1440), transmissions(NOW - 7 * DAY, 7 * DAY, [20.0] * 212),
                       mi.DEFAULTS, NOW)
     page = mi.suggest(floor_minutes(NOW - 7 * DAY, 7 * 1440, kind="paging"),
-                      [dict(d, pc=1) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [22.0] * 30, kind="page")],
+                      [dict(d, pc=1, tn=1) for d in transmissions(NOW - 7 * DAY, 7 * DAY, [22.0] * 30, kind="page")],
                       mi.DEFAULTS, NOW)
     row = lambda key, kind, run=(10.0, 6.0): {"key": key, "kind": kind, "editable": kind in ("traffic", "paging"), "set": {},
                              "state": "ok",
@@ -298,8 +298,8 @@ def test_paging_open_and_close_are_editable_for_an_admin_with_the_guard_on_hover
     out = run(tmp_path, PAGING_ROW, data)
     o, c, m = out["inputs"]
     assert (o["l"], o["disabled"], c["disabled"], m["disabled"]) == ("South 2 Open", False, False, True)
-    assert o["warn"] and "Guard: idle max" in o["title"] and "to 13 dB (pages: weakest 22, median 22)" in o["title"]
-    assert "+3 dB a day at most" in o["title"]
+    assert o["warn"] and "Guard: lower always; raises to 13 dB (pages: weakest 22, median 22)" in o["title"]
+    assert "+3 dB a day at most" in o["title"] and "Under idle max" in o["title"] and "cut at 30 s anyway" in o["title"]
     assert "pages could be missed" in o["title"] and not c["warn"]
     assert out["posted"] == [["/api/cad/settings/squelch", {"action": "set", "key": "South 2", "close_db": 13,
                                                             "open_db": 17, "operator": "KM"}]]

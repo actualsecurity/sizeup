@@ -184,15 +184,13 @@ PAGE_SECTION[HYD_SECTION] = "system"
 # 60 s after their dongle went, only when the station marks the swap "auto" (App._auto_ok: one new dongle fits, in the
 # old one's USB port, first seen after it went, the job running nowhere, the same tuner; a push says so). Off by
 # default: a person's "Use it" only.
-# A paging channel's squelch (Settings > Radios > Squelch, admins, audited as Radios; Settings._paging_guard): its Open
-# at least PAGING_IDLE_GAP_DB over the recent idle max, at most the pages' ceiling (metricsinsight open_ceiling); with
-# under GUARD_PAGES pages to check against, at most PAGING_BLIND_RAISE_DB over the receiver's default.
-# A raise: at most PAGING_STEP_DB over the lowest Open of the last PAGING_STEP_S (the metrics only see pages that opened
-# the squelch: steps a day apart keep the weak tail in view). Close: under the pages' close-side tail.
-PAGING_IDLE_GAP_DB, PAGING_BLIND_RAISE_DB = 2.0, 6.0
+# A paging channel's squelch (Settings > Radios > Squelch, admins, audited as Radios; Settings._paging_guard): lowering
+# its Open is always allowed (under the idle max + PAGING_IDLE_GAP_DB: a warning, static opens). A raise: at most the
+# toned pages' ceiling (metricsinsight open_ceiling); with under GUARD_PAGES toned pages to check it against, refused;
+# and at most PAGING_STEP_DB over the lowest Open of the last PAGING_STEP_S (the metrics only see pages that opened the
+# squelch: steps a day apart keep the weak tail in view). Close: under the pages' close-side tail.
+PAGING_IDLE_GAP_DB = 2.0
 PAGING_STEP_DB, PAGING_STEP_S = 3.0, 24 * 3600.0
-# ... a raise refused: often asked for a carrier with nothing on it holding the squelch, which needs no raise (#1057)
-PAGING_DEAD_CARRIER = "a carrier with no tones or speech is cut at 30 s anyway"
 
 
 def _g(v) -> str:
@@ -3139,46 +3137,69 @@ class Editor:
         return low + PAGING_STEP_DB, (max(when) + PAGING_STEP_S if when and cur_open > low else None)
 
     def _paging_guard(self, key: str, open_db: float, dflt: dict, close_db: float | None = None,
-                      cur_open: float | None = None) -> dict:
-        """A paging channel's Open / Close checked against what it hears (sizeup/cloud/metricsinsight.py paging_levels,
-        the hub's signal metrics, from GUARD_PAGES pages: fewer, the blind limits):
-            Open    at least PAGING_IDLE_GAP_DB over the recent idle max (under it the squelch opens on the idle noise);
-                    at most open_ceiling = min(the weakest page, their median - 6 dB) - 3 dB (over it weak pages go
-                    unheard). No idle numbers: never under the receiver's default; no pages: at most
-                    PAGING_BLIND_RAISE_DB over it.
-            raise   (cur_open: what runs now) at most PAGING_STEP_DB over the lowest Open of the last 24 h: the metrics
-                    only see the pages that opened the squelch, so after a raise the weak ones under it are gone from
-                    them, and the next ceiling would be higher (a ratchet); a day at each step keeps it slow and seen
-            Close   (when given) at most close_ceiling = the pages' quieting at close, p10 - 3 dB (Close also re-opens a
-                    fading page's continuation: over its tail the page is cut).
-        CadError, else the levels."""
+                      cur_open: float | None = None, cur_close: float | None = None) -> dict:
+        """A paging channel's Open / Close checked against what it hears (sizeup/cloud/metricsinsight.py paging_levels:
+        the hub's signal metrics, every station that reports the channel pooled). A squelch must never let the channel
+        miss a page, so only a RAISE is checked. The accept rules (#1128's card mirrors them):
+            lower   an Open at or under the one running (cur_open; none: the receiver's default): always accepted.
+                    Under the idle max + PAGING_IDLE_GAP_DB: a warning only (static opens; the static gate drops them)
+            raise   accepted only when ALL hold:
+                    - an Open ceiling exists (metricsinsight page_ceiling). None, and so no raise over max(running,
+                      default), while: page records with no tone flag ("tn") are still in the window (a station from
+                      before it, or the 7 days after it updated); the window spans under 24 h since an RF event; more
+                      than 10 % of the toned pages are held; under GUARD_PAGES toned pages (pooled across stations)
+                    - Open <= open_ceiling = min(the weakest toned page at open, their median - 6 dB) - 3 dB over the
+                      window (7 days, or since the RF event), the weakest page named in the refusal
+                    - Open <= the lowest Open of the last 24 h + PAGING_STEP_DB: the metrics only see the pages that
+                      opened the squelch, so after a raise the weak ones under it are gone from them (a ratchet)
+                    A raise that stops recording tone-only signals none of ours (the 990 Hz beacon, `others`): a warning
+            Close   a raise over the Close running now: at most close_ceiling = the pages' quieting at close, p10 - 3 dB
+                    (Close also re-opens a fading page's continuation: over its tail the page is cut); lower: always
+        CadError, else the levels: {idle_max, page_db, page_min, page_min_at, open_ceiling, close_ceiling, untagged,
+        pages, warn}."""
         lv = self._paging_levels(key)
         idle, ceil, cceil = lv.get("idle_max"), lv.get("open_ceiling"), lv.get("close_ceiling")
         base = float(dflt.get("open_db") or 10.0)
-        if idle is not None and open_db < idle + PAGING_IDLE_GAP_DB:
-            raise CadError(f"Open {open_db:g} dB is under the idle max {idle:g} + {PAGING_IDLE_GAP_DB:g} dB: "
-                           "it would open on the noise")
-        if idle is None and open_db < base:
-            raise CadError(f"no idle numbers to check a lower Open against (default {base:g} dB)")
-        if ceil is not None and open_db > ceil:
-            raise CadError(f"Open {open_db:g} dB is over {ceil:g} dB (the weakest page {lv.get('page_min')} dB, "
-                           f"median {lv.get('page_db')} dB): pages could be missed; {PAGING_DEAD_CARRIER}")
-        if ceil is None and open_db > base + PAGING_BLIND_RAISE_DB:
-            raise CadError(f"under {metricsinsight.GUARD_PAGES} recent pages to check against: Open "
-                           f"{base + PAGING_BLIND_RAISE_DB:g} dB at most")
-        if cur_open is not None and open_db > cur_open:
+        running = base if cur_open is None else float(cur_open)
+        d = lv.get("days")
+        days = f"{d:g} d" if isinstance(d, (int, float)) and not isinstance(d, bool) else \
+            f"{metricsinsight.SUGGEST_DAYS:g} d"
+        warn: list[str] = []
+        if open_db > running:
+            if ceil is None:
+                top = max(running, base)
+                if open_db > top:
+                    why = {"untagged": "page readings without the tone flag are still in the window",
+                           "settling": "under 24 h since the channel's SDR / gain change",
+                           "held": "too many pages were measured in held-carrier episodes"}.get(
+                        lv.get("why_none") or "",
+                        f"under {metricsinsight.GUARD_PAGES} toned pages in {days} to check a raise against")
+                    raise CadError(f"{why}: Open {top:g} dB at most (lower is always allowed)")
+            elif open_db > ceil:
+                at = lv.get("page_min_at")
+                when = f" ({metricsinsight.when(at, self.store.clock())})" if isinstance(at, (int, float)) else ""
+                raise CadError(f"Open {open_db:g} dB is over {ceil:g} dB: the weakest page in {days} opened at "
+                               f"{lv.get('page_min')} dB{when}; pages could be missed")
             now = self.store.clock()
-            top, until = self._paging_step(key, base, cur_open, now)
+            top, until = self._paging_step(key, base, running, now)
             if open_db > top:
                 if until is None:
-                    raise CadError(f"Open up to {top:g} dB now ({PAGING_STEP_DB:g} dB a day): raise it in steps; "
-                               + PAGING_DEAD_CARRIER)
-                raise CadError(f"Open up to {top:g} dB until {self._until(until, now)} ({PAGING_STEP_DB:g} dB a day); "
-                               + PAGING_DEAD_CARRIER)
-        if close_db is not None and cceil is not None and close_db > cceil:
+                    raise CadError(f"Open up to {top:g} dB now ({PAGING_STEP_DB:g} dB a day): raise it in steps")
+                day = "" if tz.clock(until, "%Y-%m-%d") == tz.clock(now, "%Y-%m-%d") else " tomorrow"
+                raise CadError(f"Open up to {top:g} dB until {tz.hhmm(until)}{day} ({PAGING_STEP_DB:g} dB a day)")
+            others = [v for v in (lv.get("others") or []) if isinstance(v, (int, float))]
+            cut = [v for v in others if v < open_db]
+            if cut:
+                warn.append(f"would stop recording {len(cut)} of {len(others)} tone-only signals not ours in {days} "
+                            f"(the 990 Hz beacon; weakest {min(others):g} dB)")
+        if idle is not None and open_db < idle + PAGING_IDLE_GAP_DB:
+            warn.append(f"Open {open_db:g} dB is under the idle max {idle:g} + {PAGING_IDLE_GAP_DB:g} dB: "
+                        "it may open on the noise")
+        if (close_db is not None and cceil is not None and close_db > cceil
+                and (cur_close is None or close_db > float(cur_close))):
             raise CadError(f"Close {close_db:g} dB is over {cceil:g} dB (the pages' tails): pages would be cut")
-        return {k: lv.get(k) for k in ("idle_max", "page_db", "page_min", "open_ceiling", "close_ceiling", "untagged")} | {
-            "pages": int(lv.get("pages") or 0)}
+        return {k: lv.get(k) for k in metricsinsight.GUARD_KEYS} | {"pages": int(lv.get("pages") or 0),
+                                                                   "warn": warn}
 
     @staticmethod
     def _until(until: float, now: float) -> str:
@@ -3187,43 +3208,46 @@ class Editor:
         return f"{tz.hhmm(until)}{day}"
 
     def _paging_limits(self, key: str, dflt: dict, ov: dict) -> dict:
-        """What _paging_guard lets a paging channel's Open / Close be right now, for the Squelch editor (GET
-        /api/cad/squelch "limits"): {open: [min, max], close: [min, max], open_min_why, open_max_why, close_max_why,
-        until (when the step limit lifts, or None)}, on the step grid. The same numbers and rules as the guard, which
-        still checks every save: this only lets the editor stop at them and say why."""
-        lo_o, hi_o, st_o = channels_mod.SQUELCH["open_db"]
+        """What _paging_guard takes for a paging channel's Open / Close right now, for the Squelch editor (GET
+        /api/cad/squelch "limits"): {open: [min, max], close: [min, max], open_max_why, close_max_why, until (when the
+        step limit lifts, or None), noise_under (an Open under it: the guard warns, static opens)}, on the step grid.
+        The guard's own numbers and rules (it still checks every save; tests/test_squelch_apply_live.py sweeps every
+        value against it): a lower Open always; a raise up to the toned pages' ceiling (none: refused) and the step
+        limit; Close raised up to the pages' tails."""
+        lo_o, _hi_o, st_o = channels_mod.SQUELCH["open_db"]
         lo_c, _hi_c, st_c = channels_mod.SQUELCH["close_db"]
         down = lambda v, s: math.floor(v / s + 1e-9) * s           # noqa: E731
-        up = lambda v, s: math.ceil(v / s - 1e-9) * s              # noqa: E731
         lv = self._paging_levels(key)
         idle, ceil, cceil = lv.get("idle_max"), lv.get("open_ceiling"), lv.get("close_ceiling")
         base = float(dflt.get("open_db") or 10.0)
         cur = {**{f: dflt.get(f) for f in channels_mod.PAGING_FIELDS}, **(ov.get(key) or {})}
-        cur_open = float(cur.get("open_db") or base)
-        omin = max(lo_o, up(idle + PAGING_IDLE_GAP_DB if idle is not None else base, st_o))
-        omin_why = (f"Open ≥ {omin:g} dB: idle max {idle:g} + {PAGING_IDLE_GAP_DB:g}" if idle is not None
-                    else f"Open ≥ {omin:g} dB: no idle numbers yet")
-        caps = [(hi_o, "")]
-        if ceil is not None:
-            caps.append((ceil, f"Open ≤ {down(ceil, st_o):g} dB: weakest page {_g(lv.get('page_min'))} dB, would be missed"))
+        running = float(cur.get("open_db") or 10.0)              # (as _paging_squelch_set passes it)
+        d = lv.get("days")
+        days = f"{d:g} d" if isinstance(d, (int, float)) and not isinstance(d, bool) else f"{metricsinsight.SUGGEST_DAYS:g} d"
+        if ceil is None:
+            cap = max(running, base)
+            cap_why = {"untagged": f"no raise until untagged page readings leave the {days} window",
+                       "settling": "no raise until 24 h after the SDR / gain change",
+                       "held": "no raise: too many pages measured in held carriers"}.get(
+                lv.get("why_none") or "", f"no raise until {metricsinsight.GUARD_PAGES} toned pages in {days}")
+            cap_why = f"Open ≤ {down(cap, st_o):g} dB: {cap_why}"
         else:
-            b = base + PAGING_BLIND_RAISE_DB
-            caps.append((b, f"Open ≤ {b:g} dB: under {metricsinsight.GUARD_PAGES} pages to check"))
+            cap, cap_why = ceil, f"Open ≤ {down(ceil, st_o):g} dB: weakest page {_g(lv.get('page_min'))} dB, would be missed"
         now = self.store.clock()
-        top, until = self._paging_step(key, base, cur_open, now)
-        step_max = max(cur_open, top)
-        caps.append((step_max, f"Open ≤ {down(step_max, st_o):g} dB "
-                     + (f"until {self._until(until, now)}" if until is not None else "now")
-                     + f" ({PAGING_STEP_DB:g} dB/day)"))
-        omax, omax_why = min(caps, key=lambda c: c[0])
-        omax = down(omax, st_o)
-        cmax, cmax_why = cur_open - st_c, ""
-        if cceil is not None and cceil < cmax:
-            cmax, cmax_why = cceil, f"Close ≤ {down(cceil, st_c):g} dB: the pages' tails"
-        step_binding = omax_why.endswith("dB/day)")
-        return {"open": [omin, omax], "close": [lo_c, max(lo_c, down(cmax, st_c))],
-                "open_min_why": omin_why, "open_max_why": omax_why, "close_max_why": cmax_why,
-                "until": until if step_binding else None}
+        top, until = self._paging_step(key, base, running, now)
+        step_why = (f"Open ≤ {down(top, st_o):g} dB " + (f"until {self._until(until, now)}" if until is not None else "now")
+                    + f" ({PAGING_STEP_DB:g} dB/day)")
+        rmax, why = (cap, cap_why) if cap <= top else (top, step_why)
+        omax = max(running, down(rmax, st_o))                     # (at or under what runs: always)
+        cc = cur.get("close_db")
+        cmax, cmax_why = 30.0, ""
+        if cceil is not None:
+            m = max(float(cceil), float(cc)) if isinstance(cc, (int, float)) else float(cceil)
+            cmax, cmax_why = m, f"Close ≤ {down(m, st_c):g} dB: the pages' tails"
+        return {"open": [lo_o, omax], "close": [lo_c, max(lo_c, down(cmax, st_c))],
+                "open_min_why": "", "open_max_why": why, "close_max_why": cmax_why,
+                "noise_under": idle + PAGING_IDLE_GAP_DB if idle is not None else None,
+                "until": until if rmax == top and cap > top else None}
 
     def _paging_squelch_set(self, key: str, body: dict, op: str, ov: dict, dflt: dict) -> dict:
         """A paging channel's squelch (admins, audited as Radios): Open, and Close, inside _paging_guard; open_db null:
@@ -3267,7 +3291,7 @@ class Editor:
             if vals["close_db"] >= vals["open_db"]:
                 raise CadError(f"close {vals['close_db']:g} dB: under open ({vals['open_db']:g} dB)")
             guard = self._paging_guard(key, vals["open_db"], dflt, vals["close_db"] if given else None,
-                                       cur_open=float(before.get("open_db") or 10.0))
+                                       cur_open=float(before.get("open_db") or 10.0), cur_close=before.get("close_db"))
             if vals == (ov.get(key) or {}):
                 return {"ok": True, "guard": guard}
             out = self._commit([(channels_mod.SQUELCH_SECTION, key, vals)], op,
@@ -3304,9 +3328,11 @@ class Editor:
                     if not c or "open_db" not in c:
                         raise CadError("Open / Close only")
                     d = ctx.squelch_defaults(k) if ctx is not None else {}
-                    cur = (self.squelch_overrides().get(k) or {}).get("open_db", d.get("open_db"))
+                    run = {**d, **(self.squelch_overrides().get(k) or {})}
+                    cur, cc = run.get("open_db"), run.get("close_db")
                     self._paging_guard(k, c["open_db"], d, c.get("close_db"),
-                                       cur_open=float(cur) if isinstance(cur, (int, float)) else None)
+                                       cur_open=float(cur) if isinstance(cur, (int, float)) else None,
+                                       cur_close=float(cc) if isinstance(cc, (int, float)) else None)
                 except CadError as e:
                     notes.append(f"squelch {k}: skipped (paging: {e})")
                     continue

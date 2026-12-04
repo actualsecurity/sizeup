@@ -137,6 +137,8 @@ window.SquelchPanel = (() => {
   }
 
   const PAGE_GAP_DB = 6;           // sizeup/cloud/metricsinsight.py PAGE_GAP_DB
+  // (a raise asked for a carrier with nothing on it holding the squelch: never needed, #1057)
+  const DEAD_CARRIER = "A carrier with no tones or speech is cut at 30 s anyway: no raise needed for it";
   const paging = (c) => c.kind === "paging";
 
   // paging: the pages' level and the idle max (the hub's metrics, admins), for the guard's hover and the warning
@@ -216,6 +218,7 @@ window.SquelchPanel = (() => {
       if (!w) continue;
       w.textContent = n && n.field === f ? n.msg : "";
       w.className = `sq-why small ${n && n.refused ? "bad" : "warn"}`;
+      w.title = n && n.refused && n.field === "open_db" && f === "open_db" ? DEAD_CARRIER : "";
     }
   }
 
@@ -239,9 +242,11 @@ window.SquelchPanel = (() => {
       return;
     }
     try {
-      await api("POST", "/api/cad/settings/squelch", body);
+      const r = await api("POST", "/api/cad/settings/squelch", body);
       st.error = "";
       if (st.why[key] && st.why[key].refused) delete st.why[key];   // (a stop's note stays: it says why it stopped)
+      const warn = (r && r.guard && r.guard.warn) || [];            // taken, with a warning (paging: the guard's)
+      if (warn.length) st.why[key] = { field: "open_db" in vals ? "open_db" : Object.keys(vals)[0], msg: warn.join("; ") };
     } catch (e) {
       st.why[key] = { field: "open_db" in vals ? "open_db" : Object.keys(vals)[0], msg: e.message, refused: true };
     }
@@ -281,10 +286,14 @@ window.SquelchPanel = (() => {
     i.title = `${help}\nDefault ${dflt ?? "—"} ${unit}` + (run !== undefined && run !== null ? ` · running ${run} ${unit}` : "")
       + (locked ? (paging(c) ? "\nPaging: stays at the default" : `\nRead-only: ${c.kind || "not a traffic"} channel`)
         : "\nEmpty: the default")
-      + (g && key === "open_db" ? `\nGuard: idle max ${g.idle ?? "?"} + 2 dB to `
-        + (g.ceil !== null ? `${g.ceil} dB (pages: weakest ${g.min}, median ${g.page})` : `${(dflt ?? 10) + 6} dB (under 10 pages)`)
+      + (g && key === "open_db" ? "\nGuard: lower always; raises "
+        + (g.ceil !== null ? `to ${g.ceil} dB (pages: weakest ${g.min}, median ${g.page})`
+          : "refused until 10 toned pages are seen")
+        + "; +3 dB a day at most"
+        + (c.limits && c.limits.open_max_why ? `\nNow: ${c.limits.open_max_why}` : "")
+        + (g.idle !== null ? `\nUnder idle max ${g.idle} + 2 dB: warned (static opens)` : "")
         + (g.old ? "\nFrom older readings: tightens until 10 new pages" : "")
-        + "; +3 dB a day at most" : "")
+        + `\n${DEAD_CARRIER}` : "")
       + (near ? `\nWithin ${PAGE_GAP_DB} dB of the pages: pages could be missed` : "");
     i.setAttribute("aria-label", `${c.key} ${f[1]}`);
     // empty (the default): a step starts from the default, never from the range's bottom
@@ -298,13 +307,14 @@ window.SquelchPanel = (() => {
     const key = f[0], out = [];
     if (c.limits && !ro() && (key === "open_db" || key === "close_db")) {
       const b = bounds(c, key, ranges);
-      const none = key === "open_db" && c.limits.open[0] > c.limits.open[1];   // nothing fits the guard now
-      const r = el("div", `sq-lim small ${none ? "warn" : "dim"}`, none ? "none now" : `${db(b.min)}–${db(b.max)}`);
-      r.title = [b.whyMin, b.why].filter(Boolean).join("\n") || "What the guard allows now";
+      const r = el("div", "sq-lim dim small", `${db(b.min)}–${db(b.max)}`);
+      r.title = [b.whyMin, b.why, key === "open_db" ? DEAD_CARRIER : ""].filter(Boolean).join("\n")
+        || "What the guard allows now";
       out.push(r);
     }
     const n = st.why[c.key];
     const w = el("div", `sq-why small ${n && n.refused ? "bad" : "warn"}`, n && n.field === key ? n.msg : "");
+    if (n && n.refused && n.field === key && key === "open_db" && paging(c)) w.title = DEAD_CARRIER;
     ins(c.key)[`why_${key}`] = w;
     out.push(w);
     return out;

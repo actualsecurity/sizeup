@@ -181,26 +181,38 @@ def test_the_squelch_page_gives_a_paging_channels_limits_now_the_same_as_the_gua
     clock = {"t": app.cad.store.clock()}
     app.cad.store.clock = lambda: clock["t"]
     lim = south(app)["limits"]
-    assert lim["open"] == [11.0, 13.0]                              # idle max 9 + 2; 10 + 3 dB a day
-    assert lim["open_max_why"] == "Open ≤ 13 dB now (3 dB/day)" and lim["open_min_why"].startswith("Open ≥ 11 dB")
-    assert lim["close"] == [2.0, 9.5]                               # under the Open running (10)
+    assert lim["open"] == [4.0, 13.0]                               # lower: always; a raise: 10 + 3 dB a day
+    assert lim["open_max_why"] == "Open ≤ 13 dB now (3 dB/day)" and lim["noise_under"] == 11.0
     post(app, open_db=13)
     lim = south(app)["limits"]
     assert lim["open"][1] == 13.0 and re.fullmatch(r"Open ≤ 13 dB until \d\d:\d\d tomorrow \(3 dB/day\)",
                                                   lim["open_max_why"])
     assert lim["until"] is not None
-    with pytest.raises(CadError, match=r"Open up to 13 dB until .*a carrier with no tones or speech is cut at 30 s"):
-        post(app, open_db=15)                                       # the guard: as before, saying why a raise isn't it
+    with pytest.raises(CadError, match=r"Open up to 13 dB until"):
+        post(app, open_db=15)                                       # the guard: as before
     clock["t"] += 25 * 3600
     lim = south(app)["limits"]
     assert lim["open"][1] == 15.0                                   # the ceiling binds now (weakest page 18 - 3)
     assert lim["open_max_why"] == "Open ≤ 15 dB: weakest page 18 dB, would be missed" and lim["until"] is None
-    post(app, open_db=lim["open"][1])                               # the limits are exactly what the guard takes ...
-    with pytest.raises(CadError, match="pages could be missed; a carrier with no tones or speech is cut at 30 s"):
-        post(app, open_db=lim["open"][1] + 0.5)                     # ... and no more
-    post(app, open_db=lim["open"][0])
-    with pytest.raises(CadError, match="idle max 9"):
-        post(app, open_db=lim["open"][0] - 0.5)
+
+
+def test_without_toned_pages_no_raise_over_what_runs(app):  # noqa: F811
+    app.cad.station_metrics_insight = Levels(paging_suggestion([22.0] * 3), idle_max=6.0)
+    lim = south(app)["limits"]
+    assert lim["open"] == [4.0, 10.0] and lim["open_max_why"] == "Open ≤ 10 dB: no raise until 10 toned pages in 7 d"
+
+
+@pytest.mark.parametrize("why,says", [("untagged", "no raise until untagged page readings leave the 7 d window"),
+                                      ("settling", "no raise until 24 h after the SDR / gain change"),
+                                      ("held", "no raise: too many pages measured in held carriers"),
+                                      ("few", "no raise until 10 toned pages in 7 d")])
+def test_no_ceiling_says_why_raises_are_refused(app, why, says):  # noqa: F811
+    app.cad.station_metrics_insight = Levels(paging_suggestion([30.0] * 12), idle_max=6.0, open_ceiling=None,
+                                             why_none=why)
+    lim = south(app)["limits"]
+    assert lim["open"] == [4.0, 10.0] and lim["open_max_why"] == f"Open ≤ 10 dB: {says}"
+    with pytest.raises(CadError):
+        post(app, open_db=10.5)
 
 
 def test_traffic_channels_have_no_guard_limits(app):  # noqa: F811
@@ -208,24 +220,34 @@ def test_traffic_channels_have_no_guard_limits(app):  # noqa: F811
     assert "limits" not in fg1
 
 
-@pytest.mark.parametrize("pages,idle,opened", [([30.0] * 6 + [18.0] * 4, 9.0, None), ([30.0] * 12, 6.0, 12.0),
-                                               ([22.0] * 3, None, None), ([16.0] * 12, 4.0, None),
-                                               ([16.0] * 12, 9.0, None)])      # (the last: nothing fits now)
-def test_the_limits_are_exactly_what_the_guard_takes(app, pages, idle, opened):  # noqa: F811
-    """Every Open on the step grid: inside the GET's limits iff the guard (Settings._paging_guard, whatever its math)
-    takes it. The editor only shows the guard's numbers; a change to the guard moves them with it."""
-    app.cad.station_metrics_insight = Levels(paging_suggestion(pages), idle_max=idle)
+@pytest.mark.parametrize("pages,idle,opened,why", [([30.0] * 6 + [18.0] * 4, 9.0, None, None),
+                                               ([30.0] * 12, 6.0, 12.0, None),
+                                               ([22.0] * 3, None, None, None), ([16.0] * 12, 4.0, None, None),
+                                               ([16.0] * 12, 9.0, 7.0, None),
+                                               ([30.0] * 6 + [16.0] * 4, 6.0, 12.0, None),
+                                               *[([30.0] * 12, 6.0, o, w) for o in (None, 8.0)
+                                                 for w in ("untagged", "settling", "held", "few")]])
+def test_the_limits_are_exactly_what_the_guard_takes(app, pages, idle, opened, why):  # noqa: F811
+    """Every Open and Close on the step grid: inside the GET's limits iff the guard (Settings._paging_guard, whatever
+    its math) takes it. The editor only shows the guard's numbers; a change to the guard moves them with it."""
+    app.cad.station_metrics_insight = Levels(paging_suggestion(pages), idle_max=idle,
+                                             **({"open_ceiling": None, "why_none": why} if why else {}))
     if opened is not None:
         post(app, open_db=opened)
     s = app.cad.settings
     row = south(app)
-    lo, hi = row["limits"]["open"]
-    cur = float((s.squelch_overrides().get("South 2") or {}).get("open_db") or row["default"]["open_db"])
-    took = []
-    for v in np.arange(4.0, 30.01, 0.5):
+    lim = row["limits"]
+    cur = {**row["default"], **(s.squelch_overrides().get("South 2") or {})}
+
+    def took(open_db, close_db=None):
         try:
-            s._paging_guard("South 2", float(v), row["default"], cur_open=cur)
-            took.append(float(v))
+            s._paging_guard("South 2", open_db, row["default"], close_db, cur_open=float(cur["open_db"]),
+                            cur_close=float(cur["close_db"]))
+            return True
         except CadError:
-            pass
-    assert took == [float(v) for v in np.arange(lo, hi + 0.01, 0.5)]
+            return False
+    grid = [float(v) for v in np.arange(4.0, 30.01, 0.5)]
+    assert [v for v in grid if took(v)] == [v for v in grid if lim["open"][0] <= v <= lim["open"][1]]
+    o = float(cur["open_db"])                                       # Close under the Open running
+    cgrid = [v for v in np.arange(2.0, o - 0.49, 0.5)]
+    assert [v for v in cgrid if took(o, float(v))] == [v for v in cgrid if lim["close"][0] <= v <= lim["close"][1]]

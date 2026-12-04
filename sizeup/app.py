@@ -1601,15 +1601,17 @@ class App:
             pass
 
     def _metric_tx(self, label: str, kind: str, seg: Segment, ids: bool = False, am: bool = False,
-                   classified: bool = False, cont: bool | None = None) -> None:
+                   classified: bool = False, cont: bool | None = None, tones: bool = False) -> None:
         """A transmission's numbers for the hub's signal metrics (sizeup/cloud/metrics.py): a dict queued, nothing else;
-        never in the way of the transmission. classified: a paging channel's, sorted by _page_metric_kind."""
+        never in the way of the transmission. classified: a paging channel's, sorted by _page_metric_kind; tones: a tone
+        pair or a lone tone heard in it (a weak page that lost its B tone too: the paging guard's Open ceiling counts
+        only those)."""
         m = self.metrics
         if m is None:
             return
         try:
             m.tx(label, kind, seg, ids=ids, am=am, **({"classified": True} if classified else {}),
-                 **({"cont": cont} if cont is not None else {}))
+                 **({"cont": cont} if cont is not None else {}), **({"tones": True} if tones else {}))
         except Exception:  # noqa: BLE001 - a metric, never the radio path's problem
             pass
 
@@ -1737,7 +1739,7 @@ class App:
         # (a new page keyed inside the last one's continuation window, its own tones: not a continuation, its level
         # at open is a page's own: PageHold makes it a page of its own too)
         self._metric_tx(ch.label, self._page_metric_kind(seg, decoded), seg, classified=True,
-                        cont=bool(seg.cont and not decoded[0]))
+                        cont=bool(seg.cont and not decoded[0]), tones=bool(decoded[0] or decoded[1]))
         if not self.channel_pref(ch.label)["record"]:   # Settings > Radios: not recorded (receiver keeps running)
             log(f"{ch.label}: {assemble(ch.label, ch.mhz, seg, self.plan, *decoded).kind} not recorded "
                 "(Record is off in Settings > Radios)")

@@ -32,7 +32,7 @@ def row(key, kind, run=(10.0, 6.0), set_=None, **kw):
 
 def data():
     south = row("South 2", "paging", (13.0, 9.0), {"open_db": 13.0, "close_db": 9.0}, carrier_db=13.2,
-                limits={"open": [11.0, 13.0], "close": [2.0, 12.5], "open_min_why": "Open ≥ 11 dB: idle max 9 + 2",
+                limits={"open": [4.0, 13.0], "close": [2.0, 12.5], "open_min_why": "", "noise_under": 11.0,
                         "open_max_why": STEP_WHY, "close_max_why": "", "until": 2_000_000_000})
     return {"channels": [row("FG1", "traffic"), south], "orphans": [], "sync": {},
             "chatter_per_min": channels.CHATTER_PER_MIN, "ranges": {f: list(v) for f, v in channels.SQUELCH.items()}}
@@ -45,7 +45,8 @@ window.el = (tag, c, t) => { const e = document.createElement(tag); if (c) e.cla
 window.canDo = () => true;
 window.operator = () => "KM";
 window.api = async (m, p, b) => {
-  if (m === "POST") { posts.push(b); if (refuse) throw new Error(refuse); return { ok: true }; }
+  if (m === "POST") { posts.push(b); if (refuse) throw new Error(refuse);
+                      return window.warnNext ? { ok: true, guard: { warn: warnNext } } : { ok: true }; }
   return window.squelchData;
 };
 """
@@ -121,9 +122,11 @@ def test_close_typed_over_open_stops_under_it_and_says_why(page):
 
 def test_a_paging_open_stops_at_the_guards_limit_and_says_why_without_a_refused_save(page):
     o = field(page, "South 2", "Open")
-    assert (o.get_attribute("min"), o.get_attribute("max")) == ("11", "13")
+    assert (o.get_attribute("min"), o.get_attribute("max")) == ("4", "13")
     lim = page.locator("td:has(input[aria-label='South 2 Open']) .sq-lim")
-    assert lim.inner_text() == "11–13" and STEP_WHY in lim.get_attribute("title")
+    assert lim.inner_text() == "4–13" and STEP_WHY in lim.get_attribute("title")
+    assert "cut at 30 s anyway" in lim.get_attribute("title")
+    assert f"Now: {STEP_WHY}" in o.get_attribute("title")           # the reason a raise stops there, on the field too
     o.focus()
     for _ in range(4):                               # the arrow past 13: stays at 13
         page.keyboard.press("ArrowUp")
@@ -139,15 +142,15 @@ def test_a_paging_open_stops_at_the_guards_limit_and_says_why_without_a_refused_
 
 
 def test_a_refusal_is_said_under_the_field(page):
-    page.evaluate("refuse = 'Open up to 13 dB until 18:16 tomorrow (3 dB a day); a carrier with no tones or speech "
-                  "is cut at 30 s anyway'")
+    page.evaluate("refuse = 'Open up to 13 dB until 18:16 tomorrow (3 dB a day)'")
     o = field(page, "South 2", "Open")
     o.fill("12")
     o.press("Enter")
     page.locator("body").click()
     assert len(posts(page)) == 1
     n = note(page, "South 2", "Open")
-    assert n.inner_text().startswith("Open up to 13 dB until 18:16 tomorrow") and "bad" in n.get_attribute("class")
+    assert n.inner_text() == "Open up to 13 dB until 18:16 tomorrow (3 dB a day)" and "bad" in n.get_attribute("class")
+    assert "cut at 30 s anyway" in n.get_attribute("title")        # (a raise for a dead carrier: not needed)
 
 
 def test_the_hiss_is_labelled_apart_from_the_quieting_and_a_held_carrier_shows_as_one(page):
@@ -155,3 +158,18 @@ def test_the_hiss_is_labelled_apart_from_the_quieting_and_a_held_carrier_shows_a
     assert "Hiss ref" in heads and "Floor dB" not in heads
     cells = page.locator("tr:has(input[aria-label='South 2 Open']) td").all_inner_texts()
     assert "15.7" in cells and "13.2 carrier" in cells
+
+
+def test_the_guards_warning_on_a_taken_save_is_said_under_the_field(page):
+    """#1133: the guard takes a lower Open into the idle noise, or a raise past the beacon, with a warning: said, as a
+    warning (not a refusal)."""
+    page.evaluate("warnNext = ['Open 10 dB is under the idle max 9 + 2 dB: it may open on the noise']")
+    o = field(page, "South 2", "Open")
+    o.fill("10")
+    o.press("Enter")
+    page.locator("body").click()
+    [p] = posts(page)
+    assert p["open_db"] == 10
+    n = note(page, "South 2", "Open")
+    assert n.inner_text() == "Open 10 dB is under the idle max 9 + 2 dB: it may open on the noise"
+    assert "warn" in n.get_attribute("class") and "bad" not in n.get_attribute("class")
