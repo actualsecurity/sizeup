@@ -1286,6 +1286,9 @@ class NfmReceiver:
         self._carrier_opens_seen = 0            # ... and its opens on the held carrier (a new squelch: from 0)
         self._gone_seen: tuple | None = None    # ... and the held carrier going (its real length)
         self._gone: float | None = None         # when its dongle went absent (logged once; once again when back, #547)
+        # when this episode of down/absent began and its restarts then: "running again" is said at the first audio after
+        self._down_since: float | None = None
+        self._down_restarts = 0
         # (#703) the app's: a stall with no audio at all since its rtl_fm started (on_stall), and audio (on_audio:
         # the first of each start). Each called from this receiver's own thread; one that raises is ignored.
         self.on_stall: Callable[[], None] | None = None
@@ -1301,6 +1304,7 @@ class NfmReceiver:
 
     def _absent(self, detail: str) -> None:
         """Its dongle isn't there (looked for again every 15 s): said once, not at every look (#547)."""
+        self._went_down()
         if self._gone is None:
             self._gone = self.clock()
             self.on_event(f"{self.channel.label}: {detail} (looking again every 15 s)")
@@ -1312,6 +1316,15 @@ class NfmReceiver:
         if self._gone is not None:
             self.on_event(f"{self.channel.label}: dongle '{self.device_name}' back after {_mmss(self.clock() - self._gone)}")
             self._gone = None
+        if self._down_since is not None:        # (flag check only: the first chunk of a start, never per frame)
+            self.on_event(f"{self.channel.label} running again after {_mmss(self.clock() - self._down_since)} "
+                          f"({self.restarts - self._down_restarts} restarts)")
+            self._down_since = None
+
+    def _went_down(self, restarted: int = 0) -> None:
+        """The first down (or absent) of an episode: where "running again" measures from."""
+        if self._down_since is None:
+            self._down_since, self._down_restarts = self.clock(), self.restarts - restarted
 
     def _hook(self, fn) -> None:
         try:
@@ -1460,6 +1473,7 @@ class NfmReceiver:
                                               start_new_session=True, env=child_env())
                 threading.Thread(target=self._drain, args=(self._proc,), daemon=True).start()
             except OSError as e:
+                self._went_down()
                 self.state, self.detail = "down", f"cannot start {self._program()}: {e}"
                 self._stop.wait(backoff)
                 backoff = min(backoff * 2, 15)
@@ -1486,6 +1500,7 @@ class NfmReceiver:
                 self._stop.wait(15.0)
                 continue
             self.restarts += 1
+            self._went_down(1)
             self.state = "down"
             if not got and ("usb_claim_interface" in err or "Failed to open" in err):
                 self.detail = f"dongle '{self.device_name}' busy (in use by another program?)"
