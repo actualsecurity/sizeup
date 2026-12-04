@@ -1357,7 +1357,7 @@ station's name (Port Chester FD South End; the id `pcfd-hq` on hover), the hub l
 forwarding) and links to the CAD on the hub. Three views:
 
 * **Radios**: the receivers, speech-to-text and the Hub row; each dongle's job (and whether shortfinal
-  holds it; two dongles on one serial: a red box with the fix, [above](#two-dongles-one-serial)); the paged incident; Channels (record, transcribe, engine: set on the hub while this
+  holds it; two dongles on one serial: a red box with the fix, [above](#two-dongles-one-serial)); Channels (record, transcribe, engine: set on the hub while this
   forwards, locked here); the AWS vocabulary; re-run speech-to-text; the disk.
 * **Monitor**: the pages and transmissions this station heard, newest first, with the audio, the talker
   (rig and radio ID), the channel and the transcript. Channels on AWS say "Transcribed on the hub
