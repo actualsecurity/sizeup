@@ -139,3 +139,49 @@ def test_the_hub_wires_the_health_watchdog_into_memwatch(tmp_path):
     app = HubApp(hub_cfg(tmp_path))
     w = app._memwatch()
     assert w.also == app.health.watchdog
+
+
+def test_watchdog_thresholds_pinned():
+    assert H.WATCHDOG_S == 90.0 and H.HEARTBEAT_S == 600.0 and H.WATCHDOG_PUSH_GAP_S == 600.0
+
+
+def test_no_push_before_ninety_seconds_from_birth_with_a_slow_first_tick():
+    r, m = rig()
+    m.t += 89                                                  # the first tick still running at 89 s
+    assert r.h.watchdog() == "ok"
+    r.at(89, status=station_status())                          # ... then it completes
+    m.t += 60
+    assert r.h.watchdog() == "ok" and not r.n.msgs
+
+
+def test_the_hub_stopping_is_no_stall():
+    r, m = rig()
+    m.t += TICK
+    r.at(TICK, status=station_status())
+    stop = threading.Event()
+    stop.set()
+    th = threading.Thread(target=r.h.run, args=(stop,), daemon=True)
+    th.start()
+    th.join(5)                                                 # its loop ends at once: the hub stopping (drained)
+    m.t += 10 * H.WATCHDOG_S
+    assert r.h.watchdog() == "stopped" and not r.n.msgs
+    assert not any(x.startswith("health: WATCHDOG") for x in r.logs)
+
+
+def test_a_flapping_tick_never_spams():
+    """Stalled, resumed, stalled again within WATCHDOG_PUSH_GAP_S: the second stall is logged, not pushed (nor its
+    Recovered); one after the gap is pushed again."""
+    r, m = rig()
+    m.t += H.WATCHDOG_S + 1
+    r.h.watchdog()
+    r.at(100, status=station_status())
+    r.h.watchdog()
+    assert [x["title"].split(":")[0] for x in r.n.msgs] == ["Health monitor stalled", "Recovered"]
+    m.t += H.WATCHDOG_S + 1                                    # stalled again, ~3 min after the first push
+    assert r.h.watchdog() == "stalled"
+    r.at(200, status=station_status())
+    r.h.watchdog()
+    assert len(r.n.msgs) == 2 and len([x for x in r.logs if x.startswith("health: WATCHDOG")]) == 2
+    m.t += H.WATCHDOG_PUSH_GAP_S                               # a stall after the gap: pushed
+    r.h.watchdog()
+    assert len(r.n.msgs) == 3 and r.n.msgs[2]["title"].startswith("Health monitor stalled")

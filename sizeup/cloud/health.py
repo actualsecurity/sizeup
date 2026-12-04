@@ -222,6 +222,7 @@ PUSH_RETRIES = 3            # ... at most this many times per alert
 HEARTBEAT_S = 600.0         # "health: ok, N checks, M alerting, last run Xs ago" this often
 WATCHDOG_S = 90.0           # no tick completed this long (3 of the memory watchdog's 30 s checks): "Health monitor
                             # stalled", critical, pushed past the monitor; "Recovered" once ticks complete again
+WATCHDOG_PUSH_GAP_S = 600.0  # ... never pushed again sooner than this after its last "stalled" push (a flapping tick)
 TOD_PARTS = 4               # 6-hour parts of the day for the learned gaps
 NOT_CHANNELS = ("STT", "Voice", "Hub", "Station", "trunk-recorder")
 REFUSED_HINT_S = 600.0           # a part of the station's post left out for its shape (Hub._refused): a hint this long
@@ -766,6 +767,9 @@ class StationHealth:
         self._runs = 0                              # ticks completed since the last heartbeat
         self._beat = self._born
         self._stalled: float | None = None          # (mono) the watchdog said "stalled" at
+        self._stall_pushed: float | None = None     # (mono) its last "stalled" push
+        self._said_pushed = False                   # this stall was pushed: its "Recovered" is too
+        self._stop: threading.Event | None = None   # run()'s stop: the hub stopping is no stall
         self._load()
         self._first_saved = {k: v for k, v in self._first.items() if k in self.settling}
 
@@ -2175,6 +2179,7 @@ class StationHealth:
             self._save()
 
     def run(self, stop: threading.Event) -> None:
+        self._stop = stop
         while not stop.wait(TICK_S):
             try:
                 self.tick()
@@ -2186,8 +2191,11 @@ class StationHealth:
         sizeup/cloud/memwatch.py): never takes self._lock (a tick stuck holding it is one thing it looks for), never
         ticks. Every HEARTBEAT_S one log line. No tick completed for WATCHDOG_S (the thread dead, stuck or never
         started): "health: WATCHDOG" in the log and a critical push straight to the notifier, once; "Recovered" when
-        ticks complete again. "ok" or "stalled"."""
+        ticks complete again (a stall within WATCHDOG_PUSH_GAP_S of the last pushed one: the log only). The hub
+        stopping (run()'s stop set) is none. "ok", "stalled" or "stopped"."""
         m = self.mono()
+        if self._stop is not None and self._stop.is_set():
+            return "stopped"                             # the hub stopping: its loop ended on purpose
         ago = m - (self._ran if self._ran is not None else self._born)
         stalled = ago > WATCHDOG_S
         if m - self._beat >= HEARTBEAT_S:
@@ -2198,7 +2206,10 @@ class StationHealth:
         if stalled and self._stalled is None:
             self._stalled = m
             self.log(f"health: WATCHDOG: no Health check completed in {ago:.0f}s: no station alerts until one does")
-            if n is not None and n.enabled:
+            gap = self._stall_pushed is None or m - self._stall_pushed >= WATCHDOG_PUSH_GAP_S
+            self._said_pushed = bool(n is not None and n.enabled and gap)
+            if self._said_pushed:
+                self._stall_pushed = m
                 n.send("Health monitor stalled", f"No Health check completed in {_dur(ago)}: station alerts are off "
                        "until it runs again. Redeploy the hub if it doesn't recover.", priority=4,
                        tags=("rotating_light", "sizeup"))
@@ -2206,7 +2217,7 @@ class StationHealth:
             took = m - self._stalled + WATCHDOG_S
             self._stalled = None
             self.log(f"health: watchdog: the Health monitor resumed (stalled about {took:.0f}s)")
-            if n is not None and n.enabled:
+            if self._said_pushed and n is not None and n.enabled:
                 n.send("Recovered: Health monitor", f"Health checks running again after about {_dur(took)} stalled.",
                        priority=3, tags=("white_check_mark", "sizeup"))
         return "stalled" if stalled else "ok"
