@@ -375,3 +375,33 @@ def test_muting_a_known_mrrs_outage_never_mutes_fire_ems_15_nor_the_reverse():
     r.h.mutes = lambda: {"cover": {"until": T0 + 24 * 3600}}
     run(r, 0, COVER_DOWN_S, both)
     assert urgent(r) == ["MRRS down 5 min: crash-looping"]               # MRRS still pages
+
+
+def test_only_another_p25_systems_spell_is_kept_out_of_the_updates_switch():
+    """The switch window (the updater's switch, then UPDATE_GRACE_S) holds every dispatch alert's start. A spell that
+    BEGAN inside it: the county's cover:Fire/EMS 15 counts from when it began, as it always did (paged at its since
+    + 5 min, once the window is over); another P25 system's p25down:<label> counts from the window's end."""
+    from tests.test_dispatch_coverage import ver
+    # the switch from T0 - 200 s; its window ends T0 + 100 s (the attempt's end + UPDATE_GRACE_S)
+    done = {"state": "current", "since": T0 - 100,
+            "last": {"at": T0 - 500, "staged_s": 240, "waited_s": 60, "switch_at": T0 - 200, "seconds": 300,
+                     "result": "ok"}}
+    hung_at = T0 + 60                                    # (inside the window)
+
+    def county(t):
+        return with_mrrs({"westchester": {"state": "hung", "since": hung_at, "reason": "control channel 0/s"},
+                          "mrrs": {"state": "ok", "since": T0 - 3600, "reason": ""}}, heard=T0 + t, version=ver(done))
+
+    def mrrs(t):
+        return with_mrrs({**OK, "mrrs": {"state": "hung", "since": hung_at, "reason": "control channel 0/s"}},
+                         heard=T0 + t, version=ver(done))
+    r = Rig(channels=PAGING)
+    run(r, 0, 355, lambda: county(r.hub.now - T0))
+    assert urgent(r) == []
+    run(r, 360, 360, lambda: county(360))                # its since + 5 min (as on main): not the window's end + 5
+    assert urgent(r) == ["Fire/EMS 15 down 5 min: control channel 0/s"]
+    r = Rig(channels=PAGING)
+    run(r, 0, 395, lambda: mrrs(r.hub.now - T0))
+    assert urgent(r) == []                               # (it began in the window: counted from its end, T0 + 100)
+    run(r, 400, 400, lambda: mrrs(400))
+    assert urgent(r) == ["MRRS down 5 min: control channel 0/s"]

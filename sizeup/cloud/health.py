@@ -1549,8 +1549,9 @@ class StationHealth:
                 continue
             job = key.split(":", 1)[1]
             cause, causes, since = lost.get(job, ("", [], None))
-            if since is not None and sw is not None and sw[0] <= since < sw[1]:
-                since = sw[1]                            # (never backdated into the update's switch)
+            if key.startswith("p25down:") and since is not None and sw is not None and sw[0] <= since < sw[1]:
+                since = sw[1]                            # (another P25 system's: never backdated into the update's
+                                                         # switch; our dispatch's cover:<job> counts as it always did)
             c = self._cover.get(key) or {}
             going = bool(c.get("iv")) and c["iv"][-1][1] is None
             down = job in lost and (c.get("fired") is not None or not (
