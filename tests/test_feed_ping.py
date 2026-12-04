@@ -6,10 +6,22 @@ with the type: "Notification, Water, 12 Example St". Synthetic data only."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
+
+import pytest
 
 from sizeup.cad import feedping
 from sizeup.cad.feedping import FeedPing, NO_TYPE, TITLE, text
 from tests.test_incident_sources import Rig, T0
+
+@pytest.fixture(autouse=True)
+def no_street_lists(monkeypatch):
+    """No street lists unless a test loads them: another test's (set_streets is module state) would make every
+    invented street here unknown, so never said."""
+    from sizeup.cad import sources
+    monkeypatch.setattr(sources, "STREETS", {})
+    monkeypatch.setattr(sources, "_UNINDEXED", frozenset())
+
 
 SECRETS = ("Zelda Quimby", "555-0142", "gate code 7731", "ENGINE-ZZ9", "LADDER-QQ4", "ZQ-9917", "14:30", "1430", "Cross at Fake")
 
@@ -261,3 +273,224 @@ def test_the_hook_passes_the_type_and_subtype_names_and_nothing_else_of_the_even
     blob = json.dumps(args)
     for sec in SECRETS:
         assert sec not in blob, sec
+
+
+# -- the push says only what parsed (sources.alert_location), never the feed's location as given ----------------------
+FREE = "CALLER REPORTS SMOKE BEHIND THE BARN"
+# (location, what the alert may say): every word of it from the parse; anything else of the text never
+PARSED = [
+    ("12 EXAMPLE AVE", "12 Example Ave"),
+    ("12 EXAMPLE AVE : @SAMPLE PLACE", "12 Example Ave"),           # a place nobody listed: never said
+    ("@SAMPLE SCHOOL", ""),
+    ("@SAMPLE SCHOOL (12 EXAMPLE AVE)", "12 Example Ave"),
+    ("12 EXAMPLE AVE APT C", "12 Example Ave, Apt C"),
+    ("12 EXAMPLE AVE #5", "12 Example Ave, #5"),
+    ("12 EXAMPLE AVE NY", "12 Example Ave"),                          # a state code: left out
+    ("12 NORTH EXAMPLE AVENUE APT 3B", "12 North Example Avenue, Apt 3B"),
+    ("12 EXAMPLE AVE :APT 3B", "12 Example Ave, Apt 3B"),
+    ("12 EXAMPLE AVE 3RD FL", "12 Example Ave, Fl 3"),
+    ("EXAMPLE AVE & SAMPLE ST", "Example Ave & Sample St"),
+    ("I-999 SB MM 5.7", "I-999 SB MM 5.7"),
+    # cut or bracketed text: the street alone
+    ("12 EXAMPLE ST : CALLER SAYS SMOKE", "12 Example St"),
+    ("12 EXAMPLE AVE (SMOKE SHOWING)", "12 Example Ave"),
+    ("12 EXAMPLE AVE [CALLER IS NEIGHBOR]", "12 Example Ave"),
+    ("12 EXAMPLE AVE - SMOKE IN BASEMENT", "12 Example Ave"),
+    ("12 EXAMPLE AVE; CALLER SAYS SMOKE", "12 Example Ave"),
+    ("12 EXAMPLE AVE, CALLER SAYS SMOKE", "12 Example Ave"),
+    # free text: nothing at all
+    (FREE, ""),
+    ("12 EXAMPLE ST CALLER REPORTS SMOKE", ""),
+    ("12 EXAMPLE ST OTHERTOWN APT 3 SMOKE", ""),
+    ("12 EXAMPLE ST APT 3 SMOKE", ""),
+    ("CALLER @ HOME SAYS SMOKE", ""),
+    ("PT FELL @ HOME", ""),
+    ("@-", ""),
+    ("SMOKE ST", ""),
+    ("BURNING CAR ST", ""),
+    ("CAR ON FIRE HWY", ""),
+    ("OUTSIDE FIRE: EXAMPLE ST", ""),
+    ("SMOKE & FIRE ST", ""),
+    # an "@" place's free words, a unit's word for an identifier, a sentence ending in a suffix (re-check 2)
+    ("@SAMPLE SCHOOL CALLER SAYS SMOKE", ""),
+    ("12 EXAMPLE ST : @CALLER SAYS SMOKE", "12 Example St"),
+    ("12 EXAMPLE ST APT SMOKE", "12 Example St"),
+    ("12 EXAMPLE ST FL BASEMENT", "12 Example St"),
+    ("12 EXAMPLE ST RM FULL", "12 Example St"),
+    ("12 EXAMPLE ST STE SMOKE", "12 Example St"),
+    ("12 EXAMPLE ST #SMOKE", "12 Example St"),
+    ("12 EXAMPLE ST : APT SMOKE", "12 Example St"),
+    ("12 BURNING CAR ST", ""),
+    ("2 CARS ON FIRE DR", ""),
+    ("5 PEOPLE IN ST", ""),
+    ("SMOKE ST & BURNING AVE", ""),
+    # the rules' edges: a unit kind not taken, text on a side that is not the last, no house number
+    ("12 EXAMPLE AVE LOT 5", ""),
+    ("EXAMPLE AVE APT 3 & SAMPLE ST", ""),
+    ("SAMPLE ST", ""),
+    ("SMOKE ST", ""),
+    ("CALLER STATES SMOKE COMING FROM EXAMPLE ST", ""),
+    ("2 PEOPLE TRAPPED IN CAR", ""),
+    ("", ""),
+]
+LEAK_WORDS = ("caller", "smoke", "barn", "reports", "says", "fell", "burning", "car", "cars", "fire", "outside",
+              "showing", "neighbor", "basement", "trapped", "othertown", "home", "full", "people", "lot")
+
+
+def test_alert_location_says_only_what_parsed():
+    from sizeup.cad.sources import alert_location
+    for loc, want in PARSED:
+        got = alert_location(loc)
+        assert got == want, (loc, got)
+        assert not any(w in got.lower().split() for w in LEAK_WORDS), (loc, got)
+
+
+def test_an_at_place_is_said_only_when_known_and_by_its_listed_name():
+    """A place is looked up (the hub: common_place); only a known one is said, by its listed name, never the words
+    the feed typed; at most PLACE_WORDS_MAX words are looked up at all."""
+    from sizeup.cad.sources import PLACE_WORDS_MAX, alert_location
+    asked = []
+
+    def known(name):
+        asked.append(name)
+        return "Sample School" if name == "SAMPLE SCHOOL" else ""
+    assert alert_location("@SAMPLE SCHOOL", place=known) == "@ Sample School"
+    assert alert_location("@SAMPLE SCHOOL (12 EXAMPLE AVE)", place=known) == "12 Example Ave @ Sample School"
+    assert alert_location("12 EXAMPLE AVE : @SAMPLE SCHOOL", place=known) == "12 Example Ave @ Sample School"
+    assert alert_location("@SAMPLE SCHOOL CALLER SAYS SMOKE", place=known) == ""
+    assert alert_location("12 EXAMPLE ST : @CALLER SAYS SMOKE", place=known) == "12 Example St"
+    assert alert_location("PT FELL @ SAMPLE SCHOOL", place=known) == ""          # not where the county writes one
+    anything = lambda name: name.title()
+    six = " ".join(["SAMPLE"] * (PLACE_WORDS_MAX + 1))
+    assert PLACE_WORDS_MAX == 5 and alert_location("@" + six, place=anything) == ""
+    assert alert_location("@" + " ".join(["SAMPLE"] * PLACE_WORDS_MAX), place=anything) != ""
+    boom = lambda name: 1 / 0
+    assert alert_location("12 EXAMPLE AVE : @SAMPLE SCHOOL", place=boom) == "12 Example Ave"
+
+
+def test_alert_location_a_known_town_and_a_known_street_only():
+    from sizeup.cad.sources import alert_location, set_streets, set_towns
+    try:
+        set_towns(["Sample Village"])
+        assert alert_location("12 EXAMPLE AVE SAMPLE VILLAGE APT 3") == "12 Example Ave, Apt 3, Sample Village"
+        assert alert_location("12 EXAMPLE AVE, SAMPLE VILLAGE") == "12 Example Ave, Sample Village"
+        assert alert_location("12 EXAMPLE AVE", town="SAMPLE VILLAGE") == "12 Example Ave, Sample Village"
+        assert alert_location("12 EXAMPLE AVE", town="OTHERTOWN") == "12 Example Ave"     # not a known town
+        assert alert_location("12 EXAMPLE AVE OTHERTOWN") == ""
+        assert alert_location("12 EXAMPLE AVE SAMPLE VILLAGE NY") == "12 Example Ave, Sample Village"
+        assert alert_location("12 SAMPLE LUTHER EXAMPLE JR BLVD") == "" and alert_location("12 SAMPLEWAY") == ""
+        assert alert_location("EXAMPLE AVE & SAMPLE ST") == "Example Ave & Sample St"   # no street lists: suffixes
+        set_streets({"sample village": ["Sample Luther Example Jr Blvd", "Sampleway"]})
+        assert alert_location("12 SAMPLE LUTHER EXAMPLE JR BLVD") == "12 Sample Luther Example Jr Blvd"
+        assert alert_location("12 SAMPLEWAY") == "12 Sampleway" and alert_location("SAMPLEWAY") == "Sampleway"
+        assert alert_location("CALLER REPORTS SMOKE ON SAMPLEWAY") == ""
+        assert alert_location("12 SAMPLEWAY CALLER REPORTS SMOKE") == ""
+        assert alert_location("EXAMPLE AVE & SAMPLE ST") == ""     # street lists loaded: known streets only
+        for loc in ("12 EXAMPLE AVE", "12 KIDS PLAYING RD", "12 SHOTS HEARD PL", "12 HE COLLAPSED ST", "12 DEAD BODY CT",
+                    "12 SAMPLEWAY APT SMOKE KIDS"):
+            assert alert_location(loc) == "", loc
+        assert alert_location("12 SAMPLEWAY APT SMOKE") == "12 Sampleway"
+        both = "SAMPLEWAY & SAMPLE LUTHER EXAMPLE JR BLVD"
+        assert alert_location(both) == "Sampleway & Sample Luther Example Jr Blvd"
+    finally:
+        set_streets({})
+        set_towns([])
+
+
+def _pushed(tmp_path, location):
+    rig = Rig(tmp_path)
+    n = FakeNotifier()
+    rig.cad.sources.on_new_feed = FeedPing(n, "", clock=lambda: rig.clock(), log=lambda m: None, schedule=Sched()).ping
+    rig.feed.put("ZQ-9930", type="ALARM/COMM", location=location, times={"dispatched": T0})
+    rig.poll()
+    [inc] = rig.incidents()
+    [m] = n.sent
+    return rig, inc, m["body"]
+
+
+def test_every_location_pushes_only_what_parsed_through_the_feed(tmp_path):
+    for i, (loc, want) in enumerate(PARSED):
+        _, inc, body = _pushed(tmp_path / str(i), loc)
+        assert body == ("Alarm, Commercial" + (f", {want}" if want else "")), (loc, body)
+        assert not any(w in body.lower().replace(",", " ").split() for w in LEAK_WORDS), (loc, body)
+        assert inc["address_alert"] == want, (loc, inc["address_alert"])
+
+
+def test_free_text_is_never_pushed_but_the_console_still_shows_it(tmp_path):
+    rig, inc, body = _pushed(tmp_path, FREE)
+    assert body == "Alarm, Commercial"
+    assert inc["address_alert"] == "" and inc["address"].lower() == FREE.lower()      # shown as before
+    [shown] = [i for i in rig.cad.state()["incidents"] if i["id"] == inc["id"]]
+    assert shown["address"].lower() == FREE.lower() and shown["address_alert"] == ""
+
+
+def test_a_common_place_pushes_its_own_address(tmp_path):
+    """A feed's location that is a known place's name (common_place): its address and name as the incident has them."""
+    rig = Rig(tmp_path)
+    n = FakeNotifier()
+    rig.cad.sources.on_new_feed = FeedPing(n, "", clock=lambda: rig.clock(), log=lambda m: None, schedule=Sched()).ping
+    rig.cad.sources.common_place = lambda loc, data=None: (
+        {"name": "SAMPLE SCHOOL", "label": "Sample School", "address": "40 EXAMPLE RD", "lat": None, "lon": None}
+        if "SAMPLE SCHOOL" in loc else None)
+    rig.feed.put("ZQ-9931", type="ALARM/COMM", location="@SAMPLE SCHOOL - CALLER SAYS SMOKE", times={"dispatched": T0})
+    rig.poll()
+    [inc] = rig.incidents()
+    [m] = n.sent
+    assert inc["address_alert"] == inc["address"]
+    assert "40 Example Rd" in inc["address"] and "Sample School" in inc["address"]
+    assert m["body"] == f"Alarm, Commercial, {inc['address']}" and "smoke" not in m["body"].lower()
+
+
+def test_the_hub_says_a_known_place_by_its_listed_name(tmp_path):
+    """Sources._alert looks a typed "@" place up in the department's names (common_place, local_places) and says the
+    LISTED name, never the words the feed typed; a name nobody listed is not said."""
+    rig = Rig(tmp_path)
+    rig.cad.local_places = lambda: [{"key": "sample grade school", "name": "Sample Grade School", "aliases": ["SMPL SCH"],
+                                     "address": "40 Example Rd", "lat": None, "lon": None}]
+    src = rig.cad.sources
+    assert src._alert("12 EXAMPLE AVE : @SMPL SCH", None) == "12 Example Ave @ Sample Grade School"
+    assert src._alert("@SMPL SCH (12 EXAMPLE AVE)", None) == "12 Example Ave @ Sample Grade School"
+    assert src._alert("12 EXAMPLE AVE : @CALLER SAYS SMOKE", None) == "12 Example Ave"
+    n = FakeNotifier()
+    src.on_new_feed = FeedPing(n, "", clock=lambda: rig.clock(), log=lambda m: None, schedule=Sched()).ping
+    rig.feed.put("ZQ-9932", type="ALARM/COMM", location="12 EXAMPLE AVE : @SMPL SCH", times={"dispatched": T0})
+    rig.poll()
+    [inc] = rig.incidents()
+    assert inc["address_alert"] == "12 Example Ave @ Sample Grade School"
+    assert [m["body"] for m in n.sent] == ["Alarm, Commercial, 12 Example Ave @ Sample Grade School"]
+
+
+def test_a_later_location_is_parsed_again_and_a_persons_address_clears_it(tmp_path):
+    rig, inc, _ = _pushed(tmp_path, FREE)
+    rig.at(30)
+    rig.feed.change("ZQ-9930", location="12 EXAMPLE AVE")
+    rig.poll()
+    assert rig.incidents()[0]["address_alert"] == "12 Example Ave"
+    rig.at(60)
+    rig.feed.change("ZQ-9930", location="12 EXAMPLE ST CALLER REPORTS SMOKE")
+    rig.poll()
+    assert rig.incidents()[0]["address_alert"] == ""
+    rig.at(90)
+    rig.feed.change("ZQ-9930", location="14 EXAMPLE AVE")
+    rig.poll()
+    rig.cad.store.update_incident(inc["id"], {"address": "16 Example Ave"}, operator="tester")
+    assert rig.cad.store.incident(inc["id"])["address_alert"] == ""
+
+
+GAZETTEER = Path(__file__).resolve().parents[1] / "data" / "gazetteer.sqlite"
+
+
+@pytest.mark.skipif(not GAZETTEER.is_file(), reason="no gazetteer data")
+def test_every_gazetteer_street_with_a_number_is_said():
+    """No false negatives on real streets: with the street lists loaded (as the hub runs), "12 <street>" is said for
+    every gazetteer street (hyphenated names, "The Avenue", highways' names included)."""
+    from sizeup.cad.sources import alert_location, set_streets
+    from sizeup.geo.gazetteer import Gazetteer
+    by = Gazetteer(GAZETTEER).streets_by_town()
+    names = sorted({n for v in by.values() for n in v})
+    try:
+        set_streets(by)
+        bad = [n for n in names if not alert_location(f"12 {n.upper()}")]
+    finally:
+        set_streets({})
+    assert len(names) > 1000 and bad == []
