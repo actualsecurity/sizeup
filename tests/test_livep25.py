@@ -351,7 +351,7 @@ def test_ends_closed_then_lost_encrypted_dropped_ignored_lost(run_dir):
     assert s1.end == {"outcome": "lost", "clips": []} and ln.send_once(c)
     assert c.bodies[1]["streams"][0]["end"] == {"outcome": "lost", "clips": []}
     assert rx.ends["normal"] == rx.ends["encrypted"] == rx.ends["ignored"] == 1
-    assert rx.outcomes == {"clip": 0, "lost": 2, "dropped": 1}
+    assert rx.outcomes == {"clip": 0, "lost": 2, "dropped": 1, "cut": 0}
     # a hook (PR 3) that takes the end: held, then lost after the hub's hold if it never comes
     rx.on_closed = lambda sid, info: True
     feed(rx, [d_start(sid=A_HI | 4, k=3), *blocks(A_HI | 4, voice(4000)), d_end(A_HI | 4, 4000, 0)])

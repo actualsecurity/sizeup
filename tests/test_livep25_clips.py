@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -16,7 +17,7 @@ from sizeup import sourcekeys
 from sizeup.cloud.livelane import STREAM_CHUNKS, LiveLane, LiveWant
 from sizeup.radio import livep25
 from sizeup.radio.livep25 import ClipHandoff, LiveP25, SystemLive, clip_marks
-from sizeup.radio.p25 import Call, CallIngest, Turn, split_call
+from sizeup.radio.p25 import Call, CallIngest, Turn, read_wav_16k, split_call
 from sizeup.talkgroups import TalkgroupPrefs
 from tests.test_app import wait
 from tests.test_live_audio import FakeClient
@@ -103,7 +104,7 @@ def test_per_tx_on_each_stream_ends_with_its_part_id_offset_0_even_a_part_read_b
     assert wait(lambda: all(rows(app).get(s, {}).get("status") == "done" for s in sids + [sid3]))
     ln.send_once(c)
     assert valid(c) == [clip(sids[0], 0.0, 2.0), clip(sids[1], 0.0, 1.4), clip(sid3, 0.0, 1.8)]
-    assert rx.outcomes == {"clip": 3, "lost": 0, "dropped": 0}
+    assert rx.outcomes == {"clip": 3, "lost": 0, "dropped": 0, "cut": 0}
     last = [s for b in c.bodies for s in b["streams"] if s["sid"] == sid3][-1]
     assert last["closed"] is True and last["end"]["outcome"] == "clip"   # (its end with `closed`: a clip, never lost)
 
@@ -200,7 +201,7 @@ def test_encrypted_is_dropped_at_once_and_the_calls_end_sends_nothing_more(run_d
                 [Turn(0.0, "", tx=0)])
     h.call(COUNTY, call, split_call(call))                             # (an encrypted call is never kept anyway)
     assert end_of(ln, sid) == {"outcome": "dropped", "clips": []}
-    assert rx.outcomes == {"clip": 0, "lost": 0, "dropped": 1}
+    assert rx.outcomes == {"clip": 0, "lost": 0, "dropped": 1, "cut": 0}
     ln.send_once(c)
     assert valid(c) == [{"outcome": "dropped", "clips": []}]
 
@@ -230,7 +231,7 @@ def test_a_call_kept_nothing_of_is_dropped_and_one_with_unplaced_rows_lost(two, 
     s3 = stream(rx, ln, c, 3, stem2, 0, at + 5, 1.0, tg=307, system="westchester")
     assert end_of(ln, s3) == {"outcome": "lost", "clips": []} and rx._closed == {}
     ln.send_once(c)
-    assert valid(c) and rx.outcomes == {"clip": 0, "lost": 2, "dropped": 1}
+    assert valid(c) and rx.outcomes == {"clip": 0, "lost": 2, "dropped": 1, "cut": 0}
 
 
 def test_no_part_ends_lost_after_the_hold_and_a_late_one_changes_nothing(run_dir):
@@ -341,4 +342,124 @@ def test_live_off_or_nothing_wanted_changes_no_row_and_keeps_nothing(two, tmp_pa
     on = run("on", 12)
     assert on == off and len(off) == 3
     assert ln._streams == {} and app.live_p25_clips._marks == {} and app.live_p25_clips._waiting == {}
-    assert rx.outcomes == {"clip": 0, "lost": 0, "dropped": 0}
+    assert rx.outcomes == {"clip": 0, "lost": 0, "dropped": 0, "cut": 0}
+
+
+# -- review of #1146: only a transmission's own clip; fragments dropped ------------------------------------------------
+
+def _pending(h: ClipHandoff, rx, ln, c, stem: str, ks, tg=101, system="westchester", base_n=10) -> dict[int, str]:
+    """Streams of transmissions ks of `stem`, closed and waiting for the hand-off: {k: sid}."""
+    return {k: stream(rx, ln, c, base_n + k, stem, k, T0_MS / 1000 + k, 0.4, tg=tg, system=system) for k in ks}
+
+
+def test_a_joined_parts_clip_goes_only_to_its_own_transmission_the_held_key_up_ends_dropped(run_dir):
+    rx, ln, w, mono, _ = rig(run_dir, want=[sourcekeys.p25(COUNTY, 101)])
+    h = ClipHandoff(rx)
+    c = FakeClient()
+    sids = _pending(h, rx, ln, c, STEM, (1, 2))
+    audio = np.zeros(int(2.0 * R16), np.float32)
+    part = Call(STEM, 101, "Fire A", 0.0, 2.0, [], audio, "", [Turn(0.0, "", tx=2)], part=2, part_tx=(1, 2),
+                part_lens=(0.2, 1.8))
+    assert clip_marks(part, split_call(part)) == {2: [{"id": f"{STEM}-t2", "offset_s": -0.2, "dur_s": 2.0}], 1: []}
+    h.call(COUNTY, part, split_call(part))
+    assert end_of(ln, sids[2]) == clip(f"{STEM}-t2", -0.2, 2.0)
+    assert end_of(ln, sids[1]) == {"outcome": "dropped", "clips": []}   # heard whole, it never marks t2's clip heard
+    ln.send_once(c)
+    valid(c)
+
+
+def test_a_fragment_merged_into_a_neighbour_ends_dropped_and_a_leading_carry_counts_at_most_0_3_s(run_dir):
+    rx, ln, w, mono, _ = rig(run_dir, want=[sourcekeys.p25(COUNTY, 101)])
+    h = ClipHandoff(rx)
+    c = FakeClient()
+    z = lambda s: np.zeros(int(round(s * R16)), np.float32)                     # noqa: E731
+    tone = lambda s: (0.3 * np.sin(2 * np.pi * 440 * np.arange(int(round(s * R16))) / R16)  # noqa: E731
+                      ).astype(np.float32)
+    # (an emergency call, or a part not taken: left to the call's end) A 1.0 s, B 1.5 s, then a silent no-ID 0.2 s
+    stem = STEM.replace("call_4", "call_9")
+    sids = _pending(h, rx, ln, c, stem, (0, 1, 2))
+    tail = Call(stem, 101, "Fire A", 0.0, 2.7, ["a", "b"], np.concatenate([tone(1.0), tone(1.5), z(0.2)]), "",
+                [Turn(0.0, "a", "1", tx=0), Turn(1.0, "b", "2", tx=1), Turn(2.5, "", tx=2)])
+    pieces = split_call(tail)
+    assert [(p.id, p.tx, p.own_tx) for p in pieces] == [(f"{stem}-t0", (0,), 0), (f"{stem}-t1", (1, 2), 1)]
+    h.call(COUNTY, tail, pieces)
+    assert end_of(ln, sids[0]) == clip(f"{stem}-t0", 0.0, 1.0)
+    assert end_of(ln, sids[1]) == clip(f"{stem}-t1", 0.0, 1.7)
+    assert end_of(ln, sids[2]) == {"outcome": "dropped", "clips": []}   # never {t1, offset -1.5}
+    # two silent no-ID key-ups carried in front of A: A's clip starts 0.4 s before it, counted as 0.3 s at most
+    stem2 = STEM.replace("call_4", "call_8")
+    sids2 = _pending(h, rx, ln, c, stem2, (0, 1, 2), base_n=20)
+    lead = Call(stem2, 101, "Fire A", 0.0, 1.4, ["a"], np.concatenate([z(0.2), z(0.2), tone(1.0)]), "",
+                [Turn(0.0, "", tx=0), Turn(0.2, "", tx=1), Turn(0.4, "a", "1", tx=2)])
+    pieces = split_call(lead)
+    assert [(p.id, p.tx, p.own_tx, p.pos) for p in pieces] == [(stem2, (0, 1, 2), 2, 0.0)]
+    h.call(COUNTY, lead, pieces)
+    assert end_of(ln, sids2[2]) == clip(stem2, -0.3, 1.4)
+    assert [end_of(ln, sids2[k]) for k in (0, 1)] == [{"outcome": "dropped", "clips": []}] * 2
+    ln.send_once(c)
+    valid(c)
+
+
+def test_at_a_calls_end_with_rows_a_transmission_taken_as_a_part_with_no_clip_is_dropped_not_lost(run_dir):
+    """The held key-up dropped at the call's end is in Call.parts: dropped, though the call made rows (made: else
+    lost). Both ways: waiting when the end came (_take), and closing after it (closed)."""
+    rx, ln, w, mono, _ = rig(run_dir, want=[sourcekeys.p25(COUNTY, 101)])
+    h = ClipHandoff(rx)
+    c = FakeClient()
+    sids = _pending(h, rx, ln, c, STEM, (1, 3))
+    end = Call(STEM, 101, "Fire A", 0.0, 2.0, ["a"], np.zeros(2 * R16, np.float32), "",
+               [Turn(0.0, "a", "1", tx=0), Turn(1.0, "b", "2", tx=1), Turn(1.5, "c", "3", tx=2)], parts=frozenset({1}))
+    made = [p for p in split_call(end) if p.own_tx in (0, 2)]
+    h.call(COUNTY, end, made)
+    assert made and end_of(ln, sids[1]) == {"outcome": "dropped", "clips": []}
+    assert end_of(ln, sids[3]) == {"outcome": "lost", "clips": []}      # not a part, no row placed for it: lost
+    stream(rx, ln, c, 31, STEM, 1, T0_MS / 1000 + 1, 0.4, tg=101, system="westchester")
+    late1 = f"{STEM}-t1.2"                                             # (the same transmission streamed again)
+    feed(rx, [d_start(sid=A_HI | 32, k=4, stem=STEM), *blocks(A_HI | 32, voice(3200)), d_end(A_HI | 32, 3200)])
+    assert end_of(ln, late1) == {"outcome": "dropped", "clips": []}
+    assert end_of(ln, f"{STEM}-t4") == {"outcome": "lost", "clips": []}
+    ln.send_once(c)
+    valid(c)
+
+
+def test_a_call_json_named_otherwise_than_its_parts_ends_the_streams_under_the_parts_stem_at_once(tmp_path, run_dir):
+    p = TalkgroupPrefs({}, set(), others={"mrrs": {PD: {"name": "PD", "encrypted": False, "tier": "record"}}})
+    rx, ln, w, mono, _ = rig(run_dir, want=[sourcekeys.p25("mrrs", PD)], p=p)
+    h = ClipHandoff(rx)
+    c = FakeClient()
+    base = tmp_path / "in"
+    d = day(base)
+    ing, parts, calls = ingest(base, "on", took=lambda x: (h.call("mrrs", x, split_call(x)), True)[1])
+    at = time.time() - 10
+    stem = stem_of(PD, at, 9)
+    t = [at, at + 2.5, at + 4.4]
+    sids = [stream(rx, ln, c, k + 1, stem, k, t[k], THREE[k][1]) for k in range(3)]
+    write_part(base, stem, 0, A, at, 2.0)
+    ing.poll()
+    other = stem_of(PD, at + 0.002, 9)                                 # a clock step: the JSON's first start moved
+    tdma_call(d, other, THREE, start=at + 0.002)
+    ing.poll()
+    call = calls[0]
+    assert call.id == other and call.part_stem == stem and call.parts == {0}
+    call.audio = read_wav_16k(Path(call.wav_path))
+    h.call("mrrs", call, split_call(call))
+    assert [end_of(ln, s) for s in sids] == [clip(sids[0], 0.0, 2.0), clip(f"{other}-t1", 0.0, 1.4),
+                                             clip(f"{other}-t2", 0.0, 1.8)]
+    ln.send_once(c)
+    valid(c)
+
+
+def test_a_stream_the_lane_cut_counts_as_cut_and_announcing_needs_the_ingests_voice_level(run_dir):
+    from sizeup.radio import p25
+    assert livep25.VOICE_DBFS == p25.NO_VOICE_DBFS
+    rx, ln, w, mono, _ = rig(run_dir, want=[sourcekeys.p25(COUNTY, 101)])
+    ClipHandoff(rx)
+    feed(rx, [d_start(sid=A_HI | 1), *blocks(A_HI | 1, voice(4000))])
+    ln.stop([f"{STEM}-t0"])                                            # the hub stopped it; its end datagram first
+    feed(rx, [d_end(A_HI | 1, 4000)])
+    assert rx.outcomes == {"clip": 0, "lost": 0, "dropped": 0, "cut": 1} and rx.counts["close_cut"] == 1
+    assert rx._closed == {}
+    # -48 dBFS: over the AGC's silence, under has_voice's: never announced (the ingest would merge it as no voice)
+    quiet = np.full(8000, int(32768 * 10 ** (-48 / 20)), "<i2")
+    feed(rx, [d_start(sid=A_HI | 2, k=1), *blocks(A_HI | 2, quiet), d_end(A_HI | 2, 8000)])
+    assert f"{STEM}-t1" not in ln._streams and rx.counts["never_announced"] == 1

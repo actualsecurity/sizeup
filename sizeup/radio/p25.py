@@ -164,6 +164,7 @@ class Call:
     call_num: int | None = None   # (#1071) trunk-recorder's call number (its file's "-call_<n>")
     slot: int | None = None       # (#1071) its TDMA slot (Phase 2); None on Phase 1
     part_lens: tuple = ()         # (#1036) a part's transmissions' lengths, s of audio, as part_tx (back to back)
+    part_stem: str = ""           # (#1036) its parts' stem when its JSON is named otherwise (_join_parts: by number)
 
     def __post_init__(self) -> None:
         self.turns = [t if isinstance(t, Turn) else Turn(float(t[0]), str(t[1])) for t in self.turns]
@@ -511,6 +512,7 @@ class Piece:
     turn: int | None = None    # its turn number when it isn't its place in the list (#986: a transmission's index)
     q: dict | None = None      # (#1071) how well it was heard: trunk-recorder's counts for it (radio/quality.py p25_block)
     pos: float | None = None   # (#1036) where its audio starts in the call's, s (a part's: 0); None: not placed
+    own_tx: int = -1           # (#1036) its own transmission (the kept turn's; fragments carried or merged into it: tx)
 
 
 def has_voice(audio: np.ndarray, rate: int = RATE) -> bool:
@@ -543,7 +545,7 @@ def split_call(call: Call, rate: int = RATE) -> list[Piece]:
         stt = n >= MIN_STT_S * rate and not (n < SHORT_TURN_S * rate and not has_voice(audio, rate))
         return [Piece(f"{call.id}-t{call.part}", call.start, call.start + n / rate, t.talker if t else "", audio,
                       pairs_of(t, [t.talker] if t else []), stt, t.via if t else "srclist", call.emergency,
-                      tuple(call.part_tx) or (call.part,), call.part, quality.p25_q([t], call), 0.0)]
+                      tuple(call.part_tx) or (call.part,), call.part, quality.p25_q([t], call), 0.0, call.part)]
     if not turns or (len(turns) > 1 and all(t.pos <= 0 for t in turns)):
         # No positions (an old JSON shape): the talkers can't be placed in the audio.
         names = list(call.units)
@@ -596,7 +598,7 @@ def split_call(call: Call, rate: int = RATE) -> list[Piece]:
         clip = audio[a:b]
         stt = (b - a) >= MIN_STT_S * rate and not ((b - a) < short and not has_voice(clip, rate))
         out.append(Piece(cid, start, start + (b - a) / rate, t.talker, clip, pairs_of(t, [t.talker]), stt, t.via, em,
-                         tuple(dict.fromkeys(txs)), q=quality.p25_q(held, call), pos=a / rate))
+                         tuple(dict.fromkeys(txs)), q=quality.p25_q(held, call), pos=a / rate, own_tx=t.tx))
     return part_rest(call, out)
 
 
@@ -1300,6 +1302,7 @@ class CallIngest:
             if cid is not None and abs(self._calls.get(cid, {}).get("start", -1e18) - call.start) < 60:
                 c = self._calls.pop(cid)
                 self._done[cid] = now
+                call.part_stem = cid   # (its parts' and live streams' stem: radio/livep25.py ClipHandoff)
         self._done[call.id] = now
         if len(self._done) > 2000:
             for x in sorted(self._done, key=self._done.get)[:1000]:

@@ -30,7 +30,7 @@ Each trunk-recorder stream (one transmission of a wanted talkgroup, followed by 
                 holds. One that isn't a contract sid (SID) is never announced.
     meta        kind "p25", key = source = "p25:<system>:<tg>", system, channel (the talkgroup's label), talkgroup,
                 start (start_time_ms / 1000), provisional false, emergency (from the first post, contract #1037)
-    announced   (lane.admit) only after ANNOUNCE_S of non-silent audio (20 ms blocks over SILENT_DBFS): a kerchunk or
+    announced   (lane.admit) only after ANNOUNCE_S of voice (20 ms blocks over VOICE_DBFS): a kerchunk or
                 a stream with no voice at all (an encrypted Phase 2 call decodes to silence) never is. What came before
                 is held (HOLD_S at most) and goes as the first chunks.
     chunks      one per trunk-recorder audio datagram (at most 2000 samples, 250 ms): seq from 0, t0 = start +
@@ -63,21 +63,25 @@ The clip hand-off (#1036 PR 3, ClipHandoff; as the FM lane's mark_clip / settle)
 row it makes (App._call / _call_system: the pieces of radio/p25.py split_call) and each call's end, and it ends each
 closed stream with what its transmission became:
 
-    clip        the piece(s) holding its transmission k (Piece.tx), {id, offset_s, dur_s}. offset_s is the piece's
-                audio start minus the transmission's (the stream's `start` is the transmission's), in the clip's own
-                audio time (a call's transmissions are back to back in its WAV, the gaps between them left out):
+    clip        the piece(s) whose own transmission is k (Piece.own_tx: the kept turn's; each piece of a cut one),
+                {id, offset_s, dur_s}. offset_s is the contract's: the clip's air start minus the stream's `start` (the
+                transmission's). A call's transmissions are back to back in its WAV (the gaps between them left out),
+                so a clip's air start is placed in its own audio time: its audio start minus the transmission's.
                 per_tx on: its part "<call>-t<k>" (id == sid), offset 0 (a held no-ID key-up joined in front: that
-                key-up's length before, < 0, Call.part_lens); per_tx log / off (and with on, an emergency or a part not
+                key-up's length before, Call.part_lens, < 0); per_tx log / off (and with on, an emergency or a part not
                 taken, all left to the call's end): the call's pieces, "<call>" for a one-piece call, "<call>-t<j>"
-                renumbered after a merge, a merged fragment's or a cut's offset within the piece (Piece.pos - the
-                transmission's turn pos). Several pieces of one transmission (a cut): each a clip.
-    dropped     the call's end came and nothing of it became a row (Record off, a tier that records nothing, a reception
+                renumbered after a merge, a cut's offset within its transmission (Piece.pos - the transmission's turn
+                pos). A fragment carried in front counts at most CARRY_MAX_S (< 0: never more than a key-up).
+    dropped     no clip of its own: a fragment in another transmission's clip (a held key-up joined to the next part, a
+                silent fragment merged into a neighbour; VOICE_DBFS keeps an announced stream from being one), the
+                call's end came and nothing of it became a row (Record off, a tier that records nothing, a reception
                 test's), or the transmission was the held key-up dropped at the call's end (Call.parts, no piece)
     lost        the call's end came with rows but none placed for this transmission (an old JSON shape with no
                 positions), or nothing came for it within CLOSED_HOLD_S (the sweep)
 A piece that comes before its stream's end datagram (the reader behind) is kept for it (MARK_KEEP_S) and the end goes as
-it closes. Ends go from the app's thread through closed_ended (the hold let go, the end sent once), never under the
-hand-off's lock (the reader calls on_closed under its own).
+it closes. A call whose JSON is named otherwise than its parts (Call.part_stem) ends the streams under both stems. Ends
+go from the app's thread through closed_ended (the hold let go, the end sent once), never under the hand-off's lock (the
+reader calls on_closed under its own).
 
 Where the encoding happens: in the reader thread, as the FM lane encodes on its receiver's reader thread. It is cheap
 (about 0.1 ms for 2000 samples: an AGC over 20 ms blocks and the mu-law table, no filter) next to the ~180 ms of audio
@@ -117,11 +121,14 @@ RCVBUF = 1 << 20                # bytes (Linux caps it at rmem_max; the datagram
 RECV_TIMEOUT_S = 0.5            # the reader looks at its stop (and a socket file gone) this often
 ANNOUNCE_S = 0.16               # non-silent audio before a stream is announced (a kerchunk never is)
 BLOCK_S = 0.02                  # the level is judged per 20 ms
-SILENT_DBFS = -50.0             # a block under this is silence (a vocoder's silence frames decode to ~0)
+SILENT_DBFS = -50.0             # the AGC: a block under this is silence (a vocoder's silence frames decode to ~0)
+VOICE_DBFS = -45.0              # announcing: a 20 ms block over this is voice (= p25.NO_VOICE_DBFS, has_voice: a stream
+                                # announced is never a no-voice key-up the ingest merges into a neighbour's clip)
 HOLD_S = 1.0                    # before it is announced, at most this much is held (the oldest goes)
 IDLE_S = 10.0                   # an announced stream with no datagram this long ends lost (its end datagram lost)
 CLOSED_HOLD_S = 180.0           # the hub's hold of a closed stream (cloud/liveaudio.py CLOSED_HOLD_S)
 CLOSE_LOST_S = 1.5              # (no hand-off hook) closed, posted, then this long before its end goes as lost
+CARRY_MAX_S = 0.3               # (ClipHandoff) a clip's offset at most this far before its stream (p25.SHORT_TURN_S)
 MARK_KEEP_S = 60.0              # (ClipHandoff) a piece for a stream not closed yet, or a call's end, kept this long
 MARKS_MAX = 512                 # ... at most this many of each
 RATE = 8000                     # the only rate streamed (the lane's mulaw8k; nothing resampled)
@@ -134,6 +141,7 @@ MAX_TRACKED = 64                # streams followed at once (the oldest let go of
 GAIN_MIN, GAIN_MAX = 0.1, 8.0   # the AGC's range: vocoder audio is level-held by the radio already
 SID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._/-]{0,79}")    # contracts/schemas/station-live: a stream's sid
 _SILENT = 10 ** (SILENT_DBFS / 20)
+_VOICE = 10 ** (VOICE_DBFS / 20)
 
 
 def recorded(prefs, system: str, tg: int) -> bool:
@@ -178,7 +186,7 @@ def systems_of(recorder_dir: str | Path, p25_systems=(), county: str = sourcekey
 
 
 def voiced(pcm: np.ndarray, rate: int = trlive.RATE) -> int:
-    """Samples in 20 ms blocks (the last may be short) whose level is over SILENT_DBFS."""
+    """Samples in 20 ms blocks (the last may be short) whose level is over VOICE_DBFS."""
     if not len(pcm):
         return 0
     b = max(1, int(rate * BLOCK_S))
@@ -186,7 +194,7 @@ def voiced(pcm: np.ndarray, rate: int = trlive.RATE) -> int:
     n = 0
     for i in range(0, len(x), b):
         blk = x[i:i + b]
-        if np.sqrt(np.mean(blk * blk)) >= _SILENT:
+        if np.sqrt(np.mean(blk * blk)) >= _VOICE:
             n += len(blk)
     return n
 
@@ -298,10 +306,10 @@ class LiveP25:
         self.counts = {"datagrams": 0, "bad": 0, "errors": 0, "orphans": 0, "starts": 0, "unwanted": 0,
                        "announced": 0, "never_announced": 0, "refused": 0, "cut": 0, "chunks": 0, "gaps": 0,
                        "overlaps": 0, "closed": 0, "closed_lost": 0, "want_writes": 0, "want_errors": 0,
-                       "other_rate": 0, "close_gap": 0}
+                       "other_rate": 0, "close_gap": 0, "close_cut": 0}
         self.ends = {"normal": 0, "encrypted": 0, "ignored": 0, "dropped": 0, "unwanted": 0, "idle": 0,
                      "replaced": 0, "stopped": 0}
-        self.outcomes = {"clip": 0, "lost": 0, "dropped": 0}
+        self.outcomes = {"clip": 0, "lost": 0, "dropped": 0, "cut": 0}    # (cut: the lane's own end, not ours)
         self.encode_s = 0.0
 
     # -- the wanted file ---------------------------------------------------------------------------------------------
@@ -633,11 +641,12 @@ class LiveP25:
             return
         if e.reason == "normal":
             self.ends["normal"] += 1
+            ours = self.sink.closed_age(st.sid) is not None
             if not self.sink.close(st.sid):
-                # a chunk of it already dropped (a gap: the lane ended it lost), or no longer the lane's (cut, stopped):
-                # never closed, never handed off, never held
-                self.counts["close_gap"] += 1
-                self.outcomes["lost"] += 1
+                # a chunk of it already dropped (a gap: the lane ended it lost), or no longer the lane's (cut at its
+                # cap, stopped by the hub: its end the lane's): never closed, never handed off, never held
+                self.counts["close_gap" if ours else "close_cut"] += 1
+                self.outcomes["lost" if ours else "cut"] += 1
                 return
             self.counts["closed"] += 1
             taken: bool | dict = False
@@ -757,25 +766,29 @@ def make(recorder_dir: str | Path, p25_systems, prefs, log: Callable[[str], None
 
 def clip_marks(call, pieces, rate: int = 16000) -> dict[int, list[dict]]:
     """{transmission k: [{id, offset_s, dur_s}]}: the clips the call's pieces (radio/p25.py split_call, those that
-    became rows) give each of its transmissions. call: a radio/p25.py Call (part / part_tx / part_lens / turns), pieces:
-    its Pieces (id, audio, tx, pos); rate: their audio's. A transmission the pieces can't place (no positions): none."""
+    became rows) give each of its transmissions; [] for one that is only a fragment in another's piece (a held key-up
+    joined to the next part, a silent fragment merged into a neighbour: no clip of its own, its stream ends dropped). A
+    stream gets a clip only from the pieces of its own transmission (Piece.own_tx; each piece of a cut one). call: a
+    radio/p25.py Call (part / part_tx / part_lens / turns); pieces: its Pieces (id, audio, tx, own_tx, pos); rate: their
+    audio's. A transmission the pieces can't place (no positions) is left out."""
     out: dict[int, list[dict]] = {}
 
     def add(k: int, cid: str, off: float, dur: float) -> None:
+        off = max(off, -CARRY_MAX_S)                 # (a fragment carried in front: never more than a key-up)
         out.setdefault(k, []).append({"id": cid, "offset_s": round(off, 3) + 0.0, "dur_s": round(max(0.0, dur), 3)})
 
     if getattr(call, "part", None) is not None:
         txs = tuple(call.part_tx or (call.part,))
         lens = tuple(getattr(call, "part_lens", ()) or ())
+        own = call.part
         for pc in pieces:
-            dur = len(pc.audio) / rate
-            if len(lens) == len(txs):                # back to back: each one where the ones before it end
-                at = 0.0
-                for k, n in zip(txs, lens):
-                    add(k, pc.id, -at, dur)
-                    at += float(n)
-            elif len(txs) == 1:                      # (no lengths: only a part of one transmission is placed)
-                add(txs[0], pc.id, 0.0, dur)
+            # its transmissions are back to back: its own one starts where the ones held in front of it end
+            i = txs.index(own) if own in txs else 0
+            before = sum(float(n) for n in lens[:i]) if len(lens) == len(txs) else 0.0
+            add(own, pc.id, -before, len(pc.audio) / rate)
+        for k in txs:
+            if k != own:
+                out.setdefault(k, [])
         return out
     starts: dict[int, float] = {}
     turns = list(getattr(call, "turns", ()) or ())
@@ -783,16 +796,23 @@ def clip_marks(call, pieces, rate: int = 16000) -> dict[int, list[dict]]:
         for t in turns:
             if t.tx >= 0:
                 starts[t.tx] = min(starts.get(t.tx, t.pos), t.pos)
+    owners = {getattr(pc, "own_tx", -1) for pc in pieces}
     for pc in pieces:
-        if pc.pos is None:
-            continue
-        dur = len(pc.audio) / rate
-        for k in dict.fromkeys(pc.tx):
-            if k in starts and k >= 0:
-                add(k, pc.id, pc.pos - starts[k], dur)
+        k = getattr(pc, "own_tx", -1)
+        if pc.pos is None or k < 0:
+            continue                                 # (not placed: its streams get nothing here, lost at the end)
+        if k in starts:
+            add(k, pc.id, pc.pos - starts[k], len(pc.audio) / rate)
+        for x in pc.tx:
+            if x >= 0 and x not in owners:
+                out.setdefault(x, [])                # a fragment in this piece: no clip of its own
     for v in out.values():
         v.sort(key=lambda c: c["offset_s"])
     return out
+
+
+def _end_of(clips: list) -> dict:
+    return {"outcome": "clip", "clips": clips} if clips else {"outcome": "dropped", "clips": []}
 
 
 class ClipHandoff:
@@ -826,7 +846,7 @@ class ClipHandoff:
             m = self._marks.pop(key, None)
             if m is not None:
                 self.counts["early"] += 1
-                return {"outcome": "clip", "clips": m[1]}
+                return _end_of(m[1])
             d = self._done.get(key[:2])
             if d is not None:                        # (its call is in, nothing of it was this transmission's)
                 return {"outcome": "dropped" if key[2] in d[2] else d[1], "clips": []}
@@ -838,32 +858,37 @@ class ClipHandoff:
         end made none (pieces empty). Its streams' ends go now."""
         try:
             marks = clip_marks(call, list(pieces))
+            # its streams are named by the parts' stem; a call JSON named otherwise (its first start stepped:
+            # CallIngest._join_parts, Call.part_stem) covers both
+            stems = list(dict.fromkeys(x for x in (str(call.id), str(getattr(call, "part_stem", "") or "")) if x))
             # (asked before the hand-off's lock, under the reader's: a stream that closes meanwhile is in _waiting)
-            open_ = {k for k in marks if self.rx.has(system, str(call.id), k)}
-            ends = self._take(system, call, marks, open_, bool(pieces))
+            open_ = {(st, k) for st in stems for k in marks if self.rx.has(system, st, k)}
+            ends = self._take(system, call, stems, marks, open_, bool(pieces))
+            for sid, end in ends:
+                self.rx.closed_ended(sid, end)
         except Exception as e:  # noqa: BLE001 - the recording path never waits on live
             self.counts["errors"] += 1
             self.rx._error(e)
-            return
-        for sid, end in ends:
-            self.rx.closed_ended(sid, end)
 
-    def _take(self, system: str, call, marks: dict[int, list], open_: set, made: bool) -> list[tuple[str, dict]]:
-        stem, now, ends = str(call.id), self.mono(), []
+    def _take(self, system: str, call, stems: list[str], marks: dict[int, list], open_: set,
+              made: bool) -> list[tuple[str, dict]]:
+        now, ends = self.mono(), []
         with self._lock:
             self._prune(now)
-            for k, clips in marks.items():
-                key = (system, stem, k)
-                w = self._waiting.pop(key, None)
-                if w:
-                    ends += [(sid, {"outcome": "clip", "clips": clips}) for sid in w]
-                elif k in open_:                     # (streaming: its end datagram not read yet)
-                    self._marks[key] = (now, clips)
-            if getattr(call, "part", None) is None:  # the call's end: nothing more comes for it
-                outcome, parts = ("lost" if made else "dropped"), frozenset(getattr(call, "parts", ()) or ())
-                for key in [x for x in self._waiting if x[:2] == (system, stem)]:
-                    o = "dropped" if key[2] in parts else outcome
-                    for sid in self._waiting.pop(key):
-                        ends.append((sid, {"outcome": o, "clips": []}))
-                self._done[(system, stem)] = (now, outcome, parts)
+            for stem in stems:
+                for k, clips in marks.items():
+                    key = (system, stem, k)
+                    w = self._waiting.pop(key, None)
+                    if w:
+                        ends += [(sid, _end_of(clips)) for sid in w]
+                    elif (stem, k) in open_:         # (streaming: its end datagram not read yet)
+                        self._marks[key] = (now, clips)
+                if getattr(call, "part", None) is None:  # the call's end: nothing more comes for it
+                    outcome, parts = ("lost" if made else "dropped"), frozenset(getattr(call, "parts", ()) or ())
+                    for key in [x for x in self._waiting if x[:2] == (system, stem)]:
+                        # (a transmission taken as a part with no clip of its own: the held key-up dropped at the end)
+                        o = "dropped" if key[2] in parts else outcome
+                        for sid in self._waiting.pop(key):
+                            ends.append((sid, {"outcome": o, "clips": []}))
+                    self._done[(system, stem)] = (now, outcome, parts)
         return ends
