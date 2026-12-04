@@ -23,7 +23,9 @@ Contents: [what you get without access](#what-you-get-without-access) · [prereq
 
 The map layers (tiles, county GIS, trains, aircraft, weather, highway cameras) are public feeds, fetched over the
 internet when the app runs; 511NY's layers wait for credentials and stay off. Tests never fetch them: conftest pins
-every provider to local fixtures.
+every provider to local fixtures. Under that, tests never reach the network at all (`tests/netguard.py`): a connect,
+UDP send or DNS lookup for anything but this machine is refused in every thread of the test process and fails the test
+it happened in. A test that genuinely needs the network says so with `@pytest.mark.network` (none does today).
 
 ## Prerequisites
 
