@@ -27,6 +27,19 @@ from tests.test_reminders_ui import browser  # noqa: F401  (fixture)
 SHOTS = os.environ.get("SIZEUP_SHOTS", "")
 
 
+@pytest.fixture(autouse=True)
+def _pages_closed(request):
+    """Every page a test opened is closed after it: left open (the module's browser), each kept its timers, its push
+    stream and its heartbeat going, ~70 of them by the end of the file on a 2-CPU runner (main went red late in it)."""
+    yield
+    if "browser" in request.fixturenames:
+        for c in list(request.getfixturevalue("browser").contexts):
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001 - one already gone
+                pass
+
+
 class LiveSite:
     def __init__(self, tmp_path, monkeypatch, station_live=True):
         from sizeup.cad.api import CadApi
@@ -1936,7 +1949,10 @@ def test_an_idle_player_suspends_its_context_and_a_stream_resumes_it_without_an_
     ctx = sched[0]["ctx"]
     assert sched[0]["state"] == "running"                     # resumed before its first sample was scheduled
     assert sched[0]["when"] - sched[0]["now"] == pytest.approx(0.4, abs=0.03)
-    assert all(abs(b["when"] - (a["when"] + a["n"] / ctx)) < 0.5 / ctx for a, b in zip(sched, sched[1:]))   # no underrun
+    # no underrun the resume made: back to back, or (a loaded runner's uplink thread posting a chunk past the 0.4 s
+    # lead, main 2026-12-04) the player's own re-anchor after that late chunk, never a gap of any other size
+    gaps = [(a, b) for a, b in zip(sched, sched[1:]) if abs(b["when"] - (a["when"] + a["n"] / ctx)) >= 0.5 / ctx]
+    reanchor(gaps)
     assert sum(s["n"] for s in sched) == pytest.approx(10 * 0.25 * ctx, abs=64)
     wait(pg, "() => window.__ctxs[0].state === 'suspended'", timeout=6000)
     assert pg.evaluate("() => window.__ctxs.length") == 1
@@ -2179,7 +2195,12 @@ def test_a_closed_stream_heard_whole_before_a_reload_never_plays_its_clip(browse
     s0 = time.time()
     sid = f"c{int(s0)}-t1"
     closed_pd(site, sid, s0)
-    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    try:
+        wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    except Exception:                    # (main went red on this, not reproduced locally: what the player and relay held)
+        print("player", pg.evaluate("() => JSON.stringify(LivePlayer.debug)")[:3000])
+        print("relay", site.wanted(), site.relay.state())
+        raise
     wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
     air.heard(sid, "p25:westchester:2222", "police", False, 1.5, "PD Main", talkgroup=2222, start=s0)
     push(pg)
