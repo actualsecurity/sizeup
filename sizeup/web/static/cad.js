@@ -2445,12 +2445,14 @@ async function recommend(typ, sub) {
   if (iid === null || (inc && (!isOpen(inc) || !inc.emergency))) { cad.rec = null; if (inc) renderDispatchBox(inc); return; }
   const body = typ ? { type: typ, subtype: sub || "" } : {};
   const prev = cad.rec && cad.rec.iid === iid ? cad.rec : null;
+  const seq = cad.recSeq = (cad.recSeq || 0) + 1;
   try {
     const r = await api("POST", `/api/cad/incident/${iid}/recommend`, body);
-    if (cad.sel !== iid) return;
+    if (cad.sel !== iid || seq !== cad.recSeq) return;      // another answer is later: this one is stale
     r.units = (r.units || []).filter((u) => !placeholderUnit(u.name));    // never recommended (#384; the hub's too)
     cad.rec = { iid, ...r, checked: new Set(r.units.map((u) => u.id)), extra: [], forType: typ || "" };
-    syncFull(inc, prev, cad.rec);
+    syncFull(selected() || inc, prev, cad.rec);             // the state as it is now, not as it was when asked
+    if (!typ && $("#r-full").checked) fullChanged();
   } catch (e) {
     cad.rec = { iid, units: [], unfilled: [], already: [], card: null, note: "", checked: new Set(), extra: [], error: e.message };
   }
@@ -2594,18 +2596,45 @@ function checkedIds() {
   return [...rec.units.map((u) => u.id), ...rec.extra].filter((id) => rec.checked.has(id));
 }
 
+// Every available PCFD apparatus (the "All PCFD" button's set): not Rye Brook, mutual aid, PD or EMS.
+function pcfdUnits() {
+  const kinds = L().full_response_kinds || [];
+  const free = (L().unit_statuses || []).filter((s) => s.role === "free").map((s) => s.code);
+  return units().filter((u) => kinds.includes(u.kind) && u.response === "fire" && !u.mutual_aid && !jointOf(u.name)
+    && free.includes(u.status) && !u.incident_id && u.board);
+}
+// Tick them; what this ticked (and listed) is returned, so "Full department response" can take it back.
+function tickPcfd(rec) {
+  const listed = new Set([...rec.units.map((u) => u.id), ...rec.extra]);
+  const ticked = [], listedNew = [];
+  for (const u of pcfdUnits()) {
+    if (!listed.has(u.id)) { rec.extra.push(u.id); listedNew.push(u.id); }
+    if (!rec.checked.has(u.id)) { rec.checked.add(u.id); ticked.push(u.id); }
+  }
+  return { ticked, listedNew };
+}
 function tickAll() {
   const inc = selected();
   if (!inc || !cad.rec) return;
-  const kinds = L().full_response_kinds || [];
-  const free = (L().unit_statuses || []).filter((s) => s.role === "free").map((s) => s.code);
-  const listed = new Set([...cad.rec.units.map((u) => u.id), ...cad.rec.extra]);
-  for (const u of units()) {
-    if (!kinds.includes(u.kind) || u.response !== "fire" || u.mutual_aid || jointOf(u.name) || !free.includes(u.status) || u.incident_id || !u.board) continue;
-    if (!listed.has(u.id)) cad.rec.extra.push(u.id);
-    cad.rec.checked.add(u.id);
-  }
+  tickPcfd(cad.rec);
   cad.rec.sig = null;
+  renderDispatchBox(inc);
+}
+// "Full department response" ticks every PCFD unit (as All PCFD); unticking takes back only those it ticked, never
+// a unit the dispatcher picked.
+function fullChanged() {
+  const rec = cad.rec, inc = selected();
+  if (!rec || !inc || rec.iid !== inc.id || rec.forType) return;
+  if ($("#r-full").checked) {
+    if (rec.byFull) return;
+    rec.byFull = tickPcfd(rec);
+  } else if (rec.byFull) {
+    const { ticked, listedNew } = rec.byFull;
+    ticked.forEach((id) => rec.checked.delete(id));
+    rec.extra = rec.extra.filter((id) => !listedNew.includes(id));
+    rec.byFull = null;
+  } else return;
+  rec.sig = null;
   renderDispatchBox(inc);
 }
 
@@ -2770,6 +2799,7 @@ async function dispatch() {
       showSent(`${r.kind === "add-on" ? "Add-on" : "Dispatch"} #${r.dispatch_id}: ${how}`
         + (r.moved.length ? `. Moved ${r.moved.join(", ")}` : ""), r);
       $("#r-full").checked = false;
+      if (cad.rec) cad.rec.byFull = null;
       setTimeout(() => recommend(), 300);
     } catch (e) {
       flash($("#r-error"), e.message);
@@ -4372,6 +4402,7 @@ $("#r-preview").addEventListener("click", preview);
 $("#r-remarks").addEventListener("input", () => { if (cad.remarks) cad.remarks.edited = true; remarksNote(); });
 $("#r-dispatch").addEventListener("click", dispatch);
 $("#r-tickall").addEventListener("click", tickAll);
+$("#r-full").addEventListener("change", fullChanged);
 $("#r-joint").addEventListener("click", addJoint);
 $("#r-add-btn").addEventListener("click", () => {
   const id = Number($("#r-add").value);
