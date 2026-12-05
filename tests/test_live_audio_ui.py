@@ -27,6 +27,19 @@ from tests.test_reminders_ui import browser  # noqa: F401  (fixture)
 SHOTS = os.environ.get("SIZEUP_SHOTS", "")
 
 
+@pytest.fixture(autouse=True)
+def _pages_closed(request):
+    """Every page a test opened is closed after it: left open (the module's browser), each kept its timers, its push
+    stream and its heartbeat going, ~70 of them by the end of the file on a 2-CPU runner (main went red late in it)."""
+    yield
+    if "browser" in request.fixturenames:
+        for c in list(request.getfixturevalue("browser").contexts):
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001 - one already gone
+                pass
+
+
 class LiveSite:
     def __init__(self, tmp_path, monkeypatch, station_live=True):
         from sizeup.cad.api import CadApi
