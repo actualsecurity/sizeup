@@ -455,21 +455,26 @@ def test_the_s2_990_hz_tone_on_a_paging_stream_is_never_notched(monkeypatch):
 
 def test_the_live_voice_with_its_notch_is_cheap():
     """The notch's cost, three lines being cut, as the lane runs it: under the live voice's own (its band, gain and
-    encoding) on the same machine at the same time, so a shared runner's speed doesn't decide it (under 2.5x). ~0.8-1.7x on the dev Mac (airband, loaded)."""
+    encoding) on the same machine at the same time, so a shared runner's speed doesn't decide it (under 4x; ~0.8-1.7x
+    on the dev Mac, 2.7x seen on a loaded CI runner). With and without the notch are measured in alternate rounds (the
+    same load), and a fresh measurement is taken up to 3 times: a real regression (10x+) fails every one."""
     a = with_tones(voice(20.0, seed=3), [(489.0, 6.0), (978.0, 0.0), (1467.0, -6.0)])
 
-    def per_frame(am, lines, x):
-        best = 1e9
-        for _ in range(5):
-            v = Voice(am, lines=lines)
-            t = time.process_time()
-            for i in range(0, len(x), CHUNK):
-                v(x[i:i + CHUNK])
-            best = min(best, (time.process_time() - t) / (len(x) / FRAME))
-        return best
+    def once(am, lines, x):
+        v = Voice(am, lines=lines)
+        t = time.process_time()
+        for i in range(0, len(x), CHUNK):
+            v(x[i:i + CHUNK])
+        return (time.process_time() - t) / (len(x) / FRAME)
     for am, lines, x in ((True, "airband", envelope(a)), (False, "fm", a)):
-        base = per_frame(am, None, x)
-        added = per_frame(am, lines, x) - base
-        msg = f"{lines}: the voice {base * 1e3:.3f} ms, the notch +{added * 1e3:.3f} ms per 50 ms frame"
-        print("\n" + msg)
-        assert added < 2.5 * base, msg
+        msgs = []
+        for _attempt in range(3):
+            base = with_ = 1e9
+            for _ in range(5):                                       # interleaved: both see the same load
+                base, with_ = min(base, once(am, None, x)), min(with_, once(am, lines, x))
+            added = with_ - base
+            msgs.append(f"{lines}: the voice {base * 1e3:.3f} ms, the notch +{added * 1e3:.3f} ms per 50 ms frame")
+            if added < 4.0 * base:
+                break
+        print("\n" + msgs[-1])
+        assert added < 4.0 * base, msgs
