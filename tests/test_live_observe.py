@@ -89,7 +89,7 @@ def test_stream_start_and_end_lines_carry_the_outcome_duration_and_chunks():
     assert "live: stream start sid=FG1-1800000000000 kind=fm" in lines
     assert "live: stream end sid=FG1-1800000000000 kind=fm outcome=clip dur=2.0s chunks=4" in lines
     assert any(x.startswith("live: stream end sid=FG2-1800000000500 kind=fm outcome=dropped") for x in lines)
-    assert any(x.startswith("live: stream end sid=FG3-1800000001000 kind=fm outcome=lost") and x.endswith("chunks=1") for x in lines)
+    assert any(x.startswith("live: stream end sid=FG3-1800000001000 kind=fm outcome=lost") and x.endswith("chunks=1 reason=idle") for x in lines)
     t = r.stats.totals()["home"]
     assert (t["created"], t["end_clip"], t["end_dropped"], t["end_lost"], t["relayed"]) == (3, 1, 1, 1, 6)
     line = r.live_line(300)
