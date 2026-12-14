@@ -162,6 +162,7 @@ STAT_KEYS = ("posts", "relayed", "created",
              "drop_unwanted", "drop_record_off", "drop_cap", "drop_displaced", "drop_after_end", "drop_after_closed",
              "drop_bad", "drop_other",
              "end_clip", "end_dropped", "end_lost",
+             "end_lost_unwanted", "end_lost_idle", "end_lost_cap", "end_lost_closed_hold", "end_lost_station",
              "stop_unwanted", "stop_record_off", "stop_cap", "stop_displaced", "stop_after_end", "stop_after_closed",
              "stop_bad", "stop_other",
              "displaced", "closed", "closed_lost", "denied_want", "denied_get", "want_lapsed",
@@ -177,6 +178,11 @@ GAVEUP_WHY = ("get", "end", "gone")
 # the counters the "live" line shows by name when not 0 (want_lapsed, fix/live-lapse: a listener's lease ran out, its
 # heartbeat stopped, while a stream was on air on its channel)
 EXTRA_KEYS = ("displaced", "closed", "closed_lost", "denied_want", "denied_get", "want_lapsed")
+# why a stream ended lost (the `reason=` of the "stream end" line, the end_lost_<reason> counters): unwanted (its channel
+# left the wanted set past WANT_GRACE_S), idle (no chunk for IDLE_LOST_S), cap (a stream or held-streams cap pushed it
+# out), closed_hold (a closed stream whose end never came), station (the station said lost: its lane stopped, its
+# connection or hand-off ended). A hub failover leaves nothing here: the new hub never had the stream (end_unknown)
+LOST_WHY = ("unwanted", "idle", "cap", "closed_hold", "station")
 DROP_WHY = {"unwanted": "unwanted", "record_off": "record_off", "streams_cap": "cap", "displaced": "displaced",
             "after_end": "after_end", "after_closed": "after_closed",
             "bad": "bad", "bad_end": "bad", "codec": "bad"}      # anything else (duplicate, end_unknown, ...): other
@@ -714,7 +720,9 @@ class Relay:
             last = self.stats.last_post(name)
             parts.append(f"{name}[posts={t['posts']} last={f'{now - last:.0f}s' if last else '-'} relayed={t['relayed']}"
                          + (f" drop[{drops}]" if drops else "") + f" streams={t['created']} ended[clip={t['end_clip']} "
-                         f"dropped={t['end_dropped']} lost={t['end_lost']}]" + (f" stop[{stops}]" if stops else "")
+                         f"dropped={t['end_dropped']} lost={t['end_lost']}]"
+                         + (" lost[" + " ".join(f"{w}={t['end_lost_' + w]}" for w in LOST_WHY if t["end_lost_" + w]) + "]"
+                            if t["end_lost"] else "") + (f" stop[{stops}]" if stops else "")
                          + "".join(f" {k}={t[k]}" for k in EXTRA_KEYS if t[k])
                          + (f" player[streams={t['q_streams']} underruns={t['q_underruns']} gap={t['q_gap_ms'] / 1000:.1f}s"
                             f" missing={t['q_seq_gaps']} spread_avg={t['q_spread_ms'] // t['q_streams']}ms"
@@ -832,7 +840,7 @@ class Relay:
                         weakest = min(active, key=lambda x: self._rank(x.channel, x.kind, x.start, x.emergency))
                         if self._rank(weakest.channel, weakest.kind, weakest.start, weakest.emergency)[:2] < mine[:2]:
                             displaced = weakest
-                            self._end(weakest, {"outcome": "lost", "clips": []}, now)
+                            self._end(weakest, {"outcome": "lost", "clips": []}, now, "cap")
                             self._free(weakest)
                         else:
                             full = True
@@ -869,7 +877,7 @@ class Relay:
             if st.end is None and not self.want.wanted(channel):
                 refuse(sid, "unwanted", max(1, len(chunks)))   # nobody wants it now: the ring goes, the player gets "lost"
                 with self.cond:
-                    self._end(st, {"outcome": "lost", "clips": []}, now)
+                    self._end(st, {"outcome": "lost", "clips": []}, now, "unwanted")
                     self._free(st)
                 changed = True
                 continue
@@ -898,7 +906,7 @@ class Relay:
                     drop("bad_end")
                 else:
                     with self.cond:
-                        self._end(st, end, now)
+                        self._end(st, end, now, "station")
                     changed = True
         with self.cond:
             self._trim_total()
@@ -1033,15 +1041,22 @@ class Relay:
             clips.append({"id": c["id"], "offset_s": round(float(off), 3), "dur_s": round(float(dur), 3)})
         return {"outcome": e["outcome"], "clips": clips if e["outcome"] == "clip" else []}
 
-    def _end(self, st: Stream, end: dict, now: float) -> None:
-        """(cond held) The stream's end: its ring stays END_KEEP_S (a GET just starting), then goes whole."""
+    def _end(self, st: Stream, end: dict, now: float, reason: str = "station") -> None:
+        """(cond held) The stream's end: its ring stays END_KEEP_S (a GET just starting), then goes whole. reason: why a
+        lost one was lost (LOST_WHY), logged and counted; not part of the end the players get."""
         if st.end is not None:
             return
         st.end, st.ended_at = end, now
         self._count(f"end_{end['outcome']}")
         self.stats.add(self.stats.name(st.station), f"end_{end['outcome']}")
+        why = ""
+        if end["outcome"] == "lost":
+            reason = reason if reason in LOST_WHY else "station"
+            self._count(f"end_lost_{reason}")
+            self.stats.add(self.stats.name(st.station), f"end_lost_{reason}")
+            why = f" reason={reason}"
         self._say("end", f"stream end sid={st.sid} kind={st.kind} outcome={end['outcome']} "
-                         f"dur={max(0.0, now - (st.born or now)):.1f}s chunks={st.taken}")
+                         f"dur={max(0.0, now - (st.born or now)):.1f}s chunks={st.taken}{why}")
         self.cond.notify_all()
 
     def _rank(self, channel: str, kind: str, start: float, emergency: bool = False) -> tuple:
@@ -1051,9 +1066,9 @@ class Relay:
         level = self.want.level(channel)
         return (PRIORITY if emergency and level else level, KIND_RANK.get(kind, 0), -start)
 
-    def _end_closed(self, st: Stream, now: float, why: str) -> None:
+    def _end_closed(self, st: Stream, now: float, why: str, reason: str = "cap") -> None:
         """(cond held) A closed stream given up: ended lost, counted and logged."""
-        self._end(st, {"outcome": "lost", "clips": []}, now)
+        self._end(st, {"outcome": "lost", "clips": []}, now, reason)
         self.stats.add(self.stats.name(st.station), "closed_lost")
         self._say("closed_lost", f"closed stream never ended sid={st.sid} kind={st.kind} ({why}: lost)")
 
@@ -1119,16 +1134,16 @@ class Relay:
         for st in items:
             if st.end is None and not self.want.wanted(st.channel):
                 with self.cond:
-                    self._end(st, {"outcome": "lost", "clips": []}, now)
+                    self._end(st, {"outcome": "lost", "clips": []}, now, "unwanted")
                     self._free(st)
                 changed = True
             elif st.end is None and st.closed and now - st.closed_at > CLOSED_HOLD_S:
                 with self.cond:
-                    self._end_closed(st, now, f"no end within {CLOSED_HOLD_S:.0f}s")
+                    self._end_closed(st, now, f"no end within {CLOSED_HOLD_S:.0f}s", "closed_hold")
                 changed = True
             elif st.end is None and not st.closed and now - st.last_at > IDLE_LOST_S:
                 with self.cond:
-                    self._end(st, {"outcome": "lost", "clips": []}, now)
+                    self._end(st, {"outcome": "lost", "clips": []}, now, "idle")
                 changed = True
             elif st.end is not None and now - st.ended_at > END_KEEP_S:
                 changed |= self._forget(st.sid)
