@@ -2262,6 +2262,8 @@ window.LivePlayer = (() => {
                        gap: !!((((st.over ? b : a).sink) || {}).state || {}).gap,
                        firstAudible: { ...st.firstAudible }, wanted: [...(st.wantKeys || [])], wantedPriority: [...(st.wantPrio || [])] }; },
     seen: (id) => st.q.seen.has(id),
+    // (tests, #1192) a stream's first hole here: s from its start; null: none
+    hole: (sid) => { const L = st.live.get(sid); return L && Number.isFinite(L.hole) ? L.hole : null; },
     // read-only (#1042, stale-tab.js): sound is playing, streaming, held or waiting: a reload would cut it
     // also a clip on its way (clip only), rows waiting for a stream's end, a stream on the air it hears (2026-12-03)
     busy: () => !!(st.cur || st.over || st.live.size || st.held || st.paused || st.manual || st.q.pq.length || st.q.nq.length

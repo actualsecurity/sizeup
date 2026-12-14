@@ -2465,13 +2465,16 @@ def test_a_chunk_lost_mid_stream_plays_its_clip_from_the_hole(browser, site, dro
     if drop is None:
         never(pg, f"() => LivePlayer.debug.playing === '{sid}'", seconds=2.0)
         assert not fetched, fetched
+        assert pg.evaluate(f"() => LivePlayer.hole('{sid}')") is None
     else:
         wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0", timeout=8000)
         t = pg.evaluate("() => LivePlayer.debug.t")
         if drop == 4:
-            assert 0.3 <= t < 1.2, t                   # from the hole (1.0 s) less 0.5 s: never past it
+            assert pg.evaluate(f"() => LivePlayer.hole('{sid}')") == pytest.approx(1.0, abs=0.01)   # chunk 4's start
+            assert 0.4 <= t < 0.75, t                  # from the hole (1.0 s) less 0.5 s: never past it
         else:
             assert t < 0.6, t                          # whole
+            assert pg.evaluate(f"() => LivePlayer.hole('{sid}')") == 0
     assert not pg.errors, pg.errors
 
 
@@ -2483,5 +2486,53 @@ def test_a_chunk_lost_mid_stream_then_a_lost_end_plays_its_same_id_clip_from_the
     push(pg)
     wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0", timeout=8000)
     t = pg.evaluate("() => LivePlayer.debug.t")
-    assert 0.3 <= t < 1.2, t                           # lostAt from the hole, never "covered"
+    assert 0.4 <= t < 0.75, t                          # lostAt from the hole, never "covered"
+    assert pg.evaluate(f"() => LivePlayer.hole('{sid}')") == pytest.approx(1.0, abs=0.01)
+    assert not pg.errors, pg.errors
+
+
+def test_a_resume_whose_ring_still_reaches_where_it_stopped_has_no_hole(browser, site):  # noqa: F811
+    """#1192: a stream sent back to the queue partway (the browser refused sound: requeued) resumes from the ring with
+    a new GET from where it stopped. The ring's front was trimmed meanwhile (its header's `first` 2), but it still
+    reaches that point: no chunk is missing from there, so no hole, and its clip (heard live to its end) never plays."""
+    air = Air()
+    fetched = []
+    pg = police_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    s0 = time.time()
+    sid = f"9999-{s0:.3f}_770000000.0-call_{int(s0) % 1000}-t0"
+    pd_stream(site, sid, s0, 4.0)
+    end = {"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 4.0}]}
+    lines = b"".join(site.relay.listen(sid, 0, wait=False)).splitlines()
+    head = json.loads(lines[0])
+    resumed = [json.dumps({**head, "first": 2}).encode(), *lines[3:], json.dumps({"end": end}).encode()]
+    gets = []
+
+    def answer(route):
+        gets.append(route.request.url)
+        if len(gets) == 1:
+            route.continue_()                          # the first GET: the hub's, live
+        else:
+            route.fulfill(status=200, body=b"\n".join(resumed) + b"\n", content_type="application/x-ndjson")
+    pg.route(lambda url: "/api/live/" in url and "/want" not in url, answer)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 1.0")
+    pg.evaluate("""() => { const real = HTMLMediaElement.prototype.play; let once = true;
+        HTMLMediaElement.prototype.play = function () {
+          if (once) { once = false; return Promise.reject(Object.assign(new Error("no"), { name: "NotAllowedError" })); }
+          return real.call(this); }; }""")
+    air.heard("fg-1", "fm:FG1", "fire", True, 1.0, "FG1")
+    push(pg)
+    wait(pg, f"() => !LivePlayer.armed && LivePlayer.debug.paused === 'live:{sid}'")
+    pg.click("#lp-on")                                 # Tap for sound: FG1, then the stream resumes from the ring
+    wait(pg, "() => LivePlayer.armed")
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'", timeout=10000)
+    pd_stream(site, sid, s0, 0, end=end)
+    push(pg)
+    wait(pg, f"() => LivePlayer.seen('{sid}') && !LivePlayer.debug.playing", timeout=10000)
+    assert len(gets) == 2, gets
+    assert pg.evaluate(f"() => LivePlayer.hole('{sid}')") is None
+    air.heard(sid, "p25:westchester:2222", "police", False, 4, "PD Main", talkgroup=2222, start=s0)
+    push(pg)
+    never(pg, f"() => LivePlayer.debug.playing === '{sid}'", seconds=2.0)
+    assert not any(sid in unquote(u) for u in fetched), fetched
     assert not pg.errors, pg.errors
