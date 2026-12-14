@@ -398,6 +398,11 @@ def everything(lv: Lane, st, monkeypatch) -> dict[str, str]:
     from tests.test_app import wait
     assert wait(lambda: "p25_systems" in st.link.hub_caps, 30)
     ids: dict[str, str] = {}
+    # No hand-over to the hub's pool until the part that is about it (below): a context clip goes there when whisper's
+    # queue is behind (App._offload_now), which a slow machine makes true for the stuck-flag calls, so their events
+    # went up "pool" with no words at all.
+    for name in ("pool_has_room", "pool_takes", "pool_takes_bg", "pool_gpu_idle"):
+        monkeypatch.setattr(st.link, name, lambda *a, **k: False)
     t = time.time() - 300.0
     ids["fm"] = fm(st, at=t)
     ids["fm_cut"] = fm(st, at=t + 20, cut=True, radio=None)                     # keyup, id_note

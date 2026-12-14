@@ -1,7 +1,7 @@
 """Per-talkgroup display/recording choices for P25 traffic, changed from the web app.
 
     record: keep this talkgroup's calls (transcribe + show). Off = calls are dropped on arrival.
-    main:   show it in the main traffic list and attach it to our incident; otherwise it lives
+    main:   show it in the main traffic list; otherwise it lives
             under "Other talkgroups" as context.
 
 Defaults: main = the configured incident talkgroups (Fire/EMS 15, Airport Incident); everything
@@ -173,7 +173,7 @@ class TalkgroupPrefs:
         return p.get("record", not self.info.get(k, {}).get("encrypted", False))
 
     def main(self, tg: int, system: str = "") -> bool:
-        """The COUNTY's Main: the incident's talkgroups (attach, speech-to-text class, automode, dispatch coverage).
+        """The COUNTY's Main: the incident's talkgroups (main list, speech-to-text class, automode, dispatch coverage).
         Another system's is never Main in this sense (its switch is `ours`, below)."""
         k = self._k(tg, system)
         if isinstance(k, tuple):

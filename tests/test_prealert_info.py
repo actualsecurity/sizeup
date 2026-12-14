@@ -220,7 +220,7 @@ def test_the_server_refuses_without_access(intel):
         def identify(self, headers):
             e = headers.get("X-Test-User")
             return Identity(email=e) if e else None
-    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, lambda i: False, cad=CadApi(cad), access=Access(),
+    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, cad=CadApi(cad), access=Access(),
                     access_log=lambda m: None, role="hub")
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.httpd.server_address[1]}/api/cad/prealerts/intel/{ev.id}"

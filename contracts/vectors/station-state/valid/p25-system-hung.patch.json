@@ -1,0 +1,6 @@
+{
+  "base": "station-state/valid/with-status.json",
+  "patch": [
+    {"op": "replace", "path": "/status/p25/east", "value": {"state": "hung", "since": 1794989880.0, "reason": "no control channel decode for 2 min"}}
+  ]
+}

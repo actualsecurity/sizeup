@@ -175,7 +175,7 @@ class Header:
         self.cad = make_cad(tmp_path)
         self.keys = keys
         self.ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                            lambda iid: False, cad=CadApi(self.cad), access=verifier(jwks))
+                            cad=CadApi(self.cad), access=verifier(jwks))
         threading.Thread(target=self.ws.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.ws.httpd.server_address[1]}"
         self.browser = pw.chromium.launch()

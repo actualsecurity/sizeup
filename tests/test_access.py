@@ -277,8 +277,9 @@ def test_the_signed_in_person_is_the_operator_whatever_the_page_sends(keys, hub)
     h = {"Cf-Access-Jwt-Assertion": jwt(keys[0])}
     code, me = req(hub.url + "/api/cad/whoami", headers=h)
     assert code == 200 and me == {"email": "casey@example.org", "name": "casey@example.org", "callsign": "", "source": "access",
-                                  "role": "dispatcher", "active": True, "may": "admin", "bootstrap": True, "admins": [],
-                                  "enforced": True}       # no admin yet: anyone signed in (tests/test_roles.py)
+                                  "role": "dispatcher", "active": True, "may": "platform_admin", "bootstrap": True, "admins": [],
+                                  "admin": True, "tier": "platform",
+                                  "enforced": True}       # no platform admin yet: anyone signed in (tests/test_roles.py)
     cad = hub.app.cad
     ops = cad.settings.operators()
     assert [(o["name"], o["email"]) for o in ops] == [("casey@example.org", "casey@example.org")]   # added, not named yet

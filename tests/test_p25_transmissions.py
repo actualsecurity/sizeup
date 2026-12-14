@@ -280,24 +280,24 @@ def test_each_system_starts_its_trunk_recorder_with_its_own_split_mode(tmp_path)
     county.step(100.0)
     ask_system(tmp_path, {0: "pd-a"})
     mrrs.step(101.0)
-    assert [p.kw["env"][trunkrecd.SPLIT_ENV] for p in pop.started] == ["log", "on"]        # the repo's: MRRS cuts
+    assert [p.kw["env"][trunkrecd.SPLIT_ENV] for p in pop.started] == ["on", "on"]        # the repo's: both cut
     assert "sizeup" not in json.loads((d.parent.parent / "config.runtime.json").read_text())
     assert "sizeup" not in json.loads((d / "config.runtime.json").read_text())
     c = json.loads((d / "config.json").read_text())
     c["sizeup"]["split"] = "log"
     (d / "config.json").write_text(json.dumps(c))
     assert trunkrecd.split_mode(["t", "--config=config.json"], d) == "log"
-    assert trunkrecd.split_mode(["t", "--config=config.json"], d.parent.parent) == "log"
+    assert trunkrecd.split_mode(["t", "--config=config.json"], d.parent.parent) == "on"
     c["sizeup"]["split"] = "yes"
     (d / "config.json").write_text(json.dumps(c))
     assert trunkrecd.split_mode(["t"], d) == "log"                                           # not a mode: the default
     assert trunkrecd.split_mode(["t"], tmp_path / "nowhere") == "log"
 
 
-def test_the_repo_cuts_mrrs_and_only_logs_on_the_county():
-    """#647's review: MRRS "on" (cut where the next talker's ID comes in), the county still "log"."""
+def test_the_repo_cuts_on_both_systems():
+    """#647 step C (2026-12-03): MRRS and the county both "on" (cut where the next talker's ID comes in)."""
     tr = ROOT / "deploy" / "trunk-recorder"
-    want = {"config.json": "log", "mrrs": "on"}
+    want = {"config.json": "on", "mrrs": "on"}
     for conf in [tr / "config.json", *sorted((tr / "systems").glob("*/config.json"))]:
         name = conf.name if conf.parent == tr else conf.parent.name
         assert json.loads(conf.read_text())["sizeup"]["split"] == want.get(name, "log"), conf

@@ -68,6 +68,15 @@ restarted (Watchdog). Faults, each judged from trunk-recorder's start at the ear
 At most watchdog_per_hour (3; 0: no watchdog) restarts in an hour; each is a line in the journal, and the status says
 the last one (watchdog). [p25] watchdog_* in /etc/sizeup/config.toml change the limits (sizeup/config.py checks them).
 
+A crash loop (2026-12-03: MRRS exited "Source 0 has stopped receiving samples" ~6 s after every start for hours, the
+kernel's usbfs limit back at 16 MB after a WSL restart): CRASH_N exits within CRASH_WINDOW_S are one episode, its status
+"crash-looping: N exits in M min, last: <why>" ("crash" in the status), said when it begins, then as "<tag>: down N
+min: trunk-recorder exits every ~Xs: <why>" every CRASH_SAY_S instead of a line per start and exit, and "running
+again" once it has run CRASH_OK_S. "Source N has stopped receiving samples" is said once per episode with its dongle
+and usbfs_memory_mb, which is looked at before every start (said once when too small, with the fix). The P25 signal
+("p25" in the status: ok / down / hung, since, reason; _judge) is what Health's "<system> down" reads, through
+sizeup-station's status["p25"]: from the process and its control channel's decode rate only, never from traffic.
+
 Its output into the journal (#547, Shipper): the control channel's decode rate (when trunk-recorder first logs it, when
 it is lost or back, and a summary every RATE_LOG_S), and its error / warning / control channel lines, radio IDs masked,
 at most SHIP_BURST different lines per SHIP_WINDOW_S (then a count): the station's logs go to the hub. A watched
@@ -78,6 +87,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import re
 import shlex
@@ -145,6 +155,21 @@ CC_WARN = 10.0                    # trunk-recorder's default controlWarnRate: a 
 CC_RUN_GAP_S = 15.0               # (recorder.py's) a low line every 3 s while it lasts: none this long, the run is over
 CC_SILENT_S = 120.0               # every rate line logged, and none this long: the decoder is hung
 CC_LOST_RESTART_S = 600.0         # the control channel lost this long: restart (the hub alerts at 2 min)
+WARN_RATE = re.compile(r"Control channel warning rate:\s*(?P<rate>-?[\d.]+)", re.I)   # at its start: -1 logs every rate
+CC_STARTED = re.compile(r"Started with Control Channel", re.I)
+CC_FIRST_S = 30.0                 # (the P25 signal) running this long with every rate logged and none lately: hung
+CC_HUNG_S = 60.0                  # (the P25 signal) the control channel under CC_LOW this long: hung (a dip: as it was)
+# The kernel's usbfs buffer limit (#269), looked at before each start
+SYS_ROOT = "/sys"                 # (tests: a fake sysfs)
+USBFS = "module/usbcore/parameters/usbfs_memory_mb"   # MB; 0: no limit
+USBFS_OK_MB = 256                 # 0 (no limit) or at least this: room for several dongles' transfers
+USBFS_FIX = "sudo systemctl restart sizeup-usbfs"
+SOURCE_STOPPED = re.compile(r"Source (?P<n>\d+) has stopped receiving samples", re.I)
+# A crash loop (2026-12-03: MRRS exited ~6 s after every start for hours)
+CRASH_N = 3                       # this many exits ...
+CRASH_WINDOW_S = 600.0            # ... within this long: crash-looping (its status, a summary line, Health's P25 alert)
+CRASH_SAY_S = 300.0               # while it lasts, a summary line this often (the log shipper folds repeats)
+CRASH_OK_S = 120.0                # running this long without an exit: the crash loop is over
 # Its lines into the journal (#547)
 SHIP_WINDOW_S = 300.0
 SHIP_BURST = 10                   # different lines per window (digits ignored); the rest counted
@@ -405,6 +430,44 @@ LONG_NUMBER = re.compile(r"(?<![\d.])\d{5,}(?!\d|\.\d)")
 NOT_AN_ID = re.compile(r"(?:rate|freq\w*|center|centre|hz|count|pid)\W*$", re.I)
 
 
+def usbfs_mb(sys_root: str | None = None) -> int | None:
+    """usbfs_memory_mb now (0: no limit); None without the file (usbcore not loaded yet: WSL2 loads it only when usbip
+    attaches the dongles) or unreadable."""
+    try:
+        return int((Path(sys_root or SYS_ROOT) / USBFS).read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def usbfs_low(mb: int | None) -> bool:
+    """A limit too small for several dongles (16 MB by default, #269): neither 0 (none) nor USBFS_OK_MB or more."""
+    return mb is not None and mb != 0 and mb < USBFS_OK_MB
+
+
+def lift_usbfs(sys_root: str | None = None) -> bool:
+    """usbfs_memory_mb to 0 when this process may (root; the sizeup user may not: the udev rule, sizeup-usbfs and the
+    unit's ExecStartPre do it). True when it is 0 now."""
+    try:
+        (Path(sys_root or SYS_ROOT) / USBFS).write_text("0\n")
+    except OSError:
+        return False
+    return usbfs_mb(sys_root) == 0
+
+
+def exit_reason(lines) -> str:
+    """Why trunk-recorder stopped, from its last lines: "Source 0 has stopped receiving samples - Terminating ..."
+    first, then any error, else its last line ("(info) stopping plugins" says little); time stamps and colours off,
+    radio IDs masked."""
+    tail = [re.sub(r"\s+", " ", no_ids(TR_STAMP.sub("", ANSI.sub("", str(x))))).strip() for x in list(lines)[-12:]]
+    tail = [x for x in tail if x]
+    for pick in (lambda x: SOURCE_STOPPED.search(x) or "terminat" in x.lower(),
+                 lambda x: re.search(r"\((?:error|fatal|critical)\)", x, re.I)):
+        hit = next((x for x in reversed(tail) if pick(x)), None)
+        if hit:
+            return hit[:160]
+    return tail[-1][:160] if tail else ""
+
+
 def no_ids(detail) -> str:
     """trunk-recorder's own output lines can name a radio (its ID), so any long whole number in it is left out,
     whatever follows it (a full stop, a comma, a bracket); a frequency or a sample rate ("476075000 Hz",
@@ -583,6 +646,8 @@ class Watchdog:
         self.cc_at: float | None = None
         self.cc_low_since: float | None = None
         self.cc_last_low: float | None = None
+        self.cc_rate: float | None = None                    # the last rate it logged (this run)
+        self.cc_warn_off = False                             # its start said "Control channel warning rate: -1"
 
     # -- the calls --------------------------------------------------------------------------------------------------------
 
@@ -593,7 +658,8 @@ class Watchdog:
             self.root, self.dirs, self.last_call, self.scanned = root, {}, None, None
         if key != self.key:
             self.key, self.cc_all = key, False
-        self.cc_at = self.cc_low_since = self.cc_last_low = self.cc_ok_since = None
+        self.cc_at = self.cc_low_since = self.cc_last_low = self.cc_ok_since = self.cc_rate = None
+        self.cc_warn_off = False
         self.capped = False
 
     def scan(self, now: float, force: bool = False) -> bool:
@@ -670,15 +736,28 @@ class Watchdog:
                 while self.calls and self.calls[0] < now - WATCH_BASE_S:
                     self.calls.popleft()
             return
-        m = CC_RATE.search(line) if "ontrol" in line else None
+        if "ontrol" not in line:
+            return
+        w = WARN_RATE.search(line)
+        if w:
+            # (2026-12-03) its start says it logs every rate ("controlWarnRate": -1): from its control channel's start
+            # on, silence is a hung decoder even before a healthy rate was ever logged (a start that hangs at 0/s)
+            try:
+                self.cc_warn_off = float(w.group("rate")) <= 0
+            except ValueError:
+                pass
+            return
+        m = CC_RATE.search(line)
         if not m:
+            if self.cc_warn_off and CC_STARTED.search(line):
+                self.cc_all = True
             return
         try:
             rate = float(m.group("rate"))
         except ValueError:
             return
-        self.cc_at = now
-        if rate >= CC_WARN:
+        self.cc_at, self.cc_rate = now, rate
+        if rate >= CC_WARN or self.cc_warn_off:
             self.cc_all = True
         if rate < CC_LOW:
             if self.cc_low_since is None or self.cc_last_low is None or now - self.cc_last_low > CC_RUN_GAP_S:
@@ -1118,12 +1197,21 @@ class Supervisor:
         self._wcfg: dict | None = None              # the watchdog's limits ([p25] watchdog_*), as last read
         self.shipper.grant_path = grant_cuts_path("", state)    # (#819) the county's grant split count
         self.live_dir = LIVE_DIR                    # (#1036) SIZEUP_TR_LIVE for a system with "live": "on"
+        # a crash loop (2026-12-03): its exits, the episode, what was said of it
+        self.exits: deque[tuple[float, float, str]] = deque()  # (monotonic, wall, why) of the exits in CRASH_WINDOW_S
+        self.crash: dict | None = None              # {since (wall), since_m, exits, why}: crash-looping now
+        self.crash_said = 0.0                       # (monotonic) its last summary line
+        self.source_said = False                    # "Source N has stopped receiving samples" said (once per episode)
+        self.usbfs: int | None = None               # usbfs_memory_mb at the last start
+        self.usbfs_said: int | None = None          # the low value last said (said once per value)
+        self.p25: dict | None = None                # the P25 signal: {state: ok | down | hung, since, reason}
+        self.bad_since: float | None = None         # (wall) down or hung since (the summary line's "down N min")
 
     tag = "p25"                 # its lines in the journal
 
     def _set(self, now: float, state: str, detail: str, **kw) -> None:
         changed = state != self.status.get("state")
-        if changed:
+        if changed and not (self.crash and state in ("ok", "down")):   # (a crash loop: its summary line says it)
             self.log(f"{self.tag}: {state}" + (f": {detail}" if detail else ""))
         self.status = {"state": state, "detail": detail, "since": now if changed else self.status.get("since"), **kw}
 
@@ -1160,6 +1248,7 @@ class Supervisor:
             self._start(now, w, r, key, base)
         else:
             self._watch(now, base)
+        self._after(now)
         self.status["watchdog"] = self.watchdog.report(self._m, self._wcfg)
         self.status["at"] = now
         self._write()
@@ -1214,6 +1303,7 @@ class Supervisor:
         env = dict(os.environ)
         env["PATH"] = ":".join(["/opt/homebrew/bin", "/usr/local/bin", env.get("PATH", "") or "/usr/bin:/bin"])
         sizeup_env(env, r["argv"], r["workdir"], self.live_dir)
+        self._usbfs_check()
         try:
             self.proc = self.popen(argv, cwd=r["workdir"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, start_new_session=True, env=env)
@@ -1233,7 +1323,9 @@ class Supervisor:
                                                   name="trunk-recorder-output", daemon=True)
             self._drain_thread.start()
         where = f"{name} (device #{idx})" if w["sdr"] else "the dongle its config.json names"
-        self.log(f"p25: trunk-recorder on {where}, pid {self.proc.pid}")
+        if not self.crash:
+            self.log(f"p25: trunk-recorder on {where}, pid {self.proc.pid}")
+        self.serials = [w["sdr"]] if w["sdr"] else []
         if left_out:
             self.log(f"p25: source(s) left out: {'; '.join(left_out)}")
         self._set(now, "ok", "trunk-recorder starting" + (f" (left out: {'; '.join(left_out)})" if left_out else ""),
@@ -1254,8 +1346,8 @@ class Supervisor:
         self.proc, self.running, self.started_at = None, None, None
         if self._drain_thread is not None:
             self._drain_thread.join(timeout=2)       # its last lines say why it stopped
-        tail = " ".join(list(self.lines)[-5:])
-        if any(m in tail for m in UNPLUGGED):
+        tail = " ".join(list(self.lines)[-12:])
+        if any(m in " ".join(list(self.lines)[-5:]) for m in UNPLUGGED):
             # the dongle went (bench, 2026-10-01): say so plainly, look again every ABSENT_S, no log spam
             self.next_start = now + ABSENT_S
             self._set(now, "absent", "dongle not connected (unplugged?)", **base)
@@ -1263,9 +1355,136 @@ class Supervisor:
         self.restarts += 1
         self.backoff = BACKOFF_S[0] if ran > 60 else min(self.backoff * 2, BACKOFF_S[1])
         self.next_start = now + self.backoff
-        detail = f"trunk-recorder exited ({code}): " + (self.lines[-1] if self.lines else "")
-        self.log(f"p25: {detail}; trying again in {self.backoff:.0f} s")
+        why = exit_reason(self.lines)
+        detail = f"trunk-recorder exited ({code}): " + why
+        self._exited(now, why, tail)
+        if not self.crash:
+            self.log(f"{self.tag}: {detail}; trying again in {self.backoff:.0f} s")
+        else:
+            detail = self._crash_text(now)
         self._set(now, "down", detail, **dict(base, restarts=self.restarts))
+
+    # -- the usbfs limit, a crash loop, the P25 signal (2026-12-03) --------------------------------------------------------
+
+    def _usbfs_check(self) -> None:
+        """Before each start: the kernel's usbfs limit (#269). Too small (16 MB, the default when usbcore loaded after
+        sizeup-usbfs ran: WSL2 loads it when usbip attaches the dongles) and several dongles can't stream: lifted when
+        this process may (it runs as the sizeup user: it may not), else said once per value, with the fix."""
+        mb = usbfs_mb()
+        if usbfs_low(mb) and lift_usbfs():
+            self.log(f"{self.tag}: usbfs_memory_mb was {mb}: now 0 (#269)")
+            mb = 0
+        if usbfs_low(mb) and self.usbfs_said != mb:
+            self.log(f"{self.tag}: usbfs_memory_mb is {mb}: dongles can't stream (#269); run: {USBFS_FIX}")
+        self.usbfs_said = mb if usbfs_low(mb) else None
+        self.usbfs = mb
+
+    def _exited(self, now: float, why: str, tail: str) -> None:
+        """trunk-recorder exited (not for an unplugged dongle): counted towards a crash loop (CRASH_N exits within
+        CRASH_WINDOW_S), and "Source N has stopped receiving samples" said once per episode with its dongle and the
+        usbfs limit (#269: the kernel's USB transfer memory running out is the usual cause)."""
+        m = self._m
+        self.exits.append((m, now, why))
+        while self.exits and m - self.exits[0][0] > CRASH_WINDOW_S:
+            self.exits.popleft()
+        src = SOURCE_STOPPED.search(tail)
+        if src and not self.source_said:
+            self.source_said = True
+            n = int(src.group("n"))
+            serials = getattr(self, "serials", None) or []
+            sdr = f" (SDR {serials[n]})" if n < len(serials) else ""
+            mb = usbfs_mb()
+            self.log(f"{self.tag}: source {n}{sdr} stopped receiving samples; usbfs_memory_mb "
+                     + ("?" if mb is None else str(mb))
+                     + (f" (too small, #269: {USBFS_FIX})" if usbfs_low(mb) else ""))
+        if self.crash is not None:
+            self.crash.update(exits=self.crash["exits"] + 1, why=why)
+        elif len(self.exits) >= CRASH_N:
+            self.crash = {"since": self.exits[0][1], "since_m": self.exits[0][0], "exits": len(self.exits), "why": why}
+            self.crash_said = m
+            self.log(f"{self.tag}: {self._crash_text(now)}")
+
+    def _crash_text(self, now: float) -> str:
+        c = self.crash or {}
+        mins = max(1, round((now - c.get("since", now)) / 60))
+        return f"crash-looping: {c.get('exits', 0)} exits in {mins} min, last: {c.get('why') or '?'}"
+
+    def _every(self) -> float | None:
+        """The mean time between its recent exits, s."""
+        if len(self.exits) < 2:
+            return None
+        return (self.exits[-1][0] - self.exits[0][0]) / (len(self.exits) - 1)
+
+    def _after(self, now: float) -> None:
+        """End of a step: the crash loop's summary line or its end, and the P25 signal (status "p25")."""
+        m, st = self._m, self.status.get("state")
+        if self.crash is not None:
+            ran = m - self.started_mono if self.proc is not None and self.started_mono is not None else 0.0
+            if st in ("off", "held") or ran >= CRASH_OK_S:
+                if st not in ("off", "held"):
+                    self.log(f"{self.tag}: running again after {_dur(now - self.crash['since'])} of crash-looping "
+                             f"({self.crash['exits']} exits)")
+                self.crash, self.source_said = None, False
+                self.exits.clear()
+            elif m - self.crash_said >= CRASH_SAY_S:
+                self.crash_said = m
+                since = min(self.bad_since or self.crash["since"], self.crash["since"])
+                every = self._every()
+                self.log(f"{self.tag}: down {max(1, round((now - since) / 60))} min: trunk-recorder exits every "
+                         + (f"~{every:.0f}s" if every else "few s") + f": {self.crash['why'] or '?'}"
+                         + (f" (usbfs_memory_mb {self.usbfs}, #269)" if usbfs_low(self.usbfs) else ""))
+        elif self.proc is not None and self.started_mono is not None and m - self.started_mono >= CRASH_OK_S:
+            self.exits.clear()
+            self.source_said = False
+        if self.crash is not None:
+            every = self._every()
+            self.status["crash"] = {"since": self.crash["since"], "exits": self.crash["exits"],
+                                    "every_s": round(every, 1) if every else None, "why": self.crash["why"]}
+            if st == "down":
+                self.status["detail"] = self._crash_text(now)
+        self.status["usbfs_mb"] = self.usbfs
+        state, reason = self._judge(now)
+        if state in ("down", "hung"):
+            self.bad_since = self.bad_since or now
+        elif state is not None:
+            self.bad_since = None
+        if state is None:
+            pass                                         # (just started: as it was)
+        elif state == "off":
+            self.p25 = None
+        elif self.p25 is None or self.p25["state"] != state:
+            self.p25 = {"state": state, "since": now, "reason": reason}
+        else:
+            self.p25["reason"] = reason
+        self.status["p25"] = dict(self.p25) if self.p25 else None
+
+    def _judge(self, now: float) -> tuple[str | None, str]:
+        """The P25 signal (Health's "<system> down", sizeup/cloud/health.py): from trunk-recorder's process and its
+        control channel's decode rate only, never from traffic (a quiet talkgroup is no fault). ("off", ""): nothing
+        asked, or another app holds the dongle (a handover); ("down", why): not running, or crash-looping; ("hung", why):
+        running, its control channel under CC_LOW for CC_HUNG_S, or every rate logged and none for CC_FIRST_S; ("ok", "");
+        (None, ""): too soon to say (just started, a short dip): as it was."""
+        st = self.status.get("state")
+        if st in ("off", "held"):
+            return "off", ""
+        if self.crash is not None:
+            return "down", self._crash_text(now)
+        if self.proc is None:
+            return "down", str(self.status.get("detail") or st or "not running")[:160]
+        wd, m = self.watchdog, self._m
+        ran = m - (self.started_mono if self.started_mono is not None else m)
+        recent = wd.cc_at is not None and m - wd.cc_at <= CC_RUN_GAP_S
+        if recent and wd.cc_rate is not None:
+            if wd.cc_rate >= CC_LOW:
+                return "ok", ""
+            low = m - max(wd.cc_low_since if wd.cc_low_since is not None else m, self.started_mono or m)
+            return ("hung", f"control channel {wd.cc_rate:g}/s") if low >= CC_HUNG_S else (None, "")
+        if ran < CC_FIRST_S:
+            return None, ""
+        if wd.cc_all:
+            quiet = m - max(wd.cc_at if wd.cc_at is not None else -math.inf, self.started_mono or m)
+            return "hung", f"no control channel decode for {_dur(quiet)}"
+        return "ok", ""
 
     def _watchdog(self, now: float, base: dict) -> bool:
         """#547: restart a trunk-recorder that runs but has stopped working (Watchdog.fault), within the hour's cap. True:
@@ -1717,6 +1936,7 @@ class SystemSupervisor(Supervisor):
                 self.status.update(detail=self.status.get("detail", "") + went, restarts=self.restarts)
         if self.config_since is not None and self.proc is not None:
             self.status["config_wait"] = self.config_why     # (#647) restarting for its new config after this
+        self._after(now)
         self.status["watchdog"] = self.watchdog.report(self._m, self._wcfg)
         self.status["at"] = now
         self._write()
@@ -1872,6 +2092,7 @@ class SystemSupervisor(Supervisor):
         env = dict(os.environ)
         env["PATH"] = ":".join(["/opt/homebrew/bin", "/usr/local/bin", env.get("PATH", "") or "/usr/bin:/bin"])
         sizeup_env(env, r["argv"], r["workdir"], self.live_dir)
+        self._usbfs_check()
         try:
             self.proc = self.popen(argv, cwd=r["workdir"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, start_new_session=True, env=env)
@@ -1901,7 +2122,9 @@ class SystemSupervisor(Supervisor):
                                                   name="trunk-recorder-system-output", daemon=True)
             self._drain_thread.start()
         on = ", ".join(f"{w['sources'][i]['name']} (device #{devs[i]})" for i in sorted(devs))
-        self.log(f"{self.tag}: trunk-recorder on {on}, pid {self.proc.pid}")
+        self.serials = [w["sources"][i]["sdr"] for i in sorted(devs)]   # trunk-recorder's "Source N": the N-th of these
+        if not self.crash:
+            self.log(f"{self.tag}: trunk-recorder on {on}, pid {self.proc.pid}")
         self._set(now, "ok", "trunk-recorder starting", tr_pid=self.proc.pid, index=devs[min(devs)], argv=argv,
                   started=now, **base)
 

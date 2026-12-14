@@ -87,7 +87,7 @@ leading pieces (a cut under ~1.5 s into a transmission) and the `ID flip` / `ID 
 turns, MRRS goes `on` first, then the county. A bench's own unpatched build ignores the setting: such transmissions
 stay merged unless a grant names the next radio.
 
-Now: **MRRS `on`** (`systems/mrrs/config.json`), the county `log`. With `on` each talker of a call is its own
+Now: **MRRS and the county `on`** (`systems/mrrs/config.json`, `config.json`; the county went `on` at step C of #647). With `on` each talker of a call is its own
 `srcList` entry, so sizeup makes one row per talker as it does for a key-up after a terminator: `<call id>-t<k>`,
 its own clip, speech-to-text (PD Dispatch: the alert tier's class, the pre-alert lane), radio log row and pre-alert
 hooks. Rolling back is `"split": "log"` in the same file. A change to a system's `config.json` (or `talkgroups.csv`)
@@ -162,8 +162,8 @@ What sizeup leaves to the call's end, as before: an emergency call (its alarm, w
 call), an encrypted one, a talkgroup whose Record switch is off (or tier doesn't record), and another system's call
 while a reception test could claim it. A part is never cut: `apply_grants` only names one with no radio ID from the
 live grant that opened it, and the grant split (#819) still plans and counts its cuts on the whole call but cuts nothing
-that was taken as a part. So the county, whose talker split is still `log` (two talkers in one transmission when a
-terminator is missed), should go `per_tx: on` only after its `split` does; MRRS (`split: on`) can go first. A part
+that was taken as a part. So a system should go `per_tx: on` only after its `split` is `on` (with `log`, two talkers share one transmission when a
+terminator is missed): MRRS went first, the county's `split` is `on` too now. A part
 written after its call's JSON was taken is dropped; at a restart of sizeup the parts on disk are removed (their calls'
 JSON brings them in).
 
@@ -262,6 +262,14 @@ wanted file. It streams a system only with `live: on` **and** `per_tx: on`, beca
   - The trunk-recorders of all systems (one per system) may share the run dir and the socket. Stream ids are unique
     across them: each process draws a random 32-bit number at start for the id's high half, and counts in the low
     half.
+- **Which talkgroups, and what the station does with a stream** (`sizeup/radio/livep25.py`): a talkgroup is wanted when a
+  listener has it at Priority or Normal; an emergency streams only on a wanted talkgroup. A stream ends with its clip
+  (`clip`, `offset_s` at least -0.3 s); a key-up or fragment that is no row of its own, or an encrypted call, ends
+  dropped. The lane holds 8 streams, FM and P25 together (lane cap 8, #1145): Priority before Normal, then paging > FM =
+  P25 > airband. The station logs `p25 live: ...` lines; Settings > Station > Stations, Live column. See
+  `docs/cloud.md`, "P25 live".
+- **Turning it on or off:** set `live` to `on` / `off` in the system's `config.json` (with `per_tx: on`) and deploy.
+  That restarts that system's trunk-recorder (MRRS: between calls; the county: the whole service, via `tr_sig`).
 - **Counts:** hourly, in trunk-recorder's log, with no radio IDs: `sizeup live: last hour: 812 datagrams sent, 0
   dropped, 14 streams (0 ended encrypted)`.
 

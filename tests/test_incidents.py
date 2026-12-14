@@ -12,7 +12,7 @@ def store(clock, town="Port Chester"):
                          clock=lambda: clock["t"])
 
 
-def test_page_opens_repeat_merges_traffic_attaches_then_closes():
+def test_page_opens_repeat_merges_traffic_stays_loose_then_closes():
     clock = {"t": 1000.0}
     s = store(clock)
     inc = s.on_page("p1", ["Port Chester FD"], parse(PAGE))
@@ -21,11 +21,40 @@ def test_page_opens_repeat_merges_traffic_attaches_then_closes():
     assert s.on_page("p2", ["Port Chester FD"], parse(PAGE)) is inc and inc.pages == ["p1", "p2"]
     clock["t"] += 60
     s.on_traffic(Traffic("t1", "Fire/EMS 15", clock["t"], clock["t"] + 3, "2391 on location, nothing showing"))
-    assert [t.id for t in inc.traffic] == ["t1"]
+    assert inc.traffic == [] and [t.id for t in s.loose] == ["t1"]      # traffic files under no incident
     clock["t"] += 3700
     assert s.active() is None and inc.status == "closed"
     s.on_traffic(Traffic("t2", "FG1", clock["t"], clock["t"] + 2, "radio check"))
-    assert s.state()["loose_traffic"][0]["id"] == "t2"
+    assert [t["id"] for t in s.state()["loose_traffic"]] == ["t1", "t2"]
+
+
+def test_traffic_after_a_page_is_loose_whatever_attach_says_and_shows_with_the_incident(tmp_path):
+    clock = {"t": 1000.0}
+    s = store(clock)
+    inc = s.on_page("p1", ["Port Chester FD"], parse(PAGE))
+    clock["t"] += 30
+    s.on_traffic(Traffic("t1", "Fire/EMS 15", clock["t"], clock["t"] + 3, "on location"))
+    s.on_traffic(Traffic("t2", "FG1", clock["t"] + 5, clock["t"] + 8, "command established"), attach=True)   # accepted, ignored
+    assert inc.traffic == [] and [t.id for t in s.loose] == ["t1", "t2"]
+    shown = s.state()                                    # what the monitor and the station merge: loose + incident
+    assert [t["id"] for t in shown["loose_traffic"]] + [t["id"] for i in shown["incidents"] for t in i["traffic"]] == ["t1", "t2"]
+    assert s.on_page("p2", ["Port Chester FD"], parse(PAGE)) is inc     # a repeat page still merges
+
+
+def test_an_old_file_with_traffic_filed_under_an_incident_still_loads_and_is_found(tmp_path):
+    import json
+    path = tmp_path / "incidents.json"
+    s = IncidentStore({"Port Chester FD"}, geocode=lambda d: None, clock=lambda: 1000.0, path=path)
+    inc = s.on_page("p1", ["Port Chester FD"], parse(PAGE))
+    inc.traffic.append(Traffic("old1", "Fire/EMS 15", 1010.0, 1013.0, "on location"))      # as an older version filed it
+    s.save()
+    assert json.loads(path.read_text())["incidents"][0]["traffic"][0]["id"] == "old1"
+    again = IncidentStore({"Port Chester FD"}, geocode=lambda d: None, clock=lambda: 1100.0, path=path)
+    assert [t.id for t in again.incidents[0].traffic] == ["old1"]
+    assert again.retext("old1", "on location, nothing showing", "done")
+    assert again.incidents[0].traffic[0].text == "on location, nothing showing"
+    again.on_traffic(Traffic("old1", "Fire/EMS 15", 1010.0, 1013.0, "updated"))             # the same id: updated in place
+    assert list(again.loose) == [] and again.incidents[0].traffic[0].text == "updated"
 
 
 def test_only_our_tones_open_an_incident():

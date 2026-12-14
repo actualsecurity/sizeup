@@ -176,7 +176,7 @@ def test_the_signal_tab_draws_each_channel_and_p25_system_from_the_api(tmp_path)
 
 
 def test_a_health_hint_link_focuses_its_channel_and_time(tmp_path):
-    data = {"now": NOW, "fetch": api_data(tmp_path), "hash": f"#settings/radios/signal?s=FG1&at={int(NOW - 3 * 3600)}"}
+    data = {"now": NOW, "fetch": api_data(tmp_path), "hash": f"#settings/platform/stations/signal?s=FG1&at={int(NOW - 3 * 3600)}"}
     out = run(tmp_path, PANEL, data)
     assert [c["subject"] for c in out["cards"]] == ["FG1"]
     f = next(f for f in out["fetched"] if "subject=FG1" in f)
@@ -280,7 +280,10 @@ const south = all(box, (n) => n.tag === "input" && (n.attrs["aria-label"] || "")
 const inputs = south.map((n) => ({ l: n.attrs["aria-label"], disabled: n.disabled, warn: n.className.includes("warn"),
                                    title: n.title }));
 const close = south.find((n) => n.attrs["aria-label"] === "South 2 Close");
+const timers = [];
+global.setTimeout = (f, ms) => { if (ms === 700) timers.push(f); return 0; };   // the editor's one save per edit
 close.value = "13"; close.on.change[0]();
+while (timers.length) timers.shift()();
 for (let i = 0; i < 10; i++) await flush();
 const notes = all(box, (n) => (n.textContent || "").includes("older readings")).map((n) => n.textContent);
 console.log(JSON.stringify({ inputs, posted, notes }));
@@ -295,8 +298,8 @@ def test_paging_open_and_close_are_editable_for_an_admin_with_the_guard_on_hover
     out = run(tmp_path, PAGING_ROW, data)
     o, c, m = out["inputs"]
     assert (o["l"], o["disabled"], c["disabled"], m["disabled"]) == ("South 2 Open", False, False, True)
-    assert o["warn"] and "Guard: idle max" in o["title"] and "to 13 dB (pages: weakest 22, median 22)" in o["title"]
-    assert "+3 dB a day at most" in o["title"]
+    assert o["warn"] and "Guard: lower always; raises to 13 dB (pages: weakest 22, median 22)" in o["title"]
+    assert "+3 dB a day at most" in o["title"] and "Under idle max" in o["title"] and "cut at 30 s anyway" in o["title"]
     assert "pages could be missed" in o["title"] and not c["warn"]
     assert out["posted"] == [["/api/cad/settings/squelch", {"action": "set", "key": "South 2", "close_db": 13,
                                                             "open_db": 17, "operator": "KM"}]]
@@ -325,12 +328,12 @@ def test_health_links_a_shift_hint_to_its_chart_and_draws_the_sparks(tmp_path):
                                                  "trunk": {"last_call": NOW - 60, "quiet_s": 60, "window_s": 900, "gaps": 3},
                                                  "hints": [{"channel": "FG1", "level": "warn", "kind": "metrics_shift",
                                                             "text": "idle quieting +4.2 dB since 14:05 (SDR change)",
-                                                            "link": "#settings/radios/signal?s=FG1&at=1799989200"},
+                                                            "link": "#settings/platform/stations/signal?s=FG1&at=1799989200"},
                                                            {"channel": "FG2", "level": "info", "kind": "metrics_shift",
                                                             "text": "level not checked: too little traffic since 14:05 "
                                                                     "(station restart)",
                                                             "title": "kept voice in 4 half hours before, 2 after",
-                                                            "link": "#settings/radios/signal?s=FG2&at=1799989200"}]},
+                                                            "link": "#settings/platform/stations/signal?s=FG2&at=1799989200"}]},
                                       "alerts": [], "notify": {}, "thresholds": {}, "history": []}},
                                   "/api/cad/perf": {"status": 403, "body": {}}}}
     out = run(tmp_path, r"""
@@ -348,12 +351,12 @@ const notes = hints.children.map((p) => [p.className, p.title]);
 console.log(JSON.stringify({ hint: text(hints), links, sparks, notes }));
 """, data)
     assert out["hint"].startswith("FG1: idle quieting +4.2 dB since 14:05 (SDR change)")
-    assert out["links"] == [["Chart", "#settings/radios/signal?s=FG1&at=1799989200"],
-                            ["Chart", "#settings/radios/signal?s=FG2&at=1799989200"]]
+    assert out["links"] == [["Chart", "#settings/platform/stations/signal?s=FG1&at=1799989200"],
+                            ["Chart", "#settings/platform/stations/signal?s=FG2&at=1799989200"]]
     # #686: a level that wasn't checked is an info line, why on hover
     assert out["notes"] == [["notice", ""], ["notice info", "kept voice in 4 half hours before, 2 after"]]
-    assert out["sparks"] == [["#settings/radios/signal?s=p25", ["p25 decode rate 24 h · now 40 msg/s"]],
-                             ["#settings/radios/signal?s=FG1", ["Idle q90 24 h · now 9 dB", "Noise opens/min 24 h · now 0.1"]]]
+    assert out["sparks"] == [["#settings/platform/stations/signal?s=p25", ["p25 decode rate 24 h · now 40 msg/s"]],
+                             ["#settings/platform/stations/signal?s=FG1", ["Idle q90 24 h · now 9 dB", "Noise opens/min 24 h · now 0.1"]]]
 
 
 def test_seven_days_tick_on_local_midnights(tmp_path):

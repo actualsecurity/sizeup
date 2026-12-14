@@ -71,7 +71,7 @@ def test_a_short_label_is_an_admin_setting_audited_exported_and_on_every_page(tm
     cad = make_cad(tmp_path)
     cad.comms.context_broadcast = True
     cad.source_systems = lambda: {"westchester": "County", "metro": "Metro"}
-    assert needs("/api/cad/settings/radio_folders") == "admin"        # the same admin-only setting as the names
+    assert needs("/api/cad/settings/radio_folders") == "app"        # the same admin-only setting as the names
     assert cad.state()["radio_names"] == ""
     cad.settings_post("radio_folders", {"action": "name", "key": "p25:metro:9001", "name": "Town PD Dispatch North",
                                         "operator": "Lt. Test"})

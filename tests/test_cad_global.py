@@ -59,6 +59,6 @@ def test_times_are_in_the_consoles_timezone(tmp_path):
 def test_a_viewer_is_not_offered_keep_on_a_camera(tmp_path):
     # the DVR Keep button is hidden from a signed-in viewer (the hub refuses them: sizeup/cad/api.py WRITES)
     who, hide = line("maplayers.js", r"const w = .*cad\.who"), line("maplayers.js", r"el\.keep\.hidden = ")
-    for may, hidden in (("viewer", True), ("dispatcher", False), ("admin", False)):
+    for may, hidden in (("viewer", True), ("dispatcher", False), ("app_admin", False), ("platform_admin", False)):
         body = CAD + f"cad.who = {{ enforced: true, may: '{may}' }};\nconst el = {{ keep: {{}} }};\n{who}\n{hide}\nout.hidden = el.keep.hidden;\n"
         assert run_node(tmp_path, [], body)["hidden"] is hidden, may

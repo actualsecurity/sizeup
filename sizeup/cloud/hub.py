@@ -477,9 +477,9 @@ class Hub:
         admins' (Settings > Station > Health, GET /api/cad/health, #203); the page links the row there for an admin."""
         h = self.health()
         return {"label": "Station", "mhz": None, "state": h["state"], "word": h["word"],
-                "detail": h["detail"] + " · Station health: Settings > Station > Health (admins)",
+                "detail": h["detail"] + " · Station health: Settings > Platform > Health",
                 "open": False, "quieting_db": None, "restarts": 0, "last_heard": self.last_seen,
-                "link": "#settings/station/health"}
+                "link": "#settings/platform/health/health"}
 
     def radio_rows(self) -> list[dict]:
         """The Station row, then the station's own rows as it reported them, or, offline, marked
@@ -510,7 +510,7 @@ class Hub:
         alerts here (#203): those are on the admins' Settings > Station > Health, from GET /api/cad/health."""
         h = self.health()
         return {"role": "hub", "state": h["state"], "word": h["word"], "detail": h["detail"],
-                "health_url": "/cad#settings/station/health"}
+                "health_url": "/cad#settings/platform/health/health"}
 
     # -- jobs ------------------------------------------------------------------------------------------
 
@@ -1460,7 +1460,7 @@ class HubApp(App):
         from sizeup import errwatch
         pub = (cfg.cloud_public_url or "").rstrip("/")
         self.error_watch = errwatch.ErrorWatch(notifier, settings=lambda: self.cad.settings.section(errwatch.SECTION), log=log,
-                                               click=f"{pub}/cad#settings/station/health" if pub else "", db=self.mdb,
+                                               click=f"{pub}/cad#settings/platform/health/health" if pub else "", db=self.mdb,
                                                muted=lambda: self.health.muted("hub_errors"))
         # an alert kind muted in Settings > System > Push notifications (#340): shown on Health, not pushed
         from sizeup.cloud.health import MUTE_SECTION
@@ -4207,11 +4207,6 @@ class HubApp(App):
                 pass
         if self.hub.connected():
             threading.Thread(target=send, name="sources-poll-now", daemon=True).start()
-
-    def close_incident(self, iid: str) -> bool:
-        ok = super().close_incident(iid)
-        self.sync()
-        return ok
 
     def _switch(self, fn: str, *args) -> str | None:
         try:

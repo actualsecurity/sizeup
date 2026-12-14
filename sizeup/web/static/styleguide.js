@@ -290,10 +290,10 @@
     const head = el("div", "s-head view-head");
     head.append(el("h2", "view-title", "Style guide"), el("span", "dim small", "style.css components on the tokens"), el("span", "spacer"));
     const back = el("a", "nav", "Settings");
-    back.href = "#settings/system";
+    back.href = "#settings/platform/access";
     head.append(back);
     const kids = [head];
-    if (!canDo("admin")) kids.push(el("div", "notice", "Admins only"));
+    if (!canDo("app")) kids.push(el("div", "notice", "Admins only"));
     else kids.push(tokens(), buttons(), fields(), tags(), cards(), lists(), nav(), feedback(), table(), keys());
     panel.append(...kids);
     content.append(panel);

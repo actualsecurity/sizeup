@@ -5,10 +5,10 @@
     paging channel (South 2) --squelch--> transmission --tones?--> Page (held a few seconds in case the
         carrier comes back after a fade: radio/page.py PageHold, GitHub #61)
         page whose tones are one of ours (#80) --STT--> dispatch parse --> incident (geocoded)
-        voice-only transmission --STT--> dispatcher traffic (attached to the active incident),
+        voice-only transmission --STT--> dispatcher traffic (the loose list),
             or the voice half of a tones-only page sent as a separate transmission
-    traffic channels (FG1)    --squelch--> transmission --STT--> traffic on the active incident
-    P25 (trunk-recorder dir)  --call--> STT --> traffic on the active incident (unit IDs kept)
+    traffic channels (FG1)    --squelch--> transmission --STT--> traffic (the loose list)
+    P25 (trunk-recorder dir)  --call--> STT --> traffic (the loose list; unit IDs kept)
     incident for Port Chester --> an event in the CAD (/cad, sizeup/cad/) waiting for a person to accept it
     every transmission: its radio ID (MDC / P25) -> the rig it's on (sizeup/cad/radios.py) -> the CAD's
         communications log, linked to the events that rig is assigned to (/cad#radio, sizeup/cad/comms.py)
@@ -73,7 +73,7 @@ from sizeup.cad.api import CadApi
 from sizeup.dispatch import parse, split_joined
 from sizeup.incidents import IncidentStore, Traffic
 from sizeup.radio.fm import (CLOSE_DB, MIN_OPEN_S, RATE, Channel, NfmReceiver, Segment, ctcss_estimate, id_burst_frames,
-                              pl_text, speech_seconds, voice_floor_db)
+                              pl_text, safe_pl_tag, speech_seconds, voice_floor_db)
 from sizeup.radio.fm import SegmentWorkers
 from sizeup.radio.fm import _mmss as fm_mmss
 from sizeup.radio import fm as fm_mod
@@ -582,9 +582,12 @@ class App:
         # SIZEUP_TR_LIVE), only for a system whose config.json says live "on" and per_tx "on"; None otherwise. The hub
         # link starts it (sizeup/cloud/station.py): with no link nothing is wanted.
         self.live_p25 = None
+        self.live_p25_clips = None            # (#1036 PR 3) its streams' ends: the clips their transmissions became
         if self.recorder is not None and os.environ.get(trunk_recorder.UNIT_ENV) == "1":
             from sizeup.radio import livep25
             self.live_p25 = livep25.make(cfg.p25_recorder_dir or ".", cfg.p25_systems, self.tg, log)
+            if self.live_p25 is not None:
+                self.live_p25_clips = livep25.ClipHandoff(self.live_p25)
         self._booting = False                 # start(): each system's dongles are handed over together
         # The reception test (#410, sizeup/radio/reception.py): one dongle lent to one side of such a system for a
         # while, measured instead of kept; the job it paused comes back after (and at a restart: start()).
@@ -609,6 +612,7 @@ class App:
         self._groups_file = self._mode_file.with_name(antenna.FILE) if self._mode_file and self.shared else None
         self.groups, self._groups_problem = antenna.load(self._groups_file)
         self._kind = {c.label: c.kind for c in cfg.channels}     # (also below; _parkable needs it now)
+        self._kind_set = {c.label for c in cfg.channels if getattr(c, "kind_set", True)}   # (kind given in the config)
         self._unpark_unparkable()
         if self._groups_problem:               # never silently: the dongles run unlocked until the groups are saved
             log(f"sdr: CRITICAL antenna groups dropped: {self._groups_problem}; every dongle runs unlocked until "
@@ -664,6 +668,7 @@ class App:
         self._mode_lock = threading.RLock()
         self.switching = False
         self._kind = {c.label: c.kind for c in cfg.channels}
+        self._kind_set = {c.label for c in cfg.channels if getattr(c, "kind_set", True)}
         # (#747: its high-water mark beside the station's state, so calls written while sizeup was down come in late)
         self.p25 = (CallIngest(cfg.p25_dir, cfg.p25_talkgroups, self._call, {**cfg.unit_callsigns, **cfg.p25_aliases}, on_event=log,
                                name=P25_MODE,
@@ -735,7 +740,8 @@ class App:
         # (each stream at the gain its channel's clips were given, #1050: learnt in _keep_clip, kept across restarts)
         self.live_audio = LiveAudio(lambda label: self._kind.get(label, ""),
                                     lambda label: self.channel_pref(label)["record"], log=log,
-                                    gains_path=(self.clips_dir.parent / "live_gains.json") if self.clips_dir else None)
+                                    gains_path=(self.clips_dir.parent / "live_gains.json") if self.clips_dir else None,
+                                    kind_set=lambda label: label in self._kind_set)
         # ... and, on a sample of what was listened to, measured against its clip (radio/liveab.py: numbers in the log)
         self.live_audio.ab = LiveAB(self._clip_pcm, log=log) if getattr(cfg, "live_ab", True) else None
         self.tap.audio = self.live_audio
@@ -1826,7 +1832,7 @@ class App:
 
     def _page_done(self, page: Page) -> None:
         """A paging recording is complete: save it, send it to the hub, transcribe it."""
-        log(recording_note(page))
+        note, audio = recording_note(page), page.audio     # (its PL is estimated after the page is sent: _page_pl)
         heard = self._page_heard(page)
         eng = self._stt_way(self.stt_engine(page.label), page.label) if heard else ""
         eng = "local" if eng == "local_bg" else eng         # (a page is never handed over as background work)
@@ -1834,10 +1840,18 @@ class App:
         if eng == "aws" and self.forwarding():
             page.status = "remote"          # the hub transcribes it (Amazon Transcribe)
         self._emit("page", self._page_doc(page), page.id)
+        self._keyup_pool.submit(self._page_pl, note, audio)     # after the hub has it: never in its way
         if not heard:
             return
         self._keep_source(page.id, page.voice)
         self._stt(page, page.voice, eng, page.label)
+
+    def _page_pl(self, note: str, audio) -> None:
+        """The recording-end line with the CTCSS estimate of the page's audio (on the key-up pool, log only)."""
+        try:
+            log(f"{note} · {safe_pl_tag(audio)}")
+        except Exception as e:  # noqa: BLE001 - a diagnostic: say so, never lose the line
+            log(f"{note} · PL ? ({type(e).__name__})")
 
     def _release_pages(self, now: float | None = None) -> None:
         """Pages whose continuation window has passed (or is still being added to, while the squelch
@@ -2041,6 +2055,7 @@ class App:
             if not why:
                 self.tg.seen(call.talkgroup, dropped=True)
                 self._drop_recorder_files(call, keep_record)
+                self._p25_live_clips(self.tg.county, call, [])
                 return
             kept = "emergency"
             if not emergency:
@@ -2053,12 +2068,14 @@ class App:
             self._heard("p25", src, tag, call.start, call.label)
         key = channels.tg_key(call.talkgroup)
         eng = self.stt_engine(key)
+        made: list = []
         if call.audio is not None:
             # One row per key-up (issue #62): 60 Control and the unit it's talking to, a unit keying
             # twice, a radio with no ID; each piece is transcribed with only its own talker as the hint.
             for k, pc in enumerate(split_turns(call)):
                 if pc.id in taken:
                     continue
+                made.append(pc)
                 t = Traffic(pc.id, call.label, pc.start, pc.end, "", status="pending", unit=pc.talker,
                             talkgroup=call.talkgroup, rig=self.radios.rig_p25(pc.pairs),
                             radio_id=", ".join(src for src, _t in pc.pairs if src))
@@ -2091,6 +2108,7 @@ class App:
                     t.raw, t.confidence, t.status, t.model = "", None, "no_speech", ""  # type: ignore[attr-defined]
                     t.stt = ""  # type: ignore[attr-defined]
                     self._transcribed(t)
+        self._p25_live_clips(self.tg.county, call, made)
         self._drop_recorder_files(call, keep_record)  # sizeup's clip is the one copy kept
 
     def _call_system(self, rt, call: Call) -> None:
@@ -2106,6 +2124,7 @@ class App:
         if self._late_dup(call):                     # (#747)
             return
         if not part and self.reception.on_call(rt, call):   # a reception test (#410): counted there, nothing of it kept
+            self._p25_live_clips(name, call, [])
             return self._drop_recorder_files(call, False)
         tier = self.tg.tier(tg, name)
         if call.encrypted and tier in tiers.RECORDED:
@@ -2115,6 +2134,7 @@ class App:
         if tier not in tiers.RECORDED:               # off, or encrypted (never recorded: nothing to keep)
             self.tg.seen(tg, dropped=True, system=name)
             self._drop_recorder_files(call, False)
+            self._p25_live_clips(name, call, [])
             return
         if not part:
             self.tg.seen(tg, system=name)
@@ -2125,11 +2145,13 @@ class App:
         key = sources.channel_key(name, tg)
         eng = "off" if tier == tiers.RECORD else channels.effective(
             dict(self.channel_pref(key), transcribe=True), self.aws_ok(key)[0])
+        made: list = []
         if call.audio is not None:
             taken = getattr(call, "late_taken", None) or set()     # (#747) its key-ups logged before the restart
             for k, pc in enumerate(split_turns(call)):
                 if pc.id in taken:
                     continue
+                made.append(pc)
                 talker = (self.radios.talkers(name, pc.pairs, pc.talker) if name in radios_mod.OTHER_P25 else pc.talker)
                 t = Traffic(pc.id, call.label, pc.start, pc.end, "", status="pending", unit=talker,
                             talkgroup=call.talkgroup, rig="", radio_id=", ".join(src for src, _t in pc.pairs if src))
@@ -2162,7 +2184,16 @@ class App:
                     t.raw, t.confidence, t.status, t.model = "", None, "no_speech", ""  # type: ignore[attr-defined]
                     t.stt = ""  # type: ignore[attr-defined]
                     self._transcribed(t)
+        self._p25_live_clips(name, call, made)
         self._drop_recorder_files(call, False)
+
+    def _p25_live_clips(self, system: str, call: Call, made: list) -> None:
+        """(#1036 PR 3, radio/livep25.py ClipHandoff) The P25 live streams of this call's transmissions end with the
+        clips they became (made: the pieces that became rows, in this part or at this call's end; [] at an end that
+        kept nothing). Nothing without the live receiver; never in the way of the recording."""
+        h = self.live_p25_clips
+        if h is not None:
+            h.call(system, call, made)
 
     def _p25_activity(self, source: str, minute: int, calls: int, radios: list[str]) -> None:
         """A minute's key-ups on an encrypted talkgroup (#409): to the radio log's activity table (the hub's, from a
@@ -2190,6 +2221,22 @@ class App:
                 sw = tiers.switches(r["tier"])
                 r["transcribe"], r["alerts"] = sw["transcribe"], sw["alerts"]
         return rows
+
+    def p25_status(self) -> dict:
+        """The station status's "p25" (Health's "<system> down"): {<system>: {state: ok | down | hung, since, reason}}
+        for each P25 system this station runs: the county's while its job is expected, another while one of its jobs
+        has a dongle and no reception test has it (trunk_recorder.p25_signal). {} with none."""
+        out: dict[str, dict] = {}
+        assigned = set((self.assign or {}).values())
+        if self.recorder is not None and self.p25 is not None and (not self.shared or P25_MODE in assigned):
+            if (sig := trunk_recorder.p25_signal(self.recorder)) is not None:
+                out[sources.COUNTY] = sig
+        for rt in self.systems.values():
+            if rt.probe is not None:
+                continue                                 # (#410) a reception test has it: a weak site is no outage
+            if rt.running(assigned) and (sig := trunk_recorder.p25_signal(rt.recorder)) is not None:
+                out[rt.system.name] = sig
+        return out
 
     def p25_systems_state(self) -> list[dict]:
         """state()["p25_systems"] (#409): each other system with its jobs and dongles, what runs, its control channel,
@@ -2425,7 +2472,7 @@ class App:
             self._corr_put(item, self._corr_of(traffic_key(item), item.text))
             self._emit("traffic", dict(item.as_dict(), attach=attach, pairs=pairs), item.id)
             # (#927: a station's row at its close, loose, is written with its fill: one write of incidents.json)
-            self.store.on_traffic(item, attach=attach, save=getattr(item, "transcript_pending", "") != "station")
+            self.store.on_traffic(item, save=getattr(item, "transcript_pending", "") != "station")
             self._to_cad(item)
             if not getattr(item, "system", ""):      # another system's traffic (#409) raises none of our alarms
                 self._alarm(item, getattr(item, "unclear_text", None) if item.status == stt_quality.UNCLEAR else None)
@@ -4706,6 +4753,7 @@ class App:
                          "default": r.get("squelch_default") or self.squelch_defaults(key),
                          "running": {f: r.get(f) for f in channels.SQUELCH},
                          "hiss_db": r.get("hiss_db"), "quieting_db": r.get("quieting_db"), "floor_db": r.get("floor_db"),
+                         "carrier_db": r.get("carrier_db"),
                          "short_per_min": r.get("short_per_min"), "keyups": r.get("keyups")})
         ed = {r["key"] for r in rows if r["editable"]}
         orphans = [{"key": k, "set": v} for k, v in sorted(self._sq_ov.items()) if k not in ed]   # renamed, gone, paging
@@ -6521,7 +6569,7 @@ class App:
     def set_talkgroup(self, tg: int, record: bool | None = None, main: bool | None = None,
                       tier: str | None = None, system: str = "", transcribe: bool | None = None,
                       alerts: bool | None = None) -> str | None:
-        """POST /api/talkgroup: record = keep its calls; main = main list + attach to our incident. Another system's
+        """POST /api/talkgroup: record = keep its calls; main = main list. Another system's
         talkgroup (#409: `system`, "" = the county's): tier = alert | text | record | off | activity, or the switches
         transcribe / alerts (with record), written as the tier they make (tiers.from_switches). The county's
         Transcribe is its channel choice (/api/cad/settings/channels) and it has no Alerts: refused here."""
@@ -6639,10 +6687,6 @@ class App:
         if hub is not None:
             out.append(hub)                          # [cloud] station: the hub connection
         return out
-
-    def close_incident(self, iid: str) -> bool:
-        """POST /api/incident/<id>/close (the monitor's incident, not the CAD's)."""
-        return self.store.close(iid)
 
     def _hide_context(self, st: dict) -> dict:
         """The state as served where nobody is signed in (the station's own page, all-in-one, a hub without Access;
@@ -7291,7 +7335,7 @@ def adapter_password(cfg: Config):
 
 def make_server(app: App, fence=None, listener=None) -> WebServer:
     cfg = app.cfg
-    server = WebServer(cfg.host, cfg.port, app.scene(), app.state, app.clip, app.close_incident, app.set_mode,
+    server = WebServer(cfg.host, cfg.port, app.scene(), app.state, app.clip, app.set_mode,
                        app.set_talkgroup, app.set_talkgroup_group, app.retranscribe, cad=CadApi(app.cad),
                        station=getattr(app, "hub", None), health=health_info(cfg), access=access_verifier(cfg),
                        access_log=log if cfg.cloud_role == "hub" else None, station_mode=app.station,

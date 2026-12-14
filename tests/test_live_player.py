@@ -505,6 +505,18 @@ def test_the_lead_never_goes_under_its_floor_or_over_its_cap():
     assert got == pytest.approx([0.15, 0.8, 0.15, 0.8, 0.8, 0.15])
 
 
+def test_the_spread_is_measured_from_the_most_on_time_chunk_and_the_backlog_counts_by_its_newest():
+    """ListenCore.spreadOf: each chunk's arrival less its air offset, against the most on-time one (never chunk 0's: a
+    late chunk 0 made the rest look early); the ring's backlog at the GET (within 50 ms of the first) by its newest."""
+    got = run("""out([
+      C.spreadOf([]),
+      C.spreadOf([[10.4, 0], [10.5, 0.25], [10.75, 0.5], [11.0, 0.75]]),          // chunk 0 0.15 s late, the rest on time
+      C.spreadOf([[10.25, 0], [10.5, 0.25], [11.1, 0.5], [11.1, 0.75]]),          // a stall: 0.35 s
+      C.spreadOf([[20.0, 0], [20.01, 0.25], [20.02, 0.5], [20.25, 0.75], [20.5, 1.0]]),   // a 0.75 s backlog, then on time
+    ]);""")
+    assert got == pytest.approx([0, 0.15, 0.35, 0.02], abs=1e-9)    # (the backlog: 0, 0.25 behind; counted by 0.5's)
+
+
 def test_a_live_streams_talker_is_the_newest_key_up_on_its_channel_since_its_start():
     """liveTalker: the push's `talking` entry on the stream's channel (FM: its label; P25: the talkgroup on its system),
     keyed up from the stream's start on; the newest of them (a stream carries several key-ups). Another talkgroup on the
@@ -525,3 +537,23 @@ def test_a_live_streams_talker_is_the_newest_key_up_on_its_channel_since_its_sta
            C.liveTalker(fm, T.slice(0, 1)), C.liveTalker({ channel: "Tower", system: "airband", start: 1000 }, T)]);
     """)
     assert got == ["4242", "4646", "U96", None, None]
+
+
+def test_a_clip_before_the_stream_start_resumes_at_the_right_point():
+    """A P25 clip may begin before its stream (negative offset_s, its silent key-up): `begun` is judged from 0 (the
+    stream's first sample may sit a little after it), the resume point keeps the raw offset, never a negative seek."""
+    def h(off, state):
+        clip = [{"id": "P-1", "offset_s": off, "dur_s": 4.0}]
+        return run(f"""out(C.handoff({json.dumps(state)}, {{ outcome: "clip", clips: {json.dumps(clip)} }}));""")
+
+    for off in (-0.2, -0.3, -0.5):                       # heard whole, front trimmed (firstOff 0.02): no replay
+        assert h(off, {"started": True, "done": True, "played": 4.0, "firstOff": 0.02})["heard"] == ["P-1"]
+    cut = h(-0.3, {"started": True, "done": True, "gap": True, "played": 2.0, "firstOff": 0.02})
+    assert cut["resume"] == {"P-1": pytest.approx(2.0 + 0.3 - 0.5)} and cut["heard"] == []
+    assert h(-0.3, {"started": True, "done": True, "gap": True, "played": 0.3, "firstOff": 0})["resume"] == {"P-1": pytest.approx(0.1)}
+
+
+def test_a_clip_starting_seconds_before_its_stream_is_not_marked_heard():
+    clip = [{"id": "P-1", "offset_s": -3.0, "dur_s": 5.0}]
+    got = run(f"""out(C.handoff({{ started: true, done: true, played: 5.0, firstOff: 0 }}, {{ outcome: "clip", clips: {json.dumps(clip)} }}));""")
+    assert got["heard"] == [] and got["resume"] == {}

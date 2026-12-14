@@ -155,7 +155,7 @@ def test_admin_only_api(tmp_path):
     api = CadApi(make_cad(tmp_path))
     people(api.cad)
     tx(api.cad, "c1", "engine 60 en route")
-    assert needs("/api/cad/stt/correction/c1") == "admin"
+    assert needs("/api/cad/stt/correction/c1") == "app"
     assert {"/api/cad/stt/corrections", "/api/cad/stt/corrections.jsonl"} <= set(ADMIN_READS)
     body = json.dumps({"corrected": "Engine 60 en route", "reference": True}).encode()
     assert api.post("/api/cad/stt/correction/c1", body, Identity(email=JORDAN))[0] == 403
@@ -373,7 +373,7 @@ def test_the_keep_setting_is_an_admins(tmp_path):
     api = CadApi(make_cad(tmp_path))
     people(api.cad)
     body = json.dumps({"action": "set", "key": "keep", "value": False}).encode()
-    assert needs("/api/cad/settings/stt_corrections") == "admin"
+    assert needs("/api/cad/settings/stt_corrections") == "app"
     assert api.post("/api/cad/settings/stt_corrections", body, Identity(email=JORDAN))[0] == 403
     assert api.post("/api/cad/settings/stt_corrections", body, Identity(email=CASEY))[0] == 200
     assert json.loads(api.get("/api/cad/stt/corrections", "", Identity(email=CASEY))[1])["keep"] is False

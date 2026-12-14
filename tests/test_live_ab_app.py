@@ -5,6 +5,7 @@ the A/B line written to stdout (as journald gets it) and taken by the station's 
 
 from __future__ import annotations
 
+import re
 import time
 
 import numpy as np
@@ -58,6 +59,20 @@ def _lines(out: str, prefix: str = "live A/B ") -> list[str]:
     return [ln.split(" ", 1)[1] for ln in out.splitlines() if ln.split(" ", 1)[-1].startswith(prefix)]
 
 
+def _compared_line(capfd, timeout: float = 10.0) -> str:
+    """The one comparison line (#1154 flake): the counter goes up just before the line is written, so wait for the
+    line itself; other A/B lines (an hour summary, a "not compared" line) are not it, and there must be exactly one."""
+    out, end = "", time.monotonic() + timeout
+    while True:
+        out += capfd.readouterr().out
+        found = [ln for ln in _lines(out) if re.search(r" s lag [+-]", ln)]
+        if found or time.monotonic() > end:
+            break
+        time.sleep(0.05)
+    assert len(found) == 1, _lines(out)
+    return found[0]
+
+
 def test_a_listened_fm_stream_that_ends_in_a_clip_is_compared_once_and_shipped(station, capfd, tmp_path):
     app, _fake = station
     ab = app.live_audio.ab
@@ -66,8 +81,7 @@ def test_a_listened_fm_stream_that_ends_in_a_clip_is_compared_once_and_shipped(s
     assert _wait(lambda: ab.stats()["compared"] >= 1), ab.stats()
     st = ab.stats()
     assert st["sampled"] == 1 and st["compared"] == 1 and st["errors"] == 0, st
-    out = capfd.readouterr().out
-    [line] = [ln for ln in _lines(out) if not ln.startswith("live A/B hour")]
+    line = _compared_line(capfd)
     assert line.startswith("live A/B FG1 FG1-") and " fm " in line
     assert app.link.live_stats()["ab"]["compared"] == 1
     # ... and the station's log shipper sends it as it is
@@ -91,5 +105,5 @@ def test_a_listened_page_that_ends_in_a_clip_is_compared_once(station, capfd):
                  + ab.stats()["no_clip"] + ab.stats()["errors"] >= 1, 30), (ab.stats(), app.link.live_lane.stats())
     st = ab.stats()
     assert st["sampled"] == 1 and st["compared"] == 1, st
-    [line] = [ln for ln in _lines(capfd.readouterr().out) if not ln.startswith("live A/B hour")]
+    line = _compared_line(capfd)
     assert line.startswith("live A/B South 2 South2-") and " paging " in line

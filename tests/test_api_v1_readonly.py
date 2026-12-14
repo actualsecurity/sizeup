@@ -161,5 +161,5 @@ def test_with_no_admin_yet_a_read_still_writes_nothing(tmp_path):
     c.log = lambda m: None
     before = fingerprint(c)
     st = c.settings.standing_readonly("first@example.org")
-    assert st["bootstrap"] is True and st["may"] == "admin"
+    assert st["bootstrap"] is True and st["may"] == "platform_admin"
     assert fingerprint(c) == before

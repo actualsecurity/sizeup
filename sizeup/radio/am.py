@@ -826,17 +826,19 @@ class AmReceiver(NfmReceiver):
             got, last = True, time.monotonic()
             buf += chunk
             while len(buf) >= need:
-                try:
-                    if multi:                            # FRAME float32 samples per channel, channels in turn, 16 kHz
-                        self._multi_ok = True
-                        x = np.frombuffer(buf[:need], dtype="<f4").astype(np.float64).reshape(n, FRAME)
-                        buf = buf[need:]
-                        win_frames += 1
-                        self._deliver(self.squelch.feed(x[0]), self.subs[0].channel)
-                        for k in range(1, n):
-                            s = self.subs[k]
+                if multi:                                # FRAME float32 samples per channel, channels in turn, 16 kHz
+                    self._multi_ok = True
+                    x = np.frombuffer(buf[:need], dtype="<f4").astype(np.float64).reshape(n, FRAME)
+                    buf = buf[need:]
+                    win_frames += 1
+                    for k in range(n):                   # (subs[0]'s squelch is self.squelch)
+                        s = self.subs[k]
+                        try:
                             self._deliver(s.squelch.feed(x[k]), s.channel)
-                        continue
+                        except Exception as e:  # noqa: BLE001 - only that frequency's squelch is reset (radio/fm.py doc)
+                            self._processing_error(e, k)
+                    continue
+                try:
                     x = np.frombuffer(buf[:need], dtype="<i2").astype(np.float64) / 32768.0
                     buf = buf[need:]
                     frame = self._up(x)
@@ -860,12 +862,29 @@ class AmReceiver(NfmReceiver):
                     return got
         return got
 
-    def _fresh_squelch(self) -> None:
-        """After a processing error: each frequency's squelch made again (fm.py NfmReceiver._processing_error)."""
-        self.squelch = self.new_squelch()
+    # A processing error (fm.py NfmReceiver._processing_error): only the frequency whose squelch raised is closed and
+    # made again; the others go on as they were.
+    def _slots(self) -> list[tuple[Channel, object]]:
+        return [(s.channel, s.squelch) for s in self.subs] or [(self.channel, self.squelch)]
+
+    def _make_slot(self, k: int):
+        return self.new_squelch() if k == 0 else self._carrier_squelch()
+
+    def _set_slot(self, k: int, sq) -> None:
+        if k == 0:
+            self.squelch = sq
         if self.subs:
-            self.subs = self._make_subs(self.squelch)
-            self._stuck_subs = {}
+            self.subs[k].squelch = sq
+            self._stuck_subs.pop(k, None)
+
+    def _carry(self, old, new) -> None:
+        """Its floor (the no-carrier envelope) and how far it has learned, kept: else it learns the floor again from
+        whatever is on the air."""
+        lv = getattr(old, "floor_level", 0.0)
+        if not (isinstance(lv, float) and np.isfinite(lv) and lv > 0):
+            return
+        for name in ("levels", "floor_level", "_n"):
+            setattr(new, name, getattr(old, name))
 
     def _rate_window(self, pct: float, secs: float) -> None:
         """One DROP_WINDOW_S window's output against real time (#307: not logged every window, ~2,900 lines a day at

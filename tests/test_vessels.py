@@ -457,7 +457,7 @@ def test_the_304_round_trip_through_the_server(tmp_path):
     clock = Clock()
     ly = VesselLayer(aisstream_key=KEY, clock=clock, connect=lambda: FakeWS([]))
     ly.fleet.apply(from_aisstream(pos_report()), clock.t, "aisstream")
-    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda *_: None, lambda *_: False, vessels=ly)
+    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda *_: None, vessels=ly)
     port = srv.httpd.server_address[1]
     t = threading.Thread(target=srv.httpd.serve_forever, daemon=True)
     t.start()

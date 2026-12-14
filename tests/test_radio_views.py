@@ -71,7 +71,7 @@ def test_each_persons_own_views_hide_and_order_in_prefs():
 def test_the_departments_views_are_an_admin_setting_audited_exported_and_in_the_tree(tmp_path):
     cad = make_cad(tmp_path)
     cad.comms.context_broadcast = True
-    assert needs("/api/cad/settings/radio_views") == "admin"
+    assert needs("/api/cad/settings/radio_views") == "app"
     assert cad.state()["radio_views"] == ""
     tree = cad.comms_sources()
     assert tree["views"] == {"rev": "", "custom": False, "views": radioviews.SEED}       # nothing disappears

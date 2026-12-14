@@ -126,7 +126,7 @@ class Console:
         self.tmp = tempfile.TemporaryDirectory(prefix="ovfit-")
         cad = make_cad(Path(self.tmp.name))
         scene = {"timezone": "America/New_York", "home": {"center": [-73.664, 41.013], "zoom": 13.4, "bounds": AREA}}
-        self.ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, lambda iid: False, cad=CadApi(cad))
+        self.ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, cad=CadApi(cad))
         threading.Thread(target=self.ws.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.ws.httpd.server_address[1]}"
         self.browser = pw.chromium.launch()

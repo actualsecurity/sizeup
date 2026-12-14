@@ -89,28 +89,37 @@ def test_a_settings_section_left_lets_its_nodes_go_and_is_built_again_on_return(
 
 
 def test_system_keeps_its_typed_text_through_another_section_and_out_of_settings(site, page):
+    """The push topics (Platform > Alerts) and the alarm words (Console > Alerts), one panel (#s-system): each keeps its
+    card and what was typed in it through another section and out of Settings."""
     from tests.test_settings_no_redraw import FIELD, TYPED
-    page.goto(site.base + "/cad#settings/system")
+    page.goto(site.base + "/cad#settings/platform/alerts")
     page.fill("#operator", "JD")
     page.wait_for_selector(FIELD)
-    page.wait_for_function("document.querySelector('#s-alarms textarea') && !S.loading")
+    page.wait_for_function("!S.loading")
     page.fill(FIELD, TYPED)
-    words = "example words typed"
-    page.fill("#s-alarms textarea", words)
     card = "() => document.querySelector('#s-pushes')"
     page.evaluate(f"() => {{ window._card = ({card})(); }}")
     go(page, "#settings/units")
     page.wait_for_function(f"document.querySelectorAll('{UNITS}').length > 20")
-    go(page, "#settings/system")
+    go(page, "#settings/platform/alerts")
     page.wait_for_function("!document.querySelector('#s-system').hidden && !S.loading")
-    assert page.input_value(FIELD) == TYPED and page.input_value("#s-alarms textarea") == words
+    assert page.input_value(FIELD) == TYPED
     assert page.evaluate(f"() => ({card})() === window._card")              # the card itself: never emptied
     page.evaluate("() => { history.pushState(null, '', location.pathname); window.dispatchEvent(new HashChangeEvent('hashchange')); }")
     page.wait_for_function("document.querySelector('#settings').hidden")
-    go(page, "#settings/system")
+    go(page, "#settings/platform/alerts")
     page.wait_for_function("!document.querySelector('#s-system').hidden && !S.loading")
-    assert page.input_value(FIELD) == TYPED and page.input_value("#s-alarms textarea") == words
+    assert page.input_value(FIELD) == TYPED
     assert page.evaluate(f"() => ({card})() === window._card")
+    words = "example words typed"
+    go(page, "#settings/app/console/alerts")
+    page.wait_for_function("document.querySelector('#s-alarms textarea') && !S.loading")
+    page.fill("#s-alarms textarea", words)
+    go(page, "#settings/units")
+    page.wait_for_function(f"document.querySelectorAll('{UNITS}').length > 20")
+    go(page, "#settings/app/console/alerts")
+    page.wait_for_function("document.querySelector('#s-alarms textarea') && !S.loading")
+    assert page.input_value("#s-alarms textarea") == words
 
 
 def test_a_units_status_puts_its_line_right_without_building_the_section_again(site, page):
