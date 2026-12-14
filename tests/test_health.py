@@ -460,7 +460,7 @@ def test_status_token_is_read_only_and_the_panel_needs_no_station_token(tmp_path
         # no banner's data in the state (#203): the cloud is the connection only, the Station row links Settings > Station > Health
         assert hub.get("/api/cad/state")["cloud"].keys() == {"role", "state", "word", "detail", "health_url"}
         row = hub.get("/api/state")["radios"][0]
-        assert row["label"] == "Station" and row["link"] == "#settings/station/health"
+        assert row["label"] == "Station" and row["link"] == "#settings/platform/health/health"
     finally:
         hub.close()
 
@@ -499,7 +499,7 @@ def test_only_an_admin_sees_station_health_and_it_is_never_in_the_state_push(key
     assert a["key"] == "sdr:00000102"
     for who in (JORDAN, VAL, DEE):
         code, out = req(h.url + "/api/cad/health", headers=as_(who))
-        assert code == 403 and out["error"].startswith("Admins only") and a["title"] not in json.dumps(out), who
+        assert code == 403 and "admins only" in out["error"] and a["title"] not in json.dumps(out), who
     code, p = req(h.url + "/api/cad/health", headers=as_(CASEY))
     assert code == 200 and [x["key"] for x in p["alerts"]] == [a["key"]] and p["alerts"][0]["pushed"] is False
     for who in (CASEY, JORDAN, VAL):                               # the state is everyone's: none of it there, admins' too

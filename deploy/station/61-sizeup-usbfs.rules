@@ -1,0 +1,7 @@
+# sizeup (#269): no usbfs buffer limit (usbfs_memory_mb = 0) the moment it can be set: when usbcore loads (a module
+# loaded only when usbip attaches the dongles on WSL2: sizeup-usbfs.service at boot finds no file then, and the 16 MB
+# default starves two dongles: 2026-12-03, MRRS down 4 h) and when an RTL-SDR is added. Never fails: no file, nothing.
+# Installed by install-linux.sh (install and every update); edit there, not in /etc.
+ACTION=="add", SUBSYSTEM=="module", KERNEL=="usbcore", RUN+="/bin/sh -c '{ echo 0 > /sys/module/usbcore/parameters/usbfs_memory_mb; } 2>/dev/null; true'"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="2838", RUN+="/bin/sh -c '{ echo 0 > /sys/module/usbcore/parameters/usbfs_memory_mb; } 2>/dev/null; true'"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="2832", RUN+="/bin/sh -c '{ echo 0 > /sys/module/usbcore/parameters/usbfs_memory_mb; } 2>/dev/null; true'"

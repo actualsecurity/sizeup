@@ -4,6 +4,7 @@
     "label": "MRRS",
     "split": "on",
     "per_tx": "on",
+    "live": "on",
     "name": "Metro-25 / MTA MRRS",
     "jobs": ["MRRS 770", "MRRS 773"],
     "grant_split": "log",

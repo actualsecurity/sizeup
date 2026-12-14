@@ -7,10 +7,11 @@ drops every stream; the player waits for the clip then.
 Demand first (the admin's rule on #986: live audio only for active listeners). A stream exists only while a signed-in
 person has Listen on (armed) and their Listening rules hold the channel at Priority or Normal:
 
-    POST /api/live/want {id, sources: [source key]}   the player's heartbeat (every WANT_EVERY_S while armed; at
+    POST /api/live/want {id, seq, sources: [source key]}   the player's heartbeat (every WANT_EVERY_S while armed; at
                                                       once on a change; {sources: []} when Listen goes off or the tab
                                                       closes). Each listener counts for LISTENER_LEASE_S after its
-                                                      last heartbeat -> {ok, lease_s, every_s}
+                                                      last heartbeat -> {ok, lease_s, every_s}. seq: the tab's count;
+                                                      one overtaken by a later one (out of order) is dropped
     live_want {rev, lease_s, channels: [key]}         the union, as the station names its channels: "fm:<label>"
                                                       (FM traffic and paging), "airband:<label>", "p25:<system>:<tg>".
                                                       In EVERY answer to the station's state, events and live posts.
@@ -54,6 +55,7 @@ from __future__ import annotations
 import binascii
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -167,7 +169,11 @@ STAT_KEYS = ("posts", "relayed", "created",
              # missing, the summed arrival spread (ms), the streams whose spread passed QOS_SPREAD_MS, the summed
              # lead each started at (ms: the player's adaptive lead) and the chunks it could not read
              "q_streams", "q_underruns", "q_gap_ms", "q_seq_gaps", "q_spread_ms", "q_spread_over", "q_lead0_ms",
-             "q_bad")
+             "q_bad",
+             # ... and the streams a player ended by a watchdog (#1051: stuck, then rescued), by why: its GET quiet
+             # (get), its end known but its audio not done (end), gone from the push (gone)
+             "q_gaveup", "q_gu_get", "q_gu_end", "q_gu_gone")
+GAVEUP_WHY = ("get", "end", "gone")
 # the counters the "live" line shows by name when not 0 (want_lapsed, fix/live-lapse: a listener's lease ran out, its
 # heartbeat stopped, while a stream was on air on its channel)
 EXTRA_KEYS = ("displaced", "closed", "closed_lost", "denied_want", "denied_get", "want_lapsed")
@@ -213,6 +219,8 @@ def to_mulaw(line: bytes) -> bytes:
     d["codec"], d["data"] = "mulaw8k", base64.b64encode((~(sign | (exp << 4) | mant) & 0xFF).astype(np.uint8).tobytes()).decode()
     return json.dumps(d, separators=(",", ":")).encode() + b"\n"
 
+
+MAX_PRE_S = 1.0                          # a clip may begin this much before its stream (a joined silent key-up; #1146 sends <= 0.3)
 
 class LiveStats:
     """Per station: totals and per-minute buckets of the relay's counters (STAT_KEYS, a fixed set). At most
@@ -300,6 +308,10 @@ class Want:
         self._lock = threading.Lock()
         # (person, tab id) -> (channels, the Priority ones among them, expires): one person's tab never takes another's
         self._listeners: dict[tuple[str, str], tuple[frozenset, frozenset, float]] = {}
+        # (person, tab id) -> (its last heartbeat's seq, until when it is kept): a heartbeat overtaken by a later one of
+        # the same tab (two keepalive POSTs, handled out of order: a closing tab's [] before the beat still in flight)
+        # is dropped, never putting the tab back in the set for a lease
+        self._seqs: dict[tuple[str, str], tuple[int, float]] = {}
         self._levels: dict[str, int] = {}                                # channel -> PRIORITY | NORMAL (the union's)
         self._prio: frozenset = frozenset()                              # the union's Priority ones (live_want.priority)
         # may_hear(who, channel): this signed-in person may hear this source (a hook for role-limited sources; the
@@ -321,9 +333,22 @@ class Want:
         self.rev = max(self.rev + 1, int(self.clock() * 1000))
 
     def heartbeat(self, lid: str, person: str, sources, context_ok: bool, priority=None, who=None,
-                  refused: list | None = None) -> frozenset:
+                  refused: list | None = None, seq: int | None = None) -> frozenset:
         """A listener's wanted sources now ([] or None: it stopped), `priority` the ones among them its Listening holds at
-        Priority. Returns the channels it counts for; a source this person may not hear is left out (in `refused`)."""
+        Priority. Returns the channels it counts for; a source this person may not hear is left out (in `refused`).
+        seq: the tab's heartbeat count (it only goes up); one at or below the last one taken from this tab came late and
+        changes nothing (its channels as they stand are returned)."""
+        if seq is not None:
+            now, key = self.clock(), (person, lid)
+            with self._lock:
+                for k in [k for k, v in self._seqs.items() if v[1] <= now]:
+                    del self._seqs[k]
+                last = self._seqs.get(key)
+                if last is not None and seq <= last[0]:
+                    held = self._listeners.get(key)
+                    return held[0] if held else frozenset()
+                if key in self._seqs or len(self._seqs) < 4 * MAX_WANT_LISTENERS:
+                    self._seqs[key] = (seq, now + 2 * LISTENER_LEASE_S)
         chans = set()
         prio_src = {x for x in (priority or [])[:MAX_WANT_SOURCES] if isinstance(x, str)} if isinstance(priority, list) else set()
         prio = set()
@@ -620,7 +645,7 @@ class Relay:
     def player_qos(self, items, person: str) -> int:
         """The heartbeat's qos: how each stream played in a player ({sid, u: underruns, gap_ms: silence put in, sg:
         chunks missing, bad: chunks it could not read, sp_ms: the spread of its chunks' lateness, lead0_ms: the lead it
-        started at, ...}), counted under the stream's station ("hub" once its ring is gone): numbers only, never who.
+        started at, gu / why: ended by a watchdog and which, ...}), counted under the stream's station ("hub" once its ring is gone): numbers only, never who.
         Only a stream this person's GET opened counts, once; each number at most QOS_VALUE_MAX; at most QOS_MAX a
         heartbeat; a malformed one is skipped. Returns the number taken."""
         if not isinstance(items, list):
@@ -644,6 +669,10 @@ class Relay:
                            ("q_spread_over", int(sp > QOS_SPREAD_MS)), ("q_lead0_ms", num(q.get("lead0_ms"))),
                            ("q_bad", num(q.get("bad")))):
                 self.stats.add(stn, key, v)
+            if q.get("gu"):
+                self.stats.add(stn, "q_gaveup", 1)
+                if q.get("why") in GAVEUP_WHY:
+                    self.stats.add(stn, f"q_gu_{q['why']}", 1)
             n += 1
         return n
 
@@ -690,7 +719,10 @@ class Relay:
                          + (f" player[streams={t['q_streams']} underruns={t['q_underruns']} gap={t['q_gap_ms'] / 1000:.1f}s"
                             f" missing={t['q_seq_gaps']} spread_avg={t['q_spread_ms'] // t['q_streams']}ms"
                             f" spread>{QOS_SPREAD_MS}ms={t['q_spread_over']} lead0_avg={t['q_lead0_ms'] // t['q_streams']}ms"
-                            + (f" unreadable={t['q_bad']}" if t["q_bad"] else "") + "]"
+                            + (f" unreadable={t['q_bad']}" if t["q_bad"] else "")
+                            + (f" gaveup={t['q_gaveup']}("
+                               + " ".join(f"{w}={t['q_gu_' + w]}" for w in GAVEUP_WHY if t["q_gu_" + w]) + ")"
+                               if t["q_gaveup"] else "") + "]"
                             if t["q_streams"] else "") + "]")
         if not parts and not (n or listeners or gets):
             return None
@@ -990,8 +1022,15 @@ class Relay:
         for c in (e.get("clips") or [])[:20] if isinstance(e.get("clips"), list) else []:
             if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not CLIP_ID.fullmatch(c["id"]):
                 continue
-            num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else 0.0  # noqa: E731
-            clips.append({"id": c["id"], "offset_s": round(num(c.get("offset_s")), 3), "dur_s": round(num(c.get("dur_s")), 3)})
+            off, dur = c.get("offset_s"), c.get("dur_s")
+            if any(not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) for v in (off, dur)):
+                continue                         # a clip missing from the end just plays: the safe side
+            # a clip may begin before its stream (a P25 clip's joined silent key-up, up to ~0.3 s): a negative offset_s is
+            # kept (up to MAX_PRE_S before: more would be speech the stream never carried). A clip of no length, or one that ended before the stream began, cannot be right:
+            # dropped, so it plays rather than being marked heard
+            if dur <= 0 or off + dur <= 0 or off < -MAX_PRE_S:
+                continue
+            clips.append({"id": c["id"], "offset_s": round(float(off), 3), "dur_s": round(float(dur), 3)})
         return {"outcome": e["outcome"], "clips": clips if e["outcome"] == "clip" else []}
 
     def _end(self, st: Stream, end: dict, now: float) -> None:

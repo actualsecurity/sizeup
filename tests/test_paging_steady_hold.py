@@ -110,11 +110,12 @@ def test_every_steady_hold_is_said_in_the_log(q, kept):
         if (s := r.squelch.feed(audio[i:i + FRAME])) is not None:
             segs.append(s)
         r._watch_open()
+    r._pl_pool.shutdown()                                            # (the hold lines come from its worker)
     assert [s.reason for s in segs] == (["carrier"] if kept else [])
     [line] = [e for e in events if "cut at" in e]
     assert line.startswith("South 2: carrier with no tones or speech cut at 30 s (")
     assert ("kept as a recording" if kept else "dropped, not a transmission") in line
-    assert "South 2: the held carrier went after 0:35" in events     # its real length, when it goes
+    assert any(e.startswith("South 2: the held carrier went after 0:35") for e in events)     # its real length, when it goes
 
 
 # -- a page keyed on a carrier that a steady hold left up -------------------------------------------------------------
@@ -236,6 +237,7 @@ def test_a_carrier_keyed_over_and_over_with_nothing_on_it_is_one_row_per_ten_min
         if (s := r.squelch.feed(audio[i:i + FRAME])) is not None:
             segs.append(s)
         r._watch_open()
+    r._pl_pool.shutdown()
     assert [s.reason for s in segs] == ["carrier", "carrier"]
     assert segs[1].start - segs[0].start >= 600 - 55
     cut = [e for e in events if "cut at 30 s" in e]

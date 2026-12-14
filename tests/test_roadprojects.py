@@ -506,12 +506,24 @@ def test_config_roadwork_section(tmp_path):
     assert not feeds["wzdx"].on and feeds["wzdx_other"].on and feeds["wzdx_other"].auth is None
 
 
+def own_module(name: str):
+    """A fresh copy of a module, with its own default addresses (conftest turns them off in the loaded one for the whole
+    session, before any fixture of any scope runs)."""
+    import importlib.util
+    spec = importlib.util.find_spec(name)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def test_the_default_sources(monkeypatch):
-    monkeypatch.undo()                                 # the module's own addresses (conftest turns them off for the rest)
+    import sizeup.roads as roads
+    own = own_module("sizeup.roadprojects")
+    monkeypatch.setattr(roads, "NY511_URLS", own_module("sizeup.roads").NY511_URLS)       # (the WZDx feed: 511NY's)
 
     class Cfg:
         roads_bbox = (-73.80, 40.92, -73.56, 41.10)
-    feeds = {f.name: f for f in rw.feeds_from_config(Cfg())}
+    feeds = {f.name: f for f in own.feeds_from_config(Cfg())}
     assert set(feeds) == {"thruway_capital", "nysdot", "ctdot", "pc_alerts", "pc_news", "rb_news", "gw_dpw", "gw_alerts", "wzdx"}
     assert feeds["nysdot"].url.startswith("https://gis.dot.ny.gov/hostingny/rest/services/Projects/CapitalProgramProjects/FeatureServer/4/query")
     assert "geometry=-73.8,40.92,-73.56,41.1" in feeds["nysdot"].url and "f=geojson" in feeds["nysdot"].url

@@ -60,6 +60,7 @@ const DataSourcesPanel = (() => {
       const items = EVERY.map(([k, t]) => [k, k === s.default_every ? `${t} (default)` : t]);
       const pick = sSelect(items, s.every, (v) => sPost("datasources", { action: "set", key: s.key, value: v },
         `${s.name}: ${EVERY.find(([k]) => k === v)[1].toLowerCase()}`), `How often ${s.name} is refreshed`);
+      pick.dataset.tier = "platform";          // the schedule: a platform admin's (reading stays for app admins and dispatchers)
       td.append(pick);
       if (s.every !== s.default_every) td.append(el("span", "chip s-state edited", "edited"));
       if (s.quiet && s.every !== "off") td.append(el("div", "dim small", `overnight (${(data.quiet_hours || []).map((h) => `${String(h).padStart(2, "0")}:00`).join("–")})`));
@@ -76,8 +77,8 @@ const DataSourcesPanel = (() => {
     if (!s.refreshable) return td;
     const b = sBtn(s.running ? "Running…" : s.action, s.min_gap_s >= 3600 ? "At most once an hour" : "At most once every 2 minutes",
       () => refresh(s), "sm");
-    b.disabled = s.running || !canDo("admin");
-    if (!canDo("admin")) b.title = askAdmin();
+    b.disabled = s.running || !canDo("platform");
+    if (!canDo("platform")) b.title = askAdmin();
     td.append(b);
     return td;
   }
@@ -132,7 +133,7 @@ const DataSourcesPanel = (() => {
       sum.append(el("span", "dim small", `${data.sources.length} sources`
         + (running ? ` · ${running} refreshing` : "") + (bad ? ` · ${bad} error${bad === 1 ? "" : "s"}` : "")), el("span", "spacer"));
       const edited = data.sources.filter((s) => s.schedule === "managed" && s.every !== s.default_every).length;
-      if (edited && canDo("admin")) sum.append(sBtn("Reset schedules", "Every data source back to its default schedule",
+      if (edited && canDo("platform")) sum.append(sBtn("Reset schedules", "Every data source back to its default schedule",
         () => sAsk(`Put ${edited} data source${edited === 1 ? "" : "s"} back on the default schedule?`,
           () => sPost("datasources", { action: "reset" }, "Data sources: default schedules"), "Reset"), "sm"));
       kids.push(sum);

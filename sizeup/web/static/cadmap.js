@@ -1657,7 +1657,7 @@ window.CadMap = (() => {
     show(box, true);
     if (window.MapLayers) MapLayers.cameras(inc, $("#d-cams"));          // the Cameras panel under the map (#73, #95)
     if (!views.detail) {
-      views.detail = new RigMap(box, { scene: cad.scene, pins: true, unset: true, editable: () => canDo("admin"), operator,
+      views.detail = new RigMap(box, { scene: cad.scene, pins: true, unset: true, editable: () => canDo("app"), operator,
                                        onPick: (id) => selectIncident(id), onExpand: openBig, layers: "incident" });
     }
     views.detail.update(mapData(), inc, noPoint(inc));
@@ -1682,7 +1682,7 @@ window.CadMap = (() => {
       ov.append(panel);
       document.body.append(ov);
       ov.hidden = false;
-      views.big = new RigMap(panel, { scene: cad.scene, pins: true, unset: true, editable: () => canDo("admin"), operator,
+      views.big = new RigMap(panel, { scene: cad.scene, pins: true, unset: true, editable: () => canDo("app"), operator,
                                       onPick: (id) => {        // (a Show on map's close told it was a pick, #840)
                                         const f = views.bigOnClose;
                                         views.bigOnClose = null;
@@ -1861,7 +1861,7 @@ window.CadMap = (() => {
     }
     if (mapsOk()) {
       if (!views.overview) {
-        views.overview = new RigMap($("#ov-map"), { scene: cad.scene, pins: true, unset: !BOARD, editable: () => canDo("admin") && !BOARD, operator,
+        views.overview = new RigMap($("#ov-map"), { scene: cad.scene, pins: true, unset: !BOARD, editable: () => canDo("app") && !BOARD, operator,
                                                     onPick: (id) => selectIncident(id), layers: "overview", follow: !BOARD,
                                                     board: BOARD });       // the wall board's own zooms (#376)
       }

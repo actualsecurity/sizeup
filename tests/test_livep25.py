@@ -123,14 +123,18 @@ def feed(rx, dgs):
 
 # -- the supervisor: SIZEUP_TR_LIVE per system ---------------------------------------------------------------------
 
-def test_live_is_per_system_off_unless_it_says_and_ships_off_everywhere(tmp_path):
+def test_live_is_per_system_off_unless_it_says_and_ships_on_for_mrrs_only(tmp_path):
     from sizeup.radio import systems
     tr = ROOT / "deploy" / "trunk-recorder"
     confs = [tr / "config.json", *(tr / "systems").glob("*/config.json")]
-    for conf in confs:                                  # this PR turns nothing on: a change here is a rollout step
-        assert json.loads(conf.read_text())["sizeup"].get("live", "off") == "off", conf
-        assert trunkrecd.live_mode(["trunk-recorder", "--config=config.json"], conf.parent) == "off"
-    assert systems.load(tr / "systems" / "mrrs").live == "off"
+    shipped = {tr / "config.json": "off", tr / "systems" / "mrrs" / "config.json": "on"}   # a change here is a rollout step
+    assert sorted(shipped) == sorted(confs)
+    for conf, mode in shipped.items():
+        assert json.loads(conf.read_text())["sizeup"].get("live", "off") == mode, conf
+        assert trunkrecd.live_mode(["trunk-recorder", "--config=config.json"], conf.parent) == mode
+        if mode == "on":                                # live also needs per_tx on, or the station never streams it
+            assert trunkrecd.per_tx_mode(["trunk-recorder", "--config=config.json"], conf.parent) == "on"
+    assert systems.load(tr / "systems" / "mrrs").live == "on"
     assert systems.live_of({"live": "on"}) == "on" and systems.live_of({"live": "yes"}) == "off"
     assert systems.live_of(None) == "off" and systems.live_of({}) == "off"
     for mode, want in (("on", "on"), ("off", "off"), ("maybe", "off"), (None, "off")):
@@ -350,7 +354,8 @@ def test_ends_closed_then_lost_encrypted_dropped_ignored_lost(run_dir):
     rx.sweep()
     assert s1.end == {"outcome": "lost", "clips": []} and ln.send_once(c)
     assert c.bodies[1]["streams"][0]["end"] == {"outcome": "lost", "clips": []}
-    assert rx.ends["normal"] == rx.ends["encrypted"] == rx.ends["ignored"] == 1 and rx.outcomes == {"lost": 2, "dropped": 1}
+    assert rx.ends["normal"] == rx.ends["encrypted"] == rx.ends["ignored"] == 1
+    assert rx.outcomes == {"clip": 0, "lost": 2, "dropped": 1, "cut": 0}
     # a hook (PR 3) that takes the end: held, then lost after the hub's hold if it never comes
     rx.on_closed = lambda sid, info: True
     feed(rx, [d_start(sid=A_HI | 4, k=3), *blocks(A_HI | 4, voice(4000)), d_end(A_HI | 4, 4000, 0)])

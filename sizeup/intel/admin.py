@@ -356,7 +356,7 @@ class IntelAdmin:
             audit_key, old, new = f"intel/{key}", ov["intel"].get(key, infer_mod.DEFAULTS[key]), v
         elif action == "set":
             key = body.get("key")
-            if key not in policy_mod.DEFAULTS:
+            if not isinstance(key, str) or key not in policy_mod.DEFAULTS:
                 raise CadError(f"key: {' | '.join(policy_mod.DEFAULTS)}")
             v = clean_value(key, body.get("value"), ov["intel"])
             changes = [("intel", key, REMOVE if v == policy_mod.DEFAULTS[key] else v)]

@@ -496,7 +496,7 @@ def test_admins_and_dispatchers_read_viewers_dont(api):
 
 def test_only_admins_refresh_with_a_clear_answer_when_too_soon_and_an_audit_entry(api):
     path = "/api/cad/datasources/gis%3Ahydrants/refresh"
-    assert needs(path) == needs("/api/cad/datasources/aircraft:registry/refresh") == "admin"
+    assert needs(path) == needs("/api/cad/datasources/aircraft:registry/refresh") == "platform"
     for who in (JORDAN, VAL):
         code, out = call(api, path, {}, who)
         assert code == 403 and api.pull.calls == 0
@@ -571,7 +571,7 @@ def test_the_panel_is_a_settings_section_that_polls_only_while_open():
     html, js, settings = ((STATIC / f).read_text() for f in ("cad.html", "datasources.js", "settings.js"))
     assert '<section id="s-data" class="s-panel" data-s="data" hidden></section>' in html
     assert '<script src="/static/datasources.js"></script>' in html
-    assert '["data", "Data sources"]' in settings and "DataSourcesPanel.mount(panel" in settings
+    assert '["data", "Data sources", { p: "data" }]' in settings and "DataSourcesPanel.mount(panel" in settings
     assert "/api/cad/datasources${q}" in js and "`/api/cad/datasources/${encodeURIComponent(s.key)}/refresh`" in js
     assert "if (!isOpen()) return;" in js and "document.hidden" in js             # no poll while hidden
     assert 'sPost("datasources", { action: "set", key: s.key, value: v }' in js

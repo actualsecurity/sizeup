@@ -155,10 +155,45 @@ jobs:
     needs: shard
     uses: ./.github/workflows/image.yml
 
+  ui-firefox:
+    # Firefox for the sound tests only (tests/test_firefox_audio_ui.py): the ui job runs Chromium and WebKit, which
+    # accepted an unlock WAV that Firefox refuses ("Tap for sound" never cleared there). Firefox opens no audio device
+    # (cubeb's null context, tests/browser_flags.py); SIZEUP_NEED_FIREFOX makes a missing Firefox a failure, not a skip.
+    # Only after the pytest shards pass: one runner fewer per PR while they run (the queue), none for a failing PR.
+    name: ui (firefox)
+    needs: shard
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - name: Firefox
+        timeout-minutes: 12
+        run: |
+          for try in 1 2 3; do
+            timeout 240 python -m playwright install --with-deps firefox && exit 0
+            echo "::warning::playwright install try $try failed or stalled"
+            sudo pkill -f "apt-get|dpkg" || true
+            sleep 3
+            sudo rm -f /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+            sudo dpkg --configure -a || true
+          done
+          exit 1
+      - name: pytest (Firefox sound tests)
+        timeout-minutes: 10
+        env:
+          PYTHONFAULTHANDLER: "1"
+          SIZEUP_NEED_FIREFOX: "1"
+        run: python -m pytest -q -p no:cacheprovider -rs tests/test_firefox_audio_ui.py
+
   pytest:
-    # One check named `pytest`, as before: green only when the shards and the browser and image jobs are. No checkout:
-    # it only reads the results. The jobs of the other variant are skipped by design; the ones that must run, not.
-    needs: [shard, ui, ui-pr, image, image-pr]
+    # One check named `pytest`, as before: green only when the shards, the browser jobs (incl. ui (firefox)) and the image job are.
+    # No checkout: it only reads the results. The jobs of the other variant are skipped by design; the ones that must run, not.
+    needs: [shard, ui, ui-pr, ui-firefox, image, image-pr]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -167,8 +202,9 @@ jobs:
       SHARD: ${{ needs.shard.result }}
       UI: ${{ github.event_name == 'pull_request' && needs.ui-pr.result || needs.ui.result }}
       IMAGE: ${{ github.event_name == 'pull_request' && needs.image-pr.result || needs.image.result }}
+      FIREFOX: ${{ needs.ui-firefox.result }}
     steps:
       # a ui-pr skipped because the shards failed is "skipped", not "success": a red PR stays red
       - run: |
-          echo "shard=$SHARD ui=$UI image=$IMAGE ($EVENT)"
-          [ "$SHARD" = success ] && [ "$UI" = success ] && [ "$IMAGE" = success ]
+          echo "shard=$SHARD ui=$UI firefox=$FIREFOX image=$IMAGE ($EVENT)"
+          [ "$SHARD" = success ] && [ "$UI" = success ] && [ "$FIREFOX" = success ] && [ "$IMAGE" = success ]

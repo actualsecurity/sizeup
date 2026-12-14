@@ -29,7 +29,7 @@ def hub(monkeypatch):
     monkeypatch.setenv("SIZEUP_BUILD", "old")
     cad = Cad(Settings(), log=lambda m: None)
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": time.time()},
-                   lambda cid: None, lambda iid: False, cad=CadApi(cad))
+                   lambda cid: None, cad=CadApi(cad))
     threading.Thread(target=ws.httpd.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
     port = ws.httpd.server_address[1]
 

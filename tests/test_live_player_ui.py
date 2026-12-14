@@ -312,7 +312,7 @@ def test_listening_is_the_rails_views_and_a_rename_follows_at_once(browser, site
     # the rail's views: Transit has no channel in this tree, so neither the rail nor Listening shows it
     assert names[:3] == ["PCFD Primary", "Police", "All"] and "Transit" not in names
     assert not pg.query_selector('#lp-panel [data-target^="svc:"]')                # no hard-coded service groups
-    assert pg.get_attribute('#lp-panel a[href="#settings/radios/channels"]', "title").startswith("Which channels are Main")
+    assert pg.get_attribute('#lp-panel a[href="#settings/app/radio/channels"]', "title").startswith("Which channels are Main")
     if SHOTS:
         pg.screenshot(path=f"{SHOTS}/our-calls-listening.png")
     # renamed in the rail's editor (or Settings > Radios > Views): Listening and the toggle follow, its level kept

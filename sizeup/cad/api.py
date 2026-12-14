@@ -7,11 +7,19 @@ Users), whatever the page sent: post() is the one place every write goes through
 `operator` is what the page sent (the Operator field), as before.
 
 Roles (user, 2026-10-08: "now that i added a colleague and myself, myself as an admin i should only be
-the one to make changes?"): with that verified person, every POST is checked against WRITES first
-(permit(); server.py asks the same for its own POSTs): admins change anything, dispatchers run
-calls, viewers (and deactivated users) only look; a 403 {"error"} otherwise, logged. Until there is
-an active admin with a sign-in email anyone signed in may do anything (Settings.standing()). Without
-Access nothing is checked: a typed or picked name is no proof of who is at the console.
+the one to make changes?"; tiers added 2026-12-03): with that verified person, every POST is checked against WRITES
+first (permit(); server.py asks the same for its own POSTs). Roles, most to least: platform_admin > app_admin >
+dispatcher > viewer (sizeup/rbac.py); the legacy "admin" is platform_admin. A POST needs one of the levels read <
+active < dispatch < app < platform: a platform admin has all, an app admin up to "app" (the department's Settings,
+lists, units, radio names, users below platform), a dispatcher up to "dispatch" (runs calls), a viewer (and a
+deactivated user) only looks; a 403 {"error"} otherwise, logged with the level and the role. "platform" is the hub
+itself: push topics, tokens, AWS spend, retention, logs, stations and radio hardware, import. A route not in WRITES
+is platform. Settings sections are classified by rbac.SECTION_TIER (mixed ones by action: section_need), the GETs
+above read by rbac.READ_TIER; an app admin never creates, grants, edits or deactivates a platform admin (permit() and
+Settings._users_op again). Until there is an active platform admin with a sign-in email anyone signed in may do
+anything (Settings.standing()). Without Access nothing is checked: a typed or picked name is no proof of who is at
+the console. whoami: may (the role that counts), tier (the highest level it reaches), admin (legacy: true for a
+platform admin only).
 
 Activity (user, 2026-10-08: "lets add some per user logging too"): with that verified person, each
 write that goes through is a sentence in their activity (DOES, next to WRITES), each refusal too,
@@ -480,7 +488,8 @@ from sizeup.cad import airport
 from sizeup.cad import hydrants as hydrants_mod
 from sizeup.cad.activity import CSV_MAX_ROWS, KINDS, MAX_ROWS
 from sizeup.cad.service import Cad
-from sizeup.cad.settings import AliasNeedsConfirm, LastAdmin, PlaceNameTaken
+from sizeup import rbac
+from sizeup.cad.settings import AliasNeedsConfirm, LastAdmin, PlaceNameTaken, TierRefused
 from sizeup.cad.store import TZ, CadError
 from sizeup.datasources import TooSoon
 from sizeup.intel.notes import Forbidden as NoteForbidden
@@ -531,7 +540,7 @@ DVR_CLIP = re.compile(r"/api/cad/cameras/([A-Za-z0-9_.:-]{1,64})/dvr/clip")    #
 ATTACHMENT = re.compile(r"/api/cad/attachments/([0-9a-f]{16})(?:/(index\.m3u8|(\d{1,6})\.ts|audio\.wav|download|delete))?")
 STT_CORRECTION = re.compile(r"/api/cad/stt/correction/([A-Za-z0-9_.:-]{1,120})")     # a hand-corrected transcript
 INCIDENT_ATTACHMENTS = re.compile(r"/api/cad/incident/(\d{1,9})/(attachments|attachments/audit|export\.zip)")
-DS_READERS = ("admin", "dispatcher")      # who may see Settings > Data sources (#186)
+DS_READERS = ("platform_admin", "app_admin", "dispatcher")      # who may see Settings > Data sources (#186)
 # The GETs only an admin may read (with a verified sign-in, like WRITES): path -> why, in the 403. The rest of the
 # GETs are anyone signed in's (Data sources: DS_READERS). server.py asks the same for the ones it serves itself.
 ADMIN_READS = {
@@ -558,16 +567,19 @@ ADMIN_READS = {
     "/api/cad/intel/export.jsonl": "the intel export is for admins",
 }
 
-# Who may POST what (enforced only with a verified sign-in, see above): "dispatch" = dispatchers and
-# admins (running calls), "admin" = admins only (Settings in every form, and the radios), "read" =
-# anyone signed in (a POST that changes nothing), "active" = anyone signed in whose account is active, never a
-# deactivated one (a vote or a note on a radio pre-alert). First match wins; a path not here is "admin".
+# Who may POST what (enforced only with a verified sign-in, see above): "read" = anyone signed in (a POST that changes
+# nothing), "active" = anyone signed in whose account is active, never a deactivated one (a vote or a note on a radio
+# pre-alert), "dispatch" = dispatchers and above (running calls), "app" = app admins and above (the department's
+# Settings, lists, radio names), "platform" = platform admins only (the hub: secrets, tokens, spend, hardware, import).
+# "section" = by /api/cad/settings/<section> (rbac.SECTION_TIER), "body" = by what the body sets (rbac.talkgroup_need).
+# First match wins; a path not here is "platform". Every route says why in its comment (tests/test_roles.py: the
+# route inventory fails on a POST path with no entry).
 WRITES = (
     (re.compile(r"/api/cad/incident(?:/\d{1,9}(?:/(?:accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade"
                 r"|attach|link|unlink|keep|return|feed-use|auto-undo|merge))?)?"), "dispatch"),      # events, notes, dispatches, radio links
     (INCIDENT_CHANNEL, "dispatch"),                                         # an event's operating channel (opchannel.py)
     (NOTIF_KIND, "dispatch"),                                               # a notification's sub-type (notif.py)
-    (NOTIF_HYD, "admin"),                                                   # ... its hydrants: hydrant edits are admins'
+    (NOTIF_HYD, "app"),                                                     # ... its hydrants: hydrant edits are the app admins'
     (DISPATCH_MODE, "dispatch"),                                            # 60 Control / PCFD dispatching (#311)
     (UNIT, "dispatch"),                                                     # unit status on the board
     (PREALERT, "dispatch"),                                                 # a phone pre-alert that is nothing
@@ -578,9 +590,9 @@ WRITES = (
     (re.compile(r"/api/cad/intel/\d{1,9}/feedback"), "active"),              # ... a vote on it: anyone signed in, active
     (INTEL_NOTES, "active"),                                                # ... a note on it: the same
     (INTEL_AIRCRAFT, "active"),                                             # ... its aircraft picked: as a note
-    (re.compile(r"/api/cad/intel/notes/\d{1,9}/done"), "admin"),             # ... a note acted on (the review queue)
-    (re.compile(r"/api/cad/intel/notes/\d{1,9}/alias"), "admin"),            # ... its heard words a common place's alias
-    (re.compile(r"/api/cad/intel/notes/\d{1,9}"), "active"),                 # ... its edit: the author or an admin (notes.py)
+    (re.compile(r"/api/cad/intel/notes/\d{1,9}/done"), "app"),              # ... a note acted on (the review queue)
+    (re.compile(r"/api/cad/intel/notes/\d{1,9}/alias"), "app"),             # ... its heard words a common place's alias
+    (re.compile(r"/api/cad/intel/notes/\d{1,9}"), "active"),                 # ... its edit: the author or an app admin (notes.py)
     (ALARM_ACK, "dispatch"),                                                # an emergency alarm seen (#128)
     (ALARM_CLEAR, "dispatch"),                                              # ... and resolved: its window closed
     (REMINDER_ACK, "dispatch"),                                             # a reminder OK'd: quiet for everyone
@@ -588,31 +600,41 @@ WRITES = (
     (PREMISE, "dispatch"),                                                  # premise notes: add, edit, expire, seen (#403)
     (PREPLAN, "dispatch"),                                                  # pre-plan points: add, edit, move, delete (#456)
     (DOCS, "dispatch"),                                                     # site documents: upload, edit, align, delete (#459)
-    (HYDRANT, "admin"),                                                     # hydrants: add, edit, move, remove, import (#799)
+    (HYDRANT, "app"),                                                       # hydrants: add, edit, move, remove, import (#799)
     (re.compile(r"/api/cad/streetview/open"), "read"),                      # a panorama opened: counted against the month's limit
-    (re.compile(r"/api/incident/[^/]{1,80}/close"), "dispatch"),            # the monitor's incident list (server.py)
-    (UNIT_STATION, "admin"),                                                # a unit's home station: Settings > Units
-    (re.compile(r"/api/cad/settings/(?:channels|stt)"), "admin"),           # Settings > Radios: record / transcribe /
-                                                                            # engine per channel, the AWS vocabulary + limit
-    (SETTINGS, "admin"),                                                    # lists, units, dispatch, users, import ...
-    (re.compile(r"/api/cad/runcards(?:/delete)?"), "admin"),
-    (re.compile(r"/api/cad/radios(?:/delete)?"), "admin"),                 # the radio-ID registry
-    (re.compile(r"/api/cad/radios/range(?:/delete)?"), "admin"),           # ... another system's ID ranges (MRRS)
-    (re.compile(r"/api/cad/outside-units"), "admin"),                       # another department's unit: its name shown
-    (DATASOURCE, "admin"),                                                  # a data source's Refresh now (#186)
-    (re.compile(r"/api/cad/perf/profile"), "admin"),                        # a CPU profile of the hub (#425, server.py)
-    (re.compile(r"/api/cad/perf/mem"), "admin"),                            # memory tracing of the hub (memdiag.py)
-    (STT_CORRECTION, "admin"),                                              # a hand-corrected transcript (sttfix.py)
-    (re.compile(r"/api/cad/adapter-password"), "admin"),                    # the station adapter's password (server.py)
-    (re.compile(r"/api/cad/stations"), "admin"),                            # stations' tokens (sizeup/cloud/stations.py)
-    (re.compile(r"/api/cad/stt-workers"), "admin"),                         # GPU workers' tokens (sizeup/cloud/sttworkers.py)
+    (re.compile(r"/api/incident/[^/]{1,80}/close"), "dispatch"),            # removed: answers 410 (server.py); the permission check still runs first
+    (UNIT_STATION, "app"),                                                  # a unit's home station: Settings > Units
+    (re.compile(r"/api/cad/settings/(?:channels|stt)"), "section"),         # Settings > Radios: record / transcribe / engine per
+                                                                            # channel (platform), the AWS vocabulary + limit (stt: by action)
+    (SETTINGS, "section"),                                                  # lists, units, dispatch, users, import ...: SECTION_TIER
+    (re.compile(r"/api/cad/runcards(?:/delete)?"), "app"),                  # run cards: the department's response plans
+    (re.compile(r"/api/cad/radios(?:/delete)?"), "app"),                   # the radio-ID registry: who a radio is
+    (re.compile(r"/api/cad/radios/range(?:/delete)?"), "app"),             # ... another system's ID ranges (MRRS)
+    (re.compile(r"/api/cad/outside-units"), "app"),                         # another department's unit: its name shown
+    (DATASOURCE, "platform"),                                               # a data source's Refresh now (#186): outside pulls, rate limits
+    (re.compile(r"/api/cad/perf/profile"), "platform"),                     # a CPU profile of the hub (#425, server.py)
+    (re.compile(r"/api/cad/perf/mem"), "platform"),                         # memory tracing of the hub (memdiag.py)
+    (STT_CORRECTION, "app"),                                                # a hand-corrected transcript (sttfix.py)
+    (re.compile(r"/api/cad/adapter-password"), "platform"),                 # the station adapter's password (server.py)
+    (re.compile(r"/api/cad/stations"), "platform"),                         # stations' tokens (sizeup/cloud/stations.py)
+    (re.compile(r"/api/cad/stt-workers"), "platform"),                      # GPU workers' tokens (sizeup/cloud/sttworkers.py)
+    (re.compile(r"/api/cad/health/dismiss"), "platform"),                   # Health's Dismiss: station health is the platform's
     (DVR_PIN, "dispatch"),                                                  # keep recording a camera (#277)
     (DVR_CLIP, "dispatch"),                                                 # save a camera clip on an event (#323)
-    (ATTACHMENT, "admin"),                                                  # delete an event's attachment (#323)
-    (re.compile(r"/api/(?:talkgroup|talkgroup-group|mode|retranscribe|adsb-receiver|antenna-groups|sdr-replace)"), "admin"),   # the station's radios (server.py)
+    (ATTACHMENT, "platform"),                                               # delete an event's attachment (#323): evidence
+    (re.compile(r"/api/(?:talkgroup|talkgroup-group)"), "body"),            # Main (app); record / tier / transcribe / alerts (platform)
+    (re.compile(r"/api/mode"), "platform"),                                 # the station's radio mode (server.py)
+    (re.compile(r"/api/retranscribe"), "platform"),                         # STT spend
+    (re.compile(r"/api/adsb-receiver"), "platform"),                        # the ADS-B receiver
+    (re.compile(r"/api/antenna-groups"), "platform"),                       # antenna groups (receivers)
+    (re.compile(r"/api/sdr-replace"), "platform"),                          # a dongle replaced
+    (re.compile(r"/api/airband-ab"), "platform"),                           # an on-air A/B of an airband dongle
+    (re.compile(r"/api/reception"), "platform"),                            # a reception test drives the receivers
+    (re.compile(r"/api/sources/reset"), "platform"),                        # an incident source's reset: a log-on on a shared account
+    (re.compile(r"/api/station-mode(?:/test)?"), "platform"),               # the station's link settings (the hub refuses them)
 )
-READ_ACTIONS = {("/api/cad/settings/dispatch", "preview")}                  # the wording on a sample event
-MAY = {"admin": ("read", "dispatch", "admin"), "dispatcher": ("read", "dispatch"), "viewer": ("read",)}
+READ_ACTIONS = {("/api/cad/settings/dispatch", "preview")}                  # the wording on a sample event (rbac.READ_SECTION_ACTIONS)
+MAY = rbac.MAY
 NO_CLIENT = ("", "")                     # (ip, browser) of a request: sizeup/web/server.py passes Cf-Connecting-Ip, User-Agent
 
 
@@ -931,7 +953,6 @@ DOES = (
     (re.compile(r"/api/cad/radios/range/delete"), lambda m, b, o, c: ("Changed settings: radio range deleted", "")),
     (re.compile(r"/api/cad/outside-units"), lambda m, b, o, c: (f"Changed settings: outside unit {_clip(o.get('code'), 32)}"
                                                                 f" → {_clip(o.get('name'), 40)} · {_clip(o.get('department'), 40)}", "")),
-    (re.compile(r"/api/incident/([^/]{1,80})/close"), lambda m, b, o, c: (f"Closed monitor incident {m.group(1)}", "")),
     (DVR_PIN, lambda m, b, o, c: (f"{'Kept' if b.get('on') else 'Stopped keeping'} camera {m.group(1)} recording", "")),
     (DVR_CLIP, lambda m, b, o, c: (f"Saved a clip of camera {m.group(1)} to {_number(c, b.get('incident_id')) or 'an event'} "
                                    f"({_span(b)})", _number(c, b.get("incident_id")))),
@@ -998,10 +1019,16 @@ def summarize(path: str, body: dict, out, c) -> tuple[str, str] | None:
 
 
 def needs(path: str, body: dict | None = None) -> str:
-    """"read" | "dispatch" | "admin": what a POST to path needs."""
-    if body is not None and (path, body.get("action")) in READ_ACTIONS:
+    """"read" | "active" | "dispatch" | "app" | "platform": what a POST to path needs. Not listed: platform. A mixed
+    route is told by its body (a settings section's action, a talkgroup's switches): no body, the higher."""
+    if body is not None and isinstance(body.get("action"), str) and (path, body["action"]) in READ_ACTIONS:
         return "read"
-    return next((need for rx, need in WRITES if rx.fullmatch(path)), "admin")
+    need = next((need for rx, need in WRITES if rx.fullmatch(path)), "platform")
+    if need == "section":
+        return rbac.section_need(SETTINGS.fullmatch(path).group(1), body)
+    if need == "body":
+        return rbac.talkgroup_need(body)
+    return need
 
 
 def _json(code: int, obj) -> tuple[int, bytes, str]:
@@ -1026,17 +1053,33 @@ class CadApi:
         need = needs(path, body)
         if need == "active" and (st["active"] or st.get("bootstrap")):
             return None                    # a write any signed-in person may make, never a deactivated one's
-        if need in MAY.get(st["may"], ("read",)):
-            return None
+        if rbac.reaches(st["may"], need):
+            m = SETTINGS.fullmatch(path)
+            if not (m and m.group(1) == "users" and body is not None and st["may"] != "platform_admin"
+                    and self._platform_user_touch(body)):
+                return None
+            need = "platform"              # a users write that grants or touches a platform admin: only a platform admin's
         ask = f" (ask {', '.join(st['admins'])})" if st["admins"] else ""
         if not st["active"]:
             why = f"Account deactivated{ask}"
-        elif need == "admin":
-            why = f"Admins only (you: {st['role']})"
         else:
-            why = f"Dispatchers and admins only (you: {st['role']})"
+            why = f"{rbac.TITLE.get(need, 'Not allowed')} (you: {st['role']})"
         self.refused(path, who, f"needs {need}; {st['role']}{'' if st['active'] else ', deactivated'}", client)
         return _json(403, {"error": why})
+
+    def _platform_user_touch(self, body: dict) -> bool:
+        """A users write that grants platform_admin or changes a platform admin's row (what an app admin may not). The
+        same rule is in Settings._users_op, where it counts for a direct call too."""
+        role = body.get("role")
+        if role is not None and (not isinstance(role, str) or rbac.role_of(role) == "platform_admin"):
+            return True                    # (a role that isn't a string is no role any op takes: the higher)
+        oid = body.get("id")
+        if isinstance(oid, int) and not isinstance(oid, bool):
+            try:
+                return rbac.role_of(self.cad.settings._operator(oid)["role"]) == "platform_admin"
+            except CadError:
+                return False
+        return False
 
     # -- activity (sizeup/cad/activity.py): only for a verified person -----------------------------------
 
@@ -1065,7 +1108,7 @@ class CadApi:
                                  _number(self.cad, m.group(1)) if m else "", False, *client)
 
     def _activity(self, q: dict, who, csv: bool = False) -> tuple[int, bytes, str]:
-        """GET /api/cad/activity, /api/cad/export/activity.csv: an admin anyone's, anyone else their own."""
+        """GET /api/cad/activity, /api/cad/export/activity.csv: a platform admin anyone's, anyone else their own."""
         def one(k: str) -> str:
             return (q.get(k) or [""])[0].strip()
         email, kind = one("email").lower()[:254], one("kind")
@@ -1076,12 +1119,12 @@ class CadApi:
             limit = CSV_MAX_ROWS if csv else min(int(one("limit")) if one("limit") else 200, MAX_ROWS)
         except ValueError:
             return _json(400, {"error": "since: unix seconds, limit: a number"})
-        everyone = who is None or not who.email or self.cad.settings.standing(who.email)["may"] == "admin"
+        everyone = who is None or not who.email or rbac.reaches(self.cad.settings.standing(who.email)["may"], "platform")
         if not everyone:
             if csv:
-                return _json(403, {"error": "Admins only"})
+                return _json(403, {"error": "Platform admins only"})
             if email and email != who.email:
-                return _json(403, {"error": "Admins only"})
+                return _json(403, {"error": "Platform admins only"})
             email = who.email
         act = self.cad.activity
         rows = act.rows(email, kind, since, limit)
@@ -1236,7 +1279,7 @@ class CadApi:
             st = self.cad.settings.standing(who.email)
         except CadError:
             return None
-        return st["may"] if st["active"] else None
+        return rbac.content_may(st["may"]) if st["active"] else None
 
     def upload(self, path: str, header: str, raw: bytes, who=None, client: tuple[str, str] = NO_CLIENT) -> tuple:
         """POST /api/cad/preplan/docs (#459): the file as the body, its details in the X-Sizeup-Doc header (server.py:
@@ -1251,7 +1294,7 @@ class CadApi:
                 if refused := self.permit(path, who, body, st, client):
                     return refused
                 body["operator"] = st["operator"]
-                body["_may"] = st["may"]
+                body["_may"] = rbac.content_may(st["may"])
             else:
                 body["_may"] = "dispatcher"        # all-in-one (roles not enforced): an editor, never an admin
             out = c.preplan_docs.upload(body, raw)
@@ -1266,22 +1309,23 @@ class CadApi:
         if who is None or not who.email:
             return "admin"
         try:
-            return self.cad.settings.standing(who.email)["may"]
+            return rbac.content_may(self.cad.settings.standing(who.email)["may"])
         except CadError:
             return "viewer"
 
     def read_refused(self, path: str, who) -> tuple[int, bytes, str] | None:
-        """A GET in ADMIN_READS from someone signed in who isn't an admin: the 403; else None (nothing is checked
-        without a verified person, as with the POSTs)."""
+        """A GET in ADMIN_READS from someone below its tier (READ_TIER): the 403; else None (nothing is checked without
+        a verified person, as with the POSTs)."""
         why = ADMIN_READS.get(path)
         if why is None or who is None or not who.email:
             return None
+        need = rbac.READ_TIER.get(path, "platform")
         try:
-            if self.cad.settings.standing(who.email)["may"] == "admin":
+            if rbac.reaches(self.cad.settings.standing(who.email)["may"], need):
                 return None
         except CadError:
             pass
-        return _json(403, {"error": f"Admins only: {why}"})
+        return _json(403, {"error": f"{rbac.TITLE[need]}: {why}"})
 
     def _prealert_info(self, kind: str, pid: int, who) -> tuple[int, bytes, str]:
         """GET /api/cad/prealerts/<kind>/<id>: the context bundle (sizeup/context_bundle.py). Fails closed: a verified
@@ -1323,7 +1367,7 @@ class CadApi:
         if who is None or not who.email:
             return False
         try:
-            return self.cad.settings.standing(who.email)["may"] == "admin"
+            return rbac.reaches(self.cad.settings.standing(who.email)["may"], "app")
         except CadError:
             return False
 
@@ -1377,10 +1421,10 @@ class CadApi:
         if who is None or not getattr(who, "email", ""):
             return _json(403, {"error": "Admins only: sign in"})
         try:
-            if self.cad.settings.standing(who.email)["may"] != "admin":
-                return _json(403, {"error": "Admins only: the logs (Settings > Station > Logs)"})
+            if not rbac.reaches(self.cad.settings.standing(who.email)["may"], "platform"):
+                return _json(403, {"error": "Platform admins only: the logs (Settings > Station > Logs)"})
         except CadError:
-            return _json(403, {"error": "Admins only: the logs (Settings > Station > Logs)"})
+            return _json(403, {"error": "Platform admins only: the logs (Settings > Station > Logs)"})
         from sizeup.cloud.cwlogs import LogsError
         if path.endswith("/status"):
             return _json(200, sl.status())
@@ -1409,13 +1453,13 @@ class CadApi:
                 self.cad.settings.note(op, "radios", f"stt_models/{key}/{f}", said(old.get(f)), said(new.get(f)))
 
     def _signed_admin(self, who) -> str | None:
-        """None when who is an admin with a verified sign-in; else why not (the 403's text)."""
+        """None when who is a platform admin with a verified sign-in; else why not (the 403's text)."""
         if who is None or not getattr(who, "email", ""):
-            return "Admins only: sign in"
+            return "Platform admins only: sign in"
         try:
-            return None if self.cad.settings.standing(who.email)["may"] == "admin" else "Admins only"
+            return None if rbac.reaches(self.cad.settings.standing(who.email)["may"], "platform") else "Platform admins only"
         except CadError:
-            return "Admins only"
+            return "Platform admins only"
 
     def _stations(self, who) -> tuple[int, bytes, str]:
         """GET /api/cad/stations: Settings > Station > Stations (sizeup/cloud/stations.py). The hub's only, and only for
@@ -1641,7 +1685,7 @@ class CadApi:
         body.pop("_may", None)                     # never the page's: what the person may read (premise notes, #403)
         body.pop("_email", None)                   # ... nor who wrote an intel note (notes.py: the sign-in's)
         if path in ("/api/cad/stations", "/api/cad/stt-workers") and not signed:
-            return _json(403, {"error": "Admins only: sign in"})     # a station's keys: never without a verified admin
+            return _json(403, {"error": "Platform admins only: sign in"})     # a station's keys: never without a verified admin
         try:
             if signed:                             # signed in: that's the operator, not what the page typed
                 st = c.settings.standing(who.email)
@@ -1649,15 +1693,19 @@ class CadApi:
                     return refused
                 body["operator"] = st["operator"]
                 if PREMISE.fullmatch(path) or PREPLAN.fullmatch(path) or DOCS.fullmatch(path):
-                    body["_may"] = st["may"]
+                    body["_may"] = rbac.content_may(st["may"])
                 if INTEL_NOTES.fullmatch(path) or INTEL_NOTE.fullmatch(path):     # a note's author, and an admin's say
-                    body["_may"], body["_email"] = st["may"], who.email
+                    body["_may"], body["_email"] = rbac.content_may(st["may"]), who.email
             elif DOCS.fullmatch(path):
                 body["_may"] = "dispatcher"            # all-in-one: an editor of site documents, never an admin (#459)
-            out = self._write(path, body, signed)
+            out = self._write(path, body, signed, st["may"] if signed else None)
+        except TierRefused as e:               # the write itself refused it (defence in depth, Settings.post / _users_op)
+            if signed:
+                self.refused(path, who, f"needs {e.need}; {e.role}", client)
+            return _json(403, {"error": str(e)})
         except LastAdmin as e:
             if signed:
-                self.refused(path, who, "the last admin", client)
+                self.refused(path, who, "the last platform admin", client)
             return _json(409, {"error": str(e)})
         except NoteForbidden as e:             # an intel note not this person's (sizeup/intel/notes.py): refused, logged
             if signed:
@@ -1680,11 +1728,12 @@ class CadApi:
         self.did(path, who, body, out, client)
         return _json(200, out)
 
-    def _write(self, path: str, body: dict, guard: bool):
-        """The write itself: its answer, None for no such route. guard: roles enforced: keep an admin."""
+    def _write(self, path: str, body: dict, guard: bool, actor: str | None = None):
+        """The write itself: its answer, None for no such route. guard: roles enforced: keep a platform admin. actor:
+        who is asking (their role; None: not enforced), checked again where Settings changes."""
         c = self.cad
         if m := SETTINGS.fullmatch(path):
-            return c.settings_post(m.group(1), body, guard=guard)
+            return c.settings_post(m.group(1), body, guard=guard, actor=actor)
         if path == "/api/cad/stations" and body.get("action") == "pool_whisper" and getattr(c, "stt_workers", None):
             from sizeup.cloud.sttworkers import WorkerError
             op = str(body.get("operator") or "")

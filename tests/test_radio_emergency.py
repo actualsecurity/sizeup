@@ -524,7 +524,7 @@ def test_the_prominent_services_are_a_radios_setting(tmp_path):
     assert page == {"prominent": ["fire", "ems", "other"], "default": ["fire", "ems", "other"], "edited": False,
                     "choices": ["fire", "police", "ems", "transit", "air", "other"]}
     assert cad.state()["radio_emergencies"] == {"prominent": ["fire", "ems", "other"]}
-    assert needs("/api/cad/settings/radio_emergencies") == "admin"
+    assert needs("/api/cad/settings/radio_emergencies") == "app"
     out = cad.settings_post("radio_emergencies", {"action": "set", "key": "prominent", "value": ["transit", "fire"],
                                                   "operator": "Lt. Test"})
     assert out["radio_emergencies"]["prominent"] == ["fire", "transit"] and out["radio_emergencies"]["edited"]

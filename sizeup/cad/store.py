@@ -137,6 +137,8 @@ CREATE TABLE incidents (
   geo_alts TEXT NOT NULL DEFAULT '',    -- a page's location not confirmed (#176): JSON [{label, lat, lon, town, confidence, why}] to pick from
   address_raw TEXT NOT NULL DEFAULT '', -- the text a feed or page gave that address was made from (sources.normal_location):
                                         -- what matching reads (sources.match_address); '' when a person set the address
+  address_alert TEXT NOT NULL DEFAULT '',  -- what an alert (ntfy pre-alert, the console's voice) may say of a feed's
+                                        -- location: built only from what parsed (sources.alert_location); '' = none
   unit TEXT NOT NULL DEFAULT '',        -- apartment / suite at the address, normalised ("Apt 3B", sizeup/addrunit.py); never
                                         -- part of address (that alone is geocoded, keyed and matched); '' = none
   caller_name TEXT NOT NULL DEFAULT '', -- NAME
@@ -305,7 +307,7 @@ CREATE TABLE IF NOT EXISTS settings_overrides (
 CREATE TABLE IF NOT EXISTS operators (  -- who works the console
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  role TEXT NOT NULL DEFAULT 'dispatcher',   -- admin | dispatcher | viewer (not enforced yet)
+  role TEXT NOT NULL DEFAULT 'dispatcher',   -- platform_admin | app_admin | dispatcher | viewer (legacy: admin)
   active INTEGER NOT NULL DEFAULT 1,
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL,
@@ -601,6 +603,8 @@ class Store:
             self.db.execute("ALTER TABLE incidents ADD COLUMN location_qualifier TEXT NOT NULL DEFAULT ''")
         if icols and "unit" not in icols:                # the apartment / suite at the address (addrunit.py): old rows ''
             self.db.execute("ALTER TABLE incidents ADD COLUMN unit TEXT NOT NULL DEFAULT ''")
+        if icols and "address_alert" not in icols:       # a feed location's parsed text for alerts: old rows ''
+            self.db.execute("ALTER TABLE incidents ADD COLUMN address_alert TEXT NOT NULL DEFAULT ''")
         tcols = {r["name"] for r in self.db.execute("PRAGMA table_info(radio_traffic)")}
         for col in ("alt_text", "alt_model"):            # the second transcript ("both": whisper next to AWS), 2026-10-08
             if tcols and col not in tcols:
@@ -696,6 +700,11 @@ class Store:
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
                 self.migrated.append(f"operators.{col} (Cloudflare Access sign-in)")
         self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS operators_email ON operators(email) WHERE email != ''")
+        # roles in tiers (2026-12-03, sizeup/rbac.py): every "admin" is a platform_admin. Checked on every open, like the
+        # columns above: with none left it changes nothing, so running it again is safe (a standby replica never writes)
+        if self.may_write() and self.db.execute("SELECT 1 FROM operators WHERE role = 'admin' LIMIT 1").fetchone():
+            n = self.db.execute("UPDATE operators SET role = 'platform_admin' WHERE role = 'admin'").rowcount
+            self.migrated.append(f"operators.role: {n} admin -> platform_admin")
         for col, decl in (("last_seen", "REAL"), ("last_ip", "TEXT NOT NULL DEFAULT ''"), ("last_ua", "TEXT NOT NULL DEFAULT ''")):
             if col not in cols:                          # when each was last seen (sizeup/cad/activity.py)
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} {decl}")
@@ -1516,7 +1525,7 @@ class Store:
                         acft_eta: int | None = None, acft_runway: str = "", acft_souls: int | None = None,
                         acft_level: int | None = None, acft_fuel: str = "", acft_cargo: str = "", geo_alts: str = "",
                         place: str = "", place_address: str = "", address_raw: str = "",
-                        location_qualifier: str = "", unit: str = "") -> int:
+                        location_qualifier: str = "", unit: str = "", address_alert: str = "") -> int:
         """ACCEPT EVENT: entered by a person, numbered at once, PENDING until units go (or, a
         non-emergency one, listed under NON-EMERGENCY EVENTS until closed). One from a 60 Control
         page waits as queued, with no number, until someone accepts it. emergency None = from the
@@ -1540,13 +1549,15 @@ class Store:
                 "INSERT INTO incidents (number, type, subtype, type_note, emergency, received_via, until_at, priority, "
                 "address, cross_street, lat, lon, geo_label, caller_name, caller_address, phone, remarks, source, "
                 "source_ref, status, created_at, accepted_at, acft_type, acft_nature, acft_eta, acft_runway, acft_souls, "
-                "acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw, location_qualifier, unit) VALUES (?, ?, "
-                "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw, location_qualifier, unit, "
+                "address_alert) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                "?, ?, ?)",
                 (number, type, subtype, type_note, int(bool(emergency)), received_via, until_at, priority, address,
                  cross_street, lat, lon, geo_label, caller_name, caller_address, phone, remarks, source, source_ref,
                  status, now, now if number else None, acft_type, acft_nature, acft_eta, acft_runway, acft_souls,
                  acft_level, acft_fuel, acft_cargo, geo_alts, place, place_address, address_raw if address else "",
-                 location_qualifier, unit))
+                 location_qualifier, unit, address_alert))
             iid = cur.lastrowid
             L = self.lists
             what = (L.type_label(type, subtype) or "type not set") + (
@@ -1575,11 +1586,11 @@ class Store:
     EDITABLE = ("type", "subtype", "type_note", "emergency", "received_via", "until_at", "priority", "address",
                 "cross_street", "lat", "lon", "geo_label", "caller_name", "caller_address", "phone", "remarks",
                 *(c for c, _ in AIRPORT_COLUMNS), "map_layers", "geo_alts", "place", "place_address", "address_raw",
-                "location_qualifier", "unit")
+                "location_qualifier", "unit", "address_alert")
     # changed, not spelled out in the log (place / place_address: the location's own line says them, #204; the
     # qualifier: said with the location, "location: IFO 12 Sample St")
     QUIET = ("lat", "lon", "geo_label", "remarks", "type_note", "until_at", "map_layers", "geo_alts", "place", "place_address",
-             "address_raw", "location_qualifier")
+             "address_raw", "location_qualifier", "address_alert")
 
     def update_incident(self, iid: int, fields: dict, operator: str = "", log: bool = True, quiet: bool = False) -> dict:
         """Edit an event's facts. A new TYPE/SUBTYPE re-sorts it emergency / non-emergency from the
@@ -1601,6 +1612,8 @@ class Store:
             changes["location_qualifier"] = ""        # another address (a feed's, a page's): where at the old one goes
         if "address" in changes and "address_raw" not in fields and inc["address_raw"]:
             changes["address_raw"] = ""               # the address is no longer the one that text made (a person's): theirs
+        if "address" in changes and "address_alert" not in fields and inc["address_alert"]:
+            changes["address_alert"] = ""             # not the address that was parsed any more (a person's)
         if inc.get("geo_alts") and ("lat" in changes or "address" in changes) and "geo_alts" not in fields:
             changes["geo_alts"] = ""                  # a person placed it: the page's location doubt is settled (#176)
         t, s = changes.get("type", inc["type"]), changes.get("subtype", inc["subtype"])

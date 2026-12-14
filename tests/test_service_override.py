@@ -80,7 +80,7 @@ def test_a_station_takes_the_hubs_and_never_its_own_cads_after():
 def test_an_admin_setting_per_system_audited_and_exported(tmp_path):
     cad = make_cad(tmp_path)
     cad.comms.context_broadcast = True                 # as on the hub behind Access: every reader is signed in (#419)
-    assert needs("/api/cad/settings/radio_services") == "admin"
+    assert needs("/api/cad/settings/radio_services") == "app"
     assert cad.state()["radio_services"] == ""
     out = post(cad, action="set", key=MINE, service="fire")
     assert out["radio_services"] == {MINE: "fire"} and cad.radio_services == {MINE: "fire"}
@@ -135,10 +135,10 @@ def test_only_admins_and_another_systems_only_signed_in(tmp_path):
     from tests.test_roles import CASEY, JORDAN, people
     people(cad)
     api = CadApi(cad)
-    assert needs("/api/cad/settings/radio_services") == needs("/api/cad/settings/radio_folders") == "admin"
+    assert needs("/api/cad/settings/radio_services") == needs("/api/cad/settings/radio_folders") == "app"
     body = json.dumps({"action": "set", "key": "fm:FG1", "service": "fire"}).encode()
     code, raw, _ = api.post("/api/cad/settings/radio_services", body, Identity(email=JORDAN))
-    assert code == 403 and json.loads(raw)["error"] == "Admins only (you: dispatcher)"
+    assert code == 403 and json.loads(raw)["error"] == "App admins only (you: dispatcher)"
     assert cad.radio_services == {"fm:FG1": "other"}
     code, raw, _ = api.post("/api/cad/settings/radio_services", body, Identity(email=CASEY))
     assert code == 200 and cad.radio_services == {"fm:FG1": "fire"}
@@ -581,7 +581,7 @@ NAV_SCENARIO = r"""
       sources: SRC2, folders: current, services: { ...services }, retag_waiting: ["p25:metro:9001"] }); }
     return real(method, path, body);
   };
-  global.canDo = (need) => need === "admin";
+  global.canDo = (need) => need === "app";
   N.open(""); await drain();
   const walk = (n) => [n, ...(n.children || []).flatMap(walk)];
   const tree = () => walk($("#rn-tree"));

@@ -2,6 +2,8 @@
 chunks it drops is never marked closed (its end says `lost`)."""
 from __future__ import annotations
 
+import pytest
+
 from sizeup.cloud import livelane
 from tests.test_live_audio import Clock, FakeClient, chunk, lane, meta
 
@@ -9,7 +11,7 @@ LOST = {"outcome": "lost", "clips": []}
 
 
 def two(clock):
-    ln = lane(clock, want=("fm:FG1", "paging:S2"))
+    ln = lane(clock, want=("fm:FG1", "fm:S2"))
     assert ln.admit(meta("FG1-1")) and ln.chunk("FG1-1", chunk(0))
     return ln
 
@@ -18,29 +20,37 @@ def full(monkeypatch):
     monkeypatch.setattr(livelane, "MAX_STREAMS", 1)
 
 
-def test_cut_after_close_before_the_post_sends_lost_and_no_closed(monkeypatch):
+def test_cut_before_close_sends_lost_and_no_closed(monkeypatch):
     full(monkeypatch)
     clock = Clock(0.0)
     ln = two(clock)
-    assert ln.chunk("FG1-1", chunk(1)) and ln.close("FG1-1")
+    assert ln.chunk("FG1-1", chunk(1))
     assert ln.admit(meta("S2-1", "paging", "S2"))                       # a higher tier takes the cap: FG1-1 is cut
+    assert not ln.close("FG1-1")                                        # its audio's end comes after: never closed
     c = FakeClient()
     assert ln.send_once(c)
     by = {s["sid"]: s for s in c.bodies[0]["streams"]}
     assert by["FG1-1"]["chunks"] == [] and by["FG1-1"]["end"] == LOST and "closed" not in by["FG1-1"]
 
 
-def test_cut_after_the_closing_post_keeps_the_closed_already_sent(monkeypatch):
+@pytest.mark.parametrize("posted", [False, True])
+def test_a_closed_stream_holds_no_slot_so_the_cap_never_cuts_it(monkeypatch, posted):
+    """(#1036 PR 4) Closed before or after its closing post: the cap has room, the closed stream is untouched."""
     full(monkeypatch)
     clock = Clock(0.0)
     ln = two(clock)
-    assert ln.close("FG1-1")
+    assert ln.chunk("FG1-1", chunk(1)) and ln.close("FG1-1")
     c = FakeClient()
-    assert ln.send_once(c) and c.bodies[0]["streams"][0]["closed"] is True and ln._streams["FG1-1"].closed_at is not None
-    assert ln.admit(meta("S2-1", "paging", "S2"))
+    if posted:
+        assert ln.send_once(c) and ln._streams["FG1-1"].closed_at is not None
+    assert ln.admit(meta("S2-1", "paging", "S2")) and ln.counts["cut"] == 0
+    assert not ln.admit(meta("S2-2", "paging", "S2"))                   # the one slot is S2-1's now
+    s = ln._streams["FG1-1"]
+    assert not s.cut and s.end is None and s.meta["closed"] is True
+    ln.end("FG1-1", {"outcome": "clip", "clips": [{"id": "FG1-1", "offset_s": 0.0, "dur_s": 0.75}]})
     assert ln.send_once(c)
-    by = {s["sid"]: s for s in c.bodies[1]["streams"]}
-    assert by["FG1-1"]["end"] == LOST and by["FG1-1"]["closed"] is True
+    last = {x["sid"]: x for x in c.bodies[-1]["streams"]}["FG1-1"]
+    assert last["closed"] is True and last["end"]["outcome"] == "clip"            # its own end, never lost
 
 
 def test_a_closed_streams_late_chunk_drop_means_no_closed():

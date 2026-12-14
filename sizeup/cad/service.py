@@ -2681,8 +2681,8 @@ class Cad:
     def settings_get(self) -> dict:
         return self.settings.page()
 
-    def settings_post(self, section: str, body: dict, guard: bool = False) -> dict:
-        return self.settings.post(section, body, guard)
+    def settings_post(self, section: str, body: dict, guard: bool = False, actor: str | None = None) -> dict:
+        return self.settings.post(section, body, guard, actor)
 
     def settings_export(self) -> dict:
         return self.settings.export()

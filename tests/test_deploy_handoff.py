@@ -50,17 +50,17 @@ def test_drain_answers_new_requests_503_retry_after_and_lets_the_one_in_flight_f
     from sizeup.web.server import WebServer
     started, release = threading.Event(), threading.Event()
 
-    def close_incident(iid):
+    def set_mode(mode, sdr=None):
         started.set()
         release.wait(5)
-        return True
-    ws = WebServer("127.0.0.1", 0, {}, lambda: {"time": 0}, lambda cid: None, close_incident)
+        return None
+    ws = WebServer("127.0.0.1", 0, {}, lambda: {"time": 0}, lambda cid: None, set_mode)
     serving = threading.Thread(target=ws.serve_forever, daemon=True)
     serving.start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     assert get(base + "/healthz")[0] == 200
     out = {}
-    t = threading.Thread(target=lambda: out.setdefault("r", get(base + "/api/incident/x/close", b"{}")))
+    t = threading.Thread(target=lambda: out.setdefault("r", get(base + "/api/mode", b'{"mode":"off"}')))
     t.start()
     assert started.wait(5)
     ws.drain(wait_s=5)
@@ -85,13 +85,13 @@ def test_a_write_is_refused_while_the_fence_says_the_lease_isnt_ours():
             return self.good
     f = F()
     closed = []
-    ws = WebServer("127.0.0.1", 0, {}, lambda: {"time": 0}, lambda cid: None, lambda iid: closed.append(iid) or True, fence=f)
+    ws = WebServer("127.0.0.1", 0, {}, lambda: {"time": 0}, lambda cid: None, lambda mode, sdr=None: closed.append(mode) or None, fence=f)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     try:
-        assert get(base + "/api/incident/a/close", b"{}")[0] == 200
+        assert get(base + "/api/mode", b'{"mode":"a"}')[0] == 200
         f.good = False
-        code, headers, _ = get(base + "/api/incident/b/close", b"{}")
+        code, headers, _ = get(base + "/api/mode", b'{"mode":"b"}')
         assert code == 503 and headers["Retry-After"] == "2"
         assert get(base + "/healthz")[0] == 200            # reads go on (the watchdog ends the process)
         assert closed == ["a"]

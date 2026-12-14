@@ -49,7 +49,7 @@ const StationLogsView = (() => {
   function settingsCard() {
     const s = S.data && S.data.station_logs;
     if (!s) return null;
-    const admin = canDo("admin");
+    const admin = canDo("platform");
     const card = sCard(sCardHead("Shipping", s.on.value ? `${s.level.value}+` : "off",
       sHelp("The station sends its sizeup units' journal every ~45 s, gzipped, over its hub link. Credentials are "
         + "redacted; a line that still looks like one is dropped. The adapter's own lines stay on the station unless turned on. The same line repeated is sent 5 times per 10 min, then "

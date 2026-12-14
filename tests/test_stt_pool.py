@@ -827,7 +827,7 @@ def test_admins_add_rotate_and_revoke_workers_audited_without_a_token(tmp_path):
     reg = WorkerRegistry(MonitorDb(tmp_path / "hub.sqlite"), log=lambda s: None)
     cad.stt_workers = reg
     api = CadApi(cad)
-    assert "/api/cad/stt-workers" in ADMIN_READS and needs("/api/cad/stt-workers") == "admin"
+    assert "/api/cad/stt-workers" in ADMIN_READS and needs("/api/cad/stt-workers") == "platform"
     for who in (None, Identity(email=JORDAN)):
         assert api.get("/api/cad/stt-workers", "", who)[0] == 403
         assert api.post("/api/cad/stt-workers", json.dumps({"action": "add", "id": "gpu-x"}).encode(), who)[0] == 403

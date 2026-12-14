@@ -684,8 +684,7 @@ def test_hub_logs_each_request_but_not_the_routine_ones():
     import urllib.request
     from sizeup.web.server import WebServer
     lines = []
-    ws = WebServer("127.0.0.1", 0, {}, lambda: {"time": 0}, lambda cid: None, lambda iid: False,
-                   access_log=lines.append)
+    ws = WebServer("127.0.0.1", 0, {}, lambda: {"time": 0}, lambda cid: None, access_log=lines.append)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     try:

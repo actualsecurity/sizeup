@@ -277,7 +277,7 @@ def test_a_step_after_an_sdr_change_is_warned_once_and_a_step_without_an_event_i
     ins.turn()
     hints = ins.hints()
     assert len(hints) == 1 and hints[0]["kind"] == "metrics_shift" and hints[0]["level"] == "warn"
-    assert hints[0]["channel"] == "FG1" and hints[0]["link"] == f"#settings/radios/signal?s=FG1&at={int(t)}"
+    assert hints[0]["channel"] == "FG1" and hints[0]["link"] == f"#settings/platform/stations/signal?s=FG1&at={int(t)}"
 
 
 def test_no_warning_until_half_an_hour_after_and_none_after_two_days(tmp_path):
@@ -451,7 +451,7 @@ def test_views_are_for_signed_in_admins_and_bounded(tmp_path):
     cad.station_metrics_insight = mi.Insight(s, log=lambda m: None)
     for who in (None, Identity(email=""), Identity(email=JORDAN)):
         code, raw, _ = api.get("/api/cad/metrics", "view=squelch", who)
-        assert code == 403 and b"FG1" not in raw and json.loads(raw)["error"].startswith("Admins only")
+        assert code == 403 and b"FG1" not in raw and "admins only" in json.loads(raw)["error"]
     code, raw, _ = api.get("/api/cad/metrics", "view=squelch", Identity(email=CASEY))
     out = json.loads(raw)
     assert code == 200 and [c["subject"] for c in out["channels"]] == ["FG1"] and out["channels"][0]["open"] == 10.0

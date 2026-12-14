@@ -121,7 +121,7 @@ def test_read_only_viewers_too_like_the_place_search(cad):
 
 def test_the_304_round_trip_through_the_server(cad):
     from sizeup.web.server import WebServer
-    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda *_: None, lambda *_: False, cad=CadApi(cad))
+    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda *_: None, cad=CadApi(cad))
     t = threading.Thread(target=srv.httpd.serve_forever, daemon=True)
     t.start()
     try:

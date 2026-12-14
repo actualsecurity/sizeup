@@ -362,7 +362,7 @@ def test_another_apps_dongle_is_never_taken_and_its_job_stands_in_elsewhere(rig)
 def test_the_hub_sends_groups_to_the_station_and_audits_them(tmp_path):
     from sizeup.cad.api import needs, summarize
     from sizeup.cloud.station import CALLS
-    assert "set_antenna_groups" in CALLS and needs("/api/antenna-groups") == "admin"
+    assert "set_antenna_groups" in CALLS and needs("/api/antenna-groups") == "platform"
     s, _ = summarize("/api/antenna-groups", {"groups": GROUPS}, {}, None)
     assert s == "Antenna groups: UHF (3 SDRs: Fire/EMS 15 > South 2 > FG1); 700 (2 SDRs: MRRS 770 > MRRS 773)"
     assert summarize("/api/antenna-groups", {"groups": []}, {}, None)[0] == "Antenna groups: none"
