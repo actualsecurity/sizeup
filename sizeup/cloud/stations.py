@@ -268,6 +268,7 @@ class StationRegistry:
         self.on_delete: Callable[[str], None] | None = None        # the hub's: drop what it keeps per station id
         self._reconf_since: float | None = None   # reconfigured(): posting as the current id from its config since
         self._lock = threading.Lock()
+        self._deleting = threading.Lock()         # station_deleted's read-modify-writes (delete, add, deletion_done)
 
     # -- the database -------------------------------------------------------------------------------------------
 
@@ -727,8 +728,9 @@ class StationRegistry:
                     (sid, name, digest(token), digest(status_token(token)), self.clock(), by or ""))
         except sqlite3.IntegrityError:
             raise StationError(f"{sid} exists: Rotate issues it a new token") from None
-        if sid in self.deleted():                 # the id again, a new station: its metrics count from now on
-            self._set_deleted({k: v for k, v in self.deleted().items() if k != sid})
+        with self._deleting:
+            if sid in self.deleted():             # the id again, a new station: its metrics count from now on
+                self._set_deleted({k: v for k, v in self.deleted().items() if k != sid})
         self.log(f"stations: {sid} added by {by or 'someone'}")
         return token
 
@@ -783,10 +785,11 @@ class StationRegistry:
 
     def deletion_done(self, sid: str) -> None:
         """Its metric rows removed (or nothing left to remove): a new station may take the id."""
-        d = self.deleted()
-        if sid in d and d[sid].get("pending"):
-            d[sid] = {k: v for k, v in d[sid].items() if k != "pending"}
-            self._set_deleted(d)
+        with self._deleting:
+            d = self.deleted()
+            if sid in d and d[sid].get("pending"):
+                d[sid] = {k: v for k, v in d[sid].items() if k != "pending"}
+                self._set_deleted(d)
 
     def _set_deleted(self, d: dict[str, dict]) -> None:
         old = sorted(d.items(), key=lambda kv: (bool(kv[1].get("pending")), kv[1].get("at") or 0))
@@ -808,13 +811,14 @@ class StationRegistry:
             raise StationError(f"no station {sid}")
         if row["revoked"] is None:
             raise StationError(f"{sid} is active: revoke it first")
-        if self.shared and self.retired() is None and (sid == self.legacy_id() or sid in self.aliases()):
+        if self._shared_in_use() and (sid == self.legacy_id() or sid in self.aliases()):
             # the shared token still serves this id: its metrics are the live station's (metrics_ignored counts them)
             raise StationError(f"{sid} is the shared token's station (still in use): its revoked own token stays listed "
                                "until the shared token is retired")
-        self._w("DELETE FROM stations WHERE id = ?", (sid,))
-        self._set_deleted({**self.deleted(), sid: {"at": self.clock(), "by": by or "", "hash": row["hash"],
-                                                   "pending": True}})
+        with self._deleting:             # (the janitor's deletion_done meanwhile must not drop this entry)
+            self._w("DELETE FROM stations WHERE id = ?", (sid,))
+            self._set_deleted({**self.deleted(), sid: {"at": self.clock(), "by": by or "", "hash": row["hash"],
+                                                       "pending": True}})
         self._used.pop(sid, None)
         self._written.pop(sid, None)
         self.forget(sid)
@@ -824,6 +828,11 @@ class StationRegistry:
                 self.on_delete(sid)
             except Exception as e:  # noqa: BLE001 - its rows are ignored when read anyway (metrics_ignored)
                 self.log(f"stations: {sid}: its kept data not dropped: {type(e).__name__}: {e}")
+
+    def _shared_in_use(self) -> bool:
+        """The shared token serves its station: configured here and not retired, or (a process without it, e.g. the CLI
+        run without SIZEUP_STATION_TOKEN) not retired and seen in use by the hub (hub.sqlite's last used)."""
+        return self.retired() is None and (bool(self.shared) or self.shared_used() is not None)
 
     def metrics_ignored(self, sid: str) -> bool:
         """What the hub keeps per station id (its signal metrics: sizeup/cloud/metricstore.py, and all that is worked

@@ -397,3 +397,52 @@ def test_pooled_stations_and_a_revoked_stray_at_once(tmp_path):
     assert ins.paging_levels("S2") == alone                   # its weak pages out of the pool: the real ceiling holds
     put(store, "st-once", "S2", [dict(floor[-1], at=NOW - 3 * 3600)])     # an unknown id seen once: nothing either
     assert ins.paging_levels("S2") == alone
+
+
+def test_a_process_without_the_shared_token_still_never_deletes_its_station(tmp_path):
+    """The CLI run without SIZEUP_STATION_TOKEN: its registry has no shared token, but hub.sqlite says the hub's shared
+    token is in use (its last used), so Delete of that token's station (or a former id) is refused there too."""
+    reg, _store, _ins = setup(tmp_path)
+    reg.add(REAL)
+    reg.revoke(REAL)
+    reg.touch(reg.resolve(SHARED))                            # the hub saw the shared token (written to hub.sqlite)
+    cli = StationRegistry(MonitorDb(tmp_path / "hub.sqlite"), shared="", legacy_id=REAL, clock=Clock(),
+                          log=lambda m: None)
+    with pytest.raises(StationError, match="shared token's station"):
+        cli.delete(REAL)
+    assert cli.row(REAL) is not None and cli.pending_deletions() == []
+    reg.retire_shared(force=True)                             # retired (the hub): an ordinary revoked station then
+    cli.delete(REAL)
+    assert cli.pending_deletions() == [REAL]
+
+
+def test_a_delete_racing_the_janitors_deletion_done_keeps_both(tmp_path):
+    """delete (an admin's request) and deletion_done (the janitor's thread) both rewrite meta station_deleted: neither
+    may drop the other's change (a lost pending entry would let the id be added again over its old rows)."""
+    import threading
+    reg, _store, _ins = setup(tmp_path)
+    for sid in ("st-one", "st-two"):
+        reg.add(sid)
+        reg.revoke(sid)
+    reg.delete("st-one")
+    read, go = threading.Event(), threading.Event()
+    real = reg.deleted
+
+    def slow():                                               # the janitor's read, then a pause before its write
+        d = real()
+        if threading.current_thread().name == "janitor":
+            read.set()
+            go.wait(5)
+        return d
+    reg.deleted = slow
+    t1 = threading.Thread(target=reg.deletion_done, args=("st-one",), name="janitor")
+    t1.start()
+    assert read.wait(5)
+    t2 = threading.Thread(target=reg.delete, args=("st-two",), name="admin")
+    t2.start()
+    time.sleep(0.2)
+    go.set()
+    t1.join(5)
+    t2.join(5)
+    reg.deleted = real
+    assert reg.pending_deletions() == ["st-two"] and set(reg.deleted()) == {"st-one", "st-two"}
