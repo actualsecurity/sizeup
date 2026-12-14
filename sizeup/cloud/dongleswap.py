@@ -91,7 +91,7 @@ class AutoReplace:
             return
         c = next((x for x in _list(o.get("choices")) if isinstance(x, dict)), {})
         name = c.get("name") or new
-        click = f"{self.public_url}/cad#settings/radios/receivers?sdr={new}" if self.public_url else ""
+        click = f"{self.public_url}/cad#settings/platform/stations/receivers?sdr={new}" if self.public_url else ""
         n.send(f"Auto-replaced SDR {o.get('name') or o.get('missing')}",
                f"{jobs} moved to new SDR {name}" + (f" ({c['product']})" if c.get("product") else "")
                + f" · gone SDR {o.get('missing')}" + (f" out of group {o['group']}" if o.get("group") else "") + ".",

@@ -47,11 +47,14 @@ class MemWatch:
     def __init__(self, notify: Callable[[str, str, int], None], since_traffic: Callable[[], float | None],
                  log: Callable[[str], None], read=cgroup_memory, redeploy: Callable[[], str] = ecs_redeploy,
                  clock: Callable[[], float] = time.monotonic, warn: float = WARN_PCT, crit: float = CRIT_PCT,
-                 force: float = FORCE_PCT, quiet_s: float = QUIET_S, planned: Callable[[], None] | None = None) -> None:
+                 force: float = FORCE_PCT, quiet_s: float = QUIET_S, planned: Callable[[], None] | None = None,
+                 also: Callable[[], object] | None = None) -> None:
         self.notify, self.since_traffic, self.log, self.read, self.redeploy, self.clock = (
             notify, since_traffic, log, read, redeploy, clock)
         self.warn, self.crit, self.force, self.quiet_s = warn, crit, force, quiet_s
         self.planned = planned or (lambda: None)  # the consoles told "update soon" (sizeup/updatenotice.py)
+        # another thread's watchdog run from this loop (StationHealth.watchdog: its heartbeat, a stalled Health monitor)
+        self.also = also
         self._noticed: float | None = None
         self._handed: float | None = None
         self.last: dict | None = None
@@ -95,3 +98,8 @@ class MemWatch:
                 self.tick()
             except Exception as e:  # noqa: BLE001 - the watchdog never takes the hub down
                 self.log(f"memwatch: {type(e).__name__}: {e}")
+            if self.also is not None:
+                try:
+                    self.also()
+                except Exception as e:  # noqa: BLE001 - nor the Health watchdog it runs
+                    self.log(f"memwatch: health watchdog: {type(e).__name__}: {e}")

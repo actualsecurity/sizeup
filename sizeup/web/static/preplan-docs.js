@@ -387,7 +387,7 @@ window.PreplanDocs = (() => {
     admin.title = "Only admins see it";
     const fields = el("div", "row pp-fields");
     fields.append(kind, floor, page);
-    if (canDo("admin")) fields.append(admin);
+    if (canDo("app")) fields.append(admin);
     const pdfPlan = () => OVERLAY.includes(kind.value) && (d ? d.mime === "application/pdf" : !!(file.files[0] && /pdf$/i.test(file.files[0].type || file.files[0].name)));
     const sync = () => { show(page, pdfPlan()); };
     kind.addEventListener("change", sync);
@@ -411,12 +411,12 @@ window.PreplanDocs = (() => {
       setText(err, "");
       const meta = { title: title.value, kind: kind.value, floor: floor.value };
       if (pdfPlan() && page.value) meta.page = Number(page.value);
-      if (canDo("admin")) meta.admin_only = adminCb.checked;
+      if (canDo("app")) meta.admin_only = adminCb.checked;
       try {
         if (d) {
           const body = { ...meta, operator: operator() };
           if (d.page && body.page === d.page) delete body.page;
-          if (!canDo("admin")) delete body.admin_only;
+          if (!canDo("app")) delete body.admin_only;
           await api("POST", `/api/cad/preplan/docs/${d.id}`, body);
           UI.toast("Saved");
         } else {

@@ -34,6 +34,8 @@
 #                                critical one stuck or an alarm delivered too late stays on Health until dropped here
 #   sizeup-station version
 #
+# restart, start, update, rollback, secrets, adapter setup|remove and autoupdate now restart sizeup: they first say how
+# many incident-adapter log-ons are left, since each restart spends one (#1112; nothing said without an adapter).
 # Never prints a secret: the hub check goes through the station itself (POST /api/station-mode/test).
 set -euo pipefail
 
@@ -52,6 +54,15 @@ need_root() {
   if [ "$(id -u)" -ne 0 ]; then
     exec sudo "$0" "$@"
   fi
+}
+
+# (#1112) before a command that restarts sizeup: each restart spends an incident-adapter log-on, and how many are left
+# (sizeup/sources/starts.py; nothing said when no adapter ever started here)
+STARTS=/var/lib/sizeup/state/source_starts.json
+logon_note() {
+  [ -f "$STARTS" ] || return 0
+  (cd / && PYTHONPATH="$APP" PYTHONDONTWRITEBYTECODE=1 timeout 10 "$VENV/bin/python" -S -P -m sizeup.sources.starts warn "$STARTS") \
+    2>/dev/null || true
 }
 
 # The updater running now (a oneshot is "activating" while it runs, waiting for its moment included)
@@ -300,6 +311,7 @@ case "$cmd" in
     exec journalctl "${units[@]}" "$@" ;;
   restart|start|stop)
     need_root "$cmd" "$@"
+    [ "$cmd" = stop ] || logon_note
     systemctl "$cmd" "$UNIT"
     # trunk-recorder's own service (#71): a restart leaves it on the control channel; stop stops the radios, it too
     if [ -f /etc/systemd/system/sizeup-trunk-recorder.service ]; then
@@ -318,6 +330,7 @@ case "$cmd" in
       updater_busy
       exit 1
     fi
+    logon_note
     exec bash "$INSTALLER" --update "$@" ;;
   autoupdate)
     sub="${1:-status}"
@@ -348,6 +361,7 @@ case "$cmd" in
       now)
         need_root autoupdate "$@"
         # an update waiting for its moment (a burst of hub deploys, the station busy) goes now: no settling, no queue
+        logon_note
         python3 -I "$UPDATER" now
         systemctl start sizeup-update.service
         python3 -I "$UPDATER" status ;;
@@ -362,8 +376,9 @@ case "$cmd" in
       updater_busy
       exit 1
     fi
+    logon_note
     exec python3 -I "$UPDATER" rollback "$@" ;;     # (--force: to a release whose adapter isn't set up now, #301)
-  secrets) need_root secrets "$@"; exec bash "$INSTALLER" --secrets ;;
+  secrets) need_root secrets "$@"; logon_note; exec bash "$INSTALLER" --secrets ;;
   adapter)
     sub="${1:-status}"
     case "$sub" in
@@ -373,6 +388,7 @@ case "$cmd" in
           updater_busy
           exit 1
         fi
+        logon_note
         rc=0
         python3 -I "$UPDATER" adapter "$@" || rc=$?
         # the updater installs (or takes out) the adapter now, side by side

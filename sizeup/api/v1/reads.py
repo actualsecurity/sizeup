@@ -4,7 +4,7 @@ CAD method that writes, and the API layer never opens a database (everything goe
 
 Same rules as the console, for the person the device token names (principal.py):
   - a person's role is Settings.standing_readonly(email)["may"] (standing() without person()'s INSERT: a GET never
-    writes) (viewer < dispatcher < admin), as the console's `_may`; every
+    writes) (viewer < dispatcher < admin; platform_admin and app_admin both "admin" here, rbac.content_may), as the console's `_may`; every
     read here is the least role, "read", so a viewer gets all of it, and what a role may not see is left out where
     the console leaves it out: premise notes and pre-plan points by category/kind (`for_incident(inc, may)`), another
     P25 system's radio rows unless sourcekeys.may_see_context (the thread's request context is the person's);
@@ -26,6 +26,7 @@ import threading
 
 from sizeup import sourcekeys
 
+from sizeup import rbac
 from sizeup.cad.store import CadError         # the CAD's own exception for no such row or a refusal, nothing else
 
 from . import paging
@@ -122,10 +123,11 @@ class Reads:
     # -- the person -----------------------------------------------------------------------------------------------
 
     def may(self, principal) -> str:
-        """The person's standing as the console reads it (CadApi._may): viewer | dispatcher | admin. Read only: an
+        """The person's standing as the console reads it (CadApi._may): viewer | dispatcher | admin (platform_admin and
+        app_admin both read as "admin": the content readers know no more tiers, rbac.content_may). Read only: an
         unknown email is a viewer and is never added to the CAD."""
         try:
-            return self._cad.settings.standing_readonly(principal.email)["may"]
+            return rbac.content_may(self._cad.settings.standing_readonly(principal.email)["may"])
         except CadError:                    # as CadApi._may: the least (not reused: it takes the console's Identity)
             return "viewer"
 

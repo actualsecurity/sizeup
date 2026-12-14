@@ -146,6 +146,34 @@ def test_one_persons_tab_never_takes_anothers_place():
     assert w.signal()["channels"] == ["fm:FG1"] and w.listeners() == 1
 
 
+def test_a_heartbeat_overtaken_by_a_later_one_of_its_tab_changes_nothing():
+    """A closing tab's [] handled before its last beat, still in flight (two keepalive POSTs, out of order): the late beat
+    never puts the tab back in the set for a lease. One without a seq (an older page) is taken as before."""
+    clock = Clock()
+    w = Want(clock=clock)
+    w.heartbeat("tab-0001", "who:a@x", ["fm:FG1"], True, seq=1)
+    w.heartbeat("tab-0001", "who:a@x", [], True, seq=3)                       # the tab closed
+    assert w.heartbeat("tab-0001", "who:a@x", ["fm:FG1"], True, seq=2) == frozenset()     # its beat before, late
+    assert w.signal()["channels"] == [] and w.listeners() == 0
+    w.heartbeat("tab-0002", "who:a@x", ["fm:FG1", "fm:FG2"], True, seq=5)
+    assert w.heartbeat("tab-0002", "who:a@x", ["fm:FG1"], True, seq=4) == frozenset({"fm:FG1", "fm:FG2"})
+    assert w.heartbeat("tab-0002", "who:a@x", ["fm:FG1"], True, seq=5) == frozenset({"fm:FG1", "fm:FG2"})   # (a repeat)
+    w.heartbeat("tab-0002", "who:a@x", ["fm:FG2"], True, seq=6)
+    assert w.signal()["channels"] == ["fm:FG2"]
+    w.heartbeat("tab-0001", "who:b@x", ["fm:FG1"], True, seq=1)               # another person's tab of the same id
+    w.heartbeat("tab-0003", "who:a@x", ["fm:FG3"], True)                      # no seq
+    assert w.signal()["channels"] == ["fm:FG1", "fm:FG2", "fm:FG3"]
+
+
+def test_the_hub_drops_a_want_heartbeat_overtaken_by_its_tabs_release(hub):
+    _post(hub.url, "/api/live/want", {"id": "tab-0009", "seq": 1, "sources": ["fm:FG1"]})
+    _post(hub.url, "/api/live/want", {"id": "tab-0009", "seq": 3, "sources": []})
+    code, got = _post(hub.url, "/api/live/want", {"id": "tab-0009", "seq": 2, "sources": ["fm:FG1"]})
+    assert code == 200 and got["channels"] == 0
+    code, st = _post(hub.url, "/api/station/state", {"at": time.time(), "talking": [], "paging": []})
+    assert code == 200 and st["live_want"]["channels"] == []
+
+
 def test_the_hub_asks_only_for_channels_it_has(hub):
     _post(hub.url, "/api/live/want", {"id": "tab-0001", "sources": ["fm:FG1", "fm:Nowhere", "air:FG1", "tg:99999",
                                                                    "fm:South 2"]})
@@ -364,6 +392,28 @@ def test_record_off_on_the_hub_drops_a_wanted_channel(hub):
     assert got["dropped"] == {"record_off": 2} and app.hub.relay.streams == {}
 
 
+def test_the_hub_logs_a_talkgroups_listed_name_and_an_fm_label(hub):
+    """The wanted-set log line names a P25 channel by the station's listed name (else label, else the key) and an
+    fm channel by its label, through the hub's own resolver."""
+    hb, lines = hub.app.hub, []
+    hb.relay.log = lines.append
+    hb.talkgroups = [{"source": "p25:mrrs:9", "system": "mrrs", "tg": 9, "name": "Dispatch A"},
+                     {"source": "p25:mrrs:10", "system": "mrrs", "tg": 10, "label": "Tac B"},
+                     {"source": "p25:mrrs:11", "system": "mrrs", "tg": 11}]
+    hb.relay.want.heartbeat("tab-1", "who:a@x", ["p25:mrrs:9", "p25:mrrs:10", "p25:mrrs:11"], True)
+    assert "live: wanted set 0 -> 3 (+Tac B, +p25:mrrs:11, +Dispatch A)" in lines, lines
+    assert hb._live_name("fm:FG1") == "FG1" and hb._live_name("p25:other:1") == "p25:other:1"
+
+
+def test_the_listener_id_in_the_debug_read_differs_across_boots():
+    ids = []
+    for _ in range(2):
+        w = Want()
+        w.heartbeat("tab-1", "who:a@x", ["fm:FG1"], True)
+        ids.append(w.contributions()[0]["listener"])
+    assert ids[0] != ids[1]
+
+
 # -- the stream endpoint's gate ----------------------------------------------------------------------------------------
 class Access:
     def identify(self, headers):
@@ -379,7 +429,7 @@ def site():
     servers = []
 
     def make(access):
-        ws = WebServer("127.0.0.1", 0, {}, lambda: {"time": 0}, lambda cid: None, lambda iid: False, access=access,
+        ws = WebServer("127.0.0.1", 0, {}, lambda: {"time": 0}, lambda cid: None, access=access,
                        role="hub", live=r)
         threading.Thread(target=ws.serve_forever, daemon=True).start()
         servers.append(ws)
@@ -760,3 +810,35 @@ def test_to_mulaw_is_the_stations_encoder_for_every_int16_value():
     got = json.loads(liveaudio.to_mulaw(line))
     assert got["codec"] == "mulaw8k" and base64.b64decode(got["data"]) == mulaw_encode(pcm / 32767.0)
     assert liveaudio.to_mulaw(line.replace(b"pcm16_8k", b"mulaw8k")) == line.replace(b"pcm16_8k", b"mulaw8k")
+
+
+def test_clean_end_keeps_a_negative_clip_offset_within_its_bound():
+    clean = lambda off, dur: Relay._clean_end({"outcome": "clip", "clips": [{"id": "FG1-1800000000000", "offset_s": off, "dur_s": dur}]})["clips"]  # noqa: E731
+    assert clean(-0.2, 3.0)[0]["offset_s"] == -0.2     # a P25 clip's joined key-up: relayed unchanged
+    assert clean(-1.0, 30.0)[0]["offset_s"] == -1.0   # the most a key-up may precede
+    assert clean(-1.5, 30.0) == [] and clean(-9.0, 30.0) == []   # speech the stream never carried: dropped, plays
+    assert clean(-0.3, 0.3) == []                      # ended before the stream began
+    assert clean(-900.0, 3.0) == []
+    assert clean(1.0, 0) == [] and clean(1.0, -1.0) == []   # no length: dropped, never marked heard
+    for bad in (float("nan"), float("inf"), float("-inf"), None, "1"):
+        assert clean(bad, 3.0) == [] and clean(0.0, bad) == []
+
+
+def test_a_stream_a_player_gave_up_is_counted_by_why_and_in_the_live_line():
+    """#1051: a stuck stream a player's watchdog ended (its GET quiet, its end known but its audio not done, gone from
+    the push) is counted, so a stuck-then-rescued stream shows in the logs: gaveup=N(get=.. end=.. gone=..)."""
+    r = relay()
+    for k, why in enumerate(("get", "get", "end", "gone", "nonsense")):
+        r.fetched("who:a@x", f"FG1-{k}")
+    assert r.player_qos([{"sid": "FG1-0", "u": 0, "gu": 1, "why": "get"}, {"sid": "FG1-1", "gu": 1, "why": "get"},
+                         {"sid": "FG1-2", "gu": 1, "why": "end"}, {"sid": "FG1-3", "gu": 1, "why": "gone"},
+                         {"sid": "FG1-4", "gu": 1, "why": "nonsense"}], "who:a@x") == 5
+    r.fetched("who:a@x", "FG1-9")
+    r.player_qos([{"sid": "FG1-9", "u": 0}], "who:a@x")                         # played out: no give-up
+    t = r.stats.window(300)["hub"]
+    assert (t["q_streams"], t["q_gaveup"], t["q_gu_get"], t["q_gu_end"], t["q_gu_gone"]) == (6, 5, 2, 1, 1)
+    assert "gaveup=5(get=2 end=1 gone=1)]" in r.live_line(300)
+    r2 = relay()
+    r2.fetched("who:a@x", "FG1-0")
+    r2.player_qos([{"sid": "FG1-0", "u": 0}], "who:a@x")
+    assert "gaveup" not in r2.live_line(300)

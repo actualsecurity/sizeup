@@ -149,7 +149,10 @@ def browser_page(site):
 
 
 def open_at(pg, site, section, ready):
-    pg.goto(site.base + f"/cad#settings/{section}")
+    pg.goto(site.base + f"/cad#settings/{'platform/alerts' if section == 'system' else section}")
+    if section == "system":             # (the whole old System page: the cards of every place)
+        from tests.test_settings_no_redraw import show_all_system_cards
+        show_all_system_cards(pg)
     pg.fill("#operator", "JD")
     pg.wait_for_selector(ready)
     pg.wait_for_function("() => S.data && !S.loading")

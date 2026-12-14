@@ -37,13 +37,14 @@ down to, or one the hub lists as "rejected" after it failed to apply) moves to t
 reason and error, so the events behind it go on. Kept on disk across restarts, bounded (QUARANTINE_ROWS: the oldest
 non-critical rows go; QUARANTINE_AUDIO: the oldest clips go, the rows stay; a clip over QUARANTINE_CLIP is not kept).
 A critical one (CRITICAL_KINDS: a page, its text, a P25 emergency, an incident source's event; never one the hub calls
-malformed) is sent again on a slow schedule (RETRY_S), as a new event at the end of the outbox (its row carries qid),
-for CRITICAL_TRIES / CRITICAL_FOR_S, then "stuck"; the hub keys pages, transmissions and alarms by their ids, so a
-copy is harmless. A source_event is a snapshot: a quarantined one the feed has a newer snapshot of since
-(source_latest) is dropped, never sent again over it (the hub also ignores an older one: sizeup/cad/sources.py
-on_event). An alarm the hub took too late to raise stays, "late". Each goes up in the station's status (summary()), and
-the hub raises "Station event rejected by hub: <type>" (sizeup/cloud/health.py); a person drops one with
-`sizeup-station quarantine drop ID` (main()).
+malformed; and any event, a recording too, refused as bad_json: RESEND_REASONS, a body damaged on the way, #1110: at
+most RESEND_HELD of those at once, the oldest beyond go stuck) is sent again on a slow schedule (RETRY_S), as a new
+event at the end of the outbox (its row carries qid), for CRITICAL_TRIES / CRITICAL_FOR_S, then "stuck"; the hub keys
+pages, transmissions and alarms by their ids, so a copy is harmless. A source_event is a snapshot: a quarantined one the
+feed has a newer snapshot of since (source_latest) is dropped, never sent again over it (the hub also ignores an older
+one: sizeup/cad/sources.py on_event). An alarm the hub took too late to raise stays, "late". Each goes up in the
+station's status (summary()), and the hub raises "Station event rejected by hub: <type>" (sizeup/cloud/health.py); a
+person drops one with `sizeup-station quarantine drop ID` (main()).
 
     quarantine(row, reason, error)   moved (or, already acked: copied) out of the outbox; a requeued copy updates its row
     requeue_due()                    the critical ones whose time has come, back at the end of the outbox
@@ -106,6 +107,12 @@ CRITICAL_TRIES = 8                  # a critical one is sent again this many tim
 CRITICAL_FOR_S = 24 * 3600.0        # ... or for this long: then "stuck", kept for a person (the alert stays)
 LATE_KEEP_S = 24 * 3600.0           # an alarm the hub took too late to raise: on Health this long, then gone
 PERMANENT_REASONS = ("malformed", "unreadable")  # reasons that never change with a retry: never critical
+# reasons that are never the event's fault: sent again on the critical schedule whatever its type (a recording too).
+# bad_json: the hub could not read the batch it was split down to, so the body was damaged on the way (#1110)
+RESEND_REASONS = ("bad_json",)
+RESEND_HELD = 100                   # such rows of another type (not CRITICAL_KINDS) being sent again at most: the oldest
+                                    # beyond go "stuck" (said in the log), and a stuck one of those may be evicted to stay
+                                    # under QUARANTINE_ROWS (the station's own store keeps its clip)
 SOURCE_LATEST_S = 7 * 24 * 3600.0   # a feed event's latest snapshot seq is kept this long (source_latest)
 UNREADABLE = "unreadable"           # the quarantine's reason for a row the station cannot read back (batch())
 MARK = "open:"                      # meta: an opener's marker ("open:<token>" -> {"boot", "pid"}), the module doc
@@ -288,6 +295,7 @@ class Outbox:
         self.dropped_stt_pre = 0        # ... of them, the pre-alert channels' (only once nothing lower was left)
         self.dropped_stt_fire = 0       # ... and fire traffic's
         self.quarantine_evicted = 0     # this run: quarantined (non-critical) events dropped to stay under its bound
+        self.resend_capped = 0          # this run: bad_json rows of another type made stuck over RESEND_HELD
         self.too_large_audio = 0        # this run: clips left off an event the hub refused as too large with them
 
     # -- the epoch and the openers' markers (the module doc) ------------------------------------------------------
@@ -649,13 +657,14 @@ class Outbox:
     def quarantine(self, row: dict, reason: str, error: str, now: float | None = None) -> dict:
         """The hub refused `row` (a batch() row) for good: out of the outbox (if still there), into the quarantine. A
         requeued copy (row["qid"]) updates its quarantine row instead. Critical (sent again) only for a CRITICAL_KINDS
-        event the hub didn't call malformed (that never changes), and only for CRITICAL_TRIES or CRITICAL_FOR_S: then
+        event the hub didn't call malformed (that never changes), or any event refused for a RESEND_REASONS reason (a
+        body damaged on the way: never its fault), and only for CRITICAL_TRIES or CRITICAL_FOR_S: then
         "stuck" (kept, the alert stays, a person drops it: `sizeup-station quarantine`). A clip over QUARANTINE_CLIP is
         not kept. Returns {id, kind, tries, critical, state, next_at}."""
         now = time.time() if now is None else now
         kind = str(row["type"])
         reason, error = str(reason or "rejected")[:40], str(error or "")[:QUARANTINE_ERROR]
-        critical = kind in CRITICAL_KINDS and reason not in PERMANENT_REASONS
+        critical = (kind in CRITICAL_KINDS or reason in RESEND_REASONS) and reason not in PERMANENT_REASONS
         with self._lock:
             self.db.execute("BEGIN IMMEDIATE")
             try:
@@ -700,19 +709,42 @@ class Outbox:
                             if _source_key(_loads(odata)) == key:
                                 self.db.execute("DELETE FROM quarantine WHERE id = ?", (oid,))
                 self.db.execute("DELETE FROM outbox WHERE seq = ?", (int(row["seq"]),))
+                capped = self._cap_resend(now) if critical and kind not in CRITICAL_KINDS else 0
+                if capped:                          # (this one among them: an older row's copy)
+                    state, nxt = self.db.execute("SELECT state, next_at FROM quarantine WHERE id = ?", (qid,)).fetchone()
                 self._bound_quarantine()
                 self.db.execute("COMMIT")
             except BaseException:
                 self.db.execute("ROLLBACK")
                 raise
             self._recount()
+            if capped:
+                self.resend_capped += capped
+                self._note(f"{capped} unread event(s) over {RESEND_HELD} being sent again: stuck",
+                           f"{capped} event(s) the hub could not read (bad_json), the oldest of over {RESEND_HELD} "
+                           "being sent again, are stuck: kept, not sent again (sizeup-station quarantine)")
         return {"id": qid, "kind": kind, "tries": tries, "critical": critical, "state": state, "next_at": nxt}
 
+    def _cap_resend(self, now: float) -> int:
+        """At most RESEND_HELD rows of another type than CRITICAL_KINDS (a RESEND_REASONS refusal) still being sent
+        again: the oldest beyond go stuck, kept (the rows stay bounded: _bound_quarantine). How many went stuck."""
+        marks = ",".join("?" * len(CRITICAL_KINDS))
+        ids = [i for (i,) in self.db.execute(
+            f"SELECT id FROM quarantine WHERE critical = 1 AND state = 'held' AND kind NOT IN ({marks}) "
+            "ORDER BY id DESC LIMIT -1 OFFSET ?", (*CRITICAL_KINDS, RESEND_HELD))]
+        for i in ids:
+            self.db.execute("UPDATE quarantine SET state = 'stuck', next_at = NULL, last_at = ? WHERE id = ?", (now, i))
+        return len(ids)
+
     def _bound_quarantine(self) -> None:
-        """At most QUARANTINE_ROWS rows (the oldest non-critical go; never a critical one) and QUARANTINE_AUDIO of clips
-        (the oldest clips go, the non-critical ones' first: the rows stay, marked audio_dropped)."""
+        """At most QUARANTINE_ROWS rows (the oldest non-critical go, then the oldest stuck one of another type than
+        CRITICAL_KINDS (a bad_json one: RESEND_HELD); never a CRITICAL_KINDS one) and QUARANTINE_AUDIO of clips (the
+        oldest clips go, the non-critical ones' first: the rows stay, marked audio_dropped)."""
+        marks = ",".join("?" * len(CRITICAL_KINDS))
         while self.db.execute("SELECT COUNT(*) FROM quarantine").fetchone()[0] > QUARANTINE_ROWS:
-            old = self.db.execute("SELECT id FROM quarantine WHERE critical = 0 ORDER BY id LIMIT 1").fetchone()
+            old = (self.db.execute("SELECT id FROM quarantine WHERE critical = 0 ORDER BY id LIMIT 1").fetchone()
+                   or self.db.execute(f"SELECT id FROM quarantine WHERE state = 'stuck' AND kind NOT IN ({marks}) "
+                                      "ORDER BY id LIMIT 1", CRITICAL_KINDS).fetchone())
             if old is None:
                 break
             self.db.execute("DELETE FROM quarantine WHERE id = ?", (old[0],))

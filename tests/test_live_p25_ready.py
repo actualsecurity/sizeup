@@ -135,7 +135,7 @@ def served(tmp_path):
     people(cad)
     r = relay(Clock(time.time()))
     r.clock = r.want.clock = time.time
-    ws = WebServer("127.0.0.1", 0, {}, lambda: {"time": 0}, lambda cid: None, lambda iid: False, cad=CadApi(cad),
+    ws = WebServer("127.0.0.1", 0, {}, lambda: {"time": 0}, lambda cid: None, cad=CadApi(cad),
                    access=Access(), role="hub", live=r)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     yield r, f"http://127.0.0.1:{ws.httpd.server_address[1]}"

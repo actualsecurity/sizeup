@@ -95,6 +95,10 @@ def brief(st: dict, skew: float) -> dict:
                    **{k: _int(la.get(k)) for k in ("sent", "failed", "refused_cap", "post_errors")}} if la else None
     caps = st.get("caps")
     out["caps"] = [c[:40] for c in caps if isinstance(c, str)][:16] if isinstance(caps, list) else []
+    # (#1112) the incident adapter's log-ons a restart would spend, as the station counts them (None: not said)
+    lo = _d(_d(v.get("adapter")).get("logons"))
+    out["logons"] = ({"left": _int(lo.get("left")), "of": _int(lo.get("of")), "low": lo.get("low") is True}
+                     if _int(lo.get("of")) else None)
     return out
 
 

@@ -544,8 +544,9 @@ def test_the_station_link_adds_each_sources_health_from_the_real_runner():
     for _ in range(2):                                                        # the third in a row: failing
         runner.step(runner.runs[0])
     ad = StationLink.adapter(fake)
-    assert ad["health"] == [{"source": "feed", "label": "Feed", "state": "failing", "reason": "ConnectionError"},
-                            {"source": "other", "label": "Other", "state": "ok", "reason": ""}]
+    assert ad["health"] == [{"source": "feed", "label": "Feed", "state": "failing", "reason": "ConnectionError",
+                             "until": None},
+                            {"source": "other", "label": "Other", "state": "ok", "reason": "", "until": None}]
     assert ad["state"] == "failing" and "Feed failing (ConnectionError)" in ad["text"] and "pw@" not in str(ad)
     assert logs == []
     # the hub: Settings > Station > Health's adapter row, and the Reset button's data (failing sources only)

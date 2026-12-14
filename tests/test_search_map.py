@@ -191,8 +191,7 @@ def site(tmp_path):
     from sizeup.web.server import WebServer
     from tests.test_cad import make_cad
     scene = {"timezone": "America/New_York", "home": {"center": [-73.5, 41.0], "zoom": 13}}   # no tiles: offline
-    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, lambda iid: False,
-                   cad=CadApi(make_cad(tmp_path)))
+    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, cad=CadApi(make_cad(tmp_path)))
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     ws.shutdown()

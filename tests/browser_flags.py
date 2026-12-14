@@ -14,6 +14,12 @@ import os
 AUDIO_FREE_ARGS = ["--disable-audio-output"]
 NO_DEFAULT_ARGS = ["--mute-audio"]       # Playwright adds this to headless Chromium by default
 
+# Firefox (tests/test_firefox_audio_ui.py): cubeb's null context, so it opens no audio device at all (no CoreAudio
+# IOWorkLoop thread in `sample` of its processes, 0 of 3 runs; media.cubeb.force_mock_context DID start one). Its cost:
+# an AudioContext never runs and a media element never gets past its metadata (play() stays pending), which the tests
+# stand in for. Nothing else in Firefox's prefs mutes audio without opening the device.
+FIREFOX_AUDIO_FREE_PREFS = {"media.cubeb.force_null_context": True}
+
 
 # Software WebGL for the map tests (a CI runner has no GPU): ANGLE's SwiftShader, which current Chromium wants (--use-gl is gone).
 WEBGL_ARGS = ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"]
@@ -32,8 +38,13 @@ def without_default_mute(ignore):
     return list(ignore or []) + [a for a in NO_DEFAULT_ARGS if a not in (ignore or [])]
 
 
+def with_firefox_audio_free(prefs):
+    """Firefox prefs plus the audio-free ones (which win)."""
+    return {**(prefs or {}), **FIREFOX_AUDIO_FREE_PREFS}
+
+
 def install():
-    """Wrap Playwright's Chromium launches (sync and async) to add the flags. Idempotent; no-op without Playwright."""
+    """Wrap Playwright's Chromium and Firefox launches (sync and async) to add the flags / prefs. Idempotent; no-op without Playwright."""
     for mod in ("playwright.sync_api", "playwright.async_api"):
         try:
             bt = __import__(mod, fromlist=["BrowserType"]).BrowserType
@@ -48,6 +59,8 @@ def install():
                 if getattr(self, "name", "") == "chromium":
                     kw["args"] = with_audio_free(kw.get("args"))
                     kw["ignore_default_args"] = without_default_mute(kw.get("ignore_default_args"))
+                elif getattr(self, "name", "") == "firefox":
+                    kw["firefox_user_prefs"] = with_firefox_audio_free(kw.get("firefox_user_prefs"))
                 return __orig(self, *a, **kw)
             wrapped._audio_free = True
             setattr(bt, name, wrapped)
@@ -95,4 +108,4 @@ def skip_reason(report) -> str:
 def missing_browser_skip(report) -> bool:
     """True for a skip because Playwright or a browser of it (Chromium, WebKit) is not there (not for a WebGL-less browser)."""
     reason = skip_reason(report).lower()
-    return any(w in reason for w in ("playwright", "chromium", "webkit")) and "webgl" not in reason
+    return any(w in reason for w in ("playwright", "chromium", "webkit")) and "webgl" not in reason and "firefox" not in reason

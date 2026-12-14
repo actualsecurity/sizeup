@@ -831,16 +831,21 @@ class AmReceiver(NfmReceiver):
                     x = np.frombuffer(buf[:need], dtype="<f4").astype(np.float64).reshape(n, FRAME)
                     buf = buf[need:]
                     win_frames += 1
-                    self._deliver(self.squelch.feed(x[0]), self.subs[0].channel)
-                    for k in range(1, n):
+                    for k in range(n):                   # (subs[0]'s squelch is self.squelch)
                         s = self.subs[k]
-                        self._deliver(s.squelch.feed(x[k]), s.channel)
+                        try:
+                            self._deliver(s.squelch.feed(x[k]), s.channel)
+                        except Exception as e:  # noqa: BLE001 - only that frequency's squelch is reset (radio/fm.py doc)
+                            self._processing_error(e, k)
                     continue
-                x = np.frombuffer(buf[:need], dtype="<i2").astype(np.float64) / 32768.0
-                buf = buf[need:]
-                frame = self._up(x)
-                if len(frame) == FRAME:
-                    self._deliver(self.squelch.feed(frame))
+                try:
+                    x = np.frombuffer(buf[:need], dtype="<i2").astype(np.float64) / 32768.0
+                    buf = buf[need:]
+                    frame = self._up(x)
+                    if len(frame) == FRAME:
+                        self._deliver(self.squelch.feed(frame))
+                except Exception as e:  # noqa: BLE001 - a processing error never ends the reader (radio/fm.py's doc)
+                    self._processing_error(e)
             if multi:
                 tnow = time.monotonic()
                 if win_t is None:
@@ -848,7 +853,7 @@ class AmReceiver(NfmReceiver):
                 elif tnow - win_t >= DROP_WINDOW_S:
                     self._rate_window(round(100.0 * win_frames * FRAME / RATE / (tnow - win_t), 1), tnow - win_t)
                     win_t, win_frames = tnow, 0
-            self._watch_open()
+            self._safely(self._watch_open)
             if (self.schedule is not None or self.extras) and time.monotonic() - self._checked >= RETUNE_CHECK_S:
                 self._checked = time.monotonic()
                 want = self.retune_due()
@@ -856,6 +861,30 @@ class AmReceiver(NfmReceiver):
                     self._retune_to = want
                     return got
         return got
+
+    # A processing error (fm.py NfmReceiver._processing_error): only the frequency whose squelch raised is closed and
+    # made again; the others go on as they were.
+    def _slots(self) -> list[tuple[Channel, object]]:
+        return [(s.channel, s.squelch) for s in self.subs] or [(self.channel, self.squelch)]
+
+    def _make_slot(self, k: int):
+        return self.new_squelch() if k == 0 else self._carrier_squelch()
+
+    def _set_slot(self, k: int, sq) -> None:
+        if k == 0:
+            self.squelch = sq
+        if self.subs:
+            self.subs[k].squelch = sq
+            self._stuck_subs.pop(k, None)
+
+    def _carry(self, old, new) -> None:
+        """Its floor (the no-carrier envelope) and how far it has learned, kept: else it learns the floor again from
+        whatever is on the air."""
+        lv = getattr(old, "floor_level", 0.0)
+        if not (isinstance(lv, float) and np.isfinite(lv) and lv > 0):
+            return
+        for name in ("levels", "floor_level", "_n"):
+            setattr(new, name, getattr(old, name))
 
     def _rate_window(self, pct: float, secs: float) -> None:
         """One DROP_WINDOW_S window's output against real time (#307: not logged every window, ~2,900 lines a day at

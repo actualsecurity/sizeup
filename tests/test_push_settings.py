@@ -126,10 +126,10 @@ def test_exact_match_only_a_name_of_ours_with_status_in_it_is_fine(rig):
 
 
 def test_viewers_and_dispatchers_can_neither_read_nor_change_the_topics(rig):
-    assert needs("/api/cad/settings/notify") == "admin"
+    assert needs("/api/cad/settings/notify") == "platform"
     for who in (JORDAN, VAL):
         code, out = rig.page(who)
-        assert code == 403 and "Admins only" in out["error"] and SSM_ALERTS not in json.dumps(out)
+        assert code == 403 and "admins only" in out["error"] and SSM_ALERTS not in json.dumps(out)
         for body in ({"action": "set", "key": "status", "topic": MINE}, {"action": "off", "key": "alerts"},
                      {"action": "test", "key": "status"}, {"action": "server", "key": "server", "value": "https://ntfy.example"}):
             code, out = rig.post(body, who)

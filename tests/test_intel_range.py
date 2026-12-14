@@ -401,7 +401,7 @@ def test_in_a_browser_the_map_is_resized_by_its_edge_and_its_pins_at_one_point_b
             precision="street", lat=lat, lon=lon, radius_m=0.0, confirmed=True, label_full="Example Road", town="Rye"))
     scene = {"timezone": "America/New_York", "home": {"center": [-73.666, 41.002], "zoom": 14, "bounds": [-73.7, 40.98, -73.63, 41.03]},
              "glyphs": "http://127.0.0.1:9/{fontstack}/{range}.pbf", "firehouses": [], "categories": {}}
-    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, lambda iid: False, cad=CadApi(cad))
+    ws = WebServer("127.0.0.1", 0, scene, lambda: {"time": 0}, lambda cid: None, cad=CadApi(cad))
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{ws.httpd.server_address[1]}"
     try:

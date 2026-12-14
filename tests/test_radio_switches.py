@@ -192,7 +192,7 @@ def test_the_endpoint_sends_the_switches_only_when_given():
     def spy(*a, **k):
         calls.append((a, k))
         return None
-    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, lambda i: False, set_talkgroup=spy)
+    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, set_talkgroup=spy)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.httpd.server_address[1]}/api/talkgroup"
 

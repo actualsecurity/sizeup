@@ -18,7 +18,9 @@ window.Radio = (() => {
   const ALERT_KEY = "sizeup.alerts";
   const DEFAULT_KINDS = ["engine", "rescue"];          // "all PCFD engines and rescues" when first switched on
   const TOAST_MS = 7000;
-  const SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+  // 10 ms of real silence (16-bit, 8 kHz): Firefox refuses a WAV with no samples (play(): NotSupportedError, whatever
+  // its autoplay setting), so an empty one never unlocked sound there. tests/test_firefox_audio_ui.py
+  const SILENT_WAV = "data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
   const st = { talking: [], paging: [], seen: null, rigs: null, alerts: loadAlerts(), panel: null, btn: null,
                chime: new Audio(), chimeOk: false, toasts: null };
 
@@ -300,9 +302,19 @@ window.Radio = (() => {
     });
     feedIdle();
   }
+  // "Notification, Fire, 12 Example St": the type, the subtype (not when it is the type again), the address; a part
+  // missing is left out. The commas are speechSynthesis's pauses (never read aloud); the address goes as it is. Nothing
+  // else of the incident (the county app's rule: type and address only). The address is address_alert (built on the
+  // hub only from what parsed: sources.alert_location), never the address shown: a feed's free text is never spoken
   function feedWords(inc) {
-    const t = typeof typeLabel === "function" ? String(typeLabel(inc.type, inc.subtype) || "").split(" / ").pop() : "";
-    return [t.startsWith("?") ? "" : t, inc.address || ""].filter(Boolean).join(", ");
+    const nm = (list, c) => (c && typeof nameOf === "function" ? String(nameOf(list, c) || "").trim() : "");
+    const parts = [];
+    for (const p of [nm("event_types", inc.type), nm("event_subtypes", inc.subtype)]) {
+      if (p && !parts.some((q) => q.toLowerCase() === p.toLowerCase())) parts.push(p);
+    }
+    const a = String(inc.address_alert || "").trim();
+    if (a) parts.push(a);
+    return parts.join(", ");
   }
   function feedSpeak(list) {
     const ss = window.speechSynthesis;

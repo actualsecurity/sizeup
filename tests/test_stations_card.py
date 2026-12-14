@@ -42,7 +42,7 @@ def site(tmp_path):
     cad.stt_workers = WorkerRegistry(reg.mdb, log=lambda m: None)    # (each station's whisper in the STT pool, #639)
     cad.cloud = lambda: {"role": "hub", "state": "ok", "word": "", "detail": "connected"}
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                   lambda iid: False, cad=CadApi(cad), access=Access(), role="hub")
+                   cad=CadApi(cad), access=Access(), role="hub")
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     yield type("Site", (), {"base": f"http://127.0.0.1:{ws.httpd.server_address[1]}", "reg": reg, "cad": cad})()
     ws.shutdown()

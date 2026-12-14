@@ -3,7 +3,7 @@
 Description=sizeup station: radios, speech-to-text, forwarding to the hub
 Documentation=file:///opt/sizeup/current/deploy/station/README.md
 Wants=network-online.target sizeup-whisper.service sizeup-trunk-recorder.service
-After=network-online.target systemd-udevd.service
+After=network-online.target systemd-udevd.service sizeup-usbfs.service
 # Never give up restarting (Restart=always below); the health timer also restarts a hung process.
 StartLimitIntervalSec=0
 
@@ -36,6 +36,9 @@ Environment=LD_LIBRARY_PATH=/opt/sizeup/rtl-sdr/lib:/opt/sizeup/trunk-recorder/l
 Environment=PATH=/opt/sizeup/rtl-sdr/bin:/opt/sizeup/trunk-recorder/bin:/opt/sizeup/whisper/bin:/usr/local/bin:/usr/bin:/bin
 # The release /opt/sizeup/current points at, resolved at start (PYTHONPATH, SIZEUP_BUILD): a switch to
 # another release takes effect at the next start, never under the running process.
+# The kernel's usbfs buffer limit to 0 before the rtl_fm dongles open (#269): as sizeup-trunk-recorder's (root, "+";
+# never stops the start, "-")
+ExecStartPre=-+/usr/bin/python3 -I /usr/local/lib/sizeup/adsbd.py usbfs
 ExecStart=/usr/local/lib/sizeup/start-station
 Restart=always
 RestartSec=5

@@ -1,0 +1,6 @@
+{
+  "base": "station-state/valid/with-status.json",
+  "patch": [
+    {"op": "replace", "path": "/status/p25/east", "value": {"state": "from_the_future", "since": 1794989400.0, "reason": "a word a newer station knows"}}
+  ]
+}

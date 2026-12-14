@@ -219,7 +219,7 @@ window.IntelSettings = (() => {
       return;
     }
     card.hidden = false;
-    const admin = typeof canDo !== "function" || canDo("admin");
+    const admin = typeof canDo !== "function" || canDo("app");
     const s = d.settings;
     const c24 = d.counts_24h || {};
     const set = (key) => (v) => post({ action: "set", key, value: v });

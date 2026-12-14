@@ -1,0 +1,9 @@
+{
+  "base": "station-events/valid/source-health.json",
+  "patch": [
+    {"op": "replace", "path": "/events/0/data/state", "value": "failing"},
+    {"op": "replace", "path": "/events/0/data/reason", "value": "log-on limit"},
+    {"op": "replace", "path": "/events/0/data/stopped", "value": true},
+    {"op": "replace", "path": "/events/0/data/until", "value": 1794993600.0}
+  ]
+}

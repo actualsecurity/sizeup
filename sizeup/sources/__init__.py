@@ -49,6 +49,11 @@ A factory is `factory(ctx: SourceContext) -> Adapter | Iterable[Adapter]`. An ad
     health() -> Health   how the feed is doing now; asked after every poll() (a local_poll adapter: at most every
                          MIN_POLL_S, and after a poll() that raised)
     close() -> None      optional: called once when the station stops
+    logon_budget         optional, (count, window_s): at most count log-ons to its source per window_s, when each start
+                         of the adapter may log on (#1112). The station keeps its start times across restarts and holds
+                         the first start after a restart while recent starts crowd it (sizeup/sources/starts.py; without
+                         it, a generic budget). The adapter keeps enforcing its own cap: this only keeps restarts from
+                         spending it
     reset() -> None      optional: a person asked to start over (Settings > Station > Health "Reset", or `sizeup-station adapter
                          reset`, #305), e.g. for an adapter that stopped itself. Called on the adapter's own runner
                          thread before its next poll(); its back-off starts over. Raising is logged by type only
@@ -157,6 +162,9 @@ class Health:
     reason: str = ""                   # short, for people: "HTTP 503", "no update in 20 min"; never a secret, a URL or a
                                        # server's text (it goes to the hub and on screen)
     since: float | None = None         # when it entered this state (epoch seconds), if the adapter knows
+    until: float | None = None         # when a stop lifts (epoch seconds), if the adapter knows: e.g. its log-on limit
+                                       # (reason "log-on limit"). Health and the station page say "back about HH:MM"
+                                       # (#1112). Not a time later than now: left out
 
     def check(self) -> Health:
         if self.state not in HEALTH_STATES:
@@ -300,7 +308,7 @@ class Adapter(Protocol):
     def health(self) -> Health: ...
 
     # Optional, so not in the Protocol (an adapter without them is still one): close() -> None, reset() -> None,
-    # poll_now(reason: str) -> None, local_poll: bool. See the module's docstring.
+    # poll_now(reason: str) -> None, local_poll: bool, logon_budget: (int, float). See the module's docstring.
 
 
 Factory = Callable[[SourceContext], "Adapter | Iterable[Adapter]"]

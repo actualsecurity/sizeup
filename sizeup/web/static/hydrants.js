@@ -205,7 +205,7 @@ window.Hydrants = (() => {
       box.append(s);
     }
     box.title = SRC_NOTE;
-    if (canDo("admin") && !BOARD_() && gm) {
+    if (canDo("app") && !BOARD_() && gm) {
       const add = el("button", "sm quiet ro-ok", "+ Add");
       add.type = "button";
       add.title = "Add a hydrant the county layer lacks: tap the map";
@@ -342,7 +342,7 @@ window.Hydrants = (() => {
     });
   }
   function adminRow(gm, h) {
-    if (!canDo("admin") || BOARD_()) return [];
+    if (!canDo("app") || BOARD_()) return [];
     const row = el("div", "row hy-acts");
     const btn = (t, tip, fn, cls = "sm") => { const b = el("button", cls, t); b.type = "button"; b.title = tip; b.addEventListener("click", fn); row.append(b); return b; };
     btn("Edit", "Status, flow, thread, outlets ...", () => { gm.control.closeInfo(); editor(h); });
@@ -381,7 +381,7 @@ window.Hydrants = (() => {
   function changed() {
     st.changedAt = Date.now();
     if (window.GisLayers) GisLayers.load(true);     // the catalog's rev moved (past the browser's copy): the layer again
-    if (S.list && canDo("admin")) loadList();
+    if (S.list && canDo("app")) loadList();
   }
 
   // ---- the editor (a dialog: any map, Settings) ---------------------------------------------------------------------------
@@ -855,7 +855,7 @@ window.Hydrants = (() => {
         const c = el("span", "chip warn", "linked");
         c.title = "Held OOS by this notification";
         li.append(c);
-      } else if (notif && DOWN.includes(h.status) && canDo("admin") && !BOARD_()) {
+      } else if (notif && DOWN.includes(h.status) && canDo("app") && !BOARD_()) {
         const b = el("button", "sm quiet", "Link");
         b.type = "button";
         b.title = "Keep this notification open until it is back in service";

@@ -1,0 +1,10 @@
+{
+  "base": "station-state/valid/with-status-plain.json",
+  "patch": [
+    {"op": "replace", "path": "/status/version/adapter", "value": {
+      "state": "failing", "repo": "adapter", "commit": "abc1234", "text": "adapter abc1234 installed · Demo feed failing (log-on limit: back about 14:05) · start held (restarts): back about 14:10 · 1/5 log-ons left (60 min)",
+      "health": [{"source": "demo", "label": "Demo feed", "state": "failing", "reason": "log-on limit", "until": 1794993900.0}],
+      "start_hold": 1794994200.0,
+      "logons": {"left": 1, "of": 5, "window_s": 3600.0, "low": true}}}
+  ]
+}

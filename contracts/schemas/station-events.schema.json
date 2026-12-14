@@ -4,7 +4,7 @@
   "title": "Station events post",
   "description": "The body of POST /api/station/events, as the station sends it today (StationLink._forward, sizeup/cloud/station.py): the oldest rows of its outbox, in order. Everything the station hears that must not be lost goes this way: pages, transmissions with their clips, new words, radio ids, the incident sources' events. Plain JSON, never gzipped, with a Content-Length; the hub takes at most 32 MiB. A batch is the oldest rows up to 200 events and 4 MiB of data and clips before base64, and always at least one (so one event over 4 MiB goes alone). The hub answers `station-events-answer` with its cursor, and the station then deletes every row up to it; on any other answer it sends the same batch again. Delivery is at least once and in order: the cursor rules are in contracts/README.md and contracts/events/cursor.json. Times are Unix seconds, never milliseconds.",
   "x-status": "as-built",
-  "x-version": 1,
+  "x-version": 2,
   "x-complete": true,
   "type": "object",
   "required": ["epoch", "station", "events"],
@@ -336,7 +336,8 @@
         "reason": {"type": "string", "description": "Why, short, for people; \"\" when ok. At most 200 characters; never a secret, an address of a server or a server's own text.", "maxLength": 200},
         "since": {"type": ["number", "null"], "minimum": 0, "exclusiveMaximum": 100000000000, "description": "When it entered this state, Unix seconds; null when the adapter does not say."},
         "at": {"type": "number", "minimum": 0, "exclusiveMaximum": 100000000000, "description": "When the station made this report, Unix seconds. The hub fails the event when it is not a number."},
-        "stopped": {"type": "boolean", "description": "The adapter itself says it has stopped (its own health is `failing`)."}
+        "stopped": {"type": "boolean", "description": "The adapter itself says it has stopped (its own health is `failing`)."},
+        "until": {"type": ["number", "null"], "minimum": 0, "exclusiveMaximum": 100000000000, "description": "From #1112 on: when its stop lifts (e.g. its log-on limit), the adapter's own word, Unix seconds on the station's clock; null when it does not say or the time has passed. The hub shows it beside the reason (\"back about HH:MM\")."}
       }
     },
     "source_seen": {

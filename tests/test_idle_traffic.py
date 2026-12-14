@@ -226,7 +226,7 @@ def hub(monkeypatch, tmp_path):
     r = test_roads.make(tmp_path)
     test_roads.everything(r)
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": time.time(), "radios": []},
-                   lambda cid: None, lambda iid: False, cad=CadApi(cad), roads=r, gis=g)
+                   lambda cid: None, cad=CadApi(cad), roads=r, gis=g)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     port = ws.httpd.server_address[1]
 

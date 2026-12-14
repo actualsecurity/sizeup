@@ -1388,6 +1388,10 @@
   #lp-live[aria-pressed="false"] { text-decoration: line-through; opacity: 0.6; }
   /* the header's Listen: an icon (words only while it needs the click: Tap for sound) */
   #lp-on:not(.blocked) { inline-size: var(--ctl); padding-inline: 0; justify-content: center; }
+  /* Listen on, sound not allowed yet (a reload): Tap for sound pulses until clicked; audio a reload cut waits for it */
+  #lp-on.blocked { animation: lptap 1.4s ease-in-out infinite; }
+  @keyframes lptap { 50% { box-shadow: 0 0 0 calc(3 * var(--bw)) color-mix(in srgb, var(--warn) 45%, transparent); } }
+  @media (prefers-reduced-motion: reduce) { #lp-on.blocked { animation: none; outline: calc(2 * var(--bw)) solid var(--warn); outline-offset: 2px; } }
   .lp-pause { display: inline-block; inline-size: var(--s-3); block-size: var(--s-3);
               border-inline: calc(3 * var(--bw)) solid currentColor; }   /* pause: two bars */
   .lp-vol { inline-size: calc(4 * var(--ctl)); accent-color: var(--ok); }

@@ -318,7 +318,7 @@ def test_unauthenticated_requests_are_refused_by_the_server(api):
             e = headers.get("X-Test-Email")
             return Identity(email=e) if e else None
     did = upload(api, png())[1]["doc"]["id"]
-    srv = WebServer("127.0.0.1", 0, {}, dict, lambda cid: None, lambda i: False, cad=api, access=Access(), role="hub")
+    srv = WebServer("127.0.0.1", 0, {}, dict, lambda cid: None, cad=api, access=Access(), role="hub")
     threading.Thread(target=srv.httpd.serve_forever, daemon=True).start()
     try:
         def req(method, path, body=None, headers=None):
@@ -503,7 +503,7 @@ def test_a_client_gone_before_its_headers_gives_its_slot_back(api, monkeypatch):
     monkeypatch.setattr(ppd, "STREAMS", threading.BoundedSemaphore(2))
     monkeypatch.setattr(ppd, "DOWNLOAD_WAIT_S", 0.05)
     did = upload(api, png())[1]["doc"]["id"]
-    srv = WebServer("127.0.0.1", 0, {}, dict, lambda cid: None, lambda i: False, cad=api)
+    srv = WebServer("127.0.0.1", 0, {}, dict, lambda cid: None, cad=api)
     threading.Thread(target=srv.httpd.serve_forever, daemon=True).start()
     cls = srv.httpd.RequestHandlerClass
     real = cls.end_headers
@@ -956,7 +956,7 @@ def test_without_a_verified_person_the_reader_is_a_viewer(api):
 def test_the_upload_slot_is_taken_before_the_body_is_read(api, monkeypatch):
     from sizeup.web.server import WebServer
     monkeypatch.setattr(ppd, "UPLOAD_WAIT_S", 0.1)
-    srv = WebServer("127.0.0.1", 0, {}, dict, lambda cid: None, lambda i: False, cad=api)
+    srv = WebServer("127.0.0.1", 0, {}, dict, lambda cid: None, cad=api)
     threading.Thread(target=srv.httpd.serve_forever, daemon=True).start()
     held = [ppd.UPLOADS.acquire(timeout=1) for _ in range(2)]
     try:
@@ -1093,7 +1093,7 @@ def test_a_stalled_upload_lets_its_slot_go(api, monkeypatch):
     """#464 re-review 9: a client that announces a body and stops sending is cut off; its upload slot is back."""
     from sizeup.web.server import WebServer
     monkeypatch.setattr(ppd, "UPLOAD_READ_S", 0.3)
-    srv = WebServer("127.0.0.1", 0, {}, dict, lambda cid: None, lambda i: False, cad=api)
+    srv = WebServer("127.0.0.1", 0, {}, dict, lambda cid: None, cad=api)
     threading.Thread(target=srv.httpd.serve_forever, daemon=True).start()
     try:
         conn = http.client.HTTPConnection("127.0.0.1", srv.httpd.server_address[1], timeout=10)

@@ -8,9 +8,11 @@ section 3.3, PUBLIC below): it reveals nothing beyond versions.
 flag: the feature flag the route needs (switches.FEATURES; "" only for a public route that is served even when mobile
 is off, which is meta alone). A route whose flag is off, or any route when [mobile] enabled is false, answers 404 as
 if it did not exist.
-role: the least `CadApi.needs` level ("read", "dispatch" or "admin") the person's console role must reach (not
-Settings' person roles: admin, dispatcher, viewer); "" for a public route, which has no person. Checked by the
-route-table test, enforced once sign-in exists."""
+role: the least `CadApi.needs` level ("read", "dispatch", "app" or "platform", sizeup/rbac.py) the person's console
+role must reach (not Settings' person roles: platform_admin, app_admin, dispatcher, viewer); "" for a public route,
+which has no person. Checked by the route-table test, enforced once sign-in exists. The app sees a person as
+`may` in /api/cad/whoami's terms (platform_admin | app_admin | dispatcher | viewer) plus `tier`; the legacy `admin`
+boolean there is true for a platform admin only."""
 from __future__ import annotations
 
 import time
@@ -22,7 +24,7 @@ from . import API_VERSION, reads
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
 
 NEEDS = {"public", "device"}
-ROLES = {"read", "dispatch", "admin"}
+ROLES = {"read", "dispatch", "app", "platform"}
 # The only /api/v1 paths that may answer without a token (docs/mobile-api.md section 3.3: with /auth/v1/token,
 # /auth/v1/revoke and /.well-known/, which are not under /api/v1).
 PUBLIC = {("GET", "/api/v1/meta")}

@@ -84,12 +84,12 @@ For the app developer.
 About 117 documented routes in `cad/api.py`, 26 in `server.py`, 9 in `cloud/hub.py` and about 25 in the layer modules:
 roughly 175. Auth is Cloudflare Access for people. GET routes are open to anyone signed in unless listed in
 `ADMIN_READS` (`cad/api.py:351-365`). POST routes are checked against `WRITES` (`cad/api.py:370-401`; `needs()` 680,
-`permit()` 695, `MAY` 403). Roles are viewer, dispatcher and admin (`settings.py:107`, `standing()` 2702).
+`permit()` 695, `MAY` 403). Roles are viewer, dispatcher, app_admin and platform_admin (`sizeup/rbac.py`; the old `admin` is platform_admin). `/whoami` carries `may` (the role), `tier` (platform | app | dispatch | read) and the legacy `admin` boolean, true for a platform admin only; gate on `may`/`tier`, not on `admin`. The v1 reads give an app admin and a platform admin the same content (premise and pre-plan levels read both as admin); Settings and the station routes are never in v1.
 
 | Domain | Main routes | Auth | Shape |
 |---|---|---|---|
 | Live console | `GET /api/cad/state`, `GET /api/cad/stream` (SSE) | signed in | **UI blob** (`Cad.state`, `cad/service.py:415-468`): about 30 top-level sections (lists, units, incidents, unit_log, run_cards, map, overview, talking, paging, prealert, airport_alerts, intel, status_hints, alarms, radio_ids, sources, revs) |
-| Monitor (legacy) | `GET /api/state`, `/api/stream`, `/api/scene`, `POST /api/incident/<id>/close` | signed in / dispatch | UI blob |
+| Monitor (legacy) | `GET /api/state`, `/api/stream`, `/api/scene` (`POST /api/incident/<id>/close` is removed: 410) | signed in / dispatch | UI blob |
 | Incidents | `GET /api/cad/incident/<id>`, `/history`, `/search` (paged), `/incident/<id>/here`; `POST /api/cad/incident` plus actions `/<id>/{accept,dismiss,close,reopen,note,recommend,preview,dispatch,upgrade,attach,link,unlink,keep,feed-use,auto-undo}` | read / dispatch | resource reads; **RPC-style action POSTs** (fine for mobile) |
 | Units | `POST /api/cad/unit/<id>/status`, `/station`; `GET /api/cad/incident/<id>/units?q=`, `/api/cad/rigs` | dispatch / admin | units have no standalone GET; they come only in the blob |
 | Dispatch | `POST /api/cad/dispatch-mode`; `GET /api/cad/dispatch/<id>.wav`, `/api/cad/audio/<key>.wav`, `/tts/voices` | dispatch | actions + WAV |

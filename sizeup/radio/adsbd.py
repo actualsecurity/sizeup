@@ -80,6 +80,7 @@ import sys
 import threading
 import time
 import tomllib
+import traceback
 from collections import deque
 from pathlib import Path
 
@@ -93,6 +94,8 @@ READSB = "/opt/sizeup/readsb/bin/readsb"
 LIBRTLSDR = ("/opt/sizeup/rtl-sdr/lib/librtlsdr.so.0", "librtlsdr.so.0", "/opt/homebrew/lib/librtlsdr.dylib")
 REF = (40.99600, -73.66453)       # the station's own spot, South End firehouse (sizeup/config.py STATION_LL, #271)
 APP, MODE = "sizeup", "adsb"
+NAME = "adsb"
+LINE_ERROR_LOG_S = 300.0       # a line that raised: logged the first time, then a count at most this often
 SERIAL_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
 GAINS = (0.0, 60.0)               # an R820T's range in dB (readsb rounds to the nearest step)
 
@@ -423,6 +426,23 @@ PROC, SYS = "/proc", "/sys"
 STOP_WAIT_S = 3.0
 
 
+def line_error(owner, e: BaseException, log, now: float) -> None:
+    """A line its reader couldn't process: counted (owner.line_errors), logged with its traceback the first time, then
+    at most every LINE_ERROR_LOG_S with the count. Never raises: the reader goes on to the next line."""
+    try:
+        owner.line_errors = getattr(owner, "line_errors", 0) + 1
+        said = getattr(owner, "_line_error_said", None)
+        if said is None:
+            owner._line_error_said = now
+            tb = "".join(traceback.format_exception(type(e), e, e.__traceback__)).rstrip()
+            log(f"{NAME}: a line of its output raised {type(e).__name__}: {e}; the reader goes on\n{tb}")
+        elif now - said >= LINE_ERROR_LOG_S:
+            owner._line_error_said = now
+            log(f"{NAME}: {owner.line_errors} lines of its output raised so far (last: {type(e).__name__}: {e})")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def clean(line) -> str:
     """One output line, printable and short (readsb prints nothing secret; still: no control characters, capped)."""
     if isinstance(line, bytes):
@@ -632,6 +652,8 @@ class Decoder:
         if changed:
             self.log(f"adsb: {state}" + (f": {detail}" if detail else ""))
         self.status = {"state": state, "detail": detail, "since": now if changed else self.status.get("since"), **kw}
+        if getattr(self, "line_errors", 0):
+            self.status["line_errors"] = self.line_errors     # lines of its output that raised (line_error)
 
     def stop(self, why: str = "") -> None:
         p, self.proc = self.proc, None
@@ -819,11 +841,14 @@ class Decoder:
         """readsb's stdout + stderr: kept (the last TAIL_LINES) and logged to the journal as before."""
         try:
             for raw in iter(out.readline, b""):
-                ln = clean(raw)
-                if ln:
-                    self.lines.append(ln)
-                    self.log(f"readsb: {ln}")
-        except (OSError, ValueError):
+                try:
+                    ln = clean(raw)
+                    if ln:
+                        self.lines.append(ln)
+                        self.log(f"readsb: {ln}")
+                except Exception as e:  # noqa: BLE001 - never the reader's end (readsb would block)
+                    line_error(self, e, self.log, time.monotonic())
+        except (OSError, ValueError):           # its pipe gone: the end of its output
             pass
 
     def _exited(self, now: float, s: dict, base: dict, code: int) -> None:

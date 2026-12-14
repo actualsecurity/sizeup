@@ -757,7 +757,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
   </aside>
 </main>
 
-<!-- Settings (/cad#settings/<section>): the lists, run cards, units, dispatch wording, users, records.
+<!-- Settings (/cad#settings/<app|platform>/<section>[/<sub>], settings.js S_NAV): the lists, run cards, units, dispatch wording, users, records.
      Edits are kept in the CAD database over data/cad_lists.json and pushed to every console at once. -->
 <main id="settings" class="settings" hidden>
   <nav class="s-nav" aria-label="Settings sections">
@@ -766,6 +766,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
   <div class="s-content">
     <div id="s-msg" class="s-msg notice err" role="alert" aria-live="assertive"></div>
     <div id="s-role" class="s-note notice s-role" hidden></div>
+    <div id="s-subtabs" class="s-tabs tabs" aria-label="Sub-tabs" hidden></div>
     <section id="s-lists" class="s-panel" data-s="lists" hidden></section>
     <section id="s-runcards" class="s-panel" data-s="runcards" hidden>
       <div class="s-head view-head"><h2 class="view-title">Run cards</h2><button type="button" class="help" aria-label="Help" aria-expanded="false" data-help="A card for a type and subtype wins over the card for the type alone.
@@ -798,7 +799,6 @@ Slots go in order. A kind takes the next available unit of that kind (regular ap
     <section id="s-users" class="s-panel" data-s="users" hidden></section>
     <section id="s-system" class="s-panel" data-s="system" hidden></section>
     <section id="s-station" class="s-panel" data-s="station" hidden>
-      <div id="s-station-tabs" class="s-tabs tabs" aria-label="Station"></div>
       <div id="s-station-health" class="s-station-part" data-stab="health" hidden></div>
       <div id="s-station-logs" class="s-station-part" data-stab="logs" hidden></div>
       <div id="s-station-stations" class="s-station-part" data-stab="stations" hidden></div>
@@ -809,8 +809,6 @@ Slots go in order. A kind takes the next available unit of that kind (regular ap
     <section id="s-data" class="s-panel" data-s="data" hidden></section>
     <section id="s-hydrants" class="s-panel" data-s="hydrants" hidden></section>
     <section id="s-radios" class="s-panel" data-s="radios" hidden>
-      <div class="s-head view-head"><h2 class="view-title">Radios</h2></div>
-      <div id="s-radio-tabs" class="s-tabs tabs" aria-label="Radios"></div>
       <div id="settings-radio-controls" class="radio-controls"></div>
       <div id="settings-dongle-swap" class="radio-controls" data-rtab="receivers" hidden></div>
       <div class="radio-controls" data-rtab="squelch" hidden>
@@ -858,7 +856,7 @@ Slots go in order. A kind takes the next available unit of that kind (regular ap
   <span class="spacer"></span>
   <span class="seg lp-quick" role="group" aria-label="Quick">
     <button id="lp-live" class="sm" type="button" aria-pressed="true" title="Live: plays from the key-up, before the clip is done. Click for finished clips only">Live</button>
-    <button id="lp-ours" class="sm" type="button" aria-pressed="false" title="Only Our calls: Main in Settings › Radios › Channels">Our calls only</button>
+    <button id="lp-ours" class="sm" type="button" aria-pressed="false" title="Only Our calls: Main in Settings › App › Radio › Channels">Our calls only</button>
   </span>
   <button id="lp-mute" class="sm icon quiet" type="button" aria-pressed="false"></button>
   <input id="lp-vol" class="lp-vol" type="range" min="0" max="100" step="5" value="100" aria-label="Volume" title="Volume (this device)">

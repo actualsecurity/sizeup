@@ -106,7 +106,7 @@ As planned (the status table at the top says what changed):
 - **P25:** trunk-recorder (C++, Pi-friendly, writes a WAV + JSON per call with talkgroup and radio IDs). Simulcast (LSM)
   can be hard for RTL-SDR decoders; SDRTrunk or OP25 are the fallbacks if trunk-recorder decodes poorly. Record TG 307
   (+ 301). Now: every unencrypted talkgroup is recorded unless its Record switch is off (Settings > Radios); TG 307 and
-  333 (Airport Incident) attach to our incidents (`[p25] incident_talkgroups`).
+  333 (Airport Incident) are Main traffic (`[p25] incident_talkgroups`).
 - **Incident model:** a page opens an incident (type, address, units, time out); Fire/EMS 15 and Fireground 1 traffic
   attaches to the open incident while it is active; it closes on "back in service"/timeout.
 - **Map:** MapLibre web app like shortfinal, home view = Port Chester / Rye Brook; an incident flies the map to the
@@ -125,5 +125,5 @@ The first monitor's milestones (2026-10-01), kept for history. The app is now th
 | F1 | Paging chain on the bench: 470.2 NFM receiver, squelch, tones → page capture → STT; log every tone pair (learn the PCFD / Rye Brook codes from the air) | Done (codes learned, #47) |
 | F2 | Page parser + offline geocoder + web map with incidents | Done |
 | F3 | P25: trunk-recorder for TG 307/301, ingest calls → STT → incident timeline | Done |
-| F4 | Fireground 1 receiver, attached to the active incident | Done |
+| F4 | Fireground 1 receiver, shown as Main traffic | Done |
 | F5 | IAR / text dispatch enrichment, alerts, deploy (systemd, OTA like Tapout) | Alerts and deploy done; external incident feeds done another way (#297); IAR still planned (#43) |

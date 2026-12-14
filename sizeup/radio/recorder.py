@@ -51,6 +51,7 @@ from typing import Callable
 
 from sizeup.procenv import child_env
 from sizeup.radio import claims, trunkrecd
+from sizeup.radio.readerguard import ReaderErrors
 from sizeup.radio.trunkrecd import (UNIT_SCRIPT, UNIT_SCRIPT_MAX, AmbiguousSource, rtl_serial,  # noqa: F401
                                     runtime_argv, unit_script_command)
 
@@ -165,6 +166,44 @@ class ControlChannel:
                 "retunes": self.retunes, "last_retune": self.last_retune, "silent_since": since}
 
 
+P25_STATES = ("ok", "down", "hung")
+
+
+def p25_signal(rec, now: float | None = None) -> dict | None:
+    """status["p25"][<system>] (contracts/schemas/station-state.schema.json; Health's "<system> down",
+    sizeup/cloud/health.py): {"state": "ok" | "down" | "hung", "since": when that state began (Unix s), "reason"}.
+    On the station the trunk-recorder service judges it (trunkrecd.py Supervisor._judge: its process, a crash loop, its
+    control channel's decode rate; never traffic) and this passes it on; the service not reporting is "down" since
+    its last report. A bench's own trunk-recorder: from its state and control channel. None: nothing to say (off)."""
+    now = time.time() if now is None else now
+    memo = rec.__dict__.setdefault("_p25_memo", {})
+    if isinstance(rec, UnitRecorder):
+        st = trunkrecd.read_status(str(rec.status_path), now)
+        if st is not None and not st.get("stale"):
+            sig = st.get("p25")
+            if not isinstance(sig, dict) or sig.get("state") not in P25_STATES:
+                return None
+            since = sig.get("since")
+            return {"state": sig["state"], "since": float(since) if isinstance(since, (int, float))
+                    and not isinstance(since, bool) else now, "reason": str(sig.get("reason") or "")[:160]}
+        at = st.get("at") if st else None
+        state, reason = "down", f"the trunk-recorder service isn't reporting (systemctl status {trunkrecd.UNIT})"
+        if isinstance(at, (int, float)) and not isinstance(at, bool):
+            memo.update(state=state, since=min(float(at), now))
+    else:
+        rs, cc = rec.status(), rec.cc.status()
+        if rs.get("state") == "off":
+            memo.clear()
+            return None
+        state, reason = (("down", str(rs.get("detail") or rs.get("state") or "not running")) if rs.get("state") != "ok"
+                         else ("hung", f"control channel {cc['rate'] or 0:g}/s") if cc.get("low_since") is not None
+                         else ("hung", "no control channel decode") if cc.get("silent_since") is not None
+                         else ("ok", ""))
+    if memo.get("state") != state:
+        memo.update(state=state, since=now)
+    return {"state": state, "since": memo["since"], "reason": reason[:160]}
+
+
 def _new_minute() -> dict:
     return {"n": 0, "sum": 0.0, "lo": None, "hi": None, "retunes": 0, "uncovered": {}}
 
@@ -206,6 +245,8 @@ class TrunkRecorder:
         # Every line of its output, as it comes (sizeup/radio/live.py reads who is keying up from it).
         self.on_line: Callable[[str], None] | None = None
         self.cc = ControlChannel()              # the control channel's decode rate, from the same lines (#258)
+        # its output's readers (_drain, _tail): a line that raises is counted and logged, never their end
+        self.errors = ReaderErrors("trunk-recorder output", lambda m: self.on_event(m))
 
     unit = False                # trunk-recorder is sizeup's child
     lower = False               # run trunk-recorder at a lower priority (SystemRecorder: a context system's)
@@ -277,7 +318,8 @@ class TrunkRecorder:
 
     def status(self) -> dict:
         return {"label": "trunk-recorder", "mhz": None, "state": self.state, "detail": self.detail,
-                "open": False, "quieting_db": None, "restarts": self.restarts, "last_heard": None}
+                "open": False, "quieting_db": None, "restarts": self.restarts, "last_heard": None,
+                **self.errors.status()}
 
     def _drain(self, p: subprocess.Popen) -> None:
         log = None
@@ -287,28 +329,31 @@ class TrunkRecorder:
             pass
         path = Path(self.workdir) / "trunk-recorder.log"
         for raw in iter(p.stdout.readline, b""):
-            line = raw.decode(errors="replace").rstrip()
-            if log:
-                log.write(line + "\n")
-                try:  # capped: 5 MB, one previous file kept
-                    if log.tell() > LOG_MAX_BYTES:
-                        log.close()
-                        os.replace(path, path.with_suffix(".log.1"))
-                        log = open(path, "a", buffering=1)
-                except OSError:
-                    log = None
-            if line:
-                self.cc.feed(line)
-            if line and self.on_line is not None:
-                try:
-                    self.on_line(line)
-                except Exception as e:  # the live indicator must never stop the drain
-                    self.detail = f"live talker parse error: {type(e).__name__}: {e}"
-            if line:
-                self.last_lines.append(line)
-                low = line.lower()
-                if "control channel" in low or "decoding" in low or "error" in low or "starting" in low:
-                    self.detail = line[-160:]
+            try:
+                line = raw.decode(errors="replace").rstrip()
+                if log:
+                    try:  # capped: 5 MB, one previous file kept
+                        log.write(line + "\n")
+                        if log.tell() > LOG_MAX_BYTES:
+                            log.close()
+                            os.replace(path, path.with_suffix(".log.1"))
+                            log = open(path, "a", buffering=1)
+                    except (OSError, ValueError):
+                        log = None
+                if line:
+                    self.cc.feed(line)
+                if line and self.on_line is not None:
+                    try:
+                        self.on_line(line)
+                    except Exception as e:  # the live indicator must never stop the drain
+                        self.detail = f"live talker parse error: {type(e).__name__}: {e}"
+                if line:
+                    self.last_lines.append(line)
+                    low = line.lower()
+                    if "control channel" in low or "decoding" in low or "error" in low or "starting" in low:
+                        self.detail = line[-160:]
+            except Exception as e:  # noqa: BLE001 - never the drain's end (trunk-recorder would block on its output)
+                self.errors.hit(e)
 
     def _run(self) -> None:
         backoff = 2.0
@@ -503,7 +548,8 @@ class UnitRecorder(TrunkRecorder):
         started = float(started) if isinstance(started, (int, float)) and not isinstance(started, bool) else 0.0
         self.cc.running(started if self.state == "ok" else None)
         out = {"label": "trunk-recorder", "mhz": None, "state": self.state, "detail": self.detail,
-               "open": False, "quieting_db": None, "restarts": self.restarts, "last_heard": None}
+               "open": False, "quieting_db": None, "restarts": self.restarts, "last_heard": None,
+               **self.errors.status()}
         hold = st.get("hold_until") if st and not st.get("stale") and self.state == "absent" else None
         if isinstance(hold, (int, float)) and not isinstance(hold, bool):
             out["hold_until"] = float(hold)   # (#637) another system held back after dropouts: until then, no fault
@@ -536,6 +582,12 @@ class UnitRecorder(TrunkRecorder):
             except Exception as e:  # the live indicator must never stop reading
                 self.on_event(f"p25: live talker parse error: {type(e).__name__}: {e}")
 
+    def _line_safely(self, raw: bytes) -> None:
+        try:
+            self._line(raw)
+        except Exception as e:  # noqa: BLE001 - a line that raises is never the log reader's end
+            self.errors.hit(e)
+
     def _tail(self, f) -> None:
         """trunk-recorder.log as the service writes it: from where _follow opened it, then from the start of every
         new file (the service renames a full one to .log.1 and opens another)."""
@@ -555,7 +607,7 @@ class UnitRecorder(TrunkRecorder):
                 buf += chunk
                 *lines, buf = buf.split(b"\n")
                 for raw in lines:
-                    self._line(raw)
+                    self._line_safely(raw)
                 continue
             try:
                 st = os.stat(path)
@@ -568,7 +620,7 @@ class UnitRecorder(TrunkRecorder):
                 f.seek(0)                               # cut short in place: from its start
                 continue
             for raw in (buf + f.read()).split(b"\n"):   # renamed: the rest of the old one, then the new one
-                self._line(raw)
+                self._line_safely(raw)
             buf = b""
             f.close()
             f = None

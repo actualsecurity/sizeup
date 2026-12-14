@@ -376,6 +376,16 @@ class Hub:
         if liveaudio.enabled():
             self.relay = liveaudio.Relay(liveaudio.Want(record_ok=self._record_ok, known=self._live_known), log=log)
             self.relay.station_live = lambda: self.connected() and liveaudio.station_has(self.status)
+            self.relay.name_of = self._live_name
+
+    def _live_name(self, channel: str) -> str:
+        """A live channel key's display name for the logs: its label, a talkgroup's name when the station lists one."""
+        got = None if channel.startswith(("fm:", "airband:")) else sourcekeys.parse(channel)
+        if got is not None:
+            for r in self.talkgroups or []:
+                if isinstance(r, dict) and r.get("tg") == got[1] and (r.get("system") or sourcekeys.COUNTY) == got[0]:
+                    return str(r.get("name") or r.get("label") or channel)
+        return liveaudio.channel_name(channel)
 
     def _live_known(self, channel: str) -> bool:
         """A live channel key this hub has: one of its FM (traffic, paging) or airband channels, or a talkgroup the
@@ -465,9 +475,9 @@ class Hub:
         admins' (Settings > Station > Health, GET /api/cad/health, #203); the page links the row there for an admin."""
         h = self.health()
         return {"label": "Station", "mhz": None, "state": h["state"], "word": h["word"],
-                "detail": h["detail"] + " · Station health: Settings > Station > Health (admins)",
+                "detail": h["detail"] + " · Station health: Settings > Platform > Health",
                 "open": False, "quieting_db": None, "restarts": 0, "last_heard": self.last_seen,
-                "link": "#settings/station/health"}
+                "link": "#settings/platform/health/health"}
 
     def radio_rows(self) -> list[dict]:
         """The Station row, then the station's own rows as it reported them, or, offline, marked
@@ -498,7 +508,7 @@ class Hub:
         alerts here (#203): those are on the admins' Settings > Station > Health, from GET /api/cad/health."""
         h = self.health()
         return {"role": "hub", "state": h["state"], "word": h["word"], "detail": h["detail"],
-                "health_url": "/cad#settings/station/health"}
+                "health_url": "/cad#settings/platform/health/health"}
 
     # -- jobs ------------------------------------------------------------------------------------------
 
@@ -1439,7 +1449,7 @@ class HubApp(App):
         from sizeup import errwatch
         pub = (cfg.cloud_public_url or "").rstrip("/")
         self.error_watch = errwatch.ErrorWatch(notifier, settings=lambda: self.cad.settings.section(errwatch.SECTION), log=log,
-                                               click=f"{pub}/cad#settings/station/health" if pub else "", db=self.mdb,
+                                               click=f"{pub}/cad#settings/platform/health/health" if pub else "", db=self.mdb,
                                                muted=lambda: self.health.muted("hub_errors"))
         # an alert kind muted in Settings > System > Push notifications (#340): shown on Health, not pushed
         from sizeup.cloud.health import MUTE_SECTION
@@ -4183,11 +4193,6 @@ class HubApp(App):
         if self.hub.connected():
             threading.Thread(target=send, name="sources-poll-now", daemon=True).start()
 
-    def close_incident(self, iid: str) -> bool:
-        ok = super().close_incident(iid)
-        self.sync()
-        return ok
-
     def _switch(self, fn: str, *args) -> str | None:
         try:
             return self.hub.remote(fn, *args)
@@ -4709,7 +4714,8 @@ class HubApp(App):
         def since_traffic() -> float | None:
             t = getattr(self, "traffic_at", None)
             return None if t is None else time.monotonic() - t
-        self.memwatch = MemWatch(notify, since_traffic, self.hub.log, planned=self.cad.update_notice.planned)
+        self.memwatch = MemWatch(notify, since_traffic, self.hub.log, planned=self.cad.update_notice.planned,
+                                 also=self.health.watchdog)   # the Health monitor's heartbeat and watchdog
         return self.memwatch
 
     def apply_station_renames(self) -> int:

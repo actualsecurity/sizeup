@@ -58,7 +58,7 @@ def test_nothing_changed_is_not_written_or_audited_and_bad_ones_are_refused(c):
 
 
 def test_only_admins_set_main():
-    assert needs("/api/cad/settings/radio_main", {"action": "set", "key": "FG1", "main": False}) == "admin"
+    assert needs("/api/cad/settings/radio_main", {"action": "set", "key": "FG1", "main": False}) == "app"
 
 
 def test_a_station_stamp_is_never_what_counts(c):

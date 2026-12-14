@@ -62,6 +62,8 @@ TIME = re.compile(r"\b\d{1,2}:\d{2}\b|\b\d{3,4}\s+hours\b", re.I)
 CROSS_CUE = re.compile(r"\b(?:corner of|intersection of|at the corner|block of)\b|\b\w+\s+(?:and|at|&)\s+\w+\s+"
                        r"(?:st|street|ave|avenue|rd|road|pl|place|ln|lane|dr|drive|blvd|ct|court|pkwy|parkway|ter|terrace|way)\b",
                        re.I)
+# "Number 8, Zorbel": a house number said with "number" and the start of a street's name (the page locator's street stem)
+NUMBER_STEM = re.compile(r"\b(?:number|no\.?)\s+\d{1,5}[a-h]?\s*,\s+[a-z]{4,}", re.I)
 KIND_PRECISION = {"address": "address", "intersection": "intersection", "landmark": "landmark", "street": "street"}
 RADIUS = {"address": 25.0, "intersection": 40.0, "landmark": 75.0, "street": 300.0, "block": 120.0, "town": 0.0, "none": 0.0}
 RANK = {"address": 0, "intersection": 1, "block": 2, "landmark": 3, "street": 4, "town": 5, "none": 6}
@@ -230,7 +232,7 @@ def has_cue(text: str) -> bool:
     from sizeup.cad.radiolog import addresses_in
     t = text or ""
     return bool(addresses_in(t)) or bool(CROSS_CUE.search(t) or SPOKEN_CROSS.search(t) or BLOCK.search(t)
-                                          or HIGHWAY.search(t) or RELATIVE.search(t))
+                                          or HIGHWAY.search(t) or RELATIVE.search(t) or NUMBER_STEM.search(t))
 
 
 def _readbacks(text: str, label: str) -> int:

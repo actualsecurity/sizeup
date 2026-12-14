@@ -14,7 +14,8 @@
         "reason": "",
         "since": null,
         "at": 1794990000.0,
-        "stopped": false
+        "stopped": false,
+        "until": null
       },
       "audio": null,
       "audio_dropped": false

@@ -46,7 +46,7 @@ def site(tmp_path):
     state["talkgroups"][0]["service_auto"] = "fire"
     state["talkgroups"][2]["service_auto"] = "police"
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: dict(state, time=time.time()),
-                   lambda cid: None, lambda iid: False, cad=CadApi(cad), access=Access(), role="hub")
+                   lambda cid: None, cad=CadApi(cad), access=Access(), role="hub")
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     yield type("Site", (), {"base": f"http://127.0.0.1:{ws.httpd.server_address[1]}", "cad": cad})()
     ws.shutdown()
@@ -68,7 +68,7 @@ def until(pg, fn, what):
 def test_a_channels_speech_model_auto_by_its_service_and_chosen(site):
     pw, browser, pg = browser_page(site, CASEY)
     try:
-        pg.goto(site.base + "/cad#settings/radios/channels")
+        pg.goto(site.base + "/cad#settings/platform/stt/channels")
         row = lambda key: pg.locator(f"li.tg-row[data-ckey='{key}']")        # noqa: E731
         sel = lambda key: row(key).locator("select.tg-mod")                 # noqa: E731
         sel("FG1").wait_for()
@@ -98,7 +98,7 @@ def test_a_channels_speech_model_auto_by_its_service_and_chosen(site):
 def test_no_speech_model_select_for_a_dispatcher(site):
     pw, browser, pg = browser_page(site, JORDAN)
     try:
-        pg.goto(site.base + "/cad#settings/radios/channels")
+        pg.goto(site.base + "/cad#settings/app/radio/channels")
         pg.locator("li.tg-row[data-ckey='FG1']").wait_for()
         pg.wait_for_timeout(500)
         assert not pg.locator("select.tg-mod").first.is_visible()
@@ -111,7 +111,7 @@ def test_no_speech_model_select_for_a_dispatcher(site):
 def test_the_workers_models_and_each_channels_context_and_call_signs(site):
     pw, browser, pg = browser_page(site, CASEY)
     try:
-        pg.goto(site.base + "/cad#settings/station/workers")
+        pg.goto(site.base + "/cad#settings/platform/stt/workers")
         row = pg.locator("#s-station-workers tr", has_text="Gaming PC")
         cell = row.locator("td", has_text=QWEN)
         cell.wait_for()
@@ -213,7 +213,7 @@ def test_a_channels_challenger_its_evidence_and_promote_on_its_radios_row(site):
     site.cad.stt_promote = promote
     pw, browser, pg = browser_page(site, CASEY)
     try:
-        pg.goto(site.base + "/cad#settings/radios/channels")
+        pg.goto(site.base + "/cad#settings/platform/stt/channels")
         row = lambda key: pg.locator(f"li.tg-row[data-ckey='{key}']")        # noqa: E731
         ch = row("tg:307").locator("select.tg-chall")
         ch.wait_for()
@@ -258,7 +258,7 @@ def test_an_aws_channels_shadow_evidence_on_its_radios_row(site):
     site.cad.stt_shadows = lambda: [dict(s, on=site.cad.stt_models.shadow_on(s["key"])) for s in shadows]
     pw, browser, pg = browser_page(site, CASEY)
     try:
-        pg.goto(site.base + "/cad#settings/radios/channels")
+        pg.goto(site.base + "/cad#settings/platform/stt/channels")
         sh = pg.locator("li.tg-row[data-ckey='FG1'] button.tg-shadow")
         sh.wait_for()
         assert sh.inner_text() == "vs AWS 41/40 ✓"

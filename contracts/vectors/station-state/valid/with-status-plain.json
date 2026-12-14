@@ -100,6 +100,7 @@
       "sig": "0b022a41e225"
     },
     "p25_systems": [],
+    "p25": {},
     "reception": null,
     "stt_terms": {"v": "", "sets": {}},
     "outbox": {
@@ -144,15 +145,17 @@
       "yielded": 0,
       "refused_cap": 0,
       "refused_paused": 0,
+      "refused_unwanted": 0,
       "cut": 0,
       "stopped": 0,
       "posts": 0,
       "post_errors": 0,
       "bytes": 0,
       "streams": 0,
+      "closed": 0,
       "paused": false,
       "off": false,
-      "want": {"rev": null, "channels": [], "left_s": 0.0},
+      "want": {"rev": null, "channels": [], "priority": [], "left_s": 0.0},
       "capture": {"streams": 0, "chunks": 0, "encode_ms": 0.0},
       "ab": {
         "on": true,

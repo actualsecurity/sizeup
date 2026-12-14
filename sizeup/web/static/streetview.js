@@ -106,7 +106,7 @@ window.StreetView = (() => {
     return e;
   }
   // an admin (or no sign-in at all: local); nobody until cad.js knows who it is
-  const isAdmin = () => typeof canDo === "function" && typeof cad !== "undefined" && !!cad.who && canDo("admin");
+  const isAdmin = () => typeof canDo === "function" && typeof cad !== "undefined" && !!cad.who && canDo("app");
   const scene = () => (typeof cad !== "undefined" && cad.scene) || null;
   const toast = (t) => { if (window.UI && UI.toast) UI.toast(t, "info"); };
 

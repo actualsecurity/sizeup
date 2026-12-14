@@ -43,7 +43,7 @@ def wait(cond, s=5.0):
     return cond()
 
 
-def test_page_opens_incident_and_traffic_attaches(tmp_path):
+def test_page_opens_incident_and_traffic_stays_loose(tmp_path):
     app = App(cfg(tmp_path))
     app._kind = {"South 2": "paging", "FG1": "traffic"}
     app.stt.client = FakeWhisper({6: PAGE_TEXT, 3: "Engine 60 on location nothing showing", 2: "2391 responding"})
@@ -59,8 +59,9 @@ def test_page_opens_incident_and_traffic_attaches(tmp_path):
     app._segment(Channel(453.0375, "FG1"), Segment(now + 60, now + 63, fg, 20.0))
     app._call(Call("307-x-call_1", 307, "Fire/EMS 15", now + 70, now + 72, ["2391"],
                    np.zeros(RATE * 2, np.float32)))
-    assert wait(lambda: len(inc.traffic) == 2)
-    assert [(t.source, t.text, t.unit) for t in inc.traffic] == [
+    assert wait(lambda: len(app.store.loose) == 2)
+    assert inc.traffic == []                                         # no longer filed under the monitor incident
+    assert [(t.source, t.text, t.unit) for t in app.store.loose] == [
         ("FG1", "Engine 60 on location nothing showing", ""), ("Fire/EMS 15", "2391 responding", "2391")]
     st = app.state()
     assert st["incidents"][0]["id"] == inc.id and st["pages"][0]["dispatch"]["incident_type"] == "Fire alarm"
@@ -221,8 +222,9 @@ def test_one_shared_dongle_switches_between_channels_and_p25(tmp_path, monkeypat
         app.stop()
 
 
-def test_other_battalions_talkgroups_are_context_not_incident_traffic(tmp_path):
-    # Every fire/EMS talkgroup is recorded; only Fire/EMS 15 (307) + 60 Control (301) join our incident.
+def test_other_battalions_talkgroups_are_context_and_none_files_under_the_incident(tmp_path):
+    # Every fire/EMS talkgroup is recorded; Fire/EMS 15 (307) + 60 Control (301) are Main (ours), the rest context;
+    # none files under the monitor incident any more.
     from dataclasses import replace
     app = App(replace(cfg(tmp_path), unit_departments={"Engine 61": "Port Chester FD"},
                       p25_incident_talkgroups=frozenset({307, 301})))
@@ -237,8 +239,9 @@ def test_other_battalions_talkgroups_are_context_not_incident_traffic(tmp_path):
     app._call(Call("111-x", 111, "Fire/EMS 10", now + 30, now + 33, [], np.zeros(RATE * 3, np.float32)))
     app._call(Call("307-x", 307, "Fire/EMS 15", now + 40, now + 42, ["2391"], np.zeros(RATE * 2, np.float32)))
     inc = app.store.active()
-    assert wait(lambda: len(inc.traffic) == 1 and len(app.store.loose) == 1)
-    assert inc.traffic[0].source == "Fire/EMS 15" and app.store.loose[0].source == "Fire/EMS 10"
+    assert wait(lambda: len(app.store.loose) == 2)
+    assert inc.traffic == [] and {t.source: getattr(t, "ours", None) for t in app.store.loose} == {
+        "Fire/EMS 15": True, "Fire/EMS 10": False}
 
 
 def test_trunk_recorder_missing_dongle_is_reported_plainly(tmp_path):
@@ -676,7 +679,14 @@ def test_a_page_that_fades_and_comes_back_is_one_page_sent_once(tmp_path, capsys
     assert len(page.audio) / RATE == pytest.approx(cont.end - first.start, abs=0.01)
     assert app.clip(page.id) is not None and len(app.clip(page.id)) > 2 * RATE * 13
     assert wait(lambda: app.store.active() is not None)
-    out = capsys.readouterr().out
-    assert "South 2 recording end: page 14.2 s · quiet after hang" in out and "1 continuation(s) joined (gap 2.0 s)" in out
+    # the recording-end line is written by the PL worker after the page is sent (#1148): wait for it, never race it
+    want = ("South 2 recording end: page 14.2 s · quiet after hang", "1 continuation(s) joined (gap 2.0 s)")
+    out = ""
+
+    def logged() -> bool:
+        nonlocal out
+        out += capsys.readouterr().out
+        return all(w in out for w in want)
+    assert wait(logged), out
     app._release_pages(now=cont.hold_until + 60)
     assert [k for k, _d, _c in sent].count("page") == 1

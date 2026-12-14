@@ -1,0 +1,6 @@
+{
+  "base": "station-state/valid/with-status.json",
+  "patch": [
+    {"op": "replace", "path": "/status/p25/east", "value": {"state": "down", "since": 1794989700.0, "reason": "crash-looping: 9 exits in 5 min, last: Source 0 has stopped receiving samples - Terminating trunk recorder"}}
+  ]
+}

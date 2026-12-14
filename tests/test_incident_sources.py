@@ -182,6 +182,15 @@ def test_units_helpers():
     assert units_match(["Engine 60", "Ladder 31"], ["E60"]) == {"E60"} and not units_match(["E61"], ["E60"])
 
 
+def test_a_page_for_our_tones_makes_a_cad_event_and_a_repeat_page_joins_it(tmp_path):
+    rig = Rig(tmp_path)
+    got = rig.page()
+    [inc] = rig.incidents()
+    assert got["id"] == inc["id"] and inc["source_ref"].startswith("monitor:") and inc["status"] == "queued"
+    rig.at(40)
+    assert rig.page("p2")["id"] == inc["id"] and len(rig.incidents()) == 1      # the repeat: the same event
+
+
 def test_the_feed_creates_and_the_page_attaches_without_a_duplicate(tmp_path):
     rig = Rig(tmp_path)
     rig.feed.put("A1", type="ALARM/COMM", location="12 EXAMPLE AVE", units=("E60", "L31"), times={"dispatched": T0})

@@ -237,7 +237,7 @@ def test_the_switch_endpoint_sends_the_system_and_the_countys_as_before():
     def spy(*a):
         calls.append(a)
         return None
-    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, lambda i: False, set_talkgroup=spy)
+    srv = WebServer("127.0.0.1", 0, {}, lambda: {}, lambda c: None, set_talkgroup=spy)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.httpd.server_address[1]}/api/talkgroup"
     try:

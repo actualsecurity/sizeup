@@ -3,7 +3,7 @@
 // data pulling/pushing"): the CAD of record is on the hub, and this server refuses the CAD's API (409).
 //
 // Views (the header's tabs, in the URL hash; the CAD's old links still land: #settings/radios, #radio ...):
-//   Radios    the receivers, each dongle's job, the paged incident, channels (record / transcribe / engine),
+//   Radios    the receivers, each dongle's job, channels (record / transcribe / engine),
 //             vocabulary, speech-to-text: the CAD's Settings > Radios (radio-controls.js)
 //   Monitor   pages and transmissions this station heard, newest first, with audio and transcript (/monitor
 //             opens here)
