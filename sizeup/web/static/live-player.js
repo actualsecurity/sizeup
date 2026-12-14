@@ -298,6 +298,20 @@ window.ListenCore = (() => {
   // call's bare call id (the sid's part before "-t<k>"), starting within 0.5 s of the stream, when no other stream of
   // that call is known (sids: every stream sid this player knows). A merge-renumbered id plays (a rare double play
   // beats a lost clip)
+  // A clip whose id is the sid of a stream that ended lost or dropped here (a P25 transmission's "<call>-t<k>" part,
+  // id == sid), the stream known still (keepMs): judged as that stream's clip end is (handoff: heard when what live
+  // played covers it, from an offset at most 1 s before the stream to its end within 0.25 s), never as a new clip.
+  // Not covered: lostAt (from where live stopped; a late join's played 0: whole). Its length: the row's end - start
+  // (production, 2026-12: ~7% of P25 streams ended "lost" though their own -t<k> clip was made; heard live to the end,
+  // the clip still went out again from 0.5 s before where live stopped)
+  function lostCovered(row, losts, nowMs, keepMs) {
+    const l = (losts || []).find((x) => x && x.sid && x.sid === row.id && !(nowMs - (+x.at || 0) > keepMs));
+    if (!l) return false;
+    if (l.whole) return true;
+    const off = +row.start - +l.start, dur = +row.end - +row.start;
+    if (!Number.isFinite(off) || !(dur > 0) || off < -1) return false;
+    return off + dur <= (+l.played || 0) + 0.25;
+  }
   // A stream heard whole here whose audio was complete before its end (closed): only such a one, ending lost, still
   // counts as heard (lostHeard). A stream not closed that ends lost was cut short: its clip plays
   function heardWhole(L) {
@@ -432,7 +446,7 @@ window.ListenCore = (() => {
     return Math.max(0, hi - lo);
   }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
-           make, add, next, rejudge, waiting, liveRow, liveTalker, wanted, holds, handoff, lostOf, lostAt, lostHeard, heardWhole, joinedLate,
+           make, add, next, rejudge, waiting, liveRow, liveTalker, wanted, holds, handoff, lostOf, lostAt, lostHeard, lostCovered, heardWhole, joinedLate,
            CODECS, decodeChunk, Resampler, LEAD, leadStart, leadNext, spreadOf };
 })();
 
@@ -548,6 +562,8 @@ window.LivePlayer = (() => {
   // IDLE_LOST_S). A stream the push says ended (or gone) still playing here END_WAIT_MS past its buffered audio: the same
   const GIVEUP_MS = +window.SIZEUP_LIVE_GIVEUP_MS > 0 ? +window.SIZEUP_LIVE_GIVEUP_MS : 12000;
   const END_WAIT_MS = 3000;
+  // a stream that ended lost or dropped here: its own clip (its sid) judged against what live played this long (lostCovered)
+  const LOST_KEEP_MS = +window.SIZEUP_LIVE_LOST_KEEP_MS > 0 ? +window.SIZEUP_LIVE_LOST_KEEP_MS : 300000;
   // Live only for a stream that can start now: the player idle, or a Priority one over a Normal one (interrupt or
   // duck). Any other stream waits for its finished clip, which plays whole in air-time order: a stream is never played
   // late from the hub's ring (the admin, 2026-12-02: "the second should play the recorded/posted/finished audio clip
@@ -1198,8 +1214,11 @@ window.LivePlayer = (() => {
       if (t.status === "no_speech") { st.q.seen.add(t.id); continue; }            // a key-up
       if (t.has_audio === false) continue;                                       // its audio isn't here yet: next time
       if (st.q.seen.has(t.id)) continue;
-      if (C.lostHeard(t, st.losts, [...st.live.keys()])) {                     // its closed stream was heard whole
+      if (C.lostHeard(t, st.losts, [...st.live.keys()]) || C.lostCovered(t, st.losts, Date.now(), LOST_KEEP_MS)) {
+        // its closed stream was heard whole, or its stream (its sid) ended lost here after live covered it
         st.q.seen.add(t.id);
+        const lost = C.lostOf(t, st.losts);
+        if (lost) lost.used = true;
         if (owe) carryDone(owe);
         continue;
       }
@@ -1320,6 +1339,8 @@ window.LivePlayer = (() => {
   }
   // the live stream a radio log row waits for (it may be its clip): one this tab plays or queued, not settled yet
   function holder(t) {
+    // (its own stream, by its sid, before any other on its source: a P25 part's clip may come before its end)
+    for (const L of st.live.values()) if (!L.settled && !L.off && L.sid === t.id) return L;
     for (const L of st.live.values()) if (!L.settled && !L.off && C.holds(t, L)) return L;
     return null;
   }
