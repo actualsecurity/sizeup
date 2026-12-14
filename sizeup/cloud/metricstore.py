@@ -75,6 +75,8 @@ KINDS = ("floor", "tx", "cc", "stt", "stt_in")   # (stt: the whisper queue, #639
                                                  # arrival delay on the hub, #677, sizeup/cloud/sttarrival.py)
 MAX_RECORDS = 5000              # a post
 MAX_DOC = 2048                  # one record's numbers, as JSON
+_KEYS = {"raw": "subject, kind, at", "events": "subject, at, ev", "hourly": "subject, metric, hour",
+         "series": "subject, kind"}       # each table's key after station (forget_station's chunks)
 MAX_FUTURE_S = 86400.0          # a station clock this far ahead: refused
 MAX_AGE_S = RAW_DAYS * 86400.0  # older than the retention: refused
 RAW_SPAN_S = 7 * 86400.0        # GET raw: at most a week a call
@@ -205,6 +207,9 @@ class MetricStore:
         self._copy_at: float | None = None         # (clock) the last good copy: uploaded here, or the one merged in
         self._retained_day = -1
         self.ingested = 0
+        # a station id whose rows are left out when read (the hub's: StationRegistry.metrics_ignored, a revoked,
+        # deleted or unknown station): never counted beside the one that reports a channel. Kept, never deleted here
+        self.ignored: Callable[[str], bool] = lambda sid: False
 
     # -- the file ---------------------------------------------------------------------------------------------------
 
@@ -430,6 +435,44 @@ class MetricStore:
         if old in self._told:
             self._told.add(new)
         return n
+
+    def forget_station(self, station: str, chunk: int | None = None, max_chunks: int | None = None) -> int:
+        """A station deleted on the hub (sizeup/cloud/stations.py delete, #1113): all its rows gone (raw, events,
+        hourly, series), in chunks of `chunk` (RENAME_CHUNK) rows a transaction (the writer's lock let go between them), at most
+        `max_chunks` of them (None: all; holds() says whether any are left). A copy restored later may bring some
+        back: ignored() leaves them out when read. The rows deleted (0: none, no file made). fence.FencedWrite when
+        this task isn't the leader; MetricsError for a station ignored() counts, asked again before EACH chunk (an
+        admin's change meanwhile never lets it delete a counted station's rows)."""
+        station = _text(station, 64)
+        if not station or not self._exists():
+            return 0
+        chunk = chunk or RENAME_CHUNK
+        n, chunks = 0, 0
+        for table in ("raw", "events", "hourly", "series"):
+            while max_chunks is None or chunks < max_chunks:
+                with self._lock:
+                    if not self.may_write():
+                        fence_mod.refuse("station metrics")
+                    if not self.ignored(station):
+                        # never a counted station's rows (the live one's): only an id ignored() leaves out
+                        raise MetricsError(f"{station} is a station whose metrics count: not deleted")
+                    db = self._open()
+                    got = db.execute(f"DELETE FROM {table} WHERE station = ? AND ({_KEYS[table]}) IN (SELECT "
+                                     f"{_KEYS[table]} FROM {table} WHERE station = ? LIMIT ?)",
+                                     (station, station, chunk)).rowcount
+                n += got
+                chunks += 1 if got else 0          # (a table with none left costs nothing: on to the next)
+                if got < chunk:
+                    break
+        with self._lock:
+            self._dirty = {k for k in self._dirty if k[0] != station}
+        self._told.discard(station)
+        return n
+
+    def holds(self, station: str) -> bool:
+        """Any row under this station id (an index lookup a table)."""
+        return any(self._read(f"SELECT 1 FROM {t} WHERE station = ? LIMIT 1", (station,))
+                   for t in ("raw", "events", "hourly", "series"))
 
     def copy_soon(self) -> None:
         """A copy to the bucket at the backup thread's next turn (after a rename: a takeover then restores it renamed)."""
@@ -669,10 +712,26 @@ class MetricStore:
 
     # -- out (GET /api/cad/metrics, admins) -------------------------------------------------------------------------
 
-    def index(self) -> dict:
-        """What there is: {series: [{station, subject, kind, first, last}]}."""
+    def _kept(self) -> Callable[[str], bool]:
+        """station -> counted (not ignored()), asked once per id per call (the hub's registry reads hub.sqlite)."""
+        seen: dict[str, bool] = {}
+
+        def kept(st: str) -> bool:
+            if st not in seen:
+                try:
+                    seen[st] = not self.ignored(st)
+                except Exception:  # noqa: BLE001 - the registry unreadable: counted, as before
+                    seen[st] = True
+            return seen[st]
+        return kept
+
+    def index(self, everyone: bool = False) -> dict:
+        """What there is: {series: [{station, subject, kind, first, last}]}. Without the ignored() stations (a revoked,
+        deleted or unknown one) unless everyone."""
+        kept = (lambda st: True) if everyone else self._kept()
         return {"series": [{"station": st, "subject": s, "kind": k, "first": a, "last": b} for st, s, k, a, b in
-                           self._read("SELECT station, subject, kind, first, last FROM series ORDER BY station, subject, kind")]}
+                           self._read("SELECT station, subject, kind, first, last FROM series ORDER BY station, subject, kind")
+                           if kept(st)]}
 
     def query(self, q: dict) -> dict:
         """?subject=FG1 [&station=] [&from=&to= (epoch s; default the last 24 h)] [&res=raw|hour|auto] [&kind=<KINDS>]
@@ -700,7 +759,9 @@ class MetricStore:
             res = "raw" if t1 - t0 <= AUTO_RAW_S else "hour"
         if t1 - t0 > (RAW_SPAN_S if res == "raw" else HOUR_SPAN_S):
             raise MetricsError(f"from / to: at most {(RAW_SPAN_S if res == 'raw' else HOUR_SPAN_S) / 86400:g} days at res={res}")
-        stations = [r[0] for r in self._read("SELECT DISTINCT station FROM series WHERE subject = ?", (subject,))]
+        kept = self._kept()                     # (an ignored station's rows only when asked for by its id)
+        stations = [r[0] for r in self._read("SELECT DISTINCT station FROM series WHERE subject = ?", (subject,))
+                    if kept(r[0])]
         station = _text(one("station", ""), 64) or (stations[0] if len(stations) == 1 else "")
         if not station:
             if not stations:

@@ -300,6 +300,107 @@ def test_a_paused_player_wants_nothing_live_and_wants_it_again_on_resume(browser
     assert not pg.errors, pg.errors
 
 
+def beats(site):
+    """Every heartbeat's sources the hub takes from now on (a list, in order)."""
+    got, real = [], site.relay.want.heartbeat
+    def spy(lid, person, sources, *a, **kw):
+        got.append(list(sources or []))
+        return real(lid, person, sources, *a, **kw)
+    site.relay.want.heartbeat = spy
+    return got
+
+
+def blip(pg, how):
+    """One state push in which live audio looks off for a moment: its live_audio missing, or on: false."""
+    pg.evaluate("""(how) => { const s = Object.assign({}, cad.state);
+      if (how === "missing") delete s.live_audio; else s.live_audio = { on: false, streams: [] };
+      cad.state = s; for (const f of cad.hooks) f(); }""", how)
+
+
+@pytest.mark.parametrize("how", ["missing", "off"])
+def test_a_push_that_says_live_is_off_for_a_moment_never_drops_the_want(browser, site, how):  # noqa: F811
+    """#1184: a push with live_audio missing or off for one tick sent [] at once, taking the tab out of the set (a
+    stream playing then ended lost once the grace ran out). Now nothing is sent: the lease covers it, the channel never
+    leaves the set, and the next push (live on) goes on as before; a stream on the air meanwhile plays live."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    got = beats(site)
+    blip(pg, how)
+    assert pg.evaluate("() => LivePlayer.debug.wanted").count("fm:FG1") == 1
+    end = time.time() + 2.5                          # (the real pushes come back with live on meanwhile)
+    while time.time() < end:
+        assert "fm:FG1" in site.wanted(), (site.wanted(), got)
+        pg.wait_for_timeout(100)
+    assert [] not in got, got
+    s0 = time.time()
+    sid = f"FG1-{int(s0 * 1000)}"
+    fg1_stream(site, sid, s0, 2.0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    site.station.join()
+    assert [] not in got, got
+    assert not pg.errors, pg.errors
+
+
+def test_live_off_at_the_hub_lets_the_lease_lapse_and_on_again_wants_at_once(browser, site, monkeypatch):  # noqa: F811
+    """#1184: the hub's live audio off for longer (the station offline): no [] from the tab, its want lapses at the end
+    of its lease; on again, the tab is back in the set at the next push."""
+    from sizeup.cloud import liveaudio
+    monkeypatch.setattr(liveaudio, "LISTENER_LEASE_S", 2.0)
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    got = beats(site)
+    site.relay.station_live = lambda: False
+    assert pw_until(pg, lambda: site.wanted() == [], timeout=liveaudio.LISTENER_LEASE_S + 4), site.wanted()   # lapsed
+    assert [] not in got, got
+    site.relay.station_live = lambda: True
+    assert pw_until(pg, lambda: "fm:FG1" in site.wanted(), timeout=3), site.wanted()
+    assert not pg.errors, pg.errors
+
+
+def test_the_channels_list_empty_for_a_moment_never_drops_the_want(browser, site):  # noqa: F811
+    """#1184: the channels' list (GET /api/cad/comms/sources) answered empty once (the tree not there yet after a
+    handover): nothing wanted would have been sent as [] at once. The lease covers it; the next list wants as before."""
+    from tests.test_live_player_ui import SOURCES
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    got = beats(site)
+    srcs = {"body": {**SOURCES, "sources": []}}
+    pg.route(lambda url: "/api/cad/comms/sources" in url, lambda route: route.fulfill(
+        status=200, body=json.dumps({**srcs["body"], "now": time.time()}), content_type="application/json"))
+    def reload_sources():
+        pg.evaluate("() => { cad.state = Object.assign({}, cad.state, { radio_main: 'm' + Math.random() }); for (const f of cad.hooks) f(); }")
+    with pg.expect_response(lambda r: "/api/cad/comms/sources" in r.url):
+        reload_sources()
+    pg.wait_for_timeout(1500)
+    assert "fm:FG1" in site.wanted(), (site.wanted(), got)
+    assert [] not in got, got
+    srcs["body"] = SOURCES
+    with pg.expect_response(lambda r: "/api/cad/comms/sources" in r.url):
+        reload_sources()
+    assert pw_until(pg, lambda: got and "fm:FG1" in got[-1], timeout=4), got
+    assert [] not in got, got
+    assert not pg.errors, pg.errors
+
+
+@pytest.mark.parametrize("act", ["live_off", "listen_off", "pause"])
+def test_a_stop_chosen_while_live_looks_off_still_leaves_the_set_at_once(browser, site, act):  # noqa: F811
+    """#1184: while the hub's live audio looks off (the tab sends nothing then), Live off, Listen off or Pause still
+    send [] at once: the channel leaves the set well before the lease would run out."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    armed_and_wanting(pg, site)
+    got = beats(site)
+    site.relay.station_live = lambda: False
+    blip(pg, "off")
+    pg.click({"live_off": "#lp-live", "listen_off": "#lp-off", "pause": "#lp-pp"}[act])
+    assert until(lambda: site.wanted() == [], timeout=3), site.wanted()
+    assert [] in got, got
+    assert not pg.errors, pg.errors
+
+
 def test_a_player_fetches_only_the_streams_in_its_own_selection(browser, site):  # noqa: F811
     """Per session: the push lists every stream (ids and metadata, no audio) to every signed-in console; a player GETs
     only those its Listening holds at Priority or Normal. Here another listener wants PD Main; this one has it Off."""

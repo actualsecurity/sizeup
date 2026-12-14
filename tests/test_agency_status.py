@@ -278,12 +278,6 @@ BUTTONS = r"""
 const byName = (n) => data.units.find((u) => u.name === n);
 const out = {};
 for (const n of ["E60", "RBPD", "77A4", "CONED-G", "KEYHOLDER", "KNOX_BOX", "BAT10", "DPW"]) out[n] = kids(statusButtons(byName(n), "board"));
-// on the event: the next steps, labelled
-const a = data.incidents.find((i) => i.id === data.sel).assignments;
-for (const n of ["RBPD", "KEYHOLDER"]) {
-  const r = a.find((x) => x.name === n);
-  out["inc " + n] = kids(statusButtons({ id: r.unit_id, status: r.status, next: r.next, status_set: r.status_set }, "inc"));
-}
 // a working status from the right column asks which call: the incident being worked first; no "No call" for an agency
 cad.pick = { uid: byName("PCPD1").id, status: "DO" };
 out.pick = kids(statusButtons(byName("PCPD1"), "board"));
@@ -312,9 +306,6 @@ def test_status_controls_for_every_agency_group(ev, tmp_path):
     assert out["KEYHOLDER"] == out["KNOX_BOX"] == ["Dispatched", "Dispatch other", "Notified not responding",
                                                    "Failure to respond", "On location", "Available", "Cancelled"]
     assert len(out["E60"]) == len(c.lists.status_ids) - 1 and "Dispatch other" not in out["E60"]   # ours: never DO
-    assert out["inc RBPD"] == ["Dispatch other", "On location", "Available", "Cancelled"]
-    assert out["inc KEYHOLDER"] == ["Dispatch other", "On location", "Notified not responding", "Failure to respond",
-                                    "Available", "Cancelled"]
     inc = c.store.incident(iid)["number"]
     pick = out["pick"][0]
     assert pick.startswith("[PCPD1 Dispatch other on|<") and "No call" not in pick

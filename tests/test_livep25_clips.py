@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from sizeup import sourcekeys
 from sizeup.cloud.livelane import STREAM_CHUNKS, LiveLane, LiveWant
@@ -463,3 +464,82 @@ def test_a_stream_the_lane_cut_counts_as_cut_and_announcing_needs_the_ingests_vo
     quiet = np.full(8000, int(32768 * 10 ** (-48 / 20)), "<i2")
     feed(rx, [d_start(sid=A_HI | 2, k=1), *blocks(A_HI | 2, quiet), d_end(A_HI | 2, 8000)])
     assert f"{STEM}-t1" not in ln._streams and rx.counts["never_announced"] == 1
+
+
+# -- a stream whose transmission got a clip ends `clip`, whatever the order (MRRS: lost / dropped with its part made) --
+
+# The orders the station meets, its reader and its ingest on threads of their own: the part (its row), the stream as the
+# receiver reads it (its start and audio; its end datagram), the call's end. "start": the stream read up to its end
+# datagram; "close": that datagram; "stream": both (the reader behind the whole transmission).
+ORDERS = {
+    "close-part-end": ["start", "close", "part", "end"],
+    "part-close-end": ["start", "part", "close", "end"],         # the reader behind its end datagram
+    "part-stream-end": ["part", "stream", "end"],                # behind the whole stream: the part came first
+    "part-end-stream": ["part", "end", "stream"],                # ... and the call's end too
+    "part-end-close": ["start", "part", "end", "close"],         # its end datagram after the call's end
+    "partend-close": ["start", "partend", "close"],              # its part and the call's JSON in one look
+    "close-partend": ["start", "close", "partend"],
+}
+
+
+@pytest.mark.parametrize("order", list(ORDERS))
+def test_a_stream_whose_part_was_made_ends_with_that_clip_in_every_order(two, tmp_path, run_dir, order):
+    app, _said, _logs = two
+    rt = app.systems["mrrs"]
+    rx, ln, mono, c = live(app, run_dir, [sourcekeys.p25("mrrs", PD)])
+    base = tmp_path / "in"
+    d = day(base)
+    ing = CallIngest(base, LABELS, on_call=lambda x: app._call_system(rt, x)).prime()
+    ing.per_tx, ing.on_part = "on", (lambda x: app._part_system(rt, x))
+    at = time.time() - 30
+    stem, starts = three(base, at, upto=2)                            # t0, t1: their parts, their streams first
+    sids = [stream(rx, ln, c, k + 1, stem, k, starts[k], THREE[k][1]) for k in range(2)]
+    ing.poll()
+    assert [end_of(ln, s) for s in sids] == [clip(sids[0], 0.0, 2.0), clip(sids[1], 0.0, 1.4)]
+    sid = f"{stem}-t2"
+    for step in ORDERS[order]:
+        if step in ("start", "stream"):
+            stream(rx, ln, c, 3, stem, 2, starts[2], THREE[2][1], end=step == "stream")
+        elif step == "close":
+            feed(rx, [d_end(A_HI | 3, int(THREE[2][1] * 8000))])
+        if step in ("part", "partend"):
+            write_part(base, stem, 2, C, starts[2], THREE[2][1])
+        if step in ("end", "partend"):
+            tdma_call(d, stem, THREE, start=at)
+        if step in ("part", "end", "partend"):
+            ing.poll()
+    assert end_of(ln, sid) == clip(sid, 0.0, 1.8)                     # its own part: never lost, never dropped
+    assert rx.outcomes == {"clip": 3, "lost": 0, "dropped": 0, "cut": 0} and rx._closed == {}
+    assert app.live_p25_clips._waiting == {}
+    # the same transmission streamed again (its want gone and back): its clip too, not dropped
+    stream(rx, ln, c, 4, stem, 2, starts[2], 0.5)
+    assert end_of(ln, f"{sid}.2") == clip(sid, 0.0, 1.8)
+    ln.send_once(c)
+    valid(c)
+
+
+def test_a_part_before_its_stream_was_read_is_its_clip_and_the_calls_end_never_makes_it_lost(run_dir):
+    """Its part came before the receiver had read the stream (the reader behind): kept for it, its end as it closes. The
+    call's end, with rows of another transmission and a Call.parts that doesn't list it (a call JSON the ingest could
+    not join to its parts), then changes nothing (before: nothing kept, the stream waited, and that end said lost)."""
+    rx, ln, w, mono, _ = rig(run_dir, want=[sourcekeys.p25(COUNTY, 101)])
+    h = ClipHandoff(rx)
+    c = FakeClient()
+    t0 = T0_MS / 1000
+    part = Call(STEM, 101, "Fire A", t0, t0 + 0.5, ["a"], np.zeros(R16 // 2, np.float32), "",
+                [Turn(0.0, "a", "1", tx=0)], part=0, part_tx=(0,), part_lens=(0.5,))
+    h.call(COUNTY, part, split_call(part))                             # before the receiver read anything of it
+    s0 = stream(rx, ln, c, 1, STEM, 0, t0, 0.5, tg=101, system="westchester")
+    end = Call(STEM, 101, "Fire A", t0, t0 + 2.0, ["a", "b"], np.zeros(2 * R16, np.float32), "",
+               [Turn(0.0, "a", "1", tx=0), Turn(0.5, "b", "2", tx=1)])
+    made = [p for p in split_call(end) if p.own_tx == 1]
+    h.call(COUNTY, end, made)
+    assert made and end_of(ln, s0) == clip(s0, 0.0, 0.5)
+    assert rx.outcomes == {"clip": 1, "lost": 0, "dropped": 0, "cut": 0} and h._waiting == {} and rx._closed == {}
+    # nothing wanted: nothing kept (a talkgroup nobody listens to costs the hand-off nothing)
+    w.set([], 60.0)
+    h.call(COUNTY, Call("other", 101, "Fire A", t0, t0 + 0.5, ["a"], np.zeros(R16 // 2, np.float32), "",
+                        [Turn(0.0, "a", "1", tx=0)], part=0, part_tx=(0,), part_lens=(0.5,)), [])
+    assert ("westchester", "other", 0) not in h._marks
+    ln.send_once(c)
+    valid(c)
