@@ -1532,9 +1532,15 @@ window.LivePlayer = (() => {
   // on a change, else every WANT_EVERY_MS; [] once when it stops. The hub asks the station for the union
   function wantTick(force) {
     // paused, held for a clip played by hand, or signed out: no live demand (the admin, #986 option b)
-    const on = st.on && st.armed && liveOk() && st.p.live && !st.paused && !st.held && !st.manual;     // (Live off: none)
+    const chosen = st.on && st.armed && st.p.live && !st.paused && !st.held && !st.manual;     // (Live off: none)
+    const on = chosen && liveOk();
     const keys = on ? C.wanted(st.sources || [], choices(), ruleViews(), ourView()) : [];
     const prio = on ? C.wanted(st.sources || [], choices(), ruleViews(), ourView(), "priority") : [];
+    // (#1184) a stop this person (or this tab) chose goes at once; one the page only sees for a moment (a push with
+    // live_audio missing or off, the context not running, the channels' list not there) sends nothing: the hub keeps
+    // the tab for its lease (LISTENER_LEASE_S), so a stream playing is never ended lost by one push, and the want
+    // lapses there by itself if it lasts
+    if (chosen && st.wantSent && !keys.length && (!on || !(st.sources && st.sources.length))) return;
     const sig = keys.join("\n") + "|" + prio.join("\n");
     if (!keys.length && !st.wantSent && !qos.length) { st.wantSig = sig; st.wantKeys = keys; st.wantPrio = prio; return; }
     if (sig === st.wantSig && Date.now() - st.wantAt < WANT_EVERY_MS && !force) return;
