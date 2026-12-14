@@ -246,7 +246,7 @@ LOCAL = {"overview-open", "dispatch-open", "runcards-open", "lp-on", "sound", "f
          "sv-prev", "sv-next", "24h", "7d", "30d", "all", "il-map-btn", "il-review", "il-clear", "il-prev", "il-next",
          "new-cancel", "f-caddr-same", "d-back", "d-edit", "c-cancel", "d-here-toggle", "d-cmts-only", "d-cmts-all", "d-cmts-new",
          "edit-cancel", "o-open", "o-cancel", "a-hint", "r-add-btn", "r-tickall", "r-joint", "u-open", "u-cancel", "d-events-toggle",
-         "rc-add-kind", "rc-add-unit", "rc-add-all", "rc-new", "lp-pp", "lp-skip", "lp-live", "lp-ours", "lp-mute", "lp-set",
+         "rc-add-kind", "rc-add-unit", "rc-add-all", "rc-new", "lp-pp", "lp-skip", "lp-tonow", "lp-live", "lp-ours", "lp-mute", "lp-set",
          "lp-off", "peek-open", "peek-close", "db-close"}
 
 

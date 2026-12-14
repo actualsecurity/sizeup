@@ -1,0 +1,213 @@
+"""Skip to now in the console's live player (live-player.js, cad.html's #lp-tonow, the admin 2026-12-14: a paused player
+"stacks up to like hundreds of plays"): one button beside Next, always there, disabled with nothing queued, a count on it
+and the oldest one's age in its hover. A click (or Enter on it, or `}`) drops the backlog as skipped (never heard), all
+but a Priority one newer than max_age and an emergency (they play first, in order), plays on if paused, and then the
+present: a stream on the air joined live, else the next transmission. And max_age on resume: what got too old while
+paused is dropped (a Priority one too), an emergency never.
+
+Headless browsers against a real WebServer (skipped without Playwright). Rows, ids and tones are invented. The page's
+clock is moved on (cad.skew) to stand for a long pause."""
+
+from __future__ import annotations
+
+import re
+import time
+
+import pytest
+
+from tests.test_live_audio_ui import LiveSite, armed_and_wanting
+from tests.test_live_player_ui import Air, debug, listen_on, open_console, push, wait
+from tests.test_reminders_ui import browser  # noqa: F401  (fixture)
+from tests.test_settings_no_redraw import Site
+
+
+@pytest.fixture(autouse=True)
+def _pages_closed(request):
+    yield
+    if "browser" in request.fixturenames:
+        for c in list(request.getfixturevalue("browser").contexts):
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001 - one already gone
+                pass
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    from sizeup.cad.automode import AutoDispatch
+    monkeypatch.setattr(AutoDispatch, "hand_dispatch", lambda self: None)
+    s = Site(tmp_path, monkeypatch)
+    yield s
+    s.ws.shutdown()
+
+
+@pytest.fixture
+def live_site(tmp_path, monkeypatch):
+    s = LiveSite(tmp_path, monkeypatch)
+    yield s
+    s.ws.shutdown()
+
+
+def later(pg, seconds: float) -> None:
+    """The page's clock (serverNow) `seconds` on from now: a long pause without the wait."""
+    pg.evaluate("""(s) => {
+      if (!window.__later) {
+        const base = cad.skew || 0;
+        Object.defineProperty(cad, "skew", { configurable: true, get: () => base + (window.__later || 0), set() {} });
+      }
+      window.__later = s;
+    }""", seconds)
+
+
+def prefs(**listen):
+    return {"signed_in": True, "id": 7, "prefs": {"listen": listen}}
+
+
+def paused(pg) -> bool:
+    return pg.get_attribute("#lp-pp", "aria-label") == "Play"
+
+
+def pause(pg):
+    pg.click("#lp-pp")
+    wait(pg, "() => document.getElementById('lp-pp').getAttribute('aria-label') === 'Play'")
+
+
+def order(pg, ids, timeout=20.0):
+    """What plays, in turn, until every one of ids has played (or the time runs out)."""
+    got, end = [], time.time() + timeout
+    while time.time() < end and not set(ids) <= set(got):
+        p = debug(pg)["playing"]
+        if p and (not got or got[-1] != p):
+            got.append(p)
+        pg.wait_for_timeout(50)
+    return got
+
+
+def never_heard(pg, ids):
+    return pg.evaluate("(ids) => ids.filter((id) => LivePlayer.heard(id) || !LivePlayer.gone(id))", ids)
+
+
+def test_pause_with_a_big_backlog_then_skip_to_now_plays_only_new_ones(browser, site):  # noqa: F811
+    air = Air()
+    air.prefs = prefs(rules={"view:ours": "normal"})
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    # nothing queued: there, disabled, no count
+    assert pg.is_visible("#lp-tonow") and pg.is_disabled("#lp-tonow")
+    assert not pg.is_visible("#lp-tonow .lp-n")
+    assert pg.get_attribute("#lp-tonow", "title") == "Skip to now · nothing queued"
+    pause(pg)
+    ids = [f"bk-{i}" for i in range(200)]
+    for rid in ids:
+        air.heard(rid, "fm:FG1", "fire", True, 1, "FG1")
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.normal === 15")             # (MAX_NORMAL: the rest dropped as too many)
+    assert not debug(pg)["playing"] and paused(pg)
+    assert pg.is_enabled("#lp-tonow")
+    assert pg.inner_text("#lp-tonow .lp-n") == "15"
+    pg.hover("#lp-tonow")
+    tip = pg.get_attribute("#lp-tonow", "title")
+    assert re.fullmatch(r"Skip to now · 15 queued · oldest 0:0\d · plays on · keeps Priority < 60 s, emergencies \(\}\)", tip), tip
+    later(pg, 75)                                                 # the hover's age goes on
+    pg.mouse.move(0, 0)
+    pg.hover("#lp-tonow")
+    assert "oldest 1:1" in pg.get_attribute("#lp-tonow", "title")
+    later(pg, 0)
+    pg.focus("#lp-tonow")                                          # by the keyboard: Enter on the button
+    pg.keyboard.press("Enter")
+    wait(pg, "() => LivePlayer.debug.normal === 0 && LivePlayer.debug.priority === 0")
+    assert not paused(pg)                                           # it plays on
+    d = debug(pg)
+    assert d["skipped"] == 15 and d["dropped"] == 185, d
+    assert never_heard(pg, ids) == []                               # every one skipped or dropped, none heard
+    assert pg.is_disabled("#lp-tonow") and not pg.is_visible("#lp-tonow .lp-n")
+    air.heard("new-1", "fm:FG1", "fire", True, 1, "FG1")
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'new-1'")
+    pg.wait_for_timeout(300)
+    assert never_heard(pg, ids) == []
+    assert not pg.errors, pg.errors
+
+
+def test_skip_to_now_keeps_fresh_priority_and_emergencies_in_order(browser, site):  # noqa: F811
+    air = Air()
+    air.prefs = prefs(rules={"view:ours": "priority", "svc:police": "normal"})
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    pause(pg)
+    air.heard("p-old", "fm:FG1", "fire", True, 1, "FG1")
+    air.heard("e-old", "p25:westchester:2222", "police", False, 1, "PD Main", talkgroup=2222, emergency=1)
+    air.heard("n-1", "p25:westchester:2222", "police", False, 1, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.priority === 2 && LivePlayer.debug.normal === 1")
+    later(pg, 50)
+    t = time.time() + 50
+    air.heard("p-1", "fm:FG1", "fire", True, 1, "FG1", start=t)
+    air.heard("p-2", "fm:FG1", "fire", True, 1, "FG1", start=t + 0.5)
+    air.heard("n-2", "p25:westchester:2222", "police", False, 1, "PD Main", talkgroup=2222, start=t + 1)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.priority === 4 && LivePlayer.debug.normal === 2")
+    later(pg, 75)                       # p-old 75 s old (dropped), e-old too but an emergency (kept), p-1 / p-2 25 s
+    assert "6 queued" in pg.get_attribute("#lp-tonow", "title")
+    pg.keyboard.press("}")
+    got = order(pg, ["e-old", "p-1", "p-2"])
+    assert got == ["e-old", "p-1", "p-2"], got                     # the kept ones first, in air-time order
+    assert never_heard(pg, ["p-old", "n-1", "n-2"]) == []
+    air.heard("new-1", "fm:FG1", "fire", True, 1, "FG1", start=time.time() + 75)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'new-1'")          # then the present
+    assert debug(pg)["skipped"] == 3
+    assert not pg.errors, pg.errors
+
+
+def test_max_age_drops_what_got_too_old_while_paused_on_resume(browser, site):  # noqa: F811
+    air = Air()
+    air.prefs = prefs(rules={"view:ours": "priority", "svc:police": "normal"})
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    air.heard("long-1", "fm:FG1", "fire", True, 8, "FG1")
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'long-1' && LivePlayer.debug.t > 0.3")
+    pause(pg)
+    air.heard("p-a", "fm:FG1", "fire", True, 1, "FG1")
+    air.heard("p-b", "fm:FG1", "fire", True, 1, "FG1")
+    air.heard("n-a", "p25:westchester:2222", "police", False, 1, "PD Main", talkgroup=2222)
+    air.heard("e-a", "p25:westchester:2222", "police", False, 1, "PD Main", talkgroup=2222, alarm_level="alarm")
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.priority === 3 && LivePlayer.debug.normal === 1")
+    later(pg, 120)                                                  # a long pause
+    pg.click("#lp-pp")                                              # play: no skip to now
+    wait(pg, "() => LivePlayer.debug.playing === 'e-a'")             # the emergency, never too old
+    d = debug(pg)
+    assert d["dropped"] == 4 and d["priority"] == 0 and d["normal"] == 0, d   # long-1 (partway) and the three
+    assert never_heard(pg, ["p-a", "p-b", "n-a"]) == []
+    wait(pg, "() => !LivePlayer.debug.playing")
+    assert pg.evaluate("() => LivePlayer.debug.playing") is None
+    assert not pg.errors, pg.errors
+
+
+def test_skip_to_now_joins_a_stream_on_the_air_live(browser, live_site):  # noqa: F811
+    other = Air()                                                   # another console, listening (the stream goes on)
+    pg2 = open_console(browser, live_site, other)
+    armed_and_wanting(pg2, live_site)
+    air = Air()
+    air.prefs = prefs(rules={"view:ours": "normal"})
+    pg = open_console(browser, live_site, air)
+    armed_and_wanting(pg, live_site)
+    pause(pg)
+    bk = [f"bk-{i}" for i in range(5)]
+    for rid in bk:
+        air.heard(rid, "fm:FG1", "fire", True, 1, "FG1")
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.normal === 5")
+    sid = f"FG1-{int(time.time() * 1000)}"
+    live_site.station.key_up(sid, "FG1", 6.0, end={"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 6.0}]})
+    wait(pg2, f"() => LivePlayer.debug.playing === 'live:{sid}'")    # on the air
+    assert debug(pg)["streams"] == 0                                 # paused: not taken here
+    pg.click("#lp-tonow")
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.live")
+    assert pg.is_visible("#lp-now .lp-live")
+    assert never_heard(pg, bk) == []
+    assert debug(pg)["normal"] == 0
+    live_site.station.join()
+    assert not pg.errors, pg.errors

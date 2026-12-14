@@ -1415,9 +1415,15 @@ Radio view). The page never reloads between views, so a clip is never restarted.
 - Rules from before the views (`ours`, `svc:<service>`) move to the seeded view of the same id where it still exists;
   one without (Fire, Other) is kept and still applied, after the views and systems, unshown. *Mute police* is gone (a
   view can hold police): an earlier page's `mute_police` is taken and dropped.
-- **Priority** plays first and is never dropped; over a Normal one it interrupts (the Normal one resumes after, unless
-  too old), ducks it or waits, as chosen. **Normal** ones queue oldest first and are dropped once older than *Max age*
-  (60 s) or when 15 wait. An emergency on a channel you listen to plays as Priority. Key-ups never play.
+- **Priority** plays first; over a Normal one it interrupts (the Normal one resumes after, unless too old), ducks it or
+  waits, as chosen. Both queue oldest first and are dropped once older than *Max age* (60 s, from the transmission's
+  start: when it comes, when it comes up to play, and on resume after a pause or hold); **Normal** ones also when 15
+  wait. An emergency (the row's `emergency` flag or an alarm, `alarm_level`) is never dropped for age and plays as
+  Priority on a channel you listen to. Key-ups never play.
+- **Skip to now** (the dock's ⏭⏭ beside Next, or `}`): disabled with nothing queued; its badge is the count, its hover
+  the oldest one's age. It drops the backlog as skipped (never heard), all but an emergency and a Priority one newer
+  than Max age, which play first in air-time order; then the present: a stream on the air, joined live, else the next
+  transmission. Paused, it plays on. A clip of a transmission over before the click that arrives later is skipped too.
 - **Load**: no timer of its own. When the state push's `comms_rev` moves, one
   `GET /api/cad/comms?view=all&type=radio&changed=<cursor>` (what changed since; the hub's #419 gate decides what this
   person may hear), only while it is on. A clip played by hand holds it until that clip ends or is paused.
