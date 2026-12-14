@@ -78,8 +78,12 @@ closed stream with what its transmission became:
                 test's), or the transmission was the held key-up dropped at the call's end (Call.parts, no piece)
     lost        the call's end came with rows but none placed for this transmission (an old JSON shape with no
                 positions), or nothing came for it within CLOSED_HOLD_S (the sweep)
-A piece that comes before its stream's end datagram (the reader behind) is kept for it (MARK_KEEP_S) and the end goes as
-it closes. A call whose JSON is named otherwise than its parts (Call.part_stem) ends the streams under both stems. Ends
+What a transmission became is kept (MARK_KEEP_S) for its (system, stem, k), whatever the receiver knows of its stream
+then, on a wanted talkgroup of a streamed system: a piece that comes before its stream's end datagram, or before the
+receiver has read the stream at all (the reader behind), is its end as it closes, and the call's end gives a stream
+waiting then the clips its k already got (its own part) before anything else: a stream whose transmission got a clip
+ends `clip`, whatever the order of its part, its end datagram and its call's end (its stream again, ".2", too). A call
+whose JSON is named otherwise than its parts (Call.part_stem) ends the streams under both stems. Ends
 go from the app's thread through closed_ended (the hold let go, the end sent once), never under the hand-off's lock (the
 reader calls on_closed under its own).
 
@@ -719,12 +723,11 @@ class LiveP25:
                     self.sink.end(sid, end)
             return True
 
-    def has(self, system: str, stem: str, k: int) -> bool:
-        """(ClipHandoff) Transmission k of the call `stem` on `system` is streaming now (announced, its end datagram not
-        read yet). Takes the reader's lock: never call it under the hand-off's."""
-        with self._lock:
-            return any(st.announced and not (st.skip or st.refused or st.done) and st.system == system
-                       and st.start.stem == stem and st.start.k == k for st in self._streams.values())
+    def keeps(self, system: str, tg: int) -> bool:
+        """(ClipHandoff) A talkgroup whose transmissions' clips are kept for their streams: a system streamed here, its
+        key wanted now (nothing wanted: nothing kept)."""
+        want = self.want
+        return system in self.by_key and want is not None and bool(want.wants(sourcekeys.p25(system, tg)))
 
     # -- counts -------------------------------------------------------------------------------------------------------
 
@@ -826,7 +829,8 @@ class ClipHandoff:
         self._lock = threading.Lock()
         self._waiting: dict[tuple[str, str, int], dict[str, float]] = {}   # closed, no clip yet: (system, stem, k) ->
         #                                                                      {sid: when}
-        self._marks: dict[tuple[str, str, int], tuple[float, list]] = {}   # clips for a stream not closed yet
+        self._marks: dict[tuple[str, str, int], tuple[float, list]] = {}   # what each transmission became, kept
+        #                                                                      MARK_KEEP_S for a stream ending later
         self._done: dict[tuple[str, str], tuple[float, str, frozenset]] = {}   # a call's end: (at, outcome, parts)
         self.counts = {"early": 0, "errors": 0}     # (the outcomes sent: the receiver's)
 
@@ -843,9 +847,9 @@ class ClipHandoff:
         now = self.mono()
         with self._lock:
             self._prune(now)
-            m = self._marks.pop(key, None)
-            if m is not None:
-                self.counts["early"] += 1
+            m = self._marks.get(key)
+            if m is not None:                        # (its transmission's clip came first: kept for it, and for a
+                self.counts["early"] += 1            # stream of it again)
                 return _end_of(m[1])
             d = self._done.get(key[:2])
             if d is not None:                        # (its call is in, nothing of it was this transmission's)
@@ -861,16 +865,17 @@ class ClipHandoff:
             # its streams are named by the parts' stem; a call JSON named otherwise (its first start stepped:
             # CallIngest._join_parts, Call.part_stem) covers both
             stems = list(dict.fromkeys(x for x in (str(call.id), str(getattr(call, "part_stem", "") or "")) if x))
-            # (asked before the hand-off's lock, under the reader's: a stream that closes meanwhile is in _waiting)
-            open_ = {(st, k) for st in stems for k in marks if self.rx.has(system, st, k)}
-            ends = self._take(system, call, stems, marks, open_, bool(pieces))
+            # kept for a stream not closed yet, or not even read yet (the reader behind): asked before the hand-off's
+            # lock (the receiver's want; a stream that closes meanwhile is in _waiting)
+            keep = self.rx.keeps(system, int(getattr(call, "talkgroup", -1)))
+            ends = self._take(system, call, stems, marks, keep, bool(pieces))
             for sid, end in ends:
                 self.rx.closed_ended(sid, end)
         except Exception as e:  # noqa: BLE001 - the recording path never waits on live
             self.counts["errors"] += 1
             self.rx._error(e)
 
-    def _take(self, system: str, call, stems: list[str], marks: dict[int, list], open_: set,
+    def _take(self, system: str, call, stems: list[str], marks: dict[int, list], keep: bool,
               made: bool) -> list[tuple[str, dict]]:
         now, ends = self.mono(), []
         with self._lock:
@@ -878,14 +883,22 @@ class ClipHandoff:
             for stem in stems:
                 for k, clips in marks.items():
                     key = (system, stem, k)
+                    old = self._marks.get(key)
+                    if old is not None and old[1] and not clips:
+                        clips = old[1]               # (a clip of its own came already: never undone by a later [])
                     w = self._waiting.pop(key, None)
                     if w:
                         ends += [(sid, _end_of(clips)) for sid in w]
-                    elif (stem, k) in open_:         # (streaming: its end datagram not read yet)
+                    if keep or old is not None:      # (for a stream that closes later, or is read later)
+                        self._marks.pop(key, None)
                         self._marks[key] = (now, clips)
                 if getattr(call, "part", None) is None:  # the call's end: nothing more comes for it
                     outcome, parts = ("lost" if made else "dropped"), frozenset(getattr(call, "parts", ()) or ())
                     for key in [x for x in self._waiting if x[:2] == (system, stem)]:
+                        m = self._marks.get(key)
+                        if m is not None:            # (its own part's clip, kept: never lost for want of the end's)
+                            ends += [(sid, _end_of(m[1])) for sid in self._waiting.pop(key)]
+                            continue
                         # (a transmission taken as a part with no clip of its own: the held key-up dropped at the end)
                         o = "dropped" if key[2] in parts else outcome
                         for sid in self._waiting.pop(key):
