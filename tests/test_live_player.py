@@ -557,3 +557,27 @@ def test_a_clip_starting_seconds_before_its_stream_is_not_marked_heard():
     clip = [{"id": "P-1", "offset_s": -3.0, "dur_s": 5.0}]
     got = run(f"""out(C.handoff({{ started: true, done: true, played: 5.0, firstOff: 0 }}, {{ outcome: "clip", clips: {json.dumps(clip)} }}));""")
     assert got["heard"] == [] and got["resume"] == {}
+
+
+def test_a_lost_streams_own_clip_is_heard_only_when_live_covered_it_and_the_stream_is_still_known():
+    """lostCovered: a clip whose id is a lost / dropped stream's sid (a P25 part's "<call>-t<k>") is that stream's clip:
+    heard when what live played covers it (its row's end - start, from an offset at most 1 s before the stream, within
+    0.25 s); not for another id, a late join (played 0), a part not covered, a row with no length, or a stream older
+    than keepMs."""
+    got = run("""
+      const sid = "9999-1000.000_770000000.0-call_7-t0", NOW = 1e12;
+      const l = (o) => [Object.assign({ sid, source: "p25:westchester:2222", start: 1000, played: 4.0, whole: false, at: NOW - 1000 }, o)];
+      const row = (o) => Object.assign({ id: sid, source: "p25:westchester:2222", start: 1000, end: 1004 }, o);
+      const K = 300000;
+      out([C.lostCovered(row(), l(), NOW, K),                           // covered: heard
+           C.lostCovered(row({ start: 999.8 }), l(), NOW, K),           // its key-up before the stream: still covered
+           C.lostCovered(row({ id: "other-t0" }), l(), NOW, K),          // another id
+           C.lostCovered(row(), l({ played: 2.0 }), NOW, K),             // heard partly: lostAt resumes it
+           C.lostCovered(row(), l({ played: 0 }), NOW, K),               // joined late: whole
+           C.lostCovered(row({ end: undefined }), l(), NOW, K),          // no length
+           C.lostCovered(row(), l({ at: NOW - K - 1 }), NOW, K),         // stream no longer known
+           C.lostCovered(row({ start: 998.5, end: 1002 }), l(), NOW, K), // speech before the stream
+           C.lostCovered(row(), l({ played: 0, whole: true }), NOW, K),  // heard whole (closed)
+           C.lostAt(row(), l({ played: 2.0 }))]);
+    """)
+    assert got == [True, True, False, False, False, False, False, False, True, 1.5]

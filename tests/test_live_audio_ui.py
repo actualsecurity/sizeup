@@ -2232,3 +2232,94 @@ def test_only_a_reload_of_the_page_takes_what_it_owed(browser, site):  # noqa: F
     pg.wait_for_function("typeof cad !== 'undefined' && cad.state && window.LivePlayer")
     assert pg.evaluate("() => [LivePlayer.on, LivePlayer.owed, sessionStorage.getItem('sizeup.cad.listen.carry')]") == [True, 0, None]
     assert not pg.errors, pg.errors
+
+
+# -- a P25 part's stream that ends lost, then its own clip (id == sid) comes: judged as its clip end, never new -------
+def _lost_p25(browser, site, seconds=2.0):
+    air = Air()
+    fetched = []
+    pg = police_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    s0 = time.time()
+    sid = f"9999-{s0:.3f}_770000000.0-call_{int(s0) % 1000}-t0"
+    pd_stream(site, sid, s0, seconds)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    return air, fetched, pg, s0, sid
+
+
+def _end_lost(pg, site, sid, s0):
+    pd_stream(site, sid, s0, 0, end={"outcome": "lost", "clips": []})
+    push(pg)
+    wait(pg, f"() => (cad.state.live_audio.streams || []).some((s) => s.sid === '{sid}' && s.ended)")
+
+
+def _clip(pg, air, cid, s0, seconds, after=0.0):
+    air.heard(cid, "p25:westchester:2222", "police", False, seconds, "PD Main", talkgroup=2222, start=s0 + after,
+              end=s0 + after + seconds)
+    push(pg)
+
+
+def test_a_p25_stream_heard_whole_that_ends_lost_never_plays_its_same_id_clip(browser, site):  # noqa: F811
+    """Production 2026-12: a P25 transmission's stream (sid "<call>-t0") ended "lost" though its own part's clip, id ==
+    sid, was made; heard live to its end, that clip then played again (from 0.5 s before where live stopped). It is
+    that stream's clip: covered by what live played, so heard, never fetched."""
+    air, fetched, pg, s0, sid = _lost_p25(browser, site)
+    _end_lost(pg, site, sid, s0)                       # (its GET open: its end comes through it, lost)
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    _clip(pg, air, sid, s0, 2.0)
+    wait(pg, f"() => LivePlayer.seen('{sid}')", timeout=8000)
+    never(pg, f"() => LivePlayer.debug.playing === '{sid}'", seconds=2.0)
+    assert not fetched, fetched
+    assert not pg.errors, pg.errors
+
+
+def test_a_p25_same_id_clip_before_its_lost_end_never_plays_twice(browser, site):  # noqa: F811
+    """The order reversed: the clip (id == sid) comes while its stream is still open (heard to its last chunk, no end
+    yet); it waits for the stream's end, which is lost: heard, never fetched."""
+    air, fetched, pg, s0, sid = _lost_p25(browser, site)
+    pg.wait_for_timeout(2500)                          # every chunk played; the stream still open (no end, not closed)
+    _clip(pg, air, sid, s0, 2.0)
+    wait(pg, "() => LivePlayer.debug.waits === 1")
+    _end_lost(pg, site, sid, s0)
+    wait(pg, f"() => LivePlayer.seen('{sid}') && LivePlayer.debug.waits === 0", timeout=8000)
+    never(pg, f"() => LivePlayer.debug.playing === '{sid}'", seconds=2.0)
+    assert not fetched, fetched
+    assert not pg.errors, pg.errors
+
+
+def test_a_p25_stream_heard_partly_that_ends_lost_continues_its_clip_from_there(browser, site):  # noqa: F811
+    """Heard 2 s of a 4 s transmission (this player's GET ends there without an end), then the stream ends lost: its
+    clip (id == sid) goes on from about where live stopped, never from its start."""
+    air = Air()
+    pg = police_console(browser, site, air)
+    s0 = time.time()
+    sid = f"9999-{s0:.3f}_770000000.0-call_{int(s0) % 1000}-t1"
+    pd_stream(site, sid, s0, 4.0)
+    cut = b"".join(site.relay.listen(sid, 0, wait=False)).splitlines()[:9]      # the header and 2 s of chunks
+    pg.route(lambda url: "/api/live/" in url and "/want" not in url, lambda route: route.fulfill(
+        status=200, body=b"\n".join(cut) + b"\n", content_type="application/x-ndjson"))
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    wait(pg, f"() => LivePlayer.debug.playing !== 'live:{sid}'", timeout=8000)
+    _end_lost(pg, site, sid, s0)
+    _clip(pg, air, sid, s0, 4.0)
+    wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0", timeout=8000)
+    t = pg.evaluate("() => LivePlayer.debug.t")
+    assert 1.0 <= t < 3.0, t                           # from where live stopped (about 1.5 s): no repeat
+    assert not pg.errors, pg.errors
+
+
+def test_a_lost_p25_stream_then_another_clip_id_plays_it(browser, site):  # noqa: F811
+    """A clip that is not the lost stream's (another id, later on the talkgroup) plays as any other."""
+    air, fetched, pg, s0, sid = _lost_p25(browser, site)
+    _end_lost(pg, site, sid, s0)
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    other = f"9999-{s0 + 10:.3f}_770000000.0-call_{int(s0) % 1000 + 1}-t0"
+    _clip(pg, air, other, s0, 1.5, after=10.0)
+    wait(pg, f"() => LivePlayer.debug.playing === '{other}'", timeout=8000)
+    for _ in range(30):
+        if any(other in unquote(u) for u in fetched):
+            break
+        pg.wait_for_timeout(100)
+    assert any(other in unquote(u) for u in fetched), fetched
+    assert not any(sid in unquote(u) for u in fetched), fetched
+    assert not pg.errors, pg.errors
