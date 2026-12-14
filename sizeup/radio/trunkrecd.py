@@ -1194,7 +1194,8 @@ class OverrunCount:
 
     def line(self, label: str, line: str) -> None:
         try:
-            k = len(line) - len(line.lstrip("O"))
+            m = re.match(r"O+(?=\[|\s|$)", line)      # (not "Opening ...", "Output ...")
+            k = m.end() if m else 0
             if k:
                 with self._lock:
                     c = self.n.setdefault(label, [0, 0])
@@ -1316,8 +1317,9 @@ class LoadLine:
         if self.last is None or now - self.last >= SAMPLE_S:
             self._sample(now)
         if now - self.start >= EVERY_S:
-            self.log(self.text())
+            text = self.text()                          # (takes the overrun counts: a failing log is not retried)
             self.start, self.series, self.busy = now, {}, []
+            self.log(text)
 
     def _sample(self, now: float) -> None:
         cur = scan(self.proc, self.me)
@@ -1358,11 +1360,12 @@ class LoadLine:
             avg = sum(s) / len(s)
             if k == "trunk-recorder":
                 w = deque(maxlen=WINDOW)
-                mx = 0.0
+                mx = None
                 for x in s:
                     w.append(x)
-                    mx = max(mx, sum(w) / len(w))
-                cpu[k] = (avg, mx)
+                    if len(w) >= 2:                     # (a window needs two samples)
+                        mx = max(mx or 0.0, sum(w) / len(w))
+                cpu[k] = (avg, avg if mx is None else mx)
             else:
                 cpu[k] = avg
         try:
@@ -1373,8 +1376,6 @@ class LoadLine:
         busy = sum(self.busy) / len(self.busy) if self.busy else None
         return fmt_line(load, ncpu, cpu, busy, mem, self.over.take())
 
-
-LOAD = LoadLine(lambda m: print(m, flush=True))
 
 
 class Supervisor:
@@ -1400,6 +1401,7 @@ class Supervisor:
         self.said = ""                              # its last line worth showing
         self._drain_thread: threading.Thread | None = None
         self.status: dict = {"state": "off", "detail": "", "since": None}
+        self.load: LoadLine | None = LoadLine(lambda m: self.log(m))   # (the other systems' overruns are in OVERRUNS)
         self.watchdog = Watchdog()                  # #547: running but no longer working: restarted
         self.shipper = Shipper(self.log, self.tag)  # #547: its own lines worth seeing, into the journal
         self.calls_open = OpenCalls()               # the calls it records now (a config change waits for them, #647)
@@ -1546,8 +1548,8 @@ class Supervisor:
         if code is None:
             if self.started_at is not None and now - self.started_at > 60:
                 self.backoff = BACKOFF_S[0]
-            LOAD.log = self.log
-            LOAD.tick(self._m)                          # (the hourly station load line: whichever system ticks)
+            if self.load is not None:
+                self.load.tick(self._m)                 # (the hourly station load line: the county's supervisor says it)
             self.shipper.tick(self._m)                  # (the drain's clock: time.monotonic, not the wall's)
             if self._watchdog(now, base):
                 return
@@ -2035,6 +2037,7 @@ class SystemSupervisor(Supervisor):
         self.setpriority = None                      # os.setpriority (the tests': a recorder)
         self.name = name
         self.tag = self.shipper.tag = f"p25 {name}"
+        self.load = None                             # (the county's supervisor says the one station load line)
         self.shipper.grant_path = grant_cuts_path(name, state)   # (#819) this system's grant split count
         self.claims_held: dict[str, str] = {}        # serial -> the mode it is claimed under
         # #592: its dongles unplugged under it, and back

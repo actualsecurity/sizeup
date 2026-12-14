@@ -1,5 +1,3 @@
-import os
-
 from sizeup.radio import trunkrecd as sl
 
 
@@ -47,6 +45,12 @@ def test_overrun_counter():
     c.line("county", "OO[x]")
     assert c.take() == {"mrrs": (5, 2), "county": (2, 1)}
     assert c.take() == {}                                   # hourly reset
+    c.line("mrrs", "Opening device")
+    c.line("mrrs", "Output OOO")
+    c.line("mrrs", "OOO")                                   # a bare burst
+    assert c.take() == {"mrrs": (3, 1)}
+    c.line("mrrs", "OOO[2026-01-01] (error) x")
+    assert c.take() == {"mrrs": (3, 1)}
     c.line("mrrs", "")                                      # nothing, no error
     assert c.take() == {}
 
@@ -79,7 +83,6 @@ def test_hourly_line_end_to_end(tmp_path):
     assert "station 50%, rtl_fm 20%, supervisor 10%" in said[0]
     assert "all 50% busy" in said[0]
     assert "overruns mrrs 3 (1 bursts)" in said[0]
-    assert os.path.basename(__file__)                      # (the window then restarts)
     assert ll.series == {} and ll.start == 3600.0
 
 
@@ -89,3 +92,23 @@ def test_never_raises(tmp_path):
     ll = sl.LoadLine(boom, proc=str(tmp_path / "missing"))
     for t in (0, 60, 3600, 3700):
         ll.tick(float(t))                                  # no /proc, a failing log: nothing raised
+
+
+def test_a_failing_log_is_not_retried(tmp_path):
+    calls = []
+
+    def boom(m):
+        calls.append(m)
+        raise RuntimeError("x")
+    ll = sl.LoadLine(boom, proc=str(tmp_path))
+    for t in (0, 3600, 3660, 3720):
+        ll.tick(float(t))
+    assert len(calls) == 1
+
+
+def test_one_sample_window_is_the_average():
+    ll = sl.LoadLine(lambda m: None, proc="/nonexistent", overruns=sl.OverrunCount())
+    ll.series = {"trunk-recorder": [100.0]}
+    assert "trunk-recorder 100% (avg) / max 5-min 100%" in ll.text()
+    ll.series = {"trunk-recorder": [100.0, 300.0]}
+    assert "200% (avg) / max 5-min 200%" in ll.text()
