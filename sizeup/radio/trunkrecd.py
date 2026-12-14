@@ -1220,21 +1220,27 @@ def cpu_shares(prev: dict[int, int], cur: dict[int, int], dt: float, hz: int) ->
     return 100.0 * used / hz / dt
 
 
-def _kind(pid: int, comm: str, argv0: str, me: int) -> str | None:
+def _kind(pid: int, comm: str, argv: list[str], me: int) -> str | None:
+    """Which group a process is in: the supervisor (this one), the sizeup-station service's main process (start-station
+    execs "python -m sizeup --config ..."), trunk-recorder, whisper-server, rtl_fm (the FM/AM receivers)."""
     if pid == me:
-        return "station"
-    base = os.path.basename(argv0 or comm)
+        return "supervisor"
+    base = os.path.basename(argv[0] if argv and argv[0] else comm)
     if "trunk-recorder" in (comm, base):
         return "trunk-recorder"
     if "whisper-server" in (base, comm):
         return "whisper"
+    if "rtl_fm" in (comm, base):
+        return "rtl_fm"
+    if "-m" in argv[:4] and argv[argv.index("-m") + 1:][:1] == ["sizeup"]:
+        return "station"
     return None
 
 
 def scan(proc: str = "/proc", me: int | None = None) -> dict[str, dict[int, int]]:
     """{group: {pid: utime + stime jiffies}} of the processes we watch."""
     me = os.getpid() if me is None else me
-    out: dict[str, dict[int, int]] = {"trunk-recorder": {}, "whisper": {}, "station": {}}
+    out: dict[str, dict[int, int]] = {k: {} for k in ("trunk-recorder", "whisper", "station", "rtl_fm", "supervisor")}
     try:
         names = os.listdir(proc)
     except OSError:
@@ -1245,8 +1251,8 @@ def scan(proc: str = "/proc", me: int | None = None) -> dict[str, dict[int, int]
         pid = int(name)
         try:
             comm = Path(proc, name, "comm").read_text().strip()
-            argv0 = Path(proc, name, "cmdline").read_bytes().split(b"\0", 1)[0].decode(errors="replace")
-            kind = _kind(pid, comm, argv0, me)
+            argv = Path(proc, name, "cmdline").read_bytes().split(b"\0")[:8]
+            kind = _kind(pid, comm, [x.decode(errors="replace") for x in argv], me)
             if kind is None:
                 continue
             f = Path(proc, name, "stat").read_text().rsplit(")", 1)[1].split()
@@ -1264,7 +1270,7 @@ def fmt_line(load, ncpu, cpu: dict, busy, mem, over: dict, window: str = "last h
     if cpu.get("trunk-recorder") is not None:
         avg, mx = cpu["trunk-recorder"]
         c.append(f"trunk-recorder {avg:.0f}% (avg) / max 5-min {mx:.0f}%")
-    for k in ("whisper", "station"):
+    for k in ("whisper", "station", "rtl_fm", "supervisor"):
         if cpu.get(k) is not None:
             c.append(f"{k} {cpu[k]:.0f}%")
     if busy is not None:

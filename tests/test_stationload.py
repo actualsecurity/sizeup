@@ -3,11 +3,11 @@ import os
 from sizeup.radio import trunkrecd as sl
 
 
-def _proc(root, pid, comm, argv0, jiffies):
+def _proc(root, pid, comm, argv0, jiffies, raw=False):
     d = root / str(pid)
     d.mkdir(exist_ok=True)
     (d / "comm").write_text(comm + "\n")
-    (d / "cmdline").write_bytes(argv0.encode() + b"\0--x\0")
+    (d / "cmdline").write_bytes(argv0.encode() + (b"\0" if raw else b"\0--x\0"))
     # pid (comm) S ppid ... utime=field 14, stime=field 15
     f = ["S"] + ["0"] * 10 + [str(jiffies[0]), str(jiffies[1])] + ["0"] * 10
     (d / "stat").write_text(f"{pid} ({comm}) " + " ".join(f))
@@ -29,8 +29,13 @@ def test_scan_groups(tmp_path):
     _proc(tmp_path, 11, "whisper-server", "/opt/w/whisper-server", (5, 5))
     _proc(tmp_path, 12, "python3", "/usr/bin/python3", (1, 1))
     _proc(tmp_path, 13, "bash", "/bin/bash", (1, 1))
+    _proc(tmp_path, 14, "python", "/opt/sizeup/current/venv/bin/python\0-m\0sizeup\0--config\0/etc/x", (7, 3), raw=True)
+    _proc(tmp_path, 15, "python", "/usr/bin/python3\0-m\0other", (9, 9), raw=True)
+    _proc(tmp_path, 16, "rtl_fm", "rtl_fm", (2, 1))
+    _proc(tmp_path, 17, "rtl_fm", "/usr/bin/rtl_fm", (1, 1))
     s = sl.scan(str(tmp_path), me=12)
-    assert s == {"trunk-recorder": {10: 42}, "whisper": {11: 10}, "station": {12: 2}}
+    assert s == {"trunk-recorder": {10: 42}, "whisper": {11: 10}, "station": {14: 10}, "rtl_fm": {16: 3, 17: 2},
+                 "supervisor": {12: 2}}
     assert sl.scan(str(tmp_path / "none"))["whisper"] == {}
 
 
@@ -47,10 +52,10 @@ def test_overrun_counter():
 
 
 def test_line_format():
-    t = sl.fmt_line((2.1, 1.95, 1.8), 4, {"trunk-recorder": (182.0, 260.0), "whisper": 35.0, "station": 22.0}, 61.0,
+    t = sl.fmt_line((2.1, 1.95, 1.8), 4, {"trunk-recorder": (182.0, 260.0), "whisper": 35.0, "station": 22.0, "rtl_fm": 12.0, "supervisor": 1.0}, 61.0,
                     (1.2, 7.8), {"mrrs": (41, 12), "county": (17, 6)})
     assert t == ("station load last hour: load 1/5/15 2.10/1.95/1.80 (4 CPUs); CPU trunk-recorder 182% (avg) / max 5-min "
-                 "260%, whisper 35%, station 22%, all 61% busy; mem free 1.2 of 7.8 GB; overruns county 17 (6 bursts), "
+                 "260%, whisper 35%, station 22%, rtl_fm 12%, supervisor 1%, all 61% busy; mem free 1.2 of 7.8 GB; overruns county 17 (6 bursts), "
                  "mrrs 41 (12 bursts)")
     assert sl.fmt_line(None, None, {}, None, None, {}) == "station load last hour: overruns 0"
 
@@ -63,13 +68,15 @@ def test_hourly_line_end_to_end(tmp_path):
     t = 0.0
     for i in range(61):
         _proc(tmp_path, 10, "trunk-recorder", "/usr/bin/trunk-recorder", (i * 12000, 0))  # 200%: 12000 jiffies per 60 s at 100 Hz
-        _proc(tmp_path, 12, "python3", "/usr/bin/python3", (i * 3000, 0))
+        _proc(tmp_path, 12, "python3", "/usr/bin/python3", (i * 600, 0))
+        _proc(tmp_path, 14, "python", "/v/python\0-m\0sizeup", (i * 3000, 0), raw=True)
+        _proc(tmp_path, 16, "rtl_fm", "rtl_fm", (i * 1200, 0))
         _stat(tmp_path, 100 * i, 100 * i)
         ll.tick(t)
         t += 60
     assert len(said) == 1
     assert "trunk-recorder 200% (avg) / max 5-min 200%" in said[0]
-    assert "station 50%" in said[0]
+    assert "station 50%, rtl_fm 20%, supervisor 10%" in said[0]
     assert "all 50% busy" in said[0]
     assert "overruns mrrs 3 (1 bursts)" in said[0]
     assert os.path.basename(__file__)                      # (the window then restarts)
