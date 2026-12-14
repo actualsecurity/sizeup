@@ -2026,13 +2026,10 @@ function callPicker(u, where, box) {
   const cur = !now.placeholder && open.find((i) => i.id === now.incident_id);   // a placeholder: only calls it isn't on
   // then the incident being worked (#219: a status from the right column goes on it), then the other open calls
   const sel0 = !cur && !(now.placeholder && onCall(now, cad.sel)) && open.find((i) => i.id === cad.sel);
-  // a unit on the incident being worked (a status from its Units panel): that call first, the default
-  const here = !now.placeholder && open.find((i) => i.id === cad.sel && i !== cur && onCall(now, i.id));
-  if (here) add(here.id, `${incTitle(here)} ${typeLabel(here.type, here.subtype) || "No type"}, ${here.address || ""} (this incident)`);
   if (cur) add(cur.id, `${incTitle(cur)} ${typeLabel(cur.type, cur.subtype) || "No type"}, ${cur.address || ""} (current)`);
-  if (sel0 && sel0 !== here) add(sel0.id, `${incTitle(sel0)} ${typeLabel(sel0.type, sel0.subtype) || "No type"}, ${sel0.address || ""} (this incident)`);
+  if (sel0) add(sel0.id, `${incTitle(sel0)} ${typeLabel(sel0.type, sel0.subtype) || "No type"}, ${sel0.address || ""} (this incident)`);
   for (const i of open) {
-    if (i !== cur && i !== sel0 && i !== here && !(now.placeholder && onCall(now, i.id))) add(i.id, `${incTitle(i)} ${typeLabel(i.type, i.subtype) || "No type"}, ${i.address || ""}`);
+    if (i !== cur && i !== sel0 && !(now.placeholder && onCall(now, i.id))) add(i.id, `${incTitle(i)} ${typeLabel(i.type, i.subtype) || "No type"}, ${i.address || ""}`);
   }
   const agency = !!agencySet(now);
   if (!agency && !now.placeholder) add(0, "No call");   // another agency's unit or a placeholder: only ever on a call
@@ -2105,7 +2102,7 @@ function statusButtons(u, where) {
       else if (where === "board" && who.placeholder && (who.incident_ids || []).length) {
         const n = who.incident_ids.length;
         UI.confirm(`${who.name}: ${statusLabel(who, s.code)} clears it from ${n} call${n === 1 ? "" : "s"}.`, { ok: statusLabel(who, s.code) })
-          .then((ok) => { if (ok) setUnitStatus(u.id, s.code); });
+          .then((ok) => { if (ok) setUnitStatus(u.id, s.code, "", onCall(who, cad.sel) ? cad.sel : undefined); });
       } else setUnitStatus(u.id, s.code);
     });
     box.append(b);
