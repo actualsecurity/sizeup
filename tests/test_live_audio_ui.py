@@ -2323,3 +2323,64 @@ def test_a_lost_p25_stream_then_another_clip_id_plays_it(browser, site):  # noqa
     assert any(other in unquote(u) for u in fetched), fetched
     assert not any(sid in unquote(u) for u in fetched), fetched
     assert not pg.errors, pg.errors
+
+
+# -- #1192: a chunk that never came mid-stream: what came after it is not "heard", its clip plays from the hole --------
+def _gapped_stream(browser, site, end, drop):
+    """A 4 s PD stream played live from a GET whose body (the header, the chunks, its end) leaves out chunk `drop`
+    (None: none)."""
+    air = Air()
+    fetched = []
+    pg = police_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    s0 = time.time()
+    sid = f"9999-{s0:.3f}_770000000.0-call_{int(s0) % 1000}-t0"
+    pd_stream(site, sid, s0, 4.0)
+    lines = b"".join(site.relay.listen(sid, 0, wait=False)).splitlines()
+    assert len(lines) == 1 + 16, len(lines)            # the header, 16 chunks of 0.25 s
+    if drop is not None:
+        del lines[1 + drop]
+    lines.append(json.dumps({"end": end(sid)}).encode())
+    pg.route(lambda url: "/api/live/" in url and "/want" not in url, lambda route: route.fulfill(
+        status=200, body=b"\n".join(lines) + b"\n", content_type="application/x-ndjson"))
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    pd_stream(site, sid, s0, 0, end=end(sid))
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing !== 'live:{sid}'", timeout=10000)
+    return air, fetched, pg, s0, sid
+
+
+@pytest.mark.parametrize("drop", [None, 4, 0])
+def test_a_chunk_lost_mid_stream_plays_its_clip_from_the_hole(browser, site, drop):  # noqa: F811
+    """#1192: chunk 4 (1.0-1.25 s) never came: live went on from chunk 5, so `played` ran to 4 s past the hole. Its
+    clip end (clip, offset 0, 4 s) must not count it heard: the clip plays from 0.5 s before the hole. None: every
+    chunk came, heard whole, the clip never fetched. 0: the first chunk lost (a late start): the clip plays whole."""
+    air, fetched, pg, s0, sid = _gapped_stream(
+        browser, site, lambda sid: {"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 4.0}]}, drop)
+    if drop is None:
+        wait(pg, f"() => LivePlayer.seen('{sid}')", timeout=8000)
+    air.heard(sid, "p25:westchester:2222", "police", False, 4, "PD Main", talkgroup=2222, start=s0)
+    push(pg)
+    if drop is None:
+        never(pg, f"() => LivePlayer.debug.playing === '{sid}'", seconds=2.0)
+        assert not fetched, fetched
+    else:
+        wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0", timeout=8000)
+        t = pg.evaluate("() => LivePlayer.debug.t")
+        if drop == 4:
+            assert 0.3 <= t < 1.2, t                   # from the hole (1.0 s) less 0.5 s: never past it
+        else:
+            assert t < 0.6, t                          # whole
+    assert not pg.errors, pg.errors
+
+
+def test_a_chunk_lost_mid_stream_then_a_lost_end_plays_its_same_id_clip_from_the_hole(browser, site):  # noqa: F811
+    """#1192 with #1187's lostCovered: the stream (sid "<call>-t0") played to its last chunk, chunk 4 missing, then
+    ended lost; its own clip (id == sid) is not covered by what live played: it plays from 0.5 s before the hole."""
+    air, fetched, pg, s0, sid = _gapped_stream(browser, site, lambda sid: {"outcome": "lost", "clips": []}, 4)
+    air.heard(sid, "p25:westchester:2222", "police", False, 4.0, "PD Main", talkgroup=2222, start=s0, end=s0 + 4.0)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0", timeout=8000)
+    t = pg.evaluate("() => LivePlayer.debug.t")
+    assert 0.3 <= t < 1.2, t                           # lostAt from the hole, never "covered"
+    assert not pg.errors, pg.errors
