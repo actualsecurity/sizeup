@@ -1168,6 +1168,209 @@ def _pid(c: dict) -> int:
 # -- the supervisor --------------------------------------------------------------------------------------------------------
 
 
+# -- the hourly station load line (logging only) ----------------------------------------
+# An hourly "station load" line, logging only (the P25 sample overruns and control channel drops rise on busy weekdays:
+# is the host's CPU / USB saturating under decode load?). Nothing here changes behaviour and nothing raises.
+# 
+#     station load last hour: load 1/5/15 2.10/1.95/1.80 (4 CPUs); CPU trunk-recorder 182% (avg) / max 5-min 260%,
+#     whisper 35%, station 22%, all 61% busy; mem free 1.2 of 7.8 GB; overruns mrrs 41 (12 bursts), county 17 (6 bursts)
+# 
+# Overruns: trunk-recorder prefixes a line with one "O" per sample overrun ("OOOO[...] (error) ..."): OverrunCount counts the
+# O's and the bursts (lines with at least one) per system, reset when the line is said. CPU: per-process shares from
+# /proc/<pid>/stat (utime + stime) every SAMPLE_S, averaged over the hour; the busiest 5-minute window of trunk-recorder.
+# Without /proc (macOS) those fields are left out.
+
+SAMPLE_S = 60.0
+EVERY_S = 3600.0
+WINDOW = 5                      # samples in the "max 5-min" window
+
+
+class OverrunCount:
+    """O-prefix counts per system label since the last take()."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.n: dict[str, list[int]] = {}           # label -> [O's, bursts]
+
+    def line(self, label: str, line: str) -> None:
+        try:
+            k = len(line) - len(line.lstrip("O"))
+            if k:
+                with self._lock:
+                    c = self.n.setdefault(label, [0, 0])
+                    c[0] += k
+                    c[1] += 1
+        except Exception:  # noqa: BLE001 - never into the drain
+            pass
+
+    def take(self) -> dict[str, tuple[int, int]]:
+        with self._lock:
+            out, self.n = {k: (v[0], v[1]) for k, v in self.n.items()}, {}
+        return out
+
+
+OVERRUNS = OverrunCount()
+
+
+def cpu_shares(prev: dict[int, int], cur: dict[int, int], dt: float, hz: int) -> float:
+    """CPU% (100 = one CPU) of a process group over dt seconds: the jiffies each pid in both samples used."""
+    if dt <= 0 or hz <= 0:
+        return 0.0
+    used = sum(max(0, j - prev[p]) for p, j in cur.items() if p in prev)
+    return 100.0 * used / hz / dt
+
+
+def _kind(pid: int, comm: str, argv0: str, me: int) -> str | None:
+    if pid == me:
+        return "station"
+    base = os.path.basename(argv0 or comm)
+    if "trunk-recorder" in (comm, base):
+        return "trunk-recorder"
+    if "whisper-server" in (base, comm):
+        return "whisper"
+    return None
+
+
+def scan(proc: str = "/proc", me: int | None = None) -> dict[str, dict[int, int]]:
+    """{group: {pid: utime + stime jiffies}} of the processes we watch."""
+    me = os.getpid() if me is None else me
+    out: dict[str, dict[int, int]] = {"trunk-recorder": {}, "whisper": {}, "station": {}}
+    try:
+        names = os.listdir(proc)
+    except OSError:
+        return out
+    for name in names:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        try:
+            comm = Path(proc, name, "comm").read_text().strip()
+            argv0 = Path(proc, name, "cmdline").read_bytes().split(b"\0", 1)[0].decode(errors="replace")
+            kind = _kind(pid, comm, argv0, me)
+            if kind is None:
+                continue
+            f = Path(proc, name, "stat").read_text().rsplit(")", 1)[1].split()
+            out[kind][pid] = int(f[11]) + int(f[12])        # utime, stime (fields 14, 15)
+        except (OSError, IndexError, ValueError):
+            continue
+    return out
+
+
+def fmt_line(load, ncpu, cpu: dict, busy, mem, over: dict, window: str = "last hour") -> str:
+    parts = []
+    if load:
+        parts.append("load 1/5/15 " + "/".join(f"{x:.2f}" for x in load) + (f" ({ncpu} CPUs)" if ncpu else ""))
+    c = []
+    if cpu.get("trunk-recorder") is not None:
+        avg, mx = cpu["trunk-recorder"]
+        c.append(f"trunk-recorder {avg:.0f}% (avg) / max 5-min {mx:.0f}%")
+    for k in ("whisper", "station"):
+        if cpu.get(k) is not None:
+            c.append(f"{k} {cpu[k]:.0f}%")
+    if busy is not None:
+        c.append(f"all {busy:.0f}% busy")
+    if c:
+        parts.append("CPU " + ", ".join(c))
+    if mem:
+        parts.append(f"mem free {mem[0]:.1f} of {mem[1]:.1f} GB")
+    if over:
+        parts.append("overruns " + ", ".join(f"{k} {o} ({b} bursts)" for k, (o, b) in sorted(over.items())))
+    else:
+        parts.append("overruns 0")
+    return f"station load {window}: " + "; ".join(parts)
+
+
+class LoadLine:
+    """tick(now) often (any clock): samples every SAMPLE_S, says the line every EVERY_S through log."""
+
+    def __init__(self, log, proc: str = "/proc", overruns: OverrunCount = OVERRUNS, me: int | None = None, hz: int | None = None):
+        self.log, self.proc, self.over, self.me = log, proc, overruns, me
+        try:
+            self.hz = hz or os.sysconf("SC_CLK_TCK")
+        except (OSError, ValueError, AttributeError):
+            self.hz = 100
+        self.start: float | None = None
+        self.last: float | None = None
+        self.prev: dict | None = None
+        self.series: dict[str, list[float]] = {}
+        self.busy: list[float] = []
+        self._cpu: tuple[int, int] | None = None
+        self._lock = threading.Lock()
+
+    def tick(self, now: float) -> None:
+        try:
+            with self._lock:
+                self._tick(now)
+        except Exception:  # noqa: BLE001 - logging only: never into the station
+            pass
+
+    def _tick(self, now: float) -> None:
+        if self.start is None:
+            self.start = now
+        if self.last is None or now - self.last >= SAMPLE_S:
+            self._sample(now)
+        if now - self.start >= EVERY_S:
+            self.log(self.text())
+            self.start, self.series, self.busy = now, {}, []
+
+    def _sample(self, now: float) -> None:
+        cur = scan(self.proc, self.me)
+        b = self._busy()
+        if b is not None:
+            self.busy.append(b)
+        if self.prev is not None and self.last is not None and any(cur.values()):
+            for k, v in cur.items():
+                if v or self.prev.get(k):
+                    self.series.setdefault(k, []).append(cpu_shares(self.prev[k], v, now - self.last, self.hz))
+        self.prev, self.last = cur, now
+
+    def _busy(self) -> float | None:
+        """Busy share of all CPUs since the last call (/proc/stat's first line, as health.py Metrics.cpu_pct)."""
+        try:
+            v = [int(x) for x in Path(self.proc, "stat").read_text().split("\n", 1)[0].split()[1:]]
+            idle, total = v[3] + (v[4] if len(v) > 4 else 0), sum(v[:8])
+        except (OSError, ValueError, IndexError):
+            return None
+        prev, self._cpu = self._cpu, (idle, total)
+        if prev is None or total <= prev[1]:
+            return None
+        return 100.0 * (1 - (idle - prev[0]) / (total - prev[1]))
+
+    def _mem(self) -> tuple[float, float] | None:
+        """(MemAvailable, MemTotal) in GB."""
+        try:
+            info = dict(re.findall(r"^(\w+):\s+(\d+) kB", Path(self.proc, "meminfo").read_text(), re.M))
+            return int(info["MemAvailable"]) / 1e6, int(info["MemTotal"]) / 1e6
+        except (OSError, KeyError, ValueError):
+            return None
+
+    def text(self) -> str:
+        cpu: dict = {}
+        for k, s in self.series.items():
+            if not s:
+                continue
+            avg = sum(s) / len(s)
+            if k == "trunk-recorder":
+                w = deque(maxlen=WINDOW)
+                mx = 0.0
+                for x in s:
+                    w.append(x)
+                    mx = max(mx, sum(w) / len(w))
+                cpu[k] = (avg, mx)
+            else:
+                cpu[k] = avg
+        try:
+            load, ncpu = os.getloadavg(), os.cpu_count()
+        except (OSError, AttributeError):
+            load, ncpu = None, os.cpu_count()
+        mem = self._mem()
+        busy = sum(self.busy) / len(self.busy) if self.busy else None
+        return fmt_line(load, ncpu, cpu, busy, mem, self.over.take())
+
+
+LOAD = LoadLine(lambda m: print(m, flush=True))
+
+
 class Supervisor:
     """One step every STEP_S (step(now)); all state in self.status. popen / found / killpg / pid are for the tests."""
 
@@ -1337,6 +1540,8 @@ class Supervisor:
         if code is None:
             if self.started_at is not None and now - self.started_at > 60:
                 self.backoff = BACKOFF_S[0]
+            LOAD.log = self.log
+            LOAD.tick(self._m)                          # (the hourly station load line: whichever system ticks)
             self.shipper.tick(self._m)                  # (the drain's clock: time.monotonic, not the wall's)
             if self._watchdog(now, base):
                 return
@@ -1537,6 +1742,7 @@ class Supervisor:
                 except (OSError, ValueError):
                     log = None
             if line:
+                OVERRUNS.line(self.tag[4:] or "county", line)   # (station load line: the "O" sample overruns per system)
                 self.lines.append(line)
                 low = line.lower()
                 if any(w in low for w in SAYS):
