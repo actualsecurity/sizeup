@@ -174,9 +174,9 @@ jobs:
             sleep 5
           done
           mkdir -p /usr/local/share/fonts/roboto
-          python -c "import zipfile; z = zipfile.ZipFile('/tmp/roboto.zip'); [z.extract(n, '/usr/local/share/fonts/roboto') for n in z.namelist() if n.endswith('.ttf')]"
+          python -c "import zipfile; z = zipfile.ZipFile('/tmp/roboto.zip'); [z.extract(n, '/usr/local/share/fonts/roboto') for n in z.namelist() if n.endswith('.ttf') and '/' not in n]"
           fc-cache -f
-          fc-list | grep -qi roboto || { echo "::error::Roboto is not installed"; exit 1; }
+          fc-list > /tmp/fonts.txt; grep -qi roboto /tmp/fonts.txt || { echo "::error::Roboto is not installed"; exit 1; }
       - name: "This shard's browser test files"
         run: |
           set -eu
