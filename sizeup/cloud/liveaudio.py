@@ -1214,20 +1214,26 @@ class Relay:
         pcm16_8k chunk to a player that didn't say so (a tab still on the player before it) goes as mu-law."""
         mulaw_only = "pcm16_8k" not in codecs
         deadline = time.monotonic() + max_s
-        with self.cond:
-            st = self.streams.get(sid)
-            first = st.first_seq if st is not None else 0
-            start = st.start if st is not None else 0.0
-        yield json.dumps({"sid": sid, "start": round(start, 3), "first": first}, separators=(",", ":")).encode() + b"\n"
         nxt = max(0, int(from_seq))
         said_closed = False              # (a closed stream's answer ends with {"closed": true}: below)
+        head = b""                       # the header, sent once: read under the same lock as the first chunks (#1192)
         while True:
             with self.cond:
                 st = self.streams.get(sid)
-                if (st is not None and wait and st.end is None and not (st.chunks and st.chunks[-1][0] >= nxt)
+                if (head and st is not None and wait and st.end is None and not (st.chunks and st.chunks[-1][0] >= nxt)
                         and not (st.closed and not said_closed) and not stop()):
                     self.cond.wait(KEEPALIVE_S)
                     st = self.streams.get(sid)
+                if not head:
+                    # the ring's first seq and its first chunks at one moment: a trim between them would look to the
+                    # player like a chunk that never came (a seq gap: a false hole, its clip played again)
+                    first = st.first_seq if st is not None else 0
+                    start = st.start if st is not None else 0.0
+                    head = json.dumps({"sid": sid, "start": round(start, 3), "first": first},
+                                      separators=(",", ":")).encode() + b"\n"
+                    yield_head = True
+                else:
+                    yield_head = False
                 if st is None:
                     lines, end, closed, whole = [], {"outcome": "lost", "clips": []}, False, False
                 else:
@@ -1237,6 +1243,8 @@ class Relay:
                     if lines:
                         nxt = st.chunks[-1][0] + 1
                     end, closed = st.end, st.closed
+            if yield_head:
+                yield head
             if lines:
                 yield b"".join(to_mulaw(ln) if mulaw_only else ln for ln in lines)
             if closed and not said_closed and end is None and not whole:
@@ -1257,7 +1265,7 @@ class Relay:
                 return
             if not wait or stop() or time.monotonic() > deadline:
                 return
-            if not lines:
+            if not lines and not yield_head:
                 yield b"\n"                  # (keep-alive: proxies keep an idle answer open)
 
     def panel(self) -> dict:
