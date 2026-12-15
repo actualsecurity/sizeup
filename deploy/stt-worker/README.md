@@ -24,7 +24,7 @@ In an ordinary (not elevated) PowerShell window, as the user who games on the PC
 ```powershell
 $u = 'https://raw.githubusercontent.com/actualsecurity/sizeup/b3dc4c8ea700c200765c4991b8b6026c86e90811/deploy/stt-worker/install.ps1'
 Invoke-WebRequest $u -UseBasicParsing -OutFile "$env:TEMP\sizeup-stt-install.ps1"
-(Get-FileHash "$env:TEMP\sizeup-stt-install.ps1").Hash -eq '603BB968ED2FC172E11ACFB81888F3BA557AD2F502D47EC14D259C59600C9CAF'   # True
+(Get-FileHash "$env:TEMP\sizeup-stt-install.ps1").Hash -eq '50185BE9891C922BA9855DEA7F402524A1B2873211CF42178FF8B031B100BA59'   # True
 powershell -ExecutionPolicy Bypass -File "$env:TEMP\sizeup-stt-install.ps1"
 ```
 
