@@ -450,7 +450,7 @@ def test_a_bad_ntfy_message_and_a_failing_stream_log_the_error_class_only(logs, 
     monkeypatch.setattr(pa.NtfyStream, "BACKOFF_MAX", 0.01)
     s = pa.NtfyStream("https://ntfy.example", "pcfd-test", on_message, logs.hook, label="ring").start()
     try:
-        assert wait(lambda: any("message m1" in x for x in logs.hooked) and any("OSError" in x for x in logs.hooked))
+        assert wait(lambda: any("message m1" in x for x in logs.hooked) and any("errno 111" in x for x in logs.hooked))
     finally:
         s.stop()
     assert any("ValueError" in x for x in logs.hooked)
@@ -471,7 +471,7 @@ def test_errkind_gives_the_type_and_a_status_or_errno_never_the_text():
 
     from sizeup.logerr import kind
     assert kind(ValueError(f"{MARK} Road")) == "ValueError"
-    assert kind(OSError(111, MARK)) == "OSError errno 111"
+    assert kind(OSError(5, MARK)) == "OSError errno 5"
     assert kind(HTTPError("http://x", 503, MARK, {}, None)) == "HTTPError 503"
     assert kind(None) == "none"
 
