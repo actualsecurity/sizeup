@@ -102,6 +102,8 @@ def log_sentinel(capfd, caplog, monkeypatch):
 
 LOG_NAMES = ("log", "print", "warn", "warning", "error", "info", "debug", "exception", "critical", "write")
 SAFE_CALLS = frozenset({"type",        # type(e), type(e).__name__
+                        "int", "float", "len",    # a number never carries the text
+                        "errkind",     # sizeup/logerr.py kind(e): the type, an HTTP status or errno, never the text
                         "failure"})    # notify.failure(e): the HTTP status or the error's kind, never its text
 SAFE_ATTRS = frozenset({"status", "code"})    # e.status, e.code, getattr(e, "code", ...): a status or an error code
 

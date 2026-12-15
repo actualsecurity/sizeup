@@ -181,7 +181,7 @@ class CatchUp:
         except FencedWrite as e:
             self._fenced = True
             self.state.update(waiting=None, gave_up=None, caught_24h=None, why="not the CAD of record")
-            self.log(f"speech-to-text catch-up: stopped until this is the leader again: {e}")
+            self.log("speech-to-text catch-up: stopped until this is the leader again")
             return 0
 
     def _look(self, now: float) -> int:

@@ -44,6 +44,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup.stt import CATCHUP, CLASS_NAMES, CONTEXT, CONTEXT_FALLBACK, HIGH, LIVE, LOW, RERUN, URGENT
 from sizeup.sttroute import BG_GPU_MAX_S, BG_QUIET_S
 
@@ -337,7 +338,7 @@ class Pool:
             try:
                 self.tick()
             except Exception as e:  # noqa: BLE001 - the pool's clock must never stop
-                self.log(f"stt pool: tick: {type(e).__name__}: {e}")
+                self.log(f"stt pool: tick: {errkind(e)}")
 
     def _fallback_loop(self) -> None:
         while True:

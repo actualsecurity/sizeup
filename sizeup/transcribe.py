@@ -97,6 +97,7 @@ import numpy as np
 
 from sizeup import aws
 from sizeup import tz
+from sizeup.logerr import kind as errkind
 
 RATE = 8000
 MODEL = "aws-transcribe"
@@ -746,7 +747,7 @@ class AwsTranscriber:
         try:
             terms = self.term_vocabulary(channel or "")
         except Exception as e:  # noqa: BLE001 - the channel's own vocabulary then
-            self.log(f"aws transcribe: term vocabulary: {type(e).__name__}: {e}")
+            self.log(f"aws transcribe: term vocabulary: {errkind(e)}")
             terms = ""
         return terms or self.channel_vocabulary.get(channel or "") or ("" if is_context(channel) else self.vocabulary)
 
@@ -990,7 +991,7 @@ class AwsTranscriber:
                 self.check()
             except Exception as e:  # the watchdog must never die
                 try:
-                    self.log(f"aws transcribe: watchdog: {type(e).__name__}: {e}")
+                    self.log(f"aws transcribe: watchdog: {errkind(e)}")
                 except Exception:
                     pass
 
@@ -1048,7 +1049,7 @@ class AwsTranscriber:
             if extra:
                 text = respell(text, extra)
         except Exception as e:
-            self.log(f"aws transcribe: respell: {type(e).__name__}: {e}")
+            self.log(f"aws transcribe: respell: {errkind(e)}")
         try:                                         # its own step: a respelling that failed still loses its hyphens
             text = self.display(text)
         except Exception as e:
@@ -1064,7 +1065,7 @@ class AwsTranscriber:
             try:
                 self.on_done(job.item, text, conf)
             except Exception as e:  # the caller's trouble must not stop the stream
-                self.log(f"aws transcribe: could not apply a result: {type(e).__name__}: {e}")
+                self.log(f"aws transcribe: could not apply a result: {errkind(e)}")
             return
         if job.state == "timeout":                   # its fallback ran: the caller decides what a late text is
             self.late_n += 1
@@ -1073,7 +1074,7 @@ class AwsTranscriber:
             try:
                 self.on_late(job.item, text, conf)
             except Exception as e:
-                self.log(f"aws transcribe: could not apply a late result: {type(e).__name__}: {e}")
+                self.log(f"aws transcribe: could not apply a late result: {errkind(e)}")
 
     def _fail(self, job: Job, why: str) -> None:
         if not self._resolve(job, "failed"):
@@ -1083,7 +1084,7 @@ class AwsTranscriber:
         try:
             self.on_fail(job.item, why)
         except Exception as e:
-            self.log(f"aws transcribe: fallback failed: {type(e).__name__}: {e}")
+            self.log(f"aws transcribe: fallback failed: {errkind(e)}")
 
     def _timeout(self, job: Job, why: str) -> bool:
         if not self._resolve(job, "timeout"):
@@ -1097,7 +1098,7 @@ class AwsTranscriber:
         try:
             self.on_fail(job.item, why)
         except Exception as e:
-            self.log(f"aws transcribe: fallback failed: {type(e).__name__}: {e}")
+            self.log(f"aws transcribe: fallback failed: {errkind(e)}")
         return True
 
     def _record_fail(self, reason: str, why: str, channel: str) -> None:
@@ -1134,7 +1135,7 @@ class AwsTranscriber:
         try:
             self.on_change()
         except Exception as e:
-            self.log(f"aws transcribe: on_change: {type(e).__name__}: {e}")
+            self.log(f"aws transcribe: on_change: {errkind(e)}")
 
     def _bill(self, sent_s: float, channel: str | None = None) -> None:
         if sent_s <= 0:
@@ -1142,7 +1143,7 @@ class AwsTranscriber:
         try:
             self.usage.add(max(MIN_BILLED_S, sent_s), sent_s, channel)
         except Exception as e:  # the cost line's trouble (SQLite) must never kill a channel's thread (#195)
-            self.log(f"aws transcribe: could not count {sent_s:.0f} s of audio: {type(e).__name__}: {e}")
+            self.log(f"aws transcribe: could not count {sent_s:.0f} s of audio: {errkind(e)}")
 
 
 class ChannelWorker(threading.Thread):
@@ -1241,7 +1242,7 @@ class ChannelWorker(threading.Thread):
             if self.session is not None:
                 self._end()
         except Exception as e:
-            self.o.log(f"aws transcribe {self.channel}: ending its stream: {type(e).__name__}: {e}")
+            self.o.log(f"aws transcribe {self.channel}: ending its stream: {errkind(e)}")
         for j in list(self.q):
             self.o._fail(j, "speech-to-text stopped")
 
@@ -1258,7 +1259,7 @@ class ChannelWorker(threading.Thread):
             for j in jobs:
                 self.o._fail(j, f"AWS Transcribe: Internal: {why}"[:300])
             try:
-                self.o.log(f"aws transcribe {self.channel}: clean-up failed too: {type(e2).__name__}: {e2}")
+                self.o.log(f"aws transcribe {self.channel}: clean-up failed too: {errkind(e2)}")
             except Exception:
                 pass
 
@@ -1745,7 +1746,7 @@ class Vocabulary:
                 exists = False
             r = self._api("UpdateVocabulary" if exists else "CreateVocabulary", body)
         except aws.AwsError as e:
-            self.log(f"aws transcribe: vocabulary {self.name}: {e}")
+            self.log(f"aws transcribe: vocabulary {self.name}: {errkind(e)}")
             return self._save(state="error", reason=str(e)[:300], checked=time.time())
         st = self._save(state=str(r.get("VocabularyState") or "PENDING"), reason=str(r.get("FailureReason") or ""),
                         phrases=len(built["phrases"]), updated=time.time(), checked=time.time(), respell=built["respell"],
@@ -1779,8 +1780,7 @@ class Vocabulary:
                 for _ in range(360):                    # an hour at 10 s
                     st = self.check()
                     if st["state"] != "PENDING":
-                        self.log(f"aws transcribe: vocabulary {self.name}: {st['state']}"
-                                 + (f" ({st['reason']})" if st["reason"] else ""))
+                        self.log(f"aws transcribe: vocabulary {self.name}: {st['state']}")
                         return
                     time.sleep(self.poll_s)
             finally:

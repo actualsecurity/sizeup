@@ -383,3 +383,94 @@ def test_the_shadow_path_against_aws(tmp_path, logs, monkeypatch):
         hub.close()
         fake.close()
     logs.check()
+
+
+# -- failure-only paths: the exception's own text carries the marker (STT vocabulary, term push, the ntfy feed) ---------
+
+def test_a_failing_transcribe_vocabulary_logs_the_name_state_and_error_class_only(logs):
+    from sizeup import aws
+    from sizeup.transcribe import Vocabulary
+
+    def refuse(*a, **k):
+        raise aws.AwsError(f"BadRequestException: invalid phrase {MARK} Road", "BadRequestException", 400)
+
+    kv = {}
+    v = Vocabulary("us-east-1", kv.get, kv.__setitem__, call=refuse, log=logs.hook)
+    st = v.push(["Engine 60"])
+    assert st["state"] == "error"
+    assert any("sizeup-pcfd" in x and "AwsError" in x and "400" in x for x in logs.hooked)
+
+    def failed(action, *a, **k):                         # AWS accepts it, then FAILs it with a reason quoting a phrase
+        return {"VocabularyState": "FAILED", "FailureReason": f"phrase {MARK} Road is not valid"}
+    v2 = Vocabulary("us-east-1", kv.get, kv.__setitem__, call=failed, log=logs.hook, poll_s=0.01)
+    v2.push(["Engine 60"])
+    assert wait(lambda: any("FAILED" in x for x in logs.hooked))
+    time.sleep(0.1)
+
+
+def test_a_term_push_that_the_station_refuses_logs_the_error_class_only(logs):
+    from sizeup.stt_terms import StationPush
+
+    def send(payload):
+        raise RuntimeError(f"not allowed: {MARK} Road")
+
+    p = StationPush(lambda: {"v": "1"}, send, log=logs.hook)
+    p.check({"v": "0"})
+    assert wait(lambda: logs.hooked)
+    assert any("RuntimeError" in x for x in logs.hooked)
+
+
+def test_a_bad_ntfy_message_and_a_failing_stream_log_the_error_class_only(logs, monkeypatch):
+    import sizeup.prealert as pa
+    n = {"get": 0}
+
+    class Resp:
+        fp = None
+
+        def __init__(self, lines):
+            self.lines = list(lines)
+
+        def readline(self):
+            if self.lines:
+                return self.lines.pop(0)
+            raise OSError(111, f"connection to {MARK}.example refused")
+
+        def close(self):
+            pass
+
+    def get(url, timeout):
+        n["get"] += 1
+        return Resp([b'{"event":"message","id":"m1","message":"x"}\n'] if n["get"] == 1 else [])
+
+    def on_message(msg):
+        raise ValueError(f"cannot read {MARK} Road")
+
+    monkeypatch.setattr(pa, "_get", get)
+    monkeypatch.setattr(pa.NtfyStream, "BACKOFF_START", 0.01)
+    monkeypatch.setattr(pa.NtfyStream, "BACKOFF_MAX", 0.01)
+    s = pa.NtfyStream("https://ntfy.example", "pcfd-test", on_message, logs.hook, label="ring").start()
+    try:
+        assert wait(lambda: any("message m1" in x for x in logs.hooked) and any("OSError" in x for x in logs.hooked))
+    finally:
+        s.stop()
+    assert any("ValueError" in x for x in logs.hooked)
+
+
+def test_no_in_scope_stt_or_prealert_log_call_carries_an_exceptions_text():
+    from pathlib import Path
+
+    from tests.log_sentinel import exception_text_in_logs
+    root = Path(__file__).resolve().parent.parent / "sizeup"
+    files = sorted({*root.glob("stt*.py"), root / "transcribe.py", root / "prealert.py", root / "logerr.py"})
+    assert len(files) >= 8
+    assert exception_text_in_logs(files) == []
+
+
+def test_errkind_gives_the_type_and_a_status_or_errno_never_the_text():
+    from urllib.error import HTTPError
+
+    from sizeup.logerr import kind
+    assert kind(ValueError(f"{MARK} Road")) == "ValueError"
+    assert kind(OSError(111, MARK)) == "OSError errno 111"
+    assert kind(HTTPError("http://x", 503, MARK, {}, None)) == "HTTPError 503"
+    assert kind(None) == "none"

@@ -48,6 +48,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup.stt import CONTEXT, CONTEXT_FALLBACK, HIGH, URGENT
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS stt_runs (
@@ -477,7 +478,7 @@ class Runs:
             self._settle_at = now + min(SETTLE_RETRY_MAX_S, SETTLE_RETRY_S * 2 ** min(self._fails - 1, 10))
             why = f"{type(e).__name__}: {e}"[:200]
             if why != self.status.get("error"):
-                self.log(f"stt runs: {'restore' if not self.settled else 'copy'} failed ({why}); again later")
+                self.log(f"stt runs: {'restore' if not self.settled else 'copy'} failed ({errkind(e)}); again later")
             self.status["error"] = why
             return "failed"
         return ""
