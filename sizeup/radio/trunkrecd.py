@@ -1299,26 +1299,49 @@ class LoadLine:
         self.start: float | None = None
         self.last: float | None = None
         self.prev: dict | None = None
+        self.prev_at: float | None = None
         self.series: dict[str, list[float]] = {}
         self.busy: list[float] = []
         self._cpu: tuple[int, int] | None = None
+        self.err_at: float | None = None
         self._lock = threading.Lock()
 
     def tick(self, now: float) -> None:
+        """Never raises into the station; a failure is said (once per EVERY_S): production showed no line for 2.5 h and
+        no reason, because every error was swallowed."""
         try:
             with self._lock:
                 self._tick(now)
-        except Exception:  # noqa: BLE001 - logging only: never into the station
+        except Exception as e:  # noqa: BLE001 - logging only: never into the station
+            self._fail(e, now)
+
+    def _fail(self, e: BaseException, now: float) -> None:
+        if self.err_at is not None and now - self.err_at < EVERY_S:
+            return
+        self.err_at = now
+        try:
+            tb = e.__traceback__
+            while tb is not None and tb.tb_next is not None:
+                tb = tb.tb_next
+            where = f"{os.path.basename(tb.tb_frame.f_code.co_filename)}:{tb.tb_lineno}" if tb else "?"
+            self.log(f"station load: {type(e).__name__}: {str(e)[:160]} (at {where})")
+        except Exception:  # noqa: BLE001
             pass
 
     def _tick(self, now: float) -> None:
         if self.start is None:
             self.start = now
         if self.last is None or now - self.last >= SAMPLE_S:
-            self._sample(now)
+            self.last = now                             # (a failing sample is tried again in SAMPLE_S, not every step)
+            try:
+                self._sample(now)
+            except Exception as e:  # noqa: BLE001 - the hourly line is still said, with what was sampled
+                self._fail(e, now)
         if now - self.start >= EVERY_S:
-            text = self.text()                          # (takes the overrun counts: a failing log is not retried)
-            self.start, self.series, self.busy = now, {}, []
+            try:
+                text = self.text()                      # (takes the overrun counts: a failing log is not retried)
+            finally:
+                self.start, self.series, self.busy = now, {}, []    # (a failing text is not tried every step)
             self.log(text)
 
     def _sample(self, now: float) -> None:
@@ -1326,11 +1349,11 @@ class LoadLine:
         b = self._busy()
         if b is not None:
             self.busy.append(b)
-        if self.prev is not None and self.last is not None and any(cur.values()):
+        if self.prev is not None and self.prev_at is not None and any(cur.values()):
             for k, v in cur.items():
                 if v or self.prev.get(k):
-                    self.series.setdefault(k, []).append(cpu_shares(self.prev[k], v, now - self.last, self.hz))
-        self.prev, self.last = cur, now
+                    self.series.setdefault(k, []).append(cpu_shares(self.prev[k], v, now - self.prev_at, self.hz))
+        self.prev, self.prev_at = cur, now
 
     def _busy(self) -> float | None:
         """Busy share of all CPUs since the last call (/proc/stat's first line, as health.py Metrics.cpu_pct)."""
