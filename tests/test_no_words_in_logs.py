@@ -520,3 +520,59 @@ def test_a_crashed_stream_and_an_open_breaker_log_no_exception_text(logs):
     w._crashed(ValueError(f"bad {MARK} Road"), None)
     logs.hooked += seen
     assert any("ValueError" in x for x in seen)
+
+
+# -- sizeup/cloud/ (#930): the exception's message never reaches a log line ---------------------------------------------
+
+ADDR = "88 Zephyrwind Lane"         # invented: an address an exception's message might quote
+
+
+def test_no_cloud_log_call_carries_an_exceptions_text():
+    from pathlib import Path
+
+    from tests.log_sentinel import exception_text_in_logs
+    root = Path(__file__).resolve().parent.parent / "sizeup" / "cloud"
+    files = sorted(p for p in root.glob("*.py") if p.name != "station.py")        # (station.py: its own PR)
+    assert len(files) >= 30
+    # the admin's interactive command lines print their own answer to the terminal (not a log)
+    cli = {"configupdate.py", "stations.py"}
+    assert [h for h in exception_text_in_logs(files) if h.split(":")[0].rsplit("/", 1)[-1] not in cli] == []
+
+
+def test_a_refused_planned_handover_logs_the_error_type_not_its_message(logs):
+    from tests.test_memwatch import Rig
+    r = Rig(pct=93.0, quiet=None, refuse=f"ClientError: no service at {ADDR}")
+    assert r.w.tick() == "refused"
+    assert any("refused: ClientError" in x for x in r.logs)
+    assert not [x for x in r.logs if ADDR in x]
+    logs.forbid(ADDR)
+
+
+def test_the_hubs_refused_stt_input_logs_the_error_type_not_its_message(tmp_path, logs):
+    hub = HubRun(hub_cfg(tmp_path))
+    logs.forbid(ADDR)
+    try:
+        assert hub.app.put_stt_input({"id": "FG1-1", "kind": ADDR, "stt": {}}, "FG1") is False
+        assert "speech-to-text input refused: ValueError" in logs.text()
+    finally:
+        hub.close()
+    logs.check()
+
+
+def test_the_dongle_swaps_failing_tick_logs_the_error_type_not_its_message(logs, monkeypatch):
+    import threading
+
+    from sizeup.cloud import dongleswap
+    said: list[str] = []
+    stop = threading.Event()
+
+    class Boom:
+        def sdr(self):
+            raise ValueError(f"unreadable: {ADDR}")
+
+    swap = dongleswap.AutoReplace(Boom(), None, None, lambda m: (said.append(m), stop.set()), public_url="")
+    monkeypatch.setattr(dongleswap, "TICK_S", 0.01)
+    monkeypatch.setattr(swap, "tick", lambda *a: (_ for _ in ()).throw(ValueError(f"unreadable: {ADDR}")))
+    swap.run(stop)
+    assert said == ["dongle swap: ValueError"]
+    logs.forbid(ADDR)

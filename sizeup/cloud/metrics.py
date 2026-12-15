@@ -48,6 +48,7 @@ import time
 from collections import deque
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup.cloud.client import Backoff, HubError
 
 PATH = "/api/station/metrics"
@@ -482,7 +483,7 @@ class MetricsLink:
             except Exception as e:  # noqa: BLE001 - the metrics never take anything down
                 if self.error != f"sampler: {type(e).__name__}":
                     self.error = f"sampler: {type(e).__name__}"
-                    self.log(f"station metrics: sampler: {type(e).__name__}: {e}")
+                    self.log(f"station metrics: sampler: {errkind(e)}")
 
     def _send(self) -> None:
         client = self._client(20.0)
@@ -493,7 +494,7 @@ class MetricsLink:
                 wait = SEND_S
                 if self.error != f"sender: {type(e).__name__}":
                     self.error = f"sender: {type(e).__name__}"
-                    self.log(f"station metrics: sender: {type(e).__name__}: {e}")
+                    self.log(f"station metrics: sender: {errkind(e)}")
             self._stop.wait(wait)
 
     def step(self, client, now: float | None = None) -> float:
@@ -512,11 +513,11 @@ class MetricsLink:
             if e.status in REJECT:
                 self.c.ack(upto)                       # never taken: not sent again and again
                 self.rejected += len(recs)
-                self.log(f"station metrics: the hub refused a batch of {len(recs)} ({e}): dropped")
+                self.log(f"station metrics: the hub refused a batch of {len(recs)} ({errkind(e)}): dropped")
                 return 1.0
             wait = self._backoff.fail(e)
             if not self.error.startswith("hub"):
-                self.log(f"station metrics: not sent ({e}): {self.c.pending()} waiting, at most {self.c.max_records}")
+                self.log(f"station metrics: not sent ({errkind(e)}): {self.c.pending()} waiting, at most {self.c.max_records}")
             self.error = f"hub: {e}"[:200]
             self._next = now + wait
             return wait

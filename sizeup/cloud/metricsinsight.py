@@ -99,6 +99,7 @@ from urllib.parse import quote
 import time
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup import channels as channels_mod
 from sizeup import tz
 
@@ -876,7 +877,7 @@ class Insight:
             try:
                 found += self._subject(station, subject, kinds, cfg, now)
             except Exception as e:  # noqa: BLE001 - that subject only
-                self.log(f"metrics: shift check {subject}: {type(e).__name__}: {e}")
+                self.log(f"metrics: shift check {subject}: {errkind(e)}")
         if now - self._drift_at >= DRIFT_EVERY_S:
             self._drift_at = now
             drift = []
@@ -886,7 +887,7 @@ class Insight:
                 try:
                     drift += self._drifted(station, subject, kinds, cfg, now)
                 except Exception as e:  # noqa: BLE001
-                    self.log(f"metrics: drift check {subject}: {type(e).__name__}: {e}")
+                    self.log(f"metrics: drift check {subject}: {errkind(e)}")
             self._drift = drift
         have = {(f["subject"], f["metric"]) for f in found}
         found += [d for d in self._drift if (d["subject"], d["metric"]) not in have and now - d["at"] < DRIFT_EVERY_S * 1.5]

@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup import aws
 from sizeup.cachesync import _send, _sign_s3
 
@@ -176,7 +177,7 @@ def merge_copies(copies: list[dict], get: Callable[[int], bytes], merge: Callabl
             out.append(merge(get(c["slot"])))
         except Exception as e:  # noqa: BLE001 - a torn or misfit copy: the next one is tried
             last = e
-            log(f"{label}: copy {c['slot']} not read ({type(e).__name__}: {e})")
+            log(f"{label}: copy {c['slot']} not read ({errkind(e)})")
     if not out:
         raise RuntimeError(f"no copy could be read ({type(last).__name__ if last else 'none'})")
     return out

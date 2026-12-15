@@ -88,6 +88,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Callable
+from sizeup.logerr import kind as errkind
 
 CONTEXT_SHARE = 0.2
 STT_SHARE = 0.3
@@ -375,7 +376,7 @@ class Outbox:
             row = self.db.execute("SELECT value FROM meta WHERE key = 'epoch'").fetchone()
             if _cannot_open(e) or row is None:
                 raise
-            self.log(f"outbox: its marker not written at the start ({type(e).__name__}: {str(e)[:120]}): "
+            self.log(f"outbox: its marker not written at the start ({errkind(e)}): "
                      "nothing goes to the hub until it is")
             return row[0]
 

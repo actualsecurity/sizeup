@@ -182,6 +182,17 @@ GITHUB_HOSTKEY = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG
 ADAPTER_CHECK = r'''
 import importlib, importlib.metadata as md, json, sys
 dist, role, group = sys.argv[1], sys.argv[2], sys.argv[3]
+def errkind(e: BaseException) -> str:
+    """An exception's type and its exit code or errno, never its message (standalone: sizeup.logerr.kind's twin, as this
+    file imports nothing of sizeup). A log line may carry what an exception's text quotes (a path, a URL)."""
+    parts = [type(e).__name__]
+    for attr in ("code", "errno"):
+        v = getattr(e, attr, None)
+        if isinstance(v, int) and not isinstance(v, bool) and v:
+            parts.append(str(v))
+    return " ".join(parts)
+
+
 def done(ok, why="", **kw):
     print("\n" + json.dumps(dict(kw, ok=ok, why=str(why)[:300])))
     sys.exit(0 if ok else 3)
@@ -568,7 +579,7 @@ class Watch:
                 self._written, self._at = b, now
         except OSError as e:
             if self._written is not None:
-                self.log(f"auto-update: can't write {self.want}: {e}")
+                self.log(f"auto-update: can't write {self.want}: {errkind(e)}")
             self._written = None
 
     def state(self) -> dict:
@@ -2642,12 +2653,13 @@ def adapter_cli(u: Updater, a) -> int:
                     u.adapter_rec(st)["retry"].pop(c, None)
                     break
                 except (StepError, OSError) as e:
-                    print(u.adapter_fail(st, c, e, u.build_of(base)), file=sys.stderr)
+                    u.adapter_fail(st, c, e, u.build_of(base))
+                    print(f"adapter {c[:7]} not built ({errkind(e)})", file=sys.stderr)
             if name == base:
                 try:
                     u.clean_base(base, st)
                 except StepError as e:
-                    print(e, file=sys.stderr)
+                    print(f"clean: {errkind(e)}", file=sys.stderr)
             u.save(st)
             print(name)
             return 0
@@ -2728,8 +2740,8 @@ def main(argv: list[str] | None = None) -> int:
         r = u.report()
         print("\n".join(status_lines(r) if a.cmd == "status" else doctor_lines(r)))
     except Exception as e:  # noqa: BLE001 - status must never take the CLI down
-        print(f"version:   ? (the updater's state can't be read: {type(e).__name__}: {e})" if a.cmd == "status"
-              else f"  FAIL  the updater's state can't be read ({type(e).__name__}: {e}): /var/lib/sizeup-update/state.json")
+        print(f"version:   ? (the updater's state can't be read: {errkind(e)})" if a.cmd == "status"
+              else f"  FAIL  the updater's state can't be read ({errkind(e)}): /var/lib/sizeup-update/state.json")
     return 0
 
 

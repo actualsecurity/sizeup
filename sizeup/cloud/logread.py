@@ -28,6 +28,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from sizeup.logerr import kind as errkind
 
 DIR = "/var/lib/sizeup-logs"
 READ_S = 10.0
@@ -158,7 +159,7 @@ class Reader:
             try:
                 self.once()
             except Exception as e:  # noqa: BLE001 - the reader must never die
-                print(f"logread: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+                print(f"logread: {errkind(e)}", file=sys.stderr, flush=True)
             time.sleep(READ_S)
 
 

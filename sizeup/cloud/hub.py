@@ -109,6 +109,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup import channels, sourcekeys, stt_quality, stt_terms, tiers
 from sizeup import tz, updatenotice
 from sizeup import app as app_mod
@@ -933,7 +934,7 @@ class Hub:
             try:
                 self.app.reception_seen(st.get("reception"))     # (#410) a reception test that ended: logged, once
             except Exception as e:  # noqa: BLE001 - a log row, never in the way of the station's report
-                self.log(f"hub: reception test not logged: {type(e).__name__}: {e}")
+                self.log(f"hub: reception test not logged: {errkind(e)}")
         if restarted and hasattr(self.app, "station_restarted"):    # (#927) after its status: the caps of the
             self.app.station_restarted()                               # process that started now
         elif hasattr(self.app, "station_posted"):
@@ -1112,7 +1113,7 @@ class Hub:
         except fence_mod.FencedWrite:
             raise                                  # not the leader: 503 + Retry-After, the station sends it again
         except Exception as e:  # noqa: BLE001 - never in the way of the station's link
-            self.log(f"station metrics: not kept: {type(e).__name__}: {e}")
+            self.log(f"station metrics: not kept: {errkind(e)}")
             return _json(503, {"error": f"station metrics: {type(e).__name__}"})
 
     def _retry(self, seq: int) -> bool:
@@ -1267,7 +1268,7 @@ def _bounded(steps: list, wait_s: float, log: Callable[[str], None]) -> str:
             try:
                 fn()
             except Exception as e:  # noqa: BLE001 - never keeps the next one from stopping
-                log(f"hub: stop: {name}: {type(e).__name__}: {e}")
+                log(f"hub: stop: {name}: {errkind(e)}")
         at[0] = ""
 
     th = threading.Thread(target=run, name="hub-stop", daemon=True)
@@ -2041,7 +2042,7 @@ class HubApp(App):
             n = self._station_rerun([cid])
         except ValueError as e:
             n = 0
-            self.hub.log(f"speech-to-text {cid}: the station's whisper can't re-ask it: {str(e)[:120]}")
+            self.hub.log(f"speech-to-text {cid}: the station's whisper can't re-ask it: {errkind(e)}")
         if not n:
             with self._unclear_lock:
                 self._unclear_station.discard(cid)
@@ -2349,7 +2350,7 @@ class HubApp(App):
                 self._aws_sweep()
                 self._aws_check_resend()
             except Exception as e:  # the sweep must never die
-                self.hub.log(f"hub: Amazon Transcribe sweep: {type(e).__name__}: {e}")
+                self.hub.log(f"hub: Amazon Transcribe sweep: {errkind(e)}")
 
     # -- the GPU worker pool (#639, sizeup/sttpool.py) ---------------------------------------------------------------
 
@@ -2505,7 +2506,7 @@ class HubApp(App):
             try:
                 n = int(self.hub.remote("transcribe_now", [cid], timeout=CALL_WAIT_S) or 0)
             except (StationOffline, RuntimeError, TypeError, ValueError) as e:
-                n, err = 0, str(e)
+                n, err = 0, errkind(e)
             if n:
                 return
             item = self._find(cid)[0]
@@ -2713,7 +2714,7 @@ class HubApp(App):
                 reg.mdb.put(sttworkers_mod.META_POOL, json.dumps({k: v for k, v in saved.items() if k != "classes"},
                                                                  sort_keys=True))
         except Exception as e:  # noqa: BLE001 - said, tried again at the next start
-            self.hub.log(f"stt pool: the old class switches not cleared: {type(e).__name__}: {e}")
+            self.hub.log(f"stt pool: the old class switches not cleared: {errkind(e)}")
         return got
 
     def _station_stt_fast(self) -> bool:
@@ -3840,7 +3841,7 @@ class HubApp(App):
         try:
             out["engines"] = self.engine_options()
         except Exception as e:  # noqa: BLE001 - the static list then (radio-controls.js)
-            self.hub.log(f"stt engines: {type(e).__name__}: {e}")
+            self.hub.log(f"stt engines: {errkind(e)}")
         return out
 
     def engine_options(self) -> dict:
@@ -4016,7 +4017,7 @@ class HubApp(App):
             try:
                 self.hub.remote("set_stt_alert_keys", sorted(keys), rev, timeout=CALL_WAIT_S)
             except Exception as e:  # noqa: BLE001 - again at the next state post
-                self.hub.log(f"hub: the pre-alerts' sources not sent to the station: {str(e)[:120]}")
+                self.hub.log(f"hub: the pre-alerts' sources not sent to the station: {errkind(e)}")
             finally:
                 self._alert_push = False
         threading.Thread(target=push, name="alert-keys", daemon=True).start()
@@ -4049,7 +4050,7 @@ class HubApp(App):
                 self._chan_push["error"] = ""
             except (StationOffline, RuntimeError) as e:
                 self._chan_push["error"] = str(e)
-                self.hub.log(f"hub: channel choices not applied on the station: {e}")
+                self.hub.log(f"hub: channel choices not applied on the station: {errkind(e)}")
             finally:
                 with self._lock:
                     self._chan_push["busy"] = False
@@ -4117,7 +4118,7 @@ class HubApp(App):
                 raise ValueError(f"kind {str(kind)[:20]!r}")
             data, meta = sttinput.from_wire(it.get("stt"))
         except ValueError as e:
-            self._stt_say(f"hub: speech-to-text input refused: {str(e)[:120]}")
+            self._stt_say(f"hub: speech-to-text input refused: {errkind(e)}")
             return False
         d = dict(it)
         if kind == "traffic" and d.get("source") in RENAMED and d["source"] not in self._kind \
@@ -4132,7 +4133,7 @@ class HubApp(App):
         except Exception as e:  # noqa: BLE001 - a store that fails never costs anything else (its clip is read)
             if isinstance(e, fence_mod.FencedWrite) or fence_mod.refused() != refused:
                 raise
-            self._stt_say(f"hub: speech-to-text input for {cid} not stored: {type(e).__name__}: {str(e)[:120]}")
+            self._stt_say(f"hub: speech-to-text input for {cid} not stored: {errkind(e)}")
             return False
         status = self.hub.status if isinstance(getattr(self.hub, "status", None), dict) else {}
         self.stt_arrival.blob(cid, station or str(status.get("id") or ""), kind, where.get("channel") or "")
@@ -4153,7 +4154,7 @@ class HubApp(App):
             except fence_mod.FencedWrite:
                 pass
             except Exception as e:  # noqa: BLE001 - a measurement, never in anything's way
-                self._stt_say(f"hub: STT input arrival not kept: {type(e).__name__}: {str(e)[:120]}")
+                self._stt_say(f"hub: STT input arrival not kept: {errkind(e)}")
         if n:
             self._stt_arrival_cache = None
         return n
@@ -4423,7 +4424,7 @@ class HubApp(App):
                     if due:
                         self._held_recheck_at = 0.0
             except Exception as e:  # noqa: BLE001 - the backstop still holds; the next post tries again
-                self.hub.log(f"speech-to-text: after the station's restart: {type(e).__name__}: {e}")
+                self.hub.log(f"speech-to-text: after the station's restart: {errkind(e)}")
             finally:
                 self._held_busy = False
         threading.Thread(target=run, name="hub-station-held", daemon=True).start()
@@ -4445,7 +4446,7 @@ class HubApp(App):
             try:
                 got = self.hub.remote("stt_held", chunk)
             except (StationOffline, RuntimeError) as e:
-                self.hub.log(f"speech-to-text: after the station's restart: what it still has not asked ({str(e)[:120]})")
+                self.hub.log(f"speech-to-text: after the station's restart: what it still has not asked ({errkind(e)})")
                 return -1
             lost = [x for x in (got.get("unknown") if isinstance(got, dict) else None) or [] if x in set(chunk)]
             for tid in lost:
@@ -4469,7 +4470,7 @@ class HubApp(App):
         try:
             got = self.hub.remote("stt_withdraw", ids)
         except (StationOffline, RuntimeError) as e:
-            self.hub.log(f"stt pool: withdraw of {len(ids)} clip(s) from the station: {str(e)[:120]}")
+            self.hub.log(f"stt pool: withdraw of {len(ids)} clip(s) from the station: {errkind(e)}")
             return None
         if not isinstance(got, dict):
             return None
@@ -4511,8 +4512,10 @@ class HubApp(App):
         except (StationOffline, RuntimeError, TypeError, ValueError) as e:
             if "not allowed" in str(e):
                 self._catchup_refused_until = now + CATCHUP_REFUSED_S
-            self.hub.log(f"speech-to-text catch-up: not sent to the station: {str(e)[:160]}"
-                         + (f" (asked again in {CATCHUP_REFUSED_S / 60:.0f} min)" if "not allowed" in str(e) else ""))
+                self.hub.log(f"speech-to-text catch-up: not sent to the station: {errkind(e)}"
+                             f" (asked again in {CATCHUP_REFUSED_S / 60:.0f} min)")
+            else:
+                self.hub.log(f"speech-to-text catch-up: not sent to the station: {errkind(e)}")
             return None
         if not isinstance(got, dict):
             return None
@@ -4609,7 +4612,7 @@ class HubApp(App):
         try:                                      # the transcripts and metadata: their own retention, never before the audio
             self.cad.comms.prune(pause_s=0.02 if background else 0.0)
         except Exception as e:  # noqa: BLE001 (the radio log's prune never stops the audio's)
-            self.hub.log(f"hub: radio log prune: {type(e).__name__}: {e}")
+            self.hub.log(f"hub: radio log prune: {errkind(e)}")
         over = getattr(self.audio, "over_cap", 0)
         if over and over != getattr(self, "_over_said", 0):
             self._over_said = over
@@ -4627,7 +4630,7 @@ class HubApp(App):
                     gone = self.audio.sweep_orphans(pause_s=0.2, now=now, known=self._clip_known)
                 except Exception as e:  # noqa: BLE001 (S3 down: the next night)
                     gone = 0
-                    self.hub.log(f"audio: orphan sweep: {type(e).__name__}: {str(e)[:120]}")
+                    self.hub.log(f"audio: orphan sweep: {errkind(e)}")
                 if gone:
                     self.hub.log(f"audio: {gone} object(s) in the store that no clip named, deleted")
                 if self.audio.sweep_restored:
@@ -4725,7 +4728,7 @@ class HubApp(App):
                         said = time.monotonic()
                         self.hub.log(f"audio: {moved} clip(s) moved into the store, {left} still in audio.sqlite")
             except Exception as e:  # never takes the hub down
-                self.hub.log(f"audio: uploader error: {type(e).__name__}: {e}")
+                self.hub.log(f"audio: uploader error: {errkind(e)}")
 
     def _metrics_audit(self, subject: str, t0: float, t1: float) -> list[dict]:
         """The Settings audit's changes to a channel (its squelch, its record / transcribe choices) in [t0, t1): the
@@ -4796,11 +4799,11 @@ class HubApp(App):
             except fence_mod.FencedWrite:
                 return 0                           # not the leader: the next one's janitor resumes it
             except MetricsError as e:              # counted again (an admin made it the shared token's id): kept
-                self.hub.log(f"stations: {sid}: station metrics kept: {e}")
+                self.hub.log(f"stations: {sid}: station metrics kept: {errkind(e)}")
                 reg.deletion_done(sid)
                 return 0
             except Exception as e:  # noqa: BLE001 - its rows are ignored when read anyway; resumed at the next turn
-                self.hub.log(f"stations: {sid}: station metrics not deleted: {type(e).__name__}: {e}")
+                self.hub.log(f"stations: {sid}: station metrics not deleted: {errkind(e)}")
                 return 0
             if store.holds(sid):                   # (the turn's budget spent: the next turn goes on)
                 return n
@@ -4828,35 +4831,35 @@ class HubApp(App):
             try:                                   # (#677) the STT input arrival delays measured since: into the store
                 self.stt_arrival_flush()
             except Exception as e:  # noqa: BLE001
-                self.hub.log(f"metrics: STT input arrival: {type(e).__name__}: {e}")
+                self.hub.log(f"metrics: STT input arrival: {errkind(e)}")
             try:
                 if self.metric_store.backup_turn() in ("restored", "none"):
                     self.apply_station_renames()   # settled from a copy: a rename since it was made, again
             except Exception as e:  # noqa: BLE001
-                self.hub.log(f"metrics: backup error: {type(e).__name__}: {e}")
+                self.hub.log(f"metrics: backup error: {errkind(e)}")
             try:                                  # every transcript as written (#639): stt.sqlite's copies, the same way
                 self.stt_runs.backup_turn()
             except Exception as e:  # noqa: BLE001
-                self.hub.log(f"stt runs: backup error: {type(e).__name__}: {e}")
+                self.hub.log(f"stt runs: backup error: {errkind(e)}")
 
     def _hub_janitor(self) -> None:
         while not self._stopping.wait(600):
             try:
                 self._clean_hub(background=True)
             except Exception as e:  # cleanup must never take the display down
-                self.hub.log(f"hub: cleanup error: {type(e).__name__}: {e}")
+                self.hub.log(f"hub: cleanup error: {errkind(e)}")
             try:                                  # every transcript as written (#639): KEEP_DAYS, a batch a pass
                 self.stt_runs.prune()             # (the leader's only: Runs checks)
             except Exception as e:  # noqa: BLE001 - never takes anything down
-                self.hub.log(f"stt runs: prune error: {type(e).__name__}: {e}")
+                self.hub.log(f"stt runs: prune error: {errkind(e)}")
             try:                                  # the station metrics: renames, rollups, retention
                 self.metrics_turn()
             except Exception as e:  # noqa: BLE001 - never takes anything down
-                self.hub.log(f"metrics: maintenance error: {type(e).__name__}: {e}")
+                self.hub.log(f"metrics: maintenance error: {errkind(e)}")
             try:                                  # ... then the shift checks (#606): Health's warnings, never a push
                 self.metric_insight.turn()
             except Exception as e:  # noqa: BLE001 - never takes anything down
-                self.hub.log(f"metrics: shift check error: {type(e).__name__}: {e}")
+                self.hub.log(f"metrics: shift check error: {errkind(e)}")
 
     def metrics_turn(self) -> dict | None:
         """The janitor's station-metrics turn: the renames, then the rollups and retention (maintain), which wait for
@@ -4903,11 +4906,11 @@ class HubApp(App):
         try:
             self._aws_recover()
         except Exception as e:  # never in the way of starting
-            self.hub.log(f"hub: could not resume Amazon Transcribe work: {type(e).__name__}: {e}")
+            self.hub.log(f"hub: could not resume Amazon Transcribe work: {errkind(e)}")
         try:
             self._pool_recover()
         except Exception as e:  # never in the way of starting
-            self.hub.log(f"hub: could not resume the pool's clips: {type(e).__name__}: {e}")
+            self.hub.log(f"hub: could not resume the pool's clips: {errkind(e)}")
         return self
 
     def stop(self) -> None:

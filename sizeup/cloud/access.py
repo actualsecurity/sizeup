@@ -41,6 +41,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
 from typing import Callable
+from sizeup.logerr import kind as errkind
 
 HEADER = "Cf-Access-Jwt-Assertion"
 COOKIE = "CF_Authorization"
@@ -163,7 +164,7 @@ class AccessVerifier:
             if not keys:
                 raise AccessError("no RS256 keys in the answer")
         except Exception as ex:          # network, JSON, a bad key: keep what we had
-            self.log(f"cloudflare access: fetching {self.certs_url} failed ({type(ex).__name__}: {ex}); "
+            self.log(f"cloudflare access: fetching {self.certs_url} failed ({errkind(ex)}); "
                      f"{'keeping the ' + str(len(self._keys)) + ' cached keys' if self._keys else 'no keys yet'}")
             return
         self._keys, self._fetched_at = keys, self._tried_at
@@ -266,5 +267,5 @@ class AccessVerifier:
         try:
             return self.identity(token)
         except AccessError as e:
-            self.log(f"cloudflare access: token refused: {e}")
+            self.log(f"cloudflare access: token refused: {errkind(e)}")
             return None
