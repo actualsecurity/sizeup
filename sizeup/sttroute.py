@@ -56,6 +56,8 @@ import time
 from collections import deque
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
+
 AUTO, AUTO_BG, PIN = "auto", "auto_bg", "pin:"
 AUTO_NORM = "auto_norm"   # Auto · normal: a GPU after the priority work, then the stations, then AWS (the admin)
 LEGACY = ("local", "aws", "both")
@@ -303,7 +305,7 @@ class EngineBook:
             try:
                 self.on_change(self.state())
             except Exception as e:  # noqa: BLE001 - kept in memory all the same
-                self.log(f"stt guard: not kept: {type(e).__name__}: {e}")
+                self.log(f"stt guard: not kept: {errkind(e)}")
 
     def state(self) -> dict:
         """What survives a restart: the tripped workers and the backoff."""

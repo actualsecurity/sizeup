@@ -71,6 +71,7 @@ from urllib.request import Request, urlopen
 
 from sizeup.cad.store import TZ, CadError, OPERATOR_MAX
 from sizeup.config import HEARTBEAT_EVERY_MIN, heartbeat_stale_min as derive_stale_min
+from sizeup.logerr import kind as errkind
 from sizeup.netcut import cut, socket_of
 
 SOURCE = "Tapout HQ phone"
@@ -259,9 +260,11 @@ class NtfyStream:
                 break
             if err is not None:
                 self.failures += 1
-            wait = self._delay(err) if err is not None else self.BACKOFF_START
+            wait = self.BACKOFF_START
+            if err is not None:
+                wait = float(self._delay(err))
             if err is not None and (self.failures in (1, 5) or self.failures % 30 == 0 or isinstance(err, HTTPError)):
-                self.log(f"prealert: ntfy {self.label}: {self.last_error}; retrying in {wait:.0f} s")
+                self.log(f"prealert: ntfy {self.label}: {errkind(err)}; retrying in {wait:.0f} s")
             self._stop.wait(wait)
 
     def _read(self) -> None:
@@ -299,7 +302,7 @@ class NtfyStream:
                     try:
                         self.on_message(msg)
                     except Exception as e:  # noqa: BLE001 - one bad message never stops the feed
-                        self.log(f"prealert: ntfy {self.label}: message {mid}: {type(e).__name__}: {e}")
+                        self.log(f"prealert: ntfy {self.label}: message {mid}: {errkind(e)}")
                 if ev in ("open", "keepalive", "message"):
                     self.last_event_at = now
                     if not self.connected:          # some servers skip "open"
@@ -528,7 +531,7 @@ class PreAlerts:
                 if n % 1800 == 0:               # about an hour
                     self.prune()
             except Exception as e:  # noqa: BLE001 - never take the CAD down
-                self.log(f"prealert: {type(e).__name__}: {e}")
+                self.log(f"prealert: {errkind(e)}")
 
     def prune(self) -> int:
         with self.store.lock:
