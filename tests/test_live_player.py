@@ -615,3 +615,33 @@ def test_a_stream_with_a_real_chunk_gap_counts_nothing_after_its_first_gap_as_he
     assert got[13]["heard"] == ["C"]                                                           # gapless: heard, as before
     assert got[14]["resume"] == {"C": 3.4} and not got[14]["heard"]                            # its last chunk lost: no slack
     assert got[15:] == [1.0, 3.5, False, True, False, False, True]
+
+
+def test_a_stream_muted_while_it_played_counts_nothing_after_the_mute_as_heard():
+    """Muted while live is not heard (2026-12-14): L.mute, where the player first went silent (its mute or volume 0)
+    while the stream played, caps heardTo as a hole does: the clip plays from the mute (0.5 s before it), whole when
+    muted from its start; unmuting later restores nothing. A mute where nothing more played (heard to its end first)
+    cuts nothing; the clip end keeps its 0.25 s of slack (the mute's point is exact). Volume 0 is under SILENT_VOL."""
+    got = run("""
+      const clip = { outcome: "clip", clips: [{ id: "C", offset_s: 0, dur_s: 4.0 }] };
+      const sid = "9999-1000.000_770000000.0-call_7-t0";
+      const row = { id: sid, source: "p25:westchester:2222", start: 1000, end: 1004 };
+      const L = (o) => Object.assign({ started: true, done: true, played: 4.0, firstOff: 0 }, o);
+      const lost = (m) => [{ sid, source: "p25:westchester:2222", start: 1000, at: 1,
+                             played: C.heardTo(L({ mute: m })), whole: C.heardWhole(L({ closed: true, mute: m })) }];
+      out([C.heardTo(L({ mute: 1.5 })), C.heardTo(L({ mute: 1.5, hole: 1.0 })), C.heardTo(L({ mute: 5 })),
+           C.muteCut(L({ mute: 1.5 })), C.muteCut(L({ mute: 4.0 })), C.muteCut(L({})),
+           C.handoff(L({ mute: 1.5 }), clip),                 // muted mid-stream: from the mute
+           C.handoff(L({ mute: 0 }), clip),                   // muted from the start: whole
+           C.handoff(L({ mute: 4.0 }), clip),                 // muted once all of it played: heard
+           C.handoff(L({ mute: 3.8, played: 3.8 }), clip),    // heard to 3.8 s, then muted, nothing more: 0.25 s slack
+           C.heardWhole(L({ closed: true, mute: 1.5 })), C.heardWhole(L({ closed: true, mute: 4.0 })),
+           C.lostCovered(row, lost(1.5), 2, 1e9), C.lostAt(row, lost(1.5)),
+           C.lostCovered(row, lost(0), 2, 1e9), C.lostCovered(row, lost(4.0), 2, 1e9),
+           C.SILENT_VOL > 0 && C.SILENT_VOL < 0.01]);
+    """)
+    assert got[:6] == [1.5, 1.0, 4.0, True, False, False]
+    assert got[6] == {"heard": [], "resume": {"C": 1.0}, "stop": False, "dequeue": False}
+    assert got[7] == {"heard": [], "resume": {}, "stop": False, "dequeue": False}
+    assert got[8]["heard"] == ["C"] and got[9]["heard"] == ["C"]
+    assert got[10:] == [False, True, False, 1.0, False, True, True]
