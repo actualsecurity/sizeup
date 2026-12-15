@@ -302,3 +302,113 @@ def test_skip_to_now_joins_a_stream_on_the_air_live(browser, live_site):  # noqa
     assert debug(pg)["normal"] == 0
     live_site.station.join()
     assert not pg.errors, pg.errors
+
+
+def signed_out_once(pg, rid):
+    """The sign-in ends as `rid` loads (its clip refused once, SessionWatch says out) and comes back on sign_in(pg)."""
+    pg.evaluate("""() => { const W = window.SessionWatch;
+      W.check = () => Promise.resolve("out");
+      W.whenIn = () => new Promise((r) => { window.__signIn = r; }); }""")
+    n = {"left": 1}
+
+    def refuse(route):
+        if n["left"]:
+            n["left"] -= 1
+            route.fulfill(status=401, body="", content_type="text/plain")
+        else:
+            route.fallback()
+    pg.route(lambda url: f"/api/audio/{rid}.wav" in url, refuse)
+
+
+def sign_in(pg):
+    wait(pg, "() => typeof window.__signIn === 'function'")
+    pg.evaluate("() => window.__signIn('in')")
+
+
+def test_a_clip_played_by_hand_is_a_hold_what_got_too_old_goes_at_its_end(browser, site):  # noqa: F811
+    air = Air()
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    air.secs["by-hand"] = 1.5
+    pg.evaluate("() => { player.src = '/api/audio/by-hand.wav'; return player.play(); }")
+    wait(pg, "() => LivePlayer.debug.held")                          # (manual: the hand-played clip holds it)
+    later(pg, 100)
+    t = time.time()
+    air.heard("p-old", "fm:FG1", "fire", True, 1, "FG1", start=t, end=t + 1)          # ended 99 s ago
+    air.heard("p-new", "fm:FG1", "fire", True, 1, "FG1", start=t + 97, end=t + 99)    # ended 1 s ago
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.priority === 2")
+    wait(pg, "() => !LivePlayer.debug.held", timeout=10000)          # its end
+    wait(pg, "() => LivePlayer.debug.playing === 'p-new'")
+    assert never_heard(pg, ["p-old"]) == []
+    assert not pg.errors, pg.errors
+
+
+def test_a_sign_out_is_a_hold_and_the_clip_it_held_survives_a_long_sign_in(browser, site):  # noqa: F811
+    """#818: the clip the sign-in cut plays once signed in again, however long that took (owed); the sign-out was a
+    hold, so a Priority one that ended long ago meanwhile goes."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    signed_out_once(pg, "p-cut")
+    air.heard("p-cut", "fm:FG1", "fire", True, 1, "FG1")
+    push(pg)
+    wait(pg, "() => typeof window.__signIn === 'function' && LivePlayer.debug.priority === 1")
+    later(pg, 100)                                                   # a long sign-in
+    t = time.time()
+    air.heard("p-old", "fm:FG1", "fire", True, 1, "FG1", start=t, end=t + 1)          # ended 99 s ago
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.priority === 2")
+    sign_in(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'p-cut'")
+    assert never_heard(pg, ["p-old"]) == []
+    assert not pg.evaluate("() => LivePlayer.gone('p-cut')")
+    assert not pg.errors, pg.errors
+
+
+def test_a_sign_out_on_the_priority_one_over_a_normal_one_applies_the_hold_at_once(browser, site):  # noqa: F811
+    """Signed out while a Priority one plays over a Normal one (its second element): signed in again goes on there
+    (overDone), and the hold applies then too, never left over for a later re-arm."""
+    air = Air()
+    air.prefs = prefs(rules={"view:ours": "priority", "svc:police": "normal"})
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    air.heard("n-1", "p25:westchester:2222", "police", False, 8, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'n-1' && LivePlayer.debug.t > 0.3")
+    signed_out_once(pg, "p-cut")
+    air.heard("p-cut", "fm:FG1", "fire", True, 1, "FG1")
+    push(pg)
+    wait(pg, "() => typeof window.__signIn === 'function'")
+    later(pg, 100)
+    t = time.time()
+    air.heard("p-old", "fm:FG1", "fire", True, 1, "FG1", start=t, end=t + 1)          # ended 99 s ago
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.priority === 2")
+    sign_in(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'p-cut'")
+    assert never_heard(pg, ["p-old"]) == []
+    assert pg.evaluate("() => LivePlayer.gone('n-1')")              # the Normal one under it: 100 s old, gone
+    assert not pg.errors, pg.errors
+
+
+def test_a_pause_during_an_old_normal_stream_on_the_air_keeps_it(browser, live_site):  # noqa: F811
+    """The stream on the air is the present: a pause during it (its start older than max_age by now) and play again
+    goes on with it, never drops it as too old."""
+    air = Air()
+    air.prefs = prefs(rules={"view:ours": "normal"})
+    pg = open_console(browser, live_site, air)
+    armed_and_wanting(pg, live_site)
+    sid = f"FG1-{int(time.time() * 1000)}"
+    live_site.station.key_up(sid, "FG1", 6.0, end={"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 6.0}]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 0.3")
+    later(pg, 70)
+    pause(pg)
+    pg.wait_for_timeout(300)
+    pg.click("#lp-pp")
+    pg.wait_for_timeout(500)
+    d = debug(pg)
+    assert d["playing"] == f"live:{sid}" and d["live"], d
+    assert not pg.evaluate(f"() => LivePlayer.gone('live:{sid}')")
+    live_site.station.join()
+    assert not pg.errors, pg.errors

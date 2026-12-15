@@ -1277,7 +1277,15 @@ window.LivePlayer = (() => {
         return SessionWatch.whenIn();
       })
       .catch(() => null)
-      .then(() => { st.held = false; wantTick(true); levels(); if (el === b) overDone(); else resume(); });
+      .then(() => {
+        st.held = false;
+        wantTick(true);
+        levels();
+        if (el !== b) return resume();
+        // (the second element's: overDone, not resume; the hold applies here too, never left for a later re-arm)
+        if (free() && st.hadHold) { st.hadHold = false; expireHeld(); }
+        return overDone();
+      });
   }
   a.addEventListener("error", () => failed(a));
   b.addEventListener("error", () => failed(b));
