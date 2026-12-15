@@ -1117,8 +1117,8 @@ class AwsTranscriber:
                     b["since"] = now
                 b["state"], b["retry_at"] = "open", now + self.s.breaker_retry_s
                 opened = self._open_why()
-        if opened:
-            self.log(f"aws transcribe: breaker open, new clips go to whisper: {opened}")
+        if opened:                           # (its reason text stays in the status, not in the log)
+            self.log(f"aws transcribe: breaker open, new clips go to whisper (failing since {_hhmm(self.failing_since)})")
             self._changed()
 
     def _record_ok(self) -> None:
@@ -1249,7 +1249,7 @@ class ChannelWorker(threading.Thread):
     def _crashed(self, e: Exception, job: Job | None) -> None:
         why = f"{type(e).__name__}: {e}"
         try:
-            self.o.log(f"aws transcribe {self.channel}: {why}")
+            self.o.log(f"aws transcribe {self.channel}: {errkind(e)}")
             if job is not None and job.state == "open" and job not in self.pending:
                 self.pending.append(job)          # off the queue, not in the stream yet: retried, not lost
             self._broken(("Internal", why))
@@ -1436,7 +1436,7 @@ class ChannelWorker(threading.Thread):
             s.close()
             self.o._bill(s.sent_s, self.channel)
         kind, msg = err
-        self.o.log(f"aws transcribe {self.channel}: {kind}: {msg}")
+        self.o.log(f"aws transcribe {self.channel}: {kind}")
         if kind == "BadRequestException" and re.search(r"real.?time|too fast|rate", msg, re.I) and self.o.pace > 1.0:
             self.o.pace = 1.0
             self.o.log("aws transcribe: sending in real time from now on")

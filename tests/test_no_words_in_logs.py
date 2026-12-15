@@ -474,3 +474,44 @@ def test_errkind_gives_the_type_and_a_status_or_errno_never_the_text():
     assert kind(OSError(111, MARK)) == "OSError errno 111"
     assert kind(HTTPError("http://x", 503, MARK, {}, None)) == "HTTPError 503"
     assert kind(None) == "none"
+
+
+def test_unreadable_term_lists_and_a_failing_catch_up_tick_log_no_exception_text(logs):
+    from sizeup.stt_terms import TermStore
+
+    class Files:
+        @staticmethod
+        def fetch(name, tag):
+            raise OSError(f"cannot read {MARK} Road")
+
+        @staticmethod
+        def where():
+            return "dir"
+
+    store = TermStore(Files(), log=logs.hook)
+    store.refresh()
+    assert any("not read" in x for x in logs.hooked)
+    from sizeup.sttcatchup import CatchUp
+    cu = CatchUp(settings=lambda: (True, 1), may_run=lambda: True, pause=lambda: False, scan=lambda *a: [],
+                 caught=lambda s: 0, route=lambda k: "whisper", whisper_ready=lambda a: True, aws_idle=lambda k: True,
+                 to_whisper=lambda *a: 0, to_aws=lambda *a: 0, give_up=lambda *a: None, log=logs.hook)
+
+    def boom(now=None):
+        cu._stop.set()
+        raise ValueError(f"bad {MARK} Road")
+    cu.tick = boom
+    cu._run(0)
+    assert any("ValueError" in x for x in logs.hooked)
+
+
+def test_a_crashed_stream_and_an_open_breaker_log_no_exception_text(logs):
+    from sizeup.transcribe import ChannelWorker
+    seen = []
+    w = ChannelWorker.__new__(ChannelWorker)
+    w.channel, w.session, w.pending, w.fed, w.q = "FG1", None, [], [], []
+    w.o = type("O", (), {"log": staticmethod(seen.append), "pace": 1.0, "_fail": staticmethod(lambda *a: None),
+                         "_bill": staticmethod(lambda *a: None)})()
+    w._retry = lambda *a: None
+    w._crashed(ValueError(f"bad {MARK} Road"), None)
+    logs.hooked += seen
+    assert any("ValueError" in x for x in seen)

@@ -197,7 +197,7 @@ def test_a_crash_in_a_channel_thread_is_logged_and_its_job_retried_not_lost():
     try:
         t.submit("FG1", "a", tone8k(400, 0.5))
         assert wait(lambda: "a" in res.done, 10) and res.done["a"][0] == "Ladder 31 responding."
-        assert any("OperationalError: database is locked" in m for m in logs)
+        assert any("OperationalError" in m and "locked" not in m for m in logs)
         assert wait(lambda: any("could not count" in m for m in logs), 5)            # the idle stream ended, billed
         w = t._workers["FG1"]
         assert w.is_alive()

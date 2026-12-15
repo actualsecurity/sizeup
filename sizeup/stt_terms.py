@@ -500,7 +500,7 @@ class TermStore:
             self.log(f"speech-to-text terms: a change at {self.files.where()}: used once it is the same "
                      f"{SETTLE_S:g} s from now")
         if errors:
-            self.log(f"speech-to-text terms: not read: {self.error}")
+            self.log(f"speech-to-text terms: {len(errors)} list(s) not read")
         if changed:
             self.log("speech-to-text terms: " + (", ".join(f"{s.own} {len(s.terms)} ({s.v})" for s in sets.values())
                                                  or "none") + f" from {self.files.where()}")
