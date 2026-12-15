@@ -74,6 +74,30 @@ FIELDS = ("type", "mmsi", "lat", "lon", "speed", "course", "heading", "status", 
           "to_bow", "to_stern", "to_port", "to_starboard", "destination", "imo", "partno")
 
 
+def errkind(e: BaseException | None) -> str:
+    """What a log line says about an exception: its type and a status, code or errno, never its text (it can quote what
+    it was working on). This file runs alone with the system python3, so it is sizeup/logerr.py kind()'s copy (the same
+    answers: tests/test_radio_log_privacy.py). Never raises."""
+    try:
+        if e is None:
+            return "none"
+        parts = [type(e).__name__]
+        code, status, err = getattr(e, "code", None), getattr(e, "status", None), getattr(e, "errno", None)
+        if (isinstance(code, str) and 0 < len(code) <= 40 and code.isascii() and code[0].isalpha()
+                and code.replace(".", "_").isidentifier()):
+            parts.append(code)
+        if not (isinstance(status, int) and not isinstance(status, bool)) and isinstance(code, int) \
+                and not isinstance(code, bool):
+            status = code
+        if isinstance(status, int) and not isinstance(status, bool) and status:
+            parts.append(str(status))
+        if isinstance(err, int) and not isinstance(err, bool):
+            parts.append(f"errno {err}")
+        return " ".join(parts)
+    except Exception:  # noqa: BLE001 - a log call never raises
+        return "error"
+
+
 def gain_problem(gain) -> str:
     if isinstance(gain, str) and gain.strip().lower() == "auto":
         return ""
@@ -231,7 +255,7 @@ def group(m: dict) -> str | None:
     return None
 
 
-def line_error(owner, e: BaseException, log, now: float) -> None:
+def line_failed(owner, e: BaseException, log, now: float) -> None:
     """A line its reader couldn't process: counted (owner.line_errors), logged with its traceback the first time, then
     at most every LINE_ERROR_LOG_S with the count. Never raises: the reader goes on to the next line."""
     try:
@@ -239,11 +263,12 @@ def line_error(owner, e: BaseException, log, now: float) -> None:
         said = getattr(owner, "_line_error_said", None)
         if said is None:
             owner._line_error_said = now
-            tb = "".join(traceback.format_exception(type(e), e, e.__traceback__)).rstrip()
-            log(f"{NAME}: a line of its output raised {type(e).__name__}: {e}; the reader goes on\n{tb}")
+            tb = ("Traceback (most recent call last):\n" + "".join(traceback.format_tb(e.__traceback__))
+                  + errkind(e))                         # (where it was raised: never the error's text)
+            log(f"{NAME}: a line of its output raised {errkind(e)}; the reader goes on\n{tb}")
         elif now - said >= LINE_ERROR_LOG_S:
             owner._line_error_said = now
-            log(f"{NAME}: {owner.line_errors} lines of its output raised so far (last: {type(e).__name__}: {e})")
+            log(f"{NAME}: {owner.line_errors} lines of its output raised so far (last: {errkind(e)})")
     except Exception:  # noqa: BLE001
         pass
 
@@ -337,7 +362,7 @@ class Decoder:
                        "pid": self.proc.pid if self.proc is not None else None, "since": self.since,
                        "restarts": self.restarts, "held_by": None, **self.keeper.stats(), **kw}
         if getattr(self, "line_errors", 0):
-            self.status["line_errors"] = self.line_errors     # lines of its output that raised (line_error)
+            self.status["line_errors"] = self.line_errors     # lines of its output that raised (line_failed)
 
     def stop(self, why: str = "") -> None:
         p, self.proc = self.proc, None
@@ -361,7 +386,7 @@ class Decoder:
                 try:
                     self.keeper.line(raw if isinstance(raw, str) else raw.decode("utf-8", "replace"), self.clock())
                 except Exception as e:  # noqa: BLE001 - a line that raises is never the reader's end
-                    line_error(self, e, self.log, time.monotonic())
+                    line_failed(self, e, self.log, time.monotonic())
         except (OSError, ValueError):           # its pipe gone: the end of its output
             pass
 
@@ -424,7 +449,7 @@ class Decoder:
                                    text=True, bufsize=1)
         except OSError as e:
             release(s["sdr"], self.claims)
-            self._fail(now, f"couldn't start AIS-catcher: {e}")
+            self._fail(now, f"couldn't start AIS-catcher: {errkind(e)}")
             return
         self.since = now
         threading.Thread(target=self._reader, args=(self.proc,), name="ais-stdout", daemon=True).start()
@@ -501,7 +526,7 @@ def main(argv: list[str]) -> int:
             try:
                 d.step()
             except Exception as e:  # noqa: BLE001 - supervision must never die
-                d.log(f"ais: {type(e).__name__}: {e}")
+                d.log(f"ais: {errkind(e)}")
             for _ in range(int(STEP_S * 10)):
                 if stopping:
                     break

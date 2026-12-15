@@ -18,6 +18,8 @@ import fcntl
 import os
 from pathlib import Path
 
+from sizeup.logerr import kind as errkind
+
 SYS = Path("/sys/bus/usb/devices")
 VENDORS = ("0bda",)                          # Realtek: every RTL2832U dongle (2838, 2832)
 USBDEVFS_RESET = (ord("U") << 8) | 20        # _IO('U', 20)
@@ -82,11 +84,11 @@ def reset(serial: str, root: Path = SYS, dev: str = "/dev/bus/usb", wsl=in_wsl) 
     try:
         fd = os.open(node, os.O_WRONLY)
     except OSError as e:
-        return f"can't open {node}: {e.strerror or e}"
+        return f"can't open {node}: {e.strerror or errkind(e)}"
     try:
         fcntl.ioctl(fd, USBDEVFS_RESET, 0)
     except OSError as e:
-        return f"reset failed: {e.strerror or e}"
+        return f"reset failed: {e.strerror or errkind(e)}"
     finally:
         os.close(fd)
     return ""

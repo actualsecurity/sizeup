@@ -55,6 +55,7 @@ from typing import Callable
 
 import numpy as np
 
+from sizeup.logerr import kind as errkind
 from sizeup.radio import claims
 from sizeup.radio.live import ANSI
 from sizeup.radio.recorder import CC_LOW, CC_RATE
@@ -662,7 +663,7 @@ class Tests:
             tmp.write_text(json.dumps(doc, separators=(",", ":")))
             tmp.replace(path)
         except OSError as e:
-            self.log(f"reception test: {path.name} not written: {type(e).__name__}: {e}")
+            self.log(f"reception test: {path.name} not written: {errkind(e)}")
 
     @staticmethod
     def _unlink(path: Path | None) -> None:
@@ -692,7 +693,7 @@ class Tests:
         try:
             self.on_end(t)
         except Exception as e:  # noqa: BLE001 - a log row, never in the way
-            self.log(f"reception test: end not recorded: {type(e).__name__}: {e}")
+            self.log(f"reception test: end not recorded: {errkind(e)}")
 
     # -- what can be tested ---------------------------------------------------------------------------------------------
 
@@ -1033,13 +1034,13 @@ class Tests:
         try:
             fn()
         except Exception as e:  # noqa: BLE001 - a test never leaves a dongle off its job
-            self.log(f"reception test: {type(e).__name__}: {e}")
+            self.log(f"reception test: {errkind(e)}")
             try:
                 with self._lock:
                     if self.active is not None:
-                        self._finish("failed", f"{type(e).__name__}: {e}")
+                        self._finish("failed", errkind(e))
             except Exception as e2:  # noqa: BLE001 - nor does its thread ever die; tick() ends it again ("ending")
-                self.log(f"reception test: not ended yet: {type(e2).__name__}: {e2}")
+                self.log(f"reception test: not ended yet: {errkind(e2)}")
 
     def _begin(self) -> None:
         """This side of the plan onto the dongle (see the class)."""
@@ -1124,7 +1125,7 @@ class Tests:
                 if got:
                     out[job] = got
             except Exception as e:  # noqa: BLE001 - the level is an extra: the test goes on without it
-                self.log(f"reception test {t['id']}: sweep of {job} failed: {type(e).__name__}: {e}")
+                self.log(f"reception test {t['id']}: sweep of {job} failed: {errkind(e)}")
             finally:
                 self._sweep_proc = None
         return out
@@ -1245,7 +1246,7 @@ class Tests:
             try:
                 rt.recorder.take(k, why)
             except Exception as e:  # noqa: BLE001 - said; the next end tries again
-                self.log(f"reception test: {rt.system.label} probe not stopped: {type(e).__name__}: {e}")
+                self.log(f"reception test: {rt.system.label} probe not stopped: {errkind(e)}")
 
     def _set_by(self, sdr: str, target: str, was: str, was_by) -> None:
         """Who set the dongle's job, as before the test. Off instead of the job it had (that job runs elsewhere now):
@@ -1431,7 +1432,7 @@ class Tests:
             try:
                 rt.ingest.start()
             except Exception as e:  # noqa: BLE001
-                self.log(f"reception: {rt.system.label} probe's calls not watched: {type(e).__name__}: {e}")
+                self.log(f"reception: {rt.system.label} probe's calls not watched: {errkind(e)}")
         if self._thread is None:
             self._thread = threading.Thread(target=self._run, name="reception-tests", daemon=True)
             self._thread.start()
@@ -1442,7 +1443,7 @@ class Tests:
                 self._guarded(self.tick)
             except Exception as e:  # noqa: BLE001 - this thread gives dongles back: it never dies
                 try:
-                    self.log(f"reception tests: {type(e).__name__}: {e}")
+                    self.log(f"reception tests: {errkind(e)}")
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -1465,7 +1466,7 @@ class Tests:
                 if self.active is not None:
                     self._finish("interrupted", "sizeup stopped during the test (an update or a restart)")
         except Exception as e:  # noqa: BLE001 - the marker stays: recover() at the next start
-            self.log(f"reception test: not ended at the stop: {type(e).__name__}: {e}")
+            self.log(f"reception test: not ended at the stop: {errkind(e)}")
         for rt in self.probes.values():
             try:
                 rt.ingest.stop()
@@ -1516,7 +1517,7 @@ class Tests:
                     (self.samples_dir / f"{sid}.wav").write_bytes(_wav_8k(audio))
                     self.samples.insert(0, dict(row, id=sid, kept=self.clock(), keep_s=float(t["keep_min"]) * 60, job=p.job))
                 except OSError as e:
-                    self.log(f"reception test: sample not kept: {type(e).__name__}: {e}")
+                    self.log(f"reception test: sample not kept: {errkind(e)}")
                 self._prune(self.clock())
             return True
 
@@ -1555,7 +1556,7 @@ class Tests:
                     self.log(f"reception: {rt.system.label} probe's captures over {PROBE_MAX_BYTES / 1e6:.0f} MB: "
                              f"{got['over']} oldest call(s) removed")
             except Exception as e:  # noqa: BLE001 - a cleanup, never in the way
-                self.log(f"reception: {rt.system.label} probe's captures not cleaned: {type(e).__name__}: {e}")
+                self.log(f"reception: {rt.system.label} probe's captures not cleaned: {errkind(e)}")
 
     def _prune(self, now: float) -> None:
         keep = [s for s in self.samples if now - s["kept"] < s["keep_s"]][:SAMPLES_MAX]

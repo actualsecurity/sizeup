@@ -836,7 +836,7 @@ class AmReceiver(NfmReceiver):
                         try:
                             self._deliver(s.squelch.feed(x[k]), s.channel)
                         except Exception as e:  # noqa: BLE001 - only that frequency's squelch is reset (radio/fm.py doc)
-                            self._processing_error(e, k)
+                            self._processing_failed(e, k)
                     continue
                 try:
                     x = np.frombuffer(buf[:need], dtype="<i2").astype(np.float64) / 32768.0
@@ -845,7 +845,7 @@ class AmReceiver(NfmReceiver):
                     if len(frame) == FRAME:
                         self._deliver(self.squelch.feed(frame))
                 except Exception as e:  # noqa: BLE001 - a processing error never ends the reader (radio/fm.py's doc)
-                    self._processing_error(e)
+                    self._processing_failed(e)
             if multi:
                 tnow = time.monotonic()
                 if win_t is None:
@@ -862,7 +862,7 @@ class AmReceiver(NfmReceiver):
                     return got
         return got
 
-    # A processing error (fm.py NfmReceiver._processing_error): only the frequency whose squelch raised is closed and
+    # A processing error (fm.py NfmReceiver._processing_failed): only the frequency whose squelch raised is closed and
     # made again; the others go on as they were.
     def _slots(self) -> list[tuple[Channel, object]]:
         return [(s.channel, s.squelch) for s in self.subs] or [(self.channel, self.squelch)]

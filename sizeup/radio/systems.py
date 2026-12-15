@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from sizeup import sourcekeys as sources, tiers
+from sizeup.logerr import kind as errkind
 from sizeup.radio.trunkrecd import (CALL_KINDS, LOG, SYSTEMS, SplitTally, call_line, covers, grant_cuts_path, split_line,
                                     system_dirs)
 
@@ -103,7 +104,7 @@ def read_talkgroups(path: Path, system: str) -> dict[int, dict]:
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as e:
-        raise SystemError_(f"{path}: {type(e).__name__}: {e}") from None
+        raise SystemError_(f"{path}: {errkind(e)}") from None
     for r in csv.DictReader(text.splitlines()):
         try:
             tg = int(r["Decimal"])
@@ -125,7 +126,7 @@ def load(directory: Path) -> P25System:
     try:
         conf = json.loads((directory / "config.json").read_text())
     except (OSError, ValueError) as e:
-        raise SystemError_(f"{directory / 'config.json'}: {type(e).__name__}: {e}") from None
+        raise SystemError_(f"{directory / 'config.json'}: {errkind(e)}") from None
     if not isinstance(conf, dict):
         raise SystemError_(f"{directory / 'config.json'}: an object")
     mine = conf.get("sizeup") if isinstance(conf.get("sizeup"), dict) else {}
@@ -245,8 +246,8 @@ def discover(base: str | Path | None, taken_tgs=(), taken_jobs=(), problems: lis
             continue
         except Exception as e:  # noqa: BLE001 - whatever is wrong with its files: that system only
             if problems is None:
-                raise SystemError_(f"{d}: {type(e).__name__}: {e}") from None
-            problems.append(f"{d}: {type(e).__name__}: {e}")
+                raise SystemError_(f"{d}: {errkind(e)}") from None
+            problems.append(f"{d}: {errkind(e)}")
             continue
         tgs |= set(s.talkgroups)
         jobs |= {j.lower() for j in s.jobs}
@@ -334,7 +335,7 @@ class Activity:
                 try:
                     self.on_minute(sources.p25(self.system.name, tg), minute, m["calls"], m["radios"])
                 except Exception as e:  # noqa: BLE001 - a count, never in the way
-                    self.log(f"p25 {self.system.name}: activity not logged: {type(e).__name__}: {e}")
+                    self.log(f"p25 {self.system.name}: activity not logged: {errkind(e)}")
 
     def save(self) -> None:
         if not self.path:

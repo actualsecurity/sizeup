@@ -216,6 +216,30 @@ GRANT_SPLIT_KEYS = ("grant_split", "grant_split_tune")
 # -- what to run ----------------------------------------------------------------------------------------------------------
 
 
+def errkind(e: BaseException | None) -> str:
+    """What a log line says about an exception: its type and a status, code or errno, never its text (it can quote what
+    it was working on). This file runs alone with the system python3, so it is sizeup/logerr.py kind()'s copy (the same
+    answers: tests/test_radio_log_privacy.py). Never raises."""
+    try:
+        if e is None:
+            return "none"
+        parts = [type(e).__name__]
+        code, status, err = getattr(e, "code", None), getattr(e, "status", None), getattr(e, "errno", None)
+        if (isinstance(code, str) and 0 < len(code) <= 40 and code.isascii() and code[0].isalpha()
+                and code.replace(".", "_").isidentifier()):
+            parts.append(code)
+        if not (isinstance(status, int) and not isinstance(status, bool)) and isinstance(code, int) \
+                and not isinstance(code, bool):
+            status = code
+        if isinstance(status, int) and not isinstance(status, bool) and status:
+            parts.append(str(status))
+        if isinstance(err, int) and not isinstance(err, bool):
+            parts.append(f"errno {err}")
+        return " ".join(parts)
+    except Exception:  # noqa: BLE001 - a log call never raises
+        return "error"
+
+
 def unit_script_command(workdir: str | Path, value: str | None = None) -> str:
     """What goes in a system's "unitScript": the script as an absolute, shell-quoted path (the
     plugin hands it to system()), run by /bin/sh if it isn't executable. value: what config.json
@@ -372,7 +396,7 @@ def recorder(config: str = CONFIG) -> dict:
     try:
         argv = shlex.split(os.path.expanduser(cmd))
     except ValueError as e:
-        return {"argv": [], "workdir": "", "problem": f"[p25] recorder: {e}"}
+        return {"argv": [], "workdir": "", "problem": f"[p25] recorder: {errkind(e)}"}
     base = Path(config).resolve().parent
     d = str(p25.get("recorder_dir") or "")
     workdir = str(base / d) if d and not Path(d).is_absolute() else (d or str(base))
@@ -1324,7 +1348,7 @@ class LoadLine:
             while tb is not None and tb.tb_next is not None:
                 tb = tb.tb_next
             where = f"{os.path.basename(tb.tb_frame.f_code.co_filename)}:{tb.tb_lineno}" if tb else "?"
-            self.log(f"station load: {type(e).__name__}: {str(e)[:160]} (at {where})")
+            self.log(f"station load: {errkind(e)} (at {where})")
         except Exception:  # noqa: BLE001
             pass
 
@@ -1507,7 +1531,7 @@ class Supervisor:
             found = self.found()
         except Exception as e:  # noqa: BLE001 - librtlsdr in a bad way: like not plugged in
             found = None
-            self.log(f"p25: dongle lookup failed: {type(e).__name__}: {e}")
+            self.log(f"p25: dongle lookup failed: {errkind(e)}")
 
         def ambiguous(serial: str) -> str:
             same = [i for i, x in (found or []) if x == serial]
@@ -1527,11 +1551,11 @@ class Supervisor:
             argv = runtime_argv(r["argv"], r["workdir"], idx, None if w["sdr"] else ambiguous, left_out)
         except AmbiguousSource as e:
             self.next_start = now + ABSENT_S
-            self._set(now, "ambiguous", f"not started: {e}", **base)
+            self._set(now, "ambiguous", "not started: " + "; ".join(left_out), **base)
             return
         except (OSError, ValueError) as e:
             self.next_start = now + ABSENT_S
-            self._set(now, "down", f"cannot write trunk-recorder config: {e}", **base)
+            self._set(now, "down", f"cannot write trunk-recorder config: {errkind(e)}", **base)
             return
         # trunk-recorder runs ffmpeg / sox by name for call audio
         env = dict(os.environ)
@@ -1545,7 +1569,7 @@ class Supervisor:
             self.restarts += 1
             self.backoff = min(self.backoff * 2, BACKOFF_S[1])
             self.next_start = now + self.backoff
-            self._set(now, "down", f"cannot start trunk-recorder: {e}", **dict(base, restarts=self.restarts))
+            self._set(now, "down", f"cannot start trunk-recorder: {errkind(e)}", **dict(base, restarts=self.restarts))
             return
         self.running, self.started_at, self.started_mono = key, now, self._m
         self.lines.clear()
@@ -2298,7 +2322,7 @@ class SystemSupervisor(Supervisor):
             found = self.found()
         except Exception as e:  # noqa: BLE001 - librtlsdr in a bad way: like not plugged in
             found = None
-            self.log(f"{self.tag}: dongle lookup failed: {type(e).__name__}: {e}")
+            self.log(f"{self.tag}: dongle lookup failed: {errkind(e)}")
         devs: dict[int, int | str] = {}
         for i in sorted(w["sources"]):
             s = w["sources"][i]
@@ -2325,7 +2349,7 @@ class SystemSupervisor(Supervisor):
             argv = system_runtime_argv(r["argv"], r["workdir"], devs)
         except (OSError, ValueError, KeyError, TypeError) as e:
             self.next_start = now + ABSENT_S
-            self._set(now, "down", f"cannot write trunk-recorder config: {e}", **base)
+            self._set(now, "down", f"cannot write trunk-recorder config: {errkind(e)}", **base)
             return
         env = dict(os.environ)
         env["PATH"] = ":".join(["/opt/homebrew/bin", "/usr/local/bin", env.get("PATH", "") or "/usr/bin:/bin"])
@@ -2339,7 +2363,7 @@ class SystemSupervisor(Supervisor):
             self.restarts += 1
             self.backoff = min(self.backoff * 2, BACKOFF_S[1])
             self.next_start = now + self.backoff
-            self._set(now, "down", f"cannot start trunk-recorder: {e}", **dict(base, restarts=self.restarts))
+            self._set(now, "down", f"cannot start trunk-recorder: {errkind(e)}", **dict(base, restarts=self.restarts))
             return
         self.running, self.started_at, self.started_mono = key, now, self._m
         self.lines.clear()
@@ -2477,7 +2501,7 @@ def step_systems(more: dict, workdir: str, log=lambda m: None, make=None) -> Non
         try:
             more[n].step()
         except Exception as e:  # noqa: BLE001
-            log(f"p25 {n}: {type(e).__name__}: {e}")
+            log(f"p25 {n}: {errkind(e)}")
 
 
 def main(argv: list[str]) -> int:
@@ -2518,7 +2542,7 @@ def main(argv: list[str]) -> int:
             try:
                 step_systems(more, recorder()["workdir"], s.log)
             except Exception as e:  # noqa: BLE001 - another system never stops the county's
-                s.log(f"p25 systems: {type(e).__name__}: {e}")
+                s.log(f"p25 systems: {errkind(e)}")
             time.sleep(STEP_S)
     side = threading.Thread(target=others, name="p25-systems", daemon=True)
     side.start()
@@ -2527,7 +2551,7 @@ def main(argv: list[str]) -> int:
             try:
                 s.step()
             except Exception as e:  # noqa: BLE001 - supervision must never die
-                s.log(f"p25: {type(e).__name__}: {e}")
+                s.log(f"p25: {errkind(e)}")
             for _ in range(int(STEP_S * 10)):
                 if stopping:
                     break
