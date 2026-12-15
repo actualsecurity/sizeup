@@ -279,7 +279,7 @@ class Runs:
                                          json.dumps(score, separators=(",", ":"))[:4000] if score else ""))
             return True
         except Exception as e:  # noqa: BLE001 - bookkeeping: never in the way of the transcript
-            self._say(f"stt runs: not recorded: {type(e).__name__}: {e}")
+            self._say(f"stt runs: not recorded: {errkind(e)}")
             return False
 
     def of(self, clip_id: str) -> list[dict]:
@@ -377,7 +377,7 @@ class Runs:
                                                   gone).rowcount
                 self._sweep_from = got[-1][0]
         except Exception as e:  # noqa: BLE001 - again next time
-            self._say(f"stt runs: prune: {type(e).__name__}: {e}")
+            self._say(f"stt runs: prune: {errkind(e)}")
         return n
 
     # -- the dispatcher's trailing time (#727, sizeup/stt_time.py) -------------------------------------------------------
@@ -412,7 +412,7 @@ class Runs:
                     with self._rlock:
                         rows = rdb.execute(sql, args).fetchall()
             except Exception as e:  # noqa: BLE001 - none this time
-                self._say(f"stt runs: trailing-time rates: {type(e).__name__}: {e}")
+                self._say(f"stt runs: trailing-time rates: {errkind(e)}")
                 rows = []
             by: dict[tuple, dict] = {}
             for ch, eng, model, voc, age, res, n in rows:

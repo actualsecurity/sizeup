@@ -474,6 +474,11 @@ def test_errkind_gives_the_type_and_a_status_or_errno_never_the_text():
     assert kind(OSError(5, MARK)) == "OSError errno 5"
     assert kind(HTTPError("http://x", 503, MARK, {}, None)) == "HTTPError 503"
     assert kind(None) == "none"
+    aws = ValueError(MARK)
+    aws.code = "AccessDeniedException"
+    assert kind(aws) == "ValueError AccessDeniedException"
+    aws.code = f"{MARK} Road is on fire"       # prose with spaces is not a code
+    assert kind(aws) == "ValueError"
 
 
 def test_unreadable_term_lists_and_a_failing_catch_up_tick_log_no_exception_text(logs):

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-_IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_. -]{0,39}")      # an error code such as AccessDeniedException, "HTTP 503"
+_IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,39}")      # an error code such as AccessDeniedException; no spaces, so prose never passes
 
 
 def kind(e: BaseException | None) -> str:

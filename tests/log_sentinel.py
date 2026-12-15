@@ -100,7 +100,7 @@ def log_sentinel(capfd, caplog, monkeypatch):
 
 # -- the static half: an exception's text in a log call -------------------------------------------------------------
 
-LOG_NAMES = ("log", "print", "warn", "warning", "error", "info", "debug", "exception", "critical", "write")
+LOG_NAMES = ("log", "say", "print", "warn", "warning", "error", "info", "debug", "exception", "critical", "write")
 SAFE_CALLS = frozenset({"type",        # type(e), type(e).__name__
                         "int", "float", "len",    # a number never carries the text
                         "errkind",     # sizeup/logerr.py kind(e): the type, an HTTP status or errno, never the text
@@ -219,7 +219,7 @@ def _scope_findings(scope, where: str) -> list[str]:
 
 
 def exception_text_in_logs(paths) -> list[str]:
-    """"file:line: why" for every log call (a function or method whose name ends in log, print, warn, warning, error,
+    """"file:line: why" for every log call (a function or method whose name ends in log, say, print, warn, warning, error,
     info, debug, exception, critical or write) whose arguments (f-string parts, %-format and .format arguments,
     keywords) read an exception: the variable of an enclosing `except ... as name`, or a name or attribute assigned
     from it in the same function. type(name) / type(name).__name__, name.status / name.code and SAFE_CALLS are allowed.
