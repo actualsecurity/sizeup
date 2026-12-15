@@ -28,7 +28,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from sizeup.logerr import kind as errkind
+
+
+def errkind(e: BaseException) -> str:
+    """An exception's type and errno, never its message (this file runs standalone: it imports nothing of sizeup)."""
+    err = getattr(e, "errno", None)
+    return type(e).__name__ + (f" errno {err}" if isinstance(err, int) and not isinstance(err, bool) else "")
 
 DIR = "/var/lib/sizeup-logs"
 READ_S = 10.0
