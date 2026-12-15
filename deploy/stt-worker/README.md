@@ -22,9 +22,9 @@ GPU back at once (see [The local LLM](#the-local-llm-optional)).
 In an ordinary (not elevated) PowerShell window, as the user who games on the PC:
 
 ```powershell
-$u = 'https://raw.githubusercontent.com/actualsecurity/sizeup/649b309abb139c5cbaa1eff175be2797e5d1b92b/deploy/stt-worker/install.ps1'
+$u = 'https://raw.githubusercontent.com/actualsecurity/sizeup/05f8902829751f2a211fe0c16356ee33d4b07282/deploy/stt-worker/install.ps1'
 Invoke-WebRequest $u -UseBasicParsing -OutFile "$env:TEMP\sizeup-stt-install.ps1"
-(Get-FileHash "$env:TEMP\sizeup-stt-install.ps1").Hash -eq '9125C54437E8192A23F96B21B87A57472C5A3DE816F2A2EC0DCD7597B5B86E54'   # True
+(Get-FileHash "$env:TEMP\sizeup-stt-install.ps1").Hash -eq 'D0CA7D2E7193DFC5BDE5A90C16CBFB8FFD5B5BB655174B68A6341357E64DE86B'   # True
 powershell -ExecutionPolicy Bypass -File "$env:TEMP\sizeup-stt-install.ps1"
 ```
 
@@ -209,13 +209,13 @@ http://127.0.0.1:8180`. With it running, `py -3 "$d\worker.py" check` also tries
 
 ### 5. The worker
 
-For the first install, `worker.py` is pinned to a commit (390,989 bytes). Check its hash after the download. From then on it
+For the first install, `worker.py` is pinned to a commit (396,381 bytes). Check its hash after the download. From then on it
 [updates itself](#updating). A worker installed from an older pin (before the self-update) needs this download once
 more to get it.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/actualsecurity/sizeup/f7dc05a87cd0e63944318414a9c359b763d7670d/deploy/stt-worker/worker.py -OutFile "$d\worker.py"
-(Get-FileHash "$d\worker.py").Hash -eq 'C73D1184E8E60CCEC38AFEA998D8C03CB8FD32599858F322F2A80A87E830D32C'   # True
+Invoke-WebRequest https://raw.githubusercontent.com/actualsecurity/sizeup/d6c8a62c6bc2708958506969012061a4260d48ea/deploy/stt-worker/worker.py -OutFile "$d\worker.py"
+(Get-FileHash "$d\worker.py").Hash -eq '5426C3A1CBA36C0EE98DC649070B7AE7CF24962502ECEAB570E8DB8DF78801D3'   # True
 notepad "$d\worker.toml"
 ```
 
