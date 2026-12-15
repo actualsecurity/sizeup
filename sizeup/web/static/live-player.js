@@ -55,6 +55,8 @@ window.ListenCore = (() => {
   const MAX_NORMAL = 15;              // Normal ones waiting: more, and the oldest goes
   const MAX_PRIORITY = 100;           // (this only bounds a runaway)
   const AGE = [10, 600];
+  // volume 0: the slider at 0 % (its steps are 1 %, so under half a step); 1 % is quiet but heard. Never the duck
+  const SILENT_VOL = 0.005;
   const SEEDED = ["ours", "police", "ems", "transit", "air", "all"];     // (sizeup/cad/radioviews.py SEED_IDS)
 
   // The choices as stored, every field there (a missing or bad one: the default)
@@ -160,10 +162,24 @@ window.ListenCore = (() => {
   }
   // an emergency: the row's emergency flag (P25's, an emergency talkgroup's, an MDC emergency) or an alarm on it
   const urgent = (it) => !!(it && it.row && (it.row.emergency || it.row.alarm_level));
+  // A transmission's end, the one measure of its age (main's ruling, 2026-12-14: Max age, after a pause, after a long
+  // mute): the row's end, else its start + its length (the row's seconds, else its clip's as played here, dur), else
+  // when it came here (arr), else its start. A stream: its end's arrival; still on the air: the present (Infinity).
+  // Never before its start (a row whose end is before its start, as some are: its start)
+  function endAt(it) {
+    if (!it) return 0;
+    const s0 = +it.start || 0;
+    if (it.live) return it.live.end ? Math.max(s0, +it.live.endAt || +it.arr || s0) : Infinity;
+    const r = it.row || {};
+    if (+r.end > s0) return +r.end;
+    if (+r.seconds > 0) return s0 + +r.seconds;
+    if (+it.dur > 0) return s0 + +it.dur;
+    return Math.max(s0, +it.arr || 0);
+  }
   // (owed: a clip a reload cut, carried into the reloaded page: never too old, as a Priority one)
-  const stale = (it, now, p) => it.lvl !== "priority" && !it.owed && now - it.start > p.max_age;
-  // what skip to now keeps: an emergency, a Priority one not too old
-  const keepNow = (it, now, p) => urgent(it) || (it.lvl === "priority" && now - it.start <= p.max_age);
+  const stale = (it, now, p) => it.lvl !== "priority" && !it.owed && now - endAt(it) > p.max_age;
+  // what skip to now keeps: an emergency, a Priority one not too old (aged from its end: a long dispatch just over stays)
+  const keepNow = (it, now, p) => urgent(it) || (it.lvl === "priority" && now - endAt(it) <= p.max_age);   // (from its end)
   // A new transmission: queued by its level. What the player should do now: play (nothing playing), interrupt (a
   // Normal one is playing: pause it for this), duck (play this over it), queue (it waits) or none (not played).
   function add(q, it, now, p) {
@@ -175,7 +191,10 @@ window.ListenCore = (() => {
     const into = it.lvl === "priority" ? q.pq : q.nq;
     into.push(it);
     into.sort(byStart);
-    while (q.nq.length > MAX_NORMAL) gone(q, q.nq.shift());
+    while (q.nq.length > MAX_NORMAL) {             // the oldest goes, never one owed (a reload's, a mute's) while others wait
+      const k = q.nq.findIndex((x) => !x.owed);
+      gone(q, q.nq.splice(k < 0 ? 0 : k, 1)[0]);
+    }
     while (q.pq.length > MAX_PRIORITY) {                         // (the oldest not an emergency)
       const i = q.pq.findIndex((x) => !urgent(x));
       if (i < 0) break;
@@ -206,12 +225,12 @@ window.ListenCore = (() => {
   // the next Priority one (never too old); null: none
   const nextP = (q) => q.pq.shift() || null;
   // After a pause or a hold (the admin, 2026-12-14: "only after a pause/hold + Skip"), a Priority one too old too: aged
-  // from its end (endOf: the transmission's end, else its clip's arrival), so a long dispatch just over is kept; never
-  // an emergency, never one owed (a reload cut it, the sign-in held it)
-  const heldStale = (it, now, p, endOf) => it.lvl === "priority" && !urgent(it) && !it.owed && now - endOf(it) > p.max_age;
+  // from its end (endAt, as every age), so a long dispatch just over is kept; never an emergency, never one owed (a
+  // reload cut it, the sign-in held it)
+  const heldStale = (it, now, p, endOf = endAt) => it.lvl === "priority" && !urgent(it) && !it.owed && now - endOf(it) > p.max_age;
   // On resume after a pause or a hold, before anything plays: every Normal one too old now (stale) dropped, and every
   // Priority one ended more than max_age ago (heldStale)
-  function expire(q, now, p, endOf) {
+  function expire(q, now, p, endOf = endAt) {
     const old = (it) => stale(it, now, p) || heldStale(it, now, p, endOf);
     const out = [];
     for (const k of ["pq", "nq"]) q[k] = q[k].filter((it) => { if (!old(it)) return true; gone(q, it); out.push(it); return false; });
@@ -308,9 +327,31 @@ window.ListenCore = (() => {
   // nothing after the stream's FIRST hole counts as heard: its clips play from there (handoff, lostAt, lostCovered).
   // hole: s from the stream's start where the first missing chunk's audio would have begun (holeAt); none: no change.
   // (L.gap can't say this: every lost end sets it)
+  // Muted while live is not heard (2026-12-14): L.mute, s from the stream's start where the player first went silent
+  // (its mute or volume 0, SILENT_VOL) while the stream played: `played` runs on under the mute, so nothing after it
+  // counts as heard, unmuted again or not (its clip plays from there, as from a hole). The OS's own volume or mute and
+  // the output device can't be seen from a page: not counted. Unlike a hole, the clip end keeps its 0.25 s of slack
+  // (the mute's point is exact, nothing was lost) and a mute where nothing more played (all of it heard) cuts nothing
+  // A recorded clip played muted is not heard either: muteAt, s into its file where the player went silent; from: where
+  // it started playing (a resume). Back to sound: from 0.5 s before the mute, from `from` when muted from there (whole
+  // at 0); null: heard (the mute within 0.25 s of its end, dur its length, unknown: not heard)
+  function muteReplay(muteAt, dur, from = 0) {
+    if (!Number.isFinite(muteAt)) return null;
+    if (Number.isFinite(dur) && dur > 0 && muteAt >= dur - 0.25) return null;
+    return Math.max(Math.max(0, +from || 0), muteAt - 0.5);
+  }
+  // After a mute longer than max_age (the admin, 2026-12-14: "same as after a pause"): an owed Normal one older than
+  // max_age is let go, aged from its transmission's end (the row's end, else its start + its length, the row's or its
+  // clip's, dur), so a long one just over is kept. A Priority one and an emergency (the row's flag, an alarm): always
+  function muteStale(it, now, p) {
+    if (!it || it.lvl === "priority" || urgent(it)) return false;
+    return now - endAt(it) > p.max_age;
+  }
+  const muteCut = (L) => Number.isFinite(L && L.mute) && (+L.played || 0) > L.mute + 0.05;
   const heardTo = (L) => {
-    const p = +(L && L.played) || 0, h = L && L.hole;
-    return Number.isFinite(h) ? Math.max(0, Math.min(p, h)) : p;
+    const p = +(L && L.played) || 0, h = L && L.hole, m = L && L.mute;
+    const cap = Math.min(Number.isFinite(h) ? h : Infinity, Number.isFinite(m) ? m : Infinity);
+    return cap < Infinity ? Math.max(0, Math.min(p, cap)) : p;
   };
   // where a chunk that never came would have begun: right after the last one here (chunks: {off, dur}), else where
   // this GET was to start from (at: a resume; 0: the stream's start)
@@ -345,7 +386,7 @@ window.ListenCore = (() => {
     // (more than 1 s before the stream: speech the stream never carried, so not begun: it plays whole)
     const begun = (c) => +c.offset_s >= -1 && !(+L.firstOff > Math.max(0, +c.offset_s) + slack);
     if (L.skipped) { out.heard = clips.map((c) => c.id); return out; }
-    if (L.done && !L.gap && !L.failed && !Number.isFinite(L.hole)) { out.heard = clips.filter(begun).map((c) => c.id); return out; }
+    if (L.done && !L.gap && !L.failed && !Number.isFinite(L.hole) && !muteCut(L)) { out.heard = clips.filter(begun).map((c) => c.id); return out; }
     const at = heardTo(L), tol = endSlack(L);
     for (const c of clips.filter(begun)) {
       if (+c.offset_s + +c.dur_s <= at + tol) out.heard.push(c.id);
@@ -387,7 +428,7 @@ window.ListenCore = (() => {
   // A stream heard whole here whose audio was complete before its end (closed): only such a one, ending lost, still
   // counts as heard (lostHeard). A stream not closed that ends lost was cut short: its clip plays
   function heardWhole(L) {
-    return !!(L && L.closed && L.done && !L.gap && !L.failed && !Number.isFinite(L.hole) && !joinedLate(L));
+    return !!(L && L.closed && L.done && !L.gap && !L.failed && !Number.isFinite(L.hole) && !muteCut(L) && !joinedLate(L));
   }
   function lostHeard(row, losts, sids = []) {
     return (losts || []).some((l) => {
@@ -518,8 +559,8 @@ window.ListenCore = (() => {
     return Math.max(0, hi - lo);
   }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
-           make, add, next, nextP, gone, expire, nowCut, stale, heldStale, keepNow, urgent, oldest, rejudge, waiting, liveRow, liveTalker, wanted, holds, handoff, lostOf, lostAt, lostHeard, lostCovered, heardWhole, joinedLate,
-           heardTo, holeAt, firstHole,
+           make, add, next, nextP, gone, expire, nowCut, stale, heldStale, keepNow, urgent, oldest, endAt, rejudge, waiting, liveRow, liveTalker, wanted, holds, handoff, lostOf, lostAt, lostHeard, lostCovered, heardWhole, joinedLate,
+           heardTo, holeAt, firstHole, muteCut, muteReplay, muteStale, SILENT_VOL,
            CODECS, decodeChunk, Resampler, LEAD, leadStart, leadNext, spreadOf };
 })();
 
@@ -553,7 +594,7 @@ window.LivePlayer = (() => {
     // live streams (#986): sid -> L {sid, row, started, played, gap, failed, skipped, done, finished, end, settled, at};
     // waits: radio log rows waiting for a stream's end; resumeAt: {clip id: s} (live stopped there); losts: streams lost
     // after they played some; firstAudible: {sid: ms}, the first sample out (the measurements)
-    live: new Map(), ticks: new Set(), waits: [], pend: [], clipsMissed: 0, cut: 0, cutOk: new Set(), hadHold: false, resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
+    live: new Map(), ticks: new Set(), waits: [], pend: [], clipsMissed: 0, mutedOwed: [], cut: 0, cutOk: new Set(), hadHold: false, resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
     wantSig: "", wantAt: 0, wantSent: false, wantSeq: 0,   // wantSeq: the heartbeat's count (the hub drops one overtaken)
     liveWas: true, liveSince: 0,                   // Live (st.p.live) as last applied; on again: streams from then only
   };
@@ -1014,6 +1055,7 @@ window.LivePlayer = (() => {
       else liveCut();
     }
     C.rejudge(st.q, st.p, levelOf);
+    st.mutedOwed = st.mutedOwed.filter((it) => (it.lvl = levelOf(it.row)) !== "off");   // (owed after a mute: as the queue)
     wantTick(true);
     if (st.cur && levelOf(st.cur.row) === "off") skip();     // what plays now was just turned off
     paint(true);
@@ -1065,6 +1107,75 @@ window.LivePlayer = (() => {
     const d = Date.now() < (st.duckUntil || 0) ? DUCK : 1;          // duck(): a console tone is sounding
     b.volume = st.volume * d;
     a.volume = (st.over ? st.volume * DUCK : st.volume) * d;
+    const was = st.wasSilent;
+    st.wasSilent = silent();                       // (first: unmuted() starts what is owed, which comes back here)
+    if (st.wasSilent && !was) st.silentSince = now();   // (the page's clock: as every age here)
+    if (st.wasSilent) { muteMark(a); muteMark(b); } else if (was) unmuted();
+  }
+  // muted or at volume 0 (never the duck): what plays is not heard
+  const silent = () => st.muted || !(st.volume >= C.SILENT_VOL);
+  // muted or at volume 0 while a stream or a clip plays (or as it starts playing: go): from here on it is not heard,
+  // its first mute kept (a stream: L.mute, C.muteCut; a clip: it.muteAt, C.muteReplay). One paused (an interrupt, the
+  // player's pause) is not playing: nothing yet
+  function muteMark(el, go = false) {
+    if (!silent()) return;
+    const it = el === b ? st.over : st.cur, L = it && it.live;
+    if (!it) return;
+    if (L) {
+      if (!el.sink || Number.isFinite(L.mute) || (!go && (el.sink.state.paused || it.stopped))) return;
+      L.mute = Math.max(0, +el.currentTime || 0);
+    } else if (!Number.isFinite(it.muteAt) && (go || (!el.el.paused && !it.stopped))) {
+      it.muteAt = Math.max(0, +el.el.currentTime || 0);       // (before a resume's seek: 0; muteReplay floors at from)
+    }
+  }
+  // sound back: a clip still here goes back to 0.5 s before its mute (whole when muted from its start) and plays on
+  // from there at once; one that ended muted goes to the head of its queue (owed: never too old), earliest first
+  function unmuted() {
+    for (const [el, it] of [[a, st.cur], [b, st.over]]) {
+      if (!it || it.live || !Number.isFinite(it.muteAt)) continue;
+      const r = C.muteReplay(it.muteAt, el.el.duration, it.from);
+      delete it.muteAt;
+      if (r !== null) { try { el.el.currentTime = r; } catch (_) { /* not loaded: from where it is */ } }
+    }
+    // a mute longer than max_age: the owed Normal ones too old let go first, as after a pause (C.muteStale)
+    if (now() - (st.silentSince || now()) > st.p.max_age) {
+      const t = now(), old = (it) => !!(it && it.muteOwed && C.muteStale(it, t, st.p));
+      const keep = (it) => { if (!old(it)) return true; C.gone(st.q, it); return false; };
+      st.mutedOwed = st.mutedOwed.filter(keep);
+      st.q.nq = st.q.nq.filter(keep);
+      if (st.q.paused && !keep(st.q.paused)) st.q.paused = null;
+    }
+    const owed = st.mutedOwed.splice(0).sort((x, y) => y.start - x.start);
+    for (const it of owed) {
+      it.owed = true;
+      (it.lvl === "priority" ? st.q.pq : st.q.nq).unshift(it);
+    }
+    if (owed.length && !st.cur && !st.over) pump();
+    else if (owed.length) priorityOver();          // an owed Priority one over a Normal one, as any Priority one
+  }
+  // a clip that ended, or is dropped (too old after an interrupt), while muted, its mute before its last 0.25 s: owed
+  // from there once sound is back (true). A skip never comes here: a skipped one is never owed
+  function mutedEnd(el, it) {
+    if (!it || it.live || !Number.isFinite(it.muteAt)) return false;
+    const r = C.muteReplay(it.muteAt, el.el.duration, it.from);
+    delete it.muteAt;
+    if (r === null) return false;
+    it.at = r;
+    it.dur = el.el.duration;
+    it.muteOwed = true;
+    st.mutedOwed.push(it);
+    return true;
+  }
+  // a clip played muted going back to the queue (sound refused, a sign-in lost): it plays again from its mute, never
+  // from where it got to under it, and is never too old meanwhile (owed)
+  function muteFold(el, it) {
+    if (!it || it.live || !Number.isFinite(it.muteAt)) return;
+    const r = C.muteReplay(it.muteAt, el.el.duration, it.from);
+    delete it.muteAt;
+    if (r === null) return;
+    it.at = Math.min(+it.at || 0, r);
+    it.dur = el.el.duration;
+    it.owed = it.muteOwed = true;
   }
   // The console's own tone (a new county-feed incident, radio.js): the player stays on, quieter for ms, then back.
   function duck(ms) {
@@ -1081,10 +1192,11 @@ window.LivePlayer = (() => {
   // Not allowed sound (a browser's autoplay rule, Safari after a long idle): what plays goes back in the queue where it
   // was (a Priority one first, a Normal one to resume), and it waits for the click (Tap for sound)
   function requeue() {
-    if (st.over) { const it = st.over; it.at = b.currentTime || 0; b.pause(); b.detach(); st.over = null; st.q.pq.unshift(it); }
+    if (st.over) { const it = st.over; it.at = b.currentTime || 0; muteFold(b, it); b.pause(); b.detach(); st.over = null; st.q.pq.unshift(it); }
     if (st.cur) {
       const it = st.cur;
       it.at = a.currentTime || 0;
+      muteFold(a, it);
       it.stopped = false;
       a.pause();
       a.detach();
@@ -1108,6 +1220,7 @@ window.LivePlayer = (() => {
   function play(el) {
     const it = el === b ? st.over : st.cur;
     if (it && it.live && it.live.end && !it.live.finished) endWatch(it.live);
+    muteMark(el, true);
     const p = el.play();
     if (p && p.then) p.then(() => { if (st.blocked) { st.blocked = false; paint(); } }).catch((e) => {
       if (e && (e.name === "AbortError" || e.name === "NotSupportedError")) return;
@@ -1144,6 +1257,7 @@ window.LivePlayer = (() => {
     st.played.push({ row: it.row, at: now() });   // (a stream that comes after its clip never plays it again)
     if (st.played.length > 50) st.played.shift();
     el.setSrc(url(it.row));
+    it.from = at;                                  // (muteReplay: muted from here, it plays from here again)
     if (at > 0) el.el.addEventListener("loadedmetadata", () => { try { el.el.currentTime = at; } catch (_) { /* from the start */ } }, { once: true });
     it.at = 0;
     levels();
@@ -1194,6 +1308,7 @@ window.LivePlayer = (() => {
     if (!loaded(el)) return;
     const was = el === b ? st.over : st.cur;
     if (was && was.live) liveStopped(el, was, "end");
+    else mutedEnd(el, was);
     if (el === b) return overDone();
     st.cur = null;
     st.q.playing = null;
@@ -1214,7 +1329,7 @@ window.LivePlayer = (() => {
       if (C.stale(st.cur, now(), st.p)) {                                        // too old now: dropped
         a.pause();
         liveStopped(a, st.cur, "skip");
-        C.gone(st.q, st.cur);
+        if (!mutedEnd(a, st.cur)) C.gone(st.q, st.cur);   // (played muted partway: owed from its mute, never lost)
         st.cur = null;
         st.q.playing = null;
         return pump();
@@ -1236,21 +1351,16 @@ window.LivePlayer = (() => {
     if (st.cur) { if (!priorityOver()) play(a); return paint(); }
     return pump();
   }
-  // a queue item's end, for its age after a hold: the transmission's end, else when its clip (or the stream's end) came
-  function endOf(it) {
-    if (it.live) return it.live.end ? +it.live.endAt || +it.arr || +it.start : Infinity;    // on the air: the present
-    const e = rowEnd(it.row);
-    return e > +it.start ? e : (+it.arr || +it.start);
-  }
   function expireHeld() {
     const t = now(), p = st.p, onAir = (it) => !!(it.live && !it.live.end);
-    const old = (it) => !onAir(it) && (C.stale(it, t, p) || C.heldStale(it, t, p, endOf));
-    dropLive(C.expire(st.q, t, p, endOf), "dropped");
-    if (st.over && old(st.over)) { b.pause(); liveStopped(b, st.over, "skip"); C.gone(st.q, st.over); st.over = null; }
+    const old = (it) => !onAir(it) && (C.stale(it, t, p) || C.heldStale(it, t, p));
+    dropLive(C.expire(st.q, t, p), "dropped");
+    // (one playing muted when the pause came: owed from its mute, the mute's rule decides it on unmute, mutedEnd)
+    if (st.over && old(st.over)) { b.pause(); liveStopped(b, st.over, "skip"); if (!mutedEnd(b, st.over)) C.gone(st.q, st.over); st.over = null; }
     if (st.cur && old(st.cur)) {
       a.pause();
       liveStopped(a, st.cur, "skip");
-      C.gone(st.q, st.cur);
+      if (!mutedEnd(a, st.cur)) C.gone(st.q, st.cur);
       st.cur = null;
       st.q.playing = null;
     }
@@ -1263,6 +1373,7 @@ window.LivePlayer = (() => {
     const it = el === a ? st.cur : st.over, gen = st.gen;
     if (!it) return;
     if (!window.SessionWatch) { ended(el); return; }
+    muteFold(el, it);
     if (el === a) { st.cur = null; st.q.playing = null; } else st.over = null;
     st.held = true;
     wantTick(true);                                // held: no live demand (the admin, #986 option b)
@@ -1404,7 +1515,7 @@ window.LivePlayer = (() => {
         }
         // heard live to its end, its end not here yet (closed): heard whole, its clip never played again
         streams.push({ sid: L.sid, source: L.row.source, start: L.row.start, t: at, whole: C.heardWhole(L),
-                       played: L.started && !C.joinedLate(L) ? C.heardTo({ played, hole: L.hole }) : 0, hole: C.firstHole(L.hole) });
+                       played: L.started && !C.joinedLate(L) ? C.heardTo({ played, hole: L.hole, mute: L.mute }) : 0, hole: C.firstHole(L.hole) });
       }
       for (const l of st.losts) {                   // lost here, its clip not come yet
         if (l.used || l.carried || l.whole || l.o === "dropped" || !(at - (l.at || 0) < CARRY_MS)) continue;
@@ -1413,8 +1524,13 @@ window.LivePlayer = (() => {
       const clip = (it, t) => {
         if (it && !it.live && it.id && it.row) clips.push({ id: it.id, source: C.sourceOf(it.row), start: +it.row.start || 0, at: t || 0, t: at });
       };
-      if (!st.manual) { clip(st.cur, a.currentTime); clip(st.over, b.currentTime); }
-      for (const it of [st.q.paused, ...st.q.pq, ...st.q.nq]) clip(it, it && it.at);
+      // (a clip played muted: from where its mute says, muteReplay; heard to its end: as before)
+      const from = (it, el) => {
+        const r = it && !it.live ? C.muteReplay(it.muteAt, el.el.duration, it.from) : null;
+        return r === null ? el.currentTime : r;
+      };
+      if (!st.manual) { clip(st.cur, from(st.cur, a)); clip(st.over, from(st.over, b)); }
+      for (const it of [st.q.paused, ...st.q.pq, ...st.q.nq, ...st.mutedOwed]) clip(it, it && it.at);
       const uniq = (xs, k) => xs.filter((x, i) => xs.findIndex((y) => k(y) === k(x)) === i).slice(0, CARRY_MAX);
       const out = { streams: uniq(streams, (x) => x.sid || `${x.source}@${x.start}`), clips: uniq(clips, (x) => x.id) };
       if (out.streams.length || out.clips.length) sessionStorage.setItem(CARRY_KEY, JSON.stringify(out));
@@ -1869,6 +1985,7 @@ window.LivePlayer = (() => {
     st.live = new Map();
     st.waits = [];
     st.pend = [];
+    st.mutedOwed = [];
     wantTick(true);                                // nothing wanted from this tab now
     st.cur = st.over = null;
     st.cursor = null;                              // on again: from then, never what was heard while it was off
@@ -1931,6 +2048,8 @@ window.LivePlayer = (() => {
       st.q.playing = null;
     }
     dropLive(C.nowCut(st.q, t, p), "skipped");
+    // owed after a mute: as the queue, only what skip to now keeps (an emergency, a Priority one newer than max_age)
+    st.mutedOwed = st.mutedOwed.filter((it) => { if (C.keepNow(it, t, p)) return true; C.gone(st.q, it, "skipped"); return false; });
     // a clip still on its way for a stream over before now: let go (one still on the air keeps its place)
     st.pend = st.pend.filter((x) => !x.L.end || C.keepNow({ lvl: x.lvl, start: x.start, row: x.L.row }, t, p));
     const was = st.paused;
@@ -1941,7 +2060,7 @@ window.LivePlayer = (() => {
     return paint();
   }
   // what waits (the Normal one under a Priority one too): skip to now's count
-  function queued() { const w = C.waiting(st.q); return w.priority + w.normal + (st.over && st.cur ? 1 : 0); }
+  function queued() { const w = C.waiting(st.q); return w.priority + w.normal + (st.over && st.cur ? 1 : 0) + st.mutedOwed.length; }
   // a row from before skip to now (over by then: its end, else its start), not one it keeps: skipped
   const rowEnd = (t) => (+t.end > 0 ? +t.end : +t.start + (+t.seconds > 0 ? +t.seconds : 0));
   function beforeNow(t, t0) {
@@ -2007,7 +2126,7 @@ window.LivePlayer = (() => {
     if (st.over && st.cur) w.normal++;             // the Normal one under a Priority one waits too
     const sig = JSON.stringify([st.on, st.armed, st.blocked, st.held, st.manual, st.paused, st.muted, st.volume, it && it.id,
                                 it && it.tx, it && it.row.rig, it && it.row.talker,
-                                it && it.lvl, w, st.q.dropped, st.q.skipped, st.p.ours_only, st.p.live, st.panel, st.oursSig]);
+                                it && it.lvl, w, st.mutedOwed.length, st.q.dropped, st.q.skipped, st.p.ours_only, st.p.live, st.panel, st.oursSig]);
     if (!force && sig === st.sig) return;
     st.sig = sig;
     for (const head of [$id("lp-on")]) {                          // the header's: the one Listen
@@ -2056,11 +2175,11 @@ window.LivePlayer = (() => {
     qn.hidden = !n;
     qn.title = `${w.priority} Priority, ${w.normal} Normal waiting` + (st.q.dropped ? ` · ${st.q.dropped} dropped (too old)` : "")
       + (st.q.skipped ? ` · ${st.q.skipped} skipped` : "");
-    const tn = $id("lp-tonow");
-    tn.disabled = !n || !st.armed;
+    const tn = $id("lp-tonow"), nn = n + st.mutedOwed.length;     // (owed after a mute: waiting too)
+    tn.disabled = !nn || !st.armed;
     const badge = tn.querySelector(".lp-n");
-    setLabel(badge, n ? String(n) : "");
-    badge.hidden = !n;
+    setLabel(badge, nn ? String(nn) : "");
+    badge.hidden = !nn;
     nowTitle();
     const go = $id("lp-go");
     go.hidden = !it;
@@ -2454,6 +2573,11 @@ window.LivePlayer = (() => {
     gone: (id) => st.q.gone.has(id), heard: (id) => st.played.some((x) => x.row.id === id),
     // (tests, #1192) a stream's first hole here: s from its start; null: none
     hole: (sid) => { const L = st.live.get(sid); return L && Number.isFinite(L.hole) ? L.hole : null; },
+    // (tests) the clip playing: where it was first muted (or at volume 0), s into it; the clips owed after a mute
+    get clipMute() { const it = st.over || st.cur; return it && !it.live && Number.isFinite(it.muteAt) ? it.muteAt : null; },
+    get mutedOwed() { return st.mutedOwed.map((it) => ({ id: it.id, at: it.at })); },
+    // (tests) where a stream here was first muted (or at volume 0) while it played: s from its start; null: never
+    muteAt: (sid) => { const L = st.live.get(sid); return L && Number.isFinite(L.mute) ? L.mute : null; },
     // read-only (#1042, stale-tab.js): sound is playing, streaming, held or waiting: a reload would cut it
     // also a clip on its way (clip only), rows waiting for a stream's end, a stream on the air it hears (2026-12-03)
     busy: () => !!(st.cur || st.over || st.live.size || st.held || st.paused || st.manual || st.q.pq.length || st.q.nq.length
