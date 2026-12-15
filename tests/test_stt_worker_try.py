@@ -833,3 +833,39 @@ def test_state_for_ids_no_longer_try_is_forgotten(tmp_path, monkeypatch):
     go(m)
     assert "gone" not in m._try_rest and "gone" not in m._try_idle_n and not any(k.startswith("gone") for k in m._noted)
     assert "try-two" in m._try_rest
+
+
+def test_no_room_says_the_numbers_once_and_never_starves_the_llm_or_churns(tmp_path, monkeypatch, caplog):
+    """The real PC: 10,752 MB budget, primary 1000, LLM 6179 leaves 3573: the 3800 challenger has no room (logged once
+    with the numbers, llama-server untouched), the 2300 one loads and stays, never unloaded for the other."""
+    caplog.set_level(logging.INFO)
+    m, procs, clock = rig(tmp_path, monkeypatch, llm_mb=6179)
+    m.want = []
+    m.try_ = ["asr-test", "atc-test"]
+    go(m, llm_running=True)
+    assert m.trial == "atc-test" and not m.servers["atc-test"].in_llm_room
+    answer(m, "atc-test")
+    assert caplog.text.count("need 3800 MB, free 3573 of 10752 MB") == 1
+    n = len(procs)
+    for _ in range(3):
+        clock[0] += W.TRY_IDLE_S + 1
+        go(m, llm_running=True)
+    assert m.trial == "atc-test" and len(procs) == n               # no churn: asr never fits beside the LLM
+    assert caplog.text.count("need 3800 MB, free 3573 of 10752 MB") == 1
+    assert m.llm_room_ok                                            # the LLM was never asked to give way
+
+
+def test_a_swap_counts_the_try_occupant_as_reclaimable(tmp_path, monkeypatch):
+    """With the LLM at 5000 MB the 3800 challenger fits beside primary + LLM only when the 2300 one is not loaded:
+    it takes the slot on its turn (the occupant is not counted against it)."""
+    m, procs, clock = rig(tmp_path, monkeypatch, llm_mb=5000)
+    m.want = []
+    m.try_ = ["atc-test", "asr-test"]
+    go(m)
+    assert m.trial == "atc-test"
+    answer(m, "atc-test")
+    clock[0] += W.TRY_IDLE_S + 1
+    go(m)
+    assert not m.trial and "atc-test" not in m.servers
+    go(m)
+    assert m.trial == "asr-test"
