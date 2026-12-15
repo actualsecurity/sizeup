@@ -2204,7 +2204,7 @@ class AircraftLayer:
         seen = self._errors.get(key)
         if seen is None:
             self._errors[key] = {"n": 1, "at": now, "skipped": 0}
-            lines = "".join(traceback.format_tb(e.__traceback__)).rstrip()      # (the frames: the message stays out)
+            lines = "Traceback (most recent call last):\n" + "".join(traceback.format_tb(e.__traceback__)).rstrip()   # (the frames: the message stays out)
             self.log(f"aircraft: {where}: {errkind(e)} (at {at}; logged once, then every "
                      f"{ERROR_LOG_EVERY_S / 60:.0f} min)\n{lines}")
             return

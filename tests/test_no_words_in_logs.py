@@ -531,7 +531,7 @@ _TOP_FINDINGS_OK = {
     'self._error("poll", e)',                         # _error logs the kind and the frames only
     'self._error(FEEDS[f.key]["label"], e)',
     "self.log(f\"aircraft: {FEEDS[f.key]['label']}: {lwhy}; resting {wait:.0f} s\"",             # lwhy: RateLimited's own text or the kind
-    'self.log(f"replica-watch: push not sent ({errkind(e)}){\': again in 1 s\' if not attempt and not final else \'\'}: {title}")',
+    'self.log(f"replica-watch: push not sent ({\'outbound off\' if final else errkind(e)}){\': again in 1 s\' if not attempt and not final else \'\'}: {title}")',
     'return self._error(500, f"synthesis failed: {e}")',      # the caller's HTTP answer, not a log line
     'self.log(f"vessels: aisstream: {errkind(e)}\\n" + "".join(traceback.format_tb(e.__traceback__))[-800:])',   # frames only
 }

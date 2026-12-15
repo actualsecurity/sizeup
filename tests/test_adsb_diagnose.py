@@ -411,7 +411,7 @@ def test_no_word_from_the_receiver_is_logged_once_then_every_5_minutes_then_back
         assert ly._read(sf, clock.t, 5.0) is False
         clock.t += 5.0
     said = [m for m in logs if "our ADS-B receiver" in m]
-    assert len(said) == 1 and "no word from the station's receiver" in said[0]
+    assert len(said) == 1 and "RuntimeError" in said[0] and "no word" not in said[0]   # (the kind: #930)
     clock.t += 15.0
     ly._read(sf, clock.t, 5.0)
     said = [m for m in logs if "our ADS-B receiver" in m]
@@ -421,7 +421,7 @@ def test_no_word_from_the_receiver_is_logged_once_then_every_5_minutes_then_back
     assert logs[-1].startswith("aircraft: our ADS-B receiver back (after ") and t0 < clock.t
     sf.last = clock.t - A.RECEIVER_KEEP_S - 5                          # and gone again: said again at once
     ly._read(sf, clock.t, 5.0)
-    assert "no word from the station's receiver" in logs[-1]
+    assert "RuntimeError" in logs[-1]
 
 
 def test_an_api_feed_failing_is_logged_once_then_every_5_minutes_then_back():
@@ -437,7 +437,7 @@ def test_an_api_feed_failing_is_logged_once_then_every_5_minutes_then_back():
         assert ly._read(lol, clock.t, 5.0) is False
         clock.t += 10.0
     said = [m for m in logs if "adsb.lol" in m]
-    assert len(said) == 1 and "timed out" in said[0] and "resting" in said[0]
+    assert len(said) == 1 and "URLError" in said[0] and "timed out" not in said[0] and "resting" in said[0]
     clock.t += 30.0
     ly._read(lol, clock.t, 5.0)
     said = [m for m in logs if "adsb.lol" in m]

@@ -702,7 +702,7 @@ class Pusher:
                 break
             except notify.NotifyError as e:
                 final = getattr(e, "final", False)      # outbound off here (sizeup/outbound.py): no second try
-                self.log(f"replica-watch: push not sent ({errkind(e)}){': again in 1 s' if not attempt and not final else ''}: {title}")
+                self.log(f"replica-watch: push not sent ({'outbound off' if final else errkind(e)}){': again in 1 s' if not attempt and not final else ''}: {title}")
                 if attempt or final:
                     return False
                 self.sleep(1.0)
