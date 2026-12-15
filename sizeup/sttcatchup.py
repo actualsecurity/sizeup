@@ -42,6 +42,7 @@ import time
 from typing import Callable
 
 from sizeup.fence import FencedWrite
+from sizeup.logerr import kind as errkind
 from sizeup.stt import CATCHUP_MAX_CLIP_S
 
 TICK_S = 15.0              # how often it looks
@@ -130,7 +131,7 @@ class CatchUp:
                 self.tick()
             except Exception as e:  # never stops: the next tick tries again
                 self.state["error"] = f"{type(e).__name__}: {e}"[:200]
-                self.log(f"speech-to-text catch-up: {self.state['error']}")
+                self.log(f"speech-to-text catch-up: {errkind(e)}")
             if self._stop.wait(TICK_S):
                 return
 
@@ -181,7 +182,7 @@ class CatchUp:
         except FencedWrite as e:
             self._fenced = True
             self.state.update(waiting=None, gave_up=None, caught_24h=None, why="not the CAD of record")
-            self.log(f"speech-to-text catch-up: stopped until this is the leader again: {e}")
+            self.log("speech-to-text catch-up: stopped until this is the leader again")
             return 0
 
     def _look(self, now: float) -> int:

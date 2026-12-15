@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Callable
 
 from sizeup import aws
+from sizeup.logerr import kind as errkind
 
 NAMES = ("county_fire", "pd_dispatch", "ems", "airband", "places")
 SHARED = "places"
@@ -499,14 +500,14 @@ class TermStore:
             self.log(f"speech-to-text terms: a change at {self.files.where()}: used once it is the same "
                      f"{SETTLE_S:g} s from now")
         if errors:
-            self.log(f"speech-to-text terms: not read: {self.error}")
+            self.log(f"speech-to-text terms: {len(errors)} list(s) not read")
         if changed:
             self.log("speech-to-text terms: " + (", ".join(f"{s.own} {len(s.terms)} ({s.v})" for s in sets.values())
                                                  or "none") + f" from {self.files.where()}")
         try:
             self.on_read(self, changed)
         except Exception as e:  # noqa: BLE001 - a reader's trouble never stops the lists
-            self.log(f"speech-to-text terms: {type(e).__name__}: {e}")
+            self.log(f"speech-to-text terms: {errkind(e)}")
         return changed
 
     def state(self) -> dict:
@@ -533,7 +534,7 @@ class TermStore:
                 try:
                     self.refresh()
                 except Exception as e:  # noqa: BLE001 - looked at again next time
-                    self.log(f"speech-to-text terms: {type(e).__name__}: {e}")
+                    self.log(f"speech-to-text terms: {errkind(e)}")
                 self._stop.wait(min(every, SETTLE_S) if self.settling else every)
         self._thread = threading.Thread(target=run, name="stt-terms", daemon=True)
         self._thread.start()
@@ -618,7 +619,7 @@ class StationPush:
                 self._failed_at, self.error = None, ""
             except Exception as e:  # noqa: BLE001 - StationOffline, RuntimeError (an older station): again later
                 if str(e)[:200] != self.error:
-                    self.log(f"hub: speech-to-text terms not sent to the station: {e}"[:300])
+                    self.log(f"hub: speech-to-text terms not sent to the station: {errkind(e)}")
                 self._failed_at, self.error = self.clock(), str(e)[:200]
             finally:
                 with self._lock:
@@ -859,8 +860,7 @@ class TermVocabularies:
         st = vocab.push(built["source"])
         if st["state"] == "error":
             self._save(own, base, retry_at=self.clock() + ERROR_BACKOFF_S)
-        self.log(f"aws transcribe: term vocabulary {vocab.name}: {st.get('phrases', 0)} phrases ({st['state']}"
-                 + (f": {st['reason']}" if st.get("reason") else "") + ")")
+        self.log(f"aws transcribe: term vocabulary {vocab.name}: {st.get('phrases', 0)} phrases ({st['state']})")
 
     def _ready(self, own: str, base: str, name: str) -> None:
         m = self.meta(own, base)
