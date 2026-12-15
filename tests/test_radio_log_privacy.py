@@ -119,10 +119,28 @@ def test_the_hub_link_says_the_type_and_a_refusals_reason_never_the_hubs_text():
     link = StationLink.__new__(StationLink)
     link._lock, link.log, link.error_since, link.last_error = threading.Lock(), said.append, None, ""
     try:
-        raise HubError(f"can't reach the hub: {MARK}") from OSError(111, MARK)
+        raise HubError(f"can't reach the hub: {MARK}") from OSError(5, MARK)
     except HubError as e:
         link._fail(e)
     link.error_since = None
     link._fail(HubError(f"hub refused this station (token_revoked): {MARK}", 401, reason="token_revoked"))
-    assert said == ["hub link: HubError (OSError errno 111)",
+    assert said == ["hub link: HubError (OSError errno 5)",
                     f"hub link: HubError 401: hub refused this station (token_revoked) · {REFUSED_HINT['token_revoked']}"]
+
+
+def test_a_refusal_with_a_reason_we_do_not_know_logs_none_of_the_hubs_words():
+    from sizeup.cloud.client import HubError
+    from sizeup.cloud.station import StationLink
+    said: list[str] = []
+    link = StationLink.__new__(StationLink)
+    link._lock, link.log, link.error_since, link.last_error = threading.Lock(), said.append, None, ""
+    link._fail(HubError(f"hub refused this station ({MARK}): {MARK}", 401, reason=MARK))
+    assert said == ["hub link: HubError 401: hub refused this station (refused)"]
+
+
+def test_a_talkgroup_file_we_cannot_use_says_our_reason_and_another_error_only_its_kind():
+    from sizeup.radio.systems import SystemError_, own_reason
+    assert own_reason(SystemError_("talkgroups.csv: a row without a Decimal talkgroup")) == \
+        "talkgroups.csv: a row without a Decimal talkgroup"                  # our own words about the file: kept
+    assert own_reason(ValueError(f"{MARK} Road")) == "ValueError"
+    assert own_reason(OSError(5, MARK)) == "OSError errno 5"

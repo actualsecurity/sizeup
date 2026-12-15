@@ -61,6 +61,12 @@ class SystemError_(ValueError):
     """A system's directory can't be used (the reason; sizeup/config.py turns it into a ConfigError)."""
 
 
+def own_reason(e: BaseException) -> str:
+    """What a log line may say of an error reading a system: a SystemError_'s message is our own words (the file and
+    what is wrong with it; an inner error in it is only its kind, errkind); anything else only its kind."""
+    return str(e) if isinstance(e, SystemError_) else errkind(e)
+
+
 @dataclass(frozen=True)
 class Source:
     index: int

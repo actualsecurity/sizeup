@@ -374,7 +374,7 @@ class TrunkRecorder:
                     continue
             try:
                 argv = self._argv_for(dev)
-            except AmbiguousSource as e:
+            except AmbiguousSource:
                 if self.state != "ambiguous":
                     self.on_event("trunk-recorder not started: " + "; ".join(self.left_out))
                 self.state, self.detail = "ambiguous", "not started: " + "; ".join(self.left_out)

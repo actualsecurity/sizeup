@@ -1549,7 +1549,7 @@ class Supervisor:
         left_out: list[str] = []
         try:
             argv = runtime_argv(r["argv"], r["workdir"], idx, None if w["sdr"] else ambiguous, left_out)
-        except AmbiguousSource as e:
+        except AmbiguousSource:
             self.next_start = now + ABSENT_S
             self._set(now, "ambiguous", "not started: " + "; ".join(left_out), **base)
             return
