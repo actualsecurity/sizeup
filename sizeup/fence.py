@@ -33,6 +33,11 @@ False, a write is never made, and never silently:
 
 A COMMIT while fenced is a ROLLBACK (then FencedWrite, outside bookkeeping): a transaction the lease ran out in keeps
 nothing. Reads go on.
+
+Every write that lands (a COMMIT of a transaction that wrote, or an autocommit write; never a bookkeeping one) is
+counted per thread too (committed(), #1100): a request whose write is refused after one of its own already landed
+isn't answered 503 {updating} (the console would send it all again: a second dispatch, a note twice) but 409
+{partial} (sizeup/web/server.py): not sent again, the page reloads what is there.
 """
 
 from __future__ import annotations
@@ -83,6 +88,12 @@ def in_bookkeeping() -> bool:
 def refused() -> int:
     """How many writes this thread has had refused (outside bookkeeping), ever: a request compares it before and after."""
     return getattr(_tl, "refused", 0)
+
+
+def committed() -> int:
+    """How many writes this thread has had land (outside bookkeeping), ever: a request compares it before and after
+    (#1100: refused after a commit of its own -> not retryable)."""
+    return getattr(_tl, "committed", 0)
 
 
 def refuse(what: str) -> None:
@@ -192,6 +203,7 @@ class GuardedConnection(sqlite3.Connection):
         self.on_refuse: Callable[[], object] | None = None
         self.skipped = self.refused = 0
         self.tainted = False
+        self.dirty = False                     # a write (not bookkeeping) not yet committed or rolled back (#1100)
         self._said = -1e18
         self.close_lock: threading.RLock | None = None
 
@@ -239,6 +251,7 @@ class GuardedConnection(sqlite3.Connection):
         """An end of the open transaction that mustn't commit (tainted, or not ours): rolled back, then refused."""
         if not self.in_transaction or not (self.tainted or not self.may_write()):
             return False
+        self.dirty = False
         super().rollback()
         self.tainted = False
         return self._refuse(sql, end=True)
@@ -252,15 +265,33 @@ class GuardedConnection(sqlite3.Connection):
             return False
         return is_write(sql) and not self.may_write() and self._refuse(sql)
 
+    def _ran(self, sql: str) -> None:
+        """A statement ran (no error): a write outside a transaction landed (counted); one in a transaction marks the
+        connection dirty until its end (_after: committed, counted) or a ROLLBACK (not ROLLBACK TO: cleared)."""
+        word = _first(sql)
+        if word == "ROLLBACK":
+            if not re.match(r"\s*ROLLBACK\s+(?:TRANSACTION\s+)?TO\b", sql, re.I):
+                self.dirty = False
+        elif not in_bookkeeping() and is_write(sql):
+            if self.in_transaction:
+                self.dirty = True              # lands with the COMMIT (_after)
+            else:
+                _tl.committed = committed() + 1    # autocommit: landed now, on this thread
+
     def _after(self) -> None:
         if not self.in_transaction:
             self.tainted = False               # ended (committed clean, or rolled back)
+            if self.dirty:                     # ... with a write of its own in it, so committed (#1100)
+                self.dirty = False
+                _tl.committed = committed() + 1
 
     def execute(self, sql, parameters=(), /):
         if self._gate(sql):
             return SKIPPED
         try:
-            return super().execute(sql, parameters)
+            cur = super().execute(sql, parameters)
+            self._ran(sql)
+            return cur
         finally:
             self._after()
 
@@ -268,7 +299,9 @@ class GuardedConnection(sqlite3.Connection):
         if self._gate(sql):
             return SKIPPED
         try:
-            return super().executemany(sql, parameters)
+            cur = super().executemany(sql, parameters)
+            self._ran(sql)
+            return cur
         finally:
             self._after()
 
@@ -276,7 +309,10 @@ class GuardedConnection(sqlite3.Connection):
         if self._end_refused("COMMIT") or (not self.may_write() and self._refuse(script)):
             return SKIPPED
         try:
-            return super().executescript(script)
+            cur = super().executescript(script)
+            if not in_bookkeeping():
+                self.dirty = True              # (a script: counted as a write, on the safe side)
+            return cur
         finally:
             self._after()
 
@@ -287,12 +323,15 @@ class GuardedConnection(sqlite3.Connection):
         self._after()
 
     def rollback(self) -> None:
+        self.dirty = False
         super().rollback()
         self.tainted = False
 
     def __exit__(self, et, ev, tb):
         if et is None and self._end_refused("COMMIT"):   # `with conn:` never commits half a transaction either
             return False
+        if et is not None:
+            self.dirty = False                 # rolled back
         try:
             return super().__exit__(et, ev, tb)
         finally:
@@ -309,7 +348,9 @@ class GuardedCursor(sqlite3.Cursor):
         if self.connection._gate(sql):
             return SKIPPED
         try:
-            return super().execute(sql, parameters)
+            cur = super().execute(sql, parameters)
+            self.connection._ran(sql)
+            return cur
         finally:
             self.connection._after()
 
@@ -317,7 +358,9 @@ class GuardedCursor(sqlite3.Cursor):
         if self.connection._gate(sql):
             return SKIPPED
         try:
-            return super().executemany(sql, parameters)
+            cur = super().executemany(sql, parameters)
+            self.connection._ran(sql)
+            return cur
         finally:
             self.connection._after()
 
@@ -326,7 +369,10 @@ class GuardedCursor(sqlite3.Cursor):
         if c._end_refused("COMMIT") or (not c.may_write() and c._refuse(script)):
             return SKIPPED
         try:
-            return super().executescript(script)
+            cur = super().executescript(script)
+            if not in_bookkeeping():
+                c.dirty = True
+            return cur
         finally:
             c._after()
 

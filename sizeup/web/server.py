@@ -593,6 +593,9 @@ class Broadcaster:
 DRAIN_S = 10.0          # SIGTERM: requests in flight get this long to finish
 DRAIN_NOTICE_S = 0.3    # ... after the push that says "updating", before the streams end
 UPDATING = json.dumps({"error": "the hub is updating: back in a few seconds", "updating": True}).encode()
+# #1100: a write refused after another write of the same request had landed (the lease lost part way): not "updating"
+# (the console would send the whole request again: a second dispatch), a 409 the page doesn't retry; it reloads.
+PARTIAL = json.dumps({"error": "Partly saved: reload", "partial": True}).encode()
 
 
 class Gate:
@@ -724,12 +727,14 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
         c0 = 0.0                         # ... and this thread's CPU then (thread_time): the request's own CPU (#425)
         code = 0                         # the status last sent
         refused0 = 0                     # this thread's refused writes when the request began (sizeup/fence.py, #501)
+        committed0 = 0                   # ... and its writes that landed (#1100: refused after one -> not retryable)
         answered = False                 # its status line is sent
 
         def parse_request(self) -> bool:
             """Every request, whatever its method and however many on one connection: its clock starts once its
             first line is in (not while a kept-alive connection sat idle)."""
             self.t0 = time.perf_counter()
+            self.refused0, self.committed0 = fence_mod.refused(), fence_mod.committed()   # this request's own, from here
             if perf is not None:
                 self.c0 = time.thread_time()
             return super().parse_request()
@@ -983,8 +988,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             handler did that itself (Content-Encoding)."""
             if code < 400 and fence_mod.refused() != self.refused0:
                 # a write this request made was refused (not the leader, #501), even if a handler caught it on the
-                # way: never a success for it, a 503 to try again (with the leader)
-                return self._updating()
+                # way: never a success for it, a 503 to try again (with the leader); 409 if part of it landed (#1100)
+                return self._refused_write()
             self.answered = True
             h = dict(headers or {})
             if code == 200 and h.get("ETag") and etag_matches(self.headers.get("If-None-Match"), h["ETag"]):
@@ -1075,18 +1080,32 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             self._send(503, UPDATING, "application/json", {"Retry-After": "2", "Cache-Control": "no-store",
                                                            "Connection": "close"})
 
+        def _refused_write(self) -> None:
+            """A write refused part way through this request (the lease lost, sizeup/fence.py): 503 {updating} (sent
+            again by the console: nothing of it was taken) unless a write of this same request had already landed
+            (#1100): then 409 {partial}, never sent again by itself (a second dispatch, a note twice), the page reloads.
+            A station's posts (/api/station/) keep the 503: its outbox resends them and the hub acks them by seq."""
+            path = urlsplit(self.path).path
+            if fence_mod.committed() == self.committed0 or path.startswith("/api/station/"):
+                return self._updating()
+            self.close_connection = True
+            if v1.handles(path):
+                return self._send(*v1_errors.error(409, "partial", "partly saved: reload", None,
+                                                   {"Connection": "close"}))
+            self._send(409, PARTIAL, "application/json", {"Cache-Control": "no-store", "Connection": "close"})
+
         def _fenced(self, call: Callable[[], None]) -> None:
             """call (the request's own handler); a write it made refused (FencedWrite: this task isn't the leader any
             more, sizeup/fence.py, #501): 503 + Retry-After, as the Gate answers (nothing was taken: the station's
-            outbox, the console, send it again)."""
-            self.refused0, self.answered = fence_mod.refused(), False
+            outbox, the console, send it again); 409 {partial} if a write of it had landed already (_refused_write)."""
+            self.refused0, self.committed0, self.answered = fence_mod.refused(), fence_mod.committed(), False
             try:
                 call()
             except _Incomplete:                  # (_read answered 408 already)
                 self.close_connection = True
             except fence_mod.FencedWrite:
                 if not self.answered:
-                    return self._updating()
+                    return self._refused_write()
                 self.close_connection = True
 
         def do_GET(self) -> None:
