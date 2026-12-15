@@ -72,6 +72,7 @@ from sizeup.cad.alarms import STUCK_WITHIN_S
 from sizeup.cad.api import CadApi
 from sizeup.dispatch import parse, split_joined
 from sizeup.incidents import IncidentStore, Traffic
+from sizeup.logerr import kind as errkind
 from sizeup.radio.fm import (CLOSE_DB, MIN_OPEN_S, RATE, Channel, NfmReceiver, Segment, ctcss_estimate, id_burst_frames,
                               pl_text, safe_pl_tag, speech_seconds, voice_floor_db)
 from sizeup.radio.fm import SegmentWorkers
@@ -286,7 +287,7 @@ def prewarm(cfg: Config, phases=None) -> None:
             _WARM["atc_rules"] = (cfg.atc_rules, _load_atc_rules(cfg))
             mark("atc rules")
     except Exception as e:  # never fatal: App.__init__ builds what isn't here
-        log(f"sizeup: warm-up incomplete ({type(e).__name__}: {e}): the rest is built at the takeover")
+        log(f"sizeup: warm-up incomplete ({errkind(e)}): the rest is built at the takeover")
 
 
 def renamed_overrides(ov: dict, kinds: dict) -> dict:
@@ -1102,7 +1103,7 @@ class App:
             from sizeup.geo.gazetteer import Gazetteer
             return Gazetteer()
         except Exception as e:  # missing data / module: incidents still open, just without a map point
-            log(f"geocoder unavailable ({type(e).__name__}: {e}); incidents won't be placed on the map")
+            log(f"geocoder unavailable ({errkind(e)}); incidents won't be placed on the map")
             return None
 
     def _geocode(self, d, tone_departments=()) -> dict | None:
@@ -1189,7 +1190,7 @@ class App:
             try:
                 self._clean()
             except Exception as e:  # cleanup must never take the display down
-                log(f"storage cleanup error: {type(e).__name__}: {e}")
+                log(f"storage cleanup error: {errkind(e)}")
 
     @staticmethod
     def _page_doc(page: Page) -> dict:
@@ -1227,7 +1228,7 @@ class App:
         try:
             self.events(kind, data, clip)
         except Exception as e:  # the outbox must never stop the monitor
-            log(f"hub link: could not queue {kind}: {type(e).__name__}: {e}")
+            log(f"hub link: could not queue {kind}: {errkind(e)}")
 
     def _heard(self, system: str, radio_id: str, alias: str = "", at: float | None = None, channel: str = "") -> None:
         """A radio heard on the air (P25, and an MDC / FleetSync ID on FG1 alike, #163): into the registry, and
@@ -1271,7 +1272,7 @@ class App:
         try:
             self.live_audio.learn(label, cid, gain, clip, **kw)
         except Exception as e:  # noqa: BLE001
-            log(f"{label}: live gain not learnt: {type(e).__name__}: {e}")
+            log(f"{label}: live gain not learnt: {errkind(e)}")
 
     def _prompt(self, item) -> str:
         """whisper's prompt for one recording (_prompt_v); item.vocab_v: which list went in ("" none)."""
@@ -1393,7 +1394,7 @@ class App:
             try:
                 cache[name] = stt_vocab.police_prompt(prof)
             except Exception as e:  # noqa: BLE001 - a missing gazetteer: the profile's own words only
-                log(f"speech-to-text: profile {name}: {type(e).__name__}: {e}")
+                log(f"speech-to-text: profile {name}: {errkind(e)}")
                 cache[name] = str(prof.get("prompt") or "")
         return cache[name]
 
@@ -1470,7 +1471,7 @@ class App:
             try:
                 w.heard({"id": t.id, "source": t.source, "start": t.start, "end": t.end, "text": txt})
             except Exception as e:  # the pre-alerts must never stop the monitor
-                log(f"atc: {t.id}: {type(e).__name__}: {e}")
+                log(f"atc: {t.id}: {errkind(e)}")
         # ... and who is talking (#252, sizeup/atc_talkers.py: the callsign heard, matched to ADS-B; speech-derived)
         talkers = getattr(self.cad, "atc_talkers", None)
         rec = None
@@ -1479,14 +1480,14 @@ class App:
                 rec = talkers.heard({"id": t.id, "source": t.source, "start": t.start, "end": t.end, "text": txt,
                                      "carrier_db": getattr(t, "carrier_db", None)})
             except Exception as e:  # never stops the monitor
-                log(f"atc talkers: {t.id}: {type(e).__name__}: {e}")
+                log(f"atc talkers: {t.id}: {errkind(e)}")
         # ... and an abnormal go-around built up over several transmissions (#369, sizeup/airport_watch.py)
         aw = getattr(self.cad, "airport_watch", None)
         if aw is not None and aw.enabled and self._kind.get(t.source) == "airband":
             try:
                 aw.heard_atc({"id": t.id, "source": t.source, "start": t.start, "end": t.end, "text": txt}, rec)
             except Exception as e:  # never stops the monitor
-                log(f"airport watch: {t.id}: {type(e).__name__}: {e}")
+                log(f"airport watch: {t.id}: {errkind(e)}")
 
     def _keep_source(self, cid: str, audio: np.ndarray | None) -> None:
         """The exact audio speech-to-text was given (before the listening filter), kept with the
@@ -1931,7 +1932,7 @@ class App:
                                      "voice_at": round(page.voice_offset_s, 2) if page.tones else None},
                                     replace=replace)
         except Exception as e:  # the CAD must never stop the monitor
-            log(f"CAD: could not log a page: {type(e).__name__}: {e}")
+            log(f"CAD: could not log a page: {errkind(e)}")
 
     def _late_dup(self, call: Call) -> bool:
         """A call written while sizeup was down (#747, Call.late) that this app took before the restart after all (the
@@ -2203,7 +2204,7 @@ class App:
         try:
             self.cad.comms.activity(source, minute, calls, radios)
         except Exception as e:  # noqa: BLE001 - the CAD must never stop the monitor
-            log(f"CAD: could not log activity on {source}: {type(e).__name__}: {e}")
+            log(f"CAD: could not log activity on {source}: {errkind(e)}")
 
     def talkgroups_state(self) -> list[dict]:
         """TalkgroupPrefs.state(), each row with a tier: its own (another system's), else what its switches amount to
@@ -2286,7 +2287,7 @@ class App:
             self.cad.activity.record(by, "action", "reception test", reception.ended_text(t), "",
                                      reception.restored_ok(t))
         except Exception as e:  # noqa: BLE001 - a log row, never in the way
-            log(f"reception test: activity row not written: {type(e).__name__}: {e}")
+            log(f"reception test: activity row not written: {errkind(e)}")
 
     def reception_sample(self, sid: str) -> bytes | None:
         """GET /api/reception/sample?id=: a call a reception test captured, while it is kept."""
@@ -2309,7 +2310,7 @@ class App:
         try:
             return self.cad.alarms.counts_as_ours({"talkgroup": call.talkgroup, "source": call.label, "rig": rig})
         except Exception as e:  # noqa: BLE001 - when in doubt, ours: an emergency is never dropped for a lookup
-            log(f"p25: {call.id}: ours? {type(e).__name__}: {e}")
+            log(f"p25: {call.id}: ours? {errkind(e)}")
             return True
 
     @staticmethod
@@ -2340,7 +2341,7 @@ class App:
         try:
             self.cad.alarms.on_traffic(d)
         except Exception as e:  # the alarms must never stop the monitor (it logs; the next text tries again)
-            log(f"alarms: {t.id}: {type(e).__name__}: {e}")
+            log(f"alarms: {t.id}: {errkind(e)}")
 
     def _alarm_now(self, t: Traffic) -> None:
         """The emergency button (P25 at the end of its call; MDC / FleetSync at the key-up and again at the end
@@ -2390,7 +2391,7 @@ class App:
                 shutil.move(str(meta), str(keep / meta.name))
                 log(f"p25: {call.id}: emergency call record kept: {keep / meta.name}")
             except OSError as e:
-                log(f"p25: {call.id}: emergency call record not kept: {type(e).__name__}: {e}")
+                log(f"p25: {call.id}: emergency call record not kept: {errkind(e)}")
         for f in (wav, meta):
             try:
                 f.unlink()
@@ -2683,7 +2684,7 @@ class App:
                 if ev and tones_half is not None:       # its tones came as a transmission of their own
                     self.cad.comms.link_pages(ev["id"], [tones_half.id])
             except Exception as e:  # the CAD must never stop the monitor
-                log(f"CAD: could not open a pending incident: {type(e).__name__}: {e}")
+                log(f"CAD: could not open a pending incident: {errkind(e)}")
         return inc
 
     # -- tone pairs named from the console (Settings "tones", #80) ------------------------------------------
@@ -2726,7 +2727,7 @@ class App:
             if n:
                 log(f"  {n} page row(s) in Radio say the name now")
         except Exception as e:  # the CAD must never stop the monitor
-            log(f"CAD: could not retag the page rows: {type(e).__name__}: {e}")
+            log(f"CAD: could not retag the page rows: {errkind(e)}")
         if page_id:
             self.reevaluate_page(page_id)
         self.channels_check_tones()
@@ -2826,7 +2827,7 @@ class App:
                                      **self._row_source(t)},
                                     replace=replace)
         except Exception as e:  # the CAD must never stop the monitor
-            log(f"CAD: could not log a transmission: {type(e).__name__}: {e}")
+            log(f"CAD: could not log a transmission: {errkind(e)}")
 
     def _source_key(self, label: str, talkgroup: int | None = None, system: str = "") -> str:
         """The radio log's source key of a transmission (radio_traffic.source, #409): a talkgroup's under its system
@@ -2872,7 +2873,7 @@ class App:
             if fixed:
                 log(f"CAD: {fixed} earlier airband transmission(s) given their source")
         except Exception as e:  # noqa: BLE001 - the CAD must never stop the monitor
-            log(f"CAD: airband sources not fixed: {type(e).__name__}: {e}")
+            log(f"CAD: airband sources not fixed: {errkind(e)}")
         rows = list(self.store.loose) + [t for i in self.store.incidents for t in i.traffic]
         n = 0
         for t in rows:
@@ -2908,11 +2909,11 @@ class App:
             try:
                 self._watch_fm_once()
             except Exception as e:  # never let the indicator take anything down
-                log(f"talking watcher error: {type(e).__name__}: {e}")
+                log(f"talking watcher error: {errkind(e)}")
             try:
                 self._release_pages()
             except Exception as e:
-                log(f"page hold error: {type(e).__name__}: {e}")
+                log(f"page hold error: {errkind(e)}")
 
     def _watch_fm_once(self, now: float | None = None) -> None:
         for r in list(self.receivers):
@@ -3239,7 +3240,7 @@ class App:
         except FencedWrite:     # not the leader any more (sizeup/fence.py): the catch-up stops (CatchUp.tick)
             raise
         except Exception as e:  # the CAD must never stop the monitor
-            log(f"CAD: could not note a catch-up: {type(e).__name__}: {e}")
+            log(f"CAD: could not note a catch-up: {errkind(e)}")
 
     def _rerun_local(self, ids: list[str] | None = None, as_alt: bool = False, live: bool = False) -> int:
         """The local model again on recordings still on disk (ids=None: all of them). Queued behind live
@@ -3349,7 +3350,7 @@ class App:
         try:
             self.cad.comms.rerun_done(cid, result)
         except Exception as e:  # the CAD must never stop the monitor
-            log(f"CAD: could not note a re-run: {type(e).__name__}: {e}")
+            log(f"CAD: could not note a re-run: {errkind(e)}")
         log(f"re-run {cid}: {result}" + (f" ({model})" if model else ""))
         self._emit("rerun", {"id": cid, "result": result, "model": model})
 
@@ -3368,7 +3369,7 @@ class App:
         try:
             self.cad.comms.set_alt(cid, alt)
         except Exception as e:  # the CAD must never stop the monitor
-            log(f"CAD: could not update the communications log: {type(e).__name__}: {e}")
+            log(f"CAD: could not update the communications log: {errkind(e)}")
         self._emit("alt_text", {"id": cid, **alt})
 
     # -- unclear transcripts (sizeup/stt_quality.py) -----------------------------------------------------------------
@@ -3513,7 +3514,7 @@ class App:
                                   quality=unclear.get("quality", ""), unclear_text=unclear.get("unclear_text", ""),
                                   corr=stt_correct.columns(corr), intel=intel)
         except Exception as e:  # the CAD must never stop the monitor
-            log(f"CAD: could not update the communications log: {type(e).__name__}: {e}")
+            log(f"CAD: could not update the communications log: {errkind(e)}")
         if t is not None and (text or unclear) and not quiet:
             # the words came later (Amazon Transcribe, a re-run); unclear ones still reach the alarms (a looped
             # "mayday" is never dropped), nothing else
@@ -3652,7 +3653,7 @@ class App:
             op = getattr(getattr(self, "cad", None), "opchan", None)
             keys = frozenset(channels.tg_key(tg) for tg in op.promoted()) if op is not None else frozenset()
         except Exception as e:  # noqa: BLE001 - none promoted then: the class it had
-            log(f"speech-to-text: operating channels: {type(e).__name__}: {e}")
+            log(f"speech-to-text: operating channels: {errkind(e)}")
             keys = frozenset()
         keys = keys | frozenset(self.intel_promoted())
         self._promo_cache = (time.monotonic(), keys)
@@ -3841,7 +3842,7 @@ class App:
                                 str(e.get("channel") or "") or None)
                 n += 1
             except Exception as ex:  # noqa: BLE001 - the next one still goes
-                log(f"speech-to-text: saved clip not queued again: {type(ex).__name__}: {ex}")
+                log(f"speech-to-text: saved clip not queued again: {errkind(ex)}")
         if n:
             log(f"speech-to-text: {n} clip(s) saved at the last stop queued again")
         return n
@@ -3857,7 +3858,7 @@ class App:
         try:
             link.stt_input(item, audio, self._stt_lane(item, key))
         except Exception as e:  # never in the radio path's way (the hub falls back to the clip)
-            log(f"hub link: speech-to-text input for {getattr(item, 'id', '?')}: {type(e).__name__}: {e}")
+            log(f"hub link: speech-to-text input for {getattr(item, 'id', '?')}: {errkind(e)}")
 
     def _stt_lane(self, item, key: str) -> int:
         """Its priority in the STT input lane to the hub (#677, sizeup/cloud/sttinput.py), from whisper's own classes
@@ -4048,7 +4049,7 @@ class App:
             try:                     # an open pre-alert's aircraft followed (#369): kept open, ended when it lands
                 aw.tick(self._atc_aircraft(), now)
             except Exception as e:  # noqa: BLE001 - the aircraft layer goes on
-                log(f"airport watch: {type(e).__name__}: {e}")
+                log(f"airport watch: {errkind(e)}")
         r = getattr(self, "atc_refresh", None)
         if r is not None:
             try:
@@ -4433,7 +4434,7 @@ class App:
         try:
             self.cad.comms.set_stt(cid, status, model[:200])
         except Exception as e:  # the CAD must never stop the monitor
-            log(f"CAD: could not update the communications log: {type(e).__name__}: {e}")
+            log(f"CAD: could not update the communications log: {errkind(e)}")
 
     def _aws_late(self, job: AwsJob, text: str, conf: float | None) -> None:
         """AWS answered after the job's deadline (#195): its fallback ran already, so the late text never takes
@@ -4514,7 +4515,7 @@ class App:
                 self.cad.settings.replace_channels(out, "rename")
                 log("channel choices: moved from the old names: " + ", ".join(sorted(set(stored) - set(out))))
             except Exception as e:  # noqa: BLE001 - never in the way: still used as moved, saved next time
-                log(f"channel choices: couldn't save the move from the old names ({type(e).__name__}: {e})")
+                log(f"channel choices: couldn't save the move from the old names ({errkind(e)})")
         return out
 
     def context_tg(self, key: str) -> bool:
@@ -4543,7 +4544,7 @@ class App:
             known += [k for k in self._channel_overrides() if channels.is_tg(k)]     # (a stored one the hub doesn't list)
             got = self.cad.settings.migrate_engines(context_keys=[k for k in known if self.context_tg(k)])
         except Exception as e:  # noqa: BLE001 - tried again at the next start
-            log(f"speech-to-text: the engine migration (#896) failed: {type(e).__name__}: {e}")
+            log(f"speech-to-text: the engine migration (#896) failed: {errkind(e)}")
             return None
         if got is not None:
             log(f"speech-to-text: engine migration (#896): {len(got['migrated'])} channel(s) set to AWS moved to pinned "
@@ -4553,7 +4554,7 @@ class App:
             try:
                 self.channels_changed()
             except Exception as e:  # noqa: BLE001 - the next push sends them
-                log(f"speech-to-text: channels after the migration: {type(e).__name__}: {e}")
+                log(f"speech-to-text: channels after the migration: {errkind(e)}")
         return got
 
     def channels_changed(self) -> None:
@@ -5335,7 +5336,7 @@ class App:
             else:
                 p.unlink(missing_ok=True)
         except OSError as e:
-            log(f"sdr: couldn't keep the no-audio dongles ({p.name}): {e}")
+            log(f"sdr: couldn't keep the no-audio dongles ({p.name}): {errkind(e)}")
 
     def _load_noaudio(self) -> None:
         """At startup: the dongles that were out for no audio when sizeup stopped stay out (a restart or an update
@@ -5404,7 +5405,7 @@ class App:
             ok = self._probe(sd)
         except Exception as e:  # noqa: BLE001 - a try, never in the way
             ok = False
-            log(f"sdr: SDR {self.sdr_name(sd)} no-audio probe: {type(e).__name__}: {e}")
+            log(f"sdr: SDR {self.sdr_name(sd)} no-audio probe: {errkind(e)}")
         finally:
             self._probing.discard(sd)
         if ok:
@@ -5587,7 +5588,7 @@ class App:
             if self._groups_file is not None:
                 antenna.save(self._groups_file, out)
         except OSError as e:
-            log(f"sdr: antenna groups: couldn't write the unparked groups back: {e}")
+            log(f"sdr: antenna groups: couldn't write the unparked groups back: {errkind(e)}")
 
     def _group_runnable(self, job: str, on: set[str]) -> bool:
         """A job a group may give a dongle, beside the jobs `on`: the county's trunk-recorder only when one dongle
@@ -6107,7 +6108,7 @@ class App:
             why = f"{type(e).__name__}: {e}"
             if why != self._swap_fault:
                 self._swap_fault = why
-                log(f"sdr: dongle swap offers left out: {why}")
+                log(f"sdr: dongle swap offers left out: {errkind(e)}")
             return {"replace": [], "missing": []}
 
     def _job_taken(self, job: str, sd: str, here: set[str]) -> bool:
@@ -6300,7 +6301,7 @@ class App:
             try:
                 self._sdr_arrivals()
             except Exception as e:  # the watcher must never die
-                log(f"sdr: auto-assign watch: {type(e).__name__}: {e}")
+                log(f"sdr: auto-assign watch: {errkind(e)}")
 
     def _dongle(self, serial: str):
         def find() -> str | None:
@@ -6786,7 +6787,7 @@ class App:
         try:
             self._stt_resume()                    # what the last stop saved, queued again (#549, #639 phase 2)
         except Exception as e:  # noqa: BLE001 - never in the way of starting
-            log(f"speech-to-text: the saved queue not resumed: {type(e).__name__}: {e}")
+            log(f"speech-to-text: the saved queue not resumed: {errkind(e)}")
         self.catchup.start()                      # its first look minutes from now: nothing written at start
         threading.Thread(target=self._janitor, name="janitor", daemon=True).start()
         if isinstance(self.stt_terms, stt_terms.TermStore):
@@ -6881,7 +6882,7 @@ class App:
             self.roadgraph.load_cache()
             self.gis.load_cache()
         except Exception as e:  # never in the way of the layers starting: they fetch from their sources
-            log(f"layers: map caches not all read ({type(e).__name__}: {e}); fetched from their sources")
+            log(f"layers: map caches not all read ({errkind(e)}); fetched from their sources")
         finally:
             with self._layers_lock:
                 self.layers_ready.set()
@@ -6909,7 +6910,7 @@ class App:
             try:
                 fn()
             except Exception as e:  # one provider's cache: never the others'
-                log(f"layers: {name} cache not read again ({type(e).__name__}: {e})")
+                log(f"layers: {name} cache not read again ({errkind(e)})")
 
     def health_extra(self, fence=None) -> dict:
         """/healthz beyond the static part (#251): "hub_role" under the hub's supervisor (the app runs only as the
@@ -7096,11 +7097,11 @@ class App:
             try:
                 self._page_done(page)
             except Exception as e:
-                log(f"page hold: {page.label} page not finalised: {type(e).__name__}: {e}")
+                log(f"page hold: {page.label} page not finalised: {errkind(e)}")
         try:
             self.live_audio.gains.flush()   # (#1050) each channel's live gain, learnt since the last write
         except Exception as e:  # noqa: BLE001
-            log(f"live gains not saved: {type(e).__name__}: {e}")
+            log(f"live gains not saved: {errkind(e)}")
         if self.recorder:
             self.recorder.shutdown()           # its own service (the station) keeps running: the next sizeup adopts it
         if self.p25:
@@ -7116,7 +7117,7 @@ class App:
         try:
             self._stt_handoff()                # (before the outbox closes: nothing waiting for whisper is lost on a restart)
         except Exception as e:  # noqa: BLE001 - never in the way of stopping
-            log(f"speech-to-text: handing over at stop: {type(e).__name__}: {e}")
+            log(f"speech-to-text: handing over at stop: {errkind(e)}")
         self.store.flush()                     # (a coalesced save still waiting: on disk before the exit)
         self.whisper.stop()
         if self.aws is not None:
@@ -7206,7 +7207,7 @@ class App:
                 else:
                     mark.append(item)
             except Exception as e:  # noqa: BLE001 - one clip's trouble never keeps the others from going on
-                log(f"speech-to-text: {getattr(item, 'id', '?')} not handed over: {type(e).__name__}: {e}")
+                log(f"speech-to-text: {getattr(item, 'id', '?')} not handed over: {errkind(e)}")
         if keep:
             try:
                 tmp = f.with_suffix(".tmp")
@@ -7226,7 +7227,7 @@ class App:
                 self._stt_dropped(item, why)
                 n["pages" if isinstance(item, Page) else "skipped"] += 1
             except Exception as e:  # noqa: BLE001
-                log(f"speech-to-text: {getattr(item, 'id', '?')} not marked: {type(e).__name__}: {e}")
+                log(f"speech-to-text: {getattr(item, 'id', '?')} not marked: {errkind(e)}")
         log(f"speech-to-text: stopping with {n['waiting']} clip(s) waiting: {n['pool']} to the hub's pool, {n['saved']} "
             f"saved for the next start, {n['skipped'] + n['pages']} marked skipped (caught up later), {n['reruns']} "
             f"re-run(s) failed, {n['catchup']} catch-up clip(s) given back"
@@ -7434,7 +7435,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = load(args.config)
     except (ConfigError, FileNotFoundError) as e:
-        print(f"config: {e}", file=sys.stderr)
+        print(f"config: {args.config}: {errkind(e)}", file=sys.stderr)
         return 2
     from sizeup import outbound
     log(outbound.arm(cfg.cloud_role))            # a hub on a restored copy reaches nothing outside (sizeup/outbound.py)
@@ -7517,7 +7518,7 @@ def run_gated(cfg: Config, gate: Path) -> int:
             init_state(cfg)
         except Exception as e:
             _answer_gate(gate, f"error: {type(e).__name__}: {e}"[:300])
-            log(f"sizeup: the databases didn't open ({type(e).__name__}: {e})")
+            log(f"sizeup: the databases didn't open ({errkind(e)})")
             return 1
         _answer_gate(gate, "ok")
         log(f"sizeup: databases ready ({cfg.cad_db or 'in memory'})")
@@ -7529,7 +7530,7 @@ def run_gated(cfg: Config, gate: Path) -> int:
         from sizeup.web.updating import serve_updating
         early = serve_updating(cfg.host, cfg.port)
     except OSError as e:  # the real server binds it below, as it always did (and says why if it can't)
-        log(f"sizeup: port {cfg.port} not taken early ({e})")
+        log(f"sizeup: port {cfg.port} not taken early ({errkind(e)})")
     t.mark("listen")
     return serve(cfg, fence, t, early)
 

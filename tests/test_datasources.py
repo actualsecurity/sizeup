@@ -164,7 +164,7 @@ def test_a_failure_backs_off_doubling_never_past_the_interval_and_shows_its_erro
     r.tick()
     row = r.row("layer")
     assert row["ok"] and row["fails"] == 0 and r.next_due("layer") == p.st["at"] + 3600 + 0.5 * 3600 * ds.JITTER
-    assert any("HTTP 503" in m for m in r.logs)
+    assert any("not refreshed" in m and "HTTP 503" not in m for m in r.logs)   # (its status says why; the log never repeats a provider's text, #930)
 
 
 def test_heavy_pulls_wait_for_the_quiet_hours_once_they_have_data():

@@ -99,6 +99,7 @@ from urllib.parse import parse_qs
 
 from sizeup import hlsseg, httpkeep
 from sizeup.dvrstate import STATE_FILE, TOKEN, DvrState
+from sizeup.logerr import kind as errkind
 
 WINDOW_S = 7200.0
 MAX_BYTES = 6 * 1024 ** 3
@@ -594,7 +595,7 @@ class Dvr:
                 tmp.replace(f)
             except OSError as e:
                 tmp.unlink(missing_ok=True)
-                self.log(f"dvr: {cid}: not written ({type(e).__name__}: {e})")
+                self.log(f"dvr: {cid}: not written ({errkind(e)})")
                 return False
             except BaseException:
                 tmp.unlink(missing_ok=True)
@@ -905,7 +906,7 @@ class Dvr:
                 return body.decode(errors="replace")
             except (HTTPError, URLError, OSError, ValueError) as e:
                 c["chunk"] = ""
-                why = f"{type(e).__name__}: {e}"
+                why = errkind(e)                          # (only for the log: its kind, never the text)
                 gone = master and (getattr(e, "code", None) == 404 or code == 404)
                 short = _short(e, code)
         if cid in self.parked:                            # (#550) a parked camera's trial round: quietly, as it was
@@ -973,12 +974,12 @@ class Dvr:
                     return None
                 if attempt == 2:
                     if cid not in self.parked:
-                        self.log(f"dvr: {cid}: {name} not kept ({e})")
+                        self.log(f"dvr: {cid}: {name} not kept ({errkind(e)})")
                     return None
             except (HTTPError, URLError, OSError, ValueError) as e:
                 if attempt == 2:
                     if cid not in self.parked:
-                        self.log(f"dvr: {cid}: {name} not kept ({type(e).__name__}: {e})")
+                        self.log(f"dvr: {cid}: {name} not kept ({errkind(e)})")
                     return None
         return None
 
@@ -1063,7 +1064,7 @@ class Dvr:
                     hit = self.roads._segment(cid, base, name)    # the viewers' copy: fetched once for both
                 except (HTTPError, URLError, OSError, ValueError) as e:
                     if not trial:                                 # (#550: a parked camera's trial round, quietly)
-                        self.log(f"dvr: {cid}: {name} not kept ({type(e).__name__}: {e})")
+                        self.log(f"dvr: {cid}: {name} not kept ({errkind(e)})")
                     continue
                 body = None if hit.get("noplay") else hit["body"]
             else:
@@ -1149,7 +1150,7 @@ class Dvr:
         try:
             return self.record_once(cid)
         except Exception as e:  # pragma: no cover - one camera's surprise never stops the others
-            self.log(f"dvr: {cid}: {type(e).__name__}: {e}")
+            self.log(f"dvr: {cid}: {errkind(e)}")
             return 0
 
     def start(self) -> Dvr:
@@ -1246,7 +1247,7 @@ class Dvr:
         try:
             self._scan(first=True)
         except Exception as e:  # pragma: no cover - an unreadable folder: what was read stands
-            self.log(f"dvr: the shared index not read whole ({type(e).__name__}: {e})")
+            self.log(f"dvr: the shared index not read whole ({errkind(e)})")
         self._rescanned_at = self.clock()
         self._indexed.set()
         with self._lock:
@@ -1257,7 +1258,7 @@ class Dvr:
         try:
             self._scan()
         except Exception as e:  # pragma: no cover - the next rescan tries again
-            self.log(f"dvr: the folders not read again ({type(e).__name__}: {e})")
+            self.log(f"dvr: the folders not read again ({errkind(e)})")
 
     def checkpoint(self, force: bool = False) -> bool:
         """Each camera's last key, end, offset, the stream's last media sequence and source, and its bytes on disk
@@ -1295,7 +1296,7 @@ class Dvr:
             try:
                 resumed = self.resume()
             except Exception as e:  # pragma: no cover - a state that can't be taken in: the index first
-                self.log(f"dvr: the state not taken in ({type(e).__name__}: {e})")
+                self.log(f"dvr: the state not taken in ({errkind(e)})")
                 resumed = False
             if resumed:
                 threading.Thread(target=self.index_rest, name="dvr-index", daemon=True).start()
@@ -1303,7 +1304,7 @@ class Dvr:
             try:
                 self.scan_now()
             except Exception as e:  # pragma: no cover - an unreadable folder: recorded afresh
-                self.log(f"dvr: the shared index not read ({type(e).__name__}: {e})")
+                self.log(f"dvr: the shared index not read ({errkind(e)})")
                 self._scanned.set()
                 self._indexed.set()
         while not self._stop.is_set():
@@ -1311,7 +1312,7 @@ class Dvr:
             try:
                 self.tick()
             except Exception as e:  # pragma: no cover
-                self.log(f"dvr: {type(e).__name__}: {e}")
+                self.log(f"dvr: {errkind(e)}")
             self._stop.wait(1.0 if self._pool is not None else max(1.0, TICK_S - (self.clock() - t)))
 
     # -- parked (#550): a camera dead upstream, looked at now and then ------------------------------------------------

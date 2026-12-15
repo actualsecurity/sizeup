@@ -99,6 +99,7 @@ from typing import Callable
 
 from sizeup import leaderlock, notify
 from sizeup.leaderlock import LockError, S3Object
+from sizeup.logerr import kind as errkind
 
 DBS = ("cad", "hub", "audio")
 KEY = "replica-watch.json"
@@ -701,7 +702,7 @@ class Pusher:
                 break
             except notify.NotifyError as e:
                 final = getattr(e, "final", False)      # outbound off here (sizeup/outbound.py): no second try
-                self.log(f"replica-watch: push not sent ({e}){': again in 1 s' if not attempt and not final else ''}: {title}")
+                self.log(f"replica-watch: push not sent ({errkind(e)}){': again in 1 s' if not attempt and not final else ''}: {title}")
                 if attempt or final:
                     return False
                 self.sleep(1.0)
@@ -713,7 +714,7 @@ class Pusher:
         try:
             self.store.update(mark)
         except Exception as e:  # noqa: BLE001
-            self.log(f"replica-watch: the {kind} push's time not recorded ({type(e).__name__}: {e})")
+            self.log(f"replica-watch: the {kind} push's time not recorded ({errkind(e)})")
         return True
 
 
@@ -818,7 +819,7 @@ class ReplicaWatch:
                     elif self.followers:
                         self.stop_followers()                      # draining: nothing of ours in its way
                 except Exception as e:  # noqa: BLE001 - the watcher never takes the supervisor down
-                    self.log(f"replica-watch: {type(e).__name__}: {e}")
+                    self.log(f"replica-watch: {errkind(e)}")
                 prev = sup.role
                 self.stop.wait(self.poll_s)
         finally:
@@ -1007,7 +1008,7 @@ class ReplicaWatch:
                 clean(fresh)
                 if attempt == 2:
                     return {"ok": None, "result": f"a fresh restore failed: {e}"[:400], "restore_failed": True}, None, None
-                self.log(f"replica-watch: {db}.sqlite: a fresh restore failed ({str(e)[:200]}): once more")
+                self.log(f"replica-watch: {db}.sqlite: a fresh restore failed ({errkind(e)}): once more")
         if pos is None or not fresh.exists():
             clean(fresh)
             return {"ok": None, "result": "a fresh restore found no backup in S3"}, None, None
@@ -1055,7 +1056,7 @@ class ReplicaWatch:
                              "result": (f"the standby's copy (the takeover's) {why}; a fresh restore from S3 at {at} "
                                         "passes · restart the standby task before deploying: a takeover from this "
                                         "copy may be refused")[:400]}, pos, f"{how}; a fresh restore ok")
-                self.log(f"replica-watch: {db}.sqlite: the check copy drifted ({why}) at "
+                self.log(f"replica-watch: {db}.sqlite: the check copy drifted ({"stopped mid-apply" if copy is None else "failed"}) at "
                          f"{f'{pos:016x}' if isinstance(pos, int) else '?'}; a fresh restore from S3 at {at} is ok: "
                          "re-seeded")
                 return dict(fres, reseeded=why), fpos, f"{how}; check copy {why}, a fresh restore ok"
@@ -1406,7 +1407,7 @@ class ReplicaWatch:
         try:
             doc = self.store.update(merge)
         except Exception as e:  # noqa: BLE001 - S3 unreadable: said from what this task saw
-            self.log(f"replica-watch: can't record the checks ({type(e).__name__}: {e})")
+            self.log(f"replica-watch: can't record the checks ({errkind(e)})")
             doc = json.loads(json.dumps(self.store.last or {}))
             merge(doc)
             self.store.last = doc
@@ -1442,7 +1443,7 @@ class ReplicaWatch:
         try:
             doc = self.store.read()
         except Exception as e:  # noqa: BLE001
-            self.log(f"replica-watch: can't read the record ({type(e).__name__}: {e})")
+            self.log(f"replica-watch: can't read the record ({errkind(e)})")
             return None
         self.write_state(doc)
         return doc
@@ -1460,7 +1461,7 @@ class ReplicaWatch:
                 json.dump(out, f, separators=(",", ":"))
             os.replace(tmp, self.run_dir / STATE_FILE)
         except OSError as e:
-            self.log(f"replica-watch: can't write {STATE_FILE} ({e})")
+            self.log(f"replica-watch: can't write {STATE_FILE} ({errkind(e)})")
 
     # -- a task that fails --------------------------------------------------------------------------------------------
 
@@ -1483,7 +1484,7 @@ class ReplicaWatch:
         self.stop.set()
         now = self.wall()
         ev = {"at": now, "kind": kind, "why": str(why)[:300], "code": code, "task": leaderlock.short(self.holder)}
-        self.log(f"handoff: task failure recorded: {kind}: {ev['why']} (exit {code})")
+        self.log(f"handoff: task failure recorded: {kind} (exit {code})")   # (never its why: an exception's text)
 
         def add(d: dict) -> None:
             d["events"] = ((d.get("events") or []) + [ev])[-EVENTS_MAX:]
@@ -1491,7 +1492,7 @@ class ReplicaWatch:
         try:
             doc = known = self.store.update(add)
         except Exception as e:  # noqa: BLE001
-            self.log(f"replica-watch: can't record the failure ({type(e).__name__}: {e})")
+            self.log(f"replica-watch: can't record the failure ({errkind(e)})")
             doc = {"events": [ev]}
         recent = [e for e in doc.get("events") or [] if isinstance(e, dict) and e.get("kind") not in NOT_FAILURES
                   and now - float(e.get("at") or 0) <= LOOP_WINDOW_S]
@@ -1530,7 +1531,7 @@ class ReplicaWatch:
             known = self.store.update(add)
             self.write_state(known)
         except Exception as e:  # noqa: BLE001 - S3 unreadable: pushed anyway
-            self.log(f"replica-watch: can't record Litestream's restart ({type(e).__name__}: {e})")
+            self.log(f"replica-watch: can't record Litestream's restart ({errkind(e)})")
         k = known if known is not None else {}
         if ok:
             self.pusher.push("litestream", "Hub Litestream restarted", text, priority=4, known=k)
@@ -1568,7 +1569,7 @@ class ReplicaWatch:
         try:
             doc = self.store.update(mark)
         except Exception as e:  # noqa: BLE001
-            self.log(f"replica-watch: can't record that this task serves ({type(e).__name__}: {e})")
+            self.log(f"replica-watch: can't record that this task serves ({errkind(e)})")
             return
         self.write_state(doc)
         if was:

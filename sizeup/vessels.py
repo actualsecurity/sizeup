@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs
 
+from sizeup.logerr import kind as errkind
 from sizeup.wsclient import WebSocket, WebSocketError
 
 UA = "Port Chester Fire Department - sizeup emergency situational awareness application (github.com/actualsecurity/sizeup)"
@@ -591,12 +592,13 @@ class AisStreamFeed:
             else:
                 st.update(state="idle", rest_until=max(st["rest_until"], now + BACKOFF_S[0]))
         except PermissionError as e:
-            self._fail(f"key refused ({e})", REFUSED_S)
+            self._fail(f"key refused ({e})", REFUSED_S, kind=f"key refused ({errkind(e)})")
         except (OSError, WebSocketError, ValueError) as e:
-            self._fail(f"{type(e).__name__}: {e}"[:160])
+            self._fail(f"{type(e).__name__}: {e}"[:160], kind=errkind(e))
         except Exception as e:  # noqa: BLE001 - the feed must never die
-            self._fail(f"{type(e).__name__}: {e}"[:160])
-            self.log("vessels: aisstream: " + "".join(traceback.format_exception(type(e), e, e.__traceback__))[-800:])
+            self._fail(f"{type(e).__name__}: {e}"[:160], kind=errkind(e))
+            # (the frames only: format_exception would carry the message)
+            self.log(f"vessels: aisstream: {errkind(e)}\n" + "".join(traceback.format_tb(e.__traceback__))[-800:])
         finally:
             ws, self.ws = self.ws, None
             if ws is not None:
@@ -608,14 +610,14 @@ class AisStreamFeed:
         except Exception:  # noqa: BLE001
             return False
 
-    def _fail(self, why: str, wait: float | None = None) -> None:
+    def _fail(self, why: str, wait: float | None = None, kind: str = "") -> None:
         st = self.st
         st["fails"] += 1
         if wait is None:
             wait = min(BACKOFF_S[1], BACKOFF_S[0] * 2 ** min(st["fails"] - 1, 20))
         st.update(state="resting", error=why, rest_until=self.clock() + wait)
         if st["fails"] in (1, 5) or st["fails"] % 50 == 0 or wait >= REFUSED_S:
-            self.log(f"vessels: aisstream.io: {why}; next try in {wait:.0f} s")
+            self.log(f"vessels: aisstream.io: {kind or why}; next try in {wait:.0f} s")
 
     def public(self) -> dict:
         st = self.st

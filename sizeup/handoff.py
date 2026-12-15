@@ -121,6 +121,7 @@ from typing import Callable
 
 from sizeup import leaderlock
 from sizeup.leaderlock import LeaderLock, LockError, LockLost, txid
+from sizeup.logerr import kind as errkind
 from sizeup.timing import Phases
 from sizeup.web.updating import serve_updating
 
@@ -507,7 +508,7 @@ def serve(port: int, handler, host: str = "127.0.0.1") -> ThreadingHTTPServer | 
     try:
         srv = ThreadingHTTPServer((host, port), handler)
     except OSError as e:
-        log(f"handoff: port {port}: {e}")
+        log(f"handoff: port {port}: {errkind(e)}")
         return None
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.2}, name=f"http-{port}", daemon=True).start()
@@ -580,9 +581,10 @@ class Supervisor:
 
     # -- small helpers ------------------------------------------------------------------------------------
 
-    def note(self, what: str) -> None:
+    def note(self, what: str, said: str = "") -> None:
+        """what: the event as shown; said: the log's wording of it when what carries an exception's text."""
         self.events.append(what)
-        log(f"handoff: {what}")
+        log(f"handoff: {said or what}")
 
     @property
     def standby_dir(self) -> Path:
@@ -708,7 +710,7 @@ class Supervisor:
         try:
             self.env.warm_caches(120.0)
         except Exception as e:  # never fatal: the app fetches them from their sources
-            log(f"handoff: cache copies not restored ({type(e).__name__}: {e})")
+            log(f"handoff: cache copies not restored ({errkind(e)})")
         self.caches_warm.set()
 
     def check_followers(self) -> None:
@@ -837,11 +839,11 @@ class Supervisor:
                 nxt = self.mono() + self.t["RENEW_S"]
             except LockLost as e:
                 if mine():                    # (not: we released it a moment ago)
-                    log(f"handoff: LOCK LOST: {e}")
+                    log(f"handoff: LOCK LOST: {errkind(e)}")
                     self.lost.set()
                 return
             except Exception as e:  # LockError and anything else: try again soon; held() runs out by itself
-                log(f"handoff: renew failed ({type(e).__name__}: {e}): again in 2 s")
+                log(f"handoff: renew failed ({errkind(e)}): again in 2 s")
                 nxt = self.mono() + 2.0
 
     def start_renewing(self) -> None:
@@ -871,7 +873,7 @@ class Supervisor:
         except LockLost:
             self.lost.set()
         except Exception as e:
-            log(f"handoff: couldn't say {phase} ({type(e).__name__}: {e}): the next renew does")
+            log(f"handoff: couldn't say {phase} ({errkind(e)}): the next renew does")
 
     def must_hold(self) -> None:
         """Raise _Fenced unless we may write now."""
@@ -880,10 +882,10 @@ class Supervisor:
 
     # -- fencing -------------------------------------------------------------------------------------------
 
-    def fence(self, why: str) -> int:
+    def fence(self, why: str, said: str = "") -> int:
         """Stop every write NOW: SIGKILL, no drain, no release (the lease runs out by itself)."""
         self.role = "fenced"
-        self.note(f"FENCED: {why}: app and Litestream killed")
+        self.note(f"FENCED: {why}: app and Litestream killed", f"FENCED: {said or why}: app and Litestream killed")
         for p in (self.app, self.warm_app, self.litestream, *self.followers.values()):
             if p is not None:
                 p.kill()
@@ -925,7 +927,7 @@ class Supervisor:
             code = self._run()
         except _Fenced as e:
             self.failure = ("fenced", str(e))
-            code = self.fence(str(e))
+            code = self.fence(str(e), e.said)
         except Exception as e:
             self.failure = ("crashed", f"{type(e).__name__}: {e}")
             raise
@@ -949,7 +951,7 @@ class Supervisor:
         try:
             self.watch.report(kind, why, 1 if code is None else code)     # within 20 s in all, DNS included
         except Exception as e:  # noqa: BLE001 - never in the way of the exit
-            log(f"handoff: the failure couldn't be reported ({type(e).__name__}: {e})")
+            log(f"handoff: the failure couldn't be reported ({errkind(e)})")
 
     def _beat(self) -> None:
         while self.role not in ("done",) and not self._beat_stop.is_set():
@@ -977,7 +979,7 @@ class Supervisor:
                 errors_since = None
             except LockError as e:
                 errors_since = errors_since or self.mono()
-                log(f"handoff: lock not readable ({e})")
+                log(f"handoff: lock not readable ({errkind(e)})")
                 if self.mono() - errors_since > self.t["RESTORE_S"]:
                     self.failure = ("lock_unreadable", f"the lock unreadable for {self.t['RESTORE_S']:.0f} s: {e}")
                     self.note("the lock unreadable too long: exiting")
@@ -1010,7 +1012,7 @@ class Supervisor:
         except _Fenced:
             raise
         except Exception as e:
-            self.note(f"takeover failed: {type(e).__name__}: {e}")
+            self.note(f"takeover failed: {type(e).__name__}: {e}", f"takeover failed: {errkind(e)}")
             self.failure = ("takeover_failed", f"{type(e).__name__}: {e}")
             if isinstance(e, ReplicaMismatch):
                 self._stop_mismatched()
@@ -1058,7 +1060,7 @@ class Supervisor:
             if released is not None and released > have:
                 raise RuntimeError(f"the replica of {db} is at {have}, behind the release ({released})")
             if released is not None and have > released:
-                log(f"handoff: the replica of {db} is at {have}, past the release ({released}): restoring to {have}")
+                log(f"handoff: the replica of {db} is at {int(have)}, past the release ({released}): restoring to {int(have)}")
             out[db] = have
         return out
 
@@ -1412,10 +1414,12 @@ class Supervisor:
         self.restarts += 1
         self.suspect = failed
         if failed:
+            tail = (f" in {self.t['TRUNCATE_S']:.0f} s: what the app wrote while Litestream was down may be "
+                    "missing from the replica with no error. Tried again; a release while it lasts is unclean")
             self.note(f"WARNING: REPLICA UNVERIFIED: {why}; started again WITHOUT a TRUNCATE checkpoint of "
-                      + ", ".join(f"{db}.sqlite ({w})" for db, w in failed.items())
-                      + f" in {self.t['TRUNCATE_S']:.0f} s: what the app wrote while Litestream was down may be "
-                      "missing from the replica with no error. Tried again; a release while it lasts is unclean")
+                      + ", ".join(f"{db}.sqlite ({w})" for db, w in failed.items()) + tail,
+                      f"WARNING: REPLICA UNVERIFIED: {why}; started again WITHOUT a TRUNCATE checkpoint of "
+                      + ", ".join(f"{db}.sqlite ({str(w).split(':', 1)[0]})" for db, w in failed.items()) + tail)
         else:
             self.note(f"{why}: started again after a TRUNCATE checkpoint of every file (Litestream snapshots each: "
                       "nothing written while it was down is missed)"
@@ -1430,7 +1434,7 @@ class Supervisor:
         try:
             tell(why, failed, healed)
         except Exception as e:  # noqa: BLE001 - never in the way
-            log(f"handoff: Litestream's restart couldn't be recorded ({type(e).__name__}: {e})")
+            log(f"handoff: Litestream's restart couldn't be recorded ({errkind(e)})")
 
     def _kick(self, ls: Proc) -> None:
         """A Litestream started again while the app writes: asked to sync every file now (`litestream sync`),
@@ -1456,7 +1460,7 @@ class Supervisor:
             if not left:
                 log("handoff: Litestream, started again, synced every file when asked")
             elif mine():
-                log(f"handoff: Litestream, started again, didn't sync {', '.join(left)} when asked ({why}): at its "
+                log(f"handoff: Litestream, started again, didn't sync {', '.join(left)} when asked ({errkind(why)}): at its "
                     "next tick")
         threading.Thread(target=run, name="litestream-kick", daemon=True).start()
 
@@ -1485,7 +1489,7 @@ class Supervisor:
                         break
                     except Exception as e:
                         if self.mono() >= end or (self.litestream.poll() is not None):
-                            log(f"handoff: {db} not confirmed in S3: {e}")
+                            log(f"handoff: {db} not confirmed in S3: {errkind(e)}")
                             clean = False
                             break
                         self.must_hold()
@@ -1507,9 +1511,10 @@ class Supervisor:
         try:
             released = self.lock.release(positions if clean else None, clean, extra)
         except LockLost as e:
-            raise _Fenced(f"lost the lock before releasing it: {e}") from None
+            raise _Fenced(f"lost the lock before releasing it: {e}", f"lost the lock before releasing it: {errkind(e)}") from None
         except LockError as e:
-            self.note(f"release not confirmed ({e}): the lease runs out by itself in {leaderlock.TTL_S:.0f} s")
+            self.note(f"release not confirmed ({e}): the lease runs out by itself in {leaderlock.TTL_S:.0f} s",
+                      f"release not confirmed ({errkind(e)}): the lease runs out by itself in {leaderlock.TTL_S:.0f} s")
             released = ""
         self.drop_lease()
         self.released_positions = positions if clean else None
@@ -1537,7 +1542,7 @@ class Supervisor:
         try:
             halt()
         except Exception as e:  # noqa: BLE001 - never in the drain's way
-            log(f"handoff: replica watch halt: {type(e).__name__}: {e}")
+            log(f"handoff: replica watch halt: {errkind(e)}")
 
     def _heal_at_drain(self) -> None:
         """A file still suspect at the drain: the app is gone, so nothing is in a checkpoint's way. Litestream
@@ -1657,7 +1662,7 @@ class Supervisor:
         except _Fenced:
             raise
         except Exception as e:  # LockError, the replica unreadable: not taken back
-            log(f"handoff: not taken back ({type(e).__name__}: {e})")
+            log(f"handoff: not taken back ({errkind(e)})")
             if self.lock.generation > 0:
                 try:
                     self.lock.release(self.released_positions, True)
@@ -1699,7 +1704,7 @@ class Supervisor:
         except _Fenced:
             raise
         except Exception as e:
-            self.note(f"taking back failed: {e}")
+            self.note(f"taking back failed: {e}", f"taking back failed: {errkind(e)}")
             self.failure = ("retake_failed", f"{type(e).__name__}: {e}")
             if isinstance(e, ReplicaMismatch):
                 self._stop_mismatched()
@@ -1710,7 +1715,9 @@ class Supervisor:
 
 
 class _Fenced(Exception):
-    pass
+    def __init__(self, why: str, said: str = ""):
+        super().__init__(why)
+        self.said = said or why                  # the log's wording (why may carry an exception's text)
 
 
 class ReplicaMismatch(RuntimeError):
@@ -1740,7 +1747,7 @@ def main(argv: list[str] | None = None) -> int:
         (shared / ".w").write_text("")
         (shared / ".w").unlink()
     except OSError as e:
-        print(f"sizeup.handoff: the shared folder {shared} isn't writable ({e}): the connector could never start",
+        print(f"sizeup.handoff: the shared folder {shared} isn't writable ({errkind(e)}): the connector could never start",
               file=sys.stderr)
         return 2
     env = Env(args.config, state, args.litestream_config, os.environ["LITESTREAM_SOCKET"],
@@ -1750,7 +1757,7 @@ def main(argv: list[str] | None = None) -> int:
         from sizeup import replicawatch
         watch = replicawatch.from_env(lock.holder, run_dir, state, args.litestream_config, args.config, log=log)
     except Exception as e:  # noqa: BLE001 - never in the way of the hub
-        log(f"handoff: replica watch off ({type(e).__name__}: {e})")
+        log(f"handoff: replica watch off ({errkind(e)})")
     sup = Supervisor(lock, env, run_dir, shared, int(os.environ.get("SIZEUP_CONTROL_PORT", "8089")), watch=watch,
                      timing={"CREATED_WAIT_S": created_wait_s(sync_s)})
     signal.signal(signal.SIGTERM, sup.on_term)
@@ -1760,7 +1767,7 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=updatenotice.run_beacon, args=(lambda: sup.role, lock.holder, lock.build, sup.term),
                          name="update-beacon", daemon=True).start()
     except Exception as e:  # noqa: BLE001 - never in the way of the hub
-        log(f"handoff: update beacon off ({type(e).__name__}: {e})")
+        log(f"handoff: update beacon off ({errkind(e)})")
     log(f"handoff: this task is {leaderlock.short(lock.holder)}; the lock is s3://{lock.obj.bucket}/{lock.obj.key}")
     log(f"handoff: Litestream reads each WAL into a file for S3 every {sync_s} s ({SYNC_ENV}); a handoff syncs at once")
     return sup.run()

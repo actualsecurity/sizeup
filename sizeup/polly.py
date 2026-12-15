@@ -43,6 +43,8 @@ from xml.sax.saxutils import escape
 
 import numpy as np
 
+from sizeup.logerr import kind as errkind
+
 RATE = 16000
 CONNECT_S = 3.0
 READ_S = 10.0
@@ -336,7 +338,7 @@ def _say(text: str, voice: str, speed: float, reg: str, log: Callable[[str], Non
             _works[(reg, voice)] = works
             if last is not None and log:
                 log(f"Polly: {voice} speaks with the {engine} engine"
-                    f"{'' if works[1] else ' at its own pace'} ({last})")
+                    f"{'' if works[1] else ' at its own pace'} ({errkind(last)})")
         return pcm
     raise last or PollyError(f"{voice}: no engine to try")
 

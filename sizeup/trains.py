@@ -144,6 +144,7 @@ from urllib.request import Request, urlopen
 from sizeup import USER_AGENT as UA
 from sizeup import railassets
 from sizeup import traintime
+from sizeup.logerr import kind as errkind
 
 SOURCE = "MTA"
 LABEL = "MTA Metro-North Railroad"
@@ -1962,18 +1963,21 @@ class Trains:
                                      or bool(self.rt["error"]) or self.model is None and bool(self.st["error"]),
                                      timeout=WAIT_FIRST_S)
 
-    def _failed(self, st: dict, now: float, code: int, why: str, backoff: tuple[float, float], what: str) -> bool:
+    def _failed(self, st: dict, now: float, code: int, why: str, backoff: tuple[float, float], what: str, kind: str = "") -> bool:
         st["fails"] += 1
+        lw = kind or why                        # (what the log says: the error's kind, never its text)
         if code in (401, 403):
             wait, why = REFUSED_S, f"the MTA refused the request ({why}){'' if self.key else '; a key may be needed now (SIZEUP_MTA_KEY)'}"
+            lw = f"the MTA refused the request ({lw}){'' if self.key else '; a key may be needed now (SIZEUP_MTA_KEY)'}"
         elif code == 429:
             wait, why = RATE_LIMITED_S, f"MTA rate limit ({why})"
+            lw = f"MTA rate limit ({lw})"
         else:
             wait = min(backoff[1], backoff[0] * 2 ** min(st["fails"] - 1, 30))
         with self._fresh:
             st.update(error=why, next=now + wait)
             self._fresh.notify_all()
-        self.log(f"trains: {what}: {why}; next try in {wait:.0f} s")
+        self.log(f"trains: {what}: {lw}; next try in {wait:.0f} s")
         return False
 
     def refresh_rt(self) -> bool:
@@ -1989,9 +1993,9 @@ class Trains:
         except HTTPError as e:
             return self._failed(self.rt, now, e.code, f"HTTP {e.code}", BACKOFF_S, "realtime")
         except (URLError, OSError, ValueError) as e:
-            return self._failed(self.rt, now, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", BACKOFF_S, "realtime")
+            return self._failed(self.rt, now, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", BACKOFF_S, "realtime", kind=errkind(e))
         except Exception as e:  # a surprise in the feed must not stop the schedule
-            return self._failed(self.rt, now, 0, f"{type(e).__name__}: {e}", BACKOFF_S, "realtime")
+            return self._failed(self.rt, now, 0, f"{type(e).__name__}: {e}", BACKOFF_S, "realtime", kind=errkind(e))
         with self._fresh:
             self.feed = feed
             self._remerge_locked(now)
@@ -2009,7 +2013,7 @@ class Trains:
             try:
                 self.on_change()
             except Exception as e:  # noqa: BLE001
-                self.log(f"trains: push: {type(e).__name__}: {e}")
+                self.log(f"trains: push: {errkind(e)}")
 
     def _gtfs_first_seen(self) -> dict[str, float]:
         """{train id: when its current GTFS-realtime position first appeared (the feed's time)}: how new it is."""
@@ -2040,7 +2044,7 @@ class Trains:
         try:
             pts = list(self.hot_points() or [])
         except Exception as e:  # noqa: BLE001 - the CAD's trouble never stops the trains
-            self.log(f"trains: incidents for the poll rate: {type(e).__name__}: {e}")
+            self.log(f"trains: incidents for the poll rate: {errkind(e)}")
             pts = []
         m = self.model
         for p in pts:
@@ -2090,9 +2094,9 @@ class Trains:
         except HTTPError as e:
             return self._failed(self.st, now, e.code, f"HTTP {e.code}", STATIC_BACKOFF_S, "stations and line")
         except (URLError, OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
-            return self._failed(self.st, now, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", STATIC_BACKOFF_S, "stations and line")
+            return self._failed(self.st, now, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", STATIC_BACKOFF_S, "stations and line", kind=errkind(e))
         except Exception as e:
-            return self._failed(self.st, now, 0, f"{type(e).__name__}: {e}", STATIC_BACKOFF_S, "stations and line")
+            return self._failed(self.st, now, 0, f"{type(e).__name__}: {e}", STATIC_BACKOFF_S, "stations and line", kind=errkind(e))
         with self._fresh:
             self.model = model
             self.track.rebase(model)
@@ -2178,7 +2182,7 @@ class Trains:
             tmp.write_text(json.dumps(doc, separators=(",", ":")))
             tmp.replace(self.points_file)
         except OSError as e:
-            self.log(f"trains: reporting points not saved ({type(e).__name__}: {e})")
+            self.log(f"trains: reporting points not saved ({errkind(e)})")
 
     def _save(self, static: dict) -> None:
         if not self.cache:
@@ -2189,7 +2193,7 @@ class Trains:
             tmp.write_text(json.dumps({"at": self.st["at"], "modified": self.st["modified"], "static": static}, separators=(",", ":")))
             tmp.replace(self.cache)
         except OSError as e:
-            self.log(f"trains: cache not saved ({type(e).__name__}: {e})")
+            self.log(f"trains: cache not saved ({errkind(e)})")
 
     # -- what the pages get ------------------------------------------------------------------------------------
 

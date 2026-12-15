@@ -616,7 +616,7 @@ def test_the_reader_survives_a_surprise_and_says_so_while_it_lasts(gaz, monkeypa
     try:
         assert wait_for(lambda: (p.ask(), all(x.status["at"] for x in p.feeds))[1])
         assert p.running and len(passes) >= 2                          # the surprise didn't end it
-        assert any(m.startswith("roadwork: reader error (TypeError: Object of type bytes") for m in logs)
+        assert any(m.startswith("roadwork: reader error (TypeError)") and "bytes" not in m for m in logs)
         assert p.loop_error == "" and p.reader_problem() == "" and p.public()["reader"] == ""
     finally:
         p.stop()
