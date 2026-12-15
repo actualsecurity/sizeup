@@ -78,7 +78,7 @@ def test_edits_persist_across_a_restart_and_survive_a_changed_data_file(tmp_path
                           "('event_class', 'NOPE', '\"emergency\"', 0)")
     logged = []
     cad3 = Cad(Settings(db=str(tmp_path / "cad.sqlite")), log=logged.append)
-    assert any("settings edits not applied" in m and "NOPE" in m for m in logged)
+    assert any("settings edits not applied" in m and "CadError" in m for m in logged)
     assert next(x for x in cad3.lists.event_types if x["code"] == "ALARM")["color"] == "#CC0000"
 
 
