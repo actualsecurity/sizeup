@@ -663,3 +663,52 @@ def test_an_owed_priority_clip_interrupts_a_normal_one_on_unmute(browser, site):
     wait(pg, "() => LivePlayer.debug.playing === 'pd-1'", timeout=8000)
     assert pg.evaluate("() => LivePlayer.debug.t") < 0.8          # pd-1 played muted from its start: whole again
     assert not pg.errors, pg.errors
+
+
+def test_after_a_mute_longer_than_max_age_old_owed_normal_ones_go_and_the_rest_play(browser, site):  # noqa: F811
+    """The admin, 2026-12-14 ("same as after a pause"): muted longer than Max age (10 s here), on unmute an owed Normal
+    clip that ended more than Max age ago is let go; an owed Priority one, an emergency (on a Normal channel) and a
+    long Normal one that ended recently (aged from its end, not its start) are kept and play."""
+    air = Air()
+    air.prefs = {"signed_in": True, "id": 7, "prefs": {"listen": {"rules": POLICE_NORMAL, "max_age": 10}}}
+    pg = open_console(browser, site, air)
+    played = []
+    pg.expose_function("seen_play", lambda rid: played.append(rid))
+    listen_on(pg)
+    silence(pg, "mute")
+    t0 = time.time()
+    air.heard("pd-old", "p25:westchester:2222", "police", False, 1.0, "PD Main", talkgroup=2222)
+    air.heard("fg-1", "fm:FG1", "fire", True, 1.0, "FG1")
+    air.heard("pd-emg", "p25:westchester:2222", "police", False, 1.0, "PD Main", talkgroup=2222, emergency=True)
+    push(pg)
+    wait(pg, "() => LivePlayer.mutedOwed.length === 3", timeout=10000)
+    air.heard("pd-long", "p25:westchester:2222", "police", False, 9.0, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, "() => LivePlayer.mutedOwed.length === 4", timeout=15000)
+    assert time.time() - t0 < 14.0
+    pg.wait_for_timeout(max(0.0, t0 + 14.5 - time.time()) * 1000)  # pd-old ended ~11 s ago; pd-long ~1-2 s ago
+    pg.evaluate("""() => setInterval(() => { const p = LivePlayer.debug.playing;
+        if (p && p !== window.__last) { window.__last = p; window.seen_play(p); } }, 30)""")
+    silence(pg, "mute", on=False)
+    wait(pg, "() => LivePlayer.debug.playing === 'pd-long'", timeout=10000)
+    pg.wait_for_timeout(300)                           # (the recorder's last call in)
+    assert played[:3] == ["fg-1", "pd-emg", "pd-long"], played
+    assert pg.evaluate("() => LivePlayer.debug.dropped") == 1
+    assert not pg.errors, pg.errors
+
+
+def test_a_mute_shorter_than_max_age_lets_nothing_owed_go(browser, site):  # noqa: F811
+    """Muted less than Max age: every owed clip plays on unmute, the Normal ones too, however old by then."""
+    air = Air()
+    air.prefs = {"signed_in": True, "id": 7, "prefs": {"listen": {"rules": POLICE_NORMAL, "max_age": 10}}}
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    air.heard("pd-1", "p25:westchester:2222", "police", False, 1.0, "PD Main", talkgroup=2222, start=time.time() - 8)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'pd-1'")
+    silence(pg, "mute")                                # muted at its start: owed whole, already 8+ s old
+    wait(pg, "() => LivePlayer.mutedOwed.length === 1", timeout=8000)
+    pg.wait_for_timeout(2500)                          # past Max age from its end by now; the mute ~4 s: short
+    silence(pg, "mute", on=False)
+    wait(pg, "() => LivePlayer.debug.playing === 'pd-1'", timeout=5000)
+    assert not pg.errors, pg.errors

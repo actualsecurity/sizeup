@@ -668,3 +668,22 @@ def test_the_normal_cap_never_trims_an_owed_one_while_others_wait():
       out([q.nq.length, q.nq[0].id, q.nq[1].id, q.dropped]);
     """)
     assert got == [15, "owed", "n3", 3]
+
+
+def test_after_a_long_mute_an_owed_normal_one_too_old_from_its_end_goes_priority_and_emergencies_never():
+    """muteStale (the admin, 2026-12-14: "same as after a pause"): an owed Normal one older than max_age, aged from its
+    transmission's end (the row's end, else start + the row's seconds, else + its clip's length), is let go after a
+    long mute; a Priority one, an emergency or an alarm never."""
+    got = run("""
+      const pr = p({}), NOW = 1000;   // max_age 60
+      const it = (o, r) => Object.assign({ id: "x", start: 900, lvl: "normal", row: Object.assign({}, r) }, o);
+      out([C.muteStale(it({}), NOW, pr),                                   // ended 100 s ago (no length): gone
+           C.muteStale(it({ lvl: "priority" }), NOW, pr),                  // Priority: kept
+           C.muteStale(it({}, { emergency: true }), NOW, pr),              // emergency: kept
+           C.muteStale(it({}, { alarm_level: 2 }), NOW, pr),               // alarm: kept
+           C.muteStale(it({ dur: 50 }), NOW, pr),                          // its clip 50 s: ended 50 s ago, kept
+           C.muteStale(it({}, { seconds: 45 }), NOW, pr),                  // the row's length
+           C.muteStale(it({ dur: 50 }, { end: 920 }), NOW, pr),            // the row's end first
+           C.muteStale(it({ start: 950 }), NOW, pr)]);                     // 50 s old: kept
+    """)
+    assert got == [True, False, False, False, False, False, True, False]

@@ -273,6 +273,16 @@ window.ListenCore = (() => {
     if (Number.isFinite(dur) && dur > 0 && muteAt >= dur - 0.25) return null;
     return Math.max(Math.max(0, +from || 0), muteAt - 0.5);
   }
+  // After a mute longer than max_age (the admin, 2026-12-14: "same as after a pause"): an owed Normal one older than
+  // max_age is let go, aged from its transmission's end (the row's end, else its start + its length, the row's or its
+  // clip's, dur), so a long one just over is kept. A Priority one and an emergency (the row's flag, an alarm): always
+  function muteStale(it, now, p) {
+    const r = (it && it.row) || {};
+    if (!it || it.lvl === "priority" || r.emergency || r.alarm_level) return false;
+    const len = +r.seconds > 0 ? +r.seconds : (Number.isFinite(+it.dur) && +it.dur > 0 ? +it.dur : 0);
+    const end = +r.end > 0 ? +r.end : +it.start + len;
+    return now - end > p.max_age;
+  }
   const muteCut = (L) => Number.isFinite(L && L.mute) && (+L.played || 0) > L.mute + 0.05;
   const heardTo = (L) => {
     const p = +(L && L.played) || 0, h = L && L.hole, m = L && L.mute;
@@ -486,7 +496,7 @@ window.ListenCore = (() => {
   }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
            make, add, next, rejudge, waiting, liveRow, liveTalker, wanted, holds, handoff, lostOf, lostAt, lostHeard, lostCovered, heardWhole, joinedLate,
-           heardTo, holeAt, firstHole, muteCut, muteReplay, SILENT_VOL,
+           heardTo, holeAt, firstHole, muteCut, muteReplay, muteStale, SILENT_VOL,
            CODECS, decodeChunk, Resampler, LEAD, leadStart, leadNext, spreadOf };
 })();
 
@@ -1033,8 +1043,10 @@ window.LivePlayer = (() => {
     const d = Date.now() < (st.duckUntil || 0) ? DUCK : 1;          // duck(): a console tone is sounding
     b.volume = st.volume * d;
     a.volume = (st.over ? st.volume * DUCK : st.volume) * d;
-    if (silent()) { muteMark(a); muteMark(b); } else if (st.wasSilent) unmuted();
-    st.wasSilent = silent();
+    const was = st.wasSilent;
+    st.wasSilent = silent();                       // (first: unmuted() starts what is owed, which comes back here)
+    if (st.wasSilent && !was) st.silentSince = Date.now();
+    if (st.wasSilent) { muteMark(a); muteMark(b); } else if (was) unmuted();
   }
   // muted or at volume 0 (never the duck): what plays is not heard
   const silent = () => st.muted || !(st.volume >= C.SILENT_VOL);
@@ -1061,6 +1073,15 @@ window.LivePlayer = (() => {
       delete it.muteAt;
       if (r !== null) { try { el.el.currentTime = r; } catch (_) { /* not loaded: from where it is */ } }
     }
+    // a mute longer than max_age: the owed Normal ones too old let go first, as after a pause (C.muteStale)
+    if (Date.now() - (st.silentSince || Date.now()) > st.p.max_age * 1000) {
+      const t = now(), old = (it) => !!(it && it.muteOwed && C.muteStale(it, t, st.p));
+      const n = st.mutedOwed.length + st.q.nq.length + (st.q.paused ? 1 : 0);
+      st.mutedOwed = st.mutedOwed.filter((it) => !old(it));
+      st.q.nq = st.q.nq.filter((it) => !old(it));
+      if (old(st.q.paused)) st.q.paused = null;
+      st.q.dropped += n - (st.mutedOwed.length + st.q.nq.length + (st.q.paused ? 1 : 0));
+    }
     const owed = st.mutedOwed.splice(0).sort((x, y) => y.start - x.start);
     for (const it of owed) {
       it.owed = true;
@@ -1077,6 +1098,8 @@ window.LivePlayer = (() => {
     delete it.muteAt;
     if (r === null) return false;
     it.at = r;
+    it.dur = el.el.duration;
+    it.muteOwed = true;
     st.mutedOwed.push(it);
     return true;
   }
@@ -1088,7 +1111,8 @@ window.LivePlayer = (() => {
     delete it.muteAt;
     if (r === null) return;
     it.at = Math.min(+it.at || 0, r);
-    it.owed = true;
+    it.dur = el.el.duration;
+    it.owed = it.muteOwed = true;
   }
   // The console's own tone (a new county-feed incident, radio.js): the player stays on, quieter for ms, then back.
   function duck(ms) {
