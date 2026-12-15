@@ -1371,10 +1371,10 @@
   .lp-p { --c: var(--warn); }
   .lp-live { --c: var(--ok); }
   .lp-queue { font-variant-numeric: tabular-nums; }
-  .lp-tonow { position: relative; letter-spacing: -0.35em; padding-inline-end: calc(var(--s-1) + 0.35em); }
+  .lp-tonow { position: relative; letter-spacing: -0.35em; padding-inline-end: var(--s-2); }
   .lp-tonow .lp-n { position: absolute; inset-block-start: -0.35em; inset-inline-end: -0.45em; letter-spacing: 0;
-                    min-inline-size: 1.4em; padding-inline: 0.25em; border-radius: 0.7em; font-size: var(--fs-xs);
-                    line-height: 1.4em; text-align: center; font-variant-numeric: tabular-nums;
+                    min-inline-size: 1.4em; padding-inline: var(--s-1); border-radius: 0.7em; font-size: var(--fs-xs);
+                    line-height: var(--lh-xs); text-align: center; font-variant-numeric: tabular-nums;
                     background: var(--warn); color: var(--bg); pointer-events: none; }
   .lp-tonow .lp-n[hidden] { display: none; }
   /* recent talkers (radio.js history): dimmed, in the dock's flow (never over its controls), each fading out */
