@@ -56,9 +56,9 @@ $PinsJson = @'
     },
     "worker_py": {
       "what": "worker.py (first install; it updates itself afterwards)",
-      "url": "https://raw.githubusercontent.com/actualsecurity/sizeup/96d15de56bd1843fd64b93ca6881fbbd5537b08b/deploy/stt-worker/worker.py",
-      "bytes": 394370,
-      "sha256": "9AB0A8474700E23CF72D5AB81B563FE575E2EB5C406394FC0F690A95FD3628A9"
+      "url": "https://raw.githubusercontent.com/actualsecurity/sizeup/d6c8a62c6bc2708958506969012061a4260d48ea/deploy/stt-worker/worker.py",
+      "bytes": 396381,
+      "sha256": "5426C3A1CBA36C0EE98DC649070B7AE7CF24962502ECEAB570E8DB8DF78801D3"
     },
     "llama_zip": {
       "what": "llama.cpp b12728, CUDA 12.4 (llama-server.exe; Qwen3-ASR's audio needs b12643 or later)",
