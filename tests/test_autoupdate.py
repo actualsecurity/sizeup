@@ -1175,7 +1175,7 @@ def test_a_fetch_that_hangs_while_late_still_switches_to_the_staged_build(statio
     log = u.p.log.read_text().splitlines()
     assert f"-> {new[:7]}: ok in " in log[0] and "went: still carrier open on FG1 after 5 min: switching anyway" in log[0]
     said = "\n".join(u.lines)
-    assert f"can't look up the hub's {unseen[:7]} (git fetch: timed out after 60 s): switching to the staged build" in said
+    assert f"can't look up the hub's {unseen[:7]} (StepError 1): switching to the staged build" in said
     assert tried[0] == 60
     st = u.load()
     assert st["state"] == "behind" and st["last"]["result"] == "no fetch" and "timed out after 600 s" in st["last"]["why"]
@@ -1192,3 +1192,50 @@ def test_settle_and_ceiling_can_come_from_the_updaters_environment(monkeypatch):
     assert seen["settle"] == au.SETTLE_S
     text = (Path(__file__).parent.parent / ".github" / "scripts" / "station-update.sh").read_text()
     assert "Environment=SIZEUP_UPDATE_SETTLE_S=0" in text                  # CI's real station: no 10 min per step
+
+
+# -- #930: an exception's message is never in a log line or a CLI error -------------------------------------------------
+
+ADDR = "88 Zephyrwind Lane"        # invented: what an exception's message might quote
+
+
+def test_errkind_is_a_module_level_name_and_never_carries_the_message():
+    assert au.errkind(OSError(2, f"no such {ADDR}")) == "FileNotFoundError 2"
+    assert au.errkind(StepError(f"git: {ADDR}", 87)) == "StepError 87"
+    assert ADDR not in au.errkind(ValueError(ADDR)) and au.errkind(None) == "NoneType"
+
+
+def test_a_want_file_that_cannot_be_written_says_the_error_type_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(au, "STABLE_S", 0.0)
+    run = tmp_path / ADDR
+    run.mkdir()
+    said: list[str] = []
+    w = Watch(own=A, run_dir=str(run), state_path=str(tmp_path / "none.json"), clock=lambda: 1e9, log=said.append)
+    w.hub(B)
+    assert (run / "update-wanted").read_text() == B + "\n"
+    (run / "update-wanted").unlink()
+    (run / "update-wanted").mkdir()                       # a directory where the file goes: the write fails
+    w.hub(A)
+    assert said and "can't write" in said[-1] and "IsADirectoryError" in said[-1]
+    assert not [m for m in said if "Zephyrwind" in m.split(": ", 1)[-1].replace(str(run / "update-wanted"), "")]
+
+
+def test_status_and_doctor_that_cannot_read_the_state_say_the_error_type_only(monkeypatch, capsys):
+    class Broken:
+        def report(self):
+            raise OSError(5, f"unreadable at {ADDR}")
+
+    monkeypatch.setattr(au, "Updater", lambda **kw: Broken())
+    for cmd in ("status", "doctor"):
+        assert au.main([cmd]) == 0
+    out = capsys.readouterr().out
+    assert "OSError 5" in out and ADDR not in out
+
+
+def test_a_build_failure_reaches_the_journal_as_its_type_only(station):
+    """The journal is shipped to the hub's logs (#930): the error's text stays in /var/log/sizeup-update.log."""
+    repo, u = station
+    st = u.load()
+    u._not_built(st, StepError(f"git: {ADDR}", 1), "tag", repo.shas[0], repo.shas[0], 1, True, {})
+    assert u.lines and "StepError" in u.lines[-1] and ADDR not in "\n".join(u.lines)
+    assert ADDR in u.p.log.read_text()                              # the file on the station keeps the words

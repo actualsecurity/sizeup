@@ -2073,7 +2073,7 @@ class StationHealth:
                          "since": float(c.get("since") or now), "raised": now, "pushed": False, "who": c.get("who") or {}}
                     self.active[key] = a
                     changes.append(("start", a))
-                    self.log(f"health: ALERT {a['title']}: {a['text']} (since {_hhmm(a['since'])})")
+                    self.log(f"health: ALERT {a['title']} (since {_hhmm(a['since'])})")      # (its text: the notification and the panel)
                 else:
                     self._escalate(a, c)
                     a.update(severity=c["severity"], title=c["title"], text=c["text"], who=c.get("who") or a.get("who") or {})
@@ -2174,7 +2174,7 @@ class StationHealth:
         a["title"] = f"SDR {serial} removed from config"
         a["text"] = f"jobs now on SDR {', '.join(on)}" if on else (f"{job} on no dongle" if job else "it had no job")
         a["removed"] = True
-        self.log(f"health: {a['title']} ({a['text']}): not a recovery")
+        self.log(f"health: {a['title']}: not a recovery")
         n = self.notifier
         if a.get("pushed") and n is not None and n.enabled:
             n.send(f"{a['title']} ({a['text']})", f"SDR {serial} gone since {_hhmm(a['since'])}, now out of the config: "

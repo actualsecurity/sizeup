@@ -259,7 +259,7 @@ class Outbox:
             if not (set_aside and self.path != ":memory:" and _cannot_open(e)):
                 self.db.close()
                 raise
-            why = f"{type(e).__name__}: {e}"[:160]
+            why = errkind(e)
             aside = _move_aside(Path(self.path))
             self.db.close()
             self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
@@ -639,7 +639,7 @@ class Outbox:
         if type(e).__name__ not in self._unreadable_said:
             self._unreadable_said.add(type(e).__name__)
             self._note(f"unreadable {str(kind)[:40]} #{seq} set aside ({type(e).__name__})",
-                       f"a {str(kind)[:40]} it cannot read back (#{seq}, {error[:120]}) set aside in the quarantine "
+                       f"a {str(kind)[:40]} it cannot read back (#{seq}, {errkind(e)}) set aside in the quarantine "
                        "(unreadable); the events behind it go on")
 
     def _recount(self) -> None:

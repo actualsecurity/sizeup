@@ -287,7 +287,7 @@ class Encoder:
     def _failed_once(self, e: Exception, what: str = "made") -> None:
         if self._said != type(e).__name__:
             self._said = type(e).__name__
-            self.log(f"hub link: speech-to-text input not {what}: {type(e).__name__}: {e}")
+            self.log(f"hub link: speech-to-text input not {what}: {errkind(e)}")
 
     def _run(self) -> None:
         """PRE / FIRE: made here at once. NORMAL / LOW: handed to the helper, one at a time, when not held."""

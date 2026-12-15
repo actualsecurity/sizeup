@@ -303,7 +303,7 @@ class Sampler:
         key = (what, type(e).__name__)
         if key not in self._errors:
             self._errors.add(key)
-            self.log(f"station metrics: {what} not recorded: {type(e).__name__}: {e}")
+            self.log(f"station metrics: {what} not recorded: {errkind(e)}")
 
     def _floor(self, minute: int, label: str, a: dict) -> None:
         t0, t1 = minute * 60.0, minute * 60.0 + 60.0

@@ -4336,7 +4336,7 @@ class HubApp(App):
         def send() -> None:
             err = self._switch("emergency_all_clear", int(a["talkgroup"]), ids)
             if isinstance(err, str):
-                self.hub.log(f"hub: all clear {a.get('id')}: not sent to the station ({err}); its window ends on its own")
+                self.hub.log(f"hub: all clear {a.get('id')}: not sent to the station; its window ends on its own")
         threading.Thread(target=send, name="all-clear", daemon=True).start()
 
     def set_talkgroup_group(self, group: str, record: bool | None = None, main: bool | None = None) -> str | None:
