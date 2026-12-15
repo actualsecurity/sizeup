@@ -1327,7 +1327,7 @@ class ReplicaWatch:
         elif r.get("follow_failed"):
             self.log(f"handoff: replica check FAILED: {where}: {r['result'][:300]}")
         else:
-            self.log(f"replica-watch: {where}: not verifiable: {r['result'][:300]}")
+            self.log(f"replica-watch: {where}: not verifiable: {r['result'].split(':', 1)[0][:80]}")
         return r
 
     # -- results ---------------------------------------------------------------------------------------------------

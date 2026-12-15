@@ -167,6 +167,12 @@ NOT_READY_RE = re.compile(r'msg="timeout waiting for db initialization"')
 EXIT_FENCED = 3
 
 
+def _lockwhy(e: BaseException) -> str:
+    """The lock's own failures say what S3 answered and who holds it (sizeup/leaderlock.py: our text, no content);
+    anything else, its kind only."""
+    return str(e)[:200] if isinstance(e, (LockError, LockLost)) else errkind(e)
+
+
 def log(msg: str) -> None:
     print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}", flush=True)
 
@@ -839,11 +845,11 @@ class Supervisor:
                 nxt = self.mono() + self.t["RENEW_S"]
             except LockLost as e:
                 if mine():                    # (not: we released it a moment ago)
-                    log(f"handoff: LOCK LOST: {errkind(e)}")
+                    log(f"handoff: LOCK LOST: {_lockwhy(e)}")
                     self.lost.set()
                 return
             except Exception as e:  # LockError and anything else: try again soon; held() runs out by itself
-                log(f"handoff: renew failed ({errkind(e)}): again in 2 s")
+                log(f"handoff: renew failed ({_lockwhy(e)}): again in 2 s")
                 nxt = self.mono() + 2.0
 
     def start_renewing(self) -> None:
@@ -979,7 +985,7 @@ class Supervisor:
                 errors_since = None
             except LockError as e:
                 errors_since = errors_since or self.mono()
-                log(f"handoff: lock not readable ({errkind(e)})")
+                log(f"handoff: lock not readable ({_lockwhy(e)})")
                 if self.mono() - errors_since > self.t["RESTORE_S"]:
                     self.failure = ("lock_unreadable", f"the lock unreadable for {self.t['RESTORE_S']:.0f} s: {e}")
                     self.note("the lock unreadable too long: exiting")

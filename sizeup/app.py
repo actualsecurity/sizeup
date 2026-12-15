@@ -7435,7 +7435,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = load(args.config)
     except (ConfigError, FileNotFoundError) as e:
-        print(f"config: {args.config}: {errkind(e)}", file=sys.stderr)
+        print(f"config: {e}", file=sys.stderr)       # (our own validation text: which key is wrong)
         return 2
     from sizeup import outbound
     log(outbound.arm(cfg.cloud_role))            # a hub on a restored copy reaches nothing outside (sizeup/outbound.py)

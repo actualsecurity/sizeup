@@ -1368,7 +1368,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(fetch_build(bbox, a.url, Path(a.out), src=a.src or None)))
             return 0
         except Exception as e:  # noqa: BLE001 - said to the hub, which logs it and keeps its graph
-            print(json.dumps({"error": f"{errkind(e)}"[:200]}))
+            print(json.dumps({"error": f"{type(e).__name__}: {e}"[:200]}))
             return 1
     import argparse
     import random

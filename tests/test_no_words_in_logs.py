@@ -532,6 +532,11 @@ _TOP_FINDINGS_OK = {
     'self._error(FEEDS[f.key]["label"], e)',
     "self.log(f\"aircraft: {FEEDS[f.key]['label']}: {lwhy}; resting {wait:.0f} s\"",             # lwhy: RateLimited's own text or the kind
     'self.log(f"replica-watch: push not sent ({\'outbound off\' if final else errkind(e)}){\': again in 1 s\' if not attempt and not final else \'\'}: {title}")',
+    'log(f"handoff: LOCK LOST: {_lockwhy(e)}")',      # the lock's own text (S3 status, holder, generation): internal
+    'log(f"handoff: renew failed ({_lockwhy(e)}): again in 2 s")',
+    'log(f"handoff: lock not readable ({_lockwhy(e)})")',
+    'print(f"config: {e}", file=sys.stderr)       # (our own validation text: which key is wrong)',
+    'print(json.dumps({"error": f"{type(e).__name__}: {e}"[:200]}))',   # the build child's answer: the parent shows it and logs its own kind
     'return self._error(500, f"synthesis failed: {e}")',      # the caller's HTTP answer, not a log line
     'self.log(f"vessels: aisstream: {errkind(e)}\\n" + "".join(traceback.format_tb(e.__traceback__))[-800:])',   # frames only
 }
@@ -566,7 +571,9 @@ def test_top_level_failures_log_the_kind_never_the_message(logs):
     assert g.status["k"]["error"].endswith(str(bad)) and any("ValueError" in x for x in logs.hooked)
     t = trains.Trains.__new__(trains.Trains)
     t.log, t.key, t._fresh = logs.hook, "k", threading.Condition()
+    n = len(logs.hooked)
     t._failed({"fails": 0}, 0.0, 403, f"ValueError: {bad}", (1.0, 2.0), "realtime", kind="ValueError")
+    assert "refused the request (ValueError)" in logs.hooked[n] and MARK not in logs.hooked[n]
     # the aircraft layer's bug line: the frames, not the message
     a = aircraft.AircraftLayer.__new__(aircraft.AircraftLayer)
     a.log, a._errors, a.clock = logs.hook, {}, time.time
