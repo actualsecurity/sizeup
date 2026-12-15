@@ -769,3 +769,67 @@ def test_an_unused_try_model_yields_to_one_that_can_load_now_however_long_it_was
     clock2[0] += W.TRY_IDLE_S + 1
     go(m2)
     assert m2.trial == "try-two"                                    # the one after it can't load: no swap for nothing
+
+
+def _idle_a(tmp_path, monkeypatch, llm_mb=2000.0):
+    m, procs, clock = rig(tmp_path, monkeypatch, llm_mb=llm_mb)
+    m.try_ = ["try-two", "try-test"]
+    champions(m)
+    go(m)
+    assert m.trial == "try-two"
+    answer(m, "try-two")
+    clock[0] += W.TRY_IDLE_S + 1
+    return m, procs, clock
+
+
+def test_an_idle_try_model_stays_loaded_when_the_next_would_be_refused_for_the_llms_room(tmp_path, monkeypatch):
+    m, procs, clock = _idle_a(tmp_path, monkeypatch, llm_mb=2500)   # try-test (1400) needs the LLM's room
+    m.worker_llm_priority, m.llm_room_ok = "yield", False           # the room is given up, but llama-server still runs
+    assert m._try_check("try-test", None, False)[2] is None
+    go(m, llm_running=True)
+    assert m.trial == "try-two" and "try-two" in m.servers
+    assert m._try_turn(m.servers["try-two"], None, True) is False
+
+
+def test_an_idle_try_model_stays_loaded_while_the_next_is_not_downloaded_then_swaps_once_cached(tmp_path, monkeypatch):
+    m, procs, clock = _idle_a(tmp_path, monkeypatch)
+    f = m.catalog["try-test"]["files"]["model"]
+    path = m.path_of(f)
+    data = path.read_bytes()
+    path.unlink()
+    fetched = []
+    real = m.fetch_files
+    monkeypatch.setattr(m, "fetch_files", lambda e, stop, status=None: fetched.append(e["id"]) or False)
+    go(m)
+    assert m.trial == "try-two" and fetched == ["try-test"]     # the download starts; A stays loaded
+    go(m)
+    assert m.trial == "try-two"
+    path.write_bytes(data)                                      # cached now
+    monkeypatch.setattr(m, "fetch_files", real)
+    go(m)
+    assert not m.trial
+    go(m)
+    assert m.trial == "try-test"
+
+
+def test_an_idle_try_model_stays_loaded_when_the_next_ones_separate_instance_is_parked(tmp_path, monkeypatch):
+    m, procs, clock = _idle_a(tmp_path, monkeypatch)
+    m.want = ["asr-test", "atc-test", "try-test"]               # served live here: its try runs as try-test@try
+    m._retry["try-test@try"] = clock[0] + 5000
+    assert m.try_slot("try-test") == "try-test@try"
+    assert m._try_turn(m.servers["try-two"]) is False
+    clock[0] += 6000
+    m.servers["try-two"].last_used = clock[0] - W.TRY_IDLE_S - 1
+    assert m._try_turn(m.servers["try-two"]) is True
+
+
+def test_state_for_ids_no_longer_try_is_forgotten(tmp_path, monkeypatch):
+    m, procs, clock = rig(tmp_path, monkeypatch)
+    m.try_ = ["try-two"]
+    m._try_rest["gone"] = 1.0
+    m._try_idle_n["gone"] = 2
+    m._noted["gone"] = m._noted["gone@try"] = "x"
+    m._try_rest["try-two"] = 1.0
+    go(m)
+    assert "gone" not in m._try_rest and "gone" not in m._try_idle_n and not any(k.startswith("gone") for k in m._noted)
+    assert "try-two" in m._try_rest
