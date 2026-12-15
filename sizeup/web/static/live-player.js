@@ -295,6 +295,24 @@ window.ListenCore = (() => {
   // its beginning never played here: the ring's front trimmed, or joined mid-transmission (its first sample later than
   // its kind's slack after `start`): its clip plays whole
   const joinedLate = (L) => !!(L && (L.missedStart || +L.firstOff > slackOf(L)));
+  // A real hole in what live played (#1192): a chunk that never came (a seq gap, a chunk this player couldn't decode,
+  // a resume whose ring starts later): `played` runs on past it (schedule() goes on from the next chunk's offset), so
+  // nothing after the stream's FIRST hole counts as heard: its clips play from there (handoff, lostAt, lostCovered).
+  // hole: s from the stream's start where the first missing chunk's audio would have begun (holeAt); none: no change.
+  // (L.gap can't say this: every lost end sets it)
+  const heardTo = (L) => {
+    const p = +(L && L.played) || 0, h = L && L.hole;
+    return Number.isFinite(h) ? Math.max(0, Math.min(p, h)) : p;
+  };
+  // where a chunk that never came would have begun: right after the last one here (chunks: {off, dur}), else where
+  // this GET was to start from (at: a resume; 0: the stream's start)
+  function holeAt(chunks, at) {
+    const last = chunks && chunks.length ? chunks[chunks.length - 1] : null;
+    return last ? Math.max(0, +last.off + +last.dur) : Math.max(0, +at || 0);
+  }
+  // a clip's end against what live played: 0.25 s of slack, none past a hole (a lost last chunk is speech missed)
+  const endSlack = (L) => (Number.isFinite(L && L.hole) ? 0 : 0.25);
+  const firstHole = (a, b) => (Number.isFinite(a) ? (Number.isFinite(b) ? Math.min(a, b) : a) : (Number.isFinite(b) ? b : null));
   function handoff(L, end) {
     const out = { heard: [], resume: {}, stop: false, dequeue: false };
     const o = end && end.outcome;
@@ -319,10 +337,10 @@ window.ListenCore = (() => {
     // (more than 1 s before the stream: speech the stream never carried, so not begun: it plays whole)
     const begun = (c) => +c.offset_s >= -1 && !(+L.firstOff > Math.max(0, +c.offset_s) + slack);
     if (L.skipped) { out.heard = clips.map((c) => c.id); return out; }
-    if (L.done && !L.gap && !L.failed) { out.heard = clips.filter(begun).map((c) => c.id); return out; }
-    const at = +L.played || 0;
+    if (L.done && !L.gap && !L.failed && !Number.isFinite(L.hole)) { out.heard = clips.filter(begun).map((c) => c.id); return out; }
+    const at = heardTo(L), tol = endSlack(L);
     for (const c of clips.filter(begun)) {
-      if (+c.offset_s + +c.dur_s <= at + 0.25) out.heard.push(c.id);
+      if (+c.offset_s + +c.dur_s <= at + tol) out.heard.push(c.id);
       else if (+c.offset_s < at) out.resume[c.id] = Math.max(0, at - c.offset_s - 0.5);
     }
     return out;
@@ -336,7 +354,7 @@ window.ListenCore = (() => {
   }
   function lostAt(row, losts) {
     const by = lostOf(row, losts);
-    return by ? Math.max(0, by.played - (+row.start - by.start) - 0.5) : 0;
+    return by ? Math.max(0, heardTo(by) - (+row.start - by.start) - 0.5) : 0;
   }
   // A clip of a closed stream heard whole that then ended lost (its end never came: a P25 emergency call's): its audio
   // was complete and played, so its own clip is heard. Never guessed by time alone (back-to-back turns on a talkgroup
@@ -356,12 +374,12 @@ window.ListenCore = (() => {
     if (l.whole) return true;
     const off = +row.start - +l.start, dur = +row.end - +row.start;
     if (!Number.isFinite(off) || !(dur > 0) || off < -1) return false;
-    return off + dur <= (+l.played || 0) + 0.25;
+    return off + dur <= heardTo(l) + endSlack(l);
   }
   // A stream heard whole here whose audio was complete before its end (closed): only such a one, ending lost, still
   // counts as heard (lostHeard). A stream not closed that ends lost was cut short: its clip plays
   function heardWhole(L) {
-    return !!(L && L.closed && L.done && !L.gap && !L.failed && !joinedLate(L));
+    return !!(L && L.closed && L.done && !L.gap && !L.failed && !Number.isFinite(L.hole) && !joinedLate(L));
   }
   function lostHeard(row, losts, sids = []) {
     return (losts || []).some((l) => {
@@ -493,6 +511,7 @@ window.ListenCore = (() => {
   }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
            make, add, next, nextP, gone, expire, nowCut, stale, keepNow, urgent, oldest, rejudge, waiting, liveRow, liveTalker, wanted, holds, handoff, lostOf, lostAt, lostHeard, lostCovered, heardWhole, joinedLate,
+           heardTo, holeAt, firstHole,
            CODECS, decodeChunk, Resampler, LEAD, leadStart, leadNext, spreadOf };
 })();
 
@@ -558,7 +577,8 @@ window.LivePlayer = (() => {
     const ok = (x) => !!x && typeof x === "object" && fresh(x);
     const streams = (Array.isArray(v.streams) ? v.streams : []).filter((l) => ok(l) && l.source && Number.isFinite(+l.start))
       .slice(0, CARRY_MAX).map((l) => ({ sid: String(l.sid || ""), source: String(l.source), start: +l.start, t: +l.t,
-                                         played: Math.max(0, +l.played || 0), whole: l.whole === true, carried: true, at: +l.t }));
+                                         played: Math.max(0, +l.played || 0), whole: l.whole === true, carried: true, at: +l.t,
+                                         hole: typeof l.hole === "number" ? C.firstHole(l.hole) : null }));
     const clips = (Array.isArray(v.clips) ? v.clips : []).filter((c) => ok(c) && c.id).slice(0, CARRY_MAX)
       .map((c) => ({ id: String(c.id), source: String(c.source || ""), start: +c.start || 0, at: Math.max(0, +c.at || 0), t: +c.t }));
     return streams.length || clips.length ? { streams, clips } : null;
@@ -663,7 +683,7 @@ window.LivePlayer = (() => {
     const S = { chunks: [], end: null, stopped: false, paused: true, sources: [], idx: 0, next: 0, fresh: true,
                 underruns: 0, arrived: 0, gap: false, started: false, first: 0, skip: at || 0,
                 start: 0, expect: null, prev: null, played: at || 0, timer: 0, fin: 0, done: false, failed: false,
-                rs: null, rsOff: 0, silence: 0, seqGaps: 0, bad: 0, lags: [], spread: 0, born: Date.now() };
+                rs: null, rsOff: 0, silence: 0, seqGaps: 0, hole: null, bad: 0, lags: [], spread: 0, born: Date.now() };
     function position() {
       const now = x.currentTime;
       for (const s of S.sources) if (now >= s.at && now < s.at + s.dur) return (S.played = Math.max(S.played, s.off + (now - s.at)));
@@ -752,19 +772,21 @@ window.LivePlayer = (() => {
         return;
       }
       if (m.seq !== undefined) {
-        if (S.expect !== null && m.seq !== S.expect) { S.gap = true; S.seqGaps++; }
+        if (S.expect !== null && m.seq !== S.expect) { S.gap = true; S.seqGaps++; S.hole = C.firstHole(S.hole, C.holeAt(S.chunks, at)); }
         S.expect = m.seq + 1;
         let pcm = null;
         try { pcm = C.decodeChunk(m.codec, m.data); } catch (_) { S.bad++; }        // (bad base64: skipped, counted)
         const rate = C.CODECS[m.codec || "mulaw8k"];
-        if (!pcm || !rate) { S.gap = true; S.seqGaps++; return; }     // a codec this player doesn't know: a gap
+        if (!pcm || !rate) {                                           // a codec this player doesn't know: a gap
+          S.gap = true; S.seqGaps++; S.hole = C.firstHole(S.hole, C.holeAt(S.chunks, at)); return;
+        }
         if (!S.start) S.start = +m.t0 || 0;
         const off = (+m.t0 || 0) - S.start;
         if (!S.chunks.length) {
           // the ring's front was trimmed: from the start, the beginning was never heard (its clip plays whole); from a
           // resume, what lies between is a gap. Where the first sample sits against the clips is the handoff's (firstOff)
           if (!(at > 0) && m.seq > 0) S.missedStart = true;
-          else if (at > 0 && off > at + 0.3) S.gap = true;
+          else if (at > 0 && off > at + 0.3) { S.gap = true; S.hole = C.firstHole(S.hole, at); }
           if (!(at > 0)) S.firstOff = off;
         }
         S.chunks.push({ seq: m.seq, t0: +m.t0, pcm, rate, dur: pcm.length / rate, off });
@@ -1096,6 +1118,7 @@ window.LivePlayer = (() => {
           if (el.sink !== s) return;
           L.played = Math.max(L.played || 0, info.played || 0);
           L.gap = L.gap || !!s.state.gap;
+          L.hole = C.firstHole(L.hole, s.state.hole);
           L.missedStart = L.missedStart || !!s.state.missedStart;
           if (s.state.firstOff !== undefined && L.firstOff === undefined) L.firstOff = s.state.firstOff;
           if (info.failed && !s.state.started) L.failed = true;
@@ -1127,6 +1150,7 @@ window.LivePlayer = (() => {
       const S = el.sink.state;
       L.played = Math.max(L.played || 0, el.currentTime || 0);
       L.gap = L.gap || !!S.gap;
+      L.hole = C.firstHole(L.hole, S.hole);
       L.missedStart = L.missedStart || !!S.missedStart;
       if (S.firstOff !== undefined && L.firstOff === undefined) L.firstOff = S.firstOff;
     }
@@ -1343,16 +1367,18 @@ window.LivePlayer = (() => {
         if (el && el.sink) {
           const S = el.sink.state;
           played = Math.max(played, el.currentTime || 0);
+          L.gap = L.gap || !!S.gap;
+          L.hole = C.firstHole(L.hole, S.hole);
           L.missedStart = L.missedStart || !!S.missedStart;
           if (S.firstOff !== undefined && L.firstOff === undefined) L.firstOff = S.firstOff;
         }
         // heard live to its end, its end not here yet (closed): heard whole, its clip never played again
         streams.push({ sid: L.sid, source: L.row.source, start: L.row.start, t: at, whole: C.heardWhole(L),
-                       played: L.started && !C.joinedLate(L) ? played : 0 });
+                       played: L.started && !C.joinedLate(L) ? C.heardTo({ played, hole: L.hole }) : 0, hole: C.firstHole(L.hole) });
       }
       for (const l of st.losts) {                   // lost here, its clip not come yet
         if (l.used || l.carried || l.whole || l.o === "dropped" || !(at - (l.at || 0) < CARRY_MS)) continue;
-        streams.push({ sid: l.sid, source: l.source, start: l.start, played: l.played, t: l.at });
+        streams.push({ sid: l.sid, source: l.source, start: l.start, played: C.heardTo(l), hole: C.firstHole(l.hole), t: l.at });
       }
       const clip = (it, t) => {
         if (it && !it.live && it.id && it.row) clips.push({ id: it.id, source: C.sourceOf(it.row), start: +it.row.start || 0, at: t || 0, t: at });
@@ -1569,8 +1595,8 @@ window.LivePlayer = (() => {
     Object.assign(st.resumeAt, h.resume);
     if ((L.end.outcome === "lost" || L.end.outcome === "dropped") && L.started && L.played > 0) {
       // (its beginning never played here: the clip whole, lostAt 0)
-      st.losts.push({ sid: L.sid, source: L.row.source, start: L.row.start, played: C.joinedLate(L) ? 0 : L.played,
-                      whole: C.heardWhole(L), o: L.end.outcome, at: Date.now() });
+      st.losts.push({ sid: L.sid, source: L.row.source, start: L.row.start, played: C.joinedLate(L) ? 0 : C.heardTo(L),
+                      hole: C.firstHole(L.hole), whole: C.heardWhole(L), o: L.end.outcome, at: Date.now() });
       if (st.losts.length > 20) st.losts.shift();
     }
     if (h.dequeue) {
@@ -2394,6 +2420,8 @@ window.LivePlayer = (() => {
     seen: (id) => st.q.seen.has(id),
     // never heard: dropped (too old, too many) or skipped (skip to now); heard: began to play here (a clip)
     gone: (id) => st.q.gone.has(id), heard: (id) => st.played.some((x) => x.row.id === id),
+    // (tests, #1192) a stream's first hole here: s from its start; null: none
+    hole: (sid) => { const L = st.live.get(sid); return L && Number.isFinite(L.hole) ? L.hole : null; },
     // read-only (#1042, stale-tab.js): sound is playing, streaming, held or waiting: a reload would cut it
     // also a clip on its way (clip only), rows waiting for a stream's end, a stream on the air it hears (2026-12-03)
     busy: () => !!(st.cur || st.over || st.live.size || st.held || st.paused || st.manual || st.q.pq.length || st.q.nq.length

@@ -842,3 +842,24 @@ def test_a_stream_a_player_gave_up_is_counted_by_why_and_in_the_live_line():
     r2.fetched("who:a@x", "FG1-0")
     r2.player_qos([{"sid": "FG1-0", "u": 0}], "who:a@x")
     assert "gaveup" not in r2.live_line(300)
+
+
+def test_the_header_and_the_first_chunks_are_read_at_one_moment_so_a_trim_between_is_no_seq_gap():
+    """#1192: the header's `first` and the first chunks sent are read under one lock. Before, a ring trimmed between
+    the header and the first batch gave the player a seq gap (first 0, then seq 2): a false hole, its clip played again
+    from there. A trim after both were read is the next batch's (nothing more is sent of it)."""
+    r = relay()
+    r.want.heartbeat("tab-a", "who:a@x", ["fm:FG1"], True)
+    sid = "FG1-1800000000000"
+    r.ingest(body(seqs=range(6)))
+    gen = r.listen(sid, 0, wait=False)
+    head = json.loads(next(gen))
+    with r.cond:                                       # trimmed now: two chunks off the ring's front
+        r._pop(r.streams[sid])
+        r._pop(r.streams[sid])
+    seqs = [json.loads(x)["seq"] for x in b"".join(gen).splitlines() if b'"seq"' in x]
+    assert seqs and seqs[0] == head["first"], (head, seqs)
+    assert seqs == list(range(head["first"], 6))
+    # read after a trim: the header says where the ring now starts, the chunks follow it with no gap
+    head2, *rest = [json.loads(x) for x in b"".join(r.listen(sid, 0, wait=False)).splitlines() if x]
+    assert head2["first"] == 2 and [c["seq"] for c in rest] == [2, 3, 4, 5]

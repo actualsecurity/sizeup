@@ -644,3 +644,37 @@ def test_a_lost_streams_own_clip_is_heard_only_when_live_covered_it_and_the_stre
            C.lostAt(row(), l({ played: 2.0 }))]);
     """)
     assert got == [True, True, False, False, False, False, False, False, True, 1.5]
+
+
+def test_a_stream_with_a_real_chunk_gap_counts_nothing_after_its_first_gap_as_heard():
+    """#1192: a chunk that never came (a seq gap) leaves a hole live never played, though `played` runs on past it
+    (schedule() goes on from the next chunk's offset). holeAt: where the missing chunk would have begun (right after
+    the last chunk here, else the GET's start); firstHole keeps the earliest. handoff, lostAt and lostCovered then judge
+    the clip by heardTo (played, capped at the first hole): the clip plays from the hole (0.5 s before it); a gapless
+    stream (hole null) is judged as before."""
+    got = run("""
+      const ch = [{ off: 0, dur: 0.25 }, { off: 0.25, dur: 0.25 }, { off: 0.5, dur: 0.25 }];
+      const clip = { outcome: "clip", clips: [{ id: "C", offset_s: 0, dur_s: 4.0 }] };
+      const sid = "9999-1000.000_770000000.0-call_7-t0";
+      const row = { id: sid, source: "p25:westchester:2222", start: 1000, end: 1004 };
+      const lost = (o) => [Object.assign({ sid, source: "p25:westchester:2222", start: 1000, played: 4.0, whole: false, at: 1 }, o)];
+      out([C.holeAt(ch, 0), C.holeAt([], 0), C.holeAt([], 2.5),
+           C.firstHole(null, 1.5), C.firstHole(1.5, 0.75), C.firstHole(0.75, 2), C.firstHole(null, undefined),
+           C.heardTo({ played: 4, hole: 1.5 }), C.heardTo({ played: 1, hole: 1.5 }), C.heardTo({ played: 4, hole: null }),
+           C.heardTo({ played: 4 }),
+           C.handoff({ started: true, done: true, gap: true, played: 4.0, firstOff: 0, hole: 1.5 }, clip),
+           C.handoff({ started: true, done: true, played: 4.0, firstOff: 0, hole: 0 }, clip),
+           C.handoff({ started: true, done: true, played: 4.0, firstOff: 0, hole: null }, clip),
+           C.handoff({ started: true, done: true, gap: true, played: 4.0, firstOff: 0, hole: 3.9 }, clip),
+           C.lostAt(row, lost({ hole: 1.5 })), C.lostAt(row, lost({})),
+           C.lostCovered(row, lost({ hole: 1.5 }), 2, 1e9), C.lostCovered(row, lost({}), 2, 1e9),
+           C.heardWhole({ closed: true, done: true, firstOff: 0, hole: 1.5 }),
+           C.lostCovered(row, lost({ played: 3.75, hole: 3.75 }), 2, 1e9),     // its last chunk lost: not covered
+           C.lostCovered(row, lost({ played: 3.8 }), 2, 1e9)]);                // gapless, within 0.25 s: covered
+    """)
+    assert got[:11] == [0.75, 0, 2.5, 1.5, 0.75, 0.75, None, 1.5, 1, 4, 4]
+    assert got[11] == {"heard": [], "resume": {"C": 1.0}, "stop": False, "dequeue": False}     # from the hole
+    assert got[12] == {"heard": [], "resume": {}, "stop": False, "dequeue": False}             # hole at 0: whole
+    assert got[13]["heard"] == ["C"]                                                           # gapless: heard, as before
+    assert got[14]["resume"] == {"C": 3.4} and not got[14]["heard"]                            # its last chunk lost: no slack
+    assert got[15:] == [1.0, 3.5, False, True, False, False, True]
