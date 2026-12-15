@@ -224,6 +224,14 @@ def _reason(e: HubError) -> str:
     return str(doc.get("reason") or getattr(e, "reason", "") or "")[:40]
 
 
+def _code(reason: str) -> str:
+    """A refusal's reason as the log says it (#921): a code (lowercase letters, digits, _ . -, at most 40), else
+    "refused". The hub's error text is never logged: it may quote a field of the event."""
+    s = str(reason or "")
+    ok = 0 < len(s) <= 40 and s.isascii() and all(c.islower() or c.isdigit() or c in "_.-" for c in s)
+    return s if ok else "refused"
+
+
 def _is_int(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
@@ -1056,7 +1064,7 @@ class StationLink:
             iso = self._isolate or {"hi": rows[-1]["seq"], "probed": False}
             size = sum(len(json.dumps(x["data"], default=str)) + len(x["audio"] or b"") for x in rows)
             if self._isolate is None:
-                self.log(f"hub link: the hub refused {len(rows)} event(s) ({e.status} {reason}): splitting them "
+                self.log(f"hub link: the hub refused {len(rows)} event(s) ({e.status} {_code(reason)}): splitting them "
                          "to find the one it refuses; the rest go on")
             self._isolate = dict(iso, n=max(1, len(rows) // 2), hi=max(iso["hi"], rows[-1]["seq"]),
                                  bytes=max(1, size // 2) if e.status == 413 else (iso.get("bytes") or 4 * 1024 * 1024))
@@ -1094,11 +1102,11 @@ class StationLink:
         return True
 
     def _quarantined(self, row: dict, reason: str, error: str, now: float | None = None) -> None:
-        """One event the hub refuses: to the quarantine (outbox.py), said in the log (its type and the hub's reason; an
-        incident source's error never, it may quote the county's data)."""
+        """One event the hub refuses: to the quarantine (outbox.py, with the hub's error), said in the log by its type and
+        the reason's code only (#921: the error text never, for any type: it may quote a field of the event)."""
         q = self.outbox.quarantine(row, reason, error, now)
         self._isolate = None                        # (found: whole batches again; another bad one is split out the same way)
-        said = "" if row["type"] in ("source_event", "source_health", "source_seen") else f": {error[:160]}"
+        said, reason = "", _code(reason)            # (#921: the type and the code only, never the hub's error text)
         if q["state"] == "dropped":
             self.log(f"hub link: the hub refused a {row['type']} a person had dropped meanwhile: gone")
         elif q["critical"] and row["type"] not in CRITICAL_KINDS and q["state"] != "stuck":
