@@ -258,7 +258,8 @@ def test_only_a_different_hash_with_auto_update_on_starts_an_update(tmp_path):
     off, _ = updater(tmp_path / "off", gh, auto_update=False)
     off.offer(offer())
     assert off.step(IDLE) is False and off.status == "off (auto_update)" and not gh.calls
-    assert off.report() == {"sha256": OLD_SHA, "commit": "", "auto": False, "state": "off (auto_update)", "bad": []}
+    assert off.report() == {"sha256": OLD_SHA, "commit": "", "auto": False, "state": "off (auto_update)", "bad": [],
+                            "newest": NEW_SHA}
 
     up.offer(offer())
     assert up.step(IDLE) is True and up.status == f"updating to {NEW_SHA[:12]}"
@@ -800,5 +801,77 @@ def test_an_optional_update_error_is_kept_bounded_and_shown(tmp_path, monkeypatc
         _says(lv, su, update_error="update check: certificate verify failed", update_error_at=1764000000)
         (w,) = [x for x in lv.hub.app.pool_health()["workers"] if x["id"] == c.WORKER]
         assert w["update"]["error"] == "update check: certificate verify failed" and w["update"]["error_at"] == 1764000000.0
+    finally:
+        lv.close()
+
+
+# --- #1019: a failing self-update / catalog fetch is reported, and Health warns after 24 h --------------------------
+
+def test_the_worker_reports_a_failing_update_check_and_clears_it_when_one_gets_through(tmp_path):
+    def broken(host, path, max_bytes, timeout=20.0):
+        raise W.UpdateError(f"{host}: SSLCertVerificationError")
+    gh = FakeGitHub()
+    up, _ = updater(tmp_path, broken)
+    r = up.report()
+    assert "update_error" not in r and "update_ok_at" not in r and "newest" not in r      # nothing said yet
+    up.offer(offer())
+    assert up.step(IDLE) is False
+    r = up.report()
+    assert r["update_error"] == "api.github.com: SSLCertVerificationError" and r["update_error_at"] > 0
+    assert r["newest"] == NEW_SHA and "update_ok_at" not in r
+    up.fetch = gh                                                  # GitHub reachable again
+    up.next_at = 0.0
+    assert up.step(IDLE) is True
+    r = up.report()
+    assert "update_error" not in r and r["update_ok_at"] > 0
+
+
+def test_the_workers_catalog_error_goes_in_its_state_body():
+    import inspect
+    assert 'body["catalog_error"], body["catalog_error_at"] = self.stt_models.cat_err' in inspect.getsource(W.Worker._state_body)
+    assert "self.cat_err = \"\"" in inspect.getsource(W.Models.refresh_catalog)
+
+
+def test_health_warns_after_24_h_of_a_failing_update_or_catalog_not_before(tmp_path, monkeypatch):
+    t = [1_000_000.0]
+    lv, c = _behind_hub(tmp_path, monkeypatch, lambda: t[0])
+    try:
+        app = lv.hub.app
+        view = lambda: [x for x in app.pool_health()["workers"] if x["id"] == c.WORKER][0]   # noqa: E731
+        su = {"sha256": NEW_SHA, "commit": "", "auto": True, "state": "current", "bad": []}
+        _says(lv, su, catalog_error="api.github.com: SSLCertVerificationError", catalog_error_at=1764000000)
+        assert "update_failing" not in view() and view()["update"]["catalog_error"].startswith("api.github.com")
+        t[0] += 86_000
+        _says(lv, su, catalog_error="api.github.com: SSLCertVerificationError")
+        assert "update_failing" not in view()                      # under 24 h
+        t[0] += 500
+        _says(lv, su, catalog_error="api.github.com: SSLCertVerificationError")
+        f = view()["update_failing"]
+        assert f["what"] == "catalog" and f["since"] == 1_000_000.0 and f["for_s"] == 86_500
+        _says(lv, su)                                              # fixed: gone, and the clock starts again
+        assert "update_failing" not in view()
+        _says(lv, dict(su, update_error="api.github.com: SSLCertVerificationError"), update_error_at=1764000000)
+        t[0] += 90_000
+        _says(lv, dict(su, update_error="api.github.com: SSLCertVerificationError"))
+        assert view()["update_failing"]["what"] == "update"
+        # behind main for over 24 h, with no error at all
+        _says(lv, dict(su, sha256=OLD_SHA))
+        t[0] += 90_000
+        _says(lv, dict(su, sha256=OLD_SHA))
+        assert view()["update_failing"]["what"] == "behind"
+    finally:
+        lv.close()
+
+
+def test_an_old_worker_without_the_fields_is_never_warned(tmp_path, monkeypatch):
+    t = [1_000_000.0]
+    lv, c = _behind_hub(tmp_path, monkeypatch, lambda: t[0])
+    try:
+        su = {"sha256": NEW_SHA, "commit": "", "auto": True, "state": "current", "bad": []}
+        _says(lv, su)
+        t[0] += 200_000
+        _says(lv, su)
+        (w,) = [x for x in lv.hub.app.pool_health()["workers"] if x["id"] == c.WORKER]
+        assert "update_failing" not in w and "error" not in w["update"]
     finally:
         lv.close()

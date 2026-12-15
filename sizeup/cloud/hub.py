@@ -3785,6 +3785,9 @@ class HubApp(App):
         behind = self.hub.workers.behind_of(wid, update.get("sha256") or "", wanted)     # (#1019: differing > 1 h)
         if behind:
             out["update_behind"] = behind
+        failing = self.hub.workers.failing_of(wid, update, behind)     # (>24 h: Health's "update failing since")
+        if failing:
+            out["update_failing"] = failing
         return out
 
     def pool_health(self) -> dict | None:
