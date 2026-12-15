@@ -44,6 +44,7 @@ from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 
+from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys
 from sizeup.addrunit import shown as shown_address
 from sizeup.cad import addrkey
@@ -345,7 +346,7 @@ class AddressHistory:
                 f"AND status IN ('queued', 'pending', 'active') LIMIT 50", queued)]
             return self._key_rows(ids)
         except Exception as e:  # noqa: BLE001 - a read-only standby, a locked file: next time; never the push
-            self.log(f"CAD history: keying: {type(e).__name__}: {e}")
+            self.log(f"CAD history: keying: {errkind(e)}")
             return 0
 
     def key_one(self, iid: int) -> None:
@@ -421,7 +422,7 @@ class AddressHistory:
                     left = self.catch_up(BATCH)
                     busy = left["keys"] or left["transcripts"]
                 except Exception as e:  # noqa: BLE001
-                    self.log(f"CAD history: {type(e).__name__}: {e}")
+                    self.log(f"CAD history: {errkind(e)}")
                     busy = False
                 spent = time.thread_time() - t0       # this thread's own CPU for the batch
                 self._stop.wait(pace(spent) if busy else every_s)
@@ -453,7 +454,7 @@ class AddressHistory:
         try:
             self.catch_up(CATCH_UP, transcripts=transcripts)
         except Exception as e:  # noqa: BLE001 - the answer from what is keyed already
-            self.log(f"CAD history: catch-up: {type(e).__name__}: {e}")
+            self.log(f"CAD history: catch-up: {errkind(e)}")
 
     # -- reads off the store's lock (Search) ------------------------------------------------------------------------
 
@@ -585,7 +586,7 @@ class AddressHistory:
         try:
             self.key_one(iid)
         except Exception as e:  # noqa: BLE001
-            self.log(f"CAD history: keying {iid}: {type(e).__name__}: {e}")
+            self.log(f"CAD history: keying {iid}: {errkind(e)}")
         self._bounded_catch_up()                  # calls just made or moved: in before it is read
         inc = self.store.incident(iid)
         rows = [r for r in self.building(inc["bldg_key"], inc["lat"], inc["lon"], inc["addr_street"]) if r["id"] != iid]

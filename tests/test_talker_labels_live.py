@@ -181,7 +181,7 @@ def test_the_change_hook_after_the_commit_and_a_failing_hook_never_breaks_the_ed
     rev0 = r.rev
     r.save({"system": "mrrs", "radio_id": A, "label": "Example PD officer"})
     assert seen[-1][0] == {("mrrs", A)} and seen[-1][1] == "Example PD officer" and seen[-1][2] > rev0
-    assert r.name("mrrs", A) == "Example PD officer" and any("boom" in m for m in logs)
+    assert r.name("mrrs", A) == "Example PD officer" and any("RuntimeError" in m for m in logs)
     g = r.save_range({"system": "mrrs", "lo": "9900400", "hi": "9900499", "label": "Example HQ"})
     assert seen[-1][0] is None                                # a range: "look again at all"
     n = len(seen)

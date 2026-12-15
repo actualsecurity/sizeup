@@ -45,6 +45,7 @@ import math
 import re
 import threading
 
+from sizeup.logerr import kind as errkind
 from sizeup.cad.store import OPEN, CadError
 
 SECTION = "notif_rules"                      # settings_overrides: "rules" -> [rule], "auto_close" -> bool
@@ -307,7 +308,7 @@ class Notif:
             from sizeup.fence import FencedWrite
             if isinstance(e, FencedWrite):
                 raise
-            self.cad.log(f"CAD: notification rules: {type(e).__name__}: {e}")
+            self.cad.log(f"CAD: notification rules: {errkind(e)}")
             return None
 
     def _scan(self, iid: int) -> dict | None:

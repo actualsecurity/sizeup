@@ -18,6 +18,8 @@ import threading
 from collections import deque
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
+
 MAX_QUEUED = 32          # dispatches waiting for their voice; more than this is refused (the row: failed, text only)
 
 
@@ -51,7 +53,7 @@ class VoiceQueue:
             try:
                 self.work(job)
             except Exception as e:  # noqa: BLE001 - the next dispatch's voice still goes out
-                self.log(f"CAD: dispatch voice: {type(e).__name__}: {e}")
+                self.log(f"CAD: dispatch voice: {errkind(e)}")
             finally:
                 with self._cond:
                     self._busy = None

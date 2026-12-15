@@ -239,7 +239,7 @@ def test_falls_back_to_say_when_the_server_is_down(tmp_path, fake_say):
     path, label = dispatcher.render_dispatch(A, TONES, tmp_path, v, log=logged.append)
     assert label == "Voice: Samantha (fallback)"
     body, tail = dispatcher.split_time_out(dispatcher.speech(A))
-    assert fake_say == [(body, "Samantha"), (tail, "Samantha")] and "not reachable" in logged[0]
+    assert fake_say == [(body, "Samantha"), (tail, "Samantha")] and "TtsError" in logged[0]
     x = read16k(path)
     assert abs(peak_hz(x[int(4.6 * 16000):int(5.6 * 16000)]) - 220) < 2
 

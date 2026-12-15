@@ -24,6 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup import addrunit, phone as phones, polly, radionames, sourcekeys, tiers, updatenotice
 from sizeup.cad import airport, commonplaces, dispatcher, eta, export, feedtypes, mapview, radiofolders, radioviews, runcards
 from sizeup.cad.activity import Activity
@@ -627,13 +628,13 @@ class Cad:
             try:
                 self.sources.consider_radio(tid)
             except Exception as e:  # noqa: BLE001 - a notice never stops the transcript
-                self.log(f"CAD: possible incoming: {type(e).__name__}: {e}")
+                self.log(f"CAD: possible incoming: {errkind(e)}")
             try:                                          # "alert level N" for the airport (#369)
                 t = self.store.one("SELECT id, channel, talkgroup, start, text, talker, dispatcher, system FROM radio_traffic WHERE id = ?", (tid,))
                 if t and not sourcekeys.is_context(t) and self.airport_watch.active():   # not on a forwarding station
                     self.airport_watch.heard_radio(t)
             except Exception as e:  # noqa: BLE001 - a pre-alert never stops the transcript
-                self.log(f"CAD: airport alert level: {type(e).__name__}: {e}")
+                self.log(f"CAD: airport alert level: {errkind(e)}")
 
     def _on_late_text(self, tid: str) -> None:
         """A transcript on a P25 call written while sizeup was down (#747): the per-incident radio log (#311) only. It is
@@ -722,7 +723,7 @@ class Cad:
         try:
             return self.newids.state(self.clock() if now is None else now)
         except Exception as e:  # noqa: BLE001
-            self.log(f"CAD: new radio IDs: {type(e).__name__}: {e}")
+            self.log(f"CAD: new radio IDs: {errkind(e)}")
             return []
 
     def dongle_swaps(self) -> list[dict]:
@@ -731,7 +732,7 @@ class Cad:
         try:
             rows = self.dongle_swaps_source() if self.dongle_swaps_source is not None else []
         except Exception as e:  # noqa: BLE001
-            self.log(f"CAD: dongle swaps: {type(e).__name__}: {e}")
+            self.log(f"CAD: dongle swaps: {errkind(e)}")
             return []
         return [{k: o.get(k) for k in ("missing", "name", "jobs", "group", "pick", "choices")}
                 for o in (rows if isinstance(rows, list) else []) if isinstance(o, dict)][:8]
@@ -752,7 +753,7 @@ class Cad:
         try:
             return self.hints.active()
         except Exception as e:  # noqa: BLE001
-            self.log(f"CAD: status suggestions: {type(e).__name__}: {e}")
+            self.log(f"CAD: status suggestions: {errkind(e)}")
             return []
 
     def hint(self, hid: int, action: str, body: dict) -> dict:
@@ -783,7 +784,7 @@ class Cad:
         try:
             return self.oos.active()
         except Exception as e:  # noqa: BLE001
-            self.log(f"CAD: out-of-service notices: {type(e).__name__}: {e}")
+            self.log(f"CAD: out-of-service notices: {errkind(e)}")
             return []
 
     def oos_notice(self, nid: int, action: str, body: dict) -> dict:
@@ -796,7 +797,7 @@ class Cad:
         try:
             return self.alarms.state(now)
         except Exception as e:  # noqa: BLE001
-            self.log(f"CAD: alarms: {type(e).__name__}: {e}")
+            self.log(f"CAD: alarms: {errkind(e)}")
             return None
 
     def alarm_ack(self, aid: int, body: dict) -> dict:
@@ -821,23 +822,23 @@ class Cad:
         try:
             return self.prealert.state(now)
         except Exception as e:  # noqa: BLE001
-            self.log(f"CAD: pre-alert: {type(e).__name__}: {e}")
+            self.log(f"CAD: pre-alert: {errkind(e)}")
             return None
 
     def _prealert_match(self, inc: dict) -> None:
         try:
             self.sources.created(inc)               # the possible-incoming notices it answers (#297)
         except Exception as e:  # noqa: BLE001
-            self.log(f"CAD: possible incoming: {type(e).__name__}: {e}")
+            self.log(f"CAD: possible incoming: {errkind(e)}")
         if self.prealert is not None:
             try:
                 self.prealert.match(inc)
             except Exception as e:  # noqa: BLE001 - the event stands whatever the pre-alert does
-                self.log(f"CAD: pre-alert match: {type(e).__name__}: {e}")
+                self.log(f"CAD: pre-alert match: {errkind(e)}")
         try:
             self.airport_alerts.match(inc)          # an aircraft emergency's pre-alert joins an Airport event (#235)
         except Exception as e:  # noqa: BLE001
-            self.log(f"CAD: airport pre-alert match: {type(e).__name__}: {e}")
+            self.log(f"CAD: airport pre-alert match: {errkind(e)}")
 
     def intel_site_lines(self, place, at: float) -> list[str]:
         """Up to three short lines of the calls at an intel place before `at` (context_bundle.site_lines): the local
@@ -902,7 +903,7 @@ class Cad:
         try:
             return self.airport_alerts.state(now)
         except Exception as e:  # noqa: BLE001
-            self.log(f"CAD: airport pre-alerts: {type(e).__name__}: {e}")
+            self.log(f"CAD: airport pre-alerts: {errkind(e)}")
             return None
 
     def airport_alert(self, pid: int, action: str, body: dict) -> dict:
@@ -920,7 +921,7 @@ class Cad:
         try:
             raw = self.positions() or {}
         except Exception as e:  # noqa: BLE001 - whatever the feed raised
-            self.log(f"CAD: unit positions: {type(e).__name__}: {e}")
+            self.log(f"CAD: unit positions: {errkind(e)}")
             return {}
         out = {}
         for code, p in raw.items() if isinstance(raw, dict) else ():
@@ -945,7 +946,7 @@ class Cad:
             try:
                 out.update(self.routes.for_map(out["markers"], now, incs))     # routes, trails (#360)
             except Exception as e:  # noqa: BLE001 - routing's trouble never breaks the console
-                self.log(f"CAD: routes: {type(e).__name__}: {e}")
+                self.log(f"CAD: routes: {errkind(e)}")
         return out
 
     def clears(self, now: float) -> dict[int, dict]:
@@ -973,7 +974,7 @@ class Cad:
             try:
                 t = self.routes.trip_at(code, now)
             except Exception as e:  # noqa: BLE001 - mapview's estimate then
-                self.log(f"CAD: trips home: {type(e).__name__}: {e}")
+                self.log(f"CAD: trips home: {errkind(e)}")
                 return where
             if t is None:
                 continue
@@ -1521,7 +1522,7 @@ class Cad:
                                                          log=self.log, local_fallback=False)
         except AudioUnavailable as e:
             why = str(e)
-            self.log(f"CAD: dispatch voice: {why}; asking the station")
+            self.log(f"CAD: dispatch voice: {errkind(e)}; asking the station")
             station = VoiceCfg("kokoro", polly.STATION_VOICE, v.speed, v.port, v.fallback_voice, v.rate_wpm)
             path, note = self._render_remote(text, tones, station)
             if path is None:
@@ -1767,7 +1768,7 @@ class Cad:
                 try:
                     stop()
                 except Exception as e:  # noqa: BLE001
-                    self.log(f"CAD: shutdown: {name}: {type(e).__name__}: {e}")
+                    self.log(f"CAD: shutdown: {name}: {errkind(e)}")
         finally:
             self.store.shutdown()
 
@@ -2075,7 +2076,7 @@ class Cad:
                 hints[system] = radios_mod.agency_hints(
                     self.comms.radio_tg_counts(system, now - radios_mod.HINT_DAYS * 86400))
             except Exception as e:  # noqa: BLE001 - a hint, never in the way of the list
-                self.log(f"CAD: radio hints for {system}: {type(e).__name__}: {e}")
+                self.log(f"CAD: radio hints for {system}: {errkind(e)}")
                 hints[system] = {}
         with self._hints_lock:
             self._hints = (now, hints)
@@ -2540,7 +2541,7 @@ class Cad:
                 try:
                     todo = self.store.q("SELECT key, at, operator FROM radio_retag_pending ORDER BY at, key")
                 except Exception as e:  # noqa: BLE001
-                    self.log(f"CAD: service re-tags not read ({type(e).__name__}: {e})")
+                    self.log(f"CAD: service re-tags not read ({errkind(e)})")
                     return
                 for p in todo:
                     key = p["key"]
@@ -2571,7 +2572,7 @@ class Cad:
                         self.store.rev += 1                 # (the tree's Auto label: known again)
                         self.log(f"CAD: {key} is {want}: {n} transmission(s) re-tagged")
                     except Exception as e:  # noqa: BLE001 - the setting is saved; its mark stays for the next start
-                        self.log(f"CAD: {key}: rows not re-tagged ({type(e).__name__}: {e})")
+                        self.log(f"CAD: {key}: rows not re-tagged ({errkind(e)})")
         if self._shut:
             return None
         if wait:
@@ -2772,7 +2773,7 @@ class Cad:
         try:
             found = ix.search(q, is_place=self._names_place)
         except Exception as e:                   # the usual suggestions, as before
-            self.log(f"CAD: intersection search failed ({type(e).__name__}: {e})")
+            self.log(f"CAD: intersection search failed ({errkind(e)})")
             return None
         if found is None:
             return None
@@ -2792,7 +2793,7 @@ class Cad:
                     try:
                         self._cross_ix = self.cross_source()
                     except Exception as e:           # no intersection search, everything else as before
-                        self.log(f"CAD: intersection search unavailable ({type(e).__name__}: {e})")
+                        self.log(f"CAD: intersection search unavailable ({errkind(e)})")
                         self.cross_source = None
         return self._cross_ix
 
@@ -2880,7 +2881,7 @@ class Cad:
                     try:
                         self._place_ix = self.place_source()
                     except Exception as e:           # no place suggestions, everything else as before
-                        self.log(f"CAD: place search unavailable ({type(e).__name__}: {e})")
+                        self.log(f"CAD: place search unavailable ({errkind(e)})")
                         self.place_source = None
         return self._place_ix
 
@@ -2969,14 +2970,14 @@ class Cad:
             if m:
                 hyd = self.hydrants.places(q[m.end():] or "hydrant", near, limit)
         except Exception as e:  # noqa: BLE001 - the places still answer
-            self.log(f"CAD place search: hydrants: {type(e).__name__}: {e}")
+            self.log(f"CAD place search: hydrants: {errkind(e)}")
         ix = self.place_index() is not None
         hits = hyd + (self._place_hits(q, near, limit, at_address=True) if ix else [])
         if not m and len(hits) < limit:
             try:
                 hits += self.hydrants.places(q, near, limit - len(hits), exact=True)
             except Exception as e:  # noqa: BLE001
-                self.log(f"CAD place search: hydrants: {type(e).__name__}: {e}")
+                self.log(f"CAD place search: hydrants: {errkind(e)}")
         out = {"places": [{k: h[k] for k in PLACE_FIELDS if k in h} for h in hits[:limit]]}
         return out if ix or out["places"] else out | {"error": "place search unavailable"}
 
@@ -3084,7 +3085,7 @@ class Cad:
                 try:
                     self.airport_watch.standby("60 Control page", str(inc.id), " ".join(inc.page_text)[:400], at)
                 except Exception as e:  # noqa: BLE001 - the monitor goes on
-                    self.log(f"CAD: Alert 1 page: {type(e).__name__}: {e}")
+                    self.log(f"CAD: Alert 1 page: {errkind(e)}")
                 return None
             iid = self._create_from_page(data)
             self.sources.created_by_page(str(inc.id), iid, got)

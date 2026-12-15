@@ -484,6 +484,7 @@ import re
 from datetime import datetime
 from urllib.parse import parse_qs, unquote
 
+from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys
 from sizeup.cad import airport
 from sizeup.cad import hydrants as hydrants_mod
@@ -1015,7 +1016,7 @@ def summarize(path: str, body: dict, out, c) -> tuple[str, str] | None:
             if m := rx.fullmatch(path):
                 return fn(m, body, o, c)
     except Exception as e:      # a summary never breaks the write it describes
-        c.log(f"CAD activity: no summary for {path} ({type(e).__name__}: {e})")
+        c.log(f"CAD activity: no summary for {path} ({errkind(e)})")
     return f"Changed {_tail(path)}", ""
 
 
@@ -1091,7 +1092,7 @@ class CadApi:
         try:
             self.cad.activity.visit(who.email, who.session, *client, route)
         except Exception as e:           # never in the way of the request
-            self.cad.log(f"CAD activity: {who.email}: {type(e).__name__}: {e}")
+            self.cad.log(f"CAD activity: {who.email}: {errkind(e)}")
 
     def did(self, path: str, who, body: dict | None = None, out=None, client: tuple[str, str] = NO_CLIENT) -> None:
         """A write that went through (here or server.py's own POSTs), in who's activity."""
