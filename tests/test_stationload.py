@@ -103,7 +103,7 @@ def test_a_failing_log_is_not_retried(tmp_path):
     ll = sl.LoadLine(boom, proc=str(tmp_path))
     for t in (0, 3600, 3660, 3720):
         ll.tick(float(t))
-    assert len(calls) == 1
+    assert len(calls) == 2                                 # the line, then the one error line (also failing)
 
 
 def test_one_sample_window_is_the_average():
@@ -112,3 +112,28 @@ def test_one_sample_window_is_the_average():
     assert "trunk-recorder 100% (avg) / max 5-min 100%" in ll.text()
     ll.series = {"trunk-recorder": [100.0, 300.0]}
     assert "200% (avg) / max 5-min 200%" in ll.text()
+
+
+def test_a_failing_sample_does_not_hide_the_hourly_line_and_is_said_once_an_hour(monkeypatch, tmp_path):
+    """Production: no station load line in 2.5 h and no reason (every error swallowed; a failing sample also kept the
+    hourly check from running)."""
+    said = []
+    ll = sl.LoadLine(said.append, proc=str(tmp_path), overruns=sl.OverrunCount())
+
+    def boom(*a, **k):
+        raise RuntimeError("bad /proc")
+    monkeypatch.setattr(sl, "scan", boom)
+    for i in range(0, 7300, 60):
+        ll.tick(float(i))
+    errs = [x for x in said if x.startswith("station load: RuntimeError: bad /proc (at ")]
+    assert len(errs) == 3 and "test_stationload.py:" in errs[0]
+    assert sum(x.startswith("station load last hour:") for x in said) == 2     # the line still comes, hourly
+
+
+def test_a_failing_text_is_said_once_an_hour(monkeypatch, tmp_path):
+    said = []
+    ll = sl.LoadLine(said.append, proc=str(tmp_path))
+    monkeypatch.setattr(ll, "text", lambda: 1 / 0)
+    for i in range(0, 3600 * 3 + 60, 60):
+        ll.tick(float(i))
+    assert len(said) == 3 and all(x.startswith("station load: ZeroDivisionError: division by zero (at ") for x in said)
