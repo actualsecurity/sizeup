@@ -2,8 +2,8 @@
 "stacks up to like hundreds of plays"): one button beside Next, always there, disabled with nothing queued, a count on it
 and the oldest one's age in its hover. A click (or Enter on it, or `}`) drops the backlog as skipped (never heard), all
 but a Priority one newer than max_age and an emergency (they play first, in order), plays on if paused, and then the
-present: a stream on the air joined live, else the next transmission. And max_age on resume: what got too old while
-paused is dropped (a Priority one too), an emergency never.
+present: a stream on the air joined live, else the next transmission. It is the only way a Priority one goes for age.
+And max_age on resume: a Normal one that got too old while paused is dropped, a Priority one never.
 
 Headless browsers against a real WebServer (skipped without Playwright). Rows, ids and tones are invented. The page's
 clock is moved on (cad.skew) to stand for a long pause."""
@@ -95,8 +95,11 @@ def test_pause_with_a_big_backlog_then_skip_to_now_plays_only_new_ones(browser, 
     # nothing queued: there, disabled, no count
     assert pg.is_visible("#lp-tonow") and pg.is_disabled("#lp-tonow")
     assert not pg.is_visible("#lp-tonow .lp-n")
-    assert pg.get_attribute("#lp-tonow", "title") == "Skip to now · nothing queued"
+    assert pg.get_attribute("#lp-tonow", "title") == "Skip to now (}) · nothing queued"
     pause(pg)
+    pg.keyboard.press("}")                                         # as the button: nothing queued, nothing done
+    pg.wait_for_timeout(200)
+    assert paused(pg)
     ids = [f"bk-{i}" for i in range(200)]
     for rid in ids:
         air.heard(rid, "fm:FG1", "fire", True, 1, "FG1")
@@ -107,7 +110,7 @@ def test_pause_with_a_big_backlog_then_skip_to_now_plays_only_new_ones(browser, 
     assert pg.inner_text("#lp-tonow .lp-n") == "15"
     pg.hover("#lp-tonow")
     tip = pg.get_attribute("#lp-tonow", "title")
-    assert re.fullmatch(r"Skip to now · 15 queued · oldest 0:0\d · plays on · keeps Priority < 60 s, emergencies \(\}\)", tip), tip
+    assert re.fullmatch(r"Skip to now \(\}\) · 15 queued · oldest 0:0\d · plays on · keeps Priority < 60 s \+ emergencies", tip), tip
     later(pg, 75)                                                 # the hover's age goes on
     pg.mouse.move(0, 0)
     pg.hover("#lp-tonow")
@@ -121,11 +124,16 @@ def test_pause_with_a_big_backlog_then_skip_to_now_plays_only_new_ones(browser, 
     assert d["skipped"] == 15 and d["dropped"] == 185, d
     assert never_heard(pg, ids) == []                               # every one skipped or dropped, none heard
     assert pg.is_disabled("#lp-tonow") and not pg.is_visible("#lp-tonow .lp-n")
+    # clips that come after the click: one over before it (late, its audio slow) skipped; one on the air at the click
+    # (its end after it) and a new one play
+    t = time.time()
+    air.heard("late-1", "fm:FG1", "fire", True, 1, "FG1", start=t - 5, end=t - 4)
+    air.heard("onair-1", "fm:FG1", "fire", True, 1, "FG1", start=t - 3, end=t + 7)
     air.heard("new-1", "fm:FG1", "fire", True, 1, "FG1")
     push(pg)
-    wait(pg, "() => LivePlayer.debug.playing === 'new-1'")
-    pg.wait_for_timeout(300)
-    assert never_heard(pg, ids) == []
+    got = order(pg, ["onair-1", "new-1"])
+    assert got == ["onair-1", "new-1"], got
+    assert never_heard(pg, ids + ["late-1"]) == []
     assert not pg.errors, pg.errors
 
 
@@ -160,12 +168,12 @@ def test_skip_to_now_keeps_fresh_priority_and_emergencies_in_order(browser, site
     assert not pg.errors, pg.errors
 
 
-def test_max_age_drops_what_got_too_old_while_paused_on_resume(browser, site):  # noqa: F811
+def test_max_age_on_resume_drops_normal_ones_never_priority(browser, site):  # noqa: F811
     air = Air()
     air.prefs = prefs(rules={"view:ours": "priority", "svc:police": "normal"})
     pg = open_console(browser, site, air)
     listen_on(pg)
-    air.heard("long-1", "fm:FG1", "fire", True, 8, "FG1")
+    air.heard("long-1", "p25:westchester:2222", "police", False, 8, "PD Main", talkgroup=2222)
     push(pg)
     wait(pg, "() => LivePlayer.debug.playing === 'long-1' && LivePlayer.debug.t > 0.3")
     pause(pg)
@@ -177,12 +185,67 @@ def test_max_age_drops_what_got_too_old_while_paused_on_resume(browser, site):  
     wait(pg, "() => LivePlayer.debug.priority === 3 && LivePlayer.debug.normal === 1")
     later(pg, 120)                                                  # a long pause
     pg.click("#lp-pp")                                              # play: no skip to now
-    wait(pg, "() => LivePlayer.debug.playing === 'e-a'")             # the emergency, never too old
+    got = order(pg, ["p-a", "p-b", "e-a"])
+    assert got == ["p-a", "p-b", "e-a"], got                        # every Priority one, however old
     d = debug(pg)
-    assert d["dropped"] == 4 and d["priority"] == 0 and d["normal"] == 0, d   # long-1 (partway) and the three
-    assert never_heard(pg, ["p-a", "p-b", "n-a"]) == []
-    wait(pg, "() => !LivePlayer.debug.playing")
-    assert pg.evaluate("() => LivePlayer.debug.playing") is None
+    assert d["dropped"] == 2 and d["normal"] == 0, d                # long-1 (paused partway) and n-a
+    assert pg.evaluate("() => LivePlayer.gone('long-1')")
+    assert never_heard(pg, ["n-a"]) == []
+    assert not pg.errors, pg.errors
+
+
+def test_an_emergency_flagged_after_it_was_queued_is_kept_by_skip_to_now(browser, site):  # noqa: F811
+    """A keyword alarm comes with the transcript, after the clip was queued: the row again (same id) refreshes it."""
+    air = Air()
+    air.prefs = prefs(rules={"view:ours": "priority", "svc:police": "normal"})
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    pause(pg)
+    row = air.heard("n-x", "p25:westchester:2222", "police", False, 1, "PD Main", talkgroup=2222)
+    air.heard("n-y", "p25:westchester:2222", "police", False, 1, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.normal === 2")
+    air.pending.append({**row, "alarm_level": "alarm", "keywords": ["mayday"]})
+    push(pg)
+    pg.wait_for_timeout(500)
+    pg.click("#lp-tonow")
+    wait(pg, "() => LivePlayer.debug.playing === 'n-x'")
+    assert never_heard(pg, ["n-y"]) == []
+    assert not pg.errors, pg.errors
+
+
+def test_skip_to_now_keeps_the_stream_on_the_air_and_its_clip_is_not_skipped(browser, live_site):  # noqa: F811
+    """70 s into a long transmission (the page's clock moved on): skip to now keeps it playing live, the queued ones
+    behind it skipped; its clip is decided by its own end (heard live), never skipped as from before the click nor
+    played again."""
+    air = Air()
+    air.prefs = prefs(rules={"view:ours": "normal", "svc:police": "normal"})
+    fetched = []
+    pg = open_console(browser, live_site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    armed_and_wanting(pg, live_site)
+    sid = f"FG1-{int(time.time() * 1000)}"
+    live_site.station.key_up(sid, "FG1", 5.0, end={"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 5.0}]})
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.live")
+    for rid in ("q-1", "q-2"):
+        air.heard(rid, "p25:westchester:2222", "police", False, 1, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.normal === 2")
+    later(pg, 70)
+    t0 = debug(pg)["t"]
+    pg.click("#lp-tonow")
+    pg.wait_for_timeout(700)
+    d = debug(pg)
+    assert d["playing"] == f"live:{sid}" and d["t"] > t0, d       # still playing, on from where it was
+    assert d["normal"] == 0 and never_heard(pg, ["q-1", "q-2"]) == []
+    live_site.station.join()
+    air.heard(sid, "fm:FG1", "fire", True, 5, "FG1", start=live_site.station.keyup_at)
+    push(pg)
+    wait(pg, f"() => LivePlayer.seen('{sid}')")
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=10000)
+    pg.wait_for_timeout(500)
+    assert not pg.evaluate(f"() => LivePlayer.gone('{sid}')")       # heard live: never counted skipped
+    assert not any(sid in u for u in fetched), fetched              # nor played again
     assert not pg.errors, pg.errors
 
 

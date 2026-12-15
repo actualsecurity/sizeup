@@ -15,15 +15,14 @@
 //              filter. Its "Our calls" item is the channels and talkgroups with Main on in Settings > App > Radio >
 //              Channels, and nothing else (the hub says so on each row: `ours`, Cad.row_ours); the hovers list them
 //              by their one name (RadioNames) with where to change the view and the Main switches.
-//   Levels     Priority plays first and, as chosen (mode): interrupts a Normal one (which resumes after, unless it
-//              got too old), ducks it (plays over it, the Normal one quieter), or waits for it. Both queue oldest first
-//              and are dropped once older than max_age (60 s, from the transmission's start: when queued, when they
-//              come up to play, and on resume after a pause), Normal ones also when more than MAX_NORMAL wait. An
-//              emergency (the row's emergency flag or an alarm) is never dropped for age and plays as Priority on a
-//              channel you listen to. Key-ups (no speech) never play.
-//   Now        the dock's skip to now (⏭⏭): the backlog is dropped as skipped (never heard), all but a Priority one
+//   Levels     Priority plays first, is never dropped for age and, as chosen (mode): interrupts a Normal one (which
+//              resumes after, unless it got too old), ducks it (plays over it, the Normal one quieter), or waits for it.
+//              Normal ones queue, oldest first, and are dropped once older than max_age (60 s: when queued, when they
+//              come up to play, and on resume after a pause or hold) or when more than MAX_NORMAL wait. An emergency
+//              (the row's emergency flag or an alarm) on a channel you listen to plays as Priority. Key-ups never play.
+//   Now        the dock's skip to now (⏭⏭, }): the backlog is dropped as skipped (never heard), all but a Priority one
 //              newer than max_age and an emergency, which play first, in order; then the present (a stream on the air,
-//              joined live, else the next transmission). Paused: it plays on.
+//              joined live, else the next transmission). Paused: it plays on. The only way a Priority one goes for age.
 //   Live       a stream plays live only when it can start at once (the player idle, or Priority over a Normal one);
 //              any other waits for its finished clip, whole, in air-time order: never live late (LIVE_ONLY_WHEN_FREE).
 //              The want heartbeat rides the push and a Worker's timer (a hidden tab's own timers are throttled).
@@ -159,9 +158,8 @@ window.ListenCore = (() => {
   }
   // an emergency: the row's emergency flag (P25's, an emergency talkgroup's, an MDC emergency) or an alarm on it
   const urgent = (it) => !!(it && it.row && (it.row.emergency || it.row.alarm_level));
-  // too old: from the transmission's start (never when it was queued), a Priority one too; never an emergency
-  // (owed: a clip a reload cut, carried into the reloaded page: never too old either)
-  const stale = (it, now, p) => !urgent(it) && !it.owed && now - it.start > p.max_age;
+  // (owed: a clip a reload cut, carried into the reloaded page: never too old, as a Priority one)
+  const stale = (it, now, p) => it.lvl !== "priority" && !it.owed && now - it.start > p.max_age;
   // what skip to now keeps: an emergency, a Priority one not too old
   const keepNow = (it, now, p) => urgent(it) || (it.lvl === "priority" && now - it.start <= p.max_age);
   // A new transmission: queued by its level. What the player should do now: play (nothing playing), interrupt (a
@@ -188,7 +186,7 @@ window.ListenCore = (() => {
   // The next to play: Priority first, then a Normal one that was interrupted (unless too old now), then the oldest
   // Normal one that isn't too old (the too old ones dropped on the way)
   function next(q, now, p) {
-    const it = nextP(q, now, p);
+    const it = nextP(q);
     if (it) return it;
     if (q.paused) {
       const it = q.paused;
@@ -203,16 +201,9 @@ window.ListenCore = (() => {
     }
     return null;
   }
-  // the next Priority one not too old (the too old ones dropped on the way); null: none
-  function nextP(q, now, p) {
-    while (q.pq.length) {
-      const it = q.pq.shift();
-      if (!stale(it, now, p)) return it;
-      gone(q, it);
-    }
-    return null;
-  }
-  // Every one waiting too old now dropped (a resume after a pause: before anything plays)
+  // the next Priority one (never too old); null: none
+  const nextP = (q) => q.pq.shift() || null;
+  // Every Normal one waiting too old now dropped (a resume after a pause or a hold: before anything plays)
   function expire(q, now, p) {
     const out = [];
     for (const k of ["pq", "nq"]) q[k] = q[k].filter((it) => { if (!stale(it, now, p)) return true; gone(q, it); out.push(it); return false; });
@@ -1159,7 +1150,7 @@ window.LivePlayer = (() => {
   // (interrupt) or on, quieter (duck); queue: it waits its turn
   function priorityOver() {
     if (!free() || !st.cur || st.cur.lvl === "priority" || st.over || !st.q.pq.length || st.p.mode === "queue") return false;
-    const it = C.nextP(st.q, now(), st.p);
+    const it = C.nextP(st.q);
     if (!it) { paint(); return false; }
     if (st.p.mode === "interrupt") { a.pause(); st.cur.stopped = true; }
     st.over = it;
@@ -1183,7 +1174,7 @@ window.LivePlayer = (() => {
     st.over = null;
     levels();
     if (!free()) return paint();
-    const nx = st.cur && C.nextP(st.q, now(), st.p);
+    const nx = st.cur && C.nextP(st.q);
     if (nx) { st.over = nx; start(b, st.over, st.over.at || 0); return paint(); }
     if (!st.cur) return pump();
     if (st.cur.stopped) {
@@ -1191,7 +1182,7 @@ window.LivePlayer = (() => {
       if (C.stale(st.cur, now(), st.p)) {                                        // too old now: dropped
         a.pause();
         liveStopped(a, st.cur, "skip");
-        st.q.dropped++;
+        C.gone(st.q, st.cur);
         st.cur = null;
         st.q.playing = null;
         return pump();
@@ -1201,16 +1192,19 @@ window.LivePlayer = (() => {
     return paint();
   }
   // After a hold, a pause or a sign-in: what was playing goes on (a Priority one that came meanwhile first, as chosen).
-  // What got too old meanwhile (max_age, from its start) is dropped first: what plays, what waits (an emergency never)
+  // A Normal one that got too old meanwhile (max_age) is dropped first: what plays, what waits (a stream still on the
+  // air never: it is the present; a Priority one never: only skip to now lets it go)
   function resume() {
     if (!free()) return paint();
-    const t = now();
+    const t = now(), onAir = (it) => !!(it.live && !it.live.end);          // the present: never too old
     dropLive(C.expire(st.q, t, st.p), "dropped");
-    if (st.over && C.stale(st.over, t, st.p)) { b.pause(); liveStopped(b, st.over, "skip"); st.q.dropped++; st.over = null; }
-    if (st.cur && C.stale(st.cur, t, st.p)) {
+    if (st.over && !onAir(st.over) && C.stale(st.over, t, st.p)) {
+      b.pause(); liveStopped(b, st.over, "skip"); C.gone(st.q, st.over); st.over = null;
+    }
+    if (st.cur && !onAir(st.cur) && C.stale(st.cur, t, st.p)) {
       a.pause();
       liveStopped(a, st.cur, "skip");
-      st.q.dropped++;
+      C.gone(st.q, st.cur);
       st.cur = null;
       st.q.playing = null;
     }
@@ -1234,8 +1228,7 @@ window.LivePlayer = (() => {
     SessionWatch.check()
       .then((s) => {
         if (s !== "out") return null;
-        // (owed: never too old, however long the sign-in takes)
-        if (st.gen === gen && st.on) st.q.pq.unshift({ ...it, lvl: "priority", owed: true });
+        if (st.gen === gen && st.on) st.q.pq.unshift(it.lvl === "priority" ? it : { ...it, lvl: "priority" });
         return SessionWatch.whenIn();
       })
       .catch(() => null)
@@ -1694,8 +1687,10 @@ window.LivePlayer = (() => {
     let hit = false;
     for (const it of [st.cur, st.over, st.q.paused, ...st.q.pq, ...st.q.nq]) {
       const t = it && it.row && by.get(it.id);
-      if (t && (t.talker !== it.row.talker || t.rig !== it.row.rig)) {
-        it.row = Object.assign({}, it.row, { talker: t.talker, rig: t.rig });
+      // (an emergency can come later: a keyword alarm from the transcript; skip to now keeps it then)
+      if (t && (t.talker !== it.row.talker || t.rig !== it.row.rig || !!t.emergency !== !!it.row.emergency
+                || (t.alarm_level || "") !== (it.row.alarm_level || ""))) {
+        it.row = Object.assign({}, it.row, { talker: t.talker, rig: t.rig, emergency: t.emergency, alarm_level: t.alarm_level });
         hit = true;
       }
     }
@@ -1865,7 +1860,7 @@ window.LivePlayer = (() => {
   // Then the present: a stream on the air (joined live), else the next transmission. Paused: it plays on. A clip of a
   // transmission over before now that comes later is skipped as well (st.cut)
   function skipNow() {
-    if (!st.on || !st.armed) return paint();
+    if (!st.on || !st.armed || !queued()) return paint();      // (as the button: nothing queued, nothing to do)
     const t = now(), p = st.p;
     const keep = (it) => C.keepNow(it, t, p) || (it.live && !it.live.end);
     st.cut = t;
@@ -1888,17 +1883,21 @@ window.LivePlayer = (() => {
     onLive();                                      // a stream on the air: joined live (the player idle)
     return paint();
   }
+  // what waits (the Normal one under a Priority one too): skip to now's count
+  function queued() { const w = C.waiting(st.q); return w.priority + w.normal + (st.over && st.cur ? 1 : 0); }
   // a row from before skip to now (over by then: its end, else its start), not one it keeps: skipped
   const rowEnd = (t) => (+t.end > 0 ? +t.end : +t.start + (+t.seconds > 0 ? +t.seconds : 0));
   function beforeNow(t, t0) {
     if (!st.cut || rowEnd(t) >= st.cut - 0.5 || st.cutOk.has(t.id)) return false;
     const lvl = levelOf(t);
     if (lvl === "off" || C.keepNow({ lvl, start: +t.start, row: t }, t0, st.p)) return false;
-    const L = holder(t);
-    return !(L && L.at >= st.cut);                 // a stream joined after it: its own end decides
+    return !ownEnd(holder(t));
   }
-  // rows a stream taken after skip to now held: offered as any (never skipped as from before it)
-  function cutOk(L, rows) { if (st.cut && L.at >= st.cut) for (const r of rows) st.cutOk.add(r.id); }
+  // a stream whose own end decides its rows (heard live, from where it stopped, whole): one taken after skip to now, or
+  // one that played here and was not skipped (the stream on the air skip to now kept)
+  const ownEnd = (L) => !!(L && (L.at >= st.cut || (L.started && !L.skipped)));
+  // rows such a stream held: offered as any (never skipped as from before skip to now)
+  function cutOk(L, rows) { if (st.cut && ownEnd(L)) for (const r of rows) st.cutOk.add(r.id); }
   function playPause() {
     if (!st.on) return setOn(true);
     if (!st.armed) return arm();
@@ -2035,10 +2034,10 @@ window.LivePlayer = (() => {
   function nowTitle() {
     const tn = $id("lp-tonow");
     if (!tn) return;
-    const w = C.waiting(st.q), n = w.priority + w.normal + (st.over && st.cur ? 1 : 0), o = C.oldest(st.q);
-    const t = !n ? "Skip to now · nothing queued"
-      : `Skip to now · ${n} queued` + (o !== null ? ` · oldest ${fmtS(now() - o)}` : "")
-        + (st.paused ? " · plays on" : "") + ` · keeps Priority < ${st.p.max_age} s, emergencies (})`;
+    const n = queued(), o = C.oldest(st.q);
+    const t = !n ? "Skip to now (}) · nothing queued"
+      : `Skip to now (}) · ${n} queued` + (o !== null ? ` · oldest ${fmtS(now() - o)}` : "")
+        + (st.paused ? " · plays on" : "") + ` · keeps Priority < ${st.p.max_age} s + emergencies`;
     if (tn.title !== t) tn.title = t;
     tn.setAttribute("aria-label", n ? `Skip to now, ${n} queued` : "Skip to now");
   }
