@@ -187,9 +187,10 @@ def test_normal_ones_too_old_are_dropped_priority_never():
     assert got == ["none", "interrupt", ["p-long", "p1"], 2, ["n0", "n1"]]
 
 
-def test_expire_after_a_hold_ages_priority_from_its_end_normal_from_its_start():
-    """On resume after a pause or a hold: a Normal one older than max_age goes (from its start, as ever); a Priority one
-    goes once it ended more than max_age ago (a long dispatch just over stays); an emergency or an owed one never."""
+def test_expire_after_a_hold_ages_priority_and_normal_from_their_end():
+    """On resume after a pause or a hold: a Normal one that ended more than max_age ago goes, and a Priority one too (a
+    long dispatch just over stays), both aged from their end (endAt; these rows have none: their start); an emergency
+    or an owed one never."""
     got = run("""
       const pr = p({ max_age: 60 }), q = C.make();
       const it = (id, start, lvl, row = {}, x = {}) => ({ id, start, lvl, row, ...x });
@@ -215,18 +216,20 @@ def test_skip_to_now_keeps_fresh_priority_and_emergencies_in_order_the_rest_skip
       q.playing = it("x", 0, "priority");
       for (const x of [it("p-stale", 100, "priority"), it("p-fresh2", 190, "priority"), it("p-fresh1", 170, "priority"),
                        it("n1", 180, "normal"), it("e-normal", 50, "normal", { alarm_level: "alarm" }),
-                       it("e-old", 40, "priority", { emergency: 1 })]) C.add(q, x, 101, p({ max_age: 600 }));
+                       it("e-old", 40, "priority", { emergency: 1 }),
+                       it("p-long", 100, "priority", { end: 190 })]) C.add(q, x, 101, p({ max_age: 600 }));   // ended 10 s ago
       q.paused = it("n-int", 175, "normal");
       const skipped = C.nowCut(q, 200, pr).map((x) => x.id).sort();
       out([skipped, q.pq.map((x) => [x.id, x.lvl]), q.nq.length, q.paused, q.skipped, q.dropped,
            [...q.gone].sort(), C.waiting(q)]);
     """)
     assert got[0] == ["n-int", "n1", "p-stale"]
-    # kept: oldest first, all as Priority (an emergency of a Normal channel included)
-    assert got[1] == [["e-old", "priority"], ["e-normal", "priority"], ["p-fresh1", "priority"], ["p-fresh2", "priority"]]
+    # kept: oldest first, all as Priority (an emergency of a Normal channel included; a long one aged from its end)
+    assert got[1] == [["e-old", "priority"], ["e-normal", "priority"], ["p-long", "priority"], ["p-fresh1", "priority"],
+                      ["p-fresh2", "priority"]]
     assert got[2:6] == [0, None, 3, 0]
     assert got[6] == ["n-int", "n1", "p-stale"]
-    assert got[7] == {"priority": 4, "normal": 0}
+    assert got[7] == {"priority": 5, "normal": 0}
 
 
 def test_skip_to_now_on_200_queued_skips_them_all():
@@ -770,7 +773,14 @@ def test_every_age_is_from_the_transmissions_end():
            C.endAt(it({ arr: 950 })), C.endAt(it({})), C.endAt(it({ live: { end: null } })),
            C.endAt(it({ live: { end: {}, endAt: 970 } })),
            C.stale(it({}, { end: 980 }), NOW, pr), C.stale(it({}), NOW, pr),            // 90 s long, ended 20 s ago
-           C.heldStale(it({ lvl: "priority" }, { end: 980 }), NOW, pr), C.muteStale(it({}, { end: 980 }), NOW, pr)]);
+           C.heldStale(it({ lvl: "priority" }, { end: 980 }), NOW, pr), C.muteStale(it({}, { end: 980 }), NOW, pr),
+           // never before its start: an end before it (such rows exist), a stream's end or an arrival before it
+           C.endAt(it({}, { end: 880 })), C.endAt(it({}, { end: 880, seconds: 30 })),
+           C.endAt(it({ live: { end: {}, endAt: 850 } })), C.endAt(it({ arr: 800 })),
+           C.stale(it({ start: 950 }, { end: 100 }), NOW, pr),                          // 50 s old: kept, as main
+           C.keepNow(it({ lvl: "priority" }, { end: 980 }), NOW, pr),                    // a long dispatch just over
+           C.keepNow(it({ lvl: "priority" }), NOW, pr)]);                                // 110 s old, no end: skipped
     """)
     assert got[:7] == [980, 920, 930, 950, 890, None, 970]      # (Infinity: JSON null)
-    assert got[7:] == [False, True, False, False]
+    assert got[7:11] == [False, True, False, False]
+    assert got[11:] == [890, 920, 890, 890, False, True, False]

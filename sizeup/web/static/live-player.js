@@ -164,20 +164,22 @@ window.ListenCore = (() => {
   const urgent = (it) => !!(it && it.row && (it.row.emergency || it.row.alarm_level));
   // A transmission's end, the one measure of its age (main's ruling, 2026-12-14: Max age, after a pause, after a long
   // mute): the row's end, else its start + its length (the row's seconds, else its clip's as played here, dur), else
-  // when it came here (arr), else its start. A stream: its end's arrival; still on the air: the present (Infinity)
+  // when it came here (arr), else its start. A stream: its end's arrival; still on the air: the present (Infinity).
+  // Never before its start (a row whose end is before its start, as some are: its start)
   function endAt(it) {
     if (!it) return 0;
-    if (it.live) return it.live.end ? +it.live.endAt || +it.arr || +it.start : Infinity;
-    const r = it.row || {}, s0 = +it.start;
-    if (+r.end > 0) return +r.end;
+    const s0 = +it.start || 0;
+    if (it.live) return it.live.end ? Math.max(s0, +it.live.endAt || +it.arr || s0) : Infinity;
+    const r = it.row || {};
+    if (+r.end > s0) return +r.end;
     if (+r.seconds > 0) return s0 + +r.seconds;
     if (+it.dur > 0) return s0 + +it.dur;
-    return +it.arr > 0 ? +it.arr : s0;
+    return Math.max(s0, +it.arr || 0);
   }
   // (owed: a clip a reload cut, carried into the reloaded page: never too old, as a Priority one)
   const stale = (it, now, p) => it.lvl !== "priority" && !it.owed && now - endAt(it) > p.max_age;
-  // what skip to now keeps: an emergency, a Priority one not too old
-  const keepNow = (it, now, p) => urgent(it) || (it.lvl === "priority" && now - it.start <= p.max_age);
+  // what skip to now keeps: an emergency, a Priority one not too old (aged from its end: a long dispatch just over stays)
+  const keepNow = (it, now, p) => urgent(it) || (it.lvl === "priority" && now - endAt(it) <= p.max_age);   // (from its end)
   // A new transmission: queued by its level. What the player should do now: play (nothing playing), interrupt (a
   // Normal one is playing: pause it for this), duck (play this over it), queue (it waits) or none (not played).
   function add(q, it, now, p) {
