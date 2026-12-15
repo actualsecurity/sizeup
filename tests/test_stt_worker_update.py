@@ -875,3 +875,15 @@ def test_an_old_worker_without_the_fields_is_never_warned(tmp_path, monkeypatch)
         assert "update_failing" not in w and "error" not in w["update"]
     finally:
         lv.close()
+
+
+def test_a_held_worker_stops_reporting_an_old_update_error(tmp_path):
+    def broken(host, path, max_bytes, timeout=20.0):
+        raise W.UpdateError(f"{host}: SSLCertVerificationError")
+    up, _ = updater(tmp_path, broken)
+    up.offer(offer())
+    up.step(IDLE)
+    assert up.report()["update_error"]
+    up.offer(offer(mode="hold", commit="", sha=""))
+    up.step(IDLE)
+    assert "update_error" not in up.report()

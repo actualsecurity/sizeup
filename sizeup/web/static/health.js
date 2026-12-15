@@ -405,7 +405,7 @@ const StationHealth = (() => {
         const bad = /^(refused|rolled back)/.test(u.state || "");
         const b = w.update_behind;      // differing from the hub's target for over an hour (#1019)
         const f = w.update_failing;     // failing / behind for over 24 h (#1019): the warning
-        return [u.sha256.slice(0, 12) + (f ? ` · ${f.what === "catalog" ? "catalog" : "update"} failing since ${when(f.since)}` : b ? " · behind" : ""),
+        return [u.sha256.slice(0, 12) + (f ? ` · ${f.what === "catalog" ? "catalog failing" : f.what === "behind" ? "behind" : "update failing"} since ${when(f.since)}` : b ? " · behind" : ""),
           f || b || bad || u.error || w.update_current === false ? "mono hl-warn" : w.update_current ? "mono hl-ok" : "mono",
           [f && f.error ? `Failing for ${longDur(f.for_s)}: ${f.error}` : "", u.catalog_error ? `Catalog error: ${u.catalog_error}${u.catalog_error_at ? ` (${when(u.catalog_error_at)})` : ""}` : "",
             u.ok_at ? `Last good check ${when(u.ok_at)}` : "", u.commit ? `Commit ${u.commit.slice(0, 12)}` : "", u.state || "", w.update_wanted && !w.update_current

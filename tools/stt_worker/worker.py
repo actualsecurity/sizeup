@@ -1950,17 +1950,18 @@ class Updater:
         """One look (the update thread, about every second). True: the staged file is ready and the worker is idle:
         drain, then swap()."""
         if not self.cfg.auto_update:
-            self.status = "off (auto_update)"
+            self.status, self.net_err = "off (auto_update)", ""
             return False
         if (self.path.parent / ".git").exists() or self.linked:
-            self.status = "off (a git checkout)"           # never rewrite a tracked file
+            self.status, self.net_err = "off (a git checkout)", ""      # never rewrite a tracked file
             return False
         if self.offered is None:
-            self.status = "waiting for the hub"
+            self.status, self.net_err = "waiting for the hub", ""
             return False
         mode, commit, sha = self.offered
         if not sha:
             self.status = "held by the hub" if mode == "hold" else "the hub names no version"
+            self.net_err = ""
             return False
         if sha == self.own:
             self.status = "current"
@@ -1968,7 +1969,7 @@ class Updater:
             self.net_err = ""
             return False
         if sha in self.bad():
-            self.status = f"refused {sha[:12]}: rolled back before"
+            self.status, self.net_err = f"refused {sha[:12]}: rolled back before", ""
             return False
         why, until = self._refused.get((commit, sha), ("", 0.0))
         if why and self.clock() < until:
@@ -3147,7 +3148,10 @@ class Models:
 
     def refresh_catalog(self, held: bool) -> None:
         """The hub's catalog fetched when it isn't ours (not while gaming; GitHub at most every CATALOG_CHECK_S)."""
-        if self.cfg.catalog_file or self.offered is None or self.offered[1] == self.catalog_sig[1] or held:
+        if self.cfg.catalog_file or self.offered is None or self.offered[1] == self.catalog_sig[1]:
+            self.cat_err = ""                              # nothing to fetch: nothing failing
+            return
+        if held:
             return
         commit, sha = self.offered
         if self.clock() < self._cat_next or self.clock() < self._cat_refused.get((commit, sha), 0.0):
@@ -3166,6 +3170,7 @@ class Models:
             return
         except ValueError as e:                            # (CatalogError, or not JSON)
             self.cat_status = f"{sha[:12]} refused: {str(e)[:60]}"
+            self.cat_err = ""                              # GitHub answered
             self._cat_refused[(commit, sha)] = self.clock() + MODEL_BAD_S
             log.error("models: catalog %s", self.cat_status)
             return
