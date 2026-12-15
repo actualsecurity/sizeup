@@ -1840,6 +1840,7 @@ class Updater:
         self.staged: tuple[str, str] | None = None
         self.next_at = 0.0
         self.fails = 0
+        self.net_err, self.net_err_at, self.ok_at = "", None, None   # GitHub unreachable: why, when; last check that got through
         self.confirmed = False             # this file reached the hub since its start (no rollback from here on)
         self.waited = 0.0                  # seconds this start has waited for the hub (a sleep's jump not counted)
         self._ticked: float | None = None
@@ -1933,8 +1934,15 @@ class Updater:
     def report(self) -> dict:
         """What the hub is told (self_update in hello and state): this file's hash and commit, auto_update, the state
         in words, the hashes marked bad."""
-        return {"sha256": self.own, "commit": self.commit_of(self.own), "auto": bool(self.cfg.auto_update),
-                "state": self.status[:80], "bad": list(self.bad())[-5:]}
+        out = {"sha256": self.own, "commit": self.commit_of(self.own), "auto": bool(self.cfg.auto_update),
+               "state": self.status[:80], "bad": list(self.bad())[-5:]}
+        if self.offered and self.offered[2]:
+            out["newest"] = self.offered[2]
+        if self.ok_at:
+            out["update_ok_at"] = self.ok_at
+        if self.net_err:                           # the hub times "failing since" itself (this PC's clock may be the cause)
+            out["update_error"], out["update_error_at"] = self.net_err[:120], self.net_err_at
+        return out
 
     # -- the steps
 
@@ -1942,24 +1950,26 @@ class Updater:
         """One look (the update thread, about every second). True: the staged file is ready and the worker is idle:
         drain, then swap()."""
         if not self.cfg.auto_update:
-            self.status = "off (auto_update)"
+            self.status, self.net_err = "off (auto_update)", ""
             return False
         if (self.path.parent / ".git").exists() or self.linked:
-            self.status = "off (a git checkout)"           # never rewrite a tracked file
+            self.status, self.net_err = "off (a git checkout)", ""      # never rewrite a tracked file
             return False
         if self.offered is None:
-            self.status = "waiting for the hub"
+            self.status, self.net_err = "waiting for the hub", ""
             return False
         mode, commit, sha = self.offered
         if not sha:
             self.status = "held by the hub" if mode == "hold" else "the hub names no version"
+            self.net_err = ""
             return False
         if sha == self.own:
             self.status = "current"
             self.staged = None
+            self.net_err = ""
             return False
         if sha in self.bad():
-            self.status = f"refused {sha[:12]}: rolled back before"
+            self.status, self.net_err = f"refused {sha[:12]}: rolled back before", ""
             return False
         why, until = self._refused.get((commit, sha), ("", 0.0))
         if why and self.clock() < until:
@@ -1978,6 +1988,7 @@ class Updater:
                 self.prepare(commit, sha)
             except UpdateError as e:
                 if e.final:
+                    self.net_err, self.ok_at = "", self.wall()     # GitHub answered
                     # the file itself is wrong (its hash, its size): never; else (not on main yet, GitHub lag, a
                     # self-check that timed out on a busy PC) tried again in an hour
                     self._refuse(commit, sha, str(e), final=e.permanent)
@@ -1985,6 +1996,7 @@ class Updater:
                     log.error("self-update: %s (commit %s): refused: %s", sha[:12], commit[:12], e.detail or e)
                 else:
                     self.fails += 1
+                    self.net_err, self.net_err_at = str(e), self.wall()
                     wait = e.retry_s if e.retry_s is not None else UPDATE_CHECK_S * 2 ** min(self.fails - 1, 6)
                     wait = min(max(wait, UPDATE_CHECK_S), UPDATE_BACKOFF_MAX_S)
                     self.next_at = self.clock() + wait
@@ -1993,6 +2005,7 @@ class Updater:
                         log.warning("self-update: %s: trying again in %.0f min", e, wait / 60)
                 return False
             self.fails = 0
+            self.net_err, self.ok_at = "", self.wall()
             self.staged = (commit, sha)
             log.info("self-update: %s (commit %s) is on %s, checked and staged: switching when idle", sha[:12],
                      commit[:12], UPDATE_BRANCH)
@@ -3015,6 +3028,7 @@ class Models:
         self.servers: dict[str, ModelServer] = {}
         self.status: dict[str, str] = {}
         self.cat_status = "none"
+        self.cat_err, self.cat_err_at = "", None   # GitHub unreachable for the catalog: why, when (cleared on a fetch)
         self.llm_room_ok = True            # the local LLM may run (no ASR model ready to start needs its VRAM)
         self._plan_mb = 0.0                # the planned models' VRAM together
         self._cat_next = 0.0
@@ -3139,7 +3153,10 @@ class Models:
 
     def refresh_catalog(self, held: bool) -> None:
         """The hub's catalog fetched when it isn't ours (not while gaming; GitHub at most every CATALOG_CHECK_S)."""
-        if self.cfg.catalog_file or self.offered is None or self.offered[1] == self.catalog_sig[1] or held:
+        if self.cfg.catalog_file or self.offered is None or self.offered[1] == self.catalog_sig[1]:
+            self.cat_err = ""                              # nothing to fetch: nothing failing
+            return
+        if held:
             return
         commit, sha = self.offered
         if self.clock() < self._cat_next or self.clock() < self._cat_refused.get((commit, sha), 0.0):
@@ -3151,15 +3168,18 @@ class Models:
             cat = check_catalog(doc)
         except UpdateError as e:
             self.cat_status = f"{sha[:12]}: {str(e)[:60]}"
+            self.cat_err, self.cat_err_at = ("", None) if e.final else (str(e)[:120], self.wall())
             if e.final:
                 self._cat_refused[(commit, sha)] = self.clock() + (MODEL_BAD_S if e.permanent else UPDATE_RETRY_S)
             log.warning("models: catalog %s", self.cat_status)
             return
         except ValueError as e:                            # (CatalogError, or not JSON)
             self.cat_status = f"{sha[:12]} refused: {str(e)[:60]}"
+            self.cat_err = ""                              # GitHub answered
             self._cat_refused[(commit, sha)] = self.clock() + MODEL_BAD_S
             log.error("models: catalog %s", self.cat_status)
             return
+        self.cat_err = ""
         with self._lock:
             self.catalog, self.catalog_sig = cat, (commit, sha)
             self._load_llm(doc)
@@ -5617,6 +5637,8 @@ class Worker:
                 "self_update": self.updater.report(), "caps": list(CAPS), "config": self.hub_config.report()}
         if reason:
             body["reason"] = reason
+        if self.stt_models.cat_err:
+            body["catalog_error"], body["catalog_error_at"] = self.stt_models.cat_err, self.stt_models.cat_err_at
         rts = self.runtimes.report()
         if rts:
             body["runtimes"] = rts

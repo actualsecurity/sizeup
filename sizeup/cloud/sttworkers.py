@@ -110,6 +110,8 @@ META_POOL = "stt_pool"
 META_LLM = "stt_llm"            # per GPU worker: its "LLM jobs" switch (JSON {id: bool}; absent: on)
 META_UPDATE = "stt_update"      # per GPU worker: its self-update (JSON {id: {mode, commit?, sha256?}}; absent: auto)
 META_BEHIND = "stt_behind"      # per GPU worker: since when its worker.py has differed from the hub's target (#1019)
+META_FAILING = "stt_failing"    # per GPU worker: since when its update check / catalog fetch has been failing (hub's clock)
+FAILING_AFTER_S = 86400.0       # failing (or behind) this long: Health warns "update failing since" (#1019)
 BEHIND_AFTER_S = 3600.0         # differing this long: Health says "behind"
 UPDATE_MODES = ("auto", "hold", "pin")
 UPDATE_REPO = "actualsecurity/sizeup"
@@ -213,6 +215,18 @@ def clean_self_update(v, top: dict | None = None) -> dict | None:
         out["error"] = err
         if isinstance(err_at, (int, float)) and not isinstance(err_at, bool) and 0 < err_at < 4e9:
             out["error_at"] = float(err_at)
+    newest, ok_at = v.get("newest"), v.get("update_ok_at")
+    if isinstance(newest, str) and SHA256.fullmatch(newest):
+        out["newest"] = newest
+    if isinstance(ok_at, (int, float)) and not isinstance(ok_at, bool) and 0 < ok_at < 4e9:
+        out["ok_at"] = float(ok_at)
+    # the model-catalog fetch's error (the same GitHub): at the top of hello / state
+    cerr = (top or {}).get("catalog_error")
+    if isinstance(cerr, str) and cerr.strip():
+        out["catalog_error"] = " ".join(cerr.split())[:120]
+        cat = (top or {}).get("catalog_error_at")
+        if isinstance(cat, (int, float)) and not isinstance(cat, bool) and 0 < cat < 4e9:
+            out["catalog_error_at"] = float(cat)
     return out
 
 
@@ -419,6 +433,48 @@ class WorkerRegistry:
             else:
                 saved[wid] = new
             self.mdb.put(META_BEHIND, json.dumps(saved, sort_keys=True))
+
+    def track_failing(self, wid: str, update: dict | None) -> None:
+        """A GPU worker's word: note since when its update check ("update") / catalog fetch ("catalog") has been
+        failing, by the hub's own clock (the PC's may be the cause). Kept in meta, written only on a change."""
+        now = {"update": bool((update or {}).get("error")), "catalog": bool((update or {}).get("catalog_error"))}
+        with self._config_lock:
+            try:
+                saved = json.loads(self.mdb.get(META_FAILING, "") or "{}")
+            except ValueError:
+                saved = {}
+            if not isinstance(saved, dict):
+                saved = {}
+            old = saved.get(wid) if isinstance(saved.get(wid), dict) else {}
+            new = {k: old[k] if isinstance(old.get(k), (int, float)) else self.clock() for k, on in now.items() if on}
+            if new == old:
+                return
+            if new:
+                saved[wid] = new
+            else:
+                saved.pop(wid, None)
+            self.mdb.put(META_FAILING, json.dumps(saved, sort_keys=True))
+
+    def failing_of(self, wid: str, update: dict | None, behind: dict | None = None) -> dict | None:
+        """{what, since, for_s, error} when its update check or catalog fetch has failed for over FAILING_AFTER_S, or
+        it has differed from the hub's target that long: the oldest of them; None otherwise (and for a worker that
+        says nothing of the sort: an older worker)."""
+        try:
+            saved = json.loads(self.mdb.get(META_FAILING, "") or "{}")
+        except ValueError:
+            return None
+        e = saved.get(wid) if isinstance(saved, dict) else None
+        found = []
+        for k, err in (("update", (update or {}).get("error")), ("catalog", (update or {}).get("catalog_error"))):
+            if err and isinstance(e, dict) and isinstance(e.get(k), (int, float)):
+                found.append((e[k], k, err))
+        if behind and isinstance(behind.get("since"), (int, float)):
+            found.append((behind["since"], "behind", (update or {}).get("error") or ""))
+        found = [f for f in found if self.clock() - f[0] > FAILING_AFTER_S]
+        if not found:
+            return None
+        since, what, err = min(found)
+        return {"what": what, "since": since, "for_s": round(self.clock() - since), "error": err}
 
     def behind_of(self, wid: str, running: str, wanted: str) -> dict | None:
         """{running, wanted, since, for_s} while its worker.py has differed from the target for over BEHIND_AFTER_S."""
@@ -833,6 +889,7 @@ class WorkerApi:
             told = {"worker_update": self.wanted(wid)} if su is not None else {}
             if su is not None and path in (API + "hello", API + "state"):
                 self.reg.track_behind(wid, su["sha256"], told["worker_update"].get("sha256", ""))
+                self.reg.track_failing(wid, su)
             # its settings (#968): a GPU worker that says config is sent the hub's while it hasn't applied them
             cr = workerconfig.clean_report(d.get("config")) if gpu else None
             if cr is not None and path in (API + "hello", API + "state"):

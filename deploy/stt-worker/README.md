@@ -22,9 +22,9 @@ GPU back at once (see [The local LLM](#the-local-llm-optional)).
 In an ordinary (not elevated) PowerShell window, as the user who games on the PC:
 
 ```powershell
-$u = 'https://raw.githubusercontent.com/actualsecurity/sizeup/05f8902829751f2a211fe0c16356ee33d4b07282/deploy/stt-worker/install.ps1'
+$u = 'https://raw.githubusercontent.com/actualsecurity/sizeup/b3dc4c8ea700c200765c4991b8b6026c86e90811/deploy/stt-worker/install.ps1'
 Invoke-WebRequest $u -UseBasicParsing -OutFile "$env:TEMP\sizeup-stt-install.ps1"
-(Get-FileHash "$env:TEMP\sizeup-stt-install.ps1").Hash -eq 'D0CA7D2E7193DFC5BDE5A90C16CBFB8FFD5B5BB655174B68A6341357E64DE86B'   # True
+(Get-FileHash "$env:TEMP\sizeup-stt-install.ps1").Hash -eq '603BB968ED2FC172E11ACFB81888F3BA557AD2F502D47EC14D259C59600C9CAF'   # True
 powershell -ExecutionPolicy Bypass -File "$env:TEMP\sizeup-stt-install.ps1"
 ```
 
@@ -209,13 +209,13 @@ http://127.0.0.1:8180`. With it running, `py -3 "$d\worker.py" check` also tries
 
 ### 5. The worker
 
-For the first install, `worker.py` is pinned to a commit (396,381 bytes). Check its hash after the download. From then on it
+For the first install, `worker.py` is pinned to a commit (397,838 bytes). Check its hash after the download. From then on it
 [updates itself](#updating). A worker installed from an older pin (before the self-update) needs this download once
 more to get it.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/actualsecurity/sizeup/d6c8a62c6bc2708958506969012061a4260d48ea/deploy/stt-worker/worker.py -OutFile "$d\worker.py"
-(Get-FileHash "$d\worker.py").Hash -eq '5426C3A1CBA36C0EE98DC649070B7AE7CF24962502ECEAB570E8DB8DF78801D3'   # True
+Invoke-WebRequest https://raw.githubusercontent.com/actualsecurity/sizeup/bc36717b8cb411e28ecba77d8c73a1bbab4a9095/deploy/stt-worker/worker.py -OutFile "$d\worker.py"
+(Get-FileHash "$d\worker.py").Hash -eq '869354770AD3211F5A2310B1CE6525FB0C8D02D3BD988CB1219D4BA6B4E02A83'   # True
 notepad "$d\worker.toml"
 ```
 
@@ -865,6 +865,7 @@ a value `worker.toml` sets. The hub never sends, and the worker never takes from
 | `infer ... not valid under its schema` often, with Qwen3 | Check `--reasoning off` is in `llm_server` (thinking eats the answer). |
 | `infer ... not valid under its schema` | The model's answer didn't match the job's schema; the hub drops it (None). Many: tell the admin. |
 | Health: LLM `none` while online | `status` on the PC: `llm:` says why (loading, gaming stopped it, hash mismatch). |
+| Health: `update failing since ...` / `catalog failing since ...`, or `update: api.github.com: SSLCertVerificationError` in `worker.log` | The PC can't verify GitHub's certificate, so neither the self-update nor the model catalog gets through. Check, in order: (1) the PC's clock and time zone are right (a wrong date fails every certificate); (2) open `https://api.github.com` once in Edge: Windows then fetches a missing root certificate by itself; (3) antivirus "HTTPS inspection" / "web shield" re-signs HTTPS with its own certificate that Python doesn't trust: turn that off for `python.exe`; (4) refresh the roots: in an admin PowerShell `certutil -generateSSTFromWU roots.sst` then `Import-Certificate -FilePath roots.sst -CertStoreLocation Cert:\LocalMachine\Root`. Test what the worker's Python sees: `py -3 -c "import ssl,urllib.request; urllib.request.urlopen('https://api.github.com', context=ssl.create_default_context()); print('ok')"`. Health warns after 24 h of failing or of running behind the hub's version. |
 | `update: refused ...: not on main` / `not a pull request's merge into main` | The hub names a commit that isn't main's own (a pin of a branch commit). Pin a merge commit on main. |
 | `update: refused ...: hash mismatch` | The pinned SHA-256 isn't that commit's `worker.py`. Check the pin. |
 | `update: refused ...: its self-check failed: exit 2` | The new version refuses this `worker.toml`: `worker.log` names the key. Fix it; the worker tries again within an hour. |

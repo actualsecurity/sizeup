@@ -357,3 +357,36 @@ def test_bad_json_rows_being_sent_again_are_capped_and_the_quarantine_stays_boun
     assert ob.resend_capped == 8 and any("stuck" in x for x in said)
     assert [x["kind"] for x in ob.requeue_due(now=T + 601)].count("traffic") == 3
     ob.close()
+
+
+class Quoting(Damaging):
+    """Refuses a batch holding a `damaged` id with a 422 whose error text quotes a field of the event (#921)."""
+
+    def __init__(self, reason="invalid_field", **kw):
+        super().__init__(**kw)
+        self.why = reason
+
+    def request(self, method, path, body=None, timeout=None, **kw):
+        evs = body["events"]
+        if any(e["data"].get("id") in self.damaged for e in evs):
+            self.sent.append([e["seq"] for e in evs])
+            self.posts += 1
+            doc = {"error": "field caller = QUOTED-FIELD-VALUE is not allowed", "reason": self.why}
+            raise HubError(f"hub said 422: {doc['error']}", 422, None, self.why, doc)
+        return super().request(method, path, body, timeout, **kw)
+
+
+@pytest.mark.parametrize("reason, said", [("invalid_field", "invalid_field"),
+                                          ("caller QUOTED-FIELD-VALUE", "refused")])
+def test_a_refused_event_is_logged_by_its_type_and_code_never_the_hubs_error_text(link, reason, said):
+    """(#921) The hub's refusal text may quote a field of the event: the log says the type and a code only (a reason
+    that is not a code is said as "refused"); the quarantine keeps the error for the station's own view."""
+    ids = [traffic(k)["id"] for k in range(4)]
+    for k in range(4):
+        link.outbox.add("traffic", traffic(k), None)
+    hub = Quoting(reason=reason, damaged={ids[2]})
+    run(link, hub, now=T)
+    assert hub.got == ids[:2] + ids[3:]                                # the others land
+    assert link.outbox.summary()["n"] == 1                             # the refused one is quarantined
+    assert not any("QUOTED-FIELD-VALUE" in s for s in link.logs_said), link.logs_said
+    assert any("refused a traffic" in s and f"({said})" in s for s in link.logs_said), link.logs_said

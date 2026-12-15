@@ -66,6 +66,13 @@ class Page:
             return route.fulfill(status=500, content_type="application/json", body=json.dumps({"error": "boom"}))
         if m == "updating":
             return route.fulfill(status=503, content_type="application/json", body=json.dumps({"error": "x", "updating": True}))
+        if m == "partial" and req.method == "POST" and req.url.endswith("/api/cad/incident"):
+            # it landed, then the lease went (#1100): 409 {partial}
+            route.fetch()
+            return route.fulfill(status=409, content_type="application/json",
+                                 body=json.dumps({"error": "Partly saved: reload", "partial": True}))
+        if m == "partial":
+            return route.continue_()
         if m == "502":
             return route.fulfill(status=502, content_type="text/plain", body="Bad gateway")
         return route.fulfill(status=530, content_type="text/html", body=CF530)
@@ -205,6 +212,24 @@ def test_a_write_the_hub_refused_as_updating_is_sent_again_and_applied_once(p, s
     assert len(x.writes) == n + 1                     # exactly one more send, the one that succeeded
 
 
+def test_a_write_that_partly_landed_is_not_sent_again_and_the_state_is_asked_for(p, site):
+    """#1100: 409 {partial} (refused after part of it was saved): never sent again by itself, a terse error, and the
+    state asked for at once (what is there now)."""
+    x = p()
+    x.pg.evaluate("() => { window.__refreshed = 0; const r = cad.live.refresh;"
+                  " cad.live.refresh = () => { window.__refreshed++; r(); }; }")
+    x.mode = "partial"
+    x.pg.evaluate("() => { api('POST', '/api/cad/incident', {type: 'ALARM', subtype: 'CO-RESD', address: '78 Made Up Ave', operator: 'JD'})"
+                  ".then(() => { window.__res = 'ok'; }, (e) => { window.__res = e.message; }); }")
+    x.pg.wait_for_function("window.__res !== undefined", timeout=10000)
+    assert x.pg.evaluate("window.__res") == "Partly saved: reload"
+    assert x.pg.evaluate("window.__refreshed") == 1
+    x.pg.wait_for_timeout(3000)
+    assert [w for w in x.writes if w.endswith("/api/cad/incident")] == [site.base + "/api/cad/incident"]   # sent once
+    assert count(site) == 1                           # ... and applied once
+    assert x.banner().count() == 0                    # not "updating", not "lost"
+
+
 def test_a_write_with_no_answer_is_not_sent_again_and_its_button_comes_back(p):
     x = p()
     x.pg.click("#new-incident")
@@ -246,7 +271,7 @@ LOCAL = {"overview-open", "dispatch-open", "runcards-open", "lp-on", "sound", "f
          "sv-prev", "sv-next", "24h", "7d", "30d", "all", "il-map-btn", "il-review", "il-clear", "il-prev", "il-next",
          "new-cancel", "f-caddr-same", "d-back", "d-edit", "c-cancel", "d-here-toggle", "d-cmts-only", "d-cmts-all", "d-cmts-new",
          "edit-cancel", "o-open", "o-cancel", "a-hint", "r-add-btn", "r-tickall", "r-joint", "u-open", "u-cancel", "d-events-toggle",
-         "rc-add-kind", "rc-add-unit", "rc-add-all", "rc-new", "lp-pp", "lp-skip", "lp-live", "lp-ours", "lp-mute", "lp-set",
+         "rc-add-kind", "rc-add-unit", "rc-add-all", "rc-new", "lp-pp", "lp-skip", "lp-tonow", "lp-live", "lp-ours", "lp-mute", "lp-set",
          "lp-off", "peek-open", "peek-close", "db-close"}
 
 

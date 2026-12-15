@@ -1,6 +1,6 @@
 """The console's live player (sizeup/web/static/live-player.js), its pure part ListenCore in node: which level a
 transmission gets from a person's listen choices (the most specific rule first, the quick toggles, an emergency), and
-the queue (Priority first and never dropped, Normal oldest first and dropped once too old or too many, interrupt / duck /
+the queue (Priority first and never dropped for age, Normal oldest first and dropped once too old or too many, interrupt / duck /
 queue, an interrupted one resumed unless too old, choices changed while clips wait). Every source, talkgroup and time
 here is invented."""
 
@@ -170,18 +170,88 @@ def test_priority_plays_first_and_normal_ones_oldest_first():
 
 
 def test_normal_ones_too_old_are_dropped_priority_never():
+    """As before skip to now: max_age drops a Normal one (when it comes, when it comes up to play), never a Priority one:
+    a long dispatch's clip comes only after its end, and Priority ones waiting their turn must never age out."""
     got = run("""
       const pr = p({ max_age: 30 }), q = C.make();
-      const it = (id, start, lvl) => ({ id, start, lvl, row: {} });
+      const it = (id, start, lvl, row = {}) => ({ id, start, lvl, row });
       q.playing = it("long", 0, "normal");
       C.add(q, it("n1", 100, "normal"), 101, pr);
       C.add(q, it("p1", 100, "priority"), 101, pr);
+      const long = C.add(q, it("p-long", 10, "priority"), 101, pr);  // a 90 s dispatch: its clip comes at its end
       const late = C.add(q, it("n0", 10, "normal"), 101, pr);     // already 91 s old when it came
       const order = [];
       for (let x; (x = C.next(q, 200, pr)); ) order.push(x.id);  // 100 s later: n1 too old, p1 still played
-      out([late, order, q.dropped]);
+      out([late, long, order, q.dropped, [...q.gone].sort()]);
     """)
-    assert got == ["none", ["p1"], 2]
+    assert got == ["none", "interrupt", ["p-long", "p1"], 2, ["n0", "n1"]]
+
+
+def test_expire_after_a_hold_ages_priority_from_its_end_normal_from_its_start():
+    """On resume after a pause or a hold: a Normal one older than max_age goes (from its start, as ever); a Priority one
+    goes once it ended more than max_age ago (a long dispatch just over stays); an emergency or an owed one never."""
+    got = run("""
+      const pr = p({ max_age: 60 }), q = C.make();
+      const it = (id, start, lvl, row = {}, x = {}) => ({ id, start, lvl, row, ...x });
+      const endOf = (x) => x.row.end || x.arr || x.start;
+      for (const x of [it("p-long", 100, "priority", { end: 195 }), it("p-old", 100, "priority", { end: 120 }),
+                       it("p-arr", 100, "priority", {}, { arr: 130 }), it("p-came", 100, "priority", {}, { arr: 150 }),
+                       it("p-owed", 50, "priority", { end: 60 }, { owed: true }),
+                       it("n-old", 100, "normal"), it("n-new", 150, "normal"),
+                       it("e-old", 50, "priority", { emergency: true, end: 55 })]) C.add(q, x, 151, p({ max_age: 600 }));
+      q.paused = it("n-int", 90, "normal");
+      const gone1 = C.expire(q, 200, pr, endOf).map((x) => x.id).sort();
+      out([gone1, q.pq.map((x) => x.id), q.nq.map((x) => x.id), q.paused, q.dropped, q.skipped]);
+    """)
+    assert got[0] == ["n-int", "n-old", "p-arr", "p-old"]
+    assert got[1] == ["p-owed", "e-old", "p-long", "p-came"]
+    assert got[2:] == [["n-new"], None, 4, 0]
+
+
+def test_skip_to_now_keeps_fresh_priority_and_emergencies_in_order_the_rest_skipped():
+    got = run("""
+      const pr = p({ max_age: 60 }), q = C.make();
+      const it = (id, start, lvl, row = {}) => ({ id, start, lvl, row });
+      q.playing = it("x", 0, "priority");
+      for (const x of [it("p-stale", 100, "priority"), it("p-fresh2", 190, "priority"), it("p-fresh1", 170, "priority"),
+                       it("n1", 180, "normal"), it("e-normal", 50, "normal", { alarm_level: "alarm" }),
+                       it("e-old", 40, "priority", { emergency: 1 })]) C.add(q, x, 101, p({ max_age: 600 }));
+      q.paused = it("n-int", 175, "normal");
+      const skipped = C.nowCut(q, 200, pr).map((x) => x.id).sort();
+      out([skipped, q.pq.map((x) => [x.id, x.lvl]), q.nq.length, q.paused, q.skipped, q.dropped,
+           [...q.gone].sort(), C.waiting(q)]);
+    """)
+    assert got[0] == ["n-int", "n1", "p-stale"]
+    # kept: oldest first, all as Priority (an emergency of a Normal channel included)
+    assert got[1] == [["e-old", "priority"], ["e-normal", "priority"], ["p-fresh1", "priority"], ["p-fresh2", "priority"]]
+    assert got[2:6] == [0, None, 3, 0]
+    assert got[6] == ["n-int", "n1", "p-stale"]
+    assert got[7] == {"priority": 4, "normal": 0}
+
+
+def test_skip_to_now_on_200_queued_skips_them_all():
+    got = run("""
+      const pr = p({ max_age: 60 }), q = C.make();
+      q.playing = { id: "x", start: 0, lvl: "priority" };
+      for (let i = 0; i < 200; i++) C.add(q, { id: "t" + i, start: 1000 + i, lvl: i % 2 ? "priority" : "normal", row: {} }, 1200, p({ max_age: 600 }));
+      const before = C.waiting(q), oldest = C.oldest(q);
+      C.nowCut(q, 1400, pr);
+      out([before, oldest, C.waiting(q), q.skipped + q.dropped, C.oldest(q)]);
+    """)
+    assert got[0] == {"priority": 100, "normal": 15}      # (the caps: MAX_PRIORITY, MAX_NORMAL)
+    assert got[1] == 1001                                  # the oldest one waiting
+    assert got[2] == {"priority": 0, "normal": 0} and got[3] == 200 and got[4] is None
+
+
+def test_the_priority_cap_never_drops_an_emergency():
+    got = run("""
+      const pr = p({}), q = C.make();
+      q.playing = { id: "x", start: 0, lvl: "priority" };
+      C.add(q, { id: "em", start: 100, lvl: "priority", row: { emergency: 1 } }, 101, pr);
+      for (let i = 0; i < 105; i++) C.add(q, { id: "p" + i, start: 101 + i * 0.1, lvl: "priority", row: {} }, 112, pr);
+      out([q.pq.length, q.pq[0].id, q.pq[1].id, q.dropped]);
+    """)
+    assert got == [100, "em", "p6", 6]
 
 
 def test_a_normal_clip_a_reload_cut_is_owed_never_too_old():
@@ -687,3 +757,20 @@ def test_after_a_long_mute_an_owed_normal_one_too_old_from_its_end_goes_priority
            C.muteStale(it({ start: 950 }), NOW, pr)]);                     // 50 s old: kept
     """)
     assert got == [True, False, False, False, False, False, True, False]
+
+
+def test_every_age_is_from_the_transmissions_end():
+    """Main's ruling (2026-12-14): one measure, endAt: the row's end, else start + the row's seconds, else start + its
+    clip's length here (dur), else its arrival, else its start; a stream on the air: the present. stale (Max age),
+    heldStale (after a pause) and muteStale (after a long mute) all age by it."""
+    got = run("""
+      const pr = p({ max_age: 60 }), NOW = 1000;
+      const it = (o, r) => Object.assign({ id: "x", start: 890, lvl: "normal", row: Object.assign({}, r) }, o);
+      out([C.endAt(it({}, { end: 980 })), C.endAt(it({}, { seconds: 30 })), C.endAt(it({ dur: 40 })),
+           C.endAt(it({ arr: 950 })), C.endAt(it({})), C.endAt(it({ live: { end: null } })),
+           C.endAt(it({ live: { end: {}, endAt: 970 } })),
+           C.stale(it({}, { end: 980 }), NOW, pr), C.stale(it({}), NOW, pr),            // 90 s long, ended 20 s ago
+           C.heldStale(it({ lvl: "priority" }, { end: 980 }), NOW, pr), C.muteStale(it({}, { end: 980 }), NOW, pr)]);
+    """)
+    assert got[:7] == [980, 920, 930, 950, 890, None, 970]      # (Infinity: JSON null)
+    assert got[7:] == [False, True, False, False]
