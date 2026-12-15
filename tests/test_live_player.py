@@ -645,3 +645,13 @@ def test_a_stream_muted_while_it_played_counts_nothing_after_the_mute_as_heard()
     assert got[7] == {"heard": [], "resume": {}, "stop": False, "dequeue": False}
     assert got[8]["heard"] == ["C"] and got[9]["heard"] == ["C"]
     assert got[10:] == [False, True, False, 1.0, False, True, True]
+
+
+def test_a_clip_played_muted_replays_from_its_mute_unless_heard_to_its_end():
+    """muteReplay(muteAt, dur, from): a recorded clip played muted from muteAt (s into its file) plays again from 0.5 s
+    before it; muted from where it began playing (from: 0 whole, or a resume point), from there; muted in its last
+    0.25 s, or never: heard (null). Its length unknown: not heard."""
+    got = run("""out([C.muteReplay(2.0, 6), C.muteReplay(0, 6), C.muteReplay(0.3, 6), C.muteReplay(1.5, 6, 1.5),
+                     C.muteReplay(3.0, 6, 1.5), C.muteReplay(5.8, 6), C.muteReplay(5.7, 6), C.muteReplay(null, 6),
+                     C.muteReplay(2.0, NaN), C.muteReplay(1.6, 6, 1.5)]);""")
+    assert got == [1.5, 0, 0, 1.5, 2.5, None, 5.2, None, 1.5, 1.5]

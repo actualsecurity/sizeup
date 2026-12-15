@@ -261,6 +261,14 @@ window.ListenCore = (() => {
   // counts as heard, unmuted again or not (its clip plays from there, as from a hole). The OS's own volume or mute and
   // the output device can't be seen from a page: not counted. Unlike a hole, the clip end keeps its 0.25 s of slack
   // (the mute's point is exact, nothing was lost) and a mute where nothing more played (all of it heard) cuts nothing
+  // A recorded clip played muted is not heard either: muteAt, s into its file where the player went silent; from: where
+  // it started playing (a resume). Back to sound: from 0.5 s before the mute, from `from` when muted from there (whole
+  // at 0); null: heard (the mute within 0.25 s of its end, dur its length, unknown: not heard)
+  function muteReplay(muteAt, dur, from = 0) {
+    if (!Number.isFinite(muteAt)) return null;
+    if (Number.isFinite(dur) && dur > 0 && muteAt >= dur - 0.25) return null;
+    return Math.max(Math.max(0, +from || 0), muteAt - 0.5);
+  }
   const muteCut = (L) => Number.isFinite(L && L.mute) && (+L.played || 0) > L.mute + 0.05;
   const heardTo = (L) => {
     const p = +(L && L.played) || 0, h = L && L.hole, m = L && L.mute;
@@ -474,7 +482,7 @@ window.ListenCore = (() => {
   }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
            make, add, next, rejudge, waiting, liveRow, liveTalker, wanted, holds, handoff, lostOf, lostAt, lostHeard, lostCovered, heardWhole, joinedLate,
-           heardTo, holeAt, firstHole, muteCut, SILENT_VOL,
+           heardTo, holeAt, firstHole, muteCut, muteReplay, SILENT_VOL,
            CODECS, decodeChunk, Resampler, LEAD, leadStart, leadNext, spreadOf };
 })();
 
@@ -508,7 +516,7 @@ window.LivePlayer = (() => {
     // live streams (#986): sid -> L {sid, row, started, played, gap, failed, skipped, done, finished, end, settled, at};
     // waits: radio log rows waiting for a stream's end; resumeAt: {clip id: s} (live stopped there); losts: streams lost
     // after they played some; firstAudible: {sid: ms}, the first sample out (the measurements)
-    live: new Map(), ticks: new Set(), waits: [], pend: [], clipsMissed: 0, resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
+    live: new Map(), ticks: new Set(), waits: [], pend: [], clipsMissed: 0, mutedOwed: [], resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
     wantSig: "", wantAt: 0, wantSent: false, wantSeq: 0,   // wantSeq: the heartbeat's count (the hub drops one overtaken)
     liveWas: true, liveSince: 0,                   // Live (st.p.live) as last applied; on again: streams from then only
   };
@@ -1020,16 +1028,49 @@ window.LivePlayer = (() => {
     const d = Date.now() < (st.duckUntil || 0) ? DUCK : 1;          // duck(): a console tone is sounding
     b.volume = st.volume * d;
     a.volume = (st.over ? st.volume * DUCK : st.volume) * d;
-    muteLive(a);
-    muteLive(b);
+    if (silent()) { muteMark(a); muteMark(b); } else if (st.wasSilent) unmuted();
+    st.wasSilent = silent();
   }
-  // muted or at volume 0 while a stream plays (or as it starts playing: go): from here on it is not heard
-  // (C.muteCut), its first mute kept. One paused (an interrupt, the player's pause) is not playing: nothing yet
-  function muteLive(el, go = false) {
-    if (!st.muted && st.volume >= C.SILENT_VOL) return;
+  // muted or at volume 0 (never the duck): what plays is not heard
+  const silent = () => st.muted || !(st.volume >= C.SILENT_VOL);
+  // muted or at volume 0 while a stream or a clip plays (or as it starts playing: go): from here on it is not heard,
+  // its first mute kept (a stream: L.mute, C.muteCut; a clip: it.muteAt, C.muteReplay). One paused (an interrupt, the
+  // player's pause) is not playing: nothing yet
+  function muteMark(el, go = false) {
+    if (!silent()) return;
     const it = el === b ? st.over : st.cur, L = it && it.live;
-    if (!L || !el.sink || Number.isFinite(L.mute) || (!go && (el.sink.state.paused || it.stopped))) return;
-    L.mute = Math.max(0, +el.currentTime || 0);
+    if (!it) return;
+    if (L) {
+      if (!el.sink || Number.isFinite(L.mute) || (!go && (el.sink.state.paused || it.stopped))) return;
+      L.mute = Math.max(0, +el.currentTime || 0);
+    } else if (!Number.isFinite(it.muteAt) && (go || (!el.el.paused && !it.stopped))) {
+      it.muteAt = Math.max(0, +el.el.currentTime || 0);       // (before a resume's seek: 0; muteReplay floors at from)
+    }
+  }
+  // sound back: a clip still here goes back to 0.5 s before its mute (whole when muted from its start) and plays on
+  // from there at once; one that ended muted goes to the head of its queue (owed: never too old), earliest first
+  function unmuted() {
+    for (const [el, it] of [[a, st.cur], [b, st.over]]) {
+      if (!it || it.live || !Number.isFinite(it.muteAt)) continue;
+      const r = C.muteReplay(it.muteAt, el.el.duration, it.from);
+      delete it.muteAt;
+      if (r !== null) { try { el.el.currentTime = r; } catch (_) { /* not loaded: from where it is */ } }
+    }
+    const owed = st.mutedOwed.splice(0).sort((x, y) => y.start - x.start);
+    for (const it of owed) {
+      it.owed = true;
+      (it.lvl === "priority" ? st.q.pq : st.q.nq).unshift(it);
+    }
+    if (owed.length && !st.cur && !st.over) pump();
+  }
+  // a clip that ended while muted, its mute before its last 0.25 s: owed from there once sound is back (skipped: never)
+  function mutedEnd(el, it) {
+    if (!it || it.live || it.skipped || !Number.isFinite(it.muteAt)) return;
+    const r = C.muteReplay(it.muteAt, el.el.duration, it.from);
+    delete it.muteAt;
+    if (r === null) return;
+    it.at = r;
+    st.mutedOwed.push(it);
   }
   // The console's own tone (a new county-feed incident, radio.js): the player stays on, quieter for ms, then back.
   function duck(ms) {
@@ -1073,7 +1114,7 @@ window.LivePlayer = (() => {
   function play(el) {
     const it = el === b ? st.over : st.cur;
     if (it && it.live && it.live.end && !it.live.finished) endWatch(it.live);
-    muteLive(el, true);
+    muteMark(el, true);
     const p = el.play();
     if (p && p.then) p.then(() => { if (st.blocked) { st.blocked = false; paint(); } }).catch((e) => {
       if (e && (e.name === "AbortError" || e.name === "NotSupportedError")) return;
@@ -1110,6 +1151,7 @@ window.LivePlayer = (() => {
     st.played.push({ row: it.row, at: now() });   // (a stream that comes after its clip never plays it again)
     if (st.played.length > 50) st.played.shift();
     el.setSrc(url(it.row));
+    it.from = at;                                  // (muteReplay: muted from here, it plays from here again)
     if (at > 0) el.el.addEventListener("loadedmetadata", () => { try { el.el.currentTime = at; } catch (_) { /* from the start */ } }, { once: true });
     it.at = 0;
     levels();
@@ -1158,6 +1200,7 @@ window.LivePlayer = (() => {
     if (!loaded(el)) return;
     const was = el === b ? st.over : st.cur;
     if (was && was.live) liveStopped(el, was, "end");
+    else mutedEnd(el, was);
     if (el === b) return overDone();
     st.cur = null;
     st.q.playing = null;
@@ -1338,8 +1381,13 @@ window.LivePlayer = (() => {
       const clip = (it, t) => {
         if (it && !it.live && it.id && it.row) clips.push({ id: it.id, source: C.sourceOf(it.row), start: +it.row.start || 0, at: t || 0, t: at });
       };
-      if (!st.manual) { clip(st.cur, a.currentTime); clip(st.over, b.currentTime); }
-      for (const it of [st.q.paused, ...st.q.pq, ...st.q.nq]) clip(it, it && it.at);
+      // (a clip played muted: from where its mute says, muteReplay; heard to its end: as before)
+      const from = (it, el) => {
+        const r = it && !it.live ? C.muteReplay(it.muteAt, el.el.duration, it.from) : null;
+        return r === null ? el.currentTime : r;
+      };
+      if (!st.manual) { clip(st.cur, from(st.cur, a)); clip(st.over, from(st.over, b)); }
+      for (const it of [st.q.paused, ...st.q.pq, ...st.q.nq, ...st.mutedOwed]) clip(it, it && it.at);
       const uniq = (xs, k) => xs.filter((x, i) => xs.findIndex((y) => k(y) === k(x)) === i).slice(0, CARRY_MAX);
       const out = { streams: uniq(streams, (x) => x.sid || `${x.source}@${x.start}`), clips: uniq(clips, (x) => x.id) };
       if (out.streams.length || out.clips.length) sessionStorage.setItem(CARRY_KEY, JSON.stringify(out));
@@ -1791,6 +1839,7 @@ window.LivePlayer = (() => {
     st.live = new Map();
     st.waits = [];
     st.pend = [];
+    st.mutedOwed = [];
     wantTick(true);                                // nothing wanted from this tab now
     st.cur = st.over = null;
     st.cursor = null;                              // on again: from then, never what was heard while it was off
@@ -2284,6 +2333,9 @@ window.LivePlayer = (() => {
     seen: (id) => st.q.seen.has(id),
     // (tests, #1192) a stream's first hole here: s from its start; null: none
     hole: (sid) => { const L = st.live.get(sid); return L && Number.isFinite(L.hole) ? L.hole : null; },
+    // (tests) the clip playing: where it was first muted (or at volume 0), s into it; the clips owed after a mute
+    get clipMute() { const it = st.over || st.cur; return it && !it.live && Number.isFinite(it.muteAt) ? it.muteAt : null; },
+    get mutedOwed() { return st.mutedOwed.map((it) => ({ id: it.id, at: it.at })); },
     // (tests) where a stream here was first muted (or at volume 0) while it played: s from its start; null: never
     muteAt: (sid) => { const L = st.live.get(sid); return L && Number.isFinite(L.mute) ? L.mute : null; },
     // read-only (#1042, stale-tab.js): sound is playing, streaming, held or waiting: a reload would cut it

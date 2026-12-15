@@ -402,3 +402,162 @@ def test_a_tab_loading_while_a_click_is_unsaved_never_undoes_it(browser, site): 
     tab2.wait_for_function("() => LivePlayer.prefs.live === false", timeout=5000)     # B follows once it is saved
     assert pg.evaluate("() => LivePlayer.prefs.live") is False
     assert not pg.errors
+
+
+# -- a recorded clip played muted (or at volume 0) is not heard (2026-12-14) ------------------------------------------
+def silence(pg, how, on=True):
+    if how == "mute":
+        if (pg.get_attribute("#lp-mute", "aria-pressed") == "true") != on:
+            pg.click("#lp-mute")
+    else:                                              # the volume slider at 0 % (and back to 80 %)
+        pg.evaluate("""(v) => { const s = document.getElementById("lp-vol"); s.value = String(v);
+            s.dispatchEvent(new Event("input", { bubbles: true })); }""", 0 if on else 80)
+
+
+def never_plays(pg, rid, seconds=2.0):
+    end = time.time() + seconds
+    while time.time() < end:
+        assert pg.evaluate("() => LivePlayer.debug.playing") != rid
+        pg.wait_for_timeout(50)
+
+
+@pytest.mark.parametrize("how", ["mute", "volume"])
+def test_a_clip_muted_mid_play_goes_back_to_the_mute_on_unmute(browser, site, how):  # noqa: F811
+    """Still playing when sound is back: it goes back at once to 0.5 s before where the mute began and plays on."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    air.heard("fg-1", "fm:FG1", "fire", True, 6, "FG1")
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'fg-1' && LivePlayer.debug.t > 1.5")
+    silence(pg, how)
+    m = pg.evaluate("() => LivePlayer.clipMute")
+    assert 1.5 <= m < 2.2, m
+    wait(pg, "() => LivePlayer.debug.t > 3.2")
+    silence(pg, how, on=False)
+    t = pg.evaluate("() => LivePlayer.debug.t")
+    assert m - 0.6 <= t < m, (t, m)                    # from the mute less 0.5 s, never where it had got to
+    assert pg.evaluate("() => LivePlayer.clipMute") is None
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=12000)
+    never_plays(pg, "fg-1", 1.5)                       # heard from there to its end: once
+    assert not pg.errors, pg.errors
+
+
+@pytest.mark.parametrize("how", ["mute", "volume"])
+def test_a_clip_played_all_muted_plays_whole_after_unmute_and_nothing_before(browser, site, how):  # noqa: F811
+    """Muted from its start to its end: owed whole; it goes to the head of the queue once sound is back."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    silence(pg, how)
+    air.heard("fg-1", "fm:FG1", "fire", True, 1.5, "FG1")
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'fg-1'")
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    assert pg.evaluate("() => LivePlayer.mutedOwed") == [{"id": "fg-1", "at": 0}]
+    never_plays(pg, "fg-1", 1.0)                       # never again while still muted
+    silence(pg, how, on=False)
+    wait(pg, "() => LivePlayer.debug.playing === 'fg-1'")
+    assert pg.evaluate("() => LivePlayer.debug.t") < 0.6           # whole
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    assert pg.evaluate("() => LivePlayer.mutedOwed") == []
+    assert not pg.errors, pg.errors
+
+
+@pytest.mark.parametrize("how", ["mute", "volume"])
+@pytest.mark.parametrize("when", ["after", "end"])
+def test_a_clip_heard_before_the_mute_never_plays_again(browser, site, how, when):  # noqa: F811
+    """after: muted once it had ended; end: muted in its last 0.25 s. Heard either way: nothing replays on unmute."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    air.heard("fg-1", "fm:FG1", "fire", True, 2.0, "FG1")
+    push(pg)
+    if when == "end":
+        wait(pg, "() => LivePlayer.debug.playing === 'fg-1' && LivePlayer.debug.t > 1.82")
+    else:
+        wait(pg, "() => LivePlayer.debug.playing === 'fg-1'")
+        wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    silence(pg, how)
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    assert pg.evaluate("() => LivePlayer.mutedOwed") == []
+    silence(pg, how, on=False)
+    never_plays(pg, "fg-1", 2.0)
+    assert not pg.errors, pg.errors
+
+
+def test_a_clip_that_ended_muted_is_still_owed_after_a_reload(browser, site):  # noqa: F811
+    """The carry across a reload: a clip played muted and not heard yet is carried; once sound is back and the tab is
+    armed again (Tap for sound), it plays, from 0.5 s before its mute."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    air.heard("fg-1", "fm:FG1", "fire", True, 3.0, "FG1")
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'fg-1' && LivePlayer.debug.t > 1.2")
+    silence(pg, "mute")
+    m = pg.evaluate("() => LivePlayer.clipMute")
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=8000)
+    assert pg.evaluate("() => LivePlayer.mutedOwed")[0]["at"] == pytest.approx(m - 0.5, abs=0.01)
+    pg.reload()
+    pg.wait_for_function("typeof cad !== 'undefined' && cad.state && window.LivePlayer")
+    assert pg.evaluate("() => LivePlayer.carry") == {"streams": [], "clips": ["fg-1"]}
+    pg.keyboard.press("m")                             # sound back (this device's mute was kept over the reload)
+    assert pg.get_attribute("#lp-mute", "aria-pressed") == "false"
+    listen_on(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'fg-1' && LivePlayer.debug.t > 0")
+    t = pg.evaluate("() => LivePlayer.debug.t")
+    assert m - 0.6 <= t < m, (t, m)
+    assert not pg.errors, pg.errors
+
+
+@pytest.mark.parametrize("by", ["priority", "tone"])
+def test_a_ducked_clip_still_counts_as_heard(browser, site, by):  # noqa: F811
+    """Ducking is never a mute: a Normal clip under a Priority one (duck mode), or under a console tone, plays on
+    quieter and is heard: never owed, never replayed."""
+    air = Air()
+    air.prefs = {"signed_in": True, "id": 7, "prefs": {"listen": {"rules": {"ours": "priority", "svc:police": "normal"},
+                                                                  "mode": "duck"}}}
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    air.heard("pd-1", "p25:westchester:2222", "police", False, 3, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'pd-1' && LivePlayer.debug.t > 0.5")
+    if by == "priority":
+        air.heard("fg-1", "fm:FG1", "fire", True, 1, "FG1")
+        push(pg)
+        wait(pg, "() => LivePlayer.debug.playing === 'fg-1' && LivePlayer.debug.under === 'pd-1'")
+    else:
+        pg.evaluate("() => LivePlayer.duck(1500)")
+    assert pg.evaluate("() => LivePlayer.clipMute") is None
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=10000)
+    assert pg.evaluate("() => LivePlayer.mutedOwed") == []
+    never_plays(pg, "pd-1", 1.5)
+    assert not pg.errors, pg.errors
+
+
+def test_a_clip_resumed_partway_while_muted_is_owed_from_where_it_resumed(browser, site):  # noqa: F811
+    """A Normal clip sent back to the queue partway (the browser refused sound for a Priority one: requeued) resumes
+    from where it stopped; muted from there to its end, it is owed from that point, never from its start (what played
+    before was heard)."""
+    air = Air()
+    air.prefs = {"signed_in": True, "id": 7, "prefs": {"listen": {"rules": {"ours": "priority", "svc:police": "normal"}}}}
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    air.heard("pd-1", "p25:westchester:2222", "police", False, 3.5, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'pd-1' && LivePlayer.debug.t > 1.5")
+    pg.evaluate("""() => { const real = HTMLMediaElement.prototype.play; let once = true;
+        HTMLMediaElement.prototype.play = function () {
+          if (once) { once = false; return Promise.reject(Object.assign(new Error("no"), { name: "NotAllowedError" })); }
+          return real.call(this); }; }""")
+    air.heard("fg-1", "fm:FG1", "fire", True, 1.0, "FG1")
+    push(pg)
+    wait(pg, "() => !LivePlayer.armed && LivePlayer.debug.paused === 'pd-1'")
+    silence(pg, "mute")
+    pg.click("#lp-on")                                 # Tap for sound: FG1, then pd-1 from where it stopped, muted
+    wait(pg, "() => LivePlayer.armed")
+    wait(pg, "() => LivePlayer.mutedOwed.some((x) => x.id === 'pd-1')", timeout=12000)
+    at = next(x["at"] for x in pg.evaluate("() => LivePlayer.mutedOwed") if x["id"] == "pd-1")
+    assert 1.4 <= at < 2.6, at                         # from where it resumed, not 0
+    assert not pg.errors, pg.errors
