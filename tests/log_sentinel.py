@@ -168,12 +168,31 @@ def _own(scope):
             todo.extend(ast.iter_child_nodes(n))
 
 
-def _scope_findings(scope, where: str) -> list[str]:
+EXC_PARAMS = frozenset({"e", "ex", "exc", "err", "exception", "error"})
+
+
+def _exception_params(scope) -> set[str]:
+    """The parameters of a function that hold an exception: named e/ex/exc/err/exception/error, or annotated with an
+    Exception or BaseException type (a helper a handler passes its exception to: _said(what, e))."""
+    if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return set()
+    a = scope.args
+    out = set()
+    for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]:
+        ann = ast.unparse(p.annotation) if p.annotation is not None else ""
+        if p.arg in EXC_PARAMS and not ann.startswith(("str", "dict", "list", "int", "bool")) \
+                or "Exception" in ann or "BaseException" in ann:
+            out.add(p.arg)
+    return out
+
+
+def _scope_findings(scope, where: str, params: bool = False) -> list[str]:
     """One function (or the module): every handler's variable is tainted inside its handler; a name or attribute
     assigned from a tainted value there is tainted in the whole scope (msg = f"{e}" ... log(msg) after the loop)."""
     out = []
     derived: set[str] = set()
     own = list(_own(scope))
+    base = _exception_params(scope) if params else set()
     handlers = [h for h in own if isinstance(h, ast.ExceptHandler) and h.name]
     changed = True
     while changed:                                     # to a fixpoint: msg2 = msg + "x"
@@ -186,10 +205,10 @@ def _scope_findings(scope, where: str) -> list[str]:
                     if new:
                         derived |= new
                         changed = True
-        if derived:                                    # and outside the handlers, from a derived one
+        if derived or base:                            # and outside the handlers, from a derived one (or a parameter)
             for n in own:
                 if isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and n.value is not None \
-                        and _uses(n.value, derived):
+                        and _uses(n.value, derived | base):
                     new = set(_targets(n)) - derived
                     if new:
                         derived |= new
@@ -210,25 +229,27 @@ def _scope_findings(scope, where: str) -> list[str]:
         if any(k.arg == "exc_info" for k in n.keywords):
             out.append(f"{line}: exc_info= logs the traceback")
             continue
-        if not fn or not fn.endswith(LOG_NAMES):
+        if not fn or not fn.endswith(LOG_NAMES + (("note",) if params else ())):
             continue
-        tainted = derived | inside.get(id(n), set())
+        tainted = derived | inside.get(id(n), set()) | base
         if tainted and any(_uses(a, tainted) for a in [*n.args, *(k.value for k in n.keywords)]):
             out.append(f"{line}: {fn}() carries an exception's text")
     return out
 
 
-def exception_text_in_logs(paths) -> list[str]:
+def exception_text_in_logs(paths, params: bool = False) -> list[str]:
     """"file:line: why" for every log call (a function or method whose name ends in log, say, print, warn, warning, error,
     info, debug, exception, critical or write) whose arguments (f-string parts, %-format and .format arguments,
     keywords) read an exception: the variable of an enclosing `except ... as name`, or a name or attribute assigned
     from it in the same function. type(name) / type(name).__name__, name.status / name.code and SAFE_CALLS are allowed.
-    Any .exception() call and any exc_info= keyword are flagged outright. paths: files, or (name, source) pairs."""
+    Any .exception() call and any exc_info= keyword are flagged outright. paths: files, or (name, source) pairs.
+    params=True: a function parameter named or annotated as an exception (e, exc, err: BaseException) is tainted in the
+    whole function, so a helper that logs the exception its caller handed it is found too."""
     out = []
     for p in paths:
         name, src = (p if isinstance(p, tuple) else (getattr(p, "name", str(p)), open(p, encoding="utf-8").read()))
         tree = ast.parse(src)
         scopes = [tree, *(n for n in ast.walk(tree) if isinstance(n, _FUNCS))]
         for sc in scopes:
-            out += _scope_findings(sc, name)
+            out += _scope_findings(sc, name, params)
     return sorted(set(out), key=lambda x: (x.split(":")[0], int(x.split(":")[1])))

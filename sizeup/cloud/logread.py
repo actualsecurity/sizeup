@@ -29,6 +29,12 @@ import sys
 import time
 from pathlib import Path
 
+
+def errkind(e: BaseException) -> str:
+    """An exception's type and errno, never its message (this file runs standalone: it imports nothing of sizeup)."""
+    err = getattr(e, "errno", None)
+    return type(e).__name__ + (f" errno {err}" if isinstance(err, int) and not isinstance(err, bool) else "")
+
 DIR = "/var/lib/sizeup-logs"
 READ_S = 10.0
 FIRST_S = 600.0
@@ -158,7 +164,7 @@ class Reader:
             try:
                 self.once()
             except Exception as e:  # noqa: BLE001 - the reader must never die
-                print(f"logread: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+                print(f"logread: {errkind(e)}", file=sys.stderr, flush=True)
             time.sleep(READ_S)
 
 

@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup.audiostore import PREFIX, STT_SRC, StoreError, key_id, object_key
 from sizeup.fence import GuardedConnection
 from sizeup.incidents import Incident, IncidentStore, Traffic
@@ -475,9 +476,9 @@ class AudioDb:
                                      f"(NoSuchKey, the latest {aid}): no audio for them")
                 return None
             if getattr(e, "config", False):            # the bucket gone, access denied: the store's setup, said loudly
-                self._say("config", f"audio: THE AUDIO STORE REFUSES READS ({str(e)[:160]}): check SIZEUP_AUDIO_BUCKET "
+                self._say("config", f"audio: THE AUDIO STORE REFUSES READS ({errkind(e)}): check SIZEUP_AUDIO_BUCKET "
                                     "and the task role (sizeup-aws 18-audio-storage.sh)", 300.0)
-            self._say("get", f"audio: could not read {aid} from the store: {type(e).__name__}: {str(e)[:120]}", 60.0)
+            self._say("get", f"audio: could not read {aid} from the store: {errkind(e)}", 60.0)
             if strict:
                 raise StoreError(f"audio {aid}: {type(e).__name__}: {str(e)[:120]}") from None
             return None
@@ -527,7 +528,7 @@ class AudioDb:
                     self._upload_fails += 1
                     self._upload_after = time.monotonic() + min(UPLOAD_BACKOFF_S[1],
                                                                 UPLOAD_BACKOFF_S[0] * 2 ** (self._upload_fails - 1))
-                    self._say("upload", f"audio: upload to the store failed ({type(e).__name__}: {str(e)[:120]}): "
+                    self._say("upload", f"audio: upload to the store failed ({errkind(e)}): "
                                         "kept in audio.sqlite, tried again later")
                     break
                 self._upload_fails = 0
@@ -681,8 +682,8 @@ class AudioDb:
                     try:
                         gone_keys = self.store.delete(sorted({key for key, _ in keyed.values()}))
                     except Exception as e:  # noqa: BLE001
-                        self._say("delete", f"audio: could not delete from the store ({type(e).__name__}: "
-                                            f"{str(e)[:120]}): tried again next time")
+                        self._say("delete", f"audio: could not delete from the store ({errkind(e)}): "
+                                            f"tried again next time")
                         return n
                     if self.cache is not None:
                         self.cache.drop(gone_keys)

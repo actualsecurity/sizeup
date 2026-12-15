@@ -121,6 +121,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup.cloud.health import status_token
 
 PREFIX = "sz1"
@@ -480,7 +481,7 @@ class StationRegistry:
             try:
                 self.on_rename(old, new)
             except Exception as e:  # noqa: BLE001 - the id is changed; what couldn't move is said, never a lockout
-                self.log(f"stations: {old} -> {new}: hub not told: {type(e).__name__}: {e}")
+                self.log(f"stations: {old} -> {new}: hub not told: {errkind(e)}")
         return old, new
 
     def reconfigured(self, claimed, config_id) -> None:
@@ -827,7 +828,7 @@ class StationRegistry:
             try:
                 self.on_delete(sid)
             except Exception as e:  # noqa: BLE001 - its rows are ignored when read anyway (metrics_ignored)
-                self.log(f"stations: {sid}: its kept data not dropped: {type(e).__name__}: {e}")
+                self.log(f"stations: {sid}: its kept data not dropped: {errkind(e)}")
 
     def _shared_in_use(self) -> bool:
         """The shared token serves its station: configured here and not retired, or (a process without it, e.g. the CLI

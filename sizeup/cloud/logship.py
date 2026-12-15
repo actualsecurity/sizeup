@@ -53,6 +53,7 @@ from typing import Callable
 
 from sizeup import logscrub
 from sizeup.cloud.client import HubError
+from sizeup.logerr import kind as errkind
 
 PATH = "/api/station/logs"
 HANDOFF = "/var/lib/sizeup-logs"       # sizeup-logread's directory (sizeup/cloud/logread.py DIR)
@@ -557,9 +558,9 @@ class LogShipper:
             r = self.c.request("POST", PATH, raw_gzip=data, timeout=20.0)
         except HubError as e:
             if getattr(e, "status", 0) in REJECT:
-                self._reject(p, str(e))
+                self._reject(p, errkind(e))
                 return "rejected"
-            return self._failed(now, str(e))
+            return self._failed(now, str(e), said=errkind(e))
         if not isinstance(r, dict):
             return self._failed(now, "bad answer")
         if isinstance(r.get("config"), dict):
@@ -590,14 +591,14 @@ class LogShipper:
         self.next_send = 0.0
         return "sent"
 
-    def _failed(self, now: float, why: str) -> str:
+    def _failed(self, now: float, why: str, said: str = "") -> str:
         self.fails += 1
         wait = min(RETRY_S[1], RETRY_S[0] * 2 ** min(self.fails - 1, 20))
         self.next_send = now + wait
         self.last_error = why[:200]
         self.state, self.reason = "offline", "hub not reachable: kept on disk"
         if self.fails in (1, 10) or self.fails % 100 == 0:
-            self.log(f"station logs: not sent ({why[:120]}); kept on disk, next try in {wait:.0f} s")
+            self.log(f"station logs: not sent ({(said or why)[:120]}); kept on disk, next try in {wait:.0f} s")
         return "failed"
 
     # -- the loop --------------------------------------------------------------------------------------------

@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup.cloud.client import HubError
 from sizeup.radio import aisd
 from sizeup.vessels import RX_KEYS, Fleet, ingest_messages
@@ -90,8 +91,9 @@ class VesselForwarder:
             wait = min(BACKOFF_S[1], BACKOFF_S[0] * 2 ** min(self.fails - 1, 30))
             self.next_post = now + wait * random.uniform(0.9, 1.1)
             if self.error_since is None or self.fails in (1, 10) or self.fails % 100 == 0:
-                self.log(f"vessels to the hub: {e}; dropped (live data isn't queued), next try in {wait:.0f} s")
-            self.last_error, self.error_since = str(e)[:200], self.error_since or now
+                self.log(f"vessels to the hub: {errkind(e)}; dropped (live data isn't queued), next try in {wait:.0f} s")
+            self.last_error = str(e)[:200]
+            self.error_since = self.error_since or now
             return "failed"
         self.posts += 1
         if isinstance(r, dict):
@@ -119,7 +121,7 @@ class VesselForwarder:
             try:
                 self.step()
             except Exception as e:  # noqa: BLE001 - the forwarder must never die
-                self.log(f"vessels to the hub: {type(e).__name__}: {e}")
+                self.log(f"vessels to the hub: {errkind(e)}")
             self._stop.wait(READ_S)
         if self.c is not None:
             try:

@@ -56,6 +56,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup import fence as fence_mod
 from sizeup.cloud.metricsbackup import (attached, common_columns as _common_columns, copy_file,   # (shared, #639)
                                         merge_copies)
@@ -587,7 +588,7 @@ class MetricStore:
             self._next_try = now + wait
             why = f"{type(e).__name__}: {e}"[:200]
             if why != self.backup_status.get("error"):
-                self.log(f"metrics: {'restore' if not self.settled else 'copy'} failed ({why}); again in {wait:.0f} s")
+                self.log(f"metrics: {'restore' if not self.settled else 'copy'} failed ({errkind(e)}); again in {wait:.0f} s")
             self.backup_status["error"] = why
             return "failed"
         return ""

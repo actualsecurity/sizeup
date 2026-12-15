@@ -520,3 +520,114 @@ def test_a_crashed_stream_and_an_open_breaker_log_no_exception_text(logs):
     w._crashed(ValueError(f"bad {MARK} Road"), None)
     logs.hooked += seen
     assert any("ValueError" in x for x in seen)
+
+
+# -- sizeup/cloud/ (#930): the exception's message never reaches a log line ---------------------------------------------
+
+ADDR = "88 Zephyrwind Lane"         # invented: an address an exception's message might quote
+
+
+# the few lines that are no log: an interactive command's own answer to the terminal, and a fixed refusal code (e.reason)
+CLOUD_OK = (("autoupdate.py", "print(u.adapter_fail("), ("autoupdate.py", "print(e, file=sys.stderr)"),
+            ("configupdate.py", "print(f\"couldn't update"), ("stations.py", "print(f\"stations: {e}"),
+            ("hub.py", "self.log(f\"hub: station request refused:"), ("sttworkers.py", "self.log(f\"stt workers: refused"))
+
+
+def _cloud_hits(params: bool) -> list[str]:
+    from pathlib import Path
+
+    from tests.log_sentinel import exception_text_in_logs
+    root = Path(__file__).resolve().parent.parent / "sizeup" / "cloud"
+    files = sorted(p for p in root.glob("*.py") if p.name != "station.py")        # (station.py: its own PR)
+    assert len(files) >= 30
+    out = []
+    for h in exception_text_in_logs(files, params=params):
+        name, line = h.split(":")[0], int(h.split(":")[1])
+        src = (root / name).read_text().splitlines()[line - 1]
+        if not any(name == n and frag in src for n, frag in CLOUD_OK):           # (by the line, not the file)
+            out.append(h)
+    return out
+
+
+def test_no_cloud_log_call_carries_an_exceptions_text():
+    assert _cloud_hits(False) == []
+
+
+def test_no_cloud_helper_logs_the_exception_its_caller_handed_it():
+    """params=True: a parameter named or annotated as an exception (_said(what, e), _unreadable(seq, kind, e)) is tainted."""
+    assert _cloud_hits(True) == []
+
+
+def test_the_scanner_finds_an_exception_passed_to_a_helper_that_logs_it():
+    from tests.log_sentinel import exception_text_in_logs
+    bad = ("class A:\n    def said(self, what, e):\n        self.log(f'x {what}: {e}')\n"
+           "    def kept(self, why: BaseException):\n        msg = str(why)\n        self._note('s', msg)\n"
+           "    def fine(self, e):\n        self.log(f'x {errkind(e)} {type(e).__name__}')\n")
+    assert exception_text_in_logs([("m.py", bad)]) == []                              # (off by default)
+    assert [h.split(":")[1] for h in exception_text_in_logs([("m.py", bad)], params=True)] == ["3", "6"]
+
+
+def test_a_refused_planned_handover_logs_the_error_type_not_its_message(logs):
+    from tests.test_memwatch import Rig
+    r = Rig(pct=93.0, quiet=None, refuse=f"ClientError: no service at {ADDR}")
+    assert r.w.tick() == "refused"
+    assert any("refused: ClientError" in x for x in r.logs)
+    assert not [x for x in r.logs if ADDR in x]
+    logs.forbid(ADDR)
+
+
+def test_the_hubs_refused_stt_input_logs_the_error_type_not_its_message(tmp_path, logs):
+    hub = HubRun(hub_cfg(tmp_path))
+    logs.forbid(ADDR)
+    try:
+        assert hub.app.put_stt_input({"id": "FG1-1", "kind": ADDR, "stt": {}}, "FG1") is False
+        assert "speech-to-text input refused: ValueError" in logs.text()
+    finally:
+        hub.close()
+    logs.check()
+
+
+def test_the_dongle_swaps_failing_tick_logs_the_error_type_not_its_message(logs, monkeypatch):
+    import threading
+
+    from sizeup.cloud import dongleswap
+    said: list[str] = []
+    stop = threading.Event()
+
+    class Boom:
+        def sdr(self):
+            raise ValueError(f"unreadable: {ADDR}")
+
+    swap = dongleswap.AutoReplace(Boom(), None, None, lambda m: (said.append(m), stop.set()), public_url="")
+    monkeypatch.setattr(dongleswap, "TICK_S", 0.01)
+    monkeypatch.setattr(swap, "tick", lambda *a: (_ for _ in ()).throw(ValueError(f"unreadable: {ADDR}")))
+    swap.run(stop)
+    assert said == ["dongle swap: ValueError"]
+    logs.forbid(ADDR)
+
+
+def test_an_outbox_row_it_cannot_read_and_a_metrics_or_stt_input_error_say_the_type_only(tmp_path, logs):
+    from types import SimpleNamespace
+
+    from sizeup.cloud import metrics as metrics_mod
+    from sizeup.cloud.outbox import Outbox
+    from sizeup.cloud.sttinput import Encoder
+    said: list[str] = []
+    ob = Outbox(tmp_path / "o.sqlite", log=said.append)
+    ob._unreadable(1, "heard", ValueError(f"bad row at {ADDR}"))
+    ob.close()
+    metrics_mod.Sampler._said(SimpleNamespace(_errors=set(), log=said.append), "floor", OSError(f"{ADDR} gone"))
+    Encoder._failed_once(SimpleNamespace(_said="", log=said.append), RuntimeError(f"cannot make {ADDR}"))
+    assert len(said) == 3 and not [m for m in said if ADDR in m]
+    assert "ValueError" in said[0] and "OSError" in said[1] and "RuntimeError" in said[2]
+    logs.forbid(ADDR)
+
+
+def test_a_health_alert_is_logged_by_its_title_never_its_text():
+    from tests.test_health import Rig
+    r = Rig()
+    r.at(0, post=False)
+    r.at(181, post=False)
+    (a,) = r.h.alerts()
+    assert any(m.startswith(f"health: ALERT {a['title']} (since") for m in r.logs)
+    assert not [m for m in r.logs if a["text"] in m]

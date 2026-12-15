@@ -17,6 +17,7 @@ import threading
 import time
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup.radio.replace import MISSING_S
 
 TICK_S = 5.0
@@ -63,12 +64,14 @@ class AutoReplace:
                 continue
             self._tried[(gone, new)] = now
             jobs = ", ".join(str(j) for j in _list(o.get("jobs"))) or "its jobs"
+            said = "refused"                 # (the station's own answer is never logged: its text)
             try:
                 err = self.hub.remote("replace_sdr", gone, new, "use", "auto")
             except Exception as e:  # noqa: BLE001 - offline or refused: tried again RETRY_S later
                 err = str(e) or type(e).__name__
+                said = errkind(e)
             if err:
-                self.log(f"dongle swap: auto-replace of SDR {gone} by SDR {new} ({jobs}) refused: {str(err)[:200]}")
+                self.log(f"dongle swap: auto-replace of SDR {gone} by SDR {new} ({jobs}) refused: {said}")
                 continue
             done.append((gone, new))
             self.log(f"dongle swap: auto-replaced SDR {gone} by SDR {new}: {jobs}")
@@ -83,7 +86,7 @@ class AutoReplace:
                 audit(db, self.clock(), "auto-replace", "radios", f"sdr_replace:{gone}", f"SDR {gone} ({jobs})",
                       f"SDR {new}")
         except Exception as e:  # noqa: BLE001 - never in the way of the move: said in the log
-            self.log(f"dongle swap: audit not written: {type(e).__name__}: {e}")
+            self.log(f"dongle swap: audit not written: {errkind(e)}")
 
     def _tell(self, o: dict, new: str, jobs: str) -> None:
         n = self.notifier
@@ -103,4 +106,4 @@ class AutoReplace:
             try:
                 self.tick()
             except Exception as e:  # noqa: BLE001 - the driver must never die
-                self.log(f"dongle swap: {type(e).__name__}: {e}")
+                self.log(f"dongle swap: {errkind(e)}")
