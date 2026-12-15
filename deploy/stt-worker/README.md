@@ -22,9 +22,9 @@ GPU back at once (see [The local LLM](#the-local-llm-optional)).
 In an ordinary (not elevated) PowerShell window, as the user who games on the PC:
 
 ```powershell
-$u = 'https://raw.githubusercontent.com/actualsecurity/sizeup/05f8902829751f2a211fe0c16356ee33d4b07282/deploy/stt-worker/install.ps1'
+$u = 'https://raw.githubusercontent.com/actualsecurity/sizeup/b3dc4c8ea700c200765c4991b8b6026c86e90811/deploy/stt-worker/install.ps1'
 Invoke-WebRequest $u -UseBasicParsing -OutFile "$env:TEMP\sizeup-stt-install.ps1"
-(Get-FileHash "$env:TEMP\sizeup-stt-install.ps1").Hash -eq 'D0CA7D2E7193DFC5BDE5A90C16CBFB8FFD5B5BB655174B68A6341357E64DE86B'   # True
+(Get-FileHash "$env:TEMP\sizeup-stt-install.ps1").Hash -eq '603BB968ED2FC172E11ACFB81888F3BA557AD2F502D47EC14D259C59600C9CAF'   # True
 powershell -ExecutionPolicy Bypass -File "$env:TEMP\sizeup-stt-install.ps1"
 ```
 
