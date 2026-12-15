@@ -3039,7 +3039,6 @@ class Models:
         self.trial = ""                          # the try model loaded now ("" none)
         self._try_rest: dict = {}                # try id -> no reload before (it sat unused: another try model's turn)
         self._try_idle_n: dict = {}              # try id -> unused unloads in a row (the rest doubles)
-        self._try_cant: dict = {}                # try id -> why it can't load now (an unused one gives way only to one that can)
         self._noted: dict = {}                   # model id -> the last skip reason logged (once per change)
         self.llm_catalog: dict = {}              # models.json's llm_models
         named = str(self._doc().get("llm_named") or "")
@@ -3848,13 +3847,11 @@ class Models:
         when the LLM gave it to the speech models (llm_room_ok false under yield) and llama-server is down."""
         room = self._try_room(gpu, self._llm_may_run())
         beside = self._try_room(gpu, True)        # beside the LLM's share: the LLM never waits for it
-        self._try_cant = {}
         for mid in self.try_:
             slot = self.try_slot(mid)             # (a model served live here: a separate instance, never its server)
             sep = slot != mid
 
             def say(text: str, mid=mid, sep=sep) -> None:
-                self._try_cant[mid] = text
                 if not sep:                       # (a separate instance's state never covers the live model's)
                     self.note(mid, text)
                 elif self._noted.get(slot) != text:
@@ -3867,7 +3864,6 @@ class Models:
             if self.clock() < self._try_rest.get(mid, 0.0):
                 continue                          # (sat unused: the next try model's turn; said once in _try_drop)
             if sep and (self.parked(slot, gpu) or self.clock() < self._retry.get(slot, 0.0)):
-                self._try_cant[mid] = "waiting"
                 continue
             if self.bad(e["sha256"]):
                 say(f"try: marked bad: {self.bad(e['sha256'])[:40]}")
@@ -3884,13 +3880,10 @@ class Models:
                 say("try: no room")
                 continue
             if self.waiting(mid, e):
-                self._try_cant[mid] = "waiting"
                 continue
             if not self.fetch_files(e, stop):
                 if not str(self.status.get(mid, "")).startswith("try:"):
                     say(f"try: {self.status.get(mid, 'waiting')}"[:60])
-                else:
-                    self._try_cant[mid] = "downloading"
                 continue
             if not idle() or stop():
                 return False
@@ -3900,7 +3893,6 @@ class Models:
                 continue
             s.in_llm_room = into_llm
             self.trial = slot
-            self._try_cant.pop(mid, None)
             return True
         return False
 
@@ -3933,12 +3925,19 @@ class Models:
                  "once that challenger ends", t.id)
 
     def _try_turn(self, s: "ModelServer") -> bool:
-        """An unused try model gives way only to another that could load now (the hub names it, it isn't resting, and
-        it wasn't left out for room, files or a runtime): alone it stays loaded (an unload and reload would churn, and
-        the hub only queues a challenger for a model that is loaded)."""
-        now = self.clock()
-        return any(t != s.id and now >= self._try_rest.get(t, 0.0) and t not in self._try_cant
-                   for t in self.try_)
+        """An unused try model gives way only to another that could load now (named by the hub, not resting, in the
+        catalog, not bad, startable here, not parked or waiting out a retry, fits the room it frees: looked at live, no
+        download, nothing started); alone it stays loaded (an unload and reload would churn, and the hub only queues a
+        challenger for a model that is loaded)."""
+        now, gpu = self.clock(), self._gpu
+        room = self._try_room(gpu, self._llm_may_run())
+        for t in self.try_:
+            e = self.catalog.get(t) if t != s.id else None
+            if e is None or now < self._try_rest.get(t, 0.0) or self.bad(e["sha256"]) or self.blocked(e) \
+                    or self.parked(t, gpu) or self.waiting(t, e) or e["vram_mb"] > room:
+                continue
+            return True
+        return False
 
     def _try_drop(self, idle: Callable[[], bool], gpu: dict | None) -> bool:
         """The try model unloaded (True) when it isn't wanted, unused TRY_IDLE_S, or its room is needed: the plan

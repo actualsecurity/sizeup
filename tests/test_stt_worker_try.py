@@ -740,3 +740,32 @@ def test_a_wanted_model_missing_from_the_catalog_says_so_once(tmp_path, monkeypa
     go(m)
     assert m.status["no-such-model"] == "not in the catalog"
     assert caplog.text.count("models: no-such-model: not started: not in the catalog") == 1
+
+
+def test_an_unused_try_model_yields_to_one_that_can_load_now_however_long_it_was_left_out(tmp_path, monkeypatch):
+    """B loaded while A waited out a retry; the question is asked live, so once the retry is over an unused B yields
+    to A (no stale list keeps it loaded), and an id after the loaded one that has no room never makes it unload."""
+    m, procs, clock = rig(tmp_path, monkeypatch)
+    m.try_ = ["try-test", "try-two"]
+    m._retry["try-test"] = clock[0] + 2000
+    champions(m)
+    go(m)
+    assert m.trial == "try-two"
+    answer(m, "try-two")
+    clock[0] += W.TRY_IDLE_S + 1
+    go(m)
+    assert m.trial == "try-two"                                     # A still waits out its retry
+    clock[0] += 1500
+    go(m)
+    assert not m.trial
+    go(m)
+    assert m.trial == "try-test"
+    (tmp_path / "t2").mkdir()
+    m2, procs2, clock2 = rig(tmp_path / "t2", monkeypatch, llm_mb=2500)   # 1152 left: try-test (1400) never fits
+    m2.try_ = ["try-two", "try-test"]
+    champions(m2)
+    go(m2)
+    answer(m2, "try-two")
+    clock2[0] += W.TRY_IDLE_S + 1
+    go(m2)
+    assert m2.trial == "try-two"                                    # the one after it can't load: no swap for nothing
