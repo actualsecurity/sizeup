@@ -561,3 +561,105 @@ def test_a_clip_resumed_partway_while_muted_is_owed_from_where_it_resumed(browse
     at = next(x["at"] for x in pg.evaluate("() => LivePlayer.mutedOwed") if x["id"] == "pd-1")
     assert 1.4 <= at < 2.6, at                         # from where it resumed, not 0
     assert not pg.errors, pg.errors
+
+
+def refuse_play_once(pg):
+    pg.evaluate("""() => { const real = HTMLMediaElement.prototype.play; let once = true;
+        HTMLMediaElement.prototype.play = function () {
+          if (once) { once = false; return Promise.reject(Object.assign(new Error("no"), { name: "NotAllowedError" })); }
+          return real.call(this); }; }""")
+
+
+POLICE_NORMAL = {"ours": "priority", "svc:police": "normal"}
+
+
+def test_a_muted_normal_clip_too_old_after_a_priority_one_is_owed_not_dropped(browser, site):  # noqa: F811
+    """Review of #1195: a Normal clip muted partway, interrupted by a Priority one, and past Max age when that ends
+    would be dropped (its muted part lost): it is owed from its mute instead, and plays from there on unmute."""
+    air = Air()
+    air.prefs = {"signed_in": True, "id": 7, "prefs": {"listen": {"rules": POLICE_NORMAL, "max_age": 10}}}
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    air.heard("pd-1", "p25:westchester:2222", "police", False, 6, "PD Main", talkgroup=2222, start=time.time() - 7.5)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'pd-1' && LivePlayer.debug.t > 1.2")
+    silence(pg, "mute")
+    m = pg.evaluate("() => LivePlayer.clipMute")
+    air.heard("fg-1", "fm:FG1", "fire", True, 3.0, "FG1")
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'fg-1' && LivePlayer.debug.paused === 'pd-1'")
+    wait(pg, "() => !LivePlayer.debug.playing", timeout=10000)         # fg-1 done; pd-1 too old now
+    owed = pg.evaluate("() => LivePlayer.mutedOwed")
+    assert [x["id"] for x in owed] == ["fg-1", "pd-1"], owed
+    assert owed[1]["at"] == pytest.approx(m - 0.5, abs=0.01)
+    silence(pg, "mute", on=False)
+    wait(pg, "() => LivePlayer.debug.playing === 'pd-1' && LivePlayer.debug.t > 0", timeout=10000)   # after fg-1
+    t = pg.evaluate("() => LivePlayer.debug.t")
+    assert m - 0.6 <= t < m, (t, m)
+    assert not pg.errors, pg.errors
+
+
+def test_a_muted_clip_sent_back_to_the_queue_plays_again_from_its_mute(browser, site):  # noqa: F811
+    """Review of #1195: muted partway, then sent back to the queue (the browser refused sound for a Priority one):
+    it resumes from its mute (less 0.5 s), never from where it had got to under the mute."""
+    air = Air()
+    air.prefs = {"signed_in": True, "id": 7, "prefs": {"listen": {"rules": POLICE_NORMAL}}}
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    air.heard("pd-1", "p25:westchester:2222", "police", False, 6, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'pd-1' && LivePlayer.debug.t > 1.2")
+    silence(pg, "mute")
+    m = pg.evaluate("() => LivePlayer.clipMute")
+    wait(pg, "() => LivePlayer.debug.t > 3.0")
+    refuse_play_once(pg)
+    air.heard("fg-1", "fm:FG1", "fire", True, 1.0, "FG1")
+    push(pg)
+    wait(pg, "() => !LivePlayer.armed && LivePlayer.debug.paused === 'pd-1'")
+    silence(pg, "mute", on=False)
+    pg.click("#lp-on")                                 # Tap for sound: fg-1, then pd-1
+    wait(pg, "() => LivePlayer.armed")
+    wait(pg, "() => LivePlayer.debug.playing === 'pd-1' && LivePlayer.debug.t > 0", timeout=10000)
+    t = pg.evaluate("() => LivePlayer.debug.t")
+    assert m - 0.6 <= t < m, (t, m)
+    assert not pg.errors, pg.errors
+
+
+def test_an_owed_clip_follows_a_level_change_made_while_muted(browser, site):  # noqa: F811
+    """Review of #1195: a clip owed after a mute is judged again with the queue: Our calls only (its channel Off now)
+    drops it; it never plays on unmute."""
+    air = Air()
+    air.prefs = {"signed_in": True, "id": 7, "prefs": {"listen": {"rules": POLICE_NORMAL}}}
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    silence(pg, "mute")
+    air.heard("pd-1", "p25:westchester:2222", "police", False, 1.5, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, "() => LivePlayer.mutedOwed.length === 1", timeout=8000)
+    pg.click("#lp-ours")                               # Our calls only: PD Main is Off
+    wait(pg, "() => LivePlayer.prefs.ours_only === true")
+    assert pg.evaluate("() => LivePlayer.mutedOwed") == []
+    silence(pg, "mute", on=False)
+    never_plays(pg, "pd-1", 2.0)
+    assert not pg.errors, pg.errors
+
+
+def test_an_owed_priority_clip_interrupts_a_normal_one_on_unmute(browser, site):  # noqa: F811
+    """Review of #1195: a Priority clip owed after a mute goes over a Normal one playing when sound is back, as any
+    Priority one does (interrupt), never waiting behind it."""
+    air = Air()
+    air.prefs = {"signed_in": True, "id": 7, "prefs": {"listen": {"rules": POLICE_NORMAL}}}
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    silence(pg, "mute")
+    air.heard("fg-1", "fm:FG1", "fire", True, 1.0, "FG1")
+    push(pg)
+    wait(pg, "() => LivePlayer.mutedOwed.length === 1", timeout=8000)
+    air.heard("pd-1", "p25:westchester:2222", "police", False, 6, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'pd-1' && LivePlayer.debug.t > 1.0")
+    silence(pg, "mute", on=False)
+    wait(pg, "() => LivePlayer.debug.playing === 'fg-1' && LivePlayer.debug.paused === 'pd-1'", timeout=3000)
+    wait(pg, "() => LivePlayer.debug.playing === 'pd-1'", timeout=8000)
+    assert pg.evaluate("() => LivePlayer.debug.t") < 0.8          # pd-1 played muted from its start: whole again
+    assert not pg.errors, pg.errors

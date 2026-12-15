@@ -655,3 +655,16 @@ def test_a_clip_played_muted_replays_from_its_mute_unless_heard_to_its_end():
                      C.muteReplay(3.0, 6, 1.5), C.muteReplay(5.8, 6), C.muteReplay(5.7, 6), C.muteReplay(null, 6),
                      C.muteReplay(2.0, NaN), C.muteReplay(1.6, 6, 1.5)]);""")
     assert got == [1.5, 0, 0, 1.5, 2.5, None, 5.2, None, 1.5, 1.5]
+
+
+def test_the_normal_cap_never_trims_an_owed_one_while_others_wait():
+    """An owed clip (after a mute, or a reload's) at the head of the Normal queue is the oldest, but the cap trims the
+    oldest one not owed: it is never lost to the cap while there are others to go."""
+    got = run("""
+      const pr = p({}), q = C.make();
+      q.playing = { id: "x", start: 0, lvl: "priority" };
+      q.nq.unshift({ id: "owed", start: 90, lvl: "normal", row: {}, owed: true });
+      for (let i = 0; i < C.MAX_NORMAL + 2; i++) C.add(q, { id: "n" + i, start: 100 + i, lvl: "normal", row: {} }, 120, pr);
+      out([q.nq.length, q.nq[0].id, q.nq[1].id, q.dropped]);
+    """)
+    assert got == [15, "owed", "n3", 3]

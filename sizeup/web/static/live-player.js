@@ -160,7 +160,11 @@ window.ListenCore = (() => {
     const into = it.lvl === "priority" ? q.pq : q.nq;
     into.push(it);
     into.sort(byStart);
-    while (q.nq.length > MAX_NORMAL) { q.nq.shift(); q.dropped++; }
+    while (q.nq.length > MAX_NORMAL) {             // the oldest goes, never one owed (a reload's, a mute's) while others wait
+      const k = q.nq.findIndex((x) => !x.owed);
+      q.nq.splice(k < 0 ? 0 : k, 1);
+      q.dropped++;
+    }
     while (q.pq.length > MAX_PRIORITY) q.pq.shift();
     if (!q.playing) return "play";
     if (it.lvl === "priority" && q.playing.lvl !== "priority") return p.mode === "queue" ? "queue" : p.mode;
@@ -977,6 +981,7 @@ window.LivePlayer = (() => {
       else liveCut();
     }
     C.rejudge(st.q, st.p, levelOf);
+    st.mutedOwed = st.mutedOwed.filter((it) => (it.lvl = levelOf(it.row)) !== "off");   // (owed after a mute: as the queue)
     wantTick(true);
     if (st.cur && levelOf(st.cur.row) === "off") skip();     // what plays now was just turned off
     paint(true);
@@ -1062,15 +1067,28 @@ window.LivePlayer = (() => {
       (it.lvl === "priority" ? st.q.pq : st.q.nq).unshift(it);
     }
     if (owed.length && !st.cur && !st.over) pump();
+    else if (owed.length) priorityOver();          // an owed Priority one over a Normal one, as any Priority one
   }
-  // a clip that ended while muted, its mute before its last 0.25 s: owed from there once sound is back (skipped: never)
+  // a clip that ended, or is dropped (too old after an interrupt), while muted, its mute before its last 0.25 s: owed
+  // from there once sound is back (true). A skip never comes here: a skipped one is never owed
   function mutedEnd(el, it) {
-    if (!it || it.live || it.skipped || !Number.isFinite(it.muteAt)) return;
+    if (!it || it.live || !Number.isFinite(it.muteAt)) return false;
+    const r = C.muteReplay(it.muteAt, el.el.duration, it.from);
+    delete it.muteAt;
+    if (r === null) return false;
+    it.at = r;
+    st.mutedOwed.push(it);
+    return true;
+  }
+  // a clip played muted going back to the queue (sound refused, a sign-in lost): it plays again from its mute, never
+  // from where it got to under it, and is never too old meanwhile (owed)
+  function muteFold(el, it) {
+    if (!it || it.live || !Number.isFinite(it.muteAt)) return;
     const r = C.muteReplay(it.muteAt, el.el.duration, it.from);
     delete it.muteAt;
     if (r === null) return;
-    it.at = r;
-    st.mutedOwed.push(it);
+    it.at = Math.min(+it.at || 0, r);
+    it.owed = true;
   }
   // The console's own tone (a new county-feed incident, radio.js): the player stays on, quieter for ms, then back.
   function duck(ms) {
@@ -1087,10 +1105,11 @@ window.LivePlayer = (() => {
   // Not allowed sound (a browser's autoplay rule, Safari after a long idle): what plays goes back in the queue where it
   // was (a Priority one first, a Normal one to resume), and it waits for the click (Tap for sound)
   function requeue() {
-    if (st.over) { const it = st.over; it.at = b.currentTime || 0; b.pause(); b.detach(); st.over = null; st.q.pq.unshift(it); }
+    if (st.over) { const it = st.over; it.at = b.currentTime || 0; muteFold(b, it); b.pause(); b.detach(); st.over = null; st.q.pq.unshift(it); }
     if (st.cur) {
       const it = st.cur;
       it.at = a.currentTime || 0;
+      muteFold(a, it);
       it.stopped = false;
       a.pause();
       a.detach();
@@ -1217,9 +1236,9 @@ window.LivePlayer = (() => {
     if (!st.cur) return pump();
     if (st.cur.stopped) {
       st.cur.stopped = false;
-      if (st.cur.lvl !== "priority" && now() - st.cur.start > st.p.max_age) {      // too old now: dropped
+      if (st.cur.lvl !== "priority" && !st.cur.owed && now() - st.cur.start > st.p.max_age) {   // too old now: dropped
         a.pause();
-        st.q.dropped++;
+        if (!mutedEnd(a, st.cur)) st.q.dropped++;  // (played muted partway: owed from its mute, never lost)
         st.cur = null;
         st.q.playing = null;
         return pump();
@@ -1244,6 +1263,7 @@ window.LivePlayer = (() => {
     const it = el === a ? st.cur : st.over, gen = st.gen;
     if (!it) return;
     if (!window.SessionWatch) { ended(el); return; }
+    muteFold(el, it);
     if (el === a) { st.cur = null; st.q.playing = null; } else st.over = null;
     st.held = true;
     wantTick(true);                                // held: no live demand (the admin, #986 option b)
