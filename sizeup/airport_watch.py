@@ -114,6 +114,7 @@ from typing import Callable, Iterable, Sequence
 from sizeup import atc, atc_scope
 from sizeup.cad import airport
 from sizeup.cad.airport_alerts import AirportAlert
+from sizeup.logerr import kind as errkind
 from sizeup.tz import TZ
 
 WINDOW_S = 10 * 60.0            # a go-around and an abnormal phrase this close together: one story
@@ -1130,7 +1131,7 @@ class AirportWatch:
             try:
                 row, new = self.alerts.raise_alert(a)
             except Exception as e:  # noqa: BLE001 - a pre-alert never stops the radio
-                self.log(f"airport watch: {type(e).__name__}: {e}")
+                self.log(f"airport watch: {errkind(e)}")
                 return None
             if new:
                 self.raised += 1
@@ -1379,7 +1380,7 @@ class AirportWatch:
             self.log(f"airport watch: event {iid} dismissed ({why})")
             return True
         except Exception as e:  # noqa: BLE001 - the pre-alert stays
-            self.log(f"airport watch: {why}: {type(e).__name__}: {e}")
+            self.log(f"airport watch: {why}: {errkind(e)}")
             return False
 
     def _escalated(self, pid: int, n: int) -> bool:
@@ -1567,7 +1568,7 @@ class AirportWatch:
             self.log(f"airport watch: {title}: event {iid} queued")
             return self.alerts.get(row["id"])
         except Exception as e:  # noqa: BLE001 - the pre-alert stays
-            self.log(f"airport watch: alert level {d['level']}: no event ({type(e).__name__}: {e})")
+            self.log(f"airport watch: alert level {d['level']}: no event ({errkind(e)})")
             return None
 
     def _taken_level(self, d: dict, title: str, text: str, at: float, change: bool = False) -> dict | None:

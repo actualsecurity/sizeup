@@ -56,6 +56,7 @@ from typing import Callable, Iterable, Sequence
 from sizeup import atc, atc_hours, atc_scope
 from sizeup.atc_normalize import normalize
 from sizeup.atc_snap import snap
+from sizeup.logerr import kind as errkind
 from sizeup.radio.am import MARGINAL_DB     # a transcript from a carrier under this is flagged weak (#257)
 
 SNAP_EXACT = 0.95         # a snap scoring under this was a near miss (sizeup/atc_snap.py): probable at most
@@ -665,7 +666,7 @@ class AtcTalkers:
             try:
                 self.rematch(now)
             except Exception as e:  # noqa: BLE001 - the aircraft layer goes on
-                self.log(f"atc talkers: rematch: {type(e).__name__}: {e}")
+                self.log(f"atc talkers: rematch: {errkind(e)}")
 
     def heard(self, t: dict) -> dict | None:
         """One airband transcript {id, source, start, end, text, carrier_db?} (new, or new text): its record, or None

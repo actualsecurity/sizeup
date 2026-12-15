@@ -520,3 +520,71 @@ def test_a_crashed_stream_and_an_open_breaker_log_no_exception_text(logs):
     w._crashed(ValueError(f"bad {MARK} Road"), None)
     logs.hooked += seen
     assert any("ValueError" in x for x in seen)
+
+
+# -- the top-level modules (sizeup/*.py): #930 -------------------------------------------------------------------------
+
+# Checker findings that are not a leak (it taints whatever is computed from an exception, a flag included): the source
+# line, with the reason.
+_TOP_FINDINGS_OK = {
+    'self.log(f"aircraft: FAA registry not read: {errkind(e)}{kept}; next try in {_span(wait)}"',   # kept, wait: from e
+    'self._error("poll", e)',                         # _error logs the kind and the frames only
+    'self._error(FEEDS[f.key]["label"], e)',
+    "self.log(f\"aircraft: {FEEDS[f.key]['label']}: {lwhy}; resting {wait:.0f} s\"",             # lwhy: RateLimited's own text or the kind
+    'self.log(f"replica-watch: push not sent ({\'outbound off\' if final else errkind(e)}){\': again in 1 s\' if not attempt and not final else \'\'}: {title}")',
+    'log(f"handoff: LOCK LOST: {_lockwhy(e)}")',      # the lock's own text (S3 status, holder, generation): internal
+    'log(f"handoff: renew failed ({_lockwhy(e)}): again in 2 s")',
+    'log(f"handoff: lock not readable ({_lockwhy(e)})")',
+    'print(f"config: {e}", file=sys.stderr)       # (our own validation text: which key is wrong)',
+    'print(json.dumps({"error": f"{type(e).__name__}: {e}"[:200]}))',   # the build child's answer: the parent shows it and logs its own kind
+    'return self._error(500, f"synthesis failed: {e}")',      # the caller's HTTP answer, not a log line
+    'self.log(f"vessels: aisstream: {errkind(e)}\\n" + "".join(traceback.format_tb(e.__traceback__))[-800:])',   # frames only
+}
+
+
+def test_no_top_level_log_call_carries_an_exceptions_text():
+    from pathlib import Path
+
+    from tests.log_sentinel import exception_text_in_logs
+    root = Path(__file__).resolve().parent.parent / "sizeup"
+    skip = {"logerr.py", "prealert.py", "transcribe.py"}
+    files = sorted(p for p in root.glob("*.py") if p.name not in skip and not p.name.startswith("stt"))
+    assert len(files) > 50
+    left = []
+    for f in exception_text_in_logs(files):
+        name, line, _ = f.split(":", 2)
+        src = (root / name).read_text().splitlines()[int(line) - 1].strip()
+        if src not in _TOP_FINDINGS_OK:
+            left.append(f"{f}  {src}")
+    assert left == []
+
+
+def test_top_level_failures_log_the_kind_never_the_message(logs):
+    import threading
+
+    from sizeup import aircraft, gis, handoff, trains
+    bad = ValueError(f"{MARK} Road, 12 Quillfeather Lane")
+    # a feed's failure helpers: shown in full on its row, the kind in the log
+    g = gis.Gis.__new__(gis.Gis)
+    g.log, g.status, g._lock, g.rev = logs.hook, {"k": {"fails": 0, "error": ""}}, threading.Lock(), 0
+    g._failed("k", 0.0, f"ValueError: {bad}", kind="ValueError")
+    assert g.status["k"]["error"].endswith(str(bad)) and any("ValueError" in x for x in logs.hooked)
+    t = trains.Trains.__new__(trains.Trains)
+    t.log, t.key, t._fresh = logs.hook, "k", threading.Condition()
+    n = len(logs.hooked)
+    t._failed({"fails": 0}, 0.0, 403, f"ValueError: {bad}", (1.0, 2.0), "realtime", kind="ValueError")
+    assert "refused the request (ValueError)" in logs.hooked[n] and MARK not in logs.hooked[n]
+    # the aircraft layer's bug line: the frames, not the message
+    a = aircraft.AircraftLayer.__new__(aircraft.AircraftLayer)
+    a.log, a._errors, a.clock = logs.hook, {}, time.time
+    try:
+        raise bad
+    except ValueError as e:
+        a._error("poll", e)
+    # the supervisor's note: the event as shown, the log's own wording
+    s = handoff.Supervisor.__new__(handoff.Supervisor)
+    s.events = []
+    s.note(f"taking back failed: {bad}", "taking back failed: ValueError")
+    assert s.events == [f"taking back failed: {bad}"]
+    seen = logs.text() + "\n".join(logs.hooked)
+    assert "ValueError" in seen and "taking back failed" in seen

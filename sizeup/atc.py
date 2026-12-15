@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
 from sizeup.cad.airport_alerts import AirportAlert
+from sizeup.logerr import kind as errkind
 
 ROOT = Path(__file__).resolve().parent.parent
 RULES_FILE = ROOT / "data" / "atc" / "rules.json"
@@ -1251,7 +1252,7 @@ class AtcWatch:
         try:
             row, new = self.alerts.raise_alert(alert)
         except Exception as e:  # noqa: BLE001 - a pre-alert must never stop the radio
-            self.log(f"atc: {me.id}: {type(e).__name__}: {e}")
+            self.log(f"atc: {me.id}: {errkind(e)}")
             return None
         if new:
             self.raised += 1
@@ -1411,7 +1412,7 @@ class AtcWatch:
         try:
             return [a for a in (self.aircraft() or []) if isinstance(a, dict)]
         except Exception as e:  # noqa: BLE001
-            self.log(f"atc: aircraft: {type(e).__name__}: {e}")
+            self.log(f"atc: aircraft: {errkind(e)}")
             return []
 
     def _who(self, me: Heard, ctx: list[Heard], planes: list[dict]) -> dict | None:

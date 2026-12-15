@@ -147,6 +147,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from sizeup import USER_AGENT as UA
 from sizeup import tz
+from sizeup.logerr import kind as errkind
 
 ROOT = Path(__file__).resolve().parent.parent
 PROCEDURES_FILE = ROOT / "data" / "airport" / "khpn_procedures.geojson"
@@ -1415,7 +1416,7 @@ class Registry:
             if self._logged is None or self._logged[0] != err or now - self._logged[1] >= REGISTRY_LOG_S:
                 kept = f"; using the copy of {tz.clock(self.st['at'], '%Y-%m-%d')}" if self.con is not None and self.st["at"] else \
                     "; no copy yet: types from the feeds only"
-                self.log(f"aircraft: FAA registry not read: {err}{kept}; next try in {_span(wait)}"
+                self.log(f"aircraft: FAA registry not read: {errkind(e)}{kept}; next try in {_span(wait)}"
                          + (" (refused: the FAA site blocks scripted downloads; [aircraft] registry_url can name a "
                             "copy downloaded by hand)" if refused else ""))
                 self._logged = (err, now)
@@ -2203,13 +2204,13 @@ class AircraftLayer:
         seen = self._errors.get(key)
         if seen is None:
             self._errors[key] = {"n": 1, "at": now, "skipped": 0}
-            lines = "".join(traceback.format_exception(type(e), e, e.__traceback__)).rstrip()
-            self.log(f"aircraft: {where}: {type(e).__name__}: {e} (at {at}; logged once, then every "
+            lines = "Traceback (most recent call last):\n" + "".join(traceback.format_tb(e.__traceback__)).rstrip()   # (the frames: the message stays out)
+            self.log(f"aircraft: {where}: {errkind(e)} (at {at}; logged once, then every "
                      f"{ERROR_LOG_EVERY_S / 60:.0f} min)\n{lines}")
             return
         seen["n"] += 1
         if now - seen["at"] >= ERROR_LOG_EVERY_S:
-            self.log(f"aircraft: {where}: {type(e).__name__}: {e} (at {at}; {seen['skipped'] + 1} times in the last "
+            self.log(f"aircraft: {where}: {errkind(e)} (at {at}; {seen['skipped'] + 1} times in the last "
                      f"{(now - seen['at']) / 60:.0f} min, {seen['n']} in all)")
             seen.update(at=now, skipped=0)
         else:
@@ -2319,7 +2320,7 @@ class AircraftLayer:
                 pl["skipped"] += 1
                 return True
             old = next((f for f in self.feeds if f.key == was), None)
-            why = old.st["why"] if old is not None and self.failed(old, now) else ""
+            why = (old.st.get("lwhy") or old.st["why"]) if old is not None and self.failed(old, now) else ""
             more = f"; {pl['skipped']} more change(s) since {tz.hhmmss(pl['since'])}" if pl["skipped"] else ""
             self.log(f"aircraft: primary {FEEDS[key]['label']} (was {FEEDS[was]['label']}"
                      + (f": {why}" if why else ": steady again" if self.order.index(key) < self.order.index(was) else "")
@@ -2452,7 +2453,7 @@ class AircraftLayer:
         try:
             return self._read(f, now, iv)
         except Exception as e:  # noqa: BLE001
-            f.st.update(rest_until=now + BACKOFF_S[0], next=now + BACKOFF_S[0], why=f"{type(e).__name__}: {e}"[:160],
+            f.st.update(rest_until=now + BACKOFF_S[0], next=now + BACKOFF_S[0], why=f"{type(e).__name__}: {e}"[:160], lwhy=errkind(e),
                         failed_at=now)
             self._error(FEEDS[f.key]["label"], e)
             return False
@@ -2482,6 +2483,7 @@ class AircraftLayer:
             # Logged when it starts failing or fails another way, then every RECEIVER_LOG_EVERY_S (ours: retried
             # every few seconds) or FEED_LOG_EVERY_S (an API feed) while it goes on (#262, #542); its words change
             # with the seconds ("for 35 s", "Retry-After 6 s"), so they are compared without the numbers.
+            lwhy = why if isinstance(e, RateLimited) else errkind(e)    # (what the log says: never an exception's text)
             every = RECEIVER_LOG_EVERY_S if f.local else FEED_LOG_EVERY_S
             kind = re.sub(r"\d+(\.\d+)?", "#", why)
             if not st["down_since"]:
@@ -2489,14 +2491,14 @@ class AircraftLayer:
             if kind != st["log_kind"] or now - st["log_at"] >= every:
                 since = st["down_since"]
                 again = kind == st["log_kind"] and since < now
-                self.log(f"aircraft: {FEEDS[f.key]['label']}: {why}; resting {wait:.0f} s"
+                self.log(f"aircraft: {FEEDS[f.key]['label']}: {lwhy}; resting {wait:.0f} s"
                          + (f" (failing since {tz.hhmmss(since)}, {st['fails']} in a row, {st['failures']} in all; "
                             f"logged every {every / 60:.0f} min)" if again else ""))
                 st.update(log_kind=kind, log_at=now, logged=True)
             # slow: the failure took longer than a primary's interval (a stall cut at its deadline, a connect
             # timeout): the primary hands over at once rather than waiting out another one (primary())
             slow = st["sent"] is not None and now - st["sent"] > PRIMARY_S
-            st.update(rest_until=now + wait, next=now + wait, why=why, failed_at=now, slow=slow)
+            st.update(rest_until=now + wait, next=now + wait, why=why, lwhy=lwhy, failed_at=now, slow=slow)
             return False
         now = self.clock()                       # (when it answered)
         if st["down_since"]:
@@ -2577,7 +2579,7 @@ class AircraftLayer:
             try:
                 self.on_view(view + wide, done)     # ... and NY Approach's wider set (#260), for the talkers only
             except Exception as e:  # noqa: BLE001 - the layer goes on
-                self.log(f"aircraft: atc talkers: {type(e).__name__}: {e}")
+                self.log(f"aircraft: atc talkers: {errkind(e)}")
         self._watch(now)
 
     def all_down(self, now: float | None = None) -> bool:
@@ -2595,12 +2597,13 @@ class AircraftLayer:
         if api and not self.all_down(now):
             return
         why = "; ".join(f"{FEEDS[f.key]['label']}: {f.st['why']}" for f in self.feeds if f.st["why"])
+        lwhy = "; ".join(f"{FEEDS[f.key]['label']}: {f.st.get('lwhy') or f.st['why']}" for f in self.feeds if f.st["why"])
         with self._fresh:
             self.st["error"] = ("no feed answering: " + why if why else "no feed answering")[:300]
             self._fresh.notify_all()
         if api and self.down_since is None:
             self.down_since = now
-            self.log(f"aircraft: no source answering ({why or 'no answer'}); no new positions on the map until one does")
+            self.log(f"aircraft: no source answering ({lwhy or 'no answer'}); no new positions on the map until one does")
 
     def ask(self) -> None:
         """A viewer looks: keep the feeds coming; wake the read now when the data is stale and wait a moment for it."""
@@ -2651,7 +2654,7 @@ class AircraftLayer:
             else:
                 pa.aircraft_ended(ev, why)
         except Exception as e:  # noqa: BLE001 - the watch and the alarm go on
-            self.log(f"aircraft: pre-alert ({what}): {type(e).__name__}: {e}")
+            self.log(f"aircraft: pre-alert ({what}): {errkind(e)}")
 
     def _squawk(self, what: str, ev: dict, push: bool = False, why: str = "") -> None:
         """The intel airport pack's squawk pre-alert (#1070, engine.squawk): never stops the watch."""
@@ -2661,7 +2664,7 @@ class AircraftLayer:
         try:
             fn(what, ev, push, why)
         except Exception as e:  # noqa: BLE001 - the watch and the alarm go on
-            self.log(f"aircraft: intel squawk ({what}): {type(e).__name__}: {e}")
+            self.log(f"aircraft: intel squawk ({what}): {errkind(e)}")
 
     def _confirmed(self, key: str, t: Track, code: str, meaning: str, now: float) -> bool:
         """#1070: a squawk not yet alarmed counts once a second, distinct ADS-B message says it within CONFIRM_S of its
@@ -2788,7 +2791,7 @@ class AircraftLayer:
                 aid = self.on_emergency(ev)
             except Exception as e:  # the watch goes on
                 aid = None
-                self.log(f"aircraft: alarm not raised: {type(e).__name__}: {e}")
+                self.log(f"aircraft: alarm not raised: {errkind(e)}")
             self.emerg[key] = {"event": ev, "alarm": aid, "since": now, "seen": now,
                                "prealert": aid is not None and self.prealerts is not None, "updated": now}
             if aid is not None:
@@ -2807,7 +2810,7 @@ class AircraftLayer:
                 try:
                     self.on_clear(cur["event"], cur["alarm"], why)
                 except Exception as e:  # noqa: BLE001
-                    self.log(f"aircraft: alarm not cleared: {type(e).__name__}: {e}")
+                    self.log(f"aircraft: alarm not cleared: {errkind(e)}")
             if cur.get("prealert"):
                 self.ended_prealert[key] = True
                 self._prealert("end", cur["event"], why=why)
@@ -3092,7 +3095,7 @@ class AircraftLayer:
         try:
             return self.extra()
         except Exception as e:  # noqa: BLE001
-            self.log(f"aircraft: atc talkers: {type(e).__name__}: {e}")
+            self.log(f"aircraft: atc talkers: {errkind(e)}")
             return None
 
     def handles(self, path: str) -> bool:
@@ -3118,7 +3121,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         n = build_registry_file(read_bounded(args[1], MAX_REGISTRY_BYTES), args[2])
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, sqlite3.Error, UnicodeDecodeError) as e:
-        print(f"build-registry: {args[1]}: {type(e).__name__}: {e}", file=sys.stderr)   # one line (#542 review)
+        print(f"build-registry: {args[1]}: {errkind(e)}", file=sys.stderr)   # one line (#542 review)
         return 1
     print(f"{args[2]}: {n} US aircraft")
     return 0

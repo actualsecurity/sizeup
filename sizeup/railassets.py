@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
+from sizeup.logerr import kind as errkind
 
 SOURCE = "MTA Metro-North GIS"
 LINK = "https://services1.arcgis.com/oOUgp466Coyjcu6V/arcgis/rest/services/ROWAccessPoints/FeatureServer"
@@ -484,9 +485,9 @@ class RailAssets:
                 return self._failed(now, f"refused (HTTP {e.code})", RATE_LIMITED_S)
             return self._failed(now, f"HTTP {e.code}")
         except (URLError, OSError, ValueError, KeyError, TypeError) as e:
-            return self._failed(now, f"{type(e).__name__}: {getattr(e, 'reason', e)}")
+            return self._failed(now, f"{type(e).__name__}: {getattr(e, 'reason', e)}", kind=errkind(e))
         except Exception as e:  # never the trains' thread
-            return self._failed(now, f"{type(e).__name__}: {e}")
+            return self._failed(now, f"{type(e).__name__}: {e}", kind=errkind(e))
         with self._lock:
             self.doc = doc | {"at": now, "source": SOURCE, "link": LINK, "thin": THIN_DEG}
             self.st.update(at=now, error="", fails=0, bytes=size)
@@ -496,12 +497,12 @@ class RailAssets:
         self._updated()
         return True
 
-    def _failed(self, now: float, why: str, rest: float | None = None) -> bool:
+    def _failed(self, now: float, why: str, rest: float | None = None, kind: str = "") -> bool:
         """A failure: back off (a rate limit or a refusal: rest, which Data sources shows as resting)."""
         self.st["fails"] += 1
         wait = rest if rest is not None else min(BACKOFF_S[1], BACKOFF_S[0] * 2 ** min(self.st["fails"] - 1, 30))
         self.st.update(error=why, next=now + wait)
-        self.log(f"trains: {SOURCE}: {why}; the copy we have stays")
+        self.log(f"trains: {SOURCE}: {kind or why}; the copy we have stays")
         return False
 
     def _updated(self) -> None:
@@ -509,7 +510,7 @@ class RailAssets:
             try:
                 self.on_update()
             except Exception as e:  # pragma: no cover - the trains' rebuild: logged, never fatal
-                self.log(f"trains: rail assets not applied ({type(e).__name__}: {e})")
+                self.log(f"trains: rail assets not applied ({errkind(e)})")
 
     def _load(self) -> None:
         f = self.file
@@ -541,7 +542,7 @@ class RailAssets:
             tmp.write_text(json.dumps(self.doc, separators=(",", ":")))
             tmp.replace(self.file)
         except OSError as e:
-            self.log(f"trains: {self.file.name} not saved ({type(e).__name__}: {e})")
+            self.log(f"trains: {self.file.name} not saved ({errkind(e)})")
 
     def layer(self, ticks: dict | None = None) -> dict:
         """GET /api/cad/trains/railref: the poles and mileposts to draw ({poles: [{id, lon, lat, tick}], mileposts:

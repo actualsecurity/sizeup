@@ -58,6 +58,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterator
 
+from sizeup.logerr import kind as errkind
 from sizeup.sourcekeys import OURS_SQL, is_context
 from sizeup import aws
 from sizeup.fence import bookkeeping
@@ -692,7 +693,7 @@ class Attachments:
             try:
                 self.resume()
             except Exception as e:  # pragma: no cover
-                self.log(f"attachments: resume: {type(e).__name__}: {e}")
+                self.log(f"attachments: resume: {errkind(e)}")
                 return
 
     def stop(self) -> None:
@@ -712,7 +713,7 @@ class Attachments:
                 if n:
                     self.log(f"attachments: {n} linked transmissions copied")
             except Exception as e:  # pragma: no cover - the next round tries again
-                self.log(f"attachments: {type(e).__name__}: {e}")
+                self.log(f"attachments: {errkind(e)}")
 
     # -- delete -------------------------------------------------------------------------------------------------------
 

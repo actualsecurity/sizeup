@@ -60,6 +60,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
+from sizeup.logerr import kind as errkind
 
 TZ = ZoneInfo("America/New_York")
 SECTION = "datasources"                      # the CAD settings' section: key -> choice
@@ -157,7 +158,7 @@ class DataSources:
             try:
                 src.hold()
             except Exception as e:  # pragma: no cover - a provider without that field: its own timer runs too
-                self.log(f"datasources: {src.key}: its own schedule not held ({type(e).__name__}: {e})")
+                self.log(f"datasources: {src.key}: its own schedule not held ({errkind(e)})")
 
     def get(self, key: str) -> Source | None:
         return self.sources.get(key)
@@ -169,7 +170,7 @@ class DataSources:
             c = self.choices() or {}
             return c if isinstance(c, dict) else {}
         except Exception as e:
-            self.log(f"datasources: interval choices not read ({type(e).__name__}: {e}); the defaults")
+            self.log(f"datasources: interval choices not read ({errkind(e)}); the defaults")
             return {}
 
     def choice(self, key: str, choices: dict | None = None) -> str:
@@ -268,7 +269,7 @@ class DataSources:
             try:
                 self.tick()
             except Exception as e:  # pragma: no cover - never let the scheduler die
-                self.log(f"datasources: {type(e).__name__}: {e}")
+                self.log(f"datasources: {errkind(e)}")
             nxt = self.soonest()
             self._stop.wait(TICK_S if nxt is None else min(TICK_S, max(1.0, nxt - self.clock())))
 
@@ -287,17 +288,20 @@ class DataSources:
 
     def _run(self, key: str) -> None:
         src, st = self.sources[key], self.state[key]
+        lk = ""                                   # (what the log says of a failure: never the error's text)
         try:
             ok = bool((src.force if src.force is not None and st["why"] == "manual" else src.refresh)())
             err = "" if ok else (str(_safe(src.status).get("error") or "") or "the source gave nothing")
         except Exception as e:  # the provider's fetch should never raise; if it does, it is this row's error
-            ok, err = False, f"{type(e).__name__}: {e}"
+            ok = False
+            err = f"{type(e).__name__}: {e}"
+            lk = errkind(e)
         now = self.clock()
         with self._lock:
             st.update(running=None, finished=now, ok=ok, error=err[:300], tried=now, spread=self.rng())
             st["fails"] = 0 if ok else st["fails"] + 1
         self._hold(src)                           # the provider's fetch set its own next: hold it again
-        self.log(f"datasources: {src.name}: " + ("refreshed" if ok else f"not refreshed ({err[:160]})")
+        self.log(f"datasources: {src.name}: " + ("refreshed" if ok else f"not refreshed ({lk or 'see its status'})")
                  + (f" (by {st['by']})" if st["by"] else f" ({st['why']})"))
 
     def refresh(self, key: str, by: str = "") -> dict:
@@ -777,5 +781,5 @@ def build(app, log: Callable[[str], None] = print, choices: Callable[[], dict] |
             for src in add():
                 ds.register(src)
         except Exception as e:  # one provider's trouble never takes the others' rows away
-            log(f"datasources: not registered ({type(e).__name__}: {e})")
+            log(f"datasources: not registered ({errkind(e)})")
     return ds

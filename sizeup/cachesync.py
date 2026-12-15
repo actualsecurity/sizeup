@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import Callable
 
 from sizeup import aws
+from sizeup.logerr import kind as errkind
 
 # what is kept: (the path in the state dir, the least time between two uploads of it)
 FILES: tuple[tuple[re.Pattern, float], ...] = (
@@ -197,7 +198,7 @@ class CacheMirror:
             try:
                 self._write_atomic(self.manifest, json.dumps(done, sort_keys=True))
             except OSError as e:
-                self.log(f"cachesync: manifest not written ({e})")
+                self.log(f"cachesync: manifest not written ({errkind(e)})")
 
     def load_manifest(self) -> int:
         try:
@@ -222,7 +223,8 @@ class CacheMirror:
         try:
             have = self.listing()
         except Exception as e:  # no credentials, no network, no permission: local only
-            self._note_error(f"cache copies not listed ({type(e).__name__}: {e}); every cache fetched from its source")
+            self.status["error"] = f"cache copies not listed ({type(e).__name__}: {e}); every cache fetched from its source"[:300]
+            self.log(f"cachesync: cache copies not listed ({errkind(e)}); every cache fetched from its source")
             return 0
         todo = [rel for rel, size in sorted(have.items()) if 0 < size <= MAX_BYTES and not (self.root / rel).exists()]
         if not todo:
@@ -240,7 +242,7 @@ class CacheMirror:
                 if f.result():
                     done.append(rel)
             except Exception as e:
-                self.log(f"cachesync: {rel} not restored ({type(e).__name__}: {e})")
+                self.log(f"cachesync: {rel} not restored ({errkind(e)})")
         took = time.monotonic() - t0
         self.status.update(restored=len(done), restore_s=round(took, 1))
         self.log(f"cachesync: {len(done)} of {len(todo)} cache copies restored from S3 in {took:.1f} s"
@@ -289,7 +291,7 @@ class CacheMirror:
             try:
                 self._write_atomic(self._state_path(), json.dumps(doc, separators=(",", ":"), sort_keys=True))
             except OSError as e:  # only costs an upload after the next restart
-                self.log(f"cachesync: {STATE_FILE} not saved ({type(e).__name__}: {e})")
+                self.log(f"cachesync: {STATE_FILE} not saved ({errkind(e)})")
 
     def _write_atomic(self, dest: Path, text: str) -> None:
         """dest replaced at once by text. The restore workers, the upload thread and the hub's supervisor (another
@@ -349,7 +351,7 @@ class CacheMirror:
                 wait_s = min(BACKOFF_S[1], BACKOFF_S[0] * 2 ** min(st["fails"] - 1, 30))
                 why = f"{type(e).__name__}: {e}"[:200]
                 if why != st["error"]:
-                    self.log(f"cachesync: {rel} not uploaded ({why}); again in {wait_s / 60:.0f} min")
+                    self.log(f"cachesync: {rel} not uploaded ({errkind(e)}); again in {wait_s / 60:.0f} min")
                 st.update(error=why, retry=now + wait_s)
                 self.status["error"] = f"{rel}: {why}"
                 continue
@@ -399,7 +401,7 @@ class CacheMirror:
             try:
                 self.scan()
             except Exception as e:  # pragma: no cover - never let the thread die
-                self.log(f"cachesync: {type(e).__name__}: {e}")
+                self.log(f"cachesync: {errkind(e)}")
 
     def _note_error(self, why: str) -> None:
         self.status["error"] = why[:300]

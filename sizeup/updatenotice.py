@@ -32,6 +32,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Callable
+from sizeup.logerr import kind as errkind
 
 KEY = "standby.json"
 BEACON_S = 5.0            # the standby writes its beacon this often
@@ -148,7 +149,7 @@ def run_beacon(role: Callable[[], str], holder: str, build: str, stop: threading
         except Exception as e:  # noqa: BLE001 - a notice never touches the handover
             if not said:
                 said = True
-                log(f"update notice: the standby beacon wasn't written ({type(e).__name__}: {e})")
+                log(f"update notice: the standby beacon wasn't written ({errkind(e)})")
         if not standing:
             return
         stop.wait(every_s)
@@ -183,7 +184,7 @@ def watch(stop: threading.Event, notice: Notice, obj=None, me: Callable[[], str]
             notice.beacon(None, me())
             if not said:
                 said = True
-                log(f"update notice: the standby beacon unreadable ({type(e).__name__}: {e})")
+                log(f"update notice: the standby beacon unreadable ({errkind(e)})")
         cur = (notice.current() or {}).get("state")
         if cur != was:
             if cur or was:

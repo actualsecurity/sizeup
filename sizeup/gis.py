@@ -82,6 +82,7 @@ from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode
 from urllib.request import Request, urlopen
+from sizeup.logerr import kind as errkind
 
 SOURCE = "Westchester County GIS"
 ATTRIBUTION = "Westchester County GIS"
@@ -743,7 +744,7 @@ class Gis:
                                for s in self.train_stations() or ()))
         except Exception as e:  # the Trains provider's trouble must not stop the county layers
             if self._trains:
-                self.log(f"gis: the Trains layer's stations not read ({type(e).__name__}: {e}); none marked")
+                self.log(f"gis: the Trains layer's stations not read ({errkind(e)}); none marked")
             now = ()
         with self._lock:
             if now != self._trains:
@@ -818,9 +819,9 @@ class Gis:
                 try:
                     got = self._incremental(key, layer, info, meta)
                 except Drift as e:
-                    self.log(f"gis: {key}: incremental read not used ({e}); downloading it whole")
+                    self.log(f"gis: {key}: incremental read not used ({errkind(e)}); downloading it whole")
                 except ValueError as e:            # the service refused the query (an ArcGIS error): whole
-                    self.log(f"gis: {key}: incremental read refused ({e}); downloading it whole")
+                    self.log(f"gis: {key}: incremental read refused ({errkind(e)}); downloading it whole")
             how = "incremental" if got is not None else "full"
             if got is None:
                 got = self._full(key, layer, info)
@@ -830,9 +831,9 @@ class Gis:
         except HTTPError as e:
             return self._failed(key, now, f"HTTP {e.code}")
         except (URLError, OSError, ValueError) as e:
-            return self._failed(key, now, f"{type(e).__name__}: {getattr(e, 'reason', e)}")
+            return self._failed(key, now, f"{type(e).__name__}: {getattr(e, 'reason', e)}", kind=errkind(e))
         except Exception as e:  # a surprise in one layer must not stop the others
-            return self._failed(key, now, f"{type(e).__name__}: {e}")
+            return self._failed(key, now, f"{type(e).__name__}: {e}", kind=errkind(e))
         meta = {"signature": self._signature(layer), "edit": info["edit"], "edit_field": info["edit_field"], "edit_max": edit_max,
                 "full_at": now if how == "full" else meta.get("full_at"), "skipped": sorted(skipped, key=str), "how": how}
         with self._lock:
@@ -953,7 +954,7 @@ class Gis:
             raise Drift(f"{len(missing)} feature(s) in the county's layer that we have no copy of")
         return list(by_id.values()), skipped, edit_max, f"{edited} edited, {added} new, {len(gone)} deleted"
 
-    def _failed(self, key: str, now: float, why: str) -> bool:
+    def _failed(self, key: str, now: float, why: str, kind: str = "") -> bool:
         st = self.status[key]
         st["fails"] += 1
         wait = min(BACKOFF_S[1], BACKOFF_S[0] * 2 ** min(st["fails"] - 1, 30))
@@ -962,7 +963,7 @@ class Gis:
             st.update(error=why[:300], next=now + wait)
             if changed:
                 self.rev += 1
-        self.log(f"gis: {key}: {why}; next try in {wait / 60:.0f} min")
+        self.log(f"gis: {key}: {kind or why}; next try in {wait / 60:.0f} min")
         return False
 
     def _changed(self, key: str) -> None:
@@ -1076,7 +1077,7 @@ class Gis:
         try:
             self.saved(p)
         except Exception as e:  # whoever listens: never this layer's trouble
-            self.log(f"gis: saved hook: {type(e).__name__}: {e}")
+            self.log(f"gis: saved hook: {errkind(e)}")
 
     def _save(self, key: str, feats: list[dict], info: dict) -> None:
         p = self._path(key)
@@ -1092,7 +1093,7 @@ class Gis:
         try:
             self._write(p, doc)
         except OSError as e:
-            self.log(f"gis: cache {p.name} not saved ({type(e).__name__}: {e})")
+            self.log(f"gis: cache {p.name} not saved ({errkind(e)})")
 
     def _save_checks(self) -> None:
         p = self._checks_path()
@@ -1104,7 +1105,7 @@ class Gis:
         try:
             self._write(p, doc)
         except OSError as e:
-            self.log(f"gis: {p.name} not saved ({type(e).__name__}: {e})")
+            self.log(f"gis: {p.name} not saved ({errkind(e)})")
 
     # -- what the pages get -----------------------------------------------------------------------------------
 
@@ -1146,7 +1147,7 @@ class Gis:
         try:
             return ov.apply(key, feats), True
         except Exception as e:  # noqa: BLE001 - the county's layer still shows
-            self.log(f"gis: {key}: overlay not applied ({type(e).__name__}: {e})")
+            self.log(f"gis: {key}: overlay not applied ({errkind(e)})")
             return feats, False
 
     def _layer_bytes(self, key: str) -> tuple[int | str, bytes, bytes]:
