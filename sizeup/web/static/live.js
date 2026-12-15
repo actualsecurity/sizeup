@@ -336,5 +336,7 @@ function liveState(streamUrl, stateUrl, onState) {
     if (reopenTimer) { clearTimeout(reopenTimer); open(); }
   });
   // boot: the server process the state on screen came from (its push ids are "<boot>.<seq>"; update-notice.js)
-  return { mode: () => (poller ? "polling" : "stream"), polls: () => polls, boot: () => id.split(".")[0] };
+  // refresh: ask for the state now (a write that partly landed, #1100)
+  return { mode: () => (poller ? "polling" : "stream"), polls: () => polls, boot: () => id.split(".")[0],
+           refresh: () => { if (!held && !signedOut()) poll(); } };
 }
