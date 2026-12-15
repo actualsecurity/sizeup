@@ -989,7 +989,7 @@ route that isn't listed):
 replaced, or past its 24 hours), `token_revoked` (said only to the right token, so a guess learns nothing), `token_retired` (the shared
 token after Retire), `read_only` (a status token on a write), `id_mismatch`; and `409` `multi_station_off` (a
 second station, below). The station logs the reason and what to
-do, once when it starts and again if it changes (`hub link: hub refused this station (token_revoked): ...`;
+do, once when it starts and again if it changes (`hub link: HubError 401: hub refused this station (token_revoked) · <what to do>`: the error's type, our word for the reason and our hint, never the hub's text;
 `sizeup/cloud/client.py`), never the token. With no shared token and no station added the hub answers `403`
 "station ingest is off".
 

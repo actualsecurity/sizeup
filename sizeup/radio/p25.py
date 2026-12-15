@@ -110,6 +110,7 @@ from typing import Callable
 import numpy as np
 
 from sizeup import tz
+from sizeup.logerr import kind as errkind
 from sizeup.radio import quality
 from sizeup.radio.readerguard import ReaderErrors
 
@@ -1084,11 +1085,11 @@ class CallIngest:
                         self.on_event(f"p25: {call.label} {call.id}: key-ups from live grants: " + ", ".join(
                             f"{t.pos:.1f}s {t.talker or 'unknown'}" for t in call.turns if t.via != "srclist"))
                 except Exception as e:                       # the call JSON alone is still the record
-                    self.on_event(f"p25: grants not applied to {meta.name}: {type(e).__name__} {e}")
+                    self.on_event(f"p25: grants not applied to {meta.name}: {errkind(e)}")
             try:
                 call.audio = read_wav_16k(wav)
             except (OSError, ValueError, EOFError, wave.Error) as e:   # EOFError: empty/truncated WAV
-                self.on_event(f"p25: skipped {wav.name}: {type(e).__name__} {e}")
+                self.on_event(f"p25: skipped {wav.name}: {errkind(e)}")
                 continue
             if self.grant_split.mode in ("log", "on") and call.turns and not call.encrypted:
                 self._grant_split(call)
@@ -1121,7 +1122,7 @@ class CallIngest:
             if conf.mode == "on":
                 apply_grant_cuts(call, cuts, self.aliases, self.alias_of)
         except Exception as e:                               # the call as trunk-recorder wrote it is still the record
-            self.on_event(f"p25: grant split not applied to {call.label}: {type(e).__name__} {e}")
+            self.on_event(f"p25: grant split not applied to {call.label}: {errkind(e)}")
 
     def poll(self) -> list[Call]:
         """One look: each new part (#986) to on_part, then each new call to on_call, the mark moved past each one it
@@ -1132,11 +1133,11 @@ class CallIngest:
         try:
             self._parts()
         except Exception as e:                               # never let one bad part stop ingest
-            self.on_event(f"p25 {self.name}: per-tx error: {type(e).__name__}: {e}")
+            self.on_event(f"p25 {self.name}: per-tx error: {errkind(e)}")
         try:
             calls = self.scan()
         except Exception as e:                               # never let one bad file stop ingest
-            self.on_event(f"p25 scan error: {type(e).__name__}: {e}")
+            self.on_event(f"p25 scan error: {errkind(e)}")
             calls = []
         took = []
         for call in calls:
@@ -1145,7 +1146,7 @@ class CallIngest:
             try:
                 self.on_call(call)
             except Exception as e:
-                self.on_event(f"p25 call handler error: {type(e).__name__}: {e}")
+                self.on_event(f"p25 call handler error: {errkind(e)}")
                 continue
             took.append(call)
             if call.parts:             # (#986) every transmission of it is in now: none again, whatever comes
@@ -1194,7 +1195,7 @@ class CallIngest:
                 raise ValueError("fields")
             return d
         except (OSError, ValueError, KeyError, TypeError) as e:
-            self.on_event(f"p25 {self.name}: per-tx: {meta.name} not read: {type(e).__name__} {e}")
+            self.on_event(f"p25 {self.name}: per-tx: {meta.name} not read: {errkind(e)}")
             return None
 
     def _part(self, d: dict | None, meta: Path) -> None:
@@ -1242,7 +1243,7 @@ class CallIngest:
         try:
             took = bool(self.on_part(call))
         except Exception as e:                               # (left to its call's end)
-            self.on_event(f"p25 {self.name}: per-tx handler error: {type(e).__name__}: {e}")
+            self.on_event(f"p25 {self.name}: per-tx handler error: {errkind(e)}")
             took = False
         if took:
             c["taken"] |= set(call.part_tx or (k,))
@@ -1256,7 +1257,7 @@ class CallIngest:
         try:
             audio = read_wav_16k(wav)
         except (OSError, ValueError, EOFError, wave.Error) as e:
-            self.on_event(f"p25 {self.name}: per-tx: {wav.name} not read: {type(e).__name__} {e}")
+            self.on_event(f"p25 {self.name}: per-tx: {wav.name} not read: {errkind(e)}")
             return None
         src = str(d.get("src", "")).strip()
         src = "" if src in UNKNOWN_SRC else src
@@ -1283,7 +1284,7 @@ class CallIngest:
                     turn.talker, turn.src, turn.tag, turn.via = t.talker, t.src, t.tag, t.via
                     call.units, call.ids = [t.talker], {t.talker: (t.src, t.tag)}
             except Exception as e:                           # (unnamed, as the voice channel left it)
-                self.on_event(f"p25 {self.name}: per-tx: grants not applied: {type(e).__name__} {e}")
+                self.on_event(f"p25 {self.name}: per-tx: grants not applied: {errkind(e)}")
         return call
 
     def _join_parts(self, call: Call) -> None:
@@ -1355,11 +1356,11 @@ class CallIngest:
         except FileNotFoundError:
             return
         except OSError as e:
-            return self._journal_bad(f"{type(e).__name__}: {e}")
+            return self._journal_bad(errkind(e))
         try:
             d = json.loads(text)
         except ValueError as e:
-            return self._journal_bad(f"not JSON ({e})")
+            return self._journal_bad(f"not JSON ({errkind(e)})")
         calls = d.get("calls") if isinstance(d, dict) and d.get("v") == 1 else None
         if not isinstance(calls, dict):
             return self._journal_bad("not a journal")
@@ -1397,7 +1398,7 @@ class CallIngest:
             tmp.write_text(json.dumps({"v": 1, "calls": self._journal}))
             os.replace(tmp, path)
         except OSError as e:
-            self.on_event(f"p25 {self.name}: per-tx journal not written: {type(e).__name__}: {e}")
+            self.on_event(f"p25 {self.name}: per-tx journal not written: {errkind(e)}")
 
     def _sweep_parts(self, older_s: float) -> None:
         """Part files older than older_s removed (0: all, at start); calls whose JSON never came forgotten."""
@@ -1504,7 +1505,7 @@ class CallIngest:
                 os.replace(tmp, self.mark_path)
             except OSError as e:
                 if not self._mark_err:                       # (said once: it is tried again every MARK_SAVE_S)
-                    self.on_event(f"p25 {self.name}: ingest mark not written: {type(e).__name__}: {e}")
+                    self.on_event(f"p25 {self.name}: ingest mark not written: {errkind(e)}")
                 self._mark_err = True
                 return
             self._saved, self._mark_err = state, False

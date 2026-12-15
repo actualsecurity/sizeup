@@ -116,6 +116,7 @@ from typing import Callable
 import numpy as np
 
 from sizeup import sourcekeys, tiers
+from sizeup.logerr import kind as errkind
 from sizeup.radio import trlive
 from sizeup.radio.liveaudio import CODEC, CODEC_PCM16, TARGET, encode
 
@@ -360,7 +361,7 @@ class LiveP25:
         except OSError as e:
             self.counts["want_errors"] += 1
             if self.counts["want_errors"] in (1, 10, 100):
-                self.log(f"p25 live: {WANT} not written ({self.counts['want_errors']}): {type(e).__name__}: {e}")
+                self.log(f"p25 live: {WANT} not written ({self.counts['want_errors']}): {errkind(e)}")
             return False
         self._written = (tgs, until)
         self.counts["want_writes"] += 1
@@ -452,7 +453,7 @@ class LiveP25:
             except Exception as e:  # noqa: BLE001 - a socket in a bad way: bound again
                 if self._stop.is_set():
                     break
-                self._error(e)
+                self._failed(e)
                 self._stop.wait(0.2)
                 self._rebind()
                 continue
@@ -464,7 +465,7 @@ class LiveP25:
             self._bind()
             self.log("p25 live: the socket was bound again")
         except OSError as e:
-            self._error(e)
+            self._failed(e)
             return
         if old is not None:
             old.close()
@@ -478,7 +479,7 @@ class LiveP25:
             try:
                 self.tick()
             except Exception as e:  # noqa: BLE001 - the want thread never dies either
-                self._error(e)
+                self._failed(e)
 
     def tick(self) -> None:
         """The want thread's turn: the wanted file, the streams gone quiet, the closed ones held too long, the hour."""
@@ -502,12 +503,12 @@ class LiveP25:
             with self._lock:
                 self._take(d)
         except Exception as e:  # noqa: BLE001
-            self._error(e)
+            self._failed(e)
 
-    def _error(self, e: Exception) -> None:
+    def _failed(self, e: Exception) -> None:
         self.counts["errors"] += 1
         if self.counts["errors"] in (1, 10, 100, 1000):
-            self.log(f"p25 live: error ({self.counts['errors']}): {type(e).__name__}: {str(e)[:200]}")
+            self.log(f"p25 live: error ({self.counts['errors']}): {errkind(e)}")
 
     def _take(self, d) -> None:
         if isinstance(d, trlive.Start):
@@ -661,7 +662,7 @@ class LiveP25:
                     taken = hook(st.sid, {"key": st.key, "system": st.system, "stem": d.stem, "k": d.k,
                                           "start": st.t_start, "offset": d.offset, "samples": e.samples})
                 except Exception as x:  # noqa: BLE001
-                    self._error(x)
+                    self._failed(x)
             if isinstance(taken, dict):              # its end known already: now (no hold)
                 self.outcomes[taken["outcome"]] = self.outcomes.get(taken["outcome"], 0) + 1
                 self.sink.end(st.sid, taken)
@@ -873,7 +874,7 @@ class ClipHandoff:
                 self.rx.closed_ended(sid, end)
         except Exception as e:  # noqa: BLE001 - the recording path never waits on live
             self.counts["errors"] += 1
-            self.rx._error(e)
+            self.rx._failed(e)
 
     def _take(self, system: str, call, stems: list[str], marks: dict[int, list], keep: bool,
               made: bool) -> list[tuple[str, dict]]:

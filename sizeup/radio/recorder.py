@@ -49,6 +49,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup.procenv import child_env
 from sizeup.radio import claims, trunkrecd
 from sizeup.radio.readerguard import ReaderErrors
@@ -346,7 +347,7 @@ class TrunkRecorder:
                     try:
                         self.on_line(line)
                     except Exception as e:  # the live indicator must never stop the drain
-                        self.detail = f"live talker parse error: {type(e).__name__}: {e}"
+                        self.detail = f"live talker parse error: {errkind(e)}"
                 if line:
                     self.last_lines.append(line)
                     low = line.lower()
@@ -373,14 +374,14 @@ class TrunkRecorder:
                     continue
             try:
                 argv = self._argv_for(dev)
-            except AmbiguousSource as e:
+            except AmbiguousSource:
                 if self.state != "ambiguous":
-                    self.on_event(f"trunk-recorder not started: {e}")
-                self.state, self.detail = "ambiguous", f"not started: {e}"
+                    self.on_event("trunk-recorder not started: " + "; ".join(self.left_out))
+                self.state, self.detail = "ambiguous", "not started: " + "; ".join(self.left_out)
                 self._stop.wait(15.0)
                 continue
             except (OSError, ValueError) as e:
-                self.state, self.detail = "down", f"cannot write trunk-recorder config: {e}"
+                self.state, self.detail = "down", f"cannot write trunk-recorder config: {errkind(e)}"
                 self._stop.wait(15.0)
                 continue
             try:
@@ -392,7 +393,7 @@ class TrunkRecorder:
                 if self.lower:
                     trunkrecd.lower_priority(self._proc.pid)
             except OSError as e:
-                self.state, self.detail = "down", f"cannot start trunk-recorder: {e}"
+                self.state, self.detail = "down", f"cannot start trunk-recorder: {errkind(e)}"
                 self._stop.wait(backoff)
                 backoff = min(backoff * 2, 30)
                 continue
@@ -480,7 +481,7 @@ class UnitRecorder(TrunkRecorder):
         try:
             self._write_state(True, sdr)
         except OSError as e:
-            self.state, self.detail = "down", f"cannot hand Fire/EMS 15 to {trunkrecd.UNIT}: {e}"
+            self.state, self.detail = "down", f"cannot hand Fire/EMS 15 to {trunkrecd.UNIT}: {errkind(e)}"
             self.on_event(self.detail)
             return self
         self.serial = sdr
@@ -492,7 +493,7 @@ class UnitRecorder(TrunkRecorder):
         try:
             seq = self._write_state(False)
         except OSError as e:
-            self.on_event(f"p25: cannot tell {trunkrecd.UNIT} to stop: {e}")
+            self.on_event(f"p25: cannot tell {trunkrecd.UNIT} to stop: {errkind(e)}")
             return
         self.state, self.detail = "off", reason
         if not before["on"]:
@@ -580,7 +581,7 @@ class UnitRecorder(TrunkRecorder):
             try:
                 self.on_line(line)
             except Exception as e:  # the live indicator must never stop reading
-                self.on_event(f"p25: live talker parse error: {type(e).__name__}: {e}")
+                self.on_event(f"p25: live talker parse error: {errkind(e)}")
 
     def _line_safely(self, raw: bytes) -> None:
         try:
@@ -757,7 +758,7 @@ class SystemUnitRecorder(SystemRecorder, UnitRecorder):
         try:
             seq = self._write_state(True)
         except OSError as e:
-            self.state, self.detail = "down", f"cannot hand {self.label} to {trunkrecd.UNIT}: {e}"
+            self.state, self.detail = "down", f"cannot hand {self.label} to {trunkrecd.UNIT}: {errkind(e)}"
             self.on_event(self.detail)
             return
         was, self.serial = self.serial, SystemRecorder.on(self)

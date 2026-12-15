@@ -52,6 +52,7 @@ from typing import Callable
 
 import numpy as np
 
+from sizeup.logerr import kind as errkind
 from sizeup.radio.fm import FRAME, RATE
 from sizeup.radio.livenotch import LineMemory, LineNotch
 
@@ -833,7 +834,7 @@ class LiveAudio:
             with self._lock_of(label):
                 self._frame(label, frame, sq, seg)
         except Exception as e:  # noqa: BLE001 - the live lane never stops the receiver
-            self._error(e)
+            self._failed(e)
 
     def stopped(self, label: str, seg=None) -> None:
         """The receiver's audio stopped (TapSquelch.flush; seg: what the squelch held, delivered now). Never raises."""
@@ -851,12 +852,12 @@ class LiveAudio:
                     self._end(c, st, "lost")
             self._flush_miss(label)
         except Exception as e:  # noqa: BLE001
-            self._error(e)
+            self._failed(e)
 
-    def _error(self, e: Exception) -> None:
+    def _failed(self, e: Exception) -> None:
         self._errors += 1
         if self.log is not None and self._errors in (1, 10, 100):
-            self.log(f"live audio error ({self._errors}): {type(e).__name__}: {e}")
+            self.log(f"live audio error ({self._errors}): {errkind(e)}")
 
     def _frame(self, label: str, frame: np.ndarray, sq, seg) -> None:
         c = self._ch.setdefault(label, _Chan())
@@ -1009,7 +1010,7 @@ class LiveAudio:
             if off is not None:
                 self.gains.add(label, cid, 20 * np.log10(gain), off, voice_only)
         except Exception as e:  # noqa: BLE001
-            self._error(e)
+            self._failed(e)
 
     def settle(self, seg) -> None:
         """App: this transmission has been handled (its clips marked with mark_clip, or none). Never raises."""
@@ -1032,7 +1033,7 @@ class LiveAudio:
                 if c is not None:
                     self._settled(c, st)
         except Exception as e:  # noqa: BLE001
-            self._error(e)
+            self._failed(e)
 
     def _settled(self, c: _Chan, st: _Stream) -> None:
         """Ended when closed for good and every transmission it made is handled (or SETTLE_MAX_S went by)."""

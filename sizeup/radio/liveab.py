@@ -74,6 +74,7 @@ from typing import Callable
 
 import numpy as np
 
+from sizeup.logerr import kind as errkind
 from sizeup.logscrub import shape
 from sizeup.radio.fm import RATE
 from sizeup.radio.liveaudio import ALIAS_TAPS, BAND_TAPS, CODEC, CODEC_PCM16, OUT_RATE, mulaw_decode
@@ -514,7 +515,7 @@ class LiveAB:
         except Exception as e:  # noqa: BLE001
             self.n["errors"] += 1
             if self.log is not None and self.n["errors"] in (1, 10, 100):
-                self.log(f"live A/B error ({self.n['errors']}): {type(e).__name__}: {e}")
+                self.log(f"live A/B error ({self.n['errors']}): {errkind(e)}")
         self._summaries()
 
     @staticmethod
