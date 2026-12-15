@@ -444,7 +444,7 @@ class Encoder:
                 self._say("ok", f"the worker ({self.where}) makes them")
                 return got
             except sttencode.Mismatch as e:
-                self._thread_for_now(str(e), said=errkind(e))
+                self._thread_for_now(str(e))      # (sttencode.Mismatch: our own fixed words)
             except sttencode.Dead as e:
                 self._close_worker()
                 self._set_unhealthy(False)
