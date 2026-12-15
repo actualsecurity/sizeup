@@ -69,6 +69,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup.cad.store import TZ, CadError, OPERATOR_MAX
 
 SOURCES = {"atc": "HPN ATC", "adsb": "ADS-B", "radio": "60 Control"}
@@ -337,7 +338,7 @@ class AirportAlerts:
             return bool(n.send(r["title"], " · ".join(b for b in body if b), prio, ("airplane", "warning"),
                                (self.public_url.rstrip("/") + "/cad") if self.public_url else ""))
         except Exception as e:  # noqa: BLE001 - a push never stops the pre-alert
-            self.log(f"airport pre-alert: push: {type(e).__name__}: {e}")
+            self.log(f"airport pre-alert: push: {errkind(e)}")
             return False
 
     # -- a source that knows when its trigger is over (#235) ----------------------------------------------------------

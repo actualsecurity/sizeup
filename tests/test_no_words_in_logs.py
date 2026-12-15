@@ -466,6 +466,15 @@ def test_no_in_scope_stt_or_prealert_log_call_carries_an_exceptions_text():
     assert exception_text_in_logs(files) == []
 
 
+def test_no_cad_log_call_carries_an_exceptions_text():
+    from pathlib import Path
+
+    from tests.log_sentinel import exception_text_in_logs
+    files = sorted((Path(__file__).resolve().parent.parent / "sizeup" / "cad").rglob("*.py"))
+    assert len(files) >= 40
+    assert exception_text_in_logs([(str(p), p.read_text(encoding="utf-8")) for p in files]) == []
+
+
 def test_errkind_gives_the_type_and_a_status_or_errno_never_the_text():
     from urllib.error import HTTPError
 
@@ -520,3 +529,28 @@ def test_a_crashed_stream_and_an_open_breaker_log_no_exception_text(logs):
     w._crashed(ValueError(f"bad {MARK} Road"), None)
     logs.hooked += seen
     assert any("ValueError" in x for x in seen)
+
+
+def test_cad_faults_log_the_error_class_never_the_text(tmp_path, logs):
+    """A planted address in an exception's message: a feed that raises, a doc store that refuses, a settings edit."""
+    from sizeup.docstore import DocStoreError
+    c = Cad(Settings(db=str(tmp_path / "cad.sqlite")), log=logs.hook, clock=Clock(time.time()))
+
+    def boom(*a, **k):
+        raise RuntimeError(f"cannot read 12 {MARK} Road")
+    c.newids.state = boom
+    assert c.radio_ids() == []
+    c.dongle_swaps_source = boom
+    assert c.dongle_swaps() == []
+    c.positions = boom
+    assert c._positions(time.time()) == {}
+
+    class Refusing:
+        def delete(self, key):
+            raise DocStoreError(f"12 {MARK} Road: access denied")
+    c.preplan_docs.store = Refusing()
+    assert c.preplan_docs._drop(["k1"]) is False
+    seen = "\n".join(logs.hooked)
+    assert "new radio IDs: RuntimeError" in seen and "dongle swaps: RuntimeError" in seen
+    assert "unit positions: RuntimeError" in seen and "not deleted now" in seen and "DocStoreError" in seen
+    logs.check()

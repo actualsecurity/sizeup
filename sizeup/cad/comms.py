@@ -74,6 +74,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys as sources
 from sizeup.cad import airport
 from sizeup.cad.radios import audit as audit_row, is_dispatcher
@@ -471,7 +472,7 @@ class Comms:
                 try:                            # words now; the text hooks hear it with its text (retext)
                     self.on_keyup(tid)
                 except Exception as e:  # noqa: BLE001 - the radio log never stops the write
-                    self.log(f"CAD: key-up {tid}: {type(e).__name__}: {e}")
+                    self.log(f"CAD: key-up {tid}: {errkind(e)}")
             return out
         if late:
             self._heard_late(tid)
@@ -671,7 +672,7 @@ class Comms:
             try:
                 self.on_text(tid)
             except Exception as e:  # noqa: BLE001 - a suggestion never stops the log
-                print(f"CAD: status suggestion for {tid}: {type(e).__name__}: {e}")
+                print(f"CAD: status suggestion for {tid}: {errkind(e)}")
 
     def _heard_intel(self, tid: str) -> None:
         """on_intel_text, once the write has committed: whatever it does or raises never reaches the write."""
@@ -687,7 +688,7 @@ class Comms:
             try:
                 self.on_late_text(tid)
             except Exception as e:  # noqa: BLE001 - the radio log never stops the write
-                self.log(f"CAD: late transcript {tid}: {type(e).__name__}: {e}")
+                self.log(f"CAD: late transcript {tid}: {errkind(e)}")
 
     def _heard_context(self, tid: str) -> None:
         """on_context_text, once the write has committed: whatever it does or raises never reaches the write."""
@@ -695,7 +696,7 @@ class Comms:
             try:
                 self.on_context_text(tid)
             except Exception as e:  # noqa: BLE001 - a pre-alert never stops the log
-                self.log(f"CAD: context transcript {tid}: {type(e).__name__}: {e}")
+                self.log(f"CAD: context transcript {tid}: {errkind(e)}")
 
     # A unit's assignment covering time T: from when it was put on the event until it cleared.
     ON_EVENT_BY_UNIT = ("SELECT DISTINCT a.incident_id FROM assignments a JOIN units u ON u.id = a.unit_id "
@@ -1419,7 +1420,7 @@ class Comms:
                 self.changes_floor, self.changes_floor_o = int(top[0] or 0), int(top[1] or 0)
                 self.changes_broken = False
             except Exception as e:  # noqa: BLE001 - the radio log itself is what matters
-                self._changes_off(f"could not be made ({type(e).__name__}: {e})")
+                self._changes_off(f"could not be made ({errkind(e)})")
 
     def _changes_off(self, why: str) -> None:
         self.changes_broken = True
@@ -1524,9 +1525,9 @@ class Comms:
                     # (still under the store's lock: the timer's write shares _deferred, one at a time, no row lost)
                     if not self._defer(rows, e):
                         self._deferred, self._defer_since = [], 0.0
-                        self._changes_off(f"an entry could not be written ({type(e).__name__}: {e})")
+                        self._changes_off(f"an entry could not be written ({errkind(e)})")
         except Exception as e:  # noqa: BLE001 - never the writer's problem (the reads before the write)
-            self._changes_off(f"an entry could not be written ({type(e).__name__}: {e})")
+            self._changes_off(f"an entry could not be written ({errkind(e)})")
         finally:
             try:
                 self._tc = self.store.db.total_changes      # this transaction's (and the log's own) writes: told of
@@ -1582,7 +1583,7 @@ class Comms:
                 except Exception as e:  # noqa: BLE001
                     if not self._defer(rows, e):
                         self._deferred, self._defer_since = [], 0.0
-                        self._changes_off(f"an entry could not be written ({type(e).__name__}: {e})")
+                        self._changes_off(f"an entry could not be written ({errkind(e)})")
         except Exception:  # noqa: BLE001
             pass
 

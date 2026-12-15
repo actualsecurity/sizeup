@@ -92,6 +92,7 @@ import time
 from collections import deque
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup import roadgraph
 from sizeup.cad import eta
 from sizeup.cad.mapview import QUARTERS_GRACE_S
@@ -156,7 +157,7 @@ class Routes:
         try:
             items = self.closures() or []
         except Exception as e:  # noqa: BLE001 - roadwork's trouble never stops routing
-            self.log(f"routes: closures not read ({type(e).__name__}: {e})")
+            self.log(f"routes: closures not read ({errkind(e)})")
             items = []
         key = (id(g), id(items), len(items))
         got = self._pen                      # (one read: to_one runs on request threads beside the state build)
@@ -171,7 +172,7 @@ class Routes:
                     pen = g.penalties(items, now)
                     until = _next_change(items, now)
                 except Exception as e:  # noqa: BLE001
-                    self.log(f"routes: closures not applied ({type(e).__name__}: {e})")
+                    self.log(f"routes: closures not applied ({errkind(e)})")
                     pen, until = {}, now + PEN_S
                 sig = tuple(sorted(pen.items()))
                 with self._pen_lock:
@@ -318,7 +319,7 @@ class Routes:
                 self._move(ent, m, now)
                 out.append(self._public(ent, m, now, p))
             except (KeyError, TypeError, ValueError, IndexError, ZeroDivisionError) as e:   # one bad route: that one
-                self.log(f"routes: {m['unit']}: route dropped ({type(e).__name__}: {e})")   # (routed afresh next build)
+                self.log(f"routes: {m['unit']}: route dropped ({errkind(e)})")   # (routed afresh next build)
                 self.cache.pop(key, None)
         for k in [k for k in self.cache if k not in seen]:
             del self.cache[k]
@@ -391,7 +392,7 @@ class Routes:
             try:
                 self._trip_one(m, now, g, p, pen, out)
             except (KeyError, TypeError, ValueError, IndexError, ZeroDivisionError) as e:   # one bad trip: that one forgotten
-                self.log(f"routes: {m['unit']}: trip dropped ({type(e).__name__}: {e})")
+                self.log(f"routes: {m['unit']}: trip dropped ({errkind(e)})")
                 self.trips.pop(m["unit"], None)
         for u in [u for u in self.trips if u not in units]:
             del self.trips[u]
@@ -485,7 +486,7 @@ class Routes:
                 r = g.route(a, gate[0] if gate else home, p, pen()[0], wrongway_m=0.0, call=roadgraph.LOCAL,
                             b_gate=gate[1] if gate else None)
             except Exception as e:  # noqa: BLE001 - the straight line then
-                self.log(f"routes: way home: {type(e).__name__}: {e}")
+                self.log(f"routes: way home: {errkind(e)}")
             self.stats["routed"] += 1
             self.stats["why"]["back"] = self.stats["why"].get("back", 0) + 1
         if r is not None and len(r["coords"]) >= 2:
@@ -562,7 +563,7 @@ class Routes:
             r = g.route(gate[0] if gate else a, m["line_to"], p, pen, heading=hd, wrongway_m=p.wrongway_m, call=call,
                         a_gate=gate[1] if gate else None)
         except Exception as e:  # noqa: BLE001 - one route's trouble: the straight line, as before
-            self.log(f"routes: {m['unit']}: {type(e).__name__}: {e}")
+            self.log(f"routes: {m['unit']}: {errkind(e)}")
             r = None
         ms = (time.monotonic() - t0) * 1000
         self.stats["routed"] += 1
@@ -666,7 +667,7 @@ class Routes:
                 else:
                     self.log(f"routes: a kept move left out ({str(k)[:30]})")
         except Exception as e:  # noqa: BLE001 - a bad record: started afresh, nothing of it kept
-            self.log(f"routes: kept trips not read ({type(e).__name__}: {e})")
+            self.log(f"routes: kept trips not read ({errkind(e)})")
             return
         self.trips.update(trips)
         self.cache.update(cache)
@@ -685,7 +686,7 @@ class Routes:
             self.persist[1](raw)
             self._saved = raw
         except Exception as e:  # noqa: BLE001 - not kept this time: tried again next build
-            self.log(f"routes: trips not kept ({type(e).__name__}: {e})")
+            self.log(f"routes: trips not kept ({errkind(e)})")
 
     # -- the recommendation -----------------------------------------------------------------------------------
 
@@ -711,7 +712,7 @@ class Routes:
                     gates[k] = gate[1]
             return g.to_one(pts, to, p, pen, wrongway_m=p.wrongway_m, call=self.call_of(inc), gates=gates)
         except Exception as e:  # noqa: BLE001 - the straight-line estimate then
-            self.log(f"routes: estimates by road: {type(e).__name__}: {e}")
+            self.log(f"routes: estimates by road: {errkind(e)}")
             return {}
 
 

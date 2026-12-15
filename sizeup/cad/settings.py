@@ -134,6 +134,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from sizeup.logerr import kind as errkind
 from sizeup import aircraft as aircraft_mod
 from sizeup import channels as channels_mod
 from sizeup import radionames, tz
@@ -714,7 +715,7 @@ class Editor:
         try:
             L = self.build(ov)
         except CadError as e:
-            self.cad.log(f"CAD: settings edits not applied ({e}): using {self.path.name} as it is")
+            self.cad.log(f"CAD: settings edits not applied ({errkind(e)}): using {self.path.name} as it is")
             return
         self._use(L, ov)
 

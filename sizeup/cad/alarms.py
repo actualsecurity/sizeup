@@ -62,6 +62,7 @@ import time
 from datetime import datetime
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup import addrunit, logscrub, radionames
 from sizeup.cad.store import OPERATOR_MAX, TZ, CadError
 
@@ -606,7 +607,7 @@ class Alarms:
         try:
             return list(self.cad.feed.names_ours(text))
         except Exception as e:  # noqa: BLE001 - the alarm stands without them
-            self.log(f"alarms: units named: {type(e).__name__}: {e}")
+            self.log(f"alarms: units named: {errkind(e)}")
             return []
 
     def unit_name(self, code: str) -> str:
@@ -986,7 +987,7 @@ class Alarms:
             if radio:
                 self.on_clear(a)
         except Exception as e:  # noqa: BLE001 - the station's window then ends on its own
-            self.log(f"alarms: all clear {aid}: the station's window: {type(e).__name__}: {e}")
+            self.log(f"alarms: all clear {aid}: the station's window: {errkind(e)}")
         self.on_change()
         return a
 
@@ -1040,7 +1041,7 @@ class Alarms:
             who["address"] = self.push_address(a, who.get("address") or "")
             n.send(title, " · ".join(body), prio, tags, click, who=who)
         except Exception as e:  # noqa: BLE001 - a push never stands in the way of the alarm
-            self.log(f"alarms: push not sent: {type(e).__name__}: {e}")
+            self.log(f"alarms: push not sent: {errkind(e)}")
 
     # -- reading ---------------------------------------------------------------------------------------------
 

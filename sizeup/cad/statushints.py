@@ -59,6 +59,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys, stt_correct
 from sizeup.cad.feed import load_cfg, unit_forms
 from sizeup.cad.lists import ListsError
@@ -434,7 +435,7 @@ class StatusHints:
             try:
                 self.cfg = load_hint_cfg(L, self.default_channels, self.default_tgs)
             except ListsError as e:
-                self.log(f"CAD: status hints off: {e}")
+                self.log(f"CAD: status hints off: {errkind(e)}")
                 self.cfg = Cfg(False)
             self.phrases = Phrases(self.cfg.units, {re.sub(r"\D", "", str(n)) for c, u in L.units.items()
                                                     for n in (c, (u.get("spoken") if isinstance(u, dict) else "") or "")
