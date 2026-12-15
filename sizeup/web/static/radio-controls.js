@@ -1834,6 +1834,7 @@ window.RadioControls = (() => {
     ev.title = b ? `${b.champion} ${f(b.champ)} vs ${b.challenger || "—"} ${f(b.chall)} over ${b.n} clips`
       + (b.diff == null ? "" : ` (Δ ${b.diff > 0 ? "+" : ""}${b.diff.toFixed(3)} ± ${(b.ci || 0).toFixed(3)})`)
       + `\n${b.verdict || ""} · ${b.min_n} needed to promote · ${b.samples} sampled, ${b.edits} corrected`
+      + (b.why && !b.paused ? `\nNot queued: ${b.why}` : "")
       + (b.promoted && b.promoted.at ? `\nPromoted ${fmtTime(b.promoted.at, true)}: watched, rolled back if it does worse` : "")
       + (b.rolled_back && b.rolled_back.at ? `\nRolled back ${fmtTime(b.rolled_back.at, true)}: ${b.rolled_back.why || ""}` : "")
       : "";

@@ -3297,16 +3297,22 @@ class HubApp(App):
         one of its share (sttscore.sampled), the challenger is queued (on the challenger thread). True when one was."""
         ch = getattr(self, "stt_choices", None)
         c = ch.challenger_for(job.channel) if ch is not None else None
-        if c is None or not job.model or self._model_id(res.get("model")) != job.model:
+        if c is None:
+            return False
+        why = self.__dict__.setdefault("_chall_why", {})
+        if not job.model or self._model_id(res.get("model")) != job.model:
+            why[job.channel] = (time.time(), "champion not decoded on a GPU worker")
             return False                            # (only the champion's own decode: a fallback compares nothing)
         chall, pct = c
         if chall == job.model or not sttscore.sampled(job.id, chall, pct):
             return False
         if time.time() < self.__dict__.setdefault("_chall_pause", {}).get(job.channel, 0.0):
             return False
-        ok, _why = self.sttpool.chall_ready(job.channel, chall, job.seconds)
+        ok, said = self.sttpool.chall_ready(job.channel, chall, job.seconds)
         if not ok:
+            why[job.channel] = (time.time(), said)  # (the hover of its evidence says why none is scored: terse, no words)
             return False
+        why.pop(job.channel, None)
         self._chall_exec(self._challenge_queue, job, chall, text)
         return True
 
@@ -3471,11 +3477,19 @@ class HubApp(App):
                    domain=sttscore.DOMAINS.get(service, "other"),
                    promoted=promoted, rolled_back=(ch.settings().get(key) or {}).get("rolled_back") or {},
                    edits=sum(1 for r in rows if r["clip_id"] in edits), norm=sttscore.NORM,
-                   paused=self.__dict__.get("_chall_pause", {}).get(key, 0.0) > time.time())
+                   paused=self.__dict__.get("_chall_pause", {}).get(key, 0.0) > time.time(),
+                   why=self._chall_why_of(key))
         ok, said = sttscore.promote_ok(out)
         out.update(promote_ok=ok, evidence=said,
                    min_n=sttscore.MIN_N_PROMOTE.get(out["domain"], sttscore.MIN_N_PROMOTE["other"]))
         return out
+
+    CHALL_WHY_S = 3600.0
+
+    def _chall_why_of(self, key: str) -> str:
+        """Why this channel's challenger last wasn't queued (an hour at most; "" none): for the hover when n stays 0."""
+        at, said = self.__dict__.get("_chall_why", {}).get(key, (0.0, ""))
+        return said if said and time.time() - at < self.CHALL_WHY_S else ""
 
     def _challenge_boards(self) -> list[dict]:
         """Every channel with a challenger, or a promotion being watched: its board (challenge_board)."""
