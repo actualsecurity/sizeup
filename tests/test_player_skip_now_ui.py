@@ -2,8 +2,8 @@
 "stacks up to like hundreds of plays"): one button beside Next, always there, disabled with nothing queued, a count on it
 and the oldest one's age in its hover. A click (or Enter on it, or `}`) drops the backlog as skipped (never heard), all
 but a Priority one newer than max_age and an emergency (they play first, in order), plays on if paused, and then the
-present: a stream on the air joined live, else the next transmission. It is the only way a Priority one goes for age.
-And max_age on resume: a Normal one that got too old while paused is dropped, a Priority one never.
+present: a stream on the air joined live, else the next transmission. And max_age on resume after a pause or a hold
+(never a re-arm alone): a Normal one older than it goes, a Priority one ended more than it ago goes, an emergency never.
 
 Headless browsers against a real WebServer (skipped without Playwright). Rows, ids and tones are invented. The page's
 clock is moved on (cad.skew) to stand for a long pause."""
@@ -168,7 +168,10 @@ def test_skip_to_now_keeps_fresh_priority_and_emergencies_in_order(browser, site
     assert not pg.errors, pg.errors
 
 
-def test_max_age_on_resume_drops_normal_ones_never_priority(browser, site):  # noqa: F811
+def test_after_a_pause_priority_ended_long_ago_goes_a_long_one_just_over_stays(browser, site):  # noqa: F811
+    """The admin's "only after a pause/hold + Skip": on resume after a pause, a Priority one that ended more than max_age
+    ago goes (its clip's arrival when it has no end), one that ended within it stays however long it ran, an emergency
+    always stays; a Normal one older than max_age goes."""
     air = Air()
     air.prefs = prefs(rules={"view:ours": "priority", "svc:police": "normal"})
     pg = open_console(browser, site, air)
@@ -177,20 +180,45 @@ def test_max_age_on_resume_drops_normal_ones_never_priority(browser, site):  # n
     push(pg)
     wait(pg, "() => LivePlayer.debug.playing === 'long-1' && LivePlayer.debug.t > 0.3")
     pause(pg)
-    air.heard("p-a", "fm:FG1", "fire", True, 1, "FG1")
-    air.heard("p-b", "fm:FG1", "fire", True, 1, "FG1")
-    air.heard("n-a", "p25:westchester:2222", "police", False, 1, "PD Main", talkgroup=2222)
-    air.heard("e-a", "p25:westchester:2222", "police", False, 1, "PD Main", talkgroup=2222, alarm_level="alarm")
+    air.heard("p-came", "fm:FG1", "fire", True, 1, "FG1")          # no end: aged from when its clip came
     push(pg)
-    wait(pg, "() => LivePlayer.debug.priority === 3 && LivePlayer.debug.normal === 1")
-    later(pg, 120)                                                  # a long pause
+    wait(pg, "() => LivePlayer.debug.priority === 1")
+    later(pg, 100)                                                   # the page's clock: 100 s on
+    t = time.time()                                                  # (the page's now: t + 100)
+    air.heard("e-old", "p25:westchester:2222", "police", False, 1, "PD Main", talkgroup=2222, alarm_level="alarm",
+              start=t + 1, end=t + 5)                               # ended 95 s ago: an emergency, kept
+    air.heard("p-long", "fm:FG1", "fire", True, 1, "FG1", start=t + 10, end=t + 95)   # 90 s long, ended 5 s ago
+    air.heard("p-old", "fm:FG1", "fire", True, 1, "FG1", start=t + 12, end=t + 20)    # ended 80 s ago
+    air.heard("n-a", "p25:westchester:2222", "police", False, 1, "PD Main", talkgroup=2222, start=t + 2, end=t + 3)
+    push(pg)                                                         # (n-a: 98 s old when it came, gone at once, as ever)
+    wait(pg, "() => LivePlayer.debug.priority === 4 && LivePlayer.debug.dropped === 1")
     pg.click("#lp-pp")                                              # play: no skip to now
-    got = order(pg, ["p-a", "p-b", "e-a"])
-    assert got == ["p-a", "p-b", "e-a"], got                        # every Priority one, however old
+    got = order(pg, ["e-old", "p-long"])
+    assert got == ["e-old", "p-long"], got
     d = debug(pg)
-    assert d["dropped"] == 2 and d["normal"] == 0, d                # long-1 (paused partway) and n-a
+    assert d["dropped"] == 4 and d["priority"] == 0 and d["normal"] == 0, d   # long-1 (partway), p-came, p-old, n-a
     assert pg.evaluate("() => LivePlayer.gone('long-1')")
-    assert never_heard(pg, ["n-a"]) == []
+    assert never_heard(pg, ["p-came", "p-old", "n-a"]) == []
+    assert not pg.errors, pg.errors
+
+
+def test_a_re_arm_without_a_pause_drops_nothing(browser, site):  # noqa: F811
+    """Not allowed sound (the browser's autoplay rule) and Tap for sound again: a re-arm, not a pause or a hold, so a
+    Priority one that ended long ago still plays."""
+    air = Air()
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    later(pg, 100)
+    t = time.time()
+    pg.evaluate("""() => { const o = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () { HTMLMediaElement.prototype.play = o;
+        return Promise.reject(new DOMException("not allowed", "NotAllowedError")); }; }""")
+    air.heard("p-x", "fm:FG1", "fire", True, 1, "FG1", start=t, end=t + 2)       # ended 98 s ago
+    push(pg)
+    wait(pg, "() => !LivePlayer.armed && LivePlayer.debug.priority === 1")    # refused: back in the queue
+    pg.click("#lp-on")                                                         # Tap for sound
+    wait(pg, "() => LivePlayer.debug.playing === 'p-x'")
+    assert debug(pg)["dropped"] == 0
     assert not pg.errors, pg.errors
 
 

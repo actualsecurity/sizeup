@@ -18,7 +18,9 @@
 //   Levels     Priority plays first, is never dropped for age and, as chosen (mode): interrupts a Normal one (which
 //              resumes after, unless it got too old), ducks it (plays over it, the Normal one quieter), or waits for it.
 //              Normal ones queue, oldest first, and are dropped once older than max_age (60 s: when queued, when they
-//              come up to play, and on resume after a pause or hold) or when more than MAX_NORMAL wait. An emergency
+//              come up to play) or when more than MAX_NORMAL wait. On resume after a pause or a hold (Pause, the sign-in
+//              hold, a clip played by hand; never a re-arm or a sign-in alone), a Normal one older than max_age and a
+//              Priority one that ended more than max_age ago are dropped (an emergency never). An emergency
 //              (the row's emergency flag or an alarm) on a channel you listen to plays as Priority. Key-ups never play.
 //   Now        the dock's skip to now (⏭⏭, }): the backlog is dropped as skipped (never heard), all but a Priority one
 //              newer than max_age and an emergency, which play first, in order; then the present (a stream on the air,
@@ -203,11 +205,17 @@ window.ListenCore = (() => {
   }
   // the next Priority one (never too old); null: none
   const nextP = (q) => q.pq.shift() || null;
-  // Every Normal one waiting too old now dropped (a resume after a pause or a hold: before anything plays)
-  function expire(q, now, p) {
+  // After a pause or a hold (the admin, 2026-12-14: "only after a pause/hold + Skip"), a Priority one too old too: aged
+  // from its end (endOf: the transmission's end, else its clip's arrival), so a long dispatch just over is kept; never
+  // an emergency, never one owed (a reload cut it, the sign-in held it)
+  const heldStale = (it, now, p, endOf) => it.lvl === "priority" && !urgent(it) && !it.owed && now - endOf(it) > p.max_age;
+  // On resume after a pause or a hold, before anything plays: every Normal one too old now (stale) dropped, and every
+  // Priority one ended more than max_age ago (heldStale)
+  function expire(q, now, p, endOf) {
+    const old = (it) => stale(it, now, p) || heldStale(it, now, p, endOf);
     const out = [];
-    for (const k of ["pq", "nq"]) q[k] = q[k].filter((it) => { if (!stale(it, now, p)) return true; gone(q, it); out.push(it); return false; });
-    if (q.paused && stale(q.paused, now, p)) { gone(q, q.paused); out.push(q.paused); q.paused = null; }
+    for (const k of ["pq", "nq"]) q[k] = q[k].filter((it) => { if (!old(it)) return true; gone(q, it); out.push(it); return false; });
+    if (q.paused && old(q.paused)) { gone(q, q.paused); out.push(q.paused); q.paused = null; }
     return out;
   }
   // Skip to now: what waits leaves as skipped (never heard), all but an emergency and a Priority one not too old, which
@@ -510,7 +518,7 @@ window.ListenCore = (() => {
     return Math.max(0, hi - lo);
   }
   return { LEVELS, MODES, SERVICES, SEEDED, DEFAULTS, MAX_NORMAL, AGE, norm, migrate, sourceOf, inView, rule, level, sourceLevel, setRule,
-           make, add, next, nextP, gone, expire, nowCut, stale, keepNow, urgent, oldest, rejudge, waiting, liveRow, liveTalker, wanted, holds, handoff, lostOf, lostAt, lostHeard, lostCovered, heardWhole, joinedLate,
+           make, add, next, nextP, gone, expire, nowCut, stale, heldStale, keepNow, urgent, oldest, rejudge, waiting, liveRow, liveTalker, wanted, holds, handoff, lostOf, lostAt, lostHeard, lostCovered, heardWhole, joinedLate,
            heardTo, holeAt, firstHole,
            CODECS, decodeChunk, Resampler, LEAD, leadStart, leadNext, spreadOf };
 })();
@@ -545,7 +553,7 @@ window.LivePlayer = (() => {
     // live streams (#986): sid -> L {sid, row, started, played, gap, failed, skipped, done, finished, end, settled, at};
     // waits: radio log rows waiting for a stream's end; resumeAt: {clip id: s} (live stopped there); losts: streams lost
     // after they played some; firstAudible: {sid: ms}, the first sample out (the measurements)
-    live: new Map(), ticks: new Set(), waits: [], pend: [], clipsMissed: 0, cut: 0, cutOk: new Set(), resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
+    live: new Map(), ticks: new Set(), waits: [], pend: [], clipsMissed: 0, cut: 0, cutOk: new Set(), hadHold: false, resumeAt: {}, losts: [], firstAudible: {}, hubLive: false, played: [],
     wantSig: "", wantAt: 0, wantSent: false, wantSeq: 0,   // wantSeq: the heartbeat's count (the hub drops one overtaken)
     liveWas: true, liveSince: 0,                   // Live (st.p.live) as last applied; on again: streams from then only
   };
@@ -1216,26 +1224,36 @@ window.LivePlayer = (() => {
     return paint();
   }
   // After a hold, a pause or a sign-in: what was playing goes on (a Priority one that came meanwhile first, as chosen).
-  // A Normal one that got too old meanwhile (max_age) is dropped first: what plays, what waits (a stream still on the
-  // air never: it is the present; a Priority one never: only skip to now lets it go)
+  // After a pause or a hold (st.hadHold; not a re-arm or a sign-in alone) what got too old meanwhile is dropped first
+  // (C.expire): what plays, what waits. Never a stream still on the air (the present)
   function resume() {
     if (!free()) return paint();
-    const t = now(), onAir = (it) => !!(it.live && !it.live.end);          // the present: never too old
-    dropLive(C.expire(st.q, t, st.p), "dropped");
-    if (st.over && !onAir(st.over) && C.stale(st.over, t, st.p)) {
-      b.pause(); liveStopped(b, st.over, "skip"); C.gone(st.q, st.over); st.over = null;
-    }
-    if (st.cur && !onAir(st.cur) && C.stale(st.cur, t, st.p)) {
+    const held = st.hadHold;
+    st.hadHold = false;
+    if (held) expireHeld();
+    if (st.over) { play(b); if (st.cur && !st.cur.stopped) play(a); return paint(); }
+    if (st.cur && st.cur.stopped) return overDone();
+    if (st.cur) { if (!priorityOver()) play(a); return paint(); }
+    return pump();
+  }
+  // a queue item's end, for its age after a hold: the transmission's end, else when its clip (or the stream's end) came
+  function endOf(it) {
+    if (it.live) return it.live.end ? +it.live.endAt || +it.arr || +it.start : Infinity;    // on the air: the present
+    const e = rowEnd(it.row);
+    return e > +it.start ? e : (+it.arr || +it.start);
+  }
+  function expireHeld() {
+    const t = now(), p = st.p, onAir = (it) => !!(it.live && !it.live.end);
+    const old = (it) => !onAir(it) && (C.stale(it, t, p) || C.heldStale(it, t, p, endOf));
+    dropLive(C.expire(st.q, t, p, endOf), "dropped");
+    if (st.over && old(st.over)) { b.pause(); liveStopped(b, st.over, "skip"); C.gone(st.q, st.over); st.over = null; }
+    if (st.cur && old(st.cur)) {
       a.pause();
       liveStopped(a, st.cur, "skip");
       C.gone(st.q, st.cur);
       st.cur = null;
       st.q.playing = null;
     }
-    if (st.over) { play(b); if (st.cur && !st.cur.stopped) play(a); return paint(); }
-    if (st.cur && st.cur.stopped) return overDone();
-    if (st.cur) { if (!priorityOver()) play(a); return paint(); }
-    return pump();
   }
   a.addEventListener("ended", () => ended(a));
   b.addEventListener("ended", () => ended(b));
@@ -1252,7 +1270,10 @@ window.LivePlayer = (() => {
     SessionWatch.check()
       .then((s) => {
         if (s !== "out") return null;
-        if (st.gen === gen && st.on) st.q.pq.unshift(it.lvl === "priority" ? it : { ...it, lvl: "priority" });
+        st.hadHold = true;                         // signed out: a hold (what got too old meanwhile goes on resume)
+        const back = it.lvl === "priority" ? it : { ...it, lvl: "priority" };
+        back.owed = true;                          // (#818: the clip the sign-in held plays once signed in again)
+        if (st.gen === gen && st.on) st.q.pq.unshift(back);
         return SessionWatch.whenIn();
       })
       .catch(() => null)
@@ -1279,6 +1300,7 @@ window.LivePlayer = (() => {
     st.manual = on;
     wantTick(true);
     if (on) {                                     // both paused where they are
+      st.hadHold = true;
       if (st.cur) a.pause();
       if (st.over) b.pause();
       paint();
@@ -1320,7 +1342,7 @@ window.LivePlayer = (() => {
       const lost = C.lostOf(t, st.losts);
       if (lost) lost.used = true;                   // its clip came (a reload doesn't carry it again)
       if (owe) carryDone(owe);
-      const r = C.add(st.q, { id: t.id, start: t.start, lvl: levelOf(t), row: t, at, owed: !!owe }, t0, st.p);
+      const r = C.add(st.q, { id: t.id, start: t.start, lvl: levelOf(t), row: t, at, owed: !!owe, arr: t0 }, t0, st.p);
       if (r === "interrupt" || r === "duck" || (r === "play" && act === "none")) act = r;
     }
     if (act === "interrupt" || act === "duck") priorityOver();
@@ -1474,7 +1496,7 @@ window.LivePlayer = (() => {
         // its clip came first (a short transmission: the events lane goes before the live lane): playing or played,
         // the stream is not played too; waiting in the queue, the clip waits for the stream's end instead
         if (clipFirst(L, t0)) { L.off = true; continue; }
-        const r = C.add(st.q, { id: L.row.id, start: L.row.start, lvl, row: L.row, live: L }, t0, st.p);
+        const r = C.add(st.q, { id: L.row.id, start: L.row.start, lvl, row: L.row, live: L, arr: t0 }, t0, st.p);
         if (r === "none") { L.off = true; continue; }
         if (r === "interrupt" || r === "duck" || (r === "play" && act === "none")) act = r;
       }
@@ -1844,6 +1866,7 @@ window.LivePlayer = (() => {
     st.cursor = null;                              // on again: from then, never what was heard while it was off
     st.carry = null;                               // (nor what a reload cut)
     st.paused = false;
+    st.hadHold = false;
     closePanel();
     paint(true);
     return null;
@@ -1930,6 +1953,7 @@ window.LivePlayer = (() => {
     st.paused = !st.paused;
     wantTick(true);
     if (!st.paused) return resume();
+    st.hadHold = true;                             // a pause: on resume, what got too old meanwhile goes
     if (st.cur) a.pause();
     if (st.over) b.pause();
     return paint();

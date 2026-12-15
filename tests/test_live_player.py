@@ -187,18 +187,25 @@ def test_normal_ones_too_old_are_dropped_priority_never():
     assert got == ["none", "interrupt", ["p-long", "p1"], 2, ["n0", "n1"]]
 
 
-def test_expire_drops_the_normal_ones_that_got_too_old_while_paused():
+def test_expire_after_a_hold_ages_priority_from_its_end_normal_from_its_start():
+    """On resume after a pause or a hold: a Normal one older than max_age goes (from its start, as ever); a Priority one
+    goes once it ended more than max_age ago (a long dispatch just over stays); an emergency or an owed one never."""
     got = run("""
       const pr = p({ max_age: 60 }), q = C.make();
-      const it = (id, start, lvl, row = {}) => ({ id, start, lvl, row });
-      for (const x of [it("p-old", 100, "priority"), it("p-new", 150, "priority"), it("n-old", 100, "normal"),
-                       it("n-new", 150, "normal"), it("e-old", 50, "priority", { emergency: true })]) C.add(q, x, 151, pr);
+      const it = (id, start, lvl, row = {}, x = {}) => ({ id, start, lvl, row, ...x });
+      const endOf = (x) => x.row.end || x.arr || x.start;
+      for (const x of [it("p-long", 100, "priority", { end: 195 }), it("p-old", 100, "priority", { end: 120 }),
+                       it("p-arr", 100, "priority", {}, { arr: 130 }), it("p-came", 100, "priority", {}, { arr: 150 }),
+                       it("p-owed", 50, "priority", { end: 60 }, { owed: true }),
+                       it("n-old", 100, "normal"), it("n-new", 150, "normal"),
+                       it("e-old", 50, "priority", { emergency: true, end: 55 })]) C.add(q, x, 151, p({ max_age: 600 }));
       q.paused = it("n-int", 90, "normal");
-      const out1 = C.expire(q, 200, pr).map((x) => x.id).sort();          // 200: older than 140 too old
-      out([out1, q.pq.map((x) => x.id), q.nq.map((x) => x.id), q.paused, q.dropped, q.skipped]);
+      const gone1 = C.expire(q, 200, pr, endOf).map((x) => x.id).sort();
+      out([gone1, q.pq.map((x) => x.id), q.nq.map((x) => x.id), q.paused, q.dropped, q.skipped]);
     """)
-    # Normal ones only: a Priority one of any age stays (only skip to now lets it go)
-    assert got == [["n-int", "n-old"], ["e-old", "p-old", "p-new"], ["n-new"], None, 2, 0]
+    assert got[0] == ["n-int", "n-old", "p-arr", "p-old"]
+    assert got[1] == ["p-owed", "e-old", "p-long", "p-came"]
+    assert got[2:] == [["n-new"], None, 4, 0]
 
 
 def test_skip_to_now_keeps_fresh_priority_and_emergencies_in_order_the_rest_skipped():
