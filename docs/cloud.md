@@ -1415,9 +1415,21 @@ Radio view). The page never reloads between views, so a clip is never restarted.
 - Rules from before the views (`ours`, `svc:<service>`) move to the seeded view of the same id where it still exists;
   one without (Fire, Other) is kept and still applied, after the views and systems, unshown. *Mute police* is gone (a
   view can hold police): an earlier page's `mute_police` is taken and dropped.
-- **Priority** plays first and is never dropped; over a Normal one it interrupts (the Normal one resumes after, unless
-  too old), ducks it or waits, as chosen. **Normal** ones queue oldest first and are dropped once older than *Max age*
-  (60 s) or when 15 wait. An emergency on a channel you listen to plays as Priority. Key-ups never play.
+- **Priority** plays first and, while listening, is never dropped for age; over a Normal one it interrupts (the Normal
+  one resumes after, unless too old), ducks it or waits, as chosen. **Normal** ones queue oldest first and are dropped
+  once older than *Max age* (60 s, from the start: when they come, when they come up to play) or when 15 wait. An
+  emergency (the row's `emergency` flag or an alarm, `alarm_level`) on a channel you listen to plays as Priority.
+  Key-ups never play.
+- **After a pause or a hold** (Pause, the sign-in hold, a clip played by hand; never a re-arm or a sign-in alone), on
+  resume: a Normal one older than Max age goes, and a Priority one that **ended** more than Max age ago (its clip's
+  arrival when it has no end) goes, so a long dispatch just over stays. An emergency never goes; nor the clip the
+  sign-in held (#818), nor a stream still on the air.
+- **Skip to now** (the dock's ⏭⏭ beside Next, or `}`): disabled with nothing queued; its badge is the count, its hover
+  the oldest one's age. It drops the backlog as skipped (never heard), all but an emergency and a Priority one newer
+  than Max age, which play first in air-time order; then the present: a stream on the air, joined live (or kept, if it
+  is playing), else the next transmission. Paused, it plays on. A clip of a transmission over before the click that
+  arrives later is skipped too. An alarm that comes later
+  (from the transcript) counts: a queued row is refreshed by its next delivery.
 - **Load**: no timer of its own. When the state push's `comms_rev` moves, one
   `GET /api/cad/comms?view=all&type=radio&changed=<cursor>` (what changed since; the hub's #419 gate decides what this
   person may hear), only while it is on. A clip played by hand holds it until that clip ends or is paused.

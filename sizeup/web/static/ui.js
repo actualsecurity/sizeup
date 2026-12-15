@@ -329,6 +329,7 @@ window.UI = (() => {
     [["K"], "Previous incident in the queue"],
     [["M"], "Live audio: mute / unmute"],
     [["]"], "Live audio: skip"],
+    [["}"], "Live audio: skip to now"],
     [["Esc"], "Close or cancel; leave a field"],
     [["?"], "This sheet"],
   ];
