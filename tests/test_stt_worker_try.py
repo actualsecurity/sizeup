@@ -102,6 +102,9 @@ def test_a_live_served_try_id_loads_a_separate_instance_into_spare_room_only(tmp
     assert m.report()["stt_try"] == ["atc-test"] and m.plan == ["asr-test", "atc-test"] and m.llm_room_ok
     clock[0] += W.TRY_IDLE_S + 1
     go(m)
+    assert slot in m.servers                                        # (the only try model: kept loaded, no churn)
+    m.try_ = ["atc-test", "try-two"]                                # another to take its turn: now it is unloaded
+    go(m)
     assert slot not in m.servers and m.servers["atc-test"] is live and not m.status["atc-test"].startswith("try:")
     (tmp_path / "tight").mkdir()
     m2, procs2, _ = rig(tmp_path / "tight", monkeypatch, llm_mb=2500)    # 1000 + 6100 + 2500: 1152 left (2300 no)
@@ -160,7 +163,7 @@ def test_keep_never_lends_the_llms_room(tmp_path, monkeypatch):
 
 def test_unused_for_try_idle_s_it_is_unloaded_never_with_a_clip_on_it(tmp_path, monkeypatch):
     m, procs, clock = rig(tmp_path, monkeypatch)
-    m.try_ = ["try-test"]
+    m.try_ = ["try-test", "try-two"]                                # (a second one to take its turn)
     champions(m)
     go(m)
     answer(m, "try-test")
@@ -180,7 +183,7 @@ def test_unused_for_try_idle_s_it_is_unloaded_never_with_a_clip_on_it(tmp_path, 
     go(m)
     assert "try-test" not in m.servers and m.status["try-test"] == "try: unloaded (idle)" and not m.trial
     go(m)
-    assert m.trial == "try-test"                                    # loaded again on demand (still wanted)
+    assert m.trial == "try-two"                                     # the next one's turn, the unused one rests
 
 
 def test_the_plan_needs_its_room_unloaded_before_the_planned_model_starts(tmp_path, monkeypatch):
@@ -674,3 +677,159 @@ def test_a_llama_asr_try_server_is_left_running(tmp_path, whisper):
     p = try_server(w, whisper)
     p.trial = False                                                     # a planned (live) model: never stopped here
     assert not w.stt_models.unload_try(p, "preempted") and p.proc.stopped == 0
+
+
+def test_unused_try_models_take_turns_and_back_off_never_a_restart_loop(tmp_path, monkeypatch, caplog):
+    """The first try id sat unused: unloaded, the second (never reached before) loads in its turn; neither is started
+    again at once, each rests longer the more often it sat unused, and a lone try model is never unloaded for idleness."""
+    caplog.set_level(logging.INFO)
+    m, procs, clock = rig(tmp_path, monkeypatch)
+    m.try_ = ["try-test", "try-two"]
+    champions(m)
+    go(m)
+    answer(m, "try-test")
+    go(m)
+    assert m.trial == "try-test" and m.status["try-two"] == "try: waiting, try-test holds the try slot"
+    assert "models: try-two: not started: try: waiting, try-test holds the try slot" in caplog.text
+    clock[0] += W.TRY_IDLE_S + 1
+    go(m)
+    assert not m.trial and "try-test" not in m.servers
+    n = len(procs)
+    go(m)
+    assert m.trial == "try-two" and len(procs) == n + 1             # its turn; try-test rests
+    answer(m, "try-two")
+    clock[0] += W.TRY_IDLE_S + 1
+    go(m)
+    assert not m.trial                                              # try-test's 10 min rest is over: it takes the turn
+    go(m)
+    assert m.trial == "try-test"
+    answer(m, "try-test")
+    clock[0] += W.TRY_IDLE_S + 1
+    go(m)
+    go(m)
+    assert m.trial == "try-two"                                     # (never the same one twice in a row)
+    assert "resting 20 min" in caplog.text                          # unused twice: the rest doubled
+    answer(m, "try-two")
+    m.try_ = ["try-two"]
+    clock[0] += 10 * W.TRY_IDLE_S
+    go(m)
+    assert m.trial == "try-two"                                     # alone: stays loaded however long it is unused
+
+
+def test_a_try_model_that_cannot_load_is_logged_once_and_never_made_to_wait_for(tmp_path, monkeypatch, caplog):
+    """An unused try model unloads only for one that could load: a second left out for room is no reason to unload
+    the first, and the reason it is left out is logged once."""
+    caplog.set_level(logging.INFO)
+    m, procs, clock = rig(tmp_path, monkeypatch, llm_mb=2500)       # 1152 left: try-test (1400) never fits
+    m.try_ = ["try-test", "try-two"]
+    champions(m)
+    go(m)
+    assert m.trial == "try-two" and m.status["try-test"] == "try: no room"
+    answer(m, "try-two")
+    clock[0] += W.TRY_IDLE_S + 1
+    go(m)
+    assert m.trial == "try-two"                                     # try-test can't load: no swap for nothing
+    assert caplog.text.count("models: try-test: not started: try: no room") == 1
+
+
+def test_a_wanted_model_missing_from_the_catalog_says_so_once(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    m, procs, clock = rig(tmp_path, monkeypatch)
+    m.want = ["no-such-model"]
+    go(m)
+    go(m)
+    assert m.status["no-such-model"] == "not in the catalog"
+    assert caplog.text.count("models: no-such-model: not started: not in the catalog") == 1
+
+
+def test_an_unused_try_model_yields_to_one_that_can_load_now_however_long_it_was_left_out(tmp_path, monkeypatch):
+    """B loaded while A waited out a retry; the question is asked live, so once the retry is over an unused B yields
+    to A (no stale list keeps it loaded), and an id after the loaded one that has no room never makes it unload."""
+    m, procs, clock = rig(tmp_path, monkeypatch)
+    m.try_ = ["try-test", "try-two"]
+    m._retry["try-test"] = clock[0] + 2000
+    champions(m)
+    go(m)
+    assert m.trial == "try-two"
+    answer(m, "try-two")
+    clock[0] += W.TRY_IDLE_S + 1
+    go(m)
+    assert m.trial == "try-two"                                     # A still waits out its retry
+    clock[0] += 1500
+    go(m)
+    assert not m.trial
+    go(m)
+    assert m.trial == "try-test"
+    (tmp_path / "t2").mkdir()
+    m2, procs2, clock2 = rig(tmp_path / "t2", monkeypatch, llm_mb=2500)   # 1152 left: try-test (1400) never fits
+    m2.try_ = ["try-two", "try-test"]
+    champions(m2)
+    go(m2)
+    answer(m2, "try-two")
+    clock2[0] += W.TRY_IDLE_S + 1
+    go(m2)
+    assert m2.trial == "try-two"                                    # the one after it can't load: no swap for nothing
+
+
+def _idle_a(tmp_path, monkeypatch, llm_mb=2000.0):
+    m, procs, clock = rig(tmp_path, monkeypatch, llm_mb=llm_mb)
+    m.try_ = ["try-two", "try-test"]
+    champions(m)
+    go(m)
+    assert m.trial == "try-two"
+    answer(m, "try-two")
+    clock[0] += W.TRY_IDLE_S + 1
+    return m, procs, clock
+
+
+def test_an_idle_try_model_stays_loaded_when_the_next_would_be_refused_for_the_llms_room(tmp_path, monkeypatch):
+    m, procs, clock = _idle_a(tmp_path, monkeypatch, llm_mb=2500)   # try-test (1400) needs the LLM's room
+    m.worker_llm_priority, m.llm_room_ok = "yield", False           # the room is given up, but llama-server still runs
+    assert m._try_check("try-test", None, False)[2] is None
+    go(m, llm_running=True)
+    assert m.trial == "try-two" and "try-two" in m.servers
+    assert m._try_turn(m.servers["try-two"], None, True) is False
+
+
+def test_an_idle_try_model_stays_loaded_while_the_next_is_not_downloaded_then_swaps_once_cached(tmp_path, monkeypatch):
+    m, procs, clock = _idle_a(tmp_path, monkeypatch)
+    f = m.catalog["try-test"]["files"]["model"]
+    path = m.path_of(f)
+    data = path.read_bytes()
+    path.unlink()
+    fetched = []
+    real = m.fetch_files
+    monkeypatch.setattr(m, "fetch_files", lambda e, stop, status=None: fetched.append(e["id"]) or False)
+    go(m)
+    assert m.trial == "try-two" and fetched == ["try-test"]     # the download starts; A stays loaded
+    go(m)
+    assert m.trial == "try-two"
+    path.write_bytes(data)                                      # cached now
+    monkeypatch.setattr(m, "fetch_files", real)
+    go(m)
+    assert not m.trial
+    go(m)
+    assert m.trial == "try-test"
+
+
+def test_an_idle_try_model_stays_loaded_when_the_next_ones_separate_instance_is_parked(tmp_path, monkeypatch):
+    m, procs, clock = _idle_a(tmp_path, monkeypatch)
+    m.want = ["asr-test", "atc-test", "try-test"]               # served live here: its try runs as try-test@try
+    m._retry["try-test@try"] = clock[0] + 5000
+    assert m.try_slot("try-test") == "try-test@try"
+    assert m._try_turn(m.servers["try-two"]) is False
+    clock[0] += 6000
+    m.servers["try-two"].last_used = clock[0] - W.TRY_IDLE_S - 1
+    assert m._try_turn(m.servers["try-two"]) is True
+
+
+def test_state_for_ids_no_longer_try_is_forgotten(tmp_path, monkeypatch):
+    m, procs, clock = rig(tmp_path, monkeypatch)
+    m.try_ = ["try-two"]
+    m._try_rest["gone"] = 1.0
+    m._try_idle_n["gone"] = 2
+    m._noted["gone"] = m._noted["gone@try"] = "x"
+    m._try_rest["try-two"] = 1.0
+    go(m)
+    assert "gone" not in m._try_rest and "gone" not in m._try_idle_n and not any(k.startswith("gone") for k in m._noted)
+    assert "try-two" in m._try_rest

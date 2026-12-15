@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-from sizeup import sttpool
+from sizeup import sttpool, sttscore
 from sizeup.stt import CATCHUP, LIVE, URGENT
 from tests.test_channels import fake_aws  # noqa: F401 (the fixture: test credentials only)
 from tests.test_stt_pool import Clock, Jobs, online, pool
@@ -275,7 +275,7 @@ def test_work_only_a_station_takes_never_takes_a_challenger_back():
 def test_never_on_a_worker_from_before_challengers_nor_on_a_model_live_traffic_decodes_on():
     _clk, p, jobs, w = _pool()
     w.caps = frozenset()                                            # (a worker from before #964: no watch, no greedy)
-    assert p.chall_ready("FG1", Q8, 3.0) == (False, "no worker has the model loaded")
+    assert p.chall_ready("FG1", Q8, 3.0) == (False, "no GPU worker takes challengers")
     assert p.submit(chall(jobs))
     assert p.claim("gpu-a", 0) is None
     w.caps = frozenset({"challenger"})
@@ -284,6 +284,18 @@ def test_never_on_a_worker_from_before_challengers_nor_on_a_model_live_traffic_d
     assert not p.chall_ready("FG1", Q5, 3.0)[0]                     # (the worker's primary: whisper_server's)
     p.resident = frozenset()
     assert p.claim("gpu-a", 0).id == "c1~ch"
+
+
+def test_chall_ready_says_why_no_challenger_runs():
+    """The reasons the hub keeps for a channel's evidence hover (n stays 0): no worker, no cap, not loaded."""
+    _clk, p, jobs, w = _pool()
+    assert p.chall_ready("FG1", Q8, 3.0)[0]
+    w.try_models = frozenset()
+    assert p.chall_ready("FG1", Q8, 3.0) == (False, "no worker has it loaded")
+    w.try_models = frozenset({Q8})
+    assert p.chall_ready("FG1", Q8, 3.0)[0]
+    p.workers.clear()
+    assert p.chall_ready("FG1", Q8, 3.0) == (False, "no GPU worker is ready")
 
 
 def test_a_model_served_live_runs_as_a_challenger_only_on_its_separate_try_instance():
@@ -324,3 +336,23 @@ def test_a_stations_identity_gets_403_on_a_challengers_watch(tmp_path):
                     token=gpu) == (200, {"live": False})
     finally:
         hub.close()
+
+
+def test_the_hub_keeps_why_a_challenger_was_not_queued_for_the_evidence_hover(monkeypatch):
+    """A channel whose challenger scored nothing says why (an hour at most), cleared once one is queued."""
+    import types
+    from sizeup.cloud.hub import HubApp
+    p = types.SimpleNamespace(chall_ready=lambda ch, m, s: (False, "no worker has it loaded"))
+    app = types.SimpleNamespace(stt_choices=types.SimpleNamespace(challenger_for=lambda k: (Q8, 100.0)),
+                                sttpool=p, _model_id=HubApp._model_id)
+    app.__dict__["_chall_pause"] = {}
+    app._chall_why_of = lambda key: HubApp._chall_why_of(app, key)
+    app.CHALL_WHY_S = HubApp.CHALL_WHY_S
+    job = types.SimpleNamespace(channel="FG1", model=Q5, id="x1", seconds=3.0)
+    monkeypatch.setattr(sttscore, "sampled", lambda *a: True)
+    assert HubApp._maybe_challenge(app, job, {"model": Q5}, "t") is False
+    assert app._chall_why_of("FG1") == "no worker has it loaded"
+    assert HubApp._maybe_challenge(app, job, {"model": "other"}, "t") is False
+    assert app._chall_why_of("FG1") == "champion not decoded on a GPU worker"
+    app.__dict__["_chall_why"]["FG1"] = (0.0, "old")
+    assert app._chall_why_of("FG1") == ""

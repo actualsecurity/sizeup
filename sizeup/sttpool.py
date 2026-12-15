@@ -637,9 +637,13 @@ class Pool:
         if seconds <= 0 or seconds > CHALL_MAX_S:
             return False, "too long"
         with self._cv:
-            if not any(w.kind == "gpu" and self._ready(w, now) and CHALL_CAP in w.caps
-                       and self._chall_model_ok(w, model) for w in self.workers.values()):
-                return False, "no worker has the model loaded"
+            gpus = [w for w in self.workers.values() if w.kind == "gpu" and self._ready(w, now)]
+            if not gpus:
+                return False, "no GPU worker is ready"
+            if not any(CHALL_CAP in w.caps for w in gpus):
+                return False, "no GPU worker takes challengers"
+            if not any(CHALL_CAP in w.caps and self._chall_model_ok(w, model) for w in gpus):
+                return False, "no worker has it loaded"
             if not self._chall_room(channel, "", now):
                 return False, "its hourly cap"
             if sum(1 for j in self._queue if j.chall) >= CHALL_QUEUE_MAX:
