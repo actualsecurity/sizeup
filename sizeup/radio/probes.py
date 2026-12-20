@@ -31,7 +31,8 @@ import re
 import shutil
 from pathlib import Path
 
-from sizeup.radio.systems import P25System, Source, read_talkgroups
+from sizeup.logerr import kind as errkind
+from sizeup.radio.systems import P25System, Source, own_reason, read_talkgroups
 from sizeup.radio.trunkrecd import SYSTEMS, covers
 
 PREFIX = "probe-"
@@ -162,7 +163,7 @@ def county(recorder_dir: str | Path, alert_tgs=(), taken_jobs=(), log=lambda m: 
         try:
             tgs = read_talkgroups(tgf, name)
         except ValueError as e:
-            log(f"reception: county probe {name} not made: {e}")
+            log(f"reception: county probe {name} not made: {own_reason(e)}")
             continue
         if write:
             us = str(s.get("unitScript") or "")
@@ -178,7 +179,7 @@ def county(recorder_dir: str | Path, alert_tgs=(), taken_jobs=(), log=lambda m: 
                 for x in (pcap, Path(f"{pcap}-tmp")):
                     x.mkdir(mode=0o750, parents=True, exist_ok=True)
             except OSError as e:
-                log(f"reception: county probe {name} not written: {type(e).__name__}: {e}")
+                log(f"reception: county probe {name} not written: {errkind(e)}")
                 continue
         out.append(P25System(
             name, label, f"County P25 ({short}), probe only", os.path.abspath(d), str(pcap),
