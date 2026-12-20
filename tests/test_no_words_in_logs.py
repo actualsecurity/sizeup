@@ -567,6 +567,6 @@ def test_cad_faults_log_the_error_class_never_the_text(tmp_path, logs):
     c.preplan_docs.store = Refusing()
     assert c.preplan_docs._drop(["k1"]) is False
     seen = "\n".join(logs.hooked)
-    assert "new radio IDs: RuntimeError" in seen and "dongle swaps: RuntimeError" in seen
+    assert "new radio IDs: Error: RuntimeError" in seen and "dongle swaps: Error: RuntimeError" in seen
     assert "unit positions: RuntimeError" in seen and "not deleted now" in seen and "DocStoreError" in seen
     logs.check()
