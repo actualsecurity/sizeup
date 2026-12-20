@@ -296,7 +296,7 @@ def test_shutdown_closes_the_store_when_a_stop_fails(tmp_path):
         raise RuntimeError("stuck")
     c.addrs.stop = broken
     c.shutdown()
-    assert any("address history: RuntimeError" in m for m in logged)
+    assert any("address history: Error: RuntimeError" in m for m in logged)
     assert c.voice.stopped                                 # the steps after it still ran
     with pytest.raises(sqlite3.ProgrammingError):
         c.store.q("SELECT 1")
