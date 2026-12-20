@@ -412,3 +412,118 @@ def test_a_pause_during_an_old_normal_stream_on_the_air_keeps_it(browser, live_s
     assert not pg.evaluate(f"() => LivePlayer.gone('live:{sid}')")
     live_site.station.join()
     assert not pg.errors, pg.errors
+
+
+# -- with mute (#1195): owed after a mute meets skip to now, a long pause and the end-age rule -------------------------
+def _silence(pg, on=True):
+    if (pg.get_attribute("#lp-mute", "aria-pressed") == "true") != on:
+        pg.click("#lp-mute")
+
+
+POL = {"view:ours": "priority", "svc:police": "normal"}
+
+
+def test_skip_to_now_lets_go_of_owed_muted_clips_but_what_it_keeps(browser, site):  # noqa: F811
+    """A Normal clip and a fresh Priority one played muted are owed; skip to now lets the Normal one go (skipped, never
+    heard) and keeps the Priority one, which plays on unmute."""
+    air = Air()
+    air.prefs = prefs(rules=POL)
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    _silence(pg)
+    air.heard("fg-p", "fm:FG1", "fire", True, 1, "FG1")
+    air.heard("pd-n", "p25:westchester:2222", "police", False, 1, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, "() => LivePlayer.mutedOwed.length === 2", timeout=10000)
+    pg.click("#lp-tonow")
+    wait(pg, "() => LivePlayer.mutedOwed.length === 1")
+    assert pg.evaluate("() => LivePlayer.mutedOwed.map((x) => x.id)") == ["fg-p"]
+    assert pg.evaluate("() => LivePlayer.gone('pd-n')")
+    _silence(pg, on=False)
+    got = order(pg, ["fg-p"], timeout=6.0)
+    assert got == ["fg-p"], got
+    pg.wait_for_timeout(1500)
+    assert debug(pg)["playing"] is None
+    assert not pg.errors, pg.errors
+
+
+def test_a_clip_playing_muted_through_a_long_pause_is_owed_then_the_mute_rule_decides(browser, site):  # noqa: F811
+    """Muted from its start, paused, played again 300 s later still muted: too old for the pause's rule, but never
+    heard, so it is owed (never dropped unheard). On unmute (a mute longer than Max age) the mute's rule decides: a
+    Priority one is kept and plays (whole); a Normal one owed by then is let go (gone)."""
+    air = Air()
+    air.prefs = prefs(rules=POL)
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    _silence(pg)
+    air.heard("pd-n", "p25:westchester:2222", "police", False, 1.0, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, "() => LivePlayer.mutedOwed.length === 1", timeout=8000)              # pd-n played muted: owed
+    air.heard("fg-p", "fm:FG1", "fire", True, 6, "FG1")
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'fg-p' && LivePlayer.debug.t > 1.0")
+    m = pg.evaluate("() => LivePlayer.clipMute")
+    assert m is not None and m < 0.3, m                                            # muted from its start
+    pause(pg)
+    later(pg, 300)
+    pg.click("#lp-pp")                                                             # play, still muted
+    wait(pg, "() => LivePlayer.mutedOwed.some((x) => x.id === 'fg-p')")
+    assert not pg.evaluate("() => LivePlayer.gone('fg-p')")
+    _silence(pg, on=False)
+    got = order(pg, ["fg-p"], timeout=6.0)
+    assert got == ["fg-p"], got
+    assert debug(pg)["t"] < 0.8                                                    # whole: muted from its start
+    assert pg.evaluate("() => LivePlayer.gone('pd-n')")                            # Normal, long mute: let go
+    assert not pg.errors, pg.errors
+
+
+def test_a_long_mute_lets_go_of_a_requeued_owed_normal_clip_in_the_queue(browser, site):  # noqa: F811
+    """A Normal clip muted partway and sent back to the queue (sound refused for a Priority one) is owed from its mute;
+    after a mute longer than Max age it is let go from the queue on unmute (gone), as an owed one."""
+    air = Air()
+    air.prefs = prefs(rules=POL)
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    air.heard("pd-1", "p25:westchester:2222", "police", False, 6, "PD Main", talkgroup=2222)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.playing === 'pd-1' && LivePlayer.debug.t > 1.2")
+    _silence(pg)
+    pg.evaluate("""() => { const real = HTMLMediaElement.prototype.play; let once = true;
+        HTMLMediaElement.prototype.play = function () {
+          if (once) { once = false; return Promise.reject(Object.assign(new Error("no"), { name: "NotAllowedError" })); }
+          return real.call(this); }; }""")
+    air.heard("fg-1", "fm:FG1", "fire", True, 1.0, "FG1")
+    push(pg)
+    wait(pg, "() => !LivePlayer.armed && LivePlayer.debug.paused === 'pd-1'")
+    later(pg, 100)
+    _silence(pg, on=False)
+    wait(pg, "() => LivePlayer.gone('pd-1')")
+    assert debug(pg)["paused"] is None
+    assert not pg.errors, pg.errors
+
+
+@pytest.mark.parametrize("how", ["pause", "listening"])
+def test_a_long_normal_transmission_that_ended_recently_is_aged_from_its_end(browser, site, how):  # noqa: F811
+    """Main's ruling: every age from the transmission's end. A 90 s Normal one that ended 20 s ago (Max age 60) is
+    kept after a pause, and on its arrival while listening (it would be 110 s old from its start)."""
+    air = Air()
+    air.prefs = prefs(rules=POL, max_age=60)
+    pg = open_console(browser, site, air)
+    listen_on(pg)
+    if how == "pause":
+        air.heard("pd-x", "p25:westchester:2222", "police", False, 3, "PD Main", talkgroup=2222)
+        push(pg)
+        wait(pg, "() => LivePlayer.debug.playing === 'pd-x'")
+        pause(pg)
+    later(pg, 200)                                     # the page's now 200 s on (its start after Listen was armed)
+    t = time.time() + 200
+    air.heard("pd-long", "p25:westchester:2222", "police", False, 1, "PD Main", talkgroup=2222,
+              start=t - 110, end=t - 20)
+    push(pg)
+    wait(pg, "() => LivePlayer.debug.normal >= 1 || LivePlayer.debug.playing === 'pd-long'")
+    if how == "pause":
+        pg.click("#lp-pp")
+    got = order(pg, ["pd-long"], timeout=8.0)
+    assert "pd-long" in got, got
+    assert not pg.evaluate("() => LivePlayer.gone('pd-long')")
+    assert not pg.errors, pg.errors

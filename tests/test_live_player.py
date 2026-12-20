@@ -187,9 +187,10 @@ def test_normal_ones_too_old_are_dropped_priority_never():
     assert got == ["none", "interrupt", ["p-long", "p1"], 2, ["n0", "n1"]]
 
 
-def test_expire_after_a_hold_ages_priority_from_its_end_normal_from_its_start():
-    """On resume after a pause or a hold: a Normal one older than max_age goes (from its start, as ever); a Priority one
-    goes once it ended more than max_age ago (a long dispatch just over stays); an emergency or an owed one never."""
+def test_expire_after_a_hold_ages_priority_and_normal_from_their_end():
+    """On resume after a pause or a hold: a Normal one that ended more than max_age ago goes, and a Priority one too (a
+    long dispatch just over stays), both aged from their end (endAt; these rows have none: their start); an emergency
+    or an owed one never."""
     got = run("""
       const pr = p({ max_age: 60 }), q = C.make();
       const it = (id, start, lvl, row = {}, x = {}) => ({ id, start, lvl, row, ...x });
@@ -215,18 +216,20 @@ def test_skip_to_now_keeps_fresh_priority_and_emergencies_in_order_the_rest_skip
       q.playing = it("x", 0, "priority");
       for (const x of [it("p-stale", 100, "priority"), it("p-fresh2", 190, "priority"), it("p-fresh1", 170, "priority"),
                        it("n1", 180, "normal"), it("e-normal", 50, "normal", { alarm_level: "alarm" }),
-                       it("e-old", 40, "priority", { emergency: 1 })]) C.add(q, x, 101, p({ max_age: 600 }));
+                       it("e-old", 40, "priority", { emergency: 1 }),
+                       it("p-long", 100, "priority", { end: 190 })]) C.add(q, x, 101, p({ max_age: 600 }));   // ended 10 s ago
       q.paused = it("n-int", 175, "normal");
       const skipped = C.nowCut(q, 200, pr).map((x) => x.id).sort();
       out([skipped, q.pq.map((x) => [x.id, x.lvl]), q.nq.length, q.paused, q.skipped, q.dropped,
            [...q.gone].sort(), C.waiting(q)]);
     """)
     assert got[0] == ["n-int", "n1", "p-stale"]
-    # kept: oldest first, all as Priority (an emergency of a Normal channel included)
-    assert got[1] == [["e-old", "priority"], ["e-normal", "priority"], ["p-fresh1", "priority"], ["p-fresh2", "priority"]]
+    # kept: oldest first, all as Priority (an emergency of a Normal channel included; a long one aged from its end)
+    assert got[1] == [["e-old", "priority"], ["e-normal", "priority"], ["p-long", "priority"], ["p-fresh1", "priority"],
+                      ["p-fresh2", "priority"]]
     assert got[2:6] == [0, None, 3, 0]
     assert got[6] == ["n-int", "n1", "p-stale"]
-    assert got[7] == {"priority": 4, "normal": 0}
+    assert got[7] == {"priority": 5, "normal": 0}
 
 
 def test_skip_to_now_on_200_queued_skips_them_all():
@@ -685,3 +688,99 @@ def test_a_stream_with_a_real_chunk_gap_counts_nothing_after_its_first_gap_as_he
     assert got[13]["heard"] == ["C"]                                                           # gapless: heard, as before
     assert got[14]["resume"] == {"C": 3.4} and not got[14]["heard"]                            # its last chunk lost: no slack
     assert got[15:] == [1.0, 3.5, False, True, False, False, True]
+
+
+def test_a_stream_muted_while_it_played_counts_nothing_after_the_mute_as_heard():
+    """Muted while live is not heard (2026-12-14): L.mute, where the player first went silent (its mute or volume 0)
+    while the stream played, caps heardTo as a hole does: the clip plays from the mute (0.5 s before it), whole when
+    muted from its start; unmuting later restores nothing. A mute where nothing more played (heard to its end first)
+    cuts nothing; the clip end keeps its 0.25 s of slack (the mute's point is exact). Volume 0 is under SILENT_VOL."""
+    got = run("""
+      const clip = { outcome: "clip", clips: [{ id: "C", offset_s: 0, dur_s: 4.0 }] };
+      const sid = "9999-1000.000_770000000.0-call_7-t0";
+      const row = { id: sid, source: "p25:westchester:2222", start: 1000, end: 1004 };
+      const L = (o) => Object.assign({ started: true, done: true, played: 4.0, firstOff: 0 }, o);
+      const lost = (m) => [{ sid, source: "p25:westchester:2222", start: 1000, at: 1,
+                             played: C.heardTo(L({ mute: m })), whole: C.heardWhole(L({ closed: true, mute: m })) }];
+      out([C.heardTo(L({ mute: 1.5 })), C.heardTo(L({ mute: 1.5, hole: 1.0 })), C.heardTo(L({ mute: 5 })),
+           C.muteCut(L({ mute: 1.5 })), C.muteCut(L({ mute: 4.0 })), C.muteCut(L({})),
+           C.handoff(L({ mute: 1.5 }), clip),                 // muted mid-stream: from the mute
+           C.handoff(L({ mute: 0 }), clip),                   // muted from the start: whole
+           C.handoff(L({ mute: 4.0 }), clip),                 // muted once all of it played: heard
+           C.handoff(L({ mute: 3.8, played: 3.8 }), clip),    // heard to 3.8 s, then muted, nothing more: 0.25 s slack
+           C.heardWhole(L({ closed: true, mute: 1.5 })), C.heardWhole(L({ closed: true, mute: 4.0 })),
+           C.lostCovered(row, lost(1.5), 2, 1e9), C.lostAt(row, lost(1.5)),
+           C.lostCovered(row, lost(0), 2, 1e9), C.lostCovered(row, lost(4.0), 2, 1e9),
+           C.SILENT_VOL > 0 && C.SILENT_VOL < 0.01]);
+    """)
+    assert got[:6] == [1.5, 1.0, 4.0, True, False, False]
+    assert got[6] == {"heard": [], "resume": {"C": 1.0}, "stop": False, "dequeue": False}
+    assert got[7] == {"heard": [], "resume": {}, "stop": False, "dequeue": False}
+    assert got[8]["heard"] == ["C"] and got[9]["heard"] == ["C"]
+    assert got[10:] == [False, True, False, 1.0, False, True, True]
+
+
+def test_a_clip_played_muted_replays_from_its_mute_unless_heard_to_its_end():
+    """muteReplay(muteAt, dur, from): a recorded clip played muted from muteAt (s into its file) plays again from 0.5 s
+    before it; muted from where it began playing (from: 0 whole, or a resume point), from there; muted in its last
+    0.25 s, or never: heard (null). Its length unknown: not heard."""
+    got = run("""out([C.muteReplay(2.0, 6), C.muteReplay(0, 6), C.muteReplay(0.3, 6), C.muteReplay(1.5, 6, 1.5),
+                     C.muteReplay(3.0, 6, 1.5), C.muteReplay(5.8, 6), C.muteReplay(5.7, 6), C.muteReplay(null, 6),
+                     C.muteReplay(2.0, NaN), C.muteReplay(1.6, 6, 1.5)]);""")
+    assert got == [1.5, 0, 0, 1.5, 2.5, None, 5.2, None, 1.5, 1.5]
+
+
+def test_the_normal_cap_never_trims_an_owed_one_while_others_wait():
+    """An owed clip (after a mute, or a reload's) at the head of the Normal queue is the oldest, but the cap trims the
+    oldest one not owed: it is never lost to the cap while there are others to go."""
+    got = run("""
+      const pr = p({}), q = C.make();
+      q.playing = { id: "x", start: 0, lvl: "priority" };
+      q.nq.unshift({ id: "owed", start: 90, lvl: "normal", row: {}, owed: true });
+      for (let i = 0; i < C.MAX_NORMAL + 2; i++) C.add(q, { id: "n" + i, start: 100 + i, lvl: "normal", row: {} }, 120, pr);
+      out([q.nq.length, q.nq[0].id, q.nq[1].id, q.dropped]);
+    """)
+    assert got == [15, "owed", "n3", 3]
+
+
+def test_after_a_long_mute_an_owed_normal_one_too_old_from_its_end_goes_priority_and_emergencies_never():
+    """muteStale (the admin, 2026-12-14: "same as after a pause"): an owed Normal one older than max_age, aged from its
+    transmission's end (the row's end, else start + the row's seconds, else + its clip's length), is let go after a
+    long mute; a Priority one, an emergency or an alarm never."""
+    got = run("""
+      const pr = p({}), NOW = 1000;   // max_age 60
+      const it = (o, r) => Object.assign({ id: "x", start: 900, lvl: "normal", row: Object.assign({}, r) }, o);
+      out([C.muteStale(it({}), NOW, pr),                                   // ended 100 s ago (no length): gone
+           C.muteStale(it({ lvl: "priority" }), NOW, pr),                  // Priority: kept
+           C.muteStale(it({}, { emergency: true }), NOW, pr),              // emergency: kept
+           C.muteStale(it({}, { alarm_level: 2 }), NOW, pr),               // alarm: kept
+           C.muteStale(it({ dur: 50 }), NOW, pr),                          // its clip 50 s: ended 50 s ago, kept
+           C.muteStale(it({}, { seconds: 45 }), NOW, pr),                  // the row's length
+           C.muteStale(it({ dur: 50 }, { end: 920 }), NOW, pr),            // the row's end first
+           C.muteStale(it({ start: 950 }), NOW, pr)]);                     // 50 s old: kept
+    """)
+    assert got == [True, False, False, False, False, False, True, False]
+
+
+def test_every_age_is_from_the_transmissions_end():
+    """Main's ruling (2026-12-14): one measure, endAt: the row's end, else start + the row's seconds, else start + its
+    clip's length here (dur), else its arrival, else its start; a stream on the air: the present. stale (Max age),
+    heldStale (after a pause) and muteStale (after a long mute) all age by it."""
+    got = run("""
+      const pr = p({ max_age: 60 }), NOW = 1000;
+      const it = (o, r) => Object.assign({ id: "x", start: 890, lvl: "normal", row: Object.assign({}, r) }, o);
+      out([C.endAt(it({}, { end: 980 })), C.endAt(it({}, { seconds: 30 })), C.endAt(it({ dur: 40 })),
+           C.endAt(it({ arr: 950 })), C.endAt(it({})), C.endAt(it({ live: { end: null } })),
+           C.endAt(it({ live: { end: {}, endAt: 970 } })),
+           C.stale(it({}, { end: 980 }), NOW, pr), C.stale(it({}), NOW, pr),            // 90 s long, ended 20 s ago
+           C.heldStale(it({ lvl: "priority" }, { end: 980 }), NOW, pr), C.muteStale(it({}, { end: 980 }), NOW, pr),
+           // never before its start: an end before it (such rows exist), a stream's end or an arrival before it
+           C.endAt(it({}, { end: 880 })), C.endAt(it({}, { end: 880, seconds: 30 })),
+           C.endAt(it({ live: { end: {}, endAt: 850 } })), C.endAt(it({ arr: 800 })),
+           C.stale(it({ start: 950 }, { end: 100 }), NOW, pr),                          // 50 s old: kept, as main
+           C.keepNow(it({ lvl: "priority" }, { end: 980 }), NOW, pr),                    // a long dispatch just over
+           C.keepNow(it({ lvl: "priority" }), NOW, pr)]);                                // 110 s old, no end: skipped
+    """)
+    assert got[:7] == [980, 920, 930, 950, 890, None, 970]      # (Infinity: JSON null)
+    assert got[7:11] == [False, True, False, False]
+    assert got[11:] == [890, 920, 890, 890, False, True, False]

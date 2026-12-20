@@ -81,6 +81,7 @@ from typing import Callable
 import numpy as np
 
 from sizeup.channels import static_db
+from sizeup.logerr import kind as errkind
 from sizeup.procenv import child_env
 from sizeup.radio.readerguard import ReaderErrors
 
@@ -295,7 +296,7 @@ class SegmentWorkers:
             try:
                 self.handler(channel, finish(seg))
             except Exception as e:  # noqa: BLE001 - one transmission's handler never stops the channel's worker
-                self.on_event(f"segment handler error: {type(e).__name__}: {e}")
+                self.on_event(f"segment handler error: {errkind(e)}")
             with self._cv:
                 q.popleft()
                 if not q and label in self._behind:
@@ -1654,7 +1655,7 @@ def safe_pl_tag(audio: np.ndarray | None) -> str:
 
 def _attach_raw(e: BaseException, sq, frames: list, qs: list, start: float) -> None:
     """An error closing a transmission (NoiseSquelch._close): its frames as heard, untrimmed, on the error
-    (e.segment, reason "error"), so the receiver keeps them (NfmReceiver._processing_error). Never raises."""
+    (e.segment, reason "error"), so the receiver keeps them (NfmReceiver._processing_failed). Never raises."""
     try:
         if len(frames) >= max(1, sq.min_frames):
             audio = np.concatenate(frames).astype(np.float32)
@@ -1689,7 +1690,7 @@ class Channel:
     ctcss: float | None = None
 
 
-# A squelch made again after a processing error (NfmReceiver._processing_error) keeps these of the old one (_carry)
+# A squelch made again after a processing error (NfmReceiver._processing_failed) keeps these of the old one (_carry)
 # while its reference checks out, unless the reader is faulted (readerguard): then it starts over, deaf until it has
 # learned again, and Health says so at the same time
 CARRY = ("levels", "hiss", "_n", "_carrier_row_at", "floor", "_floor_gone")
@@ -1785,7 +1786,7 @@ class NfmReceiver:
             if fn is not None:
                 fn()
         except Exception as e:  # noqa: BLE001 - the app's hook never stops the receiver
-            self.on_event(f"{self.channel.label}: hook error: {type(e).__name__}: {e}")
+            self.on_event(f"{self.channel.label}: hook error: {errkind(e)}")
 
     def new_squelch(self) -> NoiseSquelch:
         # Fresh on every rtl_fm start. (It used to be made here without drop_db, so FG1 ran with none
@@ -1932,7 +1933,7 @@ class NfmReceiver:
                 threading.Thread(target=self._drain, args=(self._proc,), daemon=True).start()
             except OSError as e:
                 self._went_down()
-                self.state, self.detail = "down", f"cannot start {self._program()}: {e}"
+                self.state, self.detail = "down", f"cannot start {self._program()}: {errkind(e)}"
                 self._stop.wait(backoff)
                 backoff = min(backoff * 2, 15)
                 continue
@@ -2017,11 +2018,11 @@ class NfmReceiver:
                 try:
                     self._deliver(self.squelch.feed(frame))
                 except Exception as e:  # noqa: BLE001 - a processing error never ends the reader (module doc)
-                    self._processing_error(e)
+                    self._processing_failed(e)
             self._safely(self._watch_open)
         return got
 
-    def _processing_error(self, e: Exception, k: int = 0) -> None:
+    def _processing_failed(self, e: Exception, k: int = 0) -> None:
         """A processing error on the reader (k: the squelch it was in, _slots): logged and counted (self.errors), its
         open transmission ended safely (what was heard kept if it can be: an error closing it carries its frames,
         e.segment; else dropped, said why), and that squelch made again (its per-transmission state, and whatever state
@@ -2041,7 +2042,7 @@ class NfmReceiver:
             except Exception:  # noqa: BLE001
                 raw2 = None
             self.on_event(f"{channel.label}: closing the open transmission failed after a processing error "
-                          f"({type(e2).__name__}: {e2}): " + ("kept as heard" if raw2 is not None else "dropped"))
+                          f"({errkind(e2)}): " + ("kept as heard" if raw2 is not None else "dropped"))
         try:
             new = self._make_slot(k)
             if not self.errors.faulted:  # faulted: the old state may be what raises, none of it kept (Health says so)
@@ -2076,7 +2077,7 @@ class NfmReceiver:
         try:
             fn()
         except Exception as e:  # noqa: BLE001 - _run's own processing (the flush at the audio's end): never ends it
-            self._processing_error(e)
+            self._processing_failed(e)
 
     def _pl_job(self, fn: Callable[[], None]) -> None:
         """A hold's log line, in order, on one worker (the CTCSS estimate is a few ms of FFT, never on the reader)."""
@@ -2088,7 +2089,7 @@ class NfmReceiver:
             try:
                 fn()
             except Exception as e:  # noqa: BLE001 - a diagnostic: said, never lost silently
-                self.on_event(f"{self.channel.label}: hold log line failed: {type(e).__name__}: {e}")
+                self.on_event(f"{self.channel.label}: hold log line failed: {errkind(e)}")
         self._pl_pool.submit(run)
 
     def _hold_say(self, msg: str, audio: np.ndarray | None) -> None:
@@ -2144,4 +2145,4 @@ class NfmReceiver:
         try:
             self.on_segment(channel or self.channel, finish(seg))
         except Exception as e:
-            self.on_event(f"segment handler error: {type(e).__name__}: {e}")
+            self.on_event(f"segment handler error: {errkind(e)}")

@@ -40,6 +40,30 @@ _AUDIO = struct.Struct("<IHH")                            # offset, n, reserved
 _END = struct.Struct("<IB3x")                             # samples, reason
 
 
+def errkind(e: BaseException | None) -> str:
+    """What a log line says about an exception: its type and a status, code or errno, never its text (it can quote what
+    it was working on). This file runs alone with the system python3, so it is sizeup/logerr.py kind()'s copy (the same
+    answers: tests/test_radio_log_privacy.py). Never raises."""
+    try:
+        if e is None:
+            return "none"
+        parts = [type(e).__name__]
+        code, status, err = getattr(e, "code", None), getattr(e, "status", None), getattr(e, "errno", None)
+        if (isinstance(code, str) and 0 < len(code) <= 40 and code.isascii() and code[0].isalpha()
+                and code.replace(".", "_").isidentifier()):
+            parts.append(code)
+        if not (isinstance(status, int) and not isinstance(status, bool)) and isinstance(code, int) \
+                and not isinstance(code, bool):
+            status = code
+        if isinstance(status, int) and not isinstance(status, bool) and status:
+            parts.append(str(status))
+        if isinstance(err, int) and not isinstance(err, bool):
+            parts.append(f"errno {err}")
+        return " ".join(parts)
+    except Exception:  # noqa: BLE001 - a log call never raises
+        return "error"
+
+
 class BadDatagram(ValueError):
     """Not one of ours, another version, or a size its own fields don't add up to."""
 
@@ -186,7 +210,7 @@ def main(argv: list[str]) -> int:
     try:
         got = check(argv[1])
     except (BadDatagram, OSError) as e:
-        print(f"trlive: {e}", file=sys.stderr)
+        print(f"trlive: {errkind(e)}", file=sys.stderr)
         return 1
     print(json.dumps(got, sort_keys=True))
     return 1 if (got["open"] or got["gaps"] or got["orphans"] or not got["streams"]) else 0

@@ -65,6 +65,7 @@ from typing import Callable
 
 import numpy as np
 
+from sizeup.logerr import kind as errkind
 from sizeup.radio.fm import FRAME, RATE, id_burst_frames
 
 PREROLL_FRAMES = 4      # 0.2 s read before the squelch opened (the start of a key-up burst)
@@ -179,14 +180,14 @@ class LiveTap:
         except Exception as e:  # the tap must never stop the receiver
             self._errors += 1
             if self.log is not None and self._errors in (1, 10, 100):
-                self.log(f"live tap error ({self._errors}): {type(e).__name__}: {e}")
+                self.log(f"live tap error ({self._errors}): {errkind(e)}")
 
     def failed(self, e: BaseException) -> None:
         """A tap or live-audio error around a frame (TapSquelch.feed): counted and logged as frame()'s. Never raises."""
         try:
             self._errors += 1
             if self.log is not None and self._errors in (1, 10, 100):
-                self.log(f"live tap error ({self._errors}): {type(e).__name__}: {e}")
+                self.log(f"live tap error ({self._errors}): {errkind(e)}")
         except Exception:  # noqa: BLE001
             pass
 
@@ -208,7 +209,7 @@ class LiveTap:
         except Exception as e:  # the tap must never stop the receiver
             self._errors += 1
             if self.log is not None and self._errors in (1, 10, 100):
-                self.log(f"live tap error ({self._errors}): {type(e).__name__}: {e}")
+                self.log(f"live tap error ({self._errors}): {errkind(e)}")
 
     def _frame(self, label: str, frame: np.ndarray, is_open: bool, since: float, keyed: bool = True,
                frames: list | None = None, hold: tuple | None = None, made: bool = True) -> None:

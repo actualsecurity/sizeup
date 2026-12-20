@@ -640,10 +640,12 @@ def test_a_refusal_is_logged_even_in_the_middle_of_an_outage():
     link._lock, link.log, link.error_since, link.last_error = threading.Lock(), said.append, None, ""
     link._fail(HubError("can't reach the hub: timeout"))
     link._fail(HubError("can't reach the hub: timeout"))
-    refusal = HubError("hub refused this station (token_revoked): revoked", 401)
+    refusal = HubError("hub refused this station (token_revoked): revoked", 401, reason="token_revoked")
     link._fail(refusal)
     link._fail(refusal)
-    assert said == ["hub link: can't reach the hub: timeout", "hub link: hub refused this station (token_revoked): revoked"]
+    from sizeup.cloud.client import REFUSED_HINT          # (#930) the type and the hub's reason, never the hub's text
+    assert said == ["hub link: HubError",
+                    f"hub link: HubError 401: hub refused this station (token_revoked) · {REFUSED_HINT['token_revoked']}"]
 
 
 def test_a_station_token_in_a_log_line_is_scrubbed_but_its_id_kept():
