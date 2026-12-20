@@ -597,7 +597,7 @@ def test_the_hubs_refused_stt_input_logs_the_error_type_not_its_message(tmp_path
     logs.forbid(ADDR)
     try:
         assert hub.app.put_stt_input({"id": "FG1-1", "kind": ADDR, "stt": {}}, "FG1") is False
-        assert "speech-to-text input refused: ValueError" in logs.text()
+        assert "speech-to-text input refused: Error: ValueError" in logs.text()
     finally:
         hub.close()
     logs.check()
@@ -618,7 +618,7 @@ def test_the_dongle_swaps_failing_tick_logs_the_error_type_not_its_message(logs,
     monkeypatch.setattr(dongleswap, "TICK_S", 0.01)
     monkeypatch.setattr(swap, "tick", lambda *a: (_ for _ in ()).throw(ValueError(f"unreadable: {ADDR}")))
     swap.run(stop)
-    assert said == ["dongle swap: ValueError"]
+    assert said == ["dongle swap: Error: ValueError"]
     logs.forbid(ADDR)
 
 

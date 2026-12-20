@@ -350,4 +350,4 @@ def test_one_stop_that_raises_is_logged_and_the_rest_still_run():
         raise RuntimeError("invented")
     late = hub_mod._bounded([("a", lambda: ran.append("a")), ("b", boom), ("c", lambda: ran.append("c"))], 2.0,
                             logs.append)
-    assert late == "" and ran == ["a", "c"] and logs == ["hub: stop: b: RuntimeError"]
+    assert late == "" and ran == ["a", "c"] and logs == ["hub: stop: b: Error: RuntimeError"]
