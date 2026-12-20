@@ -115,4 +115,4 @@ def test_a_failed_hold_line_is_said_not_lost():
     r = NfmReceiver("rtl_fm", "", None, S2, lambda c, s: None, events.append, **PAGING)
     r._pl_job(lambda: 1 / 0)
     r._pl_pool.shutdown()
-    assert any("hold log line failed: ZeroDivisionError" in e for e in events)
+    assert any("hold log line failed: Error: ZeroDivisionError" in e for e in events)

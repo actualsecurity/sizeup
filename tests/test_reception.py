@@ -596,7 +596,7 @@ def test_the_paused_job_comes_back_when_the_test_fails(lab):
     app.reception.active = {"id": "x"}
     app.reception._guarded(lambda: 1 / 0)                      # even ending it failing never raises out of the thread
     app.reception.active = None
-    assert any("not ended yet: ZeroDivisionError" in m for m in app.logs)
+    assert any("not ended yet: Error: ZeroDivisionError" in m for m in app.logs)
 
 
 def test_a_restore_the_other_app_gets_in_the_way_of_is_owed_and_retried_until_done(lab):
@@ -991,7 +991,7 @@ def test_an_end_that_raises_is_ended_again_and_stop_always_works(lab):
     app.reception._restore = once
     assert app.reception_post({"action": "stop"}) is None      # Stop answers; it didn't get through
     assert app.reception.active is not None and app.reception.probe is None and app.assign["air"] == "MRRS 770"
-    assert app.reception_state()["active"]["step"] == "stopping" and any("not ended yet: RuntimeError" in m for m in app.logs)
+    assert app.reception_state()["active"]["step"] == "stopping" and any("not ended yet: Error: RuntimeError" in m for m in app.logs)
     assert json.loads(app.reception.marker.read_text())["was"] == "HPN Tower"       # still written down
     app.reception.tick()
     h = app.reception.history[0]
