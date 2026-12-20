@@ -2536,3 +2536,86 @@ def test_a_resume_whose_ring_still_reaches_where_it_stopped_has_no_hole(browser,
     never(pg, f"() => LivePlayer.debug.playing === '{sid}'", seconds=2.0)
     assert not any(sid in unquote(u) for u in fetched), fetched
     assert not pg.errors, pg.errors
+
+
+# -- muted while live is not heard (2026-12-14): the player's mute or volume 0 while a stream plays ---------------------
+def _silence(pg, how, on=True):
+    if how == "mute":
+        if (pg.get_attribute("#lp-mute", "aria-pressed") == "true") != on:
+            pg.click("#lp-mute")
+    else:                                              # the volume slider at 0 % (and back to 80 %)
+        pg.evaluate("""(v) => { const s = document.getElementById("lp-vol"); s.value = String(v);
+            s.dispatchEvent(new Event("input", { bubbles: true })); }""", 0 if on else 80)
+
+
+def _muted_stream(browser, site, how, when, end):
+    """A 4 s PD stream (sid "<call>-t0") played live; the player silenced (how: its mute or volume 0) when: "start"
+    (before the stream came), "mid" (about 1.2 s in, then back on 0.6 s later) or "after" (all of its audio played,
+    its end not here yet). Then its end."""
+    air = Air()
+    fetched = []
+    pg = police_console(browser, site, air)
+    pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    s0 = time.time()
+    sid = f"9999-{s0:.3f}_770000000.0-call_{int(s0) % 1000}-t0"
+    if when == "start":
+        _silence(pg, how)
+    pd_stream(site, sid, s0, 4.0)
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'")
+    if when == "mid":
+        wait(pg, "() => LivePlayer.debug.t > 1.2")
+        _silence(pg, how)
+        pg.wait_for_timeout(600)
+        _silence(pg, how, on=False)                    # unmuted again: what played muted stays unheard
+    elif when == "after":
+        wait(pg, "() => LivePlayer.debug.t > 3.95", timeout=8000)
+        _silence(pg, how)
+    pd_stream(site, sid, s0, 0, end=end(sid))
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing !== 'live:{sid}'", timeout=10000)
+    if when == "start":
+        _silence(pg, how, on=False)
+    return air, fetched, pg, s0, sid
+
+
+@pytest.mark.parametrize("how", ["mute", "volume"])
+@pytest.mark.parametrize("when", ["mid", "start", "after"])
+def test_a_stream_muted_while_live_plays_its_clip_from_the_mute(browser, site, how, when):  # noqa: F811
+    """Muted (or volume 0) while live is not heard: muted mid-stream, its clip end (offset 0, 4 s) plays the clip from
+    0.5 s before the mute, though unmuted again before the stream's end; muted from the start, the clip plays whole;
+    muted only once all of its audio had played, it was heard: the clip is never fetched."""
+    air, fetched, pg, s0, sid = _muted_stream(
+        browser, site, how, when, lambda sid: {"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 4.0}]})
+    m = pg.evaluate(f"() => LivePlayer.muteAt('{sid}')")
+    air.heard(sid, "p25:westchester:2222", "police", False, 4, "PD Main", talkgroup=2222, start=s0)
+    push(pg)
+    if when == "after":
+        assert m is not None and m > 3.9, m
+        wait(pg, f"() => LivePlayer.seen('{sid}')", timeout=8000)
+        never(pg, f"() => LivePlayer.debug.playing === '{sid}'", seconds=2.0)
+        assert not fetched, fetched
+    else:
+        wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0", timeout=8000)
+        t = pg.evaluate("() => LivePlayer.debug.t")
+        if when == "mid":
+            assert 1.2 <= m < 1.8, m
+            assert m - 0.6 <= t < m - 0.2, (t, m)      # from the mute less 0.5 s, never from where live stopped (4 s)
+        else:
+            assert m == 0, m
+            assert t < 0.6, t                          # whole
+    assert not pg.errors, pg.errors
+
+
+@pytest.mark.parametrize("how", ["mute", "volume"])
+def test_a_stream_muted_mid_way_then_a_lost_end_plays_its_same_id_clip_from_the_mute(browser, site, how):  # noqa: F811
+    """lostCovered (#1187) respects it: the stream (sid "<call>-t0") played to its end, muted partway, then ended lost;
+    its own clip (id == sid) is not covered by what live played audibly: it plays from 0.5 s before the mute."""
+    air, fetched, pg, s0, sid = _muted_stream(browser, site, how, "mid", lambda sid: {"outcome": "lost", "clips": []})
+    m = pg.evaluate(f"() => LivePlayer.muteAt('{sid}')")
+    assert 1.2 <= m < 1.8, m
+    air.heard(sid, "p25:westchester:2222", "police", False, 4.0, "PD Main", talkgroup=2222, start=s0, end=s0 + 4.0)
+    push(pg)
+    wait(pg, f"() => LivePlayer.debug.playing === '{sid}' && LivePlayer.debug.t > 0", timeout=8000)
+    t = pg.evaluate("() => LivePlayer.debug.t")
+    assert m - 0.6 <= t < m - 0.2, (t, m)              # lostAt from the mute, never "covered"
+    assert not pg.errors, pg.errors
