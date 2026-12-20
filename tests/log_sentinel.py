@@ -104,6 +104,7 @@ LOG_NAMES = ("log", "say", "print", "warn", "warning", "error", "info", "debug",
 SAFE_CALLS = frozenset({"type",        # type(e), type(e).__name__
                         "int", "float", "len",    # a number never carries the text
                         "errkind",     # sizeup/logerr.py kind(e): the type, an HTTP status or errno, never the text
+                        "own_reason",  # sizeup/radio/systems.py: a SystemError_'s own words about a file, else errkind
                         "failure"})    # notify.failure(e): the HTTP status or the error's kind, never its text
 SAFE_ATTRS = frozenset({"status", "code"})    # e.status, e.code, getattr(e, "code", ...): a status or an error code
 

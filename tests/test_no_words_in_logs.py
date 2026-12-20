@@ -470,15 +470,31 @@ def test_errkind_gives_the_type_and_a_status_or_errno_never_the_text():
     from urllib.error import HTTPError
 
     from sizeup.logerr import kind
-    assert kind(ValueError(f"{MARK} Road")) == "ValueError"
-    assert kind(OSError(5, MARK)) == "OSError errno 5"
-    assert kind(HTTPError("http://x", 503, MARK, {}, None)) == "HTTPError 503"
-    assert kind(None) == "none"
+    assert kind(ValueError(f"{MARK} Road")) == "Error: ValueError"
+    assert kind(OSError(5, MARK)) == "Error: OSError errno 5"
+    assert kind(HTTPError("http://x", 503, MARK, {}, None)) == "Error: HTTPError 503"
+    assert kind(None) == "Error: none"
     aws = ValueError(MARK)
     aws.code = "AccessDeniedException"
-    assert kind(aws) == "ValueError AccessDeniedException"
+    assert kind(aws) == "Error: ValueError AccessDeniedException"
     aws.code = f"{MARK} Road is on fire"       # prose with spaces is not a code
-    assert kind(aws) == "ValueError"
+    assert kind(aws) == "Error: ValueError"
+
+
+def test_errkind_always_carries_the_error_marker_the_hub_error_metric_filter_matches():
+    import re
+    from urllib.error import HTTPError
+
+    from sizeup.logerr import kind
+    for e in (ValueError("x"), OSError(111, "x"), HTTPError("http://x", 503, "x", {}, None), KeyError("k"), None):
+        assert re.search(r"Error:", kind(e)), kind(e)
+
+    class Bad(Exception):
+        @property
+        def code(self):
+            raise RuntimeError
+
+    assert re.search(r"Error:", kind(Bad()))
 
 
 def test_unreadable_term_lists_and_a_failing_catch_up_tick_log_no_exception_text(logs):

@@ -32,6 +32,7 @@ from typing import Callable
 
 import numpy as np
 
+from sizeup.logerr import kind as errkind
 from sizeup.radio.fm import FRAME, HF_BAND, LEVEL_FRAMES, RATE, VOICE_BAND
 
 CLIP_FS = 0.98                 # a sample this close to full scale is clipped
@@ -183,7 +184,7 @@ def _safe(kind: str, fn, *args):
             n = _errors[kind] = _errors.get(kind, 0) + 1
         if n in (1, 10, 100):
             try:
-                LOG(f"quality ({kind}): not measured ({n} so far): {type(e).__name__}: {e}")
+                LOG(f"quality ({kind}): not measured ({n} so far): {errkind(e)}")
             except Exception:  # noqa: BLE001
                 pass
         return None

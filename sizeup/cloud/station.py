@@ -89,7 +89,7 @@ from sizeup.cloud.aircraftlink import AircraftForwarder
 from sizeup.cloud.adapters import request_reset
 from sizeup.cloud.autoupdate import Watch
 from sizeup.cloud.clockreport import ClockReport
-from sizeup.cloud.client import REJECTED, Backoff, HubClient, HubError
+from sizeup.cloud.client import REFUSED_HINT, REJECTED, Backoff, HubClient, HubError
 from sizeup.cloud.health import Metrics, station_metrics
 from sizeup.cloud.logship import LogShipper
 from sizeup.cloud.metrics import MetricsLink
@@ -97,6 +97,7 @@ from sizeup.cloud import livelane, sttinput
 from sizeup.cloud.outbox import CRITICAL_KINDS, NOTES_KEPT, Outbox, open_outbox
 from sizeup.cloud.vessellink import VesselForwarder
 from sizeup.cloud.wallclock import FILE as WALL_FILE, WallSteps
+from sizeup.logerr import kind as errkind
 from sizeup.sources.starts import budget_text
 from sizeup.tts import VoiceCfg
 
@@ -819,8 +820,12 @@ class StationLink:
             again = refused and str(e) != getattr(self, "_refused_said", "")
             if refused:
                 self._refused_said = str(e)
-        if first or again:
-            self.log(f"hub link: {e}")
+        if first or again:                 # the error's type and status (its text stays in the status row); a refusal:
+            reason = getattr(e, "reason", "") if refused else ""     # its reason only when it is one we know (our word
+            known = reason in REFUSED_HINT                            # and our hint: no text of the hub's in the log)
+            self.log(f"hub link: {errkind(e)}" + (f" ({errkind(e.__cause__)})" if e.__cause__ is not None else "")
+                     + (f": hub refused this station ({reason if known else 'refused'})" if refused else "")
+                     + (f" · {REFUSED_HINT[reason]}" if known else ""))
 
     def connected(self) -> bool:
         return self.last_ok is not None and time.time() - self.last_ok < CONNECTED_S and self.error_since is None

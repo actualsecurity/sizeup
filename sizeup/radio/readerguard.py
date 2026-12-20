@@ -6,7 +6,8 @@ inline. A bug in that processing used to end the thread: the channel went dead u
 save mid-transmission: an IndexError in NoiseSquelch._segment). Only a real EOF or a stop ends a reader now; an error
 is caught where it happens and given to ReaderErrors.hit():
 
-  logged     the first of each kind (its type and where it was raised) with its traceback; after that at most one
+  logged     the first of each kind (its type and where it was raised) with its traceback (its frames: never the
+             error's text, sizeup/logerr.py); after that at most one
              line every LOG_EVERY_S with how many there were since
   counted    in the reader's status (errors, error), and
   faulted    FAULT_N or more in FAULT_WINDOW_S: the status's "faulted" (Health: "<channel> processing errors"),
@@ -22,6 +23,8 @@ from collections import deque
 from pathlib import Path
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
+
 LOG_EVERY_S = 300.0         # after the first of a kind: one line at most this often, with the count
 FAULT_N = 5                 # this many errors ...
 FAULT_WINDOW_S = 60.0       # ... in this long: faulted
@@ -34,7 +37,7 @@ class ReaderErrors:
     def __init__(self, name: str, log: Callable[[str], None], clock: Callable[[], float] = time.monotonic):
         self.name, self.log, self.clock = name, log, clock
         self.count = 0
-        self.last = ""                       # "IndexError: list index out of range (fm.py:1047)"
+        self.last = ""                       # "IndexError (fm.py:1047)": its type and where, never its text
         self._recent: deque[float] = deque()
         self._kinds: set[tuple[str, str]] = set()
         self._said_at: float | None = None   # the last line logged
@@ -54,12 +57,13 @@ class ReaderErrors:
         tb = traceback.extract_tb(e.__traceback__)
         at = f"{Path(tb[-1].filename).name}:{tb[-1].lineno}" if tb else "?"
         self.count += 1
-        self.last = f"{type(e).__name__}: {e} ({at})"[:300]
+        self.last = f"{errkind(e)} ({at})"[:300]
         self._recent.append(now)
         key = (type(e).__name__, at)
         if key not in self._kinds and len(self._kinds) < KINDS_MAX:
             self._kinds.add(key)
-            lines = "".join(traceback.format_exception(type(e), e, e.__traceback__)).rstrip()
+            lines = ("Traceback (most recent call last):\n" + "".join(traceback.format_tb(e.__traceback__))
+                     + errkind(e))                      # (where it was raised: never the error's text)
             self._say(f"{self.name}: {what}: {self.last}; the reader goes on (each kind logged once, then a count "
                       f"at most every {LOG_EVERY_S / 60:.0f} min)\n{lines}")
             self._said_at, self._unsaid = now, 0
