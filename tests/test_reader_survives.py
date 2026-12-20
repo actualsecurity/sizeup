@@ -138,10 +138,12 @@ def test_a_forced_error_in_feed_mid_transmission_is_logged_counted_and_the_next_
     assert first.reason == "error" and 0.4 < first.end - first.start < 0.7   # what was heard before it: kept
     assert rest.reason == "quiet" and 1.3 < rest.end - rest.start < 2.0     # its reference kept: the rest of it too
     assert second.reason == "quiet" and 1.8 < second.end - second.start < 2.8
-    assert r.errors.count == 1 and st["errors"] == 1 and "RuntimeError: forced in feed" in st["error"]
+    assert r.errors.count == 1 and st["errors"] == 1 and st["error"].startswith("RuntimeError (")
+    assert "forced in feed" not in st["error"]          # (#930) its type and where, never its text
     assert not st["faulted"] and "word" not in st
     (line,) = [e for e in events if "processing error" in e]
-    assert "RuntimeError: forced in feed" in line and "Traceback" in line and "counted_feed" in line
+    assert "RuntimeError" in line and "Traceback" in line and "counted_feed" in line
+    assert "RuntimeError: forced in feed" not in line     # (#930) frames and the type: never the error's text
 
 
 def test_repeated_errors_fault_the_channel_without_spinning(tmp_path, no_stall):
@@ -166,7 +168,7 @@ def test_repeated_errors_fault_the_channel_without_spinning(tmp_path, no_stall):
         r.stop()
         r.drain(10)
     assert st["faulted"] and st["errors"] == len(audio) // FRAME and st["word"] == "errors"
-    assert "processing errors: RuntimeError: forced in feed" in st["detail"]
+    assert "processing errors: RuntimeError (" in st["detail"] and "forced in feed" not in st["detail"]
     assert len(events) <= 3                              # the first with its traceback, the fault: never one a frame
     assert any("faulted" in e for e in events) and not got
     # Health: the channel's fault (critical), from the station's radios row
@@ -174,7 +176,7 @@ def test_repeated_errors_fault_the_channel_without_spinning(tmp_path, no_stall):
     h.at(0, status=station_status(radios=[radio("FG1", errors=st["errors"], error=st["error"], faulted=True)]))
     assert h.keys() == ["fault:FG1"]
     a = {a["key"]: a for a in h.h.alerts()}["fault:FG1"]
-    assert a["severity"] == "critical" and "RuntimeError: forced in feed" in a["text"] and "fault" in MUTE_KINDS
+    assert a["severity"] == "critical" and "RuntimeError (" in a["text"] and "fault" in MUTE_KINDS
     h.at(5, status=station_status())
     assert h.keys() == []
 
@@ -282,7 +284,7 @@ def test_the_trunk_recorder_service_log_reader_reads_on_past_a_line_that_raises(
     finally:
         r._tail_stop.set()
         t.join(5)
-    assert any("TypeError: cc" in e and "Traceback" in e for e in events)
+    assert any("TypeError" in e and "Traceback" in e for e in events)
 
 
 def test_the_p25_ingest_thread_polls_on_after_an_error(tmp_path):
@@ -479,16 +481,17 @@ def test_a_tap_error_after_feed_returned_a_transmission_never_loses_it():
     sq = TapSquelch(fm.NoiseSquelch(), tap, Channel(453.0375, "FG1"))
     audio = np.concatenate([hiss(4.0), carrier(RATE * 2, 30.0), hiss(2.0)])
     segs = [s for i in range(0, len(audio) - FRAME + 1, FRAME) if (s := sq.feed(audio[i:i + FRAME])) is not None]
-    assert len(segs) == 1 and 1.8 < segs[0].end - segs[0].start < 2.8 and "live audio" in logs[0]
+    assert len(segs) == 1 and 1.8 < segs[0].end - segs[0].start < 2.8
+    assert logs[0] == "live tap error (1): RuntimeError"     # (#930) its type, never its text
 
 
 def test_errors_keep_the_reference_until_the_reader_is_faulted_then_it_starts_over():
     r = NfmReceiver("rtl_fm", "", None, Channel(453.0375, "FG1"), lambda ch, seg: None)
     r.squelch.hiss, r.squelch._n = 0.5, 5000
     for k in range(readerguard.FAULT_N - 1):                     # errors back to back, short of a fault: all kept
-        r._processing_error(RuntimeError(f"error {k}"))
+        r._processing_failed(RuntimeError(f"error {k}"))
         assert r.squelch.hiss == 0.5 and r.squelch._n == 5000 and not r.errors.faulted
-    r._processing_error(RuntimeError("faulted"))                 # faulted: made from scratch (Health's alert too)
+    r._processing_failed(RuntimeError("faulted"))                 # faulted: made from scratch (Health's alert too)
     assert r.errors.faulted and r.squelch.hiss == 0.0 and r.squelch._n == 0
 
 
