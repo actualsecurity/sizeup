@@ -2021,7 +2021,7 @@ document.addEventListener("click", (e) => {
 // the old call (noted on both).
 // The open incident whose page is showing (the right panel's statuses and adds go on it); none on Overview
 function pageInc() {
-  const inc = !BOARD && cad.sel != null && selected();
+  const inc = !BOARD && viewTab() === "dispatch" && cad.sel != null && selected();   // not the Radio / Search / Intel tabs
   return inc && ["pending", "active"].includes(inc.status) ? inc : null;
 }
 // "Add to incident" from a unit's card: the centre "+ Add unit"'s server action (attach, first status: Responding)
@@ -2128,7 +2128,11 @@ function statusButtons(u, where) {
     b.addEventListener("click", (e) => {
       e.stopPropagation();
       if (s.role === "oos") { cad.ask = { uid: u.id, status: s.code, where, text: "" }; render(); }
-      else if (where === "board" && s.role !== "free" && pageInc()) setUnitStatus(u.id, s.code, "", undefined, pageInc().id);   // on an incident page: that call, no picker
+      else if (where === "board" && s.role !== "free" && pageInc()) {
+        const inc = pageInc();
+        (awayOn(who, inc.id) ? UI.confirm(`${who.name} is on ${who.incident_number || "another call"}. Move it here?`, { ok: "Move", danger: false }) : Promise.resolve(true))
+          .then((ok) => { if (ok) setUnitStatus(u.id, s.code, "", undefined, inc.id); });
+      }   // on an incident page: that call, no picker
       else if (where === "board" && s.role !== "free") { cad.pick = { uid: u.id, status: s.code }; render(); }
       else if (where === "board" && who.placeholder && (who.incident_ids || []).length) {
         const n = who.incident_ids.length;

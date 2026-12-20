@@ -252,7 +252,7 @@ global.setTimeout = () => 0;
 global.cad = { state: { lists: data.lists, units: data.units }, ask: null, pick: null, sel: data.sel, extra: new Map() };
 global.BOARD = false;
 global.onCall = (u, iid) => (u.incident_ids && u.incident_ids.length ? u.incident_ids.includes(iid) : u.incident_id === iid);
-global.awayOn = () => false; global.addStatuses = () => []; global.addUnitTo = () => {};
+global.viewTab = () => "dispatch"; global.awayOn = () => false; global.addStatuses = () => []; global.addUnitTo = () => {};
 global.incidents = () => data.incidents;
 global.incTitle = (i) => i.number; global.typeLabel = () => "Structure fire";
 const kids = (n) => n.children.map((c) => c.tag === "form" ? "[" + kids(c).join("|") + "]" : c.tag === "select"

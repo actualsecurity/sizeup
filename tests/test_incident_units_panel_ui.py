@@ -79,7 +79,8 @@ def test_right_panel_sets_status_for_the_incident_page_with_no_picker(site, brow
     pg.wait_for_function("document.querySelectorAll('#d-units li.ou').length === 2")
     assert pg.locator("#units form.pick").count() == 0
     assert _on(site, a)["E7702"]["status"] == "RS"
-    _row(pg, "E7703").locator('.ubtns button[title="OL"]').click()      # on B: moved to this page's call A
+    _row(pg, "E7703").locator('.ubtns button[title="OL"]').click()      # on B: asks, then moved to this page's call A
+    pg.locator(".dialog button.primary, [role=dialog] button.primary").first.click()
     pg.wait_for_function("document.querySelectorAll('#d-units li.ou').length === 3")
     assert "E7703" in _on(site, a) and "E7703" not in _on(site, b)
     assert pg.errors == []
@@ -117,3 +118,13 @@ def test_add_to_incident_from_the_right_panel(site, browser):  # noqa: F811
     assert pg.locator("#units form.pick").count() == 0
     assert "E7702" in _on(site, a) and "E7702" not in _on(site, b)
     assert pg.errors == []
+
+
+def test_other_tabs_are_not_an_incident_page(site, browser):  # noqa: F811
+    a, b = _two(site)
+    pg = page(browser, site, who=WHO)
+    _open(pg, a)
+    pg.evaluate("cad.radio = true")                       # the Radio tab: the last incident is not on screen
+    assert pg.evaluate("pageInc()") is None
+    pg.evaluate("cad.radio = false")
+    assert pg.evaluate("pageInc().id") == a
