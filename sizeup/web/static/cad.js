@@ -2019,31 +2019,53 @@ document.addEventListener("click", (e) => {
 // On the board, a working status (dispatched, acknowledged, responding, on location...) asks which
 // call: the unit's current one preselected, the other open calls, or none. Moving it takes it off
 // the old call (noted on both).
+// The open incident whose page is showing (the right panel's statuses and adds go on it); none on Overview
+function pageInc() {
+  const inc = !BOARD && cad.sel != null && selected();
+  return inc && ["pending", "active"].includes(inc.status) ? inc : null;
+}
+// "Add to incident" from a unit's card: the centre "+ Add unit"'s server action (attach, first status: Responding)
+async function addUnitTo(u, inc) {
+  const status = (addStatuses([u])[0] || {}).code;
+  const op = operator();
+  if (!op) { UI.toast("Enter operator name (top right)", "err"); return; }
+  if (!status) return;
+  if (awayOn(u, inc.id) && !await UI.confirm(`${u.name} is on ${u.incident_number || "another call"}. Move it here?`,
+    { ok: "Move", danger: false })) return;
+  try {
+    const r = await api("POST", `/api/cad/incident/${inc.id}/attach`, { unit_ids: [u.id], status, operator: op });
+    if (r.moved && r.moved.length) UI.toast(`Moved ${r.moved.join(", ")}`, "info");
+  } catch (e) { UI.toast(e.message, "err"); }
+}
 function callPicker(u, where, box) {
   const now = unitById(u.id) || u;
-  const st = unitStatus(cad.pick.status);
+  const adding = !!cad.pick.add;
+  const st = adding ? null : unitStatus(cad.pick.status);
   const form = el("form", "ask row pick");
   const sel = el("select");
   const open = incidents().filter((i) => ["pending", "active"].includes(i.status));
   let n = 0;
   const add = (value, text) => { const o = el("option", "", text); o.value = String(value); sel.append(o); n++; };
-  const cur = !now.placeholder && open.find((i) => i.id === now.incident_id);   // a placeholder: only calls it isn't on
+  if (adding) {     // "Add to incident" off an incident page: the open calls it isn't on
+    for (const i of open) if (!onCall(now, i.id)) add(i.id, `${incTitle(i)} ${typeLabel(i.type, i.subtype) || "No type"}, ${i.address || ""}`);
+  }
+  const cur = !adding && !now.placeholder && open.find((i) => i.id === now.incident_id);   // a placeholder: only calls it isn't on
   // then the incident being worked (#219: a status from the right column goes on it), then the other open calls
-  const sel0 = !cur && !(now.placeholder && onCall(now, cad.sel)) && open.find((i) => i.id === cad.sel);
+  const sel0 = !adding && !cur && !(now.placeholder && onCall(now, cad.sel)) && open.find((i) => i.id === cad.sel);
   if (cur) add(cur.id, `${incTitle(cur)} ${typeLabel(cur.type, cur.subtype) || "No type"}, ${cur.address || ""} (current)`);
   if (sel0) add(sel0.id, `${incTitle(sel0)} ${typeLabel(sel0.type, sel0.subtype) || "No type"}, ${sel0.address || ""} (this incident)`);
-  for (const i of open) {
+  for (const i of adding ? [] : open) {
     if (i !== cur && i !== sel0 && !(now.placeholder && onCall(now, i.id))) add(i.id, `${incTitle(i)} ${typeLabel(i.type, i.subtype) || "No type"}, ${i.address || ""}`);
   }
   const agency = !!agencySet(now);
-  if (!agency && !now.placeholder) add(0, "No call");   // another agency's unit or a placeholder: only ever on a call
+  if (!adding && !agency && !now.placeholder) add(0, "No call");   // another agency's unit or a placeholder: only ever on a call
   if (!n) {
     box.append(el("span", "dim small", "No open call"));
     return box;
   }
-  const ok = el("button", "mini on", statusLabel(now, st.code));
+  const ok = el("button", "mini on", adding ? "Add" : statusLabel(now, st.code));
   ok.type = "submit";
-  statusColors(ok, st);
+  if (st) statusColors(ok, st);
   const cancel = el("button", "mini", "Cancel");
   cancel.type = "button";
   cancel.addEventListener("click", (e) => { e.stopPropagation(); cad.pick = null; render(); });
@@ -2051,12 +2073,13 @@ function callPicker(u, where, box) {
     e.preventDefault();
     const status = cad.pick.status, iid = Number(sel.value);
     cad.pick = null;
+    if (adding) { const inc = incidents().find((i) => i.id === iid); render(); if (inc) await addUnitTo(now, inc); return; }
     try {
       await api("POST", `/api/cad/unit/${u.id}/status`, { status, incident_id: iid, operator: operator() });
     } catch (err) { UI.toast(err.message, "err"); }
   });
   form.addEventListener("click", (e) => e.stopPropagation());
-  form.append(el("span", "small", `${now.name || ""} ${agency ? statusLabel(now, st.code) : st.code} on`), sel, ok, cancel);
+  form.append(el("span", "small", adding ? `${now.name || ""} to` : `${now.name || ""} ${agency ? statusLabel(now, st.code) : st.code} on`), sel, ok, cancel);
   box.append(form);
   setTimeout(() => { if (document.activeElement !== sel) sel.focus(); }, 0);
   return box;
@@ -2094,27 +2117,46 @@ function statusButtons(u, where) {
   }
   const who = { ...(unitById(u.id) || {}), ...u };     // its status set (another agency's unit) from either
   for (const s of statusChoices(who, where)) {
+    if (where === "inc" && s.code === u.status) continue;
     if (s.retired) continue;
-    const b = el("button", "mini" + (s.code === u.status ? " on" : ""), statusLabel(who, s.code));
+    // Incident command is one unit's per event (the server moves it): on the event, "Take command" when another has it.
+    const take = where === "inc" && u.cmd && s.code === L().command_status;
+    const b = el("button", "mini" + (s.code === u.status ? " on" : ""), take ? "Take command" : statusLabel(who, s.code));
     statusColors(b, s);
-    b.title = s.code;
+    b.title = take ? `Command from ${u.cmd}` : s.code;
     b.disabled = s.code === u.status;
     b.addEventListener("click", (e) => {
       e.stopPropagation();
       if (s.role === "oos") { cad.ask = { uid: u.id, status: s.code, where, text: "" }; render(); }
+      else if (where === "board" && s.role !== "free" && pageInc()) setUnitStatus(u.id, s.code, "", undefined, pageInc().id);   // on an incident page: that call, no picker
       else if (where === "board" && s.role !== "free") { cad.pick = { uid: u.id, status: s.code }; render(); }
       else if (where === "board" && who.placeholder && (who.incident_ids || []).length) {
         const n = who.incident_ids.length;
         UI.confirm(`${who.name}: ${statusLabel(who, s.code)} clears it from ${n} call${n === 1 ? "" : "s"}.`, { ok: statusLabel(who, s.code) })
           .then((ok) => { if (ok) setUnitStatus(u.id, s.code, "", onCall(who, cad.sel) ? cad.sel : undefined); });
-      } else setUnitStatus(u.id, s.code);
+      } else setUnitStatus(u.id, s.code, "", where === "inc" ? u.iid : undefined);
     });
     box.append(b);
+  }
+  if (where === "board" && !who.placeholder && who.response !== "agency" && roleOf(who.status) !== "oos") {
+    const inc = pageInc();
+    if (!inc || !onCall(who, inc.id)) {
+      const add = el("button", "mini", "Add to incident");
+      add.type = "button";
+      add.title = inc ? `Add ${who.name} to ${incTitle(inc)}` : `Add ${who.name} to an open incident`;
+      add.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (inc) addUnitTo(who, inc);
+        else { cad.pick = { uid: u.id, status: "", add: true }; render(); }
+      });
+      box.append(add);
+    }
   }
   return box;
 }
 
-// The Units panel offers every status (an incident's Assigned rows carry none: its units' statuses are set there);
+// On an incident only the next steps (cad_lists.json status_flow, sent per assignment as `next`):
+// Dispatched -> Responding, On location, Available, Out of service ... The board offers every status;
 // another agency's unit, its set's (#219: EMS, PD, ConEd ... like our rigs; a keyholder Notified ... Done).
 function statusChoices(u, where) {
   const all = L().unit_statuses || [];
@@ -2122,7 +2164,11 @@ function statusChoices(u, where) {
   const only = ((L().agency_status_sets || {}).third_party_only) || [];     // DO: a third party's only
   let mine = set ? set.statuses.map((c) => all.find((s) => s.code === c)).filter(Boolean) : all.filter((s) => !only.includes(s.code));
   if (u.placeholder) return mine.filter((s) => s.code === u.quarters);   // in quarters only: the county assigns it
-  return mine;
+  if (where !== "inc") return mine;
+  const flow = L().status_flow || {};
+  const next = u.next || (!set && (flow[u.status] || flow["*"]));
+  if (!next) return mine;                              // a server without the flow: as before
+  return next.map((c) => all.find((s) => s.code === c)).filter((s) => s && (set || !only.includes(s.code)));
 }
 // Follow a rig on the map (#358, cadmap.js): its unit-board row and its row on an incident, while it is on the map;
 // hovering (or focusing) either row rings it wider there. Only on a map already on screen: never a view switch (a new
@@ -2205,7 +2251,7 @@ function renderOnUnits(inc) {
     sig: (a) => (a.outside ? JSON.stringify(["o", a.name, a.department, a.via, a.dispatched_at, a.enroute_at, a.onscene_at,
       a.command_at, a.cleared_at, talkSig(a.code)]) : JSON.stringify([a.status, a.dispatched_at, a.enroute_at, a.onscene_at, a.cleared_at, cad.listSig.length, cmd,
       (a.next || []).join(), (a.return || []).join(), talkSig(a.name), window.DispatchMode ? DispatchMode.sig(inc, a) : "",
-      !a.cleared_at && onMap(a.name)])),
+      cad.ask && cad.ask.uid === a.unit_id && cad.ask.where === "inc" ? cad.ask.status : null, !a.cleared_at && onMap(a.name)])),
     make: () => { const li = el("li", "ou"); hoverRig(li); return li; },
     fill: (li, a) => {
       if (a.outside) { outsideRow(li, a); return; }
@@ -2225,8 +2271,11 @@ function renderOnUnits(inc) {
       const talk = !a.cleared_at && Radio.talkingFor(a.name);
       if (talk) head.append(el("span", "talk-badge", `${talk.ended ? "Ended" : "TX"} ${chName(talk)}`));
       if (!a.cleared_at && onMap(a.name)) head.append(followBtn(a.name));
-      // a unit's status is set from the Units panel on the right (statusButtons "board"), never here
-      if (a.cleared_at && isOpen(inc) && (a.return || []).length) head.append(returnButtons(inc, a));
+      if (!a.cleared_at && isOpen(inc)) {
+        head.append(statusButtons({ id: a.unit_id, status: a.status, next: a.next, cmd: cmd !== a.name && cmd,
+          status_set: a.status_set || "", iid: inc.id }, "inc"));
+      }
+      else if (a.cleared_at && isOpen(inc) && (a.return || []).length) head.append(returnButtons(inc, a));
       li.replaceChildren(head);
     },
     empty: "None",
@@ -3466,9 +3515,10 @@ async function submitAddUnit(status) {
   }
 }
 
-async function setUnitStatus(uid, status, note = "", call) {   // call: the incident row's (a placeholder: that call only)
+async function setUnitStatus(uid, status, note = "", call, incident_id) {   // call: the incident row's (a placeholder: that call only)
   try {
-    await api("POST", `/api/cad/unit/${uid}/status`, { status, operator: operator(), note, ...(call ? { call } : {}) });
+    await api("POST", `/api/cad/unit/${uid}/status`, { status, operator: operator(), note, ...(call ? { call } : {}),
+      ...(incident_id ? { incident_id } : {}) });
   } catch (e) {
     UI.toast(e.message, "err");
   }
@@ -3921,7 +3971,8 @@ function renderUnits() {
       sig: (u) => JSON.stringify([u.status, u.status_at, u.incident_number, u.out_of_service, u.spare, cad.openUnit === u.id,
         talkSig(u.name),
         cad.ask && cad.ask.uid === u.id && cad.ask.where === "board" ? cad.ask.status : null, cad.listSig.length,
-        cad.pick && cad.pick.uid === u.id ? cad.pick.status : null, !BOARD && onMap(u.name)]),
+        cad.pick && cad.pick.uid === u.id ? cad.pick.status : null, !BOARD && onMap(u.name),
+        cad.openUnit === u.id ? [cad.sel, (u.incident_ids || []).join(), u.incident_id] : null]),
       make: () => {
         const li = el("li", "urow item");
         hoverRig(li);
