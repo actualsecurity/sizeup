@@ -170,7 +170,7 @@ def test_lol_stalls_while_primary_then_both_down_says_so_once_then_recovers(rig)
         downs.append(ly.down_since is not None)
     assert downs[-1] and ly.all_down()
     said = [m for m in logs if "no source answering" in m]
-    assert len(said) == 1 and "adsb.fi: rate limited" in said[0] and "adsb.lol: URLError" in said[0]   # once
+    assert len(said) == 1 and "adsb.fi: rate limited" in said[0] and "adsb.lol: Error: URLError" in said[0]   # once
     rows = ly.feed_health()
     assert rows[0]["key"] == "aircraft:down" and rows[0]["label"] == "Aircraft: no source answering"
     assert rows[0]["state"] == "down" and rows[0]["why"] == "" and "adsb.fi: rate limited" in rows[0]["title"]
