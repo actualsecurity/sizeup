@@ -223,7 +223,7 @@ def test_one_feed_hanging_never_holds_up_the_other_feed_or_the_map(servers, monk
             time.sleep(0.1)
         assert lol.st["rest_until"] > time.time() and "connect" in lol.st["why"]   # it gave up after CONNECT_S: resting
         assert ly.primary() is fis                                # adsb.fi carries on as the primary
-        assert any("adsb.lol: URLError" in m and "resting" in m for m in logs)
+        assert any("adsb.lol: Error: URLError" in m and "resting" in m for m in logs)
     finally:
         ly.stop()
 

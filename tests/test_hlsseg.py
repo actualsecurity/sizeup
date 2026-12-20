@@ -464,7 +464,7 @@ def test_a_segment_cut_short_is_fetched_again_and_only_the_whole_one_is_served()
     assert (code, body, ctype) == (200, whole, "video/MP2T") and len(f.urls) == 2
     f.segs["media_w1_1226.ts"] = [ValueError("cut short"), ValueError("cut short")]
     code, body, _, _ = r.get(SEG + "media_w1_1226.ts", "")
-    assert code == 502 and "media_w1_1226.ts refused (ValueError)" in "\n".join(r.logs)
+    assert code == 502 and "media_w1_1226.ts refused (Error: ValueError)" in "\n".join(r.logs)
     assert r._segment_locks == {}                                            # no lock left behind
 
 
