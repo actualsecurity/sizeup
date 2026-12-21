@@ -37,6 +37,7 @@ from typing import Callable
 
 from sizeup.aircraft import (AREA_LIMITS, ARP, EMERGENCY_SQUAWKS, FORWARD_AREA, FORWARD_FAST_S, FORWARD_SLOW_S,
                              WIRE_MAX, ReceiverFeed, Snapshot, http_get, nm, wire)
+from sizeup.logerr import kind as errkind
 from sizeup.cloud.client import HubError
 from sizeup.radio import adsbd
 
@@ -222,8 +223,9 @@ class AircraftForwarder:
             wait = min(BACKOFF_S[1], BACKOFF_S[0] * 2 ** min(self.fails - 1, 30))
             self.next_post = now + wait * random.uniform(0.9, 1.1)
             if self.error_since is None or self.fails in (1, 10) or self.fails % 100 == 0:
-                self.log(f"aircraft to the hub: {e}; dropped (live data isn't queued), next try in {wait:.0f} s")
-            self.last_error, self.error_since = str(e)[:200], self.error_since or now
+                self.log(f"aircraft to the hub: {errkind(e)}; dropped (live data isn't queued), next try in {wait:.0f} s")
+            self.last_error = str(e)[:200]
+            self.error_since = self.error_since or now
             self.deltas.reset()                     # the hub may have missed it: everything, next time
             return "failed"
         self.posts += 1
@@ -261,7 +263,7 @@ class AircraftForwarder:
             try:
                 self.step(t0)
             except Exception as e:  # noqa: BLE001 - the forwarder must never die
-                self.log(f"aircraft to the hub: {type(e).__name__}: {e}")
+                self.log(f"aircraft to the hub: {errkind(e)}")
             self._stop.wait(max(0.05, READ_S - (self.clock() - t0)))
         if self.c is not None:
             try:

@@ -130,7 +130,7 @@ def test_memwatch_loop_runs_the_health_watchdog_and_survives_its_errors(monkeypa
     th = threading.Thread(target=w.run, args=(stop,), daemon=True)
     th.start()
     th.join(5)
-    assert len(calls) >= 3 and any("health watchdog: RuntimeError" in x for x in logs)
+    assert len(calls) >= 3 and any("health watchdog: Error: RuntimeError" in x for x in logs)
 
 
 def test_the_hub_wires_the_health_watchdog_into_memwatch(tmp_path):

@@ -568,7 +568,7 @@ class Watch:
                 self._written, self._at = b, now
         except OSError as e:
             if self._written is not None:
-                self.log(f"auto-update: can't write {self.want}: {e}")
+                self.log(f"auto-update: can't write {self.want}: {errkind(e)}")
             self._written = None
 
     def state(self) -> dict:
@@ -609,6 +609,20 @@ class Watch:
 
 
 # -- the updater (root) --------------------------------------------------------------------------------
+
+def errkind(e: BaseException | None) -> str:
+    """An exception's type and its exit code or errno, never its message (this file imports nothing of sizeup, so it is
+    sizeup.logerr.kind's twin). A log line must not carry what an exception's text quotes (a path, a URL). Never raises."""
+    try:
+        parts = [type(e).__name__]
+        for attr in ("code", "errno"):
+            v = getattr(e, attr, None)
+            if isinstance(v, int) and not isinstance(v, bool) and v:
+                parts.append(str(v))
+        return " ".join(parts)
+    except Exception:  # noqa: BLE001 - a log call never raises
+        return "error"
+
 
 class StepError(RuntimeError):
     def __init__(self, msg: str, code: int = 1):
@@ -784,7 +798,7 @@ class Updater:
         try:
             r = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=120)
         except (OSError, subprocess.SubprocessError) as e:
-            self.note(f"auto-update: systemctl {' '.join(args)}: {type(e).__name__}: {e}")
+            self.note(f"auto-update: systemctl {' '.join(args)}: {errkind(e)}")
             return False
         if r.returncode != 0:
             self.note(f"auto-update: systemctl {' '.join(args)}: {(r.stderr or r.stdout).strip()[-200:]}")
@@ -805,7 +819,7 @@ class Updater:
         try:
             unit.unlink()
         except OSError as e:
-            self.note(f"auto-update: {unit} not removed: {e}")
+            self.note(f"auto-update: {unit} not removed: {errkind(e)}")
         self.systemctl("daemon-reload")
 
     def activate(self, name: str, leaving: str = "") -> None:
@@ -1365,7 +1379,7 @@ class Updater:
             if rec.get("error") != str(e):
                 self.save(st, adapter=dict(rec, error=str(e)[:300], configured=True, repo=repo_name(want["repo"]),
                                            ref=want["ref"]))
-                self.note(f"auto-update: {e}: staying as it is")
+                self.note(f"auto-update: {errkind(e)}: staying as it is")
             return 0
         rec.update(configured=True, repo=repo_name(want["repo"]), ref=want["ref"], remote=commit, error="",
                    checked=self.clock())
@@ -1394,7 +1408,7 @@ class Updater:
                        checked=self.clock())
         except StepError as e:
             rec.update(configured=True, repo=repo_name(ad["repo"]), ref=ad["ref"], error=str(e)[:300])
-            self.note(f"auto-update: {e}" + (f": keeping adapter {known[:7]}" if known else ""))
+            self.note(f"auto-update: {errkind(e)}" + (f": keeping adapter {known[:7]}" if known else ""))
             return ad, "", known
         if self.adapter_blocked(st, commit):
             commit = ""
@@ -1668,13 +1682,14 @@ class Updater:
         """Progress: the journal only."""
         self.out(line)
 
-    def result(self, line: str, detail: str = "") -> None:
+    def result(self, line: str, detail: str = "", journal: str = "") -> None:
         """The one line per attempt: the journal and /var/log/sizeup-update.log (and state.json's "last", which the
         hub's deploy check prints into the public GitHub Actions log). detail: the adapter's own words (its reason,
-        repo, commit, #301): the journal and the log on the station only, never "last"."""
+        repo, commit, #301): the journal and the log on the station only, never "last". journal: what the journal gets
+        instead of the line (the journal is shipped to the hub's logs, #930: an error's text stays in the log file)."""
         self._line = public(line)
         line += f" · {detail}" if detail else ""
-        self.out(line)
+        self.out((journal + (f" · {detail}" if detail else "")) if journal else line)
         try:
             with self.p.log.open("a") as f:
                 f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.clock()))}  {line}\n")
@@ -1891,7 +1906,7 @@ class Updater:
             try:
                 self.git("fetch", "--force", "origin", f"+refs/heads/{MAIN}:refs/remotes/origin/{MAIN}", timeout=60)
             except (StepError, subprocess.TimeoutExpired, OSError) as e:
-                self.note(f"auto-update: can't look up the hub's {short(w)} ({e}): switching to the staged build")
+                self.note(f"auto-update: can't look up the hub's {short(w)} ({errkind(e)}): switching to the staged build")
                 return True
         full = self.git("rev-parse", "--verify", "--quiet", f"{w}^{{commit}}", check=False)
         return bool(full) and self.is_ancestor(sha, full)
@@ -1973,7 +1988,9 @@ class Updater:
             try:
                 self.git("fetch", "--force", "origin", f"+refs/heads/{MAIN}:refs/remotes/origin/{MAIN}")
             except (StepError, subprocess.TimeoutExpired, OSError) as e:     # (git() makes the last two StepErrors)
-                self.result(f"{tag}: can't fetch ({e}): staying on {short(build)}; trying again at the next check")
+                self.result(f"{tag}: can't fetch ({e}): staying on {short(build)}; trying again at the next check",
+                            journal=f"{tag}: can't fetch ({errkind(e)}): staying on {short(build)}; trying again at the "
+                                    "next check")
                 self.save(st, state="behind", current=build, last=dict(last, result="no fetch", why=str(e)[:300]))
                 return 1
             sha = self.git("rev-parse", "--verify", "--quiet", f"{want}^{{commit}}", check=False)
@@ -2029,7 +2046,7 @@ class Updater:
             try:
                 self.clean_base(sha, st)
             except StepError as e:
-                self.note(f"auto-update: {e}")
+                self.note(f"auto-update: {errkind(e)}")
         got = (self.release_adapter(target) or {}).get("commit", "")
         if ad is not None or have_c:
             last.update(adapter=got[:12], adapter_from=have_c[:12])
@@ -2119,7 +2136,8 @@ class Updater:
         preflight = isinstance(e, StepError) and e.code == PREFLIGHT_EXIT
         why_e = str(e) if isinstance(e, StepError) else f"{type(e).__name__}: {e}"
         if only:
-            self.result(f"{tag}: not built ({why_e}); still on {short(build)}; trying again at the next check")
+            self.result(f"{tag}: not built ({why_e}); still on {short(build)}; trying again at the next check",
+                        journal=f"{tag}: not built ({errkind(e)}); still on {short(build)}; trying again at the next check")
             self.save(st, state="current", current=build,
                       last=dict(last, result="build failed, will retry", why=why_e[:300], seconds=secs))
             return 1
@@ -2128,14 +2146,18 @@ class Updater:
             self._failed(st, sha, why)
             st.pop("retry", None)
             self.result(f"{tag}: not switched ({why}); still on {short(build)}; not trying {short(sha)} again "
-                        "until the hub moves on")
+                        "until the hub moves on",
+                        journal=f"{tag}: not switched ({'preflight: ' if preflight else ''}{errkind(e)}); still on "
+                                f"{short(build)}; not trying {short(sha)} again until the hub moves on")
             self.save(st, state="failed", current=build,
                       last=dict(last, result="preflight failed" if preflight else "build failed", why=why, seconds=secs))
             return 1
         st["retry"][sha]["why"] = why_e[:200]
         at = _clock(st["retry"][sha]["next_at"])
         self.result(f"{tag}: couldn't build it yet ({why_e}); still on {short(build)}; trying again after {at} "
-                    f"(try {n} of {MAX_STAGES})")
+                    f"(try {n} of {MAX_STAGES})",
+                    journal=f"{tag}: couldn't build it yet ({errkind(e)}); still on {short(build)}; trying again after "
+                            f"{at} (try {n} of {MAX_STAGES})")
         self.save(st, state="behind", current=build,
                   last=dict(last, result="build failed, will retry", why=why_e[:300], seconds=secs))
         return 1
@@ -2252,7 +2274,7 @@ class Updater:
                     tmp.unlink()
                 except OSError:
                     pass
-                self.note(f"auto-update: can't write {dst}: {e}")
+                self.note(f"auto-update: can't write {dst}: {errkind(e)}")
             stale.append(src.name)
         return f"{WINDOWS_STALE} ({', '.join(stale)})" if stale else ""
 
@@ -2728,8 +2750,8 @@ def main(argv: list[str] | None = None) -> int:
         r = u.report()
         print("\n".join(status_lines(r) if a.cmd == "status" else doctor_lines(r)))
     except Exception as e:  # noqa: BLE001 - status must never take the CLI down
-        print(f"version:   ? (the updater's state can't be read: {type(e).__name__}: {e})" if a.cmd == "status"
-              else f"  FAIL  the updater's state can't be read ({type(e).__name__}: {e}): /var/lib/sizeup-update/state.json")
+        print(f"version:   ? (the updater's state can't be read: {errkind(e)})" if a.cmd == "status"
+              else f"  FAIL  the updater's state can't be read ({errkind(e)}): /var/lib/sizeup-update/state.json")
     return 0
 
 

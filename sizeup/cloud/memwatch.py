@@ -20,6 +20,7 @@ import threading
 import time
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup.memdiag import cgroup_memory
 
 CHECK_S = 30.0
@@ -83,7 +84,8 @@ class MemWatch:
         self._handed = self.clock()
         why = self.redeploy()
         if why:
-            self.log(f"memwatch: planned handover at {pct:.0f}% refused: {why}")
+            # (the log gets the error's type only; the notice below says all)
+            self.log(f"memwatch: planned handover at {pct:.0f}% refused: {why.partition(':')[0]}")
             self.notify("Hub memory critical: redeploy now", f"{pct:.0f}% ({mb} MB). The planned handover was refused "
                         f"({why}); redeploy the hub at a quiet moment", 4)
             return "refused"
@@ -97,9 +99,9 @@ class MemWatch:
             try:
                 self.tick()
             except Exception as e:  # noqa: BLE001 - the watchdog never takes the hub down
-                self.log(f"memwatch: {type(e).__name__}: {e}")
+                self.log(f"memwatch: {errkind(e)}")
             if self.also is not None:
                 try:
                     self.also()
                 except Exception as e:  # noqa: BLE001 - nor the Health watchdog it runs
-                    self.log(f"memwatch: health watchdog: {type(e).__name__}: {e}")
+                    self.log(f"memwatch: health watchdog: {errkind(e)}")

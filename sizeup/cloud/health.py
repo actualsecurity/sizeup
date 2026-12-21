@@ -198,6 +198,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import quote
 
+from sizeup.logerr import kind as errkind
 from sizeup import tz
 from sizeup.channels import CHATTER_PER_MIN
 from sizeup.cloud.autoupdate import public, same_build, short
@@ -947,7 +948,7 @@ class StationHealth:
                                              separators=(",", ":")))
             self._cover_saved = json.dumps(self._cover, sort_keys=True)
         except Exception as e:  # never in the way of the alerts themselves
-            self.log(f"health: can't save the alerts: {type(e).__name__}: {e}")
+            self.log(f"health: can't save the alerts: {errkind(e)}")
 
     def _save_gaps(self, now: float) -> None:
         if self.db is None or now - self._gaps_saved < SAVE_GAPS_S:
@@ -1003,7 +1004,7 @@ class StationHealth:
             why = f"{type(e).__name__}"
             if self.__dict__.get("_model_said") != why:
                 self._model_said = why
-                self.log(f"health: the station's report not read: {why}: {str(e)[:160]}")
+                self.log(f"health: the station's report not read: {errkind(e)}")
             out = self._model(now, {})
             out["reported"], out["unreadable"] = False, why
             out["hints"].append({"channel": "Station", "level": "warn", "text": f"its last report unreadable ({why})"})
@@ -2045,7 +2046,7 @@ class StationHealth:
                 why = type(e).__name__
                 if self.__dict__.get("_conds_said") != why:
                     self._conds_said = why
-                    self.log(f"health: the station's report not judged: {why}: {str(e)[:160]}")
+                    self.log(f"health: the station's report not judged: {errkind(e)}")
                 m = dict(m, reported=False)
                 conds, judged = self.conditions(m, now)
             mutes = self._mutes(now)
@@ -2072,7 +2073,7 @@ class StationHealth:
                          "since": float(c.get("since") or now), "raised": now, "pushed": False, "who": c.get("who") or {}}
                     self.active[key] = a
                     changes.append(("start", a))
-                    self.log(f"health: ALERT {a['title']}: {a['text']} (since {_hhmm(a['since'])})")
+                    self.log(f"health: ALERT {a['title']} (since {_hhmm(a['since'])})")      # (its text: the notification and the panel)
                 else:
                     self._escalate(a, c)
                     a.update(severity=c["severity"], title=c["title"], text=c["text"], who=c.get("who") or a.get("who") or {})
@@ -2173,7 +2174,7 @@ class StationHealth:
         a["title"] = f"SDR {serial} removed from config"
         a["text"] = f"jobs now on SDR {', '.join(on)}" if on else (f"{job} on no dongle" if job else "it had no job")
         a["removed"] = True
-        self.log(f"health: {a['title']} ({a['text']}): not a recovery")
+        self.log(f"health: {a['title']}: not a recovery")
         n = self.notifier
         if a.get("pushed") and n is not None and n.enabled:
             n.send(f"{a['title']} ({a['text']})", f"SDR {serial} gone since {_hhmm(a['since'])}, now out of the config: "
@@ -2364,7 +2365,7 @@ class StationHealth:
             try:
                 self.tick()
             except Exception as e:  # the watcher must never die
-                self.log(f"health: {type(e).__name__}: {e}")
+                self.log(f"health: {errkind(e)}")
 
     def watchdog(self) -> str:
         """The monitor's heartbeat and watchdog, called from ANOTHER thread (the memory watchdog's loop, every 30 s;

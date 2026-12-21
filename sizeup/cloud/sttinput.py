@@ -67,6 +67,7 @@ from typing import Callable
 
 import numpy as np
 
+from sizeup.logerr import kind as errkind
 from sizeup.audiostore import STT_SRC
 from sizeup.cloud import flac
 from sizeup.stt import radio_voice, wav_bytes
@@ -286,7 +287,7 @@ class Encoder:
     def _failed_once(self, e: Exception, what: str = "made") -> None:
         if self._said != type(e).__name__:
             self._said = type(e).__name__
-            self.log(f"hub link: speech-to-text input not {what}: {type(e).__name__}: {e}")
+            self.log(f"hub link: speech-to-text input not {what}: {errkind(e)}")
 
     def _run(self) -> None:
         """PRE / FIRE: made here at once. NORMAL / LOW: handed to the helper, one at a time, when not held."""
@@ -365,14 +366,14 @@ class Encoder:
             else:
                 self._target, self.where = None, "thread (no sizeup-stt-encode service)"
 
-    def _thread_for_now(self, why: str, quick: bool = False) -> None:
+    def _thread_for_now(self, why: str, quick: bool = False, said: str = "") -> None:
         self._close_worker()
         if quick:                                               # (it died: likely restarting, looked for again soon)
             self._quick_until = time.monotonic() + QUICK_FOR_S
         retry = self._retry_in()
         self._target, self._look_at, self._fails = None, time.monotonic() + retry, 0
         self.where = f"thread ({why})"
-        self._say("thread", f"{why}: made on the station's helper thread, the worker looked for again in "
+        self._say("thread", f"{said or why}: made on the station's helper thread, the worker looked for again in "
                             f"{retry:.0f} s")
 
     def _set_unhealthy(self, bad: bool, why: str = "") -> None:
@@ -443,7 +444,7 @@ class Encoder:
                 self._say("ok", f"the worker ({self.where}) makes them")
                 return got
             except sttencode.Mismatch as e:
-                self._thread_for_now(str(e))
+                self._thread_for_now(str(e))      # (sttencode.Mismatch: our own fixed words)
             except sttencode.Dead as e:
                 self._close_worker()
                 self._set_unhealthy(False)
@@ -451,9 +452,10 @@ class Encoder:
                     raise _Stopped() from None
                 self._fails += 1
                 if self._fails >= WORKER_FAILS:
-                    self._thread_for_now(f"the worker failed {WORKER_FAILS} times: {e}", quick=True)
+                    self._thread_for_now(f"the worker failed {WORKER_FAILS} times: {e}", quick=True,
+                                         said=f"the worker failed {WORKER_FAILS} times: {errkind(e)}")
                 else:
-                    self._say("dead", f"the worker is gone ({e}): this one on the station's helper thread")
+                    self._say("dead", f"the worker is gone ({errkind(e)}): this one on the station's helper thread")
         if self._stop:
             raise _Stopped()
         return _blob(desc, fm, offset, audio)                   # (no worker, or a dead one: here)
@@ -615,7 +617,7 @@ def read(audio_db, cid: str, voice_offset_s: float = 0.0, log=None) -> SttAudio 
             return SttAudio(pcm, rate, INPUT_SRC, off, data)
         except (flac.FlacError, ValueError, TypeError, MemoryError) as e:
             if log is not None:
-                log(f"stt input: {cid}: not readable ({type(e).__name__}: {str(e)[:80]}): the listening clip instead")
+                log(f"stt input: {cid}: not readable ({errkind(e)}): the listening clip instead")
     wav = audio_db.get(cid)
     got = _wav(wav) if wav else None
     if got is None:

@@ -40,6 +40,7 @@ from typing import Callable
 
 import numpy as np
 
+from sizeup.logerr import kind as errkind
 from sizeup.cloud.client import HubError
 from sizeup.stt import LIVE_CLASSES
 
@@ -201,11 +202,11 @@ class StationWorker:
                     self.run_job(job)
             except HubError as e:
                 self.stats["error"] = str(e)[:200]
-                self._say(f"pool worker: {e}")
+                self._say(f"pool worker: {errkind(e)}")
                 self._stop.wait(10.0 if e.status not in (401, 403) else 300.0)
             except Exception as e:  # noqa: BLE001 - the worker never takes the station down
                 self.stats["error"] = f"{type(e).__name__}: {e}"[:200]
-                self._say(f"pool worker: {self.stats['error']}")
+                self._say(f"pool worker: {errkind(e)}")
                 self._stop.wait(10.0)
 
     def _say(self, msg: str) -> None:

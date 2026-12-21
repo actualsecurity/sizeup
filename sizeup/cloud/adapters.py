@@ -67,6 +67,7 @@ GROUP = "sizeup.incident_sources"         # = sizeup.sources.ENTRY_POINT_GROUP a
 SOURCE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")      # = sizeup.sources.SOURCE_ID
 
 from sizeup.procenv import credential  # noqa: E402,F401 - an adapter's credentials: credential("FEED_USER")
+from sizeup.logerr import kind as errkind
 
 __all__ = ["GROUP", "HubRefused", "Resets", "SOURCE_ID", "credential", "discover", "hub_guard", "request_reset",
            "require_station"]
@@ -86,7 +87,7 @@ def hub_guard(role, log: Callable[[str], None], entry_points: Callable | None = 
         _guard(role)
         return []
     except HubRefused as refused:
-        why = str(refused)
+        why = errkind(refused)
     if entry_points is None:
         from importlib.metadata import entry_points
     try:

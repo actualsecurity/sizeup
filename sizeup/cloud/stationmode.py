@@ -33,6 +33,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup import tz
 from sizeup.cloud.autoupdate import Watch
 from sizeup.cloud.client import HubClient, HubError
@@ -180,7 +181,7 @@ class StationMode:
             d = json.loads(self.path.read_text())
             return d if isinstance(d, dict) else None
         except (OSError, ValueError) as e:
-            self.log(f"station: {self.path.name} unreadable ({e}): using config.toml")
+            self.log(f"station: {self.path.name} unreadable ({errkind(e)}): using config.toml")
             return None
 
     def _save(self, operator: str) -> None:
@@ -333,7 +334,7 @@ class StationMode:
                     Editor._audit(db, time.time(), operator, "system", key, old, new)
             cad.store.rev += 1                  # the Settings page (and its audit log) reloads
         except Exception as e:  # noqa: BLE001 - the switch itself already happened
-            self.log(f"station: audit not written: {type(e).__name__}: {e}")
+            self.log(f"station: audit not written: {errkind(e)}")
 
     # -- what the pages show --------------------------------------------------------------------------
 
