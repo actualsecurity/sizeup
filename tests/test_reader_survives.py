@@ -138,7 +138,7 @@ def test_a_forced_error_in_feed_mid_transmission_is_logged_counted_and_the_next_
     assert first.reason == "error" and 0.4 < first.end - first.start < 0.7   # what was heard before it: kept
     assert rest.reason == "quiet" and 1.3 < rest.end - rest.start < 2.0     # its reference kept: the rest of it too
     assert second.reason == "quiet" and 1.8 < second.end - second.start < 2.8
-    assert r.errors.count == 1 and st["errors"] == 1 and st["error"].startswith("RuntimeError (")
+    assert r.errors.count == 1 and st["errors"] == 1 and st["error"].startswith("Error: RuntimeError (")
     assert "forced in feed" not in st["error"]          # (#930) its type and where, never its text
     assert not st["faulted"] and "word" not in st
     (line,) = [e for e in events if "processing error" in e]
@@ -168,7 +168,7 @@ def test_repeated_errors_fault_the_channel_without_spinning(tmp_path, no_stall):
         r.stop()
         r.drain(10)
     assert st["faulted"] and st["errors"] == len(audio) // FRAME and st["word"] == "errors"
-    assert "processing errors: RuntimeError (" in st["detail"] and "forced in feed" not in st["detail"]
+    assert "processing errors: Error: RuntimeError (" in st["detail"] and "forced in feed" not in st["detail"]
     assert len(events) <= 3                              # the first with its traceback, the fault: never one a frame
     assert any("faulted" in e for e in events) and not got
     # Health: the channel's fault (critical), from the station's radios row
@@ -482,7 +482,7 @@ def test_a_tap_error_after_feed_returned_a_transmission_never_loses_it():
     audio = np.concatenate([hiss(4.0), carrier(RATE * 2, 30.0), hiss(2.0)])
     segs = [s for i in range(0, len(audio) - FRAME + 1, FRAME) if (s := sq.feed(audio[i:i + FRAME])) is not None]
     assert len(segs) == 1 and 1.8 < segs[0].end - segs[0].start < 2.8
-    assert logs[0] == "live tap error (1): RuntimeError"     # (#930) its type, never its text
+    assert logs[0] == "live tap error (1): Error: RuntimeError"     # (#930) its type, never its text
 
 
 def test_errors_keep_the_reference_until_the_reader_is_faulted_then_it_starts_over():

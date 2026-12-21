@@ -125,7 +125,7 @@ def test_a_failing_sample_does_not_hide_the_hourly_line_and_is_said_once_an_hour
     monkeypatch.setattr(sl, "scan", boom)
     for i in range(0, 7300, 60):
         ll.tick(float(i))
-    errs = [x for x in said if x.startswith("station load: RuntimeError (at ")]
+    errs = [x for x in said if x.startswith("station load: Error: RuntimeError (at ")]
     assert len(errs) == 3 and "test_stationload.py:" in errs[0]
     assert sum(x.startswith("station load last hour:") for x in said) == 2     # the line still comes, hourly
 
@@ -136,4 +136,4 @@ def test_a_failing_text_is_said_once_an_hour(monkeypatch, tmp_path):
     monkeypatch.setattr(ll, "text", lambda: 1 / 0)
     for i in range(0, 3600 * 3 + 60, 60):
         ll.tick(float(i))
-    assert len(said) == 3 and all(x.startswith("station load: ZeroDivisionError (at ") for x in said)
+    assert len(said) == 3 and all(x.startswith("station load: Error: ZeroDivisionError (at ") for x in said)
