@@ -308,7 +308,7 @@ def test_a_hook_that_raises_never_stops_the_receiver(tmp_path, monkeypatch):
     r.on_stall = lambda: 1 / 0
     r.start()
     try:
-        assert _until(lambda: any("hook error: ZeroDivisionError" in e for e in events))
+        assert _until(lambda: any("hook error: Error: ZeroDivisionError" in e for e in events))
         assert not r._stop.is_set()
     finally:
         r.stop()

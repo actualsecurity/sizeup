@@ -222,8 +222,8 @@ def errkind(e: BaseException | None) -> str:
     answers: tests/test_radio_log_privacy.py). Never raises."""
     try:
         if e is None:
-            return "none"
-        parts = [type(e).__name__]
+            return "Error: none"
+        parts = ["Error:", type(e).__name__]
         code, status, err = getattr(e, "code", None), getattr(e, "status", None), getattr(e, "errno", None)
         if (isinstance(code, str) and 0 < len(code) <= 40 and code.isascii() and code[0].isalpha()
                 and code.replace(".", "_").isidentifier()):
@@ -237,7 +237,7 @@ def errkind(e: BaseException | None) -> str:
             parts.append(f"errno {err}")
         return " ".join(parts)
     except Exception:  # noqa: BLE001 - a log call never raises
-        return "error"
+        return "Error: error"
 
 
 def unit_script_command(workdir: str | Path, value: str | None = None) -> str:
