@@ -217,7 +217,7 @@ def test_a_handler_error_is_logged_and_the_next_transmission_still_handled():
     w = SegmentWorkers("FG1", handler, events.append)
     for k in range(3):
         w.put(Channel(453.0375, "FG1"), Segment(float(k), k + 0.5, np.zeros(10, np.float32)))
-    assert w.drain(10) and done == [1.0, 2.0] and events == ["segment handler error: ValueError"]
+    assert w.drain(10) and done == [1.0, 2.0] and events == ["segment handler error: Error: ValueError"]
     assert not any("boom" in e for e in events)         # (#930) its type, never its text
 
 
