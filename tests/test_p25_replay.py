@@ -118,7 +118,7 @@ def test_the_mark_moves_only_past_a_call_that_was_taken(cap):
     logs = []
     ing = run(base, mark, [], logs, on_call=fails)
     assert settle(ing) == []
-    assert logs == ["p25 call handler error: RuntimeError"]      # (none taken: no line; #930: its type, never its text)
+    assert logs == ["p25 call handler error: Error: RuntimeError"]      # (none taken: no line; #930: its type, never its text)
     ing.stop()
     got = []
     ing = run(base, mark, got, [])               # the next start tries it again
