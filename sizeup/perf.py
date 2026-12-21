@@ -41,6 +41,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from typing import Callable, Iterable
+from sizeup.logerr import kind as errkind
 
 TICK_S = 60.0                # the accounting's period
 KEEP_TICKS = 60              # ... and how many are kept: an hour
@@ -745,7 +746,7 @@ class Perf:
             try:
                 self.tick()
             except Exception as e:  # noqa: BLE001 - never dies, never in the way
-                self.log(f"perf: {type(e).__name__}: {e}")
+                self.log(f"perf: {errkind(e)}")
 
     def thread_exit(self) -> None:
         """Called by a thread as it ends (the web server's request threads): its CPU not yet counted, to its group.
@@ -990,7 +991,7 @@ class Perf:
                 out = self._sample(seconds, hz)
             except Exception as e:  # noqa: BLE001 - never in the way
                 out = {"error": f"{type(e).__name__}"}
-                self.log(f"perf: profile: {type(e).__name__}: {e}")
+                self.log(f"perf: profile: {errkind(e)}")
         finally:                                    # whatever happened (the log itself failing too): never left "running"
             ran = time.perf_counter() - t0
             out.update(started=started, asked_s=seconds)

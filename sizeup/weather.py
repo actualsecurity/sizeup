@@ -75,6 +75,7 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from sizeup import USER_AGENT as UA
+from sizeup.logerr import kind as errkind
 
 TZ = ZoneInfo("America/New_York")
 NWS_API = "https://api.weather.gov"
@@ -556,9 +557,9 @@ class Weather:
         except HTTPError as e:
             return self._failed(feed, now, e.code, f"HTTP {e.code}")
         except (URLError, OSError, ValueError, KeyError, TypeError) as e:
-            return self._failed(feed, now, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}")
+            return self._failed(feed, now, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", kind=errkind(e))
         except Exception as e:  # noqa: BLE001 - a surprise in one feed must not stop the others
-            return self._failed(feed, now, 0, f"{type(e).__name__}: {e}")
+            return self._failed(feed, now, 0, f"{type(e).__name__}: {e}", kind=errkind(e))
         st = self.status[feed]
         st.update(at=now, error="", fails=0, next=now + EVERY_S[feed])
         self._changed()
@@ -587,12 +588,13 @@ class Weather:
         gp = parse_predictions(self._get(coops_url("predictions", self.gauge_station[0], interval="6", **rng)))
         self.hilo, self.hourly, self.gauge_pred = hilo, hourly, gp
 
-    def _failed(self, feed: str, now: float, code: int, why: str, st: dict | None = None) -> bool:
+    def _failed(self, feed: str, now: float, code: int, why: str, st: dict | None = None, kind: str = "") -> bool:
         st = st if st is not None else self.status[feed]
         st["fails"] += 1
         why = _redact(why)
+        lw = kind or why                        # (what the log says: the error's kind, never its text)
         if code == 403:
-            wait, why = REFUSED_S, f"refused ({why})"
+            wait, why, lw = REFUSED_S, f"refused ({why})", f"refused ({lw})"
         else:
             wait = max(min(EVERY_S.get(feed, RADAR_FRAMES_S), BACKOFF_S[0]),
                        min(BACKOFF_S[1], BACKOFF_S[0] * 2 ** min(st["fails"] - 1, 30)))
@@ -600,7 +602,7 @@ class Weather:
         st.update(error=why, next=now + wait)
         if changed:
             self._changed()
-        self.log(f"weather: {feed}: {why}; next try in {wait:.0f} s")
+        self.log(f"weather: {feed}: {lw}; next try in {wait:.0f} s")
         return False
 
     def _changed(self) -> None:
@@ -644,7 +646,7 @@ class Weather:
             tmp.write_text(json.dumps(doc, separators=(",", ":")))
             tmp.replace(self.cache)
         except OSError as e:
-            self.log(f"weather: cache {self.cache.name} not saved ({type(e).__name__}: {e})")
+            self.log(f"weather: cache {self.cache.name} not saved ({errkind(e)})")
 
     # -- what the pages get ------------------------------------------------------------------------------------
 
@@ -726,7 +728,7 @@ class Weather:
                 except HTTPError as e:
                     self._failed("radar", now, e.code, f"HTTP {e.code}", st)
                 except (URLError, OSError, ValueError) as e:
-                    self._failed("radar", now, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", st)
+                    self._failed("radar", now, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", st, kind=errkind(e))
         return {"frames": list(self.frames), "at": st["at"], "error": st["error"]}
 
     def radar_tile(self, frame: str, z: int, x: int, y: int) -> tuple[int, bytes, str, dict]:

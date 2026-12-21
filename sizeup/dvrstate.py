@@ -30,6 +30,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Callable
+from sizeup.logerr import kind as errkind
 
 STATE_FILE = ".dvr-state.json"     # (a dot: never taken for a camera's folder)
 VERSION = 1
@@ -150,7 +151,7 @@ class DvrState:
             os.replace(tmp, self.path)
         except OSError as e:
             tmp.unlink(missing_ok=True)
-            self.log(f"dvr: the state file not written ({type(e).__name__}: {e})")
+            self.log(f"dvr: the state file not written ({errkind(e)})")
             return False
         try:                                     # the rename itself made durable, where the folder can be fsync'd
             dfd = os.open(self.path.parent, os.O_RDONLY)

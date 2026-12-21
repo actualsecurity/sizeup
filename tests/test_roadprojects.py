@@ -616,7 +616,7 @@ def test_the_reader_survives_a_surprise_and_says_so_while_it_lasts(gaz, monkeypa
     try:
         assert wait_for(lambda: (p.ask(), all(x.status["at"] for x in p.feeds))[1])
         assert p.running and len(passes) >= 2                          # the surprise didn't end it
-        assert any(m.startswith("roadwork: reader error (TypeError: Object of type bytes") for m in logs)
+        assert any(m.startswith("roadwork: reader error (Error: TypeError)") and "bytes" not in m for m in logs)
         assert p.loop_error == "" and p.reader_problem() == "" and p.public()["reader"] == ""
     finally:
         p.stop()
@@ -649,7 +649,7 @@ def test_a_save_that_fails_is_logged_and_the_read_kept(gaz, tmp_path, monkeypatc
     p.ask()
     assert p.tick() == 3                                                # every source read, none raised
     assert all(x.status["at"] == NOW for x in p.feeds) and not p.cache.exists()
-    assert any(m.startswith("roadwork: cache not saved (TypeError") for m in logs)
+    assert any(m.startswith("roadwork: cache not saved (Error: TypeError") for m in logs)
 
 
 def test_a_next_from_the_cache_or_a_clock_step_is_never_beyond_a_schedule(gaz, tmp_path):

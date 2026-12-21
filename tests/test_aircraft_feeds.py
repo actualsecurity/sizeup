@@ -223,7 +223,7 @@ def test_one_feed_hanging_never_holds_up_the_other_feed_or_the_map(servers, monk
             time.sleep(0.1)
         assert lol.st["rest_until"] > time.time() and "connect" in lol.st["why"]   # it gave up after CONNECT_S: resting
         assert ly.primary() is fis                                # adsb.fi carries on as the primary
-        assert any("adsb.lol: URLError: connect" in m and "resting" in m for m in logs)
+        assert any("adsb.lol: Error: URLError" in m and "resting" in m for m in logs)
     finally:
         ly.stop()
 
@@ -293,7 +293,7 @@ def test_the_faa_registry_refused_tries_once_a_day_logs_once_and_keeps_its_copy(
     assert reg.due() and reg.lookup("a2002f")["n"] == "N228QZ"
     assert reg.refresh() is False
     assert reg.st["retry_at"] == clock.t + A.REGISTRY_REFUSED_S and reg.st["next"] == clock.t + A.REGISTRY_REFUSED_S
-    assert len(logs) == 1 and "Forbidden" in logs[0] and "using the copy of" in logs[0] and "next try in 24 h" in logs[0]
+    assert len(logs) == 1 and "HTTPError 403" in logs[0] and "Forbidden" not in logs[0] and "using the copy of" in logs[0] and "next try in 24 h" in logs[0]
     assert "refused" in logs[0]
     assert reg.lookup("a2002f")["n"] == "N228QZ"                     # still used
     clock.t += 3600

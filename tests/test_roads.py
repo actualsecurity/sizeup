@@ -245,7 +245,7 @@ def test_errors_back_off_and_never_show_the_key(tmp_path):
     assert not r.refresh("events") and "HTML" in r.ny.status["events"]["error"]
     assert r.ny.status["events"]["next"] == clock.t + 300                       # never under 511NY's 5 minutes
     blob = json.dumps(r.public()) + "\n".join(r.logs)
-    assert KEY not in blob and "***" in "\n".join(r.logs)
+    assert KEY not in blob and "***" in json.dumps(r.public())
     # a good read clears the error
     f.feeds["events"] = fixture("events.json")
     assert r.refresh("events") and r.ny.status["events"]["error"] == ""

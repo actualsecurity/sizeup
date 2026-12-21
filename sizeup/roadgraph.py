@@ -64,6 +64,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from sizeup import USER_AGENT
+from sizeup.logerr import kind as errkind
 
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 SOURCE = "OpenStreetMap (Overpass)"
@@ -1289,7 +1290,7 @@ class RoadGraph:
                     self.log(f"roadgraph: {self.status['nodes']} nodes, {self.status['edges']} edges read in "
                              f"{self.status['build_s']:.1f} s")
         except Exception as e:  # a bad cache: fetched afresh on the schedule
-            self.log(f"roadgraph: cache not read ({type(e).__name__}: {e})")
+            self.log(f"roadgraph: cache not read ({errkind(e)})")
         finally:
             self.cache_loaded = True
 
@@ -1333,7 +1334,7 @@ class RoadGraph:
             fails = self.status["fails"] + 1
             wait = min(BACKOFF_S[0] * 2 ** (fails - 1), BACKOFF_S[1])
             self.status.update(error=f"{type(e).__name__}: {e}"[:200], fails=fails, next=now + wait)
-            self.log(f"roadgraph: not refreshed ({self.status['error']})")
+            self.log(f"roadgraph: not refreshed ({errkind(e)})")
             return False
         finally:
             try:

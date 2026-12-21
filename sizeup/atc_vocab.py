@@ -25,6 +25,7 @@ import time
 from typing import Callable
 
 from sizeup import atc
+from sizeup.logerr import kind as errkind
 
 EVERY_S = 3 * 3600.0          # how often the set is looked at (and the most often it is pushed)
 WINDOW_S = 48 * 3600.0        # operators seen this recently are named
@@ -138,7 +139,7 @@ class Refresher:
                 st = self.vocab.push(phrases)
                 self.log(f"atc vocabulary: refreshed with the operators seen near HPN ({len(phrases)} phrases, {st['state']})")
             except Exception as e:  # noqa: BLE001 - the refresh must never stop anything
-                self.log(f"atc vocabulary: refresh failed: {type(e).__name__}: {e}")
+                self.log(f"atc vocabulary: refresh failed: {errkind(e)}")
             finally:
                 self._busy = False
         self._busy = True

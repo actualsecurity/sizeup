@@ -206,6 +206,7 @@ HEALTH_SWEEP_S = 900.0
 CAMERA_KEEP_S = 6 * 3600.0
 # A plain client that says who it is (no browser impersonation, ever: a host that refuses this is left alone)
 from sizeup import USER_AGENT as UA
+from sizeup.logerr import kind as errkind
 FEEDS = ("cameras", "events", "signs")
 # West, south, east, north: Port Chester and Rye Brook, then Rye, Harrison / Purchase, Mamaroneck,
 # Rye Neck, White Plains' east edge, Greenwich CT, and I-287 / I-95 / Hutch / Merritt between them.
@@ -1759,9 +1760,9 @@ class Provider:
         except HTTPError as e:
             return self._failed(feed, now, e.code, f"HTTP {e.code}")
         except (URLError, OSError, ValueError) as e:
-            return self._failed(feed, now, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}")
+            return self._failed(feed, now, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", kind=errkind(e))
         except Exception as e:  # a surprise in the feed must not stop the others
-            return self._failed(feed, now, 0, f"{type(e).__name__}: {e}")
+            return self._failed(feed, now, 0, f"{type(e).__name__}: {e}", kind=errkind(e))
         for f, items in got.items():
             for it in items:
                 it["source"], it["provider"] = self.short, self.name
@@ -1796,18 +1797,22 @@ class Provider:
             self.log(f"roads: {self.short} cameras: {len(out)} not in the latest list, kept (stale) for now")
         return out
 
-    def _failed(self, feed: str, now: float, code: int, why: str) -> bool:
+    def _failed(self, feed: str, now: float, code: int, why: str, kind: str = "") -> bool:
         st = self.status[feed]
         why = redact(why, self.secrets())
+        lw = kind or why                        # (what the log says: the error's kind, never its text)
         st["fails"] += 1
         if code in (401, 403):
             wait = REFUSED_S
             if feed in self.auth_feeds:
                 why = f"{self.short} refused the username and password ({why})"
+                lw = f"{self.short} refused the username and password ({lw})"
             else:
                 why = f"{self.short} refused the key ({why})" if self.key else f"{self.short} refused the request ({why})"
+                lw = f"{self.short} refused the key ({lw})" if self.key else f"{self.short} refused the request ({lw})"
         elif code == 429:
             wait, why = RATE_LIMITED_S, f"{self.short} rate limit ({why})"
+            lw = f"{self.short} rate limit ({lw})"
         else:
             wait = max(self.floors[feed], min(BACKOFF_S[1], BACKOFF_S[0] * 2 ** min(st["fails"] - 1, 30)))
         changed = st["error"] != why
@@ -1817,7 +1822,7 @@ class Provider:
                 self.status[f]["fails"] += 1
         if changed:
             self.changed()
-        self.log(f"roads: {self.short} {feed}: {why}; next try in {wait:.0f} s")
+        self.log(f"roads: {self.short} {feed}: {lw}; next try in {wait:.0f} s")
         return False
 
     def public(self) -> dict:
@@ -2221,7 +2226,7 @@ class Roads:
                 tmp.write_text(json.dumps(doc, separators=(",", ":")))
                 tmp.replace(self.cache)
             except OSError as e:
-                self.log(f"roads: cache not saved ({type(e).__name__}: {e})")
+                self.log(f"roads: cache not saved ({errkind(e)})")
 
     # -- what the pages get ----------------------------------------------------------------------------
 
@@ -3004,7 +3009,7 @@ class Roads:
                     self._streams.pop(cid, None)
                     self._stream_down[cid] = now                 # ... and isn't asked again for a while
                 self._changed()                                  # its state on the map: "No live video"
-                self.log(f"roads: {cid}: no live video from the source ({why}); snapshots for {STREAM_RETRY_S:.0f} s")
+                self.log(f"roads: {cid}: no live video from the source ({errkind(e)}); snapshots for {STREAM_RETRY_S:.0f} s")
                 return 503, json.dumps({"error": "no live video from the source right now", "source_down": True,
                                         "retry_s": int(STREAM_RETRY_S)}).encode(), JSON, hdr
             return 502, json.dumps({"error": f"the stream didn't answer ({why})"}).encode(), JSON, hdr
@@ -3111,13 +3116,13 @@ class Roads:
                         if attempt == 1:
                             first_bad = True
                         else:                             # (#308) not video both times: a GAP for good
-                            self._note_bad(cid, name, str(e), keep=first_bad)
+                            self._note_bad(cid, name, str(e), keep=first_bad, kind=errkind(e))
                             if not first_bad:
                                 self._retry_later(key, str(e))
                             raise
                     except ValueError as e:               # cut short (http_get), an HTTP error: once more
                         if attempt == 2:                  # ... then asked again later (not marked bad)
-                            self._note_bad(cid, name, str(e), keep=False)
+                            self._note_bad(cid, name, str(e), keep=False, kind=errkind(e))
                             self._retry_later(key, str(e))
                             raise
                     except (HTTPError, URLError, OSError) as e:
@@ -3137,7 +3142,7 @@ class Roads:
             while len(self._seg_retry) > STREAM_SEG_KEEP:
                 self._seg_retry.popitem(last=False)
 
-    def _note_bad(self, cid: str, name: str, why: str, keep: bool = True) -> None:
+    def _note_bad(self, cid: str, name: str, why: str, keep: bool = True, kind: str = "") -> None:
         """A segment refused: logged; keep: kept in the stream's "bad" (a GAP in the players' lists, never fetched
         again). Only hlsseg.Bad on both tries is kept (#308): a transient failure is asked again."""
         with self._stream_lock:
@@ -3146,7 +3151,7 @@ class Roads:
                 st.setdefault("bad", {})[name] = why
                 while len(st["bad"]) > 50:
                     st["bad"].pop(next(iter(st["bad"])))
-        self.log(f"roads: stream {cid}: {name} refused ({why})")
+        self.log(f"roads: stream {cid}: {name} refused ({kind or why})")
 
     def _keep_segment(self, cid: str, name: str, headers: dict, body: bytes, now: float) -> dict:
         """A fetched segment, checked (hlsseg.Bad when it isn't MPEG-TS with video) and repaired, into the cache; its
@@ -3293,7 +3298,7 @@ class Roads:
             try:
                 self.pump_once(cid)
             except Exception as e:  # pragma: no cover - never lets the thread die on a surprise
-                self.log(f"roads: stream {cid}: pump error {type(e).__name__}: {e}")
+                self.log(f"roads: stream {cid}: pump error {errkind(e)}")
             st = self._streams.get(cid)
             self._stop.wait(max(1.0, (st["target"] if st else 6.0) / 3))
 

@@ -69,6 +69,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from sizeup.logerr import kind as errkind
 
 
 SOURCE = "MTA TrainTime"
@@ -944,7 +945,7 @@ class TrainTime:
             try:
                 self.tick()
             except Exception as e:  # noqa: BLE001 - never stop the schedule
-                self.log(f"trains: TrainTime: {type(e).__name__}: {e}")
+                self.log(f"trains: TrainTime: {errkind(e)}")
             self._wake.wait(max(0.1, min(1.0, self.due_at() - self.clock())))
             self._wake.clear()
 
@@ -972,16 +973,17 @@ class TrainTime:
         with self.lock:
             return any(route_key(r) and route_key(r) not in self.routes for r in self.records if in_box(r["lat"], r["lon"], self.bbox))
 
-    def _backoff(self, st: dict, code: int, why: str, what: str) -> None:
+    def _backoff(self, st: dict, code: int, why: str, what: str, kind: str = "") -> None:
         st["fails"] += 1
+        lw = kind or why                        # (what the log says: the error's kind, never its text)
         if code in (401, 403):
-            wait, why = REFUSED_S, f"refused ({why})"
+            wait, why, lw = REFUSED_S, f"refused ({why})", f"refused ({lw})"
         elif code == 429:
-            wait, why = RATE_LIMITED_S, f"rate limit ({why})"
+            wait, why, lw = RATE_LIMITED_S, f"rate limit ({why})", f"rate limit ({lw})"
         else:
             wait = min(BACKOFF_S[1], BACKOFF_S[0] * 2 ** min(st["fails"] - 1, 20))
         st.update(error=why, next=self.clock() + wait)
-        self.log(f"trains: TrainTime {what}: {why}; next try in {wait:.0f} s")
+        self.log(f"trains: TrainTime {what}: {lw}; next try in {wait:.0f} s")
 
     def _get(self, path: str, limit: int) -> bytes:
         with self._io:
@@ -1001,9 +1003,9 @@ class TrainTime:
         except HTTPError as e:
             return self._bad(e.code, f"HTTP {e.code}", was)
         except (URLError, OSError, ValueError) as e:
-            return self._bad(0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", was)
+            return self._bad(0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", was, kind=errkind(e))
         except Exception as e:  # noqa: BLE001 - a surprise in the answer must not stop the schedule
-            return self._bad(0, f"{type(e).__name__}: {e}", was)
+            return self._bad(0, f"{type(e).__name__}: {e}", was, kind=errkind(e))
         finally:
             self.st["last"] = self.clock()
         now = self.clock()
@@ -1038,9 +1040,9 @@ class TrainTime:
             seen[k] = (where, since)
         self._sig_seen = seen
 
-    def _bad(self, code: int, why: str, was: bool) -> bool:
+    def _bad(self, code: int, why: str, was: bool, kind: str = "") -> bool:
         self.st["bad"] += 1
-        self._backoff(self.st, code, why, "poll")
+        self._backoff(self.st, code, why, "poll", kind)
         if self.st["bad"] == self.fallback_after:
             self.log(f"trains: TrainTime: {self.st['bad']} bad polls in a row; GTFS-realtime alone until it reads again")
         if was != self.active():
@@ -1052,7 +1054,7 @@ class TrainTime:
             try:
                 self.on_update()
             except Exception as e:  # noqa: BLE001
-                self.log(f"trains: TrainTime merge: {type(e).__name__}: {e}")
+                self.log(f"trains: TrainTime merge: {errkind(e)}")
 
     def refresh_routes(self) -> bool:
         """The route lines (geometry=TRACK, ~1 MB gzip): each route in our area, clipped and simplified, cached."""
@@ -1065,7 +1067,7 @@ class TrainTime:
             self._backoff(self.geo, e.code, f"HTTP {e.code}", "route lines")
             return False
         except Exception as e:  # noqa: BLE001
-            self._backoff(self.geo, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", "route lines")
+            self._backoff(self.geo, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", "route lines", kind=errkind(e))
             return False
         now = self.clock()
         with self.lock:
@@ -1104,7 +1106,7 @@ class TrainTime:
             tmp.write_text(json.dumps(doc, separators=(",", ":")))
             tmp.replace(f)
         except OSError as e:
-            self.log(f"trains: route lines not saved ({type(e).__name__}: {e})")
+            self.log(f"trains: route lines not saved ({errkind(e)})")
 
     def route(self, key: str) -> list | None:
         with self.lock:
@@ -1134,7 +1136,7 @@ class TrainTime:
             self._backoff(c, e.code, f"HTTP {e.code}", f"countdown {code}")
             return False
         except Exception as e:  # noqa: BLE001
-            self._backoff(c, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", f"countdown {code}")
+            self._backoff(c, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", f"countdown {code}", kind=errkind(e))
             return False
         now = self.clock()
         rows = departures(doc["records"], code, now)

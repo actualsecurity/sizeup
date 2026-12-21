@@ -70,6 +70,7 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from sizeup import USER_AGENT as UA
+from sizeup.logerr import kind as errkind
 
 TZ_NAME = "America/New_York"          # the console's timezone (app.py scene "timezone")
 TZ = ZoneInfo(TZ_NAME)
@@ -1100,7 +1101,7 @@ class RoadProjects:
                 self.loop_error = ""
             except Exception as e:  # never the end of the reader: logged, tried again on the next pass
                 self.loop_error = f"{type(e).__name__}: {e}"[:200]
-                self.log(f"roadwork: reader error ({self.loop_error}); trying again in 30 s")
+                self.log(f"roadwork: reader error ({errkind(e)}); trying again in 30 s")
             self._wake.wait(30.0)
             self._wake.clear()
 
@@ -1153,9 +1154,9 @@ class RoadProjects:
         except HTTPError as e:
             return self._failed(f, now, e.code, f"HTTP {e.code}")
         except (URLError, OSError, ValueError) as e:
-            return self._failed(f, now, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}")
+            return self._failed(f, now, 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}", kind=errkind(e))
         except Exception as e:  # a surprise in one source must not stop the others
-            return self._failed(f, now, 0, f"{type(e).__name__}: {e}")
+            return self._failed(f, now, 0, f"{type(e).__name__}: {e}", kind=errkind(e))
         with self._lock:
             f.items, f.notices = items, notices
             st.update(at=now, n=len(items) + len(notices), error="", fails=0, next=now + f.every_s,
@@ -1164,19 +1165,22 @@ class RoadProjects:
         self._save()
         return True
 
-    def _failed(self, f: Feed, now: float, code: int, why: str) -> bool:
+    def _failed(self, f: Feed, now: float, code: int, why: str, kind: str = "") -> bool:
         st = f.status
         why = f.redact(why)
+        lw = kind or why                        # (what the log says: the error's kind, never its text)
         st["fails"] += 1
         if code in (401, 403):
             wait, why = REFUSED_S, (f"{f.short} refused the username and password ({why})" if f.auth
                                     else f"{f.short} refused the request ({why})")
+            lw = (f"{f.short} refused the username and password ({lw})" if f.auth else f"{f.short} refused the request ({lw})")
         elif code == 429:
             wait, why = RATE_LIMITED_S, f"{f.short} rate limit ({why})"
+            lw = f"{f.short} rate limit ({lw})"
         else:
             wait = min(BACKOFF_S[1], max(f.every_s / 4, BACKOFF_S[0]) * 2 ** min(st["fails"] - 1, 30))
         st.update(error=why, next=now + wait)
-        self.log(f"roadwork: {f.short}: {why}; next try in {wait:.0f} s")
+        self.log(f"roadwork: {f.short}: {lw}; next try in {wait:.0f} s")
         return False
 
     def parse(self, f: Feed, body: bytes) -> tuple[list[dict], list[dict]]:
@@ -1259,7 +1263,7 @@ class RoadProjects:
             tmp.write_text(json.dumps(doc, separators=(",", ":"), default=str))
             tmp.replace(self.cache)
         except Exception as e:  # a full disk, a read-only state dir, something that won't serialize
-            self.log(f"roadwork: cache not saved ({type(e).__name__}: {e})")
+            self.log(f"roadwork: cache not saved ({errkind(e)})")
 
     # -- what the pages get ------------------------------------------------------------------------------------------
 
