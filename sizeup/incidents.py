@@ -278,8 +278,8 @@ class IncidentStore:
             if was is not None and sure(was):
                 if not sure(g) or g.get("confidence", 0) < was.get("confidence", 0):
                     return None
-            elif was is not None and g is not None and not sure(g) and g.get("confidence", 0) < was.get("confidence", 0):
-                return None
+            elif not sure(g) and inc.location and (was is None or g is None or g.get("confidence", 0) < was.get("confidence", 0)):
+                return None                  # nothing says it is better: the first reading stands
             inc.location, inc.geo = d.location, g
             inc.qualifier = getattr(d, "qualifier", "") or ""
             if d.cross_street:

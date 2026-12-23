@@ -3273,14 +3273,14 @@ class Sources:
         for pid in dict.fromkeys(str(p) for p in page_ids or () if p):
             ids |= {r["incident_id"] for r in self.store.q(
                 "SELECT r.incident_id FROM source_reports r, json_each(r.data, '$.pages') j WHERE r.source = ? AND "
-                "r.incident_id IS NOT NULL AND j.value = ?", (PAGING, pid))}
+                "r.incident_id IS NOT NULL AND j.value = ? AND NOT EXISTS (SELECT 1 FROM radio_link_exclusions x WHERE "
+                "x.traffic_id = j.value AND x.incident_id = r.incident_id)", (PAGING, pid))}
         if not ids:
             for pid in dict.fromkeys(str(p) for p in page_ids or () if p):
                 ids |= {r["incident_id"] for r in self.store.q(
                     "SELECT incident_id FROM radio_links WHERE traffic_id = ? AND why = 'page'", (pid,))}
-        live = {i for i in ids if self.store.incident(i)["status"] != "dismissed"}
-        ids = live or ids
-        return next(iter(ids)) if len(ids) == 1 else None
+        ids = {i for i in ids if self.store.incident(i)["status"] != "dismissed"}   # (a dismissal says the card was wrong,
+        return next(iter(ids)) if len(ids) == 1 else None                       # not that the page is done)
 
     def page_finished(self, at: float, location: str, units, typ: str, data: dict,
                       exclude: int | None = None) -> dict | None:
@@ -3295,7 +3295,7 @@ class Sources:
         rec = dict(data, location=location, units=list(units or []), at=at)
         rows = self.store.q(f"SELECT * FROM incidents WHERE created_at BETWEEN ? AND ? AND status IN "
                             f"({','.join('?' * len(OPEN))})", (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *OPEN))
-        if any(place_key(x) is not None and same_place(location, x)
+        if any(place_key(x) is not None and (same_place(location, x) or same_place_halved(location, x, True, False))
                for r in rows if r["id"] != exclude for x in (match_address(r), r["place_address"], r["geo_label"])):
             return None                                      # another call at this place, still open: the card
         inc, _ = self.match_all(PAGING, at, location, units, typ, towns=data.get("towns") or (), finished=True)
@@ -3310,7 +3310,8 @@ class Sources:
 
     def _finished_same_call(self, inc: dict, at: float) -> bool:
         """A finished incident's run the page aired within SAME_CALL_S of (_page_same_call's window) and before it ended:
-        the event's in-service time, else (it closed, or the incident did) when the incident closed. Not known: no."""
+        the event's own in-service time, never a guess (no time: no). Never one a person ended earlier (closed before
+        the page aired) or dismissed before the feed ended it (a duplicate, not ours: nobody would see the page)."""
         best = self._best_feed(inc["id"])
         if best is None:
             return False
@@ -3319,9 +3320,12 @@ class Sources:
             d = json.loads(r["data"] or "{}")
             disp = self._disp(d) or r["first_seen"]
             ended = (d.get("times") or {}).get("in_service")
-            if ended is None and (d.get("closed") or inc["status"] in FINISHED):
-                ended = inc["closed_at"]
-            if disp is not None and ended is not None and -SAME_CALL_S <= at - disp <= SAME_CALL_S and at < ended:
+            shut = inc["closed_at"]
+            if ended is None or disp is None or shut is None:
+                continue
+            if inc["status"] == "dismissed" and shut < ended:
+                continue                                     # dismissed by a person while the call ran
+            if -SAME_CALL_S <= at - disp <= SAME_CALL_S and at < min(ended, shut):
                 return True
         return False
 

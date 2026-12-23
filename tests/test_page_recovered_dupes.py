@@ -122,8 +122,15 @@ def feed_open(rig):
     return rig.incidents()[0]["id"]
 
 
+def placed(d, *tones):
+    """A geocoder that confirms 12 Example Ave only."""
+    ok = "example" in d.location.lower()
+    return {"label": d.location, "confirmed": ok, "confidence": 0.9 if ok else 0.4}
+
+
 def test_a_corrected_reading_of_the_same_page_joins_the_feed_incident(tmp_path):
     rig = Rig(tmp_path)
+    rig.monitor = IncidentStore({"Port Chester FD", "Rye Brook FD"}, geocode=placed)
     a = feed_open(rig)
     rig.at(60)
     card = rig.page("p1", OTHER_PLACE)                               # misread: the page's own card, noted
@@ -136,6 +143,7 @@ def test_a_corrected_reading_of_the_same_page_joins_the_feed_incident(tmp_path):
 
 def test_a_corrected_reading_never_moves_an_accepted_card(tmp_path):
     rig = Rig(tmp_path)
+    rig.monitor = IncidentStore({"Port Chester FD", "Rye Brook FD"}, geocode=placed)
     a = feed_open(rig)
     rig.at(60)
     card = rig.page("p1", OTHER_PLACE)
@@ -200,6 +208,7 @@ def test_a_re_run_of_a_page_goes_through_the_match_in_the_app(tmp_path):
 
     c = replace(cfg(tmp_path), cad_db=str(tmp_path / "cad.sqlite"))
     app = App(c)
+    app.store.geocode = placed
     app._kind = {"South 2": "paging"}
     app.stt.client = FakeWhisper({6: OTHER_PLACE.replace("Engine 60, Ladder 31, ", "")})
     app.stt.start()
@@ -214,3 +223,31 @@ def test_a_re_run_of_a_page_goes_through_the_match_in_the_app(tmp_path):
                 "done", 0.9, "m.bin")
     shown = {i["id"]: i["status"] for i in app.cad.state()["incidents"]}
     assert shown[card["id"]] == "dismissed" and sorted(shown.values()).count("dismissed") == 1
+
+
+def test_a_re_read_with_nothing_better_keeps_the_first_reading():
+    s = IncidentStore({"Port Chester FD"}, geocode=lambda d: None)             # no map reading either time
+    inc = s.on_page("p1", ["Port Chester FD"], parse(PAGE), at=T0)
+    assert s.reread("p1", parse(OTHER_PLACE)) is None and "example" in inc.location.lower()
+
+
+def test_a_card_a_person_dismissed_is_not_the_page_s_incident(tmp_path):
+    rig = Rig(tmp_path)
+    card = rig.page("p1")
+    rig.cad.store.dismiss(card["id"], operator="Lt. Test", reason="wrong place")
+    got = late_page(rig, "p1", PAGE, T0, now=T0 + 7200)
+    assert got["id"] != card["id"] and got["status"] == "queued"
+
+
+def test_a_feed_card_a_person_dismissed_or_closed_early_never_takes_a_page(tmp_path):
+    rig = Rig(tmp_path)
+    rig.feed.put("A1", type="ALARM/COMM", location="12 EXAMPLE AVE", units=("E60", "L31"), times={"dispatched": T0})
+    rig.poll()
+    [a] = rig.incidents()
+    rig.at(30)
+    rig.cad.store.dismiss(a["id"], operator="Lt. Test", reason="duplicate")
+    rig.feed.change("A1", closed=True, times={"in_service": T0 + 600})
+    rig.at(700)
+    rig.poll()
+    got = late_page(rig, "p1", PAGE, T0 + 100, now=T0 + 3600)
+    assert got["id"] != a["id"] and got["status"] == "queued"
