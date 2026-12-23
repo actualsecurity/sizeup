@@ -251,6 +251,8 @@ global.document = { createElement: (t) => new N(t), activeElement: null };
 global.setTimeout = () => 0;
 global.cad = { state: { lists: data.lists, units: data.units }, ask: null, pick: null, sel: data.sel, extra: new Map() };
 global.BOARD = false;
+global.onCall = (u, iid) => (u.incident_ids && u.incident_ids.length ? u.incident_ids.includes(iid) : u.incident_id === iid);
+global.viewTab = () => "dispatch"; global.awayOn = () => false; global.addStatuses = () => []; global.addUnitTo = () => {};
 global.incidents = () => data.incidents;
 global.incTitle = (i) => i.number; global.typeLabel = () => "Structure fire";
 const kids = (n) => n.children.map((c) => c.tag === "form" ? "[" + kids(c).join("|") + "]" : c.tag === "select"
@@ -296,7 +298,7 @@ def test_status_controls_for_every_agency_group(ev, tmp_path):
     other = c.create({"type": "ALARM", "subtype": "COMM", "address": "1 Main St"})["id"]
     c.dispatch(other, {"unit_ids": [uid(c, "E63")], "operator": "JD"})
     names = ["el", "unitStatus", "roleOf", "statusChip", "statusColors", "agencySet", "statusLabel", "L", "units",
-             "unitById", "statusChoices", "statusButtons", "callPicker"]
+             "unitById", "statusChoices", "statusButtons", "callPicker", "pageInc", "selected"]
     out = run_node(tmp_path, grab_harness(names, BUTTONS), page_data(c, iid))
     full_ = ["Dispatched", "Responding", "On location", "Staging", "Available", "Cancelled", "Cancelled enroute"]
     third = ["Dispatched", "Dispatch other", "On location", "Available", "Cancelled"]
