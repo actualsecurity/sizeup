@@ -16,9 +16,9 @@
     },
     "worker_py": {
       "what": "worker.py (first install; it updates itself afterwards)",
-      "url": "https://raw.githubusercontent.com/actualsecurity/sizeup/bc36717b8cb411e28ecba77d8c73a1bbab4a9095/deploy/stt-worker/worker.py",
-      "bytes": 397838,
-      "sha256": "869354770AD3211F5A2310B1CE6525FB0C8D02D3BD988CB1219D4BA6B4E02A83"
+      "url": "https://raw.githubusercontent.com/actualsecurity/sizeup/d8ea73f18dbd3847064b41d4ac62f6132bcb4fc5/deploy/stt-worker/worker.py",
+      "bytes": 399029,
+      "sha256": "25A461ED672E3919D7B4B05629FE584923623A58F3B2D7448A81625E880D4D99"
     },
     "llama_zip": {
       "what": "llama.cpp b12728, CUDA 12.4 (llama-server.exe; Qwen3-ASR's audio needs b12643 or later)",

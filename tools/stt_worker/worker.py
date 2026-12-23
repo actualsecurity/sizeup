@@ -3047,6 +3047,7 @@ class Models:
         self.prev: dict = {}                     # model id -> the version a new one replaced (its rollback)
         self._final_fails: dict = {}             # file sha256 -> final download failures (marked bad at the second)
         self._dl_retry: dict = {}                # model id -> no download before (a failure that may pass later)
+        self._room_said: dict[str, str] = {}     # try id -> the last "no room" numbers logged (once per change)
         self._parked: dict = {}                  # model id ("llm:<id>" an LLM) -> what parked it out of VRAM (#940)
         self._gpu: dict | None = None            # the GPU reading of this pass (parking)
         self.try_: list = []                     # the hub's try (challenger) ids, best first
@@ -3861,6 +3862,17 @@ class Models:
             return 0.0
         return total - self.primary_mb() - self._plan_mb - (self.llm_mb() if llm else 0.0)
 
+    def _say_room(self, mid: str, e: dict, room: float, gpu: dict | None, llm_up: bool) -> None:
+        """The numbers behind a try model's "no room", in the log once per change (the status stays short): the model's
+        VRAM, what is free for a try model (the budget less the primary, the planned models and the LLM's share when it
+        may run) and the budget; or, when it would fit only in the LLM's room, that llama-server still runs."""
+        total, llm = self.total_mb(gpu), self.llm_mb() if self._llm_may_run() else 0.0
+        say = (f"need {e['vram_mb']} MB, free {room:.0f} of {total:.0f} MB (primary {self.primary_mb():.0f}, "
+               f"planned {self._plan_mb:.0f}, LLM {llm:.0f})" + ("; llama-server still runs" if llm_up else ""))
+        if self._room_said.get(mid) != say:
+            self._room_said[mid] = say
+            log.info("models: %s: try: no room: %s", mid, say)
+
     def _llm_may_run(self) -> bool:
         return self.llm_priority() == "keep" or self.llm_room_ok
 
@@ -3872,6 +3884,8 @@ class Models:
                 del d[k]
         for k in [k for k in self._noted if k.removesuffix(TRY_SLOT) not in keep]:
             del self._noted[k]
+        for k in [k for k in self._room_said if k not in keep]:
+            del self._room_said[k]
 
     def _try_check(self, mid: str, gpu: dict | None, llm_running: bool):
         """Could this try id load now, looked at live, nothing fetched or started? (entry, into_llm, why): why is None
@@ -3897,6 +3911,7 @@ class Models:
         room = self._try_room(gpu, self._llm_may_run())
         into_llm = e["vram_mb"] > self._try_room(gpu, True)   # (beside the LLM's share: the LLM never waits for it)
         if e["vram_mb"] > room or (into_llm and llm_running):
+            self._say_room(mid, e, room, gpu, into_llm and llm_running)
             return e, into_llm, "try: no room"
         if self.waiting(mid, e):
             return e, into_llm, ""
