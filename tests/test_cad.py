@@ -897,9 +897,14 @@ def test_no_tts_means_text_only_dispatch(monkeypatch):
 
 # -- the bridge from the monitor ------------------------------------------------------------------------
 
+_MONITOR_PAGES = iter(range(1, 10**6))
+
+
 def monitor_incident(text=PAGE_TEXT, depts=("Port Chester FD",), geo=None):
+    """(the store, its incident for one page): a page id of its own each time, as a real page's is (the same id again
+    is the same page: Sources.page_incident)."""
     store = IncidentStore({"Port Chester FD", "Rye Brook FD"}, geocode=lambda d: geo)
-    return store, store.on_page("p1", list(depts), parse(text), at=local(2026, 10, 7, 14, 32))
+    return store, store.on_page(f"mp{next(_MONITOR_PAGES)}", list(depts), parse(text), at=local(2026, 10, 7, 14, 32))
 
 
 def test_page_for_port_chester_becomes_one_queued_event():

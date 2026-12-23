@@ -217,6 +217,7 @@ ALERT_SOURCE = "60 Control radio"     # incidents.source of an airport alert lev
 MATCH_WINDOW_S = 20 * 60.0
 SNAPSHOT_SKEW_S = 120.0    # on_event: a feed report older than the applied one by more than this is ignored (a replay)
 ALERT_WINDOW_S = MATCH_WINDOW_S        # an airport alert (#369) and a report that is an alert already: this far apart
+FINISHED = ("closed", "dismissed")
 SAME_CALL_S = 5 * 60.0                 # a report's dispatch this close to an incident's creation: the same call
 PAGE_LAG_S = 8 * 60.0                  # a "misheard" page this long after the feed's dispatch: still the same call
 FUZZY_UNITS = 2                        # apparatus a page and a feed's incident share for a misheard street to join
@@ -2056,19 +2057,21 @@ class Sources:
         return best, (nears[0] if nears else None)
 
     def match_all(self, source: str, at: float, location: str, units, typ: str = "",
-                  exclude: int | None = None, towns=()) -> tuple[dict | None, list[dict]]:
+                  exclude: int | None = None, towns=(), finished: bool = False) -> tuple[dict | None, list[dict]]:
         """(the open incident this report may attach to, else every one it is possibly the same as, nearest first): see
         the module's "match", "street only" and "misheard". Whether it may attach there is also the caller's (see
         "attach"). One found by "misheard" comes back marked "_misheard": True (its own time window: PAGE_LAG_S).
-        towns: a page's tones' towns ("misheard")."""
+        towns: a page's tones' towns ("misheard"). finished: the closed and dismissed incidents instead of the open
+        ones (page_finished: a page that aired before its run ended, processed after)."""
         self._towns()
+        states = FINISHED if finished else OPEN
         units = split_units(drop_departments(units))         # a department entry says nothing about which call (#370)
         taken = {r["incident_id"] for r in self.store.q(
             "SELECT incident_id FROM source_reports WHERE source = ? AND incident_id IS NOT NULL", (source,))}
         here = place_key(location) is not None
         hw = highway(location)                               # a highway's mile marker: the marker decides
         rows = self.store.q(f"SELECT * FROM incidents WHERE created_at BETWEEN ? AND ? AND status IN "
-                            f"({','.join('?' * len(OPEN))})", (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *OPEN))
+                            f"({','.join('?' * len(states))})", (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *states))
         rows = [r for r in rows if r["id"] != exclude]       # the report's own incident (rematch_page)
         street = self._on_street(location, at, rows)
         marks = {r["id"]: [h for h in map(highway, [*(x for x in (match_address(r), r["place_address"], r["geo_label"])
@@ -3169,8 +3172,12 @@ class Sources:
             rep = self._report(PAGING, ref)
             if rep and rep["incident_id"]:
                 return "attached", rep["incident_id"]
+            known = self.page_incident(data.get("pages") or ())
+            if known is not None:                            # this very page is on an incident already (its monitor
+                return "attached", known                     # incident gone: a restart, a failover, an hour later)
             typ = str((data.get("f") or {}).get("type") or "")
             inc, similar = self.match_all(PAGING, at, location, units, typ, towns=data.get("towns") or ())
+            open_hit = inc is not None
             if inc is not None and self._has_feed(inc["id"]) and not self._page_same_call(inc, at, typ):
                 inc, similar = None, [inc]                   # another call there: the page's own incident, noted
             if inc is not None and self._has_feed(inc["id"]) and self._vetoed(inc, location, rec):
@@ -3194,6 +3201,10 @@ class Sources:
                 return "attached", ev.inc["id"]
             if ev is not None:                               # weak: the card offers the merge, nothing else changes
                 rec["merge_offer"] = {"into": ev.inc["id"], "why": ev.why}    # (created_by_page: page_merges only)
+            elif not open_hit and inc is None and (fin := self.page_finished(at, location, units, typ, data)) is not None:
+                self._put(PAGING, ref, PAGING_RANK, PAGING_LABEL, at, rec, incident_id=fin["id"])
+                self._page_attached(fin, rec)                # the call it paged, finished before it was processed
+                return "attached", fin["id"]
             self._put(PAGING, ref, PAGING_RANK, PAGING_LABEL, at, rec)
             return "create", ([inc] if inc is not None else similar)
 
@@ -3255,6 +3266,65 @@ class Sources:
                 return True
         return False
 
+    def page_incident(self, page_ids) -> int | None:
+        """The incident this very page (its transmission id) is already on: the paging report that names it, else the
+        page's radio link. One only: none, or more than one (a person's doubt): None, the page makes a card."""
+        ids: set[int] = set()
+        for pid in dict.fromkeys(str(p) for p in page_ids or () if p):
+            ids |= {r["incident_id"] for r in self.store.q(
+                "SELECT r.incident_id FROM source_reports r, json_each(r.data, '$.pages') j WHERE r.source = ? AND "
+                "r.incident_id IS NOT NULL AND j.value = ?", (PAGING, pid))}
+        if not ids:
+            for pid in dict.fromkeys(str(p) for p in page_ids or () if p):
+                ids |= {r["incident_id"] for r in self.store.q(
+                    "SELECT incident_id FROM radio_links WHERE traffic_id = ? AND why = 'page'", (pid,))}
+        live = {i for i in ids if self.store.incident(i)["status"] != "dismissed"}
+        ids = live or ids
+        return next(iter(ids)) if len(ids) == 1 else None
+
+    def page_finished(self, at: float, location: str, units, typ: str, data: dict,
+                      exclude: int | None = None) -> dict | None:
+        """The feed's incident already closed (or dismissed) a page is the call of: it aired (at: its AIR time, never
+        when it was processed) within SAME_CALL_S of that run's dispatch and before that run ended (an outage's
+        backfill, a re-transcription, a restart), at that run's own place exactly, the same call by every rule an open
+        one needs (match_all, the veto). Never when any open incident is at that place in the window (a second alarm
+        there), the page is a misheard street or a street only, or the incident has a page already. None: the page
+        stays a new card, as ever."""
+        if place_key(location) is None:
+            return None
+        rec = dict(data, location=location, units=list(units or []), at=at)
+        rows = self.store.q(f"SELECT * FROM incidents WHERE created_at BETWEEN ? AND ? AND status IN "
+                            f"({','.join('?' * len(OPEN))})", (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *OPEN))
+        if any(place_key(x) is not None and same_place(location, x)
+               for r in rows if r["id"] != exclude for x in (match_address(r), r["place_address"], r["geo_label"])):
+            return None                                      # another call at this place, still open: the card
+        inc, _ = self.match_all(PAGING, at, location, units, typ, towns=data.get("towns") or (), finished=True)
+        if inc is None or inc.get("_misheard") or not self._has_feed(inc["id"]):
+            return None
+        places = [*(match_address(inc), inc["place_address"], inc["geo_label"]), *self._feed_locations(inc["id"])]
+        if not any(place_key(x) is not None and same_place(location, x) for x in places):
+            return None                                      # (a street only, a half number: a person's call)
+        if not self._finished_same_call(inc, at) or self._vetoed(inc, location, rec):
+            return None
+        return inc
+
+    def _finished_same_call(self, inc: dict, at: float) -> bool:
+        """A finished incident's run the page aired within SAME_CALL_S of (_page_same_call's window) and before it ended:
+        the event's in-service time, else (it closed, or the incident did) when the incident closed. Not known: no."""
+        best = self._best_feed(inc["id"])
+        if best is None:
+            return False
+        for r in self.store.q("SELECT * FROM source_reports WHERE incident_id = ? AND source = ? AND merged_into = ''",
+                              (inc["id"], best["source"])):
+            d = json.loads(r["data"] or "{}")
+            disp = self._disp(d) or r["first_seen"]
+            ended = (d.get("times") or {}).get("in_service")
+            if ended is None and (d.get("closed") or inc["status"] in FINISHED):
+                ended = inc["closed_at"]
+            if disp is not None and ended is not None and -SAME_CALL_S <= at - disp <= SAME_CALL_S and at < ended:
+                return True
+        return False
+
     def created_by_page(self, ref: str, iid: int, similar: dict | list | None = None) -> None:
         """The page made its own incident: on its report, and noted "possibly the same" as each near one (page())."""
         with self.store.tx() as db:
@@ -3284,6 +3354,7 @@ class Sources:
                 return "own", None
             typ = str((data.get("f") or {}).get("type") or "")
             inc, similar = self.match_all(PAGING, at, location, units, typ, exclude=iid, towns=data.get("towns") or ())
+            open_hit = inc is not None
             if inc is not None and self._has_feed(inc["id"]) and not self._page_same_call(inc, at, typ):
                 inc, similar = None, [inc]
             if inc is not None and self._has_feed(inc["id"]) and self._vetoed(inc, location, rec):
@@ -3299,6 +3370,8 @@ class Sources:
                 ev = self.page_feed(at, location, rec, exclude=iid)     # scored (pagematch), as page() does
                 if ev is not None and ev.decision == "strong":
                     join = ev.inc
+                elif ev is None and not open_hit and inc is None:
+                    join = self.page_finished(at, location, units, typ, rec, exclude=iid)
             if join is not None and not self._touched_page(iid, data.get("ref") or ""):
                 self._put(PAGING, ref, PAGING_RANK, PAGING_LABEL, at, rec)
                 with self.store.tx() as db:

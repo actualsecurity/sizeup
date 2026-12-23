@@ -261,6 +261,35 @@ class IncidentStore:
         self.save()
         return inc
 
+    def reread(self, page_id: str, d: Dispatch) -> Incident | None:
+        """A page read again (a re-run of speech-to-text) with another location: that page's incident, when the new
+        reading is better than the one it has, else None. Better: it had no location, or its own was never confirmed (#176)
+        and this one is (or reads no less surely). Never a confirmed location for one that is not, nor for another
+        confirmed one that reads less surely. The first reading's location stands when it stays (on_page)."""
+        if not d.location:
+            return None
+        with self._lock:
+            inc = next((i for i in self.incidents if page_id in i.pages), None)
+            if inc is None or (inc.location or "").strip().lower() == d.location.strip().lower():
+                return None
+            was = inc.geo
+            g = self._geocode(replace(d, text=" ... ".join(inc.page_text)), list(inc.tone_departments))
+            sure = lambda x: bool(x) and x.get("confirmed", True) is not False     # noqa: E731
+            if was is not None and sure(was):
+                if not sure(g) or g.get("confidence", 0) < was.get("confidence", 0):
+                    return None
+            elif was is not None and g is not None and not sure(g) and g.get("confidence", 0) < was.get("confidence", 0):
+                return None
+            inc.location, inc.geo = d.location, g
+            inc.qualifier = getattr(d, "qualifier", "") or ""
+            if d.cross_street:
+                inc.cross_street = d.cross_street
+            for u in getattr(d, "units", []):
+                if u not in inc.units:
+                    inc.units.append(u)
+        self.save()
+        return inc
+
     def _geocode(self, d: Dispatch, tone_departments: list[str]) -> dict | None:
         return self.geocode(d, list(tone_departments)) if self._geo_tones else self.geocode(d)
 
