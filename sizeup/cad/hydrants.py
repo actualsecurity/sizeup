@@ -64,6 +64,7 @@ import threading
 import time
 from datetime import date
 
+from sizeup.logerr import kind as errkind
 from sizeup.cad.notif import num_key
 from sizeup.cad.premise import who
 from sizeup.cad.settings import Editor
@@ -748,7 +749,7 @@ class Hydrants:
                     if h is not None:
                         inc["hydrants"] = h
                 except Exception as e:  # noqa: BLE001 - never the push
-                    self.cad.log(f"CAD hydrants: {type(e).__name__}: {e}")
+                    self.cad.log(f"CAD hydrants: {errkind(e)}")
 
     def state(self) -> dict:
         return {"gen": self.gen, "assume_c": self.assume()}

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import math
 
+from sizeup.logerr import kind as errkind
 from sizeup.cad import store as store_mod      # (store.py makes the table: SCHEMA, read at its open)
 
 SECTION = "reminders"
@@ -207,7 +208,7 @@ class Reminders:
         try:
             items = self.items(incs, units, cfg)
         except Exception as e:  # noqa: BLE001 - never breaks the console
-            self.cad.log(f"CAD: reminders: {type(e).__name__}: {e}")
+            self.cad.log(f"CAD: reminders: {errkind(e)}")
             items = []
         return {"snooze_min": cfg["snooze_min"], "items": items}
 

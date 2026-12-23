@@ -20,6 +20,7 @@ import re
 import threading
 from datetime import datetime
 
+from sizeup.logerr import kind as errkind
 from sizeup.cad import addrkey
 from sizeup.cad.settings import Editor
 from sizeup.cad.store import TZ, CadError
@@ -184,7 +185,7 @@ class Premise:
                 try:
                     inc["premise"] = self.for_incident(inc, "viewer")     # one push for everyone: what all may see
                 except Exception as e:  # noqa: BLE001 - never the push
-                    self.cad.log(f"CAD premise: {type(e).__name__}: {e}")
+                    self.cad.log(f"CAD premise: {errkind(e)}")
 
     def listing(self, q: dict, may: str = "admin") -> dict:
         """GET /api/cad/premise?where=&all=1: the Search page's Notes (active ones, all=1: expired too), newest first; where:

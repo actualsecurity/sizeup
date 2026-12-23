@@ -45,6 +45,7 @@ from typing import Callable
 
 import numpy as np
 
+from sizeup.logerr import kind as errkind
 from sizeup import polly
 from sizeup.cad import speech as spoken_words
 from sizeup.cad.store import TZ
@@ -448,7 +449,7 @@ def render_dispatch(text: str, tones, out_dir: str | Path, voice: VoiceCfg, repe
                 raise AudioUnavailable(why) from None
             fallback = True
             if log:
-                log(f"CAD: dispatch voice: {why}; using {voice.fallback_voice or 'say'} instead")
+                log(f"CAD: dispatch voice: {errkind(e)}; using {voice.fallback_voice or 'say'} instead")
         say_voice = voice.fallback_voice
     else:
         say_voice = voice.voice

@@ -50,6 +50,7 @@ import re
 import threading
 from pathlib import Path
 
+from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -502,7 +503,7 @@ class Registry:
                     if system:
                         r["talker"] = self.shown_talker(system, r["radio_id"], r.get("talker") or "", r.get("rig") or "")
             except Exception as e:  # noqa: BLE001 - the row as stored
-                self.say(f"radios: talker label not shown: {type(e).__name__}: {e}")
+                self.say(f"radios: talker label not shown: {errkind(e)}")
 
     def on_change(self, callback) -> None:
         """callback(keys): after a person's edit that changed a label shown has committed (save, delete, an ID range
@@ -520,7 +521,7 @@ class Registry:
             try:
                 cb(set(keys) if keys is not None else None)
             except Exception as e:  # noqa: BLE001 - a hook never breaks the edit (it is committed)
-                self.say(f"radios: a change hook failed: {type(e).__name__}: {e}")
+                self.say(f"radios: a change hook failed: {errkind(e)}")
 
     def rig_mdc(self, ids: list[str]) -> str:
         out: list[str] = []

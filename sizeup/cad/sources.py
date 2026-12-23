@@ -199,6 +199,7 @@ from collections import OrderedDict
 from statistics import median
 from typing import Callable
 
+from sizeup.logerr import kind as errkind
 from sizeup.cad import feedtypes, pagematch
 from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, snap
 from sizeup.cad.store import OPEN, TZ, CadError
@@ -3959,7 +3960,7 @@ class Sources:
         except FencedWrite:                              # not the leader (any more): the leader's ticker does it
             pass
         except Exception as e:  # noqa: BLE001 - the ticker never dies
-            err = f"{type(e).__name__}: {e}"[:200]
+            err = errkind(e)[:200]
         if err != getattr(self, "_settle_err", ""):      # once per new error (and once when it works again)
             self.log(f"CAD: back to pending: {err or 'working again'}")
         self._settle_err = err
@@ -3975,7 +3976,7 @@ class Sources:
         except FencedWrite:                              # not the leader (any more): the leader's ticker does it
             pass
         except Exception as e:  # noqa: BLE001 - the ticker never dies
-            err = f"{type(e).__name__}: {e}"[:200]
+            err = errkind(e)[:200]
         if err != getattr(self, "_expire_err", ""):      # once per new error (and once when it works again)
             self.log(f"CAD: until expiry: {err or 'working again'}")
         self._expire_err = err

@@ -40,6 +40,7 @@ import re
 import secrets
 import threading
 import time
+from sizeup.logerr import kind as errkind
 from sizeup import docfiles
 from sizeup.cad import addrkey
 from sizeup.cad.premise import who
@@ -356,7 +357,7 @@ class PreplanDocs:
         except BaseException as e:               # the slot back whatever went wrong
             slots.release()
             if isinstance(e, DocStoreError):
-                self.cad.log(f"CAD site doc {did}: {e}")
+                self.cad.log(f"CAD site doc {did}: {errkind(e)}")
                 raise CadError("Not available now: try again") from None
             raise
         if part == "plan":                       # read whole (the read slot let go after it), then sent from memory
@@ -567,7 +568,7 @@ class PreplanDocs:
                 keys.append(store.key(ref, "plan.png"))
                 store.put(keys[1], p["png"], "image/png")
         except DocStoreError as e:
-            self.cad.log(f"CAD site doc upload {did}: {e}")
+            self.cad.log(f"CAD site doc upload {did}: {errkind(e)}")
             if self._drop(keys):                                 # what isn't dropped now, the sweep takes (its row)
                 self._purged(did)
             raise CadError("Not stored: try again") from None
@@ -600,7 +601,7 @@ class PreplanDocs:
                 self.store.delete(k)
             except DocStoreError as e:
                 ok = False
-                self.cad.log(f"CAD site doc: not deleted now, left for the sweep ({e})")
+                self.cad.log(f"CAD site doc: not deleted now, left for the sweep ({errkind(e)})")
         return ok
 
     def edit(self, did: int, body: dict) -> dict:
@@ -662,7 +663,7 @@ class PreplanDocs:
             try:
                 self.store.put(self.store.key(d["ref"], "plan.png"), png, "image/png")
             except DocStoreError as e:
-                self.cad.log(f"CAD site doc {did}: {e}")
+                self.cad.log(f"CAD site doc {did}: {errkind(e)}")
                 raise CadError("Not stored: try again") from None
         sets = dict(changes, updated_at=now, updated_by=op)
         if "corners" in changes:
@@ -688,7 +689,7 @@ class PreplanDocs:
         try:
             return store.get(store.key(d["ref"], f"original.{docfiles.MIMES[d['mime']]}"))
         except DocStoreError as e:
-            self.cad.log(f"CAD site doc {d['id']}: {e}")
+            self.cad.log(f"CAD site doc {d['id']}: {errkind(e)}")
             raise CadError("Not available now: try again") from None
 
     # -- the sweep: deleted and abandoned documents' objects ----------------------------------------------------------
@@ -717,7 +718,7 @@ class PreplanDocs:
                 for k in self._keys(d):
                     self.store.delete(k)
             except DocStoreError as e:
-                self.cad.log(f"CAD site docs sweep: document {d['id']}: {e}")
+                self.cad.log(f"CAD site docs sweep: document {d['id']}: {errkind(e)}")
                 continue
             self._purged(d["id"])
             n += 1
