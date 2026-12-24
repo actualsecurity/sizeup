@@ -1,0 +1,32 @@
+type: object
+description: >
+  Who has answered for one call. A member who is not listed has not been heard from: that is not "not coming".
+required: [incident_id, open, items, counts, mine, server_time, rev]
+properties:
+  incident_id: {type: string}
+  open:
+    type: boolean
+    description: >
+      False once the call is closed or dismissed: the answers are then a record of who had answered, not of who
+      is coming, and no more are taken.
+  items:
+    type: array
+    items:
+      $ref: ./Response.yaml
+  counts:
+    type: object
+    description: The items counted.
+    required: [to_station, to_scene, arrived, not_coming]
+    properties:
+      to_station: {type: integer, minimum: 0, description: responding to the station}
+      to_scene: {type: integer, minimum: 0, description: responding to the scene}
+      arrived: {type: integer, minimum: 0}
+      not_coming: {type: integer, minimum: 0}
+  mine:
+    description: The signed-in person's own answer; null if none.
+    oneOf:
+      - $ref: ./Response.yaml
+      - type: "null"
+  server_time: {type: number}
+  rev:
+    $ref: ./Rev.yaml
