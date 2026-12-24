@@ -26,6 +26,12 @@ paths:
     $ref: ./paths/units.yaml
   /api/v1/alarms:
     $ref: ./paths/alarms.yaml
+  /api/v1/channels:
+    $ref: ./paths/channels.yaml
+  /api/v1/channels/{key}/recordings:
+    $ref: ./paths/channel-recordings.yaml
+  /api/v1/clips/{id}/audio:
+    $ref: ./paths/clip-audio.yaml
 components:
   securitySchemes:
     deviceToken:

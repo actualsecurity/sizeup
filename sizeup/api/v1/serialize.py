@@ -210,7 +210,8 @@ def radio_row(r: dict) -> dict:
     return {"id": str(r.get("id")), "at": r.get("start"), "channel": r.get("channel") or "",
             "text": scrub(r.get("text")), "unit": own_id(who, r.get("radio_id")),
             "emergency": bool(r.get("emergency")),
-            "has_audio": bool(r.get("has_audio"))}
+            "has_audio": bool(r.get("has_audio")), "duration_s": r.get("duration_s") or 0.0,
+            "channel_key": r.get("channel_key"), "voice_at_s": r.get("voice_at_s")}
 
 
 def radio_rows(rows: list[dict], sees_context: bool) -> list[dict]:

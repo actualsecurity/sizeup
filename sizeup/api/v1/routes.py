@@ -50,6 +50,7 @@ class Ctx(NamedTuple):
     features: dict | None = None
     # the read-only facade over the CAD (never the Cad or a CadApi); None where there is no CAD (#560)
     reads: "reads.Reads | None" = None
+    limits: object = None             # limits.Limits: a download's own slots (#564)
 
 
 def meta(ctx: Ctx) -> tuple[int, dict]:
@@ -68,4 +69,8 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/incidents/{id}/size-up", reads.size_up_of, "device", "reads", "read"),
     Route("GET", "/api/v1/units", reads.units, "device", "reads", "read"),
     Route("GET", "/api/v1/alarms", reads.alarms, "device", "reads", "read"),
+    # radio recordings (#564): the "media" flag, off until proven
+    Route("GET", "/api/v1/channels", reads.channels, "device", "media", "read"),
+    Route("GET", "/api/v1/channels/{key}/recordings", reads.recordings_of, "device", "media", "read"),
+    Route("GET", "/api/v1/clips/{id}/audio", reads.clip_audio, "device", "media", "read"),
 ]

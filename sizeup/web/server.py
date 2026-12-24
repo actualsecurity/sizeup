@@ -805,8 +805,20 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if station_ui:
                 self.close_connection = True     # a POST's body is left unread
                 return self._send(*v1_errors.error(409, "station", "this is the station: the app's API is on the hub"))
-            return self._send(*v1.respond(self.command, path, query, self.headers,
-                                          self._client()[0] or self.client_address[0]))
+            res = v1.respond(self.command, path, query, self.headers, self._client()[0] or self.client_address[0])
+            slow = getattr(res[1], "write_timeout", None)        # a clip sent in pieces (sizeup/api/v1/audio.py, #564)
+            if slow is None:
+                return self._send(*res)
+            res[1].stop = gate.draining.is_set                   # a deploy never waits on a slow phone
+            before = self.connection.gettimeout()
+            self.connection.settimeout(slow)
+            try:
+                return self._send(*res)
+            finally:
+                try:
+                    self.connection.settimeout(before)
+                except OSError:
+                    pass
 
         def _doc_file(self, path: str, query: str) -> None:
             """GET /api/cad/preplan/docs/<id>/file | plan (#459): streamed from the store; a client that takes no bytes

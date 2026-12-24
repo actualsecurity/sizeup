@@ -1,0 +1,16 @@
+type: object
+description: >
+  One transmission in the radio log, on a call or on a channel. `unit` is the talker's alias as the row says it, never a
+  radio ID. `has_audio`: /api/v1/clips/{id}/audio will give it to this person.
+required: [id, at, channel, text, unit, emergency, has_audio, duration_s, channel_key, voice_at_s]
+properties:
+  id: {type: string}
+  at: {type: number}
+  channel: {type: string}
+  text: {type: string}
+  unit: {type: string, description: "The talker's alias as the row says it; no radio ID."}
+  emergency: {type: boolean}
+  has_audio: {type: boolean}
+  duration_s: {type: number, minimum: 0, description: "The transmission's length; 0 when not known."}
+  channel_key: {type: [string, "null"], description: "The row's channel as /api/v1/channels keys it; null: not one the person may play."}
+  voice_at_s: {type: [number, "null"], minimum: 0, description: "A page: where the voice starts, after the tones; null otherwise."}

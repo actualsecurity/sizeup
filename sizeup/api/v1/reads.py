@@ -29,11 +29,11 @@ from sizeup import sourcekeys
 from sizeup import rbac
 from sizeup.cad.store import CadError         # the CAD's own exception for no such row or a refusal, nothing else
 
-from . import paging
+from . import audio, paging
 from .errors import error
 from .paging import BadRequest
 from .rev import rev_of
-from .serialize import RADIO_MAX, alarm, incident_detail, incident_summary, radio_rows, size_up, unit, with_rev
+from .serialize import RADIO_MAX, alarm, incident_detail, incident_summary, radio_row, radio_rows, size_up, unit, with_rev
 
 OPEN = ("queued", "pending", "active")
 SNAPSHOT_MAX = 200                    # open incidents (rows) in the snapshot: open calls are few, this is a guard
@@ -194,8 +194,9 @@ class Reads:
         with sourcekeys.request_context(principal):                     # a signed-in person: the console's gate
             sees = sourcekeys.may_see_context()
             rows = self._cad.comms.for_incidents([iid], RADIO_MAX)[iid]
+            heard = audio.Heard(self._cad)
             for r in rows:                                              # (a clip check each: at most RADIO_MAX files)
-                r["has_audio"] = bool(self._cad.has_clip(r["id"]))
+                r.update(audio.row_audio(r, heard, self._cad.has_clip))
         premise = self._safe(lambda: self._cad.premise.for_incident(full, may))
         preplan = self._safe(lambda: self._cad.preplan.for_incident(full, may))
         body = incident_detail(full, premise, preplan, radio_rows(rows, sees), self.unit_names(),
@@ -237,6 +238,17 @@ class Reads:
         items = self.alarms_all()
         rev = paging.list_rev([a["rev"] for a in items], None)
         return paging.answer(headers, {"items": items, "next": None, "server_time": self.clock(), "rev": rev}, rev)
+
+    # -- radio recordings (audio.py) -------------------------------------------------------------------------------
+
+    def channels(self, principal, headers) -> tuple:
+        return audio.channels(self._cad, principal, headers, self.clock)
+
+    def recordings(self, key: str, query: dict, principal, headers) -> tuple:
+        return audio.recordings(self._cad, key, query, principal, headers, self.clock, radio_row)
+
+    def clip(self, cid: str, query: dict, principal, headers, limits) -> tuple:
+        return audio.clip(self._cad, cid, query, principal, headers, limits)
 
     def _safe(self, fn) -> list:
         """What a building's notes/points add (or the names an alarm's line needs) never breaks the call (the console's own rule); a fault is logged by
@@ -285,3 +297,15 @@ def units(ctx):
 
 def alarms(ctx):
     return _serve(ctx, lambda r: r.alarms(ctx.headers))
+
+
+def channels(ctx):
+    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers))
+
+
+def recordings_of(ctx):
+    return _serve(ctx, lambda r: r.recordings(ctx.params["key"], ctx.query, ctx.principal, ctx.headers))
+
+
+def clip_audio(ctx):
+    return _serve(ctx, lambda r: r.clip(ctx.params["id"], ctx.query, ctx.principal, ctx.headers, ctx.limits))

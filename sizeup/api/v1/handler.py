@@ -121,7 +121,7 @@ class V1:
         try:
             if not public and (refused := self._forbidden(route, principal)):
                 return refused
-            ctx = Ctx(parse_qs(query), headers, params, principal, self.switches.features(), self.reads)
+            ctx = Ctx(parse_qs(query), headers, params, principal, self.switches.features(), self.reads, self.limits)
             # a handler answers (status, object), (status, object, headers) (object None: no body, a 304, #560) or a
             # finished (status, body, content type, headers), which is what errors.error() makes
             res = route.handler(ctx)

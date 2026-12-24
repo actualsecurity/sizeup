@@ -1,0 +1,82 @@
+get:
+  operationId: listRecordings
+  summary: A channel's newest transmissions
+  description: >
+    What was said on one channel, newest first: for a phone that was out of signal. Served only while the `media`
+    feature is on. A channel the person may not play answers as one that does not exist.
+  parameters:
+    - name: key
+      in: path
+      required: true
+      description: The channel's key from /api/v1/channels, percent-encoded.
+      schema: {type: string}
+    - name: limit
+      in: query
+      required: false
+      description: 20 by default, at most 50.
+      schema: {type: integer, minimum: 1}
+    - name: since
+      in: query
+      required: false
+      description: Only those keyed after this time, unix seconds.
+      schema: {type: number}
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The transmissions.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/RecordingList.yaml
+          example:
+            $ref: ../examples/RecordingList.yaml
+    "304":
+      description: Not modified. No body.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+    "400":
+      description: "bad_request: limit or since."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "no_channel: none the person may play (or the feature is off: not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "Not signed in."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "Deactivated (user_inactive) or not allowed."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "rate_limited, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "updating, busy or unavailable, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "default":
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

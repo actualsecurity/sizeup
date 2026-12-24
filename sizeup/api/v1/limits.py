@@ -27,6 +27,7 @@ WRITE_RATE, WRITE_BURST = 2.0, 10.0
 ANON_RATE, ANON_BURST = 5.0, 15.0            # one client address with no principal
 ALL_ANON_RATE, ALL_ANON_BURST = 50.0, 100.0  # every such client together
 STREAMS_PER_DEVICE = 2
+DOWNLOADS_PER_DEVICE, DOWNLOADS = 4, 64       # clip downloads being sent at once (#564): a thread and a file each
 META_RATE, META_BURST = 50.0, 100.0           # `meta`, from every address together
 MAX_KEYS = 4096                               # buckets kept (devices, and addresses, each): the memory bound
 IDLE_FULL_S = 60                              # a bucket idle this long is full again: nothing is lost by dropping it
@@ -49,6 +50,7 @@ class Limits:
         self._shared = {"anon": Bucket(ALL_ANON_BURST, clock()), "meta": Bucket(META_BURST, clock())}
         self._busy = 0
         self._streams: dict[str, int] = {}
+        self._downloads: dict[str, int] = {}
 
     def _take(self, buckets: dict, key: str, rate: float, burst: float, now: float) -> int:
         """0: taken. Else the seconds until a token is back. Caller holds the lock."""
@@ -118,3 +120,25 @@ class Limits:
     def streams(self) -> int:
         with self._lock:
             return sum(self._streams.values())
+
+    def open_download(self, device: str) -> bool:
+        """A clip download starts: apart from the request slots, so a slow phone holds none of those. close_download
+        when its last byte is sent or the phone is gone."""
+        with self._lock:
+            if (self._downloads.get(device, 0) >= DOWNLOADS_PER_DEVICE
+                    or sum(self._downloads.values()) >= DOWNLOADS):
+                return False
+            self._downloads[device] = self._downloads.get(device, 0) + 1
+            return True
+
+    def close_download(self, device: str) -> None:
+        with self._lock:
+            n = self._downloads.get(device, 0) - 1
+            if n > 0:
+                self._downloads[device] = n
+            else:
+                self._downloads.pop(device, None)
+
+    def downloads(self) -> int:
+        with self._lock:
+            return sum(self._downloads.values())
