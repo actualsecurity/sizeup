@@ -1,0 +1,12 @@
+type: object
+description: An earlier call at the same building. No caller, remarks or address are sent.
+required: [incident_id, number, created_at, type, subtype, disposition, status, units]
+properties:
+  incident_id: {type: string}
+  number: {type: [string, "null"]}
+  created_at: {type: number}
+  type: {type: string, description: "The event type code (ALARM)."}
+  subtype: {type: string}
+  disposition: {type: string, description: "The disposition code; empty while the call is open."}
+  status: {type: string}
+  units: {type: array, items: {type: string}, description: "The units that were on it, by board code."}
