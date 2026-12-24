@@ -62,8 +62,9 @@ anything weaker is only a button for a person.
                 Sources.merge_page; unmerge_page undoes it). Kept in page_merges only: never a "possibly the same" note
     none        anything else
 
-A weak or none page the feed's single open call may still be is not a full card of its own: it is shown nested in that
-call's card, "Same call?", until a person merges or separates it (sizeup/cad/pagenest.py).
+A weak or none page with something tying it to the one open feed call it may still be, and nothing against it, is not a
+full card of its own: it is shown nested in that call's card, "Same call?", until a person merges or separates it
+(sizeup/cad/pagenest.py).
 
 Only ever a page's location (speech-to-text) against a feed's typed one. Pure: Sources gathers the incidents."""
 

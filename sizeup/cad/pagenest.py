@@ -1,27 +1,30 @@
 """A page that may be a county call's second copy, shown inside that call's card (nested) instead of as a card of its
 own. The county feed's event comes first, 60 Control's page (read by speech-to-text) a little later; when its address is
-misread (a number twice, a letter off, a street missing) nothing proves it is that call, and until now it made a full
-card of its own: a duplicate to find and dismiss. The page's record is kept as before (its card, its audio, "Merge into
-#N"); only how it is shown changes: the county call's card carries a "Same call?" row, and a person taps Merge (the
-existing merge_page) or Separate (its own card from then on, remembered in page_merges.separate_at).
+misread nothing proves it is that call, and until now it made a full card of its own: a duplicate to find and dismiss.
+The page's record is kept as before (its card, its audio, "Merge into #N"); only how it is shown changes: the county
+call's card carries a "Same call?" row, and a person taps Merge (the existing merge_page) or Separate. A real call
+hidden is far worse than a duplicate card: unsure is always a full card.
 
-    nested      the page's card is still queued, a page's own and untouched, and exactly ONE open county call could be
-                the call: its dispatch within STRONG_S of the page (either way), its feed live and not over, no page
-                on it yet, and nothing in the page clearly says another call. A person decides; nothing is merged here.
-    clearly     a house number the page says that is not the county's (another number, the house next door, or a digit
-    different   dropped or added with the street not the county's either: a number a misreading explains is not
-                different), a street of ours named exactly that is not the county's, another town (the page says it, or its tones' towns don't include the call's), mutual aid
-                on one side only, another of the department's places named (the strict join's veto), a second alarm named, a more
-                serious call heard in the page's words than the county's type is (serious), another kind of call (an airport event, or a family of call that isn't the county's), a map point more than FAR_M from the call's (the number not
-                the same), a highway marker more than a mile from the call's. Clearly different: the page keeps its own
-                full card, exactly as before.
-    two calls   two or more open county calls the page could belong to: its own full card (a person picks).
-    pops out    the county call closes, goes in service or drops off its feed's list while the page is undecided, or gets
-                a page of its own from another page: its own card again (merge_state).
-    for good    a page a person Separated, merged and undid, or Reopened is never nested again, and no automatic step
-                joins it into the call it was Separated from.
+Three rules, all of which must hold:
 
-Pure decisions here; Sources gathers the incidents (Sources._nest_target)."""
+    a tie       something ties the page to THAT call: the house number fits (exact, said twice, its range, a digit
+                misheard), the street is the same or similar, its cross streets or intersection include the call's
+                street or are by it (within NEAR_M), or it says the call's named place. "The only open county call" is
+                never enough: no address and no such tie is a full card.
+    no words    against it: the page's words, known alarm phrases and unit names taken out, have no emergency word the
+                call's own type does not cover (emergency); mayday or a firefighter down is always a full card. Nor
+                anything else that says another call (different): another house number or street, another town, mutual
+                aid, another of the department's places, a second alarm, another family of call, a far map point.
+    one call    exactly one open county call passes both: live, on its feed's list, dispatched within 5 minutes of
+                the page, with no page of its own and no other page nested in it.
+
+One way. It is decided when the page's card is made, or when its county call arrives within ARRIVE_S (by the clock) of
+that card. Once a card has been a full card for any reason (two calls, popped out, Separate, a merge undone, Reopen, the
+call closed or off its feed's list, a person touching it) it is kept so (page_full) and never nested again. A nested
+card pops out when any of the above stops holding, and on new words in a repeat of its page. A person's Separate also
+keeps every automatic step from joining the page into that call.
+
+Pure decisions here; Sources gathers the incidents (Sources._nest_candidates)."""
 
 from __future__ import annotations
 
@@ -32,6 +35,8 @@ from sizeup.cad.pagematch import families
 from sizeup.dispatch import EMD, MPDS, _norm, parse
 
 FAR_M = 1200.0                       # a page's map point and the county's this far apart (with another number): another call
+NEAR_M = 250.0                       # a page's intersection or cross streets this close to the call's point: a tie
+ARRIVE_S = 120.0                     # a county call arriving this long after a page's card was made may still take it in
 SECOND = re.compile(r"\b(?:(?:second|2nd|third|3rd|fourth|4th)\s+alarm|alarm\s+(?:two|2|three|3)\b|two\s+alarms?)", re.I)
 
 
@@ -47,26 +52,8 @@ ONES = {w: i for i, w in enumerate("zero one two three four five six seven eight
 TENS = {w: 10 * i for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
 _ONE, _TEN = "|".join(ONES), "|".join(TENS)
 RESCUE_UNIT = re.compile(rf"(?<!\bwater )(?<!\bice )\brescue (?:number )?(\d{{1,4}}|(?:{_TEN})(?: (?:{_ONE}))?|(?:{_ONE})(?: (?:{_ONE}))+)\b")
-RESCUE_NAMED = re.compile(r"\brescue company\b|\bpatrol (?:and )?rescue\b")
+RESCUE_NAMED = re.compile(r"\brescue (?:company|squad)\b|\bpatrol (?:and )?rescue\b")
 PAGE_HEAD = re.compile(r"60 control page \d{1,2}:\d{2}:", re.I)
-
-_NOT_ALARM = r"(?!\s+(?:alarm|detector|department|company|police))"
-SERIOUS = {
-    "structure": re.compile(
-        r"\b(?:(?:structure|house|building|apartment|commercial|residential|kitchen|basement|attic|chimney|roof|garage|room|bedroom)"
-        r" fire|working (?:structure )?fire|10 75|ten seventy five|1075|reported structure|(?:fire|flames|smoke) showing|"
-        r"fire in (?:a |the )?(?:building|house|basement|apartment|kitchen|attic|garage|structure)|"
-        r"(?:house|building|apartment|garage) (?:is )?on fire)\b" + _NOT_ALARM),
-    "vehicle": re.compile(r"\b(?:(?:car|vehicle|auto|truck|bus|van|motorcycle) fire|(?:car|vehicle|truck|bus|van) (?:is )?on fire)\b"
-                          + _NOT_ALARM),
-    "entrapment": re.compile(r"\b(?:entrap\w*|trapped|pinned|pin job|extricat\w*)\b"),
-    "explosion": re.compile(r"\b(?:explosion|explod\w*)\b"),
-    "rescue": re.compile(r"\b(?:rescue|drowning|trench|confined space|collapsed?)\b"),
-    "ems": re.compile(r"\b(?:cardiac|cpr|unconscious|unresponsive|not (?:breathing|conscious)|(?:difficulty|trouble) breathing|"
-                      r"chest pains?|overdose|seizure|stroke|choking|emergency medical|ems (?:call|assist)|assist ems|"
-                      r"medical (?:emergency|call|assist|aid))\b"),
-}
-
 
 def _number(said: str) -> str:
     """"forty one" / "four one" / "41" -> "41"."""
@@ -91,21 +78,66 @@ def rescue_is_a_unit(text: str, is_unit) -> bool:
     return changed and parse(out).incident_type != "Rescue"
 
 
-def serious(text: str, typ: str, sub: str, is_unit) -> str:
-    """A serious call heard in the page's words that the county's type (typ, sub) is not one of ('' none): a structure
-    or vehicle fire, entrapment, an explosion, a rescue or an EMS emergency. Read from the words, so also for a page
-    with no address or a blank parsed type. Never nested into a lesser (or untyped) call."""
+# Words that say nothing of an emergency, taken out before the page's words are read: an alarm as it is paged, a
+# department's own name, and the other apparatus ("rescue" numbers are _without_units': only a unit on the board)
+_WHAT = r"(?:smoke|fire|carbon monoxide|co|c o)"
+ALARMS = re.compile(rf"\b{_WHAT}(?: (?:and )?{_WHAT})* (?:alarm|detector)s?(?: activations?)?\b|\bmedical alarm\b|"
+                    r"\b(?:residential|commercial) co\b")
+AGENCY = re.compile(r"\bfire (?:department|dept|district|patrol|police|company|chief|headquarters|hydrant|control)s?\b")
+APPARATUS_SAID = re.compile(r"\b(?:tower ladder|engine|ladder|tower|squad|truck|battalion|car|chief|ambulance|medic|utility|"
+                            r"tanker|brush) \d{1,4}\b")
+
+_ROOM = (r"(?:structure|structural|house|building|dwelling|residence|residential|commercial|apartment|kitchen|basement|"
+         r"attic|chimney|roof|garage|bedroom|room|store|office)")
+_STRUCTURE = lambda t, s: t == "STRU" or (t, s) == ("MA", "FIRE")
+_BURNS = lambda t, s: _STRUCTURE(t, s) or t in ("MVF", "BRUSH")
+_EXTRI = lambda t, s: t == "MVA" and s in ("", "EXTRI")
+_FAMILY = lambda name: (lambda t, s: name in families(t, s))
+_EMS = _FAMILY("ems")
+# (kind, the words, the county types that already say it): a word heard and the call's type not one of them is a full
+# card. When in doubt a word belongs here: the cost is a duplicate card.
+EMERGENCY = tuple((kind, re.compile(rf"\b(?:{words})\b"), covered) for kind, words, covered in (
+    ("mayday", r"may ?day|(?:firefighter|fire fighter|fireman|member|officer)s? (?:is )?(?:down|trapped|missing|injured)|ff down|"
+               r"emergency traffic", lambda t, s: False),
+    ("structure fire", rf"{_ROOM} (?:a )?(?:fire|fires|far)|{_ROOM} (?:is )?on fire|fire (?:in|on|inside) (?:the|a|an)|"
+                       r"(?:fire|flames|smoke) (?:showing|coming|from)|(?:smoke|flames) (?:in|inside) (?:the|a|an)|"
+                       r"working (?:structure )?fire|10 75|ten seventy five|1075|reported structure", _STRUCTURE),
+    ("vehicle fire", r"(?:car|vehicle|auto|truck|bus|van|motorcycle) (?:is )?(?:on )?fire", lambda t, s: t == "MVF"),
+    ("fire", r"fires?|afire|flames?|burning|burned|burnt|blaze", _BURNS),
+    ("smoke", r"smoke|smoking|smoky|smokey", lambda t, s: _BURNS(t, s) or t == "INVEST"),
+    ("explosion", r"explosion|explod\w*|blast", lambda t, s: t == "STRU"),
+    ("entrapment", r"trapped|entrap\w*|pinned|pin job|extricat\w*", lambda t, s: t == "RESCUE" or _EXTRI(t, s)),
+    ("crash", r"accident|crash\w*|collision|struck|mva|m v a|mvc|roll ?over|overturn\w*|hit by", lambda t, s: t == "MVA"),
+    ("water rescue", r"(?:water|ice) rescue|drown\w*|in the (?:water|river|pool|harbor)|(?:person|man) in water|overboard",
+     lambda t, s: t == "RESCUE"),
+    ("rescue", r"rescue|trench|confined space|collaps\w*|cave in|stranded",
+     lambda t, s: t in ("RESCUE", "STRU") or _EXTRI(t, s)),
+    ("ems", r"cardiac|cpr|unconscious|unresponsive|not (?:breathing|conscious|responding|awake)|breathing|short(?:ness)? of breath|"
+            r"chest pains?|heart (?:attack|problem)|overdos\w*|seizure|stroke|chok\w*|bleeding|medical|ems|ambulance|"
+            r"(?:man|woman|person|party|male|female|subject|patient) (?:is )?down|fall|fallen|fell|passed out|faint\w*|"
+            r"shot|shooting|stab\w*|suicid\w*", _EMS),
+    ("injury", r"injur\w*|hurt", lambda t, s: _EMS(t, s) or t in ("MVA", "RESCUE")),
+    ("electrical", r"wires?|arcing|sparking|transformer|electrical", _FAMILY("electric")),
+    ("gas", r"gas|propane|fumes", _FAMILY("gas")),
+    ("carbon monoxide", r"carbon monoxide", _FAMILY("co")),
+    ("hazmat", r"hazmat|haz mat|hazardous|spill\w*", lambda t, s: t == "HAZARD"),
+    ("down", r"down", lambda t, s: t == "HAZARD"),
+))
+
+
+def emergency(text: str, typ: str, sub: str, is_unit) -> str:
+    """The first kind of emergency the page's words have that the county's type (typ, sub) does not already cover, ''
+    none. Read from the words, so also for a page with no address or a blank parsed type."""
     t, _ = _without_units(text, is_unit)
+    t = APPARATUS_SAID.sub(" , ", AGENCY.sub(" , ", ALARMS.sub(" , ", t)))
     typ, sub = str(typ or "").upper(), str(sub or "").upper()
-    extri = typ == "MVA" and sub in ("", "EXTRI")
-    fits = {"structure": typ == "STRU" or (typ, sub) == ("MA", "FIRE"), "vehicle": typ == "MVF",
-            "entrapment": typ == "RESCUE" or extri, "explosion": typ == "STRU",
-            "rescue": typ in ("RESCUE", "STRU") or extri, "ems": "ems" in families(typ, sub)}
-    heard = [k for k, rx in SERIOUS.items() if rx.search(t)]
+    for kind, words, covered in EMERGENCY:
+        if words.search(t) and not covered(typ, sub):
+            return kind
     m = EMD.search(t)
-    if m and int(m.group(1)) in MPDS and "ems" not in heard:
-        heard.append("ems")
-    return next((k for k in heard if not fits[k]), "")
+    if m and int(m.group(1)) in MPDS and not _EMS(typ, sub):
+        return "ems"
+    return ""
 
 
 def metres(a: tuple, b: tuple) -> float:

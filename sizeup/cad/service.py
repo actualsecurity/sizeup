@@ -1271,11 +1271,15 @@ class Cad:
 
     def dismiss(self, iid: int, body: dict) -> dict:
         self.notif.close_check(iid, body)          # hydrants held OOS by it (an auto-applied rule): confirmed first
-        return self.store.dismiss(iid, _text(body, "operator", OPERATOR_MAX), _text(body, "reason", 200))
+        out = self.store.dismiss(iid, _text(body, "operator", OPERATOR_MAX), _text(body, "reason", 200))
+        self.sources.settle_nested()
+        return out
 
     def close(self, iid: int, body: dict) -> dict:
         self.notif.close_check(iid, body)          # hydrants still OOS on a notification: the person confirms
-        return self.store.close(iid, _text(body, "disposition", 40), _text(body, "operator", OPERATOR_MAX))
+        out = self.store.close(iid, _text(body, "disposition", 40), _text(body, "operator", OPERATOR_MAX))
+        self.sources.settle_nested()                  # a call closed by a person: what was nested is full, for good
+        return out
 
     def settle_unstaffed(self, now: float | None = None) -> list[int]:
         """Active events with no unit left on them back to pending (Store.settle_unstaffed; Sources' ticker calls this
@@ -1306,7 +1310,8 @@ class Cad:
         it by itself (#311)."""
         op = _text(body, "operator", OPERATOR_MAX)
         out = self.store.reopen(iid, op)
-        self.sources._unnest(iid)                  # a page reopened by a person: its own full card
+        self.sources._pop(iid)                     # a page reopened by a person: its own full card
+        self.sources.settle_nested()
         self.auto.mark(iid, ["close"], op)
         return out
 
@@ -3121,6 +3126,8 @@ class Cad:
             self.auto.on_page(old["id"], list(inc.units or []), at)
         else:
             self._page_scope(old["id"], inc)
+        if old["status"] == "queued" and old["source_ref"] != ref:   # read again under a new monitor id (a restart): the
+            self.sources.reheard(old["id"], {"f": f, "lines": lines}, f["address_raw"] or heard)   # new words count too
         if byid and old["source_ref"] != ref:          # the same page again, on the card an earlier reading made: as it is
             return old
         if old["status"] != "queued":
