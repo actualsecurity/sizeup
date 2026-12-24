@@ -270,7 +270,7 @@ def test_a_long_scrolled_list_keeps_its_place_when_another_row_changes(engine, s
     pg = console(engine, site, width=390)
     held_rows(pg).first.wait_for()
     armed(pg)
-    row = held_rows(pg).filter(has_text="E63 ")
+    row = held_rows(pg).filter(has_text="E60 ")       # the last: out of view whatever the fonts (12 rows)
     row.scroll_into_view_if_needed()
     scrolled = pg.evaluate("document.querySelector('.alarm-held-list').scrollTop")
     assert scrolled > 0
