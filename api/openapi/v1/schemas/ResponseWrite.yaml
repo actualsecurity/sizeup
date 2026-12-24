@@ -1,0 +1,30 @@
+type: object
+description: The signed-in person's answer for one call. Who it is comes from the token, never from the body.
+required: [status, seq, age_s]
+properties:
+  status: {type: string, enum: [responding, arrived, not_coming]}
+  to:
+    type: string
+    enum: [station, scene]
+    description: >
+      Required with responding. Optional with arrived (left out: where they were responding to, if anywhere).
+      Not allowed with not_coming.
+  eta_s:
+    type: integer
+    minimum: 0
+    maximum: 7200
+    description: "Optional, only with responding: the estimated time to arrive, in seconds from the tap."
+  seq:
+    type: integer
+    minimum: 1
+    description: >
+      This phone's own counter: one higher for every change the person makes on it, never reused. A retry sends the
+      same seq. It orders one phone's changes and makes a retry harmless.
+  age_s:
+    type: number
+    minimum: 0
+    maximum: 86400
+    description: >
+      Seconds from the person's tap to this send, worked out again for every retry, on a clock that keeps running
+      while the phone sleeps and that changing the phone's time does not move. The hub dates the change at its own
+      receive time less this, so the phone's wall clock is never compared with the hub's.

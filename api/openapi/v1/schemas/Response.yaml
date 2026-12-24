@@ -1,0 +1,19 @@
+type: object
+description: One member's current answer for one call.
+required: [person, status, to, eta_at, updated_at]
+properties:
+  person:
+    $ref: ./Person.yaml
+  status:
+    type: string
+    enum: [responding, arrived, not_coming]
+    description: Clients read an unknown value as other.
+  to:
+    type: [string, "null"]
+    description: "station | scene: where they are going, or arrived. Null for not_coming, or arrived with none said."
+  eta_at:
+    type: [number, "null"]
+    description: >
+      The estimated arrival, hub clock; only while responding, null if not given. Once it has passed the person
+      is still responding, not arrived.
+  updated_at: {type: number, description: "When the person tapped, hub clock: show how old the answer is."}

@@ -30,6 +30,9 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system.
   as design notes, not deleted.
 - **The only thing that may be written** is the app's own device bookkeeping (sign-in sessions and push registration, in
   `hub.sqlite`); the exact boundary is still the owner's to decide.
+- **One proposed exception (D4, decided 2026-12-24: responder status is built in the app):** a member sets their **own**
+  answer for a call and their own duty, under `/api/v1/me/` ([§10.3](#103-responder-status-and-duty-567-spec-only)).
+  Nothing there changes a unit, call, note or alarm, and nothing is written to the CAD's database. It is a spec only.
 - A read must not write either: `tests/test_api_v1_readonly.py` fingerprints every table of `cad.sqlite` around every
   read route and fails if one changes (for example, a person not yet on the user list is never added by a read).
 
@@ -502,6 +505,9 @@ set by the department.
 `distanceFilter` about 50 m, `activityType = .automotiveNavigation`; Android a foreground service of type `location`.
 20 minutes of GPS costs a few percent of battery. No location at any other time.
 
+**Since D4 (2026-12-24)** the status half of this is specified in [§10.3](#103-responder-status-and-duty-567-spec-only),
+which replaces point 2 above and takes no location.
+
 **Overlap (D4):** IamResponding or another vendor may already do (2) for the department (#43, [cad-plan.md](cad-plan.md)).
 Building it duplicates a tool members may already use.
 
@@ -735,6 +741,62 @@ department's earlier calls there. A device, the `reads` flag, the `read` role; t
   the call moves or the data changes (64 answers at most). A request waits 3 s at most for another's answer, then says
   `failed`. An answer whose hose lays faulted is not kept.
 
+### 10.3 Responder status and duty (#567, spec only)
+
+To replace IamResponding in the app. **Nothing is served yet.** The paths are in `api/openapi/v1/paths/`
+(`responders`, `me-response`, `duty`, `me-duty`) but not in `openapi.yaml`, because a test requires the served routes
+and the spec's paths to be the same set: each goes in with its handler.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/incidents/{id}/responders` | who has answered for a call |
+| `PUT /api/v1/me/incidents/{id}/response` | my answer: responding (to the station or the scene, with an optional ETA), arrived, not coming |
+| `GET /api/v1/duty` | who is on duty now |
+| `PUT /api/v1/me/duty` | my duty: on (optionally until a time) or off |
+
+**Who.** A signed-in device, the `responders` flag, the `read` role: every active account, viewers too. The person is the
+token's, never the body's, so nobody can set another's status. Everyone signed in reads both lists. A person is shown by
+name and callsign, never email, so admins need to name members in Settings > Users first. A deactivated person drops off
+both lists at once.
+
+**Where it is kept.** New tables in `hub.sqlite`, never `cad.sqlite`: no incident, unit, chronology, alarm or `store.rev`
+moves. Each change is kept for audit (proposed: 1 year); only the current value is served. The handler's write routes
+are named in `DEVICE_BOOKKEEPING` (`tests/test_api_v1_readonly.py`), and a test there fingerprints `cad.sqlite` around
+them too.
+
+**Retries and two phones.** No `Idempotency-Key` here: replaying a stored first answer could show a value that has since
+changed. A write is a `PUT` of the whole value with `seq` and `age_s`.
+
+- The same phone and `seq` again: `unchanged`, nothing written. The same `seq` with another body: 422.
+- One phone: a lower `seq` than the last one applied is `superseded`, however late it arrives.
+- Two phones: the later tap wins, dated as receive time less `age_s`. A late delivery of an earlier tap is `superseded`.
+  This is as exact as the time a request spends on the way, so the app gives up on a request after about 15 s and
+  sends it again with a new `age_s`.
+- The answer always carries `current`: the app shows that, not what it sent.
+
+**Clocks.** No phone time is ever sent. `age_s` and `eta_s` are durations; `until` is picked on the phone and converted
+to the hub's clock with `server_time`.
+
+**No signal.** The app queues the latest change per call and one for duty, shows it as **not sent** until a 200, and
+tells the member to use another way to say they are coming. It drops a queued change after 24 h. To others the member
+looks as before: not listed (not heard from, never "not coming") or their earlier answer with its age. There is no
+online or last-seen indicator.
+
+**Call closed.** A new answer is a 409 `call_closed`. The list stays readable with `open: false`, as it was at the close.
+A reopened call (a wrong close undone) shows the answers again, less those since expired. Answers stay on the card they were given on:
+what to do when two cards of one call are merged is for the handler's PR.
+
+**Duty.** With no `until` it ends 24 h after it started (proposed), so a forgotten one does not stay on the list.
+
+**Live updates (#561, not merged yet: #653).** Two new change kinds, both visible to every signed-in person: `responders`
+(id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`
+and `ETag` also cover `mine` (never `server_time`), so as with an incident's detail the app takes an entry as "refetch"
+and does not compare the two. Expiry changes a list without a write, so the recorder also checks on a timer. A client
+ignores a kind it does not know.
+
+**Later, not designed:** qualifications (fields on `Person`), schedules (fields on `DutyEntry`), messages (their own
+resource), pushes for these, and showing them on the web console.
+
 ---
 
 ## 11. Decisions
@@ -749,7 +811,8 @@ Tracked as a checklist in #556.
 - **D3** Does sizeup push **dispatches** to members' phones (a new responsibility next to the department's official
   paging and the third-party app), or only alerts, intel and status as today? If dispatches: the department's sign-off,
   and the critical-alert entitlement becomes essential.
-- **D4** Responder status and location: build it in the app, or integrate a vendor (#43)?
+- **D4** Responder status and location: build it in the app, or integrate a vendor (#43)? **Decided 2026-12-24: status is
+  built in the app.**
 - **D5** Location privacy: opt-in, response-only, retention (suggested: positions purged at clear, status kept with the
   incident).
 - **D6** Who may enroll a device: everyone with a sign-in, or per role? Devices per person (suggested limit: 3)?
