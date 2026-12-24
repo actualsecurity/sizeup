@@ -690,7 +690,7 @@ def test_radio_is_for_the_allowed_role_only(hub):
         hub.svc.set_choices(email, {**service.DEFAULT_CHOICES, "radio": "ordinary"})
     intel(hub)
     hub.tick()
-    assert [e[-2:] for e, _, _ in hub.sns.sent] == ["d2"]
+    assert [e[-2:] for e, _, _ in hub.sns.sent] == ["d2"] and [r["device_id"] for r in hub.rows()] == ["d2"]
 
 
 def test_a_radio_role_lost_before_the_send(hub):
@@ -753,7 +753,7 @@ def test_a_mayday_ingested_late_is_sent_and_says_so(hub):
     hub.phone()
     hub.clock.t += 1000
     hub.svc.store.run("UPDATE push_phones SET created = 0")
-    mayday(hub, start=hub.clock.t - 400, end=hub.clock.t - 397, late=True)
+    mayday(hub, start=hub.clock.t - 955, end=hub.clock.t - 950, late=True, late_fill=True)   # past its 15 min
     hub.tick()
     assert "min late" in titles(hub)[0] and sounds(hub) == [True]
 
@@ -884,3 +884,12 @@ def test_unregistering_drops_what_was_waiting_and_a_moved_token_leaves_its_old_o
     hub.phone("d2")
     hub.phone("d3")
     assert [r["device_id"] for r in hub.svc.store.q("SELECT device_id FROM push_phones")] == ["d3"]
+
+
+def test_a_phone_registered_before_the_watcher_looked_gets_nothing_of_an_earlier_call(hub):
+    hub.phone("d1")
+    hub.call()
+    hub.clock.t += 60
+    hub.phone("d2")
+    hub.tick()
+    assert [e[-2:] for e, _, _ in hub.sns.sent] == ["d1"]
