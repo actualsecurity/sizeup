@@ -8,15 +8,21 @@ body. Nothing here writes the CAD: it reads calls and people from it (CadCalls, 
 hub.sqlite (the MonitorDb, so the write fence applies: a task that isn't the leader raises FencedWrite and writes
 nothing). The tables are made at the first write, never at the hub's start (tests/test_startup_writes.py).
 
+Every answer and result carries `last_seq`, the highest `seq` the hub holds from the asking phone.
+
 Ordering. A write carries `seq` (the phone's own counter) and `age_s` (seconds from the tap to the send). The same
 person, phone, thing and seq again is a retry: nothing is written. One phone's changes are ordered by seq; two phones'
 by the tap, dated as receive time less age_s. "Thing" is one call's answer, the duty, or the sharing switch.
+Standing down (not coming, duty off, pause, off, out) is taken even with a low seq when it was tapped more than
+RESTART_S after everything that phone sent before: its counter started over.
 
 Two cards for one call (CadCalls.family). Answers stay on the card they were given on and are read together: a page
 merged into, or nested in, the county's card, and a feed's duplicate folded into the kept call. Each person counts once,
-by their latest tap; the kept card's state says whether the call is open. Undoing a merge or "Separate", or a nested
-page no longer shown in its call, takes the answers back to their own card with nothing moved. A card a person dismissed by hand as a duplicate has no stored link:
-its answers stay on it.
+by their latest tap; the kept card's state says whether the call is open. An answer once shown in a call stays counted
+there however its cards are rearranged (responder_shown), until a person says it is another call: Separate, or undoing
+a merge. What is shown is recorded when an answer is taken or read, and by settle(), which the hub calls whenever calls
+change. A card a person dismissed by hand as a duplicate has no stored link: its answers stay on it. An answer received
+before its incident was created belongs to an earlier one with the same id (a restored database): ignored.
 
 "In the area" keeps only current values: who shares, and from which phone, in hub.sqlite; in or out in one object
 (AreaBlob: an S3 object in a bucket WITHOUT versioning, overwritten), never in SQLite, whose replicas keep old pages.
@@ -33,14 +39,17 @@ import time
 from contextlib import contextmanager
 from typing import Callable, NamedTuple, Protocol
 
-from sizeup.fence import refuse
+from sizeup.fence import FencedWrite, refuse
 
 RESPONDING_S = 2 * 3600.0          # "responding" ends this long after the later of the tap and the ETA
 DUTY_S = 24 * 3600.0               # duty with no end ends this long after the tap that set it
+DUTY_MAX_S = 7 * 86400.0           # duty can't be set to end later than this after the tap
 KEEP_S = 365 * 86400.0             # the history of answers and duty
+RESTART_S = 30.0                   # a stand-down tapped this long after the phone's other changes: its seq started over
 AREA_S = 12 * 3600.0               # an in / out value is forgotten this long after the phone found it
 AGE_MAX_S = 86400.0
 ETA_MAX_S = 7200
+SETTLE_S = 2 * 86400.0             # settle() looks at answers this recent
 BLOB_RELOAD_S = 30.0               # the area object read again after this long (another task may have written it)
 BLOB_TRIES = 3
 
@@ -49,14 +58,18 @@ SCHEMA = (
     # The person's value now is their newest applied row of the thing.
     "CREATE TABLE IF NOT EXISTS responder_changes (id INTEGER PRIMARY KEY AUTOINCREMENT, person TEXT NOT NULL, "
     "device TEXT NOT NULL, thing TEXT NOT NULL, seq INTEGER NOT NULL, digest TEXT NOT NULL, acted_at REAL NOT NULL, "
-    "received_at REAL NOT NULL, applied INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE (person, device, thing, seq))",
+    "received_at REAL NOT NULL, applied INTEGER NOT NULL, body TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS responder_changes_phone ON responder_changes (person, device, thing, seq)",
     "CREATE INDEX IF NOT EXISTS responder_changes_thing ON responder_changes (thing, person, id)",
+    # the calls an answer has been shown in besides its own card (made: that call's created_at, so a reused id is not it)
+    "CREATE TABLE IF NOT EXISTS responder_shown (change_id INTEGER NOT NULL, call_id INTEGER NOT NULL, made REAL NOT "
+    "NULL, PRIMARY KEY (change_id, call_id, made))",
     # in the area: the switch only, one row a person, overwritten (no history)
     "CREATE TABLE IF NOT EXISTS responder_sharing (person TEXT PRIMARY KEY, sharing TEXT NOT NULL, device TEXT NOT NULL, "
     "acted_at REAL NOT NULL, gen TEXT NOT NULL, changed_by TEXT NOT NULL)",   # device: who reports; changed_by
     # ... and each phone's last change of it (what a retry is recognised by), one row a phone, overwritten
     "CREATE TABLE IF NOT EXISTS responder_sharing_seq (person TEXT NOT NULL, device TEXT NOT NULL, seq INTEGER NOT NULL, "
-    "digest TEXT NOT NULL, PRIMARY KEY (person, device))",
+    "digest TEXT NOT NULL, acted_at REAL NOT NULL, PRIMARY KEY (person, device))",
 )
 
 
@@ -116,6 +129,16 @@ class Call(NamedTuple):
     closed_at: float | None
 
 
+class Scope(NamedTuple):
+    """One call's answers: which stored rows are read for it."""
+    call: Call
+    root: int                    # the card that stands for the call
+    made: float                  # its created_at
+    since: dict[str, float]      # thing -> its card's created_at; the family's cards, and cards shown here before
+    family: list[str]            # the things that are cards of the call now
+    shown: set[int]              # change ids shown here before
+
+
 class CadCalls:
     """Calls as this module needs them, read from the CAD's store (never written)."""
 
@@ -128,6 +151,17 @@ class CadCalls:
             return None
         is_open = r["status"] not in ("closed", "dismissed")
         return Call(is_open, None if is_open else r["closed_at"])
+
+    def made(self, iid: int) -> float | None:
+        r = self.store.one("SELECT created_at FROM incidents WHERE id = ?", (iid,))
+        return None if r is None else r["created_at"]
+
+    def parted(self, card: int, calls: list[int]) -> bool:
+        """A person said this card is another call than these: its Separate (#1228), or a merge of it undone."""
+        marks = ",".join("?" * len(calls))
+        return any(self._q(f"SELECT 1 AS x FROM page_merges WHERE card_id = ? AND into_id IN ({marks}) AND {what} LIMIT 1",
+                           (card, *calls))
+                   for what in ("separate_at IS NOT NULL", "undone_at IS NOT NULL AND merged_at IS NULL"))
 
     def family(self, iid: int) -> tuple[int, list[int]]:
         """(the card that stands for the call, every card of it)."""
@@ -154,14 +188,7 @@ class CadCalls:
     def _parent(self, card: int) -> int | None:
         rows = self._q("SELECT into_id FROM page_merges WHERE card_id = ? AND merged_at IS NOT NULL "
                        "ORDER BY merged_at DESC LIMIT 1", (card,))
-        # nested (#1228), and still shown there: its row can outlive that (the call closed, the page's card taken up or
-        # that call given a page of its own), and then the card is its own again, open for answers
-        rows = rows or self._q(
-            "SELECT m.into_id FROM page_merges m JOIN incidents c ON c.id = m.card_id JOIN incidents t ON t.id = m.into_id "
-            "WHERE m.card_id = ? AND m.nested = 1 AND m.separate_at IS NULL AND c.status = 'queued' AND t.status NOT IN "
-            "('closed', 'dismissed') AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.incident_id = c.id AND "
-            "a.cleared_at IS NULL) AND NOT EXISTS (SELECT 1 FROM source_reports r WHERE r.incident_id = t.id AND "
-            "r.source = 'paging') LIMIT 1", (card,))
+        rows = rows or self._nested(card)
         if rows:
             return rows[0]["into_id"]
         # a feed's duplicate folded into the kept call: its own report was retired and moved there (sources._merge)
@@ -169,6 +196,36 @@ class CadCalls:
                        "i.source_ref = 'feed:' || r.source || ':' || r.ref WHERE i.id = ? AND r.merged_into != '' "
                        "AND r.incident_id IS NOT NULL AND r.incident_id != i.id LIMIT 1", (card,))
         return rows[0]["into_id"] if rows else None
+
+    def _nested(self, card: int) -> list[dict]:
+        """[{into_id}] while the page's card is shown inside a county call's (#1228), by the conditions its
+        sources._shown_nested has: the row alone can outlive that. Then the card is its own, open for answers."""
+        rows = self._q(
+            "SELECT m.into_id FROM page_merges m JOIN incidents c ON c.id = m.card_id JOIN incidents t ON t.id = m.into_id "
+            "WHERE m.card_id = ? AND m.nested = 1 AND m.separate_at IS NULL AND m.merged_at IS NULL AND c.status = 'queued' "
+            "AND t.status NOT IN ('closed', 'dismissed') AND NOT EXISTS (SELECT 1 FROM source_reports r WHERE "
+            "r.incident_id = t.id AND r.source = 'paging') LIMIT 1", (card,))
+        return rows if rows and not self._touched(card) and self._live_feed(rows[0]["into_id"]) else []
+
+    def _touched(self, card: int) -> bool:
+        """Someone, or something but its page, has worked on the page's card (sources._touched_page)."""
+        return any(self._q(f"SELECT 1 AS x FROM {where} LIMIT 1", (card,)) for where in (
+            "manual_edits WHERE incident_id = ?", "assignments WHERE incident_id = ?", "alarms WHERE incident_id = ?",
+            "events WHERE incident_id = ? AND kind IN ('note', 'dispatch', 'remarks', 'attach', 'status', 'edit', 'alarm', "
+            "'upgrade', 'reopened')", "radio_links WHERE incident_id = ? AND why != 'page'"))
+
+    def _live_feed(self, iid: int) -> bool:
+        """The county's event is still on its feed's list, not closed and not in service (sources._live_feed)."""
+        best = self._q("SELECT source FROM source_reports WHERE incident_id = ? AND source != 'paging' AND merged_into = '' "
+                       "ORDER BY rank, first_seen LIMIT 1", (iid,))
+        if not best:
+            return False
+        for r in self._q("SELECT data, gone_at FROM source_reports WHERE incident_id = ? AND source = ? AND "
+                         "merged_into = ''", (iid, best[0]["source"])):
+            d = json.loads(r["data"] or "{}")
+            if r["gone_at"] is None and not d.get("closed") and (d.get("times") or {}).get("in_service") is None:
+                return True
+        return False
 
     def _children(self, card: int) -> list[int]:
         maybe = [r["card_id"] for r in self._q("SELECT card_id FROM page_merges WHERE into_id = ?", (card,))]
@@ -198,9 +255,12 @@ def _int(v, what: str, lo: int, hi: int | None = None) -> int:
 
 
 def _number(v, what: str) -> float:
-    if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v):
-        raise Invalid(f"{what}: a number")
-    return float(v)
+    try:
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v):
+            raise Invalid(f"{what}: a number")
+        return float(v)
+    except OverflowError:                                    # a whole number too big to be one
+        raise Invalid(f"{what}: a number") from None
 
 
 def _order(body) -> tuple[int, float]:
@@ -267,48 +327,107 @@ class Responders:
     # -- answers and duty: one history, two shapes ----------------------------------------------------------------
 
     @staticmethod
-    def _current(db, person: str, things: list[str]) -> dict | None:
-        """The person's value now over these things (a call's cards): each thing's newest applied row, then the latest
-        tap among them."""
-        best = None
-        for thing in things:
-            r = db.execute("SELECT id, device, acted_at, received_at, body, thing FROM responder_changes WHERE "
-                           "thing = ? AND person = ? AND applied = 1 ORDER BY id DESC LIMIT 1", (thing, person)).fetchone()
-            if r is not None and (best is None or (r[2], r[0]) > (best["acted_at"], best["id"])):
-                best = {"id": r[0], "device": r[1], "acted_at": r[2], "received_at": r[3],
-                        "body": json.loads(r[4]), "thing": r[5]}
-        return best
+    def _current(db, person: str, since: dict[str, float], family: list[str], shown: set[int]) -> dict | None:
+        """The person's value now: of each thing the newest applied row that counts (a row of a card of the family, or
+        one shown in this call before), then the latest tap among those."""
+        per = {}
+        marks = ",".join("?" * len(since))
+        for r in db.execute(f"SELECT id, device, acted_at, received_at, body, thing FROM responder_changes WHERE person "
+                            f"= ? AND applied = 1 AND thing IN ({marks}) ORDER BY id", (person, *since)).fetchall():
+            if r[3] >= since[r[5]] and (r[5] in family or r[0] in shown):
+                per[r[5]] = r
+        if not per:
+            return None
+        r = max(per.values(), key=lambda r: (r[2], r[0]))
+        return {"id": r[0], "device": r[1], "acted_at": r[2], "received_at": r[3], "body": json.loads(r[4]), "thing": r[5]}
 
-    def _change(self, db, person: str, device: str, thing: str, things: list[str], seq: int, digest: str,
-                acted: float, now: float, make: Callable[[dict | None], dict], check: Callable[[], None]) -> str:
-        """Records one change -> applied | unchanged | superseded. make(current) -> the value to store; check()
-        refuses a new change (never a retry)."""
-        seen = db.execute("SELECT id, digest FROM responder_changes WHERE person = ? AND device = ? AND thing = ? "
-                          "AND seq = ?", (person, device, thing, seq)).fetchone()
-        cur = self._current(db, person, things)
-        if seen is not None:
+    def _change(self, db, person: str, device: str, thing: str, current: Callable[[], dict | None], since: float,
+                seq: int, digest: str, acted: float, now: float, down: bool,
+                make: Callable[[dict | None], dict], check: Callable[[], None]) -> str:
+        """Records one change -> applied | unchanged | superseded. current() -> the value now; make(current) -> the
+        value to store; check() refuses a new change (never a retry). down: it stands down."""
+        mine = (person, device, thing, since)
+        seen = db.execute("SELECT id, digest, acted_at FROM responder_changes WHERE person = ? AND device = ? AND thing = ? "
+                          "AND received_at >= ? AND seq = ? ORDER BY id DESC LIMIT 1", (*mine, seq)).fetchone()
+        last, tapped = db.execute("SELECT MAX(seq), MAX(CASE WHEN applied = 1 THEN acted_at END) FROM responder_changes "
+                                  "WHERE person = ? AND device = ? AND thing = ? AND received_at >= ?", mine).fetchone()
+        restarted = down and tapped is not None and seq <= last and acted > tapped + RESTART_S
+        cur = current()
+        if seen is not None and not restarted:
             if seen[1] != digest:
                 raise SeqReused("this seq was used for something else")
             return "unchanged" if cur is not None and cur["id"] == seen[0] else "superseded"
-        last = db.execute("SELECT MAX(seq) FROM responder_changes WHERE person = ? AND device = ? AND thing = ?",
-                          (person, device, thing)).fetchone()[0]
         check()
         # (another phone's value, or this phone's on another card of the call: seq says nothing, the tap does)
-        applied = not (last is not None and last > seq) and not (
+        applied = not (last is not None and last > seq and not restarted) and not (
             cur is not None and (cur["device"], cur["thing"]) != (device, thing) and cur["acted_at"] > acted)
         db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, applied, "
                    "body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (person, device, thing, seq, digest, acted, now, int(applied), json.dumps(make(cur))))
         return "applied" if applied else "superseded"
 
+    def _last_seq(self, person: str, device: str) -> int | None:
+        """The highest seq held from this phone (the app counts on from it)."""
+        seqs = [r[0] for table in ("responder_changes", "responder_sharing_seq") for r in self._rows(
+            f"SELECT MAX(seq) FROM {table} WHERE person = ? AND device = ?", (person, device))]
+        return max((x for x in seqs if x is not None), default=None)
+
     # -- answers --------------------------------------------------------------------------------------------------
 
-    def _call(self, iid: int) -> tuple[Call, list[str]]:
+    def _call(self, iid: int) -> Scope:
         if self.calls.state(iid) is None:
             raise NoSuchCall("no such incident")
         root, cards = self.calls.family(iid)
-        state = self.calls.state(root) or self.calls.state(iid)
-        return state, [f"call:{c}" for c in cards]
+        if self.calls.state(root) is None:
+            root = iid
+        made = self.calls.made(root)
+        since = {f"call:{c}": self.calls.made(c) or 0.0 for c in cards}
+        family = list(since)
+        shown: set[int] = set()
+        parted: dict[str, bool] = {}
+        for change, thing in self._rows("SELECT c.id, c.thing FROM responder_shown s JOIN responder_changes c ON c.id = "
+                                        "s.change_id WHERE s.call_id = ? AND s.made = ?", (root, made)):
+            card = int(thing.split(":")[1])
+            if thing not in parted:
+                parted[thing] = self.calls.parted(card, cards)
+            if not parted[thing]:
+                since.setdefault(thing, self.calls.made(card) or 0.0)
+                shown.add(change)
+        return Scope(self.calls.state(root), root, made, since, family, shown)
+
+    def _show(self, scope: Scope) -> None:
+        """What is shown in this call from another card of it is written down, so it stays when the cards are moved."""
+        others = [t for t in scope.family if t != f"call:{scope.root}"]
+        if not others or not self.mdb.may_write():
+            return
+        marks = ",".join("?" * len(others))
+        rows = self._rows(f"SELECT MAX(id), thing, received_at FROM responder_changes WHERE applied = 1 AND thing IN "
+                          f"({marks}) GROUP BY person, thing", others)
+        have = {r[0] for r in self._rows("SELECT change_id FROM responder_shown WHERE call_id = ? AND made = ?",
+                                         (scope.root, scope.made))}
+        new = [i for i, thing, received in rows if i not in have and received >= scope.since[thing]]
+        if not new:
+            return
+        try:
+            with self._tx() as db:
+                db.executemany("INSERT OR IGNORE INTO responder_shown (change_id, call_id, made) VALUES (?, ?, ?)",
+                               [(i, scope.root, scope.made) for i in new])
+        except FencedWrite:
+            pass                                             # no longer the leader: the leader writes it
+
+    def settle(self) -> None:
+        """The hub calls this whenever calls change (a card nested, merged, folded), so that what a call shows is on
+        record before the cards move again."""
+        done: set[int] = set()
+        for (thing,) in self._rows("SELECT DISTINCT thing FROM responder_changes WHERE thing LIKE 'call:%' AND applied = 1 "
+                                   "AND received_at >= ?", (self.clock() - SETTLE_S,)):
+            iid = int(thing.split(":")[1])
+            if self.calls.state(iid) is None:
+                continue
+            scope = self._call(iid)
+            if scope.root not in done:
+                done.add(scope.root)
+                self._show(scope)
 
     @staticmethod
     def _response(person: dict, row: dict | None, at: float) -> dict | None:
@@ -337,8 +456,8 @@ class Responders:
             eta = _int(eta, "eta_s", 0, ETA_MAX_S)
         digest = _digest({"status": status, "to": to, "eta_s": eta})
         who = self._person(person)[person]
-        call, things = self._call(iid)
-        now = self.clock()
+        scope = self._call(iid)
+        call, now = scope.call, self.clock()
         acted = now - age
 
         def check():
@@ -352,29 +471,39 @@ class Responders:
             return {"status": status, "to": goes, "eta_at": None if eta is None else acted + eta}
 
         with self._tx() as db:
-            result = self._change(db, person, device, f"call:{iid}", things, seq, digest, acted, now, make, check)
-            cur = self._current(db, person, things)
-        return {"result": result, "current": self._response(who, cur, call.closed_at or now)}
+            def current():
+                return self._current(db, person, scope.since, scope.family, scope.shown)
 
-    def responders(self, iid: int, me: str) -> dict:
+            result = self._change(db, person, device, f"call:{iid}", current, scope.since[f"call:{iid}"], seq, digest,
+                                  acted, now, status == "not_coming", make, check)
+            cur = current()
+        self._show(scope)
+        return {"result": result, "current": self._response(who, cur, call.closed_at or now),
+                "last_seq": self._last_seq(person, device)}
+
+    def responders(self, iid: int, me: str, device: str) -> dict:
         """GET /api/v1/incidents/{id}/responders, without server_time and rev."""
         people = self.people.active()
-        call, things = self._call(iid)
+        scope = self._call(iid)
+        self._show(scope)
+        call = scope.call
         at = call.closed_at or self.clock()
-        marks = ",".join("?" * len(things))
+        marks = ",".join("?" * len(scope.since))
         ids = [r[0] for r in self._rows(f"SELECT DISTINCT person FROM responder_changes WHERE applied = 1 AND thing IN "
-                                        f"({marks})", things)]
+                                        f"({marks})", list(scope.since))]
         items = []
         if ids:
             with self.mdb._lock:
-                rows = {p: self._current(self.mdb.db, p, things) for p in ids if p in people}
+                rows = {p: self._current(self.mdb.db, p, scope.since, scope.family, scope.shown)
+                        for p in ids if p in people}
             items = [x for p, row in rows.items() if (x := self._response(people[p], row, at))]
         items.sort(key=lambda x: (x["updated_at"], x["person"]["id"]))
         counts = {"to_station": 0, "to_scene": 0, "arrived": 0, "not_coming": 0}
         for x in items:
             counts[f"to_{x['to']}" if x["status"] == "responding" else x["status"]] += 1
         return {"incident_id": str(iid), "open": call.open, "items": items, "counts": counts,
-                "mine": next((x for x in items if x["person"]["id"] == me), None)}
+                "mine": next((x for x in items if x["person"]["id"] == me), None),
+                "last_seq": self._last_seq(me, device)}
 
     # -- duty -----------------------------------------------------------------------------------------------------
 
@@ -402,8 +531,8 @@ class Responders:
         acted = now - age
 
         def check():
-            if until is not None and until <= acted:
-                raise Invalid("until: after the tap")
+            if until is not None and not acted < until <= acted + DUTY_MAX_S:
+                raise Invalid("until: after the tap, and at most 7 days after it")
 
         def make(cur):
             if not on:
@@ -413,12 +542,15 @@ class Responders:
             return {"on": True, "since": since, "until": until if until is not None else acted + DUTY_S}
 
         with self._tx() as db:
-            result = self._change(db, person, device, "duty", ["duty"], seq,
-                                  _digest({"on": on, "until": until}), acted, now, make, check)
-            cur = self._current(db, person, ["duty"])
-        return {"result": result, "current": self._duty(cur)}
+            def current():
+                return self._current(db, person, {"duty": 0.0}, ["duty"], set())
 
-    def duty(self, me: str) -> dict:
+            result = self._change(db, person, device, "duty", current, 0.0, seq, _digest({"on": on, "until": until}),
+                                  acted, now, not on, make, check)
+            cur = current()
+        return {"result": result, "current": self._duty(cur), "last_seq": self._last_seq(person, device)}
+
+    def duty(self, me: str, device: str) -> dict:
         """GET /api/v1/duty, without server_time and rev: on duty now, longest first."""
         people = self.people.active()
         rows = self._rows("SELECT person, acted_at, body FROM responder_changes WHERE id IN (SELECT MAX(id) FROM "
@@ -430,7 +562,7 @@ class Responders:
             if d["on"] and p in people:
                 items.append({"person": people[p], "since": d["since"], "until": d["until"]})
         items.sort(key=lambda x: (x["since"], x["person"]["id"]))
-        return {"items": items, "mine": self._duty(all_.get(me))}
+        return {"items": items, "mine": self._duty(all_.get(me)), "last_seq": self._last_seq(me, device)}
 
     # -- in the area ----------------------------------------------------------------------------------------------
 
@@ -444,6 +576,7 @@ class Responders:
             data, tag = self.blob.get()
             values = json.loads(data)["people"] if data else {}
         except Exception as e:  # noqa: BLE001 - whatever the store raised: never the values in the message
+            self._cache = None
             raise Unavailable(f"the area could not be read ({type(e).__name__})") from None
         self._cache = (values, tag, self.clock())
         return values, tag
@@ -451,8 +584,8 @@ class Responders:
     def _save(self, edit: Callable[[dict], None]) -> None:
         """(area lock held) edit(values) applied and written by compare-and-swap; expired values go with every write."""
         self._leader()
-        for attempt in range(BLOB_TRIES):
-            values, tag = self._load(fresh=attempt > 0)
+        for _ in range(BLOB_TRIES):
+            values, tag = self._load(fresh=True)    # never a cached copy: it can lack what must now go
             new = {p: v for p, v in values.items() if v["at"] + AREA_S > self.clock()}
             edit(new)
             if new == values:
@@ -486,7 +619,7 @@ class Responders:
             v = self._value(c, self._load()[0].get(person))
         return {"sharing": c["sharing"] if c else "off", "this_device": bool(c) and c["device"] == device,
                 "inside": v["inside"] if v else None, "reported_at": v["at"] if v else None,
-                "expires_at": v["at"] + AREA_S if v else None}
+                "expires_at": v["at"] + AREA_S if v else None, "updated_at": c["acted_at"] if c else None}
 
     def set_sharing(self, person: str, device: str, body: dict) -> dict:
         """PUT /api/v1/me/area/sharing -> {result, current}. Paused and off forget in or out at once; if the object
@@ -504,33 +637,44 @@ class Responders:
             now = self.clock()
             acted = now - age
             with self._tx() as db:
-                cur = db.execute("SELECT sharing, device, acted_at, changed_by FROM responder_sharing WHERE person = ?",
+                cur = db.execute("SELECT sharing, device, acted_at, changed_by, gen FROM responder_sharing WHERE person = ?",
                                  (person,)).fetchone()
-                mark = db.execute("SELECT seq, digest FROM responder_sharing_seq WHERE person = ? AND device = ?",
+                mark = db.execute("SELECT seq, digest, acted_at FROM responder_sharing_seq WHERE person = ? AND device = ?",
                                   (person, device)).fetchone()
-                if mark and seq == mark[0] and digest != mark[1]:
+                restarted = bool(mark) and sharing != "on" and seq <= mark[0] and acted > mark[2] + RESTART_S
+                if mark and seq == mark[0] and digest != mark[1] and not restarted:
                     raise SeqReused("this seq was used for something else")
-                if mark and seq <= mark[0]:
+                gen = None
+                if mark and seq <= mark[0] and not restarted:
                     result = "unchanged" if seq == mark[0] and cur and cur[0] == sharing else "superseded"
                 else:
-                    db.execute("INSERT OR REPLACE INTO responder_sharing_seq (person, device, seq, digest) VALUES "
-                               "(?, ?, ?, ?)", (person, device, seq, digest))
+                    db.execute("INSERT OR REPLACE INTO responder_sharing_seq (person, device, seq, digest, acted_at) VALUES "
+                               "(?, ?, ?, ?, ?)", (person, device, seq, digest, acted))
                     if cur and cur[3] != device and cur[2] > acted:       # another phone's later tap
                         result = "superseded"
                     else:
                         result = "applied"
                         phone = device if sharing == "on" or cur is None else cur[1]
+                        # on while already on, from the same phone: the same switch-on, its value still counts
+                        same = bool(cur) and sharing == "on" and cur[0] == "on" and cur[1] == device
+                        gen = None if same else secrets.token_hex(8)
                         db.execute("INSERT OR REPLACE INTO responder_sharing (person, sharing, device, acted_at, gen, "
                                    "changed_by) VALUES (?, ?, ?, ?, ?, ?)",
-                                   (person, sharing, phone, acted, secrets.token_hex(8), device))
+                                   (person, sharing, phone, acted, cur[4] if same else gen, device))
             if self._sharing(person) and self._sharing(person)["sharing"] != "on":
                 self._save(lambda v: v.pop(person, None))
-            elif result == "applied":
+            elif gen is not None:
                 try:
                     self._save(lambda v: v.pop(person, None))        # the old switch-on's value: not this one's
                 except Unavailable:
                     pass                                             # (its gen no longer matches: never shown)
-            return {"result": result, "current": self._mine(person, device)}
+            return {"result": result, "current": self._mine(person, device), "last_seq": self._area_seq(person, device)}
+
+    def _area_seq(self, person: str, device: str) -> int | None:
+        """_last_seq, and the reports' (kept with the value, not in the database)."""
+        v = self._load()[0].get(person) if self.blob is not None else None
+        seqs = [self._last_seq(person, device), v["seq"] if v and v["device"] == device else None]
+        return max((x for x in seqs if x is not None), default=None)
 
     def report_area(self, person: str, device: str, body: dict) -> dict:
         """PUT /api/v1/me/area -> {result, current}. In or out and nothing else: any other field is refused unread."""
@@ -554,12 +698,13 @@ class Responders:
                 out["result"] = "applied"
                 old = values.get(person)
                 if old and old["gen"] == consent["gen"]:
-                    if old["seq"] == seq:
+                    restarted = not inside and seq <= old["seq"] and self.clock() - age > old["at"] + RESTART_S
+                    if old["seq"] == seq and not restarted:
                         if old["inside"] != inside:
                             raise SeqReused("this seq was used for something else")
                         out["result"] = "unchanged"
                         return
-                    if old["seq"] > seq:
+                    if old["seq"] > seq and not restarted:
                         out["result"] = "superseded"
                         return
                 if age >= AREA_S:
@@ -569,7 +714,8 @@ class Responders:
                                   "gen": consent["gen"], "seq": seq}
 
             self._save(edit)
-            return {"result": out["result"], "current": self._mine(person, device)}
+            return {"result": out["result"], "current": self._mine(person, device),
+                    "last_seq": self._area_seq(person, device)}
 
     def area(self, me: str, device: str) -> dict:
         """GET /api/v1/area, without boundary, server_time and rev: only who is in."""
@@ -582,7 +728,7 @@ class Responders:
                 if v and v["inside"] and p in people:
                     items.append({"person": people[p], "reported_at": v["at"], "expires_at": v["at"] + AREA_S})
             items.sort(key=lambda x: x["person"]["id"])
-            return {"items": items, "mine": self._mine(me, device)}
+            return {"items": items, "mine": self._mine(me, device), "last_seq": self._area_seq(me, device)}
 
     # -- what the hub calls ---------------------------------------------------------------------------------------
 
@@ -594,7 +740,7 @@ class Responders:
         with self._tx() as db:
             for p in gone:
                 db.execute("UPDATE responder_sharing SET sharing = 'off', acted_at = ?, gen = ?, changed_by = '' WHERE "
-                           "person = ?", (self.clock(), secrets.token_hex(8), p))
+                           "person = ? AND sharing != 'off'", (self.clock(), secrets.token_hex(8), p))
         if self.blob is not None:
             self._save(lambda v: [v.pop(p, None) for p in gone])
 
@@ -608,26 +754,23 @@ class Responders:
     def device_revoked(self, device: str) -> None:
         self._leader()
         with self._area_lock:
-            self._off("device = ? AND sharing != 'off'", (device,))
+            self._off("device = ?", (device,))
 
     def sweep(self) -> None:
         """Now and then, on the leader: inactive people forgotten, expired values dropped from the object (it is
-        otherwise rewritten only by a report), and history older than a year deleted. Never a duty still running."""
+        otherwise rewritten only by a report), and history older than a year deleted."""
         self._leader()
         active = self.people.active()
         with self._area_lock:
             for (p,) in self._rows("SELECT person FROM responder_sharing WHERE sharing != 'off'"):
                 if p not in active:
                     self._off("person = ?", (p,))
-            if self.blob is not None:
-                self._save(lambda v: [v.pop(p) for p in list(v) if p not in active])
+            if self.blob is not None:                        # nothing left of anyone who is not sharing
+                self._save(lambda v: [v.pop(p) for p in list(v)
+                                      if p not in active or self._value(self._sharing(p), v[p]) is None])
         now = self.clock()
         if not self._rows("SELECT 1 FROM responder_changes WHERE received_at < ? LIMIT 1", (now - KEEP_S,)):
             return
-        with self._tx() as db:
-            running = [r[0] for r in db.execute(
-                "SELECT id, body FROM responder_changes WHERE id IN (SELECT MAX(id) FROM responder_changes WHERE "
-                "thing = 'duty' AND applied = 1 GROUP BY person)").fetchall()
-                if json.loads(r[1])["on"] and json.loads(r[1])["until"] > now]
-            db.execute(f"DELETE FROM responder_changes WHERE received_at < ? AND id NOT IN "
-                       f"({','.join('?' * len(running))})", (now - KEEP_S, *running))
+        with self._tx() as db:                               # (no duty still running is this old: DUTY_MAX_S)
+            db.execute("DELETE FROM responder_changes WHERE received_at < ?", (now - KEEP_S,))
+            db.execute("DELETE FROM responder_shown WHERE change_id NOT IN (SELECT id FROM responder_changes)")

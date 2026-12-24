@@ -940,6 +940,14 @@ changed. A write is a `PUT` of the whole value with `seq` and `age_s`.
   This is as exact as the time a request spends on the way, so the app gives up on a request after about 15 s and
   sends it again with a new `age_s`.
 - The answer always carries `current`: the app shows that, not what it sent.
+- **A counter that starts over.** The app keeps the counter with the device's tokens in the keychain. Every list and
+  answer also carries `last_seq`, the highest the hub holds from this phone; the app counts on from whichever is higher,
+  and if a change just made comes back `superseded` with nothing newer in `current`, sends it again above `last_seq`.
+  Standing down (not coming, duty off, pause, off, out) is never refused for a low or reused `seq` when it was tapped
+  more than 30 s after what that phone sent before.
+- **A hub that went back** (its database restored from a little earlier). The app remembers the `updated_at` of the
+  answer that acknowledged its change. If a later `current` (or `mine`) is missing or has an older `updated_at`, it
+  sends the change again, once: the same `seq` with a new `age_s`.
 
 **Clocks.** No phone time is ever sent. `age_s` and `eta_s` are durations; `until` is picked on the phone and converted
 to the hub's clock with `server_time`.
@@ -950,10 +958,14 @@ looks as before: not listed (not heard from, never "not coming") or their earlie
 online or last-seen indicator.
 
 **Call closed.** A new answer is a 409 `call_closed`. The list stays readable with `open: false`, as it was at the close.
-A reopened call (a wrong close undone) shows the answers again, less those since expired. Answers stay on the card they were given on:
-what to do when two cards of one call are merged is for the handler's PR.
+A reopened call (a wrong close undone) shows the answers again, less those since expired.
 
-**Duty.** With no `until` it ends 24 h after the tap that set it (decided 2026-12-24), so a forgotten one does not stay on the list.
+**Two cards of one call.** An answer stays on the card it was given on. A page merged into or nested in the county's
+card, and a feed's duplicate, are read with that call: each person once, by their latest tap. An answer once shown in a
+call stays counted there however the cards are arranged after, until a person says it is another call (Separate, or
+undoing a merge). The handler's PR has the hub call `settle()` whenever calls change, so that this is on record.
+
+**Duty.** An `until` may be at most 7 days after the tap. With no `until` it ends 24 h after the tap that set it (decided 2026-12-24), so a forgotten one does not stay on the list.
 
 **Live updates (#561, not merged yet: #653).** Two new change kinds, both visible to every signed-in person: `responders`
 (id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`

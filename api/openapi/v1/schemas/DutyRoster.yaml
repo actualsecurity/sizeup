@@ -2,7 +2,7 @@ type: object
 description: >
   Who is on duty now, longest first; no paging. A duty past its `until` is not listed (the app drops it by
   itself at that time too, without waiting for the hub).
-required: [items, mine, server_time, rev]
+required: [items, mine, server_time, rev, last_seq]
 properties:
   items:
     type: array
@@ -10,6 +10,12 @@ properties:
       $ref: ./DutyEntry.yaml
   mine:
     $ref: ./Duty.yaml
+  last_seq:
+    type: [integer, "null"]
+    description: >
+      The highest `seq` the hub holds from the phone asking (in or out reports count only in the area's
+      answers); null if none. The app counts on from it (its own
+      counter may have started over).
   server_time: {type: number}
   rev:
     $ref: ./Rev.yaml
