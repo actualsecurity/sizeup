@@ -722,13 +722,18 @@ department's earlier calls there. A device, the `reads` flag, the `read` role; t
   on the road graph, one-ways ignored, plus the stretches at either end, as #797 has it. It is an estimate and called
   one. The straight line is a field of its own, so it is never taken for a lay.
 - **Never sent:** the parcel owner's name, and an earlier call's caller, remarks or address.
-- **When "none nearby" is said:** only inside the county (the municipal boundaries) and where the hydrant layer has one
-  within 1.5 km. Over the state line, or in a town the layer lacks, it is null. A county layer still loading is `failed`.
-- **A read writes nothing.** `AddressHistory.here()` keys calls as it reads; `past()` does not. The call itself is keyed for
-  the answer only, the few others still waiting are left out, and during a backfill the part is `failed`, never a low count.
-- **The living area is left out for condos:** the tax roll has one unit's, not the building's.
+- **When "none nearby" is said:** only where the hydrant layer has one within 1.5 km in the call's own town. Some towns are
+  not in the layer at all, whatever stands across the line. Otherwise it is null. A county layer still loading is `failed`.
+- **Hydrants with no known lay come after all that have one:** a short straight line may be a long way round.
+- **The tax record is the lot's the call's point is in**, when the building stands on it. One roof may cover a row of
+  houses, and a neighbour's record is worse than none. The living area is the lot's, and null when the record is a unit's.
+- **An earlier call is one made before this one.** Left out: cards closed as DUPLICATE, and one still open made within 5
+  minutes before (the same call on two cards). The console's History here still lists them.
+- **A read writes nothing.** `AddressHistory.here()` keys calls as it reads; `past()` keys the few waiting for the answer only.
+  During a backfill the part is `failed`, never a low count.
 - **Cost:** a tone-out opens one call on every phone, so the hydrants and the building are worked out once and kept until
-  the call moves or the data changes (64 answers at most).
+  the call moves or the data changes (64 answers at most). A request waits 3 s at most for another's answer, then says
+  `failed`. An answer whose hose lays faulted is not kept.
 
 ---
 

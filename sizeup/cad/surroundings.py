@@ -10,12 +10,15 @@ A responder acts on these, so what is not known is never worded as a fact. Each 
     raises    could not be read this time (a fault; Loading: a county layer not in yet): the reader says so and asks again
 
 Cost (#446): the hydrants and the building read the county layers and the road graph, and a tone-out opens one call on every
-phone at once. Both are worked out by one request at a time and kept (KEEP answers) until the call's point or street, a
-layer, the department's hydrant edits or the road graph changes. The history has a cache of its own (history.building)."""
+phone at once. Each is worked out by one request while the others asking for the same wait for it (WAIT_S at most, then Busy:
+request threads never pile up behind a read that hangs), and kept (KEEP answers) until the call's point or street, a layer,
+the department's hydrant edits or the road graph changes. The history has a cache of its own (history.building)."""
 from __future__ import annotations
 
 import math
+import re
 import threading
+import time
 from collections import OrderedDict
 from datetime import datetime, timezone
 
@@ -24,17 +27,31 @@ from sizeup.cad import preplan
 from sizeup.cad.hydrants import DOWN, metres
 from sizeup.cad.hydrants import LAYER as HYDRANTS
 from sizeup.cad.routes import street_of
+from sizeup.gis import contains
 from sizeup.logerr import kind as errkind
 
 NEAR_N, NEAR_M = 5, 300.0        # the hydrants listed as near at most, and how far (straight) any is looked for
-COVERED_M = 1500.0               # "none within NEAR_M" is a fact only where the layer has a hydrant this near at all ...
-TOWNS = "municipalities"         # ... and, where this layer is here, only inside the county
+COVERED_M = 1500.0               # "none within NEAR_M" is a fact only where the layer has one this near in the same town
+TOWNS = "municipalities"
 KEEP = 64
+WAIT_S = 3.0                     # a request waits this long at most for another's answer to the same question
+ONE_UNIT = re.compile(r"#|\b(?:UNIT|APT)\b", re.I)          # a lot's address that is one unit's: "100 EXAMPLE AVE UNIT 3"
 YEARS = (1600, 2200)             # a year built outside these is a blank in the roll
 
 
 class Loading(Exception):
     """A county layer this part reads has not been read yet (the hub just started): never "none"."""
+
+
+class Busy(Exception):
+    """Another request has been working this answer out for WAIT_S, or failed at it: ask again."""
+
+
+class _Pending:
+    """An answer being worked out by one request; `value` once `done` is set, none when that failed."""
+
+    def __init__(self):
+        self.done, self.since, self.ok, self.value = threading.Event(), time.monotonic(), False, None
 
 
 def _loaded(gis, key: str) -> bool:
@@ -53,17 +70,36 @@ class Surroundings:
         self._cad = cad
         self._lock = threading.Lock()
         self._kept: OrderedDict = OrderedDict()
+        self._pending: dict[tuple, _Pending] = {}
 
     def _keep(self, key: tuple, build):
-        """build()'s answer for this key, worked out by one request at a time; a fault is never kept."""
+        """The kept answer for this key, else build()'s, (answer, keep it?), worked out by one request at a time per key. The
+        lock is only ever held for a look: what is kept waits on nothing. A build that raises is not kept, and lets the
+        ones waiting for it go (Busy)."""
         with self._lock:
             if key in self._kept:
                 self._kept.move_to_end(key)
                 return self._kept[key]
-            value = self._kept[key] = build()
-            while len(self._kept) > KEEP:
-                self._kept.popitem(last=False)
-            return value
+            p, mine = self._pending.get(key), False
+            if p is None:
+                p, mine = self._pending.setdefault(key, _Pending()), True
+        if not mine:
+            if not p.done.wait(max(0.0, p.since + WAIT_S - time.monotonic())) or not p.ok:
+                raise Busy
+            return p.value
+        try:
+            p.value, keep = build()
+            p.ok = True
+            if keep:
+                with self._lock:
+                    self._kept[key] = p.value
+                    while len(self._kept) > KEEP:
+                        self._kept.popitem(last=False)
+            return p.value
+        finally:
+            with self._lock:
+                self._pending.pop(key, None)
+            p.done.set()
 
     # -- water ------------------------------------------------------------------------------------------------------
 
@@ -79,30 +115,40 @@ class Surroundings:
                None if graph is None else (graph.m, graph.meta.get("at")))
         return self._keep(key, lambda: self._water(lat, lon, street, graph))
 
-    def _water(self, lat: float, lon: float, street: str, graph) -> dict | None:
+    def _water(self, lat: float, lon: float, street: str, graph) -> tuple[dict | None, bool]:
+        """(the hydrants, worth keeping). In order of hose: by lay, then those no lay is known for, by straight line."""
         found = self._cad.hydrants.near(lat, lon, n=1000, within=NEAR_M)
         if not found and not self._covered(lat, lon):
-            return None
+            return None, True
+        keep = True
         try:
             lays = hoselay.lays(graph, (lon, lat), [(h["key"], h["lon"], h["lat"]) for h in found], street)
-        except Exception as e:  # noqa: BLE001 - where the hydrants are matters more than the lays: straight lines then
+        except Exception as e:  # noqa: BLE001 - where the hydrants are matters more than the lays: straight lines, this time
             self._cad.log(f"CAD: hose lays: {errkind(e)}")
-            lays = {}
+            lays, keep = {}, False
         rows = []
         for h in found:
             straight, lay = metres(lat, lon, h["lat"], h["lon"]), lays.get(h["key"])
-            rows.append((lay.length_m if lay else straight, h["key"], {
+            rows.append((lay is None, lay.length_m if lay else straight, h["key"], {
                 **h, "lay": {"length_ft": lay.length_ft, "path": lay.path} if lay else None,
                 "straight_ft": math.ceil(straight * hoselay.FT_PER_M)}))
-        rows = [r for _, _, r in sorted(rows, key=lambda x: x[:2])]
-        return {"near": rows[:NEAR_N], "out_of_service": [r for r in rows if r["status"] in DOWN]}
+        rows = [r[3] for r in sorted(rows, key=lambda x: x[:3])]
+        return {"near": rows[:NEAR_N], "out_of_service": [r for r in rows if r["status"] in DOWN]}, keep
 
     def _covered(self, lat: float, lon: float) -> bool:
-        """Would a hydrant here be in our data? Not over the state line, nor in a town the county has none for."""
+        """Would a hydrant here be in our data? Only where the layer has one within COVERED_M in the call's own town: some
+        towns are not in it at all, whatever stands across the line. Which town is not known, nor is this."""
         gis = self._cad.gis
-        if TOWNS in gis.layers and (not _loaded(gis, TOWNS) or gis.feature_at(TOWNS, lat, lon) is None):
+        if not _loaded(gis, TOWNS):
             return False
-        return bool(self._cad.hydrants.near(lat, lon, n=1, within=COVERED_M))
+        town = self._towns_at(lat, lon)
+        return bool(town) and any(self._towns_at(h["lat"], h["lon"]) == town
+                                  for h in self._cad.hydrants.near(lat, lon, n=1000, within=COVERED_M))
+
+    def _towns_at(self, lat: float, lon: float) -> frozenset:
+        """The municipalities a point is in, by name: a village and the township around it are both here."""
+        return frozenset(str((f.get("properties") or {}).get("NAME") or f.get("id")) for f in
+                         self._cad.gis.features_in(TOWNS, (lon, lat, lon, lat)) if contains(f.get("geometry") or {}, lat, lon))
 
     # -- the building -----------------------------------------------------------------------------------------------
 
@@ -115,23 +161,33 @@ class Surroundings:
         return self._keep(key, lambda: self._records(gis, lat, lon, roll))
 
     @staticmethod
-    def _records(gis, lat: float, lon: float, roll: bool) -> dict | None:
+    def _records(gis, lat: float, lon: float, roll: bool) -> tuple[dict | None, bool]:
+        """(the records, worth keeping). The roll's are those of the lot the call's point is in, when the building stands on
+        it: one roof may cover a row of houses, each on its own lot, and a neighbour's record is worse than none."""
         fp = preplan.footprint(gis, lat, lon)
         if fp is None:
-            return None
-        measured = fp["properties"]
+            return None, True
+        inside, measured = fp["how"] == "inside", fp["properties"]
         height = _number(measured.get("ACTUAL_HEIGHT"))
-        lots = preplan.parcels_of(gis, fp["geometry"]) if roll else []
-        lot = lots[0] if lots else {}
-        year, area = _number(lot.get("YR_BLT")), _number(lot.get("SQFT_LIVING"))
+        spots = [(lat, lon)] if inside else preplan.samples(fp["geometry"])
+        lots = [f.get("properties") or {} for f in gis.features_in(preplan.PARCELS, (lon, lat, lon, lat))
+                if contains(f.get("geometry") or {}, lat, lon)
+                and any(contains(f["geometry"], y, x) for y, x in spots)] if roll else []
+
+        def said(field: str, read):
+            """What every lot under the point says (condos have several): where they differ, it is not known."""
+            got = {read(pr.get(field)) for pr in lots}
+            return got.pop() if len(got) == 1 else read(None)
+        year, area = said("YR_BLT", _number), said("SQFT_LIVING", _number)
+        one_unit = len(lots) > 1 or any(_text(pr.get("LOC_UNIT")) or ONE_UNIT.search(_text(pr.get("PARCEL_ADDR"))) for pr in lots)
         # named one by one: the roll's owner fields are never read here
-        return {"at_point": fp["how"] == "inside", "height_ft": height,
+        return {"at_point": inside, "height_ft": height,
                 "height_as_of": (_day(measured.get("PHOTO_DATE")) or gis.layers[preplan.LAYER].asof) if height else "",
                 "year_built": int(year) if year and YEARS[0] <= year <= YEARS[1] else None,
-                "living_area_sqft": round(area) if area and len(lots) == 1 else None,     # (condos: one unit's, not the building's)
-                "style": _text(lot.get("BLDG_STYLE_DESC")), "use_code": _text(lot.get("PROP_CLASS")),
-                "heat": _text(lot.get("HEAT_TYPE_DESC")), "fuel": _text(lot.get("FUEL_TYPE_DESC")),
-                "record_as_of": gis.layers[preplan.PARCELS].asof if lot else ""}
+                "living_area_sqft": round(area) if area and not one_unit else None,
+                "style": said("BLDG_STYLE_DESC", _text), "use_code": said("PROP_CLASS", _text),
+                "heat": said("HEAT_TYPE_DESC", _text), "fuel": said("FUEL_TYPE_DESC", _text),
+                "record_as_of": gis.layers[preplan.PARCELS].asof if lots else ""}, True
 
     # -- earlier calls ----------------------------------------------------------------------------------------------
 

@@ -3,6 +3,8 @@ is invented: Example Ave runs north along LON; the calls' house numbers are its 
 
 import json
 import math
+import threading
+import time
 
 import pytest
 
@@ -137,6 +139,51 @@ def test_none_nearby_is_said_only_where_the_data_would_show_one(cad):
     assert len(only(100)["near"]) == 1                                              # one there is one there, wherever
 
 
+def towns(c, *around):
+    """Town boundaries side by side: (name, metres east from, to)."""
+    feats = []
+    for i, (name, a, b) in enumerate(around):
+        (s_, w), (n_, e) = at(c.lat, c.lon, -4000, a), at(c.lat, c.lon, 4000, b)
+        feats.append({"type": "Feature", "id": i, "properties": {"NAME": name},
+                      "geometry": {"type": "Polygon", "coordinates": [[[w, s_], [e, s_], [e, n_], [w, n_], [w, s_]]]}})
+    put(c.gis, "municipalities", feats)
+
+
+def test_another_towns_hydrant_does_not_make_none_here_a_fact(cad):
+    """The call's town has no hydrants in the data; the next one has one 700 m away."""
+    put(cad.gis, "hydrants", [point(*at(cad.lat, cad.lon, 0, 700), id=9, HYD_NUMBER="9")])
+    towns(cad, ("Here", -3000, 400), ("Next", 400, 3000))
+    assert size_up(cad)["hydrants"] is None
+    towns(cad, ("Here", -3000, 3000))
+    assert size_up(cad)["hydrants"] == {"near": [], "out_of_service": []}
+    towns(cad, ("Township", -3000, 3000), ("Village", 400, 3000))                    # a village inside its township
+    assert size_up(cad)["hydrants"] is None
+    del cad.gis.layers["municipalities"]                                            # which town: not known
+    assert size_up(cad)["hydrants"] is None
+
+
+def test_a_hydrant_with_no_lay_comes_after_every_one_that_has_one(cad):
+    """c5 is the nearest straight, on a street that joins nothing: how much hose it takes is not known."""
+    put(cad.gis, "hydrants", cad.gis.data["hydrants"] + [point(*at(cad.lat, cad.lon, 0, 20), id=5, HYD_NUMBER="15")])
+    cad.graph = Graph(build({"elements": [
+        {"type": "way", "id": i, "tags": {"highway": "residential", "name": n}, "nodes": [i * 10, i * 10 + 1],
+         "geometry": [dict(zip(("lat", "lon"), at(cad.lat, cad.lon, y, x))) for y in (-300, 300)]}
+        for i, (n, x) in enumerate((("Example Avenue", 0), ("Apart Lane", 22)), 1)]}))
+    near = size_up(cad)["hydrants"]["near"]
+    assert [(h["id"], h["lay"] is not None) for h in near] == [("c1", True), ("c2", True), ("c3", True), ("c5", False)]
+    cad.graph = None                                                                # none has one: by straight line
+    assert [h["id"] for h in size_up(cad)["hydrants"]["near"]] == ["c5", "c1", "c2", "c3"]
+
+
+def test_lays_that_faulted_are_not_kept(cad, monkeypatch):
+    real = surroundings.hoselay.lays
+    monkeypatch.setattr(surroundings.hoselay, "lays", lambda *a: 1 / 0)
+    body = size_up(cad)
+    assert all(h["lay"] is None for h in body["hydrants"]["near"]) and body["failed"] == []
+    monkeypatch.setattr(surroundings.hoselay, "lays", real)
+    assert all(h["lay"] for h in size_up(cad)["hydrants"]["near"])                  # nothing else changed
+
+
 def test_a_layer_not_in_yet_is_failed_never_none(cad):
     for key, part in (("hydrants", "hydrants"), ("buildings", "building"), ("parcels", "building")):
         was, cad.gis.status[key]["at"] = cad.gis.status[key]["at"], None
@@ -186,6 +233,56 @@ def test_a_condos_unit_area_is_not_the_buildings(cad):
                                     YR_BLT=1988) for i in (1, 2, 3)])
     b = size_up(cad)["building"]
     assert (b["living_area_sqft"], b["year_built"]) == (None, 1988)
+
+
+def lot(c, east_from, east_to, addr, fid, **props):
+    (s_, w), (n_, e) = at(c.lat, c.lon, -15, east_from), at(c.lat, c.lon, 15, east_to)
+    return {"type": "Feature", "id": fid, "properties": {"PARCEL_ADDR": addr, "MUNI_NAME": "Exampleton", **props},
+            "geometry": {"type": "Polygon", "coordinates": [[[w, s_], [e, s_], [e, n_], [w, n_], [w, s_]]]}}
+
+
+def test_attached_houses_are_the_calls_own_lot_not_the_one_most_of_the_roof_is_on(cad):
+    put(cad.gis, "parcels", [lot(cad, -30, -1, "98 EXAMPLE AVE", 1, YR_BLT=1901, SQFT_LIVING=9000),
+                             lot(cad, -1, 1, "100 EXAMPLE AVE", 2, YR_BLT=1955, SQFT_LIVING=1200)])
+    b = size_up(cad)["building"]
+    assert (b["year_built"], b["living_area_sqft"]) == (1955, 1200)
+
+
+def test_a_slanted_neighbours_lot_reaching_round_the_call_is_not_under_it(cad):
+    """The pin in a yard, the nearest building on a neighbour's lot whose box takes the pin in and whose land does not."""
+    put(cad.gis, "buildings", [square(*at(cad.lat, cad.lon, 0, 20), 8, ACTUAL_HEIGHT=31)])
+    corner = [list(reversed(at(cad.lat, cad.lon, n, e))) for n, e in ((-20, 8), (-20, 40), (30, 40), (30, -30), (20, 8), (-20, 8))]
+    put(cad.gis, "parcels", [{"type": "Feature", "id": 1, "properties": {"PARCEL_ADDR": "98 EXAMPLE AVE", "YR_BLT": 1901},
+                              "geometry": {"type": "Polygon", "coordinates": [corner]}}])
+    b = size_up(cad)["building"]
+    assert (b["at_point"], b["height_ft"], b["year_built"], b["record_as_of"]) == (False, 31, None, "")
+
+
+def test_with_no_lot_under_the_call_there_is_the_height_and_no_neighbours_record(cad):
+    put(cad.gis, "parcels", [lot(cad, 2, 30, "98 EXAMPLE AVE", 1, YR_BLT=1901, PROP_CLASS="210")])      # part of the roof only
+    b = size_up(cad)["building"]
+    assert b["height_ft"] == 31 and (b["year_built"], b["use_code"], b["record_as_of"]) == (None, "", "")
+    # the pin in a yard, the nearest building on the next lot: not this lot's record either
+    put(cad.gis, "buildings", [square(*at(cad.lat, cad.lon, 0, 20), 8, ACTUAL_HEIGHT=31)])
+    put(cad.gis, "parcels", [lot(cad, -10, 10, "100 EXAMPLE AVE", 1, YR_BLT=1955), lot(cad, 10, 40, "98 EXAMPLE AVE", 2, YR_BLT=1901)])
+    b = size_up(cad)["building"]
+    assert (b["at_point"], b["height_ft"], b["year_built"]) == (False, 31, None)
+
+
+@pytest.mark.parametrize("unit", [{"LOC_UNIT": "3B"}, {"PARCEL_ADDR": "100 EXAMPLE AVE UNIT 3"}, {"PARCEL_ADDR": "100 EXAMPLE AVE #3"},
+                                  {"PARCEL_ADDR": "100 Example Ave Apt 3"}])
+def test_a_lot_that_is_one_unit_has_no_area_for_the_building(cad, unit):
+    put(cad.gis, "parcels", [lot(cad, -15, 15, unit.get("PARCEL_ADDR", "100 EXAMPLE AVE"), 1, YR_BLT=1988, SQFT_LIVING=800,
+                                 **{k: v for k, v in unit.items() if k != "PARCEL_ADDR"})])
+    b = size_up(cad)["building"]
+    assert (b["living_area_sqft"], b["year_built"]) == (None, 1988)
+
+
+def test_several_lots_under_the_call_say_only_what_they_all_say(cad):
+    put(cad.gis, "parcels", [lot(cad, -15, 15, f"100 EXAMPLE AVE {i}", i, YR_BLT=1988, SQFT_LIVING=800 + i, HEAT_TYPE_DESC=h)
+                             for i, h in ((1, "Hot air"), (2, "Electric"))])
+    b = size_up(cad)["building"]
+    assert (b["living_area_sqft"], b["year_built"], b["heat"]) == (None, 1988, "")
 
 
 def test_beside_the_building_it_is_the_nearest_and_says_so_and_far_from_any_there_is_none(cad):
@@ -257,6 +354,59 @@ def test_while_the_calls_are_being_keyed_the_history_is_failed_never_a_low_count
     assert size_up(cad)["history"]["total"] == 1
 
 
+def waiting(c, *ids):
+    for i in ids:
+        c.store.db.execute("INSERT OR IGNORE INTO addr_queue (id) VALUES (?)", (i,))
+
+
+def test_a_call_waiting_with_its_key_unchanged_still_counts(cad):
+    """A fenced standby never drains the queue: a call edited there and back would be missing for good."""
+    there = earlier(cad, 30)
+    waiting(cad, there)
+    assert [r["incident_id"] for r in size_up(cad)["history"]["recent"]] == [str(there)]
+    assert cad.store.one("SELECT COUNT(*) AS n FROM addr_queue")["n"] == 1
+
+
+def test_a_call_waiting_with_a_new_address_counts_where_it_is_now(cad):
+    left, came = earlier(cad, 30), earlier(cad, 20, address="300 Example Ave", lat=cad.lat + 0.018)
+    db = cad.store.db
+    db.execute("UPDATE incidents SET address = '300 Example Ave', geo_label = '', lat = ? WHERE id = ?", (cad.lat + 0.018, left))
+    db.execute("UPDATE incidents SET address = '100 Example Ave', geo_label = '', lat = ? WHERE id = ?", (cad.lat, came))
+    assert {r["id"] for r in cad.store.q("SELECT id FROM addr_queue")} == {left, came}
+    h = size_up(cad)["history"]
+    assert [r["incident_id"] for r in h["recent"]] == [str(came)] and h["recent"][0]["type"] == "ALARM"
+    cad.addrs.catch_up()
+    assert size_up(cad)["history"] == h                                             # keyed for good: the same answer
+
+
+def test_the_call_itself_just_moved_is_read_at_its_new_address(cad):
+    """Its stored key is still the old address's, and the earlier call's pin is too far off to be found by the point."""
+    earlier(cad, 30)
+    there = earlier(cad, 20, address="300 Example Ave", lat=cad.lat + 0.018)
+    cad.store.db.execute("UPDATE incidents SET address = '300 Example Ave', geo_label = '', lat = ? WHERE id = ?",
+                         (cad.lat + 0.0188, cad.ids[0]))
+    assert [r["incident_id"] for r in size_up(cad)["history"]["recent"]] == [str(there)]
+
+
+def test_earlier_means_before_this_call(cad):
+    before = earlier(cad, 1)
+    cad.clock.t += 3600
+    earlier(cad, 0)                                                                 # an hour after this one
+    assert [r["incident_id"] for r in size_up(cad)["history"]["recent"]] == [str(before)]
+
+
+def test_the_same_call_twice_is_not_an_earlier_call(cad):
+    """A card merged away, and one still open made four minutes before: this call, not history."""
+    t = cad.store.incident(cad.ids[0])["created_at"]
+    dupe, twin, old_open = earlier(cad, 30, close="DUPLICATE"), earlier(cad, 0, close=""), earlier(cad, 0, close="")
+    db = cad.store.db
+    db.execute("UPDATE incidents SET created_at = ? WHERE id = ?", (t - 240, twin))
+    db.execute("UPDATE incidents SET created_at = ? WHERE id = ?", (t - 360, old_open))
+    h = size_up(cad)["history"]
+    assert [r["incident_id"] for r in h["recent"]] == [str(old_open)] and h["total"] == 1
+    assert {dupe, twin, old_open} <= {r["id"] for r in cad.addrs.here(cad.ids[0])["recent"]}      # the console's: as it was
+
+
 def test_the_consoles_history_here_is_the_same_as_it_was(cad):
     earlier(cad, 30)
     here = cad.addrs.here(cad.ids[0])
@@ -297,6 +447,67 @@ def test_every_phone_at_a_tone_out_costs_one_look_at_the_county_layers(cad, monk
     cad.store.db.execute("UPDATE incidents SET lat = lat + 0.00002 WHERE id = ?", (cad.ids[0],))
     size_up(cad)
     assert len(looks) == 4                                                          # the call was moved
+
+
+def in_threads(n, fn):
+    out = []
+    ts = [threading.Thread(target=lambda: out.append(fn()), daemon=True) for _ in range(n)]
+    for t in ts:
+        t.start()
+    return ts, out
+
+
+def test_a_hung_building_read_never_holds_up_the_hydrants_nor_piles_up_phones(cad, monkeypatch):
+    monkeypatch.setattr(surroundings, "WAIT_S", 0.5)
+    around, inc = cad.surroundings, cad.store.incident(cad.ids[0])
+    water = around.hydrants(inc)
+    hung, entered, real = threading.Event(), threading.Event(), cad.gis.features_in
+    monkeypatch.setattr(cad.gis, "features_in", lambda *a: (entered.set(), hung.wait(20), real(*a))[-1])
+    ts, _ = in_threads(1, lambda: around.building(inc))
+    try:
+        assert entered.wait(5)
+        t0 = time.monotonic()
+        assert around.hydrants(inc) == water and time.monotonic() - t0 < 0.4         # a hit waits on nothing
+        with pytest.raises(surroundings.Busy):
+            around.building(inc)                                                    # a waiter gives up
+        t0 = time.monotonic()
+        with pytest.raises(surroundings.Busy):
+            around.building(inc)                                                    # ... and later ones at once
+        assert time.monotonic() - t0 < 0.4
+        assert size_up(cad)["failed"] == ["building"]
+    finally:
+        hung.set()
+        ts[0].join(10)
+    assert around.building(inc)["height_ft"] == 31                                  # the slow answer is kept after all
+
+
+def test_one_builder_at_a_time_and_one_that_raises_lets_its_waiters_go(cad, monkeypatch):
+    around, inc = cad.surroundings, cad.store.incident(cad.ids[0])
+    go, entered, runs = threading.Event(), threading.Event(), []
+
+    def broken(*a):
+        runs.append(1)
+        entered.set()
+        go.wait(10)
+        raise ValueError
+    real = around._records
+    monkeypatch.setattr(around, "_records", broken)
+
+    def ask_it():
+        try:
+            return around.building(inc)
+        except Exception as e:  # noqa: BLE001
+            return type(e).__name__
+    ts, out = in_threads(5, ask_it)
+    assert entered.wait(5)
+    time.sleep(0.3)
+    t0 = time.monotonic()
+    go.set()
+    for t in ts:
+        t.join(5)
+    assert len(runs) == 1 and sorted(out) == ["Busy"] * 4 + ["ValueError"] and time.monotonic() - t0 < 1
+    monkeypatch.setattr(around, "_records", real)
+    assert around.building(inc)["height_ft"] == 31
 
 
 def test_what_is_kept_is_bounded(cad, monkeypatch):
