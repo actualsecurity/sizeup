@@ -100,7 +100,9 @@ WINDOW_MAX_KEPT = 40                       # someone else's window keeps at most
                                            # 10 minutes of a busy dispatch talkgroup (DOT Dispatch 1: ~3 calls a
                                            # minute in #190) with room to spare; past it, routine traffic the Record
                                            # switch was set to drop. Ours: no cap.
-UNLINKED_S = 2 * 3600                      # the app's list: an acknowledged alarm on no call, with no all clear
+LINKED_S = 12 * 3600                       # the app's list (unresolved): an acknowledged alarm with no all clear, on an open
+UNLINKED_S = 2 * 3600                      # call this long at most (a call reopened days later), on no call this long
+UNRESOLVED_MAX = 60                        # and at most this many: one is raised per transmission, and the first says who
 RECENT_S = 10 * 60                         # acknowledged alarms listed this long (the screens say who and when)
 KEEP_S = 90 * 86400
 ADSB_CHANNEL = "ADS-B (public data)"
@@ -1113,14 +1115,15 @@ class Alarms:
                 "windows": windows}
 
     def unresolved(self, now: float | None = None) -> list[dict]:
-        """Acknowledged longer ago than state()'s "recent" and with no all clear, while its call is open (on no call:
-        UNLINKED_S): for the app (sizeup/api/v1), which says so until it is over; the console keeps its own rules. Not a
-        drill's, nor an aircraft's (it ends by itself). The newest 10."""
+        """Every alarm that is not over, the newest UNRESOLVED_MAX: for the app (sizeup/api/v1), which shows one until it
+        is; the console keeps its own rules (state). Not acknowledged; or acknowledged with no all clear, while its call
+        is open (LINKED_S at most) or, on no call, for UNLINKED_S. A drill's and an aircraft's end with the
+        acknowledgement, as a notice does."""
         now = self.clock() if now is None else now
         return self._rows("a.id IN (SELECT x.id FROM alarms x LEFT JOIN incidents o ON o.id = x.incident_id "
-                          "WHERE x.ack_at < ? AND x.clear_at IS NULL AND x.level = 'alarm' AND x.drill = 0 AND x.source != 'adsb' "
-                          "AND (o.status IN ('queued', 'pending', 'active') OR (o.id IS NULL AND x.ack_at >= ?)) "
-                          "ORDER BY x.at DESC LIMIT 10)", (now - RECENT_S, now - UNLINKED_S), 10)
+                          "WHERE x.level = 'alarm' AND x.clear_at IS NULL AND (x.ack_at IS NULL OR (x.drill = 0 AND x.source != 'adsb' "
+                          "AND ((o.status IN ('queued', 'pending', 'active') AND x.ack_at >= ?) OR (o.id IS NULL AND x.ack_at >= ?)))) "
+                          "ORDER BY x.at DESC, x.id DESC LIMIT ?)", (now - LINKED_S, now - UNLINKED_S, UNRESOLVED_MAX), UNRESOLVED_MAX)
 
     def _quiet(self, traffic_id: str = "", alarm_id=None, tg=None) -> bool:
         """Someone else's emergency on a service Settings > Radios > Emergencies doesn't list (fire and EMS by default:

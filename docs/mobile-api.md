@@ -664,7 +664,7 @@ writes. A deactivated person gets 403 `user_inactive` from the next request. `/m
   last row's sort key: `(created_at, id)` newest first for incidents, `(sort, id)` for units), a keyset and not an
   offset, so rows added or changed between pages move nothing already sent. A cursor of another list, or a malformed
   one, is 400 `bad_cursor`; a bad `limit` is 400 `bad_request`. Caps: incidents 50 by default and at most 200, units 100
-  and 500; the snapshot has at most 200 open incidents; alarms are at most 40 and have no paging.
+  and 500; the snapshot has at most 200 open incidents; alarms are at most 100 and have no paging.
 - **Who sees what.** The console's rules, for `Settings.standing(email)["may"]`: premise notes and pre-plan points by
   category and kind (`for_incident(inc, may)`), another P25 system's radio rows only through `sourcekeys.may_see_context`
   (a device is a signed-in person). **Never sent:** the caller's name, address and phone as fields, nor in the

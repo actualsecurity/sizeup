@@ -498,6 +498,25 @@ def test_an_acknowledged_mayday_is_listed_once_and_goes_with_its_call(cad):
     assert _listed(cad) == []
 
 
+def test_more_alarms_than_the_console_lists_leave_no_mayday_out(cad):
+    """One is raised per transmission: 25 of them, the console's lists hold 20 open and 10 just acknowledged."""
+    ids = []
+    for i in range(25):
+        cad.clock.t += 5
+        ids.append(str(cad.alarms.on_traffic(tx(f"FG1-m{i}", "Engine 60 mayday mayday", rig="E60", unit="E60 P1",
+                                                radio_id="6401", at=cad.clock() - 1))["id"]))
+    assert sorted(_listed(cad)) == sorted((i, "open") for i in ids)
+    for i in ids:
+        cad.alarm_ack(int(i), {"operator": "Casey"})
+    assert sorted(_listed(cad)) == sorted((i, "recent") for i in ids)                # each once, the newest too
+
+
+def test_a_call_reopened_days_later_does_not_bring_its_mayday_back(cad):
+    _acked_mayday(cad)
+    cad.clock.t += 2 * 86400
+    assert _listed(cad) == []
+
+
 def test_an_acknowledged_mayday_on_no_call_is_listed_for_two_hours(cad):
     a = _acked_mayday(cad, minutes=119, linked=False)
     assert _listed(cad) == [(str(a["id"]), "recent")]

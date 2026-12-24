@@ -16,7 +16,7 @@ Same rules as the console, for the person the device token names (principal.py):
 Cost (#446, the hub is CPU-constrained): the lists come from caches keyed on the CAD's own change counter
 (store.rev, bumped on every write) with a maximum age, rebuilt by one thread at a time, so a burst of devices costs
 one rebuild, not one per request; every list is bounded (the CAD's own windows: open calls, the last day's closed
-ones, the units, 40 alarms) and a page is a slice of the cache. The console's cached state (Cad.state) is not used: it
+ones, the units, 100 alarms) and a page is a slice of the cache. The console's cached state (Cad.state) is not used: it
 is built for one shared stream and for the Broadcaster's context, and calling it from a request thread could put that
 person's request context into the cache every console client shares."""
 from __future__ import annotations
@@ -110,12 +110,15 @@ class Reads:
         st = self._cad.alarms_state()
         if st is None:
             raise Unavailable
-        out = [alarm(a, name) for key, name in (("open", "open"), ("notices", "notice"), ("recent", "recent"))
-               for a in st.get(key) or []]
         try:                                  # acknowledged is not over: listed until the all clear, or its call closes
-            out += [alarm(a, "recent") for a in self._cad.alarms.unresolved()]
+            rest = self._cad.alarms.unresolved()
         except Exception as e:  # noqa: BLE001 - a mayday missing from the list would read as over
             raise Unavailable from e
+        rows = [(a, name) for key, name in (("open", "open"), ("notices", "notice"), ("recent", "recent"))
+                for a in st.get(key) or []]
+        seen = {a["id"] for a, _ in rows}
+        rows += [(a, "open" if a.get("ack_at") is None else "recent") for a in rest if a["id"] not in seen]
+        out = [alarm(a, name) for a, name in rows]
         out.sort(key=lambda a: (a["at"] or 0, a["id"]), reverse=True)
         return [with_rev(a) for a in out]
 
