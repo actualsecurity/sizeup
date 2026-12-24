@@ -1,0 +1,16 @@
+result: joined
+page:
+  id: "318"
+  status: open
+  at: 1767225600.0
+  expires_at: 1767225920.0
+  sources:
+    - {kind: phone, at: 1767225600.0, by: null, cancelled_at: null}
+    - {kind: button, at: 1767225620.0, by: {id: "12", name: Casey Example, callsign: ""}, cancelled_at: null}
+  incident_id: null
+  incident_number: null
+  my_key: 00000000-0000-4000-8000-000000000001
+  delivery: {state: queued, phones: 24}
+retry_after_s: null
+accepted_at: 1767225620.4
+server_time: 1767225620.4
