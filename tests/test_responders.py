@@ -342,36 +342,63 @@ ENDS = {
 }
 
 
-@pytest.mark.parametrize("how", sorted(ENDS))
-@pytest.mark.parametrize("when", ["answered while nested", "answered before it was nested"])
-def test_an_answer_stays_on_the_call_it_was_shown_in(tmp_path, how, when):
-    rig, hub, page, county = _nested(tmp_path)
-    if when == "answered while nested":
-        hub.answer(page)
-    else:
-        _sql(rig, "UPDATE page_merges SET nested = 0 WHERE card_id = ?", page)
-        hub.answer(page)
-        assert hub.listed(county) == []
-        _sql(rig, "UPDATE page_merges SET nested = 1 WHERE card_id = ?", page)
-        hub.r.settle()                                    # the hub, told that calls changed
+def _end(rig, how, page, county):
     with rig.cad.store.tx() as db:
         db.execute(ENDS[how], {"page": page, "county": county})
-    assert hub.r.calls.family(page)[0] == page            # its own card again
-    assert hub.listed(county) == [("Val", "responding")] == hub.listed(page)
-    hub.answer(page, "casey")                             # answered after: that card's, not the county call's
-    assert hub.listed(county) == [("Val", "responding")]
-    hub.set_status(county, "closed")
-    assert hub.listed(county) == [("Val", "responding")]  # and as at the close
-    assert hub.answer(page, "val", "not_coming")["result"] == "applied"
-    assert hub.listed(county) == [("Val", "responding")]
 
 
-def test_separate_takes_the_answers_back(tmp_path):
+def _both(hub, county, page, who="Val"):
+    """What each card says of them."""
+    return [dict(hub.listed(c)).get(who) for c in (county, page)]
+
+
+@pytest.mark.parametrize("how", sorted(ENDS))
+@pytest.mark.parametrize("answered", ["on the county card", "on the page card"])
+def test_cards_that_were_one_call_stay_one_for_the_answers(tmp_path, how, answered):
     rig, hub, page, county = _nested(tmp_path)
-    hub.answer(page)
-    assert hub.listed(county) == [("Val", "responding")]
+    hub.answer(county if answered == "on the county card" else page)
+    _end(rig, how, page, county)
+    assert hub.r.calls.family(page)[0] == page            # its own card again
+    assert _both(hub, county, page) == ["responding", "responding"]
+
+
+@pytest.mark.parametrize("how", sorted(ENDS))
+@pytest.mark.parametrize("last", ["page", "county"])
+def test_the_latest_tap_on_either_card_counts_on_both(tmp_path, how, last):
+    rig, hub, page, county = _nested(tmp_path)
+    hub.r.settle()                                        # nobody has answered or looked
+    _end(rig, how, page, county)
+    first, then = (county, page) if last == "page" else (page, county)
+    hub.answer(first)
+    assert _both(hub, county, page) == ["responding", "responding"]
+    rig.at(100)
+    hub.answer(then, status="not_coming")
+    assert _both(hub, county, page) == ["not_coming", "not_coming"]
+    rig.at(120)
+    late = hub.answer(first, age=60)                      # tapped before the "not coming", sent after
+    assert late["result"] == "superseded" and late["current"]["status"] == "not_coming"
+    hub.set_status(county, "closed")
+    rig.at(140)
+    hub.answer(page, status="arrived", to=None)           # the page's card is still open: the county's record is not
+    assert _both(hub, county, page) == ["not_coming", "arrived"]
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_separate_in_between_gives_each_card_its_own(tmp_path, ended):
+    rig, hub, page, county = _nested(tmp_path)
+    hub.answer(county)
+    hub.answer(page, "casey")
+    assert _both(hub, county, page) == ["responding", "responding"]
     _sql(rig, "UPDATE page_merges SET separate_at = 1 WHERE card_id = ?", page)     # nested stays 1
-    assert hub.listed(county) == [] and hub.listed(page) == [("Val", "responding")]
+    if ended:
+        _sql(rig, "UPDATE page_merges SET nested = 0 WHERE card_id = ?", page)
+    assert _both(hub, county, page) == ["responding", None]
+    assert _both(hub, county, page, "Casey") == [None, "responding"]
+    rig.at(100)
+    hub.answer(page, status="not_coming")
+    assert _both(hub, county, page) == ["responding", "not_coming"]
+    hub.answer(county, "casey", "arrived")
+    assert _both(hub, county, page, "Casey") == ["arrived", "responding"]
 
 
 def test_an_answer_older_than_its_incident_is_another_calls(tmp_path):
@@ -516,7 +543,7 @@ def test_history_is_kept_a_year(hub):
     hub.r.sweep()
     left = sorted(r[0] for r in hub.mdb.db.execute("SELECT person FROM responder_changes"))
     assert left == [hub.id["jordan"]]
-    assert hub.mdb.db.execute("SELECT COUNT(*) FROM responder_shown").fetchone()[0] == 0
+    assert hub.mdb.db.execute("SELECT COUNT(*) FROM responder_linked").fetchone()[0] == 0
 
 
 def test_a_task_that_is_not_the_leader_writes_nothing(hub):

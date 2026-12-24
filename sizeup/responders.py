@@ -16,13 +16,17 @@ by the tap, dated as receive time less age_s. "Thing" is one call's answer, the 
 Standing down (not coming, duty off, pause, off, out) is taken even with a low seq when it was tapped more than
 RESTART_S after everything that phone sent before: its counter started over.
 
-Two cards for one call (CadCalls.family). Answers stay on the card they were given on and are read together: a page
-merged into, or nested in, the county's card, and a feed's duplicate folded into the kept call. Each person counts once,
-by their latest tap; the kept card's state says whether the call is open. An answer once shown in a call stays counted
-there however its cards are rearranged (responder_shown), until a person says it is another call: Separate, or undoing
-a merge. What is shown is recorded when an answer is taken or read, and by settle(), which the hub calls whenever calls
-change. A card a person dismissed by hand as a duplicate has no stored link: its answers stay on it. An answer received
-before its incident was created belongs to an earlier one with the same id (a restored database): ignored.
+Two cards for one call (CadCalls.family): a page merged into, or nested in, the county's card, and a feed's duplicate
+folded into the kept call. Answers stay on the card they were given on and are read together: each person counts once,
+by their latest tap on either card. Once two cards have been one call they stay one for the answers, however they are
+arranged after (a nested page its own card again): the pair is written down (responder_linked) when an answer is taken
+or read, and by settle(). Only a person saying it is another call parts them (Separate, or undoing a merge): each card
+then has its own answers. A closed call reads as at its close. A card a person dismissed by hand as a duplicate has no
+stored link: its answers stay on it. An answer received before its incident was created belongs to an earlier one with
+the same id (a restored database): ignored.
+
+REQUIRED of whoever serves this: call settle() whenever calls change. Without it, two cards that were one call only
+while nobody answered or looked are not known to have been.
 
 "In the area" keeps only current values: who shares, and from which phone, in hub.sqlite; in or out in one object
 (AreaBlob: an S3 object in a bucket WITHOUT versioning, overwritten), never in SQLite, whose replicas keep old pages.
@@ -49,7 +53,7 @@ RESTART_S = 30.0                   # a stand-down tapped this long after the pho
 AREA_S = 12 * 3600.0               # an in / out value is forgotten this long after the phone found it
 AGE_MAX_S = 86400.0
 ETA_MAX_S = 7200
-SETTLE_S = 2 * 86400.0             # settle() looks at answers this recent
+SETTLE_S = 2 * 86400.0             # settle() looks at cards made this recently
 BLOB_RELOAD_S = 30.0               # the area object read again after this long (another task may have written it)
 BLOB_TRIES = 3
 
@@ -61,9 +65,9 @@ SCHEMA = (
     "received_at REAL NOT NULL, applied INTEGER NOT NULL, body TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS responder_changes_phone ON responder_changes (person, device, thing, seq)",
     "CREATE INDEX IF NOT EXISTS responder_changes_thing ON responder_changes (thing, person, id)",
-    # the calls an answer has been shown in besides its own card (made: that call's created_at, so a reused id is not it)
-    "CREATE TABLE IF NOT EXISTS responder_shown (change_id INTEGER NOT NULL, call_id INTEGER NOT NULL, made REAL NOT "
-    "NULL, PRIMARY KEY (change_id, call_id, made))",
+    # cards that have been one call (the made columns: each incident's created_at, so a reused id is not it)
+    "CREATE TABLE IF NOT EXISTS responder_linked (card INTEGER NOT NULL, card_made REAL NOT NULL, call INTEGER NOT NULL, "
+    "call_made REAL NOT NULL, PRIMARY KEY (card, card_made, call, call_made))",
     # in the area: the switch only, one row a person, overwritten (no history)
     "CREATE TABLE IF NOT EXISTS responder_sharing (person TEXT PRIMARY KEY, sharing TEXT NOT NULL, device TEXT NOT NULL, "
     "acted_at REAL NOT NULL, gen TEXT NOT NULL, changed_by TEXT NOT NULL)",   # device: who reports; changed_by
@@ -132,11 +136,7 @@ class Call(NamedTuple):
 class Scope(NamedTuple):
     """One call's answers: which stored rows are read for it."""
     call: Call
-    root: int                    # the card that stands for the call
-    made: float                  # its created_at
-    since: dict[str, float]      # thing -> its card's created_at; the family's cards, and cards shown here before
-    family: list[str]            # the things that are cards of the call now
-    shown: set[int]              # change ids shown here before
+    since: dict[str, float]      # thing -> its card's created_at: every card that is, or has been, one call with it
 
 
 class CadCalls:
@@ -162,6 +162,17 @@ class CadCalls:
         return any(self._q(f"SELECT 1 AS x FROM page_merges WHERE card_id = ? AND into_id IN ({marks}) AND {what} LIMIT 1",
                            (card, *calls))
                    for what in ("separate_at IS NOT NULL", "undone_at IS NOT NULL AND merged_at IS NULL"))
+
+    def linked(self, since: float) -> list[int]:
+        """Cards made since then that may be part of another card's call now (family() decides)."""
+        cards = []
+        for what in ("m.nested = 1", "m.merged_at IS NOT NULL"):          # (nested: a column of #1228)
+            cards += [r["card_id"] for r in self._q(f"SELECT m.card_id FROM page_merges m JOIN incidents i ON i.id = "
+                                                    f"m.card_id WHERE {what} AND i.created_at >= ?", (since,))]
+        cards += [r["id"] for r in self._q(
+            "SELECT i.id FROM incidents i JOIN source_reports r ON i.source_ref = 'feed:' || r.source || ':' || r.ref "
+            "WHERE i.created_at >= ? AND r.merged_into != ''", (since,))]
+        return sorted(set(cards))
 
     def family(self, iid: int) -> tuple[int, list[int]]:
         """(the card that stands for the call, every card of it)."""
@@ -327,14 +338,14 @@ class Responders:
     # -- answers and duty: one history, two shapes ----------------------------------------------------------------
 
     @staticmethod
-    def _current(db, person: str, since: dict[str, float], family: list[str], shown: set[int]) -> dict | None:
-        """The person's value now: of each thing the newest applied row that counts (a row of a card of the family, or
-        one shown in this call before), then the latest tap among those."""
+    def _current(db, person: str, since: dict[str, float], until: float | None = None) -> dict | None:
+        """The person's value now over these things (a call's cards): each thing's newest applied row, then the latest
+        tap among them. until: a closed call's close (what came after is not in its record)."""
         per = {}
         marks = ",".join("?" * len(since))
         for r in db.execute(f"SELECT id, device, acted_at, received_at, body, thing FROM responder_changes WHERE person "
                             f"= ? AND applied = 1 AND thing IN ({marks}) ORDER BY id", (person, *since)).fetchall():
-            if r[3] >= since[r[5]] and (r[5] in family or r[0] in shown):
+            if r[3] >= since[r[5]] and (until is None or r[3] <= until):
                 per[r[5]] = r
         if not per:
             return None
@@ -377,57 +388,46 @@ class Responders:
     def _call(self, iid: int) -> Scope:
         if self.calls.state(iid) is None:
             raise NoSuchCall("no such incident")
-        root, cards = self.calls.family(iid)
-        if self.calls.state(root) is None:
-            root = iid
-        made = self.calls.made(root)
-        since = {f"call:{c}": self.calls.made(c) or 0.0 for c in cards}
-        family = list(since)
-        shown: set[int] = set()
-        parted: dict[str, bool] = {}
-        for change, thing in self._rows("SELECT c.id, c.thing FROM responder_shown s JOIN responder_changes c ON c.id = "
-                                        "s.change_id WHERE s.call_id = ? AND s.made = ?", (root, made)):
-            card = int(thing.split(":")[1])
-            if thing not in parted:
-                parted[thing] = self.calls.parted(card, cards)
-            if not parted[thing]:
-                since.setdefault(thing, self.calls.made(card) or 0.0)
-                shown.add(change)
-        return Scope(self.calls.state(root), root, made, since, family, shown)
+        root, family = self.calls.family(iid)
+        cards, todo = {iid, *family}, [iid, *family]
+        while todo:
+            card = todo.pop()
+            for a, a_made, b, b_made in self._rows("SELECT card, card_made, call, call_made FROM responder_linked WHERE "
+                                                   "card = ? OR call = ?", (card, card)):
+                other = b if a == card else a
+                if other in cards or (self.calls.made(a), self.calls.made(b)) != (a_made, b_made):
+                    continue
+                # (the call, or whatever it has since been folded into: a Separate from either parts them)
+                if self.calls.parted(a, [b, *self.calls.family(b)[1]]):
+                    continue
+                new = [c for c in (other, *self.calls.family(other)[1]) if c not in cards]
+                cards.update(new)
+                todo += new
+        state = self.calls.state(root) or self.calls.state(iid)
+        return Scope(state, {f"call:{c}": self.calls.made(c) or 0.0 for c in sorted(cards)})
 
-    def _show(self, scope: Scope) -> None:
-        """What is shown in this call from another card of it is written down, so it stays when the cards are moved."""
-        others = [t for t in scope.family if t != f"call:{scope.root}"]
-        if not others or not self.mdb.may_write():
+    def _link(self, iid: int) -> None:
+        """The cards that are one call now are written down, so that they stay one for the answers."""
+        root, family = self.calls.family(iid)
+        if len(family) < 2 or not self.mdb.may_write():
             return
-        marks = ",".join("?" * len(others))
-        rows = self._rows(f"SELECT MAX(id), thing, received_at FROM responder_changes WHERE applied = 1 AND thing IN "
-                          f"({marks}) GROUP BY person, thing", others)
-        have = {r[0] for r in self._rows("SELECT change_id FROM responder_shown WHERE call_id = ? AND made = ?",
-                                         (scope.root, scope.made))}
-        new = [i for i, thing, received in rows if i not in have and received >= scope.since[thing]]
+        made = self.calls.made(root)
+        have = set(self._rows("SELECT card, card_made FROM responder_linked WHERE call = ? AND call_made = ?", (root, made)))
+        new = [(c, self.calls.made(c), root, made) for c in family if c != root and (c, self.calls.made(c)) not in have]
         if not new:
             return
         try:
             with self._tx() as db:
-                db.executemany("INSERT OR IGNORE INTO responder_shown (change_id, call_id, made) VALUES (?, ?, ?)",
-                               [(i, scope.root, scope.made) for i in new])
+                db.executemany("INSERT OR IGNORE INTO responder_linked (card, card_made, call, call_made) VALUES "
+                               "(?, ?, ?, ?)", new)
         except FencedWrite:
             pass                                             # no longer the leader: the leader writes it
 
     def settle(self) -> None:
-        """The hub calls this whenever calls change (a card nested, merged, folded), so that what a call shows is on
-        record before the cards move again."""
-        done: set[int] = set()
-        for (thing,) in self._rows("SELECT DISTINCT thing FROM responder_changes WHERE thing LIKE 'call:%' AND applied = 1 "
-                                   "AND received_at >= ?", (self.clock() - SETTLE_S,)):
-            iid = int(thing.split(":")[1])
-            if self.calls.state(iid) is None:
-                continue
-            scope = self._call(iid)
-            if scope.root not in done:
-                done.add(scope.root)
-                self._show(scope)
+        """REQUIRED: the hub calls this whenever calls change (a card nested, merged, folded), so that the cards that are
+        one call are on record before they are arranged otherwise, whether or not anyone has answered yet."""
+        for card in self.calls.linked(self.clock() - SETTLE_S):
+            self._link(card)
 
     @staticmethod
     def _response(person: dict, row: dict | None, at: float) -> dict | None:
@@ -456,6 +456,7 @@ class Responders:
             eta = _int(eta, "eta_s", 0, ETA_MAX_S)
         digest = _digest({"status": status, "to": to, "eta_s": eta})
         who = self._person(person)[person]
+        self._link(iid)
         scope = self._call(iid)
         call, now = scope.call, self.clock()
         acted = now - age
@@ -472,20 +473,19 @@ class Responders:
 
         with self._tx() as db:
             def current():
-                return self._current(db, person, scope.since, scope.family, scope.shown)
+                return self._current(db, person, scope.since, call.closed_at)
 
             result = self._change(db, person, device, f"call:{iid}", current, scope.since[f"call:{iid}"], seq, digest,
                                   acted, now, status == "not_coming", make, check)
             cur = current()
-        self._show(scope)
         return {"result": result, "current": self._response(who, cur, call.closed_at or now),
                 "last_seq": self._last_seq(person, device)}
 
     def responders(self, iid: int, me: str, device: str) -> dict:
         """GET /api/v1/incidents/{id}/responders, without server_time and rev."""
         people = self.people.active()
+        self._link(iid)
         scope = self._call(iid)
-        self._show(scope)
         call = scope.call
         at = call.closed_at or self.clock()
         marks = ",".join("?" * len(scope.since))
@@ -494,8 +494,7 @@ class Responders:
         items = []
         if ids:
             with self.mdb._lock:
-                rows = {p: self._current(self.mdb.db, p, scope.since, scope.family, scope.shown)
-                        for p in ids if p in people}
+                rows = {p: self._current(self.mdb.db, p, scope.since, call.closed_at) for p in ids if p in people}
             items = [x for p, row in rows.items() if (x := self._response(people[p], row, at))]
         items.sort(key=lambda x: (x["updated_at"], x["person"]["id"]))
         counts = {"to_station": 0, "to_scene": 0, "arrived": 0, "not_coming": 0}
@@ -543,7 +542,7 @@ class Responders:
 
         with self._tx() as db:
             def current():
-                return self._current(db, person, {"duty": 0.0}, ["duty"], set())
+                return self._current(db, person, {"duty": 0.0})
 
             result = self._change(db, person, device, "duty", current, 0.0, seq, _digest({"on": on, "until": until}),
                                   acted, now, not on, make, check)
@@ -773,4 +772,4 @@ class Responders:
             return
         with self._tx() as db:                               # (no duty still running is this old: DUTY_MAX_S)
             db.execute("DELETE FROM responder_changes WHERE received_at < ?", (now - KEEP_S,))
-            db.execute("DELETE FROM responder_shown WHERE change_id NOT IN (SELECT id FROM responder_changes)")
+            db.execute("DELETE FROM responder_linked WHERE call_made < ?", (now - KEEP_S,))

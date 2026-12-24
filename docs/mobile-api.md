@@ -961,9 +961,11 @@ online or last-seen indicator.
 A reopened call (a wrong close undone) shows the answers again, less those since expired.
 
 **Two cards of one call.** An answer stays on the card it was given on. A page merged into or nested in the county's
-card, and a feed's duplicate, are read with that call: each person once, by their latest tap. An answer once shown in a
-call stays counted there however the cards are arranged after, until a person says it is another call (Separate, or
-undoing a merge). The handler's PR has the hub call `settle()` whenever calls change, so that this is on record.
+card, and a feed's duplicate, are read with that call: each person once, by their latest tap on either card. Cards that
+were shown as one call stay one for the answers, also after a nested page is its own card again: "not coming" on either
+takes the person off both. Only a person saying it is another call (Separate, or undoing a merge) parts them, and each
+card then has its own answers. A closed call reads as at its close. **The handlers' PR must have the hub call
+`settle()` whenever calls change**, so that the pair is on record even when nobody had answered or looked.
 
 **Duty.** An `until` may be at most 7 days after the tap. With no `until` it ends 24 h after the tap that set it (decided 2026-12-24), so a forgotten one does not stay on the list.
 
