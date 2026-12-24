@@ -107,7 +107,13 @@ ADSB_NOTE = "Public ADS-B data, not official"
 COLUMNS = (("source", "TEXT NOT NULL DEFAULT ''"), ("subject", "TEXT NOT NULL DEFAULT ''"),   # added after #128
            ("clear_by", "TEXT NOT NULL DEFAULT ''"), ("clear_at", "REAL"),                    # All clear, 2026-10-14
            ("stuck", "TEXT NOT NULL DEFAULT ''"),                                            # #190
-           ("late", "REAL NOT NULL DEFAULT 0"))                                             # #747
+           ("late", "REAL NOT NULL DEFAULT 0"),                                             # #747
+           ("held", "INTEGER NOT NULL DEFAULT 1"))  # a heard mayday stays on the strip until All clear (below)
+# The screens' "held" list: heard alarms acknowledged and not yet given the All clear. A database from before it holds
+# every mayday ever acknowledged without one: those whose transmission ended over MAX_AGE_S before the upgrade (too old
+# to raise, today) are left off (held = 0); they can still be cleared from their Radio row.
+HELD_MAX = 100                             # the newest this many on the screens
+WINDOW_SLACK_S = 5.0                       # a window that began later than this after an alarm ended isn't its own
 TOKEN = re.compile(r"(?:[A-Za-z]\.){2,}|[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)*")
 CHANNEL = re.compile(r"tg:\d{1,9}|[A-Za-z0-9][A-Za-z0-9 ./_-]{0,39}")
 
@@ -140,7 +146,8 @@ CREATE TABLE IF NOT EXISTS alarms (
   clear_by TEXT NOT NULL DEFAULT '',    -- All clear: resolved (its emergency window closed), who and when
   clear_at REAL,
   stuck TEXT NOT NULL DEFAULT '',       -- the flag turned out stuck (#190): on whom, "BUS237 (21237)"
-  late REAL NOT NULL DEFAULT 0          -- #747: a P25 call from while sizeup was down: s after it ended it was raised
+  late REAL NOT NULL DEFAULT 0,         -- #747: a P25 call from while sizeup was down: s after it ended it was raised
+  held INTEGER NOT NULL DEFAULT 1       -- 0: from before the held list, too old to put on it
 );
 CREATE INDEX IF NOT EXISTS alarms_ack ON alarms(ack_at);
 """
@@ -292,6 +299,12 @@ def what(a: dict) -> str:
     said = ", ".join(words)
     button = f"emergency button ({a['via']})" if a.get("via") else "emergency button"
     return " + ".join(x for x in (button if a.get("emergency") else "", said) if x)
+
+
+def heard_alarm(a: dict) -> bool:
+    """A mayday-level alarm sizeup heard in the words (any of the alarm phrases, at the full alarm level): resolved by
+    All clear, as a button emergency is. Not an aircraft's (it ends by itself), not a notice."""
+    return a.get("source") != "adsb" and a.get("level") == "alarm" and bool(a.get("keywords"))
 
 
 def late_note(a: dict) -> str:
@@ -488,6 +501,13 @@ class Windows:
                     return "radio"
         return ""
 
+    def relink(self, tg, old: int, new: int) -> None:
+        """The window's alarm was cleared and another on it wasn't: the screens' All clear goes to that one."""
+        with self._lock:
+            w = self._tg.get(int(tg)) if tg is not None and str(tg).lstrip("-").isdigit() else None
+            if w is not None and w["alarm_id"] in (old, None):
+                w["alarm_id"] = new
+
     def clear(self, tg=None, radio_ids=()) -> bool:
         """All clear: the talkgroup's window and its radios (and these radios) closed now. True if one was open."""
         now = self.clock()
@@ -533,8 +553,14 @@ class Alarms:
                     self.store.db.execute(stmt)
             have = {r[1] for r in self.store.db.execute("PRAGMA table_info(alarms)")}
             for col, decl in COLUMNS:                   # a database from before the aircraft alarms / the All clear
-                if col not in have:
+                if col not in have and col != "held":
                     self.store.db.execute(f"ALTER TABLE alarms ADD COLUMN {col} {decl}")
+        if "held" not in have:                          # (one transaction: never the column without its backfill)
+            with self.store.tx() as db:
+                db.execute(f"ALTER TABLE alarms ADD COLUMN held {dict(COLUMNS)['held']}")
+                db.execute("UPDATE alarms SET held = 0 WHERE ack_at IS NOT NULL AND clear_at IS NULL "
+                           "AND COALESCE(end, at) < ?", (self.clock() - MAX_AGE_S,))
+        with self.store.lock:
             self.store.db.execute("DELETE FROM alarms WHERE created_at < ?", (self.clock() - KEEP_S,))
 
     # -- settings (Settings > System > Alarms; POST /api/cad/settings/alarms) -------------------------------
@@ -768,7 +794,7 @@ class Alarms:
                                (json.dumps(kws), json.dumps(new_spans), new_text, json.dumps(new_named), int(em), level, now,
                                 via if emergency else "", rig,
                                 str(t.get("unit") or ""), a["id"]))
-                if level == "alarm" and a["level"] == "notice":
+                if level == "alarm" and a["level"] == "notice" and not a["clear_at"]:   # (resolved: never again)
                     pushed = self.get(a["id"])
                     self.log(f"alarms: notice {a['id']} is now an ALARM: {line(pushed)}")
                 elif kws != a["keywords"]:
@@ -915,7 +941,9 @@ class Alarms:
             self._touch(aid=a["id"])
             db.execute("UPDATE alarms SET incident_id = ? WHERE id = ? AND incident_id IS NULL", (iid, a["id"]))
             self.store._event(db, iid, "alarm", line(a), at=self.clock())
-            if acked:
+            if a["clear_at"]:                   # linked only now: the chronology still says it is resolved
+                self.store._event(db, iid, "alarm", self._clear_line(a), a["clear_by"], at=self.clock())
+            elif acked:
                 self.store._event(db, iid, "alarm", self._ack_line(a), a["ack_by"], at=self.clock())
         a = self.get(a["id"])
         self.log(f"alarms: {a['id']} on {a.get('incident_number') or f'event {iid}'}")
@@ -925,6 +953,10 @@ class Alarms:
     def _ack_line(a: dict) -> str:
         name = re.sub(r"\s*<[^>]*>\s*$", "", a["ack_by"] or "") or a["ack_by"]
         return f"{line(a)}; acknowledged by {name} at {_hms(a['ack_at'])}"
+
+    @staticmethod
+    def _clear_line(a: dict) -> str:
+        return f"{line(a)}; all clear from {a['clear_by']} at {_hms(a['clear_at'])}"
 
     # -- acknowledge ---------------------------------------------------------------------------------------
 
@@ -956,8 +988,8 @@ class Alarms:
 
     def all_clear(self, aid: int, body: dict) -> dict:
         """POST /api/cad/alarm/<id>/clear {operator}: resolved ("things are ok"): who and when, in the event's
-        chronology; its emergency window ends now (here and, through on_clear, on the station). Acknowledges it
-        too when nobody had. Dispatchers and admins."""
+        chronology; the emergency window its button opened ends now (here and, through on_clear, on the station).
+        Acknowledges it too when nobody had; a full alarm's All clear is pushed, once. Dispatchers and admins."""
         op = body.get("operator")
         if not isinstance(op, str) or not op.strip():
             raise CadError("operator: who is giving the all clear (enter your name)")
@@ -977,19 +1009,43 @@ class Alarms:
             a = self.get(aid)
             if a["incident_id"]:
                 with self.store.tx() as db:
-                    self.store._event(db, a["incident_id"], "alarm", f"{line(a)}; all clear from {op} at {_hms(now)}",
-                                      op, at=now)
-        radio = a.get("source") != "adsb"      # an aircraft's alarm (#155) has no talkgroup or radio window
-        closed = radio and self.windows.clear(a["talkgroup"], [x.strip() for x in (a["radio_id"] or "").split(",")])
+                    self.store._event(db, a["incident_id"], "alarm", self._clear_line(a), op, at=now)
+        own = self._has_window(a, now)
+        closed = own and self.windows.clear(a["talkgroup"], [x.strip() for x in (a["radio_id"] or "").split(",")])
         self.log(f"alarms: {a['level']} {aid} all clear from {op}: {line(a)}"
                  + (" (its emergency window closed)" if closed else ""))
         try:
-            if radio:
+            if own:
                 self.on_clear(a)
         except Exception as e:  # noqa: BLE001 - the station's window then ends on its own
             self.log(f"alarms: all clear {aid}: the station's window: {errkind(e)}")
+        if a["level"] == "alarm" and a.get("source") != "adsb" and a["held"]:   # (held 0: from before, old news)
+            self._push(a, cleared=True)
         self.on_change()
         return a
+
+    def _has_window(self, a: dict, now: float) -> bool:
+        """Whether this alarm's All clear may close an emergency window: only one its own button opened. A mayday heard
+        (no button) opened none, and nor is a window that began after the alarm ended (a later emergency on the same
+        talkgroup, perhaps another radio's) its own. No window known here (ended, or a restart forgot it): only while
+        the station's could still be this one's. Wrong this way round, a window merely ends on its own."""
+        if a.get("source") == "adsb" or not a.get("emergency"):
+            return False
+        end = float(a.get("end") or a.get("at") or 0)
+        tg = a.get("talkgroup")
+        w = next((w for w in self.windows.state(now) if w["talkgroup"] == tg), None)
+        if w is not None and w["alarm_id"] != a["id"] and w["since"] > end + WINDOW_SLACK_S:
+            return False
+        if w is None and now - end > self.windows.keep_s:
+            return False
+        # another emergency on it that nobody has cleared (a second radio's button): the window stays for that one
+        since = (w["since"] if w is not None else now - self.windows.keep_s) - WINDOW_SLACK_S
+        other = self.store.one("SELECT id FROM alarms WHERE emergency = 1 AND clear_at IS NULL AND id != ? AND "
+                               "talkgroup = ? AND COALESCE(end, at) >= ? ORDER BY id DESC LIMIT 1", (a["id"], tg, since))
+        if other is not None:
+            self.windows.relink(tg, a["id"], other["id"])
+            return False
+        return True
 
     # -- the push (sizeup/notify.py) --------------------------------------------------------------------------
 
@@ -1006,7 +1062,7 @@ class Alarms:
             self.log(f"alarms: push address: {type(e).__name__}")
             return ""
 
-    def _push(self, a: dict, ack: bool = False, ended: str = "", who=None) -> None:
+    def _push(self, a: dict, ack: bool = False, ended: str = "", who=None, cleared: bool = False) -> None:
         """Title: what, then who / where (notify.compose: "MAYDAY · E64 P1 (Engine 64) on FG1 · 26-000015 100 S Ridge St");
         body: when, what was heard, the units it names, who acknowledged. An aircraft (source "adsb"): its line
         (aircraft_text), "Ended: ..." when its emergency ended. Never Tapout's topics (notify.py refuses them)."""
@@ -1017,7 +1073,8 @@ class Alarms:
         head = what(a).upper()
         if late_note(a):                          # (#747) its own time in the body; how late, in the title
             head += f" ({late_note(a)})"
-        title = ("DRILL: " if a["drill"] else "") + ("Ended: " if ended else "Acknowledged: " if ack else "") + head
+        title = ("DRILL: " if a["drill"] else "") + ("Ended: " if ended else "All clear: " if cleared
+                                                     else "Acknowledged: " if ack else "") + head
         body = [f"{_hms(a['at'])}" + (f" · radio {a['radio_id']}" if a["radio_id"] else "")]
         if ended:
             body = [f"{ended} at {_hms(self.clock())}"]
@@ -1029,10 +1086,19 @@ class Alarms:
             body.append(f"units named: {', '.join(a['named'])}")
         if ack:
             body.append(f"acknowledged by {a['ack_by']} at {_hms(a['ack_at'])}")
+        if cleared:
+            body.append(f"all clear from {a['clear_by']} at {_hms(a['clear_at'])}")
+            day, today = (datetime.fromtimestamp(x, TZ).date() for x in (a["at"], a["clear_at"]))
+            if day != today:
+                body.append(f"alarm of {day.isoformat()}")
+            more = self.store.one("SELECT COUNT(*) AS n FROM alarms WHERE clear_at IS NULL AND held = 1 AND level = "
+                                  "'alarm' AND source != 'adsb' AND keywords != '[]'")["n"]
+            if more:                              # never read as "all of it is over"
+                body.insert(0, f"STILL OPEN: {more} other mayday{'s' if more > 1 else ''}")
         if a["drill"]:
             body.append("DRILL (training): not a real emergency")
-        prio = 3 if a["drill"] or ended else (4 if ack else 5)
-        tags = ["white_check_mark"] if ack or ended else (["construction"] if a["drill"] else ["rotating_light"])
+        prio = 3 if a["drill"] or ended else (4 if ack or cleared else 5)
+        tags = ["white_check_mark"] if ack or ended or cleared else (["construction"] if a["drill"] else ["rotating_light"])
         if adsb:
             tags = ["airplane", *tags]
         click = f"{self.public_url.rstrip('/')}/cad" if self.public_url else ""
@@ -1053,10 +1119,10 @@ class Alarms:
         a["emergency"], a["drill"] = bool(a["emergency"]), bool(a["drill"])
         return a
 
-    def _rows(self, where: str, args=(), limit: int = 50) -> list[dict]:
+    def _rows(self, where: str, args=(), limit: int = 50, order: str = "a.at, a.id") -> list[dict]:
         rows = self.store.q("SELECT a.*, i.number AS incident_number, i.address AS incident_address, i.unit AS incident_unit, "
                             "i.type AS incident_type FROM alarms a LEFT JOIN incidents i ON i.id = a.incident_id "
-                            f"WHERE {where} ORDER BY a.at, a.id LIMIT ?", (*args, limit))
+                            f"WHERE {where} ORDER BY {order} LIMIT ?", (*args, limit))
         out = []
         for r in rows:
             a = self._row(r)
@@ -1097,7 +1163,9 @@ class Alarms:
                                                     "AND radio_id != ''", (iid,))]
 
     def state(self, now: float | None = None) -> dict:
-        """The screens' part of the CAD state: open alarms (until acknowledged), notices, the just acknowledged."""
+        """The screens' part of the CAD state: open alarms (until acknowledged), notices, the just acknowledged, and
+        held: heard maydays acknowledged and not yet cleared (until All clear; in the database, so a restart keeps
+        them)."""
         now = self.clock() if now is None else now
         notices = self._rows("a.ack_at IS NULL AND a.level = 'notice' AND a.created_at >= ?", (now - NOTICE_S,), 10)
         for a in notices:
@@ -1109,6 +1177,9 @@ class Alarms:
                 "open": self._rows("a.ack_at IS NULL AND a.level = 'alarm'", (), 20),
                 "notices": notices,
                 "recent": self._rows("a.ack_at >= ?", (now - RECENT_S,), 10),
+                "held": self._rows("a.ack_at IS NOT NULL AND a.clear_at IS NULL AND a.held = 1 AND a.level = 'alarm' "
+                                   "AND a.source != 'adsb' AND a.keywords != '[]'", (), HELD_MAX,
+                                   "a.at DESC, a.id DESC")[::-1],       # the newest HELD_MAX, oldest first
                 "windows": windows}
 
     def _quiet(self, traffic_id: str = "", alarm_id=None, tg=None) -> bool:

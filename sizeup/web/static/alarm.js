@@ -16,12 +16,14 @@
 //   [p25] emergency_window_min after its last key-up): "Recording until 20:09" on the card, the notice, and
 //   after the acknowledgement its own line in the strip, each with All clear (dispatchers and admins: resolved,
 //   not just seen; the window closes, here and on the station). Acknowledge leaves the window running.
+//   A mayday heard in the words has All clear too ("held"): after the acknowledgement it stays on the strip,
+//   through reloads and restarts, until someone gives it.
 //
 //   Alarm.mountSettings(card)   Settings > System: the keywords, the fire channels, other talkgroups, drill
 "use strict";
 
 window.Alarm = (() => {
-  const st = { ctx: null, timer: null, open: [], notices: [], windows: [], acked: new Set(), cleared: new Set(), seen: null,
+  const st = { ctx: null, timer: null, open: [], notices: [], windows: [], held: [], gone: new Map(), acked: new Set(), cleared: new Set(), seen: null,
                busy: new Set(), playing: null, audio: null, overlay: null, strip: null, pill: null };
 
   function mk(tag, cls, text) {
@@ -41,6 +43,9 @@ window.Alarm = (() => {
   // the emergency window an alarm opened (its talkgroup's), and how it reads: "Recording until 20:09 (emergency)"
   const windowOf = (a) => st.windows.find((w) => w.alarm_id === a.id)
     || (a.emergency && a.talkgroup !== null && a.talkgroup !== undefined ? st.windows.find((w) => w.talkgroup === a.talkgroup) : null);
+  // resolved by All clear: the button, or a mayday heard at the full alarm level (alarms.heard_alarm)
+  const heard = (a) => a.source !== "adsb" && a.level === "alarm" && (a.keywords || []).length > 0;
+  const resolvable = (a) => !!a.emergency || heard(a);
   const untilText = (w) => `Recording until ${hm(w.until)} (emergency)`;
   // a channel's one name (cad.js chName: radio-names.js), its real label (or its talkgroup) where that isn't loaded
   const ch = (a) => (typeof chName === "function" && (a.channel || (a.talkgroup !== null && a.talkgroup !== undefined))
@@ -176,6 +181,8 @@ window.Alarm = (() => {
       st.acked.add(a.id);
       st.open = st.open.filter((x) => x.id !== a.id);
       st.notices = st.notices.filter((x) => x.id !== a.id);
+      // on the strip at once, not only from the next state push
+      if (heard(a) && !st.held.some((x) => x.id === a.id)) st.held = [...st.held, { ...a, ack_by: opName() }];
       draw();
       sound();
     } catch (e) {
@@ -198,9 +205,11 @@ window.Alarm = (() => {
       await api("POST", `/api/cad/alarm/${a.id}/clear`, { operator: opName() });
       st.acked.add(a.id);
       st.cleared.add(a.id);
+      st.gone.set(a.id, Date.now());
       st.open = st.open.filter((x) => x.id !== a.id);
       st.notices = st.notices.filter((x) => x.id !== a.id);
       st.windows = st.windows.filter((w) => w.alarm_id !== a.id);
+      st.held = st.held.filter((x) => x.id !== a.id);
       draw();
       sound();
     } catch (e) {
@@ -210,10 +219,30 @@ window.Alarm = (() => {
       st.busy.delete(a.id);
     }
   }
+  // never a second tap onto another alarm: when rows or cards move, every All clear waits SETTLE_MS
+  const SETTLE_MS = 900;
+  function settle(layout) {
+    if (st.layout !== undefined && st.layout !== layout) {
+      st.settleAt = Date.now() + SETTLE_MS;
+      clearTimeout(st.settleT);
+      st.settleT = setTimeout(arm, SETTLE_MS + 20);
+    }
+    st.layout = layout;
+    arm();
+  }
+  function arm() {
+    const wait = Date.now() < (st.settleAt || 0);
+    for (const b of (document.querySelectorAll ? document.querySelectorAll(".alarm-allclear") : [])) {
+      if (wait) b.setAttribute("aria-disabled", "true");
+      else b.removeAttribute("aria-disabled");
+    }
+  }
   function clearButton(a, cls) {
-    const b = btn("All clear", cls, (x) => allClear(a, x));
-    b.title = "Resolved: ends the emergency window now (its talkgroup and radio are no longer kept with Record off). "
-      + "Acknowledge only says it was seen.";
+    const b = btn("All clear", `${cls} alarm-allclear`, (x) => {
+      if (x.getAttribute("aria-disabled") !== "true") allClear(a, x);
+    });
+    b.title = (a.emergency === false ? "Resolved (recorded and pushed). " : "Resolved: ends the emergency window now "
+      + "(its talkgroup and radio are no longer kept with Record off). ") + "Acknowledge only says it was seen.";
     b.disabled = st.busy.has(a.id);
     return b;
   }
@@ -272,7 +301,7 @@ window.Alarm = (() => {
       const b = btn("Acknowledge", "lg primary alarm-ack", (x) => ack(a, x));
       b.disabled = st.busy.has(a.id);
       row.append(b);
-      if (a.emergency) row.append(clearButton(a, "lg alarm-clear"));
+      if (resolvable(a)) row.append(clearButton(a, "lg alarm-clear"));
     } else {
       row.append(mk("span", "alarm-meta", "Dispatchers acknowledge it (you can't: viewer)"));
     }
@@ -284,6 +313,16 @@ window.Alarm = (() => {
     const b = btn("Tap to enable alarm sound", "lg alarm-unlock", () => { unlock(); });
     b.setAttribute("data-local", "");                     // needs no server (LiveConn keeps it on)
     return b;
+  }
+
+  // a held mayday's row can stay for hours: the page moves down by the strip's height while one is there, so it covers
+  // nothing (the New call button is right under the header)
+  function fit() {
+    if (!document.documentElement) return;                      // (a test's stand-in document)
+    const hdr = document.querySelector("body > header");         // under the header as tall as it is (a phone's wraps)
+    if (hdr) document.documentElement.style.setProperty("--alarm-top", `${hdr.offsetHeight}px`);
+    const h = st.strip && !st.strip.hidden && st.strip.querySelector(".alarm-held") ? st.strip.offsetHeight : 0;
+    document.documentElement.style.setProperty("--alarm-held-h", `${h}px`);
   }
 
   function draw() {
@@ -320,17 +359,42 @@ window.Alarm = (() => {
       st.strip.setAttribute("role", "status");
       st.strip.hidden = true;
       document.body.append(st.strip);
+      if (window.ResizeObserver) {
+        const ro = new ResizeObserver(fit);
+        for (const n of [st.strip, document.querySelector("body > header")]) if (n) ro.observe(n);
+      }
     }
     const ns = st.notices;
     // windows still running whose alarm isn't on screen any more (acknowledged): a line of their own
-    const shownIds = new Set([...open, ...ns].map((a) => a.id));
+    const held = st.held.filter((a) => !open.some((x) => x.id === a.id)).reverse();      // the newest on top
+    const shownIds = new Set([...open, ...ns, ...held].map((a) => a.id));
     const ws = st.windows.filter((w) => !shownIds.has(w.alarm_id) && !ns.some((a) => windowOf(a) === w));
-    st.strip.hidden = (!ns.length && !ws.length) || open.length > 0;
+    st.strip.hidden = (!ns.length && !ws.length && !held.length) || open.length > 0;
     const nsig = JSON.stringify([ns.map((a) => [a.id, a.text, a.stuck, st.busy.has(a.id), (windowOf(a) || {}).until]),
-      ws.map((w) => [w.talkgroup, w.until, w.alarm_id, st.busy.has(w.alarm_id)]), dispatcher()]);
+      ws.map((w) => [w.talkgroup, w.until, w.alarm_id, st.busy.has(w.alarm_id)]), dispatcher(),
+      held.map((a) => [a.id, a.what, a.who, ch(a), a.text, a.ack_by, st.busy.has(a.id),
+        (st.windows.find((w) => w.alarm_id === a.id) || {}).until])]);
     if (st.strip._sig !== nsig) {
       st.strip._sig = nsig;
-      st.strip.replaceChildren(...ns.map((a) => {
+      const heldRows = held.map((a) => {
+        const r = mk("div", "alarm-notice alarm-held");
+        if (a.text) r.title = `“${a.text}”`;
+        r.append(mk("b", "", `${a.drill ? "DRILL · " : ""}${String(a.what || "mayday").toUpperCase()}`),
+          mk("span", "", ` ${a.who} on ${ch(a)} at ${hms(a.at)}`));
+        const by = (a.ack_by || "").replace(/\s*<[^>]*>\s*$/, "");
+        if (by) r.append(mk("span", "dim", ` · acked ${by}`));
+        // its own window only (never windowOf's talkgroup match: that could be a later emergency's)
+        const w = st.windows.find((x) => x.alarm_id === a.id);
+        if (w) {
+          const u = mk("span", "alarm-window", ` · ${untilText(w)}`);
+          u.title = windowTitle(w);
+          r.append(u);
+        }
+        r.append(mk("span", "spacer"));
+        if (dispatcher()) r.append(clearButton(a, "sm"));
+        return r;
+      });
+      const rows = [...ns.map((a) => {
         const r = mk("div", "alarm-notice");
         r.append(mk("b", "", `${a.drill ? "DRILL · " : ""}Emergency button (not ours)`),
           mk("span", "", ` ${a.who} on ${ch(a)} at ${hms(a.at)}${a.text ? `: “${a.text}”` : ""}`));
@@ -360,8 +424,18 @@ window.Alarm = (() => {
             + ` · ${untilText(w)}`), mk("span", "spacer"));
         if (dispatcher() && w.alarm_id) r.append(clearButton({ id: w.alarm_id }, "sm"));
         return r;
-      }));
+      })];
+      if (heldRows.length) {                       // many waiting scroll among themselves: the count says how many
+        if (heldRows.length > 2) rows.push(mk("div", "alarm-notice alarm-held-count", `${heldRows.length} not cleared`));
+        const list = mk("div", "alarm-held-list");
+        list.append(...heldRows);
+        rows.push(list);
+      }
+      st.strip.replaceChildren(...rows);
     }
+    settle(JSON.stringify([open.map((a) => a.id), st.strip.hidden, ns.map((a) => a.id), ws.map((w) => w.talkgroup),
+      held.map((a) => a.id)]));
+    fit();
     // the header: sound not unlocked yet (the wall board especially: nobody has touched it)
     const hdr = document.querySelector("body > header");
     if (hdr && !st.pill) {
@@ -384,6 +458,8 @@ window.Alarm = (() => {
     // toast, on any page; its row in Radio has the muted EM, and Acknowledge / All clear in its menu
     st.notices = (s.notices || []).filter((a) => !st.acked.has(a.id) && !a.quiet);
     st.windows = (s.windows || []).filter((w) => !st.cleared.has(w.alarm_id) && !w.quiet);
+    // (only briefly: a state from before the All clear; should the hub ever lose it, the row comes back)
+    st.held = (s.held || []).filter((a) => Date.now() - (st.gone.get(a.id) || 0) > 15000);
     for (const a of s.recent || []) {
       if (st.seen && st.seen.has(a.id) && !st.acked.has(a.id)) {
         UI.toast(`Alarm acknowledged by ${(a.ack_by || "").replace(/\s*<[^>]*>\s*$/, "")}`, "ok",

@@ -1724,10 +1724,13 @@ function txMenuItems(t) {
     }
     items.push("-");
   }
-  // a quiet emergency (emLoud: no strip under the header for it, alarm.js): seen / resolved from its row
-  if (canDo("dispatch") && t.alarm_id && !t.clear_at && !emLoud(t)) {
-    if (!t.ack_at) items.push({ label: "Acknowledge emergency", run: () => alarmTx(t, "ack") });
-    if (t.emergency) items.push({ label: "All clear", hint: "ends the emergency window", run: () => alarmTx(t, "clear") });
+  // a quiet emergency (emLoud: no strip under the header for it, alarm.js): seen / resolved from its row;
+  // a mayday heard (the full alarm): resolved from its row too
+  const mayday = t.alarm_level === "alarm" && (t.keywords || []).length > 0;
+  if (canDo("dispatch") && t.alarm_id && !t.clear_at && (mayday || !emLoud(t))) {
+    if (!t.ack_at && !emLoud(t)) items.push({ label: "Acknowledge emergency", run: () => alarmTx(t, "ack") });
+    if (t.emergency || mayday) items.push({ label: "All clear", hint: t.emergency ? "ends the emergency window" : "resolved",
+                                            run: () => alarmTx(t, "clear") });
     items.push("-");
   }
   if (canDo("platform")) {            // (POST /api/retranscribe: STT spend, a platform admin's)
