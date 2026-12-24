@@ -1,0 +1,22 @@
+incident_id: "1042"
+open: true
+items:
+  - person: {id: "7", name: Alex Sample, callsign: ""}
+    status: responding
+    to: station
+    eta_at: 1767226080.0
+    updated_at: 1767225660.0
+  - person: {id: "12", name: Casey Example, callsign: ""}
+    status: not_coming
+    to: null
+    eta_at: null
+    updated_at: 1767225690.0
+counts: {to_station: 1, to_scene: 0, arrived: 0, not_coming: 1}
+mine:
+  person: {id: "7", name: Alex Sample, callsign: ""}
+  status: responding
+  to: station
+  eta_at: 1767226080.0
+  updated_at: 1767225660.0
+server_time: 1767225700.0
+rev: 0a1b2c3d4e5f6071

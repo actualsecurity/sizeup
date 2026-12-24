@@ -1,0 +1,85 @@
+put:
+  operationId: putMyResponse
+  summary: My answer for a call
+  description: >
+    Sets the signed-in person's own answer, replacing the one before. Nothing on the incident, its units or its
+    chronology changes. Safe to send again: see `seq`. One phone's changes are ordered by `seq`; two phones of one
+    person by when each was tapped (`age_s`). A retry is recognised before anything else, so it answers 200 even if
+    the call has closed since.
+  parameters:
+    - name: id
+      in: path
+      required: true
+      description: The incident's id.
+      schema: {type: string, pattern: "^[0-9]{1,12}$"}
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/ResponseWrite.yaml
+        example:
+          $ref: ../examples/ResponseWrite.yaml
+  responses:
+    "200":
+      description: What became of it, and the value as it now is.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/ResponseResult.yaml
+          example:
+            $ref: ../examples/ResponseResult.yaml
+    "400":
+      description: "A body that is not the schema's, or breaks a rule in it (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "No such incident, or mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "409":
+      description: "The call is closed or dismissed (call_closed): drop it, nothing was recorded."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "422":
+      description: "This seq was already used by this phone for something else (seq_reused)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After: send the same request again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

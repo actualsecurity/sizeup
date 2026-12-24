@@ -1,0 +1,67 @@
+get:
+  operationId: getResponders
+  summary: Who is coming to a call
+  description: >
+    Every answer for the call, for everyone signed in. A `responding` answer drops off 2 hours after the later of
+    its tap and its `eta_at`, so a forgotten one does not show someone coming for ever; arrived and not_coming stay.
+    While the call is open the app refetches on a change event (kind `responders`, the incident's id).
+  parameters:
+    - name: id
+      in: path
+      required: true
+      description: The incident's id.
+      schema: {type: string, pattern: "^[0-9]{1,12}$"}
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The list.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/ResponseList.yaml
+          example:
+            $ref: ../examples/ResponseList.yaml
+    "304":
+      description: Not modified. No body.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "No such incident, or mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After: send the same request again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

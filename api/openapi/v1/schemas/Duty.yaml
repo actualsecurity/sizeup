@@ -1,0 +1,8 @@
+type: object
+description: The signed-in person's own duty.
+required: ["on", since, until, updated_at]
+properties:
+  "on": {type: boolean}
+  since: {type: [number, "null"], description: "When they went on; extending keeps it. Null when off."}
+  until: {type: [number, "null"], description: "When it ends by itself, hub clock. Null when off."}
+  updated_at: {type: [number, "null"], description: "Their last change; null if they never made one."}
