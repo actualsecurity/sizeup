@@ -71,7 +71,8 @@ def sign_in(cad, state: Path, switches, redirects=(REDIRECT,)):
                           mobile_apple_team_id="", mobile_apple_bundle_ids=(), mobile_android_package="",
                           mobile_android_sha256=())
     app = SimpleNamespace(cad=cad, mdb=MonitorDb(state / "mobile-hub.sqlite"))
-    return make_auth(cfg, app, MadeUpAccess(), switches, env={ENV: key.read_text()})
+    # a custom-scheme redirect is for this loopback tool alone: a deployed hub takes https app links
+    return make_auth(cfg, app, MadeUpAccess(), switches, env={ENV: key.read_text()}, allow_schemes=True)
 
 
 def config_text() -> str:

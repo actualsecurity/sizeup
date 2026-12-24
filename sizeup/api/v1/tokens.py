@@ -116,6 +116,16 @@ class Keys:
     def _mac(self, kid: str, signing_input: bytes) -> bytes:
         return hmac.new(self._keys[kid], signing_input, hashlib.sha256).digest()
 
+    def tag(self, message: str, kid: str = "") -> str:
+        """"kid.mac" over a message that is not a token (the sign-in's confirm page): the newline keeps its signing
+        input apart from a token's."""
+        kid = kid or self.current
+        return f"{kid}.{_b64e(self._mac(kid, b'confirm' + chr(10).encode() + message.encode()))}"
+
+    def tagged(self, message: str, tag: str) -> bool:
+        kid = tag.split(".", 1)[0]
+        return kid in self._keys and hmac.compare_digest(self.tag(message, kid).encode(), tag.encode())
+
     def sign(self, sub: str, did: str, now: float) -> str:
         header = {"alg": "HS256", "kid": self.current, "typ": "at+jwt"}
         payload = {"sub": sub, "did": did, "iat": int(now), "exp": int(now) + ACCESS_TTL_S}

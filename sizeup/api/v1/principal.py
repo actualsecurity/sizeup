@@ -26,6 +26,7 @@ class Refusal(NamedTuple):
     the plain `unauthorized`, so the app knows whether to refresh, wipe, or sign in again."""
     code: str
     message: str
+    device: str = ""  # token_expired: the genuine token's device, which the request's limit counts
 
 
 Resolver = Callable[[object], "Principal | Refusal | None"]

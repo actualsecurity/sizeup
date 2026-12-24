@@ -4,9 +4,9 @@ Three tables, made on first use by the first write (never at the hub's start: te
 named mobile_*: an older release never reads them and a newer one finds them as they are. cad.sqlite is untouched.
 
     mobile_devices   id, email, operator_id (the person's row: the sign-in is good only while it holds that email), name, platform, app_version, client_id, created, last_seen, revoked_at (+ by, why)
-    mobile_refresh   sha256 of each refresh token, its device, when it was issued, its idle and absolute limits, and
-                     `used` once it has been exchanged (a used token presented again is theft: the device is revoked),
-                     kept until the sign-in's absolute limit
+    mobile_refresh   sha256 of each refresh token, its device, when it was issued, its idle and absolute limits, the
+                     token it was issued for (`parent`), `used` (its first exchange) and `dead`; kept, dead ones too,
+                     until the sign-in's absolute limit (rotate() has the rule)
     mobile_codes     sha256 of each authorization code, bound to the PKCE challenge (the real binding), client id and
                      redirect uri, with the Access session id (for the activity log) and the device name; 60 s,
                      single use (`used` is set the first time it is presented, whether or not the rest checks
@@ -29,6 +29,8 @@ MAX_DEVICES = 3
 CODE_TTL_S = 60
 IDLE_S = 30 * 86400  # a refresh token unused this long is dead
 ABSOLUTE_S = 180 * 86400  # the device signs in again through Access after this
+RETRY_S = 24 * 3600  # a token may be exchanged again this long after its first exchange, while no child was presented
+MAX_CHILDREN = 5  # ... for at most this many children in all
 TOUCH_S = 300  # last_seen is written at most this often per device
 KEEP_REVOKED_S = 30 * 86400  # a revoked device is shown (Settings) this long
 NAME_MAX, VERSION_MAX = 60, 32
@@ -36,7 +38,7 @@ CODE_PRUNE_S = 3600  # a code expired this long ago is deleted (used or not)
 MAX_OUTSTANDING_CODES = 5  # unexpired, unspent codes per person: the oldest beyond this are dropped
 CACHE_S = 5  # device(): a row is reused this long; every write of this module clears the cache
 # take_code / rotate outcomes
-OK, REPLAY, EXPIRED, UNKNOWN, REVOKED, REUSE = "ok", "replay", "expired", "unknown", "revoked", "reuse"
+OK, REPLAY, EXPIRED, UNKNOWN, REVOKED, REUSE, LIMIT = "ok", "replay", "expired", "unknown", "revoked", "reuse", "limit"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS mobile_devices (
@@ -46,8 +48,9 @@ CREATE TABLE IF NOT EXISTS mobile_devices (
 CREATE INDEX IF NOT EXISTS mobile_devices_email ON mobile_devices (email);
 CREATE TABLE IF NOT EXISTS mobile_refresh (
   hash TEXT PRIMARY KEY, device_id TEXT NOT NULL, issued REAL NOT NULL, idle_until REAL NOT NULL,
-  absolute_until REAL NOT NULL, used REAL);
+  absolute_until REAL NOT NULL, used REAL, parent TEXT NOT NULL DEFAULT '', dead INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS mobile_refresh_device ON mobile_refresh (device_id);
+CREATE INDEX IF NOT EXISTS mobile_refresh_parent ON mobile_refresh (parent);
 CREATE TABLE IF NOT EXISTS mobile_codes (
   hash TEXT PRIMARY KEY, email TEXT NOT NULL, session TEXT NOT NULL DEFAULT '', challenge TEXT NOT NULL,
   client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, device_name TEXT NOT NULL DEFAULT '', expires REAL NOT NULL,
@@ -296,36 +299,54 @@ class DeviceDb:
         return self._tx(work), token
 
     def rotate(self, token: str, app_version: str = "") -> tuple[str, dict | None, str]:
-        """Exchange a refresh token for the next one. (status, device, new token): "ok"; "unknown" (never issued, or
-        long gone); "expired" (idle 30 days or absolute 180: sign in again); "revoked" (the device was); "reuse" (it was
-        already exchanged: the device is revoked now, the thief's copy and the app's both dead)."""
+        """Exchange a refresh token for a new one: (status, device, new token).
+
+        A token's exchange issues a child. While none of its children has been presented it may be exchanged again (an
+        answer that never arrived), for RETRY_S from its first exchange and for at most MAX_CHILDREN children; all of
+        them stay good. The first child presented wins: its parent and its siblings are dead. A dead token presented,
+        or an exchanged one past RETRY_S, is reuse: the device is revoked.
+
+        "ok" (device["retried"]: how many children the token already had); "unknown" (never issued, or long gone);
+        "expired" (idle 30 days or absolute 180: sign in again); "revoked" (the device was); "reuse"; "limit" (it has
+        MAX_CHILDREN: nothing is issued or revoked)."""
         now, h, new = self.clock(), digest(token), secrets.token_urlsafe(32)
 
         def work(db):
             r = db.execute(
-                "SELECT device_id, idle_until, absolute_until, used FROM mobile_refresh WHERE hash = ?", (h,)
+                "SELECT device_id, idle_until, absolute_until, used, parent, dead FROM mobile_refresh WHERE hash = ?",
+                (h,),
             ).fetchone()
             if r is None:
                 return UNKNOWN, None, ""
-            did, idle, absolute, used = r
+            did, idle, absolute, used, parent, dead = r
             d = self._fetch(db, did)
             if d is None:
                 return UNKNOWN, None, ""
             if d["revoked_at"] is not None:
                 return REVOKED, d, ""
-            if used is not None:
+            if dead or (used is not None and now > used + RETRY_S):
                 self._revoke(db, did, now, "", "refresh token reused")
                 return REUSE, self._fetch(db, did), ""
             if now > idle or now > absolute:
                 return EXPIRED, d, ""
-            db.execute("UPDATE mobile_refresh SET used = ? WHERE hash = ?", (now, h))
-            # A used token is kept until its sign-in ends (ABSOLUTE_S): dropped any sooner, a thief who rotated a
-            # stolen one would be left signed in when the app presents its old copy a month later.
+            d["retried"] = 0
+            if used is None:
+                db.execute("UPDATE mobile_refresh SET used = ? WHERE hash = ?", (now, h))
+                if parent:  # the first child presented: its parent and its siblings are dead
+                    db.execute(
+                        "UPDATE mobile_refresh SET dead = 1 WHERE hash = ? OR (parent = ? AND hash != ?)",
+                        (parent, parent, h),
+                    )
+            else:
+                d["retried"] = db.execute("SELECT COUNT(*) FROM mobile_refresh WHERE parent = ?", (h,)).fetchone()[0]
+                if d["retried"] >= MAX_CHILDREN:
+                    return LIMIT, d, ""
+            # Dead and exchanged tokens are kept until their sign-in ends (ABSOLUTE_S): reuse is seen however late
             db.execute("DELETE FROM mobile_refresh WHERE absolute_until < ?", (now,))
             db.execute(
-                "INSERT INTO mobile_refresh (hash, device_id, issued, idle_until, absolute_until) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (digest(new), did, now, min(now + IDLE_S, absolute), absolute),
+                "INSERT INTO mobile_refresh (hash, device_id, issued, idle_until, absolute_until, parent) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (digest(new), did, now, min(now + IDLE_S, absolute), absolute, h),
             )
             db.execute(
                 "UPDATE mobile_devices SET last_seen = ?, app_version = CASE WHEN ? != '' THEN ? "

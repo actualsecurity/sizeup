@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import hmac
 import http.client
 import json
 import re
 import secrets
+import socket
+import sqlite3
 import sqlite3
 import threading
 import time
@@ -28,7 +31,10 @@ from sizeup.api.v1 import auth as auth_mod
 from sizeup.api.v1.auth import AuthConfig, AuthService, Client
 from sizeup.api.v1.devices import ABSOLUTE_S, IDLE_S, MAX_DEVICES, DeviceDb
 from sizeup.api.v1.handler import V1
+from sizeup.api.v1 import limits as limits_mod
+from sizeup.api.v1.devices import MAX_CHILDREN
 from sizeup.api.v1.limits import Limits
+from sizeup.web import server as server_mod
 from sizeup.api.v1.people import People
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.routes import ROUTES, Route
@@ -97,6 +103,23 @@ class SettingsOf:
         return {"email": email, "role": r["role"], "active": bool(r["active"]), "may": may, "bootstrap": False}
 
 
+SAME_ORIGIN = {"Sec-Fetch-Site": "same-origin"}
+
+
+def fields(raw: bytes) -> dict:
+    """The confirm page's hidden fields, as a browser would post them."""
+    return {k: html.unescape(v) for k, v in re.findall(r'<input type=hidden name="(\w+)" value="([^"]*)">', raw.decode())}
+
+
+def confirmed(v1, query: str, headers: dict):
+    """authorize, and the person pressing the page's button: the POST's answer (the page's, when it is a refusal)."""
+    s, raw, ctype, out = v1.respond("GET", "/auth/v1/authorize", query, headers, "198.51.100.7")
+    if s != 200:
+        return s, raw, ctype, out
+    body = urllib.parse.urlencode(fields(raw)).encode()
+    return v1.respond("POST", "/auth/v1/authorize", "", {**headers, **SAME_ORIGIN}, "198.51.100.7", lambda n: body)
+
+
 class Rig:
     """A service over a real in-memory hub.sqlite, a clock, a directory and an activity list."""
 
@@ -130,7 +153,7 @@ class Rig:
             lambda *a: self.activity.append(a),
             self.logs.append,
             self.clock,
-            _limit=auth_mod.AddrLimit(self.pace),
+            allow_schemes=True,  # (the loopback tool's: the deployed rule has its own test)
         )
         self.v1 = V1(switches=self.switches, auth=self.svc, log=self.logs.append, limits=Limits(8, 16, self.pace),
                      cad=SettingsOf(self.dir))
@@ -146,7 +169,7 @@ class Rig:
         )
         return status, raw, ctype, out
 
-    def authorize(self, who=CASEY, verifier=None, state="st-1", redirect=LINK, client=CLIENT, **extra):
+    def authorize(self, who=CASEY, verifier=None, state="st-1", redirect=LINK, client=CLIENT, press=True, **extra):
         verifier = verifier or secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         q = {
@@ -159,9 +182,10 @@ class Rig:
             "device_name": "Casey's phone",
             **extra,
         }
-        s, raw, ctype, out = self.call(
-            "GET", "/auth/v1/authorize", urllib.parse.urlencode(q), {"X-Test-User": who} if who else {}
-        )
+        headers = {"X-Test-User": who} if who else {}
+        s, raw, ctype, out = self.call("GET", "/auth/v1/authorize", urllib.parse.urlencode(q), headers)
+        if s == 200 and press:  # the person presses the confirm page's button
+            s, raw, ctype, out = self.call("POST", "/auth/v1/authorize", "", {**headers, **SAME_ORIGIN}, fields(raw))
         return s, raw, out, verifier
 
     def code_of(self, out) -> tuple[str, str]:
@@ -550,7 +574,7 @@ def test_authorize_refuses_with_a_page_never_a_redirect(rig):
     assert s == 403 and b"deactivated" in raw and "Location" not in out
     assert b"evil" not in b"".join(r for _, r in cases.values())  # nothing the request said is echoed
     assert out["Content-Security-Policy"].startswith("default-src 'none'") and out["X-Frame-Options"] == "DENY"
-    assert rig.call("POST", "/auth/v1/authorize")[0] == 405
+    assert rig.call("PUT", "/auth/v1/authorize")[0] == 405 and rig.call("POST", "/auth/v1/authorize")[0] == 403
     refused = [a for a in rig.activity if a[1] == "refused"]
     assert [a[0] for a in refused] == [EVE, OTIS] and all(
         a[3] == "198.51.100.7" and a[4] == UA and not a[5] for a in refused
@@ -716,19 +740,13 @@ def test_a_refresh_rotates_the_token_and_the_new_pair_works(rig):
 def test_a_refresh_token_used_twice_revokes_the_device(rig):
     t0 = rig.sign_in(CASEY)
     t1 = rig.refresh(t0["refresh_token"])[1]
-    status, err, _ = rig.refresh(t0["refresh_token"])  # the stolen copy, or a replay
+    t2 = rig.refresh(t1["refresh_token"])[1]  # the child is presented: t0 is dead
+    status, err, _ = rig.refresh(t0["refresh_token"])
     assert (status, err["error"]) == (400, "invalid_grant")
-    assert rig.refresh(t1["refresh_token"])[1]["error"] == "invalid_grant"  # the app's own is dead too
-    assert rig.api(token=t1["access_token"])[1]["error"]["code"] == "device_revoked"
+    assert rig.refresh(t2["refresh_token"])[1]["error"] == "invalid_grant"  # the app's own is dead too
+    assert rig.api(token=t2["access_token"])[1]["error"]["code"] == "device_revoked"
     d = rig.db.device(t0["device_id"])
     assert not d["active"] and d["revoked_why"] == "refresh token reused"
-    with rig.mdb._lock:
-        assert (
-            rig.mdb.db.execute(
-                "SELECT COUNT(*) FROM mobile_refresh WHERE device_id = ?", (t0["device_id"],)
-            ).fetchone()[0]
-            == 0
-        )
     kinds = [(a[1], a[5]) for a in rig.activity]
     assert ("refused", False) in kinds and ("revoked", True) in kinds
 
@@ -841,25 +859,33 @@ def test_a_revoke_runs_the_hooks_of_the_push_endpoint_and_a_failing_hook_changes
     assert rig.svc.revoke_device(t["device_id"], RIVA) is None  # already gone: nothing again
 
 
+def hits(rig, n, peer, **body):
+    return [rig.call("POST", "/auth/v1/token", body={"grant_type": "x", **body}, peer=peer) for _ in range(n)]
+
+
 def test_the_token_endpoints_are_limited_per_address(rig):
     rig.walk = 0.0
-    outcomes = [rig.call("POST", "/auth/v1/token", body={"grant_type": "x"}, peer="203.0.113.9")[0] for _ in range(40)]
-    assert 429 in outcomes and outcomes[0] == 400
-    s, raw, _, out = rig.call("POST", "/auth/v1/token", body={"grant_type": "x"}, peer="203.0.113.9")
-    assert s == 429 and int(out["Retry-After"]) >= 1  # v1's own per-address bucket, first
-    own = AuthService(
-        rig.db, rig.keys, rig.svc.people, FakeAccess(), rig.config, rig.switches, _limit=auth_mod.AddrLimit(rig.pace)
-    )
-    ctx = auth_mod.Ctx({}, {}, {}, method="POST", peer="203.0.113.50", read=lambda n: b"grant_type=x")
-    got = [own.token(ctx) for _ in range(12)]  # the service's: 10 a minute, RFC 6749 shape
-    assert [g[0] for g in got].count(429) == 2 and got[-1][1].headers["Retry-After"]
-    assert (
-        json.loads(got[-1][1].body)["error"] == "rate_limited"
-        and json.loads(got[0][1].body)["error"] == "unsupported_grant_type"
-    )
-    assert (
-        rig.call("POST", "/auth/v1/token", body={"grant_type": "x"}, peer="203.0.113.77")[0] == 400
-    )  # another address is not
+    got = hits(rig, 121, "203.0.113.9")
+    assert [g[0] for g in got] == [400] * 120 + [429]
+    assert int(got[-1][3]["Retry-After"]) >= 1 and json.loads(got[-1][1])["error"] == "rate_limited"
+    assert hits(rig, 1, "203.0.113.77")[0][0] == 400  # another address is not
+    rig.pace.t += 1.0  # two a second come back
+    assert [g[0] for g in hits(rig, 3, "203.0.113.9")] == [400, 400, 429]
+    # an IPv6 line is its /64
+    hits(rig, 120, "2001:db8:1:2::1")
+    assert hits(rig, 1, "2001:db8:1:2:ffff::9")[0][0] == 429 and hits(rig, 1, "2001:db8:1:3::1")[0][0] == 400
+
+
+def test_a_token_the_hub_issued_counts_against_its_device_not_the_address(rig):
+    tok = rig.sign_in(CASEY)
+    rig.walk = 0.0
+    hits(rig, 120, "203.0.113.9")
+    assert hits(rig, 1, "203.0.113.9")[0][0] == 429
+    out = [rig.call("POST", "/auth/v1/token", body={"grant_type": "x", "refresh_token": tok["refresh_token"]},
+                    peer="203.0.113.9")[0] for _ in range(11)]
+    assert out == [400] * 10 + [429]                        # ten a minute for the device
+    assert hits(rig, 1, "203.0.113.200", refresh_token=tok["refresh_token"])[0][0] == 429   # from any address
+    assert hits(rig, 1, "203.0.113.200", refresh_token="x" * 43)[0][0] == 400     # a made-up one is the address's
 
 
 # -- switches, flags, config --------------------------------------------------------------------------------
@@ -916,7 +942,8 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
         assert (r.need == "public") == (not r.path.startswith("/api/v1/")), (r.method, r.path)
         assert r.flag == ("auth" if r in served or r.path == "/api/v1/me" else "reads"), (r.method, r.path)
         assert r.role in ("read", "dispatch", "app", "platform") if r.need == "device" else r.role == "", r.path
-    assert {(r.method, r.path) for r in served} == {(m, p) for m, p in AUTH_PATHS if p != "/api/v1/me"}
+    assert {(r.method, r.path) for r in served} == {(m, p) for m, p in AUTH_PATHS if p != "/api/v1/me"} | {
+        ("POST", "/auth/v1/authorize")}
     me = next(r for r in ROUTES if r.path == "/api/v1/me")
     assert (me.need, me.flag, me.role) == ("device", "auth", "read")
 
@@ -999,7 +1026,10 @@ def test_the_flow_over_http_with_the_servers_real_hooks(served):
         }
     )
     assert http(url, "/auth/v1/authorize?" + q)[0] == 401  # no Access person: a page
-    status, headers, _ = http(url, "/auth/v1/authorize?" + q, headers={"X-Test-User": CASEY})
+    status, _, raw = http(url, "/auth/v1/authorize?" + q, headers={"X-Test-User": CASEY})
+    assert status == 200
+    press = {"X-Test-User": CASEY, "Origin": url, "Content-Type": "application/x-www-form-urlencoded"}
+    status, headers, _ = http(url, "/auth/v1/authorize", "POST", press, urllib.parse.urlencode(fields(raw)).encode())
     assert status == 302
     code = urllib.parse.parse_qs(urllib.parse.urlsplit(headers["Location"]).query)["code"][0]
     form = urllib.parse.urlencode(
@@ -1150,9 +1180,7 @@ def test_settings_users_devices_over_a_real_hub(hub):
                 "device_name": name,
             }
         )
-        s, raw, _, out = v1.respond(
-            "GET", "/auth/v1/authorize", q, {"X-Test-User": email, "User-Agent": UA}, "198.51.100.7"
-        )
+        s, raw, _, out = confirmed(v1, q, {"X-Test-User": email, "User-Agent": UA})
         assert s == 302, raw
         c = urllib.parse.parse_qs(urllib.parse.urlsplit(out["Location"]).query)["code"][0]
         body = urllib.parse.urlencode(
@@ -1284,7 +1312,7 @@ apple_bundle_ids = ["org.example.sizeup"]
 android_package = "org.example.sizeup"
 android_sha256 = ["{"AA:" * 31}AA"]
 clients = [
-  {{ id = "sizeup-ios", platform = "ios", redirect_uris = ["{LINK}", "{SCHEME}"] }},
+  {{ id = "sizeup-ios", platform = "ios", redirect_uris = ["{LINK}"] }},
   {{ id = "sizeup-android", platform = "android", redirect_uris = ["https://hub.example.org/app/android"] }},
 ]
 '''
@@ -1301,7 +1329,7 @@ def conf(tmp_path, text):
 def test_the_signin_config_is_read_exactly(tmp_path):
     c = conf(tmp_path, SIGNIN)
     assert c.mobile_clients == (
-        ("sizeup-ios", "ios", (LINK, SCHEME)),
+        ("sizeup-ios", "ios", (LINK,)),
         ("sizeup-android", "android", ("https://hub.example.org/app/android",)),
     )
     assert (c.mobile_apple_team_id, c.mobile_apple_bundle_ids, c.mobile_android_package) == (
@@ -1324,8 +1352,8 @@ def test_the_signin_config_is_read_exactly(tmp_path):
         (f'"{LINK}"', '"https://hub.example.org/app/*"'),  # no wildcard
         (f'"{LINK}"', '"https://hub.example.org/app/callback#frag"'),
         (f'"{LINK}"', '"https://hub.example.org"'),  # no path: not an exact link
-        (f'"{SCHEME}"', '"myapp:/cb"'),  # not a reverse-domain scheme
-        (f'"{SCHEME}"', '"javascript:alert(1)"'),
+        (f'"{LINK}"', f'"{SCHEME}"'),  # a custom scheme: not in a config
+        (f'"{LINK}"', '"javascript:alert(1)"'),
         ('redirect_uris = ["https://hub.example.org/app/android"]', "redirect_uris = []"),
         ('apple_team_id = "ABCDE12345"', 'apple_team_id = "abc"'),
         ('apple_bundle_ids = ["org.example.sizeup"]', 'apple_bundle_ids = "org.example.sizeup"'),
@@ -1425,7 +1453,7 @@ def test_a_person_has_at_most_five_outstanding_codes_the_oldest_dropped(rig):
 def test_the_sign_in_routes_have_their_own_shared_bucket_so_meta_keeps_answering(rig):
     rig.walk = 0.0
     codes = [
-        rig.call("GET", "/.well-known/assetlinks.json", peer=f"198.51.100.{i % 250}.{i // 250}")[0] for i in range(300)
+        rig.call("GET", "/.well-known/assetlinks.json", peer=f"198.51.{i // 250}.{i % 250}")[0] for i in range(700)
     ]
     assert 429 in codes  # the flood is limited ...
     assert rig.call("GET", "/api/v1/meta", peer="203.0.113.200")[0] == 200  # ... and meta is not drained
@@ -1584,9 +1612,8 @@ class Hub:
         self.svc = AuthService(
             DeviceDb(self.mdb, clock), Keys({"k1": secret}), People(self.dir.rows.get, lambda: self.dir.rev),
             FakeAccess(), AuthConfig((Client(CLIENT, "ios", (LINK,)),)), self.switches, clock=clock,
-            log=lambda m: None, _limit=auth_mod.AddrLimit(Clock(0.0)),
+            log=lambda m: None, allow_schemes=True,
         )
-        self.svc._limit.take = lambda addr: 0                      # (the limits have their own tests)
         self.v1 = V1(switches=self.switches, auth=self.svc, cad=SettingsOf(self.dir), log=lambda m: None)
 
     call = Rig.call
@@ -1607,11 +1634,13 @@ def test_a_restarted_hub_keeps_the_sign_ins_and_the_spent_tokens_stay_spent(tmp_
     assert b.exchange(pending, verifier)[0] == 200                  # a code made before the restart
     status, new, _ = b.refresh(tok["refresh_token"])
     assert status == 200
+    status, newer, _ = b.refresh(new["refresh_token"])             # the child is presented
+    assert status == 200
     b.mdb.db.close()
     c = Hub(path, clock)
     status, body, _ = c.refresh(tok["refresh_token"])              # spent before this process began: theft
     assert (status, body["error"]) == (400, "invalid_grant")
-    assert c.refresh(new["refresh_token"])[0] == 400 and c.api(token=new["access_token"])[1]["error"]["code"] == (
+    assert c.refresh(newer["refresh_token"])[0] == 400 and c.api(token=new["access_token"])[1]["error"]["code"] == (
         "device_revoked")
 
 
@@ -1632,7 +1661,7 @@ def test_a_stolen_refresh_token_is_caught_even_when_the_owner_comes_back_months_
     assert hub.api(token=thief["access_token"])[1]["error"]["code"] == "device_revoked"
 
 
-def test_two_refreshes_of_one_token_at_once_give_one_pair_and_end_the_device(tmp_path):
+def test_two_refreshes_of_one_token_at_once_both_succeed_and_one_child_wins(tmp_path):
     clock, path = Clock(), tmp_path / "hub.sqlite"
     a, b = Hub(path, clock), Hub(path, clock)
     tok = a.sign_in(CASEY)
@@ -1640,14 +1669,16 @@ def test_two_refreshes_of_one_token_at_once_give_one_pair_and_end_the_device(tmp
 
     def go(hub):
         barrier.wait()
-        got.append(hub.refresh(tok["refresh_token"])[0])
+        got.append(hub.refresh(tok["refresh_token"]))
 
     threads = [threading.Thread(target=go, args=(h,)) for h in (a, b)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(10)
-    assert sorted(got) == [200, 400] and not a.svc.db.devices(CASEY)[0]["active"]
+    assert [g[0] for g in got] == [200, 200] and a.svc.db.devices(CASEY)[0]["active"]
+    assert a.refresh(got[1][1]["refresh_token"])[0] == 200         # either child; the first presented wins
+    assert b.refresh(got[0][1]["refresh_token"])[0] == 400 and not a.svc.db.devices(CASEY)[0]["active"]
 
 
 def test_the_hub_that_lost_the_lease_spends_nothing_and_the_new_one_takes_the_same_tokens(tmp_path):
@@ -1708,7 +1739,7 @@ def test_the_reads_are_gated_by_settings_for_a_signed_in_device_mid_session(hub)
     q = urllib.parse.urlencode({"response_type": "code", "client_id": CLIENT, "redirect_uri": LINK, "state": "s",
                                 "code_challenge": challenge, "code_challenge_method": "S256",
                                 "device_name": "Otis's phone"})
-    _, _, _, out = v1.respond("GET", "/auth/v1/authorize", q, {"X-Test-User": OTIS})
+    out = confirmed(v1, q, {"X-Test-User": OTIS})[3]
     code_ = urllib.parse.parse_qs(urllib.parse.urlsplit(out["Location"]).query)["code"][0]
     body = urllib.parse.urlencode({"grant_type": "authorization_code", "code": code_, "code_verifier": verifier,
                                    "client_id": CLIENT, "redirect_uri": LINK}).encode()
@@ -1864,3 +1895,306 @@ def test_a_code_made_before_the_email_moved_makes_no_device(rig):
     rig.dir.set(OTIS, id=99)                                   # the email is another row's now
     status, body, _ = rig.exchange(code_, verifier)
     assert (status, body["error"]) == (401, "user_inactive") and rig.svc.db.devices(OTIS) == []
+
+
+# -- a lost answer: when a refresh token may be sent again -------------------------------------------------------------
+
+
+def alive(rig, device_id):
+    return rig.db.device(device_id)["active"]
+
+
+def again(rig, token):
+    """One refresh that must work: the new refresh token."""
+    status, body, _ = rig.refresh(token)
+    assert status == 200, body
+    return body["refresh_token"]
+
+
+def test_a_lost_answer_is_asked_for_again_and_either_child_works(rig):
+    t0 = rig.sign_in(CASEY)
+    t1 = t0["refresh_token"]
+    again(rig, t1)                                  # the answer never arrives
+    second = again(rig, t1)
+    again(rig, second)
+    assert alive(rig, t0["device_id"])
+    assert sum("was retried" in m for m in rig.logs) == 1
+    assert not any(t1 in m or second in m or CASEY in m for m in rig.logs)
+
+
+def test_replies_out_of_order_the_first_child_presented_wins(rig):
+    t = rig.sign_in(CASEY)
+    first, second = again(rig, t["refresh_token"]), again(rig, t["refresh_token"])
+    grandchild = again(rig, first)                  # the older answer arrived last and was kept
+    assert alive(rig, t["device_id"])
+    status, body, _ = rig.refresh(second)           # its sibling is dead
+    assert (status, body["error"]) == (400, "invalid_grant") and not alive(rig, t["device_id"])
+    assert rig.refresh(grandchild)[0] == 400
+
+
+def test_a_late_duplicate_before_any_child_gives_one_more_and_after_one_ends_the_device(rig):
+    t = rig.sign_in(CASEY)
+    kept = again(rig, t["refresh_token"])
+    again(rig, t["refresh_token"])                  # the duplicate arrives: its answer goes nowhere
+    again(rig, kept)
+    assert alive(rig, t["device_id"])
+    assert rig.refresh(t["refresh_token"])[0] == 400 and not alive(rig, t["device_id"])   # later still: dead
+
+
+@pytest.mark.parametrize("thief_first", [True, False])
+def test_a_token_used_by_two_holders_ends_the_device(rig, thief_first):
+    t = rig.sign_in(CASEY)
+    one, other = again(rig, t["refresh_token"]), again(rig, t["refresh_token"])
+    first, last = (one, other) if thief_first else (other, one)
+    again(rig, first)
+    assert rig.refresh(last)[0] == 400 and not alive(rig, t["device_id"])
+
+
+def test_a_copy_presented_after_its_child_was_is_reuse(rig):
+    t = rig.sign_in(CASEY)
+    child = again(rig, t["refresh_token"])
+    again(rig, child)
+    assert rig.refresh(t["refresh_token"])[0] == 400 and not alive(rig, t["device_id"])
+
+
+def test_the_retry_window_is_24_hours_from_the_first_exchange_and_is_not_extended(rig):
+    t = rig.sign_in(CASEY)
+    again(rig, t["refresh_token"])
+    rig.clock.t += 23 * 3600
+    again(rig, t["refresh_token"])
+    rig.clock.t += 2 * 3600                          # 25 h after the first exchange, 2 h after the last
+    assert rig.refresh(t["refresh_token"])[0] == 400 and not alive(rig, t["device_id"])
+
+
+def test_idle_expiry_still_applies_to_a_retry(rig):
+    t = rig.sign_in(CASEY)
+    rig.clock.t += 30 * 86400 - 60
+    again(rig, t["refresh_token"])
+    rig.clock.t += 3600                              # inside the retry window, past the token's idle limit
+    assert rig.refresh(t["refresh_token"])[0] == 400 and alive(rig, t["device_id"])
+
+
+def test_at_most_five_children_then_429_and_nothing_is_revoked(rig):
+    t = rig.sign_in(CASEY)
+    kids = [again(rig, t["refresh_token"]) for _ in range(MAX_CHILDREN)]
+    for _ in range(3):
+        status, body, headers = rig.refresh(t["refresh_token"])
+        assert (status, body["error"]) == (429, "rate_limited") and int(headers["Retry-After"]) >= 1
+    assert alive(rig, t["device_id"])
+    again(rig, kids[0])
+
+
+def test_revoke_takes_a_dead_token(rig):
+    t = rig.sign_in(CASEY)
+    again(rig, again(rig, t["refresh_token"]))
+    assert rig.call("POST", "/auth/v1/revoke", body={"token": t["refresh_token"]})[0] == 200
+    assert not alive(rig, t["device_id"])
+
+
+def test_a_retry_on_the_other_hub_of_a_hand_off_works(tmp_path):
+    clock, path, leader = Clock(), tmp_path / "hub.sqlite", {"old": True}
+    old = Hub(path, clock, fence=lambda: leader["old"])
+    t = old.sign_in(CASEY)
+    assert old.refresh(t["refresh_token"])[0] == 200          # its answer is lost as the lease moves
+    leader["old"] = False
+    new = Hub(path, clock)
+    status, body, _ = new.refresh(t["refresh_token"])
+    assert status == 200 and new.refresh(body["refresh_token"])[0] == 200
+
+
+# -- the confirm page ---------------------------------------------------------------------------------------------------
+
+
+def codes(rig):
+    try:
+        return rig.mdb.db.execute("SELECT COUNT(*) FROM mobile_codes").fetchone()[0]
+    except sqlite3.OperationalError:
+        return 0
+
+
+def test_no_code_is_made_until_the_button_is_pressed(rig):
+    s, raw, out, _ = rig.authorize(CASEY, press=False, device_name='<b>"ours"</b>')
+    assert s == 200 and "Location" not in out and codes(rig) == 0
+    page = raw.decode()
+    assert "Sign in this phone?" in page and CASEY in page and CLIENT in page
+    assert "<b>" not in page and "&lt;b&gt;" in page
+    assert "frame-ancestors 'none'" in out["Content-Security-Policy"]
+    assert "form-action 'self' https://hub.example.org" in out["Content-Security-Policy"]
+
+
+@pytest.mark.parametrize("what", ["no origin", "another site", "another origin", "another person", "a changed field",
+                                  "no tag", "late"])
+def test_the_confirmation_is_the_pages_own_persons_and_unchanged(rig, what):
+    s, raw, _, _ = rig.authorize(CASEY, press=False)
+    form, who, headers = fields(raw), CASEY, dict(SAME_ORIGIN)
+    if what == "no origin":
+        headers = {}
+    elif what == "another site":
+        headers = {"Sec-Fetch-Site": "cross-site"}
+    elif what == "another origin":
+        headers = {"Origin": "https://other.example.com", "Host": "hub.example.org"}
+    elif what == "another person":
+        who = RIVA
+    elif what == "a changed field":
+        form["code_challenge"] = "d" * 43
+    elif what == "no tag":
+        form["confirm"] = ""
+    elif what == "late":
+        rig.clock.t += auth_mod.CONFIRM_TTL_S + 1
+    s, _, _, out = rig.call("POST", "/auth/v1/authorize", "", {"X-Test-User": who, **headers}, form)
+    assert s == 403 and "Location" not in out and codes(rig) == 0
+
+
+def test_an_origin_that_is_this_host_is_enough(rig):
+    s, raw, _, _ = rig.authorize(CASEY, press=False)
+    headers = {"X-Test-User": CASEY, "Origin": "https://hub.example.org", "Host": "hub.example.org"}
+    assert rig.call("POST", "/auth/v1/authorize", "", headers, fields(raw))[0] == 302
+
+
+def test_a_deployed_hub_sends_a_code_only_to_an_https_app_link(rig):
+    rig.svc.allow_schemes = False
+    s, raw, out, _ = rig.authorize(CASEY, redirect=SCHEME)
+    assert s == 400 and "Location" not in out and codes(rig) == 0
+    assert rig.authorize(CASEY)[0] == 302
+
+
+# -- reading the body, and the sign-in's own slots ---------------------------------------------------------------------
+
+
+def test_the_body_is_read_before_a_slot_is_taken(rig):
+    order = []
+    real = rig.v1.limits.enter_signin
+    rig.v1.limits.enter_signin = lambda: order.append("slot") or real()
+    rig.v1.respond("POST", "/auth/v1/token", "", {}, "203.0.113.1", lambda n: order.append("body") or b"a=b")
+    assert order == ["body", "slot"]
+
+
+def test_a_sign_in_post_waits_for_a_slot_and_then_is_told_to_come_back(rig, monkeypatch):
+    monkeypatch.setattr(limits_mod, "SIGNIN_WAIT_S", 0.2)
+    held = [rig.v1.limits.enter_signin() for _ in range(limits_mod.SIGNIN_SLOTS)]
+    assert all(held)
+    began = time.monotonic()
+    s, raw, _, out = rig.call("POST", "/auth/v1/token", body={"grant_type": "x"})
+    assert s == 503 and out["Retry-After"] == "1" and time.monotonic() - began >= 0.2
+    threading.Timer(0.05, rig.v1.limits.leave_signin).start()
+    monkeypatch.setattr(limits_mod, "SIGNIN_WAIT_S", 2.0)
+    assert rig.call("POST", "/auth/v1/token", body={"grant_type": "x"})[0] == 400
+
+
+def test_a_slow_body_is_given_up_after_the_total_time(served, monkeypatch):
+    rig, url = served
+    monkeypatch.setattr(server_mod, "APP_BODY_S", 0.5)
+    port = int(url.rsplit(":", 1)[1])
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+        began = time.monotonic()
+        s.sendall(b"POST /auth/v1/token HTTP/1.1\r\nHost: x\r\nContent-Length: 40\r\n\r\n")
+        for _ in range(4):
+            time.sleep(0.2)
+            try:
+                s.sendall(b"a")                      # a byte now and then does not extend the time
+            except OSError:
+                break
+        got = s.recv(200)
+    assert got.startswith(b"HTTP/1.1 408") and time.monotonic() - began < 3
+
+
+# -- a station house: many phones behind one address --------------------------------------------------------------------
+
+
+def test_sixty_phones_behind_one_address_all_refresh_at_once(tmp_path):
+    clock = Clock()
+    directory = Directory()
+    people = [f"member{i}@example.org" for i in range(60)]
+    for email in people:
+        directory.set(email, name=email.split("@")[0])
+    hub = Hub(tmp_path / "hub.sqlite", clock, directory)
+    hub.v1.limits = Limits(clock=iter(range(0, 10_000, 10)).__next__)     # (they enrolled over days, not at once)
+    toks = [hub.sign_in(e) for e in people]
+    clock.t += ACCESS_TTL_S + 120                                     # every access token has expired
+    hub.v1.limits = Limits()                                          # the real clock, empty buckets
+    one = "203.0.113.5"
+    for _ in range(130):                                              # junk from the same address too
+        hub.v1.respond("POST", "/auth/v1/token", "", {}, one, lambda n: b"grant_type=x")
+        hub.v1.respond("GET", "/api/v1/me", "", {"Authorization": "Bearer junk"}, one)
+    got, gate = [], threading.Barrier(60)
+
+    def phone(tok):
+        gate.wait()
+        s, body = hub.v1.respond("GET", "/api/v1/me", "", {"Authorization": f"Bearer {tok['access_token']}"}, one)[:2]
+        form = urllib.parse.urlencode({"grant_type": "refresh_token", "refresh_token": tok["refresh_token"]}).encode()
+        r = hub.v1.respond("POST", "/auth/v1/token", "", {}, one, lambda n: form)
+        got.append((s, json.loads(body)["error"]["code"], r[0]))
+
+    threads = [threading.Thread(target=phone, args=(t,)) for t in toks]
+    began = time.monotonic()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    assert got == [(401, "token_expired", 200)] * 60 and time.monotonic() - began < 5
+
+
+# -- three checks that each need their own test -------------------------------------------------------------------------
+
+
+def test_a_code_is_its_clients_own(rig):
+    rig.svc.config = AuthConfig((Client(CLIENT, "ios", (LINK,)), Client("sizeup-other", "ios", (LINK,))))
+    s, raw, out, verifier = rig.authorize(CASEY)
+    code_, _ = rig.code_of(out)
+    status, body, _ = rig.exchange(code_, verifier, client="sizeup-other")
+    assert (status, body["error"]) == (400, "invalid_grant") and rig.db.devices(CASEY) == []
+
+
+def test_a_refresh_token_is_its_clients_own_and_is_not_spent_by_another(rig):
+    t = rig.sign_in(CASEY)
+    status, body, _ = rig.refresh(t["refresh_token"], client_id="sizeup-android")
+    assert (status, body["error"]) == (400, "invalid_grant")
+    spent = rig.mdb.db.execute("SELECT COUNT(*) FROM mobile_refresh WHERE used IS NOT NULL").fetchone()[0]
+    assert spent == 0 and alive(rig, t["device_id"])
+
+
+def test_a_logout_by_access_token_needs_the_devices_own_person(rig):
+    t = rig.sign_in(CASEY)
+    other = rig.keys.sign(OTIS, t["device_id"], rig.clock())
+    assert rig.call("POST", "/auth/v1/revoke", body={"token": other})[0] == 200 and alive(rig, t["device_id"])
+    assert rig.call("POST", "/auth/v1/revoke", body={"token": t["access_token"]})[0] == 200
+    assert not alive(rig, t["device_id"])
+
+
+def test_a_viewer_posting_devices_with_the_sign_in_off_is_answered_as_for_any_unknown_path(hub):
+    from sizeup.cad.api import CadApi
+
+    _, app, _ = hub
+    app.cad.settings.post("users", {"action": "add", "name": "Riva Stone", "email": RIVA, "role": "platform_admin"})
+    app.cad.settings.post("users", {"action": "add", "name": "Otis Lane", "email": OTIS, "role": "viewer"})
+    api = CadApi(app.cad)
+    got, unknown = (api.post(p, b'{"action":"revoke","id":"x"}', Identity(email=OTIS))
+                    for p in ("/api/cad/devices", "/api/cad/nothing-here"))
+    assert got == unknown and got[0] == 403
+
+
+# -- what the app does later -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("later", ["dead", "idle-expired", "days later"])
+def test_a_sign_out_sent_late_with_an_old_refresh_token_still_revokes(rig, later):
+    t = rig.sign_in(CASEY)
+    if later == "dead":
+        again(rig, again(rig, t["refresh_token"]))
+    rig.clock.t += {"dead": 86400, "idle-expired": 45 * 86400, "days later": 5 * 86400}[later]
+    assert rig.call("POST", "/auth/v1/revoke", body={"token": t["refresh_token"]})[0] == 200
+    assert not alive(rig, t["device_id"])
+
+
+def test_a_late_sign_out_does_not_end_a_newer_sign_in_of_the_same_device(rig):
+    first = rig.sign_in(CASEY)
+
+    def sign_in_again():
+        s, raw, out, verifier = rig.authorize(CASEY, device_id=first["device_id"])
+        status, tok, _ = rig.exchange(rig.code_of(out)[0], verifier, device_id=first["device_id"])
+        assert status == 200 and tok["device_id"] == first["device_id"]
+        return tok
+
+    sign_in_again()
+    assert rig.call("POST", "/auth/v1/revoke", body={"token": first["refresh_token"]})[0] == 200
+    assert alive(rig, first["device_id"])

@@ -2544,7 +2544,8 @@ function sDevicesRender() {
   if (!rows.length) ol.append(el("li", "empty", "None"));
   card.replaceChildren(sCardHead(all ? "Devices" : "My devices", all ? `${live} active` : `${live} of ${S.dev.max}`, sHelp("The app's sign-ins: a device signs "
       + "in through Cloudflare Access once, then renews itself. Revoke signs it out at its next request. At most "
-      + `${S.dev.max} per person; revoked ones stay listed for 30 days.`)), ol);
+      + `${S.dev.max} per person; revoked ones stay listed for 30 days.`)),
+    ...(all ? [el("p", "dim small", "Removing someone from Cloudflare Access doesn't end the app's sign-in: deactivate them here.")] : []), ol);
 }
 
 // Per-person activity on the hub (user, 2026-10-08: "lets add some per user logging too";

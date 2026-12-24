@@ -15,47 +15,88 @@ paths:
   /auth/v1/authorize:
     get:
       operationId: authorize
-      summary: Sign in through Cloudflare Access and hand a one-time code back to the app
+      summary: Sign in through Cloudflare Access and ask the person to confirm
       description: >
         Opened by the app in a system browser sheet (ASWebAuthenticationSession with prefersEphemeralWebBrowserSession,
         or a Custom Tab). This path is under the hub's Cloudflare Access application: the person signs in there, and the
         hub verifies Access's own token (never given to the app). client_id and redirect_uri must match the hub's
-        configuration exactly. An unknown or deactivated person, a fourth device or a bad request is an HTML page, never
-        a redirect. Success is a 302 to redirect_uri with `code` (60 s, single use, bound to the PKCE challenge) and the
-        app's `state`. `device_name` over 60 characters is cut to 60, not rejected. At most 5 codes per person are
-        outstanding (older ones stop working).
+        configuration exactly; a deployed hub accepts only https app links. The answer is a page naming the app, the
+        phone (`device_name`, cut to 60 characters) and the person, with one button. No code is made until the person
+        presses it (the POST below).
       security: []
       parameters:
         - {name: response_type, in: query, required: true, schema: {const: code}}
         - {name: client_id, in: query, required: true, schema: {type: string}, example: sizeup-ios}
-        - {name: redirect_uri, in: query, required: true, schema: {type: string}, example: "https://hub.example.org/app/callback"}
+        - {name: redirect_uri, in: query, required: true, schema: {type: string}, example: "https://hub.example.org/app/signed-in"}
         - {name: code_challenge, in: query, required: true, schema: {type: string, minLength: 43, maxLength: 43}, description: base64url(SHA-256(code_verifier))}
         - {name: code_challenge_method, in: query, required: true, schema: {const: S256}}
         - {name: state, in: query, required: true, schema: {type: string, maxLength: 512}}
         - {name: device_name, in: query, schema: {type: string, maxLength: 60}, example: Casey's phone}
         - {name: device_id, in: query, schema: {type: string}, description: "A device this person already has (signing in again at the 180-day limit keeps its slot)."}
       responses:
+        "200": {description: "The confirm page (HTML).", content: {text/html: {schema: {type: string}}}}
+        "400": {description: "An HTML page. The app or its return address is not known, or the request is not valid."}
+        "401": {description: "An HTML page. No verified Cloudflare Access sign-in."}
+        "403": {description: "An HTML page. The person is unknown or deactivated, or already has 3 devices."}
+        "404": {description: "The sign-in is off (the /api/v1 error envelope)."}
+        "429": {description: "Too many from this address, with Retry-After."}
+    post:
+      operationId: authorizeConfirm
+      summary: The person's confirmation (the confirm page's button)
+      description: >
+        Sent by the confirm page itself, never by the app: the fields the page carries. Accepted only from a page of
+        this host (Sec-Fetch-Site same-origin, or an Origin equal to Host), with the same Access session the page was
+        shown to and the fields unchanged, for 5 minutes. The checks of the GET are made again. Success is a 302 to
+        redirect_uri with `code` (60 s, single use, bound to the PKCE challenge) and the app's `state`. At most 5 codes
+        per person are outstanding (older ones stop working).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [response_type, client_id, redirect_uri, code_challenge, code_challenge_method, state, expires, confirm]
+              properties:
+                response_type: {const: code}
+                client_id: {type: string}
+                redirect_uri: {type: string}
+                code_challenge: {type: string}
+                code_challenge_method: {const: S256}
+                state: {type: string}
+                device_name: {type: string}
+                device_id: {type: string}
+                expires: {type: string, description: "From the page."}
+                confirm: {type: string, description: "From the page: binds it to the session and the fields."}
+      responses:
         "302":
           description: Back to the app.
           headers:
             Location: {schema: {type: string}, description: "redirect_uri?code=...&state=..."}
-        "400": {description: "An HTML page. The app or its return address is not known, or the request is not valid."}
-        "405": {description: "An HTML page. Only GET is allowed."}
+        "400": {description: "An HTML page."}
         "401": {description: "An HTML page. No verified Cloudflare Access sign-in."}
-        "403": {description: "An HTML page. The person is unknown or deactivated, or already has 3 devices."}
+        "403": {description: "An HTML page. Not from this host's page, the page is old or was changed, or the person may not enroll."}
         "404": {description: "The sign-in is off (the /api/v1 error envelope)."}
+        "429": {description: "Too many from this address, with Retry-After."}
+        "503": {description: "Busy, with Retry-After."}
   /auth/v1/token:
     post:
       operationId: token
       summary: Trade a code or a refresh token for tokens
       description: >
         `authorization_code`: the code, its PKCE verifier, the client and redirect_uri trade for a device (at most 3
-        active per person) and its tokens. `refresh_token`: silent, no browser; the refresh token is ROTATED on every use
-        (store the new one), and one already exchanged revokes the device. Access token: 15 minutes. Refresh token: 30
-        days idle, 180 days absolute. 10 requests a minute per address. A 429, 500, 503 or 409 may also come in the /api/v1
-        error envelope (deploy hand-off, load): retry a 429 or 503 after Retry-After; after a 409 on a code exchange,
-        sign in again. `/api/v1` accepts an access token up to 30 seconds
-        past its `exp`; then it is 401 `token_expired`.
+        active per person) and its tokens. `refresh_token`: silent, no browser. Every exchange issues a new refresh
+        token. While none of the tokens issued for a refresh token has been presented, that token may be sent again
+        (an answer that never arrived) and gets another: for 24 hours from its first exchange (retries do not extend
+        it; its idle and absolute expiry still apply) and at most 5 in all, then 429. All of them work; the first one
+        presented wins, and from then on the token it came from and its siblings are dead. Presenting a dead token, or
+        an exchanged one after the 24 hours, revokes the device. Access token: 15 minutes, accepted 30 seconds past its
+        `exp`. Refresh token: 30 days idle, 180 days absolute.
+
+        Limits: a request carrying a token the hub issued counts against that device (10 a minute), any other against
+        its address (IPv6: its /64; 120 at once, 2 a second). The body must arrive within 5 seconds (408). 429 and 503
+        carry Retry-After: wait and send the same request. They may also come in the /api/v1 error envelope (a deploy
+        hand-off: 503), as may 500 and 409; after a 409 on a code exchange, sign in again.
       security: []
       requestBody:
         required: true
@@ -80,7 +121,9 @@ paths:
         "401": {description: "invalid_client, device_revoked or user_inactive: wipe local data and sign in again.", content: {application/json: {schema: {$ref: "#/components/schemas/OAuthError"}}}}
         "403": {description: "device_limit: 3 devices are signed in; sign one out first.", content: {application/json: {schema: {$ref: "#/components/schemas/OAuthError"}}}}
         "426": {description: "upgrade_required: the app is older than the hub accepts.", content: {application/json: {schema: {$ref: "#/components/schemas/OAuthError"}}}}
+        "408": {description: "The body did not arrive in time: send it again."}
         "429": {description: "rate_limited, with Retry-After.", headers: {Retry-After: {schema: {type: integer}}}, content: {application/json: {schema: {$ref: "#/components/schemas/OAuthError"}}}}
+        "503": {description: "temporarily_unavailable, with Retry-After.", headers: {Retry-After: {schema: {type: integer}}}, content: {application/json: {schema: {$ref: "#/components/schemas/OAuthError"}}}}
         "404": {description: "The sign-in is off (the /api/v1 error envelope)."}
   /auth/v1/revoke:
     post:
@@ -101,6 +144,7 @@ paths:
         "200": {description: "Done. Sent with Cache-Control no-store and Pragma no-cache.", content: {application/json: {schema: {type: object}}}}
         "400": {description: "invalid_request", content: {application/json: {schema: {$ref: "#/components/schemas/OAuthError"}}}}
         "429": {description: "rate_limited, with Retry-After", headers: {Retry-After: {schema: {type: integer}}}, content: {application/json: {schema: {$ref: "#/components/schemas/OAuthError"}}}}
+        "503": {description: "temporarily_unavailable, with Retry-After", headers: {Retry-After: {schema: {type: integer}}}, content: {application/json: {schema: {$ref: "#/components/schemas/OAuthError"}}}}
         "404": {description: "The sign-in is off (the /api/v1 error envelope)."}
   /.well-known/apple-app-site-association:
     get:

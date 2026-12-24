@@ -1060,6 +1060,8 @@ class CadApi:
             self.refused(path, who, f"signed in as {who.email}: {e}", client)
             return _json(403, {"error": f"signed in as {who.email}: {e}"})
         need = needs(path, body)
+        if path == "/api/cad/devices" and getattr(self.cad, "devices", None) is None:
+            need = "platform"              # the app's sign-in is off: no such write, classified as any unknown path
         if rbac.allows(st, need):          # ("active": any signed-in person's write, never a deactivated one's)
             m = SETTINGS.fullmatch(path)
             if not (m and m.group(1) == "users" and body is not None and st["may"] != "platform_admin"

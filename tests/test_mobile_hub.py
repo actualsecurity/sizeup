@@ -4,6 +4,7 @@ only; and tools/dev_seed.py --building, the size-up it serves. Everything is inv
 import base64
 import dataclasses
 import hashlib
+import html
 import importlib.util
 import json
 import os
@@ -210,8 +211,12 @@ def test_the_real_sign_in_works_against_it_as_the_made_up_person(tmp_path, monke
         q = urllib.parse.urlencode({"response_type": "code", "client_id": mobile_hub.CLIENT, "state": "s1",
                                     "redirect_uri": mobile_hub.REDIRECT, "code_challenge": challenge,
                                     "code_challenge_method": "S256"})
+        with urllib.request.urlopen(f"{url}/auth/v1/authorize?{q}", timeout=10) as r:
+            page = r.read().decode()
+        press = {k: html.unescape(v) for k, v in re.findall(r'<input type=hidden name="(\w+)" value="([^"]*)">', page)}
         try:
-            urllib.request.build_opener(NoRedirect).open(f"{url}/auth/v1/authorize?{q}", timeout=10)
+            urllib.request.build_opener(NoRedirect).open(urllib.request.Request(
+                f"{url}/auth/v1/authorize", urllib.parse.urlencode(press).encode(), {"Origin": url}), timeout=10)
             raise AssertionError("no redirect")
         except urllib.error.HTTPError as e:
             assert e.code == 302

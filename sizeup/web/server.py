@@ -658,6 +658,7 @@ def swap_audit(cad, missing: str) -> dict:
 
 
 BODY_READ_S = 30.0       # a request body that stops coming for this long is incomplete (408)
+APP_BODY_S = 5.0         # ... and a POST to the app's API has this long for the whole of it
 
 
 class _Incomplete(BaseException):
@@ -1301,25 +1302,30 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                     return self._send(200, json.dumps(station_mode.state()).encode(), "application/json")
             self._send(404, b"not found\n", "text/plain")
 
-        def _body(self, limit: int) -> bytes | None:
+        def _body(self, limit: int, total_s: float | None = None) -> bytes | None:
             """The request body, or None when it's missing a length or bigger than limit. Fewer bytes than its
             Content-Length (the client went away, or stalled): never handed on, answered 408 (_Incomplete)."""
             try:
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 return None
-            return self._read(n) if 0 <= n <= limit else None
+            return self._read(n, total_s) if 0 <= n <= limit else None
 
-        def _read(self, n: int) -> bytes:
+        def _read(self, n: int, total_s: float | None = None) -> bytes:
             """n bytes of the body (n <= what the caller allows): all of them, or 408 {error: incomplete_body} and a
             line in the log (the path and the byte counts only), never a short body for a handler to call bad JSON (a
             400 is a refusal for good to a station: it would set its event aside, sizeup/cloud/station.py _rejected;
             408 it sends again unchanged). A caller that reads less than the Content-Length passes what it wants."""
             before = self.connection.gettimeout()
             parts, got = [], 0
+            end = None if total_s is None else time.monotonic() + total_s
             try:
                 self.connection.settimeout(BODY_READ_S)
                 while got < n:                     # (a read that times out keeps what came before it, to be counted)
+                    if end is not None:
+                        if (left := end - time.monotonic()) <= 0:
+                            break
+                        self.connection.settimeout(left)
                     b = self.rfile.read1(min(65536, n - got))
                     if not b:
                         break
@@ -1426,7 +1432,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 return self._live_want()
             if v1.handles(path):
                 self.close_connection = True     # a refused POST's body is left unread (the sign-in reads its own)
-                return self._v1(path, urlsplit(self.path).query, self._body)
+                return self._v1(path, urlsplit(self.path).query, lambda limit: self._body(limit, APP_BODY_S))
             if cad_refused("POST", path):
                 self.close_connection = True     # the body is left unread
                 return self._send(409, station_says(), "application/json")

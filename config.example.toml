@@ -315,11 +315,11 @@ enabled = false
 # set by a person. Unset, the sign-in stays off. Needs Cloudflare Access ([cloud] access_team, access_aud). Bounds
 # (a bad value stops startup with a ConfigError): at most 8 clients, each id lower-case a-z 0-9 . _ - up to 40 characters,
 # platform ios or android, 1 to 8 redirect_uris matched EXACTLY (an https app link with a path and no query, fragment or
-# wildcard, or a reverse-domain scheme like org.example.app:/callback); apple_team_id 10 characters A-Z 0-9; at most 8
+# wildcard); apple_team_id 10 characters A-Z 0-9; at most 8
 # apple_bundle_ids; android_sha256 at most 8 certificates, UPPERCASE hex pairs joined by colons (32 pairs).
 # apple_* and android_* fill the /.well-known/ association files (public values).
 # features = ["auth"]   # the only feature a config can switch on yet
-# clients = [{ id = "sizeup-ios", platform = "ios", redirect_uris = ["https://hub.example.org/app/callback"] }]
+# clients = [{ id = "sizeup-ios", platform = "ios", redirect_uris = ["https://hub.example.org/app/signed-in"] }]
 # apple_team_id = "ABCDE12345"
 # apple_bundle_ids = ["org.example.sizeup"]
 # android_package = "org.example.sizeup"

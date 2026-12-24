@@ -636,8 +636,6 @@ def _mobile(data: dict, role: str) -> dict:
 # the features a config can switch on; the others (switches.FEATURES) wait for the pull request that proves them
 MOBILE_FEATURES = ("auth",)
 MOBILE_CLIENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
-# a reverse-domain scheme (RFC 8252 7.1)
-MOBILE_SCHEME_URI = re.compile(r"[a-z][a-z0-9+.-]*\.[a-z0-9+.-]*:/[^\s#*]*")
 MOBILE_HTTPS_URI = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^\s#*?]*")    # an app link: no wildcard, no query
 MOBILE_STRINGS = {"apple_team_id": re.compile(r"[A-Z0-9]{10}"),
                   "android_package": re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,150}")}
@@ -647,7 +645,7 @@ MOBILE_LISTS = {"apple_bundle_ids": re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,150}
 
 def _mobile_signin(mo: dict) -> dict:
     """[mobile] clients, apple_team_id, apple_bundle_ids, android_package, android_sha256 (#558): public values, exact
-    strings: a client's redirect uris are an allow-list matched whole (an https app link or a reverse-domain scheme)."""
+    strings: a client's redirect uris are an allow-list matched whole (https app links only)."""
     out: dict = {}
     clients = mo.get("clients", [])
     if not isinstance(clients, list) or len(clients) > 8:
@@ -663,10 +661,9 @@ def _mobile_signin(mo: dict) -> dict:
         if platform not in ("ios", "android"):
             raise ConfigError("mobile.clients.platform: ios or android")
         def exact(u) -> bool:
-            return isinstance(u, str) and bool(MOBILE_HTTPS_URI.fullmatch(u) or MOBILE_SCHEME_URI.fullmatch(u))
+            return isinstance(u, str) and bool(MOBILE_HTTPS_URI.fullmatch(u))
         if not isinstance(uris, list) or not 1 <= len(uris) <= 8 or not all(exact(u) for u in uris):
-            raise ConfigError("mobile.clients.redirect_uris: 1 to 8 exact addresses: https://host/path or a "
-                              "reverse-domain scheme (org.example.app:/callback)")
+            raise ConfigError("mobile.clients.redirect_uris: 1 to 8 exact https app links (https://host/path)")
         seen.add(cid)
         parsed.append((cid, platform, tuple(uris)))
     out["mobile_clients"] = tuple(parsed)

@@ -4,7 +4,10 @@ that knows both sides, so the rest of this package never imports the CAD or the 
 Off (None: /auth/v1 and /.well-known are then not served at all) unless ALL of: this is the hub, `[mobile] enabled`
 with "auth" in its `features`, a hub database, Cloudflare Access configured (authorize needs a verified person) and a usable token key in
 SIZEUP_MOBILE_TOKEN_KEYS (tokens.py). A missing key is said once in the log and nothing is signed or verified: the
-hub fails closed. Building reads nothing from a database and writes nothing."""
+hub fails closed. Building reads nothing from a database and writes nothing.
+
+allow_schemes: accept a custom-scheme redirect too. Only the local development tool under tools/, which serves its own machine,
+passes it; a deployed hub takes https app links."""
 
 from __future__ import annotations
 
@@ -18,7 +21,8 @@ from .people import People
 from .tokens import ENV, Keys
 
 
-def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | None = None) -> AuthService | None:
+def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | None = None,
+              allow_schemes: bool = False) -> AuthService | None:
     if getattr(cfg, "cloud_role", "") != "hub" or not switches.allows("auth"):
         return None
     mdb, cad = getattr(app, "mdb", None), getattr(app, "cad", None)
@@ -45,7 +49,8 @@ def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | No
         cad.activity.record(email, kind, route, summary, None, ok, ip, ua, session,
                             logged=f"app sign-in: {kind}", log_who="-")
 
-    svc = AuthService(DeviceDb(mdb, time.time), keys, people, access, config, switches, activity, log)
+    svc = AuthService(DeviceDb(mdb, time.time), keys, people, access, config, switches, activity, log,
+                      allow_schemes=allow_schemes)
     cad.devices = svc  # Settings > Users: devices (CadApi /api/cad/devices)
     cad.settings.on_people_change = svc.people_changed  # deactivated, re-emailed or imported away: revoked at once
     log(f"mobile sign-in: on (key ids {', '.join(keys.kids())}, {len(config.clients)} app(s))")

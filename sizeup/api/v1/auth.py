@@ -2,15 +2,19 @@
 per-device tokens. OAuth 2.0 authorization code + PKCE (RFC 6749, 7636, 7009; the native-app rules of RFC 8252), so
 AppAuth works unchanged.
 
-    GET  /auth/v1/authorize   the ONE place a person meets Access: the hub verifies Access's own JWT (the console's
+    GET, POST /auth/v1/authorize   the ONE place a person meets Access: the hub verifies Access's own JWT (the console's
                               AccessVerifier), resolves the person (Settings > Users: unknown or deactivated = a page,
-                              never a redirect), checks client_id and redirect_uri against the config (exact match),
-                              stores a 60 s single-use code bound to the PKCE challenge (the real binding: only the app
+                              never a redirect), checks client_id and redirect_uri against the config (exact match;
+                              an https app link, unless built for a loopback hub), and shows a page naming the app,
+                              the phone and the person. No code is made without the person's action: the page's POST
+                              (same origin, bound to their Access session and to what the page showed) does the same
+                              checks again, stores a 60 s single-use code bound to the PKCE challenge (the real binding: only the app
                               that made the verifier can trade it; the Access session id rides along for the activity
                               log only), at most 5 outstanding per person, and
                               answers 302 <redirect_uri>?code=&state=
     POST /auth/v1/token       authorization_code + code_verifier (a device is made, at most 3 active per person), and
-                              refresh_token (ROTATED on every use; a token already exchanged revokes the device)
+                              refresh_token (ROTATED on every use; DeviceDb.rotate has when one may be sent again and
+                              when presenting one revokes the device)
     POST /auth/v1/revoke      RFC 7009: the device of the refresh or access token presented is revoked, always 200
     GET  /.well-known/apple-app-site-association, /.well-known/assetlinks.json   from config (public values), else 404
 
@@ -27,6 +31,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import html
 import json
 import re
 import threading
@@ -35,7 +40,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from .devices import MAX_DEVICES, NAME_MAX, OK, REPLAY, REUSE, REVOKED, VERSION_MAX, DeviceDb, DeviceLimit
+from .devices import LIMIT, MAX_DEVICES, NAME_MAX, OK, REPLAY, REUSE, REVOKED, VERSION_MAX, DeviceDb, DeviceLimit
 from .people import People
 from .principal import Principal, Refusal
 from .routes import MIN_APP, Ctx, Raw, Route
@@ -50,9 +55,9 @@ BODY_MAX = 4096
 WELL_KNOWN_MAX_AGE = 300
 REFRESH_LOG_EVERY_S = 86400  # the activity log says "refresh" once a day per device, not each time
 REFUSED_LOG_EVERY_S = 3600  # ... and a revoked device's refused calls once an hour
-TOKEN_REFILL_PER_S, TOKEN_BURST = 10 / 60, 10.0  # /auth/v1/token and /revoke: 10 a minute per address (the design)
-MAX_ADDRS = 2048
-ADDR_IDLE_S = 120  # an address idle this long is forgotten when the table is full
+CONFIRM_TTL_S = 300  # the confirm page's button works this long
+CHILD_LIMIT_RETRY_S = 60
+AUTHORIZE = "/auth/v1/authorize"
 NOTES_MAX = 4096  # throttle keys remembered
 INVALID_CODE = "the code is not valid"
 INVALID_REFRESH = "the refresh token is not valid"
@@ -72,6 +77,13 @@ PAGE = (
     "color:#1c1c1e;background:#fff}@media(prefers-color-scheme:dark){body{color:#f2f2f7;background:#1c1c1e}}"
     "h1{font-size:1.2em}p{margin:.6em 0}</style><h1>%s</h1><p>%s</p>"
 )
+FORM = (
+    '<form method=post action="%s">%s<p><button style="font:inherit;padding:.6em 1.2em">Sign in this phone</button></p>'
+    "</form><p>Only if you just started this from the sizeup app on your own phone. Otherwise close this window.</p>"
+)
+# what the confirm page carries back, and its tag covers
+ASKED = ("response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state",
+         "device_name", "device_id")
 
 
 @dataclass(frozen=True)
@@ -119,27 +131,16 @@ def too_old(platform: str, version: str) -> bool:
     return any(floor) and (_version(version) or (0,)) < floor
 
 
-class AddrLimit:
-    """A token bucket per client address for the sign-in's POSTs, in memory and bounded."""
-
-    def __init__(self, clock: Callable[[], float] = time.monotonic):
-        self.clock, self._b, self._lock = clock, {}, threading.Lock()
-
-    def take(self, addr: str) -> int:
-        """0: go on. Else the seconds to wait."""
-        now = self.clock()
-        with self._lock:
-            if len(self._b) >= MAX_ADDRS and addr not in self._b:
-                self._b = {k: v for k, v in self._b.items() if now - v[1] < ADDR_IDLE_S}
-                if len(self._b) >= MAX_ADDRS:
-                    self._b.clear()
-            tokens, at = self._b.get(addr, (TOKEN_BURST, now))
-            tokens = min(TOKEN_BURST, tokens + (now - at) * TOKEN_REFILL_PER_S)
-            if tokens >= 1.0:
-                self._b[addr] = (tokens - 1.0, now)
-                return 0
-            self._b[addr] = (tokens, now)
-            return max(1, int((1.0 - tokens) / TOKEN_REFILL_PER_S) + 1)
+def _same_origin(headers) -> bool:
+    """Was this POST sent by a page of this host? It must say so: Sec-Fetch-Site same-origin, or an Origin that is this
+    Host. Neither said, or either saying otherwise: no."""
+    site = (headers.get("Sec-Fetch-Site") or "").strip().lower()
+    origin = (headers.get("Origin") or "").strip().lower()
+    if site and site != "same-origin":
+        return False
+    if origin and origin != "null":
+        return urlsplit(origin).netloc == (headers.get("Host") or "").strip().lower() != ""
+    return site == "same-origin"
 
 
 def _clean(v: str, n: int) -> str:
@@ -158,7 +159,7 @@ class AuthService:
     log: Callable[[str], None] = print
     clock: Callable[[], float] = time.time
     on_revoke: list = field(default_factory=list)  # fn(device dict): the push endpoint of a device dies with it
-    _limit: AddrLimit = field(default_factory=AddrLimit)
+    allow_schemes: bool = False  # a custom-scheme redirect: only the local development tool, on its own machine
     _logged: dict = field(default_factory=dict)
 
     # -- plumbing -------------------------------------------------------------------------------------------------
@@ -166,7 +167,8 @@ class AuthService:
     def routes(self) -> list[Route]:
         """The sign-in's routes (their flag is `auth`; the handler's catch-all and limits are v1's)."""
         return [
-            Route("GET", "/auth/v1/authorize", self.authorize, "public", "auth", "", "signin"),
+            Route("GET", AUTHORIZE, self.authorize, "public", "auth", "", "signin"),
+            Route("POST", AUTHORIZE, self.confirm, "public", "auth", "", "signin"),
             Route("POST", "/auth/v1/token", self.token, "public", "auth", "", "signin"),
             Route("POST", "/auth/v1/revoke", self.revoke, "public", "auth", "", "signin"),
             Route("GET", "/.well-known/apple-app-site-association", self.apple, "public", "auth", "", "signin"),
@@ -237,7 +239,10 @@ class AuthService:
         try:
             claims = self.keys.verify(token, self.clock())
         except TokenError as e:
-            return Refusal("token_expired", "the access token has expired: refresh it") if e.expired else None
+            if not e.expired:
+                return None
+            did = self.keys.verify(token, self.clock(), allow_expired=True)["did"]
+            return Refusal("token_expired", "the access token has expired: refresh it", did)
         d = self.db.device(claims["did"])
         if d is None or d["email"] != claims["sub"]:
             return None
@@ -305,85 +310,119 @@ class AuthService:
     # -- authorize ------------------------------------------------------------------------------------------------
 
     def authorize(self, ctx: Ctx):
+        """The page that asks. It writes nothing: no code exists until the person presses its button (confirm)."""
         if ctx.method != "GET":
             return page(405, "Not allowed", "Open this from the sizeup app.")
+        q = {k: (ctx.query.get(k) or [""])[0] for k in ASKED}
+        refused, client, who, _ = self._may_enroll(q, ctx, "GET /auth/v1/authorize")
+        if refused:
+            return refused
+        q["device_name"] = _clean(q["device_name"], NAME_MAX)
+        expires = str(int(self.clock()) + CONFIRM_TTL_S)
+        hidden = {**q, "expires": expires, "confirm": self.keys.tag(self._asked(q, who, expires))}
+        fields = "".join(f'<input type=hidden name="{k}" value="{html.escape(v)}">' for k, v in hidden.items())
+        text = (f"App: sizeup for {'iPhone' if client.platform == 'ios' else 'Android'} ({html.escape(client.id)})<br>"
+                f"Phone: {html.escape(q['device_name']) or '(not named)'}<br>Signing in: {html.escape(who.email)}")
+        body = PAGE % ("Sign in this phone?", text) + FORM % (AUTHORIZE, fields)
+        redirect = urlsplit(q["redirect_uri"])
+        back = f"{redirect.scheme}://{redirect.netloc}" if redirect.netloc else f"{redirect.scheme}:"
+        headers = {
+            **PAGE_HEADERS,
+            # form-action also covers where the POST's redirect goes; the Referrer-Policy lets the POST say its Origin
+            "Content-Security-Policy": f"{PAGE_HEADERS['Content-Security-Policy']}; form-action 'self' {back}",
+            "Referrer-Policy": "same-origin",
+        }
+        return 200, Raw(body.encode(), "text/html; charset=utf-8", headers)
 
-        def q(k: str) -> str:
-            return (ctx.query.get(k) or [""])[0]
-
-        client, redirect = self.config.client(q("client_id")), q("redirect_uri")
-        # an app or a return address we do not know is never answered with a redirect (RFC 6749 4.1.2.1)
-        if client is None or redirect not in client.redirect_uris:
-            return page(400, "Cannot sign in", "This app is not set up for this hub.")
-        state, challenge = q("state"), q("code_challenge")
-        if (
-            q("response_type") != "code"
-            or q("code_challenge_method") != "S256"
-            or not CHALLENGE.fullmatch(challenge)
-            or not 1 <= len(state) <= STATE_MAX
+    def confirm(self, ctx: Ctx):
+        """The person pressed the button: the same checks again, then the code."""
+        form = self._form(ctx)
+        if form is None or not _same_origin(ctx.headers):
+            return page(403, "Cannot sign in", "Start again from the sizeup app.")
+        q = {k: form.get(k, "") for k in ASKED}
+        refused, client, who, p = self._may_enroll(q, ctx, "POST /auth/v1/authorize")
+        if refused:
+            return refused
+        expires = form.get("expires", "")
+        if not (
+            expires.isdigit()
+            and self.clock() <= int(expires)
+            and self.keys.tagged(self._asked(q, who, expires), form.get("confirm", ""))
         ):
-            return page(400, "Cannot sign in", "The app's sign-in request is not valid: update the app and try again.")
+            return page(403, "Cannot sign in", "This page has expired: start again from the sizeup app.")
+        code = opaque()
+        redirect = q["redirect_uri"]
+        self.db.put_code(code, who.email, who.session, q["code_challenge"], client.id, redirect,
+                         _clean(q["device_name"], NAME_MAX), p.id)
+        sep = "&" if "?" in redirect else "?"
+        where = f"{redirect}{sep}{urlencode({'code': code, 'state': q['state']})}"  # the allow-list's address, exactly
+        return 302, Raw(b"", "text/plain; charset=utf-8", {"Location": where})
+
+    @staticmethod
+    def _asked(q: dict, who, expires: str) -> str:
+        """What the confirm page's tag covers: the person's Access session, everything the page was asked, its time."""
+        return json.dumps([who.email, who.session, *(q[k] for k in ASKED), expires])
+
+    def _may_enroll(self, q: dict, ctx: Ctx, route: str):
+        """(a refusal page or None, client, the Access identity, the person)."""
+        client, redirect = self.config.client(q["client_id"]), q["redirect_uri"]
+        # an app or a return address we do not know is never answered with a redirect (RFC 6749 4.1.2.1)
+        if (
+            client is None
+            or redirect not in client.redirect_uris
+            or not (redirect.startswith("https://") or self.allow_schemes)
+        ):
+            return page(400, "Cannot sign in", "This app is not set up for this hub."), None, None, None
+        if (
+            q["response_type"] != "code"
+            or q["code_challenge_method"] != "S256"
+            or not CHALLENGE.fullmatch(q["code_challenge"])
+            or not 1 <= len(q["state"]) <= STATE_MAX
+        ):
+            bad = "The app's sign-in request is not valid: update the app and try again."
+            return page(400, "Cannot sign in", bad), None, None, None
         who = self.access.identify(ctx.headers) if self.access is not None else None
         if who is None or not getattr(who, "person", False):
-            return page(401, "Sign in required", "Sign in through Cloudflare Access, then try again from the app.")
+            signin = "Sign in through Cloudflare Access, then try again from the app."
+            return page(401, "Sign in required", signin), None, None, None
         email = who.email
         p = self.people.get(email)
+
+        def refuse(summary: str, title: str, text: str):
+            self._note(email, "refused", summary, ctx.headers, ctx.peer, False, route, who.session)
+            return page(403, title, text), None, None, None
+
         if p is None or not p.active:
-            self._note(
-                email,
-                "refused",
+            return refuse(
                 "Device sign-in refused: " + ("unknown user" if p is None else "deactivated"),
-                ctx.headers,
-                ctx.peer,
-                False,
-                "GET /auth/v1/authorize",
-                who.session,
-            )
-            return page(
-                403,
                 "Not allowed",
-                (
-                    "This account is not set up yet. Open the console in a browser once with "
-                    "this email (that adds you), then try again, or ask an admin."
-                    if p is None
-                    else "This account is deactivated. Ask an admin."
-                ),
+                "This account is not set up yet. Open the console in a browser once with this email (that adds you), "
+                "then try again, or ask an admin." if p is None else "This account is deactivated. Ask an admin.",
             )
-        own = q("device_id")
+        own = q["device_id"]
         known = (DEVICE_ID.fullmatch(own) and (d := self.db.device(own)) and d["active"] and d["email"] == email
                  and d["operator_id"] == p.id)
         if not known and self.db.active_count(email) >= MAX_DEVICES:
-            self._note(
-                email,
-                "refused",
+            return refuse(
                 f"Device sign-in refused: {MAX_DEVICES} devices already",
-                ctx.headers,
-                ctx.peer,
-                False,
-                "GET /auth/v1/authorize",
-                who.session,
-            )
-            return page(
-                403,
                 "Too many devices",
-                f"{MAX_DEVICES} devices are signed in already. Sign one out in "
-                "Settings > Users on the web, or in the app on that device, then try again.",
+                f"{MAX_DEVICES} devices are signed in already. Sign one out in Settings > Users on the web, or in the "
+                "app on that device, then try again.",
             )
-        code = opaque()
-        self.db.put_code(code, email, who.session, challenge, client.id, redirect, _clean(q("device_name"), NAME_MAX), p.id)
-        sep = "&" if "?" in redirect else "?"
-        where = f"{redirect}{sep}{urlencode({'code': code, 'state': state})}"  # redirect: the allow-list's, exactly
-        return 302, Raw(b"", "text/plain; charset=utf-8", {"Location": where})
+        return None, client, who, p
 
     # -- token ----------------------------------------------------------------------------------------------------
 
     def _form(self, ctx: Ctx) -> dict | None:
         """The POST's parameters (form-encoded as RFC 6749 says, or a JSON object), strings only; None: unusable."""
-        raw = ctx.read(BODY_MAX) if ctx.read else None
+        return self._parse(ctx.headers, ctx.read(BODY_MAX) if ctx.read else None)
+
+    @staticmethod
+    def _parse(headers, raw: bytes | None) -> dict | None:
         if raw is None:
             return None
         try:
-            if "json" in (ctx.headers.get("Content-Type") or "").lower():
+            if "json" in (headers.get("Content-Type") or "").lower():
                 obj = json.loads(raw or b"{}")
                 return {k: v for k, v in obj.items() if isinstance(v, str)} if isinstance(obj, dict) else None
             return {
@@ -392,8 +431,35 @@ class AuthService:
                     raw.decode(), keep_blank_values=True, strict_parsing=bool(raw), max_num_fields=20
                 ).items()
             }
-        except (ValueError, UnicodeDecodeError, AttributeError):
+        except (ValueError, UnicodeDecodeError, AttributeError, RecursionError):
             return None
+
+    # -- for the handler's limits -----------------------------------------------------------------------------------
+
+    def token_device(self, headers, body: bytes | None) -> str:
+        """The device whose token this POST carries: a refresh token the hub issued (used and dead ones too) or a
+        genuine access token. "" when it carries neither: the request counts against its address."""
+        form = self._parse(headers, body) or {}
+        for token in (form.get("refresh_token", ""), form.get("token", "")):
+            if well_formed(token):
+                if did := self.db.device_of_refresh(token):
+                    return did
+            elif token.count(".") == 2:
+                try:
+                    return self.keys.verify(token, self.clock(), allow_expired=True)["did"]
+                except TokenError:
+                    pass
+        return ""
+
+    @staticmethod
+    def slow_down(path: str, status: int, wait: int) -> tuple[int, Raw]:
+        """429 (too many) or 503 (every slot taken), with Retry-After, in the shape the caller reads."""
+        if path == AUTHORIZE:
+            status_page = page(status, "Busy", "Wait a moment, then start again from the sizeup app.")
+            status_page[1].headers["Retry-After"] = str(wait)
+            return status_page
+        code = "rate_limited" if status == 429 else "temporarily_unavailable"
+        return oauth_error(status, code, "try again shortly", wait)
 
     def _tokens(self, d: dict, refresh: str) -> tuple[int, Raw]:
         body = {
@@ -406,9 +472,6 @@ class AuthService:
         return 200, Raw(json.dumps(body, separators=(",", ":")).encode(), headers={"Pragma": "no-cache"})
 
     def token(self, ctx: Ctx):
-        wait = self._limit.take(ctx.peer or "-")
-        if wait:
-            return oauth_error(429, "rate_limited", "too many requests: slow down", wait)
         form = self._form(ctx)
         if form is None:
             return oauth_error(400, "invalid_request", "the body: form-encoded or JSON, under 4 KB")
@@ -529,6 +592,11 @@ class AuthService:
         if too_old(d["platform"], version or d["app_version"]):
             return oauth_error(426, "upgrade_required", "update the app")
         status, d2, new = self.db.rotate(token, version)
+        if status == LIMIT:
+            self.log(f"mobile sign-in: a refresh token was sent again too often (device {d['id']})")
+            return oauth_error(429, "rate_limited", "this token has been sent too often", CHILD_LIMIT_RETRY_S)
+        if status == OK and d2 and d2["retried"]:
+            self.log(f"mobile sign-in: a refresh was retried (device {d['id']}, retry {d2['retried']})")
         if status == REUSE:
             self._note(
                 d["email"],
@@ -560,9 +628,6 @@ class AuthService:
     def revoke(self, ctx: Ctx):
         """The device of a refresh or access token the caller holds is signed out. Always 200: whether the token was
         good is not told (RFC 7009 2.2)."""
-        wait = self._limit.take(ctx.peer or "-")
-        if wait:
-            return oauth_error(429, "rate_limited", "too many requests: slow down", wait)
         f = self._form(ctx)
         if f is None:
             return oauth_error(400, "invalid_request", "the body: form-encoded or JSON, under 4 KB")

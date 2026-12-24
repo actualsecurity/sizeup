@@ -12,6 +12,7 @@ Order, so that a v1 problem never reaches the console (docs/mobile-api.md "Shari
     is rate limited per address, one with a principal per device (limits.py): 429 + Retry-After. Then no principal
     on a route that isn't public: 401;
  6. v1's share of concurrent requests: 503 + Retry-After when it is used up;
+    (a sign-in POST instead has its body read first, then its own limit and its own slots: _signin_post)
  7. the person's standing, on every route that isn't public: deactivated, or below the route's role: 403. The same
     rules as the CAD API's (rbac.allows), never writing a row (Settings.standing_readonly). No standing to ask about
     (no CAD): 403 too;
@@ -35,6 +36,7 @@ from .routes import ROUTES, Ctx, Raw, Route
 from .switches import Switches
 
 PREFIX = "/api/v1/"
+BODY_MAX = 4096               # a sign-in POST's body
 # the sign-in's paths (#558), when it is built: served by the same switch / flag / catch-all / limit code as /api/v1 but not under it:
 # the whole /auth/v1/ namespace (nothing else is there) and exactly the two association files of /.well-known/
 OTHER_PREFIXES = ("/auth/v1/",)
@@ -120,6 +122,8 @@ class V1:
 
     def _serve(self, route: Route, params: dict, query: str, headers, peer: str, method: str = "GET",
                read: Callable | None = None) -> tuple[int, bytes, str, dict]:
+        if self.auth is not None and route.bucket == "signin" and route.method == "POST":
+            return self._signin_post(route, params, query, headers, peer, method, read)
         principal, refusal = None, None
         public = route.need == "public"   # anything else needs a person: a need nobody knows is not public
         if not public:
@@ -130,11 +134,12 @@ class V1:
                 principal = None
         # a flood of bad tokens is limited per address too
         wait = self.limits.admit(principal.device if principal else None, write=route.method != "GET", peer=peer,
-                                 public=public, shared=route.bucket or "meta")
+                                 public=public, shared=route.bucket or "meta",
+                                 expired=refusal.device if refusal else "")
         if wait:
             return error(429, "rate_limited", "too many requests: slow down", wait)
         if not public and principal is None:
-            return error(401, *(refusal or ("unauthorized", "sign in")))
+            return error(401, *((refusal.code, refusal.message) if refusal else ("unauthorized", "sign in")))
         if not self.limits.enter():
             return error(503, "busy", "the hub is busy: try again", 1)
         try:
@@ -146,8 +151,7 @@ class V1:
             # finished (status, body, content type, headers), which is what errors.error() makes
             res = route.handler(ctx)
             if len(res) == 2 and isinstance(res[1], Raw):       # the sign-in's redirect, pages and OAuth answers
-                status, raw = res
-                return status, raw.body, raw.ctype, {"Cache-Control": "no-store", **(raw.headers or {})}
+                return self._raw(res)
             if len(res) == 4:
                 return res
             status, obj, extra = (*res, {})[:3]
@@ -155,6 +159,28 @@ class V1:
             return status, body, JSON, {"Cache-Control": "no-store", **extra}
         finally:
             self.limits.leave()
+
+    @staticmethod
+    def _raw(res) -> tuple[int, bytes, str, dict]:
+        status, raw = res
+        return status, raw.body, raw.ctype, {"Cache-Control": "no-store", **(raw.headers or {})}
+
+    def _signin_post(self, route: Route, params: dict, query: str, headers, peer: str, method: str,
+                     read: Callable | None) -> tuple[int, bytes, str, dict]:
+        """A POST of the sign-in: the body is read first, so one that is slow to arrive holds no slot; then the limit
+        of the device whose token it carries, else the address's; then a slot from the sign-in's own pool."""
+        body = read(BODY_MAX) if read else None
+        wait = self.limits.signin(self.auth.token_device(headers, body), peer)
+        if wait:
+            return self._raw(self.auth.slow_down(route.path, 429, wait))
+        if not self.limits.enter_signin():
+            return self._raw(self.auth.slow_down(route.path, 503, 1))
+        try:
+            ctx = Ctx(parse_qs(query), headers, params, None, self.switches.features(), self.reads, method, peer,
+                      lambda limit: body if body is None or len(body) <= limit else None)
+            return self._raw(route.handler(ctx))
+        finally:
+            self.limits.leave_signin()
 
     def _forbidden(self, route: Route, principal) -> tuple[int, bytes, str, dict] | None:
         """The 403 for this person on this route, else None. A route with no role is "platform", as an unclassified
