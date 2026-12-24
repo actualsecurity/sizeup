@@ -1607,11 +1607,13 @@ One append-only log of references `(seq, epoch, kind, id, rev, at)` (no payload,
   anything. While anything is listed it also looks every 5 s (an alarm leaves the list by time alone), and a scan that
   fails is tried again after 1 s; a list that cannot be built is never read as empty. **The app still polls
   `GET /api/v1/alarms` about every 30 s in the foreground**: a mayday must not depend on one path.
-- **Phones after a deploy.** A new epoch sends every connected phone to the snapshot at once, and v1 serves
-  `[mobile] max_requests` (8) requests at a time: the rest get 503 `busy` with `Retry-After`. The app, on a 409:
-  reads `/api/v1/changes` and `/api/v1/alarms` at once, opens the stream, then waits a random 0 to 10 s before the snapshot,
-  sent with the `If-None-Match` it already has. `[mobile] max_streams` (16 by default, 64 at most) is how many phones can
-  be connected at all.
+- **Phones after a deploy.** Every connected phone's stream closes at once and each gets a 409. v1 serves `[mobile]
+  max_requests` (8) requests at a time and the server's listen backlog is Python's 5, so 60 phones at once measured 11 to
+  35 `busy` answers and up to 34 reset connections; spread over 5 s they measured none, and each phone costs a few ms of
+  CPU. **So the app waits a random 0 to 5 s before reconnecting** after `close` `stopping`, `handover` or
+  `epoch_changed`, a 409 or a 503 (not after its own network drop), then does it all at once: `/changes`, `/alarms`, the
+  stream, the snapshot with the `If-None-Match` it has (a 304 when nothing changed, else about 75 KB uncompressed).
+  `[mobile] max_streams` (16 by default, 64 at most) is how many phones can be connected at all.
 - **A new epoch at every start.** The epoch is a random token made when the hub process starts (held in memory), and a
   cursor is `<epoch>-<seq>`, so a cursor from an earlier run answers 409 `epoch_changed` and the app resnapshots. This is what
   makes a restore safe with nothing to check: after a crash failover Litestream may restore `hub.sqlite` about a second
