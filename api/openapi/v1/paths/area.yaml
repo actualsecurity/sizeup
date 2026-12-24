@@ -1,0 +1,61 @@
+get:
+  operationId: getArea
+  summary: Who is in the area
+  description: >
+    PROPOSED (D5, not confirmed). The members in the area now, the signed-in person's own sharing and the boundary,
+    for everyone signed in. While the app is open it refetches on an `area` stream event.
+  parameters:
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The list.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Area.yaml
+          example:
+            $ref: ../examples/Area.yaml
+    "304":
+      description: Not modified. No body.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After: send the same request again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

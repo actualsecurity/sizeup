@@ -797,6 +797,41 @@ ignores a kind it does not know.
 **Later, not designed:** qualifications (fields on `Person`), schedules (fields on `DutyEntry`), messages (their own
 resource), pushes for these, and showing them on the web console.
 
+### 10.4 In the area (D5: PROPOSED, not confirmed)
+
+> The admin has not confirmed this privacy design. It is apart from §10.3, in its own commit and files, and can be
+> dropped without it.
+
+The list keeps itself up to date: the phone watches one circle around the district (iOS region monitoring, which needs
+"Always" location permission) and tells the hub only **in** or **out**. No position is sent, and a body with any other
+field is refused.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/area` | who is in the area, my own sharing, the boundary |
+| `PUT /api/v1/me/area/sharing` | on (opt in or resume), paused, off |
+| `PUT /api/v1/me/area` | in or out, from the phone |
+
+- **Opt-in.** Off until the person turns it on. Only the sharing route turns it on, so a late or repeated report cannot.
+  Paused and off forget in or out at once, from any of their phones.
+- **One phone reports:** the one that last turned it on. Otherwise a tablet left at home would keep saying "in" while
+  its owner is away. Another phone's report is a 409 `other_device`. Revoking that device turns sharing off.
+- **Age and expiry.** A value expires 12 h after it was found (proposed). The phone confirms it whenever it can run; iOS
+  does not promise when, so a working phone that stays put can still expire. A phone that is dead or has no signal keeps
+  its last value, with its age, until then.
+- **Offline.** Only the newest report is queued. A pause or off made offline reaches the hub late: the app says it is
+  not sent, and the others may still see the old value until it arrives or expires.
+- **What others see:** only who is in. Out, paused, off and expired are the same: not listed.
+- **Kept:** the current value only, overwritten. No audit row, no change-log entry, and the value is never in
+  `hub.sqlite`, whose replicas keep earlier versions. So that a deploy does not empty the list, proposed: one S3 object
+  overwritten in place, under a prefix whose bucket has versioning off (the handler's PR must check it). The choice to
+  share, and which phone, are in `hub.sqlite`. Nothing is logged but the route.
+- **What this does not hide:** access logs, the hub's and Cloudflare's, show that a phone called the route and when,
+  which can hint at a crossing. They do not show in or out.
+- **Live updates:** a stream event `area` with no data and no `id`, never in the change log. The app refetches, and also
+  refetches when it comes to the foreground. It drops a row at its `expires_at` by itself.
+- **Switch:** its own feature flag, `area`, apart from `responders`.
+
 ---
 
 ## 11. Decisions
