@@ -654,7 +654,7 @@ The app consumes each platform PR as it lands: regenerate the client from the me
 
 `GET /api/v1/{snapshot, incidents, incidents/{id}, units, alarms}` (`sizeup/api/v1/reads.py`, `serialize.py`,
 `paging.py`, `rev.py`; the spec is `api/openapi/v1/`). Each needs a device, the `reads` flag and the `read` role; none
-writes. `/me` is PR 2's.
+writes. A deactivated person gets 403 `user_inactive` from the next request. `/me` is PR 2's.
 
 - **rev and ETag, no schema change.** `rev = sha256(json(obj without rev, sorted keys, compact, ensure_ascii=False))[:16]`
   (`rev_of`), per object; the ETag is that rev (a list's: a hash of its item revs and `next`; the snapshot's: of the
@@ -670,17 +670,17 @@ writes. `/me` is PR 2's.
   (a device is a signed-in person). **Never sent:** the caller's name, address and phone as fields, nor in the
   chronology (the "Caller info: ..." line is dropped; an "Edited ..." line that names a caller field is dropped whole,
   and the match is deliberately broad: any edit line containing "caller" or "phone" becomes "Edited caller details",
-  which can hide an unrelated edit that mentions a phone); operators' sign-in emails (any `<...>` part is dropped, anywhere in a free text, so a "<5 min>" in a note loses
-  it: deliberate, fail-safe; any other whitespace-delimited token holding an "@", in any email form, becomes "an
-  operator"; a standalone " @ " in a named place's address stays); a talker's radio ID: the mask ("radio 41228", "rid
-  41228", "ID 41228" ...) applies to the alarm fields, the `alarm`-kind chronology lines and the identity fields (an
-  alarm's `who`, a radio row's `unit`, which also lose any standalone number of 4+ digits) ONLY: a "radio 41228" in
-  `status`/`tones` events, radio-row transcripts, notes, addresses and remarks is not masked (sent as written, below).
-  `scrub` reads at most 20000 characters of a text (`SCRUB_MAX_CHARS`; the rest is cut and the output ends with an
-  ellipsis), first normalises compatibility forms of "@" and "<" (NFKC; zero-width and direction marks dropped), and is
-  one linear pass per step (no backtracking regex), so a long note cannot stall a cache rebuild. Residual, not
-  addresses a client would link: an email written to defeat a pattern ("a%40x.org", "a&#64;x.org", "a (at) x.org"), and a
-  radio ID written with letters or split into digit groups the mask does not read.
+  which can hide an unrelated edit that mentions a phone); operators' sign-in emails (a `<casey@example.org>` is
+  dropped and any other token holding an address becomes "an operator"; a standalone " @ " or an "@Sample" stays); a
+  talker's radio ID. **Everything else arrives as written** (#737): "ceiling height <6 ft", "½ mile" and a mayday's
+  words are what a responder acts on. The radio ID is recognised by what it is, not by how a number looks, because
+  many units are named by a four-digit number: an alarm's `who` and `what` and a radio row's `unit` lose the row's own
+  `radio_id`; an `alarm` chronology line, worded by the CAD and with no ID beside it, loses "radio 41228" and a bare
+  4+ digit number that is no unit on the board. A number said on the air is never masked. `scrub` reads at most 20000
+  characters of a text (`SCRUB_MAX_CHARS`; the rest is cut and the output ends with an ellipsis), treats the
+  compatibility forms of "@", "<" and ">" as those, drops zero-width and direction marks, and is one linear pass per
+  step, so a long note cannot stall a cache rebuild. Residual: an email written to defeat a pattern ("a%40x.org",
+  "a&#64;x.org", "a (at) x.org").
   **Chronology text is an allow-list:** only the kinds in
   `serialize.EVENT_TEXT_KINDS` carry text; every other kind (system, feed, radio, prealert, any added later) is sent as
   kind, time and operator with an empty text. **Sent as written, unfiltered:** an incident's `remarks`, `type_note`,
