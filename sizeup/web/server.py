@@ -150,6 +150,7 @@ import gzip
 import hashlib
 import html
 import json
+import math
 import mimetypes
 import os
 import re
@@ -729,6 +730,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
         refused0 = 0                     # this thread's refused writes when the request began (sizeup/fence.py, #501)
         committed0 = 0                   # ... and its writes that landed (#1100: refused after one -> not retryable)
         answered = False                 # its status line is sent
+        unread = 0                       # how much of its body is still on the connection (_measure)
 
         def parse_request(self) -> bool:
             """Every request, whatever its method and however many on one connection: its clock starts once its
@@ -737,7 +739,37 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             self.refused0, self.committed0 = fence_mod.refused(), fence_mod.committed()   # this request's own, from here
             if perf is not None:
                 self.c0 = time.thread_time()
-            return super().parse_request()
+            self.unread = 0
+            if not super().parse_request():
+                return False
+            self._measure()
+            return True
+
+        def _measure(self) -> None:
+            """unread: this request's body in bytes. One whose length isn't one plain number (chunked, repeated, not
+            digits) can't be known to be read to its end, so it counts as unread whatever a handler reads; so does one
+            with headers left over (get_payload: the parser stops at a line it can't read, a length may be after it)."""
+            if not hasattr(self.headers, "get_all"):     # HTTP/0.9: no headers, no body, always closed
+                return
+            lengths = self.headers.get_all("Content-Length") or []
+            if self.headers.get("Transfer-Encoding") is not None or len(lengths) > 1 or self.headers.get_payload():
+                self.unread = math.inf
+            elif lengths:
+                n = lengths[0].strip()
+                self.unread = int(n) if n.isascii() and n.isdigit() and len(n) < 16 else math.inf
+
+        def end_headers(self) -> None:
+            """Says so when the connection ends for a body left unread, so nobody sends the next request on it."""
+            if self.unread and self.request_version != "HTTP/0.9" and not any(
+                    h.lower().startswith(b"connection:") for h in getattr(self, "_headers_buffer", [])):
+                self.send_header("Connection", "close")
+            super().end_headers()
+
+        def handle_one_request(self) -> None:
+            """A connection is used again only when all of the last request was read, whatever its method and route."""
+            super().handle_one_request()
+            if self.unread:
+                self.close_connection = True
 
         def _account(self) -> None:
             """#425: this request's CPU and time, to its path family (sizeup/perf.py: never the query, never an id)."""
@@ -883,6 +915,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                         return None
                     parts.append(b)
                     got += len(b)
+                    self.unread -= len(b)
                 return b"".join(parts)
             except (TimeoutError, OSError):
                 return None
@@ -1342,6 +1375,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 except OSError:
                     pass
             data = b"".join(parts)
+            self.unread -= len(data)
             if len(data) < n:
                 msg = f"incomplete upload: {urlsplit(self.path).path} got {len(data)} of {n} bytes"
                 (access_log or (lambda m: print(m, flush=True)))(msg)
@@ -1809,6 +1843,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                     if not k:
                         break
                     got += k
+                    self.unread -= k
                 view.release()
                 if got != n:
                     return no(400, "Bad body")

@@ -1,0 +1,16 @@
+type: object
+description: One press of the button. Who pressed comes from the token.
+required: [age_s]
+properties:
+  age_s:
+    type: number
+    minimum: 0
+    description: >
+      Seconds from the press to this send, worked out again for every retry, on a clock that runs while the phone
+      sleeps. Over 60 for a key the hub has not seen: refused (too_old), nothing raised.
+  another_call:
+    type: boolean
+    default: false
+    description: >
+      Sent only after an answer showed the press joined a pre-alert whose call is already in, and the sender
+      says this is a different call. A new key.
