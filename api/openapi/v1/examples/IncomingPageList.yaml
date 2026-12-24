@@ -11,7 +11,6 @@ items:
     my_key: 00000000-0000-4000-8000-000000000001
     delivery: {state: queued, phones: 24}
 can_raise: true
-receiving: true
 cooldown_until: null
 server_time: 1767225621.0
 rev: 3a4b5c6d7e8f9012

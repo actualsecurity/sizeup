@@ -3,7 +3,7 @@ description: >
   One pre-alert of a possible incoming call: the station phone ringing, the incoming-page button, or both.
 required: [id, status, at, expires_at, sources, incident_id, incident_number, my_key, delivery]
 properties:
-  id: {type: string, description: "Also the notification's collapse id on a phone."}
+  id: {type: string, description: "A phone's notification about it has the id (and collapse id) `prealert:<id>`."}
   status:
     type: string
     enum: [open, matched, cancelled, dismissed, expired]

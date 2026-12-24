@@ -466,13 +466,13 @@ publishes to the phone ring device's topic or its status topic.
 
 | Endpoint | Who | What |
 |---|---|---|
-| `GET /api/v1/incoming-page` | every member | what is open or just ended, may I raise, do I get alerts |
+| `GET /api/v1/incoming-page` | every member | what is open or just ended, may I raise |
 | `PUT /api/v1/me/incoming-pages/{key}` | a member with **can send incoming page** | one press |
 | `PUT /api/v1/me/incoming-pages/{key}/cancellation` | whoever pressed | cancel it |
-| `PUT /api/v1/me/incoming-page-alerts` | every member | alerts on my phones: on or off |
 
-**Audience (decided 2026-12-24).** Every active member with the app signed in, on by default; each can turn it off for
-themselves (both sources together). The hub has no list of who gets the phone ring, so this is not that list.
+**Audience (decided 2026-12-24).** Every active member with the app signed in, on by default. A person changes it with
+their push choice for `prealert` (`PUT /api/v1/me/push-choices`, section 4.3, #1236): `critical` (the default),
+`ordinary` or `off`, for both sources together, on all their phones. There is no separate switch for incoming pages. The hub has no list of who gets the phone ring, so this is not that list.
 
 **How the ring comes in today.** On the hub, `PreAlerts` reads the ring device's ntfy topic (GETs only). Each message
 is one row in `prealerts`, deduplicated by its ntfy id: `open`, then `matched`, `dismissed` or `expired`. A `[TEST]`
@@ -494,26 +494,25 @@ sent, and by whom, not "Phone ringing".
 - A dismissed, cancelled or expired one is never joined. A test ring is never joined, and a test or late ring alerts
   nobody.
 
-**What a phone shows.** One notification per pre-alert (its id is the collapse id), updated in place. It sounds once,
-when the pre-alert first alerts. A second source changes the text and does not sound again. It names the source, never a
-person (the push content rules above); who pressed is on the screen it opens.
+**What a phone shows** is the push of kind `prealert` in section 4.3 (#1236), which has the payload, the critical and
+stopgap levels, the APNs headers and the offline behaviour. One notification per pre-alert, id and collapse id
+`prealert:<id>`, updated in place. It sounds once, when the pre-alert first alerts. It names the source, never a person;
+who pressed is on the screen it opens.
 
-| State | Notification | Sound |
-|---|---|---|
-| Phone rang | Possible call: station phone ringing | critical |
-| Button pressed | Possible call: incoming page | critical |
-| Both | Possible call: phone ringing and incoming page | only the first |
-| Matched | The call is in. It now opens the call | none |
-| Dismissed | Dismissed: not a call | none |
-| Cancelled | Incoming page cancelled | none |
-| Cancelled, but the phone rang | back to: station phone ringing | none |
-| Expired | No call came | none |
+| State | Title | Body | `phase` | Level and sound |
+|---|---|---|---|---|
+| Phone rang | Possible call | Station phone ringing | `new` | the person's: critical (or the stopgap) or ordinary |
+| Button pressed | Possible call | Incoming page | `new` | the same |
+| The second source arrives | Possible call | Station phone ringing and incoming page | `changed` | `active`, no sound |
+| Cancelled, but the phone rang | Possible call | Station phone ringing | `changed` | `active`, no sound |
+| Matched | The call is in | the source, as before | `ended` | `passive`, no sound; `incident` opens the call |
+| Dismissed | Dismissed | the source | `ended` | `passive`, no sound |
+| Cancelled | Cancelled | Incoming page | `ended` | `passive`, no sound |
+| Expired | No call came | the source | `ended` | `passive`, no sound |
 
-The ending rows are sent as quiet (passive) updates to the phones that were alerted. A match does not replace the
-dispatch alert itself (#563), which is its own.
-
-**Critical alerts** need Apple's entitlement ([above](#4-pushes-to-the-app)). The hub sends these as critical where it
-is granted and as `time-sensitive` until then (Android: a high-importance channel). Nothing in this API depends on it.
+It expires as section 4.3 says for `prealert` (5 minutes, the default pre-alert window); a second source restarts the
+window, and the change carries the new `expires_at`. Changes and endings go to the phones that were alerted, for what is
+left of it and at least 2 minutes. A match does not replace the dispatch alert itself, which is its own.
 
 **Who may press: a permission, not a role (decided 2026-12-24).** **Can send incoming page** belongs to a person.
 
@@ -559,8 +558,8 @@ pre-alerts are (90 days, in the CSV export).
 incident as for a ring. No incident, unit, note or alarm is created or changed. This is one of the app's few allowed
 writes (see Scope).
 
-**Delivery is later work** (#563, #656). The `incoming_page` feature flag stays off until pushes work, so nobody
-is ever given a button that only reaches the console. It needs `[prealert]` on.
+**Delivery is later work** (#563, section 4.3). The `incoming_page` feature flag stays off until pushes work, so nobody
+is ever given a button that only reaches the console. It needs `[prealert]` and the `push` and `auth` features on.
 
 **Live updates** (#561): a change kind `incoming_page` (id `current`); the app refetches the GET.
 

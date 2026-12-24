@@ -13,7 +13,6 @@ PENDING = {
     "/api/v1/incoming-page": "incoming-page",
     "/api/v1/me/incoming-pages/{key}": "me-incoming-page",
     "/api/v1/me/incoming-pages/{key}/cancellation": "me-incoming-page-cancellation",
-    "/api/v1/me/incoming-page-alerts": "me-incoming-page-alerts",
 }
 
 
