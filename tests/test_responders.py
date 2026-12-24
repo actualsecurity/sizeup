@@ -401,6 +401,89 @@ def test_separate_in_between_gives_each_card_its_own(tmp_path, ended):
     assert _both(hub, county, page, "Casey") == ["arrived", "responding"]
 
 
+def _taken_out(rig, page, county, why):
+    """#1228 takes the page back out of the county's card for good; its page_full row says why."""
+    _sql(rig, "CREATE TABLE IF NOT EXISTS page_full (card_id INTEGER PRIMARY KEY, at REAL NOT NULL, into_id INTEGER, "
+              "why TEXT NOT NULL DEFAULT '')")
+    _sql(rig, "UPDATE page_merges SET nested = 0 WHERE card_id = ?", page)
+    _sql(rig, "INSERT INTO page_full (card_id, at, into_id, why) VALUES (?, ?, ?, ?)", page, rig.clock(), county, why)
+
+
+def _shown_as_one(tmp_path):
+    """Val answered on the county card, Casey on the page card, while the two were one; the clock then moves on."""
+    rig, hub, page, county = _nested(tmp_path)
+    hub.answer(county)
+    hub.answer(page, "casey")
+    assert _both(hub, county, page) == ["responding"] * 2 and _both(hub, county, page, "Casey") == ["responding"] * 2
+    rig.at(60)
+    return rig, hub, page, county
+
+
+def test_a_page_taken_out_because_the_call_was_over_stays_linked(tmp_path):
+    rig, hub, page, county = _shown_as_one(tmp_path)
+    _taken_out(rig, page, county, "call_over")
+    rig.at(100)
+    assert _both(hub, county, page) == ["responding"] * 2
+    hub.answer(page, status="not_coming")
+    hub.answer(county, "casey", "arrived")
+    assert _both(hub, county, page) == ["not_coming"] * 2 and _both(hub, county, page, "Casey") == ["arrived"] * 2
+
+
+def test_without_the_reason_recorded_the_link_stays(tmp_path):
+    rig, hub, page, county = _shown_as_one(tmp_path)
+    _sql(rig, "UPDATE page_merges SET nested = 0 WHERE card_id = ?", page)        # no page_full table
+    assert _both(hub, county, page) == ["responding"] * 2
+
+
+def test_separated_is_two_calls(tmp_path):
+    rig, hub, page, county = _shown_as_one(tmp_path)
+    _taken_out(rig, page, county, "separated")
+    assert _both(hub, county, page) == ["responding", None]
+    assert _both(hub, county, page, "Casey") == [None, "responding"]
+
+
+@pytest.fixture(params=["maybe_other", "person"])
+def undecided(request, tmp_path):
+    rig, hub, page, county = _shown_as_one(tmp_path)
+    _taken_out(rig, page, county, request.param)
+    rig.at(100)
+    return rig, hub, page, county
+
+
+def test_undecided_nobody_vanishes(undecided):
+    _, hub, page, county = undecided
+    assert _both(hub, county, page) == ["responding"] * 2 and _both(hub, county, page, "Casey") == ["responding"] * 2
+
+
+def test_undecided_a_new_answer_on_the_page_is_the_pages_only(undecided):
+    _, hub, page, county = undecided
+    hub.answer(page, "jordan")
+    assert _both(hub, county, page, "Jordan") == [None, "responding"]
+
+
+def test_undecided_not_coming_on_the_page(undecided):
+    _, hub, page, county = undecided
+    hub.answer(page, status="not_coming")                  # Val's answer was given on the county card: it stays there
+    assert _both(hub, county, page) == ["responding", "not_coming"]
+    hub.answer(page, "casey", "not_coming")                # Casey's was given on the page: replaced, on both
+    assert _both(hub, county, page, "Casey") == [None, "not_coming"]
+
+
+def test_undecided_a_new_answer_on_the_county_card(undecided):
+    _, hub, page, county = undecided
+    hub.answer(county, status="not_coming")                # replaces the answer that counted on both
+    assert _both(hub, county, page) == ["not_coming", None]
+    hub.answer(county, "casey", "arrived")                 # Casey's was given on the page: still the page's too
+    assert _both(hub, county, page, "Casey") == ["arrived", "responding"]
+
+
+def test_undecided_then_one_again(undecided):
+    rig, hub, page, county = undecided
+    hub.answer(page, status="not_coming")
+    rig.cad.sources.merge_page(page, county, "Lt. Test")
+    assert _both(hub, county, page) == ["not_coming"] * 2 and _both(hub, county, page, "Casey") == ["responding"] * 2
+
+
 def test_an_answer_older_than_its_incident_is_another_calls(tmp_path):
     hub = Hub(tmp_path)
     iid = hub.call()

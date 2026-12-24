@@ -948,6 +948,7 @@ changed. A write is a `PUT` of the whole value with `seq` and `age_s`.
 - **A hub that went back** (its database restored from a little earlier). The app remembers the `updated_at` of the
   answer that acknowledged its change. If a later `current` (or `mine`) is missing or has an older `updated_at`, it
   sends the change again, once: the same `seq` with a new `age_s`.
+  **Known limit:** until that phone's app next runs, a "not coming" the restore lost still shows the member as coming.
 
 **Clocks.** No phone time is ever sent. `age_s` and `eta_s` are durations; `until` is picked on the phone and converted
 to the hub's clock with `server_time`.
@@ -962,10 +963,14 @@ A reopened call (a wrong close undone) shows the answers again, less those since
 
 **Two cards of one call.** An answer stays on the card it was given on. A page merged into or nested in the county's
 card, and a feed's duplicate, are read with that call: each person once, by their latest tap on either card. Cards that
-were shown as one call stay one for the answers, also after a nested page is its own card again: "not coming" on either
-takes the person off both. Only a person saying it is another call (Separate, or undoing a merge) parts them, and each
-card then has its own answers. A closed call reads as at its close. **The handlers' PR must have the hub call
-`settle()` whenever calls change**, so that the pair is on record even when nobody had answered or looked.
+were shown as one call stay one for the answers, also after a nested page is its own card again because the call was
+over: "not coming" on either takes the person off both. A person saying it is another call (Separate, or undoing a
+merge) parts them: each card then has the answers given on it. A page taken back out with **nobody having decided**
+(it may be another call: a second page, a corrected county call; or someone worked on the card) is in between: an answer
+given while the two were shown as one keeps counting on both, so nobody vanishes, until that person next answers on the
+card it was given on; an answer after the page was taken out counts on its own card only. If they become one call again,
+the latest tap counts on both. A closed call reads as at its close. **The handlers' PR must have the hub call `settle()`
+right after calls change, on the leader**, so that the pair is on record even when nobody had answered or looked.
 
 **Duty.** An `until` may be at most 7 days after the tap. With no `until` it ends 24 h after the tap that set it (decided 2026-12-24), so a forgotten one does not stay on the list.
 

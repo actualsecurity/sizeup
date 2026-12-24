@@ -21,12 +21,15 @@ folded into the kept call. Answers stay on the card they were given on and are r
 by their latest tap on either card. Once two cards have been one call they stay one for the answers, however they are
 arranged after (a nested page its own card again): the pair is written down (responder_linked) when an answer is taken
 or read, and by settle(). Only a person saying it is another call parts them (Separate, or undoing a merge): each card
-then has its own answers. A closed call reads as at its close. A card a person dismissed by hand as a duplicate has no
+then has its own answers. Where nesting took a page back out with nobody having decided (page_full.why: maybe another call,
+or someone worked on the card), an answer given while the two were one keeps counting on both until that person next
+answers on the card it was given on, and any answer after the page was taken out counts on its own card only. Only a
+call that was over keeps the two joined for later answers. A closed call reads as at its close. A card a person dismissed by hand as a duplicate has no
 stored link: its answers stay on it. An answer received before its incident was created belongs to an earlier one with
 the same id (a restored database): ignored.
 
 REQUIRED of whoever serves this: call settle() whenever calls change. Without it, two cards that were one call only
-while nobody answered or looked are not known to have been.
+while nobody answered or looked are not known to have been. Right after the CAD's change, on the leader, is enough.
 
 "In the area" keeps only current values: who shares, and from which phone, in hub.sqlite; in or out in one object
 (AreaBlob: an S3 object in a bucket WITHOUT versioning, overwritten), never in SQLite, whose replicas keep old pages.
@@ -45,6 +48,7 @@ from typing import Callable, NamedTuple, Protocol
 
 from sizeup.fence import FencedWrite, refuse
 
+UNDECIDED = ("maybe_other", "person")     # page_full.why: taken out, and nobody said whether it is the same call
 RESPONDING_S = 2 * 3600.0          # "responding" ends this long after the later of the tap and the ETA
 DUTY_S = 24 * 3600.0               # duty with no end ends this long after the tap that set it
 DUTY_MAX_S = 7 * 86400.0           # duty can't be set to end later than this after the tap
@@ -137,6 +141,7 @@ class Scope(NamedTuple):
     """One call's answers: which stored rows are read for it."""
     call: Call
     since: dict[str, float]      # thing -> its card's created_at: every card that is, or has been, one call with it
+    cuts: dict[str, float]       # thing -> only its answers received by then count here (taken out, undecided)
 
 
 class CadCalls:
@@ -158,6 +163,8 @@ class CadCalls:
 
     def parted(self, card: int, calls: list[int]) -> bool:
         """A person said this card is another call than these: its Separate (#1228), or a merge of it undone."""
+        if (self.taken_out(card) or ("", 0.0))[0] == "separated":
+            return True
         marks = ",".join("?" * len(calls))
         return any(self._q(f"SELECT 1 AS x FROM page_merges WHERE card_id = ? AND into_id IN ({marks}) AND {what} LIMIT 1",
                            (card, *calls))
@@ -173,6 +180,13 @@ class CadCalls:
             "SELECT i.id FROM incidents i JOIN source_reports r ON i.source_ref = 'feed:' || r.source || ':' || r.ref "
             "WHERE i.created_at >= ? AND r.merged_into != ''", (since,))]
         return sorted(set(cards))
+
+    def taken_out(self, card: int) -> tuple[str, float] | None:
+        """(why, when) nesting (#1228) took this page's card out of a county call for good: "maybe_other", "person" (the
+        card was worked on), "call_over", "separated", "never" (it was never in one). None: it hasn't, or this CAD doesn't
+        record it."""
+        r = self._q("SELECT why, at FROM page_full WHERE card_id = ?", (card,))
+        return (r[0]["why"], r[0]["at"]) if r else None
 
     def family(self, iid: int) -> tuple[int, list[int]]:
         """(the card that stands for the call, every card of it)."""
@@ -338,15 +352,18 @@ class Responders:
     # -- answers and duty: one history, two shapes ----------------------------------------------------------------
 
     @staticmethod
-    def _current(db, person: str, since: dict[str, float], until: float | None = None) -> dict | None:
+    def _current(db, person: str, since: dict[str, float], until: float | None = None,
+                 cuts: dict[str, float] | None = None) -> dict | None:
         """The person's value now over these things (a call's cards): each thing's newest applied row, then the latest
-        tap among them. until: a closed call's close (what came after is not in its record)."""
+        tap among them. until: a closed call's close (what came after is not in its record). cuts: of another card, only
+        the answer that stood by then, and not once they have answered that card again."""
         per = {}
         marks = ",".join("?" * len(since))
         for r in db.execute(f"SELECT id, device, acted_at, received_at, body, thing FROM responder_changes WHERE person "
                             f"= ? AND applied = 1 AND thing IN ({marks}) ORDER BY id", (person, *since)).fetchall():
             if r[3] >= since[r[5]] and (until is None or r[3] <= until):
                 per[r[5]] = r
+        per = {t: r for t, r in per.items() if not (cuts and t in cuts and r[3] > cuts[t])}
         if not per:
             return None
         r = max(per.values(), key=lambda r: (r[2], r[0]))
@@ -404,7 +421,14 @@ class Responders:
                 cards.update(new)
                 todo += new
         state = self.calls.state(root) or self.calls.state(iid)
-        return Scope(state, {f"call:{c}": self.calls.made(c) or 0.0 for c in sorted(cards)})
+        own = {iid, *self.calls.family(iid)[1]}            # the cards that are one call now
+        doubts = {c: out[1] for c in cards if (out := self.calls.taken_out(c)) and out[0] in UNDECIDED}
+        cuts = {}
+        for c in cards - own:
+            when = [doubts[x] for x in (c, *own) if x in doubts]
+            if when:
+                cuts[f"call:{c}"] = min(when)
+        return Scope(state, {f"call:{c}": self.calls.made(c) or 0.0 for c in sorted(cards)}, cuts)
 
     def _link(self, iid: int) -> None:
         """The cards that are one call now are written down, so that they stay one for the answers."""
@@ -473,7 +497,7 @@ class Responders:
 
         with self._tx() as db:
             def current():
-                return self._current(db, person, scope.since, call.closed_at)
+                return self._current(db, person, scope.since, call.closed_at, scope.cuts)
 
             result = self._change(db, person, device, f"call:{iid}", current, scope.since[f"call:{iid}"], seq, digest,
                                   acted, now, status == "not_coming", make, check)
@@ -494,7 +518,8 @@ class Responders:
         items = []
         if ids:
             with self.mdb._lock:
-                rows = {p: self._current(self.mdb.db, p, scope.since, call.closed_at) for p in ids if p in people}
+                rows = {p: self._current(self.mdb.db, p, scope.since, call.closed_at, scope.cuts)
+                        for p in ids if p in people}
             items = [x for p, row in rows.items() if (x := self._response(people[p], row, at))]
         items.sort(key=lambda x: (x["updated_at"], x["person"]["id"]))
         counts = {"to_station": 0, "to_scene": 0, "arrived": 0, "not_coming": 0}
