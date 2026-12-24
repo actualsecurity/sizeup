@@ -67,7 +67,7 @@ class FakeAccess:
 
     def identify(self, headers):
         e = headers.get("X-Test-User")
-        return Identity(email=e, session="sess-1") if e else None
+        return Identity(email=e, session=headers.get("X-Test-Session") or "sess-1") if e else None
 
 
 class Directory:
@@ -2022,7 +2022,7 @@ def test_no_code_is_made_until_the_button_is_pressed(rig):
     assert "form-action 'self' https://hub.example.org" in out["Content-Security-Policy"]
 
 
-@pytest.mark.parametrize("what", ["no origin", "another site", "another origin", "another person", "a changed field",
+@pytest.mark.parametrize("what", ["no origin", "another site", "another origin", "another person", "another session", "a changed field",
                                   "no tag", "late"])
 def test_the_confirmation_is_the_pages_own_persons_and_unchanged(rig, what):
     s, raw, _, _ = rig.authorize(CASEY, press=False)
@@ -2035,6 +2035,8 @@ def test_the_confirmation_is_the_pages_own_persons_and_unchanged(rig, what):
         headers = {"Origin": "https://other.example.com", "Host": "hub.example.org"}
     elif what == "another person":
         who = RIVA
+    elif what == "another session":                               # the same person, signed in to Access anew
+        headers["X-Test-Session"] = "sess-2"
     elif what == "a changed field":
         form["code_challenge"] = "d" * 43
     elif what == "no tag":
@@ -2198,3 +2200,100 @@ def test_a_late_sign_out_does_not_end_a_newer_sign_in_of_the_same_device(rig):
     sign_in_again()
     assert rig.call("POST", "/auth/v1/revoke", body={"token": first["refresh_token"]})[0] == 200
     assert alive(rig, first["device_id"])
+
+
+# -- bodies being read at once, and the hourly prune ---------------------------------------------------------------------
+
+
+def stall(rig, n, peer):
+    """n sign-in POSTs whose bodies have not arrived: (the gate that lets them finish, their threads, those reading, the
+    answers that came at once)."""
+    gate, reading, done = threading.Event(), [], []
+
+    def one():
+        def read(limit):
+            reading.append(1)
+            gate.wait(10)
+            return b"grant_type=x"
+        done.append(rig.v1.respond("POST", "/auth/v1/token", "", {}, peer, read)[0])
+
+    threads = [threading.Thread(target=one) for _ in range(n)]
+    for t in threads:
+        t.start()
+    end = time.monotonic() + 10
+    while len(reading) + len(done) < n and time.monotonic() < end:
+        time.sleep(0.01)
+    return gate, threads, reading, done
+
+
+def finish(gate, threads):
+    gate.set()
+    for t in threads:
+        t.join(10)
+
+
+def test_the_bodies_read_at_once_are_capped_per_network_and_in_all(rig):
+    gate, threads, reading, done = stall(rig, 200, "2001:db8:1:2::1")
+    try:
+        assert len(reading) == limits_mod.READS_PER_NETWORK and done == [429] * (200 - len(reading))
+        more = [stall(rig, 80, f"203.0.113.{i}") for i in (1, 2)]     # other addresses, up to the total
+        assert [len(m[2]) for m in more] == [80, limits_mod.READS_TOTAL - 160] and set(more[1][3]) == {503}
+        for m in more:
+            finish(m[0], m[1])
+    finally:
+        finish(gate, threads)
+    assert rig.v1.limits._reads == {}                                 # every read gave its place back
+
+
+def test_sixty_reads_from_one_address_at_once_are_all_taken(rig):
+    gate, threads, reading, done = stall(rig, 60, "203.0.113.5")
+    assert len(reading) == 60 and done == []
+    finish(gate, threads)
+
+
+def test_a_read_that_fails_gives_its_place_back(rig):
+    def gone(limit):
+        raise KeyboardInterrupt                                       # (as the server's 408: not an Exception)
+
+    with pytest.raises(KeyboardInterrupt):
+        rig.v1.respond("POST", "/auth/v1/token", "", {}, "203.0.113.5", gone)
+    assert rig.v1.limits._reads == {}
+
+
+def tokens_kept(rig):
+    return rig.mdb.db.execute("SELECT COUNT(*) FROM mobile_refresh").fetchone()[0]
+
+
+def test_ended_sign_ins_are_pruned_hourly_and_not_by_a_refresh(rig):
+    assert rig.db.prune() == 0                                        # no tables yet: nothing to do
+    old = rig.sign_in(CASEY)
+    again(rig, old["refresh_token"])
+    rig.clock.t += 181 * 86400
+    new = rig.sign_in(RIVA)
+    again(rig, new["refresh_token"])
+    assert tokens_kept(rig) == 4                                      # the refresh deleted nothing
+    assert rig.db.prune() == 2 and tokens_kept(rig) == 2
+    rig.clock.t += 181 * 86400
+    assert rig.db.prune() == 2
+    rig.sign_in(OTIS)
+    rig.clock.t += 181 * 86400
+    rig.db._pruned = rig.clock() - 60                                 # within the hour: not again
+    assert rig.db.prune() == 0 and tokens_kept(rig) == 1
+    plan = rig.mdb.db.execute("EXPLAIN QUERY PLAN SELECT hash FROM mobile_refresh WHERE absolute_until < 1").fetchall()
+    assert "mobile_refresh_absolute" in str(plan)
+
+
+def test_a_task_that_may_not_write_skips_the_prune(tmp_path):
+    clock, leader = Clock(), {"me": True}
+    hub = Hub(tmp_path / "hub.sqlite", clock, fence=lambda: leader["me"])
+    hub.sign_in(CASEY)
+    clock.t += 181 * 86400
+    leader["me"] = False
+    assert hub.svc.db.prune() == 0 and hub.mdb.db.execute("SELECT COUNT(*) FROM mobile_refresh").fetchone()[0] == 1
+
+
+def test_the_hub_built_with_the_sign_in_gives_its_janitor_the_prune(hub):
+    cfg, app, _ = hub
+    svc = make_auth(cfg, app, FakeAccess(), Switches(lambda: True, lambda: {"auth": True}), lambda m: None,
+                    {ENV: f"k1:{SECRET}"})
+    assert app.mobile_prune == svc.db.prune

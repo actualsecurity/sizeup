@@ -827,11 +827,13 @@ caps and rate limits as `/api/v1`, and never reaches `CadApi`. The token and rev
   adds anyone. On the console's bootstrap rule (no active admin yet: everyone signed in counts as admin) every person is
   "admin" on `/api/cad/devices`; mobile itself never bootstraps.
 - **Limits.** The sign-in's POSTs have their body read first (5 seconds for all of it, else `408`), then their own pool
-  of 4 slots, waiting up to 2 seconds for one (`503`). A request carrying a token the hub issued counts against that
+  of 4 slots, waiting up to 2 seconds for one (`503`). At most 80 of their bodies are read at once from one address and
+  200 in all; one more is answered at once (`429`, `503`). A request carrying a token the hub issued counts against that
   device alone (10 a minute); any other against its address, an IPv6 one by its /64 (120 at once, 2 a second), and then
   against a bucket all such requests share (600 at once, 50 a second). So phones behind one station-house address are not
   held up by each other or by anything else from it. A genuine access token that has expired counts against its device
-  too. `429` and `503` carry `Retry-After`. At most 5 outstanding unexpired codes per person.
+  too. `GET /api/v1/meta` counts an address the same way (120 at once, 2 a second, an IPv6 one by its /64; all
+  addresses together 600 at once, 50 a second). `429` and `503` carry `Retry-After`. At most 5 outstanding unexpired codes per person.
 - **The device row is cached 5 seconds** in the process (so a request does not take the hub.sqlite lock). Every write
   clears the cache, and a read that began before a write never stores its row, so a revoke is immediate in this process.
   Another task's cache (a task draining across a handoff) can be at most 5 seconds stale. A task that lost the lease

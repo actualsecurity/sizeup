@@ -167,9 +167,15 @@ class V1:
 
     def _signin_post(self, route: Route, params: dict, query: str, headers, peer: str, method: str,
                      read: Callable | None) -> tuple[int, bytes, str, dict]:
-        """A POST of the sign-in: the body is read first, so one that is slow to arrive holds no slot; then the limit
-        of the device whose token it carries, else the address's; then a slot from the sign-in's own pool."""
-        body = read(BODY_MAX) if read else None
+        """A POST of the sign-in: the body is read first, so one that is slow to arrive holds no slot (how many are
+        read at once is capped); then the limit of the device whose token it carries, else the address's; then a slot
+        from the sign-in's own pool."""
+        if busy := self.limits.start_read(peer):
+            return self._raw(self.auth.slow_down(route.path, busy, 1))
+        try:
+            body = read(BODY_MAX) if read else None
+        finally:
+            self.limits.end_read(peer)
         wait = self.limits.signin(self.auth.token_device(headers, body), peer)
         if wait:
             return self._raw(self.auth.slow_down(route.path, 429, wait))

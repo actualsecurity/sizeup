@@ -36,6 +36,7 @@ KEEP_REVOKED_S = 30 * 86400  # a revoked device is shown (Settings) this long
 NAME_MAX, VERSION_MAX = 60, 32
 CODE_PRUNE_S = 3600  # a code expired this long ago is deleted (used or not)
 MAX_OUTSTANDING_CODES = 5  # unexpired, unspent codes per person: the oldest beyond this are dropped
+PRUNE_EVERY_S, PRUNE_BATCH = 3600, 2000  # refresh tokens past their sign-in's end: how often, how many a statement
 CACHE_S = 5  # device(): a row is reused this long; every write of this module clears the cache
 # take_code / rotate outcomes
 OK, REPLAY, EXPIRED, UNKNOWN, REVOKED, REUSE, LIMIT = "ok", "replay", "expired", "unknown", "revoked", "reuse", "limit"
@@ -51,6 +52,7 @@ CREATE TABLE IF NOT EXISTS mobile_refresh (
   absolute_until REAL NOT NULL, used REAL, parent TEXT NOT NULL DEFAULT '', dead INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS mobile_refresh_device ON mobile_refresh (device_id);
 CREATE INDEX IF NOT EXISTS mobile_refresh_parent ON mobile_refresh (parent);
+CREATE INDEX IF NOT EXISTS mobile_refresh_absolute ON mobile_refresh (absolute_until);
 CREATE TABLE IF NOT EXISTS mobile_codes (
   hash TEXT PRIMARY KEY, email TEXT NOT NULL, session TEXT NOT NULL DEFAULT '', challenge TEXT NOT NULL,
   client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, device_name TEXT NOT NULL DEFAULT '', expires REAL NOT NULL,
@@ -83,6 +85,7 @@ class DeviceDb:
         self.mdb, self.clock = mdb, clock
         self._ready = False
         self._touched: dict[str, float] = {}
+        self._pruned = float("-inf")
         self._lock = threading.Lock()
         # The resolver reads a device on EVERY request: a short cache keeps it off mdb._lock (the hub.sqlite
         # connection's lock, shared with the station's ingest). Every write here bumps a generation and clears it (see
@@ -341,8 +344,6 @@ class DeviceDb:
                 d["retried"] = db.execute("SELECT COUNT(*) FROM mobile_refresh WHERE parent = ?", (h,)).fetchone()[0]
                 if d["retried"] >= MAX_CHILDREN:
                     return LIMIT, d, ""
-            # Dead and exchanged tokens are kept until their sign-in ends (ABSOLUTE_S): reuse is seen however late
-            db.execute("DELETE FROM mobile_refresh WHERE absolute_until < ?", (now,))
             db.execute(
                 "INSERT INTO mobile_refresh (hash, device_id, issued, idle_until, absolute_until, parent) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
@@ -359,6 +360,30 @@ class DeviceDb:
             return OK, d, new
 
         return self._tx(work)
+
+    def prune(self) -> int:
+        """Delete the refresh tokens whose sign-in has ended (until then dead and exchanged ones are kept, so reuse is
+        seen however late): at most once an hour, from the hub's janitor, a batch at a time so the lock is let go.
+        Bookkeeping: a task that may not write skips it. How many went."""
+        now = self.clock()
+        if now - self._pruned < PRUNE_EVERY_S:
+            return 0
+        self._pruned = now
+        if not self._q("SELECT 1 FROM mobile_refresh WHERE absolute_until < ? LIMIT 1", (now,)):
+            return 0
+        from sizeup.fence import bookkeeping
+
+        total = 0
+        while True:
+            with bookkeeping(), self.mdb._lock:
+                n = self.mdb.db.execute(
+                    "DELETE FROM mobile_refresh WHERE hash IN "
+                    "(SELECT hash FROM mobile_refresh WHERE absolute_until < ? LIMIT ?)",
+                    (now, PRUNE_BATCH),
+                ).rowcount
+            total += max(n, 0)
+            if n < PRUNE_BATCH:
+                return total
 
     def device_of_refresh(self, token: str) -> str:
         """The device a refresh token belongs to ("" when unknown): a logout proves the device by holding it."""
