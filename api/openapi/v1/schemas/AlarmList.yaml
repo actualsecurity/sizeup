@@ -1,5 +1,5 @@
 type: object
-description: "The alarms and notices the console shows now, newest first (at most 40, so no further pages: `next` is always null)."
+description: "The alarms that are not over and the notices, newest first (at most 100, so no further pages: `next` is always null)."
 required: [items, next, server_time, rev]
 properties:
   items:
