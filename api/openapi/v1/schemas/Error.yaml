@@ -14,7 +14,8 @@ properties:
           Retry-After), internal (500: the handler failed), busy (503: v1's share of concurrent requests is used
           up, with Retry-After), rate_limited (429, with Retry-After), bad_cursor and bad_request (400: a
           bad `after`, `limit` or query), unavailable (503: the CAD could not answer,
-          with Retry-After). With the responder writes (#567, not served yet): call_closed (409), seq_reused (422). With in-the-area (not served yet): area_off and other_device (409). Planned with sign-in (#558): token_expired, device_revoked, invalid_grant, upgrade_required.
+          with Retry-After). Device push (#563, not served yet): push_full (409), push_failed (502), not_registered and
+          critical_not_allowed (409), push_unavailable (503). With the responder writes (#567, not served yet): call_closed (409), seq_reused (422). With in-the-area (not served yet): area_off and other_device (409). Planned with sign-in (#558): token_expired, device_revoked, invalid_grant, upgrade_required.
       message:
         type: string
         description: Human text.

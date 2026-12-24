@@ -485,11 +485,11 @@ under `/api/v1/me/`. It needs the `push` and `auth` features.
 
 | Kind | What raises it | Default | Expires after | Updates and end (silent) |
 |---|---|---|---|---|
-| `dispatch` | a new call: from the county feed, a 60 Control page, or an emergency event typed in | critical | 10 min | corrected type or address; Call closed; Cancelled |
+| `dispatch` | a new call: from the county feed, a 60 Control page, or an emergency event typed in | critical; a non-emergency event ordinary | 10 min | corrected type or address; Call closed; Cancelled |
 | `prealert` | the station phone ringing; the incoming-page button once built (#1229) | critical | 5 min | The call is in; Dismissed; No call came |
 | `emergency` | an emergency button or a mayday on our radios (a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
-| `aircraft` | an HPN airport pre-alert, an aircraft emergency squawk | ordinary | 15 min | changed details; Ended; Dismissed |
-| `radio` | a radio pre-alert that the pre-alert ntfy topic also got | **off** | 10 min | none |
+| `aircraft` | an HPN airport pre-alert the alerts topic gets (or would), an aircraft emergency squawk | ordinary | 15 min | changed details; Ended; Dismissed |
+| `radio` | a radio pre-alert the pre-alert policy pushes, whether or not ntfy took it | **off** | 10 min | none |
 
 - The hub's own health (the status topic) is not sent to phones: it stays on ntfy.
 - **A person's choice** is `critical`, `ordinary` or `off` for the first three, `ordinary` or `off` for the last two:
@@ -524,11 +524,28 @@ critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
 
 **What a push may say:** the call's type and its address, unit ids for an emergency, the channel. **Never** comments or
 notes, a caller, patient details, a dispatcher's or anyone's name, or what was heard on the radio. An address is only
-one that parsed as an address, a known place or a map result: never free text. None: the type alone.
+one that parsed as an address, a known place or a map result: never free text. None: the type alone. Titles are fixed
+words and the department's type names: an emergency is "MAYDAY", "Emergency button" or "Radio emergency"; an airport
+pre-alert is "Airport pre-alert", "Airport alert level 2" or "Aircraft emergency near HPN".
 
-**Update in place, one sound.** The collapse id is the alert's id, so iOS shows one notification per alert. A change or
-an end has no `sound`, so it never sounds again. `rev` counts up: ignore an older one. An end goes only to phones that
-were sent the alert.
+**It reaches the phone with its sound, or an admin sees that it did not.** A duplicate is better than a miss.
+
+- An alert keeps its sound until Amazon SNS has accepted it for that phone, however often its words change first.
+- Everything but a refusal of the message itself is tried again until the alert expires. If the hub cannot tell whether
+  a person may have it (a passing error), it stays queued; only a definite no drops it.
+- No cap drops a `dispatch`, `prealert` or `emergency`: an unusual number is shown to admins and still sent. `aircraft`
+  and `radio` have hourly caps.
+- A phone SNS rejects is marked and shown to admins, not deleted: a bad key would reject all of them.
+
+**Update in place.** The collapse id is the alert's id, so iOS shows one notification per alert. A change or an end has
+no `sound`. `rev` counts up: ignore an older one. An end goes only to phones that were sent the alert. An alert **sounds
+again** (`phase: new`) when a closed or dismissed call is reopened, a non-emergency event becomes an emergency, an
+airport alert level is declared or raised, or the radio pre-alert is pushed again. A notice that becomes an alarm sounds
+then. When the CAD merges one incident into another, the notification carries over to the one that survives (same
+collapse id, silent): it never says Cancelled for a live call.
+
+**How a new call sounds, beside ntfy.** ntfy sends every new county-feed incident alike, emergency or not, at priority 4;
+sizeup sends ntfy nothing for a page's own card. Phones sound for both, and only an emergency is critical.
 
 **What the app shows when it cannot reach the hub:** the payload's own title and body as sent. Nothing is fetched to
 display a notification, and no notification service extension is needed. Opening one while the hub is unreachable shows
@@ -560,7 +577,8 @@ reports `criticalAlertSetting` and handles both levels already. Time-sensitive n
 Notifications" capability, no approval.
 
 **What the app must do.** Ask for alert, sound and (in a build with the entitlement) `criticalAlert` permission; register
-for remote notifications; `PUT` the token and both permissions at sign-in, on a new token, and when a permission changed;
+for remote notifications; `PUT` the token and both permissions **at every launch**, at sign-in, on a new token and when
+a permission changed (it also tells the push service to use a phone it had rejected);
 `DELETE` at sign-out; show the person, plainly, when critical alerts are not allowed and how to allow them; offer the
 choices with the warning above; show app admins "Send test alert"; open `incident` on a tap; no handling is needed for a
 notification to update or stay silent.
@@ -570,7 +588,8 @@ only. It works while `critical_alerts` is still off, so it is proven before the 
 mute switch on and a Focus active: it sounds; a second test a moment later is a separate notification.
 
 **What an admin sees.** Settings > Station > Health, "Phone alerts": phones registered, **who has not allowed critical
-alerts**, what the SNS service last refused, and alerts that expired unsent.
+alerts**, phones the push service rejects, sends that failed or expired, and calls not sent (too old or first seen late,
+over a cap, switched off, over before they could be sent), for the last 24 hours, kept across restarts.
 
 ---
 

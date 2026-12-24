@@ -53,8 +53,8 @@ put:
   summary: Register this phone's push token, and what it may do
   description: >
     Registers or replaces this phone's APNs token and what the person has allowed. The phone is the bearer token's
-    device: no id is sent. Idempotent. The app calls it after sign-in, whenever iOS hands it a new token, and whenever
-    a permission differs from what the hub last answered (checked at each launch and on return to the foreground).
+    device: no id is sent. Idempotent. The app calls it at EVERY launch, after sign-in, whenever iOS hands it a new token,
+    and whenever a permission has changed (checked on return to the foreground).
     The hub keeps the push service's endpoint for the token, never the token, and never answers either.
   requestBody:
     required: true
