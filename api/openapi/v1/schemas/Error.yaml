@@ -9,10 +9,10 @@ properties:
         type: string
         description: >
           A machine code, stable. A code the app does not know is handled by the status. Codes so far:
-          unauthorized (401), user_inactive (403: the person's account was deactivated), forbidden (403: the person may not do this), too_old (409: an incoming page pressed too long ago), not_found (404), method_not_allowed (405, with Allow), uri_too_long (414),
+          unauthorized (401), user_inactive (403: the person's account was deactivated), forbidden (403: their role may not do this), not_found (404), method_not_allowed (405, with Allow), uri_too_long (414),
           station (409: this host is a station, not the hub), updating (503 during a deploy handover, with
           Retry-After), internal (500: the handler failed), busy (503: v1's share of concurrent requests is used
-          up, with Retry-After), rate_limited (429, with Retry-After), bad_cursor and bad_request (400: a
+          up, with Retry-After), rate_limited (429, with Retry-After), too_old (409: an incoming page pressed too long ago), bad_cursor and bad_request (400: a
           bad `after`, `limit` or query), unavailable (503: the CAD could not answer,
           with Retry-After). Planned with sign-in (#558): token_expired, device_revoked, invalid_grant, upgrade_required.
       message:
