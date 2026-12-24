@@ -9,8 +9,9 @@ anything weaker is only a button for a person.
                 when ALL of:
                   - unique: it is the only such incident (two open county calls in the window: a person picks)
                   - no page is on it yet
-                  - the street exactly the feed's (exact_street: the same name, directions before and after, and the
-                    same suffix, said on both); a street the page misheard ("snapped") is weak at most, but for one
+                  - the street exactly the feed's (exact_street: the same name, directions and the same suffix, said
+                    on both; a direction said at the other end, "Sample Rd W" for "W SAMPLE RD", and a name split or
+                    joined, "Park View" for "PARKVIEW", are the same street); a street the page misheard ("snapped") is weak at most, but for one
                     letter off (below)
                   - one letter off (one_letter): the page's street one edit from the feed's in one word (a letter
                     wrong, in, out, or two swapped: one_letter_name; that word letters only, SHORT letters or more,
@@ -59,6 +60,9 @@ anything weaker is only a button for a person.
                 dispatch mode's handling unchanged), and the card shows "Merge into #N" (a person decides,
                 Sources.merge_page; unmerge_page undoes it). Kept in page_merges only: never a "possibly the same" note
     none        anything else
+
+A weak or none page the feed's single open call may still be is not a full card of its own: it is shown nested in that
+call's card, "Same call?", until a person merges or separates it (sizeup/cad/pagenest.py).
 
 Only ever a page's location (speech-to-text) against a feed's typed one. Pure: Sources gathers the incidents."""
 
@@ -390,9 +394,17 @@ def _by_units(evs: list[Evidence]) -> Evidence | None:
 
 
 def exact_street(a: tuple, b: tuple) -> bool:
-    """(pre, suffix, name, post) twice, strictly: the same name, the same directions before and after, and the same
-    suffix said on both ("Sample Rd" is never "Sample", nor "N Sample Rd")."""
-    return a[2] == b[2] and a[0] == b[0] and a[3] == b[3] and bool(a[1]) and a[1] == b[1]
+    """(pre, suffix, name, post) twice, strictly: the same name, the same directions and the same suffix said on both
+    ("Sample Rd" is never "Sample", nor "N Sample Rd"). Two things speech-to-text does are no difference: a direction
+    said at the other end ("Sample Rd W" for the feed's "W SAMPLE RD": the same direction, the same road) and the
+    name's words split, joined or in another order ("Park View" for "Parkview": the same letters)."""
+    if not (a[1] and a[1] == b[1]):
+        return False
+    if (a[0] | a[3]) != (b[0] | b[3]):
+        return False
+    if (a[0], a[3]) != (b[0], b[3]) and ((a[0] and a[3]) or (b[0] and b[3])):
+        return False                                     # a direction at each end: no guessing which
+    return a[2] == b[2] or bool(spellings(a[2]) & spellings(b[2]))
 
 
 MUTUAL = re.compile(r"\bmutual\s*aid\b", re.I)

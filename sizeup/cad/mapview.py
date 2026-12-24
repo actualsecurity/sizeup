@@ -481,7 +481,8 @@ def map_slice(units: list[dict], incidents: list[dict], role, firehouses: list[d
     pins = [{"id": i["id"], "number": i.get("number") or "", "status": i["status"], "emergency": bool(i.get("emergency")),
              "type": i.get("type") or "", "subtype": i.get("subtype") or "", "address": addrunit.shown(i.get("address") or "", i.get("unit") or ""),
              "lat": i["lat"], "lon": i["lon"]}
-            for i in open_incs.values() if i.get("lat") is not None and i.get("lon") is not None]
+            for i in open_incs.values() if i.get("lat") is not None and i.get("lon") is not None
+            and not i.get("nested_in")]               # (a page shown inside a county call's card: no pin of its own)
     return {"stations": firehouses, "markers": markers, "unset": unset, "incidents": pins,
             "avl": {"stale_s": POSITION_STALE_S, "max_age_s": POSITION_MAX_AGE_S, "horizon_s": POSITION_HORIZON_S},
             "display": dict(display) if display else display_zooms()}
@@ -510,7 +511,8 @@ def overview(incidents: list[dict], tactical=("FG1",)) -> list[dict]:
     snippet) or None, note (the newest timeline note, else the newest entry) or None, channels (where
     its traffic comes over: for the "talking now" light), lat, lon."""
     out = []
-    for i in sorted((i for i in incidents if i["status"] in ("queued", "pending", "active")), key=lambda i: i["created_at"]):
+    for i in sorted((i for i in incidents if i["status"] in ("queued", "pending", "active")),
+                    key=lambda i: i["created_at"]):
         on = [a for a in i.get("assignments") or [] if not a.get("cleared_at")]
         radio = next((r for r in i.get("radio") or [] if (r.get("text") or "").strip()), None) or \
             next(iter(i.get("radio") or []), None)
@@ -529,7 +531,7 @@ def overview(incidents: list[dict], tactical=("FG1",)) -> list[dict]:
                       "dispatcher": bool(radio.get("dispatcher"))} if radio else None,
             "note": {"at": note["at"], "kind": note["kind"], "text": _snippet(note["text"], 200), "operator": note.get("operator") or "",
                      "units": [x for x in (note.get("units") or "").split(",") if x]} if note else None,
-            "channels": channels,
+            "channels": channels, **({"nested": True} if i.get("nested_in") else {}),   # (in its county call's card)
             **({k: i.get(k) for k in airport.FIELDS} if i.get("type") == airport.TYPE else {}),   # the tower's facts (#105)
             # a notification's sub-type and its hydrants held OOS (sizeup/cad/notif.py): the wall board's list
             **({"notif": {"kind_name": i["notif"].get("kind_name", ""), "oos": i["notif"].get("oos", 0)}} if i.get("notif") else {}),

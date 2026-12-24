@@ -374,6 +374,7 @@ def test_a_weak_offer_changes_nothing_but_the_button(tmp_path, monkeypatch, case
     def run(sub, scored):
         if not scored:
             monkeypatch.setattr(Sources, "page_feed", lambda self, *a, **k: None)
+            monkeypatch.setattr(Sources, "_nest_safe", lambda self, *a, **k: None)     # (nesting: tests/test_page_nest.py)
         rig = AutoRig(tmp_path / sub)
         places(rig)
         feed_event(rig, "A1", FEED_AT, ("E60",), typ="INVEST/GAS-ODOR")

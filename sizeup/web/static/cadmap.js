@@ -1789,7 +1789,7 @@ window.CadMap = (() => {
     const ov = cad.state.overview || [];
     const emerg = ov.filter((o) => o.emergency && o.status !== "queued")
       .sort((a, b) => (ACTIVE_FIRST[a.status] - ACTIVE_FIRST[b.status]) || (a.created_at - b.created_at));
-    const pages = ov.filter((o) => o.status === "queued");
+    const pages = ov.filter((o) => o.status === "queued" && (BOARD || !o.nested));   // (the board has no queue: it lists them)
     const ne = ov.filter((o) => !o.emergency && o.status !== "queued");
     const n = (k) => emerg.filter((o) => o.status === k).length;
     const counts = [["Active", n("active")], ["Pending", n("pending")], ["Non-emerg", ne.length], ...(pages.length ? [["Pages", pages.length]] : [])];
