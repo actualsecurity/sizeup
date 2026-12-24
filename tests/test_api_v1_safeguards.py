@@ -684,11 +684,11 @@ def conf(tmp_path, text: str):
 def test_mobile_is_off_without_a_section_and_the_shipped_configs_say_off():
     assert load(ROOT / "config.example.toml").mobile_enabled is False
     hub = load(ROOT / "deploy" / "hub" / "config.hub.toml")
-    assert hub.mobile_enabled is False and (hub.mobile_max_requests, hub.mobile_max_streams) == (8, 16)
+    assert hub.mobile_enabled is False and (hub.mobile_max_requests, hub.mobile_max_streams) == (8, 64)
     assert "[mobile]" not in (ROOT / "deploy" / "station" / "config.station.toml").read_text()
 
 
-@pytest.mark.parametrize("requests, streams", [(4, 0), (1, 64), (64, 64), (8, 16)])
+@pytest.mark.parametrize("requests, streams", [(4, 0), (1, 128), (64, 64), (8, 16)])
 def test_mobile_section_enables_and_accepts_the_bounds(tmp_path, requests, streams):
     c = conf(tmp_path, f'[cloud]\nrole = "hub"\n[mobile]\nenabled = true\nmax_requests = {requests}\n'
                        f'max_streams = {streams}\n')
@@ -701,7 +701,7 @@ def test_mobile_defaults_and_no_section(tmp_path):
 
 
 @pytest.mark.parametrize("body", ["enabled = 1", 'enabled = "true"', "max_requests = 0", "max_requests = 65",
-                                  "max_requests = 2.5", "max_requests = true", "max_streams = -1", "max_streams = 65",
+                                  "max_requests = 2.5", "max_requests = true", "max_streams = -1", "max_streams = 129",
                                   "enabeld = true", "token = 'x'"])
 def test_mobile_bad_values_and_unknown_keys_are_refused(tmp_path, body):
     with pytest.raises(ConfigError, match="mobile"):

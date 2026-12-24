@@ -123,6 +123,11 @@ class Reads:
         out.sort(key=lambda a: (a["at"] or 0, a["id"]), reverse=True)
         return [with_rev(a) for a in out]
 
+    def lists_changed(self) -> None:
+        """The change log is about to announce a call or a unit: as alarms_changed, for their two lists."""
+        self._incidents.invalidate()
+        self._units.invalidate()
+
     def alarms_changed(self) -> None:
         """The change log is about to announce an alarm (changelog.py): the app's next GET must not get the list from
         before it."""

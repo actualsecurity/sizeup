@@ -729,7 +729,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                                     gate.fence.ok if gate.fence is not None else None),
                           cad_follow(cad.cad.store), lambda: v1.switches.allows("stream"),
                           fence_ok=gate.fence.ok if gate.fence is not None else None, report=access_log,
-                          alarms=alarm_follow(v1.reads), alarms_changed=v1.reads.alarms_changed)
+                          alarms=alarm_follow(v1.reads), alarms_changed=v1.reads.alarms_changed,
+                          lists_changed=v1.reads.lists_changed)
         v1.changes.attach(cad.cad.store)
 
     class Handler(BaseHTTPRequestHandler):

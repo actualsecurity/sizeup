@@ -65,7 +65,8 @@ class Rig:
         kw = dict(batch_s=0.02, heartbeat_s=0.3, tick_s=0.05, fence_ok=lambda: self.fence[0], visible=everyone,
                   valid=signed_in)
         self.reads = Reads(self.cad)
-        kw.update(alarms=alarm_follow(self.reads), alarms_changed=self.reads.alarms_changed)
+        kw.update(alarms=alarm_follow(self.reads), alarms_changed=self.reads.alarms_changed,
+                  lists_changed=lambda: self.v1.reads.lists_changed())       # (the V1's: what a GET is served from)
         kw.update(feed_kw)
         self.feed = Feed(self.log, cad_follow(self.store), lambda: self.box.switches().allows("stream"), **kw)
         self.feed.bind(self.store)
@@ -1586,3 +1587,58 @@ def test_a_stream_nobody_said_who_may_hold_is_closed(rig, monkeypatch):
     monkeypatch.setattr("sizeup.api.v1.stream.VALID_EVERY_S", 0.0)
     written = []
     assert Body(StreamPlan(rig.feed, ME, None), lambda: None, lambda: False).run(written.append) == "revoked"
+
+
+# -- what is announced is what the next read serves -----------------------------------------------------------------
+
+@pytest.mark.parametrize("kind", ["incident", "unit"])
+def test_a_read_after_a_change_is_never_the_older_list_even_with_another_rebuild_under_way(rig, kind):
+    """In this order: phone B starts rebuilding the list (from the CAD as it was); two commits; the recorder's flush for
+    them; B's build ends; phone A, told of the change, reads at once. The reads' clock is frozen, so without the drop
+    A gets B's list for the whole rebuild floor."""
+    reads = rig.v1.reads
+    inc = rig.incident(("E63",))
+    rig.settle()
+    cache, read = {"incident": (reads._incidents, reads.incidents_all),
+                   "unit": (reads._units, reads.units_all)}[kind]
+    real, built, release = cache.build, threading.Event(), threading.Event()
+
+    def slow():
+        out = real()                                                      # what the CAD held before the commits
+        cache.build = real
+        built.set()
+        assert release.wait(5)
+        return out
+    cache.build = slow
+    b = threading.Thread(target=read)
+    b.start()
+    assert built.wait(5)
+    sub = rig.feed.subscribe()
+    if kind == "incident":
+        rig.cad.note(inc["id"], {"text": "first", "operator": "Lt. Ruiz"})
+        rig.cad.note(inc["id"], {"text": "second", "operator": "Lt. Ruiz"})
+    else:
+        rig.store.set_unit_status(uid(rig.cad, "L31"), "RS", "Lt. Ruiz")
+        rig.store.set_unit_status(uid(rig.cad, "L31"), "OL", "Lt. Ruiz")
+    flush = threading.Thread(target=rig.feed.recorder.flush)
+    flush.start()
+    early = sub.get(0.3)                                                  # nothing is said while B still builds
+    release.set()
+    b.join(5)
+    flush.join(5)
+    told = {c.id: c.rev for c in early + sub.get(1.0) if c.kind == kind}
+    assert told and not early
+    served = {v["id"]: v["rev"] for _, v in read()}
+    assert {i: served[i] for i in told} == told
+
+
+def test_the_server_drops_both_lists_before_it_announces(hub):
+    assert hub.feed.recorder.before == hub.v1.reads.lists_changed
+    assert hub.feed.alarm_recorder.before == hub.v1.reads.alarms_changed
+
+
+def test_the_consoles_streams_are_not_counted_in_the_apps(hub):
+    c = http.client.HTTPConnection("127.0.0.1", hub.port, timeout=5)
+    c.request("GET", "/api/cad/stream")
+    assert c.getresponse().status == 200 and hub.v1.limits.streams() == 0
+    c.close()

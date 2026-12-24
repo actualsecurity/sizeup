@@ -25,6 +25,8 @@ ALARMS have a Recorder of their own (kind "alarm"): a mayday is never held behin
 Its thread scans on the poke at once (at most one scan per ALARM_GAP_S), drops the reads' cached alarm list before it
 says anything (else the app's GET could answer with the list from before), and, while anything is listed, looks again
 every EXPIRY_S: an alarm also leaves the list by time alone, with no commit. Its rows are exactly GET /api/v1/alarms's.
+Both drop the reads' cached lists (alarms; incidents and units) before they announce, so a phone that reads on a
+change is never served the list from before it.
 Both recorders append and announce under one lock, so a stream is told in seq order.
 
 Writes: a CAD commit only pokes the Recorders (an Event.set; never a lock a request thread can hold). The thread for
@@ -519,14 +521,16 @@ class Feed:
                  fence_ok: Callable[[], bool] | None = None, report=None, batch_s: float = BATCH_S,
                  heartbeat_s: float = HEARTBEAT_S, tick_s: float = TICK_S, queue: int = SUBSCRIBER_QUEUE,
                  valid: Callable[[object], bool] | None = None, version: Callable[[], int] | None = None,
-                 alarms: list | None = None, alarms_changed: Callable[[], None] | None = None):
+                 alarms: list | None = None, alarms_changed: Callable[[], None] | None = None,
+                 lists_changed: Callable[[], None] | None = None):
         self.log, self.kinds, self.visible, self.fence_ok = log, kinds, visible, fence_ok
         self.valid = valid
         self.heartbeat_s, self.tick_s, self.queue = heartbeat_s, tick_s, queue
         self._subs: set[Subscription] = set()
         self._mu = threading.Lock()
         publish = threading.Lock()
-        self.recorder = Recorder(log, follow or [], active, self._notify, batch_s, report, version, publish=publish)
+        self.recorder = Recorder(log, follow or [], active, self._notify, batch_s, report, version, publish=publish,
+                                 before=lists_changed)
         self.alarm_recorder = Recorder(log, alarms or [], active, self._notify, 0.0, report, version,
                                        gap_s=ALARM_GAP_S, expiry_s=EXPIRY_S, before=alarms_changed, publish=publish,
                                        prunes=False) if alarms else None

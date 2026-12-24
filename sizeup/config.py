@@ -595,7 +595,7 @@ def _cloud(data: dict) -> dict:
 
 
 MOBILE_REQUESTS_RANGE = (1, 64)       # [mobile] max_requests
-MOBILE_STREAMS_RANGE = (0, 64)        # [mobile] max_streams
+MOBILE_STREAMS_RANGE = (0, 128)       # [mobile] max_streams
 
 
 def _mobile(data: dict, role: str) -> dict:
