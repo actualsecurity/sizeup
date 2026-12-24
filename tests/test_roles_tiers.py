@@ -99,6 +99,7 @@ SAMPLES = [                                              # (path, body, the leve
     ("/api/cad/intel/3/notes", {}, "active"),
     ("/api/cad/intel/3/aircraft", {}, "active"),
     ("/api/cad/intel/notes/3", {}, "active"),
+    ("/api/cad/devices", {}, "active"),                       # the app's devices: one's own (#558)
     ("/api/cad/intel/notes/3/done", {}, "app"),
     ("/api/cad/intel/notes/3/alias", {}, "app"),
     ("/api/cad/alarm/3/ack", {}, "dispatch"),
