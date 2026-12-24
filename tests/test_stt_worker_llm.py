@@ -382,6 +382,7 @@ def test_gaming_aborts_hands_back_and_stops_llama_server_after_a_while(tmp_path,
         wait_for(lambda: w.llm_ok, what="llama-server ok again")
         ihub.add_infer()
         wait_for(lambda: w._llm_call is not None, what="generating")
+        wait_for(lambda: llama.requests, what="the request at the fake")      # (_llm_call is set before it is sent)
         assert llama.requests[-1]["auth"] == f"Bearer {w.llm.key}"
         t_gaming = time.monotonic()
         W.Control(cfg.control_path).set(gaming=True)
