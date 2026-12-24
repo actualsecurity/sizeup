@@ -1604,7 +1604,7 @@ One append-only log of references `(seq, epoch, kind, id, rev, at)` (no payload,
   board), so the first commit after the flag went on is a change. The lock order is in `changelog.py`'s docstring.
 - **Alarms** (`kind: alarm`) are the items of `GET /api/v1/alarms`, built by the reads' own function, so the ids and revs
   are the list's: raised, acknowledged, cleared, put on a call and dropped from the list are each an entry (`rev: ""` for
-  dropped). They have their own thread (`v1-changelog-alarms`) with no batch window, so a mayday is never held behind the
+  dropped). They have their own thread (a second `v1-changelog`) with no batch window, so a mayday is never held behind the
   unit scan: it scans on the commit, at most once per 0.2 s, and drops the reads' cached alarm list before it says
   anything. While anything is listed it also looks every 5 s (an alarm leaves the list by time alone), and a scan that
   fails is tried again after 1 s; a list that cannot be built is never read as empty. **The app still polls

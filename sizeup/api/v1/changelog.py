@@ -346,11 +346,11 @@ class Recorder:
                  notify: Callable[[list[Change]], None], batch_s: float = BATCH_S,
                  report: Callable[[str], None] | None = None, version: Callable[[], int] | None = None,
                  gap_s: float = 0.0, expiry_s: float | None = None, before: Callable[[], None] | None = None,
-                 publish: threading.Lock | None = None, prunes: bool = True, name: str = "v1-changelog"):
+                 publish: threading.Lock | None = None, prunes: bool = True):
         self.log, self.follow, self.active, self.notify = log, follow, active, notify
         self.batch_s, self.report = batch_s, report or (lambda m: None)
         self.gap_s, self.expiry_s, self.before = gap_s, expiry_s, before
-        self.publish, self.prunes, self.name = publish or threading.Lock(), prunes, name
+        self.publish, self.prunes = publish or threading.Lock(), prunes
         self.kinds = [k for k, _ in follow]
         self._listed = self._failed = False
         self.version = version
@@ -372,7 +372,7 @@ class Recorder:
             if self._thread is None:
                 with self._start:
                     if self._thread is None and not self._stop.is_set():
-                        t = threading.Thread(target=self._run, name=self.name, daemon=True)
+                        t = threading.Thread(target=self._run, name="v1-changelog", daemon=True)
                         t.start()
                         self._thread = t
             self._wake.set()
@@ -529,7 +529,7 @@ class Feed:
         self.recorder = Recorder(log, follow or [], active, self._notify, batch_s, report, version, publish=publish)
         self.alarm_recorder = Recorder(log, alarms or [], active, self._notify, 0.0, report, version,
                                        gap_s=ALARM_GAP_S, expiry_s=EXPIRY_S, before=alarms_changed, publish=publish,
-                                       prunes=False, name="v1-changelog-alarms") if alarms else None
+                                       prunes=False) if alarms else None
         self.recorders = [r for r in (self.alarm_recorder, self.recorder) if r is not None]
 
     def poke(self) -> None:
