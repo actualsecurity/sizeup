@@ -3069,6 +3069,10 @@ class Cad:
             f.update(airport.fields(" ".join(inc.page_text)))
         old = self.store.by_source_ref(ref)
         got = self.sources.paging_incident(str(inc.id))
+        byid = False
+        if old is None and got is None:                # this very page is on an incident already (its monitor incident is
+            got = self.sources.page_incident(getattr(inc, "pages", []))     # gone: a restart, a failover, an hour on)
+            byid = got is not None
         if got and (old is None or (old["status"] == "dismissed" and got != old["id"])):
             old = self.store.incident(got)             # attached to an incident a higher tier made (#297), or moved there
                                                        # from its own card (#365: rematch_page)
@@ -3080,6 +3084,8 @@ class Cad:
             at = (inc.page_starts or [inc.opened])[0]
             how, got = self.sources.page(str(inc.id), at, f["address_raw"] or heard, list(inc.units or []), data)
             if how == "attached":
+                if self._page_finished_on(got, inc, lines):   # a finished call: its line and clip only
+                    return self.store.incident(got)
                 self._page_enrich(got, inc, f, lines)         # its scope too (#370)
                 self.auto.on_page(got, list(inc.units or []), at)   # 60 Control mode: "paged", its units (#311, #365)
                 return self.store.incident(got)
@@ -3102,14 +3108,20 @@ class Cad:
             how, got = self.sources.rematch_page(str(inc.id), old["id"], at, f["address_raw"] or heard,
                                                  list(inc.units or []), data)
             if how == "attached":
+                if self._page_finished_on(got, inc, lines):
+                    return self.store.incident(got)
                 self._page_enrich(got, inc, f, lines)     # its scope too (#370)
                 self.auto.on_page(got, list(inc.units or []), at)
                 return self.store.incident(got)
+        if self._page_finished_on(old["id"], inc, lines):   # a finished call: its line and clip only, nothing else moves
+            return self.store.incident(old["id"])
         if self.sources._has_feed(old["id"]):          # a feed's incident: the repeat enriches it (#365), its scope (#370)
             self._page_enrich(old["id"], inc, f, lines)
             self.auto.on_page(old["id"], list(inc.units or []), at)
         else:
             self._page_scope(old["id"], inc)
+        if byid and old["source_ref"] != ref:          # the same page again, on the card an earlier reading made: as it is
+            return old
         if old["status"] != "queued":
             return old
         auth = self.sources.authority(old["id"])
@@ -3130,6 +3142,23 @@ class Cad:
         if not old["type"] and typ:                    # the repeat said what it is
             fill.update(type=typ, subtype=sub, type_note=note)
         return self.store.update_incident(old["id"], fill, log=False)
+
+    def _page_finished_on(self, iid: int, inc, lines: list[str]) -> bool:
+        """A page on an incident already closed or dismissed (it aired before the call ended, processed after: an outage's
+        backfill, a re-transcription): its transcript lines on the timeline, once each, and nothing else. It never
+        reopens it, dispatches units (AutoDispatch.on_page), changes a status or a field, or says anything. True when
+        the incident is finished."""
+        cur = self.store.incident(iid)
+        if cur["status"] not in ("closed", "dismissed") or not self.sources._has_feed(iid):
+            return False
+        self.comms.link_pages(iid, getattr(inc, "pages", []))
+        have = {e["text"] for e in self.store.q("SELECT text FROM events WHERE incident_id = ? AND kind = 'tones'", (iid,))}
+        new = [x for x in dict.fromkeys(str(x)[:2000] for x in lines) if x not in have]
+        if new:
+            with self.store.tx() as db:
+                for x in new:
+                    self.store._event(db, iid, "tones", x, "Paging", at=self.clock())
+        return True
 
     def _page_address(self, raw: str, geo: dict, towns: tuple[str, ...]) -> str:
         """A page's location as the incident stores it (sources.normal_location): the town it names, else the map's

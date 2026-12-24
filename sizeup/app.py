@@ -2669,6 +2669,17 @@ class App:
                 out["held" if cid in self._landed else "sent" if cid in self._sent else "unknown"].append(cid)
         return out
 
+    def _page_reread(self, page_id: str, d) -> None:
+        """A page's text read again (a re-run, Transcribe) that now says another location: its monitor incident takes the
+        better reading (IncidentStore.reread) and the CAD matches it again (Cad.from_monitor: its own still-queued,
+        untouched card joins the feed's incident, Sources.rematch_page). Nothing alerts; never raises."""
+        try:
+            inc = self.store.reread(page_id, d)
+            if inc is not None:
+                self.cad.from_monitor(inc)
+        except Exception as e:  # the CAD must never stop the monitor
+            log(f"CAD: could not match a page read again: {type(e).__name__}: {e}")
+
     def _page_incident(self, page: Page, depts: list[str], d, tones_half: Page | None = None):
         """The page into the monitor's incidents and, through it, the CAD's queue: only when its tones
         name one of ours (IncidentStore.on_page). Returns the incident, or None."""
@@ -3465,6 +3476,7 @@ class App:
         AWS heard alarms, labelled late; the same transmission's alarm is updated, never raised twice); "late" on the
         retext event. language: the engine's detected language, when it said (sizeup/stt_quality.py)."""
         changed = False
+        reread = None
         with self._lock:
             page = next((p for p in self.pages if p.id == cid), None)
         item = page if page is not None else next(
@@ -3497,10 +3509,13 @@ class App:
             d = self._dispatch(text)
             page.dispatch = d.as_dict() if d else None  # type: ignore[attr-defined]
             self._save_page(page)
+            reread = d
         old = next((t.text for t in list(self.store.loose) + [t for i in self.store.incidents for t in i.traffic]
                     if t.id == cid), None)
         changed = changed or (old is not None and old != text)
         self.store.retext(cid, text, status, confidence, model, alt=alt)
+        if page is not None and reread is not None:
+            self._page_reread(cid, reread)
         t = next((x for x in list(self.store.loose) + [x for i in self.store.incidents for x in i.traffic]
                   if x.id == cid), None)
         late = late or bool(getattr(t, "late", False))
