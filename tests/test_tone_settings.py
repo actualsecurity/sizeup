@@ -133,7 +133,8 @@ def test_reread_tones_runs_the_decoder_again_and_queues_a_page_of_ours(tmp_path)
     out = tset(app, action="reread", page=pid)
     assert same([(x["a_hz"], x["b_hz"]) for x in out["pairs"]]) and out["pairs"][1]["names"] == ["Port Chester · Fire"]
     assert [x["role"] for x in out["sequence"]] == ["A", "B", "A", "B"]
-    assert len(app.store.incidents) == 1 and wait(lambda: len(app.cad.store.incidents()) == 2)   # read again: queued
+    # read again: the monitor's incident is made again, the CAD's card for this very page is the one it already has
+    assert len(app.store.incidents) == 1 and len(app.cad.store.incidents()) == 1
     r = next(r for r in app.cad.feed.rows(limit=20) if r["id"] == pid)
     assert r["page"] == "ours" and len(r["tone_seq"]) == 4
     with pytest.raises(CadError, match="no page"):
