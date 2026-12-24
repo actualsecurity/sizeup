@@ -21,8 +21,14 @@ new one. The cost: every hub restart or deploy makes connected apps resnapshot o
 until retention prunes them; a new epoch's first seq is above them (`start_seq`, the head when the log is first
 opened as leader), so nothing of them is ever served again.
 
-Writes: a CAD commit only pokes the Recorder (an Event.set; never a lock a request thread can hold). Its one thread
-wakes on a poke, waits BATCH_S so the commits of a busy minute become one transaction, and appends what changed
+ALARMS have a Recorder of their own (kind "alarm"): a mayday is never held behind the unit scan or the batch window.
+Its thread scans on the poke at once (at most one scan per ALARM_GAP_S), drops the reads' cached alarm list before it
+says anything (else the app's GET could answer with the list from before), and, while anything is listed, looks again
+every EXPIRY_S: an alarm also leaves the list by time alone, with no commit. Its rows are exactly GET /api/v1/alarms's.
+Both recorders append and announce under one lock, so a stream is told in seq order.
+
+Writes: a CAD commit only pokes the Recorders (an Event.set; never a lock a request thread can hold). The thread for
+incidents and units wakes on a poke, waits BATCH_S so the commits of a busy minute become one transaction, and appends what changed
 since the last rev it logged. Nothing runs on a request thread (a GET never writes: the first reader is told 503
 `unavailable` + Retry-After 1 while the recorder makes the tables and the baseline: the heads of what is on the board
 now), nothing at startup, and with the flag off a poke returns at once.
@@ -66,6 +72,9 @@ MAX_ROWS = 100_000
 # rows deleted per pass (one transaction, so a prune never writes a table's worth at once)
 PRUNE_ROWS = 5000
 BATCH_S = 1.0                  # a poke waits this long so a burst of commits is one write
+ALARM_GAP_S = 0.2              # the alarm recorder's scans are at least this far apart (no wait before the first)
+EXPIRY_S = 5.0                 # while an alarm is listed: how soon one that left by time alone is noticed
+RETRY_S = 1.0                  # the alarm recorder tries a failed scan again after this, commit or not
 PRUNE_EVERY_S = 3600.0
 SUBSCRIBER_QUEUE = 256         # one stream's queue: past it the stream is dropped (it resumes from the database)
 # the stream's timing, in one place
@@ -76,7 +85,7 @@ STREAM_WRITE_S = 10.0          # a client that takes no bytes for this long is d
 BACKLOG_ROWS = 500
 VALID_EVERY_S = 5.0            # a stream asks whether its device is still valid this often
 
-MOBILE_KINDS = frozenset({"incident", "unit"})
+MOBILE_KINDS = frozenset({"incident", "unit", "alarm"})
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS mobile_changelog (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
@@ -244,11 +253,11 @@ class ChangeLog:
                                "ON CONFLICT(kind, id) DO UPDATE SET rev = excluded.rev", (kind, id_, rev))
         return out
 
-    def baseline(self, entries: list[tuple[str, str, str]]) -> None:
+    def baseline(self, entries: list[tuple[str, str, str]], kinds: list[str]) -> None:
         """The heads of what exists now, no entries (rebuilt at each start: an earlier run's heads may be from a
         restored database). Nothing is announced that a cursor never had: an app takes its first cursor at the head."""
         with self._txn() as db:
-            db.execute("DELETE FROM mobile_changelog_head")
+            db.executemany("DELETE FROM mobile_changelog_head WHERE kind = ?", [(k,) for k in kinds])
             db.executemany("INSERT INTO mobile_changelog_head (kind, id, rev) VALUES (?, ?, ?)", entries)
 
     def prune(self, force: bool = False) -> int:
@@ -327,13 +336,23 @@ class Recorder:
     """Turns CAD commits into log entries, off every request thread. `follow`: [(kind, scan)], each scan(heads of that
     kind) -> {id: rev} for the objects it follows now (rev "": gone; None: left the followed window, head dropped).
     `active`: the `stream` flag (a poke with it off does nothing and starts nothing).
-    `version`: the CAD's change counter (store.state_rev), so a flush with nothing new since the last reads nothing."""
+    `version`: the CAD's change counter (store.state_rev), so a flush with nothing new since the last reads nothing.
+    `gap_s`: the least time between two flushes. `expiry_s`: while something is listed, flush this often even with no
+    commit (a list that also changes by time). `before`: called when there is something to log, before it is told.
+    `publish`: held across the append and the notify, shared by the recorders of one log (seq order).
+    `prunes`: this one ages the log out."""
 
     def __init__(self, log: ChangeLog, follow: list[tuple[str, Callable[[dict], dict]]], active: Callable[[], bool],
                  notify: Callable[[list[Change]], None], batch_s: float = BATCH_S,
-                 report: Callable[[str], None] | None = None, version: Callable[[], int] | None = None):
+                 report: Callable[[str], None] | None = None, version: Callable[[], int] | None = None,
+                 gap_s: float = 0.0, expiry_s: float | None = None, before: Callable[[], None] | None = None,
+                 publish: threading.Lock | None = None, prunes: bool = True, name: str = "v1-changelog"):
         self.log, self.follow, self.active, self.notify = log, follow, active, notify
         self.batch_s, self.report = batch_s, report or (lambda m: None)
+        self.gap_s, self.expiry_s, self.before = gap_s, expiry_s, before
+        self.publish, self.prunes, self.name = publish or threading.Lock(), prunes, name
+        self.kinds = [k for k, _ in follow]
+        self._listed = self._failed = False
         self.version = version
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -353,7 +372,7 @@ class Recorder:
             if self._thread is None:
                 with self._start:
                     if self._thread is None and not self._stop.is_set():
-                        t = threading.Thread(target=self._run, name="v1-changelog", daemon=True)
+                        t = threading.Thread(target=self._run, name=self.name, daemon=True)
                         t.start()
                         self._thread = t
             self._wake.set()
@@ -366,14 +385,20 @@ class Recorder:
         return self._ready
 
     def _run(self) -> None:
+        wait = None
         while not self._stop.is_set():
-            self._wake.wait()
+            poked = self._wake.wait(wait)
             if self._stop.is_set():
                 break
-            if self._stop.wait(self.batch_s):           # the batch window: a burst of commits is one write
+            if self.batch_s and self._stop.wait(self.batch_s):     # the batch window: a burst of commits is one write
                 break
             self._wake.clear()
-            self.flush()
+            self.flush(timed=not poked)
+            if self.gap_s and self._stop.wait(self.gap_s):         # (a poke meanwhile is kept, and served next)
+                break
+            wait = None
+            if self.expiry_s is not None:
+                wait = RETRY_S if self._failed else self.expiry_s if self._listed else None
 
     def _scan(self, heads: dict) -> dict[tuple[str, str], str | None]:
         seen: dict[tuple[str, str], str | None] = {}
@@ -389,27 +414,35 @@ class Recorder:
         with self._base:
             if self._ready:
                 return
-            self.log.baseline([(k, i, r) for (k, i), r in self._scan({}).items() if r])
+            now = [(k, i, r) for (k, i), r in self._scan({}).items() if r]
+            self.log.baseline(now, self.kinds)
+            self._listed = bool(now)
             self._ready = True
 
-    def flush(self) -> list[Change]:
-        """Compare what is followed with the heads and append what differs. Never raises."""
+    def flush(self, timed: bool = False) -> list[Change]:
+        """Compare what is followed with the heads and append what differs. `timed`: look even with no commit since the
+        last time. Never raises."""
         try:
             if not self.active():
                 return []
             self.prepare()
-            self.log.prune()                             # (hourly; before the gate: an idle board still ages out)
+            if self.prunes:
+                self.log.prune()                         # (hourly; before the gate: an idle board still ages out)
             v = self.version() if self.version is not None else None     # (before the scan: a commit during it is next)
-            if v is not None and v == self._seen_version:
+            if v is not None and v == self._seen_version and not timed:
                 return []
-            heads = self.log.heads()
+            heads = {(k, i): r for (k, i), r in self.log.heads().items() if k in self.kinds}
             seen = self._scan(heads)
             changes = [(k, i, r) for (k, i), r in seen.items()
                        if heads.get((k, i), "") != r and (r is not None or (k, i) in heads)]
-            out = self.log.append(changes) if changes else []
-            self._seen_version = v
-            if out:
-                self.notify(out)
+            if changes and self.before is not None:
+                self.before()
+            with self.publish:
+                out = self.log.append(changes) if changes else []
+                if out:
+                    self.notify(out)
+            self._seen_version, self._failed = v, False
+            self._listed = any(seen.values())
             return out
         except FencedWrite:
             self._seen_version = None
@@ -417,7 +450,7 @@ class Recorder:
         except ChangeLogClosed:
             return []
         except Exception as e:  # noqa: BLE001 - a failure here is the log's, never the CAD's
-            self._seen_version = None
+            self._seen_version, self._failed = None, True
             if not self._said:
                 self._said = True
                 try:
@@ -437,6 +470,17 @@ class Recorder:
 
 
 # -- the CAD's objects as references ----------------------------------------------------------------------------
+
+def alarm_follow(reads) -> list[tuple[str, Callable[[dict], dict]]]:
+    """The alarms GET /api/v1/alarms lists, built by the reads' own function (never their cache), so the ids and revs
+    are the list's. An alarm no longer listed is rev "" (not deleted from the CAD: gone from the list). A list that
+    cannot be built raises: never read as "no alarms"."""
+    def alarms(heads: dict) -> dict:
+        out = {v["id"]: v["rev"] for v in reads._build_alarms()}
+        for i in heads:
+            out.setdefault(i, "")
+        return out
+    return [("alarm", alarms)]
 
 def cad_follow(store) -> list[tuple[str, Callable[[dict], dict]]]:
     """Incidents and units of a CAD store (sizeup/cad/store.py), as what Recorder follows. The rev of each is the
@@ -474,20 +518,32 @@ class Feed:
                  visible: Callable[[object, Change], bool] | None = None, kinds: frozenset = MOBILE_KINDS,
                  fence_ok: Callable[[], bool] | None = None, report=None, batch_s: float = BATCH_S,
                  heartbeat_s: float = HEARTBEAT_S, tick_s: float = TICK_S, queue: int = SUBSCRIBER_QUEUE,
-                 valid: Callable[[object], bool] | None = None, version: Callable[[], int] | None = None):
+                 valid: Callable[[object], bool] | None = None, version: Callable[[], int] | None = None,
+                 alarms: list | None = None, alarms_changed: Callable[[], None] | None = None):
         self.log, self.kinds, self.visible, self.fence_ok = log, kinds, visible, fence_ok
         self.valid = valid
         self.heartbeat_s, self.tick_s, self.queue = heartbeat_s, tick_s, queue
         self._subs: set[Subscription] = set()
         self._mu = threading.Lock()
-        self.recorder = Recorder(log, follow or [], active, self._notify, batch_s, report, version)
+        publish = threading.Lock()
+        self.recorder = Recorder(log, follow or [], active, self._notify, batch_s, report, version, publish=publish)
+        self.alarm_recorder = Recorder(log, alarms or [], active, self._notify, 0.0, report, version,
+                                       gap_s=ALARM_GAP_S, expiry_s=EXPIRY_S, before=alarms_changed, publish=publish,
+                                       prunes=False, name="v1-changelog-alarms") if alarms else None
+        self.recorders = [r for r in (self.alarm_recorder, self.recorder) if r is not None]
 
     def poke(self) -> None:
-        self.recorder.poke()
+        for r in self.recorders:
+            r.poke()
+
+    def prepare(self) -> None:
+        for r in self.recorders:
+            r.prepare()
 
     def bind(self, store) -> None:
         """Tie the recorder to a CAD store's change counter (the gate that skips a flush with nothing new since)."""
-        self.recorder.version = self.recorder.version or (lambda: store.state_rev)
+        for r in self.recorders:
+            r.version = r.version or (lambda: store.state_rev)
 
     def attach(self, store) -> None:
         """Bind, and hook the store's commits (store.py commit_listeners): the one line that connects the CAD."""
@@ -497,9 +553,9 @@ class Feed:
     def ready(self) -> bool:
         """May a reader be served: the baseline exists. If not, the recorder is woken to make it (a GET never
         writes)."""
-        if self.recorder.ready:
+        if all(r.ready for r in self.recorders):
             return True
-        self.recorder.poke()
+        self.poke()
         return False
 
     def serving(self) -> bool:
@@ -535,5 +591,6 @@ class Feed:
             subs = list(self._subs)
         for s in subs:                  # the streams first: the drain is waiting on them
             s.close()
-        self.recorder.stop()
+        for r in self.recorders:
+            r.stop()
         self.log.close()

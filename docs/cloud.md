@@ -1600,6 +1600,18 @@ One append-only log of references `(seq, epoch, kind, id, rev, at)` (no payload,
   built from has changed (`store.state_rev`: a transmission on no incident does not). Request threads never write. The first reader is told
   503 `unavailable` + `Retry-After: 1` until the recorder has made the tables and the baseline (the heads of what is on the
   board), so the first commit after the flag went on is a change. The lock order is in `changelog.py`'s docstring.
+- **Alarms** (`kind: alarm`) are the items of `GET /api/v1/alarms`, built by the reads' own function, so the ids and revs
+  are the list's: raised, acknowledged, cleared, put on a call and dropped from the list are each an entry (`rev: ""` for
+  dropped). They have their own thread (`v1-changelog-alarms`) with no batch window, so a mayday is never held behind the
+  unit scan: it scans on the commit, at most once per 0.2 s, and drops the reads' cached alarm list before it says
+  anything. While anything is listed it also looks every 5 s (an alarm leaves the list by time alone), and a scan that
+  fails is tried again after 1 s; a list that cannot be built is never read as empty. **The app still polls
+  `GET /api/v1/alarms` about every 30 s in the foreground**: a mayday must not depend on one path.
+- **Phones after a deploy.** A new epoch sends every connected phone to the snapshot at once, and v1 serves
+  `[mobile] max_requests` (8) requests at a time: the rest get 503 `busy` with `Retry-After`. The app, on a 409:
+  reads `/api/v1/changes` and `/api/v1/alarms` at once, opens the stream, then waits a random 0 to 10 s before the snapshot,
+  sent with the `If-None-Match` it already has. `[mobile] max_streams` (16 by default, 64 at most) is how many phones can
+  be connected at all.
 - **A new epoch at every start.** The epoch is a random token made when the hub process starts (held in memory), and a
   cursor is `<epoch>-<seq>`, so a cursor from an earlier run answers 409 `epoch_changed` and the app resnapshots. This is what
   makes a restore safe with nothing to check: after a crash failover Litestream may restore `hub.sqlite` about a second

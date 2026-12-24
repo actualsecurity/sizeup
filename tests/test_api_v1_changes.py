@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 
-from sizeup.api.v1.changelog import Change, ChangeLog, Feed, Subscription, cad_follow
+from sizeup.api.v1.changelog import Change, ChangeLog, Feed, Subscription, alarm_follow, cad_follow
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.principal import Principal
@@ -23,6 +23,7 @@ from sizeup.cad.api import CadApi
 from sizeup.fence import FencedWrite
 from sizeup.web.server import WebServer
 from tests import openapi_spec as oas
+from tests.test_alarms import tx
 from tests.test_radios import Clock, cad, uid
 
 DOC = oas.spec()
@@ -53,6 +54,7 @@ class Rig:
     a test starts the real thing."""
 
     def __init__(self, tmp_path: Path, box: Box | None = None, live: bool = False, **feed_kw):
+        from sizeup.api.v1.reads import Reads
         self.clock = Clock()
         self.cad = cad(tmp_path, self.clock)
         self.store = self.cad.store
@@ -62,6 +64,8 @@ class Rig:
         self.log = ChangeLog(tmp_path / "hub.sqlite", lambda: self.fence[0], clock=self.clock)
         kw = dict(batch_s=0.02, heartbeat_s=0.3, tick_s=0.05, fence_ok=lambda: self.fence[0], visible=everyone,
                   valid=signed_in)
+        self.reads = Reads(self.cad)
+        kw.update(alarms=alarm_follow(self.reads), alarms_changed=self.reads.alarms_changed)
         kw.update(feed_kw)
         self.feed = Feed(self.log, cad_follow(self.store), lambda: self.box.switches().allows("stream"), **kw)
         self.feed.bind(self.store)
@@ -71,8 +75,8 @@ class Rig:
         self.path = tmp_path
 
     def settle(self):
-        """What the recorder does after a burst of commits, now."""
-        return self.feed.recorder.flush()
+        """What the recorders do after a burst of commits, now."""
+        return [c for r in self.feed.recorders for c in r.flush()]
 
     def touch(self):
         """A commit that really writes a row (the CAD counts a transaction that wrote nothing as no change, so the
@@ -486,7 +490,7 @@ def hub(tmp_path):
     v1 = srv.httpd.RequestHandlerClass.v1
     v1.changes.heartbeat_s, v1.changes.tick_s, v1.changes.recorder.batch_s = 0.3, 0.05, 0.02
     v1.changes.visible, v1.changes.valid = everyone, signed_in
-    v1.changes.recorder.prepare()             # the recorder's first run (a reader is told 503 until it has been)
+    v1.changes.prepare()                      # the recorders' first run (a reader is told 503 until it has been)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     h = type("Hub", (), {})()
     h.srv, h.box, h.cad, h.v1, h.feed, h.port = srv, box, c, v1, v1.changes, srv.httpd.server_address[1]
@@ -763,7 +767,7 @@ def test_the_log_costs_a_few_wal_frames_per_batch_and_startup_writes_nothing(tmp
     # the three tables, made on first use
     first = wal_frames_written([hub], lambda: log.head())["hub"]
     assert first <= 12
-    log.baseline([("unit", str(i), "0" * 16) for i in range(250)])                  # a board's heads, once
+    log.baseline([("unit", str(i), "0" * 16) for i in range(250)], ["unit"])                  # a board's heads, once
     n = 100
     entries = [("unit", str(i), f"{i:016x}") for i in range(n)]
     batch = wal_frames_written([hub], lambda: log.append(entries))["hub"]
@@ -1410,3 +1414,131 @@ def test_a_stream_slot_is_released_exactly_once_when_evict_and_the_streams_own_e
     for x in t:
         x.join(10)
     assert not any(x.is_alive() for x in t) and released == [1]
+
+
+# -- alarms: a mayday on the stream --------------------------------------------------------------------------------
+
+def mayday(rig_or_cad, clock, tid="FG1-9", text="Engine 64 mayday mayday", **kw):
+    return rig_or_cad.alarms.on_traffic(tx(tid, text, rig="E64", radio_id="6401", at=clock() - 5, **kw))
+
+
+def listed(reads) -> dict:
+    """What GET /api/v1/alarms lists now: id -> rev."""
+    reads.alarms_changed()
+    return {a["id"]: a["rev"] for a in reads.alarms_all()}
+
+
+def test_an_alarms_entries_are_the_alarm_lists_own_ids_and_revs_from_raised_to_gone(rig):
+    said: dict = {}
+
+    def step() -> list:
+        out = [c for c in rig.settle() if c.kind == "alarm"]
+        for c in out:
+            said[c.id] = c.rev
+        assert {i: r for i, r in said.items() if r} == listed(rig.reads)
+        return out
+
+    inc = rig.incident(("E63",))
+    step()
+    a = mayday(rig.cad, rig.clock)
+    aid = str(a["id"])
+    assert [c.id for c in step()] == [aid]                                          # raised
+    rig.cad.alarm_ack(a["id"], {"operator": "Lt. Ruiz"})
+    assert [c.id for c in step()] == [aid]                                          # acknowledged
+    rig.cad.alarm_clear(a["id"], {"operator": "Lt. Ruiz"})
+    assert [c.id for c in step()] == [aid]                                          # cleared
+    rig.clock.t += 13 * 3600                                                       # gone by time alone: no commit
+    assert rig.settle() == [] or "alarm" not in {c.kind for c in rig.settle()}      # (a commit-gated look sees nothing)
+    gone = rig.feed.alarm_recorder.flush(timed=True)
+    assert [(c.id, c.rev) for c in gone] == [(aid, "")]
+    said[aid] = ""
+    step()
+    assert inc
+
+
+def test_an_alarm_linked_to_a_call_and_its_call_ending_stay_the_lists(rig):
+    a = mayday(rig.cad, rig.clock)
+    rig.settle()
+    aid = str(a["id"])
+    before = listed(rig.reads)[aid]
+    inc = rig.incident(("E64",))
+    with rig.store.tx() as db:
+        db.execute("UPDATE alarms SET incident_id = ? WHERE id = ?", (inc["id"], a["id"]))
+    out = {(c.kind, c.id): c.rev for c in rig.settle()}
+    assert out[("alarm", aid)] == listed(rig.reads)[aid] != before
+    rig.cad.alarm_ack(a["id"], {"operator": "Lt. Ruiz"})
+    rig.cad.close(inc["id"], {"operator": "Lt. Ruiz", "disposition": "COMPLETE"})
+    rig.settle()
+    heads = {i: r for (k, i), r in rig.log.heads().items() if k == "alarm"}
+    assert heads == listed(rig.reads)
+
+
+def test_an_alarm_list_that_cannot_be_built_is_never_read_as_no_alarms(rig, monkeypatch):
+    mayday(rig.cad, rig.clock)
+    rig.settle()
+    head = rig.log.head()
+    monkeypatch.setattr(rig.cad, "alarms_state", lambda now=None: None)
+    rig.touch()
+    assert [c for c in rig.feed.alarm_recorder.flush()] == [] and rig.log.head() == head
+    assert rig.feed.alarm_recorder._failed
+    monkeypatch.undo()
+    assert rig.feed.alarm_recorder.flush() == [] and not rig.feed.alarm_recorder._failed
+
+
+def test_the_alarm_scan_writes_nothing_to_cad_sqlite(rig):
+    mayday(rig.cad, rig.clock)
+
+    def rows():
+        names = [r[0] for r in rig.store.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        return rig.store.db.total_changes, {n: [tuple(r) for r in rig.store.db.execute(f'SELECT * FROM "{n}"')]
+                                            for n in names}
+    before = rows()
+    assert any(c.kind == "alarm" for c in rig.settle())
+    rig.feed.alarm_recorder.flush(timed=True)
+    assert rows() == before
+
+
+def test_a_mayday_reaches_a_listener_in_a_second_with_the_unit_scan_stuck_and_the_get_is_fresh(hub):
+    stuck, release = threading.Event(), threading.Event()
+
+    def never(heads):
+        stuck.set()
+        release.wait(20)
+        return {}
+    hub.box.flags["reads"] = True
+    hub.feed.recorder.follow, hub.feed.recorder.batch_s = [("incident", never)], 1.0
+    try:
+        s = Sse(hub.port, headers=dev())
+        s.event()
+        hub.cad.create({"type": "STRU", "address": "5 Sample Way", "operator": "Lt. Ruiz"})
+        assert stuck.wait(5)
+        assert read(hub, "/api/v1/alarms")[1]["items"] == []          # (the reads' cache now holds "no alarms")
+        started = time.monotonic()
+        a = mayday(hub.cad, hub.cad.clock)
+        while True:
+            e = s.until("change", timeout=1.0)
+            if e[2]["kind"] == "alarm":
+                break
+        assert time.monotonic() - started < 1.0
+        items = read(hub, "/api/v1/alarms")[1]["items"]
+        assert [(i["id"], i["rev"]) for i in items] == [(str(a["id"]), e[2]["rev"])]
+        s.close()
+    finally:
+        release.set()
+
+
+def test_the_alarm_recorder_looks_again_by_itself_while_an_alarm_is_listed(tmp_path, monkeypatch):
+    monkeypatch.setattr("sizeup.api.v1.changelog.ALARM_GAP_S", 0.01)
+    monkeypatch.setattr("sizeup.api.v1.changelog.EXPIRY_S", 0.05)
+    r = Rig(tmp_path, live=True)
+    try:
+        r.feed.prepare()
+        a = mayday(r.cad, r.clock)
+        wait_for(lambda: ("alarm", str(a["id"])) in r.log.heads())
+        r.cad.alarm_clear(a["id"], {"operator": "Lt. Ruiz"})
+        wait_for(lambda: r.feed.alarm_recorder._seen_version == r.store.state_rev)
+        r.clock.t += 13 * 3600                                       # no commit from here on
+        wait_for(lambda: ("alarm", str(a["id"])) not in r.log.heads())
+        assert r.log.since(0, 500)[-1][1:4] == ("alarm", str(a["id"]), "")
+    finally:
+        r.close()

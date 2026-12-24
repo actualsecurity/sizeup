@@ -169,7 +169,7 @@ from sizeup import fence as fence_mod
 from sizeup import memdiag
 from sizeup import sourcekeys
 from sizeup.api.v1 import errors as v1_errors
-from sizeup.api.v1.changelog import STREAM_WRITE_S, ChangeLog, Feed, cad_follow
+from sizeup.api.v1.changelog import STREAM_WRITE_S, ChangeLog, Feed, alarm_follow, cad_follow
 from sizeup.api.v1.handler import V1
 from sizeup.cad import prefs as prefs_mod
 from sizeup import rbac
@@ -727,7 +727,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
         v1.changes = Feed(ChangeLog(Path(cad.cad.store.path).parent / "hub.sqlite",
                                     gate.fence.ok if gate.fence is not None else None),
                           cad_follow(cad.cad.store), lambda: v1.switches.allows("stream"),
-                          fence_ok=gate.fence.ok if gate.fence is not None else None, report=access_log)
+                          fence_ok=gate.fence.ok if gate.fence is not None else None, report=access_log,
+                          alarms=alarm_follow(v1.reads), alarms_changed=v1.reads.alarms_changed)
         v1.changes.attach(cad.cad.store)
 
     class Handler(BaseHTTPRequestHandler):

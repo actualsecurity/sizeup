@@ -64,6 +64,11 @@ class _Cached:
         self._lock = threading.Lock()
         self._at, self._rev, self._value, self._failed = 0.0, None, None, None
 
+    def invalidate(self) -> None:
+        """The next get() builds afresh, floor or no floor."""
+        with self._lock:
+            self._value, self._failed = None, None
+
     def get(self, rev):
         with self._lock:
             now = self.clock()
@@ -114,6 +119,11 @@ class Reads:
                for a in st.get(key) or []]
         out.sort(key=lambda a: (a["at"] or 0, a["id"]), reverse=True)
         return [with_rev(a) for a in out]
+
+    def alarms_changed(self) -> None:
+        """The change log is about to announce an alarm (changelog.py): the app's next GET must not get the list from
+        before it."""
+        self._alarms.invalidate()
 
     def incidents_all(self):
         return self._incidents.get(self._cad.store.rev)

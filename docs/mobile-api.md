@@ -385,7 +385,7 @@ declared type. So: **foreground stream + background push + cursor resume.**
 
 | State | Mechanism |
 |---|---|
-| App in foreground | `GET /api/v1/stream?after=<seq>&epoch=<e>` (SSE). Events `change` = a reference `{seq, epoch, kind: incident\|unit, id, rev, at, server_time}` (no payload, no `op`: a deletion is an empty `rev`), each with `id: <epoch>-<seq>` (`hello` has one too: the cursor the stream starts from); resume with `Last-Event-ID`. An `event: heartbeat` every 15 s (not 1 s state pushes). Filtered per principal (kinds, and a visibility predicate PR 2 supplies: until then the feed is not served) |
+| App in foreground | `GET /api/v1/stream?after=<seq>&epoch=<e>` (SSE). Events `change` = a reference `{seq, epoch, kind: incident\|unit\|alarm, id, rev, at, server_time}` (no payload, no `op`: a deletion, or an alarm no longer listed, is an empty `rev`), each with `id: <epoch>-<seq>` (`hello` has one too: the cursor the stream starts from); resume with `Last-Event-ID`. An `event: heartbeat` every 15 s (not 1 s state pushes). Filtered per principal (kinds, and a visibility predicate PR 2 supplies: until then the feed is not served) |
 | Backgrounded or killed | APNs/FCM ([§4](#4-pushes-to-the-app)). The push carries a reference (kind, id), not the object |
 | Back to foreground | `GET /api/v1/changes?after=<cursor>&limit=500`, then reopen the stream. `410 {oldest}` means the cursor is too old: resnapshot with `GET /api/v1/snapshot` (active incidents, units, open alarms) |
 | Bad network | The same `changes` endpoint as a long poll (`&wait=25`, under Cloudflare's 100 s) (planned, not in #561) |
