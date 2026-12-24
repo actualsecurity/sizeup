@@ -1,0 +1,22 @@
+type: object
+description: >
+  In or out, and nothing else. The hub refuses any other field (400), so a position can never be accepted,
+  stored or logged. This is an exception to "unknown fields are ignored".
+required: [inside, seq, age_s]
+additionalProperties: false
+properties:
+  inside: {type: boolean}
+  seq:
+    type: integer
+    minimum: 1
+    description: >
+      This phone's own counter: one higher for every change the person makes on it, never reused. A retry sends the
+      same seq. It orders one phone's changes and makes a retry harmless.
+      One counter for all of a phone's writes will do.
+  age_s:
+    type: number
+    minimum: 0
+    maximum: 86400
+    description: >
+      Seconds since the phone actually found itself in or out (not since it last sent it), worked out
+      again for every retry. A remembered answer is never sent as a new one.

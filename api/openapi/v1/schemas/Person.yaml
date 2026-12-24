@@ -1,0 +1,7 @@
+type: object
+description: A member as others see them. Never an email. Later fields (qualifications) are added here.
+required: [id, name, callsign]
+properties:
+  id: {type: string, description: "The hub's id for the person, stable across their phones."}
+  name: {type: string, description: "As set in Settings > Users; empty if nobody has named them yet."}
+  callsign: {type: string, description: "Empty for none."}

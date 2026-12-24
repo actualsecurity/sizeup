@@ -1,0 +1,24 @@
+type: object
+required: ["on", seq, age_s]
+properties:
+  "on": {type: boolean}
+  until:
+    type: number
+    description: >
+      Optional, only with on true: when duty ends, unix seconds on the HUB's clock (the app converts the time
+      picked using `server_time`). Must be after the tap. Left out: 24 h after the tap.
+  seq:
+    type: integer
+    minimum: 1
+    description: >
+      This phone's own counter: one higher for every change the person makes on it, never reused. A retry sends the
+      same seq. It orders one phone's changes and makes a retry harmless.
+      One counter for all of a phone's writes will do.
+  age_s:
+    type: number
+    minimum: 0
+    maximum: 86400
+    description: >
+      Seconds from the person's tap to this send, worked out again for every retry, on a clock that keeps running
+      while the phone sleeps and that changing the phone's time does not move. The hub dates the change at its own
+      receive time less this, so the phone's wall clock is never compared with the hub's.

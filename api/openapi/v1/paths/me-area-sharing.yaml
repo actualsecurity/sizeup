@@ -1,0 +1,71 @@
+put:
+  operationId: putMyAreaSharing
+  summary: Turn my in-the-area sharing on, pause it or off
+  description: >
+    The only way sharing starts, so a late or repeated report can never turn it back
+    on. Safe to send again (`seq`).
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/AreaSharingWrite.yaml
+        example:
+          $ref: ../examples/AreaSharingWrite.yaml
+  responses:
+    "200":
+      description: What became of it, and the value as it now is.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/AreaResult.yaml
+          example:
+            $ref: ../examples/AreaSharingResult.yaml
+    "400":
+      description: "A body that is not the schema's, or breaks a rule in it (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "422":
+      description: "This seq was already used by this phone for something else (seq_reused)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After: send the same request again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

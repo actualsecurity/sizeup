@@ -1,0 +1,25 @@
+type: object
+required: [sharing, seq, age_s]
+additionalProperties: false
+properties:
+  sharing:
+    type: string
+    enum: ["on", paused, "off"]
+    description: >
+      on: opt in (or resume), and make this phone the one that reports. paused and off (from any of the person's
+      phones) make the hub forget inside or outside at once.
+  seq:
+    type: integer
+    minimum: 1
+    description: >
+      This phone's own counter: one higher for every change the person makes on it, never reused. A retry sends the
+      same seq. It orders one phone's changes and makes a retry harmless.
+      One counter for all of a phone's writes will do.
+  age_s:
+    type: number
+    minimum: 0
+    maximum: 86400
+    description: >
+      Seconds from the person's tap to this send, worked out again for every retry, on a clock that keeps running
+      while the phone sleeps and that changing the phone's time does not move. The hub dates the change at its own
+      receive time less this, so the phone's wall clock is never compared with the hub's.
