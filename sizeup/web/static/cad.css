@@ -1236,6 +1236,8 @@
   .alarm-held-list { display: flex; flex-direction: column; gap: var(--s-1); max-block-size: 30vh; overflow-y: auto; }
   .alarm-held-count { font-weight: 700; }
   .alarm-allclear[aria-disabled="true"] { opacity: 0.5; }
+  .alarm-confirm { z-index: calc(var(--z-toast) - 1); }        /* over the alarm overlay it was asked from */
+  .alarm-confirm-who { margin: 0; font-size: var(--fs-lg); line-height: var(--lh-lg); }
   /* the emergency window (alarms.Windows): "Recording until 20:09 (emergency)", All clear next to Acknowledge */
   .alarm-window { color: var(--warn); font-weight: 700; }
   .alarm-stuck { color: var(--text-2); }               /* "emergency flag stuck on BUS237 (21237)" (#190) */

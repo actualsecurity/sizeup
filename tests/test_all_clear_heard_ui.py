@@ -84,6 +84,28 @@ def cleared(pg, site, aid):
     assert site.cad.alarms.get(aid)["clear_at"]
 
 
+def asked(pg):
+    return pg.locator(".alarm-confirm .dialog")
+
+
+def confirm(pg):
+    asked(pg).get_by_role("button", name="All clear").click()
+
+
+def armed(pg):
+    """Every All clear on the screen is live (none waiting out a move)."""
+    pg.wait_for_function("!document.querySelector('.alarm-allclear[aria-disabled]')")
+
+
+def middle(locator):
+    b = locator.bounding_box()
+    return b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+
+
+def none_cleared(site, ids):
+    assert [i for i in ids if site.cad.alarms.get(i)["clear_at"]] == []
+
+
 def test_the_banner_has_all_clear_for_a_heard_mayday(engine, site):
     aid = say(site)
     pg = console(engine, site)
@@ -175,6 +197,7 @@ def test_an_old_button_maydays_row_never_swallows_a_later_emergencys_window(engi
     assert win.count() == 1 and held_rows(pg).count() == 1
     assert "Recording until" not in held_rows(pg).inner_text()
     held_rows(pg).get_by_role("button", name="All clear").click()
+    confirm(pg)
     cleared(pg, site, old)
     pg.wait_for_function("!document.querySelector('.alarm-held')")
     assert win.count() == 1 and site.cad.alarms.windows.state() and pg.errors == []
@@ -190,7 +213,7 @@ def test_squawks_keep_no_all_clear(engine, site):
 
 
 @pytest.mark.parametrize("acked", [False, True])
-def test_a_second_tap_in_the_same_place_never_clears_another_mayday(engine, site, acked):
+def test_with_two_up_all_clear_names_the_one_and_a_double_tap_clears_nothing(engine, site, acked):
     ids = [say(site, "FG1-1", ago=30), say(site, "FG1-2", ago=5, rig="L31", radio_id="3101")]
     if acked:
         for i in ids:
@@ -198,16 +221,79 @@ def test_a_second_tap_in_the_same_place_never_clears_another_mayday(engine, site
     pg = console(engine, site)
     button = pg.locator(".alarm-held" if acked else ".alarm-card").first.get_by_role("button", name="All clear")
     button.wait_for()
-    pg.wait_for_function("!document.querySelector('.alarm-allclear[aria-disabled]')")
-    box = button.bounding_box()
-    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    armed(pg)
+    pg.mouse.dblclick(*middle(button))                             # the newest is on top: L31's
+    asked(pg).wait_for()
+    said = asked(pg).inner_text()
+    assert "L31" in said and "FG1" in said and "MAYDAY" in said and ":" in pg.inner_text(".alarm-confirm-who")
+    assert "E64" not in pg.inner_text(".alarm-confirm-who")
+    shot(pg, f"confirm-{'strip' if acked else 'banner'}")
+    pg.wait_for_timeout(300)
+    none_cleared(site, ids)
+    confirm(pg)
+    cleared(pg, site, ids[1])
+    none_cleared(site, ids[:1])
+    assert pg.errors == []
+
+
+def test_the_radio_rows_menu_asks_too(engine, site):
+    ids = [say(site, "FG1-1", ago=30), say(site, "FG1-2", ago=5, rig="L31", radio_id="3101")]
+    for i in ids:
+        site.cad.alarm_ack(i, {"operator": "JD"})
+    pg = console(engine, site, "/cad#radio")
+    pg.locator('button[aria-label^="Actions:"][aria-label*="E64"]').click()
+    pg.get_by_role("menuitem", name="All clear").click()
+    asked(pg).wait_for()
+    assert "E64" in pg.inner_text(".alarm-confirm-who")
+    pg.keyboard.press("Escape")
+    pg.wait_for_timeout(300)
+    none_cleared(site, ids)
+
+
+def test_a_long_scrolled_list_keeps_its_place_when_another_row_changes(engine, site):
+    ids = [say(site, f"FG1-{i}", ago=300 - i * 10, rig=f"E{60 + i}") for i in range(12)]
+    for i in ids:
+        site.cad.alarm_ack(i, {"operator": "JD"})
+    pg = console(engine, site, width=390)
+    held_rows(pg).first.wait_for()
+    armed(pg)
+    row = held_rows(pg).filter(has_text="E63 ")
+    row.scroll_into_view_if_needed()
+    scrolled = pg.evaluate("document.querySelector('.alarm-held-list').scrollTop")
+    assert scrolled > 0
+    button = row.get_by_role("button", name="All clear")
+    x, y = middle(button)
+    node = button.element_handle()
+    t = site.cad.alarms.get(ids[11])                               # another row's transcript is revised
+    site.cad.alarms.on_traffic(tx("FG1-11", text="mayday mayday firefighter down", at=t["at"], rig="E71",
+                                  radio_id="6401"))
+    pg.wait_for_function("document.querySelector('.alarm-held').textContent.includes('FIREFIGHTER DOWN')")
+    assert node.evaluate("(b) => b.isConnected")                   # the same button, not a new one
+    assert abs(pg.evaluate("document.querySelector('.alarm-held-list').scrollTop") - scrolled) <= 40
+    pg.wait_for_timeout(1200)
     pg.mouse.click(x, y)
-    cleared(pg, site, ids[1])                                          # the newest is on top
-    for _ in range(4):
-        pg.wait_for_timeout(100)
-        pg.mouse.click(x, y)
     pg.wait_for_timeout(500)
-    assert site.cad.alarms.get(ids[0])["clear_at"] is None and pg.errors == []
+    none_cleared(site, ids)
+    if asked(pg).count():                                          # whatever is there now, it says who
+        under = pg.evaluate("([x, y]) => document.querySelector('.alarm-confirm-who').textContent", [x, y])
+        assert under.split(" on ")[0] in [f"E{60 + i}" for i in range(12)]
+
+
+def test_a_card_that_grows_holds_every_all_clear(engine, site):
+    low = say(site, "FG1-1", ago=30)
+    top = say(site, "FG1-2", ago=5, text="", emergency=True, rig="L31", radio_id="3101")
+    pg = console(engine, site)
+    button = pg.locator(".alarm-card").nth(1).get_by_role("button", name="All clear")
+    button.wait_for()
+    armed(pg)
+    before = button.bounding_box()["y"]
+    t = site.cad.alarms.get(top)                                   # the newer card's transcript arrives
+    site.cad.alarms.on_traffic(tx("FG1-2", text="mayday mayday " + "we are on the second floor " * 8, at=t["at"],
+                                  rig="L31", radio_id="3101", emergency=True))
+    pg.wait_for_function("document.querySelector('.alarm-card .alarm-text').textContent.includes('second floor')")
+    assert button.bounding_box()["y"] > before + 10
+    assert button.get_attribute("aria-disabled") == "true"
+    none_cleared(site, [low, top])
 
 
 def test_with_many_waiting_the_newest_is_in_view_and_the_count_shown(engine, site):

@@ -129,32 +129,6 @@ def test_all_clear_on_a_heard_mayday_roles_audit_and_the_events_line(tmp_path):
     assert "; all clear from Jordan" in lines[-1]
 
 
-def test_an_all_clear_is_pushed_once(tmp_path, ntfy):
-    cad = make_cad(tmp_path)
-    notified(cad, ntfy)
-    a = mayday(cad)
-    cad.alarm_clear(a["id"], OP)                                   # cleared without an Acknowledge first
-    with pytest.raises(Exception, match="already cleared"):
-        cad.alarm_clear(a["id"], OP)
-    with pytest.raises(Exception, match="already acknowledged"):
-        cad.alarm_ack(a["id"], OP)
-    got = titles(cad, ntfy)
-    assert len(got) == 2 and got[1].startswith("All clear: MAYDAY")
-    assert "all clear from Casey" in ntfy.got[1]["message"] and ntfy.got[1]["topic"] == "sizeup-test-alarms-0123"
-    assert ntfy.got[1]["priority"] == 4
-
-
-def test_a_notice_or_an_aircraft_all_clear_is_not_pushed(tmp_path, ntfy):
-    cad = make_cad(tmp_path)
-    notified(cad, ntfy)
-    n = mayday(cad, "p-1", source="WCPD Ch 1", talkgroup=383, rig="", radio_id="5550001", text="", emergency=True)
-    air = cad.alarms.on_aircraft({"hex": "a00000", "code": "7700", "meaning": "squawk 7700 (emergency)",
-                                  "callsign": "N000ZZ", "at": time.time()}, push=False)
-    cad.alarm_clear(n["id"], OP)
-    cad.alarm_clear(air, OP)
-    assert titles(cad, ntfy) == []
-
-
 def test_the_link_made_after_the_all_clear_says_so(tmp_path):
     cad = make_cad(tmp_path)
     a = mayday(cad, at=time.time() + 5)                            # (no call for its rig yet)
@@ -282,17 +256,43 @@ def test_a_second_radios_open_emergency_keeps_the_window_until_it_is_cleared_too
     assert open_windows(cad) == [307] and cad.alarms.windows.state()[0]["alarm_id"] == d["id"]
 
 
-def test_the_push_says_when_another_mayday_is_still_open_and_old_backlog_is_not_pushed(tmp_path, ntfy):
+def logged(cad, tid, radio, at, tg=307):
+    cad.record_traffic(tx(tid, source="Fire/EMS 15", talkgroup=tg, radio_id=radio, emergency=True, at=at))
+
+
+def test_after_a_restart_the_window_a_repeat_press_extended_is_still_closed(tmp_path):
     cad = make_cad(tmp_path)
-    a, b = mayday(cad, "FG1-1")["id"], mayday(cad, "FG1-2")["id"]
-    notified(cad, ntfy)
+    a = press(cad, "307-1", time.time() - 25 * 60, radio="6401", rig="E64", text="mayday mayday")
+    logged(cad, "307-9", "6401", time.time() - 30)                 # its button again: the alarm's end stays
+    again = make_cad(tmp_path)
+    sent = []
+    again.alarms.on_clear = sent.append
+    again.alarm_clear(a["id"], OP)
+    assert [x["id"] for x in sent] == [a["id"]]
+
+
+def test_after_a_restart_another_radios_flagged_call_keeps_the_window(tmp_path):
+    cad = make_cad(tmp_path)
+    a = press(cad, "307-1", time.time() - 60, radio="6401", rig="E64", text="mayday mayday")
+    logged(cad, "307-8", "6401", time.time() - 50)
+    logged(cad, "307-9", "5801", time.time() - 20)                 # no alarm row of its own (notices off, say)
+    again = make_cad(tmp_path)
+    sent = []
+    again.alarms.on_clear = sent.append
+    again.alarm_clear(a["id"], OP)
+    assert sent == []
+
+
+def test_held_until_clear_is_the_one_condition(tmp_path):
+    from sizeup.cad.alarms import held_until_clear
+    cad = make_cad(tmp_path)
+    a = mayday(cad)["id"]
+    mayday(cad, "FG1-2", text="", emergency=True, radio_id="6402")
+
+    def ids():
+        return [r["id"] for r in cad.store.q(f"SELECT x.id FROM alarms x WHERE {held_until_clear('x')}")]
+    assert ids() == [a]                                            # acknowledged or not
+    cad.alarm_ack(a, OP)
+    assert ids() == [a] == held(cad)
     cad.alarm_clear(a, OP)
-    assert titles(cad, ntfy)[-1].startswith("All clear:") and "STILL OPEN: 1 other mayday" in ntfy.got[-1]["message"]
-    cad.alarm_clear(b, OP)
-    titles(cad, ntfy)
-    assert "STILL OPEN" not in ntfy.got[-1]["message"]
-    old = mayday(cad, "FG1-3")["id"]
-    cad.store.db.execute("UPDATE alarms SET held = 0 WHERE id = ?", (old,))        # from before the upgrade
-    n = len(titles(cad, ntfy))
-    cad.alarm_clear(old, OP)
-    assert len(titles(cad, ntfy)) == n
+    assert ids() == []

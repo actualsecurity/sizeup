@@ -23,7 +23,7 @@
 "use strict";
 
 window.Alarm = (() => {
-  const st = { ctx: null, timer: null, open: [], notices: [], windows: [], held: [], gone: new Map(), acked: new Set(), cleared: new Set(), seen: null,
+  const st = { ctx: null, timer: null, open: [], notices: [], windows: [], held: [], gone: new Map(), known: new Map(), asking: null, loaded: false, acked: new Set(), cleared: new Set(), seen: null,
                busy: new Set(), playing: null, audio: null, overlay: null, strip: null, pill: null };
 
   function mk(tag, cls, text) {
@@ -43,7 +43,7 @@ window.Alarm = (() => {
   // the emergency window an alarm opened (its talkgroup's), and how it reads: "Recording until 20:09 (emergency)"
   const windowOf = (a) => st.windows.find((w) => w.alarm_id === a.id)
     || (a.emergency && a.talkgroup !== null && a.talkgroup !== undefined ? st.windows.find((w) => w.talkgroup === a.talkgroup) : null);
-  // resolved by All clear: the button, or a mayday heard at the full alarm level (alarms.heard_alarm)
+  // resolved by All clear: the button, or a mayday heard at the full alarm level (alarms.held_until_clear)
   const heard = (a) => a.source !== "adsb" && a.level === "alarm" && (a.keywords || []).length > 0;
   const resolvable = (a) => !!a.emergency || heard(a);
   const untilText = (w) => `Recording until ${hm(w.until)} (emergency)`;
@@ -219,17 +219,31 @@ window.Alarm = (() => {
       st.busy.delete(a.id);
     }
   }
-  // never a second tap onto another alarm: when rows or cards move, every All clear waits SETTLE_MS
+  // never a tap onto another alarm: when any All clear appears, moves or changes its alarm by itself, every one waits
+  // SETTLE_MS (a person's own scrolling is not that)
   const SETTLE_MS = 900;
-  function settle(layout) {
-    if (st.layout !== undefined && st.layout !== layout) {
-      st.settleAt = Date.now() + SETTLE_MS;
-      clearTimeout(st.settleT);
-      st.settleT = setTimeout(arm, SETTLE_MS + 20);
+  function spots() {
+    const got = [];
+    for (const b of (document.querySelectorAll ? document.querySelectorAll(".alarm-allclear:not(.alarm-confirm-yes)") : [])) {
+      if (!b.getClientRects().length) continue;
+      const r = b.getBoundingClientRect();
+      got.push(`${b.dataset.aid}@${Math.round(r.left)},${Math.round(r.top)}`);
     }
-    st.layout = layout;
+    return got.join(" ");
+  }
+  function hold() {
+    st.settleAt = Date.now() + SETTLE_MS;
+    clearTimeout(st.settleT);
+    st.settleT = setTimeout(arm, SETTLE_MS + 20);
     arm();
   }
+  // moved from outside a draw (the window's size, the header's)
+  function moved() {
+    const now = spots();
+    if (st.loaded && now !== st.spots) hold();
+    st.spots = now;
+  }
+  document.addEventListener("scroll", () => { st.spots = spots(); }, true);
   function arm() {
     const wait = Date.now() < (st.settleAt || 0);
     for (const b of (document.querySelectorAll ? document.querySelectorAll(".alarm-allclear") : [])) {
@@ -237,11 +251,56 @@ window.Alarm = (() => {
       else b.removeAttribute("aria-disabled");
     }
   }
-  function clearButton(a, cls) {
-    const b = btn("All clear", `${cls} alarm-allclear`, (x) => {
-      if (x.getAttribute("aria-disabled") !== "true") allClear(a, x);
+  const inert = (b) => b.getAttribute("aria-disabled") === "true";
+
+  // the alarms an All clear could mean just now: more than one, and it asks which by name
+  function several(id) {
+    const ids = new Set([...st.open, ...st.held, ...st.notices.filter((a) => a.emergency)].map((a) => a.id));
+    for (const w of st.windows) if (w.alarm_id) ids.add(w.alarm_id);
+    ids.add(id);
+    return ids.size > 1;
+  }
+  // true: go ahead (only one alarm: the tap is enough), or the person said so to this alarm's name
+  function confirmClear(id, hint) {
+    if (!several(id)) return Promise.resolve(true);
+    if (st.asking) UI.dialog.close(st.asking.el);
+    const a = st.known.get(id) || { ...hint, id };
+    return new Promise((resolve) => {
+      let yes = false;
+      const ov = mk("div", "overlay alarm-confirm");
+      const panel = mk("div", "dialog narrow");
+      panel.setAttribute("role", "alertdialog");
+      panel.setAttribute("aria-modal", "true");
+      panel.setAttribute("aria-label", "All clear");
+      const head = mk("div", "dialog-head");
+      head.append(mk("h2", "dialog-title", "All clear?"));
+      const body = mk("div", "dialog-body");
+      const what = `${a.drill ? "DRILL · " : ""}${String(a.what || "emergency").toUpperCase()}`;
+      body.append(mk("b", "", what), mk("p", "alarm-confirm-who", `${a.who || "unidentified radio"} on ${ch(a)} at ${hms(a.at)}`));
+      if (a.text) body.append(mk("p", "dim", `“${a.text}”`));
+      const foot = mk("div", "dialog-foot");
+      const no = btn("Cancel", "", () => UI.dialog.close(ov));
+      const ok = btn(`All clear: ${a.who || "this alarm"}`, "primary alarm-allclear alarm-confirm-yes", (b) => {
+        if (inert(b)) return;
+        yes = true;
+        UI.dialog.close(ov);
+      });
+      foot.append(no, ok);
+      panel.append(head, body, foot);
+      ov.append(panel);
+      document.body.append(ov);
+      ov._uiScrim = true;                                  // (a stray tap beside it, a double one, dismisses nothing)
+      st.asking = { id, el: ov, listed: st.known.has(id) };
+      UI.dialog.open(ov, { focus: no, onClose: () => { if (st.asking && st.asking.el === ov) st.asking = null; ov.remove(); resolve(yes); } });
+      hold();                                             // (not by the second tap of a double one)
     });
-    b.title = (a.emergency === false ? "Resolved (recorded and pushed). " : "Resolved: ends the emergency window now "
+  }
+  function clearButton(a, cls) {
+    const b = btn("All clear", `${cls} alarm-allclear`, async (x) => {
+      if (!inert(x) && await confirmClear(a.id, a)) allClear(a, x);
+    });
+    b.dataset.aid = a.id;
+    b.title = (a.emergency === false ? "Resolved. " : "Resolved: ends the emergency window now "
       + "(its talkgroup and radio are no longer kept with Record off). ") + "Acknowledge only says it was seen.";
     b.disabled = st.busy.has(a.id);
     return b;
@@ -325,7 +384,28 @@ window.Alarm = (() => {
     document.documentElement.style.setProperty("--alarm-held-h", `${h}px`);
   }
 
+  // the children of parent as items say ({key, sig, make}), in that order: a child whose sig is unchanged is left as it
+  // is (its button, the scroll), a changed one is replaced where it was
+  function sync(parent, items) {
+    const have = new Map([...parent.children].map((n) => [n.dataset.key, n]));
+    items.forEach((it, i) => {
+      let n = have.get(it.key);
+      have.delete(it.key);
+      const sig = it.sig || "";
+      if (!n || n._sig !== sig) {
+        const m = it.make();
+        m.dataset.key = it.key;
+        m._sig = sig;
+        if (n) n.replaceWith(m);
+        n = m;
+      }
+      if (parent.children[i] !== n) parent.insertBefore(n, parent.children[i] || null);
+    });
+    for (const n of have.values()) n.remove();
+  }
+
   function draw() {
+    const before = st.loaded ? spots() : null;
     if (!st.overlay) {
       st.overlay = mk("div", "alarm-overlay");
       st.overlay.setAttribute("role", "alertdialog");
@@ -338,20 +418,21 @@ window.Alarm = (() => {
     st.overlay.hidden = !open.length;
     st.overlay.classList.toggle("drill", open.length > 0 && open.every((a) => a.drill));
     if (open.length) {
-      const sig = JSON.stringify([open.map((a) => [a.id, a.text, a.incident_id, a.has_clip, a.what, a.named, st.busy.has(a.id),
-        (windowOf(a) || {}).until]), soundOk(), dispatcher(), st.playing]);
-      if (st.overlay._sig !== sig) {
-        st.overlay._sig = sig;
-        const top = mk("div", "alarm-head");
-        const allDrill = open.every((a) => a.drill);
-        top.append(mk("h1", "alarm-title", allDrill ? "DRILL — EMERGENCY" : "EMERGENCY"));
-        if (open.length > 1) top.append(mk("span", "alarm-count", `${open.length} open`));
-        if (allDrill) top.append(mk("span", "alarm-meta", "Training: not a real emergency"));
-        if (!soundOk()) top.append(soundButton());
-        const list = mk("div", "alarm-list");
-        list.append(...open.slice().reverse().map(card));        // the newest on top
-        st.overlay.replaceChildren(top, list);
-      }
+      const allDrill = open.every((a) => a.drill);
+      sync(st.overlay, [
+        { key: "head", sig: JSON.stringify([open.length, allDrill, soundOk()]), make: () => {
+          const top = mk("div", "alarm-head");
+          top.append(mk("h1", "alarm-title", allDrill ? "DRILL — EMERGENCY" : "EMERGENCY"));
+          if (open.length > 1) top.append(mk("span", "alarm-count", `${open.length} open`));
+          if (allDrill) top.append(mk("span", "alarm-meta", "Training: not a real emergency"));
+          if (!soundOk()) top.append(soundButton());
+          return top;
+        } },
+        { key: "list", make: () => mk("div", "alarm-list") }]);
+      sync(st.overlay.children[1], open.slice().reverse().map((a) => ({       // the newest on top
+        key: `c${a.id}`,
+        sig: JSON.stringify([a, ch(a), (windowOf(a) || {}).until, st.busy.has(a.id), st.playing === a.id, dispatcher()]),
+        make: () => card(a) })));
     }
     // the notices: a strip, no sound
     if (!st.strip) {
@@ -360,7 +441,7 @@ window.Alarm = (() => {
       st.strip.hidden = true;
       document.body.append(st.strip);
       if (window.ResizeObserver) {
-        const ro = new ResizeObserver(fit);
+        const ro = new ResizeObserver(() => { fit(); moved(); });
         for (const n of [st.strip, document.querySelector("body > header")]) if (n) ro.observe(n);
       }
     }
@@ -370,72 +451,84 @@ window.Alarm = (() => {
     const shownIds = new Set([...open, ...ns, ...held].map((a) => a.id));
     const ws = st.windows.filter((w) => !shownIds.has(w.alarm_id) && !ns.some((a) => windowOf(a) === w));
     st.strip.hidden = (!ns.length && !ws.length && !held.length) || open.length > 0;
-    const nsig = JSON.stringify([ns.map((a) => [a.id, a.text, a.stuck, st.busy.has(a.id), (windowOf(a) || {}).until]),
-      ws.map((w) => [w.talkgroup, w.until, w.alarm_id, st.busy.has(w.alarm_id)]), dispatcher(),
-      held.map((a) => [a.id, a.what, a.who, ch(a), a.text, a.ack_by, st.busy.has(a.id),
-        (st.windows.find((w) => w.alarm_id === a.id) || {}).until])]);
-    if (st.strip._sig !== nsig) {
-      st.strip._sig = nsig;
-      const heldRows = held.map((a) => {
-        const r = mk("div", "alarm-notice alarm-held");
-        if (a.text) r.title = `“${a.text}”`;
-        r.append(mk("b", "", `${a.drill ? "DRILL · " : ""}${String(a.what || "mayday").toUpperCase()}`),
-          mk("span", "", ` ${a.who} on ${ch(a)} at ${hms(a.at)}`));
-        const by = (a.ack_by || "").replace(/\s*<[^>]*>\s*$/, "");
-        if (by) r.append(mk("span", "dim", ` · acked ${by}`));
-        // its own window only (never windowOf's talkgroup match: that could be a later emergency's)
-        const w = st.windows.find((x) => x.alarm_id === a.id);
-        if (w) {
-          const u = mk("span", "alarm-window", ` · ${untilText(w)}`);
-          u.title = windowTitle(w);
-          r.append(u);
-        }
-        r.append(mk("span", "spacer"));
-        if (dispatcher()) r.append(clearButton(a, "sm"));
-        return r;
-      });
-      const rows = [...ns.map((a) => {
-        const r = mk("div", "alarm-notice");
-        r.append(mk("b", "", `${a.drill ? "DRILL · " : ""}Emergency button (not ours)`),
-          mk("span", "", ` ${a.who} on ${ch(a)} at ${hms(a.at)}${a.text ? `: “${a.text}”` : ""}`));
-        if (a.stuck) {                // #190: it went on flagging routine calls: said once, its later flags not alarms
-          const s = mk("span", "alarm-stuck", ` · flag stuck: ${a.stuck}`);
-          s.title = "The same flag on call after call of routine traffic: a radio left in emergency mode, or a talkgroup "
-            + "the system holds in emergency. Its later flags are not emergencies: no new alarm, the window not renewed.";
-          r.append(s);
-        }
-        const w = windowOf(a);
-        if (w) {
-          const u = mk("span", "alarm-window", ` · ${untilText(w)}`);
-          u.title = windowTitle(w);
-          r.append(u);
-        }
-        r.append(mk("span", "spacer"));
-        if (dispatcher()) {
-          r.append(btn("Acknowledge", "sm", (b) => ack(a, b)));
-          if (a.emergency) r.append(clearButton(a, "sm"));
-        }
-        return r;
-      }), ...ws.map((w) => {
-        const r = mk("div", "alarm-notice alarm-window-row");
-        r.title = windowTitle(w);
-        r.append(mk("b", "alarm-window", "Emergency window"),
-          mk("span", "", ` ${ch(w)}${w.radios && w.radios.length ? ` · radio ${w.radios.join(", ")}` : ""}`
-            + ` · ${untilText(w)}`), mk("span", "spacer"));
-        if (dispatcher() && w.alarm_id) r.append(clearButton({ id: w.alarm_id }, "sm"));
-        return r;
-      })];
-      if (heldRows.length) {                       // many waiting scroll among themselves: the count says how many
-        if (heldRows.length > 2) rows.push(mk("div", "alarm-notice alarm-held-count", `${heldRows.length} not cleared`));
-        const list = mk("div", "alarm-held-list");
-        list.append(...heldRows);
-        rows.push(list);
+    const heldRow = (a) => {
+      const r = mk("div", "alarm-notice alarm-held");
+      if (a.text) r.title = `“${a.text}”`;
+      r.append(mk("b", "", `${a.drill ? "DRILL · " : ""}${String(a.what || "mayday").toUpperCase()}`),
+        mk("span", "", ` ${a.who} on ${ch(a)} at ${hms(a.at)}`));
+      const by = (a.ack_by || "").replace(/\s*<[^>]*>\s*$/, "");
+      if (by) r.append(mk("span", "dim", ` · acked ${by}`));
+      // its own window only (never windowOf's talkgroup match: that could be a later emergency's)
+      const w = st.windows.find((x) => x.alarm_id === a.id);
+      if (w) {
+        const u = mk("span", "alarm-window", ` · ${untilText(w)}`);
+        u.title = windowTitle(w);
+        r.append(u);
       }
-      st.strip.replaceChildren(...rows);
+      r.append(mk("span", "spacer"));
+      if (dispatcher()) r.append(clearButton(a, "sm"));
+      return r;
+    };
+    const noticeRow = (a) => {
+      const r = mk("div", "alarm-notice");
+      r.append(mk("b", "", `${a.drill ? "DRILL · " : ""}Emergency button (not ours)`),
+        mk("span", "", ` ${a.who} on ${ch(a)} at ${hms(a.at)}${a.text ? `: “${a.text}”` : ""}`));
+      if (a.stuck) {                // #190: it went on flagging routine calls: said once, its later flags not alarms
+        const s = mk("span", "alarm-stuck", ` · flag stuck: ${a.stuck}`);
+        s.title = "The same flag on call after call of routine traffic: a radio left in emergency mode, or a talkgroup "
+          + "the system holds in emergency. Its later flags are not emergencies: no new alarm, the window not renewed.";
+        r.append(s);
+      }
+      const w = windowOf(a);
+      if (w) {
+        const u = mk("span", "alarm-window", ` · ${untilText(w)}`);
+        u.title = windowTitle(w);
+        r.append(u);
+      }
+      r.append(mk("span", "spacer"));
+      if (dispatcher()) {
+        r.append(btn("Acknowledge", "sm", (b) => ack(a, b)));
+        if (a.emergency) r.append(clearButton(a, "sm"));
+      }
+      return r;
+    };
+    const windowRow = (w) => {
+      const r = mk("div", "alarm-notice alarm-window-row");
+      r.title = windowTitle(w);
+      r.append(mk("b", "alarm-window", "Emergency window"),
+        mk("span", "", ` ${ch(w)}${w.radios && w.radios.length ? ` · radio ${w.radios.join(", ")}` : ""}`
+          + ` · ${untilText(w)}`), mk("span", "spacer"));
+      if (dispatcher() && w.alarm_id) {
+        r.append(clearButton({ id: w.alarm_id, who: (w.radios || []).length ? `radio ${w.radios.join(", ")}` : "",
+          channel: w.channel, talkgroup: w.talkgroup, at: w.since, what: "emergency window" }, "sm"));
+      }
+      return r;
+    };
+    const rows = [
+      ...ns.map((a) => ({ key: `n${a.id}`, make: () => noticeRow(a),
+        sig: JSON.stringify([a, ch(a), (windowOf(a) || {}).until, st.busy.has(a.id), dispatcher()]) })),
+      ...ws.map((w) => ({ key: `w${w.talkgroup}`, make: () => windowRow(w),
+        sig: JSON.stringify([w, ch(w), st.busy.has(w.alarm_id), dispatcher()]) }))];
+    if (held.length > 2) {                       // many waiting scroll among themselves: the count says how many
+      rows.push({ key: "count", sig: String(held.length),
+        make: () => mk("div", "alarm-notice alarm-held-count", `${held.length} not cleared`) });
     }
-    settle(JSON.stringify([open.map((a) => a.id), st.strip.hidden, ns.map((a) => a.id), ws.map((w) => w.talkgroup),
-      held.map((a) => a.id)]));
+    if (held.length) rows.push({ key: "held", make: () => mk("div", "alarm-held-list") });
+    sync(st.strip, rows);
+    if (held.length) {
+      sync(st.strip.children[rows.length - 1], held.map((a) => ({ key: `h${a.id}`, make: () => heldRow(a),
+        sig: JSON.stringify([a, ch(a), (st.windows.find((w) => w.alarm_id === a.id) || {}).until, st.busy.has(a.id),
+          dispatcher()]) })));
+    }
     fit();
+    if (before !== null && spots() !== before) hold();
+    else arm();
+    st.spots = spots();
+    st.loaded = st.loaded || st.seen !== null;
+    // cleared elsewhere while being asked about: nothing left to confirm
+    if (st.asking && st.asking.listed && !st.busy.has(st.asking.id)
+        && ![...st.open, ...st.held, ...st.notices].some((a) => a.id === st.asking.id)
+        && !st.windows.some((w) => w.alarm_id === st.asking.id)) UI.dialog.close(st.asking.el);
     // the header: sound not unlocked yet (the wall board especially: nobody has touched it)
     const hdr = document.querySelector("body > header");
     if (hdr && !st.pill) {
@@ -452,7 +545,6 @@ window.Alarm = (() => {
     const s = typeof cad !== "undefined" && cad.state && cad.state.alarms;
     if (!s) return;
     const open = (s.open || []).filter((a) => !st.acked.has(a.id));
-    const fresh = st.seen ? open.filter((a) => !st.seen.has(a.id)) : [];
     st.open = open;
     // quiet (the hub's word: someone else's, on a service Settings > Radios > Emergencies doesn't list): no strip, no
     // toast, on any page; its row in Radio has the muted EM, and Acknowledge / All clear in its menu
@@ -460,6 +552,7 @@ window.Alarm = (() => {
     st.windows = (s.windows || []).filter((w) => !st.cleared.has(w.alarm_id) && !w.quiet);
     // (only briefly: a state from before the All clear; should the hub ever lose it, the row comes back)
     st.held = (s.held || []).filter((a) => Date.now() - (st.gone.get(a.id) || 0) > 15000);
+    st.known = new Map([...(s.recent || []), ...st.notices, ...st.held, ...st.open].map((a) => [a.id, a]));
     for (const a of s.recent || []) {
       if (st.seen && st.seen.has(a.id) && !st.acked.has(a.id)) {
         UI.toast(`Alarm acknowledged by ${(a.ack_by || "").replace(/\s*<[^>]*>\s*$/, "")}`, "ok",
@@ -471,7 +564,6 @@ window.Alarm = (() => {
       if (st.seen && !st.seen.has(a.id)) UI.toast(`Emergency button: ${a.who} on ${ch(a)}`, "alert", "Not ours · notice");
     }
     st.seen = new Set([...open, ...st.notices, ...(s.recent || [])].map((a) => a.id));
-    if (fresh.length && st.overlay) st.overlay._sig = "";
     draw();
     sound();
   }
@@ -546,5 +638,5 @@ window.Alarm = (() => {
     card.replaceChildren(head, drill, oRow, chRow, kw, kRow);
   }
 
-  return { mountSettings, update };
+  return { mountSettings, update, confirmClear };
 })();

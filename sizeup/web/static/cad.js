@@ -1758,6 +1758,9 @@ function addToPage(t) {
   }));
 }
 async function alarmTx(t, what) {       // what: "ack" | "clear" (POST /api/cad/alarm/<id>/ack | clear)
+  // with more than one alarm up, All clear asks first, by name (alarm.js)
+  if (what === "clear" && window.Alarm && !(await Alarm.confirmClear(t.alarm_id, { who: t.rig || t.talker || t.radio_id,
+    channel: t.channel, talkgroup: t.talkgroup, at: t.start, text: t.text, drill: t.drill }))) return;
   try {
     await api("POST", `/api/cad/alarm/${t.alarm_id}/${what}`, { operator: operator() });
     UI.toast(what === "ack" ? "Acknowledged" : "All clear", "ok");
