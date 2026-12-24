@@ -1,23 +1,20 @@
-"""Amazon SNS mobile push over the existing stdlib SigV4 (sizeup/aws.py `sign`: the outbound guard refuses a
+"""Amazon SNS mobile push to APNs over the stdlib SigV4 (sizeup/aws.py `sign`: the outbound guard refuses a
 hand-started or local hub before anything leaves). The Query API (form POST, XML answers), no boto3.
 
     Sns(region, endpoint="")                          endpoint: another base URL (tests: a fake on this machine)
     sns.create_endpoint(app_arn, token, user_data)    -> the endpoint's ARN (the same one for the same token)
     sns.set_attributes(endpoint_arn, {...})           Token / Enabled
     sns.delete_endpoint(endpoint_arn)
-    sns.publish(endpoint_arn, message, attributes)    message: {"APNS": "<json>"} etc. (MessageStructure=json)
+    sns.publish(endpoint_arn, message, attributes)    message: {"APNS": "<json>"} (MessageStructure=json)
 
-Apps.from_env(): the three platform applications, from OPTIONAL environment variables (ARNs are not secrets, but they
-are not in this repository; the hub's task definition is not changed for them, see docs/mobile-api.md section 4):
+Apps.from_env(): the platform applications, from OPTIONAL environment variables (not in this repository):
 
     SIZEUP_SNS_APNS_SANDBOX_ARN   arn:aws:sns:<region>:<account>:app/APNS_SANDBOX/<name>   debug builds
     SIZEUP_SNS_APNS_ARN           arn:aws:sns:<region>:<account>:app/APNS/<name>           TestFlight / store builds
-    SIZEUP_SNS_FCM_ARN            arn:aws:sns:<region>:<account>:app/GCM/<name>            Android (FCM)
-    SIZEUP_PUSH_CRITICAL          1 = the Critical Alerts entitlement is granted: dispatch / emergency pushes use it
     SIZEUP_SNS_ENDPOINT           a loopback URL only (a local fake for a demo); never an outside host
 
-A variable that is empty, missing or not an ARN of the right platform leaves that platform off: a registration for it is
-refused, so a sandbox token can never go to the production application (and the reverse)."""
+A variable that is empty, missing or not an ARN of the right platform leaves that environment off, so a sandbox token
+can never go to the production application (and the reverse)."""
 from __future__ import annotations
 
 import json
@@ -60,7 +57,7 @@ def _xml(raw: bytes) -> ET.Element:
 
 class Sns:
     def __init__(self, region: str, endpoint: str = "", creds: Callable[[], aws.Credentials] = aws.credentials,
-                 timeout: float = 8.0):
+                 timeout: float = 5.0):
         """creds: the credentials to sign with, fetched per call (the task role's, cached in sizeup/aws.py): the same
         seam as sizeup/attachments.py and sizeup/audiostore.py."""
         self.region, self.creds, self.timeout = aws.region(region), creds, timeout
@@ -126,11 +123,9 @@ class Sns:
 
 @dataclass(frozen=True)
 class Apps:
-    """The platform applications this hub knows. app(platform, environment) -> its ARN, or "" (push off for it)."""
+    """The two APNs platform applications this hub knows: app(environment) -> its ARN, or "" (push off for it)."""
     apns_sandbox: str = ""
     apns: str = ""
-    fcm: str = ""
-    critical: bool = False        # the Critical Alerts entitlement is granted (SIZEUP_PUSH_CRITICAL=1)
     endpoint: str = ""
 
     @classmethod
@@ -144,22 +139,17 @@ class Apps:
         endpoint = str(env.get("SIZEUP_SNS_ENDPOINT", "")).strip()
         if endpoint and (urllib.parse.urlsplit(endpoint).hostname or "") not in LOCAL:
             endpoint = ""
-        return cls(arn("SIZEUP_SNS_APNS_SANDBOX_ARN", "APNS_SANDBOX"), arn("SIZEUP_SNS_APNS_ARN", "APNS"),
-                   arn("SIZEUP_SNS_FCM_ARN", "GCM"), str(env.get("SIZEUP_PUSH_CRITICAL", "")).strip() == "1", endpoint)
+        return cls(arn("SIZEUP_SNS_APNS_SANDBOX_ARN", "APNS_SANDBOX"), arn("SIZEUP_SNS_APNS_ARN", "APNS"), endpoint)
 
-    def app(self, platform: str, environment: str = "") -> str:
-        if platform == "ios":
-            return {"sandbox": self.apns_sandbox, "production": self.apns}.get(environment, "")
-        return self.fcm if platform == "android" else ""
+    def app(self, environment: str) -> str:
+        return {"sandbox": self.apns_sandbox, "production": self.apns}.get(environment, "")
 
     def configured(self) -> bool:
-        return bool(self.apns_sandbox or self.apns or self.fcm)
+        return bool(self.apns_sandbox or self.apns)
 
     def region(self) -> str:
-        for a in (self.apns, self.apns_sandbox, self.fcm):
-            if a:
-                return a.split(":")[3]
-        return ""
+        a = self.apns or self.apns_sandbox
+        return a.split(":")[3] if a else ""
 
 
 def endpoint_platform(endpoint_arn: str) -> str:

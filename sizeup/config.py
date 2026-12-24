@@ -249,6 +249,7 @@ class Config:
     # [mobile] (sizeup/api/v1, docs/mobile-api.md "Sharing the production hub", #619): the hub's own, never a station's.
     # Off unless the section says `enabled = true`: /api/v1 then answers 404 beside its meta.
     mobile_enabled: bool = False
+    mobile_critical_alerts: bool = False    # Apple approved the app's Critical Alerts entitlement (#563)
     mobile_max_requests: int = DEFAULT_MAX_REQUESTS      # v1's share of concurrent requests
     mobile_max_streams: int = DEFAULT_MAX_STREAMS      # ... and of open streams (none yet)
     # [prealert] (sizeup/prealert.py): Tapout's ntfy feed, read only, on the CAD of record (hub or
@@ -605,17 +606,21 @@ def _mobile(data: dict, role: str) -> dict:
         return {}
     if role == "station":
         raise ConfigError("[mobile]: the hub's section, not a station's")
-    mo = _take(data["mobile"], "mobile", {"enabled", "max_requests", "max_streams"})
+    mo = _take(data["mobile"], "mobile", {"enabled", "max_requests", "max_streams", "critical_alerts"})
     enabled = mo.get("enabled", False)
     if not isinstance(enabled, bool):
         raise ConfigError("mobile.enabled: true or false")
+
+    critical = mo.get("critical_alerts", False)
+    if not isinstance(critical, bool):
+        raise ConfigError("mobile.critical_alerts: true or false")
 
     def whole(key: str, default: int, bounds: tuple[int, int]) -> int:
         v = mo.get(key, default)
         if isinstance(v, bool) or not isinstance(v, int) or not bounds[0] <= v <= bounds[1]:
             raise ConfigError(f"mobile.{key}: a whole number, {bounds[0]} to {bounds[1]}")
         return v
-    return dict(mobile_enabled=enabled,
+    return dict(mobile_enabled=enabled, mobile_critical_alerts=critical,
                 mobile_max_requests=whole("max_requests", DEFAULT_MAX_REQUESTS, MOBILE_REQUESTS_RANGE),
                 mobile_max_streams=whole("max_streams", DEFAULT_MAX_STREAMS, MOBILE_STREAMS_RANGE))
 

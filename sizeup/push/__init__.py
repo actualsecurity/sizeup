@@ -1,12 +1,10 @@
-"""Pushes to the mobile app (#563, docs/mobile-api.md section 4): Amazon SNS mobile push through the stdlib SigV4
-(`sizeup/aws.py`), so the outbound guard (`sizeup/outbound.py`) applies.
+"""Alerts to the department's iPhone app (#563, docs/mobile-api.md section 4.3): APNs through Amazon SNS.
 
-    sns.py       the SNS client (CreatePlatformEndpoint / SetEndpointAttributes / DeleteEndpoint / Publish) and the
-                 three platform applications (APNs sandbox, APNs production, FCM) read from optional environment
-                 variables: none set = push refuses (fail closed)
-    devices.py   the registered devices: its own lazily created table in hub.sqlite
-    content.py   one message -> the payload (`{kind, id, title, body}` and nothing more), scrubbed like ntfy's
-    service.py   PushService: registration, and the fan-out `notify.Pushes` calls beside the ntfy path
-    wire.py      the hub's one-line hook (sizeup/app.py make_server)
+    sns.py       the SNS client and the two platform applications (optional environment variables: none = off)
+    store.py     phones, each person's choices, what was composed and the outbox, in hub.sqlite (made on first use)
+    sources.py   what is alert-worthy now, read from the CAD's own tables; the only place a push's text is made
+    payload.py   one outbox row -> the APNs payload and the SNS message attributes
+    service.py   registration, the watcher and the outbox
+    wire.py      the hub's hook (sizeup/app.py make_server)
 
-Device pushes never touch ntfy topics or the protected-topic machinery (sizeup/notify.py)."""
+Nothing on a dispatch, console or ntfy path calls into this package: it reads what they wrote, on its own thread."""

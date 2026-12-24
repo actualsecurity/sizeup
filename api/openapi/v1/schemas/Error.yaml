@@ -15,7 +15,8 @@ properties:
           up, with Retry-After), rate_limited (429, with Retry-After), bad_cursor and bad_request (400: a
           bad `after`, `limit`, query or body), unavailable (503: the CAD could not answer, with Retry-After),
           forbidden (403), body_too_large (413), length_required (411), request_timeout (408), bad_body (400: a body
-          shorter than its Content-Length, or a bad Content-Length), push_full (409), push_failed (502),
+          shorter than its Content-Length, or a bad Content-Length), push_full (409), push_failed (502), not_registered and critical_not_allowed (409: a test alert the
+          phone cannot get),
           push_unavailable (503: push is not set up on this hub, #563). Planned with sign-in (#558): token_expired,
           device_revoked, user_inactive, invalid_grant, upgrade_required.
       message:

@@ -26,8 +26,12 @@ paths:
     $ref: ./paths/units.yaml
   /api/v1/alarms:
     $ref: ./paths/alarms.yaml
-  /api/v1/devices/{id}/push:
-    $ref: ./paths/devices_push.yaml
+  /api/v1/me/push:
+    $ref: ./paths/me-push.yaml
+  /api/v1/me/push-choices:
+    $ref: ./paths/me-push-choices.yaml
+  /api/v1/me/push-tests/{key}:
+    $ref: ./paths/me-push-test.yaml
 components:
   securitySchemes:
     deviceToken:

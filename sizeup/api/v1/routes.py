@@ -49,7 +49,7 @@ class Ctx(NamedTuple):
     features: dict | None = None
     # the read-only facade over the CAD (never the Cad or a CadApi); None where there is no CAD (#560)
     reads: "reads.Reads | None" = None
-    body: bytes = b""          # a PUT / POST body (at most handler.MAX_BODY), read after the token and the limits
+    read: Callable | None = None   # read(limit) -> the body, None when over it: only after the token and the limits
 
 
 def meta(ctx: Ctx) -> tuple[int, dict]:
@@ -68,6 +68,10 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/incidents/{id}/size-up", reads.size_up_of, "device", "reads", "read"),
     Route("GET", "/api/v1/units", reads.units, "device", "reads", "read"),
     Route("GET", "/api/v1/alarms", reads.alarms, "device", "reads", "read"),
-    Route("PUT", "/api/v1/devices/{id}/push", push.put_push, "device", "push", "read"),      # #563
-    Route("DELETE", "/api/v1/devices/{id}/push", push.delete_push, "device", "push", "read"),
+    # alerts to the app (#563): the token's own phone and person
+    Route("GET", "/api/v1/me/push", push.get_push, "device", "push", "read"),
+    Route("PUT", "/api/v1/me/push", push.put_push, "device", "push", "read"),
+    Route("DELETE", "/api/v1/me/push", push.delete_push, "device", "push", "read"),
+    Route("PUT", "/api/v1/me/push-choices", push.put_choices, "device", "push", "read"),
+    Route("PUT", "/api/v1/me/push-tests/{key}", push.put_test, "device", "push", "app"),
 ]

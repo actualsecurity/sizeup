@@ -566,6 +566,35 @@ alerts**, what the SNS service last refused, and alerts that expired unsent.
 
 ---
 
+### 4.4 Device push: as built (#563)
+
+The hub side of 4.3 is `sizeup/push/`, started from #656 by @bentdoug. It is idle until ALL of: the app's sign-in is
+passed to it (`push.wire.wire(signin=...)`, #558: not on main yet), a platform application variable is set, `[mobile]
+enabled` and the `push` feature are on, and this hub is the leader. Tests use a fake SNS only: nothing here has met real
+SNS or Apple.
+
+| Setting | What it does |
+|---|---|
+| `SIZEUP_SNS_APNS_SANDBOX_ARN` | the APNs sandbox platform application (debug builds) |
+| `SIZEUP_SNS_APNS_ARN` | the APNs production platform application (TestFlight, store) |
+| `[mobile] critical_alerts` | Apple approved the entitlement: critical instead of time-sensitive. Default false |
+| Settings `notify.devices` | `off` (all kinds), and per kind `on`, `per_hour`; `radio.min_role` (default admin) |
+
+The hub's task role needs `sns:CreatePlatformEndpoint` on the two applications, and `sns:SetEndpointAttributes`,
+`sns:DeleteEndpoint` and `sns:Publish` on their endpoints.
+
+A thread ("push-watch", about once a second) reads what the CAD recorded and compares it with what was already composed
+(`push_alerts` in hub.sqlite), so no dispatch, console or ntfy code calls push. Settings > Station > Health has a "Phone
+alerts" row while the feature is on: how many phones, who has not allowed critical alerts, and what was not sent.
+
+Known limits:
+
+- A hub that dies between SNS accepting a send and recording it sends again: one notification, possibly two sounds.
+- A call that reaches the CAD twice as two incidents (a page and a later feed record that are not joined) alerts twice.
+- iOS only. Tokens are not stored, only the SNS endpoint.
+- Not verified: that SNS passes `interruption-level` and the critical sound object through (its documentation names
+  neither), and the wording of its "already exists" error for a token it knows.
+
 ## 5. Audio, video and maps
 
 | Media | Today | For the app |

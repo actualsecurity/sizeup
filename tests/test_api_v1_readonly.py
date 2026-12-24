@@ -23,10 +23,10 @@ from tests.test_settings import post
 # here, each with the reason, and the owner decides the boundary. A route that changes a unit, an acknowledgement, a
 # note, a dispatch or an incident is never allowed here (docs/mobile-api.md "Scope").
 DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
-    ("PUT", "/api/v1/devices/{id}/push"): "a device registers its own push address: one row of its own in the app's "
-                                          "push_devices table in hub.sqlite (#563); nothing in the CAD is written",
-    ("DELETE", "/api/v1/devices/{id}/push"): "a device removes its own push address: its own push_devices row in "
-                                             "hub.sqlite (#563); nothing in the CAD is written",
+    ("PUT", "/api/v1/me/push"): "a phone registers its own push address: its own row in push_phones, hub.sqlite (#563)",
+    ("DELETE", "/api/v1/me/push"): "a phone removes its own push address: its own rows in hub.sqlite (#563)",
+    ("PUT", "/api/v1/me/push-choices"): "a person's own alert choices: their row in push_choices, hub.sqlite (#563)",
+    ("PUT", "/api/v1/me/push-tests/{key}"): "one test alert to the caller's own phone: a push_outbox row (#563)",
 }
 
 PEOPLE = {"Bearer t-viewer": "val@example.org", "Bearer t-dispatcher": "jordan@example.org",
@@ -101,7 +101,8 @@ def all_gets(cad):
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": ""}
     out = []
     for r in ROUTES:
-        if r.method != "GET" or r.path == "/api/v1/meta":
+        # (/me/push reads hub.sqlite, never the CAD's tables: tests/test_push.py shows a read creates nothing there)
+        if r.method != "GET" or r.path in ("/api/v1/meta", "/api/v1/me/push"):
             continue
         if "{id}" in r.path:
             out += [(r.path.replace("{id}", str(i)), "") for i in cad.ids + [999999]]       # and one that is not there

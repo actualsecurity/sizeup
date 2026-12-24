@@ -1,100 +1,82 @@
-"""PushService (#563): the registered devices, and the fan-out of a kind's message to them.
+"""PushService (#563, docs/mobile-api.md section 4.3): registered phones, each person's choices, and the outbox.
 
-Registration (the app's PUT / DELETE /api/v1/devices/{id}/push, sizeup/api/v1/push.py): register(), unregister(), and
-drop() / `drop_device`, which the sign-in's Revoke is meant to call: NOT CALLED YET, wired when Revoke lands (#558).
-Fan-out: `offer()`, called by `notify.Pushes.fan_out` beside the ntfy path (before ntfy's own "is there a topic"
-check on purpose: devices get a kind's pushes even when it has no ntfy topic), never blocks and never raises; one
-worker thread (started on the first message, gone after 30 s idle, like the Notifier's) does the work: one Publish
-per endpoint, at most MAX_DEVICES, within one deadline per message.
+One thread ("push-watch") looks every TICK_S at what the CAD wrote (sources.py) and compares it with push_alerts:
 
-Who gets a kind (docs/mobile-api.md section 4): alerts, intel and dispatch: every signed-in, active person's device that
-subscribed to it; status: admins. A device that never subscribed to a kind does not get it (dispatch is opt-in). The
-person's role is looked up when the push goes out (`role_of(email)`: admin | dispatcher | viewer | None for an
-unknown or deactivated person, who gets nothing). `device_active(device_id)` is asked for EVERY device on every send
-(default: all devices are active): #558 wires it to its devices table, so a revoked device of an active person gets
-nothing even if its endpoint row is still here. Quiet hours (the device's own, in its zone) hold intel and status,
-never alerts or dispatch.
+    a new alert             one outbox row for each phone that may have it: it sounds
+    changed or ended        the same rows, rev + 1, silent: only for phones that were (or are still to be) sent it
+    seen first when stale   recorded as skipped, never sent
 
-Policy per kind, the intel `policy` pattern (the settings' section "notify", key "devices": {"off": true,
-"<kind>": {"on", "per_minute", "per_hour", "per_day"}}, set by an admin: sizeup/cad/settings.py, checked by
-validate_policy), read at every message: `on: false` is the kill switch, and dispatch is off until it is turned on (it
-needs the department's sign-off and Apple's Critical Alerts entitlement, D3). Over a cap the message is not sent to the
-phones (ntfy is unaffected); a loop cannot page 40 phones a second.
+then sends what is due, a few at a time. Nothing on a dispatch, console or ntfy path calls in here.
 
-Fail closed: no platform application configured, the master switch or the `push` feature off, outbound off (the guard in
-aws.sign: the first Publish raises OutboundOff and the rest are skipped), this task not the leader (during a handover
-overlap only the leader publishes, so phones never get a page twice), a stale endpoint (SNS says disabled or gone) is
-removed with its row."""
+Restarts and the hot/cold hand-off: the outbox and push_alerts are in hub.sqlite. Only the leader works it, and a
+draining task claims nothing new (close() waits for what is in flight). A row left "sending" by a process that died is
+sent again under the same collapse id: still one notification, but it can sound twice (chosen over missing an alert).
+
+Fail closed: no platform application, no sign-in, the `push` feature off or not the leader: nothing is read, written or
+sent. "accepted" means SNS took it; nothing here knows what reached a phone."""
 from __future__ import annotations
 
-import queue
+import json
 import re
 import threading
 import time
-from collections import deque
+import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 from typing import Callable
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sizeup import rbac
 from sizeup.fence import FencedWrite
-from sizeup.push import content, sns as snsmod
-from sizeup.push.devices import MAX_DEVICES, Full, PushDevices
+from sizeup.push import payload, sns as snsmod, sources
+from sizeup.push.store import Store
 
-PLATFORMS = ("ios", "android")
 ENVIRONMENTS = ("sandbox", "production")
-TOKEN = re.compile(r"[A-Za-z0-9:_\-.=]{16,1024}")
-HM = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
-CAPS = ("per_minute", "per_hour", "per_day")
-# intel and dispatch are opt-in per device (police pre-alerts must not reach every operator's lock screen on day one)
-DEFAULT_PREFS = {"alerts": True, "intel": False, "status": True, "dispatch": False}
-ROLE_RANK = {"viewer": 0, "dispatcher": 1, "admin": 2}
-DEFAULT_POLICY = {
-    "alerts": {"on": True, "per_minute": 10, "per_hour": 60, "per_day": 300},
-    # min_role: the lowest console role whose devices may get intel (an admin lowers it in Settings), before a device's pref
-    "intel": {"on": True, "per_minute": 6, "per_hour": 30, "per_day": 200, "min_role": "admin"},
-    "status": {"on": True, "per_minute": 4, "per_hour": 20, "per_day": 100},
-    "dispatch": {"on": False, "per_minute": 10, "per_hour": 120, "per_day": 600},      # off until switched on (D3)
-}
-MINUTE_S, HOUR_S, DAY_S = 60, 3600, 86400
-MAX_CAP = 100000                  # the largest per_minute / per_hour / per_day an admin may set
-QUEUE_MAX = 50                    # messages waiting for the worker: at 40 devices that is already 2000 calls
-IDLE_S = 30.0
-SAY_EVERY_S = 60.0                # a repeated problem is logged at most this often
-DEADLINE_S = 30.0                 # one message's whole fan-out (40 serial Publishes at 8 s each could be 5 minutes)
-STALE = frozenset({"EndpointDisabled", "NotFound"})      # not InvalidParameter: that could be our payload, not a token
-URGENT = frozenset({"alerts", "dispatch"})                # their own queue and worker: never behind intel / status
-POOL = 3                          # Publishes in flight for one fan-out (a new TLS connection each: serial is too slow)
-RETRY_WAIT_S = 0.5                # one retry of a transient SNS failure (a 5xx or no answer), after this long
-PRUNE_EVERY_S = 600.0             # rows of revoked devices and gone people are dropped at this pace (and at a register)
+NOTIFICATIONS = ("authorized", "provisional", "denied", "not_determined")
+CRITICAL_STATES = ("authorized", "denied", "not_determined", "not_supported")
+TOKEN = re.compile(r"[0-9a-fA-F]{64,400}")
+KEY = re.compile(r"[A-Za-z0-9-]{8,36}")
+LOUD = ("dispatch", "prealert", "emergency")          # critical by default; a person may lower them
+KINDS = (*LOUD, "aircraft", "radio")
+DEFAULT_CHOICES = {"dispatch": "critical", "prealert": "critical", "emergency": "critical",
+                   "aircraft": "ordinary", "radio": "off"}
+RADIO_ROLES = {"viewer": "read", "dispatcher": "dispatch", "admin": "app"}   # policy min_role -> the level it needs
+MAX_PHONES = 200
+TICK_S = 1.0
+POOL = 8
+BACKOFF_S = (1, 3, 10, 30, 60)                        # then give up
+UPDATE_MIN_S = 120                                    # a change or ending lives at least this long
+MAX_REVS = 10                                         # a row that keeps flapping stops updating phones
+KEEP_S = 2 * 86400
+STALE = frozenset({"EndpointDisabled", "NotFound"})   # the token is dead: the phone is removed
+RETRYABLE = frozenset({"Network", "Throttling", "ThrottledException", "InternalError"})
 EXISTING = re.compile(r"Endpoint (arn:aws:sns:[^\s]+) already exists", re.I)    # SNS's own words (unproven, docs)
+DEFAULT_POLICY = {"dispatch": {"on": True, "per_hour": 40}, "prealert": {"on": True, "per_hour": 30},
+                  "emergency": {"on": True, "per_hour": 60}, "aircraft": {"on": True, "per_hour": 20},
+                  "radio": {"on": True, "per_hour": 30, "min_role": "admin"}}
+MAX_CAP = 10000
 
 
 class PushError(Exception):
-    """A registration that can't be done: status, machine code, message (the app's error envelope)."""
+    """A request that can't be done: status, machine code, message (the app's error envelope)."""
 
     def __init__(self, status: int, code: str, message: str):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
 
 
-def policy(ov: dict | None) -> dict:
-    """The settings' devices section over the defaults; bad values are the default (a broken section never turns a
-    kind on). {"off": true} is every kind off."""
+def policy(ov) -> dict:
+    """The settings' notify > devices section over the defaults; a bad value is the default. {"off": true}: all off."""
     out = {k: dict(v) for k, v in DEFAULT_POLICY.items()}
     ov = ov if isinstance(ov, dict) else {}
     for kind, cur in out.items():
         mine = ov.get(kind)
-        if not isinstance(mine, dict):
-            continue
-        if isinstance(mine.get("on"), bool):
-            cur["on"] = mine["on"]
-        if kind == "intel" and mine.get("min_role") in ROLE_RANK:
-            cur["min_role"] = mine["min_role"]
-        for k in CAPS:
-            v = mine.get(k)
+        if isinstance(mine, dict):
+            if isinstance(mine.get("on"), bool):
+                cur["on"] = mine["on"]
+            v = mine.get("per_hour")
             if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= MAX_CAP:
-                cur[k] = v
+                cur["per_hour"] = v
+            if kind == "radio" and mine.get("min_role") in RADIO_ROLES:
+                cur["min_role"] = mine["min_role"]
     if ov.get("off") is True:
         for cur in out.values():
             cur["on"] = False
@@ -102,396 +84,440 @@ def policy(ov: dict | None) -> dict:
 
 
 def validate_policy(d) -> dict:
-    """What Settings may store under notify > devices: only the kinds, and `on` / the caps with their ranges, or `off`.
-    ValueError(message) for anything else (the admin's form is told; policy() above is the lenient reader)."""
+    """What Settings may store under notify > devices. ValueError(message) for anything else."""
     if not isinstance(d, dict) or set(d) - set(DEFAULT_POLICY) - {"off"}:
-        raise ValueError("devices: off, or alerts / intel / status / dispatch")
+        raise ValueError("devices: off, or " + " / ".join(DEFAULT_POLICY))
     out: dict = {}
     if "off" in d:
         if not isinstance(d["off"], bool):
             raise ValueError("devices.off: true or false")
         out["off"] = d["off"]
-    for kind in DEFAULT_POLICY:
+    for kind, default in DEFAULT_POLICY.items():
         if kind not in d:
             continue
         mine = d[kind]
-        allowed = {"on", *CAPS, *(("min_role",) if kind == "intel" else ())}
-        if not isinstance(mine, dict) or set(mine) - allowed:
-            raise ValueError(f"devices.{kind}: on, per_minute, per_hour, per_day" + (", min_role" if kind == "intel" else ""))
-        out[kind] = {}
+        if not isinstance(mine, dict) or set(mine) - set(default):
+            raise ValueError(f"devices.{kind}: {', '.join(default)}")
         for k, v in mine.items():
             if k == "on" and not isinstance(v, bool):
                 raise ValueError(f"devices.{kind}.on: true or false")
-            if k == "min_role" and v not in ROLE_RANK:
-                raise ValueError("devices.intel.min_role: viewer, dispatcher or admin")
-            if k in CAPS and (not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= MAX_CAP):
-                raise ValueError(f"devices.{kind}.{k}: a whole number, 1 to {MAX_CAP}")
-            out[kind][k] = v
+            if k == "min_role" and v not in RADIO_ROLES:
+                raise ValueError(f"devices.{kind}.min_role: viewer, dispatcher or admin")
+            if k == "per_hour" and (not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= MAX_CAP):
+                raise ValueError(f"devices.{kind}.per_hour: a whole number, 1 to {MAX_CAP}")
+        out[kind] = dict(mine)
     return out
 
 
-def in_quiet(quiet: dict | None, now: float) -> bool:
-    """Is `now` inside the device's quiet hours? The window is [from, to) on the device's own clock in its zone and may
-    cross midnight (22:00 to 06:00); from == to is no window; a broken record is never quiet (a page is not held on a
-    guess). "00:00" to "24:00" is not accepted (the pattern stops at 23:59): use two registrations or no quiet hours."""
-    if not quiet:
-        return False
-    try:
-        a, b = HM.fullmatch(quiet["from"]), HM.fullmatch(quiet["to"])
-        t = datetime.fromtimestamp(now, ZoneInfo(quiet["tz"]))
-        lo, hi = int(a[1]) * 60 + int(a[2]), int(b[1]) * 60 + int(b[2])
-    except (KeyError, TypeError, ZoneInfoNotFoundError, ValueError):
-        return False
-    m = t.hour * 60 + t.minute
-    if lo == hi:
-        return False
-    return lo <= m < hi if lo < hi else (m >= lo or m < hi)
-
-
 class PushService:
-    def __init__(self, devices: PushDevices, apps: snsmod.Apps, sns: snsmod.Sns | None = None,
-                 settings: Callable[[], dict] | None = None, active: Callable[[], bool] | None = None,
-                 role_of: Callable[[str], str | None] | None = None,
-                 device_active: Callable[[str], bool] | None = None, clock=time.time, log=print,
-                 mono: Callable[[], float] = time.monotonic, unit_of: Callable[[str], str | None] | None = None,
-                 intel_labels: Callable[[], frozenset] | None = None):
-        self.devices, self.apps, self.sns = devices, apps, sns
+    def __init__(self, store: Store, apps: snsmod.Apps, cad, standing: Callable[[str], dict], signin=None,
+                 sns: snsmod.Sns | None = None, active: Callable[[], bool] | None = None,
+                 critical_on: bool = False, settings: Callable[[], dict] | None = None,
+                 draining: Callable[[], bool] | None = None, clock=time.time, log=print,
+                 submit: Callable | None = None):
+        """signin: the app's sign-in, the only two things asked of it: device_active(device_id) -> bool (not revoked,
+        its person active) and add_revoke_hook(fn(device)). None: nothing is registered or sent.
+        standing(email) -> {active, may}: the person in Settings, read only. submit(fn): runs a publish (tests: inline)."""
+        self.store, self.apps, self.cad, self.standing, self.signin = store, apps, cad, standing, signin
+        self.sns, self.critical_on, self.clock, self.log = sns, bool(critical_on), clock, log
+        self.active = active or (lambda: False)
         self.settings = settings or (lambda: {})
-        self.active = active or (lambda: True)
-        self.role_of = role_of or (lambda email: None)       # no way to tell a role: nobody gets anything
-        # The sign-in supplies device_active(device_id) (a revoked device or an inactive person: False). Without it push
-        # FAILS CLOSED: nothing is registered, nothing is sent (a revoked or stolen device must not keep getting alerts).
-        self.device_active = device_active
-        # a unit code -> the CAD list's own name, None when it is not a unit; none given: no unit is named on a phone
-        self.unit_of = unit_of or (lambda code: None)
-        # the rule packs' labels and the towns an intel title is built from (wire.intel_labels); none: a generic title
-        self.intel_labels = intel_labels or (lambda: frozenset())
-        self.clock, self.log, self.mono = clock, log, mono
-        self._sent: dict[str, deque] = {k: deque() for k in content.KINDS}
-        # two lanes, each with its own worker: alerts and dispatch never wait behind a slow intel / status fan-out
-        self._qs: dict[str, queue.Queue] = {"urgent": queue.Queue(maxsize=QUEUE_MAX),
-                                            "routine": queue.Queue(maxsize=QUEUE_MAX)}
-        self._threads: dict[str, threading.Thread | None] = {"urgent": None, "routine": None}
-        self._lock = threading.Lock()
-        self._stat_lock = threading.Lock()
-        self.sleep: Callable[[float], None] = time.sleep
+        self.draining = draining or (lambda: False)
+        self._submit = submit
+        self._pool: ThreadPoolExecutor | None = None
+        self.boot = uuid.uuid4().hex                   # which process claimed a row
+        self._busy: set[tuple[str, str]] = set()       # rows being published now
+        self._busy_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.problem = ""                              # the last thing that went wrong, for Health
+        self.problem_at = 0.0
         self._pruned = 0.0
-        # (the rate-cap counters below are in memory: a handover starts them at zero, as the Notifier's queue does)
-        self.stats = {"sent": 0, "failed": 0, "capped": 0, "killed": 0, "removed": 0, "held": 0, "skipped": 0,
-                      "retried": 0, "pruned": 0}
-        self._said: dict[str, float] = {}
+        if signin is not None:
+            signin.add_revoke_hook(lambda device: self.unregister(str(device["id"])))
+
+    # -- switches ---------------------------------------------------------------------------------------------------
 
     def ready(self) -> bool:
-        """Push works only once the sign-in has supplied device_active (fail closed)."""
-        return self.device_active is not None
+        return self.signin is not None and self.apps.configured()
 
-    def _count(self, key: str, n: int = 1) -> None:
-        with self._stat_lock:
-            self.stats[key] += n
+    def on(self) -> bool:
+        return self.ready() and self.active()
 
-    def _active(self, device_id: str) -> bool:
+    def _fail(self, what: str) -> None:
+        self.problem, self.problem_at = what, self.clock()
         try:
-            return bool(self.device_active and self.device_active(device_id))
-        except Exception:  # noqa: BLE001 - can't tell: not active
-            return False
+            self.log(f"push: {what}")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _client(self) -> snsmod.Sns:
         if self.sns is None:
             self.sns = snsmod.Sns(self.apps.region(), self.apps.endpoint)
         return self.sns
 
-    def _say(self, key: str, msg: str) -> None:
-        now = self.clock()
-        if now - self._said.get(key, -1e9) >= SAY_EVERY_S:
-            self._said[key] = now
-            try:
-                self.log(msg)
-            except Exception:  # noqa: BLE001
-                pass
+    def _later(self, fn: Callable[[], None]) -> None:
+        if self._submit is not None:
+            return self._submit(fn)
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(max_workers=POOL, thread_name_prefix="push-pub")
+        self._pool.submit(fn)
 
-    # -- registration -----------------------------------------------------------------------------------------------
-
-    def register(self, device_id: str, email: str, platform: str, environment: str, token: str, prefs: dict | None,
-                 quiet: dict | None) -> dict:
-        """Register or replace a device's endpoint: the stored row. PushError: push isn't set up (503: no platform
-        application, or no device_active from the sign-in yet), SNS refused (502), full (409). FencedWrite (the 503
-        handover) propagates."""
-        if not self.ready():                         # fail closed: nothing is written, no endpoint is made
-            raise PushError(503, "push_unavailable", "push is not available yet")
-        app = self.apps.app(platform, environment)
-        if not app:
-            raise PushError(503, "push_unavailable", "push is not set up for this platform on this hub")
-        if not self.devices.writable():              # not the leader: refuse before SNS makes an endpoint nobody keeps
-            raise FencedWrite("push: not the leader")
-        self.prune(force=True)                       # rows of revoked devices and gone people free their places
-        old = self.devices.get(device_id)
-        if old is None and self.devices.count() >= MAX_DEVICES:
-            raise PushError(409, "push_full", "too many devices are registered for push")
-        sns = self._client()
+    def _may_receive(self, device_id: str, email: str) -> dict | None:
+        """The person's standing when this phone may get alerts now, else None (can't tell: None)."""
         try:
-            if old and old["app"] != app:            # a build that moved between the sandbox and production
-                self._delete(old["endpoint"])
-                old = None
-            arn = self._endpoint(sns, app, token, device_id)
-            if old and old["endpoint"] != arn:
-                self._delete(old["endpoint"])
+            st = self.standing(email)
+            return st if st["active"] and self.signin.device_active(device_id) else None
+        except Exception as e:  # noqa: BLE001
+            self._fail(f"person not checked: {type(e).__name__}")
+            return None
+
+    # -- registration and choices -----------------------------------------------------------------------------------
+
+    def choices(self, email: str) -> dict:
+        r = self.store.one("SELECT choices FROM push_choices WHERE email = ?", (email.lower(),))
+        return {**DEFAULT_CHOICES, **(json.loads(r["choices"]) if r else {})}
+
+    def set_choices(self, email: str, choices: dict) -> None:
+        for k in KINDS:
+            allowed = ("critical", "ordinary", "off") if k in LOUD else ("ordinary", "off")
+            if choices.get(k) not in allowed:
+                raise PushError(400, "bad_request", f"{k}: one of {', '.join(allowed)}")
+        if set(choices) != set(KINDS):
+            raise PushError(400, "bad_request", "choices: " + ", ".join(KINDS))
+        self.store.run("INSERT INTO push_choices (email, choices, updated) VALUES (?, ?, ?) ON CONFLICT(email) "
+                       "DO UPDATE SET choices = excluded.choices, updated = excluded.updated",
+                       (email.lower(), json.dumps(choices, sort_keys=True), self.clock()))
+
+    def _radio_ok(self, may: str) -> bool:
+        need = RADIO_ROLES[policy(self.settings())["radio"]["min_role"]]
+        return rbac.reaches(may, need)
+
+    def state(self, device_id: str, email: str) -> dict:
+        r = self.store.one("SELECT * FROM push_phones WHERE device_id = ?", (device_id,))
+        st = self.standing(email)
+        return {"registered": r is not None, "environment": r["env"] if r else None,
+                "notifications": r["notifications"] if r else None, "critical": r["critical"] if r else None,
+                "choices": self.choices(email),
+                "available": {"critical": self.critical_on, "radio": self._radio_ok(st["may"])}}
+
+    def register(self, device_id: str, email: str, env: str, token: str, notifications: str, critical: str) -> None:
+        """Register or replace this phone. PushError: not set up (503), SNS refused (502), full (409)."""
+        if not self.ready() or not self.apps.app(env):
+            raise PushError(503, "push_unavailable", "push is not set up on this hub")
+        if not self.store.writable():                  # before SNS makes an endpoint nobody keeps
+            raise FencedWrite("push: not the leader")
+        app = self.apps.app(env)
+        old = self.store.one("SELECT * FROM push_phones WHERE device_id = ?", (device_id,))
+        if old is None and (self.store.one("SELECT COUNT(*) AS n FROM push_phones") or {"n": 0})["n"] >= MAX_PHONES:
+            raise PushError(409, "push_full", "too many phones are registered")
+        try:
+            arn = self._endpoint(app, token, device_id)
         except snsmod.SnsError as e:
-            self.log(f"push: register failed: {e.code}")
-            if e.code == "OutboundOff":              # a hand-started hub: it makes no endpoint at SNS either
+            self._fail(f"register: {e.code}")
+            if e.code == "OutboundOff":
                 raise PushError(503, "push_unavailable", "push is not set up on this hub") from None
             raise PushError(502, "push_failed", "the push service refused it: try again") from None
-        merged = {**DEFAULT_PREFS, **(prefs or {})}
-        try:
-            self.devices.remove_others(arn, device_id)      # one phone token, one device: the old row stops pushing
-            return self.devices.put(device_id, email, platform, "" if platform == "android" else environment, arn, app,
-                                    merged, quiet)
-        except Full:            # the count above and this insert are two steps: a race for the last place ends here
-            self._delete(arn)
-            raise PushError(409, "push_full", "too many devices are registered for push") from None
+        now = self.clock()
+        with self.store.locked():
+            # one phone, one row: a token that moved to another sign-in stops reaching the old one
+            self.store.run("DELETE FROM push_phones WHERE endpoint = ? AND device_id != ?", (arn, device_id))
+            self.store.run("INSERT INTO push_phones (device_id, email, env, endpoint, app, notifications, critical, "
+                           "created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(device_id) DO UPDATE SET "
+                           "email = excluded.email, env = excluded.env, endpoint = excluded.endpoint, "
+                           "app = excluded.app, notifications = excluded.notifications, "
+                           "critical = excluded.critical, updated = excluded.updated",
+                           (device_id, email.lower(), env, arn, app, notifications, critical,
+                            old["created"] if old else now, now))
+        if old and old["endpoint"] != arn:
+            self._delete(old["endpoint"])
 
-    def _endpoint(self, sns: snsmod.Sns, app: str, token: str, device_id: str) -> str:
-        """The SNS endpoint for this token, enabled and carrying this device as its custom user data. A token that is
-        already an endpoint with other attributes (another device id before) is SNS's documented "already exists with the
-        same Token, but different attributes" (InvalidParameter): take that endpoint's ARN from the message and update its
-        attributes. UNPROVEN: the error text is from AWS's docs, not seen from a real SNS yet."""
+    def _endpoint(self, app: str, token: str, device_id: str) -> str:
+        """The SNS endpoint for this token, enabled. A token SNS already has under other attributes answers
+        InvalidParameter naming the endpoint (from AWS's docs, not seen from a real SNS): that one is taken over."""
+        sns = self._client()
         try:
             arn = sns.create_endpoint(app, token, device_id)
         except snsmod.SnsError as e:
             m = EXISTING.search(str(e)) if e.code == "InvalidParameter" else None
-            if m is None:
-                raise
-            arn = m.group(1).rstrip(".,")
-            # only an endpoint of THIS platform application (same account, region, platform and application name): an
-            # ARN out of an error message is never trusted further than that (it is then set, stored and may be deleted)
+            arn = m.group(1).rstrip(".,") if m else ""
+            # only an endpoint of THIS application: an ARN out of an error message is trusted no further
             if not arn.startswith(app.replace(":app/", ":endpoint/") + "/"):
                 raise
         sns.set_attributes(arn, {"Token": token, "Enabled": "true", "CustomUserData": device_id})
         return arn
 
     def _delete(self, endpoint: str) -> None:
-        try:
-            self._client().delete_endpoint(endpoint)
-        except snsmod.SnsError as e:                  # an orphan costs nothing: no row, so nothing ever publishes to it
-            self.log(f"push: delete endpoint: {e.code}")
+        def go() -> None:
+            try:
+                self._client().delete_endpoint(endpoint)
+            except Exception as e:  # noqa: BLE001 - an orphan costs nothing: no row, so nothing is published to it
+                self._fail(f"delete endpoint: {getattr(e, 'code', type(e).__name__)}")
+        self._later(go)
 
     def unregister(self, device_id: str) -> bool:
-        """Remove the device's endpoint and row (the row goes even if SNS can't delete the endpoint now). Never
-        raises but FencedWrite."""
-        row = self.devices.remove(device_id)
-        if row:
-            self._delete(row["endpoint"])
-        return row is not None
-
-    drop = unregister       # the sign-in's Revoke will call `drop`: the same act, named for what a revoke does
-
-    # -- fan-out ----------------------------------------------------------------------------------------------------
-
-    def offer(self, kind: str, title: str, body: str, priority=3, who=None, click: str = "", ref: str = "") -> None:
-        """Queue one message for the app's devices. Never raises, never waits. Nothing is queued while push is off, not
-        ready (no device_active) or this task is not the leader (the old and the new task of a handover must not both
-        page the phones). alerts and dispatch have their own queue and worker."""
-        lane = "urgent" if kind in URGENT else "routine"
-        try:
-            if (kind not in content.KINDS or not self.ready() or not self.apps.configured() or not self.active()
-                    or not self.devices.writable()):
-                return
-            self._qs[lane].put_nowait((kind, title, body, priority, who, click, ref))
-        except queue.Full:
-            self._say("full", "push: too many waiting: device pushes dropped")
-            return
-        except Exception as e:  # noqa: BLE001 - the ntfy path is never held up by this one
-            self._say("offer", f"push: offer failed: {type(e).__name__}")
-            return
-        with self._lock:                 # (the worker's idle exit takes this lock too: no message is left unattended)
-            t = self._threads[lane]
-            if t is None or not t.is_alive():
-                self._threads[lane] = threading.Thread(target=self._run, args=(lane,), name=f"push-{lane}", daemon=True)
-                self._threads[lane].start()
-
-    def flush(self, timeout: float = 10.0) -> bool:
-        """Wait until everything queued was delivered or given up on. For tests only."""
-        end = time.time() + timeout
-        while time.time() < end:
-            if all(q.unfinished_tasks == 0 for q in self._qs.values()):
-                return True
-            time.sleep(0.01)
-        return False
-
-    def _run(self, lane: str) -> None:
-        q = self._qs[lane]
-        while True:
-            try:
-                item = q.get(timeout=IDLE_S)
-            except queue.Empty:
-                with self._lock:
-                    if q.empty():                       # offer() queues, then starts a worker under this same lock
-                        self._threads[lane] = None
-                        return
-                continue
-            try:
-                self.deliver(*item)
-            except Exception as e:  # noqa: BLE001
-                self._say("deliver", f"push: failed: {type(e).__name__}")
-            finally:
-                q.task_done()
-
-    def _policy(self, kind: str) -> dict:
-        try:
-            return policy((self.settings() or {}))[kind]
-        except Exception:  # noqa: BLE001 - settings unreadable: the defaults
-            return DEFAULT_POLICY[kind]
-
-    def _allowed(self, kind: str, pol: dict) -> bool:
-        """The kill switch and the caps. A message that passes is counted."""
-        if not pol["on"]:
-            self._count("killed")
+        """Remove the phone and what is waiting for it. Never raises but FencedWrite."""
+        r = self.store.one("SELECT endpoint FROM push_phones WHERE device_id = ?", (device_id,))
+        if r is None:
             return False
-        now, sent = self.clock(), self._sent[kind]
-        while sent and sent[0] <= now - DAY_S:
-            sent.popleft()
-        n_min = sum(1 for t in sent if t > now - MINUTE_S)
-        n_hour = sum(1 for t in sent if t > now - HOUR_S)
-        if n_min >= pol["per_minute"] or n_hour >= pol["per_hour"] or len(sent) >= pol["per_day"]:
-            self._count("capped")
-            self._say(f"cap-{kind}", f"push: {kind}: over its cap: not sent to devices")
-            return False
-        sent.append(now)
+        self.store.run("DELETE FROM push_phones WHERE device_id = ?", (device_id,))
+        self.store.run("DELETE FROM push_outbox WHERE device_id = ?", (device_id,))
+        self._delete(r["endpoint"])
         return True
 
-    def _audience(self, kind: str, now: float, pol: dict | None = None) -> list[dict]:
-        """The devices that get this kind now: of an active person whose role allows it (status: admins; intel: at least
-        the policy's min_role, default admin, BEFORE the device's own pref: a device cannot opt in above its role), that
-        subscribed to it (intel and dispatch are opt-in), not revoked (device_active), not in their quiet hours (intel and
-        status), on the platform their endpoint was made for."""
-        out = []
-        need = ROLE_RANK[(pol or {}).get("min_role", "viewer")] if kind == "intel" else 0
-        for r in self.devices.rows():
-            role = self.role_of(r["email"])
-            if role is None or not self._active(r["device_id"]):
-                continue
-            if (kind == "status" and role != "admin") or ROLE_RANK.get(role, 0) < need:
-                continue
-            if r["prefs"].get(kind, DEFAULT_PREFS[kind]) is not True:
-                continue
-            if kind not in content.CRITICAL_KINDS and in_quiet(r["quiet"], now):
-                self._count("held")
-                continue
-            if snsmod.endpoint_platform(r["endpoint"]) != content.platform_key(r["platform"], r["env"]):
-                self._say("mismatch", "push: an endpoint of another platform than its device's: skipped")
-                continue
-            out.append(r)
-        return out
+    # -- the test alert ---------------------------------------------------------------------------------------------
 
-    def prune(self, force: bool = False) -> int:
-        """Drop the rows (and SNS endpoints) of revoked or inactive devices and of people who are gone: at most the 40
-        rows, every PRUNE_EVERY_S (and at every registration). Never raises but FencedWrite; skipped when not ready."""
-        now = self.mono()
-        if not self.ready() or (not force and now - self._pruned < PRUNE_EVERY_S):
-            return 0
-        self._pruned, n = now, 0
-        for r in self.devices.rows():
-            if self.role_of(r["email"]) is None or not self._active(r["device_id"]):
-                if self.devices.remove(r["device_id"], r["endpoint"], r["updated"]):
-                    self._delete(r["endpoint"])
-                    n += 1
-        if n:
-            self._count("pruned", n)
-        return n
+    def send_test(self, key: str, device_id: str, email: str, level: str) -> dict:
+        """One alert to this phone only. A repeat of the key answers what became of it."""
+        if not self.ready():
+            raise PushError(503, "push_unavailable", "push is not set up on this hub")
+        alert = f"test:{key}"
+        row = self.store.one("SELECT state, test FROM push_outbox WHERE alert = ? AND device_id = ?", (alert, device_id))
+        if row is None:
+            phone = self.store.one("SELECT critical FROM push_phones WHERE device_id = ?", (device_id,))
+            if phone is None:
+                raise PushError(409, "not_registered", "this phone is not registered for alerts")
+            if level == "critical" and phone["critical"] != "authorized":
+                raise PushError(409, "critical_not_allowed", "this phone has not allowed critical alerts")
+            now = self.clock()
+            title = "TEST: critical alert" if level == "critical" else "TEST: alert"
+            self.store.run("INSERT INTO push_outbox (alert, device_id, kind, rev, phase, title, body, test, at, expires, "
+                           "state, updated) VALUES (?, ?, 'dispatch', 1, 'new', ?, ?, ?, ?, ?, 'queued', ?)",
+                           (alert, device_id, title, "A test from sizeup. Nothing has happened.", level, now,
+                            now + sources.TTL["prealert"], now))
+            row = {"state": "queued", "test": level}
+        state = {"sending": "queued"}.get(row["state"], row["state"])
+        return {"key": key, "level": row["test"], "state": state}
 
-    def _publish_one(self, r: dict, kind: str, mid: str, title: str, body: str, lvl: str) -> str:
-        """One Publish, once more after a transient failure (a 5xx or no answer; never a 4xx or a gone endpoint):
-        "sent", "stop" (the outbound guard: nothing leaves this process) or "failed"."""
-        gcm = r["platform"] == "android"
-        payload = (content.fcm if gcm else content.apns)(kind, mid, title, body, lvl)
-        for attempt in (1, 2):
+    # -- the watcher ------------------------------------------------------------------------------------------------
+
+    def start(self) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="push-watch", daemon=True)
+            self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.wait(TICK_S):
             try:
-                self._client().publish(r["endpoint"], content.message(r["platform"], r["env"], payload),
-                                       {} if gcm else content.apns_attributes(lvl))
-            except snsmod.SnsError as e:
-                if e.code == "OutboundOff":
-                    self._say("outbound", f"push: {e}")
-                    return "stop"
-                if attempt == 1 and snsmod.transient(e):
-                    self._count("retried")
-                    self.sleep(RETRY_WAIT_S)
+                self.tick()
+            except FencedWrite:
+                pass                                   # no longer the leader: the next one carries on
+            except Exception as e:  # noqa: BLE001 - whatever it is, it stays in push
+                self._fail(f"watch: {type(e).__name__}")
+
+    def close(self, wait_s: float = 8.0) -> None:
+        """Stop claiming, and let what is in flight record its answer."""
+        self._stop.set()
+        end = time.monotonic() + wait_s
+        while self._busy and time.monotonic() < end:
+            time.sleep(0.02)
+
+    def tick(self) -> None:
+        if self._stop.is_set() or self.draining() or not self.on() or not self.store.writable():
+            return
+        now = self.clock()
+        phones = self.store.q("SELECT * FROM push_phones")
+        if not phones:
+            return
+        alerts, failed = sources.current(self.cad, now)
+        if failed:
+            self._fail("not read: " + "; ".join(failed))
+        for a in alerts:
+            try:
+                self._reconcile(a, phones, now)
+            except FencedWrite:
+                raise
+            except Exception as e:  # noqa: BLE001 - one bad row never stops the others
+                self._fail(f"{a.kind}: {type(e).__name__}")
+        self._send_due(now)
+        if now - self._pruned > 3600:
+            self._pruned = now
+            self.store.run("DELETE FROM push_alerts WHERE created < ?", (now - KEEP_S,))
+            self.store.run("DELETE FROM push_outbox WHERE updated < ?", (now - KEEP_S,))
+
+    def _reconcile(self, a: sources.Alert, phones: list[dict], now: float) -> None:
+        rec = self.store.one("SELECT * FROM push_alerts WHERE id = ?", (a.id,))
+        if rec is None:
+            return self._new(a, phones, now)
+        if rec["skipped"] or rec["ended"] or rec["rev"] >= MAX_REVS:
+            return
+        if (rec["title"], rec["body"], bool(rec["ended"])) == (a.title, a.body, a.ended):
+            return
+        rev = rec["rev"] + 1
+        expires = max(rec["expires"], now + UPDATE_MIN_S)
+        phase = "ended" if a.ended else "changed"
+        # a phone that has it: a silent update. One still waiting for the first: the new words, and it still sounds,
+        # unless the alert is over (then there is nothing to tell it)
+        if a.ended:
+            self.store.run("DELETE FROM push_outbox WHERE alert = ? AND accepted_rev = 0 AND state != 'sending'", (a.id,))
+        self.store.run("UPDATE push_outbox SET rev = ?, title = ?, body = ?, incident = ?, expires = ?, "
+                       "phase = CASE WHEN accepted_rev = 0 AND state != 'sending' THEN 'new' ELSE ? END, "
+                       "state = CASE WHEN state = 'sending' THEN state ELSE 'queued' END, attempts = 0, next_at = 0, "
+                       "updated = ? WHERE alert = ? AND state IN ('queued', 'sending', 'accepted')",
+                       (rev, a.title, a.body, a.incident, expires, phase, now, a.id))
+        # (last, so a crash above is redone at the next look)
+        self.store.run("UPDATE push_alerts SET rev = ?, title = ?, body = ?, ended = ? WHERE id = ?",
+                       (rev, a.title, a.body, int(a.ended), a.id))
+
+    def _new(self, a: sources.Alert, phones: list[dict], now: float) -> None:
+        pol = policy(self.settings())[a.kind]
+        skipped = ("over" if a.ended else "stale" if a.expires <= now else "off" if not pol["on"] else "")
+        if not skipped:
+            n = self.store.one("SELECT COUNT(*) AS n FROM push_alerts WHERE kind = ? AND skipped = '' AND created > ?",
+                               (a.kind, now - 3600))
+            if n and n["n"] >= pol["per_hour"]:
+                skipped = "capped"
+                self._fail(f"{a.kind}: over {pol['per_hour']} an hour: not sent to phones")
+        if not skipped:
+            for p in phones:
+                st = self._may_receive(p["device_id"], p["email"])
+                if (st is None or p["created"] > a.at + 1 or p["notifications"] == "denied"
+                        or self.choices(p["email"])[a.kind] == "off"
+                        or (a.kind == "radio" and not self._radio_ok(st["may"]))):
                     continue
-                self._count("failed")
-                if e.code in STALE:                     # the phone's token is gone: forget THIS registration (not a newer)
-                    self._count("removed")
-                    try:
-                        if self.devices.remove(r["device_id"], r["endpoint"], r["updated"]):
-                            self._delete(r["endpoint"])
-                    except Exception as x:  # noqa: BLE001 - a fenced write: the leader will
-                        self._say("stale", f"push: a stale endpoint kept ({type(x).__name__})")
-                else:
-                    self._say(f"err-{e.code}", f"push: publish failed: {e.code}")
-                return "failed"
-            self._count("sent")
-            return "sent"
-        return "failed"
+                self.store.run("INSERT OR IGNORE INTO push_outbox (alert, device_id, kind, rev, phase, title, body, "
+                               "incident, drill, at, expires, state, updated) VALUES (?, ?, ?, 1, 'new', ?, ?, ?, ?, ?, "
+                               "?, 'queued', ?)", (a.id, p["device_id"], a.kind, a.title, a.body, a.incident,
+                                                   int(a.drill), a.at, a.expires, now))
+        # (after the rows: a crash between leaves no record, and the next look adds what is missing)
+        self.store.run("INSERT OR IGNORE INTO push_alerts (id, kind, rev, title, body, ended, skipped, at, expires, "
+                       "created) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
+                       (a.id, a.kind, a.title, a.body, int(a.ended), skipped, a.at, a.expires, now))
 
-    def deliver(self, kind: str, title: str, body: str, priority=3, who=None, click: str = "", ref: str = "") -> int:
-        """Publish one message to every device that may have it: the number sent. (The worker's job; tests call it.)"""
-        if not self.ready():                     # fail closed: no device_active from the sign-in, nothing is sent
-            return 0
-        if not self.devices.writable():          # not the leader (a handover overlap): the leader publishes
-            self._count("skipped")
-            return 0
-        pol = self._policy(kind)
-        if not self._allowed(kind, pol):
-            return 0
-        self.prune()
-        rows = self._audience(kind, self.clock(), pol)
-        if not rows:
-            return 0
-        t, b, why = content.device_text(kind, title, body, who, self.unit_of,
-                                        self.intel_labels() if kind == "intel" else None)
-        if why:
-            self._say(f"scrub-{kind}", f"push: {kind}: text held back ({why}): generic push")
-        mid = content.message_id(kind, click, who, ref)
-        lvl = content.level(kind, priority, self.apps.critical)
-        end, stop = self.mono() + DEADLINE_S, threading.Event()
+    # -- sending ----------------------------------------------------------------------------------------------------
 
-        def one(r: dict) -> str:
-            if stop.is_set():
-                return "skipped"
-            if self.mono() > end:
-                self._say("deadline", "push: a fan-out ran out of time: the rest were not sent")
-                return "skipped"
-            result = self._publish_one(r, kind, mid, t, b, lvl)
-            if result == "stop":
-                stop.set()
-            return result
-        with ThreadPoolExecutor(max_workers=min(POOL, len(rows)), thread_name_prefix="push-pub") as pool:
-            return sum(1 for res in pool.map(one, rows) if res == "sent")
+    def level(self, row: dict, phone: dict) -> str:
+        if row["test"]:
+            return payload.CRITICAL if row["test"] == "critical" else payload.ACTIVE
+        if row["phase"] != "new":
+            return payload.PASSIVE if row["phase"] == "ended" else payload.ACTIVE
+        if row["kind"] not in LOUD or row["drill"] or self.choices(phone["email"])[row["kind"]] != "critical":
+            return payload.ACTIVE
+        return payload.CRITICAL if self.critical_on and phone["critical"] == "authorized" else payload.TIME_SENSITIVE
+
+    def _send_due(self, now: float) -> None:
+        # rows another process left in flight (a crash, a lost lease) are this one's to send
+        self.store.run("UPDATE push_outbox SET state = 'queued' WHERE state = 'sending' AND claimed_by != ?", (self.boot,))
+        self.store.run("UPDATE push_outbox SET state = 'expired', updated = ? WHERE state = 'queued' AND expires <= ?",
+                       (now, now))
+        order = "CASE kind WHEN 'emergency' THEN 0 WHEN 'dispatch' THEN 1 WHEN 'prealert' THEN 2 ELSE 3 END"
+        rows = self.store.q(f"SELECT * FROM push_outbox WHERE state = 'queued' AND next_at <= ? "
+                            f"ORDER BY (phase != 'new'), {order}, updated LIMIT ?", (now, MAX_PHONES * 2))
+        for row in rows:
+            key = (row["alert"], row["device_id"])
+            with self._busy_lock:
+                if key in self._busy:
+                    continue
+                self._busy.add(key)
+            try:
+                self.store.run("UPDATE push_outbox SET state = 'sending', claimed_by = ? WHERE alert = ? AND "
+                               "device_id = ?", (self.boot, *key))
+                self._later(lambda row=row: self._publish(row))
+            except BaseException:
+                with self._busy_lock:
+                    self._busy.discard(key)
+                raise
+
+    def _publish(self, row: dict) -> None:
+        key = (row["alert"], row["device_id"])
+        try:
+            phone = self.store.one("SELECT * FROM push_phones WHERE device_id = ?", (row["device_id"],))
+            if phone is None or self._may_receive(phone["device_id"], phone["email"]) is None:
+                self.store.run("DELETE FROM push_outbox WHERE alert = ? AND device_id = ?", key)
+                return
+            if row["expires"] <= self.clock():
+                return self._settle(row, "expired", "")
+            level = self.level(row, phone)
+            try:
+                self._client().publish(phone["endpoint"], payload.message(row, level, phone["env"]),
+                                       payload.attributes(row, level, phone["env"], self.clock()))
+            except snsmod.SnsError as e:
+                return self._refused(row, phone, e)
+            self._settle(row, "accepted", "")
+        except FencedWrite:
+            pass                                       # the next leader finds it "sending" and sends it
+        except Exception as e:  # noqa: BLE001
+            self._fail(f"send: {type(e).__name__}")
+            try:
+                self._settle(row, "failed", type(e).__name__)
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            with self._busy_lock:
+                self._busy.discard(key)
+
+    def _settle(self, row: dict, state: str, error: str) -> None:
+        """Record what became of rev row["rev"]. The alert may have changed while it was in flight: then the newer words
+        are queued, silent if this one was accepted."""
+        key = (row["alert"], row["device_id"])
+        with self.store.locked():
+            now = self.clock()
+            done = self.store.run("UPDATE push_outbox SET state = ?, error = ?, updated = ?, accepted_rev = "
+                                  "CASE WHEN ? = 'accepted' THEN rev ELSE accepted_rev END WHERE alert = ? AND "
+                                  "device_id = ? AND rev = ?", (state, error, now, state, *key, row["rev"]))
+            if not done:
+                self.store.run("UPDATE push_outbox SET state = 'queued', phase = CASE WHEN ? = 'accepted' AND "
+                               "phase = 'new' THEN 'changed' ELSE phase END, accepted_rev = CASE WHEN ? = 'accepted' "
+                               "THEN ? ELSE accepted_rev END WHERE alert = ? AND device_id = ?",
+                               (state, state, row["rev"], *key))
+
+    def _refused(self, row: dict, phone: dict, e: snsmod.SnsError) -> None:
+        key = (row["alert"], row["device_id"])
+        if e.code in STALE:
+            self._fail("a phone's token is dead: removed")
+            # only THIS registration: the phone may have registered again meanwhile
+            if self.store.run("DELETE FROM push_phones WHERE device_id = ? AND endpoint = ? AND updated = ?",
+                              (phone["device_id"], phone["endpoint"], phone["updated"])):
+                self.store.run("DELETE FROM push_outbox WHERE device_id = ?", (phone["device_id"],))
+                self._delete(phone["endpoint"])
+            return
+        attempts = row["attempts"] + 1
+        if (e.code in RETRYABLE or e.status >= 500) and attempts <= len(BACKOFF_S):
+            self.store.run("UPDATE push_outbox SET state = 'queued', attempts = ?, next_at = ?, error = ? WHERE "
+                           "alert = ? AND device_id = ?",
+                           (attempts, self.clock() + BACKOFF_S[attempts - 1], e.code, *key))
+            return
+        self._fail(f"not accepted: {e.code}")
+        self._settle(row, "failed", e.code)
+
+    # -- what an admin sees -----------------------------------------------------------------------------------------
+
+    def health_row(self) -> dict | None:
+        """Settings > Station > Health's "Phone alerts" row (admins only), None while the feature is off."""
+        if not self.active():
+            return None
+        row = {"key": "push", "label": "Phone alerts (app)", "at": None, "state": "ok", "why": ""}
+        if not self.ready():
+            return {**row, "state": "not configured",
+                    "why": "No push application or no app sign-in on this hub"}
+        try:
+            now = self.clock()
+            phones = self.store.q("SELECT email, critical FROM push_phones ORDER BY email")
+            without = sorted({p["email"] for p in phones if p["critical"] != "authorized"})
+            lost = self.store.one("SELECT COUNT(*) AS n, MAX(updated) AS at FROM push_outbox WHERE "
+                                  "state IN ('failed', 'expired') AND updated > ?", (now - 3600,)) or {"n": 0}
+            why = [f"{len(phones)} phone(s)", "critical on" if self.critical_on else "critical off (time-sensitive)"]
+            if without:
+                names = [e.split("@")[0] for e in without[:10]]
+                why.append(f"critical not allowed: {', '.join(names)}" + (" …" if len(without) > 10 else ""))
+            if lost.get("n"):
+                why.append(f"{lost['n']} alert(s) not sent in the last hour")
+            bad = bool(lost.get("n")) or (self.problem and now - self.problem_at < 3600)
+            if bad and self.problem:
+                why.append(self.problem)
+            return {**row, "state": "error" if bad else "ok", "why": " · ".join(why), "at": lost.get("at")}
+        except Exception as e:  # noqa: BLE001
+            return {**row, "state": "error", "why": type(e).__name__}
 
 
-# The sign-in's Revoke (#558, built apart) is meant to call drop_device: NOT CALLED YET, wired when Revoke lands. The
-# service is module-level because the routes (api/v1/push.py) and Revoke are plain functions with no hub object to hold
-# it (a V1 / Ctx field would be the alternative); the hub's start installs it once (wire.py), tests install a fake.
 _service: PushService | None = None
 
 
 def install(service: PushService | None) -> None:
+    """The routes are plain functions with no hub object to hold the service: the hub's start installs it once."""
     global _service
     _service = service
 
 
 def installed() -> PushService | None:
     return _service
-
-
-def drop_device(device_id: str) -> bool:
-    """Remove a device's push endpoint and row (Revoke, and a person's removal: not called yet, #558). True when there
-    was one. Never raises (but FencedWrite, the handover signal): an SNS failure never holds a revoke up, an orphan
-    endpoint is harmless (the row is gone, so nothing publishes to it)."""
-    svc = _service
-    if svc is None:
-        return False
-    try:
-        return svc.drop(device_id)
-    except FencedWrite:
-        raise                              # not the leader: the revoke must say so (the 503 handover), not pretend
-    except Exception as e:  # noqa: BLE001
-        svc.log(f"push: drop_device: {type(e).__name__}")
-        return False

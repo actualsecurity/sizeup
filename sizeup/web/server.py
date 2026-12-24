@@ -807,9 +807,16 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if station_ui:
                 self.close_connection = True     # a POST's body is left unread
                 return self._send(*v1_errors.error(409, "station", "this is the station: the app's API is on the hub"))
+            asked = []
+
+            def read(limit: int) -> bytes | None:
+                asked.append(limit)
+                return self._v1_body(limit)
             out = v1.respond(self.command, path, query, self.headers, self._client()[0] or self.client_address[0],
-                             self._v1_body)
-            if self.command not in ("GET", "HEAD") and (out[0] >= 400 or self.command not in BODY_METHODS):
+                             read)
+            # a body nobody read (refused before it was, or a route that takes none) must not be left on the connection
+            unread = not asked and (self.headers.get("Content-Length") or "0") != "0"
+            if self.command not in ("GET", "HEAD") and (out[0] >= 400 or unread or self.command not in BODY_METHODS):
                 self.close_connection = True     # the body may be unread (refused before it was read, or never read)
             return self._send(*out)
 

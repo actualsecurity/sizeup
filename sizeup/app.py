@@ -7352,9 +7352,6 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
     cfg = app.cfg
     mobile = Switches(lambda: cfg.mobile_enabled, max_requests=cfg.mobile_max_requests,
                       max_streams=cfg.mobile_max_streams)
-    if cfg.cloud_role != "station":      # device push (#563): nothing is read, sent or written until it is on
-        from sizeup.push.wire import wire as wire_push
-        wire_push(app, mobile, log=log)
     server = WebServer(cfg.host, cfg.port, app.scene(), app.state, app.clip, app.set_mode,
                        app.set_talkgroup, app.set_talkgroup_group, app.retranscribe, cad=CadApi(app.cad),
                        station=getattr(app, "hub", None), health=health_info(cfg), access=access_verifier(cfg),
@@ -7371,6 +7368,9 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
                        adapter_password=adapter_password(cfg),
                        mobile=mobile,
                        live=getattr(getattr(app, "hub", None), "relay", None))
+    if cfg.cloud_role != "station":      # alerts to the app (#563): idle without the app's sign-in (signin=, #558)
+        from sizeup.push.wire import wire as wire_push
+        wire_push(app, mobile, signin=None, draining=server.gate.draining.is_set, log=log)
     # another system's traffic in the shared state only where every reader is verified (#419)
     app.access_enforced = app.cad.comms.context_broadcast = server.access_enforced
 
@@ -7592,6 +7592,9 @@ def serve(cfg: Config, fence=None, phases=None, early=None) -> int:
         pass
     finally:
         t0 = time.monotonic()
+        from sizeup.push import service as push_service
+        if push_service.installed() is not None:
+            push_service.installed().close()      # what is being published records its answer before the lease goes
         app.stop()
         log(f"sizeup: stopped in {time.monotonic() - t0:.1f} s")
     return 0
