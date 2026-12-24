@@ -339,6 +339,8 @@ ENDS = {
     "someone notes the page's card": "INSERT INTO events (incident_id, at, kind, text, operator) VALUES (:page, 0, 'note', "
                                      "'x', '')",
     "the page's card is accepted": "UPDATE incidents SET status = 'pending' WHERE id = :page",
+    "the call was closed and reopened": "INSERT INTO events (incident_id, at, kind, text, operator) VALUES (:county, 0, "
+                                        "'reopened', 'x', '')",
 }
 
 
@@ -407,9 +409,11 @@ def _taken_out(rig, page, county, why):
     _sql(rig, "CREATE TABLE IF NOT EXISTS page_full (card_id INTEGER PRIMARY KEY, at REAL NOT NULL)")
     _sql(rig, "UPDATE page_merges SET nested = 0 WHERE card_id = ?", page)
     _sql(rig, "INSERT INTO page_full (card_id, at) VALUES (?, ?)", page, rig.clock())
+    have = [r["name"] for r in rig.cad.store.q("PRAGMA table_info(page_full)")]        # (#1228 makes the columns itself)
     if why is not None:
-        _sql(rig, "ALTER TABLE page_full ADD COLUMN into_id INTEGER")
-        _sql(rig, "ALTER TABLE page_full ADD COLUMN why TEXT NOT NULL DEFAULT ''")
+        for name, kind in (("into_id", "INTEGER"), ("why", "TEXT NOT NULL DEFAULT ''")):
+            if name not in have:
+                _sql(rig, f"ALTER TABLE page_full ADD COLUMN {name} {kind}")
         _sql(rig, "UPDATE page_full SET into_id = ?, why = ? WHERE card_id = ?", county, why, page)
 
 
@@ -490,6 +494,13 @@ def test_undecided_then_one_again(undecided):
     hub.answer(page, status="not_coming")
     rig.cad.sources.merge_page(page, county, "Lt. Test")
     assert _both(hub, county, page) == ["not_coming"] * 2 and _both(hub, county, page, "Casey") == ["responding"] * 2
+
+
+def test_a_page_with_a_page_full_row_is_not_shown_inside_anything(tmp_path):
+    rig, hub, page, county = _nested(tmp_path)
+    _sql(rig, "CREATE TABLE IF NOT EXISTS page_full (card_id INTEGER PRIMARY KEY, at REAL NOT NULL)")
+    _sql(rig, "INSERT INTO page_full (card_id, at) VALUES (?, 0)", page)          # nested still 1: a write half done
+    assert hub.r.calls.family(page)[0] == page
 
 
 def test_an_answer_older_than_its_incident_is_another_calls(tmp_path):

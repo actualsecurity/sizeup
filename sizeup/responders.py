@@ -229,7 +229,11 @@ class CadCalls:
             "WHERE m.card_id = ? AND m.nested = 1 AND m.separate_at IS NULL AND m.merged_at IS NULL AND c.status = 'queued' "
             "AND t.status NOT IN ('closed', 'dismissed') AND NOT EXISTS (SELECT 1 FROM source_reports r WHERE "
             "r.incident_id = t.id AND r.source = 'paging') LIMIT 1", (card,))
-        return rows if rows and not self._touched(card) and self._live_feed(rows[0]["into_id"]) else []
+        if not rows or self.taken_out(card) is not None or self._touched(card) or not self._live_feed(rows[0]["into_id"]):
+            return []
+        closed = self._q("SELECT 1 AS x FROM events WHERE incident_id = ? AND kind IN ('closed', 'reopened') LIMIT 1",
+                         (rows[0]["into_id"],))                      # a call once closed takes nothing back
+        return [] if closed else rows
 
     def _touched(self, card: int) -> bool:
         """Someone, or something but its page, has worked on the page's card (sources._touched_page)."""
