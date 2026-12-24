@@ -1310,7 +1310,7 @@ class Cad:
         it by itself (#311)."""
         op = _text(body, "operator", OPERATOR_MAX)
         out = self.store.reopen(iid, op)
-        self.sources._pop(iid)                     # a page reopened by a person: its own full card
+        self.sources.reopened(iid)                 # a page reopened by a person: its own full card
         self.sources.settle_nested()
         self.auto.mark(iid, ["close"], op)
         return out

@@ -505,6 +505,10 @@ function stopPlay() {
   if (was) playing("");
 }
 player.addEventListener("ended", stopPlay);
+// a clip stopped: a card held in full while it played may now be in its call's card (isNested)
+window.addEventListener("sizeup:playing", (e) => {
+  if (!e.detail.url && cad.state && (cad.state.incidents || []).some((p) => p.nested_in)) render();
+});
 // paused from outside (a media key, the live player taking the audio): the clip is no longer playing
 player.addEventListener("pause", () => { if (nowPlaying.url && !player.ended && nowPlaying.on) stopPlay(); });
 // A clip that failed because the sign-in ended is played again once signed in (session.js, #818), unless something
@@ -800,10 +804,24 @@ function renderPrealert() {
 // call, and nothing says is another. Its own card is in the state as ever (its audio, its text, "Merge into #N"); the
 // queue leaves it out and the call's card carries it: what it heard, its audio, Merge or Separate.
 function nestedPages(id) {
-  return incidents().filter((p) => p.nested_in && p.nested_in.into === id).sort((a, b) => a.created_at - b.created_at);
+  return incidents().filter((p) => isNested(p) && p.nested_in.into === id).sort((a, b) => a.created_at - b.created_at);
+}
+// Nothing is taken into a row under a dispatcher: a page's full card open on this screen, or whose audio is playing,
+// stays a full card here until they leave it (cad.fullSeen: the cards this screen has shown in full).
+function isNested(p) {
+  return !!p.nested_in && !(cad.fullSeen && cad.fullSeen.has(p.id) && inUse(p));
+}
+function inUse(p) {
+  return (cad.mode === "view" && cad.sel === p.id)
+    || (!!nowPlaying.url && (p.radio || []).some((t) => [clipUrl(t, false), clipUrl(t, true)].includes(nowPlaying.url)));
+}
+// the page's words as heard (its card's "60 Control page 14:31: ..." remarks)
+function heardWords(p) {
+  return String(p.remarks || "").split("\n").filter((x) => x.startsWith("60 Control page "))
+    .map((x) => x.replace(/^60 Control page \d\d:\d\d: /, "")).join(" / ");
 }
 function nestedSig(id) {
-  return nestedPages(id).map((p) => [p.id, p.address, p.type, p.subtype, p.nested_in.why, p.nested_in.ref,
+  return nestedPages(id).map((p) => [p.id, p.address, p.type, p.subtype, p.nested_in.why, p.nested_in.ref, heardWords(p),
     (p.radio || []).filter((t) => t.why === "page").map((t) => [t.id, t.has_audio, t.voice_at])]);
 }
 function nestedRow(p, cls = "") {
@@ -840,7 +858,24 @@ function nestedRow(p, cls = "") {
     go(x, () => separateIncident(p.id));
     acts.append(m, x);
   }
-  row.append(head, heard, acts);
+  row.append(head, heard);
+  const said = heardWords(p);                       // what the page said, always: two lines; a tap (or the hover) all of it
+  if (said) {
+    const w = el("button", "qn-w", said);
+    w.type = "button";
+    w.title = said;
+    const open = (cad.wordsOpen ||= new Set());
+    w.classList.toggle("all", open.has(p.id));
+    w.setAttribute("aria-expanded", String(open.has(p.id)));
+    w.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!open.delete(p.id)) open.add(p.id);
+      w.classList.toggle("all", open.has(p.id));
+      w.setAttribute("aria-expanded", String(open.has(p.id)));
+    });
+    row.append(w);
+  }
+  row.append(acts);
   return row;
 }
 // A nested page kept as its own call (POST separate): its own card from then on, remembered.
@@ -858,7 +893,9 @@ function queueExtra(i) {              // what the queue card shows from the call
   return o ? [o.radio, o.note, callLive(o).map((e) => [e.key, e.rig, e.channel, e.alias]), ask] : ask;
 }
 function renderQueue() {
-  const all = incidents().filter((i) => !i.nested_in);       // a nested page is in its call's card (nestedRow)
+  const all = incidents().filter((i) => !isNested(i));       // a nested page is in its call's card (nestedRow)
+  const full = (cad.fullSeen ||= new Set());
+  for (const i of incidents()) if (i.status === "queued" && !isNested(i)) full.add(i.id); else full.delete(i.id);
   const byAge = (a, b) => a.created_at - b.created_at;        // oldest first
   const sig = (i) => JSON.stringify([i.status, i.number, i.type, i.subtype, i.address, i.unit, i.location_qualifier, i.id === cad.sel, i.emergency,
     i.until_at, untilInfo(i)?.text, i.disposition, i.type_note, unconfirmed(i), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name)]),

@@ -377,7 +377,7 @@ def test_a_rescue_rig_said_as_a_unit_is_not_a_rescue(tmp_path, unit):
     rig = Rig(tmp_path)
     a = feed_event(rig, "A1", FEED_AT, ("PCFD",), typ="ALARM/COMM")
     rig.at(70)
-    p = rig.page("p1", f"Port Chester Fire Department, {unit}, 47 Dummerford Avenue. Time out 1431.")["id"]
+    p = rig.page("p1", f"Port Chester Fire Department, {unit}, 47 Dummerford Avenue, commercial alarm. Time out 1431.")["id"]
     assert nested(rig, p)["into"] == a
 
 
@@ -542,15 +542,31 @@ def test_the_only_open_county_call_is_never_enough(tmp_path, where):
     assert p != a and nested(rig, p) is None
 
 
-def test_a_card_long_in_the_queue_is_not_taken_in_when_the_calls_units_change_or_it_arrives_late(tmp_path):
+def test_a_full_card_is_not_taken_in_by_a_units_update_long_after(tmp_path):
     rig = Rig(tmp_path)
-    p = rig.page("p1", say("47 Dummerford Avenue"))["id"]
+    a = feed_event(rig, "A1", FEED_AT, ("PCFD",), typ="ALARM/COMM")
+    feed_event(rig, "A2", "47 PATTERNWOOD AVE", ("PCFD",), typ="ALARM/COMM", dt=30)
+    rig.at(60)
+    p = rig.page("p1", say("47 Dummerford Avenue"))["id"]             # two calls it could be: its own card
+    assert nested(rig, p) is None
     rig.at(14 * 60)
-    feed_event(rig, "A1", FEED_AT, ("PCFD",), typ="ALARM/COMM", dt=30)  # the county's event only now
-    assert nested(rig, p) is None
-    rig.feed.put("A1", type="ALARM/COMM", location=FEED_AT, units=("PCFD", "E60"), times={"dispatched": T0 + 30})
+    rig.feed.put("A2", type="ALARM/COMM", location="47 PATTERNWOOD AVE", units=("PCFD",),
+                 times={"dispatched": T0 + 30, "in_service": T0 + 13 * 60})
+    rig.feed.put("A1", type="ALARM/COMM", location=FEED_AT, units=("PCFD", "E60"), times={"dispatched": T0})
     rig.poll()
-    assert nested(rig, p) is None
+    assert nested(rig, p) is None and state_inc(rig, a)["status"] != "dismissed"
+
+
+def test_a_full_card_is_not_taken_in_when_the_county_moves_the_call_to_its_number_long_after(tmp_path):
+    rig = Rig(tmp_path)
+    a = feed_event(rig, "A1", "88 MODELTON ST", ("PCFD",), typ="ALARM/COMM")
+    rig.at(60)
+    p = rig.page("p1", say("47 Dummerford Avenue"))["id"]             # nothing ties it to that call: its own card
+    assert p != a and nested(rig, p) is None
+    rig.at(14 * 60)
+    rig.feed.put("A1", type="ALARM/COMM", location=FEED_AT, units=("PCFD", "E60"), times={"dispatched": T0})
+    rig.poll()
+    assert nested(rig, p) is None and state_inc(rig, p)["status"] == "queued"
 
 
 @pytest.mark.parametrize("act", ["note", "county_closed_reopened", "dropped"])
@@ -671,3 +687,194 @@ def test_in_any_order_a_full_card_is_never_hidden_and_no_page_is_lost(tmp_path, 
                                    (i,)), trail
         for r in cad.store.q("SELECT incident_id FROM source_reports WHERE source = 'paging'"):
             assert r["incident_id"] is not None and cad.store.incident(r["incident_id"]), trail
+
+
+# -- the third review: the words, on a weak and on a strong tie -----------------------------------------------------------
+
+# Emergencies as speech-to-text may write them. Each against a weak tie: the call's number, another street.
+EMERGENCIES = """
+gunshot wound|active shooter|shots fired|man with a gun|a stabbing|person with a knife|assault in progress|a fight
+bomb threat|hostage situation|domestic disturbance|electrocution|electricuted worker|c p r in progress|cpr in progress
+not breathin|not breathing|trouble breathin|cant breathe|difficulty breething|chocking victim|choking child
+persons trapt inside|persons trapped inside|people traped|child trapped|man pinned under a car|extrication needed
+child locked in the vehicle|baby locked in a car|dog locked in a hot car|locked out with stove on|tree on a house
+tree on a car|large limb on the roof|power lines on the street|power line down|lines down across the road|woman in labor
+baby being born|imminent delivery|structure fyre|structure fier|house fyre|fier in the kitchen|fire in the kitchen
+smoak in the apartment|smoke in the apartment|smoke filling the hallway|smok in the basement|flames from the window
+flams showing|something is burning|burnning smell|the roof is on fire|grease fire on the stove|fire extinguished
+oven fire|chimney fire|dryer fire|electrical fire|outlet sparking|sparks from the panel|an explosion|explosian
+loud boom|transformer blew|car into a building|vehicle into a pole|pedestrian struck|pedestrian strick by a bus
+bicyclist hit|motor vehicle accident|motor vehical acident|accidant with injuries|head on colision|car rollover
+vehicle over turned|train strike|person in the water|persons in the wader|kayaker overturned|swimmer missing
+ice rescue|child missing|jumper on the overpass|person on the ledge|suicidal subject|overdose|over dose|narcan given
+heart attack|hart attack|cardiac arrest|cardiak arrest|chest pains|stroke symptoms|seizure|seizing child|unconscious male
+unconcious female|unresponsive party|not responding|passed out|fainted|fell from a ladder|fall victim|fallen and cant get up
+man down|party down|bleeding badly|severe laceration|amputation|broken leg|head injury|allergic reaction|diabetic emergency
+sick person|abdominal pain|burns to the face|drowning|drownding|building collapse|porch colapsed|ceiling fell in
+trench cave in|confined space|stuck in a machine|hand caught in equipment|impaled|hanging|carbon monoxide poisoning
+people overcome by fumes|chemical spill|acid leak|hazmat incident|fuel leaking|propane tank venting|gas main break
+water main break flooding cars|sinkhole|aircraft down|helicopter landing|suspicious package|white powder|mayday
+may day mayday|maday|firefighter down|fire fighter trapped|member missing|evacuate the building|everyone get out
+kid stuck in a swing|finger stuck in a ring|horse in a pool|snake in the house
+""".strip().replace("\n", "|").split("|")
+
+ALSO_AN_ALARM = {"persons in the wader"}
+ORDINARY = [
+    "commercial alarm", "commercial fire alarm", "residential alarm", "residential fire alarm", "fire alarm",
+    "automatic alarm", "automatic fire alarm", "general alarm", "general fire alarm", "alarm activation",
+    "activated fire alarm", "fire alarm activation", "smoke detector", "smoke detector activation", "smoke alarm",
+    "water flow alarm", "waterflow alarm", "sprinkler alarm", "pull station activation", "commercial line",
+    "smoke and carbon monoxide detectors sounding", "commercial arm", "residential arms",
+    "commercial alarm, dead end, the sample line to follow", "general station chatter, a commercial alarm, order seven",
+]
+ORDINARY_OTHER = [
+    ("ALARM/CO-RESD", "carbon monoxide alarm"), ("ALARM/CO-RESD", "carbon monoxide detector activation"),
+    ("ALARM/CO-RESD", "residential co"), ("ALARM/CO-COMM", "co detector activation"), ("HAZARD/GAS", "odor of gas"),
+    ("HAZARD/GAS", "inside odor of gas"), ("HAZARD/GAS", "smell of natural gas"), ("HAZARD/GAS", "gas leak"),
+    ("HAZARD/GAS", "inside order gas"), ("INVEST/OUTSIDE", "odor of smoke"), ("INVEST/OUTSIDE", "smoke condition"),
+    ("INVEST/OUTSIDE", "outside order of gas by the site"),
+]
+
+
+def test_there_are_enough_phrasings():
+    assert len(set(EMERGENCIES)) >= 128 and len(ORDINARY) + len(ORDINARY_OTHER) >= 19
+
+
+def weak(tmp_path, words, typ="ALARM/COMM", where="47 Dummerford Avenue"):
+    rig = Rig(tmp_path)
+    a = feed_event(rig, "A1", FEED_AT, ("PCFD",), typ=typ)
+    rig.at(70)
+    p = rig.page("p1", f"Port Chester Fire Department, full response, {where}, {words}. Time out 1431.")["id"]
+    assert p != a
+    return rig, a, p
+
+
+@pytest.mark.parametrize("words", EMERGENCIES)
+def test_on_a_weak_tie_every_emergency_is_a_full_card(tmp_path, words):
+    """A page that says only the emergency: always a full card. One that also says the call's own "commercial alarm" at
+    its house number: too, for every word the veto knows (ALSO_AN_ALARM: the ones it doesn't)."""
+    also = () if words in ALSO_AN_ALARM else (f"commercial alarm, {words}", f"{words}, automatic fire alarm")
+    for i, said in enumerate((words, *also)):
+        (tmp_path / str(i)).mkdir()
+        rig, a, p = weak(tmp_path / str(i), said)
+        assert nested(rig, p) is None, said
+
+
+@pytest.mark.parametrize("words", ORDINARY)
+def test_on_a_weak_tie_an_ordinary_alarm_still_nests(tmp_path, words):
+    rig, a, p = weak(tmp_path, words)
+    assert nested(rig, p)["into"] == a
+
+
+@pytest.mark.parametrize("typ, words", ORDINARY_OTHER)
+def test_on_a_weak_tie_the_calls_own_words_still_nest(tmp_path, typ, words):
+    rig, a, p = weak(tmp_path, words, typ=typ)
+    assert nested(rig, p)["into"] == a
+
+
+@pytest.mark.parametrize("words, into", [
+    ("commercial alarm, at the sample thing", True),                  # unknown words: the strong tie carries them
+    ("commercial alarm, structure fyre", False), ("commercial alarm, fier in the kitchen", False),
+    ("commercial alarm, smoak in the apartment", False), ("commercial alarm, gunshot wound", False),
+    ("commercial alarm, persons trapt inside", False), ("commercial alarm, not breathin", False),
+    ("commercial alarm, c p r in progress", False), ("commercial alarm, maday maday", False),
+])
+def test_on_a_strong_tie_only_an_emergency_word_keeps_it_out(tmp_path, words, into):
+    rig, a, p = weak(tmp_path, words, where="477 Sampelford Avenue")
+    assert state_inc(rig, p)["status"] == "queued" and (nested(rig, p) is not None) is into
+
+
+def test_no_transcript_is_a_full_card(tmp_path):
+    rig, a, p = scene(tmp_path, "88 Dummerford Avenue")
+    inc, d = rig.cad.store.incident(a), json.loads(rig.cad.sources._best_feed(a)["data"])
+    for lines in ([], ["60 Control page 14:31: "], None):
+        assert rig.cad.sources._words_against(inc, d, "47 Sampleford Avenue", {"lines": lines}) == "no words"
+
+
+def test_a_repeat_naming_another_address_takes_it_out(tmp_path):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    assert nested(rig, p)["into"] == a
+    rig.at(100)
+    rig.page("p1", say("15 Modelton Street"))
+    assert nested(rig, p) is None and state_inc(rig, p)["status"] == "queued"
+
+
+def test_a_write_that_fails_leaves_the_card_full(tmp_path, monkeypatch):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    real = rig.cad.store.tx
+
+    def broken():
+        raise OSError("disk")
+    monkeypatch.setattr(rig.cad.store, "tx", broken)
+    rig.cad.sources._pop(p, pagenest.MAYBE_OTHER)
+    monkeypatch.setattr(rig.cad.store, "tx", real)
+    assert nested(rig, p) is None
+
+
+def test_a_call_closed_and_reopened_in_the_store_takes_nothing_back(tmp_path):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    rig.cad.accept(a, {})
+    rig.cad.store.close(a, rig.cad.store.lists.disposition_codes[0], "Lt. Test")
+    rig.cad.store.reopen(a, "Lt. Test")
+    assert nested(rig, p) is None
+
+
+# -- why a card is full (page_full, for #1239) -----------------------------------------------------------------------------
+
+
+def why(rig, p):
+    r = rig.cad.store.one("SELECT into_id, why FROM page_full WHERE card_id = ?", (p,))
+    return (r["why"], r["into_id"]) if r else None
+
+
+def test_why_never(tmp_path):
+    rig = Rig(tmp_path)
+    feed_event(rig, "A1", FEED_AT, ("PCFD",), typ="ALARM/COMM")
+    feed_event(rig, "A2", "47 PATTERNWOOD AVE", ("PCFD",), typ="ALARM/COMM", dt=30)
+    rig.at(60)
+    p = rig.page("p1", say("47 Dummerford Avenue"))["id"]
+    assert why(rig, p) == ("never", None)
+
+
+def test_why_maybe_other_and_a_later_separate_or_reason(tmp_path):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    assert why(rig, p) is None
+    feed_event(rig, "A2", "47 PATTERNWOOD AVE", ("PCFD",), typ="ALARM/COMM", dt=75)
+    assert why(rig, p) == ("maybe_other", a)
+    rig.cad.note(p, {"text": "looking", "operator": "Lt. Test"})
+    rig.cad.sources._pop(p, pagenest.PERSON)
+    assert why(rig, p) == ("maybe_other", a)                          # the first reason stands
+    rig.cad.sources._pop(p, pagenest.SEPARATED)
+    assert why(rig, p) == ("separated", a)
+
+
+def test_why_call_over(tmp_path):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    rig.cad.sources.on_seen({"source": "county", "ids": [], "label": "County", "complete": True})
+    assert why(rig, p) == ("call_over", a)
+
+
+def test_why_person(tmp_path):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    rig.cad.note(p, {"text": "looking", "operator": "Lt. Test"})
+    rig.cad.sources.settle_nested()
+    assert why(rig, p) == ("person", a)
+    (tmp_path / "x").mkdir()
+    rig, a, p = scene(tmp_path / "x", "47 Dummerford Avenue")
+    rig.cad.dismiss(p, {"operator": "Lt. Test"})
+    rig.cad.reopen(p, {"operator": "Lt. Test"})
+    assert why(rig, p) == ("person", a)
+
+
+def test_why_separated(tmp_path):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    rig.cad.sources.separate_page(p, "Lt. Test")
+    assert why(rig, p) == ("separated", a)
+
+
+def test_why_an_undone_merge_is_separated(tmp_path):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    rig.cad.merge(p, {"into": a, "operator": "Lt. Test"})
+    assert why(rig, p)[0] == "person"
+    rig.cad.merge(p, {"undo": True, "operator": "Lt. Test"})
+    assert why(rig, p) == ("separated", a)

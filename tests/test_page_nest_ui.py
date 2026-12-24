@@ -181,3 +181,41 @@ def test_a_stale_screens_row_merge_after_separate_is_refused(browser, site):
     pg.locator("#q-queued .q-nest button", has_text="Merge").click()     # another's Separate lands first
     pg.wait_for_function("document.body.innerText.includes('Kept as its own call')")
     assert sent and sent[0]["nested"] is True and site.cad.store.incident(p)["status"] == "queued"
+
+
+def test_the_row_shows_what_was_heard_as_text_two_lines_and_all_of_it_on_a_tap(browser, site):
+    county(site)
+    long = PAGE.replace("commercial alarm", "commercial alarm <alarm> " + "automatic fire alarm, " * 12)
+    page(site, text=long)
+    pg = console(browser, site)
+    wait_nested(pg)
+    w = pg.locator("#q-queued .q-nest .qn-w")
+    assert "Example Bistro" in w.inner_text() and "60 Control page" not in w.inner_text()
+    assert "<alarm>" in w.get_attribute("title") and pg.locator("#q-queued .q-nest .qn-w *").count() == 0
+    two = w.bounding_box()["height"]
+    w.click()
+    pg.wait_for_function("document.querySelector('#q-queued .q-nest .qn-w.all')")
+    assert w.bounding_box()["height"] > two and w.get_attribute("aria-expanded") == "true"
+
+
+@pytest.mark.parametrize("how", ["open", "playing"])
+def test_a_card_in_use_is_not_taken_into_a_row_until_it_is_left(browser, site, how):
+    p = page(site)                                                     # its own card: no county call yet
+    pg = console(browser, site)
+    pg.wait_for_function(f"document.querySelector('#q-queued > li[data-key=\"{p}\"]')")
+    if how == "open":
+        pg.click(f"#q-queued > li[data-key='{p}'] .qh")
+        pg.wait_for_function(f"cad.sel === {p}")
+    else:
+        # (no audio device in a test, and no real clip: the player is told it has one and plays it)
+        pg.evaluate("() => { player.play = () => Promise.resolve(); Object.defineProperty(player, 'src', { set() {} }); }")
+        pg.evaluate(f"() => {{ const i = cad.state.incidents.find((x) => x.id === {p}); play(clipUrl(i.radio.find((t) => t.why === 'page'), false)); }}")
+    county(site)                                                       # the county's call arrives
+    pg.wait_for_function(f"(cad.state.incidents.find((x) => x.id === {p}) || {{}}).nested_in", timeout=20000)
+    assert str(p) in cards(pg) and pg.locator("#q-queued .q-nest").count() == 0
+    if how == "open":
+        pg.evaluate("() => { cad.sel = null; cad.mode = 'none'; render(); }")
+    else:
+        pg.evaluate("() => stopPlay()")
+    wait_nested(pg)
+    assert str(p) not in cards(pg)

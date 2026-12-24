@@ -165,6 +165,10 @@
   .q-nest .qn-t { color: var(--dim); }
   .q-nest .qn-a { all: unset; cursor: pointer; overflow-wrap: anywhere; min-block-size: var(--ctl-sm); text-decoration: underline dotted; }
   .q-nest .qn-a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  .q-nest .qn-w { all: unset; cursor: pointer; overflow-wrap: anywhere; min-block-size: var(--ctl-sm); display: -webkit-box;
+                  -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  .q-nest .qn-w.all { display: block; }
+  .q-nest .qn-w:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
   .q-nest .qn-b { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); }
   .q-nest .qn-b button { min-block-size: var(--ctl-lg); }   /* (the --ctl tokens are 44 px and up for a finger) */
   @media (pointer: coarse) { .q-nest .qn-b button, .q-nest .qn-a { min-inline-size: var(--ctl); } }
