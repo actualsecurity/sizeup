@@ -268,16 +268,18 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 
 1. The app generates `code_verifier` and `state` and opens `ASWebAuthenticationSession` (iOS,
    `prefersEphemeralWebBrowserSession = true`, so no Access cookie stays in Safari) or a Custom Tab (Android) at
-   `https://<hub>/auth/v1/authorize?response_type=code&client_id=sizeup-ios&redirect_uri=<app link>&code_challenge=<S256>&code_challenge_method=S256&state=…&device_name=…`
+   `https://<hub>/auth/v1/authorize?response_type=code&client_id=sizeup-ios&redirect_uri=https://<hub>/app/signed-in&code_challenge=<S256>&code_challenge_method=S256&state=…&device_name=…`
 2. **That path is under the existing Access application** (the whole hostname), so it needs no Access change. Access
    shows its login page; the person enters their email and PIN (or later the identity provider). Access sends the
    browser on to the `authorize` URL, and the request reaches the hub with `Cf-Access-Jwt-Assertion`.
 3. The hub, in a dedicated handler:
    - verifies the JWT with the existing `AccessVerifier`;
-   - resolves `settings.standing(email)` and refuses a deactivated or unknown user with a page, not a redirect;
+   - looks the person up in Settings > Users and refuses a deactivated or unknown one with a page, not a redirect;
    - checks `client_id` and `redirect_uri` against a fixed allow-list (exact match);
-   - stores `code → (email, Access session id, code_challenge, client_id, device_name, expires +60 s, used=false)`;
-   - answers `302 <redirect_uri>?code=…&state=…`.
+   - answers a **page** naming the app, the phone and the person, with one button. Nothing is stored yet;
+   - when the person presses it (a POST from that page: same origin, bound to their Access session and to what the
+     page showed), makes the same checks again, stores the code for 60 s and answers `302 <redirect_uri>?code=…&state=…`.
+     No code is made without the person's action.
 4. The app calls `POST /auth/v1/token` (`grant_type=authorization_code`, `code`, `code_verifier`, `client_id`,
    `redirect_uri`, plus `platform`, `app_version`). The hub checks `S256(verifier) == challenge`, that the code is
    unused and unexpired, and the client and redirect. It creates the `devices` row and returns
@@ -287,15 +289,16 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 
 **Details.**
 
-- Prefer an **https redirect** (iOS Universal Link, Android App Link) to a custom scheme, which any app can claim.
-  `ASWebAuthenticationSession` with an https callback needs **iOS 17.4+** (`Callback.https(host:path:)`). Below that, a
-  custom scheme is acceptable *because PKCE makes an intercepted code useless*.
+- A deployed hub accepts **only https redirects** (iOS Universal Link, Android App Link): an app link is tied to the app
+  the association files name, a custom scheme is not. PKCE ties a code to whoever started the request, not to a
+  particular app, which is why both this rule and the confirm page apply. A custom scheme (`<bundle id>:/callback`) works
+  only on the local `tools/mobile_hub.py`, which serves its own machine. `ASWebAuthenticationSession` with an https
+  callback needs **iOS 17.4+**, so that is the oldest iOS that can sign in to a deployed hub.
 - **The link-association files must be reachable without Access.** Apple's CDN fetches
   `/.well-known/apple-app-site-association` and Google fetches `/.well-known/assetlinks.json`, with no cookie, so they
   need a **Bypass** on `/.well-known/`. The files are public by nature (team ID, bundle ID, certificate fingerprint).
   Alternatively, host them on a separate small domain used only for the redirect.
-- The code is bound to the PKCE challenge **and** to the Access session (`Identity.session`): never reusable, and the
-  enrollment appears as one "signed in" in the activity log.
+- The code is bound to the PKCE challenge and is never reusable; the confirm page is bound to the Access session.
 - Access's own JWT is **never** given to the app. The hub reads it once at enrollment and discards it.
 
 **Token lifetimes, refresh, revocation, logout.**
@@ -304,12 +307,12 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 |---|---|---|
 | Authorization code | 60 s, single use | stored hashed |
 | Access token | 15 min | Compact token signed **HMAC-SHA256** with a key from SSM (`kid` for rotation), carrying `sub` (email), `did`, `iat`, `exp`. Stdlib only. The alg is fixed and never read from the token |
-| Refresh token | Rotated on every use; **30 days idle, 180 days absolute** | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
-| Reuse detection | An already-rotated refresh token presented again **revokes the device** | the standard theft signal |
+| Refresh token | A new one on every use; **30 days idle, 180 days absolute** | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
+| Reuse detection | A refresh token presented after it is dead **revokes the device** | When one may be sent again: [below](#device-sign-in-558-what-shipped) |
 | Per-request check | The device is active and the user is active; role from `standing()` | Cached by settings rev, so a revoke or deactivation takes effect on the **next request**, not at token expiry |
 | Revoke (admin) | Settings > Users > the person's devices > Revoke | Deletes refresh tokens and the push endpoint, writes the audit log. The app's next call gets `401 device_revoked` and the app wipes its cache |
 | Revoke (self) | The app's "Sign out", or "My devices" on the web | the same |
-| Deactivate a user | Revokes all their devices | |
+| Deactivate a user | Revokes all their devices | This is how a member is removed: taking them out of Cloudflare Access does **not** end the app's sign-in |
 | Logout | `POST /auth/v1/revoke` (RFC 7009) for the device's tokens and push endpoint | No Access logout needed: the ephemeral sheet kept no Access cookie |
 | Audit | `activity.py` gets `device_enrolled`, `refresh` (once a day, not each), `revoked`, `refused`, with device id, app version, IP, UA | |
 
@@ -346,8 +349,8 @@ production hub".)
     closes the `CadApi.permit` trap ([§1.4](#14-identity-today)). Cookies are ignored on `/api/v1/` (so CSRF does not
     apply). Device tokens are refused on `/api/cad/*`, and Access cookies on `/api/v1/*`.
   - **Rate limits:** a Cloudflare WAF rate-limiting rule on `/api/v1/` and `/auth/v1/token` (**unverified** on the
-    account's plan); in the hub, a token bucket per IP for unauthenticated requests (for example 10 a minute on
-    `/auth/v1/token`) and per device for the rest; 429 with `Retry-After`.
+    account's plan); in the hub, a token bucket per address for requests with no token the hub issued and per device for the rest (the
+    sign-in's numbers: [what shipped](#device-sign-in-558-what-shipped)); 429 with `Retry-After`.
   - **Small surface:** only `/auth/v1/token`, `/auth/v1/revoke`, `/api/v1/meta` and `/.well-known/` answer without a
     token, and `meta` reveals nothing beyond versions.
   - **Tests, required in the PR:** every `/api/v1` route returns 401 without a token, and with an expired, tampered,
@@ -620,8 +623,9 @@ hub's config); spec in `api/openapi/v1/auth.openapi.yaml` (the `/auth/v1` and `/
 
 | Endpoint | Door | Notes |
 |---|---|---|
-| `GET /auth/v1/authorize` | Cloudflare Access (the main application) | Verifies Access's JWT with the console's `AccessVerifier`. Unknown or deactivated person, unknown client or redirect, a fourth device, a bad request: an HTML page, never a redirect. Success: `302 <redirect_uri>?code=&state=` |
-| `POST /auth/v1/token` | none (the code or token is the credential) | `authorization_code` + PKCE S256, and `refresh_token` (rotated; reuse revokes the device). 10 a minute per address, on top of v1's per-address bucket |
+| `GET /auth/v1/authorize` | Cloudflare Access (the main application) | Verifies Access's JWT with the console's `AccessVerifier`. Unknown or deactivated person, unknown client or redirect, a fourth device, a bad request: an HTML page, never a redirect. Success: the confirm page |
+| `POST /auth/v1/authorize` | Cloudflare Access (the main application) | The confirm page's button: same origin, the page's tag; `302 <redirect_uri>?code=&state=` |
+| `POST /auth/v1/token` | none (the code or token is the credential) | `authorization_code` + PKCE S256, and `refresh_token` (below). Limits below |
 | `POST /auth/v1/revoke` | none | RFC 7009: the refresh or access token presented signs its device out; always 200 |
 | `GET /.well-known/apple-app-site-association`, `/assetlinks.json` | none | From config; 404 until set |
 | `GET /api/v1/me` | device token | `{email, name, role, tier, device_id}`; flag `auth`, role `read` |
@@ -641,10 +645,16 @@ caps and rate limits as `/api/v1`, and never reaches `CadApi`. The token and rev
   request (`standing_readonly`, `rbac.allows`: the console's rules, #581). The resolver only says who, and refuses
   (`Refusal(code, message)`, a 401) `token_expired`, `device_revoked` and `user_inactive`.
 - **A code is spent on first presentation**, whatever else is wrong (wrong verifier, client or redirect). A replay of a
-  spent code revokes the device it made. Refresh-token reuse revokes the device; the thief's copy and the app's die
-  together (the app gets `invalid_grant`: wipe and sign in again). A used token is remembered until its sign-in's 180
-  days end, so it is caught however late it comes back. A refresh whose response was lost in transit is
-  therefore a reuse: the app must refresh single-flight and store the new token before using the new access token.
+  spent code revokes the device it made.
+- **Sending a refresh token again** (an answer that never arrived):
+  - Exchanging token T1 issues a child. While no child of T1 has been presented, T1 may be sent again and gets another
+    child; all of those are good.
+  - The first child presented wins: T1 and its other children are dead from then on. Presenting anything dead is reuse
+    and revokes the device.
+  - T1 may be sent again for 24 hours from its first exchange (retries do not extend that); its idle and absolute expiry
+    still apply. At most 5 children, then `429`, which revokes nothing. After the 24 hours T1 is dead.
+  - Dead tokens stay in the table until the sign-in's 180 days end, so reuse is seen however late, and so `/revoke` still
+    works with one. A retried refresh is logged, without token or email.
 - **Re-sign-in keeps its slot:** `authorize` and `token` accept the app's own `device_id`, so signing in again at the
   180-day limit does not use a fourth slot. Revoked devices stay listed 30 days, then drop out of the list (rows stay).
 - **No per-request database work beyond one indexed read** of the device (and the person from a cache keyed by the
@@ -661,12 +671,16 @@ caps and rate limits as `/api/v1`, and never reaches `CadApi`. The token and rev
   a person who opens the console becomes a dispatcher and can then sign in to the app; the app's sign-in itself never
   adds anyone. On the console's bootstrap rule (no active admin yet: everyone signed in counts as admin) every person is
   "admin" on `/api/cad/devices`; mobile itself never bootstraps.
-- **Limits:** at most 5 outstanding unexpired codes per person (older ones are dropped); the sign-in's public routes
-  share a rate-limit bucket of their own (`signin`), apart from `meta`; the device row is cached 5 seconds
-  in the process (so a request does not take the hub.sqlite lock). Every write bumps a generation and clears the cache,
-  and a read that began before a write never stores its row, so a revoke is immediate in this process. Another task's
-  cache (a task draining across a handoff) can be at most 5 seconds stale. A task that lost the lease writes nothing, so
-  a code or refresh token sent to it is not spent. `/api/v1` accepts an access token up to 30 seconds
+- **Limits.** The sign-in's POSTs have their body read first (5 seconds for all of it, else `408`), then their own pool
+  of 4 slots, waiting up to 2 seconds for one (`503`). A request carrying a token the hub issued counts against that
+  device alone (10 a minute); any other against its address, an IPv6 one by its /64 (120 at once, 2 a second), and then
+  against a bucket all such requests share (600 at once, 50 a second). So phones behind one station-house address are not
+  held up by each other or by anything else from it. A genuine access token that has expired counts against its device
+  too. `429` and `503` carry `Retry-After`. At most 5 outstanding unexpired codes per person.
+- **The device row is cached 5 seconds** in the process (so a request does not take the hub.sqlite lock). Every write
+  clears the cache, and a read that began before a write never stores its row, so a revoke is immediate in this process.
+  Another task's cache (a task draining across a handoff) can be at most 5 seconds stale. A task that lost the lease
+  writes nothing, so a code or refresh token sent to it is not spent. `/api/v1` accepts an access token up to 30 seconds
   past its `exp`.
 - `/api/cad/devices` (GET, POST `{action: revoke, id}`) is the console's side (Settings > Users: devices, and "My devices"
   for anyone). App admins see and revoke everyone's; a platform admin's device only a platform admin (or its owner). `AuthService.add_revoke_hook(fn(device))` registers a hook called when a device is revoked (a failing hook is
@@ -678,7 +692,7 @@ caps and rate limits as `/api/v1`, and never reaches `CadApi`. The token and rev
 
 **Config** (`[mobile]`, in `deploy/hub/config.hub.toml`, commented; unknown keys stay refused, so a rollback reverts the
 code and the config together): `features = ["auth"]` (the only one a config can switch on so far), `clients = [{ id, platform = "ios"|"android", redirect_uris = [...] }]` (exact strings:
-`https://host/path` or a reverse-domain scheme, never a wildcard or http), `apple_team_id`, `apple_bundle_ids`,
+`https://host/path`, never a wildcard or http), `apple_team_id`, `apple_bundle_ids`,
 `android_package`, `android_sha256`. The apple and android values are public, not secrets.
 
 **Manual steps (a person). Step 1 can break every deploy if done out of order:**
@@ -701,10 +715,20 @@ code and the config together): `features = ["auth"]` (the only one a config can 
    Access). Then verify with `curl`: no cookie on `/api/cad/state` still gets Access's login; no cookie on `/api/v1/meta`
    reaches the hub's 200; no cookie on `/api/v1/me` is the hub's `401 unauthorized`; no cookie on `/auth/v1/authorize` still
    gets Access's login. Add a WAF rate-limit rule on `/auth/v1/token` if the plan has one (unverified).
-4. **Link association:** from the app developer: the Apple Team ID and bundle id(s), the Android package and the signing
-   certificate's SHA-256, into `apple_team_id`, `apple_bundle_ids`, `android_package`, `android_sha256`. The
-   association file lists the `https` redirect paths of the iOS client, so use an https app link as the redirect when
-   the app can (iOS 17.4+ with `ASWebAuthenticationSession`'s https callback), else the reverse-domain scheme.
+4. **Link association** (needed before anyone can sign in). The redirect is exactly `https://<hub host>/app/signed-in`,
+   listed like that in the iOS client's `redirect_uris`. From the app developer: the Apple Team ID and bundle id(s), the
+   Android package and the signing certificate's SHA-256, into `apple_team_id`, `apple_bundle_ids`, `android_package`,
+   `android_sha256`. The hub then serves `https://<hub host>/.well-known/apple-app-site-association` (no Access, no
+   token: the `/.well-known/` Bypass):
+
+   ```json
+   {"applinks": {"details": [{"appIDs": ["<TEAM ID>.<bundle id>"], "components": [{"/": "/app/signed-in"}]}]},
+    "webcredentials": {"apps": ["<TEAM ID>.<bundle id>"]}}
+   ```
+
+   The app lists `webcredentials:<hub host>` in its Associated Domains (`ASWebAuthenticationSession`'s https callback
+   uses it) and may list `applinks:<hub host>`. The hub serves no page at `/app/signed-in`: the system hands that address
+   to the app.
 
 **Off and undo.** Turn off: take `"auth"` out of `features` (or `enabled = false`) and restart (no key is read, no token
 is issued or accepted); or remove the key. Turning off does not revoke devices: that is Settings > Users. Undo: revert the pull request; the three `mobile_*` tables in
@@ -712,19 +736,25 @@ is issued or accepted); or remove the key. Turning off does not revoke devices: 
 
 **Notes for the app team:**
 
-1. Refresh single-flight, and store the NEW refresh token before using the new access token (a token already
-   exchanged revokes the device: a refresh whose answer was lost looks like theft). Refresh at 80% of `expires_in` or on
-   a 401 `token_expired`.
+1. Refresh single-flight, and store the new refresh token before using the new access token. Keep the previous one. If
+   an answer is lost, send the same token again. On `invalid_grant`, try the previous token once, only within 24 hours of
+   its replacement, before signing out.
 2. Use an ephemeral browser session (no Access cookie stays); the sign-in sheet shows an HTML page for every refusal.
-3. Wipe local data and go back to sign-in on `invalid_grant`, `device_revoked`, `user_inactive` (from `/auth/v1/token`) or
-   a 401 `device_revoked` or `user_inactive` from `/api/v1`. After an admin or self revoke the device's refresh tokens
-   are deleted, so a refresh answers `invalid_grant` (400), not `device_revoked`; the access token answers `device_revoked`
-   until it expires.
-4. To sign in again at the 180-day limit without using a fourth slot, send the old `device_id` to both `/auth/v1/authorize`
-   (query) and `/auth/v1/token` (form).
+3. Wipe local data and go back to sign-in on `invalid_grant` (after the one try above), `device_revoked` or
+   `user_inactive` (from `/auth/v1/token`). From `/api/v1`: a 401 `token_expired` means refresh now; a 401
+   `device_revoked` or `user_inactive` means refresh now (the answer says whether it is over); after any other 401 renew
+   at most once a minute. A 403 means the account is off only with code `user_inactive`. After an admin or self revoke
+   the device's refresh tokens are deleted, so a refresh answers `invalid_grant`.
+4. Keep `device_id` when a sign-in ends and send it to both `/auth/v1/authorize` (query) and `/auth/v1/token` (form):
+   signing in again then keeps its slot.
 5. `device_limit` (403 at token, or a page at authorize): three devices are signed in; sign one out first.
-6. `/auth/v1/token` can also answer 429, 500 or 503 in the `/api/v1` envelope (`error` is an object, not a string): wait
-   `Retry-After` and send the same request again. A 409 on a code exchange: start the sign-in again.
+6. `429` and `503` carry `Retry-After`: wait, then send the same request. `/auth/v1/token` and `/revoke` may also
+   answer 500, 503 or 409 in the `/api/v1` envelope (`error` is an object, not a string). A 409 on a code exchange: start
+   the sign-in again. `408`: send it again.
+7. Signed out while offline? Call `/auth/v1/revoke` later with the old refresh token. It revokes the device even if the
+   token is dead or idle by then, unless the device has signed in again since.
+8. **Removing a member** is deactivating them in Settings > Users. Taking them out of Cloudflare Access stops the web
+   console, not the app's sign-in.
 
 ---
 

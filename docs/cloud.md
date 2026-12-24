@@ -1292,6 +1292,9 @@ checked in `CadApi.post` and, for the monitor's own POSTs, in `server.py`):
 | viewer | look only (no writes) |
 | deactivated (any role) | look only, "Your account is deactivated" |
 
+To remove a member, deactivate them in Settings > Users. Removing them from Cloudflare Access does not end the
+phone app's sign-in ([mobile-api.md](mobile-api.md#device-sign-in-558-what-shipped)).
+
 Each POST needs a level: `read` < `active` < `dispatch` < `app` < `platform`. platform_admin has all five,
 app_admin up to `app`, dispatcher up to `dispatch`, a viewer `read` (an active viewer also `active`: a vote
 or a note on a radio pre-alert). `sizeup/rbac.py` holds the tables: `SECTION_TIER` (every
