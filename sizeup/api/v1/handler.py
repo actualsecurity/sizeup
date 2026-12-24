@@ -122,7 +122,7 @@ class V1:
             return error(429, "rate_limited", "too many requests: slow down", wait)
         if not public and principal is None:
             return error(401, "unauthorized", "sign in")
-        if not self.limits.enter():
+        if not self.limits.enter(wait=not public):
             return error(503, "busy", "the hub is busy: try again", 1)
         try:
             if not public and (refused := self._forbidden(route, principal)):

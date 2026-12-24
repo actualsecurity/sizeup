@@ -1657,3 +1657,22 @@ def test_the_port_queues_a_fleet_of_phones_reconnecting_also_on_a_listener_hande
     assert asked[-1] == (server_mod.LISTEN_BACKLOG,) and server_mod.LISTEN_BACKLOG >= 128
     assert srv.httpd.request_queue_size == server_mod.LISTEN_BACKLOG
     srv.httpd.server_close()
+
+
+def test_the_console_answers_at_once_while_the_apps_requests_wait_for_a_slot(hub):
+    lim, got = hub.v1.limits, []
+    while lim.enter(wait=False):
+        pass                                                             # the app's share is all taken
+    ts = [threading.Thread(target=lambda: got.append(lim.enter())) for _ in range(20)]
+    for t in ts:
+        t.start()
+    c = http.client.HTTPConnection("127.0.0.1", hub.port, timeout=5)
+    t0 = time.monotonic()
+    c.request("GET", "/api/cad/state")
+    r = c.getresponse()
+    r.read()
+    assert r.status == 200 and time.monotonic() - t0 < 0.4 and not got    # (the waiters are still waiting)
+    c.close()
+    for t in ts:
+        t.join(2)
+    assert got == [False] * 20

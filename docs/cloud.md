@@ -1567,7 +1567,7 @@ The mobile API (`/api/v1`, [mobile-api.md](mobile-api.md)) is built on this hub,
 ```toml
 [mobile]
 enabled = false      # the master switch: off, /api/v1/* is a 404 in v1's envelope beside GET /api/v1/meta
-# max_requests = 8   # v1's share of concurrent requests (1 to 64): over it, 503 busy + Retry-After
+# max_requests = 8   # v1's share of concurrent requests (1 to 64): over it, a 0.5 s wait, then 503 busy + Retry-After
 # max_streams = 64   # v1's share of open streams (0 to 128; 2 a device; the console's streams are not counted)
 ```
 
@@ -1610,7 +1610,8 @@ One append-only log of references `(seq, epoch, kind, id, rev, at)` (no payload,
   fails is tried again after 1 s; a list that cannot be built is never read as empty. **The app still polls
   `GET /api/v1/alarms` about every 30 s in the foreground**: a mayday must not depend on one path.
 - **Phones after a deploy.** Every connected phone's stream closes at once and each gets a 409. v1 serves `[mobile]
-  max_requests` (8) requests at a time, so 60 phones at once get `busy` answers; spread over 5 s they measured none, and each phone costs a few ms of
+  max_requests` (8) requests at a time; a signed-in request over that waits up to 0.5 s for a slot (at most 128 wait)
+  before 503 `busy`, so 64 phones reading at once measured none. Each phone costs a few ms of
   CPU. **So the app waits a random 0 to 5 s before reconnecting** after `close` `stopping`, `handover` or
   `epoch_changed`, a 409 or a 503 (not after its own network drop), then does it all at once: `/changes`, `/alarms`, the
   stream, the snapshot with the `If-None-Match` it has (a 304 when nothing changed, else about 75 KB uncompressed).
