@@ -6,6 +6,7 @@ import io
 import json
 import socket
 import struct
+import threading
 import time
 import urllib.request
 import wave
@@ -15,10 +16,11 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from sizeup import sourcekeys
-from sizeup.api.v1 import audio
+from sizeup.api.v1 import audio, limits as v1_limits
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.limits import DOWNLOADS_PER_DEVICE, Limits
 from sizeup.api.v1.switches import Switches
+from sizeup.cad.api import CadApi
 from sizeup.cloud.hub import HubApp
 from sizeup.cloud import liveaudio
 from tests import openapi_spec as oas
@@ -38,9 +40,10 @@ def tg(n, system=COUNTY, **kw):
 # (channel key, the station's row or None, the hub's Record for an FM channel)
 PLAYABLE = ("fm:Example Fire", f"p25:{COUNTY}:65001", "p25:example:65010")
 REFUSED = {"encrypted": f"p25:{COUNTY}:65002", "record off": f"p25:{COUNTY}:65003", "tier off": "p25:example:65004",
-           "activity only": "p25:example:65005", "not listed": f"p25:{COUNTY}:65006", "record off, FM": "fm:Example Off"}
+           "activity only": "p25:example:65005", "not listed": f"p25:{COUNTY}:65006", "record off, FM": "fm:Example Off",
+           "record off, no tier": f"p25:{COUNTY}:65007"}      # a county talkgroup on the hub: only Record says no
 ROWS = [tg(65001), tg(65002, encrypted=True), tg(65003, record=False, tier="off"), tg(65004, "example", tier="off"),
-        tg(65005, "example", tier="activity"), tg(65010, "example")]
+        tg(65005, "example", tier="activity"), tg(65007, record=False, tier=None), tg(65010, "example")]
 
 
 def wav(samples: int = 8000) -> bytes:
@@ -317,7 +320,7 @@ def test_over_http_a_clip_comes_whole_and_in_ranges_and_a_phone_that_leaves_free
     cid = cid_of("fm:Example Fire")
     cad.audio[cid] = big = wav(2_000_000)                                # 4 MB: more than the sockets buffer
     srv, url = serve(role="hub", mobile=Switches(lambda: True, lambda: {"media": True}), mobile_resolver=resolver,
-                     cad=__import__("sizeup.cad.api", fromlist=["CadApi"]).CadApi(cad))
+                     cad=CadApi(cad))
     try:
         def call(**h):
             req = urllib.request.Request(f"{url}/api/v1/clips/{cid.replace(chr(32), chr(37) + str(20))}/audio", headers={**hdr("val"), **h})
@@ -340,6 +343,118 @@ def test_over_http_a_clip_comes_whole_and_in_ranges_and_a_phone_that_leaves_free
             assert head.startswith(b"HTTP/1.1 200"), head[:60]
     finally:
         srv.shutdown()
+
+
+def test_the_hub_sends_at_most_64_downloads_at_once():
+    lim = Limits()
+    devices = [f"d{n}" for n in range(16)]
+    assert all(lim.open_download(d) for d in devices for _ in range(DOWNLOADS_PER_DEVICE))
+    assert lim.downloads() == 64 and not lim.open_download("one-more")
+    lim.close_download("d0")
+    assert lim.open_download("one-more")
+
+
+def test_a_slow_store_holds_three_request_slots_and_the_next_is_told_to_come_back(cad, monkeypatch):
+    monkeypatch.setattr(v1_limits, "STORE_WAIT_S", 0.05)
+    reading, go = threading.Semaphore(0), threading.Event()
+
+    def slow(cid):
+        reading.release()
+        go.wait(10)
+        return WAV
+    cad.clip_audio = slow
+    v1, cid, got = v1_for(cad), cid_of("fm:Example Fire"), []
+    ts = [threading.Thread(target=lambda: got.append(fetch(v1, cid)[0])) for _ in range(v1_limits.STORE_READS)]
+    try:
+        for t in ts:
+            t.start()
+        assert all(reading.acquire(timeout=5) for _ in ts)
+        status, body, headers = fetch(v1, cid)
+        assert status == 503 and json.loads(body)["error"]["code"] == "busy" and headers["Retry-After"] == "2"
+        assert get(v1, "/api/v1/channels")[0] == 200
+    finally:
+        go.set()
+        for t in ts:
+            t.join(10)
+    assert got == [200] * len(ts) and v1.limits.downloads() == 0 and fetch(v1, cid)[0] == 200
+
+
+@pytest.mark.parametrize("key", ["fm:No Such Channel", "air:Example Fire", "fm:", "other:Example Fire"])
+def test_a_label_that_is_no_channel_has_no_recordings(cad, key):
+    status, body, _ = get(v1_for(cad), f"/api/v1/channels/{key.replace(' ', '%20')}/recordings")
+    assert status == 404 and json.loads(body)["error"]["code"] in ("no_channel", "not_found")
+
+
+def test_a_channel_with_nothing_new_is_an_empty_list(cad):
+    status, body, _ = get(v1_for(cad), "/api/v1/channels/fm:Example%20Fire/recordings", f"since={cad.clock() + 1:.3f}")
+    assert status == 200 and json.loads(body)["items"] == []
+
+
+# -- a phone that stops reading, over a real socket ---------------------------------------------------------------
+
+BIG = wav(2_000_000)                                                  # 4 MB: more than the sockets buffer
+
+
+@pytest.fixture
+def stalled(cad, monkeypatch):
+    """A server, and a phone that asked for BIG and has read only the first bytes: (the server, its socket, the bytes,
+    an event set when the download's body is closed)."""
+    cad.audio[cid_of("fm:Example Fire")] = BIG
+    closed, old = threading.Event(), audio.Download.close
+
+    def close(self):
+        old(self)
+        closed.set()
+    monkeypatch.setattr(audio.Download, "close", close)
+    srv, url = serve(role="hub", mobile=Switches(lambda: True, lambda: {"media": True}), mobile_resolver=resolver,
+                     cad=CadApi(cad))
+    s = socket.socket()
+
+    def ask():
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        s.settimeout(20)
+        s.connect(("127.0.0.1", srv.httpd.server_address[1]))
+        path = f"/api/v1/clips/{cid_of('fm:Example Fire').replace(' ', '%20')}/audio"
+        s.sendall(f"GET {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer tok-val\r\n\r\n".encode())
+        first = s.recv(1000)
+        assert first.startswith(b"HTTP/1.1 200")
+        return first
+    try:
+        yield srv, s, ask, closed
+    finally:
+        s.close()
+        srv.shutdown()
+
+
+def rest_of(s) -> int:
+    n = 0
+    try:
+        while (b := s.recv(65536)):
+            n += len(b)
+    except OSError:
+        pass
+    return n
+
+
+def test_a_stalled_download_is_not_in_flight_for_a_deploy(stalled):
+    srv, _, ask, closed = stalled
+    ask()
+    assert srv.gate.wait_idle(2) and not closed.is_set()
+
+
+def test_a_draining_server_cuts_a_download_part_way(stalled):
+    srv, s, ask, closed = stalled
+    first = ask()
+    srv.gate.draining.set()
+    assert len(first) + rest_of(s) < len(BIG) and closed.wait(5)
+
+
+def test_a_download_has_its_own_long_write_timeout(stalled, monkeypatch):
+    assert audio.Download.write_timeout >= 60
+    monkeypatch.setattr(audio.Download, "write_timeout", 0.3)       # the server sets it on the socket: a phone that
+    _, _, ask, closed = stalled                                     # takes nothing is dropped after it
+    ask()
+    assert closed.wait(8)
 
 
 # -- the hub's wiring ---------------------------------------------------------------------------------------------

@@ -841,7 +841,9 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             slow = getattr(res[1], "write_timeout", None)        # a clip sent in pieces (sizeup/api/v1/audio.py, #564)
             if slow is None:
                 return self._send(*res)
-            res[1].stop = gate.draining.is_set                   # a deploy never waits on a slow phone
+            res[1].stop = gate.draining.is_set                   # cut between pieces once draining, and not counted
+            gate.leave()                                         # as in flight: a deploy never waits on a slow phone
+            self.left_gate = True
             before = self.connection.gettimeout()
             self.connection.settimeout(slow)
             try:
@@ -1160,7 +1162,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             try:
                 self._fenced(self._get)
             finally:
-                gate.leave()
+                if not self.__dict__.pop("left_gate", False):    # (a clip download left it before streaming, _v1)
+                    gate.leave()
                 if perf is not None:
                     self._account()
 

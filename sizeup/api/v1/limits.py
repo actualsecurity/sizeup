@@ -28,6 +28,8 @@ ANON_RATE, ANON_BURST = 5.0, 15.0            # one client address with no princi
 ALL_ANON_RATE, ALL_ANON_BURST = 50.0, 100.0  # every such client together
 STREAMS_PER_DEVICE = 2
 DOWNLOADS_PER_DEVICE, DOWNLOADS = 4, 64       # clip downloads being sent at once (#564): a thread and a file each
+STORE_READS, STORE_WAIT_S = 3, 1.0            # clips being read from the store at once, each holding a request slot;
+                                              # the next waits this long, then 503: a slow store can't take all 8
 META_RATE, META_BURST = 50.0, 100.0           # `meta`, from every address together
 MAX_KEYS = 4096                               # buckets kept (devices, and addresses, each): the memory bound
 IDLE_FULL_S = 60                              # a bucket idle this long is full again: nothing is lost by dropping it
@@ -51,6 +53,7 @@ class Limits:
         self._busy = 0
         self._streams: dict[str, int] = {}
         self._downloads: dict[str, int] = {}
+        self._reads = threading.BoundedSemaphore(STORE_READS)
 
     def _take(self, buckets: dict, key: str, rate: float, burst: float, now: float) -> int:
         """0: taken. Else the seconds until a token is back. Caller holds the lock."""
@@ -142,3 +145,10 @@ class Limits:
     def downloads(self) -> int:
         with self._lock:
             return sum(self._downloads.values())
+
+    def open_read(self) -> bool:
+        """A clip is about to be read from the store; waits STORE_WAIT_S for one of STORE_READS. close_read after."""
+        return self._reads.acquire(timeout=STORE_WAIT_S)
+
+    def close_read(self) -> None:
+        self._reads.release()

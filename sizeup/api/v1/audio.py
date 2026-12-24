@@ -46,6 +46,11 @@ class Heard:
         self._cad = cad
         self._tg = {str(r.get("source")): r for r in (cad.source_rows() or []) if isinstance(r, dict) and r.get("source")}
 
+    def known(self, source: str) -> bool:
+        """A channel there is: listed by the station, or heard (the log, or its activity). An FM label nobody has is not
+        one, though its Record switch reads on."""
+        return source in self._tg or any(r["source"] == source for r in self._cad.comms.sources_seen())
+
     def may(self, source: str) -> bool:
         got = sourcekeys.parse(source)
         if got is not None:
@@ -100,7 +105,7 @@ def recordings(cad, raw_key: str, query: dict, principal, headers, clock, to_row
     if since and not re.fullmatch(r"[0-9]{1,10}(\.[0-9]{1,6})?", since):
         raise BadRequest("bad_request", "since: unix seconds")
     heard = Heard(cad)
-    if not heard.may(key):
+    if not (heard.may(key) and heard.known(key)):
         return error(404, "no_channel", "no such channel")
     with sourcekeys.request_context(principal):
         rows = cad.comms.on_source(key, limit, float(since) if since else None)
@@ -216,10 +221,14 @@ def clip(cad, raw_id: str, query: dict, principal, headers, limits) -> tuple:
     release = lambda: limits.close_download(principal.device)
     spool = None
     try:
+        if not limits.open_read():
+            return error(503, "busy", "recordings are slow to read just now: try again", 2)
         try:
             wav = cad.clip_audio(cid)
         except OSError:
             return error(503, "unavailable", "the recording can't be read now: try again", 5)
+        finally:
+            limits.close_read()
         if not wav:
             return missing
         etag = f'"{hashlib.sha256(wav).hexdigest()[:24]}-{fmt}"'

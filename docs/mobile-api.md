@@ -764,7 +764,8 @@ which replaces the signed media URL above for clips (cameras and HLS still need 
   localhost, 20 phones at once at 16 KB/s each, a 2-minute clip (1.9 MB; 0.96 MB as mu-law): all 20 whole; process
   memory up 6 to 8 MB in either form; `/api/v1/channels` answered in 1 to 9 ms meanwhile. The request slots (8) are held
   while the clip is read from the store, not while it is sent: of 20 asking in the same instant one got 503 `busy`, and
-  none when spread over half a second.
+  none when spread over half a second. At most 3 clips are
+  read from the store at once, so a slow store can't take all 8: the next waits 1 s, then gets 503 `busy`.
 
 #### Alerts, lock screen, CarPlay
 
