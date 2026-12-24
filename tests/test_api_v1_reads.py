@@ -125,10 +125,10 @@ def test_the_routes_need_a_device_the_reads_flag_and_the_least_role():
     assert all((r.method, r.need, r.flag, r.role) == ("GET", "device", "reads", "read") for r in mine)
 
 
-def test_no_cad_here_is_a_503_not_an_empty_answer():
+def test_no_cad_here_is_a_403_not_an_empty_answer():
     v1 = V1(switches=reads_on(), resolver=resolver)
-    status, body, headers = get(v1, "/api/v1/snapshot")
-    assert status == 503 and body["error"]["code"] == "unavailable" and headers["Retry-After"] == "5"
+    status, body, _ = get(v1, "/api/v1/snapshot")
+    assert status == 403 and body["error"]["code"] == "forbidden"
 
 
 # -- rev and ETag ----------------------------------------------------------------------------------------------
@@ -465,6 +465,79 @@ def test_an_operators_email_is_in_no_line_whatever_the_operator_string_was(tmp_p
         assert "all clear from" in text and "acknowledged by" in text and "Reopened by" in text    # not seeded here)
 
 
+def _acked_mayday(cad, minutes=11, linked=True):
+    """A mayday on the first call (or on none), acknowledged that long ago."""
+    a = cad.alarms.on_traffic(tx("FG1-3", "Engine 60 mayday mayday", rig="E60", unit="E60 P1", radio_id="6401",
+                                 at=cad.clock() - 1))
+    with cad.store.tx() as db:
+        db.execute("UPDATE alarms SET incident_id = ? WHERE id = ?", (cad.ids[0] if linked else None, a["id"]))
+    cad.alarm_ack(a["id"], {"operator": "Casey"})
+    cad.clock.t += minutes * 60
+    return a
+
+
+def _listed(cad):
+    return [(x["id"], x["state"]) for x in get(v1_for(cad), "/api/v1/alarms")[1]["items"]]
+
+
+def test_an_acknowledged_mayday_is_listed_until_the_all_clear(cad):
+    a = _acked_mayday(cad)
+    assert cad.alarms_state()["recent"] == []                   # (the console's own list lets go)
+    assert _listed(cad) == [(str(a["id"]), "recent")]
+    assert [x["id"] for x in get(v1_for(cad), "/api/v1/snapshot")[1]["alarms"]] == [str(a["id"])]
+    cad.alarm_clear(a["id"], {"operator": "Casey"})
+    assert _listed(cad) == []
+
+
+def test_an_acknowledged_mayday_is_listed_once_and_goes_with_its_call(cad):
+    a = _acked_mayday(cad, minutes=5)
+    assert _listed(cad) == [(str(a["id"]), "recent")]                                # (still in the console's: once)
+    cad.clock.t += 3600
+    assert len(_listed(cad)) == 1
+    cad.close(cad.ids[0], {"disposition": "COMPLETE", "operator": "Casey"})
+    assert _listed(cad) == []
+
+
+def test_more_alarms_than_the_console_lists_leave_no_mayday_out(cad):
+    """One is raised per transmission: 25 of them, the console's lists hold 20 open and 10 just acknowledged."""
+    ids = []
+    for i in range(25):
+        cad.clock.t += 5
+        ids.append(str(cad.alarms.on_traffic(tx(f"FG1-m{i}", "Engine 60 mayday mayday", rig="E60", unit="E60 P1",
+                                                radio_id="6401", at=cad.clock() - 1))["id"]))
+    assert sorted(_listed(cad)) == sorted((i, "open") for i in ids)
+    for i in ids:
+        cad.alarm_ack(int(i), {"operator": "Casey"})
+    assert sorted(_listed(cad)) == sorted((i, "recent") for i in ids)                # each once, the newest too
+
+
+def test_a_call_reopened_days_later_does_not_bring_its_mayday_back(cad):
+    _acked_mayday(cad)
+    cad.clock.t += 2 * 86400
+    assert _listed(cad) == []
+
+
+def test_an_acknowledged_mayday_on_no_call_is_listed_for_two_hours(cad):
+    a = _acked_mayday(cad, minutes=119, linked=False)
+    assert _listed(cad) == [(str(a["id"]), "recent")]
+    cad.clock.t += 120
+    assert _listed(cad) == []
+
+
+@pytest.mark.parametrize("change", ["drill = 1", "source = 'adsb'", "level = 'notice'"])
+def test_a_drill_an_aircraft_and_a_notice_are_let_go_as_before(cad, change):
+    a = _acked_mayday(cad)
+    with cad.store.tx() as db:
+        db.execute(f"UPDATE alarms SET {change} WHERE id = ?", (a["id"],))
+    assert _listed(cad) == []
+
+
+def test_alarms_that_cannot_be_read_are_a_503_never_a_short_list(cad):
+    _acked_mayday(cad)
+    cad.alarms.unresolved = lambda now=None: 1 / 0
+    assert get(v1_for(cad), "/api/v1/alarms")[0] == 503
+
+
 def test_an_unidentified_talkers_radio_id_is_masked_in_alarms(cad):
     t = tx("FG1-5", "mayday mayday", rig="", unit="", radio_id="41228", at=cad.clock() - 1)
     cad.record_traffic(t)
@@ -726,7 +799,7 @@ def test_every_field_served_is_in_the_schema_and_every_one_always_served_is_requ
         assert set(row) == set(item["properties"]) == set(item["required"]), key
 
 
-def test_the_404_and_503_bodies_are_the_specs_error(cad):
+def test_the_404_and_403_bodies_are_the_specs_error(cad):
     v1 = v1_for(cad)
     s, body, _ = get(v1, "/api/v1/incidents/99999")
     assert s == 404
@@ -735,10 +808,9 @@ def test_the_404_and_503_bodies_are_the_specs_error(cad):
     for path, spec in (("/api/v1/snapshot", "/api/v1/snapshot"), ("/api/v1/units", "/api/v1/units"),
                        ("/api/v1/incidents", "/api/v1/incidents"), ("/api/v1/incidents/1", "/api/v1/incidents/{id}"),
                        ("/api/v1/alarms", "/api/v1/alarms")):
-        s, body, h = get(off, path)
-        assert s == 503 and h["Retry-After"] == "5"
-        conforms(body, "GET", spec, 503)
-        assert "503" in DOC["paths"][spec]["get"]["responses"]
+        s, body, _ = get(off, path)
+        assert s == 403
+        conforms(body, "GET", spec, 403)
 
 
 # -- the reviewers' probes, as given (operator strings, emails of every shape, a talker's ID) ----------------

@@ -1,0 +1,15 @@
+type: object
+description: >
+  Who is on duty now, longest first; no paging. A duty past its `until` is not listed (the app drops it by
+  itself at that time too, without waiting for the hub).
+required: [items, mine, server_time, rev]
+properties:
+  items:
+    type: array
+    items:
+      $ref: ./DutyEntry.yaml
+  mine:
+    $ref: ./Duty.yaml
+  server_time: {type: number}
+  rev:
+    $ref: ./Rev.yaml

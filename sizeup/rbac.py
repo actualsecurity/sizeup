@@ -39,6 +39,15 @@ def reaches(may: str, need: str) -> bool:
     return need in MAY.get(role_of(may), ("read",))
 
 
+def allows(st: dict, need: str) -> bool:
+    """Whether a person with the standing `st` (Settings.standing) may do what `need` says: reaches(), and "active" is
+    any account that isn't deactivated (or anyone, while there is no admin yet). The console (CadApi.permit) and
+    /api/v1 both ask here."""
+    if need == "active" and (st["active"] or st.get("bootstrap")):
+        return True
+    return reaches(st["may"], need)
+
+
 def tier_of(may: str) -> str:
     return TIER_OF_ROLE.get(role_of(may), "read")
 

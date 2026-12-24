@@ -1053,9 +1053,7 @@ class CadApi:
             self.refused(path, who, f"signed in as {who.email}: {e}", client)
             return _json(403, {"error": f"signed in as {who.email}: {e}"})
         need = needs(path, body)
-        if need == "active" and (st["active"] or st.get("bootstrap")):
-            return None                    # a write any signed-in person may make, never a deactivated one's
-        if rbac.reaches(st["may"], need):
+        if rbac.allows(st, need):          # ("active": any signed-in person's write, never a deactivated one's)
             m = SETTINGS.fullmatch(path)
             if not (m and m.group(1) == "users" and body is not None and st["may"] != "platform_admin"
                     and self._platform_user_touch(body)):

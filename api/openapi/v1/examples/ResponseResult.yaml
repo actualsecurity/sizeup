@@ -1,0 +1,8 @@
+result: applied
+current:
+  person: {id: "7", name: Alex Sample, callsign: ""}
+  status: responding
+  to: station
+  eta_at: 1767226080.0
+  updated_at: 1767225660.0
+server_time: 1767225662.5

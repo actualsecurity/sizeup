@@ -16,7 +16,7 @@ Same rules as the console, for the person the device token names (principal.py):
 Cost (#446, the hub is CPU-constrained): the lists come from caches keyed on the CAD's own change counter
 (store.rev, bumped on every write) with a maximum age, rebuilt by one thread at a time, so a burst of devices costs
 one rebuild, not one per request; every list is bounded (the CAD's own windows: open calls, the last day's closed
-ones, the units, 40 alarms) and a page is a slice of the cache. The console's cached state (Cad.state) is not used: it
+ones, the units, 100 alarms) and a page is a slice of the cache. The console's cached state (Cad.state) is not used: it
 is built for one shared stream and for the Broadcaster's context, and calling it from a request thread could put that
 person's request context into the cache every console client shares."""
 from __future__ import annotations
@@ -48,10 +48,6 @@ REBUILD_FLOOR_S = 1.0                 # the shortest time between two rebuilds o
 
 class Unavailable(Exception):
     """The CAD could not answer (a fault the CAD itself swallowed): 503, never an empty list the app would trust."""
-
-
-class Inactive(Exception):
-    """The device's person was deactivated in Settings: 403, whatever their role was."""
 
 
 class _Cached:
@@ -110,8 +106,15 @@ class Reads:
         st = self._cad.alarms_state()
         if st is None:
             raise Unavailable
-        out = [alarm(a, name) for key, name in (("open", "open"), ("notices", "notice"), ("recent", "recent"))
-               for a in st.get(key) or []]
+        try:                                  # acknowledged is not over: listed until the all clear, or its call closes
+            rest = self._cad.alarms.unresolved()
+        except Exception as e:  # noqa: BLE001 - a mayday missing from the list would read as over
+            raise Unavailable from e
+        rows = [(a, name) for key, name in (("open", "open"), ("notices", "notice"), ("recent", "recent"))
+                for a in st.get(key) or []]
+        seen = {a["id"] for a, _ in rows}
+        rows += [(a, "open" if a.get("ack_at") is None else "recent") for a in rest if a["id"] not in seen]
+        out = [alarm(a, name) for a, name in rows]
         out.sort(key=lambda a: (a["at"] or 0, a["id"]), reverse=True)
         return [with_rev(a) for a in out]
 
@@ -126,23 +129,20 @@ class Reads:
 
     # -- the person -----------------------------------------------------------------------------------------------
 
-    def may(self, principal) -> str:
-        """The person's standing as the console reads it (CadApi._may): viewer | dispatcher | admin (platform_admin and
-        app_admin both read as "admin": the content readers know no more tiers, rbac.content_may). Read only: an
-        unknown email is a viewer and is never added to the CAD."""
+    def standing(self, principal) -> dict | None:
+        """The person's standing in Settings, None when there is none to give (not an email). Read only: an unknown
+        email is a viewer and is never added to the CAD. The handler asks it before every route that needs a person
+        (handler.py)."""
         try:
-            return rbac.content_may(self._cad.settings.standing_readonly(principal.email)["may"])
-        except CadError:                    # as CadApi._may: the least (not reused: it takes the console's Identity)
-            return "viewer"
+            return self._cad.settings.standing_readonly(principal.email)
+        except CadError:
+            return None
 
-    def admit(self, principal) -> None:
-        """A deactivated person's device reads nothing (Inactive), from the next request on. An email not on the list
-        is not refused here: it reads as a viewer (may) until sign-in decides who has a device at all (#558)."""
-        try:
-            if not self._cad.settings.standing_readonly(principal.email)["active"]:
-                raise Inactive
-        except CadError:                    # not an email: may() reads it as the least
-            pass
+    def may(self, principal) -> str:
+        """What the content readers call this person, as the console reads it (CadApi._may): viewer | dispatcher |
+        admin (platform_admin and app_admin both read as "admin": they know no more tiers, rbac.content_may)."""
+        st = self.standing(principal)
+        return rbac.content_may(st["may"]) if st else "viewer"
 
     def unit_names(self) -> frozenset:
         """The board's unit names. None on a fault: a number in an alarm's line is then masked, the call still read."""
@@ -251,15 +251,12 @@ class Reads:
 # -- the route handlers (routes.py) ---------------------------------------------------------------------------------
 
 def _serve(ctx, fn):
-    """Run one read: no CAD here (a station's page has none): 503; the person deactivated: 403; the query wrong: 400;
-    the CAD's own fault: 503."""
+    """Run one read (who may: handler.py, before this): no CAD here (a station's page has none): 503; the query wrong:
+    400; the CAD's own fault: 503."""
     if ctx.reads is None:
         return error(503, "unavailable", "the CAD is not available here", 5)
     try:
-        ctx.reads.admit(ctx.principal)
         return fn(ctx.reads)
-    except Inactive:
-        return error(403, "user_inactive", "this account is no longer active")
     except BadRequest as e:
         return error(400, e.code, e.message)
     except Unavailable:
