@@ -747,13 +747,23 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
 
         def _measure(self) -> None:
             """unread: this request's body in bytes. One whose length isn't one plain number (chunked, repeated, not
-            digits) can't be known to be read to its end, so it counts as unread whatever a handler reads."""
+            digits) can't be known to be read to its end, so it counts as unread whatever a handler reads; so does one
+            with headers left over (get_payload: the parser stops at a line it can't read, a length may be after it)."""
+            if not hasattr(self.headers, "get_all"):     # HTTP/0.9: no headers, no body, always closed
+                return
             lengths = self.headers.get_all("Content-Length") or []
-            if self.headers.get("Transfer-Encoding") is not None or len(lengths) > 1:
+            if self.headers.get("Transfer-Encoding") is not None or len(lengths) > 1 or self.headers.get_payload():
                 self.unread = math.inf
             elif lengths:
                 n = lengths[0].strip()
                 self.unread = int(n) if n.isascii() and n.isdigit() and len(n) < 16 else math.inf
+
+        def end_headers(self) -> None:
+            """Says so when the connection ends for a body left unread, so nobody sends the next request on it."""
+            if self.unread and self.request_version != "HTTP/0.9" and not any(
+                    h.lower().startswith(b"connection:") for h in getattr(self, "_headers_buffer", [])):
+                self.send_header("Connection", "close")
+            super().end_headers()
 
         def handle_one_request(self) -> None:
             """A connection is used again only when all of the last request was read, whatever its method and route."""

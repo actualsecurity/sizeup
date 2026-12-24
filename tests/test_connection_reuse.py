@@ -22,6 +22,17 @@ def hub(tmp_path):
     h.close()
 
 
+def _raw(url: str, req: bytes) -> bytes:
+    """Everything that comes back until the server closes."""
+    host, port = url.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port)), timeout=5) as s:
+        s.sendall(req)
+        out = b""
+        while chunk := s.recv(65536):
+            out += chunk
+        return out
+
+
 def _answers(url: str, first: bytes) -> int:
     """How many answers come back on one connection to `first`, then a plain GET /healthz."""
     host, port = url.removeprefix("http://").split(":")
@@ -72,12 +83,24 @@ def test_an_ordinary_request_keeps_the_connection(hub, req):
     _req("GET /healthz", "Content-Length: 0", "Content-Length: 5", body=b"hello"),
     _req("GET /healthz", "Content-Length: +5", body=b"hello"),
     _req("GET /healthz", "Content-Length: x", body=b"hello"),
+    _req("GET /healthz", "X-A : 1", "Content-Length: 5", body=b"hello"),
+    _req("GET /healthz", "no colon", "Content-Length: 5", body=b"hello"),
+    _req("POST /nowhere", "X\x01A: 1", "Content-Length: 5", body=b"hello"),
     _req("GET /api/v1/meta", "Content-Length: 5", body=b"hello"),
     _req("GET /nowhere", "Content-Length: 5", body=b"hello"),
     _req("POST /nowhere", "Content-Length: 5", body=b"hello"),
-], ids=["get", "head", "chunked", "repeated", "plus", "words", "v1", "get-404", "post-404"])
+], ids=["get", "head", "chunked", "repeated", "plus", "words", "space", "no-colon", "control", "v1", "get-404", "post-404"])
 def test_a_body_nobody_read_ends_the_connection(hub, req):
     assert _answers(hub.url, req) == 1
+
+
+def test_the_answer_says_that_the_connection_ends(hub):
+    head = _raw(hub.url, _req("GET /healthz", "Content-Length: 5", body=b"hello")).split(b"\r\n\r\n")[0].lower()
+    assert head.count(b"\r\nconnection: close") == 1
+
+
+def test_a_request_with_no_version_is_answered_as_before(hub):
+    assert _raw(hub.url, b"GET /healthz\r\n\r\n").startswith(b'{"ok":true')       # the body alone, no headers
 
 
 @pytest.fixture
