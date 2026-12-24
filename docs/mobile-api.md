@@ -49,7 +49,8 @@ splitting the API.
 For the app developer.
 
 - **Run the hub locally:** [development.md](development.md) (setup, all-in-one, `tools/dev_seed.py` for invented
-  calls). All-in-one has no Cloudflare Access, so every route is open: that is the place to prototype.
+  calls). All-in-one has no Cloudflare Access, so every route is open: that is the place to prototype. For
+  `/api/v1` itself, run `tools/mobile_hub.py`: it answers a made-up device until sign-in exists (#558).
 - **The contract:** `/api/v1` and its OpenAPI specs ([§7](#7-openapi)) live in this repo and are owned by the platform
   side. Generate the Swift and Kotlin clients from the specs at a pinned commit of this repo.
 - **Changing the API:** open an issue here first that says what the app needs and why, then a spec-only PR (the YAML

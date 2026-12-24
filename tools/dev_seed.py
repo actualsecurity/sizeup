@@ -4,6 +4,8 @@
     python tools/dev_seed.py                                  all-in-one or a local hub on :8090: the incidents
     python tools/dev_seed.py --base http://127.0.0.1:8090 --token "$SIZEUP_STATION_TOKEN"
                                                               a local hub: also radio traffic, as the station sends it
+    python tools/dev_seed.py --building                       also what a size-up shows at the first call's building:
+                                                              address notes, pre-plan points, hydrants, an earlier call
 
 Everything is invented: the addresses (Example Ave, Sample St), the remarks and the transcripts. Through the same HTTP
 API the pages use (POST /api/cad/incident, /dispatch (in PCFD mode, the mode put back after), /note, /close) and, with --token, the station's
@@ -43,6 +45,19 @@ CALLS = [
     {"type": "MVA", "subtype": "NOINJ", "address": "Example Ave / Sample St", "lat": 41.0151, "lon": -73.6612,
      "remarks": "Two cars, no injuries reported", "units": [], "close": "", "radio": []},
 ]
+
+# --building: what is known at the first call's building (a size-up, #797): all invented, all by its map point.
+BUILDING = {
+    "earlier": {"type": "ALARM", "subtype": "COMM", "remarks": "Panel fault, reset by the keyholder", "close": "FALSE"},
+    "notes": [("hazard", 1, "Lightweight truss roof. Ceiling height <7 ft in the basement"),
+              ("access", 1, "Knox box right of the front door"),
+              ("medical", 2, "Home oxygen, second floor rear")],
+    "points": [("knox_box", "Knox box", "", 41.01172, -73.66515), ("fdc", "FDC", "Side A, left of the door", 41.01171, -73.66528),
+               ("gas_shutoff", "Gas shutoff", "Side D", 41.01182, -73.66501),
+               ("solar_disconnect", "Solar disconnect", "Panels on side C", 41.01188, -73.66522)],
+    "hydrants": [("EX-1", "in_service", 1250, 41.01150, -73.66560), ("EX-2", "oos", None, 41.01215, -73.66470),
+                 ("EX-3", "in_service", 620, 41.01235, -73.66600)],
+}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -110,6 +125,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--base", default="http://127.0.0.1:8090", help="the local sizeup (default %(default)s)")
     ap.add_argument("--token", default=os.environ.get("SIZEUP_STATION_TOKEN", ""),
                     help="a local hub's station token (default: $SIZEUP_STATION_TOKEN): adds radio traffic")
+    ap.add_argument("--building", action="store_true", help="also notes, pre-plan points, hydrants and an earlier call "
+                                                            "at the first call's building")
     args = ap.parse_args(argv)
     base = local_base(args.base)
     if not base:
@@ -124,10 +141,50 @@ def main(argv: list[str] | None = None) -> int:
     if switch:
         call(base, "/api/cad/dispatch-mode", {"mode": "pcfd", "operator": OPERATOR})
     try:
+        if args.building:
+            building(base)
         return seed(base, args.token, role, units)
     finally:                                      # put back, whatever happened
         if switch:
             call(base, "/api/cad/dispatch-mode", {"mode": mode, "operator": OPERATOR})
+
+
+def building(base: str) -> None:
+    """What a size-up shows at the first call's building. Before the calls: the earlier one is really earlier."""
+    at = {k: CALLS[0][k] for k in ("address", "lat", "lon")}
+    e = BUILDING["earlier"]
+    inc = call(base, "/api/cad/incident", at | {k: e[k] for k in ("type", "subtype", "remarks")} | {"operator": OPERATOR})
+    iid = inc.get("id") or inc.get("incident", {}).get("id")
+    try:                                          # each only where an earlier run left none: never twice
+        if not call(base, f"/api/cad/incident/{iid}/here").get("notes"):
+            for category, priority, text in BUILDING["notes"]:
+                call(base, "/api/cad/premise", {"incident_id": iid, "category": category, "priority": priority,
+                                                "text": text, "operator": OPERATOR})
+        if not call(base, f"/api/cad/preplan?incident={iid}").get("points"):
+            for kind, label, note, lat, lon in BUILDING["points"]:
+                call(base, "/api/cad/preplan", {"kind": kind, "label": label, "note": note, "lat": lat, "lon": lon,
+                                                "incident_id": iid, "link": "call", "operator": OPERATOR})
+        placed = hydrants(base)
+    finally:                                      # the earlier call is over, whatever happened
+        call(base, f"/api/cad/incident/{iid}/close", {"disposition": e["close"], "operator": OPERATOR})
+    print(f"building {at['address']}: {len(BUILDING['notes'])} notes, {len(BUILDING['points'])} pre-plan points, "
+          f"{placed}, earlier incident {iid}")
+
+
+def hydrants(base: str) -> str:
+    """The building's hydrants, once each (a second run finds the first's); in words, for the line printed."""
+    for number, status, flow, lat, lon in BUILDING["hydrants"]:
+        q = urllib.parse.urlencode({"q": number})
+        if any(h.get("number") == number for h in call(base, f"/api/cad/hydrants/search?{q}").get("rows", [])):
+            continue
+        body = {"number": number, "status": status, "lat": lat, "lon": lon, "operator": OPERATOR}
+        try:
+            call(base, "/api/cad/hydrants", body | ({"flow_gpm": flow} if flow else {}))
+        except SystemExit as e:
+            if "no hydrant layer" not in str(e):
+                raise
+            return "no hydrants (no hydrant layer here: [gis])"
+    return f"{len(BUILDING['hydrants'])} hydrants"
 
 
 def seed(base: str, token: str, role: str, units: dict) -> int:

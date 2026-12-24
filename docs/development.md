@@ -106,6 +106,21 @@ radio logs:
 It refuses any host but this machine (and a `user:password@` in the URL), never uses the environment's proxy and
 never follows a redirect, so the token stays here. Pointed at a station it says to point `--base` at the hub.
 
+`--building` also adds what a size-up shows at the first call's building: address notes, pre-plan points, hydrants and an
+earlier call.
+
+### The phone app's API
+
+```sh
+.venv/bin/python tools/mobile_hub.py                  # an all-in-one on :8090 with /api/v1's reads on, its own state
+.venv/bin/python tools/dev_seed.py --building         # in a second shell
+curl -H "Authorization: Bearer dev-local" http://127.0.0.1:8090/api/v1/snapshot
+```
+
+Until sign-in exists (#558), `/api/v1` answers 404 or 401 on every other instance. This tool injects one made-up device
+from outside `sizeup/`, so nothing deployed can accept its token. It binds to 127.0.0.1 only, and opens no radio. A phone
+on the network can't reach it; the iOS Simulator can.
+
 ### Hub and station, both local
 
 The shipped hub config turns Cloudflare Access on (every page 401 without a real Access token; CI's image job checks

@@ -67,7 +67,7 @@ the tests), `docs/cloud.md` (flows, handoff, health, every layer), `deploy/stati
 | `deploy/station/`, `deploy/trunk-recorder/`, `deploy/hub/`, `deploy/aws/` | station installer and units, trunk-recorder configs (the county's and `systems/<name>/`), hub entrypoint/Litestream/connector, ECS task definition |
 | `data/` | the gazetteer, CAD lists, county departments / apparatus / tones, ATC rules, intel packs, STT profiles |
 | `tests/`, `tests/fixtures/` | pytest; `conftest.py` fakes the dongles, the claims dir and the Keychain; `replay.py` and `test_replay_*.py` use private captures |
-| `tools/` | data fetchers, `deploy_check.py`, `taskdef_params.py`, `reseed_replica.py`, `ltx.py`, `stt_cost.py`, `stt_diag.py`, `ui_consistency.py` (the browser half of `tests/test_design.py`), `dev_seed.py` (invented calls for a local instance) |
+| `tools/` | data fetchers, `deploy_check.py`, `taskdef_params.py`, `reseed_replica.py`, `ltx.py`, `stt_cost.py`, `stt_diag.py`, `ui_consistency.py` (the browser half of `tests/test_design.py`), `dev_seed.py` (invented calls for a local instance), `mobile_hub.py` (a local all-in-one whose `/api/v1` answers the phone app) |
 
 `autoupdate.py`, `configupdate.py`, `logread.py`, `radio/adsbd.py`, `radio/aisd.py` and `radio/trunkrecd.py` run under
 the station's **system** python3 (3.11+). They must use the standard library only (`tests/test_system_python.py`).
