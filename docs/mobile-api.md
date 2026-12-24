@@ -33,7 +33,8 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
   - a member's **own** status: their answer for a call, their duty
     ([§10.3](#103-responder-status-and-duty-567-spec-only)), and in or out of the area with the choice to share it
     ([§10.4](#104-in-the-area-d5-decided-2026-12-24)). Every active member may set theirs;
-  - for a dispatcher, **raising an incoming page** (a warning that a call is coming) **or cancelling their own**.
+  - for a member an admin has allowed to (**can send incoming page**, a permission of the person, not a role),
+    **raising an incoming page** (a warning that a call is coming), and cancelling their own.
 
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
 - A read must not write either: `tests/test_api_v1_readonly.py` fingerprints every table of `cad.sqlite` around every
