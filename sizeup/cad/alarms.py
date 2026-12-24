@@ -1026,6 +1026,7 @@ class Alarms:
                 self.on_clear(a)
         except Exception as e:  # noqa: BLE001 - the station's window then ends on its own
             self.log(f"alarms: all clear {aid}: the station's window: {errkind(e)}")
+        self._push_all_clear(a)
         self.on_change()
         return a
 
@@ -1086,6 +1087,49 @@ class Alarms:
         except Exception as e:  # noqa: BLE001 - when in doubt, no address
             self.log(f"alarms: push address: {type(e).__name__}")
             return ""
+
+    # The All clear's push: all of it is this block and its one call in all_clear (and tests/test_all_clear_push.py).
+    STILL_OPEN_S = 12 * 3600                  # an uncleared alarm older than this isn't counted as still open
+
+    def _still_open(self, a: dict) -> str:
+        """"STILL OPEN: 2 other alarms (another from E64: emergency button at 14:02:11)", "" for none: every other full
+        alarm, heard or button, nobody has cleared, from the last STILL_OPEN_S; a drill only beside a drill. The one
+        from the same unit or radio is named."""
+        rows = [self._row(r) for r in self.store.q(
+            "SELECT * FROM alarms WHERE clear_at IS NULL AND level = 'alarm' AND source != 'adsb' AND "
+            "(emergency = 1 OR keywords != '[]') AND id != ? AND at >= ? AND (drill = 0 OR ?) ORDER BY at DESC",
+            (a["id"], self.clock() - self.STILL_OPEN_S, int(a["drill"])))]
+        if not rows:
+            return ""
+
+        def parts(x, key):
+            return {p.strip().upper() for p in str(x.get(key) or "").split(",") if p.strip()}
+        same = next((o for o in rows if any(parts(o, k) & parts(a, k) for k in ("unit", "rig", "radio_id"))), None)
+        out = f"STILL OPEN: {len(rows)} other alarm{'s' if len(rows) > 1 else ''}"
+        return out + (f" (another from {who(same)}: {what(same)} at {_hms(same['at'])})" if same else "")
+
+    def _push_all_clear(self, a: dict) -> None:
+        """A full alarm's All clear, once (all_clear refuses a second). Not a notice's, an aircraft's, or one from
+        before the upgrade (held 0: old news)."""
+        n = self.notifier
+        if n is None or not n.enabled or a["level"] != "alarm" or a.get("source") == "adsb" or not a["held"]:
+            return
+        try:
+            body = [self._still_open(a), f"{_hms(a['at'])}" + (f" · radio {a['radio_id']}" if a["radio_id"] else ""),
+                    f"heard: \u201c{a['text'][:500]}\u201d" if a["text"] else "",
+                    f"all clear from {a['clear_by']} at {_hms(a['clear_at'])}"]
+            day, today = (datetime.fromtimestamp(x, TZ).date() for x in (a["at"], a["clear_at"]))
+            if day != today:
+                body.append(f"alarm of {day.isoformat()}")
+            if a["drill"]:
+                body.append("DRILL (training): not a real emergency")
+            who_ = self.who_of(a)
+            who_["address"] = self.push_address(a, who_.get("address") or "")
+            n.send(("DRILL: " if a["drill"] else "") + "All clear: " + what(a).upper(), " · ".join(x for x in body if x),
+                   3 if a["drill"] else 4, ["white_check_mark"],
+                   f"{self.public_url.rstrip('/')}/cad" if self.public_url else "", who=who_)
+        except Exception as e:  # noqa: BLE001 - a push never stands in the way of the all clear
+            self.log(f"alarms: all clear push not sent: {errkind(e)}")
 
     def _push(self, a: dict, ack: bool = False, ended: str = "", who=None) -> None:
         """Title: what, then who / where (notify.compose: "MAYDAY · E64 P1 (Engine 64) on FG1 · 26-000015 100 S Ridge St");
