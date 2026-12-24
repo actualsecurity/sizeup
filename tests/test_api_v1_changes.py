@@ -1542,3 +1542,20 @@ def test_the_alarm_recorder_looks_again_by_itself_while_an_alarm_is_listed(tmp_p
         assert r.log.since(0, 500)[-1][1:4] == ("alarm", str(a["id"]), "")
     finally:
         r.close()
+
+
+def test_an_acknowledged_mayday_is_not_gone_until_it_is_over(rig):
+    """#1226: acknowledged with no all clear it stays listed (here: on no call, for UNLINKED_S), so the log says nothing
+    at 10 minutes and says it is gone when the list drops it."""
+    from sizeup.cad import alarms as alarms_mod
+    a = mayday(rig.cad, rig.clock)
+    rig.settle()
+    rig.cad.alarm_ack(a["id"], {"operator": "Lt. Ruiz"})
+    rig.settle()
+    rig.clock.t += alarms_mod.RECENT_S + 60                                    # past the console's "just acknowledged"
+    rig.feed.alarm_recorder.flush(timed=True)
+    aid = str(a["id"])
+    assert listed(rig.reads)[aid] == rig.log.heads()[("alarm", aid)]
+    rig.clock.t += alarms_mod.UNLINKED_S
+    assert [(c.id, c.rev) for c in rig.feed.alarm_recorder.flush(timed=True)] == [(aid, "")]
+    assert listed(rig.reads) == {}

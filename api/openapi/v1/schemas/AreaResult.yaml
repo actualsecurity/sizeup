@@ -1,0 +1,13 @@
+type: object
+required: [result, current, server_time]
+properties:
+  result:
+    type: string
+    enum: [applied, unchanged, superseded]
+    description: >
+      applied: this is now the value. unchanged: this seq was applied before (a retry). superseded: a newer change
+      (this phone's or another of the person's) stands; drop this one and show `current`. Read an unknown value as
+      superseded.
+  current:
+    $ref: ./AreaMine.yaml
+  server_time: {type: number}
