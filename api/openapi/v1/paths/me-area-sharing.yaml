@@ -2,7 +2,7 @@ put:
   operationId: putMyAreaSharing
   summary: Turn my in-the-area sharing on, pause it or off
   description: >
-    PROPOSED (D5, not confirmed). The only way sharing starts, so a late or repeated report can never turn it back
+    The only way sharing starts, so a late or repeated report can never turn it back
     on. Safe to send again (`seq`).
   requestBody:
     required: true

@@ -2,7 +2,7 @@ get:
   operationId: getArea
   summary: Who is in the area
   description: >
-    PROPOSED (D5, not confirmed). The members in the area now, the signed-in person's own sharing and the boundary,
+    The members in the area now, the signed-in person's own sharing and the boundary,
     for everyone signed in. While the app is open it refetches on an `area` stream event.
   parameters:
     - $ref: ../parameters/IfNoneMatch.yaml

@@ -6,7 +6,7 @@ properties:
     type: number
     description: >
       Optional, only with on true: when duty ends, unix seconds on the HUB's clock (the app converts the time
-      picked using `server_time`). Must be after the tap. Left out: 24 h after the tap (proposed).
+      picked using `server_time`). Must be after the tap. Left out: 24 h after the tap.
   seq:
     type: integer
     minimum: 1

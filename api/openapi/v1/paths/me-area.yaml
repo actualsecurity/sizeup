@@ -2,9 +2,9 @@ put:
   operationId: putMyArea
   summary: Report in or out
   description: >
-    PROPOSED (D5, not confirmed). Sent by the phone when it crosses the boundary, and again whenever it gets to run
+    Sent by the phone when it crosses the boundary, and again whenever it gets to run
     and can check, so the value does not expire while the phone is working. It expires 12 h after `age_s` says it
-    was found (proposed). A report already that old changes nothing (superseded). No history is kept.
+    was found. A report already that old changes nothing (superseded). No history is kept.
   requestBody:
     required: true
     content:

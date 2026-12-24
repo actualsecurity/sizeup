@@ -20,19 +20,22 @@ Contents: [how to work on this](#how-to-work-on-this) · [1 current state](#1-cu
 
 ## Scope: read-only situational awareness
 
-**The owner's rule: the mobile app is a situational-awareness tool only.** It must not create or expose any way to
-modify data in the hub or the Computer-Aided Dispatch (CAD) system.
+**The owner's rule: the mobile app is a situational-awareness tool.** It must not create or expose any way to
+modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the writes listed below.
 
 - **The app may:** read incidents, units and alarms (`/api/v1`, read-only), and later receive notifications.
 - **Out of scope until the owner says otherwise:** writes of any kind: unit status, acknowledgements, notes,
   dispatches and incident edits. There is no `writes` feature flag, so nothing can turn them on. The sections below that
   describe writes (idempotency, offline queues, `If-Match`, the writes pull request, issue #562) are **DEFERRED**, kept
   as design notes, not deleted.
-- **The only thing that may be written** is the app's own device bookkeeping (sign-in sessions and push registration, in
-  `hub.sqlite`); the exact boundary is still the owner's to decide.
-- **One proposed exception (D4, decided 2026-12-24: responder status is built in the app):** a member sets their **own**
-  answer for a call and their own duty, under `/api/v1/me/` ([§10.3](#103-responder-status-and-duty-567-spec-only)).
-  Nothing there changes a unit, call, note or alarm, and nothing is written to the CAD's database. It is a spec only.
+- **The exact exception (decided by the admin, 2026-12-24).** Beside the app's own bookkeeping (sign-in sessions,
+  push registration and a person's choice of notifications, in `hub.sqlite`), the app may write only:
+  - a member's **own** status: their answer for a call, their duty
+    ([§10.3](#103-responder-status-and-duty-567-spec-only)), and in or out of the area with the choice to share it
+    ([§10.4](#104-in-the-area-d5-decided-2026-12-24)). Every active member may set theirs;
+  - for a dispatcher, **raising an incoming page** (a warning that a call is coming) **or cancelling their own**.
+
+  Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
 - A read must not write either: `tests/test_api_v1_readonly.py` fingerprints every table of `cad.sqlite` around every
   read route and fails if one changes (for example, a person not yet on the user list is never added by a read).
 
@@ -508,6 +511,8 @@ set by the department.
 **Since D4 (2026-12-24)** the status half of this is specified in [§10.3](#103-responder-status-and-duty-567-spec-only),
 which replaces point 2 above and takes no location.
 
+**D5 (decided 2026-12-24)** replaces the privacy paragraph above for status and for "in the area": see §10.3 and §10.4.
+
 **Overlap (D4):** IamResponding or another vendor may already do (2) for the department (#43, [cad-plan.md](cad-plan.md)).
 Building it duplicates a tool members may already use.
 
@@ -760,7 +765,7 @@ name and callsign, never email, so admins need to name members in Settings > Use
 both lists at once.
 
 **Where it is kept.** New tables in `hub.sqlite`, never `cad.sqlite`: no incident, unit, chronology, alarm or `store.rev`
-moves. Each change is kept for audit (proposed: 1 year); only the current value is served. The handler's write routes
+moves. Each change is kept for audit for 1 year (decided 2026-12-24); only the current value is served. The handler's write routes
 are named in `DEVICE_BOOKKEEPING` (`tests/test_api_v1_readonly.py`), and a test there fingerprints `cad.sqlite` around
 them too.
 
@@ -786,7 +791,7 @@ online or last-seen indicator.
 A reopened call (a wrong close undone) shows the answers again, less those since expired. Answers stay on the card they were given on:
 what to do when two cards of one call are merged is for the handler's PR.
 
-**Duty.** With no `until` it ends 24 h after the tap that set it (proposed), so a forgotten one does not stay on the list.
+**Duty.** With no `until` it ends 24 h after the tap that set it (decided 2026-12-24), so a forgotten one does not stay on the list.
 
 **Live updates (#561, not merged yet: #653).** Two new change kinds, both visible to every signed-in person: `responders`
 (id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`
@@ -797,10 +802,7 @@ ignores a kind it does not know.
 **Later, not designed:** qualifications (fields on `Person`), schedules (fields on `DutyEntry`), messages (their own
 resource), pushes for these, and showing them on the web console.
 
-### 10.4 In the area (D5: PROPOSED, not confirmed)
-
-> The admin has not confirmed this privacy design. It is apart from §10.3, in its own commit and files, and can be
-> dropped without it.
+### 10.4 In the area (D5, decided 2026-12-24)
 
 The list keeps itself up to date: the phone watches one circle around the district (iOS region monitoring, which needs
 "Always" location permission) and tells the hub only **in** or **out**. No position is sent, and a body with any other
@@ -816,15 +818,15 @@ field is refused.
   Paused and off forget in or out at once, from any of their phones.
 - **One phone reports:** the one that last turned it on. Otherwise a tablet left at home would keep saying "in" while
   its owner is away. Another phone's report is a 409 `other_device`. Revoking that device turns sharing off.
-- **Age and expiry.** A value expires 12 h after it was found (proposed). The phone confirms it whenever it can run; iOS
+- **Age and expiry.** A value expires 12 h after it was found. The phone confirms it whenever it can run; iOS
   does not promise when, so a working phone that stays put can still expire. A phone that is dead or has no signal keeps
   its last value, with its age, until then.
 - **Offline.** Only the newest report is queued. A pause or off made offline reaches the hub late: the app says it is
   not sent, and the others may still see the old value until it arrives or expires.
 - **What others see:** only who is in. Out, paused, off and expired are the same: not listed.
 - **Kept:** the current value only, overwritten. No audit row, no change-log entry, and the value is never in
-  `hub.sqlite`, whose replicas keep earlier versions. So that a deploy does not empty the list, proposed: one S3 object
-  overwritten in place, under a prefix whose bucket has versioning off (the handler's PR must check it). The choice to
+  `hub.sqlite`, whose replicas keep earlier versions. So that a deploy does not empty the list, it is one S3 object
+  overwritten in place, in a bucket with versioning off (the handler's PR must check it). The choice to
   share, and which phone, are in `hub.sqlite`. Nothing is logged but the route.
 - **What this does not hide:** access logs, the hub's and Cloudflare's, show that a phone called the route and when,
   which can hint at a crossing. They do not show in or out.
@@ -849,7 +851,9 @@ Tracked as a checklist in #556.
 - **D4** Responder status and location: build it in the app, or integrate a vendor (#43)? **Decided 2026-12-24: status is
   built in the app.**
 - **D5** Location privacy: opt-in, response-only, retention (suggested: positions purged at clear, status kept with the
-  incident).
+  incident). **Decided 2026-12-24:** no position from a member's phone at all. "In the area" is opt-in in or out only,
+  expires after 12 h, keeps the current value in one overwritten S3 object and no history
+  ([§10.4](#104-in-the-area-d5-decided-2026-12-24)). Status answers and duty are kept 1 year.
 - **D6** Who may enroll a device: everyone with a sign-in, or per role? Devices per person (suggested limit: 3)?
 - **D7** Offline caching of pre-plans and site documents on phones (useful at a scene; a lost-device exposure).
   Suggested: off by default, admins decide per document kind.

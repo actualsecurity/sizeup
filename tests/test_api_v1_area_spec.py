@@ -1,4 +1,4 @@
-"""The in-the-area spec (D5, proposed), apart from the responder spec so it can be dropped without it. Its privacy
+"""The in-the-area spec (D5), in its own file. Its privacy
 rules are held here: the phone says in or out, and a body cannot carry anything else."""
 from __future__ import annotations
 
