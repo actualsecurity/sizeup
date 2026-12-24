@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -72,6 +74,17 @@ def err(r):
     return status, e["code"], headers
 
 
+class Standing:
+    """The CAD as far as the handler's role check goes: everyone is an active viewer."""
+    clock = staticmethod(time.time)
+
+    def __init__(self):
+        self.settings = self
+
+    def standing_readonly(self, email):
+        return {"email": email, "role": "viewer", "active": True, "may": "viewer", "bootstrap": False}
+
+
 # -- the master switch and the flags ----------------------------------------------------------------------------
 
 def test_the_switch_is_off_by_default_and_every_v1_path_but_meta_is_a_404():
@@ -95,7 +108,7 @@ def test_off_is_the_same_answer_as_a_path_that_does_not_exist():
 
 def test_the_switch_is_read_on_every_request_and_meta_reports_every_flag_off_when_it_is_off():
     box, seen = Box(enabled=False, reads=True), []
-    v1 = V1(table(seen), switches=box.switches(), resolver=lambda h: DEVICE)
+    v1 = V1(table(seen), switches=box.switches(), resolver=lambda h: DEVICE, cad=Standing())
     meta = lambda: json.loads(v1.respond("GET", "/api/v1/meta", "", {})[1])["features"]
     assert meta() == {f: False for f in FEATURES}
     assert v1.respond("GET", "/api/v1/things", "", {})[0] == 404
@@ -109,12 +122,13 @@ def test_the_switch_is_read_on_every_request_and_meta_reports_every_flag_off_whe
 
 def test_a_flag_off_route_behaves_like_the_switch_off_and_a_flag_on_one_is_served():
     box, seen = Box(reads=False, push=False), []
-    v1 = V1(table(seen), switches=box.switches(), resolver=lambda h: DEVICE)
+    v1 = V1(table(seen), switches=box.switches(), resolver=lambda h: DEVICE, cad=Standing())
     for method, path in [("GET", "/api/v1/things"), ("POST", "/api/v1/things"), ("GET", "/api/v1/open")]:
         assert err(v1.respond(method, path, "", {}))[:2] == (404, "not_found")
     box.flags["reads"] = True
     assert v1.respond("GET", "/api/v1/things", "", {})[0] == 200 and v1.respond("GET", "/api/v1/open", "", {})[0] == 200
-    assert v1.respond("POST", "/api/v1/things", "", {})[0] == 404         # its own flag, still off
+    status, _, _, headers = v1.respond("POST", "/api/v1/things", "", {})  # its own flag off: no such method here
+    assert status == 405 and headers["Allow"] == "GET"
     assert v1.respond("GET", "/api/v1/meta", "", {})[0] == 200
     flags = json.loads(v1.respond("GET", "/api/v1/meta", "", {})[1])["features"]
     assert list(flags) == list(FEATURES) and flags["reads"] and not flags["push"]
@@ -122,7 +136,7 @@ def test_a_flag_off_route_behaves_like_the_switch_off_and_a_flag_on_one_is_serve
 
 def test_a_route_with_no_flag_is_gated_by_the_master_switch_alone():
     box = Box(enabled=False)
-    v1 = V1(table([]), switches=box.switches(), resolver=lambda h: DEVICE)
+    v1 = V1(table([]), switches=box.switches(), resolver=lambda h: DEVICE, cad=Standing())
     assert v1.respond("GET", "/api/v1/bare", "", {})[0] == 404
     box.enabled = True
     assert v1.respond("GET", "/api/v1/bare", "", {})[0] == 200
@@ -153,7 +167,7 @@ def test_every_route_declares_its_flag_its_role_and_who_may_call_it():
 def test_a_handler_that_raises_is_a_500_in_the_envelope_and_logs_the_class_only():
     logs, secret = [], "Bearer sk-live-0123456789abcdef"
     v1 = V1(table([], ValueError(f"bad token {secret}")), switches=Box(reads=True).switches(),
-            resolver=lambda h: DEVICE, log=logs.append)
+            resolver=lambda h: DEVICE, cad=Standing(), log=logs.append)
     status, code, headers = err(v1.respond("GET", "/api/v1/things", "q=1", {"Authorization": secret}))
     assert (status, code) == (500, "internal")
     assert logs == ["api v1: GET /api/v1/things failed: ValueError"]
@@ -187,13 +201,13 @@ def test_a_broken_resolver_or_log_is_a_500_not_a_crash_and_no_handler_runs():
 
 def test_the_handover_signal_is_not_swallowed():
     from sizeup.fence import FencedWrite
-    v1 = V1(table([], FencedWrite("not the leader")), switches=Box(reads=True).switches(), resolver=lambda h: DEVICE)
+    v1 = V1(table([], FencedWrite("not the leader")), switches=Box(reads=True).switches(), resolver=lambda h: DEVICE, cad=Standing())
     with pytest.raises(FencedWrite):
         v1.respond("GET", "/api/v1/things", "", {})
 
 
 def test_the_in_flight_slot_is_given_back_when_a_handler_raises():
-    v1 = V1(table([], KeyError("x")), switches=Box(reads=True).switches(), resolver=lambda h: DEVICE,
+    v1 = V1(table([], KeyError("x")), switches=Box(reads=True).switches(), resolver=lambda h: DEVICE, cad=Standing(),
             limits=Limits(1, 1, Clock()), log=lambda m: None)
     for _ in range(3):
         assert v1.respond("GET", "/api/v1/things", "", {})[0] == 500        # never a 503 busy: the slot came back
@@ -263,7 +277,7 @@ def test_the_token_buckets_are_the_designs_reads_10_a_second_burst_30_writes_2_b
 
 
 def test_a_head_is_limited_as_a_read_like_a_get():
-    v1 = V1(table([]), switches=Box(reads=True, push=True).switches(), resolver=lambda h: DEVICE,
+    v1 = V1(table([]), switches=Box(reads=True, push=True).switches(), resolver=lambda h: DEVICE, cad=Standing(),
             limits=Limits(clock=Clock()))
     assert all(v1.respond("GET", "/api/v1/things", "", {})[0] == 200 for _ in range(30))     # the read burst, used up
     assert v1.respond("GET", "/api/v1/things", "", {})[0] == 429
@@ -274,7 +288,7 @@ def test_a_head_is_limited_as_a_read_like_a_get():
 
 def test_the_limit_is_a_429_with_retry_after_and_the_envelopes_retry_after_s():
     clock = Clock()
-    v1 = V1(table([]), switches=Box(reads=True, push=True).switches(), resolver=lambda h: DEVICE,
+    v1 = V1(table([]), switches=Box(reads=True, push=True).switches(), resolver=lambda h: DEVICE, cad=Standing(),
             limits=Limits(clock=clock))
     assert all(v1.respond("POST", "/api/v1/things", "", {})[0] == 200 for _ in range(10))
     status, body, _, headers = v1.respond("POST", "/api/v1/things", "", {})
@@ -467,12 +481,78 @@ def test_every_route_in_the_table_asks_no_more_than_its_role_of_a_viewer(tmp_pat
         assert v1.respond(r.method, concrete(r), "", {})[0] == want, (r.method, r.path)
 
 
-def test_with_no_cad_to_ask_a_person_is_the_least():
-    routes = [Route("GET", "/api/v1/r", lambda ctx: (200, {}), "device", role="read"),
-              Route("GET", "/api/v1/d", lambda ctx: (200, {}), "device", role="dispatch")]
-    v1 = V1(routes, switches=ALL_ON, resolver=lambda h: DEVICE)
-    assert v1.respond("GET", "/api/v1/r", "", {})[0] == 200
-    assert err(v1.respond("GET", "/api/v1/d", "", {}))[:2] == (403, "forbidden")
+def test_with_no_standing_to_ask_about_a_person_is_refused(tmp_path):
+    seen = []
+    routes = [Route("GET", "/api/v1/r", lambda ctx: seen.append(1) or (200, {}), "device", role="read")]
+    v1 = V1(routes, switches=ALL_ON, resolver=lambda h: DEVICE)                     # no CAD
+    assert err(v1.respond("GET", "/api/v1/r", "", {}))[:2] == (403, "forbidden")
+    cad = make_cad(tmp_path)                                                        # a CAD, and no email to look up
+    v1 = V1(routes, switches=ALL_ON, resolver=lambda h: Principal("dev-1", "x@y"), cad=cad)
+    assert err(v1.respond("GET", "/api/v1/r", "", {}))[:2] == (403, "forbidden") and seen == []
+
+
+@pytest.mark.parametrize("need", ["device", "nobody-knows"])
+def test_a_deactivated_person_is_refused_whatever_the_need(tmp_path, need):
+    seen = []
+    _, v1 = signed_in(tmp_path, [Route("GET", "/api/v1/x", lambda ctx: seen.append(1) or (200, {}), need,
+                                       role="read")], DEE)
+    assert err(v1.respond("GET", "/api/v1/x", "", {}))[:2] == (403, "user_inactive") and seen == []
+
+
+def test_a_route_whose_flag_is_off_answers_every_method_as_a_missing_one():
+    v1 = V1(table([]), switches=Box(reads=False, push=False).switches())
+    for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
+        off, missing = (v1.respond(method, p, "", {}) for p in ("/api/v1/things", "/api/v1/nothing"))
+        assert off == missing and off[0] == 404, method
+
+
+# -- the other methods: draining, the fence, and the connection afterwards --------------------------------------
+
+def serve_put(monkeypatch, **kw):
+    """A server whose v1 is one public PUT route; ran: what its handler saw."""
+    from tests.test_api_v1 import serve
+    ran = []
+    routes = [Route("PUT", "/api/v1/things", lambda ctx: ran.append(1) or (200, {}), "public")]
+    monkeypatch.setattr(web_server, "V1", lambda **k: V1(routes, **{**k, "switches": ALL_ON}))
+    srv, url = serve(role="hub", **kw)
+    return srv, url, ran
+
+
+def test_another_method_is_refused_while_draining(monkeypatch):
+    srv, url, ran = serve_put(monkeypatch)
+    try:
+        srv.gate.draining.set()
+        status, _, body = http(url, "/api/v1/things", "PUT", data=b"{}")
+        assert status == 503 and json.loads(body)["error"]["code"] == "updating" and ran == []
+    finally:
+        srv.shutdown()
+
+
+def test_another_method_is_refused_as_a_write_by_the_fence(monkeypatch):
+    fence = mock.MagicMock()
+    fence.ok.return_value = False
+    srv, url, ran = serve_put(monkeypatch, fence=fence)
+    try:
+        status, _, body = http(url, "/api/v1/things", "PUT", data=b"{}")
+        assert status == 503 and json.loads(body)["error"]["code"] == "updating" and ran == []
+    finally:
+        srv.shutdown()
+
+
+def test_another_method_closes_the_connection(monkeypatch):
+    srv, _, ran = serve_put(monkeypatch)
+    try:
+        with socket.create_connection(("127.0.0.1", srv.httpd.server_address[1]), timeout=10) as s:
+            s.sendall(b"PUT /api/v1/things HTTP/1.1\r\nHost: x\r\nContent-Length: 14\r\n\r\nunread body\r\n\r\n")
+            got = b""
+            try:
+                while chunk := s.recv(4096):                 # until the server closes (a time-out here: it did not)
+                    got += chunk
+            except ConnectionResetError:
+                pass
+        assert got.startswith(b"HTTP/1.1 200") and got.count(b"HTTP/1.1 ") == 1 and ran == [1]
+    finally:
+        srv.shutdown()
 
 
 # -- PUT, PATCH, DELETE, OPTIONS go through the same gate, fence and accounting (#581) -------------------------------
@@ -508,7 +588,7 @@ def test_other_methods_are_gated_fenced_and_counted(monkeypatch, method):
 
 def test_the_handler_gets_the_principal_and_never_a_cad():
     seen = []
-    v1 = V1(table(seen), switches=Box(reads=True).switches(), resolver=lambda h: DEVICE)
+    v1 = V1(table(seen), switches=Box(reads=True).switches(), resolver=lambda h: DEVICE, cad=Standing())
     assert v1.respond("GET", "/api/v1/things", "", {})[0] == 200 and seen == [DEVICE]
     from sizeup.api.v1.routes import Ctx
     assert not {"cad", "api", "who", "store"} & set(Ctx._fields)         # nothing in a handler's hands reaches the CAD
@@ -653,7 +733,7 @@ def test_a_flood_from_one_address_is_a_429_through_the_servers_address_wiring(hu
     assert http(h.url, "/healthz", headers={"Cf-Connecting-Ip": "203.0.113.5"})[0] == 200         # the console: never
 
 
-def test_the_server_hands_its_resolver_to_v1_so_the_sign_in_work_needs_no_server_edit(monkeypatch):
+def test_the_server_hands_its_resolver_to_v1_so_the_sign_in_work_needs_no_server_edit(monkeypatch, tmp_path):
     from tests.test_api_v1 import serve
     seen = []
 
@@ -663,7 +743,7 @@ def test_the_server_hands_its_resolver_to_v1_so_the_sign_in_work_needs_no_server
     on = Switches(lambda: True, lambda: {"reads": True})
     from sizeup.api.v1 import handler
     monkeypatch.setattr(handler, "ROUTES", table([]))
-    srv, url = serve(role="hub", mobile=on, mobile_resolver=resolver)
+    srv, url = serve(role="hub", mobile=on, mobile_resolver=resolver, cad=SimpleNamespace(cad=make_cad(tmp_path)))
     try:
         assert http(url, "/api/v1/things")[0] == 401
         assert http(url, "/api/v1/things", headers={"Authorization": "Bearer fake-device-token"})[0] == 200

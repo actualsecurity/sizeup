@@ -13,7 +13,8 @@ Order, so that a v1 problem never reaches the console (docs/mobile-api.md "Shari
     on a route that isn't public: 401;
  6. v1's share of concurrent requests: 503 + Retry-After when it is used up;
  7. the person's standing, on every route that isn't public: deactivated, or below the route's role: 403. The same
-    rules as the CAD API's (rbac.allows), never writing a row (Settings.standing_readonly);
+    rules as the CAD API's (rbac.allows), never writing a row (Settings.standing_readonly). No standing to ask about
+    (no CAD): 403 too;
  8. the handler, inside one try/except (respond): whatever it raises is a 500 in v1's envelope, logged by class only."""
 from __future__ import annotations
 
@@ -82,11 +83,11 @@ class V1:
             m = pat.match(path)
             if m is None:
                 continue
+            if not self.switches.allows(route.flag):
+                continue                              # off: as if it were not in the table
             if route.method != ("GET" if method == "HEAD" else method):
                 allowed.append(route.method)
                 continue
-            if not self.switches.allows(route.flag):
-                return self._absent()
             return self._serve(route, m.groupdict(), query, headers, peer)
         if allowed:
             return error(405, "method_not_allowed", f"{method} is not allowed here",
@@ -135,7 +136,9 @@ class V1:
     def _forbidden(self, route: Route, principal) -> tuple[int, bytes, str, dict] | None:
         """The 403 for this person on this route, else None. A route with no role is "platform", as an unclassified
         route of the CAD API is."""
-        st = self.reads.standing(principal) if self.reads is not None else reads.NOBODY
+        st = self.reads.standing(principal) if self.reads is not None else None
+        if st is None:
+            return error(403, "forbidden", "your role can't be checked here")
         if not st["active"]:
             return error(403, "user_inactive", "this account is no longer active")
         need = route.role or "platform"

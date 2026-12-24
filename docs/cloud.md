@@ -1581,7 +1581,7 @@ enabled = false      # the master switch: off, /api/v1/* is a 404 in v1's envelo
   address for requests with no device token.
 - The console refuses a device bearer on `/api/cad/*`. The hub's own Access check is skipped on `/api/v1/*` (a device
   token is the only identity there), but Cloudflare Access at the edge still applies to it: **no Access Bypass for
-  `/api/v1/` until #558 and #581 are merged and deployed** ([mobile-api.md](mobile-api.md#sharing-the-production-hub)).
+  `/api/v1/` until #558 and #581 are merged and deployed, and the request-body fix deployed** ([mobile-api.md](mobile-api.md#sharing-the-production-hub)).
 
 ## Speech-to-text per channel: whisper on the station, Amazon Transcribe on the hub
 
