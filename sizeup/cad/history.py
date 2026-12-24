@@ -182,6 +182,10 @@ def _when(v: float | None) -> str:
     return datetime.fromtimestamp(v, TZ).strftime("%m/%d/%y %H:%M") if v else ""
 
 
+class Backfilling(Exception):
+    """The calls' address keys are still being made (once, after an update): their counts are not to be trusted yet."""
+
+
 class AddressHistory:
     """One per Cad (sizeup/cad/service.py)."""
 
@@ -589,7 +593,31 @@ class AddressHistory:
             self.log(f"CAD history: keying {iid}: {errkind(e)}")
         self._bounded_catch_up()                  # calls just made or moved: in before it is read
         inc = self.store.incident(iid)
-        rows = [r for r in self.building(inc["bldg_key"], inc["lat"], inc["lon"], inc["addr_street"]) if r["id"] != iid]
+        out = {"key": {k: inc.get(k, "") for k in ADDR_COLUMNS}, **self._summed(inc)}
+        notes = getattr(self.cad, "premise", None)
+        if notes is not None:
+            out["notes"] = notes.for_incident(inc, may)
+        return out
+
+    def past(self, inc: dict) -> dict | None:
+        """here()'s counts and last calls for an incident row, writing nothing (the phone app's reads, #1215). None: the call
+        has neither an address nor a point, so which building is not known.
+
+        here() first keys the calls just made or moved; this can't. The call itself is keyed for this answer only. The few
+        others still to key (the background thread has them within seconds) are left out: unkeyed, one next door would
+        count as at this building. Many to key is a backfill, and a count now would be wrong: Backfilling."""
+        waiting = {r["id"] for r in self.store.q("SELECT id FROM addr_queue LIMIT ?", (CATCH_UP + 2,))}
+        if len(waiting - {inc["id"]}) > CATCH_UP:
+            raise Backfilling
+        if inc["id"] in waiting:
+            inc = {**inc, **self.key_of(inc).as_dict()}
+        if not inc["bldg_key"] and (inc["lat"] is None or inc["lon"] is None):
+            return None
+        return self._summed(inc, waiting)
+
+    def _summed(self, inc: dict, leave_out=frozenset()) -> dict:
+        rows = [r for r in self.building(inc["bldg_key"], inc["lat"], inc["lon"], inc["addr_street"])
+                if r["id"] != inc["id"] and r["id"] not in leave_out]
         now = self.clock()
         year = [r for r in rows if r["created_at"] >= now - YEAR_S]
         by: dict[str, int] = {}
@@ -597,14 +625,10 @@ class AddressHistory:
             by[r["type"] or "?"] = by.get(r["type"] or "?", 0) + 1
         false = [r for r in year if r["type"] in ALARM_TYPES and r["disposition"] in FALSE_DISPOSITIONS]
         pick = ("id", "number", "created_at", "type", "subtype", "disposition", "status", "units")
-        out = {"key": {k: inc.get(k, "") for k in ADDR_COLUMNS}, "total": len(rows),
-               "recent": [{k: r[k] for k in pick} for r in rows[:RECENT]],
-               "year": {"n": len(year), "by_type": [{"type": t, "n": n} for t, n in sorted(by.items(), key=lambda kv: (-kv[1], kv[0]))]},
-               "false_alarms": {"n": len(false), "calls": [{k: r[k] for k in ("id", "number", "created_at", "subtype")} for r in false]}}
-        notes = getattr(self.cad, "premise", None)
-        if notes is not None:
-            out["notes"] = notes.for_incident(inc, may)
-        return out
+        return {"total": len(rows),
+                "recent": [{k: r[k] for k in pick} for r in rows[:RECENT]],
+                "year": {"n": len(year), "by_type": [{"type": t, "n": n} for t, n in sorted(by.items(), key=lambda kv: (-kv[1], kv[0]))]},
+                "false_alarms": {"n": len(false), "calls": [{k: r[k] for k in ("id", "number", "created_at", "subtype")} for r in false]}}
 
     # -- Search -----------------------------------------------------------------------------------------------------
 

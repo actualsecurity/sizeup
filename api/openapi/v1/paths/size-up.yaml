@@ -1,0 +1,55 @@
+get:
+  operationId: getSizeUp
+  summary: What is around a call
+  description: >
+    The nearest hydrants with estimated hose lays, the building's county records and the department's earlier calls there
+    (see the schema: null, empty and failed are three different answers). The same for every role. It changes rarely, so ask
+    again with `If-None-Match`.
+  parameters:
+    - name: id
+      in: path
+      required: true
+      description: The incident's id.
+      schema: {type: string, pattern: "^[0-9]{1,12}$"}
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The size-up.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/SizeUp.yaml
+          example:
+            $ref: ../examples/SizeUp.yaml
+    "304":
+      description: Not modified (the `If-None-Match` rev is current). No body.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+    "401":
+      description: Not signed in.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: No such incident (`not_found`).
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "The CAD could not answer (`unavailable`, as on a station, which has no CAD), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: An error.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

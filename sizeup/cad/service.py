@@ -38,6 +38,7 @@ from sizeup.cad.premise import Premise
 from sizeup.cad.sttfix import SttCorrections
 from sizeup.cad.hydrants import KEY_RE as HYDRANT_KEY
 from sizeup.cad.hydrants import Hydrants
+from sizeup.cad.surroundings import Surroundings
 from sizeup.cad.notif import Notif
 from sizeup.cad.footprints import Footprints
 from sizeup.cad.preplan import Preplan
@@ -478,6 +479,7 @@ class Cad:
         # Hydrants (#799, sizeup/cad/hydrants.py): the department's overlay on the county's hydrant layer (status, flow,
         # class ...): the gis serves the layer through it (the app sets gis.overlays), each open call gets its nearest
         self.hydrants = Hydrants(self)
+        self.surroundings = Surroundings(self)     # what a size-up shows around a call (sizeup/cad/surroundings.py)
         # A notification's sub-type and the hydrants out of service it names (sizeup/cad/notif.py): the admins' rules
         # over its comments; a hydrant linked to it keeps it open until back in service
         self.notif = Notif(self)

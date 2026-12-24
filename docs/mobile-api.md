@@ -707,11 +707,11 @@ writes. A deactivated person gets 403 `user_inactive` from the next request. `/m
 
 ---
 
-### 10.2 The size-up (#1215): spec only, not served yet
+### 10.2 The size-up as built (#1215)
 
-`GET /api/v1/incidents/{id}/size-up` will answer `schemas/SizeUp.yaml`: the nearest hydrants, the building and earlier
-calls there. The path joins `openapi.yaml` in the pull request that serves it, because the route table and the spec's
-paths must be the same set.
+`GET /api/v1/incidents/{id}/size-up` answers `schemas/SizeUp.yaml`: the nearest hydrants, the building and the
+department's earlier calls there. A device, the `reads` flag, the `read` role; the same for every role, as on the console.
+`sizeup/cad/surroundings.py` finds the parts, `serialize.size_up` shapes them.
 
 - **Its own resource, not more fields on the detail:** the detail's rev moves with every note and radio row, this one
   rarely, so a phone that asks again gets a 304.
@@ -722,7 +722,13 @@ paths must be the same set.
   on the road graph, one-ways ignored, plus the stretches at either end, as #797 has it. It is an estimate and called
   one. The straight line is a field of its own, so it is never taken for a lay.
 - **Never sent:** the parcel owner's name, and an earlier call's caller, remarks or address.
-- **A read writes nothing:** `History.here()` keys the incident as it reads, so the handler needs a path that does not.
+- **When "none nearby" is said:** only inside the county (the municipal boundaries) and where the hydrant layer has one
+  within 1.5 km. Over the state line, or in a town the layer lacks, it is null. A county layer still loading is `failed`.
+- **A read writes nothing.** `AddressHistory.here()` keys calls as it reads; `past()` does not. The call itself is keyed for
+  the answer only, the few others still waiting are left out, and during a backfill the part is `failed`, never a low count.
+- **The living area is left out for condos:** the tax roll has one unit's, not the building's.
+- **Cost:** a tone-out opens one call on every phone, so the hydrants and the building are worked out once and kept until
+  the call moves or the data changes (64 answers at most).
 
 ---
 

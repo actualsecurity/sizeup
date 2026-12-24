@@ -239,6 +239,38 @@ def incident_detail(full: dict, premise: list, preplan: list, radio: list, units
     return out
 
 
+def _hydrant(h: dict) -> dict:
+    """tested_class and assumed_class apart: an assumed one can't be shown as tested by mistake."""
+    return {"id": str(h["key"]), "number": h.get("number") or "", "status": h.get("status") or "",
+            "tested_class": h.get("cls") or None, "assumed_class": h.get("cls_assumed") or None,
+            "flow_gpm": h.get("gpm"), "lay": h.get("lay"), "straight_ft": h["straight_ft"], "lat": h["lat"], "lon": h["lon"]}
+
+
+def _past_call(r: dict) -> dict:
+    """An earlier call at the building: what it was and how it ended, never who called, what was said or the address."""
+    return {"incident_id": sid(r["id"]), "number": r.get("number"), "created_at": r.get("created_at"),
+            "type": r.get("type") or "", "subtype": r.get("subtype") or "", "disposition": scrub(r.get("disposition")),
+            "status": r.get("status") or "", "units": list(r.get("units") or [])}
+
+
+BUILDING = ("at_point", "height_ft", "height_as_of", "year_built", "living_area_sqft", "style", "use_code", "heat", "fuel",
+            "record_as_of")
+
+
+def size_up(inc: dict, parts: dict, failed: list[str]) -> dict:
+    """What is around a call (sizeup/cad/surroundings.py's three parts, no rev yet). A part is null when it is not known, or
+    could not be read (named in `failed`): never an empty one."""
+    water, building, past = parts["hydrants"], parts["building"], parts["history"]
+    return {"incident_id": sid(inc["id"]),
+            "hydrants": water and {k: [_hydrant(h) for h in water[k]] for k in ("near", "out_of_service")},
+            "building": building and {k: building[k] for k in BUILDING},
+            "history": past and {
+                "total": past["total"], "recent": [_past_call(r) for r in past["recent"]],
+                "past_year": {"total": past["year"]["n"], "false_alarms": past["false_alarms"]["n"],
+                              "by_type": [{"type": t["type"], "total": t["n"]} for t in past["year"]["by_type"]]}},
+            "failed": failed}
+
+
 def unit(u: dict) -> dict:
     """A unit (no rev yet). `notes` and the console's status sets stay out."""
     ids = u.get("incident_ids") or ([u["incident_id"]] if u.get("incident_id") else [])

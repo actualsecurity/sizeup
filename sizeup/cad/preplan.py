@@ -181,7 +181,32 @@ def footprint(gis, lat: float, lon: float, near_m: float = NEAR_M) -> dict | Non
     else:                                       # no object id: its first vertex names it
         r = (_rings(g) or [[[0, 0]]])[0][0]
         ref = f"{LAYER}/@{r[1]:.6f},{r[0]:.6f}"
-    return {"ref": ref, "how": "inside" if m == 0 else "nearest", "dist_m": round(m, 1), "geometry": g}
+    return {"ref": ref, "how": "inside" if m == 0 else "nearest", "dist_m": round(m, 1), "geometry": g,
+            "properties": f.get("properties") or {}}
+
+
+def parcels_of(gis, g: dict) -> list[dict]:
+    """The properties of the tax parcel a footprint (its geometry) is on: the one most of it is on, by address (samples():
+    one answer per footprint, wherever it was tapped; a tie: the first address in order). More than one when the roll has
+    several there at that address (condos). []: on none, or no such layer."""
+    from sizeup.gis import contains, geometry_bbox
+    b = geometry_bbox(g)
+    if gis is None or PARCELS not in getattr(gis, "layers", {}) or b is None:
+        return []
+    lots = gis.features_in(PARCELS, b)
+    votes: dict[tuple, int] = {}
+    there: dict[tuple, dict[int, dict]] = {}
+    for y, x in samples(g):
+        got = [(i, f.get("properties") or {}) for i, f in enumerate(lots) if contains(f.get("geometry") or {}, y, x)]
+        if got:
+            t = _lot_address(got[0][1])
+            votes[t] = votes.get(t, 0) + 1
+            there.setdefault(t, {}).update({i: pr for i, pr in got if _lot_address(pr) == t})
+    return [pr for _, pr in sorted(there[min(votes.items(), key=lambda kv: (-kv[1], kv[0]))[0]].items())] if votes else []
+
+
+def _lot_address(pr: dict) -> tuple[str, str]:
+    return str(pr.get("PARCEL_ADDR") or "").strip(), str(pr.get("MUNI_NAME") or "").strip()
 
 
 # ---- the service ------------------------------------------------------------------------------------------------------
@@ -350,29 +375,12 @@ class Preplan:
     # -- the building a point belongs to ----------------------------------------------------------------------------------
 
     def _parcel_key(self, fp: dict) -> addrkey.Key | None:
-        """The footprint's parcel's address, keyed as calls are (only when the gazetteer is sure of it). The parcel is the
-        one most of the footprint is on (samples(): one answer per footprint, wherever it was tapped; a tie: the first
-        address in order), never the one under the tap."""
-        from sizeup.gis import contains, geometry_bbox
-        gis = getattr(self.cad, "gis", None)
-        if gis is None or PARCELS not in getattr(gis, "layers", {}):
+        """The footprint's parcel's address, keyed as calls are (only when the gazetteer is sure of it): the one most
+        of the footprint is on (parcels_of), never the one under the tap."""
+        lots = parcels_of(getattr(self.cad, "gis", None), fp["geometry"])
+        if not lots:
             return None
-        g = fp["geometry"]
-        b = geometry_bbox(g)
-        if b is None:
-            return None
-        lots = gis.features_in(PARCELS, b)
-        votes: dict[tuple, int] = {}
-        for y, x in samples(g):
-            for f in lots:
-                if contains(f.get("geometry") or {}, y, x):
-                    pr = f.get("properties") or {}
-                    t = (str(pr.get("PARCEL_ADDR") or "").strip(), str(pr.get("MUNI_NAME") or "").strip())
-                    votes[t] = votes.get(t, 0) + 1
-                    break
-        if not votes:
-            return None
-        (addr, muni), _ = min(votes.items(), key=lambda kv: (-kv[1], kv[0]))
+        addr, muni = _lot_address(lots[0])
         if not addr:
             return None
         k = self.cad.premise._key_text(f"{addr}, {muni}" if muni else addr)

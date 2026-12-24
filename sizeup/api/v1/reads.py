@@ -33,7 +33,7 @@ from . import paging
 from .errors import error
 from .paging import BadRequest
 from .rev import rev_of
-from .serialize import RADIO_MAX, alarm, incident_detail, incident_summary, radio_rows, unit, with_rev
+from .serialize import RADIO_MAX, alarm, incident_detail, incident_summary, radio_rows, size_up, unit, with_rev
 
 OPEN = ("queued", "pending", "active")
 SNAPSHOT_MAX = 200                    # open incidents (rows) in the snapshot: open calls are few, this is a guard
@@ -203,6 +203,25 @@ class Reads:
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
+    def size_up(self, raw_id: str, headers) -> tuple:
+        """The same for every role: hydrants, county records and past calls are open to anyone signed in on the console."""
+        if not re.fullmatch(r"[0-9]{1,12}", raw_id):
+            return error(404, "not_found", "no such incident")
+        try:
+            inc = self._cad.store.incident(int(raw_id))
+        except CadError:                                                # "no event N"
+            return error(404, "not_found", "no such incident")
+        around, parts, failed = self._cad.surroundings, {}, []
+        for name, read in (("hydrants", around.hydrants), ("building", around.building), ("history", around.history)):
+            try:
+                parts[name] = read(inc)
+            except Exception as e:  # noqa: BLE001 - one part never costs the others; the class only, as every line here
+                self.log(f"api v1: size-up {name}: {type(e).__name__}")
+                parts[name] = None
+                failed.append(name)
+        body = with_rev(size_up(inc, parts, failed))
+        return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
+
     def units(self, query: dict, headers) -> tuple:
         limit = paging.limit_of(query, UNITS_DEFAULT, UNITS_MAX)
         after = paging.one(query, "after")
@@ -257,6 +276,10 @@ def incidents(ctx):
 
 def incident(ctx):
     return _serve(ctx, lambda r: r.incident(ctx.params["id"], ctx.principal, ctx.headers))
+
+
+def size_up_of(ctx):
+    return _serve(ctx, lambda r: r.size_up(ctx.params["id"], ctx.headers))
 
 
 def units(ctx):
