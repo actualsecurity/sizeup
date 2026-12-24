@@ -1,0 +1,78 @@
+put:
+  operationId: putMyArea
+  summary: Report in or out
+  description: >
+    Sent by the phone when it crosses the boundary, and again whenever it gets to run
+    and can check, so the value does not expire while the phone is working. It expires 12 h after `age_s` says it
+    was found. A report already that old changes nothing (superseded). No history is kept.
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/AreaReport.yaml
+        example:
+          $ref: ../examples/AreaReport.yaml
+  responses:
+    "200":
+      description: What became of it, and the value as it now is.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/AreaResult.yaml
+          example:
+            $ref: ../examples/AreaResult.yaml
+    "400":
+      description: "A body that is not the schema's, or breaks a rule in it (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "409":
+      description: "Sharing is off or paused (area_off), or another of the person's phones reports (other_device): stop sending until the person turns it on here."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "422":
+      description: "This seq was already used by this phone for something else (seq_reused)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After: send the same request again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
