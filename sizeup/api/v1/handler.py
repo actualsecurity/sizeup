@@ -8,11 +8,14 @@ Order, so that a v1 problem never reaches the console (docs/mobile-api.md "Shari
  3. no such route 404, a wrong method 405;
  4. the matched route's feature flag off: the same 404. Nothing up to here runs a resolver, a handler or any
     database or key work;
- 5. who: a route that needs a device gets the principal resolver's answer (principal.py). A request with no principal
+ 5. who: a route that isn't public gets the principal resolver's answer (principal.py). A request with no principal
     is rate limited per address, one with a principal per device (limits.py): 429 + Retry-After. Then no principal
-    on a device route: 401;
+    on a route that isn't public: 401;
  6. v1's share of concurrent requests: 503 + Retry-After when it is used up;
- 7. the handler, inside one try/except (respond): whatever it raises is a 500 in v1's envelope, logged by class only."""
+ 7. the person's standing, on every route that isn't public: deactivated, or below the route's role: 403. The same
+    rules as the CAD API's (rbac.allows), never writing a row (Settings.standing_readonly). No standing to ask about
+    (no CAD): 403 too;
+ 8. the handler, inside one try/except (respond): whatever it raises is a 500 in v1's envelope, logged by class only."""
 from __future__ import annotations
 
 import json
@@ -21,6 +24,7 @@ import sys
 import threading
 from urllib.parse import parse_qs
 
+from sizeup import rbac
 from sizeup.fence import FencedWrite
 
 from . import reads
@@ -85,11 +89,11 @@ class V1:
             m = pat.match(path)
             if m is None:
                 continue
+            if not self.switches.allows(route.flag):
+                continue                              # off: as if it were not in the table
             if route.method != ("GET" if method == "HEAD" else method):
                 allowed.append(route.method)
                 continue
-            if not self.switches.allows(route.flag):
-                return self._absent()
             return self._serve(route, m.groupdict(), query, headers, peer)
         if allowed:
             return error(405, "method_not_allowed", f"{method} is not allowed here",
@@ -106,27 +110,30 @@ class V1:
 
     def _serve(self, route: Route, params: dict, query: str, headers, peer: str) -> tuple[int, bytes, str, dict]:
         principal = None
-        if route.need == "device":
+        public = route.need == "public"   # anything else needs a person: a need nobody knows is not public
+        if not public:
             principal = self.resolver(headers)
             if not person(principal):             # fail closed: not a device of a person, whatever the resolver said
                 principal = None
         # a flood of bad tokens is limited per address too
         wait = self.limits.admit(principal.device if principal else None, write=route.method != "GET", peer=peer,
-                                 public=route.need == "public")
+                                 public=public)
         if wait:
             return error(429, "rate_limited", "too many requests: slow down", wait)
-        if route.need == "device" and principal is None:
+        if not public and principal is None:
             return error(401, "unauthorized", "sign in")
         if not self.limits.enter():
             return error(503, "busy", "the hub is busy: try again", 1)
         try:
+            if not public and (refused := self._forbidden(route, principal)):
+                return refused
             ctx = Ctx(parse_qs(query), headers, params, principal, self.switches.features(), reads=self.reads,
                       changes=self.changes)
             # a handler answers (status, object), (status, object, headers) (object None: no body, a 304, #560) or a
             # finished (status, body, content type, headers), which is what errors.error() makes
             res = route.handler(ctx)
             if len(res) == 2 and isinstance(res[1], StreamPlan):   # SSE (#561): its own slot; checked before len(res)
-                return self._stream(res[1], principal)
+                return self._stream(res[1], route, principal)
             if len(res) == 4:
                 return res
             status, obj, extra = (*res, {})[:3]
@@ -139,12 +146,13 @@ class V1:
         finally:
             self.limits.leave()
 
-    def _stream(self, plan: StreamPlan, principal) -> tuple[int, Body, str, dict]:
+    def _stream(self, plan: StreamPlan, route: Route, principal) -> tuple[int, Body, str, dict]:
         """2 streams per device and the global cap (limits.open_stream). A device over its two gets the NEWEST: its
         oldest stream is closed (reason `superseded`) and the new one accepted (a phone that changed networks leaves a
         stale stream open until the hub notices it, and would otherwise be refused). Only the global cap is a 429. The
         body ends itself when mobile or the `stream` flag goes off (read as it runs), and gives its slot back when it
-        ends."""
+        ends. The person is asked again as it runs, by the rule that let the request in (_forbidden)."""
+        plan.allowed = lambda: self._forbidden(route, principal) is None
         device = principal.device
         with self._streams_mu:
             if not self.limits.open_stream(device):
@@ -163,3 +171,16 @@ class V1:
             body = Body(plan, done, lambda: not (self.switches.enabled() and self.switches.allows("stream")))
             self._streams.setdefault(device, []).append(body)
         return 200, body, "text/event-stream", {"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"}
+
+    def _forbidden(self, route: Route, principal) -> tuple[int, bytes, str, dict] | None:
+        """The 403 for this person on this route, else None. A route with no role is "platform", as an unclassified
+        route of the CAD API is."""
+        st = self.reads.standing(principal) if self.reads is not None else None
+        if st is None:
+            return error(403, "forbidden", "your role can't be checked here")
+        if not st["active"]:
+            return error(403, "user_inactive", "this account is no longer active")
+        need = route.role or "platform"
+        if not rbac.allows(st, need):
+            return error(403, "forbidden", rbac.TITLE.get(need, "Not allowed"))
+        return None

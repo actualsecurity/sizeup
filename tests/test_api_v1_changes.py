@@ -71,7 +71,8 @@ class Rig:
         self.feed.bind(self.store)
         if live:
             self.feed.attach(self.store)                # (else the recorder runs when a test says: settle())
-        self.v1 = V1(switches=self.box.switches(), resolver=lambda h: ME, changes=self.feed, log=lambda m: None)
+        self.v1 = V1(switches=self.box.switches(), resolver=lambda h: ME, cad=self.cad, changes=self.feed,
+                     log=lambda m: None)
         self.path = tmp_path
 
     def settle(self):
@@ -862,7 +863,7 @@ def next_task(r: Rig) -> Rig:
     r.log = ChangeLog(r.path / "hub.sqlite", clock=r.clock)
     r.feed = Feed(r.log, cad_follow(r.store), lambda: True, visible=everyone, valid=signed_in)
     r.feed.bind(r.store)
-    r.v1 = V1(switches=r.box.switches(), resolver=lambda h: ME, changes=r.feed, log=lambda m: None)
+    r.v1 = V1(switches=r.box.switches(), resolver=lambda h: ME, cad=r.cad, changes=r.feed, log=lambda m: None)
     r.feed.recorder.prepare()
     return r
 
@@ -991,8 +992,8 @@ def test_commit_listeners_never_fail_a_commit_and_a_rollback_calls_none(tmp_path
     store.shutdown()
 
 
-def test_an_unavailable_answer_carries_a_retry_after_header_that_matches_its_body(tmp_path):
-    v1 = V1(switches=Box().switches(), resolver=lambda h: ME, changes=None)
+def test_an_unavailable_answer_carries_a_retry_after_header_that_matches_its_body(rig):
+    v1 = V1(switches=Box().switches(), resolver=lambda h: ME, cad=rig.cad, changes=None)
     status, body, _, h = v1.respond("GET", "/api/v1/changes", "", {})
     assert status == 503 and h["Retry-After"] == str(json.loads(body)["error"]["retry_after_s"]) == "30"
 
@@ -1559,3 +1560,29 @@ def test_an_acknowledged_mayday_is_not_gone_until_it_is_over(rig):
     rig.clock.t += alarms_mod.UNLINKED_S
     assert [(c.id, c.rev) for c in rig.feed.alarm_recorder.flush(timed=True)] == [(aid, "")]
     assert listed(rig.reads) == {}
+
+
+@pytest.mark.parametrize("answer", ["not an email", "below the role", "it fails"])
+def test_an_open_stream_ends_when_the_handler_would_no_longer_let_the_request_in(hub, monkeypatch, answer):
+    """The re-check is the handler's own rule (_forbidden: reads.standing, the route's role), not one of the stream's."""
+    monkeypatch.setattr("sizeup.api.v1.stream.VALID_EVERY_S", 0.05)
+    s = Sse(hub.port, headers=dev())
+    s.event()
+
+    def standing(principal):
+        if answer == "it fails":
+            raise RuntimeError("Settings cannot be read")
+        return None if answer == "not an email" else {"active": True, "may": "nobody", "bootstrap": False,
+                                                     "role": "viewer", "email": principal.email}
+    monkeypatch.setattr(hub.v1.reads, "standing", standing)
+    if answer == "below the role":
+        monkeypatch.setattr("sizeup.rbac.allows", lambda st, need: False)
+    assert s.until("close")[2]["reason"] == "revoked"
+    s.close()
+
+
+def test_a_stream_nobody_said_who_may_hold_is_closed(rig, monkeypatch):
+    from sizeup.api.v1.stream import Body, StreamPlan
+    monkeypatch.setattr("sizeup.api.v1.stream.VALID_EVERY_S", 0.0)
+    written = []
+    assert Body(StreamPlan(rig.feed, ME, None), lambda: None, lambda: False).run(written.append) == "revoked"

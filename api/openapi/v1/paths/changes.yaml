@@ -66,7 +66,7 @@ get:
           schema:
             $ref: ../schemas/Error.yaml
     "403":
-      description: "The person was deactivated (user_inactive), as on the reads."
+      description: "The person was deactivated (user_inactive) or is below the route's role (forbidden), as on the reads."
       content:
         application/json:
           schema:

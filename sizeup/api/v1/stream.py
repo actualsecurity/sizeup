@@ -19,7 +19,8 @@ switched networks leaves a stale stream open until the hub notices. A stream's q
 (changelog.Subscription): a client that cannot keep up is closed, and resumes from the database. A stream ends
 cleanly (event `close`, reason) when the mobile switch or the `stream` flag goes off or the hub drains (stopping),
 when it loses its lease (handover), when the log's epoch changes (epoch_changed), when a newer stream of its device
-took its slot (superseded), when its device is no longer valid or its person was deactivated (revoked) and when the client closes. It holds its
+took its slot (superseded), when its device is no longer valid or its person no longer allowed the route: deactivated, or below its role (revoked)
+and when the client closes. It holds its
 thread only while it is open: a thread waiting on a Condition, woken by a flush, a heartbeat or the tick
 (feed.tick_s, which only checks the stop conditions); an idle stream reads nothing from the database. A stream is a
 request in the server's Gate (`inflight`) until it ends: the drain closes the feed first, so the streams end within a
@@ -33,7 +34,7 @@ import time
 from typing import Callable
 
 from .changelog import BACKLOG_ROWS, RETRY_MS, VALID_EVERY_S, ChangeLogClosed, Feed, public
-from .changes import inactive, one, parse_cursor, still_active, unavailable
+from .changes import one, parse_cursor, unavailable
 
 MIN_WAIT_S = 0.01              # never a zero wait: a loop with nothing to wait for would spin
 PAD = b":" + b" " * 1024 + b"\n\n"   # a proxy that holds a response until it has enough passes the first event on (the
@@ -43,8 +44,10 @@ PAD = b":" + b" " * 1024 + b"\n\n"   # a proxy that holds a response until it ha
 class StreamPlan:
     """What the handler answers with: V1 sees it, takes the stream slot and hands the server a Body to run."""
 
-    def __init__(self, feed: Feed, principal, after: int | None, active: Callable[[], bool] = lambda: True):
-        self.feed, self.principal, self.after, self.active = feed, principal, after, active
+    def __init__(self, feed: Feed, principal, after: int | None):
+        self.feed, self.principal, self.after = feed, principal, after
+        # may this person still have the route (V1 sets it, handler.py): asked while the stream runs. Unset: no.
+        self.allowed: Callable[[], bool] | None = None
 
 
 def event(name: str, data: dict, id_: str | None = None) -> bytes:
@@ -64,7 +67,7 @@ def last_event_id(raw: str | None) -> tuple[str | None, str | None]:
 
 def handle(ctx) -> tuple[int, object]:
     feed: Feed | None = ctx.changes
-    if (refused := inactive(ctx) or unavailable(feed)) is not None:
+    if (refused := unavailable(feed)) is not None:
         return refused
     epoch, seq = last_event_id((ctx.headers.get("Last-Event-ID") or "").strip() or None)
     if seq is None:
@@ -72,7 +75,7 @@ def handle(ctx) -> tuple[int, object]:
     after, bad = parse_cursor(feed, seq, epoch)
     if bad:
         return bad
-    return 200, StreamPlan(feed, ctx.principal, after, lambda: still_active(ctx.reads, ctx.principal))
+    return 200, StreamPlan(feed, ctx.principal, after)
 
 
 class Body:
@@ -170,6 +173,16 @@ class Body:
         except ChangeLogClosed:                  # the feed was closed (a drain) under an open stream
             return "stopping"
 
+    def _still_allowed(self) -> bool:
+        """The device still signed in (feed.valid) and its person still let onto the route. A check that fails: no."""
+        feed, allowed = self.plan.feed, self.plan.allowed
+        try:
+            return bool(feed.valid is not None and feed.valid(self.plan.principal) and allowed is not None and allowed())
+        except ChangeLogClosed:
+            raise
+        except Exception:  # noqa: BLE001
+            return False
+
     def _why_open(self, stop, sub, epoch) -> str:
         feed = self.plan.feed
         if self._stop() or stop() or sub.closed:
@@ -184,6 +197,6 @@ class Body:
             return "epoch_changed"
         if time.monotonic() - self._valid_at >= VALID_EVERY_S:
             self._valid_at = time.monotonic()
-            if feed.valid is None or not feed.valid(self.plan.principal) or not self.plan.active():
+            if not self._still_allowed():
                 return "revoked"
         return ""

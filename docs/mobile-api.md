@@ -326,6 +326,8 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 - Revocation is per user, not per device, and the token opens the **whole hostname** (web UI, every `/api/cad` route).
 
 **(B) The app's API paths bypass Access at the edge; the hub enforces its own tokens. Recommended.**
+(Not yet: no Bypass until #558 and #581 are merged and deployed, and the request-body fix deployed: see "Sharing the
+production hub".)
 
 - **Access configuration:**
   - One more Access application on the same hostname with paths `/api/v1/`, `/auth/v1/token`, `/auth/v1/revoke` and
@@ -619,15 +621,19 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (503 busy), per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (enforced when streaming lands; none yet); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
-| Fail closed | `principal.py` is the resolver seam (section 1.4): a route that needs a `device` is a 401 until #558; v1 never hands a handler a `CadApi`; a bearer is refused on `/api/cad/*`; Access is not v1's door (a cookie never makes a principal) |
+| Fail closed | `principal.py` is the resolver seam (section 1.4): a route that isn't `public` is a 401 without a person (every one, until #558) and a 403 for a deactivated one, one below its `role`, or one with no role to check (no CAD) (`handler.py`, the CAD API's rules); v1 never hands a handler a `CadApi`; a bearer is refused on `/api/cad/*`; Access is not v1's door (a cookie never makes a principal) |
 
 Rollback: an older release refuses a config file that has `[mobile]`, so a rollback reverts the code and the config together. Turn it off: `[mobile] enabled = false` and a restart (`meta.features` then reads all false: no app release). Undo: revert
-the pull request; a table a feature created lazily may stay, nothing reads it once the flag is off. The Cloudflare Bypass
-for `/api/v1/` is added by a person only after these tests are merged, and checked with `curl` (no cookie on
-`/api/cad/state` still gets Access's login; none on `/api/v1/meta` reaches the hub).
+the pull request; a table a feature created lazily may stay, nothing reads it once the flag is off.
 
-For the sign-in PR (#558): when the first device route lands, add a test that a principal below the route's `role` is
-refused, and run the route-table assertions (flag, role, need) over every route it adds.
+**No Cloudflare Access Bypass for `/api/v1/` until #558 (app sign-in) and #581 (every route enforces its `need`) are
+both merged and deployed, and the request-body fix deployed.** Until then Access at the edge covers `/api/v1/*` too, so every request needs a signed-in
+person there, `meta` included, although the hub itself and the spec (`security: []`) ask nothing for it. After that a
+person adds the Bypass and checks it with `curl` (no cookie on `/api/cad/state` still gets Access's login; none on
+`/api/v1/meta` reaches the hub).
+
+`tests/test_api_v1_safeguards.py` walks the route table: every route that isn't public is a 401 without a person and a
+403 for a deactivated one, and roles are refused as the CAD API refuses them, so a new route is covered as it lands.
 
 ---
 

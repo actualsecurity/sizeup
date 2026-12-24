@@ -1415,11 +1415,20 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 return self._put_prefs(url.path)
             if not v1.handles(url.path):
                 return self.send_error(HTTPStatus.NOT_IMPLEMENTED, f"Unsupported method ({self.command!r})")
-            self.close_connection = True     # the body is left unread
             if gate.refuse(write=True):
                 return self._updating()
-            if self._admit(url.path):
-                self._v1(url.path, url.query)
+            gate.enter()                     # as do_POST: drained for, fenced, counted (#581)
+            try:
+                self._fenced(lambda: self._other_v1(url.path, url.query))
+            finally:
+                gate.leave()
+                if perf is not None:
+                    self._account()
+
+        def _other_v1(self, path: str, query: str) -> None:
+            self.close_connection = True     # the body is left unread
+            if self._admit(path):
+                self._v1(path, query)
 
         do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _other_method
 

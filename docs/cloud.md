@@ -1579,7 +1579,9 @@ enabled = false      # the master switch: off, /api/v1/* is a 404 in v1's envelo
   policy); a route whose flag is off answers as if it did not exist.
 - Rate limits are in memory per device (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`), and per
   address for requests with no device token.
-- The console refuses a device bearer on `/api/cad/*`, and `/api/v1/*` ignores Access: a device token is its only door.
+- The console refuses a device bearer on `/api/cad/*`. The hub's own Access check is skipped on `/api/v1/*` (a device
+  token is the only identity there), but Cloudflare Access at the edge still applies to it: **no Access Bypass for
+  `/api/v1/` until #558 and #581 are merged and deployed, and the request-body fix deployed** ([mobile-api.md](mobile-api.md#sharing-the-production-hub)).
 
 ### The app's change log, `/api/v1/changes` and `/api/v1/stream` (#561)
 
@@ -1629,9 +1631,10 @@ One append-only log of references `(seq, epoch, kind, id, rev, at)` (no payload,
 - **Streams:** 2 per device (a third replaces the device's oldest, which ends with reason `superseded`: a phone that
   changed networks leaves a stale stream open) and `[mobile] max_streams` overall (the only 429 `too_many_streams`), 15 s heartbeats, a bounded queue
   per stream (256: a slow client is closed and resumes from the database), a 10 s write timeout, and each ends on a drain, a
-  lost lease, the flag or the switch going off, an epoch change, a revoked device, a deactivated person or the client
-  closing. `hello` and `change` carry the SSE id the client resumes from. A deactivated person's device is 403
-  `user_inactive` on both routes, as on the reads. A stream is in the
+  lost lease, the flag or the switch going off, an epoch change, a revoked device, a person deactivated or no longer
+  allowed the route, or the client closing. Every 5 s it asks `Feed.valid` and the handler's own rule
+  (`V1._forbidden`: `reads.standing`, the route's `role`); a check that fails ends the stream (`revoked`). `hello` and `change` carry the SSE id the client resumes from. Who may ask is handler.py's, by the
+  route's `need` and `role`, as for the reads (403 `user_inactive` or `forbidden`). A stream is in the
   server's `gate.inflight` until it ends; the drain closes the feed first, so `wait_idle` does not run to its timeout.
 - **Cost** (`tests/test_api_v1_changes.py`, seeded `hub.sqlite`): WAL frames 100 changes in one batch 4, one transaction per
   change about 3 each, first use about 10. Read cost: each flush runs a few small queries (the open incidents, their
