@@ -32,6 +32,7 @@ from sizeup.logerr import kind as errkind
 
 NEAR_N, NEAR_M = 5, 300.0        # the hydrants listed as near at most, and how far (straight) any is looked for
 COVERED_M = 1500.0               # "none within NEAR_M" is a fact only where the layer has one this near in the same town
+COVERED_N = 200                  # (of the nearest; none of them in the call's town: not known, the safe side)
 TOWNS = "municipalities"
 KEEP = 64
 WAIT_S = 3.0                     # a request waits this long at most for another's answer to the same question
@@ -143,11 +144,12 @@ class Surroundings:
             return False
         town = self._towns_at(lat, lon)
         return bool(town) and any(self._towns_at(h["lat"], h["lon"]) == town
-                                  for h in self._cad.hydrants.near(lat, lon, n=1000, within=COVERED_M))
+                                  for h in self._cad.hydrants.near(lat, lon, n=COVERED_N, within=COVERED_M))
 
     def _towns_at(self, lat: float, lon: float) -> frozenset:
-        """The municipalities a point is in, by name: a village and the township around it are both here."""
-        return frozenset(str((f.get("properties") or {}).get("NAME") or f.get("id")) for f in
+        """The municipalities a point is in: a village and the township around it are both here, and may share a name, so
+        each is its own feature, not its name."""
+        return frozenset((f.get("id"), (f.get("properties") or {}).get("NAME")) for f in
                          self._cad.gis.features_in(TOWNS, (lon, lat, lon, lat)) if contains(f.get("geometry") or {}, lat, lon))
 
     # -- the building -----------------------------------------------------------------------------------------------

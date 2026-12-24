@@ -158,6 +158,8 @@ def test_another_towns_hydrant_does_not_make_none_here_a_fact(cad):
     assert size_up(cad)["hydrants"] == {"near": [], "out_of_service": []}
     towns(cad, ("Township", -3000, 3000), ("Village", 400, 3000))                    # a village inside its township
     assert size_up(cad)["hydrants"] is None
+    towns(cad, ("Sameton", -3000, 400), ("Sameton", 400, 3000))                     # a village and a town of one name
+    assert size_up(cad)["hydrants"] is None
     del cad.gis.layers["municipalities"]                                            # which town: not known
     assert size_up(cad)["hydrants"] is None
 
