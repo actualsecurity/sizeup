@@ -9,7 +9,7 @@ get:
     The lease is renewed by `/api/v1/listen/{listen_id}/keep`, every `keep_every_s`. It lapses `lease_s` after the last
     renewal, and `lease_s` after the connection drops. A device has one listen: opening another ends the older one
     (`close`, `superseded`), which is how channels are changed and how a new network takes over. A person has at most 2,
-    the hub at most 20 (429 `too_many_streams`). A HEAD opens nothing. No line for 12 seconds means the connection is dead.
+    the hub at most 60 (429 `too_many_streams`). A hub short of memory refuses new listens (503 `busy`) and drops none. A HEAD opens nothing. No line for 12 seconds means the connection is dead.
   parameters:
     - name: channel
       in: query

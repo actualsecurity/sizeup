@@ -565,15 +565,22 @@ more hub code, a signed URL), or Apple's PushToTalk framework (unverified for re
 #### Cost and limits
 
 Measured on 2026-12-24 on a development Mac over loopback (no TLS, no tunnel), with the real relay and ring, one
-stream talking, mu-law, a thread per listener: 10 listeners added about 6.6 MB of resident memory, and a later run of
-40 about 11 MB over what the process held just before, so **0.3 to 0.7 MB each**; CPU was about **0.03 % of a core each** (1.2 % at 40). The
-audio ring is shared and already capped at 32 MB, so a listener holds only its place in it. Not measured: the Fargate
-task (ARM, slower cores), kernel socket buffers behind `cloudflared`, `pcm16_8k`.
+stream talking, mu-law, a thread per listener: 10 and 40 listeners added **0.3 to 0.7 MB each**; 60 joining a full
+120 s ring added 48 MB, **0.8 MB each**, since a listener joining late is sent what the ring holds. CPU was about
+**0.03 % of a core each** (1.8 % at 60). The audio ring is shared and already capped at 32 MB. Not measured: the Fargate
+task (ARM, slower cores), kernel socket buffers behind `cloudflared`, `pcm16_8k`, the multi-channel reader (not built).
 
-Budget 1 MB a listen and cap them: **1 per device, 2 per person, 20 on the hub** (so about 20 MB of 3 GB), apart from
-the console's 40. A write that does not complete in 10 s drops the connection; there is no per-listener queue; a listen
-ends after 4 hours. The hub once ran out of memory from a slow leak: the handler's tests must open and drop thousands of
-listens and show the relay's listeners, threads and slots back at zero, and Health shows open listens.
+Caps: **1 listen per device, 2 per person, 60 on the hub**, apart from the console's 40. Sixty is meant to hold a large
+fire. **Memory needed: budget 2 MB a listen, 120 MB at the cap** (of the task's 3 GB), and the handler sends a joiner's
+backlog in pieces of at most 64 KB.
+
+**Short of memory, new listens go first.** While the task's memory use is above 80 %, a new listen is refused (503
+`busy`, `Retry-After`). This happens before dispatch, the console or anyone already listening feels anything: no
+running listen is dropped to make room, and recordings still play. A test holds this.
+
+A write that does not complete in 10 s drops the connection; there is no per-listener queue; a listen ends after 4
+hours. The hub once ran out of memory from a slow leak: the handler's tests must open and drop thousands of listens and
+show the relay's listeners, threads and slots back at zero, and Health shows open listens and refusals.
 
 #### Recordings
 
