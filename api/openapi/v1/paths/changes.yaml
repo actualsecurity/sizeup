@@ -65,6 +65,12 @@ get:
         application/json:
           schema:
             $ref: ../schemas/Error.yaml
+    "403":
+      description: "The person was deactivated (user_inactive), as on the reads."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
     "404":
       description: "Mobile or the stream feature is off (not_found)."
       content:

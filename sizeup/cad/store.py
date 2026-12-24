@@ -2166,11 +2166,11 @@ class Store:
         plus those closed or dismissed in the last closed_s."""
         return self._attach(self.incident_rows(closed_s, closed_max))
 
-    def incidents_lean(self, max_events: int = 300) -> list[dict]:
-        """incidents() with only what the app's summary reads (sizeup/api/v1/serialize.py incident_summary), without
-        loading the chronology or the dispatch log: `assignments` as _attach builds them (unit, name, status, times) and
-        `events` as just the newest id (the largest id among the last max_events by time, as _attach keeps). The change
-        log scans this on every flush (#561): its cost is the open calls, not their chronologies."""
+    def incidents_lean(self) -> list[dict]:
+        """incidents() with only what the app's summary reads (sizeup/api/v1/serialize.py incident_summary), for its
+        lists and the change log (#561): `assignments` (unit, name, status, times) and `events` as just the newest id.
+        The chronology and the dispatch log are never loaded: the newest id is one index lookup per call
+        (events_incident ends in the rowid), so a long call costs what a short one does."""
         rows = self.incident_rows()
         if not rows:
             return rows
@@ -2180,18 +2180,9 @@ class Store:
                         "u.name, u.status FROM assignments a JOIN units u ON u.id = a.unit_id "
                         "WHERE a.incident_id IN (SELECT value FROM json_each(?)) ORDER BY a.id", (ids,)):
             by[a["incident_id"]]["assignments"].append(a)
-        many = []
-        for e in self.q("SELECT incident_id, MAX(id) AS newest, COUNT(*) AS n FROM events "
-                        "WHERE incident_id IN (SELECT value FROM json_each(?)) GROUP BY incident_id", (ids,)):
-            if e["n"] <= max_events:                      # (all of them are kept: the largest id is the newest)
-                by[e["incident_id"]]["events"] = [{"id": e["newest"]}]
-            else:
-                many.append(e["incident_id"])
-        if many:                                          # more than are kept: the largest id of the newest by time
-            for e in self.q("SELECT incident_id, MAX(id) AS newest FROM (SELECT incident_id, id, ROW_NUMBER() OVER "
-                            "(PARTITION BY incident_id ORDER BY at DESC, id DESC) AS rn FROM events WHERE incident_id "
-                            "IN (SELECT value FROM json_each(?))) WHERE rn <= ? GROUP BY incident_id",
-                            (json.dumps(many), max_events)):
+        for e in self.q("SELECT j.value AS incident_id, (SELECT MAX(id) FROM events WHERE incident_id = j.value) "
+                        "AS newest FROM json_each(?) j", (ids,)):
+            if e["newest"] is not None:
                 by[e["incident_id"]]["events"] = [{"id": e["newest"]}]
         return list(by.values())
 

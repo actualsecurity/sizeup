@@ -40,8 +40,8 @@ by a thread that is waiting for `store.lock`):
 
 Cost (tests/test_api_v1_changes.py): about one 4 KB page per change in the log plus its head row, in one transaction
 per batch; a change of an object that keeps its rev writes nothing. Each flush also reads the open incidents and the
-board (a few small queries, hashed outside the CAD's lock: never every chronology row), skipped when the CAD has not
-committed since the last one.
+board (a few small queries, hashed outside the CAD's lock; no chronology row is read, so a long call costs no more),
+skipped when nothing the console's state is built from has changed (store.state_rev: most radio traffic has not).
 
 Retention: RETENTION_S (7 days) and at most MAX_ROWS rows, pruned an hour at a time in passes of PRUNE_ROWS; a cursor
 older than what is kept (`floor`) is a 410 and the app resnapshots. A deletion is a row whose rev is ""."""
@@ -327,7 +327,7 @@ class Recorder:
     """Turns CAD commits into log entries, off every request thread. `follow`: [(kind, scan)], each scan(heads of that
     kind) -> {id: rev} for the objects it follows now (rev "": gone; None: left the followed window, head dropped).
     `active`: the `stream` flag (a poke with it off does nothing and starts nothing).
-    `version`: the CAD's commit counter, so a flush with no commit since the last reads nothing."""
+    `version`: the CAD's change counter (store.state_rev), so a flush with nothing new since the last reads nothing."""
 
     def __init__(self, log: ChangeLog, follow: list[tuple[str, Callable[[dict], dict]]], active: Callable[[], bool],
                  notify: Callable[[list[Change]], None], batch_s: float = BATCH_S,
@@ -370,7 +370,8 @@ class Recorder:
             self._wake.wait()
             if self._stop.is_set():
                 break
-            self._stop.wait(self.batch_s)               # the batch window: a burst of commits is one write
+            if self._stop.wait(self.batch_s):           # the batch window: a burst of commits is one write
+                break
             self._wake.clear()
             self.flush()
 
@@ -397,6 +398,7 @@ class Recorder:
             if not self.active():
                 return []
             self.prepare()
+            self.log.prune()                             # (hourly; before the gate: an idle board still ages out)
             v = self.version() if self.version is not None else None     # (before the scan: a commit during it is next)
             if v is not None and v == self._seen_version:
                 return []
@@ -406,7 +408,6 @@ class Recorder:
                        if heads.get((k, i), "") != r and (r is not None or (k, i) in heads)]
             out = self.log.append(changes) if changes else []
             self._seen_version = v
-            self.log.prune()
             if out:
                 self.notify(out)
             return out
@@ -426,15 +427,13 @@ class Recorder:
             return []
 
     def stop(self) -> None:
-        """The hub is draining: the last batch is written, the thread ends."""
+        """The hub is draining: the thread ends. What is still waiting is not written: the next run has a new epoch, so
+        no cursor could ever reach it."""
         self._stop.set()
         self._wake.set()
         t = self._thread
-        if t is None:
-            return
-        if t is not threading.current_thread():
-            t.join(5)
-        self.flush()
+        if t is not None and t is not threading.current_thread():
+            t.join(2)
 
 
 # -- the CAD's objects as references ----------------------------------------------------------------------------
@@ -445,9 +444,9 @@ def cad_follow(store) -> list[tuple[str, Callable[[dict], dict]]]:
     (serialize.incident_summary and serialize.unit through rev_of, as with_rev does), so a log entry's (kind, id, rev)
     equals the rev of that object in GET /api/v1/incidents (list items and the snapshot) and /api/v1/units. It is
     never a hash of a raw row. The detail GET /api/v1/incidents/{id} serves a different object, so its rev is its own.
-    Incidents are the ones the reads list (open, and closed in the last day). The scan is lean: store.incidents_lean()
-    reads the incident rows, their assignments and the newest chronology id of each, never the chronologies; the rows
-    come from the store under its lock and are serialized and hashed after it is released."""
+    Incidents are the ones the reads list (open, and closed in the last day), from the same scan the reads use:
+    store.incidents_lean() reads the incident rows, their assignments and the newest chronology id of each, never the
+    chronologies; the rows come from the store under its lock and are serialized and hashed after it is released."""
     def incidents(heads: dict) -> dict:
         out = {str(i["id"]): rev_of(incident_summary(i)) for i in store.incidents_lean()}
         for i in heads:
@@ -487,8 +486,8 @@ class Feed:
         self.recorder.poke()
 
     def bind(self, store) -> None:
-        """Tie the recorder to a CAD store's commit counter (the gate that skips a flush with no commit since)."""
-        self.recorder.version = self.recorder.version or (lambda: store.rev)
+        """Tie the recorder to a CAD store's change counter (the gate that skips a flush with nothing new since)."""
+        self.recorder.version = self.recorder.version or (lambda: store.state_rev)
 
     def attach(self, store) -> None:
         """Bind, and hook the store's commits (store.py commit_listeners): the one line that connects the CAD."""
@@ -532,9 +531,9 @@ class Feed:
         return self.fence_ok is None or bool(self.fence_ok())
 
     def close(self) -> None:
-        self.recorder.stop()
         with self._mu:
             subs = list(self._subs)
-        for s in subs:
+        for s in subs:                  # the streams first: the drain is waiting on them
             s.close()
+        self.recorder.stop()
         self.log.close()

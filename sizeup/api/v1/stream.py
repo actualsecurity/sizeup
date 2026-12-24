@@ -2,14 +2,15 @@
 foreground. References only (kind, id, rev), as /api/v1/changes returns them.
 
     retry: 3000
-    event: hello           data {"epoch","head","server_time"}                     (no id)
+    event: hello           id: <epoch>-<seq>   data {"epoch","head","server_time"}  (id: where this stream starts)
     event: change          id: <epoch>-<seq>   data {"seq","epoch","kind","id","rev","at","server_time"}
     event: heartbeat       data {"server_time"}              every 15 s idle, no id (it moves no cursor)
     event: close           data {"reason","server_time"}     then the connection ends: reconnect
 
 Resume: `Last-Event-ID: <epoch>-<seq>` (what EventSource sends by itself), or `?after=<seq>&epoch=<e>` (a seq with no
 epoch is a 400); with neither, from the head. A cursor of another epoch is a 409 and one older than the log a 410,
-before the stream opens (changes.py), so the app resnapshots. The epoch is new at every start of the hub
+before the stream opens (changes.py), so the app resnapshots. `hello` carries an id too, the cursor the stream starts
+from: a client that drops before its first change resumes from there and not from a later head. The epoch is new at every start of the hub
 (changelog.py): a resume across a restart or deploy is a 409, and a reconnect within one run resumes from the log.
 
 Caps (safeguard 4): two streams per device and the global cap (limits.open_stream), taken by the handler's caller
@@ -18,7 +19,7 @@ switched networks leaves a stale stream open until the hub notices. A stream's q
 (changelog.Subscription): a client that cannot keep up is closed, and resumes from the database. A stream ends
 cleanly (event `close`, reason) when the mobile switch or the `stream` flag goes off or the hub drains (stopping),
 when it loses its lease (handover), when the log's epoch changes (epoch_changed), when a newer stream of its device
-took its slot (superseded), when its device is no longer valid (revoked) and when the client closes. It holds its
+took its slot (superseded), when its device is no longer valid or its person was deactivated (revoked) and when the client closes. It holds its
 thread only while it is open: a thread waiting on a Condition, woken by a flush, a heartbeat or the tick
 (feed.tick_s, which only checks the stop conditions); an idle stream reads nothing from the database. A stream is a
 request in the server's Gate (`inflight`) until it ends: the drain closes the feed first, so the streams end within a
@@ -32,7 +33,7 @@ import time
 from typing import Callable
 
 from .changelog import BACKLOG_ROWS, RETRY_MS, VALID_EVERY_S, ChangeLogClosed, Feed, public
-from .changes import DIGITS, one, parse_cursor, problem, unavailable
+from .changes import inactive, one, parse_cursor, still_active, unavailable
 
 MIN_WAIT_S = 0.01              # never a zero wait: a loop with nothing to wait for would spin
 PAD = b":" + b" " * 1024 + b"\n\n"   # a proxy that holds a response until it has enough passes the first event on (the
@@ -42,8 +43,8 @@ PAD = b":" + b" " * 1024 + b"\n\n"   # a proxy that holds a response until it ha
 class StreamPlan:
     """What the handler answers with: V1 sees it, takes the stream slot and hands the server a Body to run."""
 
-    def __init__(self, feed: Feed, principal, after: int | None):
-        self.feed, self.principal, self.after = feed, principal, after
+    def __init__(self, feed: Feed, principal, after: int | None, active: Callable[[], bool] = lambda: True):
+        self.feed, self.principal, self.after, self.active = feed, principal, after, active
 
 
 def event(name: str, data: dict, id_: str | None = None) -> bytes:
@@ -63,7 +64,7 @@ def last_event_id(raw: str | None) -> tuple[str | None, str | None]:
 
 def handle(ctx) -> tuple[int, object]:
     feed: Feed | None = ctx.changes
-    if (refused := unavailable(feed)) is not None:
+    if (refused := inactive(ctx) or unavailable(feed)) is not None:
         return refused
     epoch, seq = last_event_id((ctx.headers.get("Last-Event-ID") or "").strip() or None)
     if seq is None:
@@ -71,7 +72,7 @@ def handle(ctx) -> tuple[int, object]:
     after, bad = parse_cursor(feed, seq, epoch)
     if bad:
         return bad
-    return 200, StreamPlan(feed, ctx.principal, after)
+    return 200, StreamPlan(feed, ctx.principal, after, lambda: still_active(ctx.reads, ctx.principal))
 
 
 class Body:
@@ -122,8 +123,8 @@ class Body:
         feed, log = self.plan.feed, self.plan.feed.log
         epoch = log.epoch
         last = self.plan.after if self.plan.after is not None else log.head()
-        write(b"retry: %d\n" % RETRY_MS + PAD + event("hello", {"epoch": epoch, "head": log.head(),
-                                                               "server_time": time.time()}))
+        hello = {"epoch": epoch, "head": log.head(), "server_time": time.time()}
+        write(b"retry: %d\n" % RETRY_MS + PAD + event("hello", hello, f"{epoch}-{last}"))
         beat = time.monotonic()
         last, why = self._backlog(write, last, epoch, stop, sub)             # what the cursor missed: from the database
         while not why:                                                        # then only what the recorder announces
@@ -183,6 +184,6 @@ class Body:
             return "epoch_changed"
         if time.monotonic() - self._valid_at >= VALID_EVERY_S:
             self._valid_at = time.monotonic()
-            if feed.valid is None or not feed.valid(self.plan.principal):
+            if feed.valid is None or not feed.valid(self.plan.principal) or not self.plan.active():
                 return "revoked"
         return ""

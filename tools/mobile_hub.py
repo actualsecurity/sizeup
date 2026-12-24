@@ -5,10 +5,12 @@ on this"; #558 is the real sign-in).
     python tools/mobile_hub.py                       http://127.0.0.1:8090, its own empty state in state/mobile-dev
     python tools/dev_seed.py --building              in a second shell: invented calls, and a building with a size-up
     curl -H "Authorization: Bearer dev-local" http://127.0.0.1:8090/api/v1/snapshot
+    curl -N -H "Authorization: Bearer dev-local" http://127.0.0.1:8090/api/v1/stream
 
-/api/v1 needs the `reads` flag, which no config key turns on, and a signed-in device, which nothing can be yet: both are
-injected here, from outside, through the seams web/server.py already has (WebServer's `mobile` and `mobile_resolver`).
-Nothing in sizeup/ knows of this file, so no deployed hub or station can answer this token.
+/api/v1 needs the `reads` and `stream` flags, which no config key turns on, a signed-in device, which nothing can be yet,
+and for the change log a check of what that device may see and that it is not revoked: all are injected here, from
+outside, through the seams web/server.py already has (WebServer's `mobile` and `mobile_resolver`, and the handler's
+`v1.changes`). Nothing in sizeup/ knows of this file, so no deployed hub or station can answer this token.
 
 Only ever on this machine: all-in-one, bound to 127.0.0.1, no radios, no camera recording, and a state folder of its own (never
 the checkout's usual one). It takes no config file: config.example.toml, with the radios and the recording off."""
@@ -25,18 +27,29 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "dev-local"                       # no secret: it opens invented data on this machine only
 EMAIL = "phone@example.org"
+DEVICE = "dev-phone"
 HOST = "127.0.0.1"
 
 
 def resolver(headers):
     """The one device there is: the dev token. Anything else is nobody (a 401), as on a real hub."""
     from sizeup.api.v1.principal import Principal
-    return Principal("dev-phone", EMAIL) if headers.get("Authorization") == f"Bearer {TOKEN}" else None
+    return Principal(DEVICE, EMAIL) if headers.get("Authorization") == f"Bearer {TOKEN}" else None
 
 
 def mobile():
     from sizeup.api.v1.switches import Switches
-    return Switches(lambda: True, lambda: {"reads": True})
+    return Switches(lambda: True, lambda: {"reads": True, "stream": True})
+
+
+def fake_device_only(server) -> None:
+    """The change log fails closed until sign-in says what a device may see and whether it is revoked (changelog.Feed).
+    Here there is one made-up device: it sees every reference, and nothing else is valid."""
+    feed = server.httpd.RequestHandlerClass.v1.changes
+    if feed is None:
+        raise SystemExit("no change log on this server: fix this tool")
+    feed.visible = lambda principal, change: principal.device == DEVICE
+    feed.valid = lambda principal: principal.device == DEVICE
 
 
 def config_text() -> str:
@@ -78,7 +91,9 @@ def local_only(web_server):
     """WebServer, always on the loopback address and with the app's API open to the dev token."""
     def make(host, port, *a, **kw):
         kw.update(mobile=mobile(), mobile_resolver=resolver)
-        return web_server(HOST, port, *a, **kw)
+        server = web_server(HOST, port, *a, **kw)
+        fake_device_only(server)
+        return server
     return make
 
 

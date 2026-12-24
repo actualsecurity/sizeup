@@ -515,7 +515,7 @@ def test_the_stream_says_hello_then_each_change_with_its_cursor_and_server_time(
     s = Sse(hub.port, headers=dev())
     assert s.status == 200 and s.resp.getheader("Content-Type") == "text/event-stream"
     name, id_, hello = s.event()
-    assert name == "hello" and id_ is None and hello["epoch"] == hub.feed.log.epoch and hello["server_time"] > 0
+    assert name == "hello" and id_ == f"{hello['epoch']}-{hello['head']}" and hello["epoch"] == hub.feed.log.epoch and hello["server_time"] > 0
     inc = hub.cad.create({"type": "STRU", "address": "209 Westchester Ave", "operator": "Lt. Ruiz"})
     hub.cad.dispatch(inc["id"], {"unit_ids": [uid(hub.cad, "E63")], "operator": "Lt. Ruiz"})
     got = []
@@ -662,7 +662,7 @@ def test_a_fenced_hub_refuses_a_stream_with_the_503_and_an_open_one_ends_cleanly
     assert c.getresponse().status == 503
 
 
-def test_a_drain_ends_the_streams_and_writes_the_last_batch(hub):
+def test_a_drain_ends_the_streams(hub):
     s = Sse(hub.port, headers=dev())
     s.event()
     hub.cad.create({"type": "STRU", "address": "5 Sample Way", "operator": "Lt. Ruiz"})
@@ -1053,9 +1053,9 @@ def read(hub, path):
 
 def quiet(hub):
     """The CAD has stopped committing and the recorder has caught up with it."""
-    wait_for(lambda: hub.feed.recorder._seen_version == hub.cad.store.rev)
+    wait_for(lambda: hub.feed.recorder._seen_version == hub.cad.store.state_rev)
     time.sleep(0.1)
-    return hub.feed.recorder._seen_version == hub.cad.store.rev
+    return hub.feed.recorder._seen_version == hub.cad.store.state_rev
 
 
 def test_the_logs_rev_is_the_rev_the_reads_serve_for_units_and_incidents(hub):
@@ -1285,45 +1285,101 @@ def test_newest_wins_never_goes_past_the_global_cap(hub):
     wait_for(lambda: hub.v1.limits.streams() == 0)
 
 
-def test_a_scan_never_reads_every_chronology_row_and_keeps_the_reads_rev(tmp_path):
-    """40 open calls with 2000 chronology events each: the log's scan returns a few thousand values, not 80,000 rows,
-    and its revs are exactly the reads' (incident_summary over the full store.incidents())."""
-    from sizeup.api.v1.serialize import incident_summary
+def test_a_scan_costs_the_same_however_long_the_calls_are_and_keeps_the_reads_rev(tmp_path):
+    """20 open calls: the scan's SQLite work (counted, not timed) is the same at 10 chronology events each as at 2000,
+    and its revs are the ones the reads serve."""
+    from sizeup.api.v1.reads import Reads
     r = Rig(tmp_path)
     try:
         ids = [r.cad.create({"type": "STRU", "address": f"{n} Sample Way", "operator": "Lt. Ruiz"})["id"]
-               for n in range(40)]
-        with r.store.tx() as db:
-            db.executemany("INSERT INTO events (incident_id, unit_id, at, kind, text, operator, units, places) "
-                           "VALUES (?, NULL, ?, 'note', 'a note', '', '', '')",
-                           [(i, 1_791_400_000.0 + n, ) for i in ids for n in range(2000)])
-            # one whose newest id has the OLDEST time: past the 300 the CAD keeps, so it must not be the last_event_id
-            db.execute("INSERT INTO events (incident_id, unit_id, at, kind, text, operator, units, places) "
-                       "VALUES (?, NULL, 1.0, 'note', 'late entry', '', '', '')", (ids[0],))
-        r.settle()                                                              # (the baseline)
-        rows, seen = [0], r.store.q
+               for n in range(20)]
 
-        def counting(sql, args=()):
-            got = seen(sql, args)
-            rows[0] += len(got)
-            return got
-        r.store.q = counting
-        r.store.incidents = lambda *a, **k: (_ for _ in ()).throw(AssertionError("the full scan is not for the log"))
-        started = time.time()
-        scan = dict(cad_follow(r.store))["incident"]({})
-        took = time.time() - started
-        del r.store.q, r.store.incidents
-        # (no tight clock: the rows are the proof)
-        assert rows[0] < 3000 and took < 5.0, (rows[0], took)
-        full = {str(i["id"]): rev_of_summary(i) for i in r.store.incidents()}
-        assert scan == full
+        def add(count, at):
+            with r.store.tx() as db:
+                db.executemany("INSERT INTO events (incident_id, unit_id, at, kind, text, operator, units, places) "
+                               "VALUES (?, NULL, ?, 'note', 'a note', '', '', '')",
+                               [(i, at + n) for i in ids for n in range(count)])
+
+        def work():
+            steps = [0]
+
+            def tick():
+                steps[0] += 1
+            r.store.db.set_progress_handler(tick, 10)
+            try:
+                return dict(cad_follow(r.store))["incident"]({}), steps[0]
+            finally:
+                r.store.db.set_progress_handler(None, 0)
+        add(10, 1_791_400_000.0)
+        _, short = work()
+        add(1990, 1_791_400_100.0)
+        add(1, 1.0)                        # entered last with the oldest time: still the newest id
+        scan, long = work()
+        assert long <= short * 1.1 + 10, (short, long)
+        served = Reads(r.cad).incidents_all()
+        assert scan == {v["id"]: v["rev"] for _, v in served}
+        newest = r.store.one("SELECT MAX(id) AS m FROM events WHERE incident_id = ?", (ids[0],))["m"]
+        assert next(v for _, v in served if v["id"] == str(ids[0]))["last_event_id"] == newest
     finally:
         r.close()
 
 
-def rev_of_summary(i):
-    from sizeup.api.v1.serialize import incident_summary
-    return rev_of(incident_summary(i))
+def test_radio_traffic_off_any_call_does_not_wake_the_scan(rig):
+    scans = []
+    rig.feed.recorder.follow = [("incident", lambda heads: scans.append(1) or {})]
+    rig.touch()
+    rig.settle()
+    assert scans == [1]
+    before = rig.store.rev
+    with rig.store.tx() as db:
+        rig.store.quiet_for_state()
+        db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('test_quiet', '1')")
+    assert rig.store.rev > before
+    rig.settle()
+    assert scans == [1]
+
+
+def test_a_stopped_recorder_writes_nothing_more(rig):
+    rig.incident()
+    head = rig.log.head()
+    rig.feed.recorder.poke()
+    rig.feed.recorder.stop()
+    assert rig.log.head() == head
+
+
+def test_a_client_that_drops_before_its_first_change_resumes_from_the_hello(hub):
+    s = Sse(hub.port, headers=dev())
+    _, id_, _ = s.event()
+    s.close()
+    wait_for(lambda: hub.v1.limits.streams() == 0)
+    hub.cad.create({"type": "STRU", "address": "5 Sample Way", "operator": "Lt. Ruiz"})        # while it was away
+    wait_for(lambda: hub.head())
+    s = Sse(hub.port, headers={**dev(), "Last-Event-ID": id_})
+    assert s.until("change")[2]["seq"] == int(id_.split("-")[1]) + 1
+    s.close()
+
+
+@pytest.mark.parametrize("path", ["/api/v1/changes", "/api/v1/stream"])
+def test_a_deactivated_person_is_told_nothing(hub, path):
+    """The same 403 as the reads, from the next request on."""
+    hub.cad.store.db.execute("INSERT INTO operators (name, email, role, active, created_at, updated_at) "
+                             "VALUES ('Sample Person', 'dev-1@example.org', 'viewer', 0, 0, 0)")
+    c = http.client.HTTPConnection("127.0.0.1", hub.port, timeout=5)
+    c.request("GET", path, headers=dev())
+    r = c.getresponse()
+    assert r.status == 403 and json.loads(r.read())["error"]["code"] == "user_inactive"
+    conforms_at = oas.response_schema(DOC, "GET", path, "403")
+    assert conforms_at is not None
+
+
+def test_deactivating_a_person_ends_their_open_stream(hub, monkeypatch):
+    monkeypatch.setattr("sizeup.api.v1.stream.VALID_EVERY_S", 0.05)
+    s = Sse(hub.port, headers=dev())
+    s.event()
+    hub.cad.store.db.execute("INSERT INTO operators (name, email, role, active, created_at, updated_at) "
+                             "VALUES ('Sample Person', 'dev-1@example.org', 'viewer', 0, 0, 0)")
+    assert s.until("close")[2]["reason"] == "revoked"
+    s.close()
 
 
 def test_a_stream_slot_is_released_exactly_once_when_evict_and_the_streams_own_end_race(tmp_path):

@@ -1,6 +1,7 @@
 description: >
   The data of each SSE event of /api/v1/stream. The stream opens with `retry: 3000` (the reconnect delay in milliseconds),
-  then these events. Only `change` has an SSE `id` (`<epoch>-<seq>`); the others move no cursor.
+  then these events. `hello` and `change` have an SSE `id` (`<epoch>-<seq>`: for `hello` the cursor the stream starts
+  from, so a client that drops before its first change resumes there); `heartbeat` and `close` move no cursor.
 type: object
 properties:
   hello:

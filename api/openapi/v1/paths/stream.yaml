@@ -2,7 +2,7 @@ get:
   operationId: getStream
   summary: Live changes (Server-Sent Events)
   description: >
-    The change log as `text/event-stream`, for an app in the foreground. Events: `hello` (epoch, head, server_time), `change`
+    The change log as `text/event-stream`, for an app in the foreground. Events: `hello` (epoch, head, server_time; its SSE `id` is `<epoch>-<seq>`, the cursor the stream starts from), `change`
     (a Change with `server_time`; its SSE `id` is `<epoch>-<seq>`), `heartbeat` (every 15 s when idle, no id) and `close`
     (reason: stopping, handover, slow, epoch_changed, revoked, superseded; then the connection ends and the app reconnects). Resume with
     `Last-Event-ID` (EventSource sends it itself) or `after` and `epoch` (a seq without its epoch is a 400 `bad_cursor`);
@@ -35,7 +35,7 @@ get:
           schema: {type: string}
           x-events:
             $ref: ../schemas/StreamEvents.yaml
-          example: "retry: 3000\n\nevent: hello\ndata: {\"epoch\":\"9f3a1c6e2b4d\",\"head\":41,\"server_time\":1767225600.5}\n\nid: 9f3a1c6e2b4d-42\nevent: change\ndata: {\"seq\":42,\"epoch\":\"9f3a1c6e2b4d\",\"kind\":\"unit\",\"id\":\"14\",\"rev\":\"c1d2e3f4a5b60789\",\"at\":1767225601.2,\"server_time\":1767225601.3}\n\n"
+          example: "retry: 3000\n\nid: 9f3a1c6e2b4d-41\nevent: hello\ndata: {\"epoch\":\"9f3a1c6e2b4d\",\"head\":41,\"server_time\":1767225600.5}\n\nid: 9f3a1c6e2b4d-42\nevent: change\ndata: {\"seq\":42,\"epoch\":\"9f3a1c6e2b4d\",\"kind\":\"unit\",\"id\":\"14\",\"rev\":\"c1d2e3f4a5b60789\",\"at\":1767225601.2,\"server_time\":1767225601.3}\n\n"
     "409":
       description: The epoch changed (the hub restarted, or the log started over).
       content:
@@ -56,6 +56,12 @@ get:
             $ref: ../schemas/Error.yaml
     "401":
       description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The person was deactivated (user_inactive), as on the reads."
       content:
         application/json:
           schema:

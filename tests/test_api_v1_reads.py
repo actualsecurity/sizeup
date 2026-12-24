@@ -575,12 +575,13 @@ def test_alarms_open_then_recent_and_a_cad_fault_is_a_503(cad):
 def counted_builds(c):
     built = {"incidents": 0, "units": 0}
     for name in built:
-        real = getattr(c.store, name)
+        method = {"incidents": "incidents_lean"}.get(name, name)          # (what the list is built from)
+        real = getattr(c.store, method)
 
         def counted(*a, _real=real, _k=name, **kw):
             built[_k] += 1
             return _real(*a, **kw)
-        setattr(c.store, name, counted)
+        setattr(c.store, method, counted)
     return built
 
 

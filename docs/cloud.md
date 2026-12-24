@@ -1593,11 +1593,11 @@ One append-only log of references `(seq, epoch, kind, id, rev, at)` (no payload,
   them. **The log never writes to `cad.sqlite`** (a test compares every table before and after): it only reads it.
 - **One line into the CAD:** `Store.commit_listeners`, called after each committed transaction with the CAD's lock held;
   it only sets an Event. A thread (`v1-changelog`, started by the first poke with the flag on, no timer) waits one second
-  so a burst of commits is one transaction, serializes what the reads list (`Store.incidents_lean()`: the open and
-  last-day-closed incidents with their assignments and the newest chronology id of each, never the chronologies; and the
-  units) and hashes it with `rev_of` outside the CAD's lock, compares with the last rev it logged and appends what differs. It
-  skips a flush when the CAD has not committed since the last (`store.rev`, which also moves on a radio row: the scan is
-  a few small queries, measured not to grow with the chronologies). Request threads never write. The first reader is told
+  so a burst of commits is one transaction, serializes what the reads list (`Store.incidents_lean()`, the same scan the
+  reads use: the open and last-day-closed incidents with their assignments and the newest chronology id of each, one
+  index lookup per call, never the chronologies; and the units) and hashes it with `rev_of` outside the CAD's lock,
+  compares with the last rev it logged and appends what differs. It skips a flush when nothing the console's state is
+  built from has changed (`store.state_rev`: a transmission on no incident does not). Request threads never write. The first reader is told
   503 `unavailable` + `Retry-After: 1` until the recorder has made the tables and the baseline (the heads of what is on the
   board), so the first commit after the flag went on is a change. The lock order is in `changelog.py`'s docstring.
 - **A new epoch at every start.** The epoch is a random token made when the hub process starts (held in memory), and a
@@ -1609,24 +1609,30 @@ One append-only log of references `(seq, epoch, kind, id, rev, at)` (no payload,
   an earlier run stay until retention prunes them and are never served (a new epoch's cursors start above them). The heads
   are rebuilt from the CAD at each start.
 - **After a handoff, a stream reconnects**, gets one 409 for its old cursor, takes a snapshot, and follows from the new
-  head. A drain writes the last batch. A fenced task answers the existing 503 and writes nothing.
+  head. A drain does not write what is still waiting (no cursor could reach it: the next run is a new epoch). A fenced task answers the existing 503 and writes nothing.
 - **Retention:** 7 days and at most 100,000 rows, pruned hourly in passes of 5,000 rows; an older cursor is a 410 (`oldest`),
   another epoch (or a cursor ahead of the log) a 409.
 - **Streams:** 2 per device (a third replaces the device's oldest, which ends with reason `superseded`: a phone that
   changed networks leaves a stale stream open) and `[mobile] max_streams` overall (the only 429 `too_many_streams`), 15 s heartbeats, a bounded queue
   per stream (256: a slow client is closed and resumes from the database), a 10 s write timeout, and each ends on a drain, a
-  lost lease, the flag or the switch going off, an epoch change, a revoked device or the client closing. A stream is in the
+  lost lease, the flag or the switch going off, an epoch change, a revoked device, a deactivated person or the client
+  closing. `hello` and `change` carry the SSE id the client resumes from. A deactivated person's device is 403
+  `user_inactive` on both routes, as on the reads. A stream is in the
   server's `gate.inflight` until it ends; the drain closes the feed first, so `wait_idle` does not run to its timeout.
 - **Cost** (`tests/test_api_v1_changes.py`, seeded `hub.sqlite`): WAL frames 100 changes in one batch 4, one transaction per
   change about 3 each, first use about 10. Read cost: each flush runs a few small queries (the open incidents, their
-  assignments, the newest chronology id of each, the units), hashed outside the CAD's lock, and is skipped when the CAD
-  has not committed; a test with 40 calls of 2,000 chronology events checks it returns a few thousand values, not 80,000
-  rows. **Needs a soak and CPU check on the real hub
-  (#446) before the `stream` flag is turned on.**
+  assignments, the newest chronology id of each, the units), hashed outside the CAD's lock. A test counts SQLite's work
+  for 20 calls at 10 and at 2,000 chronology events each and finds it the same. On an M-series Mac with the full unit
+  list a flush is about 8 ms of CPU, nearly all of it the units (`store.units()`), at 0 or 2,000 events; the longest
+  the CAD's lock is held is about 1.5 ms. At one flush a second at most, **the hub's slower, shared CPU needs a soak and
+  CPU check (#446) before the `stream` flag is turned on.**
 - **Conditions before the `stream` flag (#652):** the resolver (PR 2) must supply `Feed.visible` (role and sourcekeys) and
   `Feed.valid` (is the device still signed in); `valid()` runs every 5 s on a stream's thread and must not use any
   write-on-read path (a last-seen update, an audit write): reads only. The log's references are a side channel for
-  anything a person may not see (an incident's existence and when it changes): `visible` is what closes it.
+  anything a person may not see. `visible` hides the entries but not that `head` and `cursor` moved (their timing and
+  number), gets the reference and not the object (so it cannot classify a deleted one), and an incident's
+  `last_event_id` moves for every chronology event, including kinds a person is not shown. Today every signed-in person
+  reads every incident and unit, so none of this hides anything yet; it must be settled before something is hidden.
 - **Not built:** the `wait=` long poll, `/api/v1/snapshot` (PR 4), the machine feed's view, `meta.epoch` (still null), and
   per-person filtering: `Feed.visible` fails closed (503 `unavailable`), so PR 2's resolver must supply it (role and
   sourcekeys) and `valid(principal)` before the `stream` flag is turned on.

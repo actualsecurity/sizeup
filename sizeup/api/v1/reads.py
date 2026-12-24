@@ -97,7 +97,7 @@ class Reads:
 
     def _build_incidents(self) -> list[tuple[tuple, dict]]:
         """[((created_at, id), summary with rev)], newest first: open ones however old, closed ones of the last day."""
-        out = [((i["created_at"], i["id"]), with_rev(incident_summary(i))) for i in self._cad.store.incidents()]
+        out = [((i["created_at"], i["id"]), with_rev(incident_summary(i))) for i in self._cad.store.incidents_lean()]
         out.sort(key=lambda kv: kv[0], reverse=True)
         return out
 

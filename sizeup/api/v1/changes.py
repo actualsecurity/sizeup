@@ -7,6 +7,7 @@ cursor, as references `(seq, epoch, kind, id, rev, at)`; the app fetches an obje
 - `epoch` that is not the log's, or an `after` beyond its head (a log restored from something older): 409
   `epoch_changed` with the current `epoch`. Either way the app resnapshots;
 - `more`: true when the page was full: ask again with `cursor`;
+- 403 `user_inactive` for a deactivated person, as on the reads;
 - 503 `unavailable` (Retry-After) while the log has no baseline yet, or where there is no log, or while no visibility
   predicate is configured (changelog.Feed: fail closed).
 
@@ -21,6 +22,7 @@ from sizeup.fence import FencedWrite
 
 from .changelog import Feed, public
 from .errors import envelope
+from .reads import Inactive
 
 DEFAULT_LIMIT, MAX_LIMIT = 100, 500
 # a cursor or a limit: digits only ("1_0", "+5" and " 5" are not numbers here)
@@ -36,6 +38,23 @@ def problem(status: int, code: str, message: str, retry_after_s: int | None = No
 def one(q: dict, name: str) -> str | None:
     v = q.get(name)
     return v[0] if v else None
+
+
+def inactive(ctx) -> tuple[int, dict] | None:
+    """A deactivated person's device is told nothing, as on the reads: 403 `user_inactive`."""
+    if not still_active(ctx.reads, ctx.principal):
+        return problem(403, "user_inactive", "this account is no longer active")
+    return None
+
+
+def still_active(reads, principal) -> bool:
+    """Read only (reads.Reads.admit). No CAD here (`reads` None): there is no list of people to be off."""
+    try:
+        if reads is not None:
+            reads.admit(principal)
+        return True
+    except Inactive:
+        return False
 
 
 def unavailable(feed: Feed | None) -> tuple[int, dict] | None:
@@ -72,7 +91,7 @@ def parse_cursor(feed: Feed, after: str | None, epoch: str | None) -> tuple[int 
 
 def handle(ctx) -> tuple[int, dict]:
     feed: Feed | None = ctx.changes
-    if (refused := unavailable(feed)) is not None:
+    if (refused := inactive(ctx) or unavailable(feed)) is not None:
         return refused
     limit_s = one(ctx.query, "limit")
     if limit_s is not None and not (DIGITS.fullmatch(limit_s) and 1 <= int(limit_s) <= MAX_LIMIT):
