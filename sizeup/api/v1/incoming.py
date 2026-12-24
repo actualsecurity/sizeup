@@ -4,7 +4,6 @@ no database: the service is sizeup/incoming.py, asked of the Reads facade."""
 from __future__ import annotations
 
 import json
-import math
 import re
 
 from .errors import error
@@ -50,7 +49,7 @@ def put_page(ctx):
         body = None
     age = body.get("age_s") if isinstance(body, dict) else None
     if (not KEY.fullmatch(key) or not isinstance(body, dict) or set(body) - {"age_s", "another_call"}
-            or isinstance(age, bool) or not isinstance(age, (int, float)) or not math.isfinite(age) or age < 0
+            or isinstance(age, bool) or not isinstance(age, (int, float)) or not 0 <= age <= 1e9      # (nan, 10**400)
             or not isinstance(body.get("another_call", False), bool)):
         return error(400, "bad_request", "a UUID key and {age_s, another_call?}")
     try:

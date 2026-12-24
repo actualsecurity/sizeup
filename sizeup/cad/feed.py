@@ -495,6 +495,7 @@ class Feed:
         """Phone pre-alerts (sizeup/prealert.py) that rang in the minutes around a flagged page and weren't matched."""
         try:
             return self.store.q("SELECT id, at, status FROM prealerts WHERE test = 0 AND status IN ('open', 'expired') "
+                                "AND ntfy_id NOT LIKE 'button:%' "     # (the app's button only: no phone rang)
                                 "AND at BETWEEN ? AND ? ORDER BY at", (start - PREALERT_BEFORE_S, start + PREALERT_AFTER_S))
         except Exception:
             return []                     # no pre-alerts here (a station, or not set up)

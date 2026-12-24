@@ -3,13 +3,16 @@ routes, and that with the feature off the phone pre-alert is as it was. Invented
 from __future__ import annotations
 
 import json
+import socket
+import time
 import uuid
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
 from jsonschema import Draft202012Validator
 
-from sizeup import incoming
+from sizeup import config, incoming
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.switches import Switches
@@ -19,10 +22,11 @@ from sizeup.config import ConfigError
 from sizeup.fence import FencedWrite
 from sizeup.incoming import IncomingPages
 from sizeup.prealert import PreAlerts
+from sizeup.web import server as web_server
 from tests import openapi_spec as oas
 from tests.test_api_v1_safeguards import conf
 from tests.test_cad import make_cad
-from tests.test_cloud import hub_cfg
+from tests.test_cloud import HubRun, hub_cfg
 from tests.test_roles import AMY, CASEY, DEE, JORDAN, VAL, people
 from tests.test_settings import post
 
@@ -135,12 +139,19 @@ def test_off_makes_no_table_and_no_route(tmp_path):
         h.allow("Jordan")
 
 
-def test_config(tmp_path):
+def test_config(tmp_path, monkeypatch):
     hub = '[cloud]\nrole = "hub"\n[mobile]\nenabled = true\n'
+    pa = '[prealert]\n'
     assert conf(tmp_path, hub).mobile_features == ()
-    assert conf(tmp_path, hub + 'features = ["incoming_page"]\n').mobile_features == ("incoming_page",)
     with pytest.raises(ConfigError):
         conf(tmp_path, hub + 'features = ["writes"]\n')
+    monkeypatch.setattr(config, "MOBILE_FEATURES", ("auth", "push", "incoming_page"))     # (the others' PRs add them)
+    on = hub + 'features = ["auth", "push", "incoming_page"]\n' + pa
+    assert "incoming_page" in conf(tmp_path, on).mobile_features
+    for bad in (hub + 'features = ["push", "incoming_page"]\n' + pa, hub + 'features = ["auth", "incoming_page"]\n' + pa,
+                hub + 'features = ["auth", "push", "incoming_page"]\n'):
+        with pytest.raises(ConfigError):
+            conf(tmp_path, bad)
 
 
 @pytest.mark.parametrize("mobile,features,built", [(False, (), False), (True, (), False), (False, ("incoming_page",), False),
@@ -252,13 +263,57 @@ def test_test_and_late_rings_never_join(hub):
     assert len(hub.rows()) == 3 and kinds(hub.svc.listing(VAL)["items"][-1]) == ["button"]
 
 
-def test_a_call_matches_it_and_a_press_after_the_call(hub):
+def _call(hub, address="12 Example Ave"):
+    hub.cad.create({"type": "STRU", "address": address, "emergency": True, "operator": "Casey"})
+
+
+def test_a_ring_after_the_call_was_entered_is_its_own(hub):
+    """The press is matched to call A; the phone then rings, maybe for call B: it rings as a ring always has."""
     hub.press()
-    hub.cad.create({"type": "STRU", "address": "12 Example Ave", "emergency": True, "operator": "Casey"})
+    _call(hub)
     row = hub.rows()[0]
     assert row["status"] == "matched" and any(x.startswith("Incoming page") and "matched: sent" in x for x in hub.lines())
-    hub.ring()                                             # the phone for that call: the same pre-alert, not matched again
-    assert len(hub.rows()) == 1 and sum("matched" in x for x in hub.lines()) == 1
+    hub.clock.t += 30
+    hub.ring()
+    assert [(r["source"], r["status"]) for r in hub.rows()][1:] == [("Tapout HQ phone", "open")]
+    assert sum("matched" in x for x in hub.lines()) == 1 and hub.pa.state()["open"][0].get("page") is None
+
+
+def test_a_ring_from_before_the_call_was_entered_joins_the_matched_press(hub):
+    hub.press()
+    hub.clock.t += 20
+    _call(hub)
+    hub.ring(age=10)                                        # rang, then the call was entered, then the ring arrived
+    assert len(hub.rows()) == 1 and hub.rows()[0]["status"] == "matched"
+    assert sum("matched" in x for x in hub.lines()) == 1
+
+
+@pytest.mark.parametrize("apart, rows", [(110, 1), (130, 2), (240, 2)])
+@pytest.mark.parametrize("first", ["ring", "press"])
+def test_a_ring_and_a_press_join_only_within_two_minutes(hub, first, apart, rows):
+    hub.ring() if first == "ring" else hub.press()
+    hub.clock.t += apart
+    hub.press() if first == "ring" else hub.ring()
+    assert len(hub.rows()) == rows
+
+
+@pytest.mark.parametrize("age, rows", [(100, 1), (240, 2)])
+def test_a_ring_delivered_late_is_compared_by_when_it_rang(hub, age, rows):
+    hub.press()                                             # now; the ring is from `age` before it, past JOIN_S or not
+    hub.clock.t += 30
+    hub.ring(age=age + 30)
+    assert len(hub.rows()) == rows
+
+
+@pytest.mark.parametrize("pressed", [False, True])
+def test_another_call_gets_its_own_page_whatever_is_open(hub, pressed):
+    hub.ring()                                              # perhaps a false one, still unmatched
+    if pressed:
+        assert hub.press(VAL)["result"] == "joined"
+    hub.clock.t += 10
+    assert hub.press()["result"] in ("joined", "already_raised")          # without it, the one shown
+    res = hub.press(another=True)
+    assert res["result"] == "raised" and res["page"]["status"] == "open" and len(hub.rows()) == 2
 
 
 def test_joining_a_call_already_in(hub):
@@ -272,8 +327,10 @@ def test_joining_a_call_already_in(hub):
     assert res["result"] == "raised" and res["page"]["status"] == "open" and len(hub.rows()) == 2
 
 
-def test_an_open_page_takes_no_second_one(hub):
+@pytest.mark.parametrize("later", [0, 150])
+def test_an_open_page_takes_no_second_one(hub, later):
     hub.press()
+    hub.clock.t += later                                    # past the join window, still open
     res = hub.press(VAL)
     assert res["result"] == "already_raised" and res["accepted_at"] is None and res["page"]["my_key"] is None
     assert len(hub.rows()) == 1
@@ -394,3 +451,92 @@ def test_reads_write_nothing_and_a_task_that_is_not_the_leader_raises_nothing(hu
     with pytest.raises(FencedWrite):
         hub.press(VAL)
     assert list(hub.cad.store.db.iterdump()) == before
+
+
+# -- after the review ----------------------------------------------------------------------------------------------
+
+def test_cancel_is_the_senders_alone(hub):
+    """Val's press answered already_raised, so her key points at Jordan's page: she still cannot cancel it."""
+    hub.press()
+    key = str(uuid.uuid4())
+    assert hub.press(VAL, key=key)["result"] == "already_raised"
+    assert hub.svc.cancel(VAL, key)["result"] == "not_raised" and hub.rows()[0]["status"] == "open"
+
+
+def test_a_key_refused_as_too_old_stays_refused(hub):
+    key = str(uuid.uuid4())
+    for age in (61, 5):                                     # the retry that was told, then an earlier copy arriving
+        with pytest.raises(incoming.IncomingError) as e:
+            hub.press(key=key, age=age)
+        assert e.value.code == "too_old"
+    assert hub.rows() == [] and hub.svc.cancel(JORDAN, key)["result"] == "not_raised"
+
+
+def test_the_radio_feed_says_no_phone_rang_for_a_button(hub):
+    from sizeup.cad.feed import Feed
+    feed = Feed(hub.cad.store, lambda: hub.cad.lists)
+    hub.press()
+    assert feed._rings(T0) == []
+    hub.ring()                                              # joined: the phone did ring
+    assert len(feed._rings(T0)) == 1
+
+
+def test_cancels_of_unknown_keys_push_nothing_and_are_capped(hub):
+    pushed = []
+    hub.pa.on_change = lambda: pushed.append(1)
+    for _ in range(incoming.UNUSED_KEYS + 15):
+        hub.svc.cancel(AMY, str(uuid.uuid4()))              # no permission needed to cancel
+    assert pushed == []
+    n = hub.cad.store.one("SELECT COUNT(*) AS n FROM incoming_page_keys")["n"]
+    assert n == incoming.UNUSED_KEYS
+    key = str(uuid.uuid4())
+    hub.press(key=key)
+    for _ in range(incoming.UNUSED_KEYS + 5):
+        hub.press(key=str(uuid.uuid4()))                    # already_raised: unused too
+    assert hub.press(key=key)["result"] == "raised" and len(hub.rows()) == 1        # a used key is never dropped
+
+
+def test_an_enormous_age_is_a_400(hub):
+    path = f"/api/v1/me/incoming-pages/{uuid.uuid4()}"
+    for age in (10**400, float("inf"), float("nan")):
+        assert hub.req("PUT", path, JORDAN, {"age_s": age})[0] == 400, age
+
+
+def test_the_press_is_dated_when_it_was_made(hub):
+    page = hub.press(age=30)["page"]
+    assert page["at"] == T0 - 30 and page["expires_at"] == T0 - 30 + 300
+
+
+def test_test_rings_are_not_listed(hub):
+    hub.ring(test=True)
+    assert hub.svc.listing(VAL)["items"] == []
+
+
+@pytest.fixture
+def served(tmp_path, monkeypatch):
+    """The routes behind a real server: the body's own limits are the server's and the handler's together."""
+    def make(**kw):
+        return V1(**{**kw, "switches": Switches(lambda: True, lambda: {"incoming_page": True}),
+                     "resolver": lambda h: Principal("dev-1", JORDAN)})
+    monkeypatch.setattr(web_server, "V1", make)
+    monkeypatch.setattr(web_server, "V1_BODY_TIMEOUT_S", 0.5)
+    h = HubRun(hub_cfg(tmp_path, mobile_enabled=True, mobile_features=("incoming_page",), prealert_enabled=True))
+    yield h
+    h.close()
+
+
+def _raw(hub_run, head: str, body: bytes = b"") -> bytes:
+    u = urlsplit(hub_run.url)
+    with socket.create_connection((u.hostname, u.port), timeout=10) as c:
+        c.sendall(head.encode() + body)
+        return c.recv(4096)
+
+
+def test_the_body_has_a_size_cap_and_a_deadline(served):
+    head = (f"PUT /api/v1/me/incoming-pages/{uuid.uuid4()} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer t\r\n"
+            "Content-Length: {}\r\n\r\n")
+    big = json.dumps({"age_s": 0, "x": "y" * 2000}).encode()
+    assert b" 413 " in _raw(served, head.format(len(big)), big).split(b"\r\n")[0] + b" "
+    started = time.monotonic()
+    assert b" 408 " in _raw(served, head.format(40), b"{").split(b"\r\n")[0] + b" "
+    assert time.monotonic() - started < 5

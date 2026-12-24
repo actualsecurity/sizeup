@@ -309,7 +309,8 @@ channels = ["FG1", "PC repeater"]  # labels on the dispatch log only (FG1, or th
 [mobile]
 enabled = false
 # features: what is switched on. "incoming_page": the app's button that warns a call is coming (docs/mobile-api.md
-# section 4.1); needs [prealert]. Turn it on only once phones get alerts. Who may press it: Settings > Users.
+# section 4.1). Needs "auth" and "push" here too, and
+# [prealert]: phones must get alerts. Who may press it: Settings > Users.
 # features = []
 # max_requests = 8
 # max_streams = 16
