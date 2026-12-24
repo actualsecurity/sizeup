@@ -49,3 +49,8 @@ def test_a_press_names_nobody_and_cannot_go_without_its_age():
     schema = load("schemas/IncomingPageRaise.yaml")
     assert set(schema["properties"]) == {"age_s", "another_call"} and schema["required"] == ["age_s"]
     assert errors(schema, {}) and errors(schema, {"age_s": -1})
+
+
+def test_a_source_is_the_phone_or_the_button_whatever_the_persons_role():
+    source = load("schemas/IncomingPage.yaml")["properties"]["sources"]["items"]["properties"]
+    assert source["kind"]["enum"] == ["phone", "button"]

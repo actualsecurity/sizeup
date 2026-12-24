@@ -2,7 +2,7 @@ put:
   operationId: putMyIncomingPageCancellation
   summary: Cancel my incoming page
   description: >
-    Withdraws the signed-in dispatcher's own press. No body. Safe to send again. A key the hub has not seen is recorded
+    Withdraws the signed-in person's own press, even if the permission to send has since been taken away. No body. Safe to send again. A key the hub has not seen is recorded
     as cancelled, so a press still on its way cannot alert afterwards.
   parameters:
     - name: key
@@ -32,7 +32,7 @@ put:
           schema:
             $ref: ../schemas/Error.yaml
     "403":
-      description: "The person is not a dispatcher or admin (forbidden), or was deactivated (user_inactive)."
+      description: "The account was deactivated (user_inactive)."
       content:
         application/json:
           schema:

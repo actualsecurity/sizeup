@@ -2,7 +2,7 @@ get:
   operationId: getIncomingPages
   summary: Incoming calls warned of
   description: >
-    The open pre-alerts from the station phone and the dispatcher's button, and those just ended, for every member;
+    The open pre-alerts from the station phone and the incoming-page button, and those just ended, for every member;
     whether this person may press the button and whether their phones get the alerts. The screen an alert opens.
   parameters:
     - $ref: ../parameters/IfNoneMatch.yaml

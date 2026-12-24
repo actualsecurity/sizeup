@@ -454,10 +454,10 @@ devices, about 40 calls) on the Notifier thread.
   ([§5](#5-audio-video-and-maps)). The presigned 20-min Listen link stays for ntfy.
 - Device pushes never touch ntfy topics, so the protected-topic machinery is unaffected.
 
-### 4.1 Incoming calls: the phone ring and the dispatcher's button (#1229, spec only)
+### 4.1 Incoming calls: the phone ring and the incoming-page button (#1229, spec only)
 
 The app warns every member that **a call is coming**, before it is in the system. Two things say so: the station phone
-ringing (today's pre-alert, `sizeup/prealert.py`) and one big button for a dispatcher. **Nothing is served or sent
+ringing (today's pre-alert, `sizeup/prealert.py`) and one big button for a member allowed to press it. **Nothing is served or sent
 yet**, and the paths are not in `openapi.yaml` (a test keeps served routes and spec paths the same set).
 
 **It reaches nobody who does not have the app.** The station phone's existing ring alert stays in place alongside it,
@@ -467,8 +467,8 @@ publishes to the phone ring device's topic or its status topic.
 | Endpoint | Who | What |
 |---|---|---|
 | `GET /api/v1/incoming-page` | every member | what is open or just ended, may I raise, do I get alerts |
-| `PUT /api/v1/me/incoming-pages/{key}` | dispatcher and above | one press |
-| `PUT /api/v1/me/incoming-pages/{key}/cancellation` | the dispatcher who pressed | cancel it |
+| `PUT /api/v1/me/incoming-pages/{key}` | a member with **can send incoming page** | one press |
+| `PUT /api/v1/me/incoming-pages/{key}/cancellation` | whoever pressed | cancel it |
 | `PUT /api/v1/me/incoming-page-alerts` | every member | alerts on my phones: on or off |
 
 **Audience (decided 2026-12-24).** Every active member with the app signed in, on by default; each can turn it off for
@@ -480,8 +480,8 @@ ring is never matched, and one received after its window is recorded as expired.
 a new thing the hub does with the same row.
 
 **One pre-alert, two sources.** The button is a second source of that pre-alert, so the console shows it in the same
-place and it matches the call the same way. There is no console button. The console row must say a dispatcher warned of
-a call, not "Phone ringing".
+place and it matches the call the same way. There is no console button. The console row must say an incoming page was
+sent, and by whom, not "Phone ringing".
 
 - A pre-alert holds at most one ring and one press. A press or a ring **joins** the newest pre-alert that lacks its
   kind and is open, or was matched and began within the last 2 minutes. So a ring and a press for one call are one row.
@@ -490,7 +490,7 @@ a call, not "Phone ringing".
 - A new pre-alert matches a call made up to 2 minutes before, as a ring does now. It still alerts the phones, since it
   may be a second call.
 - A press that joins a matched one sends nothing: the call is already in, and the answer says which. If it is another
-  call, the dispatcher says so and the app sends a new key with `another_call`.
+  call, the sender says so and the app sends a new key with `another_call`.
 - A dismissed, cancelled or expired one is never joined. A test ring is never joined, and a test or late ring alerts
   nobody.
 
@@ -501,11 +501,11 @@ person (the push content rules above); who pressed is on the screen it opens.
 | State | Notification | Sound |
 |---|---|---|
 | Phone rang | Possible call: station phone ringing | critical |
-| Dispatcher pressed | Possible call: dispatcher warning | critical |
-| Both | Possible call: phone ringing and dispatcher warning | only the first |
+| Button pressed | Possible call: incoming page | critical |
+| Both | Possible call: phone ringing and incoming page | only the first |
 | Matched | The call is in. It now opens the call | none |
 | Dismissed | Dismissed: not a call | none |
-| Cancelled | Cancelled by the dispatcher | none |
+| Cancelled | Incoming page cancelled | none |
 | Cancelled, but the phone rang | back to: station phone ringing | none |
 | Expired | No call came | none |
 
@@ -515,16 +515,30 @@ dispatch alert itself (#563), which is its own.
 **Critical alerts** need Apple's entitlement ([above](#4-pushes-to-the-app)). The hub sends these as critical where it
 is granted and as `time-sensitive` until then (Android: a high-importance channel). Nothing in this API depends on it.
 
-**Role.** The hub checks it on every press from the person's console role (`standing_readonly`, so an unknown email
-is a viewer). Anyone who has signed in on the web console is added as a dispatcher, so an admin has to review
-Settings > Users before the button is turned on.
+**Who may press: a permission, not a role (decided 2026-12-24).** **Can send incoming page** belongs to a person.
+
+- It is off for everyone at first, admins and dispatchers included. A viewer may hold it. It gives nothing else.
+- An admin turns it on per person in Settings > Users, under that page's rules (an app admin cannot change a platform
+  admin's row). Each change is audited: who, whom, when.
+- While there is no admin yet, nobody holds it and nobody can give it, although everyone may then do what an admin does.
+- Deactivating a person, or changing their email, turns it off; it is not restored by itself. A settings import neither
+  carries it nor grants it.
+- **Fail closed.** An unknown or deactivated person, or a permission the hub cannot read, raises nothing.
+- The hub reads it fresh for every new press, so taking it away stops new ones at once. `can_raise` reflects it; an
+  app that has not refetched may still show the button, and the press is a 403 `forbidden`.
+- A page the person already has open stays. They may still **cancel** it, since that only stands an alert down, and a
+  retry of an accepted key still gets its answer, which sends nothing.
+
+**Against the route table (#581, #1225).** The route's `role` stays the floor, `read`, on these routes: deactivated is a
+403 `user_inactive` there. The permission is a second check, in the raise handler only, and is not a level in
+`sizeup/rbac.py`. Cancel has the floor alone, and reaches only the person's own keys.
 
 **A retry cannot alert twice.** The app makes a `key` for each press. The hub keeps each key's outcome (24 h at least)
 and looks it up before anything else.
 
-**Cooldown.** While a dispatcher's page is open, another press by anyone raises nothing: `already_raised`, showing who
-raised it and when, and what is known of the alerts. A second dispatcher cannot cancel it from the app (it is not
-theirs); any dispatcher can dismiss it at the console, as with a ring. After a cancel, presses raise nothing for 30 s
+**Cooldown.** While an incoming page is open, another press by anyone raises nothing: `already_raised`, showing who
+raised it and when, and what is known of the alerts. A second sender cannot cancel it from the app (it is not
+theirs); a dispatcher or admin can dismiss it at the console, as with a ring. After a cancel, presses raise nothing for 30 s
 (`cooling_down`).
 
 **Cancel.** Only one's own press, from any of one's phones (`my_key`). It tells the same phones that were alerted.
@@ -545,8 +559,8 @@ pre-alerts are (90 days, in the CSV export).
 incident as for a ring. No incident, unit, note or alarm is created or changed. This is one of the app's few allowed
 writes (see Scope).
 
-**Delivery is later work** (#563, #656). The `incoming_page` feature flag stays off until pushes work, so a dispatcher
-is never given a button that only reaches the console. It needs `[prealert]` on.
+**Delivery is later work** (#563, #656). The `incoming_page` feature flag stays off until pushes work, so nobody
+is ever given a button that only reaches the console. It needs `[prealert]` on.
 
 **Live updates** (#561): a change kind `incoming_page` (id `current`); the app refetches the GET.
 

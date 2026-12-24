@@ -2,7 +2,8 @@ put:
   operationId: putMyIncomingPage
   summary: Press the incoming-page button
   description: >
-    Dispatchers and admins only, checked by the hub on every press. The same key always gets that press's own answer
+    Only a person holding the permission "can send incoming page", whatever their role; the hub checks it on every new
+    press. The same key always gets that press's own answer
     (with the pre-alert as it now is) and never sounds a phone again, however late the retry. A key the hub has not seen
     is refused once it is over 60 s old. The app does not queue a press.
   parameters:
@@ -41,7 +42,7 @@ put:
           schema:
             $ref: ../schemas/Error.yaml
     "403":
-      description: "The person is not a dispatcher or admin (forbidden), or was deactivated (user_inactive)."
+      description: "The person may not send an incoming page (forbidden), or was deactivated (user_inactive)."
       content:
         application/json:
           schema:
@@ -53,7 +54,7 @@ put:
           schema:
             $ref: ../schemas/Error.yaml
     "409":
-      description: "Too old to raise (too_old): nothing was raised. Say so to the dispatcher."
+      description: "Too old to raise (too_old): nothing was raised. Say so to the person."
       content:
         application/json:
           schema:

@@ -12,5 +12,5 @@ properties:
     type: boolean
     default: false
     description: >
-      Sent only after an answer showed the press joined a pre-alert whose call is already in, and the dispatcher
+      Sent only after an answer showed the press joined a pre-alert whose call is already in, and the sender
       says this is a different call. A new key.

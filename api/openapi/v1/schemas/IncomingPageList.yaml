@@ -6,7 +6,7 @@ properties:
     description: The open ones, and those ended in the last 10 minutes; newest first.
     items:
       $ref: ./IncomingPage.yaml
-  can_raise: {type: boolean, description: "The person's role may press the button (the hub checks again on the press)."}
+  can_raise: {type: boolean, description: "The person holds \"can send incoming page\" (the hub checks again on the press)."}
   receiving: {type: boolean, description: "The person gets these alerts on their phones. True unless they turned it off."}
   cooldown_until:
     type: [number, "null"]
