@@ -1,0 +1,8 @@
+type: object
+description: One member on duty now. Schedules (later) add fields here.
+required: [person, since, until]
+properties:
+  person:
+    $ref: ./Person.yaml
+  since: {type: number}
+  until: {type: [number, "null"], description: "Hub clock. Null: no end set."}
