@@ -84,6 +84,7 @@
    "body": "{\"error\":\"no station token (Authorization: Bearer)\",\"reason\":\"no_token\"}",
    "headers": {
     "cache-control": "no-store",
+    "connection": "close",
     "content-length": "72",
     "content-type": "application/json",
     "server": "BaseHTTP/N Python/N"
