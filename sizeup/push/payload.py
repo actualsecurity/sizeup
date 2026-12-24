@@ -14,13 +14,20 @@ APNS_MAX = 4096
 def aps(row: dict, level: str) -> dict:
     out: dict = {"alert": {"title": row["title"], "body": row["body"]}, "interruption-level": level,
                  "thread-id": row["kind"]}
-    if row["phase"] == "new":                # a change or an ending replaces the notification silently
+    if phase(row) == "new":                # a change or an ending replaces the notification silently
         out["sound"] = CRITICAL_SOUND if level == CRITICAL else "default"
     return out
 
 
+def phase(row: dict) -> str:
+    """"new" (it sounds) until the phone has been sent the alert's latest sounding; then "changed" or "ended"."""
+    if row["accepted_rev"] < row["sound_rev"]:
+        return "new"
+    return "ended" if row["ended"] else "changed"
+
+
 def build(row: dict, level: str) -> dict:
-    info = {"v": 1, "kind": row["kind"], "id": row["alert"], "rev": row["rev"], "phase": row["phase"],
+    info = {"v": 1, "kind": row["kind"], "id": row["push_id"], "rev": row["rev"], "phase": phase(row),
             "at": row["at"], "expires_at": row["expires"], "drill": bool(row["drill"]), "test": bool(row["test"])}
     if row["incident"]:
         info["incident"] = row["incident"]
@@ -37,5 +44,5 @@ def attributes(row: dict, level: str, env: str, now: float) -> dict:
     ttl = "AWS.SNS.MOBILE.APNS_SANDBOX.TTL" if env == "sandbox" else "AWS.SNS.MOBILE.APNS.TTL"
     return {"AWS.SNS.MOBILE.APNS.PUSH_TYPE": "alert",
             "AWS.SNS.MOBILE.APNS.PRIORITY": "5" if level == PASSIVE else "10",
-            "AWS.SNS.MOBILE.APNS.COLLAPSE_ID": row["alert"][:64],
+            "AWS.SNS.MOBILE.APNS.COLLAPSE_ID": row["push_id"][:64],
             ttl: str(max(1, math.ceil(row["expires"] - now)))}

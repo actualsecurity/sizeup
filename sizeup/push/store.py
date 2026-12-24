@@ -20,19 +20,23 @@ from typing import Callable
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS push_phones (
   device_id TEXT PRIMARY KEY, email TEXT NOT NULL, env TEXT NOT NULL, endpoint TEXT NOT NULL, app TEXT NOT NULL,
-  notifications TEXT NOT NULL, critical TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL)""",
+  notifications TEXT NOT NULL, critical TEXT NOT NULL, disabled REAL, created REAL NOT NULL, updated REAL NOT NULL)""",
     "CREATE TABLE IF NOT EXISTS push_choices (email TEXT PRIMARY KEY, choices TEXT NOT NULL, updated REAL NOT NULL)",
+    # id: what the CAD row is ("dispatch:7"); push_id: the notification's collapse id (a merge keeps the phone's);
+    # born: when that CAD row was made (a restored database may give the number to another call)
     """CREATE TABLE IF NOT EXISTS push_alerts (
-  id TEXT PRIMARY KEY, kind TEXT NOT NULL, rev INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
-  ended INTEGER NOT NULL, skipped TEXT NOT NULL DEFAULT '', at REAL NOT NULL, expires REAL NOT NULL,
-  created REAL NOT NULL)""",
+  id TEXT PRIMARY KEY, push_id TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL, sound_rev INTEGER NOT NULL,
+  escalation INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, incident TEXT NOT NULL DEFAULT '',
+  ended INTEGER NOT NULL, skipped TEXT NOT NULL DEFAULT '', born REAL NOT NULL, at REAL NOT NULL,
+  expires REAL NOT NULL, created REAL NOT NULL)""",
+    # a phone has heard the alert once accepted_rev >= sound_rev: until then whatever is sent sounds
     """CREATE TABLE IF NOT EXISTS push_outbox (
-  alert TEXT NOT NULL, device_id TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL, phase TEXT NOT NULL,
-  title TEXT NOT NULL, body TEXT NOT NULL, incident TEXT NOT NULL DEFAULT '', drill INTEGER NOT NULL DEFAULT 0,
+  alert TEXT NOT NULL, device_id TEXT NOT NULL, push_id TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL,
+  sound_rev INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, incident TEXT NOT NULL DEFAULT '',
+  ended INTEGER NOT NULL DEFAULT 0, drill INTEGER NOT NULL DEFAULT 0, quiet INTEGER NOT NULL DEFAULT 0,
   test TEXT NOT NULL DEFAULT '', at REAL NOT NULL, expires REAL NOT NULL, state TEXT NOT NULL,
   accepted_rev INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0,
-  claimed_by TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', updated REAL NOT NULL,
-  PRIMARY KEY (alert, device_id))""",
+  error TEXT NOT NULL DEFAULT '', updated REAL NOT NULL, PRIMARY KEY (alert, device_id))""",
     "CREATE INDEX IF NOT EXISTS push_outbox_state ON push_outbox (state, next_at)",
 )
 

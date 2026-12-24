@@ -17,6 +17,7 @@ A variable that is empty, missing or not an ARN of the right platform leaves tha
 can never go to the production application (and the reverse)."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -87,8 +88,8 @@ class Sns:
             except (SnsError, AttributeError, OSError):
                 pass
             raise SnsError(f"{code or 'HTTP ' + str(e.code)}: {msg}"[:300], code or f"HTTP {e.code}", e.code) from None
-        except OSError as e:
-            raise SnsError(f"sns: {getattr(e, 'reason', e)}", "Network") from None
+        except (OSError, http.client.HTTPException) as e:      # (IncompleteRead is not an OSError)
+            raise SnsError(f"sns: {getattr(e, 'reason', type(e).__name__)}", "Network") from None
         return _xml(raw)
 
     def create_endpoint(self, app_arn: str, token: str, user_data: str = "") -> str:

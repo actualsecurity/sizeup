@@ -2,7 +2,8 @@
 
 A push may carry the call's type and address, unit ids for an emergency and the channel. Never comments, remarks or
 notes, a caller, patient details, anyone's name, or what was heard on the radio: no column that holds those is put in a
-title or a body here. An address is only one that parsed (sizeup/cad/sources.py alert_location), never free text.
+title or a body here; a title is made of fixed labels and list names. An address is only one that parsed
+(sizeup/cad/sources.py alert_location), never free text.
 
 Each reader returns Alerts for rows of the last LOOK_S, so a later change or ending of the same row is seen. An Alert's
 `ended` says its title and body are now the closing words."""
@@ -14,7 +15,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 from sizeup import addrunit
-from sizeup.cad.sources import alert_location
+from sizeup.cad.sources import DUPLICATE, FEED_SOURCE, MATCH_WINDOW_S, alert_location
 
 LOOK_S = 4 * 3600                       # how long after a call its changes and ending still reach phones
 # kind -> seconds after which a new alert is stale: not sent, and APNs drops it
@@ -22,19 +23,26 @@ TTL = {"dispatch": 600, "prealert": 300, "emergency": 900, "aircraft": 900, "rad
 CALL_SOURCES = ("CAD feed", "60 Control page")
 UNIT_PART = re.compile(r"(Apt|Unit|Ste|Rm|Fl|Bldg) [A-Za-z0-9-]{1,6}|#[A-Za-z0-9-]{1,6}")
 TITLE_MAX, BODY_MAX = 120, 200
+MERGED = re.compile(r"(?:attached to|the same call as|merged into) #([A-Za-z0-9-]+)")
+LINK_WAIT_S = 10                        # how long a new feed incident may still be without its report
 NO_ADDRESS = "Location not confirmed"
 
 
 @dataclass(frozen=True)
 class Alert:
-    id: str                             # "<kind>:<row>": also the APNs collapse id
+    id: str                             # "<kind>:<row>"
     kind: str
     title: str
     body: str
-    at: float
+    at: float                           # its TTL counts from here
     ended: bool = False
     incident: str = ""
     drill: bool = False
+    born: float = 0.0                   # when the CAD row was made: the same number with another one is another call
+    quiet: bool = False                 # it sounds, never critically (a non-emergency event)
+    escalation: int = 0                 # rises when it must sound again
+    skip: str = ""                      # not to be sent: "late" (counted in Health), "notice" (an alarm not yet one)
+    merged_into: str = ""               # this row is now part of that alert: carried over, never "Cancelled"
 
     @property
     def expires(self) -> float:
@@ -66,15 +74,71 @@ def _type_of(cad, inc: dict) -> str:
     return " · ".join(parts) or "New call"
 
 
+def _survivor(cad, iid: int) -> int:
+    """The incident this one was merged into (a page card attached or merged, a feed's duplicate), else 0. Read from the
+    words sizeup/cad/sources.py writes when it does that: "Dismissed: attached to #N" / "the same call as #N" /
+    "merged into #N", and a duplicate's "<feed>: merged into #N"."""
+    seen = {iid}
+    at = iid
+    for _ in range(5):
+        row = cad.store.one("SELECT status, disposition FROM incidents WHERE id = ?", (at,))
+        if row is None:
+            break
+        if row["status"] == "dismissed":
+            kind = "dismissed"
+        elif row["status"] == "closed" and row["disposition"] == DUPLICATE:
+            kind = "feed"
+        else:
+            break
+        ev = cad.store.one("SELECT text FROM events WHERE incident_id = ? AND kind = ? AND (? = 'dismissed' OR text LIKE "
+                           "'%merged into #%') ORDER BY id DESC LIMIT 1", (at, kind, kind))
+        m = MERGED.search(ev["text"]) if ev else None
+        if m is None:
+            break
+        ref = m.group(1)
+        other = cad.store.one("SELECT id FROM incidents WHERE number = ?", (ref,)) or (
+            cad.store.one("SELECT id FROM incidents WHERE id = ?", (int(ref),)) if ref.isdigit() else None)
+        if other is None or other["id"] in seen:
+            break
+        at = other["id"]
+        seen.add(at)
+    return at if at != iid else 0
+
+
+def _first_seen_late(cad, r: dict, now: float) -> bool | None:
+    """A feed's event first seen long after its dispatch (an outage, a first run): the CAD's own note says so, but it is
+    written after the incident is, so the feed's own time is read too. None: not known yet."""
+    if r["old"]:
+        return True
+    if r["source"] != FEED_SOURCE:
+        return False
+    parts = str(r["source_ref"] or "").split(":", 2)
+    rep = cad.store.one("SELECT data, incident_id FROM source_reports WHERE source = ? AND ref = ?",
+                        (parts[1], parts[2])) if len(parts) == 3 else None
+    if rep is None or rep["incident_id"] is None:
+        return None if now - r["created_at"] < LINK_WAIT_S else False
+    times = json.loads(rep["data"] or "{}").get("times") or {}
+    sent = times.get("dispatched") or (min(times.values()) if times else None)
+    return bool(sent) and r["created_at"] - float(sent) > MATCH_WINDOW_S
+
+
 def dispatches(cad, now: float) -> list[Alert]:
     rows = cad.store.q(
-        "SELECT id, type, subtype, address, address_alert, geo_label, unit, emergency, source, status, created_at, "
-        "EXISTS (SELECT 1 FROM events e WHERE e.incident_id = i.id AND e.kind = 'feed' "
-        "AND e.text LIKE '%first seen % after its dispatch') AS old "
-        "FROM incidents i WHERE created_at >= ?", (now - LOOK_S,))
+        "SELECT id, type, subtype, address, address_alert, geo_label, unit, emergency, source, source_ref, status, "
+        "disposition, created_at, EXISTS (SELECT 1 FROM events e WHERE e.incident_id = i.id AND e.kind = 'feed' "
+        "AND e.text LIKE '%first seen % after its dispatch') AS old FROM incidents i WHERE created_at >= ?",
+        (now - LOOK_S,))
     out = []
     for r in rows:
-        if not (r["source"] in CALL_SOURCES or r["emergency"]) or r["old"]:
+        if not (r["source"] in CALL_SOURCES or r["emergency"]):
+            continue
+        aid, born = f"dispatch:{r['id']}", float(r["created_at"])
+        survivor = _survivor(cad, r["id"])
+        if survivor:
+            out.append(Alert(aid, "dispatch", "", "", born, born=born, merged_into=f"dispatch:{survivor}"))
+            continue
+        late = _first_seen_late(cad, r, now)
+        if late is None:
             continue
         where = address_of(r)
         if r["source"] == "60 Control page" and not r["geo_label"]:
@@ -83,8 +147,9 @@ def dispatches(cad, now: float) -> list[Alert]:
         if ended:
             word = "Call closed" if r["status"] == "closed" else "Cancelled"
             title, where = word, " · ".join(x for x in (title, where) if x)
-        out.append(Alert(f"dispatch:{r['id']}", "dispatch", title, where or NO_ADDRESS, float(r["created_at"]),
-                         ended, str(r["id"])))
+        emergency = bool(r["emergency"])
+        out.append(Alert(aid, "dispatch", title, where or NO_ADDRESS, born, ended, str(r["id"]), born=born,
+                         quiet=not emergency, escalation=int(emergency), skip="late" if late else ""))
     return out
 
 
@@ -100,7 +165,8 @@ def prealerts(cad, now: float) -> list[Alert]:
         ended = r["status"] != "open"
         out.append(Alert(f"prealert:{r['id']}", "prealert",
                          PRE_ENDED.get(r["status"], "Dismissed: not a call") if ended else "Possible call",
-                         "Station phone ringing", float(r["at"]), ended, str(r["incident_id"] or "")))
+                         "Station phone ringing", float(r["at"]), ended, str(r["incident_id"] or ""),
+                         born=float(r["at"])))
     return out
 
 
@@ -120,20 +186,21 @@ def alarms(cad, now: float) -> list[Alert]:
         (now - LOOK_S,))
     out = []
     for r in rows:
-        at = float(r["at"] if r["late"] else r["created_at"])
+        at = float(r["created_at"])              # (one raised late counts from when it was raised, as ntfy sends it)
         if r["source"] == "adsb":
             ended = bool(r["ack_at"]) and str(r["ack_by"]).startswith("ADS-B")
             out.append(Alert(f"aircraft:squawk-{r['id']}", "aircraft",
                              "Aircraft emergency ended" if ended else "Aircraft emergency near HPN",
                              _line(str(r["subject"]).capitalize(), BODY_MAX) or "See the app", at, ended,
-                             drill=bool(r["drill"])))
+                             drill=bool(r["drill"]), born=at))
             continue
-        if r["level"] != "alarm":
+        if r["level"] not in ("alarm", "notice"):
             continue
         words = [str(k) for k in json.loads(r["keywords"] or "[]")]
         mayday = any(w.replace(" ", "").startswith("mayday") for w in words)
+        # fixed labels only: never a word heard on the radio
         what = " · ".join(x for x in ("MAYDAY" if mayday else "", "Emergency button" if r["emergency"] else "") if x)
-        what = what or _line(words[0] if words else "Emergency", 40).capitalize()
+        what = what or "Radio emergency"
         units = _units(cad, r)
         on = f"on {_line(r['channel'], 30)}" if r["channel"] else ""
         place = address_of({"address": r["address"], "address_alert": r["address_alert"], "geo_label": r["geo_label"],
@@ -144,39 +211,53 @@ def alarms(cad, now: float) -> list[Alert]:
             what = f"All clear: {what}"
         elif r["ack_at"]:
             what = f"Acknowledged: {what}"
+        if r["late"]:
+            what = f"{what} (raised {max(1, round(float(r['late']) / 60))} min late)"
         if r["drill"]:
             what = f"DRILL: {what}"
         out.append(Alert(f"emergency:{r['id']}", "emergency", _line(what, TITLE_MAX), _line(body, BODY_MAX), at, ended,
-                         str(r["incident_id"] or ""), bool(r["drill"])))
+                         str(r["incident_id"] or ""), bool(r["drill"]), born=at,
+                         skip="notice" if r["level"] == "notice" else ""))
     return out
 
 
 def airport(cad, now: float) -> list[Alert]:
-    """The airport pre-alerts the alerts topic was sent (data "pushed"): their title only, never what was said."""
+    """The airport pre-alerts that are to be told (airport_due, whether or not ntfy took them). Fixed words: a
+    pre-alert's own title can carry what was heard on the radio."""
     if not cad.store.one("SELECT 1 AS x FROM sqlite_master WHERE name = 'airport_alerts'"):
         return []
-    rows = cad.store.q("SELECT id, at, title, status, data FROM airport_alerts WHERE at >= ?", (now - LOOK_S,))
+    due = {r["alert_id"]: r for r in cad.store.q("SELECT alert_id, n, at FROM airport_due WHERE at >= ?", (now - LOOK_S,))} \
+        if cad.store.one("SELECT 1 AS x FROM sqlite_master WHERE name = 'airport_due'") else {}
+    rows = cad.store.q("SELECT id, at, source, status, data FROM airport_alerts WHERE updated_at >= ?", (now - LOOK_S,))
     out = []
     for r in rows:
         data = json.loads(r["data"] or "{}")
-        if "pushed" not in data or data.get("alarm_id") is not None:       # (an alarm's own alert covers it)
+        told = due.get(r["id"])
+        if not (told or "pushed" in data) or data.get("alarm_id") is not None:   # (an alarm's own)
             continue
+        level = (data.get("alert_level") or {}).get("level")
+        title = (f"Airport alert level {int(level)}" if level else
+                 "Aircraft emergency near HPN" if r["source"] == "adsb" else "Airport pre-alert")
         ended = r["status"] != "open"
-        title = _line(r["title"], TITLE_MAX)
         out.append(Alert(f"aircraft:{r['id']}", "aircraft", f"Ended: {title}" if ended else title,
-                         "Airport pre-alert · not dispatched", float(r["at"]), ended, drill=bool(data.get("drill"))))
+                         "HPN · not dispatched", float(told["at"] if told else r["at"]), ended,
+                         drill=bool(data.get("drill")), born=float(r["at"]),
+                         escalation=int(told["n"] if told else 0)))
     return out
 
 
 def radio(cad, now: float) -> list[Alert]:
-    """The radio pre-alerts the intel topic was sent (pushed_at): the pack's and category's labels, the town and the
-    place. Never the transcript, a talker or who it was heard from."""
+    """The radio pre-alerts the policy pushes: sent to the intel topic (pushed_at), or meant to be and not queued
+    ("unsent"). The pack's and category's labels, the town and the place; never the transcript, a talker or who it was
+    heard from."""
     intel = getattr(cad, "intel", None)
     if intel is None or not cad.store.one("SELECT 1 AS x FROM sqlite_master WHERE name = 'intel_events'"):
         return []
     from sizeup.intel.push import category_label, where_text
-    rows = cad.store.q("SELECT id, pack, category, precision, label_full, town, basis, confirmed, pushed_at "
-                       "FROM intel_events WHERE pushed_at >= ?", (now - TTL["radio"],))
+    since = now - TTL["radio"]
+    rows = cad.store.q("SELECT id, pack, category, precision, label_full, town, basis, confirmed, pushed_at, "
+                       "push_count, first_at, last_at FROM intel_events WHERE pushed_at >= ? OR "
+                       "(pushed_at IS NULL AND suppressed = 'unsent' AND last_at >= ?)", (since, since))
     out = []
     for r in rows:
         pack = intel.pack(r["pack"])
@@ -186,7 +267,8 @@ def radio(cad, now: float) -> list[Alert]:
         ev = SimpleNamespace(**{**r, "confirmed": bool(r["confirmed"])})
         where = where_text(ev) if r["precision"] != "none" else ""
         out.append(Alert(f"radio:{r['id']}", "radio", _line(title, TITLE_MAX),
-                         _line(where, BODY_MAX) or "Location not heard", float(r["pushed_at"])))
+                         _line(where, BODY_MAX) or "Location not heard", float(r["pushed_at"] or r["last_at"]),
+                         born=float(r["first_at"]), escalation=max(0, int(r["push_count"] or 0) - 1)))
     return out
 
 
