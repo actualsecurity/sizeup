@@ -157,7 +157,7 @@ def samples(g: dict, n: int = SAMPLES) -> list[tuple[float, float]]:
 
 
 def footprint(gis, lat: float, lon: float, near_m: float = NEAR_M) -> dict | None:
-    """The county footprint the point is in ({ref, how: "inside", dist_m: 0, geometry}), else the nearest within near_m
+    """The county footprint the point is in ({ref, how: "inside", dist_m: 0, geometry, properties}), else the nearest within near_m
     (how "nearest"), else None (none in reach, or no footprint layer here)."""
     if gis is None or LAYER not in getattr(gis, "layers", {}):
         return None
@@ -181,7 +181,8 @@ def footprint(gis, lat: float, lon: float, near_m: float = NEAR_M) -> dict | Non
     else:                                       # no object id: its first vertex names it
         r = (_rings(g) or [[[0, 0]]])[0][0]
         ref = f"{LAYER}/@{r[1]:.6f},{r[0]:.6f}"
-    return {"ref": ref, "how": "inside" if m == 0 else "nearest", "dist_m": round(m, 1), "geometry": g}
+    return {"ref": ref, "how": "inside" if m == 0 else "nearest", "dist_m": round(m, 1), "geometry": g,
+            "properties": f.get("properties") or {}}
 
 
 # ---- the service ------------------------------------------------------------------------------------------------------

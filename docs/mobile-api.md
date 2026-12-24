@@ -707,11 +707,11 @@ writes. A deactivated person gets 403 `user_inactive` from the next request. `/m
 
 ---
 
-### 10.2 The size-up (#1215): spec only, not served yet
+### 10.2 The size-up as built (#1215)
 
-`GET /api/v1/incidents/{id}/size-up` will answer `schemas/SizeUp.yaml`: the nearest hydrants, the building and earlier
-calls there. The path joins `openapi.yaml` in the pull request that serves it, because the route table and the spec's
-paths must be the same set.
+`GET /api/v1/incidents/{id}/size-up` answers `schemas/SizeUp.yaml`: the nearest hydrants, the building and the
+department's earlier calls there. A device, the `reads` flag, the `read` role; the same for every role, as on the console.
+`sizeup/cad/surroundings.py` finds the parts, `serialize.size_up` shapes them.
 
 - **Its own resource, not more fields on the detail:** the detail's rev moves with every note and radio row, this one
   rarely, so a phone that asks again gets a 304.
@@ -722,7 +722,18 @@ paths must be the same set.
   on the road graph, one-ways ignored, plus the stretches at either end, as #797 has it. It is an estimate and called
   one. The straight line is a field of its own, so it is never taken for a lay.
 - **Never sent:** the parcel owner's name, and an earlier call's caller, remarks or address.
-- **A read writes nothing:** `History.here()` keys the incident as it reads, so the handler needs a path that does not.
+- **When "none nearby" is said:** only where the hydrant layer has one within 1.5 km in the call's own town. Some towns are
+  not in the layer at all, whatever stands across the line. Otherwise it is null. A county layer still loading is `failed`.
+- **Hydrants with no known lay come after all that have one:** a short straight line may be a long way round.
+- **The tax record is the lot's the call's point is in**, when the building stands on it. One roof may cover a row of
+  houses, and a neighbour's record is worse than none. The living area is the lot's, and null when the record is a unit's.
+- **An earlier call is one made before this one.** Left out: cards closed as DUPLICATE, and one still open made within 5
+  minutes before (the same call on two cards). The console's History here still lists them.
+- **A read writes nothing.** `AddressHistory.here()` keys calls as it reads; `past()` keys the few waiting for the answer only.
+  During a backfill the part is `failed`, never a low count.
+- **Cost:** a tone-out opens one call on every phone, so the hydrants and the building are worked out once and kept until
+  the call moves or the data changes (64 answers at most). A request waits 3 s at most for another's answer, then says
+  `failed`. An answer whose hose lays faulted is not kept.
 
 ---
 

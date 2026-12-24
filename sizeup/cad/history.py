@@ -57,6 +57,7 @@ RECENT = 5
 YEAR_S = 365 * 86400
 FALSE_DISPOSITIONS = ("FALSE", "UNFOUNDED")
 ALARM_TYPES = ("ALARM",)
+OPEN = ("queued", "pending", "active")
 PAGE = 50
 PAGE_MAX = 200
 CSV_MAX = 20000
@@ -182,6 +183,10 @@ def _when(v: float | None) -> str:
     return datetime.fromtimestamp(v, TZ).strftime("%m/%d/%y %H:%M") if v else ""
 
 
+class Backfilling(Exception):
+    """The calls' address keys are still being made (once, after an update): their counts are not to be trusted yet."""
+
+
 class AddressHistory:
     """One per Cad (sizeup/cad/service.py)."""
 
@@ -190,6 +195,7 @@ class AddressHistory:
         self.clock = clock or self.store.clock
         self._cache: OrderedDict = OrderedDict()
         self._cache_lock = threading.Lock()
+        self._keyed_now: OrderedDict = OrderedDict()             # (_key_now)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.retry_waits = RETRY_WAITS_S
@@ -513,16 +519,22 @@ class AddressHistory:
         out = []
         for r in self.store.q(f"SELECT id, bldg_key, lat, lon FROM incidents WHERE ({' OR '.join(ors)}) AND bldg_key != ? "
                               f"AND number IS NOT NULL", (*args, bldg_key)):
-            n2, s2, t2, b2 = addrkey.bldg_parts(r["bldg_key"])
-            if (s2, t2, b2) != (street, town, b):
-                continue
-            lot2 = re.fullmatch(r"(\d+)([a-z]?)", n2)
-            if ("-" in num or "-" in n2) and houserange.same_number(num, n2):     # a range and its numbers, or two
-                out.append(r["id"])                                                 # ranges, one holding the other
-            elif (lot and lot2 and lot.group(1) == lot2.group(1) and point is not None and r["lat"] is not None
-                  and addrkey.meters(point[0], point[1], r["lat"], r["lon"]) <= addrkey.SAME_LOT_M):
-                out.append(r["id"])                # 12A and 12 on one pin: one building
+            if self._one_building(bldg_key, r["bldg_key"], point is not None and r["lat"] is not None
+                                  and addrkey.meters(point[0], point[1], r["lat"], r["lon"]) <= addrkey.SAME_LOT_M):
+                out.append(r["id"])
         return out
+
+    @staticmethod
+    def _one_building(a: str, b: str, one_pin: bool) -> bool:
+        """Two different building keys that are one building (_same_building). one_pin: their pins are within SAME_LOT_M."""
+        n1, *rest1 = addrkey.bldg_parts(a)
+        n2, *rest2 = addrkey.bldg_parts(b)
+        if rest1 != rest2:
+            return False
+        if ("-" in n1 or "-" in n2) and houserange.same_number(n1, n2):           # a range and its numbers, or two ranges,
+            return True                                                           # one holding the other
+        lot1, lot2 = re.fullmatch(r"(\d+)([a-z]?)", n1), re.fullmatch(r"(\d+)([a-z]?)", n2)
+        return bool(one_pin and lot1 and lot2 and lot1.group(1) == lot2.group(1))   # 12A and 12 on one pin: one building
 
     def building(self, bldg_key: str, lat: float | None, lon: float | None, addr_street: str = "") -> list[dict]:
         """Every numbered call at a building (cached until a call there, on its street or in the cells around its pin
@@ -589,7 +601,66 @@ class AddressHistory:
             self.log(f"CAD history: keying {iid}: {errkind(e)}")
         self._bounded_catch_up()                  # calls just made or moved: in before it is read
         inc = self.store.incident(iid)
-        rows = [r for r in self.building(inc["bldg_key"], inc["lat"], inc["lon"], inc["addr_street"]) if r["id"] != iid]
+        out = {"key": {k: inc.get(k, "") for k in ADDR_COLUMNS},
+               **self._summed([r for r in self.building(inc["bldg_key"], inc["lat"], inc["lon"], inc["addr_street"]) if r["id"] != iid])}
+        notes = getattr(self.cad, "premise", None)
+        if notes is not None:
+            out["notes"] = notes.for_incident(inc, may)
+        return out
+
+    def past(self, inc: dict) -> dict | None:
+        """here()'s counts and last calls for an incident row, writing nothing (the phone app's reads, #1215), and only the
+        calls before it: created earlier, not a duplicate card (disposition DUPLICATE, or one still open created within the
+        feed's same-call window before this one: this same call, on two cards). None: the call has neither an address nor a
+        point, so which building is not known.
+
+        here() first writes the keys of the calls just made or moved; this can't, and a fenced standby never does. The ones
+        waiting are keyed for this answer only: with the key they have, building() is right about them; with another, they
+        count where they are now. Many waiting is a backfill, and a count now would be wrong: Backfilling."""
+        from sizeup.cad.sources import SAME_CALL_S
+        waiting = [r["id"] for r in self.store.q("SELECT id FROM addr_queue LIMIT ?", (CATCH_UP + 2,))]
+        if len([i for i in waiting if i != inc["id"]]) > CATCH_UP:
+            raise Backfilling
+        queued = self.store.q(f"SELECT id, number, source, address, address_raw, place_address, geo_label, lat, lon, bldg_key, "
+                              f"addr_street FROM incidents WHERE id IN ({','.join('?' * len(waiting))})", waiting) if waiting else []
+        if inc["id"] in waiting:
+            inc = {**inc, **self._key_now(inc)}
+        if not inc["bldg_key"] and (inc["lat"] is None or inc["lon"] is None):
+            return None
+        rows = self.building(inc["bldg_key"], inc["lat"], inc["lon"], inc["addr_street"])
+        moved = {q["id"]: k for q in queued if q["id"] != inc["id"] and q["number"] is not None
+                 and ((k := self._key_now(q))["bldg_key"], k["addr_street"]) != (q["bldg_key"], q["addr_street"])}
+        if moved:
+            now_here = [q["id"] for q in queued if q["id"] in moved and self._is_at(inc, moved[q["id"]]["bldg_key"], q["lat"], q["lon"])]
+            rows = [r for r in rows if r["id"] not in moved] + self._rows(now_here)
+            rows.sort(key=lambda r: (-r["created_at"], -r["id"]))
+        mine = (inc["created_at"], inc["id"])
+        return self._summed([r for r in rows if (r["created_at"], r["id"]) < mine and r["disposition"] != "DUPLICATE"
+                             and not (r["status"] in OPEN and r["created_at"] >= inc["created_at"] - SAME_CALL_S)])
+
+    def _key_now(self, inc: dict) -> dict:
+        """key_of() as it would be stored, remembered while the location is the same (a standby's queue stays, and every
+        phone asks)."""
+        at = tuple(inc.get(c) for c in ("id", "source", "address", "address_raw", "place_address", "geo_label", "lat", "lon"))
+        with self._cache_lock:
+            got = self._keyed_now.get(at)
+        if got is None:
+            got = self.key_of(inc).as_dict()
+            with self._cache_lock:
+                self._keyed_now[at] = got
+                while len(self._keyed_now) > CACHE_N:
+                    self._keyed_now.popitem(last=False)
+        return got
+
+    def _is_at(self, inc: dict, bldg_key: str, lat, lon) -> bool:
+        """Is a call with this key and pin at inc's building? building()'s rule, for one not stored under its key."""
+        near = None not in (inc["lat"], inc["lon"], lat, lon) and addrkey.meters(inc["lat"], inc["lon"], lat, lon)
+        if inc["bldg_key"] and bldg_key:
+            return bldg_key == inc["bldg_key"] or bool(inc["addr_street"]) and self._one_building(
+                inc["bldg_key"], bldg_key, near is not False and near <= addrkey.SAME_LOT_M)
+        return near is not False and near <= addrkey.GROUP_M
+
+    def _summed(self, rows: list[dict]) -> dict:
         now = self.clock()
         year = [r for r in rows if r["created_at"] >= now - YEAR_S]
         by: dict[str, int] = {}
@@ -597,14 +668,10 @@ class AddressHistory:
             by[r["type"] or "?"] = by.get(r["type"] or "?", 0) + 1
         false = [r for r in year if r["type"] in ALARM_TYPES and r["disposition"] in FALSE_DISPOSITIONS]
         pick = ("id", "number", "created_at", "type", "subtype", "disposition", "status", "units")
-        out = {"key": {k: inc.get(k, "") for k in ADDR_COLUMNS}, "total": len(rows),
-               "recent": [{k: r[k] for k in pick} for r in rows[:RECENT]],
-               "year": {"n": len(year), "by_type": [{"type": t, "n": n} for t, n in sorted(by.items(), key=lambda kv: (-kv[1], kv[0]))]},
-               "false_alarms": {"n": len(false), "calls": [{k: r[k] for k in ("id", "number", "created_at", "subtype")} for r in false]}}
-        notes = getattr(self.cad, "premise", None)
-        if notes is not None:
-            out["notes"] = notes.for_incident(inc, may)
-        return out
+        return {"total": len(rows),
+                "recent": [{k: r[k] for k in pick} for r in rows[:RECENT]],
+                "year": {"n": len(year), "by_type": [{"type": t, "n": n} for t, n in sorted(by.items(), key=lambda kv: (-kv[1], kv[0]))]},
+                "false_alarms": {"n": len(false), "calls": [{k: r[k] for k in ("id", "number", "created_at", "subtype")} for r in false]}}
 
     # -- Search -----------------------------------------------------------------------------------------------------
 

@@ -15,8 +15,9 @@ properties:
       near:
         type: array
         description: >
-          At most 5, whatever their status, the shortest hose lay first (one with no known lay is placed by its straight
-          line). Only those within 300 m in a straight line are looked at. Empty: none that close.
+          At most 5, whatever their status, the shortest hose lay first; those with no known lay come after every one that
+          has one, by straight line. Only those within 300 m in a straight line are looked at. Empty: none that close, and
+          the data does have hydrants in the call's town.
         items:
           $ref: ./Hydrant.yaml
       out_of_service:
@@ -28,8 +29,9 @@ properties:
     type: [object, "null"]
     description: >
       The building at the call's map point, null when the county has none there. County records: its height from aerial
-      photos, the rest from the tax roll. Dated, and not survey-accurate: the app shows each `..._as_of` beside what it
-      dates. The owner's name is never sent.
+      photos, the rest from the tax roll, for the lot the point is in (blank when the building is not on that lot, or the
+      roll's records there differ). Dated, and not survey-accurate: the app shows each `..._as_of` beside what it dates. The
+      owner's name is never sent.
     required: [at_point, height_ft, height_as_of, year_built, living_area_sqft, style, use_code, heat, fuel, record_as_of]
     properties:
       at_point:
@@ -38,7 +40,9 @@ properties:
       height_ft: {type: [number, "null"]}
       height_as_of: {type: string, description: "When the height was measured, as the county words it; empty when not known."}
       year_built: {type: [integer, "null"]}
-      living_area_sqft: {type: [integer, "null"]}
+      living_area_sqft:
+        type: [integer, "null"]
+        description: The tax lot's, over every building on it. Null when the roll's record is one unit's (condos).
       style: {type: string, description: "As the tax roll words it; empty when not known, as the next three."}
       use_code: {type: string, description: "New York State property class code (411: apartments)."}
       heat: {type: string}
@@ -46,7 +50,8 @@ properties:
       record_as_of: {type: string, description: "The tax roll's date, as the county words it; empty with no record."}
   history:
     type: [object, "null"]
-    description: The department's earlier calls at this building, this call left out.
+    description: >
+      The department's calls at this building made before this one. Duplicate cards of a call, this one's too, are left out.
     required: [total, recent, past_year]
     properties:
       total: {type: integer}
