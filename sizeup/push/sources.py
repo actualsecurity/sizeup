@@ -137,7 +137,7 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
     return out
 
 
-PRE_ENDED = {"matched": "The call is in", "dismissed": "Dismissed: not a call", "expired": "No call came"}
+PRE_ENDED = {"matched": "The call is in", "dismissed": "Dismissed", "expired": "No call came"}
 
 
 def prealerts(cad, now: float, since: float) -> list[Alert]:
@@ -148,7 +148,7 @@ def prealerts(cad, now: float, since: float) -> list[Alert]:
     for r in rows:
         ended = r["status"] != "open"
         out.append(Alert(f"prealert:{r['id']}", "prealert",
-                         PRE_ENDED.get(r["status"], "Dismissed: not a call") if ended else "Possible call",
+                         PRE_ENDED.get(r["status"], "Dismissed") if ended else "Possible call",
                          "Station phone ringing", float(r["at"]), ended, str(r["incident_id"] or ""),
                          born=float(r["at"])))
     return out

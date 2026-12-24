@@ -252,7 +252,7 @@ def test_the_phone_ringing_then_the_call(hub):
     (_, ring, _), (_, gone, _) = hub.sns.sent
     assert ring["aps"]["alert"] == {"title": "Possible call", "body": "Station phone ringing"}
     assert ring["aps"]["interruption-level"] == "critical"
-    assert gone["aps"]["alert"]["title"] == "Dismissed: not a call" and "sound" not in gone["aps"]
+    assert gone["aps"]["alert"]["title"] == "Dismissed" and "sound" not in gone["aps"]
     assert "Jordan" not in json.dumps(gone) and "sales" not in json.dumps(gone)
 
 

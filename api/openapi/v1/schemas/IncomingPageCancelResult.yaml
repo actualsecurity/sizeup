@@ -1,0 +1,15 @@
+type: object
+required: [result, page, server_time]
+properties:
+  result:
+    type: string
+    enum: [cancelled, withdrawn, already_ended, not_raised]
+    description: >
+      cancelled: the pre-alert is over and the phones that were alerted are told. withdrawn: the button's part
+      is withdrawn but it stays open, because the station phone rang too. already_ended: matched, dismissed or
+      expired first; see page. not_raised: the hub has no page from this key, and now never will.
+  page:
+    oneOf:
+      - $ref: ./IncomingPage.yaml
+      - type: "null"
+  server_time: {type: number}
