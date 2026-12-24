@@ -1,0 +1,23 @@
+type: object
+required: [result, page, retry_after_s, accepted_at, server_time]
+properties:
+  result:
+    type: string
+    enum: [raised, joined, already_raised, cooling_down]
+    description: >
+      raised: a new pre-alert. joined: added to the one there already (the phone rang, or its call just came in:
+      see page.status). already_raised: an incoming page is open, nothing new was sent; page.sources says who
+      and when. cooling_down: just cancelled, nothing was raised; press again after retry_after_s. Read an unknown
+      value as "not raised".
+  page:
+    description: The pre-alert as it is now; null only for cooling_down.
+    oneOf:
+      - $ref: ./IncomingPage.yaml
+      - type: "null"
+  retry_after_s: {type: [integer, "null"]}
+  accepted_at:
+    type: [number, "null"]
+    description: >
+      When the hub accepted this press; null if it raised nothing. "Accepted by the hub" is all this says: see
+      page.delivery for the phones.
+  server_time: {type: number}

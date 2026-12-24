@@ -1,0 +1,16 @@
+type: object
+description: >
+  What the hub knows about telling members' phones. There is deliberately no "delivered": the hub cannot know that
+  a phone showed or sounded anything.
+required: [state, phones]
+properties:
+  state:
+    type: string
+    enum: [none, queued, handed_off, failed]
+    description: >
+      none: nothing to send (no push on this hub, or nobody to send to). queued: not sent yet. handed_off: the
+      push service took it, which is not delivery. failed: it was not taken. Read an unknown value as failed.
+  phones:
+    type: [integer, "null"]
+    minimum: 0
+    description: How many phones it is queued for or was handed off for; null if not known.
