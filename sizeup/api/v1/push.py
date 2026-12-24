@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 
-from sizeup import rbac
 from sizeup.push import service as svc
 
 MAX_BODY = 4096
@@ -72,11 +71,8 @@ def put_choices(ctx):
     return _answer(ctx, act)
 
 
-def put_test(ctx):
+def put_test(ctx):               # (app admins: the route's role, enforced by handler.py)
     def act(s, device, email):
-        st = s.standing(email)          # (checked here too: not only by the route's role)
-        if not (st["active"] and rbac.reaches(st["may"], "app")):
-            raise svc.PushError(403, "forbidden", "app admins only")
         key = ctx.params.get("key", "")
         level = _body(ctx, {"level"})["level"]
         if not svc.KEY.fullmatch(key) or level not in ("critical", "ordinary"):

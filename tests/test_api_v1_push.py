@@ -6,16 +6,19 @@ import json
 import socket
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
 
 from sizeup.api.v1.principal import Principal
+from sizeup.api.v1.reads import Reads
 from sizeup.api.v1.routes import ROUTES
 from sizeup.api.v1.switches import Switches
 from sizeup.push import service, sns
 from sizeup.push.store import Store
 from tests.test_api_v1 import conforms, serve
+from tests.test_cad import make_cad
 from tests.test_push import ARN, TOKEN, FakeSns, SignIn
 
 ME = Principal("dev-0001", "member@example.org")
@@ -26,14 +29,16 @@ PATH = "/api/v1/me/push"
 
 
 @pytest.fixture
-def rig(tmp_path):
+def rig(tmp_path, monkeypatch):
     flags = {"push": True}
     fake = FakeSns()
     svc = service.PushService(Store(tmp_path / "hub.sqlite"), sns.Apps(apns=ARN), None, PEOPLE.get, signin=SignIn(),
                               sns=fake, active=lambda: flags["push"], log=lambda m: None, submit=lambda fn: fn())
     service.install(svc)
     who = lambda h: {"Bearer me": ME, "Bearer boss": BOSS}.get(h.get("Authorization"))      # noqa: E731
-    srv, url = serve(role="hub", mobile=Switches(lambda: True, lambda: flags), mobile_resolver=who)
+    cad = SimpleNamespace(cad=make_cad(tmp_path))                  # (the handler asks each person's role)
+    monkeypatch.setattr(Reads, "standing", lambda self, p: PEOPLE.get(p.email))
+    srv, url = serve(role="hub", mobile=Switches(lambda: True, lambda: flags), mobile_resolver=who, cad=cad)
     yield type("Rig", (), {"url": url, "flags": flags, "db": tmp_path / "hub.sqlite", "svc": svc})
     srv.shutdown()
     service.install(None)

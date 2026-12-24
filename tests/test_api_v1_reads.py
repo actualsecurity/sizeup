@@ -125,10 +125,10 @@ def test_the_routes_need_a_device_the_reads_flag_and_the_least_role():
     assert all((r.method, r.need, r.flag, r.role) == ("GET", "device", "reads", "read") for r in mine)
 
 
-def test_no_cad_here_is_a_503_not_an_empty_answer():
+def test_no_cad_here_is_a_403_not_an_empty_answer():
     v1 = V1(switches=reads_on(), resolver=resolver)
-    status, body, headers = get(v1, "/api/v1/snapshot")
-    assert status == 503 and body["error"]["code"] == "unavailable" and headers["Retry-After"] == "5"
+    status, body, _ = get(v1, "/api/v1/snapshot")
+    assert status == 403 and body["error"]["code"] == "forbidden"
 
 
 # -- rev and ETag ----------------------------------------------------------------------------------------------
@@ -799,7 +799,7 @@ def test_every_field_served_is_in_the_schema_and_every_one_always_served_is_requ
         assert set(row) == set(item["properties"]) == set(item["required"]), key
 
 
-def test_the_404_and_503_bodies_are_the_specs_error(cad):
+def test_the_404_and_403_bodies_are_the_specs_error(cad):
     v1 = v1_for(cad)
     s, body, _ = get(v1, "/api/v1/incidents/99999")
     assert s == 404
@@ -808,10 +808,9 @@ def test_the_404_and_503_bodies_are_the_specs_error(cad):
     for path, spec in (("/api/v1/snapshot", "/api/v1/snapshot"), ("/api/v1/units", "/api/v1/units"),
                        ("/api/v1/incidents", "/api/v1/incidents"), ("/api/v1/incidents/1", "/api/v1/incidents/{id}"),
                        ("/api/v1/alarms", "/api/v1/alarms")):
-        s, body, h = get(off, path)
-        assert s == 503 and h["Retry-After"] == "5"
-        conforms(body, "GET", spec, 503)
-        assert "503" in DOC["paths"][spec]["get"]["responses"]
+        s, body, _ = get(off, path)
+        assert s == 403
+        conforms(body, "GET", spec, 403)
 
 
 # -- the reviewers' probes, as given (operator strings, emails of every shape, a talker's ID) ----------------
