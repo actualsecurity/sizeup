@@ -1,0 +1,7 @@
+items:
+  - {key: "fm:Example Fire", name: Example Fire, group: Analog, system_label: Analog, service: fire, ours: true, live: true, busy: false, last_heard_at: 1767225650.0}
+  - {key: "p25:county:65001", name: Example Fire Ground, group: Example County Fire, system_label: County, service: fire, ours: false, live: true, busy: true, last_heard_at: 1767225798.0}
+  - {key: "air:Example Tower", name: Example Tower, group: Airband, system_label: Airband, service: air, ours: false, live: false, busy: null, last_heard_at: null}
+live_available: true
+server_time: 1767225800.0
+rev: 1a2b3c4d5e6f7a8b

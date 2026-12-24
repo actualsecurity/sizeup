@@ -1,0 +1,11 @@
+type: object
+required: [listen_id, lease_s, keep_every_s, live_available, channels]
+properties:
+  listen_id: {type: string}
+  lease_s: {type: number, description: "The listen ends this long after this answer unless kept again."}
+  keep_every_s: {type: number}
+  live_available: {type: boolean}
+  channels:
+    type: array
+    description: The keys still being listened to (one whose Record was turned off has gone).
+    items: {type: string}
