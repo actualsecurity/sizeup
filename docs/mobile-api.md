@@ -488,6 +488,161 @@ devices, about 40 calls) on the Notifier thread.
   ([§5](#5-audio-video-and-maps)). The presigned 20-min Listen link stays for ntfy.
 - Device pushes never touch ntfy topics, so the protected-topic machinery is unaffected.
 
+### 4.1 Incoming calls: the phone ring and the incoming-page button (#1229, spec only)
+
+The app warns every member that **a call is coming**, before it is in the system. Two things say so: the station phone
+ringing (today's pre-alert, `sizeup/prealert.py`) and one big button for a member allowed to press it. **Nothing is served or sent
+yet**, and the paths are not in `openapi.yaml` (a test keeps served routes and spec paths the same set).
+
+**It reaches nobody who does not have the app.** The station phone's existing ring alert stays in place alongside it,
+until the admin says otherwise; a member with both hears both. The hub publishes nothing for this on ntfy, and never
+publishes to the phone ring device's topic or its status topic.
+
+| Endpoint | Who | What |
+|---|---|---|
+| `GET /api/v1/incoming-page` | every member | what is open or just ended, may I raise |
+| `PUT /api/v1/me/incoming-pages/{key}` | a member with **can send incoming page** | one press |
+| `PUT /api/v1/me/incoming-pages/{key}/cancellation` | whoever pressed | cancel it |
+
+**Audience (decided 2026-12-24).** Every active member with the app signed in, on by default. A person changes it with
+their push choice for `prealert` (`PUT /api/v1/me/push-choices`, section 4.3, #1236): `critical` (the default),
+`ordinary` or `off`, for both sources together, on all their phones. There is no separate switch for incoming pages. The hub has no list of who gets the phone ring, so this is not that list.
+
+**How the ring comes in today.** On the hub, `PreAlerts` reads the ring device's ntfy topic (GETs only). Each message
+is one row in `prealerts`, deduplicated by its ntfy id: `open`, then `matched`, `dismissed` or `expired`. A `[TEST]`
+ring is never matched, and one received after its window is recorded as expired. None of that changes. The app alert is
+a new thing the hub does with the same row.
+
+**One pre-alert, two sources.** The button is a second source of that pre-alert, so the console shows it in the same
+place and it matches the call the same way. There is no console button. The console row must say an incoming page was
+sent, and by whom, not "Phone ringing".
+
+- A pre-alert holds at most one ring and one press. A press or a ring **joins** the newest pre-alert that lacks its
+  kind and is open, or was matched and began within the last 2 minutes. So a ring and a press for one call are one row.
+  Two rings stay two pre-alerts, as today.
+- Each source restarts the window: it expires the pre-alert window after the newest one.
+- A new pre-alert matches a call made up to 2 minutes before, as a ring does now. It still alerts the phones, since it
+  may be a second call.
+- A press that joins a matched one sends nothing: the call is already in, and the answer says which. If it is another
+  call, the sender says so and the app sends a new key with `another_call`.
+- A dismissed, cancelled or expired one is never joined. A test ring is never joined, and a test or late ring alerts
+  nobody.
+
+**What a phone shows** is the push of kind `prealert` in section 4.3 (#1236), which has the payload, the critical and
+stopgap levels, the APNs headers and the offline behaviour. One notification per pre-alert, id and collapse id
+`prealert:<id>`, updated in place. It sounds once, when the pre-alert first alerts. It names the source, never a person;
+who pressed is on the screen it opens.
+
+| State | Title | Body | `phase` | Level and sound |
+|---|---|---|---|---|
+| Phone rang | Possible call | Station phone ringing | `new` | the person's: critical (or the stopgap) or ordinary |
+| Button pressed | Possible call | Incoming page | `new` | the same |
+| The second source arrives | Possible call | Station phone ringing and incoming page | `changed` | `active`, no sound |
+| Cancelled, but the phone rang | Possible call | Station phone ringing | `changed` | `active`, no sound |
+| Matched | The call is in | the source, as before | `ended` | `passive`, no sound; `incident` opens the call |
+| Dismissed | Dismissed | the source | `ended` | `passive`, no sound |
+| Cancelled | Cancelled | Incoming page | `ended` | `passive`, no sound |
+| Expired | No call came | the source | `ended` | `passive`, no sound |
+
+It expires as section 4.3 says for `prealert` (5 minutes, the default pre-alert window); a second source restarts the
+window, and the change carries the new `expires_at`. Changes and endings go to the phones that were alerted, for what is
+left of it and at least 2 minutes. A match does not replace the dispatch alert itself, which is its own.
+
+**Who may press: a permission, not a role (decided 2026-12-24).** **Can send incoming page** belongs to a person.
+
+- It is off for everyone at first, admins and dispatchers included. A viewer may hold it. It gives nothing else.
+- An admin turns it on per person in Settings > Users, under that page's rules (an app admin cannot change a platform
+  admin's row). Each change is audited: who, whom, when.
+- While there is no admin yet, nobody holds it and nobody can give it, although everyone may then do what an admin does.
+- Deactivating a person, or changing their email, turns it off; it is not restored by itself. A settings import neither
+  carries it nor grants it.
+- **Fail closed.** An unknown or deactivated person, or a permission the hub cannot read, raises nothing.
+- The hub reads it fresh for every new press, so taking it away stops new ones at once. `can_raise` reflects it; an
+  app that has not refetched may still show the button, and the press is a 403 `forbidden`.
+- A page the person already has open stays. They may still **cancel** it, since that only stands an alert down, and a
+  retry of an accepted key still gets its answer, which sends nothing.
+
+**Against the route table (#581, #1225).** The route's `role` stays the floor, `read`, on these routes: deactivated is a
+403 `user_inactive` there. The permission is a second check, in the raise handler only, and is not a level in
+`sizeup/rbac.py`. Cancel has the floor alone, and reaches only the person's own keys.
+
+**A retry cannot alert twice.** The app makes a `key` for each press. The hub keeps each key's outcome (24 h at least)
+and looks it up before anything else.
+
+**Cooldown.** While an incoming page is open, another press by anyone raises nothing: `already_raised`, showing who
+raised it and when, and what is known of the alerts. A second sender cannot cancel it from the app (it is not
+theirs); a dispatcher or admin can dismiss it at the console, as with a ring. After a cancel, presses raise nothing for 30 s
+(`cooling_down`).
+
+**Cancel.** Only one's own press, from any of one's phones (`my_key`). It tells the same phones that were alerted.
+
+**What the answers claim.** `accepted_at` means the hub has it: the console shows it. `delivery` says what became of
+the phone messages, at most `handed_off` to the push service. Nothing says delivered or seen.
+
+**The hub cannot be reached.** The app does not queue a press. It retries the same key for up to 30 s, then says in
+large type that there is **no answer and it may not have been sent: use the radio or the phone**. When the hub is
+reachable it asks once more with the same key: it answers what happened, or 409 `too_old`, and raises nothing. A
+cancel may be queued.
+
+**Audit.** Who and when, for the press, the accept and the cancel, with the device: in the pre-alert's own records, a
+line each in the event log (as rings have), and the person's activity. Refused presses are in the activity too. Kept as
+pre-alerts are (90 days, in the CSV export).
+
+**What it writes.** The pre-alert tables in `cad.sqlite` and their event-log lines, plus the line a match puts on the
+incident as for a ring. No incident, unit, note or alarm is created or changed. This is one of the app's few allowed
+writes (see Scope).
+
+**Delivery is later work** (#563, section 4.3). The `incoming_page` feature flag stays off until pushes work, so nobody
+is ever given a button that only reaches the console. It needs `[prealert]` and the `push` and `auth` features on.
+
+**Live updates** (#561): a change kind `incoming_page` (id `current`); the app refetches the GET.
+
+### 4.2 Later: the ring device posts to the hub (#1230, designed, not built)
+
+Today the ring device publishes to ntfy, which reaches subscribers **without the hub**. Later its firmware also, then
+mainly, posts to the hub. **Nothing changes until the admin says so**, and the hub still never publishes to the
+device's topics.
+
+**Route.** `POST /api/ringer/events`, a surface of its own (not `/api/v1`, which is for people's devices, nor
+`/api/station/`).
+
+**Credential.** Two, both only for this: a Cloudflare Access service token on a path-scoped application for
+`/api/ringer/` (added by a person), and a random 256-bit bearer the hub stores only hashed. A platform admin makes,
+rotates (two valid during the change) and revokes it in Settings. It can post these events and nothing else: it reads
+nothing, and every other surface refuses it, as this one refuses every other credential. A stolen one could raise false
+alerts for everyone, so the route is rate limited, refusals are logged, and revoking takes effect on the next request.
+
+**Events.**
+
+```json
+{"id": "7f3a9c21-184", "type": "ring", "ago_s": 0.8, "test": false}
+```
+
+`type`: `ring`, `heartbeat`, `boot`, `fault`, `recovered`; a fault or recovery carries a short code. `id` is a random
+value picked at each boot and a counter, so a restart never reuses one. `ago_s` replaces the device's clock: a ring
+older than the pre-alert window is recorded and alerts nobody.
+
+**Idempotency.** One `id` is one event. A repeat answers 200 `duplicate` and does nothing. The hub answers 200 only once
+the event is committed by the leader, with what became of the app alert (`queued`, `none`).
+
+**Heartbeat.** Every 5 minutes, with whether the detector is armed (#608). After 15 minutes of silence, Health warns and
+the hub's own status push goes out (never the device's topics). Today's heartbeat is every 6 hours.
+
+**Hub down or mid-deploy.** A deploy answers 503 for a short time; an outage answers nothing. So ntfy stays:
+
+1. **Side by side (recommended first).** The device sends every ring to ntfy and to the hub at once, with the same `id`
+   in the ntfy message. The hub takes whichever arrives first and drops the other: one pre-alert, one app alert. A
+   member with both apps hears both, as before this step.
+2. **Fallback (later, if the admin wants less noise).** The device posts to the hub first and publishes to ntfy only if
+   there is no 200 within 3 s, or the 200 says no app alert will go (`none`). If the hub did accept and only the answer
+   was lost, the shared `id` still makes one pre-alert.
+
+Either way it keeps retrying the POST with the same `id` for the pre-alert window. The ntfy fallback reaches only people
+still subscribed there, so members keep that subscription for as long as it is the fallback. The hub keeps reading ntfy
+throughout, so turning the new path off (revoke the credential) returns to today.
+
+**Needed first:** push delivery proven (#563), and a firmware release in the device's own repository.
+
 ---
 
 ## 5. Audio, video and maps
