@@ -8,10 +8,13 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
+from jsonschema import Draft202012Validator
 
 from sizeup import responders as R
 from sizeup.cloud.hubstore import MonitorDb
 from sizeup.fence import FencedWrite
+from tests import openapi_spec as oas
 from tests.test_cad import make_cad
 from tests.test_incident_sources import T0, Rig
 
@@ -519,3 +522,23 @@ def test_the_cad_is_only_read_so_state_polls_cost_nothing_more(hub):
     hub.inside()
     hub.r.sweep()
     assert mark() == before
+
+
+# -- the shapes are the spec's -------------------------------------------------------------------------------------
+
+def test_every_result_fits_the_spec(hub):
+    """What a handler sends: the method's result with server_time (and rev, boundary) added."""
+    def fits(name, value):
+        f = oas.SPEC_DIR / f"schemas/{name}.yaml"
+        schema = oas.bundle(yaml.safe_load(f.read_text()), f)
+        assert [e.message for e in Draft202012Validator(schema).iter_errors(value)] == [], name
+
+    iid = hub.call()
+    now, rev = {"server_time": hub.clock()}, {"rev": "0" * 16}
+    fits("ResponseResult", {**hub.answer(iid, eta=60), **now})
+    fits("ResponseList", {**hub.r.responders(iid, hub.id["val"]), **now, **rev})
+    fits("DutyResult", {**hub.duty(), **now})
+    fits("DutyRoster", {**hub.r.duty(hub.id["val"]), **now, **rev})
+    fits("AreaResult", {**hub.share(), **now})
+    fits("AreaResult", {**hub.report(), **now})
+    fits("Area", {**hub.r.area(hub.id["val"], "p1"), "boundary": None, **now, **rev})
