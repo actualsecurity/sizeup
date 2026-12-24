@@ -8,14 +8,16 @@ middle of the street, plus the stretch in to the building. Here:
     lays(graph, call, hydrants, street)   {key: Lay} for the hydrants a way was found for
 
 - One search outward from the call reaches every hydrant (Dijkstra by length, both ways on every street).
-- The call joins the street its address names when that is within reach (Graph.snap_gate), so a corner house is measured
-  from its own street, not a nearer one behind it.
-- No hose is laid along a motorway, a trunk road or their ramps, so a hydrant across one is measured by the bridge or the
-  underpass, however near it looks.
+- Each end joins the nearest street or service road. The call joins the street its address names when that is within
+  reach, so a corner house is measured from its own street, not a nearer one behind it.
+- No hose is laid along or across a motorway, a parkway or their ramps (Graph.limited), the straight stretch at either end
+  included: a hydrant on the other side is measured by the bridge or the underpass, however near it looks. An ordinary
+  trunk road (Route 1) is a street like any other.
+- Two places on streets that don't join have no lay, never a guess across the gap.
 - A long lay is said as it is, never dropped: a hydrant 60 m away across the tracks may be half a mile of hose. Only one
   farther than MAX_M, or with no street within reach, has none.
 
-An estimate, and shown as one: no fence, grade, median, parked car or cut through a yard is known."""
+An estimate, and shown as one: no fence, grade, median, parked car, rail line at either end or cut through a yard is known."""
 
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ import heapq
 import math
 from typing import Hashable, Iterable, NamedTuple
 
-from sizeup.roadgraph import HIGHWAY, Graph, _dedupe, _metres
+from sizeup.roadgraph import SERVICE, Graph, _dedupe, _metres, street_key
 
 REACH_M = 75.0            # a hydrant or a call farther than this from every street: no lay
 MAX_M = 3000.0            # the longest lay looked for
@@ -64,8 +66,39 @@ def lays(graph: Graph | None, call: tuple[float, float], hydrants: Iterable[tupl
 
 
 def _join(graph: Graph, lon: float, lat: float, street: str = "") -> dict | None:
-    s = graph.snap_gate(lon, lat, street, max_m=REACH_M)
-    return s if s is not None and s["d"] <= REACH_M and graph.ecls[s["edge"]] not in HIGHWAY else None
+    """Where hose from (lon, lat) meets the streets: the nearest point of `street` within REACH_M, else of any street or
+    service road. Never by a stretch that crosses a highway. As Graph.snap: {edge, off (m from a), len, lon, lat}."""
+    here = graph.to_xy(lon, lat)
+    near = [(e, graph.xy(e)) for e in graph.near_edges(*here, REACH_M)]
+    shut = [pts for e, pts in near if graph.limited(e)]
+    want = street_key(street) if street else ""
+    found = []
+    for e, pts in near:
+        # a lot's aisle joined to no street is not where the hose goes; a street apart from the rest is
+        if graph.limited(e) or (graph.ecls[e] == SERVICE and not graph.main[graph.ea[e]]):
+            continue
+        d, off, i, t = graph._onto(pts, *here)
+        if d <= REACH_M:
+            found.append((not (want and want in graph.street_keys(e)), d, e, off, i, t))
+    for _, d, e, off, i, t in sorted(found):
+        (x1, y1), (x2, y2) = graph.xy(e)[i:i + 2]
+        # up to just short of the street: a ramp's end on the street, at that very corner, is not in the way
+        short = max(0.0, 1 - 0.5 / d) if d else 0.0
+        end = tuple(h + (s - h) * short for h, s in zip(here, (x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)))
+        if d and any(_crosses(here, end, pts) for pts in shut):
+            continue
+        (lon1, lat1), (lon2, lat2) = graph.ll(e)[i:i + 2]
+        return {"edge": e, "off": min(off, graph.elen[e]), "len": graph.elen[e],
+                "lon": lon1 + (lon2 - lon1) * t, "lat": lat1 + (lat2 - lat1) * t}
+    return None
+
+
+def _crosses(p, q, line) -> bool:
+    """Does the stretch p -> q meet the line (points)? Touching counts."""
+    def side(a, b, c):
+        v = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        return (v > 1e-6) - (v < -1e-6)
+    return any(side(p, q, a) != side(p, q, b) and side(a, b, p) != side(a, b, q) for a, b in zip(line, line[1:]))
 
 
 def _spread(graph: Graph, goal: dict, edges: set[int]) -> tuple[dict[int, float], dict[int, tuple[int, int]]]:
@@ -87,7 +120,7 @@ def _spread(graph: Graph, goal: dict, edges: set[int]) -> tuple[dict[int, float]
         left.discard(n)
         for half in graph.adj[n]:
             x = half >> 1
-            if graph.ecls[x] in HIGHWAY:
+            if graph.limited(x):
                 continue
             to = graph.ea[x] if half & 1 else graph.eb[x]
             if d + graph.elen[x] < dist.get(to, math.inf):

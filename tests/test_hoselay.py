@@ -77,6 +77,53 @@ def test_a_hydrant_across_a_highway_is_measured_by_the_way_round_never_across_or
     assert got.length_m == pytest.approx(10 + 200 + 100 + 200 + 10, abs=1)       # 80 m apart, 520 m of hose
 
 
+def test_no_lay_runs_along_a_highway_even_when_it_is_the_shorter_way():
+    """A motorway cuts the corner from (0, 0) to (400, 100), joined to the streets at both ends."""
+    g = grid(way(9, "I 95", [(1, 0, 0), (4, 400, 100)], cls="motorway"))
+    assert lay(g, (0, -5), (400, 105)).length_m == pytest.approx(5 + 400 + 100 + 5, abs=1)       # 412 m by the motorway
+
+
+@pytest.mark.parametrize("call, hydrant", [((200, 0), (200, 70)), ((200, 70), (200, 0))])
+def test_the_stretch_at_either_end_never_crosses_a_highway(call, hydrant):
+    """Main St at y = 0; at y = 70 no street, only the far side of a motorway at y = 40."""
+    g = Graph(build({"elements": [way(1, "Main Street", [(1, 0, 0), (2, 400, 0)]), way(2, "West Street", [(1, 0, 0), (3, 0, 300)]),
+                                  way(9, "I 95", [(20, -50, 40), (21, 450, 40)], cls="motorway")]}))
+    assert lay(g, call, hydrant) is None
+    assert lay(g, (200, 30), (300, -5)).length_m == pytest.approx(30 + 100 + 5, abs=1)           # this side of it: as ever
+
+
+def test_the_street_an_address_names_across_a_highway_is_not_the_way_in():
+    g = grid(way(9, "I 95", [(20, -50, 80), (21, 450, 80)], cls="motorway"))
+    assert lay(g, (200, 60), (100, 0), "Back St").length_m == pytest.approx(60 + 100, abs=1)     # in from Main St
+
+
+@pytest.mark.parametrize("ends", [((200, 0), (200, 60)), ((200, 60), (200, 0))])
+def test_a_service_road_is_a_way_and_what_stands_on_it_is_measured_along_it(ends):
+    g = Graph(build({"elements": [way(1, "Main Street", [(1, 0, 0), (2, 400, 0)]),
+                                  way(2, "", [(1, 0, 0), (5, 0, 200), (6, 200, 200), (7, 200, 60)], cls="service")]}))
+    assert lay(g, *ends).length_m == pytest.approx(200 + 200 + 200 + 140, abs=1)
+
+
+def test_a_street_that_joins_nothing_has_no_lay_from_the_others_and_a_lots_aisle_is_no_street():
+    g = grid(way(5, "Apart Lane", [(40, 200, 170), (41, 300, 170)]), way(6, "", [(50, 100, 20), (51, 200, 20)], cls="service"))
+    assert lay(g, (250, 170), (100, 0)) is None
+    assert lay(g, (210, 170), (290, 170)).length_m == pytest.approx(80, abs=1)                   # both on it
+    assert lay(g, (150, 25), (150, 0)).length_m == pytest.approx(25, abs=1)                      # Main St, past the aisle
+
+
+def test_a_main_road_with_houses_on_it_is_a_street():
+    g = grid(way(5, "Post Road; US 1", [(1, 0, 0), (60, 0, -200), (61, 400, -200)], cls="trunk"))
+    assert lay(g, (200, -190), (300, -205), "Post Rd").length_m == pytest.approx(10 + 100 + 5, abs=1)
+
+
+@pytest.mark.parametrize("pts", [[(1, 0, 0), (3, 0, 100)], [(3, 0, 100), (1, 0, 0)]])
+def test_a_street_is_travelled_both_ways_however_it_was_drawn(pts):
+    g = Graph(build({"elements": [way(1, "Main Street", [(1, 0, 0), (2, 400, 0)]), way(2, "Back Street", [(3, 0, 100), (4, 400, 100)]),
+                                  way(3, "West Street", pts, oneway="yes")]}))
+    for call, hydrant in (((50, 0), (50, 100)), ((50, 100), (50, 0))):
+        assert lay(g, call, hydrant).length_m == pytest.approx(50 + 100 + 50, abs=1)
+
+
 @pytest.mark.parametrize("hydrant", [(100, -200), (2000, 0)])
 def test_no_street_within_reach_is_no_lay(hydrant):
     assert lay(grid(), (200, 0), hydrant) is None
