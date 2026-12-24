@@ -219,3 +219,17 @@ def test_a_card_in_use_is_not_taken_into_a_row_until_it_is_left(browser, site, h
         pg.evaluate("() => stopPlay()")
     wait_nested(pg)
     assert str(p) not in cards(pg)
+
+
+def test_a_card_held_open_drops_the_nested_buttons_when_the_page_comes_out(browser, site):
+    p = page(site)
+    pg = console(browser, site)
+    pg.wait_for_function("document.querySelectorAll('#q-queued > li').length === 1")
+    pg.click("#q-queued > li .qh")                                      # open: kept as a full card
+    county(site)
+    pg.wait_for_function("cad.state.incidents.some((i) => i.nested_in)")
+    pg.wait_for_function("document.querySelectorAll('#q-queued > li').length === 2")
+    county(site, eid="A2", where="47 MODELTON ST")                      # two calls it could be: the page is out
+    pg.wait_for_function("!cad.state.incidents.some((i) => i.nested_in)")
+    pg.wait_for_function("![...document.querySelectorAll('button')].some((b) => b.offsetParent && b.textContent === 'Separate')")
+    assert pg.errors == [] and p

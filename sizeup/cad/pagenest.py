@@ -95,7 +95,7 @@ def rescue_is_a_unit(text: str, is_unit) -> bool:
 # Words that say nothing of an emergency, taken out before the page's words are read: an alarm as it is paged, a
 # department's own name, and the other apparatus ("rescue" numbers are _without_units': only a unit on the board)
 _WHAT = r"(?:smoke|fire|carbon monoxide|co|c o)"
-ALARMS = re.compile(rf"\b{_WHAT}(?: (?:and )?{_WHAT})* (?:alarm|detector)s?(?: activations?)?\b|\bmedical alarm\b|"
+ALARMS = re.compile(rf"\b{_WHAT}(?: (?:and )?{_WHAT})* (?:alarm|detector)s?(?: activations?)?\b|"
                     r"\b(?:residential|commercial) co\b")
 AGENCY = re.compile(r"\bfire (?:department|dept|district|patrol|police|company|chief|headquarters|hydrant|control)s?\b")
 APPARATUS_SAID = re.compile(r"\b(?:tower ladder|engine|ladder|tower|squad|truck|battalion|car|chief|ambulance|medic|utility|"
@@ -134,7 +134,8 @@ EMERGENCY = tuple((kind, re.compile(rf"\b(?:{words})\b"), covered) for kind, wor
             r"chest pains?|heart (?:attack|problem)|overdos\w*|seizure|stroke|chok\w*|bleeding|medical|ems|ambulance|"
             r"(?:man|woman|person|party|male|female|subject|patient) (?:is )?down|fall|fallen|fell|passed out|faint\w*|"
             r"shot|shooting|stab\w*|suicid\w*|electrocut\w*|labor|birth|delivery|pain|sick|diabet\w*|allerg\w*|burns|"
-            r"hanging|jumper|over dose\w*|narcan|seizing|hart attack|lacerat\w*|amputat\w*|impaled?|broken|ledge|born|electric?ut\w*|breathe", _EMS),
+            r"hanging|jumper|over dose\w*|narcan|seizing|hart attack|lacerat\w*|amputat\w*|impaled?|broken|ledge|born|electric?ut\w*|breathe|asthma\w*|anaphyla\w*|vomit\w*|dizz\w*|nause\w*|mental status|syncope|"
+            r"trauma|bite|threatening|to jump", _EMS),
     ("injury", r"injur\w*|hurt", lambda t, s: _EMS(t, s) or t in ("MVA", "RESCUE")),
     ("electrical", r"wires?|power lines?|lines down|arcing|sparking|transformer|electrical|electricity", _FAMILY("electric")),
     ("gas", r"gas|propane|fumes", _FAMILY("gas")),
@@ -142,7 +143,11 @@ EMERGENCY = tuple((kind, re.compile(rf"\b(?:{words})\b"), covered) for kind, wor
     ("hazmat", r"hazmat|haz mat|hazardous|spill\w*", lambda t, s: t == "HAZARD"),
     ("down", r"down", lambda t, s: t == "HAZARD"),
     ("other danger", r"missing|evacuat\w*|get out|suspicious|powder|sinkhole|acid|leaking|sparks|over turned|"
-                     r"(?:car|vehicle|truck) into|main break|boom|hit|helicopter|aircraft|caught in|horse|snake", lambda t, s: False),
+                     r"(?:car|vehicle|truck) into|main break|boom|hit|helicopter|aircraft|caught in|horse|snake|machete|dog bite|chlorine|ammonia|radiation|screaming", lambda t, s: False),
+    # an alarm of another kind is not the fire alarm the county has
+    ("another alarm", r"(?:panic|police|hold ?up|burglar\w*|intrusion|intruder|robbery|duress|pool|life ?line|life ?alert|personal|"
+                      r"pendant|elevator|door|car|weather|tornado) (?:alarm|detector)s?|people stuck|persons? stuck",
+     lambda t, s: False),
 ))
 
 

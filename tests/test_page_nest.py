@@ -345,7 +345,7 @@ def test_the_words_alone_against_an_alarm(words):
 
 @pytest.mark.parametrize("words", [
     "commercial alarm", "residential fire alarm", "automatic fire alarm", "smoke detector activation",
-    "smoke and carbon monoxide detectors", "carbon monoxide alarm", "medical alarm", "water flow alarm",
+    "smoke and carbon monoxide detectors", "carbon monoxide alarm", "water flow alarm",
     "Port Chester Fire Department full response", "Rescue 41 and Rescue forty, commercial alarm",
     "Rescue forty one, Rescue Company, Engine 60, Ambulance 41, commercial alarm",
 ])
@@ -715,6 +715,9 @@ trench cave in|confined space|stuck in a machine|hand caught in equipment|impale
 people overcome by fumes|chemical spill|acid leak|hazmat incident|fuel leaking|propane tank venting|gas main break
 water main break flooding cars|sinkhole|aircraft down|helicopter landing|suspicious package|white powder|mayday
 may day mayday|maday|firefighter down|fire fighter trapped|member missing|evacuate the building|everyone get out
+medical alarm|panic alarm|police alarm|hold up alarm|holdup alarm|burglar alarm|pool alarm|lifeline alarm|personal alarm
+radiation detector|apartment alarm woman screaming|elevator alarm people stuck|asthma attack|anaphylaxis|vomiting and dizzy
+altered mental status|syncope|head trauma|dog bite|man with a machete|threatening to jump|odor of chlorine
 kid stuck in a swing|finger stuck in a ring|horse in a pool|snake in the house
 """.strip().replace("\n", "|").split("|")
 
@@ -729,7 +732,7 @@ ORDINARY = [
 ]
 ORDINARY_OTHER = [
     ("ALARM/CO-RESD", "carbon monoxide alarm"), ("ALARM/CO-RESD", "carbon monoxide detector activation"),
-    ("ALARM/CO-RESD", "residential co"), ("ALARM/CO-COMM", "co detector activation"), ("HAZARD/GAS", "odor of gas"),
+    ("ALARM/CO-RESD", "residential co"), ("ALARM/CO-COMM", "co detector activation"), ("ALARM/MED", "medical alarm"), ("HAZARD/GAS", "odor of gas"),
     ("HAZARD/GAS", "inside odor of gas"), ("HAZARD/GAS", "smell of natural gas"), ("HAZARD/GAS", "gas leak"),
     ("HAZARD/GAS", "inside order gas"), ("INVEST/OUTSIDE", "odor of smoke"), ("INVEST/OUTSIDE", "smoke condition"),
     ("INVEST/OUTSIDE", "outside order of gas by the site"),
@@ -758,6 +761,13 @@ def test_on_a_weak_tie_every_emergency_is_a_full_card(tmp_path, words):
         (tmp_path / str(i)).mkdir()
         rig, a, p = weak(tmp_path / str(i), said)
         assert nested(rig, p) is None, said
+
+
+@pytest.mark.parametrize("words", ["asthma attack", "anaphylaxis", "syncope", "dog bite", "man with a machete", "odor of chlorine",
+                                   "medical alarm", "panic alarm", "threatening to jump"])
+def test_on_a_strong_tie_another_emergency_is_a_full_card(tmp_path, words):
+    rig, a, p = weak(tmp_path, words, where="47 Samplefort Avenue")
+    assert nested(rig, p) is None
 
 
 @pytest.mark.parametrize("words", ORDINARY)

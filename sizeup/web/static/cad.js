@@ -897,7 +897,7 @@ function renderQueue() {
   const full = (cad.fullSeen ||= new Set());
   for (const i of incidents()) if (i.status === "queued" && !isNested(i)) full.add(i.id); else full.delete(i.id);
   const byAge = (a, b) => a.created_at - b.created_at;        // oldest first
-  const sig = (i) => JSON.stringify([i.status, i.number, i.type, i.subtype, i.address, i.unit, i.location_qualifier, i.id === cad.sel, i.emergency,
+  const sig = (i) => JSON.stringify([i.nested_in && i.nested_in.into, i.status, i.number, i.type, i.subtype, i.address, i.unit, i.location_qualifier, i.id === cad.sel, i.emergency,
     i.until_at, untilInfo(i)?.text, i.disposition, i.type_note, unconfirmed(i), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name)]),
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
     i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
@@ -1043,7 +1043,7 @@ function renderDetail() {
     const mbox = $("#d-qmerge"), mo = inc.merge_offer;
     show(mbox, !!mo);
     if (mo) {
-      const sig = JSON.stringify([inc.id, mo, BOARD || !canDo("dispatch")]);
+      const sig = JSON.stringify([inc.id, mo, inc.nested_in && inc.nested_in.into, BOARD || !canDo("dispatch")]);
       if (mbox._sig !== sig) {
         mbox._sig = sig;
         if (BOARD || !canDo("dispatch")) mbox.replaceChildren(el("span", "", `Same call as ${mo.ref}?`));
