@@ -1,0 +1,23 @@
+type: object
+description: >
+  A hydrant near a call. A class that was tested and one that is only assumed are two fields, so an assumed one cannot be
+  shown as tested by mistake.
+required: [id, number, status, tested_class, assumed_class, flow_gpm, distance_m, lat, lon]
+properties:
+  id: {type: string}
+  number: {type: string, description: "As on the department's maps; empty when it has none."}
+  status:
+    type: string
+    description: "in_service | oos | restricted | dry | unknown; clients must tolerate a value they do not know."
+  tested_class:
+    type: [string, "null"]
+    description: "NFPA 291 class (AA, A, B, C) from a flow test or set by an admin; null when never tested."
+  assumed_class:
+    type: [string, "null"]
+    description: The class the department assumes for an untested hydrant; null when it is tested, or none is assumed.
+  flow_gpm:
+    type: [integer, "null"]
+    description: Rated flow at 20 psi residual when both pressures are known, else the flow as recorded; null, untested.
+  distance_m: {type: integer, description: "Straight line from the call's map point. Not a hose lay along the street."}
+  lat: {type: number}
+  lon: {type: number}

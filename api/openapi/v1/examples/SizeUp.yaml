@@ -1,0 +1,20 @@
+incident_id: "1042"
+hydrants:
+  near:
+    - {id: h1, number: EX-1, status: in_service, tested_class: A, assumed_class: null, flow_gpm: 1250, distance_m: 47, lat: 41.4998, lon: -73.5004}
+    - {id: h2, number: EX-2, status: oos, tested_class: null, assumed_class: C, flow_gpm: null, distance_m: 57, lat: 41.5004, lon: -73.4995}
+  out_of_service:
+    - {id: h2, number: EX-2, status: oos, tested_class: null, assumed_class: C, flow_gpm: null, distance_m: 57, lat: 41.5004, lon: -73.4995}
+building: {at_point: true, height_ft: 31.5, height_as_of: "2023-04-02", year_built: 1927, living_area_sqft: 2140, style: Old style, use_code: "220", heat: Hot water, fuel: Gas, record_as_of: "2025 roll, May 2026"}
+history:
+  total: 2
+  recent:
+    - {incident_id: "977", number: "26-000101", created_at: 1764547200.0, type: ALARM, subtype: COMM, disposition: "FALSE", status: closed, units: [E61]}
+  past_year:
+    total: 1
+    false_alarms: 1
+    by_type:
+      - {type: ALARM, total: 1}
+failed: []
+server_time: 1767225800.0
+rev: 5a6b7c8d9e0f1a2b

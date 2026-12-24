@@ -706,6 +706,22 @@ writes. `/me` is PR 2's.
 
 ---
 
+### 10.2 The size-up (#1215): spec only, not served yet
+
+`GET /api/v1/incidents/{id}/size-up` will answer `schemas/SizeUp.yaml`: the nearest hydrants, the building and earlier
+calls there. The path joins `openapi.yaml` in the pull request that serves it, because the route table and the spec's
+paths must be the same set.
+
+- **Its own resource, not more fields on the detail:** the detail's rev moves with every note and radio row, this one
+  rarely, so a phone that asks again gets a 304.
+- **"None" and "not known" differ.** An empty list is a fact; null is a gap; a part that could not be read is also named
+  in `failed`. The app words the three differently.
+- **An assumed hydrant class is another field than a tested one.**
+- **Never sent:** the parcel owner's name, and an earlier call's caller, remarks or address.
+- **A read writes nothing:** `History.here()` keys the incident as it reads, so the handler needs a path that does not.
+
+---
+
 ## 11. Decisions
 
 Tracked as a checklist in #556.

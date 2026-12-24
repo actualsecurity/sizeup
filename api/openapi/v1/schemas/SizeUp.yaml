@@ -1,0 +1,77 @@
+type: object
+description: >
+  What the hub knows around a call that changes rarely: water, the building, and earlier calls there (#1215). The notes and
+  pre-plan points on the building are in the incident's own detail. A part is null when the hub does not know (no map
+  point on the call, no data for the place), which is not the same as an empty list: the app says "not known", never
+  "none". A part that could not be read is null and named in `failed`, and never costs the others.
+required: [incident_id, hydrants, building, history, failed, server_time, rev]
+properties:
+  incident_id: {type: string}
+  hydrants:
+    type: [object, "null"]
+    description: Around the call's map point, removed ones never.
+    required: [near, out_of_service]
+    properties:
+      near:
+        type: array
+        description: The nearest, nearest first, whatever their status. At most 5, within 300 m. Empty, none that close.
+        items:
+          $ref: ./Hydrant.yaml
+      out_of_service:
+        type: array
+        description: Every one within 300 m that gives no water (out of service or dry), nearest first; some are in `near` too.
+        items:
+          $ref: ./Hydrant.yaml
+  building:
+    type: [object, "null"]
+    description: >
+      The building at the call's map point, null when the county has none there. County records: its height from aerial
+      photos, the rest from the tax roll. Dated, and not survey-accurate: the app shows each `..._as_of` beside what it
+      dates. The owner's name is never sent.
+    required: [at_point, height_ft, height_as_of, year_built, living_area_sqft, style, use_code, heat, fuel, record_as_of]
+    properties:
+      at_point:
+        type: boolean
+        description: True when the call's map point is inside this building; false when it is only the nearest one.
+      height_ft: {type: [number, "null"]}
+      height_as_of: {type: string, description: "When the height was measured, as the county words it; empty when not known."}
+      year_built: {type: [integer, "null"]}
+      living_area_sqft: {type: [integer, "null"]}
+      style: {type: string, description: "As the tax roll words it; empty when not known, as the next three."}
+      use_code: {type: string, description: "New York State property class code (411: apartments)."}
+      heat: {type: string}
+      fuel: {type: string}
+      record_as_of: {type: string, description: "The tax roll's date, as the county words it; empty with no record."}
+  history:
+    type: [object, "null"]
+    description: The department's earlier calls at this building, this call left out.
+    required: [total, recent, past_year]
+    properties:
+      total: {type: integer}
+      recent:
+        type: array
+        description: The last 5, newest first.
+        items:
+          $ref: ./PastCall.yaml
+      past_year:
+        type: object
+        required: [total, false_alarms, by_type]
+        properties:
+          total: {type: integer}
+          false_alarms: {type: integer}
+          by_type:
+            type: array
+            description: Most frequent first.
+            items:
+              type: object
+              required: [type, total]
+              properties:
+                type: {type: string, description: "The event type code (ALARM)."}
+                total: {type: integer}
+  failed:
+    type: array
+    description: The parts the hub could not read this time; ask again. Empty when all were read.
+    items: {type: string, description: "hydrants | building | history; clients must tolerate a value they do not know."}
+  server_time: {type: number}
+  rev:
+    $ref: ./Rev.yaml
