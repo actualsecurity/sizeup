@@ -1,0 +1,26 @@
+type: object
+description: >
+  Who is in the area now. Only members inside, with a report that has not expired, are listed: outside, paused,
+  off and gone quiet all look the same to others (not listed). No paging.
+required: [items, mine, boundary, server_time, rev]
+properties:
+  items:
+    type: array
+    items:
+      type: object
+      required: [person, reported_at, expires_at]
+      properties:
+        person:
+          $ref: ./Person.yaml
+        reported_at: {type: number, description: "Show the age."}
+        expires_at: {type: number, description: "The app drops the row at this time by itself."}
+  mine:
+    $ref: ./AreaMine.yaml
+  boundary:
+    description: Null until an admin sets one; then there is nothing to watch.
+    oneOf:
+      - $ref: ./Boundary.yaml
+      - type: "null"
+  server_time: {type: number}
+  rev:
+    $ref: ./Rev.yaml
