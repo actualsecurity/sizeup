@@ -470,6 +470,7 @@ devices, about 40 calls) on the Notifier thread.
 | Media | Today | For the app |
 |---|---|---|
 | Clip / dispatch WAV | `GET /api/audio/<id>.wav`, `/api/cad/dispatch/<id>.wav` with the cookie | `GET /api/v1/media/clip/<id>` with a bearer returns `{url, expires_at}`: an **S3 presigned URL** (clips already in S3) or a **hub-signed media URL** (`/m/<token>`, HMAC, 5 min, bound to the device and the object). AVPlayer and ExoPlayer can't reliably send `Authorization` on streamed media, hence URLs |
+| Live radio and clips | console only | [§5.1](#51-radio-audio-live-and-recorded-564-spec-only): the token in a header, no signed URL |
 | Listen | presigned S3, 20 min, random key | reused as is |
 | Format | WAV (no ffmpeg in the hub image) | WAV is about 1 MB a minute. **ffmpeg in the hub image** (D11) gives AAC at 24 kbit/s, 0.18 MB a minute, before the app plays much audio on cellular. The image grows by about 40-80 MB (**unverified**) |
 | Camera live HLS | proxied, cookie, 8 streams hub-wide | a hub-signed token in the path; the hub **rewrites playlists** so every chunklist and segment URL carries it. Mobile viewers count against `STREAM_MAX` (8), so the app shows "busy" gracefully. About 26 KB/s per stream |
@@ -480,6 +481,150 @@ devices, about 40 calls) on the Notifier thread.
 
 **Unverified:** OpenFreeMap's terms for app traffic and offline packs (free, keyless, no SLA; confirm before shipping
 offline maps, or self-host PMTiles of the response area); the camera sources' terms for redistribution to mobile viewers.
+
+### 5.1 Radio audio: live and recorded (#564, spec only)
+
+A responder on the way hears the channel, on cellular, with the phone locked, often in a car. Speech-to-text mishears;
+the recording is the truth. **Nothing here is served yet** and the paths are not in `openapi.yaml`
+(`tests/test_api_v1_audio_spec.py` holds them). Behind the `media` feature, a signed-in device, role `read`.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/channels` | the channels the person may play, with a busy hint |
+| `GET /api/v1/listen?channel=…` | listen live: one long NDJSON answer |
+| `GET /api/v1/listen/{listen_id}/keep` | still listening |
+| `GET /api/v1/listen/{listen_id}/end` | stop now |
+| `GET /api/v1/clips/{id}/audio` | a recording |
+
+All are GETs. A listen is a lease in the hub's memory: it changes no dispatch data and writes no database. The call's
+transmissions are already in `GET /api/v1/incidents/{id}` (`radio`: id, channel, time, text, `has_audio`). It does
+**not** send their length today: the handler adds `duration_s`, `channel_key` and `voice_at_s` (`schemas/RadioAudio.yaml`).
+
+**Who may hear what** is the console's rules, checked on the hub for the list, for every new transmission of a listen
+and for every clip: other P25 systems only for a signed-in person (a device always is one), then the relay's `may_hear`
+hook. Encrypted, Record off, and tier off or activity-only channels are not listed and never streamed. A recording made
+before Record was turned off stays playable, as on the console.
+
+**The live rules** (#986): the station streams a channel only while some listen or console listener holds it. Live
+chunks are never stored, never shown as a recording, never sent to speech-to-text. The recording is the clip.
+
+#### Live format
+
+The hub already has the audio as 250 ms chunks of 8 kHz μ-law in a shared in-memory ring (`sizeup/cloud/liveaudio.py`).
+
+| | Raw chunks + `AVAudioEngine` (**recommended**) | HLS + `AVPlayer` | Endless AAC/MP3/WAV + `AVPlayer` |
+|---|---|---|---|
+| Delay after key-up | about 1.3 to 2 s (#1036's budget, the web player) | 4 s at best with 1 s segments; 18 s or more with Apple's 6 s target | unknown: the player's own buffer |
+| Data while talking | 11 KB/s (mu-law, base64, JSON), about 40 MB per hour of speech | at least 4 KB/s (AAC 32 kbit/s) plus playlists | 4 KB/s or more |
+| Data while quiet | keep-alives and `keep`, about 1 MB an hour (estimate) | silent segments, about 14 MB an hour or more | silence, continuous |
+| Hub CPU and memory | no encoding; see the cost below | an encoder and segmenter for each listened channel; ffmpeg in the image | an encoder for each channel |
+| New hub code | a follow-many-streams reader over the ring | encoder, silence filler, segmenter, playlists, auth for media | encoder, silence filler |
+| Sends the bearer header | yes (`URLSession`) | no supported way: needs a signed URL or cookie | the same |
+| Locked screen | **must be proven on a phone** | the documented way | undocumented for live |
+
+Why not HLS: Apple's authoring spec asks for 6 s target durations and at least six segments in a live playlist, and RFC
+8216 has a player start three target durations from the end. Radio is silent most of the time, so the hub would have to
+make and encode silence to keep the playlist moving. Why not an endless stream: Apple requires byte-range support of
+servers for progressive media, and we found no Apple document of a live use of it.
+
+**Battery.** A live listen keeps the cellular radio and the audio hardware awake in every option. That is the price of
+listening, so the app ends the listen whenever nothing can be heard.
+
+**The spike that decides it, before any handler is written.** On a real iPhone, locked, on cellular and in CarPlay, for
+an hour with long quiet stretches: does the app stay running and receive, with the `audio` background mode, a `.playback`
+session and the engine rendering zeros between transmissions? Apple's developer forum says playing silence to stay
+alive is not a supported technique (read only as a search excerpt), and we found nothing on whether a quiet radio
+being listened to counts. Also: does
+`URLSession` deliver each line as it arrives with the `Authorization` header (Apple lists that header as reserved), and
+what does a notification sound do to our audio? If it fails, the fallbacks are HLS from the same ring (slower, much
+more hub code, a signed URL), or Apple's PushToTalk framework (unverified for receive-only use, needs its own pushes).
+
+#### A listen's life
+
+- **Open.** The first line names the listen, its channels and the lease (12 s, kept every 4 s). Lines follow: `stream`,
+  `audio`, `end`, `alert`, `status`, `close`, and an empty line every 5 s when quiet. One connection carries every
+  channel of the listen, so a new transmission costs no new request. The app plays one transmission at a time: Priority
+  first, then in air-time order.
+- **Keep.** Only while the person can hear it. A keep with an expired token is a 401: refresh and repeat (the refresh
+  token must be readable with the phone locked: Keychain "after first unlock"). A revoked device or deactivated person
+  stops within one lease.
+- **End.** `end`, or close the connection. The app ends on: Listen off, pause, mute, a phone call or other
+  interruption, headphones or the car disconnecting. It reopens after an interruption only if Listen is still on.
+- **Lost signal.** The lease lapses 12 s after the last keep; the station then stops within a few seconds. The app, on
+  12 s without a line or on `NWPathMonitor` reporting a new path, opens again (waits of 0.5, 1, 2, then 5 s) with the
+  same channels and `have=`. The hub keeps an ended transmission's audio only about 10 s: what was missed longer ago is
+  not replayed live. Its recording is in the call's radio.
+- **Network change.** The same: the new listen supersedes the old one, which is often still open on the dead path.
+- **Locked.** Nothing changes, if the spike holds.
+- **Deploy.** The old hub sends `close` `handover`, or the connection drops. Opening may answer 503 `updating` with
+  `Retry-After`; `keep` answers 404 `listen_ended`. The app opens again. The ring is the old hub's alone, so the
+  transmission on the air may be lost live; its recording arrives at the new hub. The station may refuse that one
+  transmission for 60 s if it posts before the app is back.
+- **Recording or live.** After `end` `clip` with every `seq` heard, the clips are heard: don't play them again. With a
+  gap, or `lost`, play the clip from where live stopped.
+- **Station away.** `live_available` is false and nothing streams. Recordings still work.
+
+#### Cost and limits
+
+Measured on 2026-12-24 on a development Mac over loopback (no TLS, no tunnel), with the real relay and ring, one
+stream talking, mu-law, a thread per listener: 10 and 40 listeners added **0.3 to 0.7 MB each**; 60 joining a full
+120 s ring added 48 MB, **0.8 MB each**, since a listener joining late is sent what the ring holds. CPU was about
+**0.03 % of a core each** (1.8 % at 60). The audio ring is shared and already capped at 32 MB. Not measured: the Fargate
+task (ARM, slower cores), kernel socket buffers behind `cloudflared`, `pcm16_8k`, the multi-channel reader (not built).
+
+Caps: **1 listen per device, 2 per person, 60 on the hub**, apart from the console's 40. Sixty is meant to hold a large
+fire. **Memory needed: budget 2 MB a listen, 120 MB at the cap** (of the task's 3 GB), and the handler sends a joiner's
+backlog in pieces of at most 64 KB.
+
+**Short of memory, new listens go first.** While the task's memory use is above 80 %, a new listen is refused (503
+`busy`, `Retry-After`). This happens before dispatch, the console or anyone already listening feels anything: no
+running listen is dropped to make room, and recordings still play. A test holds this.
+
+A write that does not complete in 10 s drops the connection; there is no per-listener queue; a listen ends after 4
+hours. The hub once ran out of memory from a slow leak: the handler's tests must open and drop thousands of listens and
+show the relay's listeners, threads and slots back at zero, and Health shows open listens and refusals.
+
+#### Recordings
+
+Fetched with the token in a header, kept on the phone, played from the file. So **no signed URL is needed for audio**,
+which replaces the signed media URL above for clips (cameras and HLS still need one, #564).
+
+- **Size.** The WAV is 16 KB/s, about 1 MB a minute; an 8 s transmission is 128 KB. `format=mulaw` halves it and is made
+  in the hub from the WAV on request (numpy, as the relay already converts live chunks), never stored. That `AVAudioPlayer`
+  plays a mu-law WAV is part of the spike. AAC would be about five times smaller than WAV but needs ffmpeg in the image
+  (D11): not needed for audio alone; decide again on measured use.
+- **Fetch** what the person taps, and at most the next few. Not a whole call unasked. Honour Low Data Mode.
+- **Cache.** `Cache-Control: private, max-age=86400`, with an ETag. Files stay out of backups and are deleted on sign-out
+  and on `device_revoked`.
+
+#### Alerts, lock screen, CarPlay
+
+- **Never over an alert.** The listen sends `alert` (a dispatch, an emergency alarm, an incoming page), so the app knows
+  even though it may not learn of the push. For the alert's sound and any spoken announcement: live audio is turned down
+  to a quarter, as the console does for its tone, never paused; a recording is paused and resumed. An emergency
+  transmission is never turned down. The system's interruptions (a call, Siri) end the listen.
+- **Now Playing.** Live: title = the channel's `name`, artist = "Live" and the key-up's time,
+  `MPNowPlayingInfoPropertyIsLiveStream` = 1; commands play and pause (pause ends the listen). Quiet: the channels'
+  names, "Listening". A recording: title = the channel, artist = its time, with duration and position; play, pause,
+  previous and next in the call's list. No transcript, address or unit on the lock screen.
+- **CarPlay** needs Apple's CarPlay audio entitlement (`com.apple.developer.carplay-audio`), asked for separately.
+  Activate the audio session only when the person starts listening: it stops the car's own radio.
+
+#### Hub work
+
+The station does not change. On the hub: a reader that follows the streams of several channels, and a lease per
+listener (today a fixed 6 s); a streaming answer in `/api/v1` (its handlers return whole bodies today), which holds no
+request slot; `alert` lines; the five handlers; the three row fields. About 600 lines and as much again of tests, in
+two PRs (recordings first: they are small and useful alone). All of it waits for device sign-in (#558).
+
+Sources: Apple, [playback category](https://developer.apple.com/documentation/avfaudio/avaudiosession/category-swift.struct/playback),
+[HLS authoring specification](https://developer.apple.com/documentation/http-live-streaming/hls-authoring-specification-for-apple-devices),
+[reserved headers](https://developer.apple.com/documentation/foundation/nsurlrequest),
+[byte ranges](https://developer.apple.com/library/archive/documentation/AppleApplications/Reference/SafariWebContent/CreatingVideoforSafarioniPhone/CreatingVideoforSafarioniPhone.html),
+[on playing silence](https://developer.apple.com/forums/thread/677098),
+[CarPlay guide](https://developer.apple.com/download/files/CarPlay-Developer-Guide.pdf),
+[live stream Now Playing](https://developer.apple.com/documentation/mediaplayer/mpnowplayinginfopropertyislivestream);
+[RFC 8216](https://www.rfc-editor.org/rfc/rfc8216.txt).
 
 ---
 
