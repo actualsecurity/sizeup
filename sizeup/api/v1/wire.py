@@ -47,6 +47,6 @@ def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | No
 
     svc = AuthService(DeviceDb(mdb, time.time), keys, people, access, config, switches, activity, log)
     cad.devices = svc  # Settings > Users: devices (CadApi /api/cad/devices)
-    cad.settings.on_deactivate = svc.user_deactivated  # a deactivated person's devices are revoked at once
+    cad.settings.on_people_change = svc.people_changed  # deactivated, re-emailed or imported away: revoked at once
     log(f"mobile sign-in: on (key ids {', '.join(keys.kids())}, {len(config.clients)} app(s))")
     return svc

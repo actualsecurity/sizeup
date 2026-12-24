@@ -4093,8 +4093,17 @@ class Editor:
     # last_seen / last_ip / last_ua (sizeup/cad/activity.py) are left out: where someone was is their
     # activity, an admin's to see (GET /api/cad/activity), not every reader of the Settings page's.
     OPERATOR_COLUMNS = "id, name, role, active, created_at, updated_at, email, callsign"
-    # fn(email): the app's device sign-in revokes the devices of an email that stopped being an active sign-in (#558)
-    on_deactivate = staticmethod(lambda email: None)
+    # fn(): the app's device sign-in revokes the devices whose person is no longer an active row under that email (#558);
+    # told after a deactivation, an email change and an import
+    on_people_change = staticmethod(lambda: None)
+
+    def _people_changed(self) -> None:
+        try:
+            self.on_people_change()
+        except FencedWrite:
+            raise
+        except Exception as e:  # noqa: BLE001 - the edit is saved; the resolver refuses those devices all the same
+            self.cad.log(f"CAD: users: the app's devices not revoked now ({type(e).__name__})")
 
     def operators(self) -> list[dict]:
         rows = self.store.q(f"SELECT {self.OPERATOR_COLUMNS} FROM operators ORDER BY active DESC, name COLLATE NOCASE")
@@ -4117,7 +4126,8 @@ class Editor:
     def _unlinked(self, email: str) -> dict | None:
         """An operator entered by hand with this email as its name and no email yet: the leader's person() links it
         (sets its email); a fenced task (#501) reads it as it would be, its role and active as they are."""
-        return self.store.one("SELECT name, callsign, role, active FROM operators WHERE name = ? AND email = ''", (email,))
+        return self.store.one("SELECT id, name, callsign, role, active FROM operators WHERE name = ? AND email = ''",
+                              (email,))
 
     def person(self, email: str) -> dict:
         """{email, name, callsign, operator} for a verified email. An email not on the list is added
@@ -4188,10 +4198,10 @@ class Editor:
         return {"email": email, "role": role, "active": active, "may": may, "bootstrap": not admins}
 
     def known_person(self, email: str) -> dict | None:
-        """{name, role, active} of the operator this sign-in email is (or one entered by hand with it as its name), else
+        """{id, name, role, active} of the operator this sign-in email is (or one entered by hand with it as its name), else
         None. Never writes: the app's sign-in (#558) asks it who may have a device."""
         email = email.strip().lower()
-        return (self.store.one("SELECT name, callsign, role, active FROM operators WHERE email = ?", (email,))
+        return (self.store.one("SELECT id, name, callsign, role, active FROM operators WHERE email = ?", (email,))
                 or self._unlinked(email))
 
     def whoami(self, email: str) -> dict:
@@ -4296,14 +4306,8 @@ class Editor:
             self._audit(db, now, op, "users", cur["name"], {k: a for k, (a, _) in diff.items()}, {k: b for k, (_, b) in diff.items()})
             if "platform_admin" in (cur["role"], new["role"]) and "role" in diff:     # its own entry
                 self._audit(db, now, op, "users", f"{cur['name']} (platform_admin)", cur["role"], new["role"])
-        was = cur["email"] or (cur["name"] if "@" in cur["name"] else "")      # (an unlinked one: its name)
-        if was and ("active" in diff and not new["active"] or "email" in diff):
-            try:                    # deactivated, or the sign-in email changed: the old one's devices go
-                self.on_deactivate(was)
-            except FencedWrite:
-                raise
-            except Exception as e:  # noqa: BLE001 - the edit is saved; the resolver revokes them on their next call
-                self.cad.log(f"CAD: users: the app's devices of {cur['email']} not revoked now ({type(e).__name__})")
+        if "active" in diff and not new["active"] or "email" in diff:
+            self._people_changed()
         return self._operator(oid)
 
     def _operator(self, oid: int) -> dict:
@@ -4674,6 +4678,8 @@ class Editor:
         self._use(L, ov)
         self.store.sync_units()
         self.store.rev += 1
+        if ops is not None:
+            self._people_changed()
         if svc_moved:
             self.cad.retag_services()          # a source's service the file changed: its recent rows (off this thread)
         if self.cad.radio_ctx is not None and any(c["store"] in (channels_mod.SECTION, "stt", channels_mod.SQUELCH_SECTION)

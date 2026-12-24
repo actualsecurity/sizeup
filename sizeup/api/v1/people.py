@@ -8,7 +8,7 @@ Read only, on purpose. The console's `settings.standing()` ADDS an operator for 
 sign-in); a device token must never do that (an admin who edits a person's email would otherwise leave the old email's
 devices minting a new dispatcher). So an email that is not on the list is `None`, and the sign-in refuses it.
 
-lookup(email) -> {name, active} | None is settings.known_person; rev() is the settings rev. Both are the app's
+lookup(email) -> {id, name, active} | None is settings.known_person; rev() is the settings rev. Both are the app's
 (sizeup/api/v1/wire.py): this package never imports the CAD."""
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ MAX_CACHED = 2048
 
 
 class Person(NamedTuple):
+    id: int  # the operators row: a device belongs to it, not to the email alone
     email: str
     name: str
     active: bool
@@ -44,7 +45,7 @@ class People:
         row = self._lookup(email)
         person = None
         if row is not None:
-            person = Person(email, str(row.get("name") or email), bool(row.get("active")))
+            person = Person(int(row["id"]), email, str(row.get("name") or email), bool(row.get("active")))
         with self._lock:
             if rev == self._seen:
                 self._cache[email] = person

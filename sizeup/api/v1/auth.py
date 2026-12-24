@@ -252,23 +252,36 @@ class AuthService:
                 throttle=(f"r:{d['id']}", REFUSED_LOG_EVERY_S),
             )
             return Refusal("device_revoked", SIGNED_OUT)
-        p = self.people.get(d["email"])
-        if p is None or not p.active:
-            self._deactivated(d["email"])
+        p = self._person_of(d)
+        if p is None:
+            self._revoke_stale(d["email"])
             return Refusal("user_inactive", INACTIVE)
         self.db.touch(d["id"])
         return Principal(d["id"], d["email"], p.name)
 
-    def _deactivated(self, email: str) -> None:
-        """An inactive or unknown person's devices are revoked (the Settings hook does it at once; this is the net)."""
-        for d in self.db.revoke_all(email, "", "user not active"):
-            self._revoked(d, "the person is not active")
+    def _person_of(self, d: dict):
+        """The person a device belongs to, if their row is still theirs: active, under the email the device was enrolled
+        with, and the SAME operators row. Else None: a removed row, a changed email or an email since given to another
+        row ends the sign-in."""
+        p = self.people.get(d["email"])
+        return p if p is not None and p.active and p.id == d["operator_id"] else None
 
-    def user_deactivated(self, email: str) -> None:
-        """Settings > Users: this email stopped being an active sign-in (the person was deactivated, or their email was
-        changed): their devices are revoked (#558)."""
-        if email:
-            self._deactivated(email.strip().lower())
+    def _revoke_stale(self, email: str) -> None:
+        """This email's devices that no longer have their person are revoked. The caller has refused already: a hub task
+        that may not write (a deploy's hand-off) leaves the revoking to the next call on the one that may."""
+        from sizeup.fence import FencedWrite
+
+        try:
+            for d in self.db.devices(email):
+                if d["active"] and self._person_of(d) is None and (gone := self.db.revoke(d["id"], "", "user not active")):
+                    self._revoked(gone, "the person is not active")
+        except FencedWrite:
+            self.log("mobile sign-in: a refused device is revoked on its next call (this task may not write)")
+
+    def people_changed(self) -> None:
+        """Settings > Users or an import changed who people are: every device without its person is revoked (#558)."""
+        for email in self.db.emails_with_devices():
+            self._revoke_stale(email)
 
     # -- for other features (push) --------------------------------------------------------------------------------
 
@@ -276,10 +289,7 @@ class AuthService:
         """Is this an active device of an active person (the push sender asks)? The person is read from Settings
         now, so a deactivation counts even if the revoke hook that follows it failed."""
         d = self.db.device(device_id)
-        if not (d and d["active"]):
-            return False
-        p = self.people.get(d["email"])
-        return bool(p and p.active)
+        return bool(d and d["active"] and self._person_of(d))
 
     def valid(self, principal) -> bool:
         """Is this principal's device still active, and its person (a long-lived stream asks, #561)? Not the token's
@@ -340,7 +350,8 @@ class AuthService:
                 ),
             )
         own = q("device_id")
-        known = DEVICE_ID.fullmatch(own) and (d := self.db.device(own)) and d["active"] and d["email"] == email
+        known = (DEVICE_ID.fullmatch(own) and (d := self.db.device(own)) and d["active"] and d["email"] == email
+                 and d["operator_id"] == p.id)
         if not known and self.db.active_count(email) >= MAX_DEVICES:
             self._note(
                 email,
@@ -359,7 +370,7 @@ class AuthService:
                 "Settings > Users on the web, or in the app on that device, then try again.",
             )
         code = opaque()
-        self.db.put_code(code, email, who.session, challenge, client.id, redirect, _clean(q("device_name"), NAME_MAX))
+        self.db.put_code(code, email, who.session, challenge, client.id, redirect, _clean(q("device_name"), NAME_MAX), p.id)
         sep = "&" if "?" in redirect else "?"
         where = f"{redirect}{sep}{urlencode({'code': code, 'state': state})}"  # redirect: the allow-list's, exactly
         return 302, Raw(b"", "text/plain; charset=utf-8", {"Location": where})
@@ -463,7 +474,7 @@ class AuthService:
             )
             return oauth_error(400, "invalid_grant", INVALID_CODE)
         p = self.people.get(row["email"])
-        if p is None or not p.active:
+        if p is None or not p.active or p.id != row["operator_id"]:
             return oauth_error(401, "user_inactive", INACTIVE)
         version = self._app_version(f)
         if too_old(client.platform, version):
@@ -478,6 +489,7 @@ class AuthService:
                 version,
                 client.id,
                 own if DEVICE_ID.fullmatch(own) else "",
+                p.id,
             )
         except DeviceLimit:
             self._note(
@@ -510,9 +522,8 @@ class AuthService:
             return oauth_error(400, "invalid_grant", INVALID_REFRESH)
         if not d["active"]:
             return oauth_error(401, "device_revoked", SIGNED_OUT)
-        p = self.people.get(d["email"])
-        if p is None or not p.active:  # checked before the token is spent: nothing is left half done
-            self._deactivated(d["email"])
+        if self._person_of(d) is None:  # checked before the token is spent: nothing is left half done
+            self._revoke_stale(d["email"])
             return oauth_error(401, "user_inactive", INACTIVE)
         version = self._app_version(f)
         if too_old(d["platform"], version or d["app_version"]):

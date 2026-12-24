@@ -46,10 +46,6 @@ REBUILD_FLOOR_S = 1.0                 # the shortest time between two rebuilds o
 #                                       render, radio rows) costs one rebuild a second, not one per poll (#446)
 
 
-# the standing of a person there are no Settings to ask about (no CAD, or not an email): the least
-NOBODY = {"may": "viewer", "active": True, "bootstrap": False}
-
-
 class Unavailable(Exception):
     """The CAD could not answer (a fault the CAD itself swallowed): 503, never an empty list the app would trust."""
 
@@ -126,18 +122,20 @@ class Reads:
 
     # -- the person -----------------------------------------------------------------------------------------------
 
-    def standing(self, principal) -> dict:
-        """The person's standing in Settings. Read only: an unknown email is a viewer and is never added to the CAD.
-        The handler asks it before every route that needs a person (handler.py)."""
+    def standing(self, principal) -> dict | None:
+        """The person's standing in Settings, None when there is none to give (not an email). Read only: an unknown
+        email is a viewer and is never added to the CAD. The handler asks it before every route that needs a person
+        (handler.py)."""
         try:
             return self._cad.settings.standing_readonly(principal.email)
-        except CadError:                    # not an email: the least
-            return NOBODY
+        except CadError:
+            return None
 
     def may(self, principal) -> str:
         """What the content readers call this person, as the console reads it (CadApi._may): viewer | dispatcher |
         admin (platform_admin and app_admin both read as "admin": they know no more tiers, rbac.content_may)."""
-        return rbac.content_may(self.standing(principal)["may"])
+        st = self.standing(principal)
+        return rbac.content_may(st["may"]) if st else "viewer"
 
     def unit_names(self) -> frozenset:
         """The board's unit names. None on a fault: a number in an alarm's line is then masked, the call still read."""

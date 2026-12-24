@@ -3,7 +3,7 @@
 Three tables, made on first use by the first write (never at the hub's start: tests/test_startup_writes.py), additive,
 named mobile_*: an older release never reads them and a newer one finds them as they are. cad.sqlite is untouched.
 
-    mobile_devices   id, email, name, platform, app_version, client_id, created, last_seen, revoked_at (+ by, why)
+    mobile_devices   id, email, operator_id (the person's row: the sign-in is good only while it holds that email), name, platform, app_version, client_id, created, last_seen, revoked_at (+ by, why)
     mobile_refresh   sha256 of each refresh token, its device, when it was issued, its idle and absolute limits, and
                      `used` once it has been exchanged (a used token presented again is theft: the device is revoked),
                      kept until the sign-in's absolute limit
@@ -40,7 +40,7 @@ OK, REPLAY, EXPIRED, UNKNOWN, REVOKED, REUSE = "ok", "replay", "expired", "unkno
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS mobile_devices (
-  id TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '',
+  id TEXT PRIMARY KEY, email TEXT NOT NULL, operator_id INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '',
   app_version TEXT NOT NULL DEFAULT '', client_id TEXT NOT NULL DEFAULT '', created REAL NOT NULL,
   last_seen REAL NOT NULL, revoked_at REAL, revoked_by TEXT NOT NULL DEFAULT '', revoked_why TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS mobile_devices_email ON mobile_devices (email);
@@ -51,11 +51,12 @@ CREATE INDEX IF NOT EXISTS mobile_refresh_device ON mobile_refresh (device_id);
 CREATE TABLE IF NOT EXISTS mobile_codes (
   hash TEXT PRIMARY KEY, email TEXT NOT NULL, session TEXT NOT NULL DEFAULT '', challenge TEXT NOT NULL,
   client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, device_name TEXT NOT NULL DEFAULT '', expires REAL NOT NULL,
-  used REAL, device_id TEXT NOT NULL DEFAULT '');
+  used REAL, device_id TEXT NOT NULL DEFAULT '', operator_id INTEGER NOT NULL DEFAULT 0);
 """
 DEVICE_COLUMNS = (
     "id",
     "email",
+    "operator_id",
     "name",
     "platform",
     "app_version",
@@ -175,7 +176,8 @@ class DeviceDb:
     # -- authorization codes --------------------------------------------------------------------------------------
 
     def put_code(
-        self, code: str, email: str, session: str, challenge: str, client_id: str, redirect_uri: str, device_name: str
+        self, code: str, email: str, session: str, challenge: str, client_id: str, redirect_uri: str, device_name: str,
+        operator_id: int = 0,
     ) -> None:
         now = self.clock()
 
@@ -189,7 +191,7 @@ class DeviceDb:
             )  # cap, newest kept
             db.execute(
                 "INSERT INTO mobile_codes (hash, email, session, challenge, client_id, redirect_uri, "
-                "device_name, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "device_name, expires, operator_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     digest(code),
                     email,
@@ -199,6 +201,7 @@ class DeviceDb:
                     redirect_uri,
                     device_name[:NAME_MAX],
                     now + CODE_TTL_S,
+                    operator_id,
                 ),
             )
 
@@ -213,7 +216,7 @@ class DeviceDb:
         def work(db):
             r = db.execute(
                 "SELECT email, session, challenge, client_id, redirect_uri, device_name, expires, used, "
-                "device_id FROM mobile_codes WHERE hash = ?",
+                "device_id, operator_id FROM mobile_codes WHERE hash = ?",
                 (h,),
             ).fetchone()
             if r is None:
@@ -230,6 +233,7 @@ class DeviceDb:
                         "expires",
                         "used",
                         "device_id",
+                        "operator_id",
                     ),
                     r,
                 )
@@ -246,7 +250,8 @@ class DeviceDb:
     # -- enrollment and refresh -----------------------------------------------------------------------------------
 
     def enroll(
-        self, code: str, email: str, name: str, platform: str, app_version: str, client_id: str, reuse: str = ""
+        self, code: str, email: str, name: str, platform: str, app_version: str, client_id: str, reuse: str = "",
+        operator_id: int = 0,
     ) -> tuple[dict, str]:
         """A device for a spent code: (device, refresh token). reuse: the id of this person's own active device the
         app already holds (signing in again at its absolute limit): it is kept, its old refresh tokens dropped, so a
@@ -257,7 +262,8 @@ class DeviceDb:
             did = ""
             if reuse:
                 r = db.execute(
-                    "SELECT 1 FROM mobile_devices WHERE id = ? AND email = ? AND revoked_at IS NULL", (reuse, email)
+                    "SELECT 1 FROM mobile_devices WHERE id = ? AND email = ? AND operator_id = ? AND revoked_at IS NULL",
+                    (reuse, email, operator_id),
                 ).fetchone()
                 did = reuse if r else ""
             if did:
@@ -275,9 +281,9 @@ class DeviceDb:
                     raise DeviceLimit(email)
                 did = "dv" + secrets.token_hex(8)
                 db.execute(
-                    "INSERT INTO mobile_devices (id, email, name, platform, app_version, client_id, created, "
-                    "last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (did, email, name[:NAME_MAX], platform, app_version[:VERSION_MAX], client_id, now, now),
+                    "INSERT INTO mobile_devices (id, email, operator_id, name, platform, app_version, client_id, "
+                    "created, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (did, email, operator_id, name[:NAME_MAX], platform, app_version[:VERSION_MAX], client_id, now, now),
                 )
             db.execute(
                 "INSERT INTO mobile_refresh (hash, device_id, issued, idle_until, absolute_until) "

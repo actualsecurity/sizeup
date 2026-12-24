@@ -20,6 +20,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from types import SimpleNamespace
+
 import pytest
 
 from sizeup.api.v1 import auth as auth_mod
@@ -67,14 +69,15 @@ class Directory:
 
     def __init__(self):
         self.rows = {
-            CASEY: {"name": "Casey Rivera", "role": "dispatcher", "active": 1},
-            RIVA: {"name": "Riva Stone", "role": "app_admin", "active": 1},
-            OTIS: {"name": "Otis Lane", "role": "viewer", "active": 1},
+            CASEY: {"id": 1, "name": "Casey Rivera", "role": "dispatcher", "active": 1},
+            RIVA: {"id": 2, "name": "Riva Stone", "role": "app_admin", "active": 1},
+            OTIS: {"id": 3, "name": "Otis Lane", "role": "viewer", "active": 1},
         }
         self.rev = 1
 
     def set(self, email, **kw):
-        self.rows[email] = {**self.rows.get(email, {"name": email, "role": "dispatcher", "active": 1}), **kw}
+        new = {"id": 100 + self.rev, "name": email, "role": "dispatcher", "active": 1}
+        self.rows[email] = {**self.rows.get(email, new), **kw}
         self.rev += 1
 
 
@@ -84,6 +87,9 @@ class SettingsOf:
     def __init__(self, directory):
         self.dir, self.clock = directory, time.time
         self.settings = self
+
+    def state(self, *a):
+        return {}
 
     def standing_readonly(self, email):
         r = self.dir.rows.get(email) or {"role": "viewer", "active": 1}
@@ -496,9 +502,9 @@ def test_a_role_below_the_routes_is_refused_and_never_runs_the_handler(rig):
         ran.count(OTIS) == 1
         and "forbidden" in v1.respond("GET", "/api/v1/adm", "", {"Authorization": f"Bearer {tok[OTIS]}"})[1].decode()
     )
-    # a resolver that sets no role gives a viewer (fail closed)
+    # nobody to ask the role of (no CAD): refused, whoever the resolver says it is
     v1 = V1(routes, switches=rig.switches, resolver=lambda h: Principal("dv0123456789abcdef", CASEY))
-    assert v1.respond("GET", "/api/v1/disp", "", {})[0] == 403 and v1.respond("GET", "/api/v1/rd", "", {})[0] == 200
+    assert [v1.respond("GET", p, "", {})[0] for p in ("/api/v1/disp", "/api/v1/rd")] == [403, 403]
 
 
 # -- authorize and token ---------------------------------------------------------------------------------------------
@@ -665,6 +671,7 @@ def test_the_fourth_device_is_refused_with_a_clear_code_and_a_revoke_frees_a_slo
         CLIENT,
         LINK,
         "fourth",
+        rig.dir.rows[CASEY]["id"],
     )  # ... and again at the token
     status, err, _ = rig.exchange(c, "v" * 50)
     assert (status, err["error"]) == (403, "device_limit") and len(rig.db.devices(CASEY)) == 3
@@ -969,6 +976,7 @@ def served(rig):
         role="hub",
         mobile=rig.switches,
         mobile_auth=rig.svc,
+        cad=SimpleNamespace(cad=SettingsOf(rig.dir)),
     )
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield rig, f"http://127.0.0.1:{srv.httpd.server_address[1]}"
@@ -1505,7 +1513,7 @@ def test_a_failing_deactivation_hook_never_turns_a_saved_edit_into_an_error(hub)
     cfg, app, _ = hub
     cad = app.cad
     cad.settings.post("users", {"action": "add", "name": "Casey Rivera", "email": CASEY, "role": "dispatcher"})
-    cad.settings.on_deactivate = lambda email: 1 / 0
+    cad.settings.on_people_change = lambda: 1 / 0
     op = next(o for o in cad.settings.operators() if o["email"] == CASEY)
     cad.settings.post("users", {"action": "deactivate", "id": op["id"]})  # no exception
     assert next(o for o in cad.settings.operators() if o["email"] == CASEY)["active"] is False
@@ -1773,3 +1781,86 @@ def test_the_default_and_shipped_configs_build_no_sign_in(tmp_path):
         assert not cfg.mobile_enabled and cfg.mobile_features == () and cfg.mobile_clients == ()
     with pytest.raises(Exception, match="mobile.features"):
         conf(tmp_path, '[mobile]\nfeatures = ["reads"]\n')
+
+
+# -- a device does not outlive its person's row ------------------------------------------------------------------------
+
+
+def person_of(cad, email):
+    return next(o for o in cad.settings.operators() if o["email"] == email)
+
+
+def users(cad, **body):
+    return cad.settings.post("users", body)
+
+
+def imported(cad, who, **change):
+    """Settings > Import: the file's row for this person, changed."""
+    o = {**person_of(cad, who), **change}
+    keep = {k: o[k] for k in ("name", "role", "active", "email", "callsign")}
+    doc = {**cad.settings.export(), "operators": [keep]}
+    return cad.settings.post("import", {"action": "apply", "settings": doc})
+
+
+CHANGES = {
+    "deactivated": lambda cad, o: users(cad, action="deactivate", id=o["id"]),
+    "email changed": lambda cad, o: users(cad, action="edit", id=o["id"], email="someone.else@example.org"),
+    "email cleared": lambda cad, o: users(cad, action="edit", id=o["id"], email=""),
+    "deactivated, then re-emailed": lambda cad, o: (users(cad, action="deactivate", id=o["id"]),
+                                                    users(cad, action="edit", id=o["id"], email="")),
+    "email moved to another row": lambda cad, o: (users(cad, action="edit", id=o["id"], email=""),
+                                                  users(cad, action="add", name="Sam Park", email=o["email"])),
+    "imported as inactive": lambda cad, o: imported(cad, o["email"], active=False),
+    "imported with another email": lambda cad, o: imported(cad, o["email"], email="someone.else@example.org"),
+    "imported with no email": lambda cad, o: imported(cad, o["email"], email=""),
+    "row removed": lambda cad, o: (cad.store.db.execute("DELETE FROM operators WHERE id = ?", (o["id"],)),
+                                   setattr(cad.store, "rev", cad.store.rev + 1)),
+    "row removed and re-made": lambda cad, o: (
+        cad.store.db.execute("DELETE FROM operators WHERE id = ?", (o["id"],)),
+        users(cad, action="add", name="Sam Park", email="sam@example.org"),
+        users(cad, action="add", name="Otis Again", email=o["email"])),
+}
+
+
+@pytest.mark.parametrize("hooked", [True, False], ids=["told at once", "found on use"])
+@pytest.mark.parametrize("what", CHANGES)
+def test_a_device_ends_with_its_persons_row(hub, what, hooked):
+    """Mid-session, with Settings telling the sign-in and without (it was off, or the telling failed): the next call is
+    refused, the refresh too, and the device is revoked."""
+    cfg, app, _ = hub
+    cad = app.cad
+    sw = Switches(lambda: True, lambda: {"auth": True, "reads": True})
+    svc = make_auth(cfg, app, FakeAccess(), sw, lambda m: None, {ENV: f"k1:{SECRET}"})
+    if not hooked:
+        cad.settings.on_people_change = lambda: None
+    users(cad, action="add", name="Riva Stone", email=RIVA, role="platform_admin")
+    users(cad, action="add", name="Otis Lane", email=OTIS, role="viewer")
+    o = person_of(cad, OTIS)
+
+    def enroll(n):
+        c = str(n) * 43
+        svc.db.put_code(c, OTIS, "s", "c" * 43, CLIENT, LINK, "n", o["id"])
+        return svc.db.enroll(c, OTIS, "phone", "ios", "1.0", CLIENT, operator_id=o["id"])
+
+    (d1, r1), (d2, r2) = enroll(1), enroll(2)
+    token = svc.keys.sign(OTIS, d1["id"], time.time())
+    headers = {"Authorization": f"Bearer {token}"}
+    v1 = V1(switches=sw, auth=svc, cad=cad, log=lambda m: None)
+    assert v1.respond("GET", "/api/v1/snapshot", "", headers)[0] == 200
+    CHANGES[what](cad, o)
+    if hooked and not what.startswith("row removed"):           # (no Settings action removes a row)
+        assert not svc.db.device(d1["id"])["active"] and not svc.db.device(d2["id"])["active"]
+    assert not svc.device_active(d1["id"]) and not svc.valid(Principal(d1["id"], OTIS))
+    assert v1.respond("GET", "/api/v1/snapshot", "", headers)[0] == 401
+    body = urllib.parse.urlencode({"grant_type": "refresh_token", "refresh_token": r2}).encode()
+    s, out = v1.respond("POST", "/auth/v1/token", "", {}, "198.51.100.7", lambda n: body)[:2]
+    assert s in (400, 401) and "access_token" not in json.loads(out)
+    assert not svc.db.device(d1["id"])["active"] and not svc.db.device(d2["id"])["active"]
+
+
+def test_a_code_made_before_the_email_moved_makes_no_device(rig):
+    s, raw, out, verifier = rig.authorize(OTIS)
+    code_, _ = rig.code_of(out)
+    rig.dir.set(OTIS, id=99)                                   # the email is another row's now
+    status, body, _ = rig.exchange(code_, verifier)
+    assert (status, body["error"]) == (401, "user_inactive") and rig.svc.db.devices(OTIS) == []
