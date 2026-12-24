@@ -1,0 +1,6 @@
+type: object
+required: ["on"]
+properties:
+  "on":
+    type: boolean
+    description: "Whether the signed-in person's phones get incoming-call alerts, from the phone ring and the button."

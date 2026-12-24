@@ -1,0 +1,42 @@
+type: object
+description: >
+  One pre-alert of a possible incoming call: the station phone ringing, a dispatcher's button, or both.
+required: [id, status, at, expires_at, sources, incident_id, incident_number, my_key, delivery]
+properties:
+  id: {type: string, description: "Also the notification's collapse id on a phone."}
+  status:
+    type: string
+    enum: [open, matched, cancelled, dismissed, expired]
+    description: >
+      matched: the call is in (incident_id). cancelled: the dispatcher who raised it withdrew it and nothing else
+      stands behind it. dismissed: a dispatcher dismissed it at the console. Read an unknown value as ended.
+  at: {type: number, description: "When the first source happened, hub clock."}
+  expires_at:
+    type: number
+    description: "While open, when it ends if no call comes (the newest source's time plus the pre-alert window)."
+  sources:
+    type: array
+    minItems: 1
+    description: What it came from, oldest first; at most one of each kind. The screen says which.
+    items:
+      type: object
+      required: [kind, at, by, cancelled_at]
+      properties:
+        kind: {type: string, enum: [phone, dispatcher], description: "Read an unknown value as other."}
+        at: {type: number}
+        by:
+          description: The dispatcher; null for the phone.
+          oneOf:
+            - $ref: ./Person.yaml
+            - type: "null"
+        cancelled_at: {type: [number, "null"]}
+  incident_id: {type: [string, "null"]}
+  incident_number: {type: [string, "null"]}
+  my_key:
+    type: [string, "null"]
+    description: >
+      The key of the signed-in person's own press on it, so any of their phones can cancel it; null if they have
+      none.
+  delivery:
+    description: What is known about the newest message to phones about it.
+    $ref: ./Delivery.yaml

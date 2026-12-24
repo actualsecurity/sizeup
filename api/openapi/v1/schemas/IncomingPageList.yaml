@@ -1,0 +1,16 @@
+type: object
+required: [items, can_raise, receiving, cooldown_until, server_time, rev]
+properties:
+  items:
+    type: array
+    description: The open ones, and those ended in the last 10 minutes; newest first.
+    items:
+      $ref: ./IncomingPage.yaml
+  can_raise: {type: boolean, description: "The person's role may press the button (the hub checks again on the press)."}
+  receiving: {type: boolean, description: "The person gets these alerts on their phones. True unless they turned it off."}
+  cooldown_until:
+    type: [number, "null"]
+    description: Set for the 30 s after a cancel, when a press raises nothing.
+  server_time: {type: number}
+  rev:
+    $ref: ./Rev.yaml

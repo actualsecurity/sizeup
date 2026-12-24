@@ -1,0 +1,14 @@
+result: withdrawn
+page:
+  id: "318"
+  status: open
+  at: 1767225600.0
+  expires_at: 1767225900.0
+  sources:
+    - {kind: phone, at: 1767225600.0, by: null, cancelled_at: null}
+    - {kind: dispatcher, at: 1767225620.0, by: {id: "12", name: Casey Example, callsign: ""}, cancelled_at: 1767225650.0}
+  incident_id: null
+  incident_number: null
+  my_key: 00000000-0000-4000-8000-000000000001
+  delivery: {state: queued, phones: 24}
+server_time: 1767225650.0
