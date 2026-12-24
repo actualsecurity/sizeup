@@ -188,7 +188,8 @@ POST /api/cad/incident/<id>/note          {text, units?: ["E63"], places?: [{lab
 GET  /api/cad/incident/<id>/units?q=e6    unit autocomplete: on the event first, then fire units, then the rest
 POST /api/cad/incident/<id>/recommend     {type?, subtype?}      -> {units, unfilled, already, card, note}
 POST /api/cad/incident/<id>/feed-use      {field: type|location} -> the event: the CAD feed's value over a person's (#297)
-POST /api/cad/incident/<id>/merge         {into, operator?} a page's own queued card merged into the CAD feed's event it
+POST /api/cad/incident/<id>/merge         {into, nested?, operator?} (nested true: from the "Same call?" row, 400 when
+                                          no longer shown there) a page's own queued card merged into the CAD feed's event it
                                           is (the card's "Merge into #N", sizeup/cad/pagematch.py): its page goes there,
                                           the card dismissed | {undo: true, operator?} that merge undone (the card queued
                                           again). Dispatchers and admins; 400 for a card with units on it

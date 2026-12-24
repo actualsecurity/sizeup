@@ -833,7 +833,7 @@ function nestedRow(p, cls = "") {
     const m = el("button", "sm primary", "Merge");
     m.type = "button";
     m.title = `Merge into ${n.ref}${n.address ? `: ${n.address}` : ""}`;
-    go(m, () => mergeIncident(p.id, { into: n.into }));
+    go(m, () => mergeIncident(p.id, { into: n.into, nested: true }));
     const x = el("button", "sm", "Separate");
     x.type = "button";
     x.title = "Another call: its own card";
@@ -912,7 +912,7 @@ function mergeRow(inc, cls) {
   const b = el("button", "sm primary", `Merge into ${mo.ref}`);
   b.type = "button";
   b.title = `${mo.address ? `${mo.ref}: ${mo.address}\n` : ""}${mo.why || ""}`;
-  b.addEventListener("click", (e) => { e.stopPropagation(); b.disabled = true; mergeIncident(inc.id, { into: mo.into }).finally(() => { b.disabled = false; }); });
+  b.addEventListener("click", (e) => { e.stopPropagation(); b.disabled = true; mergeIncident(inc.id, { into: mo.into, ...(inc.nested_in ? { nested: true } : {}) }).finally(() => { b.disabled = false; }); });
   row.append(el("span", "", `Same call as ${mo.ref}?`), " ", b);
   if (inc.nested_in && inc.nested_in.into === mo.into) {   // shown inside that call's card: or another call
     const x = el("button", "sm", "Separate");

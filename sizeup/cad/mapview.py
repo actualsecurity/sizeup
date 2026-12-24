@@ -73,7 +73,7 @@ import re
 from pathlib import Path
 
 from sizeup import addrunit
-from sizeup.cad import eta
+from sizeup.cad import eta, pagenest
 from sizeup.cad.lists import ROOT
 from sizeup.cad import airport
 
@@ -438,6 +438,15 @@ def _one_row_each(units: list[dict], open_incs: dict) -> list[dict]:
     return out
 
 
+def _on_its_call(inc: dict, open_incs: dict) -> bool:
+    """A page shown inside a county call's card whose map point is that call's (within pagenest.PIN_M): no pin of its
+    own. One farther off keeps its pin: the page may be right and the county wrong."""
+    call = open_incs.get((inc.get("nested_in") or {}).get("into"))
+    if call is None or call.get("lat") is None or call.get("lon") is None:
+        return False
+    return pagenest.metres((inc["lat"], inc["lon"]), (call["lat"], call["lon"])) <= pagenest.PIN_M
+
+
 def map_slice(units: list[dict], incidents: list[dict], role, firehouses: list[dict],
               positions: dict | None = None, now: float = 0.0, joint=lambda code: "",
               clears: dict | None = None, params: eta.Params | None = None, display: dict | None = None,
@@ -482,7 +491,7 @@ def map_slice(units: list[dict], incidents: list[dict], role, firehouses: list[d
              "type": i.get("type") or "", "subtype": i.get("subtype") or "", "address": addrunit.shown(i.get("address") or "", i.get("unit") or ""),
              "lat": i["lat"], "lon": i["lon"]}
             for i in open_incs.values() if i.get("lat") is not None and i.get("lon") is not None
-            and not i.get("nested_in")]               # (a page shown inside a county call's card: no pin of its own)
+            and not _on_its_call(i, open_incs)]
     return {"stations": firehouses, "markers": markers, "unset": unset, "incidents": pins,
             "avl": {"stale_s": POSITION_STALE_S, "max_age_s": POSITION_MAX_AGE_S, "horizon_s": POSITION_HORIZON_S},
             "display": dict(display) if display else display_zooms()}

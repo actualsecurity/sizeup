@@ -136,7 +136,8 @@ def test_touch_taps_separate_and_the_controls_are_big_enough(browser, site):
     wait_nested(pg)
     for b in pg.locator("#q-queued .q-nest button").all():
         box = b.bounding_box()
-        assert box["height"] >= 30 and box["width"] >= 30
+        coarse = pg.evaluate("matchMedia('(pointer: coarse)').matches")
+        assert box["height"] >= (44 if coarse else 30) and box["width"] >= (44 if coarse else 30)
     pg.locator("#q-queued .q-nest button", has_text="Separate").tap()
     pg.wait_for_function("document.querySelectorAll('#q-queued .q-nest').length === 0 && document.querySelectorAll('#q-queued > li').length === 2")
     assert str(p) in cards(pg)
@@ -151,3 +152,32 @@ def test_the_call_closing_pops_the_page_out(browser, site):
     site.cad.store.rev += 1
     pg.wait_for_function("document.querySelectorAll('#q-queued .q-nest').length === 0", timeout=20000)
     assert str(p) in cards(pg)
+
+
+def test_the_not_accepted_reminder_flashes_on_the_nested_row(browser, site):
+    county(site)
+    page(site)
+    pg = console(browser, site)
+    wait_nested(pg)
+    anim = """() => { const r = document.querySelector('#q-queued .q-nest'); r.dataset.rem = 'page';
+                      return getComputedStyle(r).animationName; }"""
+    assert pg.evaluate(anim) == "rempulse"
+    pg.emulate_media(reduced_motion="reduce")
+    still = pg.evaluate("""() => { const r = document.querySelector('#q-queued .q-nest'), x = r.cloneNode(true);
+                                   delete x.dataset.rem; r.after(x); r.dataset.rem = 'page';
+                                   const out = [getComputedStyle(r).animationName, getComputedStyle(r).backgroundColor,
+                                                getComputedStyle(x).backgroundColor]; x.remove(); return out; }""")
+    assert still[0] == "none" and still[1] != still[2]                 # a steady highlight instead
+
+
+def test_a_stale_screens_row_merge_after_separate_is_refused(browser, site):
+    county(site)
+    p = page(site)
+    pg = console(browser, site)
+    wait_nested(pg)
+    sent = []
+    pg.on("request", lambda r: sent.append(r.post_data_json) if r.url.endswith(f"/incident/{p}/merge") else None)
+    pg.route(f"**/incident/{p}/merge", lambda route: (site.cad.sources.separate_page(p, "Capt. Other"), route.fallback()))
+    pg.locator("#q-queued .q-nest button", has_text="Merge").click()     # another's Separate lands first
+    pg.wait_for_function("document.body.innerText.includes('Kept as its own call')")
+    assert sent and sent[0]["nested"] is True and site.cad.store.incident(p)["status"] == "queued"

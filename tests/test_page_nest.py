@@ -282,3 +282,195 @@ def test_separate_holds_when_the_page_is_read_again(tmp_path):
     rig.at(90)
     rig.page("p1", say("Dummerford Avenue"))
     assert nested(rig, p) is None
+
+
+# -- the second review's findings ------------------------------------------------------------------------------------------
+
+
+def test_the_call_getting_a_page_of_its_own_pops_the_nested_one_out(tmp_path):
+    rig, a, p = scene(tmp_path, "Dummerford Avenue")
+    assert nested(rig, p)["into"] == a
+    rig.at(100)
+    assert rig.page("p2", say("47 Sampleford Avenue"), fresh=True)["id"] == a    # another page, proven: joined
+    assert nested(rig, p) is None and state_inc(rig, p)["status"] == "queued"
+
+
+def places(rig, *names_at):
+    rig.cad.local_places = lambda: [{"key": f"cp:{i}", "address": addr, "muni": "port chester", "name": n, "label": n,
+                                     "aliases": []} for i, (n, addr) in enumerate(names_at)]
+
+
+@pytest.mark.parametrize("where", [
+    "Dummerford Avenue, Specimen Diner",                # another business, the street garbled
+    "the Specimen Diner",                               # ... and no address at all
+])
+def test_a_page_naming_another_known_business_is_not_nested(tmp_path, where):
+    rig = Rig(tmp_path)
+    places(rig, ("Example Bistro", "47 SAMPLEFORD AVE"), ("Specimen Diner", "9 PATTERNWOOD AVE"))
+    a = feed_event(rig, "A1", FEED_AT, ("PCFD",), typ="ALARM/COMM")
+    rig.at(70)
+    p = rig.page("p1", say(where))["id"]
+    assert p != a and nested(rig, p) is None
+
+
+def test_a_page_naming_the_calls_own_business_is_still_nested(tmp_path):
+    rig = Rig(tmp_path)
+    places(rig, ("Example Bistro", "47 SAMPLEFORD AVE"), ("Specimen Diner", "9 PATTERNWOOD AVE"))
+    a = feed_event(rig, "A1", FEED_AT, ("PCFD",), typ="ALARM/COMM")
+    rig.at(70)
+    p = rig.page("p1", say("Dummerford Avenue, Example Bistro"))["id"]
+    assert nested(rig, p)["into"] == a
+
+
+@pytest.mark.parametrize("words", [
+    "structure fire", "working fire", "smoke showing", "car fire", "vehicle fire", "person trapped",
+    "an explosion", "water rescue", "cardiac arrest", "unconscious person", "difficulty breathing",
+])
+@pytest.mark.parametrize("where", ["Dummerford Avenue", ""])
+def test_a_more_serious_call_heard_is_never_nested_in_an_alarm(tmp_path, words, where):
+    # "commercial alarm" first: the parsed type agrees with the county's, only the words say more
+    rig = Rig(tmp_path)
+    a = feed_event(rig, "A1", FEED_AT, ("PCFD",), typ="ALARM/COMM")
+    rig.at(70)
+    said = ", ".join(x for x in ("Port Chester Fire Department, full response", where, "commercial alarm", words) if x)
+    p = rig.page("p1", said + ". Time out 1431.")["id"]
+    assert p != a and nested(rig, p) is None
+
+
+def test_a_serious_call_is_nested_in_a_call_of_its_family(tmp_path):
+    rig, a, p = scene(tmp_path, "Dummerford Avenue", tail="structure fire", typ="STRU/COMM")
+    assert nested(rig, p)["into"] == a
+
+
+def test_serious_words_against_the_county_type():
+    on = lambda u: u in ("Rescue 41", "Rescue 40")
+    s = lambda t, ty, sub="": pagenest.serious(t, ty, sub, on)
+    assert s("60 Control page 14:31: structure fire", "ALARM", "COMM") == "structure"
+    assert not s("commercial fire alarm, house fire alarm", "ALARM", "COMM")
+    assert s("entrapment", "MVA", "NOINJ") == "entrapment" and not s("entrapment", "MVA", "EXTRI")
+    assert not s("cardiac arrest", "ALS") and not s("unconscious", "ALARM", "MED") and s("cardiac arrest", "") == "ems"
+    assert not s("Rescue 41 and Rescue forty, commercial alarm", "ALARM", "COMM")
+    assert not s("Rescue forty one, Rescue Company, commercial alarm", "ALARM", "COMM")
+    assert s("a rescue, 47 Sampleford Avenue", "ALARM", "COMM") == "rescue"       # no rig 47: a rescue
+    assert s("water rescue 41 Sampleford Avenue", "ALARM", "COMM") == "rescue"
+
+
+@pytest.mark.parametrize("unit", ["Rescue forty one", "Rescue number 41", "Rescue Company"])
+def test_a_rescue_rig_said_as_a_unit_is_not_a_rescue(tmp_path, unit):
+    rig = Rig(tmp_path)
+    a = feed_event(rig, "A1", FEED_AT, ("PCFD",), typ="ALARM/COMM")
+    rig.at(70)
+    p = rig.page("p1", f"Port Chester Fire Department, {unit}, Dummerford Avenue. Time out 1431.")["id"]
+    assert nested(rig, p)["into"] == a
+
+
+def test_a_county_type_change_takes_a_serious_page_out(tmp_path):
+    rig, a, p = scene(tmp_path, "Dummerford Avenue", tail="structure fire", typ="STRU/COMM")
+    assert nested(rig, p)["into"] == a
+    rig.feed.put("A1", type="ALARM/COMM", location=FEED_AT, units=("PCFD",), times={"dispatched": T0})
+    rig.poll()
+    assert nested(rig, p) is None
+
+
+BARE = "Port Chester Fire Department, commercial alarm. Time out 1431."
+
+
+def bare_scene(tmp_path):
+    """A first reading with no address: nested. A repeat then says the county call's very place."""
+    rig = Rig(tmp_path)
+    a = feed_event(rig, "A1", FEED_AT, ("PCFD",), typ="ALARM/COMM")
+    rig.at(60)
+    p = rig.page("p1", BARE)["id"]
+    assert nested(rig, p)["into"] == a
+    return rig, a, p
+
+
+def test_a_separated_page_is_never_joined_into_that_call(tmp_path):
+    rig, a, p = bare_scene(tmp_path)
+    rig.cad.sources.separate_page(p, "Lt. Test")
+    rig.at(90)
+    rig.page("p1", say("47 Sampleford Avenue"))                       # read again, now proving that very place
+    assert state_inc(rig, p)["status"] == "queued" and paging_on(rig) == p
+    assert rig.cad.sources._sweepable(a) == []
+    rig.feed.put("A1", type="ALARM/COMM", location=FEED_AT, units=("PCFD", "E60"), times={"dispatched": T0})
+    rig.poll()
+    assert state_inc(rig, p)["status"] == "queued" and paging_on(rig) == p
+
+
+def test_the_same_reading_joins_a_card_that_was_not_separated(tmp_path):
+    rig, a, p = bare_scene(tmp_path)
+    rig.at(90)
+    rig.page("p1", say("47 Sampleford Avenue"))
+    assert paging_on(rig) == a                                        # (the control for the test above)
+
+
+def test_a_separation_follows_the_call_the_county_folds_into_another(tmp_path):
+    rig, a, p = scene(tmp_path, "Dummerford Avenue")
+    rig.cad.sources.separate_page(p, "Lt. Test")
+    kept = feed_event(rig, "A2", "9 PATTERNWOOD AVE", ("PCFD",), typ="ALARM/RESD", dt=75)
+    rig.feed.put("A2", type="ALARM/RESD", location="9 PATTERNWOOD AVE", units=("PCFD",), times={"dispatched": T0 + 75},
+                 aliases=("A1",))
+    rig.poll()                                                        # the county folds A1 into A2
+    assert rig.cad.store.incident(a)["status"] == "dismissed" and rig.cad.sources._separated(p) == {a, kept}
+
+
+def test_a_stale_screens_merge_after_separate_is_refused_until_merged_from_its_own_card(tmp_path):
+    rig, a, p = scene(tmp_path, "Dummerford Avenue")
+    rig.cad.sources.separate_page(p, "Capt. Other")
+    with pytest.raises(CadError, match="Kept as its own call.*own card"):
+        rig.cad.merge(p, {"into": a, "nested": True, "operator": "Lt. Test"})
+    assert rig.cad.store.incident(p)["status"] == "queued"
+    rig.cad.merge(p, {"into": a, "operator": "Lt. Test"})             # its own card's button: explicit
+    assert rig.cad.store.incident(p)["status"] == "dismissed"
+
+
+def test_undo_merge_brings_the_page_back_as_a_full_card_for_good(tmp_path):
+    rig, a, p = scene(tmp_path, "Dummerford Avenue")
+    rig.cad.merge(p, {"into": a, "nested": True, "operator": "Lt. Test"})
+    rig.cad.merge(p, {"undo": True, "operator": "Lt. Test"})
+    assert state_inc(rig, p)["status"] == "queued" and nested(rig, p) is None
+    rig.at(90)
+    rig.page("p1", say("47 Sampleford Avenue"))
+    assert nested(rig, p) is None and paging_on(rig) == p             # nor joined by itself
+
+
+def test_dismiss_then_reopen_brings_the_page_back_as_a_full_card(tmp_path):
+    rig, a, p = scene(tmp_path, "Dummerford Avenue")
+    rig.cad.dismiss(p, {"operator": "Lt. Test"})
+    rig.cad.reopen(p, {"operator": "Lt. Test"})
+    assert state_inc(rig, p)["status"] == "queued" and nested(rig, p) is None
+    rig.at(90)
+    rig.page("p1", say("Dummerford Avenue"))
+    assert nested(rig, p) is None
+
+
+def test_a_county_run_dropped_off_the_list_takes_the_page_out(tmp_path):
+    rig, a, p = scene(tmp_path, "Dummerford Avenue")
+    rig.cad.sources.on_seen({"source": "county", "ids": [], "label": "County", "complete": True})
+    assert nested(rig, p) is None and state_inc(rig, p)["status"] == "queued"
+    rig.cad.sources.on_seen({"source": "county", "ids": ["A1"], "label": "County", "complete": True})
+    assert nested(rig, p)["into"] == a                                # listed again: live again
+
+
+@pytest.mark.parametrize("feed, said, both", [
+    ("30 ELLERBY DR N", "30 North Ellerby Drive", ["N Ellerby Dr", "Ellerby Dr N"]),
+    ("12 PARKVIEW RD", "12 Park View Road", ["Parkview Rd", "Park View Rd"]),
+])
+def test_two_streets_the_list_both_has_are_never_one(tmp_path, streets, feed, said, both):
+    streets({"port chester": [*both, "Modelton St"]})
+    rig, a, p = scene(tmp_path, said, feed=feed)
+    assert p != a and paging_on(rig) == p and nested(rig, p) is None
+
+
+def test_a_nested_page_with_its_own_point_away_keeps_its_pin():
+    from sizeup.cad import mapview
+    def inc(i, lat, **kw):
+        return {"id": i, "status": "queued", "lat": lat, "lon": -73.6, "number": "", "type": "", "subtype": "",
+                "address": "", "unit": "", **kw}
+    call = inc(1, 41.0, status="pending")
+    near = inc(2, 41.0005, nested_in={"into": 1})                     # 56 m
+    far = inc(3, 41.002, nested_in={"into": 1})                       # 220 m
+    def pins(*incs):
+        return [p["id"] for p in mapview.map_slice([], list(incs), lambda s: "", [])["incidents"]]
+    assert pins(call, near, far) == [1, 3]
+    assert pins(dict(call, lat=None), near) == [2]                    # the call has no point: the page's stays

@@ -1251,7 +1251,7 @@ class Cad:
         into = body.get("into")
         if not isinstance(into, int) or isinstance(into, bool) or into <= 0:
             raise CadError("into: an event id")
-        return self.sources.merge_page(iid, into, op)
+        return self.sources.merge_page(iid, into, op, nested=body.get("nested") is True)
 
     def accept(self, iid: int, body: dict) -> dict:
         """A queued 60 Control page accepted (the type can be picked in the same call)."""
@@ -1306,6 +1306,7 @@ class Cad:
         it by itself (#311)."""
         op = _text(body, "operator", OPERATOR_MAX)
         out = self.store.reopen(iid, op)
+        self.sources._unnest(iid)                  # a page reopened by a person: its own full card
         self.auto.mark(iid, ["close"], op)
         return out
 
