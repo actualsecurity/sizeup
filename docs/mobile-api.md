@@ -767,7 +767,7 @@ them too.
 **Retries and two phones.** No `Idempotency-Key` here: replaying a stored first answer could show a value that has since
 changed. A write is a `PUT` of the whole value with `seq` and `age_s`.
 
-- The same phone and `seq` again: `unchanged`, nothing written. The same `seq` with another body: 422.
+- The same phone and `seq` again: `unchanged`, nothing written. The same `seq` with anything but `age_s` changed: 422.
 - One phone: a lower `seq` than the last one applied is `superseded`, however late it arrives.
 - Two phones: the later tap wins, dated as receive time less `age_s`. A late delivery of an earlier tap is `superseded`.
   This is as exact as the time a request spends on the way, so the app gives up on a request after about 15 s and
@@ -786,7 +786,7 @@ online or last-seen indicator.
 A reopened call (a wrong close undone) shows the answers again, less those since expired. Answers stay on the card they were given on:
 what to do when two cards of one call are merged is for the handler's PR.
 
-**Duty.** With no `until` it ends 24 h after it started (proposed), so a forgotten one does not stay on the list.
+**Duty.** With no `until` it ends 24 h after the tap that set it (proposed), so a forgotten one does not stay on the list.
 
 **Live updates (#561, not merged yet: #653).** Two new change kinds, both visible to every signed-in person: `responders`
 (id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`
