@@ -1,0 +1,13 @@
+registered: true
+environment: production
+notifications: authorized
+critical: authorized
+choices:
+  dispatch: critical
+  prealert: ordinary
+  emergency: critical
+  aircraft: ordinary
+  radio: "off"
+available:
+  critical: false
+  radio: false

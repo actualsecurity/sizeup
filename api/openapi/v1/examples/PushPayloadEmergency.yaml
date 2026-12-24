@@ -1,0 +1,21 @@
+aps:
+  alert:
+    title: "MAYDAY"
+    body: "Engine 9 on Fireground 1 · 12 Example St"
+  sound:
+    critical: 1
+    name: default
+    volume: 1.0
+  interruption-level: critical
+  thread-id: emergency
+sizeup:
+  v: 1
+  kind: emergency
+  id: "emergency:31"
+  rev: 1
+  phase: new
+  incident: "412"
+  at: 1767225600.0
+  expires_at: 1767226500.0
+  drill: false
+  test: false

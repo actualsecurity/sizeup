@@ -1,0 +1,192 @@
+get:
+  operationId: getMyPush
+  summary: This phone's registration and my alert choices
+  description: >
+    For the phone whose token is used. `choices` are the person's, the same on all their phones.
+  responses:
+    "200":
+      description: The answer.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/PushState.yaml
+          example:
+            $ref: ../examples/PushState.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the `push` feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy, or push is not set up on this hub (push_unavailable), with Retry-After where it helps."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+put:
+  operationId: putMyPush
+  summary: Register this phone's push token, and what it may do
+  description: >
+    Registers or replaces this phone's APNs token and what the person has allowed. The phone is the bearer token's
+    device: no id is sent. Idempotent. The app calls it after sign-in, whenever iOS hands it a new token, and whenever
+    a permission differs from what the hub last answered (checked at each launch and on return to the foreground).
+    The hub keeps the push service's endpoint for the token, never the token, and never answers either.
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/PushRegistration.yaml
+        example:
+          $ref: ../examples/PushRegistration.yaml
+  responses:
+    "200":
+      description: The answer.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/PushState.yaml
+          example:
+            $ref: ../examples/PushState.yaml
+    "400":
+      description: "A body that is not the schema's (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "409":
+      description: "Too many phones are registered (push_full)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "411":
+      description: "No Content-Length (length_required)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "413":
+      description: "A body over 4 KB (body_too_large)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "502":
+      description: "The push service refused the token or did not answer (push_failed). Try again later."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the `push` feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy, or push is not set up on this hub (push_unavailable), with Retry-After where it helps."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+delete:
+  operationId: deleteMyPush
+  summary: Remove this phone's push token
+  description: >
+    The app calls it at sign-out. A revoked device's registration is removed by the hub itself. The answer is the same
+    whether or not the phone was registered.
+  responses:
+    "200":
+      description: The answer.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/PushState.yaml
+          example:
+            $ref: ../examples/PushStateRemoved.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the `push` feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy, or push is not set up on this hub (push_unavailable), with Retry-After where it helps."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

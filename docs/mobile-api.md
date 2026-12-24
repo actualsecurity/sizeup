@@ -454,6 +454,115 @@ devices, about 40 calls) on the Notifier thread.
   ([§5](#5-audio-video-and-maps)). The presigned 20-min Listen link stays for ntfy.
 - Device pushes never touch ntfy topics, so the protected-topic machinery is unaffected.
 
+### 4.3 Device push: the contract (#563, spec only)
+
+**Nothing is served or sent yet**, and these paths are not in `openapi.yaml` (a test keeps served routes and spec paths
+the same set). The app is to replace ntfy for responders and runs **beside it** until the admin says otherwise. ntfy
+does not change. Every alert's id, sound and text are below; **critical alerts are the requirement**, time-sensitive is
+only the stopgap until Apple approves the entitlement.
+
+| Endpoint | Who | What |
+|---|---|---|
+| `GET /api/v1/me/push` | every member | is this phone registered, my choices, is critical on |
+| `PUT /api/v1/me/push` | every member | register this phone's token and report what it may do |
+| `DELETE /api/v1/me/push` | every member | remove it (sign-out; a revoked device is removed by the hub) |
+| `PUT /api/v1/me/push-choices` | every member | which alerts, and how loud (all my phones) |
+| `PUT /api/v1/me/push-tests/{key}` | app admins | one test alert to this phone only |
+
+This replaces `/api/v1/devices/{id}/push` of the first design: the phone is the token's device, and the app's writes are
+under `/api/v1/me/`. It needs the `push` and `auth` features.
+
+**Kinds.**
+
+| Kind | What raises it | Default | Expires after | Updates and end (silent) |
+|---|---|---|---|---|
+| `dispatch` | a new call: from the county feed, a 60 Control page, or an emergency event typed in | critical | 10 min | corrected type or address; Call closed; Cancelled |
+| `prealert` | the station phone ringing; the incoming-page button once built (#1229) | critical | 5 min | The call is in; Dismissed; No call came |
+| `emergency` | an emergency button or a mayday on our radios (a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
+| `aircraft` | an HPN airport pre-alert, an aircraft emergency squawk | ordinary | 15 min | changed details; Ended; Dismissed |
+| `radio` | a radio pre-alert that the pre-alert ntfy topic also got | **off** | 10 min | none |
+
+- The hub's own health (the status topic) is not sent to phones: it stays on ntfy.
+- **A person's choice** is `critical`, `ordinary` or `off` for the first three, `ordinary` or `off` for the last two:
+  lowering only. Before saving a lower choice for one of the first three the app must show, and have confirmed:
+  "**You may miss a call. This phone will not sound for [dispatches] when it is muted or in a Focus.**" (`off`: "You will
+  not be told about [dispatches] by this app.").
+- `radio` is opt-in, and only for roles the admin allows (app admins by default): these carry police traffic.
+- A person who is deactivated or whose device is revoked gets nothing, from the next send.
+
+**When a phone gets critical.** All of: the hub's `[mobile] critical_alerts = true`, the phone's last report is
+`critical: authorized`, the kind is critical and the person has not lowered it, and it is not a drill. Otherwise a
+critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
+
+**The payload** (`schemas/PushPayload.yaml`, one example per kind in `examples/PushPayload*.yaml`). Critical:
+
+```json
+{"aps": {"alert": {"title": "Structure fire", "body": "12 Example St"},
+         "sound": {"critical": 1, "name": "default", "volume": 1.0},
+         "interruption-level": "critical", "thread-id": "dispatch"},
+ "sizeup": {"v": 1, "kind": "dispatch", "id": "dispatch:412", "rev": 1, "phase": "new", "incident": "412",
+            "at": 1767225600.0, "expires_at": 1767226200.0, "drill": false, "test": false}}
+```
+
+| | New alert | Change | End |
+|---|---|---|---|
+| `interruption-level` | `critical` (stopgap `time-sensitive`); ordinary `active` | `active` | `passive` |
+| `sound` | critical: the object above; else `"default"` | none | none |
+| push type | `alert` | `alert` | `alert` |
+| APNs priority | 10 | 10 | 5 |
+| collapse id | the alert's `id` | the same | the same |
+| expiry | the table above | what is left of it, at least 2 min | the same |
+
+**What a push may say:** the call's type and its address, unit ids for an emergency, the channel. **Never** comments or
+notes, a caller, patient details, a dispatcher's or anyone's name, or what was heard on the radio. An address is only
+one that parsed as an address, a known place or a map result: never free text. None: the type alone.
+
+**Update in place, one sound.** The collapse id is the alert's id, so iOS shows one notification per alert. A change or
+an end has no `sound`, so it never sounds again. `rev` counts up: ignore an older one. An end goes only to phones that
+were sent the alert.
+
+**What the app shows when it cannot reach the hub:** the payload's own title and body as sent. Nothing is fetched to
+display a notification, and no notification service extension is needed. Opening one while the hub is unreachable shows
+that text, its time (`at`) and "Can't reach the hub: this may be out of date". After `expires_at`, show it as old.
+
+**No delivery claims.** The most the hub knows is that Amazon SNS accepted a message. No answer says sent or delivered.
+
+**Amazon SNS and Apple.**
+
+| Needed | How SNS carries it | Documented? |
+|---|---|---|
+| the payload (`interruption-level`, the `sound` object) | the `APNS` / `APNS_SANDBOX` string of `Publish` (`MessageStructure=json`) | custom payloads: yes. These two keys are not named, and passing them **unchanged is not promised** |
+| push type | attribute `AWS.SNS.MOBILE.APNS.PUSH_TYPE` | yes |
+| priority | `AWS.SNS.MOBILE.APNS.PRIORITY` | yes |
+| expiry | `AWS.SNS.MOBILE.APNS.TTL` (`APNS_SANDBOX.TTL`), seconds from publish; SNS passes on what is left | yes |
+| collapse id | `AWS.SNS.MOBILE.APNS.COLLAPSE_ID` (APNs: at most 64 bytes) | listed by name; its behaviour is not described |
+
+Sources: AWS SNS developer guide, "Amazon SNS message attributes" (reserved attributes for mobile push), "time to live
+message attribute" and "platform-specific payloads"; Apple, "Sending notification requests to APNs" and "Generating a
+remote notification" (read 2026-12-24). Nothing found says SNS cannot carry any of them. **None is proven**: before
+anyone relies on this, a test alert to a real phone must show each one (the test path below). If a critical alert does
+not arrive critical, SNS (D2) has to be reconsidered.
+
+**Apple's side, and a new app version.** A critical alert needs (1) Apple's approval of the Critical Alerts entitlement
+for the app, (2) **a build signed with it**, which asks the person for critical alerts, and (3) the person allowing it.
+An installed build made before the approval cannot be given the entitlement, so **one new app version is needed**; the
+hub side is then one config change. Written this way from the start, that version only adds the entitlement: the app
+reports `criticalAlertSetting` and handles both levels already. Time-sensitive needs the app's "Time Sensitive
+Notifications" capability, no approval.
+
+**What the app must do.** Ask for alert, sound and (in a build with the entitlement) `criticalAlert` permission; register
+for remote notifications; `PUT` the token and both permissions at sign-in, on a new token, and when a permission changed;
+`DELETE` at sign-out; show the person, plainly, when critical alerts are not allowed and how to allow them; offer the
+choices with the warning above; show app admins "Send test alert"; open `incident` on a tap; no handling is needed for a
+notification to update or stay silent.
+
+**Test path.** An app admin presses "Send test alert" (level `critical`): one "TEST: critical alert" goes to that phone
+only. It works while `critical_alerts` is still off, so it is proven before the switch. Check on a real phone with the
+mute switch on and a Focus active: it sounds; a second test a moment later is a separate notification.
+
+**What an admin sees.** Settings > Station > Health, "Phone alerts": phones registered, **who has not allowed critical
+alerts**, what the SNS service last refused, and alerts that expired unsent.
+
 ---
 
 ## 5. Audio, video and maps

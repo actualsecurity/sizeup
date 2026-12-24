@@ -1,0 +1,20 @@
+aps:
+  alert:
+    title: "Possible call"
+    body: "Station phone ringing"
+  sound:
+    critical: 1
+    name: default
+    volume: 1.0
+  interruption-level: critical
+  thread-id: prealert
+sizeup:
+  v: 1
+  kind: prealert
+  id: "prealert:88"
+  rev: 1
+  phase: new
+  at: 1767225600.0
+  expires_at: 1767225900.0
+  drill: false
+  test: false

@@ -1,0 +1,25 @@
+type: object
+required: [registered, environment, notifications, critical, choices, available]
+properties:
+  registered:
+    type: boolean
+  environment:
+    type: [string, "null"]
+    enum: [sandbox, production, null]
+  notifications:
+    type: [string, "null"]
+  critical:
+    type: [string, "null"]
+    description: "What the phone last reported; null while it is not registered."
+  choices:
+    $ref: PushChoices.yaml
+  available:
+    type: object
+    required: [critical, radio]
+    properties:
+      critical:
+        type: boolean
+        description: "Whether the hub sends critical alerts yet. False: the stopgap, time-sensitive."
+      radio:
+        type: boolean
+        description: "Whether this person's role may get radio pre-alerts."

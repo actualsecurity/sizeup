@@ -1,0 +1,17 @@
+aps:
+  alert:
+    title: "PD · Smoke reported · Sampletown"
+    body: "12 Example Ave"
+  sound: default
+  interruption-level: active
+  thread-id: radio
+sizeup:
+  v: 1
+  kind: radio
+  id: "radio:55"
+  rev: 1
+  phase: new
+  at: 1767225600.0
+  expires_at: 1767226200.0
+  drill: false
+  test: false
