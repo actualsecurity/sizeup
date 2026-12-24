@@ -455,92 +455,114 @@ devices, about 40 calls) on the Notifier thread.
   ([§5](#5-audio-video-and-maps)). The presigned 20-min Listen link stays for ntfy.
 - Device pushes never touch ntfy topics, so the protected-topic machinery is unaffected.
 
-### 4.1 Built in PR 7 (#563)
+### 4.3 Device push: the contract (#563, spec only)
 
-Off until switched on: the route flag `push` (code-driven, like the others), the master switch, and a per-kind kill switch.
-No UI change.
+**Nothing is served or sent yet**, and these paths are not in `openapi.yaml` (a test keeps served routes and spec paths
+the same set). The app is to replace ntfy for responders and runs **beside it** until the admin says otherwise. ntfy
+does not change. Every alert's id, sound and text are below; **critical alerts are the requirement**, time-sensitive is
+only the stopgap until Apple approves the entitlement.
 
-> **UNPROVEN until tried on a real sandbox iOS build and a real Android device.** None of this has met Apple, Google or
-> SNS: every test uses a fake SNS. (1) SNS passes the APNs `interruption-level` through unchanged; (2) it passes the
-> critical `sound` dictionary through; (3) it honours the message attributes `AWS.SNS.MOBILE.APNS.PUSH_TYPE`, `...PRIORITY`
-> and `...TTL`; (4) the FCM v1 wrapper in `content.fcm()` (`fcmV1Message` > `message` > `data` / `android`) is written
-> from memory: a wrong key means Android silently receives nothing. Also unproven: that the Critical Alerts entitlement
-> is granted.
+| Endpoint | Who | What |
+|---|---|---|
+| `GET /api/v1/me/push` | every member | is this phone registered, my choices, is critical on |
+| `PUT /api/v1/me/push` | every member | register this phone's token and report what it may do |
+| `DELETE /api/v1/me/push` | every member | remove it (sign-out; a revoked device is removed by the hub) |
+| `PUT /api/v1/me/push-choices` | every member | which alerts, and how loud (all my phones) |
+| `PUT /api/v1/me/push-tests/{key}` | app admins | one test alert to this phone only |
 
-| Piece | Where |
-|---|---|
-| `PUT` / `DELETE /api/v1/devices/{id}/push` | `sizeup/api/v1/push.py`. Needs a signed-in device, flag `push`, role `read`; a device registers only itself (another id: 403). Body `{platform: ios\|android, token, environment: sandbox\|production (ios: required), prefs?, quiet?}`, at most 4096 bytes (413 `body_too_large` over it); the token and the SNS endpoint are never answered back |
-| Storage | `push_devices` in `hub.sqlite`, created on the first registration, keyed by device id, no link to the `devices` table. `sizeup.push.service.drop_device(device_id)` removes the SNS endpoint and the row: **not called yet**, it is wired when the sign-in's Revoke lands (#558) |
-| Revoked devices | `PushService.device_active(device_id) -> bool`, supplied by the sign-in (#558), is asked for every device on every send, so a revoked device of an active person gets nothing even while its endpoint row remains. **Without it push fails closed**: `PUT` answers 503 `push_unavailable`, nothing is written, `offer` / `fan_out` send nothing. Rows of revoked devices and gone people are pruned (at every registration and every 10 minutes in a fan-out, at most the 40 rows), which also frees their places under the 40-device cap |
-| SNS client | `sizeup/push/sns.py`: CreatePlatformEndpoint, SetEndpointAttributes, DeleteEndpoint, Publish over `aws.sign` (outbound guard) |
-| Fan-out | `notify.Pushes.fan_out`, called by `KindNotifier.send` before ntfy's own "is there a topic" check, on purpose (devices get a kind's pushes even when it has no ntfy topic); it never raises, so ntfy always sends. Two lanes, each with its own worker: **alerts and dispatch never wait behind intel and status**. One Publish per endpoint, three in flight at a time (a new TLS connection each), one retry of a transient failure (a 5xx or no answer, never a 4xx or a gone endpoint), at most 40 devices, one 30 s deadline per message; only the leader publishes (a handover overlap never pages a phone twice). A stale-endpoint removal deletes only the registration the fan-out read (a fresh re-registration of the device survives). The rate-cap counters are in memory and start at zero after a handover |
-| Token already registered | A phone token that is already an SNS endpoint under another device id (SNS: "Endpoint ... already exists with the same Token, but different attributes", `InvalidParameter`) is taken over: the endpoint's ARN is read from that message, its attributes are updated (Token, Enabled, CustomUserData = this device), and any other row holding that endpoint is removed so the old person's row stops pushing. **The real error text is unproven** until a real SNS test (it is from AWS's documentation) |
-| Content | `sizeup/push/content.py`: an **allow-list, never the caller's free text**. alerts: a headline rebuilt from fixed words (the matched emergency keywords, "EMERGENCY BUTTON (MDC)", "HPN ATC pre-alert", "HPN Alert N", "AIRCRAFT EMERGENCY: SQUAWK 7700"), the units on the CAD's units list (by the list's own name only if it is plain: at most 30 characters of letters, digits and " .'-", no run of four digits, no "@"; else the code alone; an alias, a radio ID or a person-style name is dropped), the channel, the event number (a plain reference, else a random id) and an address of a **strict shape** (the street name is shape-checked only: a name-shaped street WITH a house number can pass, a stated residual for alert addresses and intel places alike; an intel place with no number at all, or with parenthesis text such as "(unconfirmed)", is dropped, never sent; the ", Town" tail must be a town of the county list): house number (required), optional direction, up to three capitalised street-name words, a street type, an optional ", Town", at most 50 characters, nothing else; anything else is generic and the app fetches the place after unlock. status: the alert's fixed sentence without its configured names, a generic body. intel: the title (an optional leading `FYI`, a trailing ` ·m` model mark) only when every part is a loaded rule pack's label (pack or category: admin-controlled data) or a town, else generic; the body only its place, time and level. dispatch: generic until a producer exists. The intel `scrub()` still runs as a net, and a failing text becomes a generic one (a mayday still pages). Payload `{kind, id, title, body}` only. ntfy's text is unchanged |
+This replaces `/api/v1/devices/{id}/push` of the first design: the phone is the token's device, and the app's writes are
+under `/api/v1/me/`. It needs the `push` and `auth` features.
 
-Who gets what: alerts and dispatch: every active signed-in person's subscribed device; status: admins; **intel (police and
-fire pre-alerts): admins only by default and opt-in per device**. The audience policy `{"intel": {"min_role": "dispatcher"}}`
-(viewer | dispatcher | admin, default admin, set by an admin through the notify `devices` policy and checked before the device's
-own pref, so a device cannot opt in above its role) lowers it; splitting police from fire packs is a follow-up for the admin to
-decide. A device's `prefs` (alerts and status on by default, **intel and dispatch off**) and `quiet` hours (`{from, to, tz}`) are stored
-server-side; quiet hours hold intel and status, never alerts or dispatch. A person who is deactivated or not an operator
-gets nothing. The role comes from the `operators` table, read only (`push/wire.py role_for`): it differs from
-`Settings.standing` on purpose (a deactivated person is a viewer there, nobody here; with no admin yet nobody is elevated, so
-status reaches nobody). The app's sign-in refuses anyone without an `operators` row (#558 / PR 2), so every signed-in person
-has one; `role_for` is read-only on purpose.
+**Kinds.**
 
-**The app is read-only; push registration is its own bookkeeping.** The app never changes CAD or incident data. The one
-allowed write is the app's own device bookkeeping in `hub.sqlite`: sign-in sessions and this PR's `push_devices` (the
-`PUT` / `DELETE /api/v1/devices/{id}/push` routes). Nothing in push writes `cad.sqlite`: `role_for`, `unit_for` and
-`intel_labels` are SELECTs, `fan_out` only reads, and `tests/test_push_readonly.py` fingerprints every table of the real
-`cad.sqlite` and the store's revision around a whole push life (register, replace, real alerts into a fake SNS, the lookups,
-unregister, the revoke hook): unchanged. A device may register or remove only ITS OWN id (the `{id}` must be the token's
-device: 403 otherwise). `PUT` / `DELETE` (and a v1 `PATCH` / `OPTIONS`) go through the same wrapper as `POST` in
-`sizeup/web/server.py`: the drain / fence gate (`refuse`, then `enter` / `leave`), a fenced hub answers 503 and writes
-nothing, and perf accounting applies.
+| Kind | What raises it | Default | Expires after | Updates and end (silent) |
+|---|---|---|---|---|
+| `dispatch` | a new call: from the county feed, a 60 Control page, or an emergency event typed in | critical | 10 min | corrected type or address; Call closed; Cancelled |
+| `prealert` | the station phone ringing; the incoming-page button once built (#1229) | critical | 5 min | The call is in; Dismissed; No call came |
+| `emergency` | an emergency button or a mayday on our radios (a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
+| `aircraft` | an HPN airport pre-alert, an aircraft emergency squawk | ordinary | 15 min | changed details; Ended; Dismissed |
+| `radio` | a radio pre-alert that the pre-alert ntfy topic also got | **off** | 10 min | none |
 
-**The request-body hook comes with this PR** (it was hardened on the closed writes branch and is copied from there, without
-the writes code): `sizeup/web/server.py _v1_body` reads exactly `Content-Length` bytes within one 8 s monotonic deadline
-(408), `Content-Length` must be plain ASCII digits, at most 6, once (400 `bad_body`), none or chunked is a 411 (a DELETE may
-have no body), over 16 KB a 413, a short body a 400; a refused request closes the connection, a served one keeps it only if
-the client asked (not HTTP/1.0, not `Connection: close`).
+- The hub's own health (the status topic) is not sent to phones: it stays on ntfy.
+- **A person's choice** is `critical`, `ordinary` or `off` for the first three, `ordinary` or `off` for the last two:
+  lowering only. Before saving a lower choice for one of the first three the app must show, and have confirmed:
+  "**You may miss a call. This phone will not sound for [dispatches] when it is muted or in a Focus.**" (`off`: "You will
+  not be told about [dispatches] by this app.").
+- `radio` is opt-in, and only for roles the admin allows (app admins by default): these carry police traffic.
+- A person who is deactivated or whose device is revoked gets nothing, from the next send.
 
-**Wiring with sign-in (#558 / PR 2).** PR 2 exposes `AuthService.device_active(device_id)` (revoked device or inactive
-person) and `AuthService.add_revoke_hook(fn(device))`. At integration, one line each: `device_active=auth.device_active`
-in `push/wire.py wire()` and `auth.add_revoke_hook(drop_device)`. **Until then push is unavailable** (fail closed, no alarming start-up warning, one quiet log line): the `push` flag has no
-production source anyway, and without `device_active` a registration is a 503 `push_unavailable`, nothing is written and nothing
-is sent.
+**When a phone gets critical.** All of: the hub's `[mobile] critical_alerts = true`, the phone's last report is
+`critical: authorized`, the kind is critical and the person has not lowered it, and it is not a drill. Otherwise a
+critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
 
-**One rule for every kind.** The producers (alarms, station health, the intel engine) each build a device push only while
-their `notifier.enabled` (an ntfy topic in effect for that kind); the seam itself (`Pushes.fan_out`) does not look at it. So
-the gate is the same for alerts, status and intel, and the device policy (kill switch, caps, audience, prefs) then decides.
+**The payload** (`schemas/PushPayload.yaml`, one example per kind in `examples/PushPayload*.yaml`). Critical:
 
-Interruption level: `time-sensitive` by default; `critical` plus the `sound` dictionary only for dispatch and an
-emergency alert (priority 5) **and** when `SIZEUP_PUSH_CRITICAL=1` (Apple granted the entitlement). Message attributes
-`AWS.SNS.MOBILE.APNS.PUSH_TYPE=alert`, `...PRIORITY` (10, or 5 for a passive status) and `...TTL=900`. Android: a
-high-priority FCM v1 data message through the SNS `GCM` key. See the UNPROVEN box above and "Could not verify".
+```json
+{"aps": {"alert": {"title": "Structure fire", "body": "12 Example St"},
+         "sound": {"critical": 1, "name": "default", "volume": 1.0},
+         "interruption-level": "critical", "thread-id": "dispatch"},
+ "sizeup": {"v": 1, "kind": "dispatch", "id": "dispatch:412", "rev": 1, "phase": "new", "incident": "412",
+            "at": 1767225600.0, "expires_at": 1767226200.0, "drill": false, "test": false}}
+```
 
-Caps and kill switches (the intel `policy` pattern): the settings section `notify`, key `devices`, which an admin sets
-through `POST /api/cad/settings/notify` `{"key": "devices", "action": "set", "policy": {...}}` (or `reset`; range-checked, the
-whole policy replaced):
-`{"off": true, "<kind>": {"on": false, "per_minute": 10, "per_hour": 60, "per_day": 300}}`. Defaults: alerts 10 / 60 / 300,
-intel 6 / 30 / 200, status 4 / 20 / 100, dispatch 10 / 120 / 600 and **`on: false`** (the department's sign-off and the
-entitlement come first, D3). Over a cap the devices are skipped (ntfy is unaffected) and it is logged once a minute. There
-is no Settings screen for these yet (a follow-up): the flag, the master switch or unsetting the SNS variables also stop them.
-Nothing produces a `dispatch` push yet: the kind, its policy and its payload exist so a later change only has to call
-`Pushes.fan_out("dispatch", ...)`.
+| | New alert | Change | End |
+|---|---|---|---|
+| `interruption-level` | `critical` (stopgap `time-sensitive`); ordinary `active` | `active` | `passive` |
+| `sound` | critical: the object above; else `"default"` | none | none |
+| push type | `alert` | `alert` | `alert` |
+| APNs priority | 10 | 10 | 5 |
+| collapse id | the alert's `id` | the same | the same |
+| expiry | the table above | what is left of it, at least 2 min | the same |
 
-**Manual steps (a person, once; nothing in the task definition or SSM changes):**
+**What a push may say:** the call's type and its address, unit ids for an emergency, the channel. **Never** comments or
+notes, a caller, patient details, a dispatcher's or anyone's name, or what was heard on the radio. An address is only
+one that parsed as an address, a known place or a map result: never free text. None: the type alone.
 
-1. Apple: an APNs key (token-based) for the app's bundle id; Google: a Firebase project with FCM v1 and a service-account key.
-2. In SNS (the hub's region) create three platform applications: APNs sandbox, APNs production, FCM (v1).
-3. In the separate `sizeup-aws` repo, grant the hub's task role `sns:CreatePlatformEndpoint`, `sns:SetEndpointAttributes`,
-   `sns:DeleteEndpoint`, `sns:Publish` on those applications and their endpoints, and `sns:GetEndpointAttributes` if wanted.
-4. Give the task the optional variables (not secrets, not in the repo; unset = that platform refuses with 503):
-   `SIZEUP_SNS_APNS_SANDBOX_ARN`, `SIZEUP_SNS_APNS_ARN`, `SIZEUP_SNS_FCM_ARN`, and `SIZEUP_PUSH_CRITICAL=1` only once Apple
-   grants Critical Alerts. A variable whose ARN is for another platform is ignored (a sandbox ARN can't sit in the production
-   slot). `SIZEUP_SNS_ENDPOINT` (loopback only) is for demos and tests with a local fake: never set it on the hub.
-5. Not built here: the `GET /api/v1/listen/{event}` deep link. The Listen links are random S3 keys made per event on the
-   `listen` thread and forgotten once past; a fresh URL for an old event needs a lookup there. PR 8 (media) owns it.
+**Update in place, one sound.** The collapse id is the alert's id, so iOS shows one notification per alert. A change or
+an end has no `sound`, so it never sounds again. `rev` counts up: ignore an older one. An end goes only to phones that
+were sent the alert.
+
+**What the app shows when it cannot reach the hub:** the payload's own title and body as sent. Nothing is fetched to
+display a notification, and no notification service extension is needed. Opening one while the hub is unreachable shows
+that text, its time (`at`) and "Can't reach the hub: this may be out of date". After `expires_at`, show it as old.
+
+**No delivery claims.** The most the hub knows is that Amazon SNS accepted a message. No answer says sent or delivered.
+
+**Amazon SNS and Apple.**
+
+| Needed | How SNS carries it | Documented? |
+|---|---|---|
+| the payload (`interruption-level`, the `sound` object) | the `APNS` / `APNS_SANDBOX` string of `Publish` (`MessageStructure=json`) | custom payloads: yes. These two keys are not named, and passing them **unchanged is not promised** |
+| push type | attribute `AWS.SNS.MOBILE.APNS.PUSH_TYPE` | yes |
+| priority | `AWS.SNS.MOBILE.APNS.PRIORITY` | yes |
+| expiry | `AWS.SNS.MOBILE.APNS.TTL` (`APNS_SANDBOX.TTL`), seconds from publish; SNS passes on what is left | yes |
+| collapse id | `AWS.SNS.MOBILE.APNS.COLLAPSE_ID` (APNs: at most 64 bytes) | listed by name; its behaviour is not described |
+
+Sources: AWS SNS developer guide, "Amazon SNS message attributes" (reserved attributes for mobile push), "time to live
+message attribute" and "platform-specific payloads"; Apple, "Sending notification requests to APNs" and "Generating a
+remote notification" (read 2026-12-24). Nothing found says SNS cannot carry any of them. **None is proven**: before
+anyone relies on this, a test alert to a real phone must show each one (the test path below). If a critical alert does
+not arrive critical, SNS (D2) has to be reconsidered.
+
+**Apple's side, and a new app version.** A critical alert needs (1) Apple's approval of the Critical Alerts entitlement
+for the app, (2) **a build signed with it**, which asks the person for critical alerts, and (3) the person allowing it.
+An installed build made before the approval cannot be given the entitlement, so **one new app version is needed**; the
+hub side is then one config change. Written this way from the start, that version only adds the entitlement: the app
+reports `criticalAlertSetting` and handles both levels already. Time-sensitive needs the app's "Time Sensitive
+Notifications" capability, no approval.
+
+**What the app must do.** Ask for alert, sound and (in a build with the entitlement) `criticalAlert` permission; register
+for remote notifications; `PUT` the token and both permissions at sign-in, on a new token, and when a permission changed;
+`DELETE` at sign-out; show the person, plainly, when critical alerts are not allowed and how to allow them; offer the
+choices with the warning above; show app admins "Send test alert"; open `incident` on a tap; no handling is needed for a
+notification to update or stay silent.
+
+**Test path.** An app admin presses "Send test alert" (level `critical`): one "TEST: critical alert" goes to that phone
+only. It works while `critical_alerts` is still off, so it is proven before the switch. Check on a real phone with the
+mute switch on and a Focus active: it sounds; a second test a moment later is a separate notification.
+
+**What an admin sees.** Settings > Station > Health, "Phone alerts": phones registered, **who has not allowed critical
+alerts**, what the SNS service last refused, and alerts that expired unsent.
 
 ---
 

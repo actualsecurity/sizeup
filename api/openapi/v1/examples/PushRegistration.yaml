@@ -1,0 +1,4 @@
+token: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+environment: production
+notifications: authorized
+critical: authorized
