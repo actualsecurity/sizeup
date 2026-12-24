@@ -14,7 +14,9 @@ properties:
           Retry-After), internal (500: the handler failed), busy (503: v1's share of concurrent requests is used
           up, with Retry-After), rate_limited (429, with Retry-After), bad_cursor and bad_request (400: a
           bad `after`, `limit` or query), unavailable (503: the CAD could not answer,
-          with Retry-After). Planned with sign-in (#558): token_expired, device_revoked, invalid_grant, upgrade_required.
+          with Retry-After). Sign-in (#558), all 401: token_expired (refresh silently), device_revoked and
+          user_inactive (wipe local data, sign in again). /auth/v1/token's own errors are OAuth's
+          ({"error": "invalid_grant"}, see auth.openapi.yaml).
       message:
         type: string
         description: Human text.

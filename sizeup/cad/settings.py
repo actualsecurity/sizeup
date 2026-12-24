@@ -148,6 +148,7 @@ from sizeup.cad.store import OPERATOR_MAX, SCHEMA_VERSION, TZ, CadError
 from sizeup import audiostore, errwatch, polly, sourcekeys
 from sizeup.cloud import cwlogs, metricsinsight
 from sizeup.cloud import health as health_mod
+from sizeup.fence import FencedWrite
 from sizeup.geo.localaddr import parse_number, split_address
 from sizeup.geo.places import norm_tokens
 from sizeup.radio.tones import pair_key
@@ -4092,6 +4093,8 @@ class Editor:
     # last_seen / last_ip / last_ua (sizeup/cad/activity.py) are left out: where someone was is their
     # activity, an admin's to see (GET /api/cad/activity), not every reader of the Settings page's.
     OPERATOR_COLUMNS = "id, name, role, active, created_at, updated_at, email, callsign"
+    # fn(email): the app's device sign-in revokes the devices of an email that stopped being an active sign-in (#558)
+    on_deactivate = staticmethod(lambda email: None)
 
     def operators(self) -> list[dict]:
         rows = self.store.q(f"SELECT {self.OPERATOR_COLUMNS} FROM operators ORDER BY active DESC, name COLLATE NOCASE")
@@ -4178,13 +4181,18 @@ class Editor:
         email = email.strip().lower()
         if not EMAIL.fullmatch(email):
             raise CadError("not an email address")
-        r = (self.store.one("SELECT role, active FROM operators WHERE email = ?", (email,))
-             or self._unlinked(email)                       # entered by hand with this email as its name: as it is
-             or {"role": "viewer", "active": 1})            # not known: the least
+        r = self.known_person(email) or {"role": "viewer", "active": 1}      # not known: the least
         admins = self.admins()
         active, role = bool(r["active"]), rbac.role_of(r["role"])
         may = "platform_admin" if not admins else role if active and role in OPERATOR_ROLES else "viewer"
         return {"email": email, "role": role, "active": active, "may": may, "bootstrap": not admins}
+
+    def known_person(self, email: str) -> dict | None:
+        """{name, role, active} of the operator this sign-in email is (or one entered by hand with it as its name), else
+        None. Never writes: the app's sign-in (#558) asks it who may have a device."""
+        email = email.strip().lower()
+        return (self.store.one("SELECT name, callsign, role, active FROM operators WHERE email = ?", (email,))
+                or self._unlinked(email))
 
     def whoami(self, email: str) -> dict:
         """GET /api/cad/whoami: the signed-in person ("access", roles enforced), or nobody known
@@ -4288,6 +4296,14 @@ class Editor:
             self._audit(db, now, op, "users", cur["name"], {k: a for k, (a, _) in diff.items()}, {k: b for k, (_, b) in diff.items()})
             if "platform_admin" in (cur["role"], new["role"]) and "role" in diff:     # its own entry
                 self._audit(db, now, op, "users", f"{cur['name']} (platform_admin)", cur["role"], new["role"])
+        was = cur["email"] or (cur["name"] if "@" in cur["name"] else "")      # (an unlinked one: its name)
+        if was and ("active" in diff and not new["active"] or "email" in diff):
+            try:                    # deactivated, or the sign-in email changed: the old one's devices go
+                self.on_deactivate(was)
+            except FencedWrite:
+                raise
+            except Exception as e:  # noqa: BLE001 - the edit is saved; the resolver revokes them on their next call
+                self.cad.log(f"CAD: users: the app's devices of {cur['email']} not revoked now ({type(e).__name__})")
         return self._operator(oid)
 
     def _operator(self, oid: int) -> dict:

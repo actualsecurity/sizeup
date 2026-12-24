@@ -352,6 +352,12 @@ POST /api/cad/stt-workers                 {action: add {id, name?} | rename {id,
                                           a signed-in admin only. add / rotate answer {token}
                                           (no-store), the one time it is shown. In the Settings audit (System) and the
                                           person's activity: the action and id, no token
+GET  /api/cad/devices                     Settings > Users: devices (the app's sign-in, #558): name,
+                                          platform, app version, last seen; an app admin sees everyone's, anyone their
+                                          own. Only where the sign-in is on (404 else); never a token
+POST /api/cad/devices                     {action: revoke, id}: an app admin any device (a platform admin's: a
+                                          platform admin), anyone their own; in the person's
+                                          activity (kind "revoked") by the sign-in itself
 GET  /api/cad/metrics?subject=&station=&from=&to=&res=raw|hour|auto&kind=&metric=
                                           the station's signal metrics (sizeup/cloud/metricstore.py): a channel's ("FG1")
                                           or a P25 system's ("p25", "p25:<system>") floor / tx / cc series, raw (a week at
@@ -621,6 +627,7 @@ WRITES = (
     (re.compile(r"/api/cad/stations"), "platform"),                         # stations' tokens (sizeup/cloud/stations.py)
     (re.compile(r"/api/cad/stt-workers"), "platform"),                      # GPU workers' tokens (sizeup/cloud/sttworkers.py)
     (re.compile(r"/api/cad/health/dismiss"), "platform"),                   # Health's Dismiss: station health is the platform's
+    (re.compile(r"/api/cad/devices"), "active"),                            # revoke a device: own, or an app admin's (#558)
     (DVR_PIN, "dispatch"),                                                  # keep recording a camera (#277)
     (DVR_CLIP, "dispatch"),                                                 # save a camera clip on an event (#323)
     (ATTACHMENT, "platform"),                                               # delete an event's attachment (#323): evidence
@@ -1461,6 +1468,38 @@ class CadApi:
         except CadError:
             return "Platform admins only"
 
+    def _devices(self, who, body: dict | None = None) -> tuple[int, bytes, str]:
+        """GET /api/cad/devices, POST {action: revoke, id}: Settings > Users: devices (the app's sign-in, #558,
+        sizeup/api/v1/devadmin.py). An admin sees and revokes anyone's, anyone signed in their own. The hub's only."""
+        svc = getattr(self.cad, "devices", None)
+        if svc is None or who is None or not who.email:
+            return _json(404, {"error": "the app's devices are the hub's, for a signed-in person"})
+        from sizeup.api.v1 import devadmin
+        may = self.cad.settings.standing(who.email)["may"]
+        admin = rbac.reaches(may, rbac.SECTION_TIER["users"])          # devices are the people's: the users tier
+        if body is None:
+            return _json(200, devadmin.listing(svc, who.email, admin))
+        did = body.get("id")
+        if (admin and may != "platform_admin" and isinstance(did, str)
+                and self._platform_device(svc, did, who.email)):    # an app admin never touches a platform admin
+            why = rbac.TITLE["platform"]
+            self.refused("/api/cad/devices", who, f"needs platform; {may}")
+            return _json(403, {"error": why})
+        try:
+            return _json(200, devadmin.act(svc, body, who.email, admin))
+        except PermissionError as e:
+            return _json(403, {"error": str(e)})
+        except ValueError as e:
+            return _json(400, {"error": str(e)})
+
+    def _platform_device(self, svc, did: str, actor: str) -> bool:
+        """Is this another person's device, and they a platform admin?"""
+        owner = next((d["email"] for d in svc.list_devices() if d["id"] == did), "")
+        if not owner or owner == actor:
+            return False
+        p = self.cad.settings.known_person(owner)
+        return bool(p and rbac.role_of(p["role"]) == "platform_admin")
+
     def _stations(self, who) -> tuple[int, bytes, str]:
         """GET /api/cad/stations: Settings > Station > Stations (sizeup/cloud/stations.py). The hub's only, and only for
         an admin with a verified sign-in (never without one: these are the station link's keys). Never a hash."""
@@ -1529,6 +1568,8 @@ class CadApi:
                 return self._stations(who)
             if path == "/api/cad/stt-workers":
                 return self._stt_workers(who)
+            if path == "/api/cad/devices" and getattr(self.cad, "devices", None) is not None:
+                return self._devices(who)
             if path == "/api/cad/metrics":
                 return self._metrics(query, who)
             if path == "/api/cad/datasources":
@@ -1536,7 +1577,10 @@ class CadApi:
             if path == "/api/cad/notify":
                 return self._notify(who)
             if path == "/api/cad/whoami":
-                return _json(200, self.cad.settings.whoami(who.email if who is not None else ""))
+                out = self.cad.settings.whoami(who.email if who is not None else "")
+                if getattr(self.cad, "devices", None) is not None:      # the app's sign-in is on: its devices card
+                    out["app_signin"] = True
+                return _json(200, out)
             if path in ("/api/cad/activity", "/api/cad/export/activity.csv"):
                 return self._activity(parse_qs(query), who, csv=path.endswith(".csv"))
             if path == "/api/cad/settings":
@@ -1696,6 +1740,8 @@ class CadApi:
                     body["_may"] = rbac.content_may(st["may"])
                 if INTEL_NOTES.fullmatch(path) or INTEL_NOTE.fullmatch(path):     # a note's author, and an admin's say
                     body["_may"], body["_email"] = rbac.content_may(st["may"]), who.email
+                if path == "/api/cad/devices" and getattr(self.cad, "devices", None) is not None:
+                    return self._devices(who, body)      # its own role check, its own activity (#558)
             elif DOCS.fullmatch(path):
                 body["_may"] = "dispatcher"            # all-in-one: an editor of site documents, never an admin (#459)
             out = self._write(path, body, signed, st["may"] if signed else None)
