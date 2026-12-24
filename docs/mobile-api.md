@@ -463,11 +463,12 @@ devices, about 40 calls) on the Notifier thread.
   ([§5](#5-audio-video-and-maps)). The presigned 20-min Listen link stays for ntfy.
 - Device pushes never touch ntfy topics, so the protected-topic machinery is unaffected.
 
-### 4.1 Incoming calls: the phone ring and the incoming-page button (#1229, spec only)
+### 4.1 Incoming calls: the phone ring and the incoming-page button (#1229)
 
 The app warns every member that **a call is coming**, before it is in the system. Two things say so: the station phone
-ringing (today's pre-alert, `sizeup/prealert.py`) and one big button for a member allowed to press it. **Nothing is served or sent
-yet**, and the paths are not in `openapi.yaml` (a test keeps served routes and spec paths the same set).
+ringing (today's pre-alert, `sizeup/prealert.py`) and one big button for a member allowed to press it. **The hub side is served,
+off by default** (`[mobile] features = ["incoming_page"]`, with `[prealert]` on). Nothing is sent to phones until the
+pushes of section 4.3 are.
 
 **It reaches nobody who does not have the app.** The station phone's existing ring alert stays in place alongside it,
 until the admin says otherwise; a member with both hears both. The hub publishes nothing for this on ntfy, and never
@@ -502,6 +503,9 @@ sent, and by whom, not "Phone ringing".
   call, the sender says so and the app sends a new key with `another_call`.
 - A dismissed, cancelled or expired one is never joined. A test ring is never joined, and a test or late ring alerts
   nobody.
+- One matched call takes one press: a second without `another_call` is `already_raised`.
+- A cancelled press is replaced by the next one on the same pre-alert (one the phone rang for too).
+- A press whose key was cancelled before it arrived is answered `cooling_down` with `retry_after_s` 0.
 
 **What a phone shows** is the push of kind `prealert` in section 4.3 (#1236), which has the payload, the critical and
 stopgap levels, the APNs headers and the offline behaviour. One notification per pre-alert, id and collapse id

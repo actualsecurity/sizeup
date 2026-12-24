@@ -26,6 +26,12 @@ paths:
     $ref: ./paths/units.yaml
   /api/v1/alarms:
     $ref: ./paths/alarms.yaml
+  /api/v1/incoming-page:
+    $ref: ./paths/incoming-page.yaml
+  /api/v1/me/incoming-pages/{key}:
+    $ref: ./paths/me-incoming-page.yaml
+  /api/v1/me/incoming-pages/{key}/cancellation:
+    $ref: ./paths/me-incoming-page-cancellation.yaml
 components:
   securitySchemes:
     deviceToken:

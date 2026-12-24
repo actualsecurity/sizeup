@@ -19,7 +19,7 @@ from __future__ import annotations
 import time
 from typing import Callable, NamedTuple
 
-from . import API_VERSION, reads
+from . import API_VERSION, incoming, reads
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -50,6 +50,7 @@ class Ctx(NamedTuple):
     features: dict | None = None
     # the read-only facade over the CAD (never the Cad or a CadApi); None where there is no CAD (#560)
     reads: "reads.Reads | None" = None
+    read: Callable | None = None   # read(limit) -> the body, None when over it: only after the token and the limits
 
 
 def meta(ctx: Ctx) -> tuple[int, dict]:
@@ -68,4 +69,10 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/incidents/{id}/size-up", reads.size_up_of, "device", "reads", "read"),
     Route("GET", "/api/v1/units", reads.units, "device", "reads", "read"),
     Route("GET", "/api/v1/alarms", reads.alarms, "device", "reads", "read"),
+    # the incoming-page button (#1229): the role is the floor; who may press is a permission of the person, asked by the
+    # raise itself (sizeup/incoming.py)
+    Route("GET", "/api/v1/incoming-page", incoming.get_pages, "device", "incoming_page", "read"),
+    Route("PUT", "/api/v1/me/incoming-pages/{key}", incoming.put_page, "device", "incoming_page", "read"),
+    Route("PUT", "/api/v1/me/incoming-pages/{key}/cancellation", incoming.put_cancellation, "device", "incoming_page",
+          "read"),
 ]

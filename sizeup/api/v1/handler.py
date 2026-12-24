@@ -14,7 +14,8 @@ Order, so that a v1 problem never reaches the console (docs/mobile-api.md "Shari
  6. v1's share of concurrent requests: 503 + Retry-After when it is used up;
  7. the person's standing, on every route that isn't public: deactivated, or below the route's role: 403. The same
     rules as the CAD API's (rbac.allows), never writing a row (Settings.standing_readonly). No standing to ask about
-    (no CAD): 403 too;
+    (no CAD): 403 too; A route with a body reads it through ctx.read, with its
+     own cap (411, 408, 400, 413 otherwise);
  8. the handler, inside one try/except (respond): whatever it raises is a 500 in v1's envelope, logged by class only."""
 from __future__ import annotations
 
@@ -35,6 +36,19 @@ from .switches import Switches
 
 PREFIX = "/api/v1/"
 MAX_PATH = 512
+# The request-body hook, shared by every v1 route with a body (push now; writes, if they return, reuse it verbatim):
+# the server hands respond() a reader `read(limit) -> bytes | None` (None: over the limit, a 413; it raises BodyRefused
+# for a missing, repeated or malformed length or a body that stalls). The handler calls it as Ctx.read.
+BODY_METHODS = ("POST", "PUT", "PATCH", "DELETE")      # the verbs the hook reads a body for
+
+
+class BodyRefused(Exception):
+    """The server's body reader refusing a request: 411 length_required (no Content-Length, or chunked), 408
+    request_timeout (the client stalled), 400 bad_body (it stopped short). The connection is closed."""
+
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
 
 
 def _pattern(template: str) -> re.Pattern:
@@ -59,11 +73,13 @@ class V1:
     def handles(self, path: str) -> bool:
         return path.startswith(PREFIX)
 
-    def respond(self, method: str, path: str, query: str, headers, peer: str = "") -> tuple[int, bytes, str, dict]:
+    def respond(self, method: str, path: str, query: str, headers, peer: str = "",
+                read=None) -> tuple[int, bytes, str, dict]:
         """(status, body, content type, headers). HEAD is a GET without its body (the server drops it). Never
-        raises (but FencedWrite, the console's handover signal, which the server answers as a 503)."""
+        raises (but FencedWrite, the console's handover signal, which the server answers as a 503). read: reads the
+        request body up to a limit (None: over it); a handler calls it, after the token, the limits and the busy check."""
         try:
-            return self._respond(method, path, query, headers, peer)
+            return self._respond(method, path, query, headers, peer, read)
         except FencedWrite:
             raise                             # the handover signal: the server answers it as a 503
         except Exception as e:                # a v1 failure is v1's: the class only, never a token, header or body
@@ -73,7 +89,7 @@ class V1:
                 pass
             return error(500, "internal", "something went wrong: try again")
 
-    def _respond(self, method, path, query, headers, peer) -> tuple[int, bytes, str, dict]:
+    def _respond(self, method, path, query, headers, peer, read=None) -> tuple[int, bytes, str, dict]:
         if len(path) > MAX_PATH:
             return error(414, "uri_too_long", "path too long")
         if not self.switches.enabled() and not (method in ("GET", "HEAD") and path == "/api/v1/meta"):
@@ -88,7 +104,7 @@ class V1:
             if route.method != ("GET" if method == "HEAD" else method):
                 allowed.append(route.method)
                 continue
-            return self._serve(route, m.groupdict(), query, headers, peer)
+            return self._serve(route, m.groupdict(), query, headers, peer, read)
         if allowed:
             return error(405, "method_not_allowed", f"{method} is not allowed here",
                          headers={"Allow": ", ".join(sorted(set(allowed)))})
@@ -102,7 +118,8 @@ class V1:
     def _absent() -> tuple[int, bytes, str, dict]:
         return error(404, "not_found", "no such endpoint")
 
-    def _serve(self, route: Route, params: dict, query: str, headers, peer: str) -> tuple[int, bytes, str, dict]:
+    def _serve(self, route: Route, params: dict, query: str, headers, peer: str,
+               read=None) -> tuple[int, bytes, str, dict]:
         principal = None
         public = route.need == "public"   # anything else needs a person: a need nobody knows is not public
         if not public:
@@ -121,10 +138,13 @@ class V1:
         try:
             if not public and (refused := self._forbidden(route, principal)):
                 return refused
-            ctx = Ctx(parse_qs(query), headers, params, principal, self.switches.features(), self.reads)
+            ctx = Ctx(parse_qs(query), headers, params, principal, self.switches.features(), self.reads, read)
             # a handler answers (status, object), (status, object, headers) (object None: no body, a 304, #560) or a
             # finished (status, body, content type, headers), which is what errors.error() makes
-            res = route.handler(ctx)
+            try:
+                res = route.handler(ctx)
+            except BodyRefused as e:                     # (from ctx.read)
+                return error(e.status, e.code, e.message)
             if len(res) == 4:
                 return res
             status, obj, extra = (*res, {})[:3]

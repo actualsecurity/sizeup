@@ -251,6 +251,7 @@ class Config:
     mobile_enabled: bool = False
     mobile_max_requests: int = DEFAULT_MAX_REQUESTS      # v1's share of concurrent requests
     mobile_max_streams: int = DEFAULT_MAX_STREAMS      # ... and of open streams (none yet)
+    mobile_features: tuple = ()                        # the app features switched on (MOBILE_FEATURES); none
     # [prealert] (sizeup/prealert.py): Tapout's ntfy feed, read only, on the CAD of record (hub or
     # all-in-one; never a station forwarding to a hub). Off unless the section is in the config.
     prealert_enabled: bool = False
@@ -605,7 +606,7 @@ def _mobile(data: dict, role: str) -> dict:
         return {}
     if role == "station":
         raise ConfigError("[mobile]: the hub's section, not a station's")
-    mo = _take(data["mobile"], "mobile", {"enabled", "max_requests", "max_streams"})
+    mo = _take(data["mobile"], "mobile", {"enabled", "features", "max_requests", "max_streams"})
     enabled = mo.get("enabled", False)
     if not isinstance(enabled, bool):
         raise ConfigError("mobile.enabled: true or false")
@@ -615,9 +616,17 @@ def _mobile(data: dict, role: str) -> dict:
         if isinstance(v, bool) or not isinstance(v, int) or not bounds[0] <= v <= bounds[1]:
             raise ConfigError(f"mobile.{key}: a whole number, {bounds[0]} to {bounds[1]}")
         return v
+    features = mo.get("features", [])
+    if not isinstance(features, list) or not all(f in MOBILE_FEATURES for f in features):
+        raise ConfigError(f"mobile.features: a list of {', '.join(MOBILE_FEATURES)}")
     return dict(mobile_enabled=enabled,
+                mobile_features=tuple(features),
                 mobile_max_requests=whole("max_requests", DEFAULT_MAX_REQUESTS, MOBILE_REQUESTS_RANGE),
                 mobile_max_streams=whole("max_streams", DEFAULT_MAX_STREAMS, MOBILE_STREAMS_RANGE))
+
+
+# the features a config can switch on; the others (switches.FEATURES) wait for the pull request that proves them
+MOBILE_FEATURES = ("incoming_page",)
 
 
 def _prealert(data: dict) -> dict:

@@ -959,6 +959,9 @@ class App:
             self.prealert = PreAlerts(self.cad, cfg.prealert_server, "", "", cfg.prealert_expire_min,
                                       cfg.prealert_heartbeat_stale_min, log=log, topics=_pa_topics,
                                       heartbeat_every_min=cfg.prealert_heartbeat_every_min)
+            if cfg.mobile_enabled and "incoming_page" in cfg.mobile_features:    # the app's button (#1229)
+                from sizeup.incoming import IncomingPages
+                self.prealert.page = IncomingPages(self.prealert)
             self.prealert_sync()
         # Pushes (sizeup/notify.py Pushes, [alerts]): our own ntfy topics by kind: the emergency alarms
         # (sizeup/cad/alarms.py, #128, aircraft squawks too) to the alerts topic; station health and Amazon
@@ -7350,6 +7353,8 @@ def adapter_password(cfg: Config):
 
 def make_server(app: App, fence=None, listener=None) -> WebServer:
     cfg = app.cfg
+    mobile = Switches(lambda: cfg.mobile_enabled, lambda: {f: True for f in cfg.mobile_features},
+                      max_requests=cfg.mobile_max_requests, max_streams=cfg.mobile_max_streams)
     server = WebServer(cfg.host, cfg.port, app.scene(), app.state, app.clip, app.set_mode,
                        app.set_talkgroup, app.set_talkgroup_group, app.retranscribe, cad=CadApi(app.cad),
                        station=getattr(app, "hub", None), health=health_info(cfg), access=access_verifier(cfg),
@@ -7364,8 +7369,7 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
                        fence=fence, health_fn=lambda: app.health_extra(fence), listener=listener,
                        perf=getattr(app, "perf", None), clip_context=app.clip_is_context,
                        adapter_password=adapter_password(cfg),
-                       mobile=Switches(lambda: cfg.mobile_enabled, max_requests=cfg.mobile_max_requests,
-                                       max_streams=cfg.mobile_max_streams),
+                       mobile=mobile,
                        live=getattr(getattr(app, "hub", None), "relay", None))
     # another system's traffic in the shared state only where every reader is verified (#419)
     app.access_enforced = app.cad.comms.context_broadcast = server.access_enforced
