@@ -1,17 +1,22 @@
 """tools/mobile_hub.py: a local all-in-one that answers the phone app's API with one made-up device, on this machine
 only; and tools/dev_seed.py --building, the size-up it serves. Everything is invented."""
 
+import dataclasses
 import importlib.util
 import json
+import os
 import re
+import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from sizeup import app as app_mod
+from sizeup import outbound
 from sizeup.api.v1.principal import person
 from sizeup.cad import dispatcher
 from tests.test_dev_seed import dev_seed
@@ -50,22 +55,88 @@ def test_it_always_binds_to_this_machine():
     assert got["mobile_resolver"] is mobile_hub.resolver and got["mobile"].allows("reads")
 
 
-def test_its_config_opens_no_radio_and_leaves_no_file(tmp_path, monkeypatch):
-    monkeypatch.setenv("SIZEUP_STATE_DIR", str(tmp_path))
-    before = set(ROOT.glob(".mobile-dev-*"))
-    cfg = mobile_hub.load()
-    assert cfg.cloud_role == "" and not cfg.mobile_enabled
+HOSTILE = {"SIZEUP_INCIDENT_SOURCES": "real_adapter", "SIZEUP_ALLOW_OUTBOUND": "1", "SIZEUP_LEASE_FILE": "/tmp/lease",
+           "SIZEUP_ALERT_TOPIC": "a-long-invented-topic", "SIZEUP_STATION_TOKEN": "t", "SIZEUP_HOST": "0.0.0.0",
+           "SIZEUP_PREPLAN_DOCS_DIR": "/tmp/docs", "SIZEUP_AUDIO_DIR": "/tmp/audio", "SIZEUP_STATE_DIR": "/tmp/other",
+           "AWS_PROFILE": "real", "AWS_ACCESS_KEY_ID": "AKIA", "LITESTREAM_BUCKET": "b"}
+
+
+@pytest.fixture
+def ran(tmp_path, monkeypatch):
+    """main() run in a shell that exports a real deployment's settings, serve() stubbed: what it would have served."""
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    os.environ.update(HOSTILE)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    served, armed = [], []
+    monkeypatch.setattr(app_mod, "WebServer", lambda host, port, *a, **kw: {"host": host, "port": port, **kw})
+    monkeypatch.setattr(outbound, "arm", lambda role: armed.append(role) or "")
+    monkeypatch.setattr(app_mod, "serve", lambda cfg: served.append((cfg, app_mod.WebServer("0.0.0.0", cfg.port))) or 0)
+    read, real = [], app_mod.load
+    monkeypatch.setattr(app_mod, "load", lambda path: read.append(Path(path)) or real(path))
+    assert mobile_hub.main(["--port", "8123", "--state", str(tmp_path / "s")]) == 0
+    assert armed == [""] and read[0].parent == ROOT and not read[0].exists()      # its config file is gone again
+    (cfg, server), = served
+    return SimpleNamespace(cfg=cfg, server=server, state=(tmp_path / "s").resolve(), env=dict(os.environ))
+
+
+def test_main_serves_this_machine_only_with_the_dev_device(ran):
+    assert (ran.server["host"], ran.server["port"]) == ("127.0.0.1", 8123) and ran.cfg.host == "127.0.0.1"
+    assert ran.server["mobile_resolver"] is mobile_hub.resolver and ran.server["mobile"].allows("reads")
+
+
+def test_nothing_the_shell_exports_gets_in(ran):
+    left = {k: v for k, v in ran.env.items() if k.startswith(("SIZEUP_", "AWS_", "LITESTREAM_"))}
+    assert left == {"SIZEUP_STATE_DIR": str(ran.state), "SIZEUP_HOST": "127.0.0.1", "SIZEUP_PORT": "8123",
+                    "SIZEUP_CACHE_S3": "off"}
+
+
+def test_it_opens_no_radio(ran):
+    c = ran.cfg
+    assert (c.channels, c.sdrs, c.p25_systems, c.p25_recorder, c.cloud_role) == ((), (), (), "", "")
+    assert not c.sdr_auto and not c.sdr_auto_assign               # nor one plugged in later
     assert re.search(r"^auto_assign = false", mobile_hub.config_text(), re.M)
-    assert not re.search(r"^auto_assign = true", mobile_hub.config_text(), re.M)
-    assert set(ROOT.glob(".mobile-dev-*")) == before
+
+
+def test_every_folder_it_writes_is_its_own(ran):
+    """The app prunes the P25 captures at start: pointed at the checkout's, it would delete real recordings."""
+    for name in ("p25_dir", "clips_dir", "cad_db", "cloud_state"):
+        assert Path(getattr(ran.cfg, name)).is_relative_to(ran.state), name
+    outside = {f.name: v for f in dataclasses.fields(ran.cfg)
+               if isinstance(v := getattr(ran.cfg, f.name), (str, Path)) and str(v).startswith(str(ROOT))
+               and not Path(v).is_relative_to(ran.state)}
+    # read, never written: the repo's own data, whisper's model, the recorder's folder (no recorder runs)
+    assert set(outside) <= {"stt_model", "tones_file", "p25_recorder_dir", "apparatus_path", "cad_lists"}, outside
 
 
 def test_a_cloud_config_is_refused(tmp_path, monkeypatch):
-    monkeypatch.setenv("SIZEUP_STATE_DIR", str(tmp_path))
-    hub = type("Cfg", (), {"cloud_role": "hub"})()
-    monkeypatch.setattr(app_mod, "load", lambda path: hub)
+    monkeypatch.setattr(app_mod, "load", lambda path: SimpleNamespace(cloud_role="hub"))
     with pytest.raises(SystemExit, match="all-in-one only"):
-        mobile_hub.load()
+        mobile_hub.load(tmp_path)
+
+
+@pytest.mark.hand_dispatch_gate
+def test_a_seed_that_fails_halfway_leaves_no_earlier_call_open(tmp_path, monkeypatch):
+    from tests.test_cloud import HubRun, hub_cfg
+    hub = HubRun(hub_cfg(tmp_path))
+    real = dev_seed.call
+
+    def failing(base, path, body=None, token=""):
+        if path == "/api/cad/preplan" and body:
+            raise SystemExit("the hub said no")
+        return real(base, path, body, token)
+    monkeypatch.setattr(dev_seed, "call", failing)
+    try:
+        with pytest.raises(SystemExit):
+            dev_seed.main(["--base", hub.url, "--building"])
+        assert [i["status"] for i in hub.app.cad.state()["incidents"]] == ["closed"]
+        assert hub.app.cad.auto.mode() == "60control"
+        monkeypatch.setattr(dev_seed, "call", real)          # run again: the notes are there, the points still come
+        dev_seed.building(hub.url)
+        inc = hub.app.cad.state()["incidents"][0]
+        assert len(hub.app.cad.preplan.for_incident(inc)) == len(dev_seed.BUILDING["points"])
+        assert len(hub.app.cad.premise.for_incident(inc)) == len(dev_seed.BUILDING["notes"])
+    finally:
+        hub.close()
 
 
 def test_nothing_deployed_knows_the_dev_token():

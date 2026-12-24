@@ -16,6 +16,7 @@ the checkout's usual one). It takes no config file: config.example.toml, with th
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import os
 import sys
 import tempfile
@@ -47,9 +48,18 @@ def config_text() -> str:
     return text.replace(on, "\nauto_assign = false") + "\n[roads]\ndvr = false\n"
 
 
-def load():
+def clean_env(state: Path, port: int) -> None:
+    """Only this tool's own settings: whatever the shell exports for a real station or hub (adapters, topics, tokens,
+    buckets, AWS, a lease) is dropped first, so none of it can reach this process."""
+    for k in [k for k in os.environ if k.startswith(("SIZEUP_", "AWS_", "LITESTREAM_"))]:
+        del os.environ[k]
+    os.environ.update(SIZEUP_STATE_DIR=str(state), SIZEUP_HOST=HOST, SIZEUP_PORT=str(port), SIZEUP_CACHE_S3="off")
+
+
+def load(state: Path):
     """The config, read from a file beside config.example.toml (its relative paths are resolved from its folder), gone
-    once read. All-in-one only, whatever the example becomes."""
+    once read. No radio channel, dongle or recorder; the P25 captures, which SIZEUP_STATE_DIR does not move and the app
+    prunes at start, are this tool's own folder. All-in-one only, whatever the example becomes."""
     from sizeup import app
     fd, path = tempfile.mkstemp(prefix=".mobile-dev-", suffix=".toml", dir=ROOT)
     try:
@@ -60,7 +70,8 @@ def load():
         os.unlink(path)
     if cfg.cloud_role:
         raise SystemExit(f"refused: [cloud] role = {cfg.cloud_role!r}: all-in-one only")
-    return cfg
+    return dataclasses.replace(cfg, channels=(), sdrs=(), sdr_auto=False, sdr_auto_assign=False, p25_systems=(),
+                               p25_recorder="", p25_dir=str(state / "p25"))
 
 
 def local_only(web_server):
@@ -76,11 +87,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, default=8090)
     ap.add_argument("--state", default=str(ROOT / "state" / "mobile-dev"), help="its databases (default %(default)s)")
     args = ap.parse_args(argv)
-    os.environ.update(SIZEUP_STATE_DIR=str(Path(args.state).resolve()), SIZEUP_HOST=HOST, SIZEUP_PORT=str(args.port),
-                      SIZEUP_CACHE_S3="off")
+    state = Path(args.state).resolve()
+    clean_env(state, args.port)
     sys.path.insert(0, str(ROOT))
     from sizeup import app, outbound
-    cfg = load()
+    cfg = load(state)
     app.log(outbound.arm(cfg.cloud_role))
     app.WebServer = local_only(app.WebServer)
     print(f"the app's API: http://{HOST}:{args.port}/api/v1/  (Authorization: Bearer {TOKEN})", flush=True)

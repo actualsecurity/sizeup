@@ -155,15 +155,18 @@ def building(base: str) -> None:
     e = BUILDING["earlier"]
     inc = call(base, "/api/cad/incident", at | {k: e[k] for k in ("type", "subtype", "remarks")} | {"operator": OPERATOR})
     iid = inc.get("id") or inc.get("incident", {}).get("id")
-    if not call(base, f"/api/cad/incident/{iid}/here").get("notes"):       # there from an earlier run: never twice
-        for category, priority, text in BUILDING["notes"]:
-            call(base, "/api/cad/premise", {"incident_id": iid, "category": category, "priority": priority,
-                                            "text": text, "operator": OPERATOR})
-        for kind, label, note, lat, lon in BUILDING["points"]:
-            call(base, "/api/cad/preplan", {"kind": kind, "label": label, "note": note, "lat": lat, "lon": lon,
-                                            "incident_id": iid, "link": "call", "operator": OPERATOR})
-    placed = hydrants(base)
-    call(base, f"/api/cad/incident/{iid}/close", {"disposition": e["close"], "operator": OPERATOR})
+    try:                                          # each only where an earlier run left none: never twice
+        if not call(base, f"/api/cad/incident/{iid}/here").get("notes"):
+            for category, priority, text in BUILDING["notes"]:
+                call(base, "/api/cad/premise", {"incident_id": iid, "category": category, "priority": priority,
+                                                "text": text, "operator": OPERATOR})
+        if not call(base, f"/api/cad/preplan?incident={iid}").get("points"):
+            for kind, label, note, lat, lon in BUILDING["points"]:
+                call(base, "/api/cad/preplan", {"kind": kind, "label": label, "note": note, "lat": lat, "lon": lon,
+                                                "incident_id": iid, "link": "call", "operator": OPERATOR})
+        placed = hydrants(base)
+    finally:                                      # the earlier call is over, whatever happened
+        call(base, f"/api/cad/incident/{iid}/close", {"disposition": e["close"], "operator": OPERATOR})
     print(f"building {at['address']}: {len(BUILDING['notes'])} notes, {len(BUILDING['points'])} pre-plan points, "
           f"{placed}, earlier incident {iid}")
 
