@@ -260,8 +260,9 @@ class AirportAlerts:
             if new and a.join_event:
                 out = self._join_open_event(out)
         if new and a.push:
+            sent = self._push(out)                     # ntfy first: nothing of the app's stands before it
             out = self._due(out)
-            if self._push(out):
+            if sent:
                 out = self._pushed(out)
         self.on_change()
         return out, new
@@ -313,11 +314,15 @@ class AirportAlerts:
         return self.get(row["id"])
 
     def _due(self, r: dict) -> dict:
-        """It is one to tell people of (now, or again: repush): recorded whether or not ntfy takes it, for the app's
-        alerts (sizeup/push/sources.py). A table of its own: the pre-alert itself is unchanged."""
-        with self._lock, self.store.tx() as db:
-            db.execute("INSERT INTO airport_due (alert_id, n, at) VALUES (?, 1, ?) ON CONFLICT(alert_id) DO UPDATE "
-                       "SET n = n + 1, at = excluded.at", (r["id"], self.clock()))
+        """It is one to tell people of (now, or again: repush): recorded whether or not ntfy took it, for the app's
+        alerts (sizeup/push/sources.py). A table of its own: the pre-alert itself is unchanged. Never raises: called
+        after the ntfy send, and a failure here is only the app's."""
+        try:
+            with self._lock, self.store.tx() as db:
+                db.execute("INSERT INTO airport_due (alert_id, n, at) VALUES (?, 1, ?) ON CONFLICT(alert_id) DO UPDATE "
+                           "SET n = n + 1, at = excluded.at", (r["id"], self.clock()))
+        except Exception as e:  # noqa: BLE001
+            self.log(f"airport pre-alert: not recorded for the app's alerts: {errkind(e)}")
         return r
 
     def _pushed(self, r: dict) -> dict:
@@ -461,7 +466,9 @@ class AirportAlerts:
             r = self.get(int(pid))
         except CadError:
             return False
-        return self._push(self._due(r))
+        sent = self._push(r)
+        self._due(r)
+        return sent
 
     def _open_airport_events(self) -> list[dict]:
         return self.store.q("SELECT id, number FROM incidents WHERE status NOT IN ('closed', 'dismissed') AND type = 'AIRPORT' "

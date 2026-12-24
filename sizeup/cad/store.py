@@ -96,6 +96,10 @@ ON_TIMES = {"dispatched": "dispatched_at", "enroute": "enroute_at", "onscene": "
 # must never tell a phone "Cancelled" for a call that goes on elsewhere; nothing on the console reads it.
 MERGE_SCHEMA = ("CREATE TABLE IF NOT EXISTS incident_merges (incident_id INTEGER PRIMARY KEY, into_id INTEGER NOT NULL, "
                 "at REAL NOT NULL)")
+
+# When an open event became an emergency by an edit (a person's, a feed's), written in the edit's transaction. Read by
+# the app's alerts: the upgrade counts from then, however old the event.
+UPGRADE_SCHEMA = "CREATE TABLE IF NOT EXISTS incident_upgrades (incident_id INTEGER PRIMARY KEY, at REAL NOT NULL)"
 PLACEHOLDER_SCHEMA = """CREATE TABLE IF NOT EXISTS placeholder_releases (
     id INTEGER PRIMARY KEY, incident_id INTEGER NOT NULL, placeholder_id INTEGER NOT NULL, assignment_id INTEGER NOT NULL,
     by_unit_id INTEGER NOT NULL, at REAL NOT NULL, restored_at REAL)"""
@@ -568,6 +572,7 @@ class Store:
             if stmt.strip():
                 self.db.execute(stmt)
         self.db.execute(MERGE_SCHEMA)                     # which incident a card or duplicate was folded into
+        self.db.execute(UPGRADE_SCHEMA)                   # when an event became an emergency
         self.db.execute(PLACEHOLDER_SCHEMA)               # which unit's sign-on released a placeholder (undo puts it back)
         self.db.execute(RETAG_SCHEMA)                     # a source's rows still to re-tag (settings radio_services)
         for stmt in oos_mod.SCHEMA.split(";"):            # automation refused on an out-of-service unit (oos.py)
@@ -1645,6 +1650,8 @@ class Store:
         with self.tx() as db:
             db.execute(f"UPDATE incidents SET {', '.join(f'{k} = ?' for k in changes)} WHERE id = ?",
                        (*changes.values(), iid))
+            if changes.get("emergency") == 1 and not closed:
+                db.execute("INSERT OR REPLACE INTO incident_upgrades (incident_id, at) VALUES (?, ?)", (iid, now))
             parts = []
             if "type" in changes or "subtype" in changes:
                 parts.append(f"type: {self.lists.type_label(t, s) or '(none)'}")

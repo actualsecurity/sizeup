@@ -20,10 +20,11 @@ def aps(row: dict, level: str) -> dict:
 
 
 def phase(row: dict) -> str:
-    """"new" (it sounds) until the phone has been sent the alert's latest sounding; then "changed" or "ended"."""
-    if row["accepted_rev"] < row["sound_rev"]:
-        return "new"
-    return "ended" if row["ended"] else "changed"
+    """"new" (it sounds) until the phone has been sent the alert's latest sounding; then "changed". "ended" is never
+    "new": an ending makes no sound, whatever the phone has had."""
+    if row["ended"]:
+        return "ended"
+    return "new" if row["accepted_rev"] < row["sound_rev"] else "changed"
 
 
 def build(row: dict, level: str) -> dict:

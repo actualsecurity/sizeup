@@ -752,15 +752,45 @@ def test_a_restored_database_reusing_a_number_still_sounds(hub):
     assert sounds(hub) == [True, True]
 
 
-def test_a_dismissed_then_reopened_call_sounds_again(hub):
+def card_of(hub, **kw):
+    return hub.call(source="60 Control page", geo_label="12 Example St", status="queued", **kw)
+
+
+@pytest.mark.parametrize("wait, again", [(service.RESOUND_S, True), (service.RESOUND_S - 30, False)])
+def test_a_reopen_sounds_again_only_ten_minutes_after_the_last_sound(hub, wait, again):
     hub.phone()
-    card = hub.call(source="60 Control page", geo_label="12 Example St", status="queued")
+    card = card_of(hub)
+    hub.tick()
+    hub.cad.store.dismiss(card, operator="x")
+    hub.tick(wait)
+    hub.cad.store.reopen(card, operator="x")
+    hub.tick()
+    assert titles(hub)[1] == "Cancelled" and titles(hub)[2] != "Cancelled" and sounds(hub) == [True, False, again]
+
+
+def test_closing_and_reopening_over_and_over_is_one_sound(hub):
+    hub.phone()
+    card = card_of(hub)
+    hub.tick()
+    for _ in range(5):
+        hub.cad.store.dismiss(card, operator="x")
+        hub.tick(20)
+        hub.cad.store.reopen(card, operator="x")
+        hub.tick(20)
+    assert sounds(hub).count(True) == 1
+
+
+def test_a_silent_reopen_still_sounds_on_a_phone_never_reached(hub):
+    hub.phone()
+    card = card_of(hub)
+    hub.sns.fail = [sns.SnsError("Throttling", "x")]
     hub.tick()
     hub.cad.store.dismiss(card, operator="x")
     hub.tick()
+    assert hub.sns.sent == []
     hub.cad.store.reopen(card, operator="x")
     hub.tick()
-    assert titles(hub)[1] == "Cancelled" and titles(hub)[2] != "Cancelled" and sounds(hub) == [True, False, True]
+    assert sounds(hub) == [True]
 
 
 def test_a_flapping_call_stops_updating_but_still_ends(hub):
@@ -878,3 +908,175 @@ def test_non_emergency_events_are_quiet_by_one_switch(hub, monkeypatch):
     hub.call(source="60 Control page", geo_label="12 Example St", emergency=False, status="queued")
     hub.tick()
     assert hub.sns.sent[0][1]["aps"]["interruption-level"] == "critical"
+
+
+class Ntfy:
+    """The hub's ntfy notifier; `at_send`: the app's records of airport pre-alerts when each was sent."""
+    enabled = True
+
+    def __init__(self, hub):
+        self.hub, self.at_send = hub, []
+
+    def send(self, *a, **kw):
+        self.at_send.append(self.hub.cad.store.q("SELECT n FROM airport_due") if self.due else None)
+        return True
+
+    due = True
+
+
+def test_nothing_of_the_apps_can_stop_the_airport_ntfy_alert(hub):
+    ntfy = hub.cad.airport_alerts.notifier = Ntfy(hub)
+    r = airport(hub)
+    assert ntfy.at_send == [[]]                        # sent before the app's record is written
+    raw(hub, "DROP TABLE airport_due")
+    ntfy.due = False
+    r2 = airport(hub, subject="other")                 # the record cannot be written: still sent, nothing raised
+    assert hub.cad.airport_alerts.repush(r["id"]) is True
+    assert len(ntfy.at_send) == 3 and r2["data"]["pushed"]
+
+
+def test_a_mayday_heard_after_the_same_radios_button_sounds_again(hub):
+    hub.phone()
+    mayday(hub, text="")
+    hub.tick()
+    mayday(hub, text="mayday mayday")                  # the same transmission's words
+    hub.tick(30)
+    assert len(hub.rows()) == 1 and titles(hub)[1].startswith("MAYDAY")
+    assert [p["aps"].get("interruption-level") for _, p, _ in hub.sns.sent] == ["critical", "critical"]
+    assert sounds(hub) == [True, True]
+
+
+def upgrade(hub, iid):
+    hub.cad.store.update_incident(iid, {"emergency": True}, "x")
+
+
+def level(hub, n=-1):
+    aps = hub.sns.sent[n][1]["aps"]
+    return aps["interruption-level"], "sound" in aps
+
+
+def test_a_typed_event_upgraded_long_after_it_was_made_sounds(hub):
+    hub.phone()
+    iid = hub.call(emergency=False)
+    hub.tick()
+    hub.clock.t += 3600
+    upgrade(hub, iid)
+    hub.tick()
+    assert len(hub.sns.sent) == 1 and level(hub) == ("critical", True)
+
+
+@pytest.mark.parametrize("seen", [True, False])
+def test_a_call_upgraded_hours_after_it_was_made_sounds(hub, seen):
+    hub.phone()
+    iid = card_of(hub, emergency=False)
+    if seen:
+        hub.tick()
+    hub.clock.t += sources.LOOK_S + 3600
+    hub.tick()
+    told = len(hub.sns.sent)
+    upgrade(hub, iid)
+    hub.tick()
+    assert len(hub.sns.sent) == told + 1 and level(hub) == ("critical", True)
+
+
+def test_a_call_skipped_as_switched_off_still_sounds_when_upgraded(hub):
+    hub.phone()
+    hub.policy = {"dispatch": {"on": False}}
+    iid = card_of(hub, emergency=False)
+    hub.tick()
+    hub.policy = {}
+    hub.tick()
+    assert hub.sns.sent == []
+    hub.clock.t += 3600
+    upgrade(hub, iid)
+    hub.tick()
+    assert len(hub.sns.sent) == 1 and level(hub) == ("critical", True)
+
+
+@pytest.mark.parametrize("heard", [True, False])
+def test_an_emergency_card_merged_into_a_quiet_call_still_sounds_critically(hub, heard):
+    hub.phone()
+    call = card_of(hub, emergency=False)
+    hub.tick()
+    card = card_of(hub)
+    hub.sns.fail = [sns.SnsError("Throttling", "x")]
+    hub.tick()                                        # the emergency card's send has not got through
+    if not heard:                                     # nor had the quiet call's
+        raw_hub(hub, "UPDATE push_outbox SET accepted_rev = 0, state = 'failed' WHERE alert = ?", f"dispatch:{call}")
+    hub.cad.store.dismiss(card, operator="x", into=call)
+    before = len(hub.sns.sent)
+    hub.tick(10)
+    hub.tick(10)
+    assert len(hub.sns.sent) == before + 1 and level(hub) == ("critical", True)
+    assert hub.sns.sent[-1][1]["sizeup"]["incident"] == str(call)
+
+
+@pytest.mark.parametrize("state", ["failed", "expired"])
+def test_a_merge_moves_the_card_to_a_phone_the_other_call_never_reached(hub, state):
+    hub.phone()
+    call = card_of(hub, emergency=False)
+    hub.tick()
+    card = card_of(hub, emergency=False)
+    hub.sns.fail = [sns.SnsError("Throttling", "x")]
+    hub.tick()
+    raw_hub(hub, f"UPDATE push_outbox SET accepted_rev = 0, state = '{state}' WHERE alert = ?", f"dispatch:{call}")
+    hub.sns.sent.clear()
+    hub.cad.store.dismiss(card, operator="x", into=call)
+    hub.tick(10)
+    hub.tick(10)
+    assert sounds(hub) == [True]
+
+
+def raw_hub(hub, sql, *args):
+    hub.svc.store.run(sql, args)
+
+
+def test_an_ending_never_sounds(hub):
+    hub.phone()
+    iid = hub.call()
+    done = hub.cad.store.lists.disposition_codes[0]
+    hub.tick()
+    hub.cad.store.close(iid, done, operator="x")
+    hub.tick()
+    hub.sns.fail = [sns.SnsError("Throttling", "x")]
+    hub.tick(service.RESOUND_S)
+    hub.cad.store.reopen(iid, operator="x")
+    hub.tick()                                        # it sounds again, and that send fails
+    hub.cad.store.close(iid, done, operator="x")
+    hub.tick(60)
+    hub.tick(60)
+    assert titles(hub)[1:] == ["Call closed", "Call closed"] and sounds(hub) == [True, False, False]
+    assert [p["sizeup"]["phase"] for _, p, _ in hub.sns.sent] == ["new", "ended", "ended"]
+
+
+def test_a_call_that_came_and_closed_during_an_outage_shows_as_not_ok(hub):
+    hub.phone()
+    hub.tick()
+    hub.clock.t += 600
+    iid = hub.call()
+    hub.cad.store.close(iid, hub.cad.store.lists.disposition_codes[0], operator="x")
+    hub.clock.t += 600
+    again = hub.make()
+    again.tick()
+    row = again.health_row()
+    assert row["state"] == "error" and "over before" in row["why"]
+
+
+def test_a_broken_reader_is_not_given_the_long_stretch_every_second(hub, monkeypatch):
+    asked = []
+
+    def broken(cad, now, since):
+        asked.append(now - since)
+        raise RuntimeError("x")
+
+    broken.__name__ = "alarms"                      # one that has read well before
+    hub.phone()
+    hub.tick()
+    monkeypatch.setattr(sources, "READERS", (sources.dispatches, broken))
+    hub.tick()
+    hub.clock.t += sources.LOOK_S + 3600
+    asked.clear()
+    for _ in range(int(service.LONG_EVERY_S) + 5):
+        hub.tick()
+    assert sum(a > sources.LOOK_S + 1 for a in asked) == 2 and len(asked) > 100
+    assert hub.svc._looked["dispatches"] == hub.clock.t and hub.svc._looked["alarms"] < hub.clock.t - sources.LOOK_S           # the others move on

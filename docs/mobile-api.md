@@ -693,11 +693,14 @@ pre-alert is "Airport pre-alert", "Airport alert level 2" or "Aircraft emergency
 - A phone SNS rejects is marked and shown to admins, not deleted: a bad key would reject all of them.
 
 **Update in place.** The collapse id is the alert's id, so iOS shows one notification per alert. A change or an end has
-no `sound`. `rev` counts up: ignore an older one. An end goes only to phones that were sent the alert. An alert **sounds
-again** (`phase: new`) when a closed or dismissed call is reopened, a non-emergency event becomes an emergency, an
-airport alert level is declared or raised, or the radio pre-alert is pushed again. A notice that becomes an alarm sounds
-then. When the CAD merges one incident into another, the notification carries over to the one that survives (same
-collapse id, silent): it never says Cancelled for a live call.
+no `sound`; an end never has one, whatever the phone had before. `rev` counts up: ignore an older one. An end goes only
+to phones that were sent the alert. An alert **sounds again** (`phase: new`) when a non-emergency event becomes an
+emergency (counted from the upgrade, however old the call), a mayday is heard on a radio whose button already alerted,
+an airport alert level is declared or raised, the radio pre-alert is pushed again, or a closed or dismissed call is
+reopened 10 minutes or more after it last sounded (sooner: updated silently; a phone never reached still gets its
+sound). A notice that becomes an alarm sounds then. When the CAD merges one incident into another, the notification
+carries over to the one that survives: it never says Cancelled for a live call. It is silent for a phone that has heard
+the survivor, and sounds if the phone has not, or if the merged one was an emergency and the survivor is not.
 
 **What is critical (decided 2026-12-24).** Among new calls only emergencies are critical by default: any other call
 makes an ordinary sound, and becomes critical if it is upgraded to an emergency. A mayday or emergency button, the
@@ -770,6 +773,14 @@ The hub's task role needs `sns:CreatePlatformEndpoint` on the two applications, 
 A thread ("push-watch", about once a second) reads what the CAD recorded and compares it with what was already composed
 (`push_alerts` in hub.sqlite), so no dispatch, console or ntfy code calls push. Settings > Station > Health has a "Phone
 alerts" row while the feature is on: how many phones, who has not allowed critical alerts, and what was not sent.
+
+- When the CAD folds a page's card or a feed's duplicate into another incident it records it (`incident_merges` in
+  cad.sqlite, in the same transaction as the dismissal; a reopen takes it off). Push reads that, not the timeline.
+- An upgrade to emergency is recorded the same way (`incident_upgrades`), so it counts from when it happened.
+- After a gap (the hub down, or push off), calls older than 4 hours are read once, not sent, and counted in Health, back
+  to 7 days. Health is also not ok for calls that closed before they could be sent. A reader that fails keeps its own
+  place, and is asked for a stretch longer than 4 hours only every 5 minutes.
+- A non-emergency feed or page event sounds, never critically: `NON_EMERGENCY_QUIET` in `sizeup/push/sources.py`.
 
 Known limits:
 

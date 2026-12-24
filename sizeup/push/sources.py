@@ -13,6 +13,7 @@ import json
 import re
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Callable
 
 from sizeup import addrunit
 from sizeup.cad.sources import FEED_SOURCE, MATCH_WINDOW_S, alert_location
@@ -107,11 +108,12 @@ def _first_seen_late(cad, r: dict, now: float) -> bool | None:
 
 
 def dispatches(cad, now: float, since: float) -> list[Alert]:
-    rows = cad.store.q(
+    rows = cad.store.q(                        # made since then, or become an emergency since then, however old
         "SELECT id, type, subtype, address, address_alert, geo_label, unit, emergency, source, source_ref, status, "
-        "disposition, created_at, EXISTS (SELECT 1 FROM events e WHERE e.incident_id = i.id AND e.kind = 'feed' "
-        "AND e.text LIKE '%first seen % after its dispatch') AS old FROM incidents i WHERE created_at >= ?",
-        (since,))
+        "disposition, created_at, u.at AS upgraded, EXISTS (SELECT 1 FROM events e WHERE e.incident_id = i.id AND "
+        "e.kind = 'feed' AND e.text LIKE '%first seen % after its dispatch') AS old FROM incidents i "
+        "LEFT JOIN incident_upgrades u ON u.incident_id = i.id WHERE created_at >= ? OR (u.at >= ? AND emergency)",
+        (since, since))
     out = []
     for r in rows:
         if not (r["source"] in CALL_SOURCES or r["emergency"]):
@@ -121,7 +123,9 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
         if survivor:
             out.append(Alert(aid, "dispatch", "", "", born, born=born, merged_into=f"dispatch:{survivor}"))
             continue
-        late = _first_seen_late(cad, r, now)
+        emergency = bool(r["emergency"])
+        upgraded = float(r["upgraded"] or 0) if emergency else 0.0       # it counts from when it happened
+        late = False if upgraded else _first_seen_late(cad, r, now)
         if late is None:
             continue
         where = address_of(r)
@@ -131,8 +135,7 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
         if ended:
             word = "Call closed" if r["status"] == "closed" else "Cancelled"
             title, where = word, " · ".join(x for x in (title, where) if x)
-        emergency = bool(r["emergency"])
-        out.append(Alert(aid, "dispatch", title, where or NO_ADDRESS, born, ended, str(r["id"]), born=born,
+        out.append(Alert(aid, "dispatch", title, where or NO_ADDRESS, max(born, upgraded), ended, str(r["id"]), born=born,
                          quiet=NON_EMERGENCY_QUIET and not emergency, escalation=int(emergency), skip="late" if late else ""))
     return out
 
@@ -200,7 +203,7 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
         if r["drill"]:
             what = f"DRILL: {what}"
         out.append(Alert(f"emergency:{r['id']}", "emergency", _line(what, TITLE_MAX), _line(body, BODY_MAX), at, ended,
-                         str(r["incident_id"] or ""), bool(r["drill"]), born=at,
+                         str(r["incident_id"] or ""), bool(r["drill"]), born=at, escalation=int(mayday),
                          skip="notice" if r["level"] == "notice" else ""))
     return out
 
@@ -258,14 +261,19 @@ def radio(cad, now: float, since: float) -> list[Alert]:
 READERS = (dispatches, prealerts, alarms, airport, radio)
 
 
-def current(cad, now: float, since: float | None = None) -> tuple[list[Alert], list[str]]:
-    """Every reader's alerts for rows since `since` (the last LOOK_S), and the ones that failed (by name and error class): one never stops another."""
+# which readers raise each kind (a row that could not be handled holds their place)
+KIND_READERS = {"dispatch": ("dispatches",), "prealert": ("prealerts",), "emergency": ("alarms",),
+                "aircraft": ("alarms", "airport"), "radio": ("radio",)}
+
+
+def current(cad, now: float, since: Callable[[str], float] | None = None) -> tuple[list[Alert], list[str]]:
+    """Every reader's alerts for rows since `since(reader's name)` (the last LOOK_S), and the ones that failed ("name:
+    error class"): one never stops another."""
     out: list[Alert] = []
     failed = []
-    since = now - LOOK_S if since is None else since
     for read in READERS:
         try:
-            out += read(cad, now, since)
+            out += read(cad, now, since(read.__name__) if since else now - LOOK_S)
         except Exception as e:  # noqa: BLE001
             failed.append(f"{read.__name__}: {type(e).__name__}")
     return out, failed

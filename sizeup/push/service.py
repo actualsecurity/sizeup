@@ -51,10 +51,12 @@ RESERVED = 8                                          # ... and this many more t
 BACKOFF_S = (1, 2, 5, 10, 20, 30)                     # then every 30 s, until the alert expires
 UPDATE_MIN_S = 120                                    # a change or ending lives at least this long
 MAX_REVS = 10                                         # a row that keeps flapping stops updating (never its end)
-KEEP_S = 2 * 86400
+KEEP_S = 2 * 86400                                    # sends; what was composed is kept longer than a gap is read back
 DISABLED_KEEP_S = 7 * 86400                           # a rejected phone that never registered again
 GAP_MAX_S = 7 * 86400                                 # how far back a gap in watching is counted
 LOOKED_EVERY_S = 60                                   # how often the watcher's last look is written down
+LONG_EVERY_S = 300                                    # a reader that owes a long stretch is asked for it this often
+RESOUND_S = 600                                       # reopened this soon after it last sounded: updated silently
 SEEN_S = 86400                                        # how far back Health counts what was not sent
 CAPPED_KINDS = ("aircraft", "radio")                  # no cap drops a call, a pre-alert or an emergency
 STALE = frozenset({"EndpointDisabled", "NotFound"})   # SNS rejects the phone (or everything, if the key is bad)
@@ -145,8 +147,10 @@ class PushService:
         self.problem = ""                              # the last thing that went wrong, for Health
         self.problem_at = 0.0
         self._pruned = 0.0
-        self._looked = 0.0                             # the last look at the CAD that read everything
-        self._looked_saved = 0.0
+        self._looked: dict[str, float] = {}            # per reader: its last look at the CAD that read everything
+        self._looked_saved: dict[str, float] = {}
+        self._long_next: dict[str, float] = {}         # per reader: when it may next be asked for a long stretch
+        self._owes: set[str] = set()                   # readers asked for less than they owe this time
         if signin is not None:
             signin.add_revoke_hook(lambda device: self.unregister(str(device["id"])))
 
@@ -337,8 +341,9 @@ class PushService:
         phones = self.store.q("SELECT * FROM push_phones")
         if not phones:
             return
-        since = self._since(now)
-        alerts, failed = sources.current(self.cad, now, since)
+        self._owes.clear()
+        alerts, failed = sources.current(self.cad, now, lambda name: self._since(name, now))
+        held = {f.split(":")[0] for f in failed}
         if failed:
             self._fail("not read: " + "; ".join(failed))
         for a in sorted(alerts, key=lambda a: not a.merged_into):      # carried over before the survivor is looked at
@@ -347,10 +352,11 @@ class PushService:
             except FencedWrite:
                 raise
             except Exception as e:  # noqa: BLE001 - one bad row never stops the others
-                failed.append(a.kind)
+                held.update(sources.KIND_READERS[a.kind])
                 self._fail(f"{a.kind}: {type(e).__name__}")
-        if not failed:                                 # (else the same stretch is read again)
-            self._saw(now)
+        for read in sources.READERS:                   # (else its same stretch is read again)
+            if read.__name__ not in held | self._owes:
+                self._saw(read.__name__, now)
         # rows left in flight that nobody here is publishing (a dead process; a lease lost while recording the answer)
         for r in self.store.q("SELECT alert, device_id FROM push_outbox WHERE state = 'sending'"):
             with self._busy_lock:
@@ -364,24 +370,32 @@ class PushService:
             self._pruned = now
             self._prune(now)
 
-    def _since(self, now: float) -> float:
-        """How far back to read: the usual window, or back to the last look when that was longer ago (the hub was down,
-        or push switched off): what came in then is too old to send, and is counted."""
-        if not self._looked:
-            r = self.store.one("SELECT at FROM push_state WHERE key = 'looked'")
-            self._looked = self._looked_saved = r["at"] if r else 0.0
-        usual = now - sources.LOOK_S
-        return max(min(usual, self._looked - LOOKED_EVERY_S), now - GAP_MAX_S) if self._looked else usual
+    def _since(self, name: str, now: float) -> float:
+        """How far back a reader reads: the usual window, or back to its last good look when that was longer ago (the
+        hub was down, push was off, or it was broken): what came in then is too old to send, and is counted. The long
+        read holds the CAD's lock, so a reader that keeps failing is given it only every LONG_EVERY_S."""
+        if name not in self._looked:
+            r = self.store.one("SELECT at FROM push_state WHERE key = ?", (f"looked:{name}",))
+            self._looked[name] = self._looked_saved[name] = r["at"] if r else 0.0
+        looked, usual = self._looked[name], now - sources.LOOK_S
+        want = max(min(usual, looked - LOOKED_EVERY_S), now - GAP_MAX_S) if looked else usual
+        if want >= usual:
+            return want
+        if now < self._long_next.get(name, 0.0):
+            self._owes.add(name)
+            return usual
+        self._long_next[name] = now + LONG_EVERY_S
+        return want
 
-    def _saw(self, now: float) -> None:
-        self._looked = now
-        if now - self._looked_saved >= LOOKED_EVERY_S:
-            self.store.run("INSERT INTO push_state (key, at) VALUES ('looked', ?) ON CONFLICT(key) DO UPDATE SET "
-                           "at = excluded.at", (now,))
-            self._looked_saved = now
+    def _saw(self, name: str, now: float) -> None:
+        self._looked[name] = now
+        if now - self._looked_saved.get(name, 0.0) >= LOOKED_EVERY_S:
+            self.store.run("INSERT INTO push_state (key, at) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
+                           "at = excluded.at", (f"looked:{name}", now))
+            self._looked_saved[name] = now
 
     def _prune(self, now: float) -> None:
-        self.store.run("DELETE FROM push_alerts WHERE created < ?", (now - KEEP_S,))
+        self.store.run("DELETE FROM push_alerts WHERE created < ?", (now - GAP_MAX_S - 86400,))
         self.store.run("DELETE FROM push_outbox WHERE updated < ?", (now - KEEP_S,))
         phones = (self.store.one("SELECT COUNT(*) AS n FROM push_phones") or {"n": 0})["n"]
         dead = self.store.q("SELECT device_id FROM push_phones WHERE disabled < ?", (now - DISABLED_KEEP_S,))
@@ -415,10 +429,16 @@ class PushService:
             self._forget(a.id)
             return self._new(dataclasses.replace(a, at=now), phones, now,
                              push_id=f"{a.id}~{int(now)}" if rec["skipped"] == "merged" else "")
+        graver = not a.ended and a.escalation > rec["escalation"]
         if rec["skipped"]:
+            if graver and rec["skipped"] != "merged":  # never sent, and now an emergency or a mayday: told as new
+                self._forget(a.id)                     # (a call's upgrade has its own time; a mayday is now)
+                self._new(a if a.kind == "dispatch" else dataclasses.replace(a, at=now), phones, now)
             return
-        again = not a.ended and (bool(rec["ended"]) or a.escalation > rec["escalation"])     # reopened, or graver
-        if not again and (rec["title"], rec["body"], bool(rec["ended"])) == (a.title, a.body, a.ended):
+        reopened = not a.ended and bool(rec["ended"])
+        # sounds again: graver, or reopened and not just heard (closing and reopening is no run of alarms)
+        again = graver or (reopened and now - rec["at"] >= RESOUND_S)
+        if not again and not reopened and (rec["title"], rec["body"], bool(rec["ended"])) == (a.title, a.body, a.ended):
             if rec["born"] < 0:
                 self.store.run("UPDATE push_alerts SET born = ? WHERE id = ?", (a.born, a.id))
             return
@@ -427,18 +447,22 @@ class PushService:
         rev = rec["rev"] + 1
         sound_rev = rev if again else rec["sound_rev"]
         at = max(a.at, now) if again else rec["at"]
-        expires = at + sources.TTL[a.kind] if again else max(rec["expires"], now + UPDATE_MIN_S)
+        expires = (at + sources.TTL[a.kind] if again else now + sources.TTL[a.kind] if reopened
+                   else max(rec["expires"], now + UPDATE_MIN_S))
         if a.ended:       # a phone that never got it has nothing to be told now: counted, not sent
             self.store.run("UPDATE push_outbox SET state = 'failed', error = 'over before it was sent', updated = ? "
                            "WHERE alert = ? AND accepted_rev = 0 AND state = 'queued'", (now, a.id))
-        if again:
-            self._fan(dataclasses.replace(a, at=at), rec["push_id"], rev, sound_rev, phones, expires, now)
-        self.store.run("UPDATE push_outbox SET rev = ?, sound_rev = ?, title = ?, body = ?, incident = ?, ended = ?, "
-                       "quiet = ?, expires = ?, state = CASE WHEN state = 'sending' THEN state ELSE 'queued' END, "
+        if again or reopened:                          # (a phone that has no row for it yet)
+            self._fan(dataclasses.replace(a, at=at if again else now), rec["push_id"], rev, sound_rev, phones, expires,
+                      now)
+        # one that has not sounded yet stays as loud as it was. A silent reopen still tries the phones never reached.
+        self.store.run("UPDATE push_outbox SET rev = ?, sound_rev = MAX(sound_rev, ?), title = ?, body = ?, "
+                       "incident = ?, ended = ?, quiet = CASE WHEN accepted_rev < sound_rev THEN MIN(quiet, ?) ELSE ? "
+                       "END, expires = ?, state = CASE WHEN state = 'sending' THEN state ELSE 'queued' END, "
                        "attempts = 0, next_at = 0, updated = ? WHERE alert = ? AND (? OR state IN "
-                       "('queued', 'sending', 'accepted'))",
-                       (rev, sound_rev, a.title, a.body, a.incident, int(a.ended), int(a.quiet), expires, now, a.id,
-                        int(again)))
+                       "('queued', 'sending', 'accepted') OR (? AND accepted_rev = 0 AND state != 'dropped'))",
+                       (rev, sound_rev, a.title, a.body, a.incident, int(a.ended), int(a.quiet), int(a.quiet), expires,
+                        now, a.id, int(again), int(reopened)))
         # (last, so a crash above is redone at the next look)
         self.store.run("UPDATE push_alerts SET rev = ?, sound_rev = ?, escalation = ?, title = ?, body = ?, "
                        "incident = ?, ended = ?, born = ?, at = ?, expires = ? WHERE id = ?",
@@ -462,21 +486,40 @@ class PushService:
                 self._record(dataclasses.replace(a, title="", body=""), now, "merged")
                 return
             if other is not None and not other["skipped"]:
-                have = {r["device_id"] for r in self.store.q("SELECT device_id FROM push_outbox WHERE alert = ?", (into,))}
-                for r in self.store.q("SELECT device_id FROM push_outbox WHERE alert = ? AND accepted_rev = 0", (a.id,)):
-                    if r["device_id"] in have:
-                        self.store.run("DELETE FROM push_outbox WHERE alert = ? AND device_id = ?", (a.id, r["device_id"]))
-                    else:
-                        self.store.run("UPDATE push_outbox SET alert = ?, push_id = ?, title = ?, body = ?, rev = ?, "
-                                       "sound_rev = ? WHERE alert = ? AND device_id = ?",
-                                       (into, other["push_id"], other["title"], other["body"], other["rev"],
-                                        other["sound_rev"], a.id, r["device_id"]))
+                self._move_unheard(a.id, other, now)
             self.store.run("UPDATE push_alerts SET skipped = 'merged' WHERE id = ?", (a.id,))
+
+    def _move_unheard(self, card: str, other: dict, now: float) -> None:
+        """The card's rows that have not sounded, at a merge into an alert already composed. A phone whose row for that
+        one is pending or accepted keeps it, unless the card is graver (an emergency page into a quiet county call);
+        else (no row, or one that failed or ran out unheard) the card's row goes over, still to sound."""
+        theirs = {r["device_id"]: r for r in self.store.q("SELECT * FROM push_outbox WHERE alert = ?", (other["id"],))}
+        top = other["rev"]
+        for r in self.store.q("SELECT * FROM push_outbox WHERE alert = ? AND accepted_rev < sound_rev AND "
+                              "state != 'dropped'", (card,)):
+            s = theirs.get(r["device_id"])
+            lost = s is None or (not s["accepted_rev"] and s["state"] in ("failed", "expired", "dropped"))
+            if not lost and not (s["quiet"] and not r["quiet"]):
+                self.store.run("DELETE FROM push_outbox WHERE alert = ? AND device_id = ?", (card, r["device_id"]))
+                continue
+            rev = max(other["rev"], r["accepted_rev"] + 1, s["rev"] + 1 if s else 0)
+            top = max(top, rev)
+            quiet = r["quiet"] and not other["escalation"] and (s["quiet"] if s else 1)
+            if s is not None:
+                self.store.run("DELETE FROM push_outbox WHERE alert = ? AND device_id = ?", (other["id"], r["device_id"]))
+            self.store.run("UPDATE push_outbox SET alert = ?, push_id = ?, title = ?, body = ?, incident = ?, "
+                           "ended = ?, quiet = ?, rev = ?, sound_rev = ?, expires = ?, state = 'queued', attempts = 0, "
+                           "next_at = 0, updated = ? WHERE alert = ? AND device_id = ?",
+                           (other["id"], other["push_id"], other["title"], other["body"], other["incident"],
+                            other["ended"], int(quiet), rev, rev, max(r["expires"], other["expires"]), now, card,
+                            r["device_id"]))
+        if top > other["rev"]:                         # (later changes count on from it)
+            self.store.run("UPDATE push_alerts SET rev = ? WHERE id = ?", (top, other["id"]))
 
     def _new(self, a: sources.Alert, phones: list[dict], now: float, push_id: str = "") -> None:
         pol = policy(self.settings())[a.kind]
         skipped = a.skip or ("over" if a.ended else "stale" if a.expires <= now else "" if pol["on"] else "off")
-        if skipped == "stale" and all(p["created"] > a.at + 1 for p in phones):
+        if skipped in ("stale", "over") and all(p["created"] > a.at + 1 for p in phones):
             skipped = "before"                         # nobody was registered then: nothing was missed
         if not skipped:
             n = (self.store.one("SELECT COUNT(*) AS n FROM push_alerts WHERE kind = ? AND skipped = '' AND created > ?",
@@ -677,7 +720,7 @@ class PushService:
             if recent:
                 why.append(self.problem)
             bad = bool(rejected or lost.get("n") or recent
-                       or any(skipped.get(k) for k in ("stale", "late", "capped")))
+                       or any(skipped.get(k) for k in ("stale", "late", "capped", "over")))
             return {**row, "state": "error" if bad else "ok", "why": " · ".join(why), "at": lost.get("at")}
         except Exception as e:  # noqa: BLE001
             return {**row, "state": "error", "why": type(e).__name__}
