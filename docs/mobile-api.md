@@ -455,10 +455,9 @@ devices, about 40 calls) on the Notifier thread.
   ([§5](#5-audio-video-and-maps)). The presigned 20-min Listen link stays for ntfy.
 - Device pushes never touch ntfy topics, so the protected-topic machinery is unaffected.
 
-### 4.3 Device push: the contract (#563, spec only)
+### 4.3 Device push: the contract (#563)
 
-**Nothing is served or sent yet**, and these paths are not in `openapi.yaml` (a test keeps served routes and spec paths
-the same set). The app is to replace ntfy for responders and runs **beside it** until the admin says otherwise. ntfy
+**Nothing is sent until it is switched on** (4.4). The app is to replace ntfy for responders and runs **beside it** until the admin says otherwise. ntfy
 does not change. Every alert's id, sound and text are below; **critical alerts are the requirement**, time-sensitive is
 only the stopgap until Apple approves the entitlement.
 
