@@ -112,6 +112,10 @@ class Reads:
             raise Unavailable
         out = [alarm(a, name) for key, name in (("open", "open"), ("notices", "notice"), ("recent", "recent"))
                for a in st.get(key) or []]
+        try:                                  # acknowledged is not over: listed until the all clear, or its call closes
+            out += [alarm(a, "recent") for a in self._cad.alarms.unresolved()]
+        except Exception as e:  # noqa: BLE001 - a mayday missing from the list would read as over
+            raise Unavailable from e
         out.sort(key=lambda a: (a["at"] or 0, a["id"]), reverse=True)
         return [with_rev(a) for a in out]
 

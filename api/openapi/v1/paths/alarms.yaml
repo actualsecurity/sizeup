@@ -2,7 +2,7 @@ get:
   operationId: listAlarms
   summary: The alarms
   description: >
-    The open alarms, the notices and the just acknowledged, as the console shows them now, newest first (at most 40
+    The open alarms, the notices and the acknowledged (see `state`), newest first (at most 40
     in all, so there is no paging). `ETag` is the list's rev.
   parameters:
     - $ref: ../parameters/IfNoneMatch.yaml

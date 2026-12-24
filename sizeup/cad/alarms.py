@@ -100,6 +100,7 @@ WINDOW_MAX_KEPT = 40                       # someone else's window keeps at most
                                            # 10 minutes of a busy dispatch talkgroup (DOT Dispatch 1: ~3 calls a
                                            # minute in #190) with room to spare; past it, routine traffic the Record
                                            # switch was set to drop. Ours: no cap.
+UNLINKED_S = 2 * 3600                      # the app's list: an acknowledged alarm on no call, with no all clear
 RECENT_S = 10 * 60                         # acknowledged alarms listed this long (the screens say who and when)
 KEEP_S = 90 * 86400
 ADSB_CHANNEL = "ADS-B (public data)"
@@ -1110,6 +1111,16 @@ class Alarms:
                 "notices": notices,
                 "recent": self._rows("a.ack_at >= ?", (now - RECENT_S,), 10),
                 "windows": windows}
+
+    def unresolved(self, now: float | None = None) -> list[dict]:
+        """Acknowledged longer ago than state()'s "recent" and with no all clear, while its call is open (on no call:
+        UNLINKED_S): for the app (sizeup/api/v1), which says so until it is over; the console keeps its own rules. Not a
+        drill's, nor an aircraft's (it ends by itself). The newest 10."""
+        now = self.clock() if now is None else now
+        return self._rows("a.id IN (SELECT x.id FROM alarms x LEFT JOIN incidents o ON o.id = x.incident_id "
+                          "WHERE x.ack_at < ? AND x.clear_at IS NULL AND x.level = 'alarm' AND x.drill = 0 AND x.source != 'adsb' "
+                          "AND (o.status IN ('queued', 'pending', 'active') OR (o.id IS NULL AND x.ack_at >= ?)) "
+                          "ORDER BY x.at DESC LIMIT 10)", (now - RECENT_S, now - UNLINKED_S), 10)
 
     def _quiet(self, traffic_id: str = "", alarm_id=None, tg=None) -> bool:
         """Someone else's emergency on a service Settings > Radios > Emergencies doesn't list (fire and EMS by default:
