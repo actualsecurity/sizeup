@@ -14,12 +14,14 @@ properties:
     properties:
       near:
         type: array
-        description: The nearest, nearest first, whatever their status. At most 5, within 300 m. Empty, none that close.
+        description: >
+          At most 5, whatever their status, the shortest hose lay first (one with no known lay is placed by its straight
+          line). Only those within 300 m in a straight line are looked at. Empty: none that close.
         items:
           $ref: ./Hydrant.yaml
       out_of_service:
         type: array
-        description: Every one within 300 m that gives no water (out of service or dry), nearest first; some are in `near` too.
+        description: Every one within 300 m that gives no water (out of service or dry), in the same order; some are in `near` too.
         items:
           $ref: ./Hydrant.yaml
   building:

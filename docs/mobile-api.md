@@ -717,6 +717,9 @@ paths must be the same set.
 - **"None" and "not known" differ.** An empty list is a fact; null is a gap; a part that could not be read is also named
   in `failed`. The app words the three differently.
 - **An assumed hydrant class is another field than a tested one.**
+- **A hydrant's distance is a hose lay where one can be worked out** (the admin, 2026-12-24): along the street centreline
+  on the road graph, one-ways ignored, plus the stretches at either end, as #797 has it. It is an estimate and called
+  one. The straight line is a field of its own, so it is never taken for a lay.
 - **Never sent:** the parcel owner's name, and an earlier call's caller, remarks or address.
 - **A read writes nothing:** `History.here()` keys the incident as it reads, so the handler needs a path that does not.
 

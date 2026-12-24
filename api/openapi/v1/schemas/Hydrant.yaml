@@ -2,7 +2,7 @@ type: object
 description: >
   A hydrant near a call. A class that was tested and one that is only assumed are two fields, so an assumed one cannot be
   shown as tested by mistake.
-required: [id, number, status, tested_class, assumed_class, flow_gpm, distance_m, lat, lon]
+required: [id, number, status, tested_class, assumed_class, flow_gpm, lay, straight_ft, lat, lon]
 properties:
   id: {type: string}
   number: {type: string, description: "As on the department's maps; empty when it has none."}
@@ -18,6 +18,19 @@ properties:
   flow_gpm:
     type: [integer, "null"]
     description: Rated flow at 20 psi residual when both pressures are known, else the flow as recorded; null, untested.
-  distance_m: {type: integer, description: "Straight line from the call's map point. Not a hose lay along the street."}
+  lay:
+    type: [object, "null"]
+    description: >
+      An estimated hose lay from the hydrant to the call: to the street, down the middle of it whatever its one-way, then in
+      to the call's map point (#797). It knows no fence, grade, parked car or cut through a yard: the app calls it an
+      estimate. Null when no way along the streets is known; then only `straight_ft` is, and the app says "straight line".
+    required: [length_ft, path]
+    properties:
+      length_ft: {type: integer}
+      path:
+        type: array
+        description: "The lay drawn on a map, hydrant first: [lon, lat] each."
+        items: {type: array, items: {type: number}}
+  straight_ft: {type: integer, description: "Straight line to the call's map point: never shown as a hose lay."}
   lat: {type: number}
   lon: {type: number}
