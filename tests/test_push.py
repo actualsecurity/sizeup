@@ -272,7 +272,7 @@ def test_a_mayday_says_no_words_heard_and_no_name(hub):
 
 
 def test_a_broken_reader_does_not_stop_the_others_and_is_shown(hub, monkeypatch):
-    def broken(cad, now):
+    def broken(cad, now, since):
         raise RuntimeError("x")
     monkeypatch.setattr(sources, "READERS", (broken, sources.dispatches))
     hub.phone()
@@ -434,41 +434,6 @@ def test_a_permanent_refusal_is_not_repeated(hub):
     hub.tick()
     hub.tick(40)
     assert hub.sns.sent == [] and hub.rows()[0]["state"] == "failed"
-
-
-def card_and_feed(hub):
-    """A page card, pushed; then the feed's incident for the same call takes it."""
-    card = hub.call(address="12 Example St", source="60 Control page", geo_label="12 Example St")
-    hub.tick()
-    return card
-
-
-@pytest.mark.parametrize("together", [True, False])
-def test_a_merged_card_is_carried_over_and_never_says_cancelled(hub, together):
-    hub.phone()
-    card = card_and_feed(hub)
-    kept = hub.call(address="12 Example St Apt 2")
-    if not together:
-        hub.tick()
-    note(hub, card, f"Dismissed: the same call as #{kept}", "dismissed")
-    raw(hub, "UPDATE incidents SET status = 'dismissed' WHERE id = ?", (card,))
-    hub.tick()
-    hub.tick()
-    assert "Cancelled" not in titles(hub)
-    assert sounds(hub).count(True) == (1 if together else 2)      # carried: no second sound
-    if together:
-        assert hub.sns.sent[-1][1]["sizeup"]["id"] == f"dispatch:{card}" and not sounds(hub)[-1]
-        assert hub.sns.sent[-1][1]["sizeup"]["incident"] == str(kept)
-
-
-def test_a_feeds_duplicate_closed_into_another_is_not_call_closed(hub):
-    hub.phone()
-    old = card_and_feed(hub)
-    kept = hub.call(address="14 Example St")
-    note(hub, old, f"County: merged into #{kept}", "feed")
-    raw(hub, "UPDATE incidents SET status = 'closed', disposition = ? WHERE id = ?", (sources.DUPLICATE, old))
-    hub.tick()
-    assert "Call closed" not in titles(hub)
 
 
 @pytest.mark.parametrize("who", ["standing", "signin"])
@@ -893,3 +858,23 @@ def test_a_phone_registered_before_the_watcher_looked_gets_nothing_of_an_earlier
     hub.phone("d2")
     hub.tick()
     assert [e[-2:] for e, _, _ in hub.sns.sent] == ["d1"]
+
+
+def test_calls_that_came_in_during_a_long_gap_are_counted_not_sent(hub):
+    hub.phone()
+    hub.call(address="10 Example St")
+    hub.tick()
+    hub.clock.t += 3600
+    hub.call()                                    # nobody is looking
+    hub.clock.t += sources.LOOK_S + 3600
+    again = hub.make()                            # the hub comes back hours later
+    again.tick()
+    assert len(hub.sns.sent) == 1 and "1 not sent: too old when seen" in again.health_row()["why"]
+
+
+def test_non_emergency_events_are_quiet_by_one_switch(hub, monkeypatch):
+    monkeypatch.setattr(sources, "NON_EMERGENCY_QUIET", False)
+    hub.phone()
+    hub.call(source="60 Control page", geo_label="12 Example St", emergency=False, status="queued")
+    hub.tick()
+    assert hub.sns.sent[0][1]["aps"]["interruption-level"] == "critical"

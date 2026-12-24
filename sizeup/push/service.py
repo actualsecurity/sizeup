@@ -53,6 +53,8 @@ UPDATE_MIN_S = 120                                    # a change or ending lives
 MAX_REVS = 10                                         # a row that keeps flapping stops updating (never its end)
 KEEP_S = 2 * 86400
 DISABLED_KEEP_S = 7 * 86400                           # a rejected phone that never registered again
+GAP_MAX_S = 7 * 86400                                 # how far back a gap in watching is counted
+LOOKED_EVERY_S = 60                                   # how often the watcher's last look is written down
 SEEN_S = 86400                                        # how far back Health counts what was not sent
 CAPPED_KINDS = ("aircraft", "radio")                  # no cap drops a call, a pre-alert or an emergency
 STALE = frozenset({"EndpointDisabled", "NotFound"})   # SNS rejects the phone (or everything, if the key is bad)
@@ -143,6 +145,8 @@ class PushService:
         self.problem = ""                              # the last thing that went wrong, for Health
         self.problem_at = 0.0
         self._pruned = 0.0
+        self._looked = 0.0                             # the last look at the CAD that read everything
+        self._looked_saved = 0.0
         if signin is not None:
             signin.add_revoke_hook(lambda device: self.unregister(str(device["id"])))
 
@@ -333,7 +337,8 @@ class PushService:
         phones = self.store.q("SELECT * FROM push_phones")
         if not phones:
             return
-        alerts, failed = sources.current(self.cad, now)
+        since = self._since(now)
+        alerts, failed = sources.current(self.cad, now, since)
         if failed:
             self._fail("not read: " + "; ".join(failed))
         for a in sorted(alerts, key=lambda a: not a.merged_into):      # carried over before the survivor is looked at
@@ -342,7 +347,10 @@ class PushService:
             except FencedWrite:
                 raise
             except Exception as e:  # noqa: BLE001 - one bad row never stops the others
+                failed.append(a.kind)
                 self._fail(f"{a.kind}: {type(e).__name__}")
+        if not failed:                                 # (else the same stretch is read again)
+            self._saw(now)
         # rows left in flight that nobody here is publishing (a dead process; a lease lost while recording the answer)
         for r in self.store.q("SELECT alert, device_id FROM push_outbox WHERE state = 'sending'"):
             with self._busy_lock:
@@ -355,6 +363,22 @@ class PushService:
         if now - self._pruned > 3600:
             self._pruned = now
             self._prune(now)
+
+    def _since(self, now: float) -> float:
+        """How far back to read: the usual window, or back to the last look when that was longer ago (the hub was down,
+        or push switched off): what came in then is too old to send, and is counted."""
+        if not self._looked:
+            r = self.store.one("SELECT at FROM push_state WHERE key = 'looked'")
+            self._looked = self._looked_saved = r["at"] if r else 0.0
+        usual = now - sources.LOOK_S
+        return max(min(usual, self._looked - LOOKED_EVERY_S), now - GAP_MAX_S) if self._looked else usual
+
+    def _saw(self, now: float) -> None:
+        self._looked = now
+        if now - self._looked_saved >= LOOKED_EVERY_S:
+            self.store.run("INSERT INTO push_state (key, at) VALUES ('looked', ?) ON CONFLICT(key) DO UPDATE SET "
+                           "at = excluded.at", (now,))
+            self._looked_saved = now
 
     def _prune(self, now: float) -> None:
         self.store.run("DELETE FROM push_alerts WHERE created < ?", (now - KEEP_S,))

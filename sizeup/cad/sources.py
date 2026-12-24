@@ -2903,11 +2903,11 @@ class Sources:
                     self.store._event(db, old, "feed", f"{label}: merged into {_ref(i)}"
                                       + ("" if dismiss or fold else " (kept: check it)"), at=now)
                 if fold:                                     # closed in the same transaction as the move
-                    self.store.close_in(db, old, DUPLICATE, label, now)
+                    self.store.close_in(db, old, DUPLICATE, label, now, into=iid)
             self.log(f"incident sources: MERGE {label}: event {old or 'none'} -> {iid}"
                      + (", dismissed" if dismiss else ", closed as a duplicate" if fold else ""))
             if dismiss:
-                self.store.dismiss(old, operator=label, reason=f"merged into {_ref(self.store.incident(iid))}")
+                self.store.dismiss(old, operator=label, reason=f"merged into {_ref(self.store.incident(iid))}", into=iid)
             if fold:
                 self.cad.radiolog.units_soon(iid)            # the units moved: their radio since dispatch here
             if (dismiss or fold) and pages:
@@ -3385,7 +3385,7 @@ class Sources:
                 if ev is not None and ev.decision == "strong":
                     self._matched_by(ev, rec, card=iid)
                 self._moved(iid, join["id"])
-                self.store.dismiss(iid, operator=PAGING_LABEL, reason=f"attached to {_ref(join)}")
+                self.store.dismiss(iid, operator=PAGING_LABEL, reason=f"attached to {_ref(join)}", into=join["id"])
                 self.log(f"incident sources: page event {iid} attached to event {join['id']}, dismissed")
                 return "attached", join["id"]
             if ev is not None:                               # weak, or strong on a card a person touched: the button
@@ -3471,7 +3471,8 @@ class Sources:
                         self.on_page_swept(p, iid, rec)
                     except Exception as e:  # noqa: BLE001 - the move stands whatever a listener does
                         self.log(f"incident sources: page swept: {type(e).__name__}")
-                self.store.dismiss(p["id"], operator=PAGING_LABEL, reason=f"the same call as {_ref(inc)}" + (", closed" if closed else ""))
+                self.store.dismiss(p["id"], operator=PAGING_LABEL, into=iid,
+                                   reason=f"the same call as {_ref(inc)}" + (", closed" if closed else ""))
                 self.log(f"incident sources: page event {p['id']} attached to {'closed ' if closed else ''}event {iid}, dismissed")
                 n += 1
         return n
@@ -3893,7 +3894,7 @@ class Sources:
                            "excluded.merged_at, merged_by = excluded.merged_by, undone_at = NULL, undone_by = '', "
                            "ref = excluded.ref, undo = excluded.undo",
                            (card, into, rep["ref"], now, now, operator or "", json.dumps(undo, default=str)))
-            self.store.dismiss(card, operator=operator or "", reason=f"merged into {_ref(t)}")
+            self.store.dismiss(card, operator=operator or "", reason=f"merged into {_ref(t)}", into=into)
             self.log(f"incident sources: page event {card} merged into event {into} by a person")
             return self.store.incident(into)
 
