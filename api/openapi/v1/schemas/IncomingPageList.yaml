@@ -1,0 +1,15 @@
+type: object
+required: [items, can_raise, cooldown_until, server_time, rev]
+properties:
+  items:
+    type: array
+    description: The open ones, and those ended in the last 10 minutes; newest first.
+    items:
+      $ref: ./IncomingPage.yaml
+  can_raise: {type: boolean, description: "The person holds \"can send incoming page\" (the hub checks again on the press)."}
+  cooldown_until:
+    type: [number, "null"]
+    description: Set for the 30 s after a cancel, when a press raises nothing.
+  server_time: {type: number}
+  rev:
+    $ref: ./Rev.yaml
