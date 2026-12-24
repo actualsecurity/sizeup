@@ -1610,8 +1610,7 @@ One append-only log of references `(seq, epoch, kind, id, rev, at)` (no payload,
   fails is tried again after 1 s; a list that cannot be built is never read as empty. **The app still polls
   `GET /api/v1/alarms` about every 30 s in the foreground**: a mayday must not depend on one path.
 - **Phones after a deploy.** Every connected phone's stream closes at once and each gets a 409. v1 serves `[mobile]
-  max_requests` (8) requests at a time and the server's listen backlog is Python's 5, so 60 phones at once measured 11 to
-  35 `busy` answers and up to 34 reset connections; spread over 5 s they measured none, and each phone costs a few ms of
+  max_requests` (8) requests at a time, so 60 phones at once get `busy` answers; spread over 5 s they measured none, and each phone costs a few ms of
   CPU. **So the app waits a random 0 to 5 s before reconnecting** after `close` `stopping`, `handover` or
   `epoch_changed`, a 409 or a 503 (not after its own network drop), then does it all at once: `/changes`, `/alarms`, the
   stream, the snapshot with the `If-None-Match` it has (a 304 when nothing changed, else about 75 KB uncompressed).

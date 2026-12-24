@@ -1642,3 +1642,18 @@ def test_the_consoles_streams_are_not_counted_in_the_apps(hub):
     c.request("GET", "/api/cad/stream")
     assert c.getresponse().status == 200 and hub.v1.limits.streams() == 0
     c.close()
+
+
+def test_the_port_queues_a_fleet_of_phones_reconnecting_also_on_a_listener_handed_over(tmp_path, monkeypatch):
+    """Python's backlog of 5 resets connections when every phone comes back at once, the console's among them."""
+    import socket
+    from sizeup.web import server as server_mod
+    asked = []
+    listener = socket.create_server(("127.0.0.1", 0), backlog=5)
+    real = socket.socket.listen
+    monkeypatch.setattr(socket.socket, "listen", lambda self, *a: asked.append(a) or real(self, *a))
+    args = ("127.0.0.1", listener.getsockname()[1], {}, lambda: {}, lambda x: None, lambda i: False)
+    srv = WebServer(*args, listener=listener)
+    assert asked[-1] == (server_mod.LISTEN_BACKLOG,) and server_mod.LISTEN_BACKLOG >= 128
+    assert srv.httpd.request_queue_size == server_mod.LISTEN_BACKLOG
+    srv.httpd.server_close()

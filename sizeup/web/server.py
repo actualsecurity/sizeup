@@ -1998,6 +1998,8 @@ ADAPTER_PASSWORD_BODY = 65536   # two values of at most 4 KB each, JSON-escaped
 PROFILE_WAIT_S = 60.0   # POST /api/cad/perf/profile answers with the profile up to this long; longer: 202, then GET
 MEM_PATH = "/api/cad/perf/mem"   # what grows in the hub's memory (sizeup/memdiag.py): admins only
 
+LISTEN_BACKLOG = 128     # the port's queue of connections not yet accepted
+
 
 class WebServer:
     def __init__(self, host: str, port: int, scene: dict, state_fn: Callable[[], dict],
@@ -2031,6 +2033,10 @@ class WebServer:
             perf.push_src = self.cad_broadcaster.stats       # (#1100) the push counters on the perf lines
 
         class Httpd(ThreadingHTTPServer):
+            # connections waiting to be accepted (Python's 5 reset some when every phone reconnects at once, and the
+            # console's requests wait in the same queue)
+            request_queue_size = LISTEN_BACKLOG
+
             def process_request_thread(self, request, client_address) -> None:
                 try:
                     super().process_request_thread(request, client_address)
@@ -2050,6 +2056,7 @@ class WebServer:
         if listener is not None:
             self.httpd.socket.close()                 # (the one TCPServer made, never bound)
             self.httpd.socket = listener
+            listener.listen(LISTEN_BACKLOG)      # (it was opened with the "updating" answer's 5)
             self.httpd.server_address = listener.getsockname()
         self.httpd.daemon_threads = True
 
