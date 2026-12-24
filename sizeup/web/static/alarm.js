@@ -260,6 +260,8 @@ window.Alarm = (() => {
     ids.add(id);
     return ids.size > 1;
   }
+  const onScreen = (id) => [...st.open, ...st.held, ...st.notices].some((a) => a.id === id)
+    || st.windows.some((w) => w.alarm_id === id);
   // true: go ahead (only one alarm: the tap is enough), or the person said so to this alarm's name
   function confirmClear(id, hint) {
     if (!several(id)) return Promise.resolve(true);
@@ -290,7 +292,7 @@ window.Alarm = (() => {
       ov.append(panel);
       document.body.append(ov);
       ov._uiScrim = true;                                  // (a stray tap beside it, a double one, dismisses nothing)
-      st.asking = { id, el: ov, listed: st.known.has(id) };
+      st.asking = { id, el: ov, listed: onScreen(id) };
       UI.dialog.open(ov, { focus: no, onClose: () => { if (st.asking && st.asking.el === ov) st.asking = null; ov.remove(); resolve(yes); } });
       hold();                                             // (not by the second tap of a double one)
     });
@@ -526,9 +528,7 @@ window.Alarm = (() => {
     st.spots = spots();
     st.loaded = st.loaded || st.seen !== null;
     // cleared elsewhere while being asked about: nothing left to confirm
-    if (st.asking && st.asking.listed && !st.busy.has(st.asking.id)
-        && ![...st.open, ...st.held, ...st.notices].some((a) => a.id === st.asking.id)
-        && !st.windows.some((w) => w.alarm_id === st.asking.id)) UI.dialog.close(st.asking.el);
+    if (st.asking && st.asking.listed && !st.busy.has(st.asking.id) && !onScreen(st.asking.id)) UI.dialog.close(st.asking.el);
     // the header: sound not unlocked yet (the wall board especially: nobody has touched it)
     const hdr = document.querySelector("body > header");
     if (hdr && !st.pill) {
@@ -545,6 +545,8 @@ window.Alarm = (() => {
     const s = typeof cad !== "undefined" && cad.state && cad.state.alarms;
     if (!s) return;
     const open = (s.open || []).filter((a) => !st.acked.has(a.id));
+    // a new alarm while being asked: the question goes, the new one is not left under it
+    if (st.asking && st.seen && open.some((a) => !st.seen.has(a.id))) UI.dialog.close(st.asking.el);
     st.open = open;
     // quiet (the hub's word: someone else's, on a service Settings > Radios > Emergencies doesn't list): no strip, no
     // toast, on any page; its row in Radio has the muted EM, and Acknowledge / All clear in its menu

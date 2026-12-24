@@ -236,6 +236,19 @@ def test_with_two_up_all_clear_names_the_one_and_a_double_tap_clears_nothing(eng
     assert pg.errors == []
 
 
+def test_a_new_mayday_closes_the_question(engine, site):
+    ids = [say(site, "FG1-1", ago=30), say(site, "FG1-2", ago=5, rig="L31", radio_id="3101")]
+    pg = console(engine, site)
+    button = pg.locator(".alarm-card").first.get_by_role("button", name="All clear")
+    button.wait_for()
+    armed(pg)
+    button.click()
+    asked(pg).wait_for()
+    ids.append(say(site, "FG1-3", ago=1, rig="E58", radio_id="5801"))
+    pg.wait_for_function("!document.querySelector('.alarm-confirm') && document.querySelectorAll('.alarm-card').length === 3")
+    none_cleared(site, ids)
+
+
 def test_the_radio_rows_menu_asks_too(engine, site):
     ids = [say(site, "FG1-1", ago=30), say(site, "FG1-2", ago=5, rig="L31", radio_id="3101")]
     for i in ids:
