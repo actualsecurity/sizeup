@@ -145,7 +145,12 @@ class Reads:
             pass
 
     def unit_names(self) -> frozenset:
-        return frozenset(u["name"] for _, u in self.units_all())
+        """The board's unit names. None on a fault: a number in an alarm's line is then masked, the call still read."""
+        return frozenset(self._safe(lambda: [u["name"] for _, u in self.units_all()]))
+
+    def alarm_ids(self, iid: int) -> list[str]:
+        """The radio IDs behind the call's alarms, for alarm_line to leave out."""
+        return self._safe(lambda: self._cad.alarms.radio_ids_on(iid))
 
     # -- the reads ------------------------------------------------------------------------------------------------
 
@@ -193,7 +198,8 @@ class Reads:
                 r["has_audio"] = bool(self._cad.has_clip(r["id"]))
         premise = self._safe(lambda: self._cad.premise.for_incident(full, may))
         preplan = self._safe(lambda: self._cad.preplan.for_incident(full, may))
-        body = incident_detail(full, premise, preplan, radio_rows(rows, sees), self.unit_names())
+        body = incident_detail(full, premise, preplan, radio_rows(rows, sees), self.unit_names(),
+                               self.alarm_ids(iid))
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
@@ -214,12 +220,12 @@ class Reads:
         return paging.answer(headers, {"items": items, "next": None, "server_time": self.clock(), "rev": rev}, rev)
 
     def _safe(self, fn) -> list:
-        """What a building's notes/points add never breaks the call (the console's own rule); a fault is logged by
+        """What a building's notes/points add (or the names an alarm's line needs) never breaks the call (the console's own rule); a fault is logged by
         class only (a note's text never reaches a log)."""
         try:
             return fn()
         except Exception as e:  # noqa: BLE001
-            self.log(f"api v1: building notes: {type(e).__name__}")
+            self.log(f"api v1: part of a call: {type(e).__name__}")
             return []
 
 

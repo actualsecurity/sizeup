@@ -1090,6 +1090,12 @@ class Alarms:
             raise CadError(f"no alarm {aid}")
         return rows[0]
 
+    def radio_ids_on(self, iid: int) -> list[str]:
+        """The radio IDs behind an event's alarms, as stored ("41228", "41228, 41229"): what a reader who must not see
+        an ID leaves out of the event's lines (sizeup/api/v1/serialize.py alarm_line)."""
+        return [r["radio_id"] for r in self.store.q("SELECT DISTINCT radio_id FROM alarms WHERE incident_id = ? "
+                                                    "AND radio_id != ''", (iid,))]
+
     def state(self, now: float | None = None) -> dict:
         """The screens' part of the CAD state: open alarms (until acknowledged), notices, the just acknowledged."""
         now = self.clock() if now is None else now

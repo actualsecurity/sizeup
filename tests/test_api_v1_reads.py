@@ -786,7 +786,8 @@ def test_an_address_goes_and_the_words_around_it_stay():
     ("Radio 41228", "41228", "an unidentified radio"), ("radio 41228, 41229", "41228, 41229", "an unidentified radio"),
     ("E99 (41228)", "41228", "E99"), ("E99 (77A4)", "77A4", "E99"), ("77A4", "77A4", "an unidentified radio"),
     ("9998", "6401", "9998"), ("9998 P1", "6401", "9998 P1"), ("9998", "", "9998"), ("E99 P1", "6401", "E99 P1"),
-    ("1412283", "41228", "1412283"), ("", "41228", ""), ("an unidentified radio", "", "an unidentified radio")])
+    ("1412283", "41228", "1412283"), ("ID41228", "41228", "an unidentified radio"),
+    ("RID_41228", "41228", "an unidentified radio"), ("radio41228", "41228", "an unidentified radio"), ("", "41228", ""), ("an unidentified radio", "", "an unidentified radio")])
 def test_a_talker_loses_its_own_radio_id_and_nothing_else(label, rid, sent):
     assert own_id(label, rid) == sent
 
@@ -798,7 +799,41 @@ def test_an_alarms_line_keeps_the_units_named_by_a_number():
                       ("9998 P1", "9998 P1"), ("E99 (41228)", "E99 (an unidentified radio)"), ("E99 P1", "E99 P1")):
         assert alarm_line(line.format(who), units) == line.format(sent), who
     assert alarm_line(line.format("9998")) == line.format("an unidentified radio")        # no board known: the safe side
-    assert alarm_line("EMERGENCY: E99 mayday on 475.3125 at 14:32:10", units).endswith("on 475.3125 at 14:32:10")
+    # the call's own alarms' IDs: gone in any shape, even one that is also a unit's name
+    for who in ("9998", "77A4", "ID41228", "radio 41228, 41229"):
+        assert alarm_line(line.format(who), units, ["9998", "77A4", "41228, 41229"]) == line.format("an unidentified radio")
+    assert alarm_line(line.format("E99 (41228)"), units, ["41228, 41229"]) == line.format("E99")
+    for text in ("EMERGENCY: E99 mayday on 475.3125 at 14:32:10", "EMERGENCY: E99 mayday on FG1 (raised 1500 min late)",
+                 "EMERGENCY: N1EX aircraft emergency: squawk 7700 (emergency) on ADS-B at 14:32:10",
+                 "DRILL — EMERGENCY: E99 mayday, 12345 Example Ave", "acknowledged at desk 4455"):
+        assert alarm_line(text, units, ["41228"]) == text                           # only who was talking can be an ID
+
+
+def test_the_apps_radio_rows_say_who_was_talking(cad):
+    """The rows a call really has (comms.for_incidents) name the talker `talker` and the radio's rig `rig`."""
+    iid = cad.ids[0]
+    for tid, unit, rid in (("FG1-a", "E60 P1", "6401"), ("FG1-b", "41228", "41228"), ("FG1-c", "", "41228")):
+        link_radio(cad, iid, tid, "", "on scene", rid=rid, unit=unit)
+    link_radio(cad, iid, "FG1-d", "", "on scene", rid="2398", unit="ID2398")
+    cad.store.db.execute("UPDATE radio_traffic SET rig = '' WHERE id = 'FG1-d'")
+    rows = {r["id"]: r["unit"] for r in detail(v1_for(cad), cad, "val")["radio"]}
+    assert rows == {"FG1-a": "E60 P1", "FG1-b": "E60", "FG1-c": "E60", "FG1-d": "an unidentified radio"}
+
+
+def test_an_alarms_every_text_is_clean_of_the_id_and_of_an_email(cad):
+    from sizeup.api.v1.serialize import alarm
+    a = {"id": 1, "radio_id": "41228", "who": "radio 41228", "what": "mayday (radio 41228) <casey@example.org>",
+         "text": "mayday, call casey@example.org", "subject": "N1EX casey@example.org"}
+    out = alarm(a, "open")
+    assert (out["who"], out["what"]) == ("an unidentified radio", "mayday (an unidentified radio)")
+    assert (out["text"], out["subject"]) == ("mayday, call an operator", "N1EX an operator")
+
+
+def test_a_fault_in_the_units_or_the_alarms_never_loses_the_call(cad, monkeypatch):
+    v1 = v1_for(cad)
+    monkeypatch.setattr(cad.store, "units", lambda *a, **kw: 1 / 0)
+    monkeypatch.setattr(cad.alarms, "radio_ids_on", lambda iid: 1 / 0)
+    assert detail(v1, cad, "val")["address"] == "100 Example Ave"
 
 
 def test_a_mayday_from_a_unit_named_by_a_number_reaches_the_app_whole(cad):

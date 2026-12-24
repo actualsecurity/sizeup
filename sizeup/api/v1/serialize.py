@@ -49,9 +49,11 @@ _EMAIL_PART = re.compile(r" ?<[^\s<>]*@[^\s<>]*>?")
 _AT_WORD = re.compile(r"@[^\W\d_]+[,.;:!?)]*")          # "@Sample": a place's or a person's word, no address
 # The other forms of the three characters the patterns look for: full width and small.
 _FORMS = str.maketrans({"\uff20": "@", "\ufe6b": "@", "\uff1c": "<", "\ufe64": "<", "\uff1e": ">", "\ufe65": ">"})
-# The CAD's words for a talker nobody named (alarms.who): "radio 41228", "radio 41228, 41229".
-_RADIO_ID = re.compile(r"\bradio \d{3,}(?:, ?\d{3,})*", re.I)
-_BARE_ID = re.compile(r"(?<![\w.])\d{4,}(?!\w|\.\d)")          # never a frequency's digits ("475.3125")
+# An `alarm` line up to who was talking ("DRILL — EMERGENCY: radio 41228 mayday on FG1 ..."): only there can an ID be.
+_LINE_HEAD = "EMERGENCY: "
+_LINE_ID = re.compile(r"radio \d{3,}(?:, ?\d{3,})*(?!\w)|\d{4,}(?!\w|\.\d)", re.I)      # as alarms.who words it
+_LINE_WHO = re.compile(r"\S*(?: \([^()]{1,60}\))?")
+_LINE_BESIDE = re.compile(r" \(\d{4,}\)")
 UNIDENTIFIED = "an unidentified radio"
 
 
@@ -75,24 +77,45 @@ def scrub(text) -> str:
     return out + ELLIPSIS if cut else out
 
 
-def own_id(label, radio_id) -> str:
-    """Who is talking, as the row names them, without the row's own radio ID(s) (`radio_id`: "41228" or "41228, 41229"):
-    "radio 41228" and a bare "41228" become "an unidentified radio", "E64 (41228)" becomes "E64". A unit whose name is a
-    number keeps it: only the row's own ID is one."""
-    s = scrub(label)
-    for rid in sorted({x.strip() for x in str(radio_id or "").split(",")} - {""}, key=len, reverse=True):
+def _ids(radio_id) -> list[str]:
+    """A row's radio ID(s) ("41228", "41228, 41229"), the longest first."""
+    return sorted({x.strip() for x in str(radio_id or "").split(",")} - {""}, key=len, reverse=True)
+
+
+def _mask(s: str, ids: list[str]) -> str:
+    """s without these radio IDs, however an alias wears one: "41228", "radio 41228", "ID41228", "RID_41228"."""
+    for rid in ids:
         one = re.escape(rid)
-        s = re.sub(rf"(?<=\S) \({one}\)", "", s)
-        s = re.sub(rf"(?<!\w)(?:radio )?{one}(?!\w)", UNIDENTIFIED, s, flags=re.I)
-    return re.sub(rf"{UNIDENTIFIED}(?:, {UNIDENTIFIED})+", UNIDENTIFIED, s)
+        s = re.sub(rf"(?<=\S) \({one}\)", "", s)                  # "E64 (41228)": the unit says it
+        s = re.sub(rf"(?<![A-Za-z0-9])(?:(?:radio|rid|id)[ _.:#-]*)?{one}(?![A-Za-z0-9])", UNIDENTIFIED, s, flags=re.I)
+    return re.sub(rf"{UNIDENTIFIED}(?:, ?{UNIDENTIFIED})+", UNIDENTIFIED, s)
 
 
-def alarm_line(text, units=frozenset()) -> str:
-    """An `alarm` chronology line ("EMERGENCY: radio 41228 mayday on FG1 at 14:32:10"), whose words are the CAD's own
-    (alarms.line) and whose radio ID is not beside it: "radio 41228" is masked, and a bare number of 4 or more digits
-    unless it is a unit's name (`units`, the board's)."""
-    s = _RADIO_ID.sub(UNIDENTIFIED, scrub(text))
-    return _BARE_ID.sub(lambda m: m.group(0) if m.group(0) in units else UNIDENTIFIED, s)
+def own_id(label, radio_id) -> str:
+    """Who is talking, as the row names them, without the row's own radio ID(s) (`radio_id`): "radio 41228" and a bare
+    "41228" become "an unidentified radio", "E64 (41228)" becomes "E64". A unit whose name is a number keeps it: only
+    the row's own ID is one."""
+    return _mask(scrub(label), _ids(radio_id))
+
+
+def alarm_line(text, units=frozenset(), radio_ids=()) -> str:
+    """An `alarm` chronology line, whose words are the CAD's own (alarms.line: "EMERGENCY: <who> <what> on FG1 at
+    14:32:10"). Only <who> can be a radio ID: one of the call's alarms' (`radio_ids`) goes; so does "radio 41228", and a
+    bare number of 4 or more digits unless it is a unit's name (`units`, the board's). The rest arrives as written
+    ("squawk 7700", "raised 1500 min late")."""
+    s = scrub(text)
+    head, sep, rest = s.partition(_LINE_HEAD)
+    if not sep:
+        return s
+    ids = sorted({i for r in radio_ids for i in _ids(r)}, key=len, reverse=True)
+    m = _LINE_ID.match(rest)
+    if m is not None:
+        keep = m.group(0) in units and m.group(0) not in ids
+        return s if keep else head + sep + UNIDENTIFIED + rest[m.end():]
+    # an alias that is an ID or wears one ("77A4", "ID41228"), or a rig with one beside it ("E64 (41228)")
+    said = _LINE_WHO.match(rest).group(0)
+    who = _LINE_BESIDE.sub(f" ({UNIDENTIFIED})", _mask(said, ids))
+    return head + sep + who + rest[len(said):]
 
 
 def name_of(operator) -> str:
@@ -141,10 +164,11 @@ EVENT_TEXT_KINDS = frozenset({"created", "accepted", "dismissed", "note", "upgra
 _CALLER = re.compile(r"caller|phone", re.I)       # "caller: ", "caller address: ", "phone: " (store.update's labels)
 
 
-def event_text(kind: str, text: str, units=frozenset()) -> str:
-    """The chronology line as the app may read it (see the module docstring). units: the board's unit names."""
+def event_text(kind: str, text: str, units=frozenset(), radio_ids=()) -> str:
+    """The chronology line as the app may read it (see the module docstring). units: the board's unit names;
+    radio_ids: the call's alarms' (alarm_line)."""
     text = _event_text(kind, text)
-    return alarm_line(text, units) if kind == "alarm" else scrub(text)
+    return alarm_line(text, units, radio_ids) if kind == "alarm" else scrub(text)
 
 
 def _event_text(kind: str, text: str) -> str:
@@ -155,9 +179,9 @@ def _event_text(kind: str, text: str) -> str:
     return text if kind in EVENT_TEXT_KINDS and not text.startswith("Caller info:") else ""
 
 
-def _event(e: dict, units=frozenset()) -> dict:
+def _event(e: dict, units=frozenset(), radio_ids=()) -> dict:
     return {"id": sid(e.get("id")), "at": e.get("at"), "kind": e.get("kind") or "",
-            "text": event_text(e.get("kind") or "", e.get("text") or "", units),
+            "text": event_text(e.get("kind") or "", e.get("text") or "", units, radio_ids),
             "operator": name_of(e.get("operator")), "unit_id": sid(e.get("unit_id"))}
 
 
@@ -179,9 +203,12 @@ def _preplan(p: dict) -> dict:
 
 
 def radio_row(r: dict) -> dict:
-    """A radio-log row on a call: its words and channel, the talker only as its alias says (never the radio ID)."""
+    """A radio-log row on a call: its words and channel, and who said them: the talker's alias, else the rig the radio is
+    on (comms.for_incidents: `talker`, `rig`); never the radio ID."""
+    talker, rig = (r.get("talker") or "").strip(), (r.get("rig") or "").strip()
+    who = rig if rig and talker in ("", (r.get("radio_id") or "").strip()) else talker
     return {"id": str(r.get("id")), "at": r.get("start"), "channel": r.get("channel") or "",
-            "text": scrub(r.get("text")), "unit": own_id(r.get("unit"), r.get("radio_id")),
+            "text": scrub(r.get("text")), "unit": own_id(who, r.get("radio_id")),
             "emergency": bool(r.get("emergency")),
             "has_audio": bool(r.get("has_audio"))}
 
@@ -193,9 +220,10 @@ def radio_rows(rows: list[dict], sees_context: bool) -> list[dict]:
     return [radio_row(r) for r in keep[:RADIO_MAX]]
 
 
-def incident_detail(full: dict, premise: list, preplan: list, radio: list, units=frozenset()) -> dict:
+def incident_detail(full: dict, premise: list, preplan: list, radio: list, units=frozenset(),
+                    radio_ids=()) -> dict:
     """One incident with its chronology, dispatches and what the person's role may see on its building (no rev yet).
-    units: the board's unit names (alarm_line)."""
+    units: the board's unit names; radio_ids: the call's alarms' (alarm_line)."""
     out = incident_summary(full)
     out.update({
         "type_note": scrub(full.get("type_note")), "place_address": scrub(full.get("place_address")),
@@ -205,7 +233,7 @@ def incident_detail(full: dict, premise: list, preplan: list, radio: list, units
                       "souls": full.get("acft_souls"), "level": full.get("acft_level"),
                       "fuel": full.get("acft_fuel") or "", "cargo": full.get("acft_cargo") or ""}
                      if full.get("acft_type") else None),
-        "events": [_event(e, units) for e in (full.get("events") or [])[-EVENT_MAX:]],
+        "events": [_event(e, units, radio_ids) for e in (full.get("events") or [])[-EVENT_MAX:]],
         "dispatches": [_dispatch(d) for d in (full.get("dispatches") or [])[-DISPATCH_MAX:]],
         "premise": [_premise(n) for n in premise], "preplan": [_preplan(p) for p in preplan], "radio": radio})
     return out
