@@ -1,0 +1,72 @@
+put:
+  operationId: putMyDuty
+  summary: Set my duty
+  description: >
+    Turns the signed-in person's own duty on (optionally until a time) or off. Safe to send again (`seq`); two
+    phones of one person are ordered by when each was tapped. A change delivered after its own `until` has passed
+    is applied and `current` is off.
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/DutyWrite.yaml
+        example:
+          $ref: ../examples/DutyWrite.yaml
+  responses:
+    "200":
+      description: What became of it, and the value as it now is.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/DutyResult.yaml
+          example:
+            $ref: ../examples/DutyResult.yaml
+    "400":
+      description: "A body that is not the schema's, or breaks a rule in it (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "422":
+      description: "This seq was already used by this phone for something else (seq_reused)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After: send the same request again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
