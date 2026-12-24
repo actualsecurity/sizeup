@@ -396,8 +396,12 @@ class PushService:
         return payload.CRITICAL if self.critical_on and phone["critical"] == "authorized" else payload.TIME_SENSITIVE
 
     def _send_due(self, now: float) -> None:
-        # rows another process left in flight (a crash, a lost lease) are this one's to send
-        self.store.run("UPDATE push_outbox SET state = 'queued' WHERE state = 'sending' AND claimed_by != ?", (self.boot,))
+        # rows left in flight that nobody here is publishing (a dead process; a lease lost while recording the answer)
+        for r in self.store.q("SELECT alert, device_id FROM push_outbox WHERE state = 'sending'"):
+            with self._busy_lock:
+                if (r["alert"], r["device_id"]) not in self._busy:
+                    self.store.run("UPDATE push_outbox SET state = 'queued' WHERE alert = ? AND device_id = ? AND "
+                                   "state = 'sending'", (r["alert"], r["device_id"]))
         self.store.run("UPDATE push_outbox SET state = 'expired', updated = ? WHERE state = 'queued' AND expires <= ?",
                        (now, now))
         order = "CASE kind WHEN 'emergency' THEN 0 WHEN 'dispatch' THEN 1 WHEN 'prealert' THEN 2 ELSE 3 END"
