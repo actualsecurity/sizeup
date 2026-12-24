@@ -21,15 +21,16 @@ folded into the kept call. Answers stay on the card they were given on and are r
 by their latest tap on either card. Once two cards have been one call they stay one for the answers, however they are
 arranged after (a nested page its own card again): the pair is written down (responder_linked) when an answer is taken
 or read, and by settle(). Only a person saying it is another call parts them (Separate, or undoing a merge): each card
-then has its own answers. Where nesting took a page back out with nobody having decided (page_full.why: maybe another call,
-or someone worked on the card), an answer given while the two were one keeps counting on both until that person next
-answers on the card it was given on, and any answer after the page was taken out counts on its own card only. Only a
-call that was over keeps the two joined for later answers. A closed call reads as at its close. A card a person dismissed by hand as a duplicate has no
+then has its own answers. Where nesting took a page back out for any other reason (page_full: the call over, someone worked on
+the card, maybe another call, or none given), an answer tapped while the two were one keeps counting on both until that
+person next answers on the card it was given on, and an answer tapped after the page was taken out counts on its own
+card only. A closed call reads as at its close. A card a person dismissed by hand as a duplicate has no
 stored link: its answers stay on it. An answer received before its incident was created belongs to an earlier one with
 the same id (a restored database): ignored.
 
 REQUIRED of whoever serves this: call settle() whenever calls change. Without it, two cards that were one call only
-while nobody answered or looked are not known to have been. Right after the CAD's change, on the leader, is enough.
+while nobody answered or looked are not known to have been. Right after the CAD's change, on the leader, is enough. And before any route goes live, a
+test against nesting's real code (#1228): the tests here write its rows by hand.
 
 "In the area" keeps only current values: who shares, and from which phone, in hub.sqlite; in or out in one object
 (AreaBlob: an S3 object in a bucket WITHOUT versioning, overwritten), never in SQLite, whose replicas keep old pages.
@@ -48,7 +49,6 @@ from typing import Callable, NamedTuple, Protocol
 
 from sizeup.fence import FencedWrite, refuse
 
-UNDECIDED = ("maybe_other", "person")     # page_full.why: taken out, and nobody said whether it is the same call
 RESPONDING_S = 2 * 3600.0          # "responding" ends this long after the later of the tap and the ETA
 DUTY_S = 24 * 3600.0               # duty with no end ends this long after the tap that set it
 DUTY_MAX_S = 7 * 86400.0           # duty can't be set to end later than this after the tap
@@ -141,7 +141,7 @@ class Scope(NamedTuple):
     """One call's answers: which stored rows are read for it."""
     call: Call
     since: dict[str, float]      # thing -> its card's created_at: every card that is, or has been, one call with it
-    cuts: dict[str, float]       # thing -> only its answers received by then count here (taken out, undecided)
+    cuts: dict[str, float]       # thing -> only its answers tapped by then count here (taken out of the call since)
 
 
 class CadCalls:
@@ -182,11 +182,10 @@ class CadCalls:
         return sorted(set(cards))
 
     def taken_out(self, card: int) -> tuple[str, float] | None:
-        """(why, when) nesting (#1228) took this page's card out of a county call for good: "maybe_other", "person" (the
-        card was worked on), "call_over", "separated", "never" (it was never in one). None: it hasn't, or this CAD doesn't
-        record it."""
-        r = self._q("SELECT why, at FROM page_full WHERE card_id = ?", (card,))
-        return (r[0]["why"], r[0]["at"]) if r else None
+        """(why, when) nesting (#1228) took this page's card out of a county call for good: "separated" (a person said
+        another call), "never" (it was never in one), or anything else, "" when none is recorded. None: it hasn't."""
+        r = self._q("SELECT * FROM page_full WHERE card_id = ?", (card,))
+        return (r[0].get("why") or "", r[0]["at"]) if r else None
 
     def family(self, iid: int) -> tuple[int, list[int]]:
         """(the card that stands for the call, every card of it)."""
@@ -363,7 +362,7 @@ class Responders:
                             f"= ? AND applied = 1 AND thing IN ({marks}) ORDER BY id", (person, *since)).fetchall():
             if r[3] >= since[r[5]] and (until is None or r[3] <= until):
                 per[r[5]] = r
-        per = {t: r for t, r in per.items() if not (cuts and t in cuts and r[3] > cuts[t])}
+        per = {t: r for t, r in per.items() if not (cuts and t in cuts and r[2] > cuts[t])}
         if not per:
             return None
         r = max(per.values(), key=lambda r: (r[2], r[0]))
@@ -422,10 +421,11 @@ class Responders:
                 todo += new
         state = self.calls.state(root) or self.calls.state(iid)
         own = {iid, *self.calls.family(iid)[1]}            # the cards that are one call now
-        doubts = {c: out[1] for c in cards if (out := self.calls.taken_out(c)) and out[0] in UNDECIDED}
+        # ("separated" has parted them already; "never" was never in a call, so nothing was joined by it)
+        outs = {c: out[1] for c in cards if (out := self.calls.taken_out(c)) and out[0] != "never"}
         cuts = {}
         for c in cards - own:
-            when = [doubts[x] for x in (c, *own) if x in doubts]
+            when = [outs[x] for x in (c, *own) if x in outs]
             if when:
                 cuts[f"call:{c}"] = min(when)
         return Scope(state, {f"call:{c}": self.calls.made(c) or 0.0 for c in sorted(cards)}, cuts)

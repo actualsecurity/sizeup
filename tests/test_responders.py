@@ -402,11 +402,15 @@ def test_separate_in_between_gives_each_card_its_own(tmp_path, ended):
 
 
 def _taken_out(rig, page, county, why):
-    """#1228 takes the page back out of the county's card for good; its page_full row says why."""
-    _sql(rig, "CREATE TABLE IF NOT EXISTS page_full (card_id INTEGER PRIMARY KEY, at REAL NOT NULL, into_id INTEGER, "
-              "why TEXT NOT NULL DEFAULT '')")
+    """#1228 takes the page back out of the county's card for good, with this reason in page_full (None: a page_full
+    that records none)."""
+    _sql(rig, "CREATE TABLE IF NOT EXISTS page_full (card_id INTEGER PRIMARY KEY, at REAL NOT NULL)")
     _sql(rig, "UPDATE page_merges SET nested = 0 WHERE card_id = ?", page)
-    _sql(rig, "INSERT INTO page_full (card_id, at, into_id, why) VALUES (?, ?, ?, ?)", page, rig.clock(), county, why)
+    _sql(rig, "INSERT INTO page_full (card_id, at) VALUES (?, ?)", page, rig.clock())
+    if why is not None:
+        _sql(rig, "ALTER TABLE page_full ADD COLUMN into_id INTEGER")
+        _sql(rig, "ALTER TABLE page_full ADD COLUMN why TEXT NOT NULL DEFAULT ''")
+        _sql(rig, "UPDATE page_full SET into_id = ?, why = ? WHERE card_id = ?", county, why, page)
 
 
 def _shown_as_one(tmp_path):
@@ -419,20 +423,17 @@ def _shown_as_one(tmp_path):
     return rig, hub, page, county
 
 
-def test_a_page_taken_out_because_the_call_was_over_stays_linked(tmp_path):
+@pytest.mark.parametrize("why", ["never", "no table"])
+def test_a_page_nothing_was_taken_out_of_stays_linked(tmp_path, why):
     rig, hub, page, county = _shown_as_one(tmp_path)
-    _taken_out(rig, page, county, "call_over")
+    if why == "never":
+        _taken_out(rig, page, county, why)
+    else:
+        _sql(rig, "UPDATE page_merges SET nested = 0 WHERE card_id = ?", page)
     rig.at(100)
-    assert _both(hub, county, page) == ["responding"] * 2
     hub.answer(page, status="not_coming")
     hub.answer(county, "casey", "arrived")
     assert _both(hub, county, page) == ["not_coming"] * 2 and _both(hub, county, page, "Casey") == ["arrived"] * 2
-
-
-def test_without_the_reason_recorded_the_link_stays(tmp_path):
-    rig, hub, page, county = _shown_as_one(tmp_path)
-    _sql(rig, "UPDATE page_merges SET nested = 0 WHERE card_id = ?", page)        # no page_full table
-    assert _both(hub, county, page) == ["responding"] * 2
 
 
 def test_separated_is_two_calls(tmp_path):
@@ -442,7 +443,7 @@ def test_separated_is_two_calls(tmp_path):
     assert _both(hub, county, page, "Casey") == [None, "responding"]
 
 
-@pytest.fixture(params=["maybe_other", "person"])
+@pytest.fixture(params=["maybe_other", "person", "call_over", "", "a reason added later", None])
 def undecided(request, tmp_path):
     rig, hub, page, county = _shown_as_one(tmp_path)
     _taken_out(rig, page, county, request.param)
@@ -453,6 +454,13 @@ def undecided(request, tmp_path):
 def test_undecided_nobody_vanishes(undecided):
     _, hub, page, county = undecided
     assert _both(hub, county, page) == ["responding"] * 2 and _both(hub, county, page, "Casey") == ["responding"] * 2
+
+
+@pytest.mark.parametrize("card", ["county", "page"])
+def test_undecided_a_tap_from_before_delivered_after_counts_on_both(undecided, card):
+    _, hub, page, county = undecided                       # taken out at T0+60, now T0+100
+    hub.answer({"county": county, "page": page}[card], status="not_coming", age=50)
+    assert _both(hub, county, page) == ["not_coming"] * 2
 
 
 def test_undecided_a_new_answer_on_the_page_is_the_pages_only(undecided):
