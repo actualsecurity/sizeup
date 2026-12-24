@@ -46,12 +46,12 @@ REBUILD_FLOOR_S = 1.0                 # the shortest time between two rebuilds o
 #                                       render, radio rows) costs one rebuild a second, not one per poll (#446)
 
 
+# the standing of a person there are no Settings to ask about (no CAD, or not an email): the least
+NOBODY = {"may": "viewer", "active": True, "bootstrap": False}
+
+
 class Unavailable(Exception):
     """The CAD could not answer (a fault the CAD itself swallowed): 503, never an empty list the app would trust."""
-
-
-class Inactive(Exception):
-    """The device's person was deactivated in Settings: 403, whatever their role was."""
 
 
 class _Cached:
@@ -126,23 +126,18 @@ class Reads:
 
     # -- the person -----------------------------------------------------------------------------------------------
 
-    def may(self, principal) -> str:
-        """The person's standing as the console reads it (CadApi._may): viewer | dispatcher | admin (platform_admin and
-        app_admin both read as "admin": the content readers know no more tiers, rbac.content_may). Read only: an
-        unknown email is a viewer and is never added to the CAD."""
+    def standing(self, principal) -> dict:
+        """The person's standing in Settings. Read only: an unknown email is a viewer and is never added to the CAD.
+        The handler asks it before every route that needs a person (handler.py)."""
         try:
-            return rbac.content_may(self._cad.settings.standing_readonly(principal.email)["may"])
-        except CadError:                    # as CadApi._may: the least (not reused: it takes the console's Identity)
-            return "viewer"
+            return self._cad.settings.standing_readonly(principal.email)
+        except CadError:                    # not an email: the least
+            return NOBODY
 
-    def admit(self, principal) -> None:
-        """A deactivated person's device reads nothing (Inactive), from the next request on. An email not on the list
-        is not refused here: it reads as a viewer (may) until sign-in decides who has a device at all (#558)."""
-        try:
-            if not self._cad.settings.standing_readonly(principal.email)["active"]:
-                raise Inactive
-        except CadError:                    # not an email: may() reads it as the least
-            pass
+    def may(self, principal) -> str:
+        """What the content readers call this person, as the console reads it (CadApi._may): viewer | dispatcher |
+        admin (platform_admin and app_admin both read as "admin": they know no more tiers, rbac.content_may)."""
+        return rbac.content_may(self.standing(principal)["may"])
 
     def unit_names(self) -> frozenset:
         """The board's unit names. None on a fault: a number in an alarm's line is then masked, the call still read."""
@@ -251,15 +246,12 @@ class Reads:
 # -- the route handlers (routes.py) ---------------------------------------------------------------------------------
 
 def _serve(ctx, fn):
-    """Run one read: no CAD here (a station's page has none): 503; the person deactivated: 403; the query wrong: 400;
-    the CAD's own fault: 503."""
+    """Run one read (who may: handler.py, before this): no CAD here (a station's page has none): 503; the query wrong:
+    400; the CAD's own fault: 503."""
     if ctx.reads is None:
         return error(503, "unavailable", "the CAD is not available here", 5)
     try:
-        ctx.reads.admit(ctx.principal)
         return fn(ctx.reads)
-    except Inactive:
-        return error(403, "user_inactive", "this account is no longer active")
     except BadRequest as e:
         return error(400, e.code, e.message)
     except Unavailable:

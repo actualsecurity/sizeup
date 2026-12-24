@@ -4,13 +4,17 @@ responses are pinned in test_console_pin.py. The values here are invented."""
 from __future__ import annotations
 
 import json
+import re
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
+from sizeup import rbac
 from sizeup.api.v1 import handler as v1_handler
 from sizeup.api.v1.errors import JSON
 from sizeup.api.v1.handler import V1
@@ -18,9 +22,13 @@ from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.routes import NEEDS, PUBLIC, ROLES, ROUTES, Route
 from sizeup.api.v1.switches import FEATURES, Switches
+from sizeup.cloud.access import Identity
 from sizeup.config import ConfigError, load
+from sizeup.fence import FencedWrite
 from sizeup.web import server as web_server
+from tests.test_cad import make_cad
 from tests.test_cloud import HubRun, hub_cfg
+from tests.test_roles import AMY, CASEY, DEE, JORDAN, VAL, people
 
 ROOT = Path(__file__).resolve().parent.parent
 DEVICE = Principal("dev-0001", "member@example.org")
@@ -51,10 +59,10 @@ def table(seen: list, boom: Exception | None = None):
             raise boom
         return 200, {"ok": True, "features": ctx.features}
     return [Route("GET", "/api/v1/meta", h, "public"),
-            Route("GET", "/api/v1/things", h, "device", "reads"),
-            Route("POST", "/api/v1/things", h, "device", "push"),
+            Route("GET", "/api/v1/things", h, "device", "reads", "read"),
+            Route("POST", "/api/v1/things", h, "device", "push", "read"),
             Route("GET", "/api/v1/open", h, "public", "reads"),
-            Route("GET", "/api/v1/bare", h, "device")]               # no flag: only the master switch gates it
+            Route("GET", "/api/v1/bare", h, "device", role="read")]  # no flag: only the master switch gates it
 
 
 def err(r):
@@ -378,6 +386,124 @@ def test_only_a_device_of_a_person_is_a_principal(who):
     seen = []
     v1 = V1(table(seen), switches=Box(reads=True).switches(), resolver=lambda h: who)
     assert err(v1.respond("GET", "/api/v1/things", "", {}))[:2] == (401, "unauthorized") and seen == []
+
+
+# -- every route enforces its need (#581): the tables are walked, so a new route cannot skip it ----------------------
+
+ALL_ON = Switches(lambda: True, lambda: {f: True for f in FEATURES})
+GUARDED = [r for r in ROUTES if r.need != "public"]
+
+
+def trapped(seen: list):
+    """The real route table with every handler replaced by one that records that it ran."""
+    def h(ctx):
+        seen.append(ctx.principal)
+        return 200, {}
+    return [r._replace(handler=h) for r in ROUTES]
+
+
+def concrete(route) -> str:
+    return re.sub(r"\{\w+\}", "1", route.path)
+
+
+def test_every_route_that_is_not_public_is_a_401_without_a_person_over_http():
+    from tests.test_api_v1 import serve
+
+    class Access:
+        def identify(self, headers):
+            return Identity(email="member@example.org")          # signed in to Access: still no device
+    assert GUARDED
+    srv, url = serve(access=Access(), role="hub", mobile=ALL_ON)
+    try:
+        for r in GUARDED:
+            status, _, body = http(url, concrete(r), r.method)
+            assert (status, json.loads(body)["error"]["code"]) == (401, "unauthorized"), (r.method, r.path)
+    finally:
+        srv.shutdown()
+
+
+@pytest.mark.parametrize("need", ["device", "nobody-knows"])
+def test_a_need_that_is_not_public_wants_a_person(need):
+    seen = []
+    v1 = V1([Route("GET", "/api/v1/x", lambda ctx: seen.append(1) or (200, {}), need, role="read")], switches=ALL_ON)
+    assert err(v1.respond("GET", "/api/v1/x", "", {}))[:2] == (401, "unauthorized") and seen == []
+
+
+def signed_in(tmp_path, routes, email, admin=True):
+    """v1 over a CAD with test_roles' people, as `email`."""
+    cad = make_cad(tmp_path)
+    people(cad, admin=admin)
+    return cad, V1(routes, switches=ALL_ON, resolver=lambda h: Principal("dev-1", email), cad=cad)
+
+
+def test_every_route_that_is_not_public_refuses_a_deactivated_person(tmp_path):
+    seen = []
+    _, v1 = signed_in(tmp_path, trapped(seen), DEE)
+    for r in GUARDED:
+        assert err(v1.respond(r.method, concrete(r), "", {}))[:2] == (403, "user_inactive"), (r.method, r.path)
+    assert seen == []
+
+
+@pytest.mark.parametrize("email", [CASEY, AMY, JORDAN, VAL, DEE, "stranger@example.org"])
+def test_a_route_refuses_a_role_below_its_own_as_the_cad_api_does(tmp_path, email):
+    levels = ("read", "dispatch", "app", "platform", "")
+    seen = []
+    routes = [Route("GET", f"/api/v1/x{n}", lambda ctx: seen.append(1) or (200, {}), "device", role=level)
+              for n, level in enumerate(levels)]
+    cad, v1 = signed_in(tmp_path, routes, email)
+    st = cad.settings.standing_readonly(email)
+    for n, level in enumerate(levels):
+        ran = len(seen)
+        status = v1.respond("GET", f"/api/v1/x{n}", "", {})[0]
+        ok = st["active"] and rbac.reaches(st["may"], level or "platform")      # no role: platform only
+        assert (status, len(seen) - ran) == ((200, 1) if ok else (403, 0)), (email, level)
+
+
+def test_every_route_in_the_table_asks_no_more_than_its_role_of_a_viewer(tmp_path):
+    seen = []
+    _, v1 = signed_in(tmp_path, trapped(seen), VAL)
+    for r in GUARDED:
+        want = 200 if rbac.reaches("viewer", r.role or "platform") else 403
+        assert v1.respond(r.method, concrete(r), "", {})[0] == want, (r.method, r.path)
+
+
+def test_with_no_cad_to_ask_a_person_is_the_least():
+    routes = [Route("GET", "/api/v1/r", lambda ctx: (200, {}), "device", role="read"),
+              Route("GET", "/api/v1/d", lambda ctx: (200, {}), "device", role="dispatch")]
+    v1 = V1(routes, switches=ALL_ON, resolver=lambda h: DEVICE)
+    assert v1.respond("GET", "/api/v1/r", "", {})[0] == 200
+    assert err(v1.respond("GET", "/api/v1/d", "", {}))[:2] == (403, "forbidden")
+
+
+# -- PUT, PATCH, DELETE, OPTIONS go through the same gate, fence and accounting (#581) -------------------------------
+
+@pytest.mark.parametrize("method", ["PUT", "PATCH", "DELETE", "OPTIONS"])
+def test_other_methods_are_gated_fenced_and_counted(monkeypatch, method):
+    from tests.test_api_v1 import serve
+    inflight, fail = [], []
+    perf = mock.MagicMock()
+
+    def h(ctx):
+        inflight.append(srv.gate.inflight)
+        if fail:
+            raise FencedWrite("not the leader")
+        return 200, {}
+    routes = [Route(method, "/api/v1/things", h, "public")]
+    monkeypatch.setattr(web_server, "V1", lambda **kw: V1(routes, **{**kw, "switches": ALL_ON}))
+    srv, url = serve(role="hub", perf=perf)
+    try:
+        assert http(url, "/api/v1/things", method)[0] == 200 and inflight == [1]     # a drain waits for it
+        fail.append(True)
+        status, headers, body = http(url, "/api/v1/things", method)
+        assert status == 503 and json.loads(body)["error"]["code"] == "updating" and headers["Retry-After"] == "2"
+        assert srv.gate.wait_idle(5)
+        deadline = time.monotonic() + 5                  # the accounting is after the answer is sent
+        while perf.request.call_count < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert [c.args[:3] for c in perf.request.call_args_list] == [(method, "/api/v1/things", 200),
+                                                                     (method, "/api/v1/things", 503)]
+    finally:
+        srv.shutdown()
 
 
 def test_the_handler_gets_the_principal_and_never_a_cad():

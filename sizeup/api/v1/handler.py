@@ -8,11 +8,13 @@ Order, so that a v1 problem never reaches the console (docs/mobile-api.md "Shari
  3. no such route 404, a wrong method 405;
  4. the matched route's feature flag off: the same 404. Nothing up to here runs a resolver, a handler or any
     database or key work;
- 5. who: a route that needs a device gets the principal resolver's answer (principal.py). A request with no principal
+ 5. who: a route that isn't public gets the principal resolver's answer (principal.py). A request with no principal
     is rate limited per address, one with a principal per device (limits.py): 429 + Retry-After. Then no principal
-    on a device route: 401;
+    on a route that isn't public: 401;
  6. v1's share of concurrent requests: 503 + Retry-After when it is used up;
- 7. the handler, inside one try/except (respond): whatever it raises is a 500 in v1's envelope, logged by class only."""
+ 7. the person's standing, on every route that isn't public: deactivated, or below the route's role: 403. The same
+    rules as the CAD API's (rbac.allows), never writing a row (Settings.standing_readonly);
+ 8. the handler, inside one try/except (respond): whatever it raises is a 500 in v1's envelope, logged by class only."""
 from __future__ import annotations
 
 import json
@@ -20,6 +22,7 @@ import re
 import sys
 from urllib.parse import parse_qs
 
+from sizeup import rbac
 from sizeup.fence import FencedWrite
 
 from . import reads
@@ -100,20 +103,23 @@ class V1:
 
     def _serve(self, route: Route, params: dict, query: str, headers, peer: str) -> tuple[int, bytes, str, dict]:
         principal = None
-        if route.need == "device":
+        public = route.need == "public"   # anything else needs a person: a need nobody knows is not public
+        if not public:
             principal = self.resolver(headers)
             if not person(principal):             # fail closed: not a device of a person, whatever the resolver said
                 principal = None
         # a flood of bad tokens is limited per address too
         wait = self.limits.admit(principal.device if principal else None, write=route.method != "GET", peer=peer,
-                                 public=route.need == "public")
+                                 public=public)
         if wait:
             return error(429, "rate_limited", "too many requests: slow down", wait)
-        if route.need == "device" and principal is None:
+        if not public and principal is None:
             return error(401, "unauthorized", "sign in")
         if not self.limits.enter():
             return error(503, "busy", "the hub is busy: try again", 1)
         try:
+            if not public and (refused := self._forbidden(route, principal)):
+                return refused
             ctx = Ctx(parse_qs(query), headers, params, principal, self.switches.features(), self.reads)
             # a handler answers (status, object), (status, object, headers) (object None: no body, a 304, #560) or a
             # finished (status, body, content type, headers), which is what errors.error() makes
@@ -125,3 +131,14 @@ class V1:
             return status, body, JSON, {"Cache-Control": "no-store", **extra}
         finally:
             self.limits.leave()
+
+    def _forbidden(self, route: Route, principal) -> tuple[int, bytes, str, dict] | None:
+        """The 403 for this person on this route, else None. A route with no role is "platform", as an unclassified
+        route of the CAD API is."""
+        st = self.reads.standing(principal) if self.reads is not None else reads.NOBODY
+        if not st["active"]:
+            return error(403, "user_inactive", "this account is no longer active")
+        need = route.role or "platform"
+        if not rbac.allows(st, need):
+            return error(403, "forbidden", rbac.TITLE.get(need, "Not allowed"))
+        return None

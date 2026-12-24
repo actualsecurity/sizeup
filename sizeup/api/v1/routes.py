@@ -10,7 +10,8 @@ is off, which is meta alone). A route whose flag is off, or any route when [mobi
 if it did not exist.
 role: the least `CadApi.needs` level ("read", "dispatch", "app" or "platform", sizeup/rbac.py) the person's console
 role must reach (not Settings' person roles: platform_admin, app_admin, dispatcher, viewer); "" for a public route,
-which has no person. Checked by the route-table test, enforced once sign-in exists. The app sees a person as
+which has no person. Enforced by handler.py on every route that isn't public (403; a route that leaves it out is
+"platform"), and checked by the route-table tests. The app sees a person as
 `may` in /api/cad/whoami's terms (platform_admin | app_admin | dispatcher | viewer) plus `tier`; the legacy `admin`
 boolean there is true for a platform admin only."""
 from __future__ import annotations
