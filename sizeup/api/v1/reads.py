@@ -50,6 +50,10 @@ class Unavailable(Exception):
     """The CAD could not answer (a fault the CAD itself swallowed): 503, never an empty list the app would trust."""
 
 
+class Inactive(Exception):
+    """The device's person was deactivated in Settings: 403, whatever their role was."""
+
+
 class _Cached:
     """One list, rebuilt when the CAD's change counter moves or it is older than max_age, but never more often than
     every REBUILD_FLOOR_S (the last list is served meanwhile); one rebuild at a time. A failed build is remembered for
@@ -64,7 +68,7 @@ class _Cached:
         with self._lock:
             now = self.clock()
             if self._failed is not None and now - self._failed[0] < REBUILD_FLOOR_S:
-                raise type(self._failed[1])(*self._failed[1].args) from None   # a fresh one: no growing traceback
+                raise self._failed[1].with_traceback(None)       # the same one: no growing traceback
             if self._value is not None and now - self._at < REBUILD_FLOOR_S:
                 return self._value
             if self._value is None or rev != self._rev or now - self._at >= self.max_age:
@@ -131,6 +135,18 @@ class Reads:
         except CadError:                    # as CadApi._may: the least (not reused: it takes the console's Identity)
             return "viewer"
 
+    def admit(self, principal) -> None:
+        """A deactivated person's device reads nothing (Inactive), from the next request on. An email not on the list
+        is not refused here: it reads as a viewer (may) until sign-in decides who has a device at all (#558)."""
+        try:
+            if not self._cad.settings.standing_readonly(principal.email)["active"]:
+                raise Inactive
+        except CadError:                    # not an email: may() reads it as the least
+            pass
+
+    def unit_names(self) -> frozenset:
+        return frozenset(u["name"] for _, u in self.units_all())
+
     # -- the reads ------------------------------------------------------------------------------------------------
 
     def snapshot(self, headers) -> tuple:
@@ -177,7 +193,7 @@ class Reads:
                 r["has_audio"] = bool(self._cad.has_clip(r["id"]))
         premise = self._safe(lambda: self._cad.premise.for_incident(full, may))
         preplan = self._safe(lambda: self._cad.preplan.for_incident(full, may))
-        body = incident_detail(full, premise, preplan, radio_rows(rows, sees))
+        body = incident_detail(full, premise, preplan, radio_rows(rows, sees), self.unit_names())
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
@@ -210,11 +226,15 @@ class Reads:
 # -- the route handlers (routes.py) ---------------------------------------------------------------------------------
 
 def _serve(ctx, fn):
-    """Run one read: no CAD here (a station's page has none): 503; the query wrong: 400; the CAD's own fault: 503."""
+    """Run one read: no CAD here (a station's page has none): 503; the person deactivated: 403; the query wrong: 400;
+    the CAD's own fault: 503."""
     if ctx.reads is None:
         return error(503, "unavailable", "the CAD is not available here", 5)
     try:
+        ctx.reads.admit(ctx.principal)
         return fn(ctx.reads)
+    except Inactive:
+        return error(403, "user_inactive", "this account is no longer active")
     except BadRequest as e:
         return error(400, e.code, e.message)
     except Unavailable:

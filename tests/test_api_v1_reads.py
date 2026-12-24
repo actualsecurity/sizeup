@@ -18,7 +18,7 @@ from sizeup.api.v1.handler import V1
 from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.rev import rev_of
-from sizeup.api.v1.serialize import SCRUB_MAX_CHARS, name_of, radio_rows, scrub
+from sizeup.api.v1.serialize import SCRUB_MAX_CHARS, alarm_line, name_of, own_id, radio_rows, scrub
 from sizeup.api.v1.switches import Switches
 from sizeup.cad.api import CadApi
 from sizeup.cloud.access import Identity
@@ -254,6 +254,7 @@ def test_no_cursor_and_an_empty_one_are_the_first_page(cad):
 
 
 @pytest.mark.parametrize("after", ["!!!", "x" * 300, "e30", "bm90IGpzb24",  # junk, long, {}, not JSON
+                                   "WzEsMl0", "MQ", "bnVsbA",  # JSON and no object: [1,2], 1, null
                                    paging.encode("units", [0, 1]),  # another list's cursor
                                    paging.encode("incidents", ["a", 1]), paging.encode("incidents", [1.0]),
                                    paging.encode("incidents", [True, 1]),
@@ -502,10 +503,23 @@ def test_names_never_carry_an_email(cad):
     assert name_of("Lt. Ruiz") == "Lt. Ruiz"
 
 
-def test_a_deactivated_person_reads_as_the_console_lets_a_viewer(cad):
+@pytest.mark.parametrize("path", READS)
+def test_a_deactivated_person_reads_nothing_from_the_next_request(cad, path):
+    v1 = v1_for(cad)
+    path = path.replace("/incidents/1", f"/incidents/{cad.ids[0]}")
+    assert get(v1, path, who="jordan")[0] == 200
+    who = cad.store.one("SELECT id FROM operators WHERE email = ?", (JORDAN,))["id"]
+    post(cad, "users", action="deactivate", id=who)
+    code, body, _ = get(v1, path, who="jordan")
+    assert code == 403 and body["error"]["code"] == "user_inactive"
+    conforms(body, "GET", path.replace(f"/{cad.ids[0]}", "/{id}"), 403)
+    assert get(v1, path, who="val")[0] == 200                                         # nobody else
+
+
+def test_an_unknown_person_reads_as_a_viewer(cad):
     cad.premise.create({"incident_id": cad.ids[0], "text": "Medical note", "category": "medical", "operator": "Casey"})
     post(cad, "premise_visibility", action="set", key="medical", value="dispatcher")
-    TOKENS["Bearer tok-dee"] = "dee@example.org"
+    TOKENS["Bearer tok-dee"] = "newcomer@example.org"
     try:
         v1 = v1_for(cad)
         assert detail(v1, cad, "dee")["premise"] == []
@@ -731,14 +745,11 @@ def test_the_404_and_503_bodies_are_the_specs_error(cad):
 EMAIL_PROBES = ["Casey <a@x", "Casey <a@x.org> note", "Casey <a@x.org> and Bob", "Casey@Example.ORG;",
                 "Casey <casey@example.org>", "casey@example.org", "josé@example.org", "a@exämple.org", "a@localhost",
                 "a@[10.0.0.1]", "x@y.org@z.org", "Reopened by <a@b.org>@c.org; was closed", "a@b a@b a@b"]
-ID_PROBES = ["rid 41228", "Radio  41228", "radio-41228", "radio\t41228", "radio #41228", "unit 41228", "ID 41228",
-             "radio 41228"]
 
 
 @pytest.mark.parametrize("probe", EMAIL_PROBES)
 def test_no_email_form_survives_scrub_or_name_of(probe):
-    for out in (scrub(probe), name_of(probe), scrub(probe, True), scrub(probe, identity=True),
-                name_of(f"{probe} <x@y.org>")):
+    for out in (scrub(probe), name_of(probe), own_id(probe, "41228"), alarm_line(probe), name_of(f"{probe} <x@y.org>")):
         assert "@" not in out, (probe, out)
 
 
@@ -749,21 +760,64 @@ def test_no_email_form_survives_scrub_or_name_of(probe):
     ("josé@example.org", "an operator", ""), ("a@localhost", "an operator", ""), ("a@[10.0.0.1]", "an operator", ""),
     ("x@y.org@z.org", "an operator", ""), ("Lt. Ruiz", "Lt. Ruiz", "Lt. Ruiz"),
     ("40 Example Rd @ Sample Market", "40 Example Rd @ Sample Market", "40 Example Rd @ Sample Market"),
-    ("note <5 min> more", "note more", "note more")])
+    ("note <5 min> more", "note <5 min> more", "note <5 min> more")])
 def test_scrub_and_name_of_exact_outputs(probe, scrubbed, name):
     assert scrub(probe) == scrubbed and name_of(probe) == name
 
 
-@pytest.mark.parametrize("probe", ID_PROBES)
-def test_every_radio_id_form_is_masked_in_an_alarms_words_and_identity_fields(probe):
-    for out in (scrub(probe, True), scrub(probe, identity=True), scrub(f"EMERGENCY: {probe} mayday on FG1", True)):
-        assert "41228" not in out and "unidentified radio" in out, (probe, out)
+# (#737) what a responder reads is what was written: a "<" that means "less than", a fraction, a unit said on the air
+@pytest.mark.parametrize("text", [
+    "ceiling height <6 ft, collapse risk, no entry", "Hydrant pressure <20 psi, use hydrant at Sample St",
+    "ETA <5 min> then L99", "a < b and c > d", "<", "O2 <19.5% in the vault>", "½ mile past exit 9, 10² ft, 1⁄4 tank",
+    "mayday mayday unit 64, 2 firefighters trapped", "radio 41228 said", "12345 Example Ave", "meet @Sample Market",
+    "ask @the desk, @Sample."])
+def test_a_text_with_no_address_in_it_arrives_exactly_as_written(text):
+    assert scrub(text) == text
 
 
-def test_the_mask_is_for_identity_fields_and_alarm_words_only():
-    assert scrub("41228", identity=True) == "an unidentified radio" and scrub("41228", True) == "41228"
-    assert scrub("12345 Example Ave, radio 41228 said", False) == "12345 Example Ave, radio 41228 said"   # as written
-    assert scrub("E64 (77A4)", identity=True) == "E64 (77A4)"
+def test_an_address_goes_and_the_words_around_it_stay():
+    assert scrub("height <6 ft, ask Casey <casey@example.org>, no entry") == "height <6 ft, ask Casey, no entry"
+    assert scrub("height <6 ft, ask casey@example.org about it") == "height <6 ft, ask an operator about it"
+    assert scrub("pressure <20 psi (Casey <casey@exam") == "pressure <20 psi (Casey"               # one cut off
+
+
+@pytest.mark.parametrize("label, rid, sent", [
+    ("radio 41228", "41228", "an unidentified radio"), ("41228", "41228", "an unidentified radio"),
+    ("Radio 41228", "41228", "an unidentified radio"), ("radio 41228, 41229", "41228, 41229", "an unidentified radio"),
+    ("E99 (41228)", "41228", "E99"), ("E99 (77A4)", "77A4", "E99"), ("77A4", "77A4", "an unidentified radio"),
+    ("9998", "6401", "9998"), ("9998 P1", "6401", "9998 P1"), ("9998", "", "9998"), ("E99 P1", "6401", "E99 P1"),
+    ("1412283", "41228", "1412283"), ("", "41228", ""), ("an unidentified radio", "", "an unidentified radio")])
+def test_a_talker_loses_its_own_radio_id_and_nothing_else(label, rid, sent):
+    assert own_id(label, rid) == sent
+
+
+def test_an_alarms_line_keeps_the_units_named_by_a_number():
+    units = frozenset({"9998", "E99"})
+    line = "EMERGENCY: {} mayday on FG1 at 14:32:10; acknowledged by Casey at 14:32:40"
+    for who, sent in (("radio 41228", "an unidentified radio"), ("41228", "an unidentified radio"), ("9998", "9998"),
+                      ("9998 P1", "9998 P1"), ("E99 (41228)", "E99 (an unidentified radio)"), ("E99 P1", "E99 P1")):
+        assert alarm_line(line.format(who), units) == line.format(sent), who
+    assert alarm_line(line.format("9998")) == line.format("an unidentified radio")        # no board known: the safe side
+    assert alarm_line("EMERGENCY: E99 mayday on 475.3125 at 14:32:10", units).endswith("on 475.3125 at 14:32:10")
+
+
+def test_a_mayday_from_a_unit_named_by_a_number_reaches_the_app_whole(cad):
+    said = "mayday mayday unit 64, 2 firefighters trapped"
+    t = tx("FG1-9", said, rig="2398", unit="2398", radio_id="41228", at=cad.clock() - 1)      # a unit in data/cad_lists.json
+    cad.record_traffic(t)
+    cad.alarms.on_traffic(t)
+    cad.clock.t += 2
+    v1 = v1_for(cad)
+    row = get(v1, "/api/v1/alarms")[1]["items"][0]
+    assert (row["who"], row["text"]) == ("2398", said)
+    line = "EMERGENCY: {} mayday on FG1 at 14:32:10"
+    with cad.store.tx() as db:
+        for who in ("2398", "radio 41228"):
+            cad.store._event(db, cad.ids[0], "alarm", line.format(who))
+    cad.clock.t += 2
+    said_of = [e["text"] for e in detail(v1, cad, "val")["events"] if e["kind"] == "alarm"]
+    assert said_of == [line.format("2398"), line.format("an unidentified radio")]
+    assert "41228" not in whole_api(v1, cad, "val")
 
 
 N = 200_000
@@ -787,7 +841,7 @@ def finishes(fn, arg):
 @pytest.mark.parametrize("name", sorted(ADVERSARIAL))
 def test_200_kb_of_adversarial_input_completes_and_is_capped(name):
     text = ADVERSARIAL[name]
-    for fn in (scrub, lambda t: scrub(t, True, True), name_of):
+    for fn in (scrub, alarm_line, lambda t: own_id(t, "12345"), name_of):
         out = finishes(fn, text)
         assert "@" not in out.replace(" @ ", "") or set(out) <= {"@"}, name        # (a standalone "@" stays)
         assert len(out) <= 6 * SCRUB_MAX_CHARS + 1                    # the cap bounds the work and the size
@@ -806,20 +860,8 @@ def test_the_cap_cuts_with_a_marker_and_short_text_has_none():
                                   "a\u200b@x", "a@\u202ex.org", "a\uff20b\uff20c", "\uff1ca@x\uff1e Casey",
                                   "Casey \uff1ca\uff20x.org\uff1e note"])
 def test_compatibility_forms_of_the_at_sign_are_normalised_first(form):
-    for out in (scrub(form), name_of(form), scrub(form, identity=True)):
+    for out in (scrub(form), name_of(form), own_id(form, "41228")):
         assert "@" not in out and "\uff20" not in out and "\ufe6b" not in out and "\u200b" not in out, (form, out)
-
-
-@pytest.mark.parametrize("form", ["Radio No. 41228", "talker 41228", "tg 41228", "radio_41228", "radio no 41228",
-                                  "radio 41 228", "radio 41,228", "RID-41228", "Rid:41228", "unit #41228"])
-def test_more_radio_id_forms_are_masked_in_an_alarms_words(form):
-    out = scrub(f"EMERGENCY: {form} mayday", True)
-    assert not any(c.isdigit() for c in out) and "an unidentified radio mayday" in out, (form, out)
-
-
-def test_the_radio_mask_leaves_small_numbers_and_other_words_alone():
-    for text in ("radio 5 to command", "tg 3", "identity 41228 confirmed", "Radio check 5", "tgs 12345"):
-        assert scrub(text, True) == text, text
 
 
 def test_odd_operator_strings_and_a_bare_numeric_talker_never_reach_the_api(tmp_path):

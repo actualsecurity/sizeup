@@ -17,17 +17,17 @@ events (a unit's radio transcript, "E60 on scene: <said>"); `tones` events (pagi
 from outside the CAD); an alarm's `text`, `what`, `who` and `subject`; the radio rows' `text` in a detail (transcripts);
 a premise note's `text`; a pre-plan point's `note`. The CAD does not write the caller's details into these fields
 itself, but a human or a transcript can. Every free text goes through scrub(): an operator's sign-in email never
-leaves (any "<...>" part is dropped, anywhere in the text: a "<5 min>" in a note loses it,
-deliberately; any other token holding an "@" becomes "an operator"). The radio-ID mask ("radio 41228", "rid
-41228", ...) applies to an alarm's `what`/`text`/`subject`, the
-`alarm`-kind chronology lines and the identity fields only (an alarm's `who`, a radio row's `unit`, which also lose any
-standalone number of 4+ digits): a "radio 41228" in `status`/`tones` events, radio-row transcripts, notes, addresses and
-remarks is NOT masked (they are sent as written). Not scrubbed at all: unit names, pre-plan `label`, `geo_label`,
-`town`. scrub() reads at most SCRUB_MAX_CHARS characters of a text (the rest is cut and the output ends with an
-ellipsis) and normalises compatibility forms of "@" and "<" (NFKC, zero-width and direction marks dropped)
-first. Residual: an email written to defeat a pattern ("a%40x.org", "a&#64;x.org", "a (at) x.org") and a radio ID
-written
-with letters or split into groups the pattern does not read.
+leaves ("<casey@example.org>" is dropped; any other token holding an address becomes "an operator"), and nothing else is
+taken out: "ceiling height <6 ft", "½ mile" and a mayday's own words arrive as written, because a responder acts on
+them (#737).
+A talker's radio ID is never sent, by what it IS, not by how a number looks (many of our units' names are four digits):
+an alarm's `who` and a radio row's `unit` lose the row's own `radio_id` (own_id); the `alarm` chronology lines, which
+the CAD words and which carry no ID beside them, lose "radio 41228" and any bare 4+ digit number that is no unit on
+the board (alarm_line). A number SAID on the air is no talker's ID: transcripts, notes, addresses and remarks are
+never masked. Not scrubbed at all: unit names, pre-plan `label`, `geo_label`, `town`. scrub() reads at most
+SCRUB_MAX_CHARS characters of a text (the rest is cut and the output ends with an ellipsis) and reads the compatibility
+forms of "@", "<" and ">" as those, with format characters (zero width, direction marks) dropped. Residual: an email
+written to defeat a pattern ("a%40x.org", "a&#64;x.org", "a (at) x.org").
 Ids are strings (docs/mobile-api.md section 3.2), times unix seconds."""
 from __future__ import annotations
 
@@ -42,63 +42,57 @@ EVENT_MAX, DISPATCH_MAX, RADIO_MAX = 300, 50, 100        # a detail's lists are 
 SCRUB_MAX_CHARS = 20000       # the longest text scrub() reads: the rest is cut and the output ends with ELLIPSIS
 ELLIPSIS = "\u2026"
 _TOKEN = re.compile(r"\S+")
-# A talker's ID in an alarm's words: "radio 41228", "rid-41228", "Radio  41228", "radio #41228", "radio_41228",
-# "ID 41228",
-# "Radio No. 41228", "talker 41228", "tg 41228", digits split by a space or comma ("radio 41 228"): a keyword, a run of
-# non-word characters and an optional "no", then digits. Linear: no nested quantifier, and each run of separators is
-# read once. At least 3 digits in all (see _mask_id).
-_RADIO_ID = re.compile(r"\b(?:radio|rid|id|unit|talker|tg)(?![A-Za-z])[\W_]*(?:no(?![A-Za-z])[\W_]*)?\d(?:[\d ,]*\d)?",
-                       re.I)
-_BARE_ID = re.compile(r"\b\d{4,}\b")
+# "<casey@example.org>", or one cut off ("Casey <a@x"): the sign-in email the CAD writes after a name, and the space before
+# it. No white space inside, so a "<" that means "less than" never takes the words after it. Linear: a run ends at the
+# next "<", ">" or space.
+_EMAIL_PART = re.compile(r" ?<[^\s<>]*@[^\s<>]*>?")
+_AT_WORD = re.compile(r"@[^\W\d_]+[,.;:!?)]*")          # "@Sample": a place's or a person's word, no address
+# The other forms of the three characters the patterns look for: full width and small.
+_FORMS = str.maketrans({"\uff20": "@", "\ufe6b": "@", "\uff1c": "<", "\ufe64": "<", "\uff1e": ">", "\ufe65": ">"})
+# The CAD's words for a talker nobody named (alarms.who): "radio 41228", "radio 41228, 41229".
+_RADIO_ID = re.compile(r"\bradio \d{3,}(?:, ?\d{3,})*", re.I)
+_BARE_ID = re.compile(r"(?<![\w.])\d{4,}(?!\w|\.\d)")          # never a frequency's digits ("475.3125")
 UNIDENTIFIED = "an unidentified radio"
-
-
-def _drop_angles(s: str) -> str:
-    """Every "<...>" part gone, in one pass: from a "<" to the next ">" (inclusive) or, with no ">", to the end of the
-    text; the white space before the "<" goes with it. No regex, so no backtracking on a text full of "<"."""
-    out, i = [], 0
-    while True:
-        j = s.find("<", i)
-        if j < 0:
-            out.append(s[i:])
-            return "".join(out)
-        out.append(s[i:j].rstrip())
-        k = s.find(">", j + 1)
-        if k < 0:
-            return "".join(out)
-        i = k + 1
 
 
 def _token(m: re.Match) -> str:
     t = m.group(0)
     # (a standalone " @ " is a place's: "40 Example Rd @ Sample Market")
-    return "an operator" if "@" in t and t != "@" else t
+    return "an operator" if "@" in t and t != "@" and not _AT_WORD.fullmatch(t) else t
 
 
-def _mask_id(m: re.Match) -> str:
-    return UNIDENTIFIED if sum(c.isdigit() for c in m.group(0)) >= 3 else m.group(0)
-
-
-def scrub(text, radio_ids: bool = False, identity: bool = False) -> str:
+def scrub(text) -> str:
     """A free text with no operator sign-in email in it (the CAD writes "Name <email>", or the bare email of a person
-    with no name, into event lines and alarm words). The text is read up to SCRUB_MAX_CHARS characters (the rest is cut
-    and the output ends with an ellipsis, so a reader can tell), then: compatibility forms of "@" and "<" are
-    normalised (NFKC: full-width, small) and format characters (zero width, direction marks) dropped; any angle-bracket
-    part goes (a "<5 min>" in a note too: deliberate, fail-safe); every whitespace-delimited token holding an "@", in
-    any email form, becomes ONE "an operator" (a standalone "@" stays). radio_ids (an alarm's own words): "radio 41228",
-    "rid 41228", "ID 41228", "Radio No. 41228", "talker 41228", "tg 41228" and the like become "an unidentified radio".
-    identity (an identity field: an alarm's `who`, a radio row's `unit`): also any standalone number of 4 or more
-    digits. Digits in addresses, remarks and transcripts are never touched. Every step is one linear pass."""
+    with no name, into event lines and alarm words), and everything else as written. The text is read up to
+    SCRUB_MAX_CHARS characters (the rest is cut and the output ends with an ellipsis, so a reader can tell); format
+    characters (zero width, direction marks) are dropped; a "<...>" part goes only when it is an address; every other
+    whitespace-delimited token holding an address, in any form, becomes "an operator" (a standalone "@" and an "@Sample"
+    stay). Every step is one linear pass."""
     s = str(text or "")
     cut = len(s) > SCRUB_MAX_CHARS
-    s = unicodedata.normalize("NFKC", s[:SCRUB_MAX_CHARS])
-    s = "".join(c for c in s if unicodedata.category(c) != "Cf")
-    out = _TOKEN.sub(_token, _drop_angles(s))
-    if radio_ids or identity:
-        out = _RADIO_ID.sub(_mask_id, out)
-    if identity:
-        out = _BARE_ID.sub(UNIDENTIFIED, out)
+    s = "".join(c for c in s[:SCRUB_MAX_CHARS].translate(_FORMS) if unicodedata.category(c) != "Cf")
+    out = _TOKEN.sub(_token, _EMAIL_PART.sub("", s))
     return out + ELLIPSIS if cut else out
+
+
+def own_id(label, radio_id) -> str:
+    """Who is talking, as the row names them, without the row's own radio ID(s) (`radio_id`: "41228" or "41228, 41229"):
+    "radio 41228" and a bare "41228" become "an unidentified radio", "E64 (41228)" becomes "E64". A unit whose name is a
+    number keeps it: only the row's own ID is one."""
+    s = scrub(label)
+    for rid in sorted({x.strip() for x in str(radio_id or "").split(",")} - {""}, key=len, reverse=True):
+        one = re.escape(rid)
+        s = re.sub(rf"(?<=\S) \({one}\)", "", s)
+        s = re.sub(rf"(?<!\w)(?:radio )?{one}(?!\w)", UNIDENTIFIED, s, flags=re.I)
+    return re.sub(rf"{UNIDENTIFIED}(?:, {UNIDENTIFIED})+", UNIDENTIFIED, s)
+
+
+def alarm_line(text, units=frozenset()) -> str:
+    """An `alarm` chronology line ("EMERGENCY: radio 41228 mayday on FG1 at 14:32:10"), whose words are the CAD's own
+    (alarms.line) and whose radio ID is not beside it: "radio 41228" is masked, and a bare number of 4 or more digits
+    unless it is a unit's name (`units`, the board's)."""
+    s = _RADIO_ID.sub(UNIDENTIFIED, scrub(text))
+    return _BARE_ID.sub(lambda m: m.group(0) if m.group(0) in units else UNIDENTIFIED, s)
 
 
 def name_of(operator) -> str:
@@ -147,9 +141,10 @@ EVENT_TEXT_KINDS = frozenset({"created", "accepted", "dismissed", "note", "upgra
 _CALLER = re.compile(r"caller|phone", re.I)       # "caller: ", "caller address: ", "phone: " (store.update's labels)
 
 
-def event_text(kind: str, text: str) -> str:
-    """The chronology line as the app may read it (see the module docstring)."""
-    return scrub(_event_text(kind, text), kind == "alarm", identity=kind == "alarm")   # (CAD-worded lines)
+def event_text(kind: str, text: str, units=frozenset()) -> str:
+    """The chronology line as the app may read it (see the module docstring). units: the board's unit names."""
+    text = _event_text(kind, text)
+    return alarm_line(text, units) if kind == "alarm" else scrub(text)
 
 
 def _event_text(kind: str, text: str) -> str:
@@ -160,9 +155,9 @@ def _event_text(kind: str, text: str) -> str:
     return text if kind in EVENT_TEXT_KINDS and not text.startswith("Caller info:") else ""
 
 
-def _event(e: dict) -> dict:
+def _event(e: dict, units=frozenset()) -> dict:
     return {"id": sid(e.get("id")), "at": e.get("at"), "kind": e.get("kind") or "",
-            "text": event_text(e.get("kind") or "", e.get("text") or ""),
+            "text": event_text(e.get("kind") or "", e.get("text") or "", units),
             "operator": name_of(e.get("operator")), "unit_id": sid(e.get("unit_id"))}
 
 
@@ -186,7 +181,7 @@ def _preplan(p: dict) -> dict:
 def radio_row(r: dict) -> dict:
     """A radio-log row on a call: its words and channel, the talker only as its alias says (never the radio ID)."""
     return {"id": str(r.get("id")), "at": r.get("start"), "channel": r.get("channel") or "",
-            "text": scrub(r.get("text")), "unit": scrub(r.get("unit"), identity=True),
+            "text": scrub(r.get("text")), "unit": own_id(r.get("unit"), r.get("radio_id")),
             "emergency": bool(r.get("emergency")),
             "has_audio": bool(r.get("has_audio"))}
 
@@ -198,8 +193,9 @@ def radio_rows(rows: list[dict], sees_context: bool) -> list[dict]:
     return [radio_row(r) for r in keep[:RADIO_MAX]]
 
 
-def incident_detail(full: dict, premise: list, preplan: list, radio: list) -> dict:
-    """One incident with its chronology, dispatches and what the person's role may see on its building (no rev yet)."""
+def incident_detail(full: dict, premise: list, preplan: list, radio: list, units=frozenset()) -> dict:
+    """One incident with its chronology, dispatches and what the person's role may see on its building (no rev yet).
+    units: the board's unit names (alarm_line)."""
     out = incident_summary(full)
     out.update({
         "type_note": scrub(full.get("type_note")), "place_address": scrub(full.get("place_address")),
@@ -209,7 +205,7 @@ def incident_detail(full: dict, premise: list, preplan: list, radio: list) -> di
                       "souls": full.get("acft_souls"), "level": full.get("acft_level"),
                       "fuel": full.get("acft_fuel") or "", "cargo": full.get("acft_cargo") or ""}
                      if full.get("acft_type") else None),
-        "events": [_event(e) for e in (full.get("events") or [])[-EVENT_MAX:]],
+        "events": [_event(e, units) for e in (full.get("events") or [])[-EVENT_MAX:]],
         "dispatches": [_dispatch(d) for d in (full.get("dispatches") or [])[-DISPATCH_MAX:]],
         "premise": [_premise(n) for n in premise], "preplan": [_preplan(p) for p in preplan], "radio": radio})
     return out
@@ -230,11 +226,11 @@ def alarm(a: dict, state: str) -> dict:
     """An emergency alarm or notice (no rev yet). `who` is the label the console shows (never a separate radio ID).
     state: open | notice | recent."""
     return {"id": sid(a["id"]), "state": state, "level": a.get("level") or "", "at": a.get("at"),
-            "created_at": a.get("created_at"), "what": scrub(a.get("what"), True),
-            "who": scrub(a.get("who"), identity=True),
-            "channel": a.get("channel") or "", "text": scrub(a.get("text"), True),
+            "created_at": a.get("created_at"), "what": own_id(a.get("what"), a.get("radio_id")),
+            "who": own_id(a.get("who"), a.get("radio_id")),
+            "channel": a.get("channel") or "", "text": scrub(a.get("text")),
             "emergency": bool(a.get("emergency")),
-            "drill": bool(a.get("drill")), "source": a.get("source") or "", "subject": scrub(a.get("subject"), True),
+            "drill": bool(a.get("drill")), "source": a.get("source") or "", "subject": scrub(a.get("subject")),
             "incident_id": sid(a.get("incident_id")), "incident_number": a.get("incident_number"),
             "has_clip": bool(a.get("has_clip")), "quiet": bool(a.get("quiet")),
             "ack_by": name_of(a.get("ack_by")), "ack_at": a.get("ack_at"),

@@ -53,7 +53,9 @@ def decode(token: str, kind: str, shape: tuple[type, ...]) -> tuple:
         obj = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
     except (binascii.Error, ValueError, UnicodeDecodeError):
         raise bad from None
-    k = obj.get("k") if isinstance(obj, dict) else None
+    if not isinstance(obj, dict):                 # JSON, but no cursor of ours: "[1]", "1", "null"
+        raise bad
+    k = obj.get("k")
     if (obj.get("v") != 1 or obj.get("t") != kind or not isinstance(k, list) or len(k) != len(shape)
             or set(obj) != {"v", "t", "k"}):
         raise bad

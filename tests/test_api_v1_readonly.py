@@ -113,9 +113,9 @@ def test_no_read_changes_a_byte_of_the_cad_for_any_kind_of_person(cad, token):
     v1 = make_v1(cad)
     for path, query in all_gets(cad):
         status = v1.respond("GET", path, query, {"Authorization": token})[0]
-        assert status in (200, 404), (path, status)
+        assert status in ((403,) if token == "Bearer t-inactive" else (200, 404)), (path, status)
         if "999999" not in path:
-            assert status == 200, path
+            assert status == (403 if token == "Bearer t-inactive" else 200), path
     assert fingerprint(cad) == before
     assert cad.store.one("SELECT COUNT(*) AS n FROM operators")["n"] == people_before     # nobody was added by a read
 
