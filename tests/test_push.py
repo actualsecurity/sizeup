@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+from sizeup.cad import sources as cad_sources
 from sizeup.cad.service import Cad, Settings
 from sizeup.fence import FencedWrite
 from sizeup.push import service, sns, sources
@@ -109,6 +110,13 @@ class Hub:
 
     def rows(self):
         return self.svc.store.q("SELECT * FROM push_outbox ORDER BY alert, device_id")
+
+
+@pytest.fixture(autouse=True)
+def no_street_lists(monkeypatch):
+    """The known streets are global, and another test may leave its own loaded: these read addresses with none."""
+    monkeypatch.setattr(cad_sources, "STREETS", {})
+    monkeypatch.setattr(cad_sources, "_UNINDEXED", frozenset())
 
 
 @pytest.fixture

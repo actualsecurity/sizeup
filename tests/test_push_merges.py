@@ -9,7 +9,7 @@ from sizeup.push.store import Store
 from tests.test_dispatch_modes import AutoRig
 from tests.test_incident_sources import T0, Rig
 from tests.test_page_feed_score import FEED_AT, PAGE, lost_number, places
-from tests.test_push import ARN, TOKEN, FakeSns, SignIn
+from tests.test_push import ARN, TOKEN, FakeSns, SignIn, no_street_lists  # noqa: F401 (a fixture)
 from tests.test_street_only import feed_event
 
 ELSEWHERE = "9 MODEL ST"
