@@ -2,8 +2,9 @@ put:
   operationId: putMyRigPosition
   summary: Where my rig is
   description: >
-    From a person an admin tied to a unit, only while the hub says to share: about every 5 s while moving, every 30 s
-    when stopped. The hub keeps the newest fix of the unit, in memory: no track, nothing written to a database. A retry
+    From a person an admin tied to a unit, on the phone chosen for it, only while the hub says to share: every 5 to 10 s
+    while moving, every 30 s when stopped. Another phone gets share false (other_phone, or no_phone) and its fixes are
+    not kept. The hub keeps the newest fix of the unit, in memory: no track, nothing written to a database. A retry
     is harmless. Don't queue for long: after a dead spot send the last few once. A fix the hub won't use is not an error:
     the answer says to stop (share false) or to go on without it (kept false).
   requestBody:

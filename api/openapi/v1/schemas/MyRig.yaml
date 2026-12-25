@@ -2,16 +2,21 @@ type: object
 description: >
   The unit an admin tied the signed-in person to, and whether their app should send its location now. The hub decides;
   the app never does.
-required: [unit_id, name, share]
+required: [unit_id, name, share, this_phone]
 properties:
   unit_id: {type: string}
   name: {type: string, description: "The board code, E60."}
+  this_phone:
+    type: [boolean, "null"]
+    description: >
+      Whether the phone asking is the one chosen to stand in for the rig. Null: none is chosen; false: another is. Only
+      with true does this phone send.
   share:
     type: boolean
     description: >
-      True from the moment the unit is put on a call until it is back in quarters (docs/mobile-api.md section 6.1).
+      About the unit, whichever phone asks: true from the moment the unit is put on a call until it is back in quarters (docs/mobile-api.md section 6.1).
   reason:
     type: string
     description: >
-      Not required: why. on_call | returning (share true); in_quarters | not_on_call | not_tied | off | not_in_rig
-      (false). A client goes by `share` and reads an unknown reason as none.
+      Not required: why. on_call | returning (share true); in_quarters | not_on_call | not_tied | off | not_in_rig |
+      no_phone | other_phone (false). A client goes by `share` and reads an unknown reason as none.

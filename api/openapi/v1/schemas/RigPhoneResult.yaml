@@ -1,0 +1,9 @@
+type: object
+required: [my_rig, server_time]
+properties:
+  my_rig:
+    description: "As the snapshot's, after the tap; null when the person is tied to no unit."
+    oneOf:
+      - $ref: ./MyRig.yaml
+      - type: "null"
+  server_time: {type: number}

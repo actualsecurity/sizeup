@@ -1065,36 +1065,45 @@ unit never sends a location.**
 | Endpoint | What |
 |---|---|
 | `GET /api/v1/snapshot` | optional `my_rig`: my unit and whether to share now |
-| `PUT /api/v1/me/rig/position` | my rig's newest fixes, or "not in the rig"; the answer says whether to go on |
+| `PUT /api/v1/me/rig/position` | my rig's newest fixes; the answer says whether to go on |
+| `PUT /api/v1/me/rig/phone` | use this phone for my rig, or "not in the rig" |
 | `GET /api/v1/rigs` | where each unit is now, live or estimated |
 
 **When to share** is the hub's decision (`share`): from the moment the unit is put on a call until it is back in
-quarters. Back means, after it cleared: the in-quarters status (not one set with the release itself, #453), or a fix at
-its home station; and after a limit the hub sets, so a status nobody set does not keep a phone sharing. A cancelled rig
-is on its way back like any other. Taking the tie away, deactivating the person or revoking the phone ends it at once.
+quarters. After it cleared, the return ends at the first of: the in-quarters status (not one set with the release itself,
+#453), a fix at its own station, the estimated drive home plus a margin, or 60 min. A share while on a call ends 6 h
+after the assignment. A cancelled rig is on its way back like any other. Taking the tie away, the master switch,
+deactivating the person or revoking the phone ends it at once.
+
+**One phone.** Fixes count only from the one phone chosen to stand in for the rig, by a tap on that phone
+(`in_rig: true`). A second phone on the same sign-in is refused and says so ("Another phone is sending this rig's
+location"), however long the first has been quiet; moving the rig over is the same deliberate tap on the new phone.
+Signing the chosen phone out or revoking it frees the choice, and the hub forgets the place it gave. With none chosen, no
+phone sends. `my_rig.this_phone` tells a phone which it is.
 
 **A phone not in its rig matters.** Dispatch recommendations use these places, so a phone tied to a rig and somewhere
 else could get the wrong unit sent. While sharing, the app says which rig the phone is acting as and that it must be in
-it, with a large **Not in the rig** button. That stops it at once for this call and tells the hub (`not_in_rig`), which
-forgets the place this phone gave rather than let it stand for 300 s. The app never starts silently: on each call it
-says so plainly the first time.
+it, with a large **Not in the rig** button. That stops it at once for this call and tells the hub (`in_rig: false`),
+which forgets the place this phone gave rather than let it stand for 300 s. The app never starts silently: on each call
+it says so plainly the first time.
 
 **Starting.** The app learns `my_rig` from the snapshot it already reads, and each answer to a fix repeats `share`. It
 starts only while the app is open (from the dispatch alert, say): iOS does not let an app with "While Using" permission
 start location by itself while closed. Once started it goes on with the screen locked, with iOS's location indicator
 showing, until `share` is false or the person stops it.
 
-**Sending.** About every 5 s while moving and every 30 s when stopped (a place is drawn stale after 60 s). `age_s`, not a
+**Sending.** Every 5 to 10 s while moving and every 30 s when stopped (a place is drawn stale after 60 s). `age_s`, not a
 phone time. After a dead spot, the last few (at most 10) in one request; only the newest is used, and one older than
-300 s is dropped. With nothing reaching the hub the place goes stale, then (300 s) the unit is drawn by its status
+300 s is not kept, nor one less accurate than 100 m, nor one arriving under 2 s after the last for the unit. With nothing reaching the hub the place goes stale, then (300 s) the unit is drawn by its status
 again, as today.
 
-**Refusals are answers.** A fix the hub won't use is a 200: stop (`share` false: not tied, not sharing) or drop it and go
-on (`kept` false: too old, too inaccurate, too often, a time ahead of the hub's).
+**Refusals are answers.** A fix the hub won't use is a 200: stop (`share` false: not tied, not sharing, not this phone)
+or drop it and go on (`kept` false: too old, too inaccurate, too often). A negative heading or speed is dropped from the
+fix, not the fix.
 
 **On the hub.** The newest fix of the request goes into `Cad.positions`, in memory, on the leader; a handover loses it
-until the next one. Nothing is written to SQLite per fix (no last-seen, no audit, no change-log entry), nothing is logged
-but the route, and the body is read before a slot is taken, so a slow phone holds up no read. A vendor's feed, when
+until the next one. Nothing is written to SQLite per fix (no last-seen, no audit, no change-log entry). Which phone is
+chosen is kept; where it is, never. A request's body is never logged or put in the activity log: only the route, and the body is read before a slot is taken, so a slow phone holds up no read. A vendor's feed, when
 there is one, feeds the same place; which wins is decided then.
 
 **Who sees it.** Everyone who sees the console's map: `GET /api/v1/rigs` is that map's units, no more. Never in a push or

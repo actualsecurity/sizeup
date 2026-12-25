@@ -1,0 +1,2 @@
+my_rig: {unit_id: "7", name: E99, share: true, this_phone: true, reason: on_call}
+server_time: 1767225800.0

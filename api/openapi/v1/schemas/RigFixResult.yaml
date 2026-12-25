@@ -15,8 +15,8 @@ properties:
   reason:
     type: string
     description: >
-      Not required: why. on_call | returning (share true); in_quarters | not_on_call | not_tied | off | not_in_rig
-      (false). A client goes by `share` and reads an unknown reason as none.
+      Not required: why. on_call | returning (share true); in_quarters | not_on_call | not_tied | off | not_in_rig |
+      no_phone | other_phone (false). A client goes by `share` and reads an unknown reason as none.
   every_s:
     type: number
     exclusiveMinimum: 0

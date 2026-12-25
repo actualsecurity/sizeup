@@ -12,6 +12,6 @@ properties:
     description: >
       Seconds from when this was true to this send, worked out again for every retry. No phone time is sent. A fix
       older than 300 s is dropped.
-  heading: {type: number, minimum: 0, maximum: 360, description: "Degrees true. Left out when not known or not moving."}
-  speed: {type: number, minimum: 0, maximum: 100, description: "Metres per second over the ground."}
-  accuracy: {type: number, minimum: 0, description: "Metres. A poor fix is dropped."}
+  heading: {type: number, maximum: 360, description: "Degrees true. A negative one (iOS: unknown) is dropped, not the fix."}
+  speed: {type: number, maximum: 100, description: "Metres per second over the ground. A negative one is dropped, not the fix."}
+  accuracy: {type: number, minimum: 0, description: "Metres. A fix worse than 100 is not kept."}
