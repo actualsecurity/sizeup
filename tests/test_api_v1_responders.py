@@ -152,6 +152,17 @@ def test_a_task_that_is_not_the_leader_writes_nothing(api):
     assert not api.hub.tables() & {"responder_changes"}
 
 
+def test_a_device_revoked_while_its_body_comes_in_writes_nothing(api):
+    from sizeup.api.v1.principal import Refusal
+
+    def read(n):
+        api.v1.resolver = lambda headers: Refusal("device_revoked", "signed out")
+        return b'{"on": true, "seq": 1, "age_s": 0}'
+    status, out, _, _ = api.v1.respond("PUT", "/api/v1/me/duty", "", VAL, read=read)
+    assert (status, json.loads(out)["error"]["code"]) == (401, "device_revoked")
+    assert not api.hub.tables() & {"responder_changes"}
+
+
 # -- settle() --------------------------------------------------------------------------------------------------------
 
 def test_settle_runs_after_a_cad_change_on_the_leader_only(api, monkeypatch):
