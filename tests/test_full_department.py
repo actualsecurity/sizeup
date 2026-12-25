@@ -461,3 +461,9 @@ def test_the_maps_keep_it_in_quarters_until_it_is_en_route(rig):
     m = next(m for m in rig.cad.state()["map"]["markers"] if m["unit"] == "E60")
     assert m["line_to"] and not m.get("assumed")
     assert [r for r in rig.cad.state()["map"]["routes"] if r["unit"] == "E60" and r["eta_s"]]
+
+
+def test_a_rig_changed_in_settings_to_another_response_is_skipped(rig):
+    rig.cad.settings_post("units", {"action": "edit", "code": "E60", "unit": {"response": "agency"}, "operator": "JD"})
+    full(rig)
+    assert rig.rigs() == sorted(set(PC) - {"E60"})
