@@ -1,0 +1,500 @@
+"""A rig's location from its signed-in device (GitHub #1285, sizeup/cad/rigs.py).
+
+Invented people (@example.org) and made-up points near the firehouse the other map tests use."""
+
+import json
+import math
+import threading
+
+import pytest
+
+from sizeup.cad import mapview, rigs
+from sizeup.cad.api import CadApi
+from sizeup.cad.rigs import FixRefused, Sharing
+from sizeup.cad.routes import SAVE_KEY, Routes
+from sizeup.cad.service import Cad, Settings
+from sizeup.cad.store import CadError
+from sizeup.cad.settings import TierRefused
+
+T0 = 1_791_400_000.0
+RIG, RIG2 = "rig-tablet@example.org", "rig-two@example.org"
+CALL = (41.0000, -73.6700)
+
+
+class Clock:
+    def __init__(self, t=T0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def make(tmp_path=None, clock=None, on=True, tie=True, log=None):
+    clock = clock or Clock()
+    c = Cad(Settings(db=str(tmp_path / "cad.sqlite") if tmp_path else ""), log=log or (lambda m: None), clock=clock)
+    if c.settings.known_member(RIG) is None:
+        for code in ("E60", "E61", "L31"):
+            c.unit_station(uid(c, code), {"station": "PCFD Headquarters"})
+        add(c, "Rig Tablet", RIG)
+        add(c, "Rig Two", RIG2)
+        if tie:
+            post(c, action="tie", id=person(c, RIG), unit="E60")
+        if on:
+            post(c, action="set", key="on", value=True)
+    return c, clock
+
+
+def add(c, name, email, role="dispatcher"):
+    c.settings.post("users", {"action": "add", "name": name, "email": email, "role": role})
+
+
+def person(c, email):
+    return c.settings.known_member(email)["id"]
+
+
+def post(c, **body):
+    return c.settings.post("rig_location", {"operator": "Chief Sample", **body})
+
+
+def uid(c, name):
+    return next(u["id"] for u in c.store.units() if u["name"] == name)
+
+
+def status_of(c, name):
+    return next(u["status"] for u in c.store.units() if u["name"] == name)
+
+
+def call(c, *units):
+    inc = c.create({"type": "STRU", "address": "209 Westchester Ave", "lat": CALL[0], "lon": CALL[1], "operator": "x"})
+    c.dispatch(inc["id"], {"unit_ids": [uid(c, u) for u in units], "operator": "x"})
+    return inc
+
+
+def fix(clock, north=0.0, east=0.0, age=0.0, **kw):
+    """A made-up fix `north`, `east` metres from a point 600 m from the call."""
+    return {"lat": 41.0050 + north / 111_000, "lon": -73.6700 + east / (111_000 * math.cos(math.radians(41))),
+            "at": clock.t - age, **kw}
+
+
+def refused(c, f, by=RIG):
+    with pytest.raises(FixRefused) as e:
+        c.rigs.take(f, by)
+    assert not any(ch.isdigit() and "41." in e.value.message for ch in e.value.message)
+    return e.value.code
+
+
+def marker(c, name):
+    return next((m for m in c.state()["map"]["markers"] if m["unit"] == name), None)
+
+
+def clear_call(c, clock, inc, unit="E60", after=600):
+    c.unit_status(uid(c, unit), {"status": "OL"})
+    clock.t += after
+    c.unit_status(uid(c, unit), {"status": "AV"})
+
+
+# -- ties and the switch -------------------------------------------------------------------------------
+
+
+def test_off_by_default_and_nothing_tied():
+    c, clock = make(on=False, tie=False)
+    assert c.rigs.unit_of(RIG) is None and c.rigs.sharing("E60") == Sharing(False, "off", None)
+    assert refused(c, fix(clock)) == "not_tied"
+    post(c, action="tie", id=person(c, RIG), unit="E60")
+    call(c, "E60")
+    assert c.rigs.unit_of(" Rig-Tablet@Example.org ") == "E60"
+    assert c.rigs.sharing("E60").reason == "off" and refused(c, fix(clock)) == "not_sharing"
+
+
+def test_one_person_a_unit_one_unit_a_person_audited():
+    c, _ = make()
+    with pytest.raises(CadError, match="tied to Rig Tablet"):
+        post(c, action="tie", id=person(c, RIG2), unit="E60")
+    post(c, action="tie", id=person(c, RIG), unit="E61")       # moved, never two
+    assert c.rigs.ties() == {"E61": RIG}
+    post(c, action="untie", id=person(c, RIG))
+    assert c.rigs.ties() == {}
+    log = [(a["operator"], a["key"], a["old"], a["new"])
+           for a in reversed(c.settings.audit_log("users")) if "rig" in a["key"]]
+    who = "Rig Tablet (rig location)"
+    assert log == [("Chief Sample", who, "", "E60"), ("Chief Sample", "rig_location/on", "off", "on"),
+                   ("Chief Sample", who, "E60", "E61"), ("Chief Sample", who, "E61", "")]
+
+
+def test_who_may_tie():
+    c, _ = make()
+    add(c, "Site Owner", "owner@example.org", "platform_admin")
+    for actor in ("dispatcher", "viewer"):
+        with pytest.raises(TierRefused):
+            c.settings.post("rig_location", {"action": "set", "key": "on", "value": False}, True, actor)
+    with pytest.raises(TierRefused):
+        c.settings.post("rig_location", {"action": "tie", "id": person(c, "owner@example.org"), "unit": "E61"},
+                        True, "app_admin")
+    c.settings.post("rig_location", {"action": "tie", "id": person(c, RIG2), "unit": "E61"}, True, "app_admin")
+    with pytest.raises(CadError):
+        post(c, action="tie", id=person(c, RIG2), unit="NOPE")
+    c.settings.post("users", {"action": "add", "name": "No Sign In"})
+    nid = next(o["id"] for o in c.settings.operators() if o["name"] == "No Sign In")
+    with pytest.raises(CadError, match="sign-in"):
+        post(c, action="tie", id=nid, unit="L31")
+
+
+# -- sharing -------------------------------------------------------------------------------------------
+
+
+def test_sharing_follows_the_call_and_never_moves_a_status():
+    c, clock = make()
+    assert c.rigs.sharing("E60").reason == "not_on_call" and refused(c, fix(clock)) == "not_sharing"
+    inc = call(c, "E60")
+    for code in ("DP", "RS", "OL"):
+        if code != "DP":
+            c.unit_status(uid(c, "E60"), {"status": code})
+        clock.t += 5
+        s = c.rigs.sharing("E60")
+        assert (s.on, s.reason) == (True, "on_call")
+        c.rigs.take(fix(clock), RIG)
+        assert status_of(c, "E60") == code                     # a fix never moves a status
+    c.unit_status(uid(c, "E60"), {"status": "AV"})
+    clock.t += 5
+    s = c.rigs.sharing("E60")
+    assert (s.on, s.reason) == (True, "returning") and s.until > clock.t
+    c.rigs.take(fix(clock), RIG)
+    assert marker(c, "E60")["place"] == "position"
+    clock.t += 30                      # (AQ set with the release itself is still the way home: mapview, #453)
+    c.unit_status(uid(c, "E60"), {"status": "AQ"})
+    assert c.rigs.sharing("E60") == Sharing(False, "in_quarters", None)
+    assert c.positions() == {} and marker(c, "E60")["place"] == "station" and inc
+
+
+def test_returning_ends_by_itself():
+    c, clock = make()
+    inc = call(c, "E60")
+    clear_call(c, clock, inc)
+    cleared = clock.t
+    s = c.rigs.sharing("E60")
+    assert s.reason == "returning" and s.until - cleared < 600     # the drive home + the margin
+    clock.t = s.until - 2
+    c.rigs.take(fix(clock), RIG)
+    assert "E60" in c.positions()
+    clock.t = s.until + 1
+    assert c.rigs.sharing("E60").reason == "not_on_call"
+    assert c.positions() == {} and c.rigs._held == {} and refused(c, fix(clock)) == "not_sharing"
+
+
+def test_returning_hard_maximum(monkeypatch):
+    monkeypatch.setattr("sizeup.cad.eta.return_window_s", lambda *a: 10 * 3600.0)
+    c, clock = make()
+    inc = call(c, "E60")
+    clear_call(c, clock, inc)
+    assert c.rigs.sharing("E60").until == clock.t + rigs.RETURN_MAX_S
+    clock.t += rigs.RETURN_MAX_S + 1
+    assert not c.rigs.sharing("E60").on
+
+
+def test_an_unclosed_call_stops_sharing():
+    c, clock = make()
+    call(c, "E60")
+    start = clock.t
+    assert c.rigs.sharing("E60").until == start + rigs.ON_CALL_MAX_S
+    clock.t = start + rigs.ON_CALL_MAX_S - 10
+    c.rigs.take(fix(clock), RIG)
+    clock.t = start + rigs.ON_CALL_MAX_S + 1
+    assert c.rigs.sharing("E60") == Sharing(False, "not_on_call", None)
+    assert c.positions() == {}
+
+
+def test_out_of_service_does_not_share():
+    c, clock = make()
+    call(c, "E60")
+    c.unit_status(uid(c, "E60"), {"status": "OS", "note": "pump"})
+    assert not c.rigs.sharing("E60").on
+
+
+# -- gone at once --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("how", ["untie", "retie", "deactivate", "email", "switch", "forget", "fenced", "import"])
+def test_the_fix_goes_at_once(how):
+    c, clock = make()
+    call(c, "E60")
+    c.rigs.take(fix(clock), RIG)
+    assert marker(c, "E60")["place"] == "position"
+    oid = person(c, RIG)
+    if how == "untie":
+        post(c, action="untie", id=oid)
+    elif how == "retie":
+        post(c, action="untie", id=oid)
+        post(c, action="tie", id=person(c, RIG2), unit="E60")
+    elif how == "deactivate":
+        c.settings.post("users", {"action": "deactivate", "id": oid})
+    elif how == "email":
+        c.settings.post("users", {"action": "edit", "id": oid, "email": "other@example.org"})
+    elif how == "switch":
+        post(c, action="set", key="on", value=False)
+    elif how == "forget":
+        c.rigs.forget(RIG)
+    elif how == "fenced":
+        c.rigs.cad.__class__.may_write.fset(c, lambda: False)
+    elif how == "import":
+        doc = c.settings.export()
+        next(o for o in doc["operators"] if o["email"] == RIG)["active"] = False
+        c.settings.post("import", {"action": "apply", "settings": doc})
+    assert c.positions() == {}
+    assert marker(c, "E60")["place"] != "position"
+    assert c.locations()["E60"]["where"] != "position"
+    if how in ("deactivate", "email", "import"):               # the tie too, and not restored by itself
+        assert c.rigs.ties() == {}
+        assert "E60" not in post(c, action="set", key="on", value=True)["rig_location"]["ties"].values()
+
+
+def test_a_standby_hub_takes_nothing():
+    c, clock = make()
+    call(c, "E60")
+    c.may_write = lambda: False
+    assert refused(c, fix(clock)) == "not_sharing" and c.positions() == {}
+
+
+def test_a_restart_forgets_fixes_and_keeps_ties(tmp_path):
+    c, clock = make(tmp_path)
+    call(c, "E60")
+    c.rigs.take(fix(clock), RIG)
+    c2, _ = make(tmp_path, clock)
+    assert c2.positions() == {} and c2.rigs.unit_of(RIG) == "E60" and c2.rigs.enabled()
+    assert marker(c2, "E60")["place"] == "station" and c2.locations()["E60"]["where"] == "station"
+
+
+# -- what a fix may be ---------------------------------------------------------------------------------
+
+
+def test_refusals():
+    c, clock = make()
+    call(c, "E60")
+    assert refused(c, fix(clock), "stranger@example.org") == "not_tied"
+    assert refused(c, fix(clock, unit="E61")) == "wrong_unit"
+    for bad in (None, {}, dict(fix(clock), lat=200), dict(fix(clock), lat="41"), dict(fix(clock), at=clock.t * 1000),
+                fix(clock, accuracy=-1), fix(clock, lat_=0) | {"lon": float("nan")}):
+        assert refused(c, bad) == "bad_fix", bad
+    assert refused(c, fix(clock, accuracy=rigs.MAX_ACCURACY_M + 1)) == "inaccurate"
+    kept = c.rigs.take(fix(clock, unit="E60", accuracy=10, heading=-1, speed=-1), RIG)
+    assert "heading" not in kept and "speed" not in kept and kept["source"] == "rig-login"
+    assert "accuracy" not in c.positions()["E60"]
+
+
+def test_a_wrong_clock_on_the_phone():
+    c, clock = make()
+    call(c, "E60")
+    assert refused(c, fix(clock, age=-120)) == "from_the_future"       # phone 2 min ahead
+    assert refused(c, fix(clock, age=400)) == "too_old"                # phone far behind
+    assert c.rigs.take(fix(clock, age=-45), RIG)["at"] == clock.t      # a little ahead: never fresher than now
+    clock.t += 5
+    assert refused(c, fix(clock, age=30)) == "too_old"                 # older than the one here
+
+
+def test_too_often_is_by_arrival_and_late_fixes_are_fine():
+    c, clock = make()
+    call(c, "E60")
+    c.rigs.take(fix(clock), RIG)
+    clock.t += 1
+    assert refused(c, fix(clock)) == "too_often"
+    clock.t += 90                                    # a dead spot, then the newest of the queued fixes, 40 s old
+    c.rigs.take(fix(clock, north=300, age=40), RIG)
+    clock.t += 1
+    assert refused(c, fix(clock, north=300)) == "too_often"      # whatever its own time says
+    clock.t += 1.5
+    c.rigs.take(fix(clock, north=300), RIG)
+
+
+def test_a_jump_is_refused_and_one_bad_fix_does_not_lock_out():
+    c, clock = make()
+    call(c, "E60")
+    c.rigs.take(fix(clock), RIG)
+    clock.t += 5
+    assert refused(c, fix(clock, north=20_000)) == "bad_fix"
+    clock.t += 5
+    c.rigs.take(fix(clock, north=50), RIG)                   # the next good one is taken
+    # ... and when the FIRST one kept was the wild one: two that agree replace it
+    c.rigs.forget(RIG)
+    clock.t += 5
+    c.rigs.take(fix(clock, north=20_000), RIG)
+    clock.t += 5
+    assert refused(c, fix(clock)) == "bad_fix"
+    clock.t += rigs.JUMP_HOLD_S                             # nothing has agreed with the wild one since
+    c.rigs.take(fix(clock, north=40), RIG)
+    assert c.positions()["E60"]["lat"] < 41.01
+
+
+def test_a_second_device_elsewhere_does_not_take_the_rig():
+    c, clock = make()
+    call(c, "E60")
+    c.rigs.take(fix(clock), RIG)
+    for k in range(30):                  # the tablet in the rig, and a phone 3 km off on the same sign-in, twice as often
+        clock.t += 5
+        if k % 3 == 0:
+            c.rigs.take(fix(clock), RIG)
+        else:
+            assert refused(c, fix(clock, north=3000)) == "bad_fix"
+    assert c.positions()["E60"]["lat"] < 41.01
+
+
+def test_reported_in_quarters_ends_the_trip_home_for_good():
+    c, clock = make()
+    inc = call(c, "E60")
+    clear_call(c, clock, inc)
+    clock.t += 30
+    c.unit_status(uid(c, "E60"), {"status": "AQ"})
+    clock.t += 60
+    c.unit_status(uid(c, "E60"), {"status": "AV"})          # a drill, a correction
+    assert not c.rigs.sharing("E60").on and refused(c, fix(clock)) == "not_sharing"
+
+
+def test_a_device_revoked_while_its_fix_is_checked(monkeypatch):
+    c, clock = make()
+    call(c, "E60")
+    clean = c.rigs._clean
+
+    def revoked(*a):
+        c.rigs.forget(RIG)
+        return clean(*a)
+
+    monkeypatch.setattr(c.rigs, "_clean", revoked)
+    assert refused(c, fix(clock)) == "not_sharing" and c.positions() == {}
+
+
+def test_the_alert_settings_unit_list_still_answers():
+    c, _ = make()
+    code, body, _ = CadApi(c).get("/api/cad/rigs", "")
+    assert code == 200 and "E60" in [u["name"] for u in json.loads(body)["units"]]
+
+
+# -- sources -------------------------------------------------------------------------------------------
+
+
+def test_two_sources():
+    c, clock = make()
+    call(c, "E60")
+    c.rigs.take(fix(clock), RIG)
+    vendor = dict(fix(clock, north=100, age=20), unit="E60", source="avl-vendor")
+    c._feed_position(vendor)
+    assert c.positions()["E60"]["source"] == "avl-vendor"      # above the sign-in's, though older
+    clock.t += 50                                              # the vendor's now stale
+    c.rigs.take(fix(clock), RIG)
+    assert c.positions()["E60"]["source"] == "rig-login"       # a fresh fix over a stale one
+    c._feed_position(dict(fix(clock, north=100), unit="E60", source="avl-vendor"))
+    c._feed_position(dict(fix(clock, north=100, age=1), unit="E60", source="other-feed"))
+    assert c.positions()["E60"]["source"] == "avl-vendor"      # same rank: the newest
+    post(c, action="set", key="on", value=False)
+    clock.t += mapview.POSITION_MAX_AGE_S + 1
+    assert c.positions() == {} and c.rigs._held == {}
+    with pytest.raises(ValueError):
+        c.rigs.put("E60", {"source": "rig-login"})
+
+
+# -- the maps and the recommendation -------------------------------------------------------------------
+
+
+def test_moving_fixes_live_stale_expired_and_the_others_estimated():
+    c, clock = make()
+    call(c, "E60", "E61")
+    c.unit_status(uid(c, "E60"), {"status": "RS"})
+    c.unit_status(uid(c, "E61"), {"status": "RS"})
+    seen = []
+    for k in range(4):
+        clock.t += 5
+        c.rigs.take(fix(clock, north=-40 * k, speed=8, heading=180), RIG)
+        m = marker(c, "E60")
+        assert (m["place"], m["stale"], m["source"], m["at"]) == ("position", False, "rig-login", clock.t)
+        assert "age" not in m
+        seen.append(m["lat"])
+    assert seen == sorted(seen, reverse=True)
+    assert marker(c, "E61")["place"] == "station"                        # the other: estimated, as before
+    loc = c.locations()
+    assert (loc["E60"]["where"], loc["E60"]["at"], loc["E60"]["source"]) == ("position", clock.t, "rig-login")
+    assert loc["E61"]["where"] == "station" and "at" not in loc["E61"]
+    # not on the unit list (it would be sent to every page again with each fix)
+    assert all("position" not in u for u in c.state()["units"])
+    clock.t += mapview.POSITION_STALE_S + 1
+    assert marker(c, "E60")["stale"] is True
+    assert c.locations()["E60"]["where"] == "station"                    # quiet: the recommendation estimates
+    clock.t += mapview.POSITION_MAX_AGE_S
+    assert marker(c, "E60")["place"] == "station" and c.positions() == {}
+
+
+def test_recommendation_with_one_rig_live():
+    c, clock = make()
+    inc = call(c, "E60")
+    clear_call(c, clock, inc)
+    c.unit_status(uid(c, "E61"), {"status": "AV"})
+    c.rigs.take(fix(clock, north=-500), RIG)                            # E60: beside the next call
+    nxt = c.create({"type": "STRU", "address": "1 Test St", "lat": 41.0005, "lon": -73.6700, "operator": "x"})
+    units = {u["name"]: u for u in c.recommend(nxt["id"], {})["units"]}
+    assert "live position" in units["E60"]["reason"] and "live" not in units.get("E61", {}).get("reason", "")
+
+
+def test_no_trail_no_trip_and_no_coordinate_kept(tmp_path):
+    logs = []
+    c, clock = make(tmp_path, log=logs.append)
+    store = c.store
+    c.routes = Routes(lambda: None, lambda: c.eta, firehouses=lambda: c.firehouses, clock=clock, log=logs.append,
+                      persist=(lambda: store.meta_get(SAVE_KEY), lambda v: store.meta_put(SAVE_KEY, v)))
+    inc = call(c, "E60")
+    c.unit_status(uid(c, "E60"), {"status": "RS"})
+    for k in range(3):
+        clock.t += 5
+        c.rigs.take({"lat": 41.0087654 + k * 1e-4, "lon": -73.6654321, "at": clock.t}, RIG)
+        st = c.state()
+        assert st["map"]["trails"] == {}
+        line = next(r for r in st["map"]["routes"] if r["unit"] == "E60") if st["map"]["routes"] else None
+        assert line is None or line["coords"][0][0] == -73.6654321       # a line starts at the live fix
+    assert "E60" not in c.routes.fixes
+    c.unit_status(uid(c, "E60"), {"status": "OL"})
+    clock.t += 5
+    c.unit_status(uid(c, "E60"), {"status": "AV"})
+    c.state()
+    clock.t += 30
+    c.unit_status(uid(c, "E60"), {"status": "AQ"})
+    st = c.state()
+    assert "73.66543" not in json.dumps(st["map"]) and inc
+    dump = "\n".join(store.db.iterdump())
+    for text in (dump, "\n".join(logs), json.dumps(c.settings.export()), json.dumps(c.settings.audit_log())):
+        assert "73.66543" not in text and "41.00876" not in text and "41.00886" not in text
+
+
+def test_the_page_data_and_api(tmp_path):
+    c, _ = make()
+    page = CadApi(c).get("/api/cad/settings", "")
+    body = json.loads(page[1])["rig_location"]
+    assert body["on"] is True and body["ties"] == {str(person(c, RIG)): "E60"} and "E60" in body["units"]
+
+
+# -- the page ------------------------------------------------------------------------------------------
+
+
+def test_tie_and_remove_on_the_users_page(tmp_path):
+    sync = pytest.importorskip("playwright.sync_api")
+    from sizeup.web.server import WebServer
+
+    c, _ = make(tmp_path, on=False, tie=False)
+    ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None, cad=CadApi(c))
+    threading.Thread(target=ws.serve_forever, daemon=True).start()
+    try:
+        with sync.sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{ws.httpd.server_address[1]}/cad#settings/app/users/people")
+            box = page.get_by_label("Rig location")
+            box.wait_for()
+            page.locator("#operator-pick").select_option("Rig Two")    # who is at the console
+            assert page.locator(".s-rig").count() == 0          # off and nothing tied: the list as before
+            box.click()
+            page.locator(".s-rig").first.wait_for()
+            at = [o["email"] for o in c.settings.operators()].index(RIG)        # (the list's order)
+            row = page.locator("ol.users li").nth(at)
+            row.get_by_label("Rig", exact=True).select_option("E60")
+            row.get_by_role("button", name="Remove rig").wait_for()
+            assert c.rigs.ties() == {"E60": RIG}
+            row.get_by_role("button", name="Remove rig").click()
+            row.get_by_role("button", name="Remove rig").wait_for(state="detached")
+            assert c.rigs.ties() == {}
+            browser.close()
+    finally:
+        ws.shutdown()

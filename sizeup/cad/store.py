@@ -706,9 +706,11 @@ class Store:
             n = self.db.execute("UPDATE operators SET role = 'platform_admin' WHERE role = 'admin'").rowcount
             self.migrated.append(f"operators.role: {n} admin -> platform_admin")
         for col, decl in (("last_seen", "REAL"), ("last_ip", "TEXT NOT NULL DEFAULT ''"), ("last_ua", "TEXT NOT NULL DEFAULT ''"),
-                          ("can_page", "INTEGER NOT NULL DEFAULT 0")):     # "can send incoming page" (#1229)
+                          ("can_page", "INTEGER NOT NULL DEFAULT 0"),      # "can send incoming page" (#1229)
+                          ("rig_unit", "TEXT NOT NULL DEFAULT ''")):       # whose rig their device is (#1285, cad/rigs.py)
             if col not in cols:                          # when each was last seen (sizeup/cad/activity.py)
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} {decl}")
+        self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS operators_rig ON operators(rig_unit) WHERE rig_unit != ''")
 
     def _v2_to_v3(self, db) -> None:
         """unit_history.note: the reason given for out of service / unmanned. Old rows keep ''."""

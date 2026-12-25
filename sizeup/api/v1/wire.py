@@ -54,5 +54,6 @@ def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | No
     cad.devices = svc  # Settings > Users: devices (CadApi /api/cad/devices)
     app.mobile_prune = svc.tidy  # run by the hub's janitor; it paces itself to once an hour
     cad.settings.on_people_change = svc.people_changed  # deactivated, re-emailed or imported away: revoked at once
+    svc.add_revoke_hook(lambda d: cad.rigs.forget(d.get("email") or ""))  # a revoked device's rig location goes (#1285)
     log(f"mobile sign-in: on (key ids {', '.join(keys.kids())}, {len(config.clients)} app(s))")
     return svc

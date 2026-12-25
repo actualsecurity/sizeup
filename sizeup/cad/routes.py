@@ -62,7 +62,8 @@ it to the road. Nothing here runs per frame: a move is made once, and only a sta
     out of service  (or any status not on a call nor free): its trip is ended, nothing frozen
     a restart       the trips and the moves are kept in the CAD's meta (persist: SAVE_KEY) and read back on the
                     first build, so a restart or a hot/cold handover goes on from the same estimate
-    a live fix      always wins: no move, any trip forgotten
+    a live fix      always wins: no move, any trip forgotten. A rig's signed-in device's (#1285): no trail, no trip
+                    from it, and nothing made from it is kept
 
 Firehouse gates (the bay doors): a route from a rig in quarters (by status: placed at its station; or a live fix within
 AT_HOME_KM of its own station) starts at its firehouse's egress, the bay-door apron, and joins the street the rigs pull
@@ -95,7 +96,7 @@ from typing import Callable
 from sizeup.logerr import kind as errkind
 from sizeup import roadgraph
 from sizeup.cad import eta
-from sizeup.cad.mapview import QUARTERS_GRACE_S
+from sizeup.cad.mapview import QUARTERS_GRACE_S, RIG_LOGIN
 
 MOVED_M = 30.0
 AWAY_M = 15.0
@@ -292,6 +293,9 @@ class Routes:
             seen.add(key)
             try:
                 ent = prev = self.cache.get(key)
+                if ent is not None and ent.get("private") and m.get("source") != RIG_LOGIN:
+                    ent = prev = None                  # its sign-in fix is gone: so is the path drawn from it
+                    del self.cache[key]
                 if prev is None:                       # moved to another call while moving by estimate: on from there
                     prev = next((e for k, e in self.cache.items() if k[0] == m["unit"] and e.get("move")), None)
                 if g is not None:
@@ -299,6 +303,8 @@ class Routes:
                     msig = sig + (call,)
                     why = self._why(ent, m, msig, p)
                     bad = self.failed.get(key)
+                    if bad and bad[4:] == (True,) and m.get("source") != RIG_LOGIN:
+                        bad = self.failed.pop(key) and None          # (it held where a sign-in's fix was)
                     if why and bad and bad[0] == m["line_to"] and bad[1] == msig and now - bad[3] < RETRY_S \
                             and _m([m["lon"], m["lat"]], bad[2]) <= MOVED_M:
                         why = ""                                        # no way last time: not again every second
@@ -405,7 +411,10 @@ class Routes:
         u = m["unit"]
         place = m.get("place")
         if place == "position":                    # a live fix: always wins
-            self.fixes[u] = ([m["lon"], m["lat"]], m["at"] if _num(m.get("at")) else now)
+            if m.get("source") == RIG_LOGIN:       # a sign-in's: never remembered (no trip starts from it)
+                self.fixes.pop(u, None)
+            else:
+                self.fixes[u] = ([m["lon"], m["lat"]], m["at"] if _num(m.get("at")) else now)
             self.trips.pop(u, None)
             return
         if place not in PLACED:                    # at a call (on location)
@@ -570,7 +579,7 @@ class Routes:
         self.stats["last_ms"] = round(ms, 1)
         self.stats["why"][why] = self.stats["why"].get(why, 0) + 1
         if r is None or len(r["coords"]) < 2:
-            self.failed[(m["unit"], m["incident_id"])] = (list(m["line_to"]), sig, here, now)
+            self.failed[(m["unit"], m["incident_id"])] = (list(m["line_to"]), sig, here, now, m.get("source") == RIG_LOGIN)
             return None
         self.failed.pop((m["unit"], m["incident_id"]), None)
         coords = r["coords"]
@@ -583,7 +592,8 @@ class Routes:
         ent = {"to": list(m["line_to"]), "origin": a, "anchor": here, "coords": coords, "cum": cum, "m": cum[-1],
                "s": r["s"], "sig": sig, "from": "fix" if fix else "status", "at": now, "why": why, "fix_at": m.get("at"),
                "away": 0, "along": 0.0, "remain": cum[-1], "by": "road", "number": m.get("incident_number") or "",
-               "move": mv, "gate": [list(gate[0]), gate[1], round(lead, 1)] if gate else None}
+               "move": mv, "gate": [list(gate[0]), gate[1], round(lead, 1)] if gate else None,
+               "private": m.get("source") == RIG_LOGIN}
         self.cache[(m["unit"], m["incident_id"])] = ent
         return ent
 
@@ -606,7 +616,7 @@ class Routes:
     def _trail(self, markers: list[dict], now: float) -> None:
         live = set()
         for m in markers:
-            if m.get("place") != "position" or not isinstance(m.get("at"), (int, float)):
+            if m.get("place") != "position" or not isinstance(m.get("at"), (int, float)) or m.get("source") == RIG_LOGIN:
                 continue
             live.add(m["unit"])
             t = self.trails.setdefault(m["unit"], deque(maxlen=TRAIL_N))

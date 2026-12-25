@@ -190,7 +190,7 @@ Two engines, chosen per channel in Settings > Radios (`sizeup/channels.py`): `lo
 | Dispatch modes | Who moves a feed's incident through the call: 60 Control (default) or PCFD | `automode.py` |
 | Outside units (mutual aid) | Another department's units on our call, from the feed's unit lists and group units and from their radios on the call's channels: assigned after ours with their department, never board units, staffing, reminders or pushes | `outside.py` |
 | Who was dispatched | Full department or specific units. Page: apparatus named gives units; else a department's tones plus a call type, "full department" said (as speech-to-text hears it), or its own all-call tones with a place and no test or meeting wording give the full department. Feed: a department entry or placeholder with no unit listed, or a comment that says so. The page's reading shows whenever it has one. | `scope.py` |
-| Rig routes | The probable path of each responding rig on a road graph built from OpenStreetMap; motion estimates; routes leave and enter firehouses by the bay doors (an ingress may be `via: "lot"`, back in through a lot's drive aisles). `Cad.positions` is the single hook for a live AVL feed; no provider sets it yet. | `routes.py`, `roadgraph.py`, `mapview.py` |
+| Rig routes | The probable path of each responding rig on a road graph built from OpenStreetMap; motion estimates; routes leave and enter firehouses by the bay doors (an ingress may be `via: "lot"`, back in through a lot's drive aisles). `Cad.positions` is the single input for live positions; `rigs.py` feeds it (a rig's signed-in device, #1285). | `routes.py`, `roadgraph.py`, `mapview.py`, `rigs.py` |
 | Alarms | Emergency button and mayday, acknowledged and cleared at the console, pushed | `alarms.py` |
 | Radios | Radio ID to rig registry (MDC, FleetSync, P25); new IDs are asked about, never guessed | `radios.py`, `newids.py` |
 | Tone book | Agencies, places, services and their tone pairs | `tonelist.py` |
@@ -587,8 +587,8 @@ The hub image installs numpy plus the `docs` extra (pypdf, pypdfium2, Pillow) an
 Not built, as the code says:
 
 - **Transmit.** Dispatch audio plays at the console only. There is no radio transmit path (`cad/transmit.py`).
-- **Rig AVL.** `Cad.positions` is a hook with no provider. Rig positions on the maps are estimates from status and
-  routes.
+- **Rig AVL from a vendor.** Not built. Rig positions on the maps are estimates from status and routes, except a rig
+  tied to a signed-in device (#1285, temporary; off by default), which shows that device while on a call or returning.
 - **Inference and Listen need AWS set up by a person** (a Bedrock model grant, a `listen/` prefix with its lifecycle
   rule). Inference is off until Settings turn it on; Listen shows "not configured" until the bucket accepts the upload.
 - **AIS receiver.** The decoder service exists; it is off until a dongle and antenna are installed.
