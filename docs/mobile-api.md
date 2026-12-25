@@ -702,6 +702,13 @@ sound). A notice that becomes an alarm sounds then. When the CAD merges one inci
 carries over to the one that survives: it never says Cancelled for a live call. It is silent for a phone that has heard
 the survivor, and sounds if the phone has not, or if the merged one was an emergency and the survivor is not.
 
+**Once per call.** A phone is told a call is an emergency with one critical sound: not again when its type goes to
+non-emergency and back, or when the CAD merges a card that already sounded into the call. A mayday, a declared airport
+level and a reopen (above) are new things to hear. **An emergency page on a call the county has as non-emergency**
+(attached, swept or merged) makes it an emergency for alerts from then, titled with what the page said; the event's own
+type is not changed. A page whose type was not recognized counts as an emergency, as its own card would. Two incidents
+that each alerted before anything joined them have sounded twice.
+
 **What is critical (decided 2026-12-24).** Among new calls only emergencies are critical by default: any other call
 makes an ordinary sound, and becomes critical if it is upgraded to an emergency. A mayday or emergency button, the
 station phone's ring and the incoming-page button are critical. A person may lower any of these, never raise.
