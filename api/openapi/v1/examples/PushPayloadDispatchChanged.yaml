@@ -4,6 +4,7 @@ aps:
     body: "14 Example St"
   interruption-level: active
   thread-id: dispatch
+  category: call
 sizeup:
   v: 1
   kind: dispatch

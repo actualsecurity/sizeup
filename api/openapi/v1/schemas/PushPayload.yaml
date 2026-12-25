@@ -42,6 +42,12 @@ properties:
         enum: [critical, time-sensitive, active, passive]
       thread-id:
         type: string
+      category:
+        const: call
+        description: >
+          The app's notification category with the answers To station, To scene and Not coming (#1268). Only on a
+          dispatch of an open call (new or changed; not a drill or a test) while the hub serves responses (the
+          `responders` feature). The answer is PUT /api/v1/me/incidents/{sizeup.incident}/response.
   sizeup:
     type: object
     required: [v, kind, id, rev, phase, at, expires_at, drill, test]
@@ -74,3 +80,16 @@ properties:
         type: boolean
       test:
         type: boolean
+if:
+  required: [aps]
+  properties:
+    aps: {required: [category]}
+then:
+  properties:
+    sizeup:
+      required: [incident]
+      properties:
+        kind: {const: dispatch}
+        phase: {enum: [new, changed]}
+        drill: {const: false}
+        test: {const: false}
