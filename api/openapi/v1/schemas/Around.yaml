@@ -1,0 +1,121 @@
+type: [object, "null"]
+description: >
+  What is happening around the address that changes how a crew arrives or works (#1262). Not sent by a hub with the
+  `around` flag off, or older than it: the app then shows nothing of it. Null when it could not be read ("around" is in
+  `failed`). Each part stands alone and has
+  three answers: items (or values) are what the hub knows; an empty list means it looked and there is none; null means
+  not known (no map point, a source not read lately, or a place the source does not cover). The app words the three
+  differently and never turns null into "none". Everything comes from what the hub already holds.
+required: [weather, alerts, roads, rail, highways]
+properties:
+  weather:
+    type: [object, "null"]
+    description: >
+      The latest observation at the hub's weather station, an airport some miles off. Null when it is over 2 hours old, or
+      the call is over 25 km from the hub's area.
+    required: [observed_at, station, wind, temp_f, temp_concern, precipitation]
+    properties:
+      observed_at: {type: number, description: "Unix seconds: when the station observed it."}
+      station: {type: string, description: "The station's id (KHPN)."}
+      wind:
+        type: [object, "null"]
+        description: Null when the station reported neither a speed nor a gust.
+        required: [mph, gust_mph, from_deg, from]
+        properties:
+          mph: {type: [integer, "null"], description: "0 is calm; null not reported (a gust may still be)."}
+          gust_mph: {type: [integer, "null"], description: "Null when the station reported no gust."}
+          from_deg: {type: [integer, "null"], description: "Degrees the wind blows FROM; null variable or not reported."}
+          from: {type: string, description: "The same as a compass point (NW); empty when from_deg is null."}
+      temp_f: {type: [integer, "null"]}
+      temp_concern:
+        type: [string, "null"]
+        description: >
+          "freezing" (32 F or colder), "heat" (85 F or warmer) or empty (neither); null when the temperature is not
+          known. Clients must tolerate a value they do not know.
+      precipitation:
+        type: [string, "null"]
+        description: >
+          The station's words when they name rain, drizzle, snow, sleet, ice, hail, thunder or fog ("Light Rain"); empty
+          when they name none; null when it gave no words.
+  alerts:
+    type: [object, "null"]
+    description: >
+      National Weather Service alerts in force for our county's zones, marine ones left out. Null when they have not been
+      read for 15 minutes and none read before is still in force, and for a call outside the county.
+    required: [checked_at, items]
+    properties:
+      checked_at:
+        type: number
+        description: When the hub last read them, rounded down to 15 minutes so that an unchanged answer stays a 304.
+      items:
+        type: array
+        description: At most 3, the most serious first.
+        items:
+          type: object
+          required: [event, level, until]
+          properties:
+            event: {type: string, description: "As NWS words it (Flood Warning)."}
+            level: {type: string, description: "warning | watch | advisory | statement; tolerate others."}
+            until: {type: [number, "null"], description: "Unix seconds; null when NWS gives no end."}
+  roads:
+    type: [object, "null"]
+    description: >
+      Road closures, lane closures, detours and road works in effect now: within 300 m of the map point, on the call's own
+      street within 1.5 km, or closing part of the usual drive from one of our firehouses within 3 km of the call.
+      Shoulder closures, notices with no dates and projects with only a finish date are left out. The feeds are mostly
+      about state roads: an empty list is "none reported by these sources", never "the roads are open". Null when the
+      feeds that cover local calls have not been read lately and there is nothing to show, and outside the county.
+    required: [checked_at, sources, way_in_checked, items]
+    properties:
+      checked_at:
+        type: [number, "null"]
+        description: >
+          The oldest of the listed sources' last reads, rounded down to 15 minutes; null when only kept items are left.
+      sources:
+        type: array
+        description: The feeds read lately (511NY, Thruway), for "none reported by ...".
+        items: {type: string}
+      way_in_checked:
+        type: boolean
+        description: >
+          False when the drive from the firehouses could not be worked out (yet): ask again. Then only the address and
+          its street were looked at.
+      items:
+        type: array
+        description: At most 3, full closures first, then the nearest.
+        items:
+          $ref: ./AroundRoad.yaml
+  rail:
+    type: [object, "null"]
+    description: >
+      Railroad within 100 m of the map point, from the county's layer. Null when the layer is not loaded or the call is
+      outside the county. Says nothing about trains.
+    required: [as_of, items]
+    properties:
+      as_of: {type: string, description: "The layer's date, as the county words it; empty when not known."}
+      items:
+        type: array
+        items:
+          type: object
+          required: [name, distance_ft, note]
+          properties:
+            name: {type: string}
+            distance_ft: {type: integer, description: "From the map point to the line, to the nearest 10 ft."}
+            note: {type: string, description: "What the hub knows of the danger (overhead wires); may be empty."}
+  highways:
+    type: [object, "null"]
+    description: >
+      Limited-access highways, parkways and their ramps within 100 m of the map point, from OpenStreetMap. Null when the
+      road graph is not loaded or the call is off its area. An overpass and the street under it look alike here.
+    required: [as_of, items]
+    properties:
+      as_of: {type: string, description: "The map data's date; empty when not known."}
+      items:
+        type: array
+        description: At most 3, the nearest first.
+        items:
+          type: object
+          required: [name, distance_ft]
+          properties:
+            name: {type: string}
+            distance_ft: {type: integer}
