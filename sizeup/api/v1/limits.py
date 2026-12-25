@@ -43,8 +43,10 @@ SIGNIN_DEVICE_RATE, SIGNIN_DEVICE_BURST = 10 / 60, 10.0   # ... one device's, on
 READS_PER_NETWORK, READS_TOTAL = 80, 200                  # sign-in POST bodies being read at once
 SIGNIN_SLOTS, SIGNIN_WAIT_S = 4, 2.0                      # sign-in POSTs at once, and how long one waits for a slot
 DEVICE_BODIES, DEVICE_BODIES_TOTAL = 2, 200               # signed-in PUT bodies being read at once: per device, in all
-WAIT_S = 0.5                                  # a signed-in request waits this long for one of the request slots
-MAX_WAITING = 128                             # ... and at most this many at once (the ceiling of max_streams)
+# An alert goes out and every phone opens the app in the same second or two, each asking four or five things at once
+# (tools/mobile_burst.py): the waiting line holds all of that. Each waiter is a thread its connection already has.
+WAIT_S = 2.0                                  # a signed-in request waits this long for one of the request slots
+MAX_WAITING = 512                             # ... and at most this many at once (100 phones, five reads each)
 MAX_KEYS = 4096                               # buckets kept (devices, and addresses, each): the memory bound
 IDLE_FULL_S = 60                              # a bucket idle this long is full again: nothing is lost by dropping it
 

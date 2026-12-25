@@ -1570,8 +1570,8 @@ The mobile API (`/api/v1`, [mobile-api.md](mobile-api.md)) is built on this hub,
 ```toml
 [mobile]
 enabled = false      # the master switch: off, /api/v1/* is a 404 in v1's envelope beside GET /api/v1/meta
-# max_requests = 8   # v1's share of concurrent requests (1 to 64): over it, a 0.5 s wait, then 503 busy + Retry-After
-# max_streams = 64   # v1's share of open streams (0 to 128; 2 a device; the console's streams are not counted)
+# max_requests = 8   # v1's share of concurrent requests (1 to 64): over it, a 2 s wait, then 503 busy + Retry-After
+# max_streams = 128  # v1's share of open streams (0 to 128; 2 a device; the console's streams are not counted)
 ```
 
 - A hub (or all-in-one) key, never a station's: a station's config refuses the section, and an older release refuses
@@ -1614,12 +1614,12 @@ One append-only log of references `(seq, epoch, kind, id, rev, at)` (no payload,
   fails is tried again after 1 s; a list that cannot be built is never read as empty. **The app still polls
   `GET /api/v1/alarms` about every 30 s in the foreground**: a mayday must not depend on one path.
 - **Phones after a deploy.** Every connected phone's stream closes at once and each gets a 409. v1 serves `[mobile]
-  max_requests` (8) requests at a time; a signed-in request over that waits up to 0.5 s for a slot (at most 128 wait)
+  max_requests` (8) requests at a time; a signed-in request over that waits up to 2 s for a slot (at most 512 wait)
   before 503 `busy`, so 64 phones reading at once measured none. Each phone costs a few ms of
   CPU. **So the app waits a random 0 to 5 s before reconnecting** after `close` `stopping`, `handover`,
   `epoch_changed` or `max_age`, a 409 or a 503 (not after its own network drop), then does it all at once: `/changes`, `/alarms`, the
   stream, the snapshot with the `If-None-Match` it has (a 304 when nothing changed, else about 75 KB uncompressed).
-  `[mobile] max_streams` (64 by default, 128 at most) is how many phones can be connected at all; a stale
+  `[mobile] max_streams` (128 by default, which is also the most) is how many phones can be connected at all; a stale
   stream the hub has not noticed yet counts until it does.
 - **A new epoch at every start.** The epoch is a random token made when the hub process starts (held in memory), and a
   cursor is `<epoch>-<seq>`, so a cursor from an earlier run answers 409 `epoch_changed` and the app resnapshots. This is what

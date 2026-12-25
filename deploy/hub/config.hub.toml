@@ -150,7 +150,7 @@ channels = ["FG1", "PC repeater"]
 [mobile]
 enabled = false
 # max_requests = 8
-# max_streams = 64
+# max_streams = 128
 # The app's sign-in (#558, docs/mobile-api.md section 3.3): needs `enabled = true`, `features = ["auth"]` and a token key,
 # which is NOT in this file: SIZEUP_MOBILE_TOKEN_KEYS (`kid:secret`, a second entry during a rotation) from an SSM secret,
 # set by a person. Unset, the sign-in stays off. Needs Cloudflare Access ([cloud] access_team, access_aud). Bounds

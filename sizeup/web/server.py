@@ -2017,7 +2017,7 @@ ADAPTER_PASSWORD_BODY = 65536   # two values of at most 4 KB each, JSON-escaped
 PROFILE_WAIT_S = 60.0   # POST /api/cad/perf/profile answers with the profile up to this long; longer: 202, then GET
 MEM_PATH = "/api/cad/perf/mem"   # what grows in the hub's memory (sizeup/memdiag.py): admins only
 
-LISTEN_BACKLOG = 128     # the port's queue of connections not yet accepted
+LISTEN_BACKLOG = 512     # the port's queue of connections not yet accepted: an alert's phones arrive at once
 
 
 class WebServer:
