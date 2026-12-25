@@ -2,20 +2,25 @@
 routes, and that with the feature off the phone pre-alert is as it was. Invented people and places."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import secrets
 import socket
 import time
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 import yaml
 from jsonschema import Draft202012Validator
 
+from sizeup import app as sizeup_app
 from sizeup import config, incoming
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.switches import Switches
+from sizeup.api.v1.tokens import ENV as TOKEN_KEYS
 from sizeup.app import make_app
 from sizeup.cad.store import CadError
 from sizeup.config import ConfigError
@@ -25,6 +30,8 @@ from sizeup.prealert import PreAlerts
 from sizeup.web import server as web_server
 from tests import openapi_spec as oas
 from tests.test_api_v1_safeguards import conf
+from tests.test_api_v1_auth import CLIENT, LINK, SECRET, FakeAccess, fields
+from tests.test_api_v1_auth import http as web
 from tests.test_cad import make_cad
 from tests.test_cloud import HubRun, hub_cfg
 from tests.test_roles import AMY, CASEY, DEE, JORDAN, VAL, people
@@ -519,7 +526,7 @@ def served(tmp_path, monkeypatch):
         return V1(**{**kw, "switches": Switches(lambda: True, lambda: {"incoming_page": True}),
                      "resolver": lambda h: Principal("dev-1", JORDAN)})
     monkeypatch.setattr(web_server, "V1", make)
-    monkeypatch.setattr(web_server, "V1_BODY_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(web_server, "APP_BODY_S", 0.5)
     h = HubRun(hub_cfg(tmp_path, mobile_enabled=True, mobile_features=("incoming_page",), prealert_enabled=True))
     yield h
     h.close()
@@ -536,7 +543,88 @@ def test_the_body_has_a_size_cap_and_a_deadline(served):
     head = (f"PUT /api/v1/me/incoming-pages/{uuid.uuid4()} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer t\r\n"
             "Content-Length: {}\r\n\r\n")
     big = json.dumps({"age_s": 0, "x": "y" * 2000}).encode()
-    assert b" 413 " in _raw(served, head.format(len(big)), big).split(b"\r\n")[0] + b" "
+    assert b" 400 " in _raw(served, head.format(len(big)), big).split(b"\r\n")[0] + b" "
     started = time.monotonic()
     assert b" 408 " in _raw(served, head.format(40), b"{").split(b"\r\n")[0] + b" "
     assert time.monotonic() - started < 5
+
+
+def test_a_slow_body_holds_no_slot(tmp_path):
+    h = Hub(tmp_path)
+    h.allow("Jordan")
+    h.v1.limits.max_requests = 0                            # every slot taken
+    asked = []
+    code = h.v1.respond("PUT", f"/api/v1/me/incoming-pages/{uuid.uuid4()}", "", {"Authorization": JORDAN},
+                        read=lambda n: asked.append(n) or b'{"age_s": 0}')[0]
+    assert code == 503 and asked                            # the body was in before a slot was asked for
+
+
+# -- end to end, with the real sign-in --------------------------------------------------------------------------------
+
+@pytest.fixture
+def signed_in(tmp_path, monkeypatch):
+    """The hub as the app builds it, with the real sign-in: only Cloudflare Access is stood in for."""
+    monkeypatch.setenv(TOKEN_KEYS, f"k1:{SECRET}")
+    monkeypatch.setattr(sizeup_app, "access_verifier", lambda cfg: FakeAccess())
+    h = HubRun(hub_cfg(tmp_path, mobile_enabled=True, mobile_features=("auth", "incoming_page"), prealert_enabled=True,
+                       mobile_clients=((CLIENT, "ios", (LINK,)),)))
+    ids = people(h.app.cad)
+    yield h, ids
+    h.close()
+
+
+def _sign_in(url, email) -> str:
+    """The app's own flow over HTTP: authorize, the button, the code exchanged. -> the access token."""
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    q = urlencode({"response_type": "code", "client_id": CLIENT, "redirect_uri": LINK, "code_challenge": challenge,
+                   "code_challenge_method": "S256", "state": "s1", "device_name": "A phone"})
+    status, _, raw = web(url, "/auth/v1/authorize?" + q, headers={"X-Test-User": email})
+    assert status == 200, raw
+    form = {"Content-Type": "application/x-www-form-urlencoded"}
+    status, headers, raw = web(url, "/auth/v1/authorize", "POST", {**form, "X-Test-User": email, "Origin": url},
+                               urlencode(fields(raw)).encode())
+    assert status == 302, raw
+    code = parse_qs(urlsplit(headers["Location"]).query)["code"][0]
+    status, _, raw = web(url, "/auth/v1/token", "POST", form, urlencode({
+        "grant_type": "authorization_code", "code": code, "code_verifier": verifier, "client_id": CLIENT,
+        "redirect_uri": LINK, "app_version": "1.0.0"}).encode())
+    assert status == 200, raw
+    return json.loads(raw)["access_token"]
+
+
+def _app(url, token, path, method="GET", body=None):
+    headers = {"Authorization": f"Bearer {token}", **({"Content-Type": "application/json"} if body is not None else {})}
+    status, _, raw = web(url, path, method, headers, None if body is None else json.dumps(body).encode())
+    got = json.loads(raw)
+    return status, got.get("error", {}).get("code") if status != 200 else got
+
+
+def test_with_the_real_sign_in(signed_in):
+    h, ids = signed_in
+    url, cad = h.url, h.app.cad
+    allowed, other = _sign_in(url, JORDAN), _sign_in(url, VAL)
+    key = str(uuid.uuid4())
+    path = f"/api/v1/me/incoming-pages/{key}"
+    post(cad, "users", action="edit", id=ids["Jordan"], can_page=True)
+    assert _app(url, other, path, "PUT", {"age_s": 0}) == (403, "forbidden")
+    assert cad.store.one("SELECT COUNT(*) AS n FROM prealerts")["n"] == 0
+    status, got = _app(url, allowed, path, "PUT", {"age_s": 0})
+    assert status == 200 and got["result"] == "raised" and got["page"]["sources"][0]["by"]["id"] == str(ids["Jordan"])
+    status, got = _app(url, allowed, path + "/cancellation", "PUT")
+    assert status == 200 and got["result"] == "cancelled"
+    # asked on every new press: taken away, the same phone is refused
+    post(cad, "users", action="edit", id=ids["Jordan"], can_page=False)
+    cad.store.db.execute("UPDATE incoming_pages SET cancelled_at = 0")          # (past the cooldown)
+    assert _app(url, allowed, f"/api/v1/me/incoming-pages/{uuid.uuid4()}", "PUT", {"age_s": 0}) == (403, "forbidden")
+    post(cad, "users", action="edit", id=ids["Jordan"], can_page=True)
+    # a revoked phone can do neither
+    fresh = str(uuid.uuid4())
+    assert _app(url, allowed, f"/api/v1/me/incoming-pages/{fresh}", "PUT", {"age_s": 0})[1]["result"] == "raised"
+    cad.devices.revoke_device(cad.devices.db.devices(JORDAN)[0]["id"], "Casey")
+    before = list(cad.store.db.iterdump())
+    for p, body in ((f"/api/v1/me/incoming-pages/{uuid.uuid4()}", {"age_s": 0}),
+                    (f"/api/v1/me/incoming-pages/{fresh}/cancellation", None)):
+        status, code = _app(url, allowed, p, "PUT", body)
+        assert (status, code) == (401, "device_revoked"), p
+    assert [r["status"] for r in cad.store.q("SELECT status FROM prealerts ORDER BY id")] == ["cancelled", "open"]

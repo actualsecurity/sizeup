@@ -41,7 +41,7 @@ def resolver(headers):
 
 
 def make_v1(cad):
-    return V1(switches=Switches(lambda: True, lambda: {"reads": True, "incoming_page": True}), resolver=resolver, cad=cad,
+    return V1(switches=Switches(lambda: True, lambda: {"reads": True, "auth": True, "incoming_page": True}), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
 
@@ -103,7 +103,7 @@ def cad(tmp_path):
 def all_gets(cad):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
-             "/api/v1/incoming-page": ""}
+             "/api/v1/incoming-page": "", "/api/v1/me": ""}
     out = []
     for r in ROUTES:
         if r.method != "GET" or r.path == "/api/v1/meta":

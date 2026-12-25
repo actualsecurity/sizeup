@@ -48,7 +48,7 @@ def site(tmp_path):
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: dict(state, time=time.time()),
                    lambda cid: None, cad=CadApi(cad), access=Access(), role="hub")
     threading.Thread(target=ws.serve_forever, daemon=True).start()
-    yield type("Site", (), {"base": f"http://127.0.0.1:{ws.httpd.server_address[1]}", "cad": cad})()
+    yield type("Site", (), {"base": f"http://127.0.0.1:{ws.httpd.server_address[1]}", "cad": cad, "state": state})()
     ws.shutdown()
 
 
@@ -90,6 +90,28 @@ def test_a_channels_speech_model_auto_by_its_service_and_chosen(site):
         audit = json.dumps(site.cad.settings.audit_log("radios"))
         assert "stt_models/FG1/model" in audit and "stt_models/tg:307/model" in audit
         assert pg.errors == []
+    finally:
+        browser.close()
+        pw.stop()
+
+
+def test_saved_talkgroup_rows_say_last_known_and_never_not_heard(site):
+    """#1248: after a hub restart the rows carry no counts until the station reports."""
+    pw, browser, pg = browser_page(site, CASEY)
+    try:
+        pg.goto(site.base + "/cad#settings/platform/stt/channels")
+        row = pg.locator("li.tg-row[data-ckey='tg:307']")
+        row.wait_for()
+        summary = pg.locator("#settings-radio-controls").get_by_text(" heard, ").first
+        assert summary.is_visible()
+        site.state["talkgroups_last_known"] = True
+        for r in site.state["talkgroups"]:
+            r.update(count=0, last=None, dropped=0)
+        pg.reload()
+        row.wait_for()
+        pg.locator("#settings-radio-controls").get_by_text("talkgroups last known").first.wait_for()
+        assert row.locator(".tg-heard").inner_text() == ""
+        assert "Not heard" not in pg.locator("#settings-radio-controls").inner_text()
     finally:
         browser.close()
         pw.stop()

@@ -40,9 +40,9 @@ def put_page(ctx):
     if svc is None:
         return _unavailable()
     key = ctx.params.get("key", "")
-    raw = ctx.read(MAX_BODY) if ctx.read is not None else b""
-    if raw is None:
-        return error(413, "body_too_large", f"the body is over {MAX_BODY} bytes")
+    raw = ctx.read(MAX_BODY) if ctx.read is not None else None
+    if raw is None:                                  # no length, or over the cap
+        return error(400, "bad_request", f"a body of at most {MAX_BODY} bytes, with its Content-Length")
     try:
         body = json.loads(raw or b"")
     except ValueError:

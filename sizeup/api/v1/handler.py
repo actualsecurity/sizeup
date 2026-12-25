@@ -12,16 +12,18 @@ Order, so that a v1 problem never reaches the console (docs/mobile-api.md "Shari
     is rate limited per address, one with a principal per device (limits.py): 429 + Retry-After. Then no principal
     on a route that isn't public: 401;
  6. v1's share of concurrent requests: 503 + Retry-After when it is used up;
+    (a sign-in POST instead has its body read first, then its own limit and its own slots: _signin_post)
+    (a PUT's body is read just before this, under the same cap on bodies being read: a slow one holds no slot)
  7. the person's standing, on every route that isn't public: deactivated, or below the route's role: 403. The same
     rules as the CAD API's (rbac.allows), never writing a row (Settings.standing_readonly). No standing to ask about
-    (no CAD): 403 too; A route with a body reads it through ctx.read, with its
-     own cap (411, 408, 400, 413 otherwise);
+    (no CAD): 403 too;
  8. the handler, inside one try/except (respond): whatever it raises is a 500 in v1's envelope, logged by class only."""
 from __future__ import annotations
 
 import json
 import re
 import sys
+from typing import Callable
 from urllib.parse import parse_qs
 
 from sizeup import rbac
@@ -30,25 +32,17 @@ from sizeup.fence import FencedWrite
 from . import reads
 from .errors import JSON, error
 from .limits import Limits
-from .principal import Resolver, none_yet, person
-from .routes import ROUTES, Ctx, Route
+from .principal import Refusal, Resolver, none_yet, person
+from .routes import ROUTES, Ctx, Raw, Route
 from .switches import Switches
 
 PREFIX = "/api/v1/"
+BODY_MAX = 4096               # a sign-in POST's body
+# the sign-in's paths (#558), when it is built: served by the same switch / flag / catch-all / limit code as /api/v1 but not under it:
+# the whole /auth/v1/ namespace (nothing else is there) and exactly the two association files of /.well-known/
+OTHER_PREFIXES = ("/auth/v1/",)
+WELL_KNOWN = ("/.well-known/apple-app-site-association", "/.well-known/assetlinks.json")
 MAX_PATH = 512
-# The request-body hook, shared by every v1 route with a body (push now; writes, if they return, reuse it verbatim):
-# the server hands respond() a reader `read(limit) -> bytes | None` (None: over the limit, a 413; it raises BodyRefused
-# for a missing, repeated or malformed length or a body that stalls). The handler calls it as Ctx.read.
-BODY_METHODS = ("POST", "PUT", "PATCH", "DELETE")      # the verbs the hook reads a body for
-
-
-class BodyRefused(Exception):
-    """The server's body reader refusing a request: 411 length_required (no Content-Length, or chunked), 408
-    request_timeout (the client stalled), 400 bad_body (it stopped short). The connection is closed."""
-
-    def __init__(self, status: int, code: str, message: str):
-        super().__init__(message)
-        self.status, self.code, self.message = status, code, message
 
 
 def _pattern(template: str) -> re.Pattern:
@@ -61,8 +55,15 @@ def _stderr(msg: str) -> None:
 
 class V1:
     def __init__(self, routes: list[Route] | None = None, switches: Switches | None = None,
-                 resolver: Resolver | None = None, limits: Limits | None = None, log=None, cad=None):
+                 resolver: Resolver | None = None, limits: Limits | None = None, log=None, cad=None, auth=None):
+        """auth: the sign-in service (sizeup/api/v1/auth.py), or None (not built: mobile or its `auth` feature off, no
+        token key, no hub database): then /auth/v1 and /.well-known are not v1's at all (handles), and the resolver is
+        the one given."""
+        self.auth = auth
         self.routes = [(r, _pattern(r.path)) for r in (ROUTES if routes is None else routes)]
+        if auth is not None and routes is None:
+            self.routes += [(r, _pattern(r.path)) for r in auth.routes()]
+            resolver = resolver or auth.resolve
         self.switches = switches or Switches()
         self.resolver = resolver or none_yet
         self.limits = limits or Limits(self.switches.max_requests, self.switches.max_streams)
@@ -71,13 +72,15 @@ class V1:
         self.reads = reads.Reads(cad, log=self.log) if cad is not None else None
 
     def handles(self, path: str) -> bool:
-        return path.startswith(PREFIX)
+        if path.startswith(PREFIX):
+            return True
+        # without the sign-in these are not v1's: the hub answers them exactly as it did before there was one
+        return self.auth is not None and (path.startswith(OTHER_PREFIXES) or path in WELL_KNOWN)
 
     def respond(self, method: str, path: str, query: str, headers, peer: str = "",
-                read=None) -> tuple[int, bytes, str, dict]:
+                read: Callable | None = None) -> tuple[int, bytes, str, dict]:
         """(status, body, content type, headers). HEAD is a GET without its body (the server drops it). Never
-        raises (but FencedWrite, the console's handover signal, which the server answers as a 503). read: reads the
-        request body up to a limit (None: over it); a handler calls it, after the token, the limits and the busy check."""
+        raises (but FencedWrite, the console's handover signal, which the server answers as a 503)."""
         try:
             return self._respond(method, path, query, headers, peer, read)
         except FencedWrite:
@@ -104,7 +107,7 @@ class V1:
             if route.method != ("GET" if method == "HEAD" else method):
                 allowed.append(route.method)
                 continue
-            return self._serve(route, m.groupdict(), query, headers, peer, read)
+            return self._serve(route, m.groupdict(), query, headers, peer, method, read)
         if allowed:
             return error(405, "method_not_allowed", f"{method} is not allowed here",
                          headers={"Allow": ", ".join(sorted(set(allowed)))})
@@ -118,33 +121,46 @@ class V1:
     def _absent() -> tuple[int, bytes, str, dict]:
         return error(404, "not_found", "no such endpoint")
 
-    def _serve(self, route: Route, params: dict, query: str, headers, peer: str,
-               read=None) -> tuple[int, bytes, str, dict]:
-        principal = None
+    def _serve(self, route: Route, params: dict, query: str, headers, peer: str, method: str = "GET",
+               read: Callable | None = None) -> tuple[int, bytes, str, dict]:
+        if self.auth is not None and route.bucket == "signin" and route.method == "POST":
+            return self._signin_post(route, params, query, headers, peer, method, read)
+        principal, refusal = None, None
         public = route.need == "public"   # anything else needs a person: a need nobody knows is not public
         if not public:
             principal = self.resolver(headers)
-            if not person(principal):             # fail closed: not a device of a person, whatever the resolver said
+            if isinstance(principal, Refusal):     # a reasoned 401 (token_expired, device_revoked, user_inactive)
+                principal, refusal = None, principal
+            elif not person(principal):           # fail closed: not a device of a person, whatever the resolver said
                 principal = None
         # a flood of bad tokens is limited per address too
         wait = self.limits.admit(principal.device if principal else None, write=route.method != "GET", peer=peer,
-                                 public=public)
+                                 public=public, shared=route.bucket or "meta",
+                                 expired=refusal.device if refusal else "")
         if wait:
             return error(429, "rate_limited", "too many requests: slow down", wait)
         if not public and principal is None:
-            return error(401, "unauthorized", "sign in")
+            return error(401, *((refusal.code, refusal.message) if refusal else ("unauthorized", "sign in")))
+        if read is not None and route.method == "PUT":    # a body, read before a slot is taken, as a sign-in POST's
+            if busy := self.limits.start_read(peer):
+                return error(busy, "busy" if busy == 503 else "rate_limited", "the hub is busy: try again", 1)
+            try:
+                body = read(BODY_MAX)
+            finally:
+                self.limits.end_read(peer)
+            read = lambda limit: body if body is None or len(body) <= limit else None  # noqa: E731
         if not self.limits.enter():
             return error(503, "busy", "the hub is busy: try again", 1)
         try:
             if not public and (refused := self._forbidden(route, principal)):
                 return refused
-            ctx = Ctx(parse_qs(query), headers, params, principal, self.switches.features(), self.reads, read)
+            ctx = Ctx(parse_qs(query), headers, params, principal, self.switches.features(), self.reads,
+                      method, peer, read)
             # a handler answers (status, object), (status, object, headers) (object None: no body, a 304, #560) or a
             # finished (status, body, content type, headers), which is what errors.error() makes
-            try:
-                res = route.handler(ctx)
-            except BodyRefused as e:                     # (from ctx.read)
-                return error(e.status, e.code, e.message)
+            res = route.handler(ctx)
+            if len(res) == 2 and isinstance(res[1], Raw):       # the sign-in's redirect, pages and OAuth answers
+                return self._raw(res)
             if len(res) == 4:
                 return res
             status, obj, extra = (*res, {})[:3]
@@ -152,6 +168,34 @@ class V1:
             return status, body, JSON, {"Cache-Control": "no-store", **extra}
         finally:
             self.limits.leave()
+
+    @staticmethod
+    def _raw(res) -> tuple[int, bytes, str, dict]:
+        status, raw = res
+        return status, raw.body, raw.ctype, {"Cache-Control": "no-store", **(raw.headers or {})}
+
+    def _signin_post(self, route: Route, params: dict, query: str, headers, peer: str, method: str,
+                     read: Callable | None) -> tuple[int, bytes, str, dict]:
+        """A POST of the sign-in: the body is read first, so one that is slow to arrive holds no slot (how many are
+        read at once is capped); then the limit of the device whose token it carries, else the address's; then a slot
+        from the sign-in's own pool."""
+        if busy := self.limits.start_read(peer):
+            return self._raw(self.auth.slow_down(route.path, busy, 1))
+        try:
+            body = read(BODY_MAX) if read else None
+        finally:
+            self.limits.end_read(peer)
+        wait = self.limits.signin(self.auth.token_device(headers, body), peer)
+        if wait:
+            return self._raw(self.auth.slow_down(route.path, 429, wait))
+        if not self.limits.enter_signin():
+            return self._raw(self.auth.slow_down(route.path, 503, 1))
+        try:
+            ctx = Ctx(parse_qs(query), headers, params, None, self.switches.features(), self.reads, method, peer,
+                      lambda limit: body if body is None or len(body) <= limit else None)
+            return self._raw(route.handler(ctx))
+        finally:
+            self.limits.leave_signin()
 
     def _forbidden(self, route: Route, principal) -> tuple[int, bytes, str, dict] | None:
         """The 403 for this person on this route, else None. A route with no role is "platform", as an unclassified
