@@ -814,7 +814,7 @@ over a cap, switched off, over before they could be sent), for the last 24 hours
 | Format | WAV (no ffmpeg in the hub image) | WAV is about 1 MB a minute. **ffmpeg in the hub image** (D11) gives AAC at 24 kbit/s, 0.18 MB a minute, before the app plays much audio on cellular. The image grows by about 40-80 MB (**unverified**) |
 | Camera live HLS | proxied, cookie, 8 streams hub-wide | a hub-signed token in the path; the hub **rewrites playlists** so every chunklist and segment URL carries it. Mobile viewers count against `STREAM_MAX` (8), so the app shows "busy" gracefully. About 26 KB/s per stream |
 | DVR / attachments HLS | `/dvr/index.m3u8`, `/attachments/<id>/index.m3u8`, audited | the same token rewriting; views still audited per person and device |
-| Site documents | streamed, no links | the same signed path, `Content-Disposition: inline`. Not cached past the session unless "keep for offline" is allowed (D7) |
+| Site documents | streamed, no links | [§5.2](#52-site-documents-1256-spec-only): the token in a header, no signed URL, as recordings. Nothing kept past the call |
 | Map | MapLibre GL JS + OpenFreeMap, style built in JS | **MapLibre Native** (iOS and Android, BSD) with the same tiles. The style moves to the server: `GET /api/v1/map/style.json`, generated from one source shared with `map-style.js`, so both clients match. OSM data is ODbL: attribution is required in the app |
 | Layers | GeoJSON with ETag | v1 wrappers (`/api/v1/layers/<key>?bbox=`), the same caching |
 
@@ -964,6 +964,44 @@ Sources: Apple, [playback category](https://developer.apple.com/documentation/av
 [CarPlay guide](https://developer.apple.com/download/files/CarPlay-Developer-Guide.pdf),
 [live stream Now Playing](https://developer.apple.com/documentation/mediaplayer/mpnowplayinginfopropertyislivestream);
 [RFC 8216](https://www.rfc-editor.org/rfc/rfc8216.txt).
+
+---
+
+### 5.2 Site documents (#1256, spec only)
+
+The building's floor plans, site plans, pre-plan and inspection sheets, hazmat and contact sheets and photos (#459), as
+the console shows them beside a call. **Nothing here is served yet** and the paths are not in `openapi.yaml`
+(`tests/test_api_v1_documents_spec.py` holds them). Behind a feature of its own, `documents` (it needs `auth`), so an
+admin can turn recordings on without these: they hold alarm, Knox and security layouts. A signed-in device, role `read`.
+Pre-plan **points** and their notes are already in the incident's detail (`preplan`).
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/incidents/{id}/size-up` | `documents`: the list (`schemas/SiteDocument.yaml`) |
+| `GET /api/v1/documents/{id}/pages/{page}?size=screen\|thumb` | one page as a small JPEG |
+| `GET /api/v1/documents/{id}/file` | the file as stored |
+
+- **Who sees what** is the console's rule: anyone signed in and active sees the documents, an admin-only one only an
+  admin. To everyone else it is not in the list and its id is a 404.
+- **The same way in as recordings** ([§5.1](#recordings)): the device's short-lived access token in a header. No signed or
+  public URL, and no second scheme.
+- **Slow connections are the normal case.** A file may be 25 MB: 4 minutes at 100 KB/s, 26 minutes at 16 KB/s. So the app
+  shows the list at once (it is small), then the page picture of what the person taps (at most 2048 px on the longer side;
+  a few hundred KB expected for a sheet or a photo, **not measured on real documents**), and fetches the file only when
+  asked, for detail the picture doesn't show. Both take `Range`, so a cut download resumes. The hub allows a write 120 s,
+  as for recordings, not the console's 30 s (#1249).
+- **Pages are drawn when asked**, in the same confined child process as an upload's check (no secrets, niced, limits), one
+  at a time, and kept in the hub's memory only (at most 32 MB), so a tone-out draws a page once. Nothing new is stored and
+  the console's uploads do not change. While one is being drawn another may get 503 `busy` with `Retry-After`.
+- **What the app may keep: nothing past the call.** `Cache-Control: private, no-store`. The app may hold what it fetched
+  while the call is open on the phone, in memory or in files of its own that stay out of backups. It deletes them when the
+  call closes or leaves the phone, when the list no longer names the document, on sign-out, on `device_revoked` and on
+  `user_inactive`, and at launch whatever was left. It offers no save, share or "open in". Keeping documents for offline
+  use (D7: off by default, admins decide per kind) is not built; until the hub says otherwise the answer is no.
+- **Opening is logged** on the hub (the document's number and the device, never its title). The console also puts it in
+  the person's activity, a write to the CAD's database that the app's reads do not make ([Scope](#scope-read-only-situational-awareness));
+  adding it for the app is the owner's decision.
+- **Not here:** the floor plan drawn on the app's map (the plan's corners), and the rest of the Search page's documents.
 
 ---
 
