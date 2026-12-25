@@ -40,6 +40,11 @@ SIGNIN_ADDR_RATE, SIGNIN_ADDR_BURST = 2.0, 120.0          # ... one address's (I
 SIGNIN_DEVICE_RATE, SIGNIN_DEVICE_BURST = 10 / 60, 10.0   # ... one device's, once its token is known
 READS_PER_NETWORK, READS_TOTAL = 80, 200                  # sign-in POST bodies being read at once
 SIGNIN_SLOTS, SIGNIN_WAIT_S = 4, 2.0                      # sign-in POSTs at once, and how long one waits for a slot
+# looking places up (#1257): a search carries no history, so it has only a rate; a place's size-up does, so each person
+# (every device of theirs together) has so many different places in 10 minutes and in a day
+SEARCH_RATE, SEARCH_BURST = 4.0, 20.0
+PLACES_SHORT, SHORT_S = 30, 600.0
+PLACES_DAY, DAY_S = 150, 86400.0
 MAX_KEYS = 4096                               # buckets kept (devices, and addresses, each): the memory bound
 IDLE_FULL_S = 60                              # a bucket idle this long is full again: nothing is lost by dropping it
 
@@ -190,3 +195,54 @@ class Limits:
     def streams(self) -> int:
         with self._lock:
             return sum(self._streams.values())
+
+
+class Lookups:
+    """The limits on looking places up, per person, in memory: opening a place again within a day is free."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._searches: dict[str, Bucket] = {}
+        self._opened: dict[str, dict[str, list[float]]] = {}      # person -> place -> [counted at, recorded at]
+        self._refused: dict[str, float] = {}                      # person -> when a refusal was last recorded
+
+    def search(self, person: str) -> int:
+        """0: search. Else the Retry-After seconds."""
+        now = self.clock()
+        with self._lock:
+            b = self._searches.get(person)
+            if b is None:
+                b = self._searches[person] = Bucket(SEARCH_BURST, now)
+            b.tokens, b.at = min(SEARCH_BURST, b.tokens + (now - b.at) * SEARCH_RATE), now
+            if b.tokens >= 1.0:
+                b.tokens -= 1.0
+                return 0
+            return max(1, math.ceil((1.0 - b.tokens) / SEARCH_RATE))
+
+    def open(self, person: str, place: str) -> tuple[int, bool]:
+        """(0 to answer, else the Retry-After seconds; True when this is one for the person's activity)."""
+        now = self.clock()
+        with self._lock:
+            mine = self._opened.setdefault(person, {})
+            for k in [k for k, (at, _) in mine.items() if now - at >= DAY_S]:
+                del mine[k]
+            got = mine.get(place)
+            if got is not None:
+                record = now - got[1] >= SHORT_S
+                if record:
+                    got[1] = now
+                return 0, record
+            recent = [at for at, _ in mine.values() if now - at < SHORT_S]
+            wait = 0.0
+            if len(recent) >= PLACES_SHORT:
+                wait = SHORT_S - (now - min(recent))
+            if len(mine) >= PLACES_DAY:
+                wait = max(wait, DAY_S - (now - min(at for at, _ in mine.values())))
+            if wait:
+                record = now - self._refused.get(person, -SHORT_S) >= SHORT_S
+                if record:
+                    self._refused[person] = now
+                return max(1, math.ceil(wait)), record
+            mine[place] = [now, now]
+            return 0, True

@@ -427,7 +427,7 @@ def device_routes(rig=None):
     answer), so what is tested is who gets in."""
     routes = [r for r in ROUTES if r.need != "public"]
     if rig is not None:
-        rig.flags["reads"] = True
+        rig.flags["reads"] = rig.flags["lookup"] = True
         rig.v1 = V1([r._replace(handler=lambda ctx: (200, {})) for r in routes] + rig.svc.routes(),
                     switches=rig.switches, resolver=rig.svc.resolve, limits=Limits(8, 16, rig.pace),
                     cad=SettingsOf(rig.dir))
@@ -940,7 +940,8 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
         if (r.method, r.path) == ("GET", "/api/v1/meta"):
             continue
         assert (r.need == "public") == (not r.path.startswith("/api/v1/")), (r.method, r.path)
-        assert r.flag == ("auth" if r in served or r.path == "/api/v1/me" else "reads"), (r.method, r.path)
+        want = "lookup" if r.path.startswith("/api/v1/places") else "reads"
+        assert r.flag == ("auth" if r in served or r.path == "/api/v1/me" else want), (r.method, r.path)
         assert r.role in ("read", "dispatch", "app", "platform") if r.need == "device" else r.role == "", r.path
     assert {(r.method, r.path) for r in served} == {(m, p) for m, p in AUTH_PATHS if p != "/api/v1/me"} | {
         ("POST", "/auth/v1/authorize")}

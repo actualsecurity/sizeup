@@ -121,8 +121,10 @@ def test_the_routes_need_a_device_the_reads_flag_and_the_least_role():
     from sizeup.api.v1.routes import ROUTES
     mine = [r for r in ROUTES if r.path not in ("/api/v1/meta", "/api/v1/me")]     # (/me: the sign-in's)
     assert {r.path for r in mine} == {"/api/v1/snapshot", "/api/v1/incidents", "/api/v1/incidents/{id}",
-                                      "/api/v1/incidents/{id}/size-up", "/api/v1/units", "/api/v1/alarms"}
-    assert all((r.method, r.need, r.flag, r.role) == ("GET", "device", "reads", "read") for r in mine)
+                                      "/api/v1/incidents/{id}/size-up", "/api/v1/units", "/api/v1/alarms",
+                                      "/api/v1/places", "/api/v1/places/size-up"}
+    assert all((r.method, r.need, r.role) == ("GET", "device", "read") for r in mine)
+    assert all(r.flag == ("lookup" if r.path.startswith("/api/v1/places") else "reads") for r in mine)
 
 
 def test_no_cad_here_is_a_403_not_an_empty_answer():

@@ -1,0 +1,280 @@
+"""GET /api/v1/places and /api/v1/places/size-up (#1257): look up an address or a named place and get its size-up with no
+call. A small invented gazetteer whose "Example Ave" is the one the calls of test_api_v1_reads.seed are on."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from urllib.parse import urlencode
+
+import pytest
+
+from sizeup.api.v1 import limits
+from sizeup.api.v1.handler import V1
+from sizeup.api.v1.limits import Lookups
+from sizeup.api.v1.switches import Switches
+from sizeup.cad import lookup
+from sizeup.geo import spelling
+from sizeup.geo.gazetteer import SCHEMA, Gazetteer
+from sizeup.geo.places import PlaceIndex
+from tests.test_api_v1_reads import LAT, LON, conforms, get, hdr, resolver, seed, v1_for
+from tests.test_api_v1_readonly import fingerprint
+from tests.test_settings import post
+
+SEARCH, SIZE_UP = "/api/v1/places", "/api/v1/places/size-up"
+ON = {"lookup": True}
+
+
+def gazetteer(path) -> Gazetteer:
+    """Example Ave in Port Chester (100-110, each number 10 m further north) and in Greenwich, Specimen Rd in Rye Brook,
+    a school at 104 Example Ave, and Sample St crossing the avenue."""
+    db = sqlite3.connect(path)
+    db.executescript(SCHEMA)
+    db.execute("INSERT INTO meta VALUES ('sources', '[]')")
+    db.executemany("INSERT INTO streets VALUES (?,?,?)", [(1, "example ave", "Example Ave"), (2, "specimen rd", "Specimen Rd"),
+                                                          (3, "sample st", "Sample St")])
+    rows = [(1, n, "Port Chester", LAT + n * 0.00009, LON) for n in range(100, 111, 2)]
+    rows += [(1, 100, "Greenwich", 41.04, -73.62), (2, 7, "Rye Brook", 41.02, -73.68), (3, 12, "Port Chester", 41.01, -73.67)]
+    db.executemany("INSERT INTO addresses VALUES (?,?,'',?,?,?,1)", rows)
+    db.execute("INSERT INTO intersections VALUES (1, 3, ?, ?, 'Port Chester')", (LAT + 0.02, LON))
+    db.execute("INSERT INTO landmarks (name, category, address, muni, lat, lon, source, aliases) VALUES "
+               "('Example School', 'school', '104 Example Ave', 'Port Chester', ?, ?, 'westchester-county', 'example school')",
+               (LAT + 104 * 0.00009, LON))
+    db.commit()
+    db.close()
+    return Gazetteer(path)
+
+
+def with_places(c, path):
+    ix = PlaceIndex(gazetteer(path))
+    c.place_source = lambda: ix
+    return c
+
+
+@pytest.fixture
+def cad(tmp_path):
+    c, ids = seed(tmp_path)
+    c.ids = ids
+    with_places(c, tmp_path / "gaz.sqlite")
+    c.addrs.catch_up()
+    c.v1 = v1_for(c, **ON)
+    return c
+
+
+def search(c, q, who="val", **more):
+    code, body, _ = get(c.v1, SEARCH, urlencode({"q": q, **more}), who=who)
+    assert code == 200, body
+    conforms(body, "GET", SEARCH)
+    return body
+
+
+def first(c, q, who="val"):
+    return search(c, q, who)["items"][0]
+
+
+def size_up(c, place, who="val"):
+    code, body, _ = get(c.v1, SIZE_UP, urlencode({"id": place["id"]}), who=who)
+    assert code == 200, body
+    conforms(body, "GET", SIZE_UP)
+    return body
+
+
+def looked(c):
+    return c.store.q("SELECT kind, summary, ok FROM user_activity WHERE route = ? ORDER BY id", (f"GET {SIZE_UP}",))
+
+
+# -- searching --------------------------------------------------------------------------------------------------------------
+
+def test_an_address_as_it_is_typed_with_our_district_first(cad):
+    found = search(cad, "100 exam")["items"]
+    assert [(p["kind"], p["label"], p["town"]) for p in found] == [
+        ("address", "100 Example Ave", "Port Chester"), ("address", "100 Example Ave", "Greenwich")]
+    assert found[0]["approximate"] is False and found[0]["lat"] == pytest.approx(LAT + 0.009)
+    assert first(cad, "101 example ave")["approximate"] is True              # between two house numbers
+    assert [p["town"] for p in search(cad, "100 example ave, greenwich")["items"]] == ["Greenwich"]
+    assert [p["town"] for p in search(cad, "102 example ave, rye brook")["items"]] == ["Port Chester", "Greenwich"]     # wrong town
+    assert len(search(cad, "100 example", limit=1)["items"]) == 1
+
+
+def test_places_and_crossings_and_a_street_alone(cad):
+    school = first(cad, "example sch")
+    assert (school["kind"], school["label"], school["detail"]) == ("place", "Example School", "104 Example Ave")
+    assert first(cad, "example ave & sample")["kind"] == "intersection"
+    body = search(cad, "specimen")
+    assert body["items"] == [] and body["number_needed"] is True
+    assert search(cad, "zzzzqq") == {"items": [], "number_needed": False, "server_time": pytest.approx(cad.clock())}
+
+
+def test_a_misspelt_word_is_put_right_only_when_nothing_matches(cad):
+    assert first(cad, "100 exmaple ave")["label"] == "100 Example Ave"          # two letters swapped
+    assert first(cad, "7 specimin")["label"] == "7 Specimen Rd"                 # one wrong
+    assert first(cad, "exampel scho")["label"] == "Example School"             # and the rest still being typed
+    assert search(cad, "100 qqqqqq ave")["items"] == []
+
+
+def test_the_words_readings():
+    vocab = ["ave", "example", "school", "specimen"]
+    assert spelling.readings(["100", "exmaple", "ave"], vocab) == ["100 example ave"]
+    assert spelling.readings(["exam"], vocab) == []                              # the start of a word: not misspelt
+    assert spelling.readings(["sc"], vocab) == [] and spelling.readings(["qqqqq"], vocab) == []
+    assert spelling.distances("exmap", "example")[0] == 1
+
+
+@pytest.mark.parametrize("query", ["", "q=ab", "q=" + "x" * 81, "q=example&limit=0", "q=example&near=1", "q=example&near=0,0"])
+def test_a_wrong_query_is_a_400(cad, query):
+    assert get(cad.v1, SEARCH, query)[0] == 400
+
+
+def test_with_no_gazetteer_the_search_is_unavailable(cad):
+    cad.place_source = None
+    cad._place_ix = None
+    code, body, _ = get(cad.v1, SEARCH, "q=example")
+    assert (code, body["error"]["code"]) == (503, "unavailable")
+
+
+def test_searching_records_nothing_and_logs_nothing_typed(cad):
+    before = fingerprint(cad)
+    search(cad, "100 example ave")
+    assert fingerprint(cad) == before and not any("Example" in line for line in cad.logged)
+
+
+def test_the_lookup_flag_is_its_own_and_off_by_default(cad):
+    for v1 in (v1_for(cad), V1(switches=Switches(lambda: False, lambda: ON), resolver=resolver, cad=cad)):
+        assert get(v1, SEARCH, "q=example")[0] == 404 and get(v1, SIZE_UP, "id=x")[0] == 404
+    assert get(cad.v1, SEARCH, "q=example", who=None)[0] == 401
+
+
+# -- the size-up ------------------------------------------------------------------------------------------------------------
+
+def test_a_places_history_is_every_call_there_open_ones_too(cad):
+    body = size_up(cad, first(cad, "100 example ave"))
+    assert body["history"]["total"] == 1 and body["history"]["recent"][0]["incident_id"] == str(cad.ids[0])
+    assert body["place"]["label"] == "100 Example Ave" and body["failed"] == []
+    assert body["hydrants"] is None and body["building"] is None            # no county layers here: not known
+    assert "Smoke showing" not in json.dumps(body) and "casey@" not in json.dumps(body)
+
+
+def test_the_building_of_a_named_place_has_its_notes_and_its_calls(cad):
+    cad.create({"type": "ALARM", "address": "104 Example Ave", "lat": LAT + 104 * 0.00009, "lon": LON, "operator": "Casey"})
+    cad.addrs.catch_up()
+    cad.premise.create({"where": "104 Example Ave", "text": "Invented hazard", "category": "hazard", "operator": "Casey"})
+    body = size_up(cad, first(cad, "example school"))
+    assert [n["text"] for n in body["premise"]] == ["Invented hazard"]
+    assert body["history"]["total"] >= 1
+
+
+def test_notes_follow_the_readers_role_as_on_an_incident(cad):
+    post(cad, "premise_visibility", action="set", key="medical", value="admin")
+    for category, text in (("access", "Box at the side door"), ("medical", "Invented medical note")):
+        cad.premise.create({"incident_id": cad.ids[0], "text": text, "category": category, "operator": "Casey"})
+    place = first(cad, "100 example ave")
+    for who, sees in (("val", {"access"}), ("jordan", {"access"}), ("casey", {"access", "medical"})):
+        got = size_up(cad, place, who)["premise"]
+        code, call, _ = get(cad.v1, f"/api/v1/incidents/{cad.ids[0]}", who=who)
+        assert code == 404 or got == call["premise"]
+        assert {n["category"] for n in got} == sees, who
+    assert size_up(cad, place, "val")["rev"] != size_up(cad, place, "casey")["rev"]
+
+
+def test_notes_that_cannot_be_read_are_null_never_none(cad, monkeypatch):
+    monkeypatch.setattr(cad.premise, "for_incident", lambda *a: 1 / 0)
+    body = size_up(cad, first(cad, "100 example ave"))
+    assert body["premise"] is None and body["failed"] == ["premise"] and body["preplan"] == []
+
+
+def test_with_the_address_not_keyed_nothing_of_the_building_is_said_to_be_none(cad, monkeypatch):
+    place = first(cad, "100 example ave")
+    monkeypatch.setattr(cad.addrs, "key_of", lambda *a, **k: 1 / 0)
+    body = size_up(cad, place)
+    assert (body["premise"], body["preplan"], body["history"]) == (None, None, None)
+    assert body["failed"] == ["premise", "preplan", "history"]
+
+
+def test_a_size_up_is_a_304_until_it_changes(cad):
+    place = first(cad, "100 example ave")
+    rev = size_up(cad, place)["rev"]
+    query = urlencode({"id": place["id"]})
+    assert get(cad.v1, SIZE_UP, query, **{"If-None-Match": f'"{rev}"'})[0] == 304
+    cad.premise.create({"incident_id": cad.ids[0], "text": "New", "category": "hazard", "operator": "Casey"})
+    assert get(cad.v1, SIZE_UP, query, **{"If-None-Match": f'"{rev}"'})[0] == 200
+
+
+@pytest.mark.parametrize("pid", ["", "abc", "!!", "W10", "A" * 700,
+                                 lookup.place_id({"kind": "street", "label": "x", "detail": "", "town": "", "lat": 41.0,
+                                                  "lon": -73.6, "approximate": False}),
+                                 lookup.place_id({"kind": "address", "label": "x", "detail": "", "town": "", "lat": 0.0,
+                                                  "lon": 0.0, "approximate": False})])
+def test_an_id_that_is_not_one_of_ours_is_a_404(cad, pid):
+    assert get(cad.v1, SIZE_UP, urlencode({"id": pid}))[0] == 404
+    assert looked(cad) == []
+
+
+# -- what is recorded, and the limits ---------------------------------------------------------------------------------------
+
+def test_a_look_up_is_a_line_in_the_persons_activity_and_the_only_write(cad):
+    place = first(cad, "100 example ave")
+    before = fingerprint(cad)
+    size_up(cad, place)
+    size_up(cad, place)                                                             # a refresh: not again
+    after = fingerprint(cad)
+    assert {k for k in after if after[k] != before[k]} <= {"user_activity", "sqlite_sequence"}
+    assert looked(cad) == [{"kind": "search", "summary": "App look-up: 100 Example Ave, Port Chester", "ok": 1}]
+    assert not any("Example" in line for line in cad.logged)
+
+
+def test_past_the_limit_of_places_is_a_429_and_a_place_opened_stays_open(cad, monkeypatch):
+    monkeypatch.setattr(limits, "PLACES_SHORT", 2)
+    a, b, c = (first(cad, f"{n} example ave") for n in (100, 102, 104))
+    size_up(cad, a), size_up(cad, b)
+    code, body, headers = get(cad.v1, SIZE_UP, urlencode({"id": c["id"]}))
+    assert (code, body["error"]["code"]) == (429, "rate_limited") and int(headers["Retry-After"]) > 0
+    get(cad.v1, SIZE_UP, urlencode({"id": c["id"]}))
+    size_up(cad, a)                                                                  # already open: free
+    size_up(cad, c, "jordan")                                                        # another person's own limit
+    assert [r["kind"] for r in looked(cad)] == ["search", "search", "refused", "search"]
+    assert get(cad.v1, f"/api/v1/incidents/{cad.ids[0]}/size-up")[0] in (200, 404)   # incidents are not affected
+
+
+def test_the_limits_over_time():
+    now = [0.0]
+    lk = Lookups(lambda: now[0])
+    for n in range(limits.PLACES_SHORT):
+        assert lk.open("v", f"p{n}") == (0, True)
+    assert lk.open("v", "p0") == (0, False) and lk.open("v", "new")[0] == limits.SHORT_S
+    now[0] = limits.SHORT_S
+    assert lk.open("v", "p0") == (0, True)                          # recorded again after 10 minutes, still free
+    day = 0
+    for day in range(1, 10):
+        now[0] = day * limits.SHORT_S
+        for n in range(limits.PLACES_SHORT):
+            lk.open("v", f"d{day}-{n}")
+    wait, _ = lk.open("v", "one more")
+    assert wait > limits.SHORT_S and sum(1 for _ in lk._opened["v"]) == limits.PLACES_DAY
+    now[0] = limits.DAY_S + 9 * limits.SHORT_S
+    assert lk.open("v", "one more") == (0, True)
+    assert [lk.search("v") for _ in range(int(limits.SEARCH_BURST) + 1)][-1] > 0
+
+
+def test_a_fault_in_recording_never_costs_the_answer(cad, monkeypatch):
+    monkeypatch.setattr(cad.activity, "record", lambda *a, **k: 1 / 0)
+    size_up(cad, first(cad, "100 example ave"), "casey")
+
+
+def test_around_and_documents_go_with_it_when_the_hub_sends_them(cad, monkeypatch):
+    """The two parts whose own handlers are #1262's and #1256's, stood in for here: asked about the place's map point and
+    building, sent as they come, and named in `failed` when they cannot be read."""
+    asked = []
+    place = first(cad, "100 example ave")
+    reads, val = cad.v1.reads, resolver(hdr("val"))
+    stand_in = type("A", (), {"read": lambda self, inc: asked.append(inc) or {"weather": None}})()
+    monkeypatch.setattr(cad, "around", stand_in, raising=False)
+    monkeypatch.setattr(reads, "_documents", lambda inc, may: asked.append((inc["bldg_key"], may)) or [], raising=False)
+
+    def ask(**on):
+        return reads.place_size_up({"id": [place["id"]]}, val, {}, **on)[1]
+    assert not {"around", "documents"} & set(ask())
+    body = ask(with_around=True, with_documents=True)
+    assert body["around"] == {"weather": None} and body["documents"] == [] and body["failed"] == []
+    assert (asked[0]["lat"], asked[1]) == (place["lat"], ("100|example ave|port chester", "viewer"))
+    monkeypatch.setattr(reads, "_documents", lambda *a: 1 / 0)
+    body = ask(with_documents=True)
+    assert body["documents"] is None and body["failed"] == ["documents"]

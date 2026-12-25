@@ -35,7 +35,7 @@ def resolver(headers):
 
 
 def make_v1(cad):
-    return V1(switches=Switches(lambda: True, lambda: {"reads": True, "auth": True}), resolver=resolver, cad=cad,
+    return V1(switches=Switches(lambda: True, lambda: {"reads": True, "auth": True, "lookup": True}), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
 
@@ -84,6 +84,8 @@ def test_the_writes_flag_does_not_exist():
 def cad(tmp_path):
     c, ids = seed(tmp_path, calls=4)
     c.ids = ids
+    from tests.test_api_v1_places import with_places
+    with_places(c, tmp_path / "gaz.sqlite")
     link_radio(c, ids[0], "FG1-ours", "", "Engine 60 on scene")
     c.premise.create({"incident_id": ids[0], "text": "Knox box at the side door", "category": "access",
                       "operator": "Casey"})
@@ -94,10 +96,12 @@ def cad(tmp_path):
 def all_gets(cad):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
-             "/api/v1/me": ""}
+             "/api/v1/me": "", "/api/v1/places": "q=example+school"}
     out = []
     for r in ROUTES:
-        if r.method != "GET" or r.path == "/api/v1/meta":
+        # a place's size-up writes its line in the person's activity, the one read that may (tests/test_api_v1_places.py
+        # holds it to that table)
+        if r.method != "GET" or r.path in ("/api/v1/meta", "/api/v1/places/size-up"):
             continue
         if "{id}" in r.path:
             out += [(r.path.replace("{id}", str(i)), "") for i in cad.ids + [999999]]       # and one that is not there

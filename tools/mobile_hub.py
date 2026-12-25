@@ -41,7 +41,7 @@ def resolver(headers):
 
 def mobile():
     from sizeup.api.v1.switches import Switches
-    return Switches(lambda: True, lambda: {"reads": True, "auth": True})
+    return Switches(lambda: True, lambda: {"reads": True, "auth": True, "lookup": True})
 
 
 class MadeUpAccess:

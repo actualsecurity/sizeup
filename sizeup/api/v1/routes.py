@@ -90,6 +90,8 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/incidents", reads.incidents, "device", "reads", "read"),
     Route("GET", "/api/v1/incidents/{id}", reads.incident, "device", "reads", "read"),
     Route("GET", "/api/v1/incidents/{id}/size-up", reads.size_up_of, "device", "reads", "read"),
+    Route("GET", "/api/v1/places", reads.places, "device", "lookup", "read"),
+    Route("GET", "/api/v1/places/size-up", reads.place_size_up_of, "device", "lookup", "read"),
     Route("GET", "/api/v1/units", reads.units, "device", "reads", "read"),
     Route("GET", "/api/v1/alarms", reads.alarms, "device", "reads", "read"),
     Route("GET", "/api/v1/me", me, "device", "auth", "read"),

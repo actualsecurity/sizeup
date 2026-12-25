@@ -38,7 +38,7 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
 
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
 - **Also written: the activity log.** The app's sign-ins and refusals are lines in the person's activity, and so is each
-  place they look up ([§10.2.1](#1021-look-up-a-size-up-with-no-call-1257-spec-only)).
+  place they look up ([§10.2.1](#1021-look-up-a-size-up-with-no-call-1257)).
 - A read must not write either: `tests/test_api_v1_readonly.py` fingerprints every table of `cad.sqlite` around every
   read route and fails if one changes (for example, a person not yet on the user list is never added by a read).
 
@@ -1383,7 +1383,7 @@ department's earlier calls there. A device, the `reads` flag, the `read` role; t
   the call moves or the data changes (64 answers at most). A request waits 3 s at most for another's answer, then says
   `failed`. An answer whose hose lays faulted is not kept.
 
-### 10.2.1 Look-up: a size-up with no call (#1257, spec only)
+### 10.2.1 Look-up: a size-up with no call (#1257)
 
 For a call that comes in by phone or radio before it is in the system, for a wrong address, and for learning buildings.
 `GET /api/v1/places?q=` searches; `GET /api/v1/places/size-up?id=` gives one result's notes, pre-plan points, hydrants,
@@ -1402,7 +1402,12 @@ default), the `read` role.
 - **Address history is sensitive.** Per person, over all their devices: 30 different places in 10 minutes, 150 in a day
   (the numbers are the admin's to change); a place already opened that day is free. Each place opened is a line in the
   person's activity (kind `search`, at most once in 10 minutes for the same place), readable by them and the platform
-  admins, kept 90 days, as a console search is. Keystrokes are not recorded, and the logs never hold an address.
+  admins, kept 90 days, as a console search is. Keystrokes are not recorded, and the logs never hold an address. Reaching
+  a limit is a `refused` line. The limits are counted by the running hub.
+- **Cost:** a search is one pass of the index in memory, a few milliseconds of one core with about a thousand place
+  names; one that finds nothing may cost a few tens of milliseconds while the misspelt word is looked for (4 a
+  second per person at most). A place's size-up costs what an incident's does, and its hydrants and building are kept
+  apart from the calls' (64 answers), so browsing never pushes out what a tone-out's phones are reading.
 - **The one write by a read** is that activity line (`user_activity`, beside the sign-in's lines). Nothing else changes.
 
 ### 10.3 Responder status and duty (#567, spec only)
