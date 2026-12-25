@@ -3,5 +3,6 @@ items:
     since: 1767204000.0
     until: 1767247200.0
 mine: {"on": false, since: null, until: null, updated_at: null}
+last_seq: 58
 server_time: 1767225700.0
 rev: 1a2b3c4d5e6f7081
