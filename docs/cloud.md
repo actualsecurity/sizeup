@@ -3729,15 +3729,19 @@ given in the meantime notwithstanding (the push says who gave it). With the butt
 | nothing names its unit, on a shared channel (every county talkgroup, the paging channel) | an open call operates on it: its operating channel, or one of its units heard there. On a fire channel (the alarm channels, paging, the county's fire talkgroups) where a call's channel isn't known: any open emergency call (the dispatch and airport talkgroups: any open emergency call) |
 
 **Another department's radio** (button or mayday): every radio ID on the transmission has a talker alias that names
-a unit or a department ("E88 P1", "77A2", a chief's number, "SAMPLETOWN FF"; not empty, the ID, a filler such as
+a unit or a department ("E88 P1", "77A2", a chief's number, "SAMPLETOWN FD"; a town name or its initials only with
+FD, FIRE, DEPT, EMS, CHIEF, CAR or a unit number beside it, and not after an initial, rank or role, since towns are
+surnames too; not empty, the ID, a filler such as
 "Portable 1", a console's, or only a person's name, which may be one of ours), and none of them, nor a label a person
 gave, is ours. Only P25. It is pushed when it is on an open call: as above, or its alias's unit code (portable
 suffix aside) is on the call's county-feed unit list, its outside units or a unit put on it, or the alias's
 department (county mutual aid plan) is working on the call. A mayday also when the words name us, or under the
 rule above. Else the card's hover says **Another department's radio: <alias>**.
+A mutual-aid **button** whose department isn't on the call is not pushed; only a mayday is.
 
 **Any open emergency call** is one with a transmission linked, a unit status or time, or a timeline line in the
-6 hours before the alarm (or since); a call made that recently counts. If that can't be told it counts.
+6 hours before the alarm (or since); a call made that recently counts. With a unit of ours still assigned and not
+cleared it counts until 24 hours after its last activity. If that can't be told it counts.
 
 A call entered after the button counts too, while the button is young enough to push.
 **In doubt it pushes**: any error or missing data in the decision (logged).

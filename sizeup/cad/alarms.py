@@ -477,6 +477,7 @@ def aircraft_text(ev: dict) -> str:
 
 # "Any open emergency call" (an unidentified radio's) is one with something on it this recently (Alarms._live)
 STALE_CALL_S = 6 * 3600.0
+STALE_ASSIGNED_S = 24 * 3600.0          # ... or this recently, while a unit of ours is still on it
 # A talker alias that names nobody: the words radios are filled with before anyone names them, and their numbers
 GENERIC_ALIAS = re.compile(r"(?:unknown|unk)(?![a-z]).*|(?:(?:mrrs|radio|portable|port|mobile|mob|subscriber|unit|spare|loaner|cache|test|"
                            r"user|talker|console|consolette|disp|base|default|new|temp|id|rid|p25|p|fd|fire|ems|fg|tac|"
@@ -488,17 +489,44 @@ PORTABLE_SUFFIX = re.compile(r"(?<=\d)[\s\-]*(?:PORTABLE|PORT|PT|P|MOBILE|MOB)[\
 HOME_ALIAS = re.compile(r"^\W*(?:P[\s._-]*C(?:[\s._-]*F[\s._-]*D)?(?![A-Za-z])|P(?:OR)?T[\s._-]*CH[A-Za-z]*)"
                         r"(?![\s._-]*(?:PD|EMS|POLICE|AMB))", re.I)
 ROLE_SUFFIX = re.compile(r"(?<=\d)[\s\-]*(?:FF|OFF|OIC|LT|CPT|CAPT)\d*$", re.I)
+DEPARTMENT_WORDS = {"fd", "fire", "dept", "department", "ems", "chief", "car"}      # (says_department)
+PERSON_WORDS = {"lt", "lieutenant", "capt", "cpt", "captain", "ff", "firefighter", "chief", "asst", "ast", "deputy",
+                "off", "officer", "oic", "sgt", "medic", "emt", "probie", "mr", "ms", "mrs"}
 NOT_A_TOWN = {"fire", "department", "dept", "fd", "district", "volunteer", "vol", "company", "co", "the", "of"}
 
 
-def says_department(alias: str, department: str) -> bool:
-    """The alias names the department or its town: "SAMPLETOWN FF", "RB CHIEF" (Rye Brook)."""
+def says_department(alias: str, department: str, as_department: bool = False) -> bool:
+    """The alias names the department or its town: "SAMPLETOWN FF", "RB CHIEF" (Rye Brook).
+
+    as_department, to call a radio another department's: a town is often a surname too, so the name counts only with a
+    word that makes it a department before or after it (DEPARTMENT_WORDS, a unit code or number), and never after an
+    initial, a rank or a role (CHIEF with no number): "J SAMPLETOWN" may be our own firefighter."""
     town = [w for w in re.findall(r"[a-z]+", str(department or "").lower()) if w not in NOT_A_TOWN]
     if not town:
         return False
-    said = " " + " ".join(re.findall(r"[a-z]+", str(alias or "").lower())) + " "
+    said = re.findall(r"[a-z0-9]+", str(alias or "").lower())
     short = "".join(w[0] for w in town)
-    return f" {' '.join(town)} " in said or (len(town) > 1 and (f" {short} " in said or f" {short}fd " in said))
+    forms = [town] + ([[short], [short + "fd"]] if len(town) > 1 else [])
+
+    def number(i: int) -> bool:
+        return 0 <= i < len(said) and any(c.isdigit() for c in said[i])
+    for form in forms:
+        for i in range(len(said) - len(form) + 1):
+            j = i + len(form)
+            if said[i:j] != form:
+                continue
+            if not as_department:
+                return True
+            before = said[i - 1] if i else ""
+            after = said[j] if j < len(said) else ""
+            if before == "chief" and number(i - 2):
+                return True
+            if before in PERSON_WORDS or (len(before) == 1 and before.isalpha()):
+                continue
+            if (len(town) > 1 and form == [short + "fd"]) or after in DEPARTMENT_WORDS or number(j) \
+                    or before in DEPARTMENT_WORDS or number(i - 1):
+                return True
+    return False
 
 
 def real_alias(alias: str, radio_id: str) -> bool:
@@ -1401,11 +1429,15 @@ class Alarms:
         if not said:
             return False
         board = self.cad.outside._board()
-        own = {*self.cad.radios.pcfd, *(r["name"] for r in self.store.q(
-            "SELECT name FROM units WHERE board = 'main' AND department = '' AND mutual_aid = 0"))}
+        own = self._own_units()
         if self._alias_forms(a, board) & {f for code in own for f in self._forms(code, board)}:
             return True
         return any(rx.search(x) for code in own for rx in [self._own_rx(code, board)] for x in said)
+
+    def _own_units(self) -> set[str]:
+        """The department's own: its apparatus and chiefs, and its other codes on the main board (_identity)."""
+        return {*self.cad.radios.pcfd, *(r["name"] for r in self.store.q(
+            "SELECT name FROM units WHERE board = 'main' AND department = '' AND mutual_aid = 0"))}
 
     def _own_rx(self, code: str, board: dict):
         """Our unit's code anywhere in an alias, whatever is stuck to it: "E64FF1", "ENG64", "C2391", "2391A"."""
@@ -1423,16 +1455,18 @@ class Alarms:
         return re.compile("|".join(alts) or r"(?!)", re.I)
 
     def _names_a_unit(self, alias: str) -> bool:
-        """The alias holds a unit's designation or a department's name. A person's ("J SMITH", "LT JONES") is not
-        evidence of whose radio it is: it may well be ours."""
+        """The alias holds a unit's designation or names a department as one. A person's ("J SMITH", "LT JONES", a
+        surname that is a town) is not evidence of whose radio it is: it may well be ours."""
         outside = self.cad.outside
         board = outside._board()
         runs = alias_codes(alias)
-        if any(spoken(r) or spoken(r.upper()) or outside.county_dept(r) or _key(r) in board for r in runs):
+        whole = " ".join(str(alias or "").split())       # a board code with no number ("PCPD"): only as the whole alias
+        if any(spoken(r) or spoken(r.upper()) or outside.county_dept(r)
+               or (_key(r) in board and (r == whole or any(c.isdigit() for c in r))) for r in runs):
             return True
         units, numbers = outside.county()
         names = {*units.values(), *numbers.values(), *self.store.lists.joint_response}
-        return any(says_department(alias, d) for d in names)
+        return any(says_department(alias, d, as_department=True) for d in names)
 
     def _other_department(self, a: dict, labelled: bool) -> str:
         """The aliases when the radio is identified as another department's: every ID on the transmission has one that
@@ -1541,7 +1575,8 @@ class Alarms:
 
     def _live(self, iid: int, at: float) -> bool:
         """Not plainly stale: the call was made or accepted, or had a timeline line, a unit status change, a unit's
-        time or a transmission linked to it, within STALE_CALL_S before `at` (or since). An error: live."""
+        time or a transmission linked to it, within STALE_CALL_S before `at` (or since); with a unit of ours still
+        assigned and not cleared, within STALE_ASSIGNED_S. An error: live."""
         try:
             last = self.store.one(
                 "SELECT MAX(t) AS t FROM ("
@@ -1555,7 +1590,14 @@ class Alarms:
                 "WHERE incident_id = ? "
                 "UNION ALL SELECT MAX(r.start) FROM radio_links l JOIN radio_traffic r ON r.id = l.traffic_id "
                 "WHERE l.incident_id = ?)", (iid,) * 6)["t"]
-            return last is None or float(last) >= at - STALE_CALL_S
+            if last is None or float(last) >= at - STALE_CALL_S:
+                return True
+            if float(last) < at - STALE_ASSIGNED_S:
+                return False
+            own = self._own_units()                    # a long, quiet job we are still on
+            return any(r["name"] in own for r in self.store.q(
+                "SELECT u.name FROM assignments s JOIN units u ON u.id = s.unit_id WHERE s.incident_id = ? AND "
+                "s.assigned_at IS NOT NULL AND s.cleared_at IS NULL", (iid,)))
         except Exception as e:  # noqa: BLE001 - when in doubt, the call is live
             self.log(f"alarms: call age: {type(e).__name__}")
             return True

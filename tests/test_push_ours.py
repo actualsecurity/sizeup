@@ -628,15 +628,15 @@ def outside_unit(cad, iid, code, dept="Sampletown FD"):
                    "VALUES (?, ?, 'radio', 0, ?)", (iid, oid, time.time()))
 
 
-def age(cad, iid, hours):
-    """Everything on the call, this long ago."""
+def age(cad, iid, hours, cleared=True):
+    """Everything on the call, this long ago (cleared: its units went then; else they are still on it)."""
     then = time.time() - hours * 3600
     with cad.store.tx() as db:
         db.execute("UPDATE incidents SET created_at = ?, accepted_at = ? WHERE id = ?", (then, then, iid))
         db.execute("UPDATE events SET at = ? WHERE incident_id = ?", (then, iid))
         db.execute("UPDATE unit_history SET at = ? WHERE incident_id = ?", (then, iid))
-        db.execute("UPDATE assignments SET assigned_at = ?, dispatched_at = ?, enroute_at = NULL, onscene_at = NULL "
-                   "WHERE incident_id = ?", (then, then, iid))
+        db.execute("UPDATE assignments SET assigned_at = ?, dispatched_at = ?, enroute_at = NULL, onscene_at = NULL, "
+                   "cleared_at = ? WHERE incident_id = ?", (then, then, then if cleared else None, iid))
 
 
 def sent(cad, ntfy, kind):
@@ -847,4 +847,55 @@ def test_a_unit_or_department_alias_is_another_departments(tmp_path, ntfy, alias
     cad = setup(tmp_path, ntfy)
     call(cad, "E64")
     radio(cad, "button", unit=alias)
+    assert pushed(cad, ntfy) == []
+
+
+# -- a surname that is a town; a long quiet job -----------------------------------------------------------------------
+
+NAMES = ["SAMPLETOWN", "J SAMPLETOWN", "JOHN SAMPLETOWN", "SAMPLETOWN J", "FF SAMPLETOWN", "LT SAMPLETOWN",
+         "CAPT SAMPLETOWN", "CHIEF SAMPLETOWN", "SAMPLETOWN FF", "LT SAMPLETOWN FD", "M ELM HOLLOW", "FF ELM HOLLOW",
+         "ELM HOLLOW", "EH", "J EH"]
+DEPARTMENTS = ["SAMPLETOWN FD", "SAMPLETOWN FIRE", "SAMPLETOWN DEPT", "SAMPLETOWN EMS", "SAMPLETOWN CHIEF",
+               "SAMPLETOWN CAR", "SAMPLETOWN 5", "SAMPLETOWN E988", "FD SAMPLETOWN", "CAR SAMPLETOWN",
+               "2 CHIEF SAMPLETOWN", "ELM HOLLOW FD", "EH FD", "EHFD", "EH CHIEF"]
+
+
+def two_towns(tmp_path, ntfy):
+    cad = setup(tmp_path, ntfy)
+    cad.outside._county = ({"E9901": "Sampletown FD", "E9902": "Elm Hollow FD"}, {})
+    call(cad, "E64")
+    return cad
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("alias", NAMES)
+def test_an_alias_shaped_like_a_persons_name_is_unidentified(tmp_path, ntfy, kind, alias):
+    cad = two_towns(tmp_path, ntfy)
+    a = radio(cad, kind, unit=alias)
+    assert a["push_note"] == (m.PUSH_CALL_ON_CHANNEL if kind == "button" else m.PUSH_OPEN_EMERGENCY)
+    assert len(sent(cad, ntfy, kind)) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("alias", DEPARTMENTS)
+def test_an_alias_shaped_like_a_department_is_anothers(tmp_path, ntfy, kind, alias):
+    cad = two_towns(tmp_path, ntfy)
+    a = radio(cad, kind, unit=alias)
+    assert a["push_note"] == m.NOPUSH_OTHER_DEPT and sent(cad, ntfy, kind) == []
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("hours, live", [(7, True), (23, True), (25, False)])
+def test_a_quiet_call_our_unit_is_still_on_is_live_for_a_day(tmp_path, ntfy, kind, hours, live):
+    cad = setup(tmp_path, ntfy)
+    age(cad, call(cad, "E64"), hours, cleared=False)
+    radio(cad, kind, unit="")
+    assert len(sent(cad, ntfy, kind)) == int(live)
+
+
+@pytest.mark.parametrize("unit", [THEIRS, ""])
+def test_a_quiet_call_with_no_unit_of_ours_on_it_goes_stale(tmp_path, ntfy, unit):
+    cad = setup(tmp_path, ntfy)
+    age(cad, call(cad, *([unit] if unit else [])), 7, cleared=False)
+    radio(cad, "button", unit="")
     assert pushed(cad, ntfy) == []
