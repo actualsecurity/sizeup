@@ -311,6 +311,7 @@ enabled = false
 # features: what is switched on. "incoming_page": the app's button that warns a call is coming (docs/mobile-api.md
 # section 4.1). Needs "auth" and "push" here too, and
 # [prealert]: phones must get alerts. Who may press it: Settings > Users.
+# "around" (#1262): weather, road closures, rail and highways in the app's size-up.
 # features = []
 # max_requests = 8
 # max_streams = 16
@@ -322,7 +323,7 @@ enabled = false
 # wildcard); apple_team_id 10 characters A-Z 0-9; at most 8
 # apple_bundle_ids; android_sha256 at most 8 certificates, UPPERCASE hex pairs joined by colons (32 pairs).
 # apple_* and android_* fill the /.well-known/ association files (public values).
-# features = ["auth"]   # or "around" (#1262: weather, road closures, rail and highways in the size-up)
+# features = ["auth"]
 # clients = [{ id = "sizeup-ios", platform = "ios", redirect_uris = ["https://hub.example.org/app/signed-in"] }]
 # apple_team_id = "ABCDE12345"
 # apple_bundle_ids = ["org.example.sizeup"]
