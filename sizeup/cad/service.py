@@ -3285,10 +3285,13 @@ class Cad:
         cur = self.store.incident(iid)
         have = {e["text"] for e in self.store.q("SELECT text FROM events WHERE incident_id = ? AND kind = 'tones'", (iid,))}
         new = [x for x in dict.fromkeys(lines) if x not in have]
-        if new:
+        urgent = card.get("emergency") and not cur["emergency"]
+        if new or urgent:
             with self.store.tx() as db:
                 for x in new:
                     self.store._event(db, iid, "tones", x, "Paging", at=self.clock())
+                if urgent:
+                    self.store.page_emergency(db, iid, card.get("type") or "", card.get("subtype") or "", self.clock())
         cross = (card.get("cross_street") or "").strip()
         if (cross and not (cur["cross_street"] or "").strip() and cur["status"] in ("queued", "pending", "active")
                 and "location" not in self.sources.manual(iid)):
@@ -3328,10 +3331,14 @@ class Cad:
         if base and not any(x == base or x.startswith(base + " · feed: ") for x in have):   # once per reading
             texts.append(base + (f" · feed: {feed}" if feed else ""))   # (feed: "" when that disagreement is said)
         new = [x for x in dict.fromkeys(texts) if x not in have]
-        if new:
+        # as its own card would be: an emergency unless its type says otherwise
+        urgent = not cur["emergency"] and self.lists.is_emergency(f.get("type") or "", f.get("subtype") or "")
+        if new or urgent:
             with self.store.tx() as db:
                 for x in new:
                     self.store._event(db, iid, "tones", x, "Paging", at=self.clock())
+                if urgent:
+                    self.store.page_emergency(db, iid, f.get("type") or "", f.get("subtype") or "", self.clock())
         cross = (f.get("cross_street") or "").strip()
         if (cross and not (cur["cross_street"] or "").strip() and cur["status"] in ("queued", "pending", "active")
                 and "location" not in self.sources.manual(iid)):          # a person's location: theirs, cross too

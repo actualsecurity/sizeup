@@ -453,12 +453,12 @@ def test_every_device_route_is_a_401_for_every_bad_credential(rig):
     tok = rig.sign_in(CASEY)
     cases = bad_credentials(rig, tok["access_token"])
     for route in device_routes(rig):
-        path = route.path.replace("{id}", "x")
+        path = route.path.replace("{id}", "x").replace("{key}", "x")
         for name, (headers, want) in cases.items():
             s, body = rig.api(path, headers=headers, method=route.method)
             assert (s, body["error"]["code"]) == (401, want), (route.path, name)
         s, body = rig.api(path, tok["access_token"], method=route.method)
-        assert s == 200, route.path  # and the good one still works
+        assert s == (403 if route.role == "app" else 200), route.path  # and the good one still works (CASEY: no admin)
 
 
 def test_a_revoked_device_and_a_deactivated_user_are_a_401_on_every_device_route(rig):
@@ -467,7 +467,7 @@ def test_a_revoked_device_and_a_deactivated_user_are_a_401_on_every_device_route
     rig.dir.set(OTIS, active=0)
     first = True
     for route in device_routes(rig):
-        path = route.path.replace("{id}", "x")
+        path = route.path.replace("{id}", "x").replace("{key}", "x")
         was = rig.api(path, revoked["access_token"], method=route.method)
         assert was[1]["error"]["code"] == "device_revoked"
         # the first call after the deactivation says why, and revokes the device; from then on it is a revoked one
@@ -944,8 +944,9 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
             continue
         assert (r.need == "public") == (not r.path.startswith("/api/v1/")), (r.method, r.path)
         live = r.path in ("/api/v1/changes", "/api/v1/stream")
-        flag = "auth" if r in served or r.path == "/api/v1/me" else "incoming_page" if "incoming-page" in r.path else (
-            "stream" if live else "responders" if r.path.endswith(("/responders", "/response", "/duty")) else "reads")
+        flag = ("auth" if r in served or r.path == "/api/v1/me" else "incoming_page" if "incoming-page" in r.path
+                else "stream" if live else "responders" if r.path.endswith(("/responders", "/response", "/duty"))
+                else "push" if r.path.startswith("/api/v1/me/") else "reads")
         assert r.flag == flag, (r.method, r.path)
         assert r.role in ("read", "dispatch", "app", "platform") if r.need == "device" else r.role == "", r.path
     assert {(r.method, r.path) for r in served} == {(m, p) for m, p in AUTH_PATHS if p != "/api/v1/me"} | {
