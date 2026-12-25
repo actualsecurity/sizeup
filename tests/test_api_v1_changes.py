@@ -1932,6 +1932,16 @@ def test_a_device_opening_streams_it_never_reads_holds_no_threads(hub, monkeypat
             s.close()
 
 
+def test_a_stream_evicted_before_its_server_thread_is_ready_is_still_shut(rig):
+    """The client has its 200 before the server's thread gets to the stream (a loaded machine): a newer one takes its
+    slot in between, and the connection is shut as soon as that thread arrives, not after STREAM_WRITE_S."""
+    old = [rig.v1.respond("GET", "/api/v1/stream", "", {})[1] for _ in range(3)][0]     # the third evicts the first
+    shut, order = [], []
+    old.shut = lambda: shut.append(1)                       # (only now does the old stream's thread reach the server)
+    old.run(lambda raw: order.append(len(shut)))
+    assert shut and order[0] == 1                           # shut before the first write
+
+
 # -- an evicted stream is waited for with no request slot held; a late radio-log write is announced -----------------
 
 def test_the_old_stream_is_ended_after_the_request_slot_is_given_back(rig, monkeypatch):
