@@ -947,6 +947,8 @@ class App:
         _mark("providers")
         self.weather.speak_on = lambda: bool(getattr(self.cad, "weather_speak", False))
         self.weather.speaker = self._weather_voice
+        # the app's size-up (#1262): what these already hold, around a call
+        self.cad.around.connect(weather=self.weather, roads=self.roads, roadwork=self.roadwork)
         if cfg.prealert_enabled:
             from sizeup.prealert import PreAlerts
             # the topics: env over Settings (the DB) over the config file (Pushes.prealert_topics); none set: the feed is off

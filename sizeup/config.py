@@ -634,7 +634,7 @@ def _mobile(data: dict, role: str) -> dict:
 
 
 # the features a config can switch on; the others (switches.FEATURES) wait for the pull request that proves them
-MOBILE_FEATURES = ("auth",)
+MOBILE_FEATURES = ("auth", "around")
 MOBILE_CLIENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MOBILE_HTTPS_URI = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^\s#*?]*")    # an app link: no wildcard, no query
 MOBILE_STRINGS = {"apple_team_id": re.compile(r"[A-Z0-9]{10}"),

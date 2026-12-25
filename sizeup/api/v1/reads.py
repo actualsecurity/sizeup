@@ -203,7 +203,7 @@ class Reads:
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
-    def size_up(self, raw_id: str, headers) -> tuple:
+    def size_up(self, raw_id: str, headers, with_around: bool = False) -> tuple:
         """The same for every role: hydrants, county records and past calls are open to anyone signed in on the console."""
         if not re.fullmatch(r"[0-9]{1,12}", raw_id):
             return error(404, "not_found", "no such incident")
@@ -219,7 +219,15 @@ class Reads:
                 self.log(f"api v1: size-up {name}: {type(e).__name__}")
                 parts[name] = None
                 failed.append(name)
-        body = with_rev(size_up(inc, parts, failed))
+        body = size_up(inc, parts, failed)
+        if with_around:                                                 # (flag off: the answer as it was)
+            try:
+                body["around"] = self._cad.around.read(inc)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"api v1: size-up around: {type(e).__name__}")
+                body["around"] = None
+                failed.append("around")
+        body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
     def units(self, query: dict, headers) -> tuple:
@@ -276,7 +284,7 @@ def incident(ctx):
 
 
 def size_up_of(ctx):
-    return _serve(ctx, lambda r: r.size_up(ctx.params["id"], ctx.headers))
+    return _serve(ctx, lambda r: r.size_up(ctx.params["id"], ctx.headers, ctx.features.get("around") is True))
 
 
 def units(ctx):
