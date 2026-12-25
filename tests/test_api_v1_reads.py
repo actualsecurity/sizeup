@@ -119,8 +119,9 @@ def test_no_principal_is_a_401_and_a_flag_off_is_a_404(cad, path):
 
 def test_the_routes_need_a_device_the_reads_flag_and_the_least_role():
     from sizeup.api.v1.routes import ROUTES
-    mine = [r for r in ROUTES if r.path not in ("/api/v1/meta", "/api/v1/me")     # (/me: the sign-in's)
-            and r.flag != "incoming_page"]                                        # (its own: test_incoming.py)
+    own = ("/api/v1/meta", "/api/v1/me", "/api/v1/changes", "/api/v1/stream")   # (the sign-in's and the change log's)
+    mine = [r for r in ROUTES if r.path not in own
+            and r.flag not in ("incoming_page", "responders")]     # (their own: test_incoming.py, test_api_v1_responders.py)
     assert {r.path for r in mine} == {"/api/v1/snapshot", "/api/v1/incidents", "/api/v1/incidents/{id}",
                                       "/api/v1/incidents/{id}/size-up", "/api/v1/units", "/api/v1/alarms"}
     assert all((r.method, r.need, r.flag, r.role) == ("GET", "device", "reads", "read") for r in mine)
@@ -147,7 +148,8 @@ def test_each_object_carries_the_hash_of_the_rest_of_it(cad):
     for kind in ("incidents", "units", "alarms"):
         for o in snap[kind]:
             body = {k: v for k, v in o.items() if k != "rev"}
-            assert o["rev"] == rev_of(body)
+            # an incident item's also covers what only its detail shows (serialize.incident_revs): opaque to a client
+            assert (o["rev"] == rev_of(body)) == (kind != "incidents")
     inc, unit = snap["incidents"][0], snap["units"][0]
     assert unit["rev"] == get(v1, "/api/v1/units", "limit=1")[1]["items"][0]["rev"]
     assert inc["rev"] != unit["rev"]
@@ -664,12 +666,13 @@ def test_alarms_open_then_recent_and_a_cad_fault_is_a_503(cad):
 def counted_builds(c):
     built = {"incidents": 0, "units": 0}
     for name in built:
-        real = getattr(c.store, name)
+        method = {"incidents": "incidents_lean"}.get(name, name)          # (what the list is built from)
+        real = getattr(c.store, method)
 
         def counted(*a, _real=real, _k=name, **kw):
             built[_k] += 1
             return _real(*a, **kw)
-        setattr(c.store, name, counted)
+        setattr(c.store, method, counted)
     return built
 
 

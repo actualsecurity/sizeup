@@ -124,6 +124,7 @@ from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
 from sizeup.cloud.stations import FailLimit, Principal, Refused, StationRegistry
 from sizeup.cloud.stationview import StationView
+from sizeup.cloud.secondread import SAID, SecondReading
 from sizeup.cloud import sttworkers as sttworkers_mod
 from sizeup.cloud.sttworkers import API as STT_API, STATION_PREFIX, WorkerApi, WorkerRegistry
 from sizeup.incidents import Traffic
@@ -1360,7 +1361,7 @@ def _short_why(why: str, worker: str = "") -> str:
     return why[:80]
 
 
-class HubApp(App):
+class HubApp(SecondReading, App):
     """App with no radios: the station's events go through the same code (apply), the station's
     switches through jobs, and the state lives in SQLite (hubstore.py)."""
 
@@ -1385,6 +1386,7 @@ class HubApp(App):
         self._aws_late_wait: set[str] = set()          # timed out, not a priority channel: AWS's late answer is the text
         self._unclear_tried: dict[str, float] = {}     # id -> when its unclear transcript went to another engine (once)
         self._unclear_lock = threading.Lock()
+        self._second_init()                            # our pages' second reading (sizeup/cloud/secondread.py)
         self._unclear_station: set[str] = set()       # ids re-asked of the station's whisper: its result is no re-run's
         self._pending_seen: dict[str, float] = {}      # page id -> when the sweep first saw it waiting for whisper
         self._aws_was_ok: bool | None = None           # AWS could take audio at the last sweep (_aws_resend)
@@ -1652,6 +1654,9 @@ class HubApp(App):
             self._apply_page_text(d)
         elif kind == "retext":
             pid = self._id(d)
+            if self._second_late_first(pid, str(d.get("text") or ""), str(d.get("model") or ""),
+                                       str(d.get("status") or "done"), d.get("confidence")):
+                return
             with self._lock:
                 page = next((p for p in self.pages if p.id == pid), None)
             if page is not None and getattr(page, "stt", "") == "aws" and (
@@ -1687,6 +1692,8 @@ class HubApp(App):
             if not asked:                             # (an unclear clip re-asked by the hub: nobody's re-run)
                 self._rerun_finish(self._id(d), str(d.get("result") or "")[:200], str(d.get("model") or "")[:80])
         elif kind == "alt_text":                      # "both" re-run: the station's whisper text, to compare
+            if self._second_station_text(self._id(d), str(d.get("text") or ""), str(d.get("model") or "")[:80]):
+                return
             self._set_alt(self._id(d), str(d.get("text") or ""), str(d.get("model") or "")[:80])
         elif kind == "alarm":                         # the P25 emergency button, ahead of its transcript (#128)
             self._apply_alarm(d, audio)
@@ -1728,9 +1735,14 @@ class HubApp(App):
         heard = self._page_heard(page)
         if heard and getattr(page, "stt", "") == "aws":      # the station skipped whisper: Amazon Transcribe here
             self._aws_from_clip(page, audio, page.label)
+        if heard:                                            # ... and, ours, the other engine beside it
+            self._second_ask(page)
 
     def _apply_page_text(self, d: dict) -> None:
         pid = self._id(d)
+        if self._second_late_first(pid, str(d.get("raw") or ""), str(d.get("model") or ""),
+                                   str(d.get("status") or "done"), d.get("confidence")):
+            return
         with self._lock:
             page = next((p for p in self.pages if p.id == pid), None)
         if page is None:                              # its "page" never came: take this one as it
@@ -1819,7 +1831,10 @@ class HubApp(App):
         event, the CAD's row, the alarm and ATC hooks never run a second time for it."""
         have = self._shown_traffic(item)
         if have is None:
-            return super()._transcribed(item)
+            super()._transcribed(item)
+            if getattr(item, "second", None):             # (a page: its first reading is on it)
+                self._second_first(item)
+            return
         item.__dict__.pop("transcript_pending", None)
         if have is not item:                      # (another object for the same id: the shown one takes its engine)
             for k in ("status", "model", "stt", "raw", "confidence"):
@@ -2019,6 +2034,9 @@ class HubApp(App):
         super()._aws_start(item, pcm, key)
 
     def _aws_done(self, job, text: str, conf) -> None:
+        if job.second:
+            self._second_got(job.id, text, conf, "aws", channels_model(), job.vocab_v)
+            return self.sync()
         since, ran = self._aws_since.get(job.id), time.time()
         super()._aws_done(job, text, conf)              # (the text first: the record never delays it)
         self._stt_ran(job.id, "aws", channels_model(), text, "done" if text else "no_speech", conf, key=job.channel,
@@ -2044,6 +2062,8 @@ class HubApp(App):
         limit (live clips keep the rest). Its answer is no person's re-run: no re-run result on the row (AwsJob.requeue;
         the station's: _unclear_station)."""
         super()._unclear(item, key, quiet)
+        if self._second_owed(item):
+            return
         cid = str(getattr(item, "id", "") or "")
         if (quiet or not cid or getattr(item, "quality", "") not in stt_quality.REQUEUE or not self._may_write_audio()
                 or self.channel_pref(key)["engine"] == "both"):
@@ -2096,6 +2116,8 @@ class HubApp(App):
                 self._unclear_station.discard(cid)
 
     def _aws_late(self, job, text: str, conf) -> None:
+        if job.second:
+            return                                     # (given up on: the page keeps its one reading)
         self._stt_ran(job.id, "aws", channels_model(), text, "done" if text else "no_speech", conf, key=job.channel,
                       role="late", vocab_v=job.vocab_v)
         if job.id in self._aws_late_wait and job.alt is None and not job.rerun:
@@ -2125,6 +2147,8 @@ class HubApp(App):
         """Amazon Transcribe couldn't: the station's whisper does it (retranscribe, the text comes back as
         a retext event); a station that can't: "transcription failed", said on the transmission. Timed out on a
         channel that isn't a priority one: AWS's late answer is awaited instead (_whisper_fallback)."""
+        if job.second:
+            return self._second_aws_failed(job.id, why)
         if job.catchup:                            # a shed clip caught up: still skipped, a failed try on its row
             self.hub.log(f"aws transcribe: catch-up {job.id}: {why}: left skipped")
             self._rerun_finish(job.id, f"failed: AWS: {why[:80]}")
@@ -2178,6 +2202,7 @@ class HubApp(App):
             if job.kind == "page" and job.page is not None:
                 job.page.status, job.page.model = "error", note
                 self._stt_row(job.id, "error", note)
+                self._second_first(job.page)
                 self.sync()
             else:
                 self._retext(job.id, "", "error", None, note, why="transcription failed:")
@@ -2268,7 +2293,7 @@ class HubApp(App):
             why = f"AWS timed out: still no text after {now - since:.0f} s"
             self.hub.log(f"aws transcribe: {kind} {item.id}: {why} (the hub's sweep)")
             mine = (lambda x, cid=item.id: getattr(x, "id", None) == cid and getattr(x, "alt", None) is None
-                    and not getattr(x, "rerun", False))
+                    and not getattr(x, "rerun", False) and not getattr(x, "second", False))
             if self.aws is None or not self.aws.give_up(mine, why):
                 self._aws_failed(AwsJob(kind, item.id, key, page=item if kind == "page" else None), why)
             n += 1
@@ -2285,6 +2310,7 @@ class HubApp(App):
         if kind == "page":
             item.status, item.model = "error", note
             self._stt_row(item.id, "error", note)
+            self._second_first(item)
         else:
             self._retext(item.id, "", "error", None, note, why="transcription failed:")
         self.sync()
@@ -3305,6 +3331,9 @@ class HubApp(App):
     def _stt_route_row(self, cid: str, route: str) -> None:
         """Its route on its log row (the transcript's hover); never in the way of the transcript."""
         try:
+            page = self._second_page_of(cid)
+            if page is not None and page.second.get("why") and SAID not in route and not route.startswith("second "):
+                route += SAID + page.second["why"]
             self.cad.comms.set_route(cid, route)
         except Exception as e:  # noqa: BLE001 - bookkeeping
             self.hub.log(f"stt route: {cid}: {type(e).__name__}")
@@ -3871,6 +3900,7 @@ class HubApp(App):
         return {"active": active, "settings": self.hub.workers.pool_settings(), **stats,
                 "engines": self.stt_engines.table(),          # (#878: each engine's live latency, the GPU guard)
                 "bg": self.bg_health(),                        # (#896: background hand-overs, the stations' waits)
+                "second": self.stt_runs.picks(time.time() - 7 * 86400),   # our pages' two readings, by outcome
                 "infer": self.infer_lane.stats() if self.infer_lane.any_llm() else None,
                 "llm_setting": self.stt_choices.llm_panel() if self.stt_choices.llms else None,
                 "latency": lat, "target": {"p50_s": sttruns.TARGET_P50_S, "p95_s": sttruns.TARGET_P95_S},
@@ -4961,6 +4991,7 @@ class HubApp(App):
         # radio pre-alerts (sizeup/intel): the "intel" thread, as App.start() starts it. Without it every transcript
         # handed to the engine waited in its queue unread: no rule was ever tried on the hub
         self.cad.intel.start()
+        self._alarm_recheck()
         self.perf.start()
         self._started = True                      # the phone pre-alert: the hub's own subscription
         self.prealert_sync()
@@ -4979,6 +5010,10 @@ class HubApp(App):
             self._pool_recover()
         except Exception as e:  # never in the way of starting
             self.hub.log(f"hub: could not resume the pool's clips: {type(e).__name__}: {e}")
+        try:
+            self._second_recover()
+        except Exception as e:  # never in the way of starting
+            self.hub.log(f"hub: could not resume the second readings: {type(e).__name__}: {e}")
         return self
 
     def stop(self) -> None:

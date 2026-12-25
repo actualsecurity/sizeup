@@ -38,9 +38,11 @@ def fake_creds(monkeypatch):
 
 def wait(cond, s=8.0):
     end = time.time() + s
-    while time.time() < end and not cond():
+    got = cond()
+    while not got and time.time() < end:                  # the first true one counts: never asked again
         time.sleep(0.02)
-    return cond()
+        got = cond()
+    return got
 
 
 class Results:

@@ -187,6 +187,7 @@ sizeup/sources/runner.py (they come here as "source_event" / "source_health" thr
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import re
@@ -3362,6 +3363,39 @@ class Sources:
                 return True
         return False
 
+    def page_agrees(self, at: float, location: str, units, typ: str, data: dict) -> str:
+        """Read only: does a page's reading agree with a county call in its time window? The call's own place exactly,
+        the same call by the rules a join needs (open: _page_same_call; finished: _finished_same_call; the veto), or
+        the score's "strong" (page_feed). Whether that call has a page already doesn't matter here. Never a county call
+        of another kind than the reading says (both known): a misheard number with an ambulance on it proves nothing.
+        "open" (the call is), "finished", or "" (none agrees)."""
+        if place_key(location) is None:
+            return ""
+        found = ""
+        self._towns()
+        rec = dict(data, location=location, units=list(units or []), at=at)
+        rows = self.store.q(f"SELECT * FROM incidents WHERE created_at BETWEEN ? AND ? AND status IN "
+                            f"({','.join('?' * len(OPEN + FINISHED))})",
+                            (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *OPEN, *FINISHED))
+        for inc in rows:
+            if not self._has_feed(inc["id"]):
+                continue
+            places = [match_address(inc), inc["place_address"], inc["geo_label"], *self._feed_locations(inc["id"])]
+            if not any(place_key(x) is not None and same_place(location, x) for x in places):
+                continue
+            same = self._page_same_call(inc, at, typ) if inc["status"] in OPEN else self._finished_same_call(inc, at)
+            if same and self._kind_fits(inc, typ) and not self._vetoed(inc, location, rec):
+                if inc["status"] in OPEN:
+                    return "open"
+                found = "finished"
+        ev = self.page_feed(at, location, rec)
+        return "open" if ev is not None and ev.decision == "strong" and self._kind_fits(ev.inc, typ) else found
+
+    @staticmethod
+    def _kind_fits(inc: dict, typ: str) -> bool:
+        ours, theirs = pagematch.families(typ), pagematch.families(inc["type"], inc["subtype"])
+        return not ours or not theirs or bool(ours & theirs)
+
     def created_by_page(self, ref: str, iid: int, similar: dict | list | None = None) -> None:
         """The page made its own incident: on its report, and noted "possibly the same" as each near one (page())."""
         with self.store.tx() as db:
@@ -3422,17 +3456,18 @@ class Sources:
             if ev is not None and ev.inc["id"] in apart:
                 ev = None
             if join is not None and not self._touched_page(iid, data.get("ref") or ""):
-                self._put(PAGING, ref, PAGING_RANK, PAGING_LABEL, at, rec)
-                with self.store.tx() as db:
-                    db.execute("UPDATE source_reports SET incident_id = ? WHERE source = ? AND ref = ?", (join["id"], PAGING, ref))
-                    self.store._event(db, iid, "feed", f"Page attached to {_ref(join)}", at=self.clock())
-                self._page_attached(join, rec)
-                if ev is not None and ev.decision == "strong":
-                    self._matched_by(ev, rec, card=iid)
-                self._moved(iid, join["id"])
-                self.store.dismiss(iid, operator=PAGING_LABEL, reason=f"attached to {_ref(join)}")
-                self.log(f"incident sources: page event {iid} attached to event {join['id']}, dismissed")
-                return "attached", join["id"]
+                with self._joining(iid, join["id"]):
+                    self._put(PAGING, ref, PAGING_RANK, PAGING_LABEL, at, rec)
+                    with self.store.tx() as db:
+                        db.execute("UPDATE source_reports SET incident_id = ? WHERE source = ? AND ref = ?", (join["id"], PAGING, ref))
+                        self.store._event(db, iid, "feed", f"Page attached to {_ref(join)}", at=self.clock())
+                    self._page_attached(join, rec)
+                    if ev is not None and ev.decision == "strong":
+                        self._matched_by(ev, rec, card=iid)
+                    self._moved(iid, join["id"])
+                    self.store.dismiss(iid, operator=PAGING_LABEL, reason=f"attached to {_ref(join)}")
+                    self.log(f"incident sources: page event {iid} attached to event {join['id']}, dismissed")
+                    return "attached", join["id"]
             if ev is not None:                               # weak, or strong on a card a person touched: the button
                 self._offer(iid, ev.inc, ref, ev.why)        # only (page_merges); the notes below are main's
             self._recheck_safe(iid, rec, location)           # nested: the new words may take it out (never put in)
@@ -4028,21 +4063,58 @@ class Sources:
         return {r["into_id"] for r in self.store.q(
             "SELECT into_id FROM page_merges WHERE card_id = ? AND separate_at IS NOT NULL", (card,))}
 
+    def _shown_in(self, card: int) -> int | None:
+        """The call this page's card is shown inside, or last was (page_full.into_id); None: it never was."""
+        r = self.store.one("SELECT into_id FROM page_merges WHERE card_id = ? AND nested = 1", (card,))
+        if r is not None:
+            return r["into_id"]
+        popped = self.__dict__.get("_popped", {}).get(card)  # (a page_full write that failed)
+        if popped and popped[0] is not None:
+            return popped[0]
+        r = self.store.one("SELECT into_id FROM page_full WHERE card_id = ?", (card,))
+        return r["into_id"] if r else None
+
+    def _kept_as(self, iid: int) -> list[int]:
+        """This call, then each one the feed has since folded it into (its own report retired and moved there)."""
+        out = [iid]
+        while True:
+            i = self.store.one("SELECT source_ref FROM incidents WHERE id = ?", (out[-1],))
+            kind, _, rest = str(i["source_ref"] if i else "").partition(":")
+            source, _, ref = rest.partition(":")
+            r = self.store.one("SELECT incident_id AS x FROM source_reports WHERE source = ? AND ref = ? AND "
+                               "merged_into != '' AND incident_id IS NOT NULL", (source, ref)) if kind == "feed" else None
+            if r is None or r["x"] in out:
+                return out
+            out.append(r["x"])
+
     def separate_page(self, card: int, operator: str = "") -> dict:
-        """A person says a nested page is another call (its "Separate"): its own card from now on, never nested again
-        (page_merges.separate_at). Its "Merge into #N" stays. Refused: a card that isn't a queued page's own one."""
+        """A person says a page shown inside a county call's card, now or before, is another call ("Separate"): its
+        own card from now on, never nested again, and no automatic step joins it into that call, or the one the feed
+        folded it into (page_merges.separate_at). Queued or accepted: its units, status and address are not touched.
+        Its "Merge into #N" stays. Said already: nothing changes. Refused: a card that isn't an open page's own one, or
+        was never shown inside a call."""
         with self._lock:
             c = self.store.incident(card)
-            if c["source"] != PAGE_SOURCE or c["status"] != "queued" or self._has_feed(card):
-                raise CadError("Not a queued page's own card")
-            if self.store.one("SELECT 1 AS x FROM page_merges WHERE card_id = ? AND (nested = 1 OR separate_at IS NOT NULL) "
-                              "LIMIT 1", (card,)) is None:
-                raise CadError("This page is not shown inside another call")
+            if c["source"] != PAGE_SOURCE or self._has_feed(card):
+                raise CadError("Not a page's own card")
+            if c["status"] not in OPEN:
+                raise CadError(f"Event {c['status']}: nothing changed")
+            into = self._shown_in(card)
+            full = self.store.one("SELECT why FROM page_full WHERE card_id = ?", (card,))
+            done = bool(self._separated(card))
+            if into is None and not done:
+                raise CadError("This page was never shown inside another call")
+            if done or (full is not None and full["why"] == pagenest.SEPARATED):
+                return c                                     # a second tap, a stale screen, a merge undone
             now = self.clock()
             who = re.sub(r"\s*<[^<>]*>\s*$", "", operator or "").strip()
+            rep = self.store.one("SELECT ref FROM source_reports WHERE source = ? AND incident_id = ?", (PAGING, card))
             with self.store.tx() as db:
-                db.execute("UPDATE page_merges SET separate_at = COALESCE(separate_at, ?), separate_by = ? "
-                           "WHERE card_id = ? AND nested = 1", (now, operator or "", card))
+                for call in self._kept_as(into):
+                    db.execute("INSERT INTO page_merges (card_id, into_id, ref, why, offered_at, separate_at, separate_by) "
+                               "VALUES (?, ?, ?, '', ?, ?, ?) ON CONFLICT(card_id, into_id) DO UPDATE SET "
+                               "separate_at = excluded.separate_at, separate_by = excluded.separate_by",
+                               (card, call, rep["ref"] if rep else c["source_ref"], now, now, operator or ""))
                 self.store._event(db, card, "feed", "Kept as its own call" + (f" by {who}" if who else ""), operator or "", at=now)
             self._pop(card, pagenest.SEPARATED)
             self.log(f"incident sources: page event {card} kept separate")
@@ -4300,6 +4372,30 @@ class Sources:
         not open. What it changes on the incident (its cross street, its scope, the page's audio links) is kept in
         page_merges.undo for unmerge_page. nested: asked from the "Same call?" row inside that call's card: refused
         when it is no longer shown there (a screen behind another's Separate)."""
+        with self._lock, self._joining(card, into):
+            return self._merge_page(card, into, operator, nested)
+
+    @contextlib.contextmanager
+    def _joining(self, card: int, into: int):
+        """While a page's card shown inside a call is being put onto it, in several writes: it stays shown there until it
+        is dismissed, never for a moment as a card of its own (merge_state). It failed part way: a full card."""
+        row = self.store.one("SELECT * FROM page_merges WHERE card_id = ? AND into_id = ? AND nested = 1", (card, into))
+        joins = self.__dict__.setdefault("_joins", {})
+        if row is not None and self._shown_nested(self.store.incident(card), row, self.store.incident(into)):
+            joins[card] = into
+        try:
+            yield
+        except BaseException:
+            if joins.pop(card, None) is not None:
+                self._pop(card, pagenest.PERSON)
+                with self.store.lock:
+                    self.store.rev += 1                     # the screens were told it is still inside
+            raise
+        finally:
+            joins.pop(card, None)
+
+    def _merge_page(self, card: int, into: int, operator: str, nested: bool) -> dict:
+        """merge_page, its lock held."""
         with self._lock:
             c, t = self.store.incident(card), self.store.incident(into)
             rep = self.store.one("SELECT * FROM source_reports WHERE source = ? AND incident_id = ?", (PAGING, card))
@@ -4460,7 +4556,9 @@ class Sources:
 
     def merge_state(self, incs: list[dict]) -> None:
         """Each page card's merge (decorate): merge_offer {into, ref, address, why} on a queued one the score offered
-        it for (the incident still open), merged_into {into, ref} on one a person merged (its undo)."""
+        it for (the incident still open), merged_into {into, ref} on one a person merged (its undo), apart {into, ref}
+        on one taken out of an open call's card that no person has decided about (its "Separate")."""
+        self._apart_state(incs)
         ids = [i["id"] for i in incs if i.get("source") == PAGE_SOURCE and i.get("status") in ("queued", "dismissed")]
         if not ids:
             return
@@ -4478,12 +4576,34 @@ class Sources:
                     t = self.store.incident(r["into_id"])
                 except CadError:
                     continue
-            if card["status"] == "queued" and r["merged_at"] is None and t["status"] in OPEN and "merge_offer" not in card:
+            said = r["why"] == "" and r["separate_at"] is not None      # only a record of a Separate: no offer
+            if card["status"] == "queued" and r["merged_at"] is None and t["status"] in OPEN and "merge_offer" not in card \
+                    and not said:
                 card["merge_offer"] = {"into": t["id"], "ref": _ref(t), "address": t["address"] or "", "why": r["why"]}
-            if self._shown_nested(card, r, t):
+            if self._shown_nested(card, r, t) or (
+                    card["status"] == "queued" and self.__dict__.get("_joins", {}).get(card["id"]) == t["id"]):
                 card["nested_in"] = {"into": t["id"], "ref": _ref(t), "address": t["address"] or "", "why": r["why"]}
             elif card["status"] == "dismissed" and r["merged_at"] is not None and r["undone_at"] is None:
                 card["merged_into"] = {"into": t["id"], "ref": _ref(t)}
+
+    def _apart_state(self, incs: list[dict]) -> None:
+        by = {i["id"]: i for i in incs
+              if i.get("source") == PAGE_SOURCE and i.get("status") in OPEN}
+        ids = list(by)
+        for k in range(0, len(ids), 500):
+            part = ids[k:k + 500]
+            for r in self.store.q(
+                    f"SELECT card_id, into_id FROM page_full f WHERE card_id IN ({','.join('?' * len(part))}) AND "
+                    "into_id IS NOT NULL AND why != ? AND NOT EXISTS (SELECT 1 FROM page_merges m WHERE "
+                    "m.card_id = f.card_id AND m.separate_at IS NOT NULL)", (*part, pagenest.SEPARATED)):
+                if self._has_feed(r["card_id"]):
+                    continue
+                try:
+                    t = self.store.incident(self._kept_as(r["into_id"])[-1])
+                except CadError:
+                    continue
+                if t["status"] in OPEN and t["id"] != r["card_id"]:
+                    by[r["card_id"]]["apart"] = {"into": t["id"], "ref": _ref(t)}
 
     # -- the ticker ----------------------------------------------------------------------------------------------------
 

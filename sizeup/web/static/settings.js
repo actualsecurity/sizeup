@@ -391,7 +391,7 @@ async function sCardMount(card, mount, must) {          // mount(node): reads, t
 // a unit's status and its call, the clips and bytes kept per channel, the cameras streaming). Those redraw Lists and
 // Units, which show them on every row (S_LIVE); in System their cards are updated in place (sRefresh).
 const S_PART_OF = { lists: "lists", titles: "lists", units: "units", unit_kinds: "units", boards: "units", dispatch: "dispatch", reminders: "dispatch",
-  operators: "users", tones: "radios", radio_emergencies: "radios", station_logs: "station",
+  operators: "users", rig_location: "users", tones: "radios", radio_emergencies: "radios", station_logs: "station",
   system: "system", audit_sections: "system", atc: "system", aircraft_area: "system", hub_errors: "system", map_display: "system",
   premise_visibility: "system", audio_retention: "system", camera_wall: "system", alert_mutes: "system", feed_types: "lists",
   notif_rules: "lists" };
@@ -2441,10 +2441,31 @@ function sCanPage(o, who) {
   return label;
 }
 
+// Rig location (#1285): whose rig a person's signed-in device is, and the switch over all of them
+function sRig(o, who) {
+  const r = S.data.rig_location, tied = r.ties[o.id] || "";
+  if (!tied && !(r.on && o.active && o.email)) return null;
+  const tie = (unit) => sPost("rig_location", unit ? { action: "tie", id: o.id, unit } : { action: "untie", id: o.id },
+    unit ? `${who}: rig ${unit}` : `${who}: rig removed`);
+  const box = el("span", "row s-rig");
+  box.append(sSelect([["", "No rig"], ...[...new Set([...r.units, ...(tied ? [tied] : [])])].map((u) => [u, u])], tied, tie, "Rig"));
+  if (tied) {
+    const phone = !!r.phones[o.id];
+    box.append(el("span", `chip s-state ${phone ? "added" : "pending"}`, phone ? "Phone chosen" : "No phone yet"));
+    if (phone) box.append(sBtn("Clear phone", "No phone stands in for this rig until one is chosen on it",
+      () => sPost("rig_location", { action: "clear_phone", id: o.id }, `${who}: phone cleared`)));
+    box.append(sBtn("Remove rig", "Stop using this person's device as the rig's location", () => tie("")));
+  }
+  return box;
+}
+
 function sUsers(panel) {
   const ops = S.data.operators;
   const ol = el("ol", "s-rows users");
-  for (const o of ops) {
+  // added at a first sign-in and not named yet: on top, so an admin finds them to name and give a role
+  const fresh = (o) => o.active && !!o.email && o.name.toLowerCase() === o.email;
+  const added = ops.filter(fresh).length;
+  for (const o of [...ops].sort((a, b) => fresh(b) - fresh(a))) {
     // Signed in through Cloudflare Access and not named yet: added under their email (sizeup/cad/settings.py person())
     const unnamed = !!o.email && o.name.toLowerCase() === o.email;
     const who = unnamed ? o.email : o.name;
@@ -2458,8 +2479,9 @@ function sUsers(panel) {
         if (v !== o.callsign) sPost("users", { action: "edit", id: o.id, callsign: v }, `${who}: callsign ${v || "removed"}`);
       }, "s-callsign"),
       sSelect(o.role === "platform_admin" ? S_OP_ROLES : sRoleChoices(), o.role, (v) => sPost("users", { action: "edit", id: o.id, role: v }, `${who}: ${v}`), "Role"),
-      unnamed ? el("span", "chip s-state pending", "no name") : null,
+      unnamed ? el("span", "chip s-state pending", "new") : null,
       S.data.incoming_page ? sCanPage(o, who) : null,
+      sRig(o, who),
       el("span", `chip s-state ${o.active ? "added" : "retired"}`, o.active ? "active" : "inactive"),
       cad.who && o.email ? Object.assign(el("span", "s-seen dim small", sSeenText(o.email)), { title: sSeenTip(o.email) }) : null,
       el("span", "spacer"),
@@ -2491,7 +2513,7 @@ function sUsers(panel) {
   });
   const signedIn = cad.who
     ? `Signed in with Cloudflare Access as ${cad.who.email}: that is the operator on everything you do here, named from `
-      + "this list. A first sign-in is added under its email, as a dispatcher: give them a name."
+      + "this list. A first sign-in is added under its email, as a viewer, at the top of the list: name them and pick their role."
     : "Behind Cloudflare Access (the hub) the sign-in email picks the operator. Here anyone at the console picks a name.";
   const roles = cad.who && cad.who.enforced
     ? "Platform admin: everything, incl. tokens, spend, retention, import. App admin: the department's Settings and users "
@@ -2508,8 +2530,13 @@ function sUsers(panel) {
     sActivity(true);
     return;
   }
+  const [rigLabel, rigOn] = sCheck("Rig location", S.data.rig_location.on,
+    "A rig tied to a person's device shows where that device is, only while the rig is on a call or returning. "
+      + "Only the one phone that person chooses in the app counts.");
+  rigOn.addEventListener("change", () => sPost("rig_location", { action: "set", key: "on", value: rigOn.checked },
+    `Rig location ${rigOn.checked ? "on" : "off"}`));
   panel.replaceChildren(...sHead("Users", `${signedIn}\n${roles}\nOnce there is an operator, the Operator field becomes a picker of the active ones.`),
-    sCard(sCardHead("Operators", `${ops.filter((o) => o.active).length} active`), ol, f));
+    sCard(sCardHead("Operators", `${ops.filter((o) => o.active).length} active${added ? ` · ${added} new` : ""}`), rigLabel, ol, f));
   if (cad.who && cad.who.app_signin) {      // the app's sign-in is on: its devices (else no card and no request)
     const devs = sCard(null);
     devs.id = "s-devices";

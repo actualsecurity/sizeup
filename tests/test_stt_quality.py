@@ -16,7 +16,7 @@ from tests.fake_transcribe import FakeTranscribe
 from tests.test_app import wait
 from tests.test_channels import AWS_TEXT, aws_cfg, fake_aws  # noqa: F401 (the fixture: test credentials only)
 from tests.test_cloud import HubRun, hub_cfg
-from tests.test_stt_pool import FakeWorker, auto, patient_budgets, pending_event, send
+from tests.test_stt_pool import LONG_POLL_S, FakeWorker, auto, patient_budgets, pending_event, send
 
 # whisper's decoder stuck on a phrase: a few words, then the same three again and again (a 2 s clip)
 LOOP = "So then we were" + " out of the" * 60
@@ -138,7 +138,8 @@ def test_a_gpu_workers_loop_is_unclear_never_the_text_and_aws_is_asked_once(tmp_
     fake = FakeTranscribe(phrases={500: AWS_TEXT})
     hub = HubRun(hub_cfg(tmp_path, **aws_cfg(fake)))
     token = hub.app.hub.workers.add("gpu-1", "Test box")
-    w = FakeWorker(hub.url, token, text=LOOP).start()
+    # (in a claim the whole time, as a real worker: a pre-alert clip arriving between two claims goes straight to AWS)
+    w = FakeWorker(hub.url, token, text=LOOP, wait_s=LONG_POLL_S).start()
     asked = []
     real = hub.app.aws.submit
     hub.app.aws.submit = lambda key, job, pcm: asked.append((job.id, job.rerun)) or real(key, job, pcm)
@@ -159,8 +160,7 @@ def test_a_gpu_workers_loop_is_unclear_never_the_text_and_aws_is_asked_once(tmp_
         hist = db.execute("SELECT COUNT(*) FROM radio_traffic WHERE text LIKE '%out of the out of the%'").fetchone()[0]
         assert hist == 0                                    # the loop was never a row's text
     finally:
-        w.close()
-        hub.close()
+        w.stop_after_hub(hub)
         fake.close()
 
 
