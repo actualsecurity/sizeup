@@ -257,6 +257,8 @@ def test_a_full_queue_fails_the_row_at_once_and_never_blocks(voice):
 
 def test_a_preview_is_the_text_only_and_its_audio_an_explicit_second_call(voice):
     cad = make_cad()
+    at = time.time()
+    cad.clock = lambda: at                          # one time out in every text: two compared below (#1202)
     iid = call(cad)
     body = {"unit_ids": [uid(cad, "E60")]}
     pv = cad.preview(iid, body)

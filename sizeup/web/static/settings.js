@@ -2462,7 +2462,10 @@ function sRig(o, who) {
 function sUsers(panel) {
   const ops = S.data.operators;
   const ol = el("ol", "s-rows users");
-  for (const o of ops) {
+  // added at a first sign-in and not named yet: on top, so an admin finds them to name and give a role
+  const fresh = (o) => o.active && !!o.email && o.name.toLowerCase() === o.email;
+  const added = ops.filter(fresh).length;
+  for (const o of [...ops].sort((a, b) => fresh(b) - fresh(a))) {
     // Signed in through Cloudflare Access and not named yet: added under their email (sizeup/cad/settings.py person())
     const unnamed = !!o.email && o.name.toLowerCase() === o.email;
     const who = unnamed ? o.email : o.name;
@@ -2476,7 +2479,7 @@ function sUsers(panel) {
         if (v !== o.callsign) sPost("users", { action: "edit", id: o.id, callsign: v }, `${who}: callsign ${v || "removed"}`);
       }, "s-callsign"),
       sSelect(o.role === "platform_admin" ? S_OP_ROLES : sRoleChoices(), o.role, (v) => sPost("users", { action: "edit", id: o.id, role: v }, `${who}: ${v}`), "Role"),
-      unnamed ? el("span", "chip s-state pending", "no name") : null,
+      unnamed ? el("span", "chip s-state pending", "new") : null,
       S.data.incoming_page ? sCanPage(o, who) : null,
       sRig(o, who),
       el("span", `chip s-state ${o.active ? "added" : "retired"}`, o.active ? "active" : "inactive"),
@@ -2510,7 +2513,7 @@ function sUsers(panel) {
   });
   const signedIn = cad.who
     ? `Signed in with Cloudflare Access as ${cad.who.email}: that is the operator on everything you do here, named from `
-      + "this list. A first sign-in is added under its email, as a dispatcher: give them a name."
+      + "this list. A first sign-in is added under its email, as a viewer, at the top of the list: name them and pick their role."
     : "Behind Cloudflare Access (the hub) the sign-in email picks the operator. Here anyone at the console picks a name.";
   const roles = cad.who && cad.who.enforced
     ? "Platform admin: everything, incl. tokens, spend, retention, import. App admin: the department's Settings and users "
@@ -2533,7 +2536,7 @@ function sUsers(panel) {
   rigOn.addEventListener("change", () => sPost("rig_location", { action: "set", key: "on", value: rigOn.checked },
     `Rig location ${rigOn.checked ? "on" : "off"}`));
   panel.replaceChildren(...sHead("Users", `${signedIn}\n${roles}\nOnce there is an operator, the Operator field becomes a picker of the active ones.`),
-    sCard(sCardHead("Operators", `${ops.filter((o) => o.active).length} active`), rigLabel, ol, f));
+    sCard(sCardHead("Operators", `${ops.filter((o) => o.active).length} active${added ? ` · ${added} new` : ""}`), rigLabel, ol, f));
   if (cad.who && cad.who.app_signin) {      // the app's sign-in is on: its devices (else no card and no request)
     const devs = sCard(null);
     devs.id = "s-devices";

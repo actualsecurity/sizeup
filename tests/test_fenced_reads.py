@@ -204,11 +204,11 @@ def test_a_first_sign_in_on_a_fenced_task_is_let_in_and_not_added(api):
     code, raw, _ = api.get("/api/cad/whoami", "", Identity(email=NEWBIE))
     me = json.loads(raw)
     assert code == 200 and (me["email"], me["name"], me["role"], me["may"], me["source"]) == (
-        NEWBIE, NEWBIE, "dispatcher", "dispatcher", "access")
+        NEWBIE, NEWBIE, "viewer", "viewer", "access")
     st = api.cad.settings.standing(NEWBIE)
     assert st["operator"] == NEWBIE and st["admins"] == ["Casey"]
     assert api.cad.settings.operators() == ops and changes(api) == n and api.cad.settings.audit_log("users")[0]["key"] != NEWBIE
-    # ... a dispatcher's POST is the leader's to take (the Gate answers 503 there first); a viewer's read is still a read
+    # ... a POST is the leader's to take (the Gate answers 503 there first); a viewer's read is still a read
     api.sw.ours = True
     api.cad.settings.person(NEWBIE)                                  # the leader: added, as before
     assert NEWBIE in [o["email"] for o in api.cad.settings.operators()]

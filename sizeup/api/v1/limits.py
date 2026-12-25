@@ -12,7 +12,9 @@ so v1 load cannot starve the console on the hub's one small task (#446).
   that has expired. The sign-in's POSTs also have a small pool of slots of their own, and wait briefly for one; how
   many of their bodies are being read at once is capped too, per address and in all (a read holds a thread);
 - `meta` is what every phone asks for as it opens, so it counts an address the same generous way;
-- a cap on v1's concurrent requests, and on its open streams (none yet), apart from the console's;
+- a cap on v1's concurrent requests, and on its open streams, apart from the console's. A signed-in request that finds
+  every slot taken waits up to WAIT_S for one before the 503 (every phone reads at once after a change); at most
+  MAX_WAITING wait, so a flood cannot pile up threads, and a request with no sign-in never waits;
 - at most 2 concurrent streams per device.
 
 The address is Cf-Connecting-Ip, which is only trustworthy when the origin is reachable only through Cloudflare (the
@@ -41,6 +43,8 @@ SIGNIN_DEVICE_RATE, SIGNIN_DEVICE_BURST = 10 / 60, 10.0   # ... one device's, on
 READS_PER_NETWORK, READS_TOTAL = 80, 200                  # sign-in POST bodies being read at once
 SIGNIN_SLOTS, SIGNIN_WAIT_S = 4, 2.0                      # sign-in POSTs at once, and how long one waits for a slot
 DEVICE_BODIES, DEVICE_BODIES_TOTAL = 2, 200               # signed-in PUT bodies being read at once: per device, in all
+WAIT_S = 0.5                                  # a signed-in request waits this long for one of the request slots
+MAX_WAITING = 128                             # ... and at most this many at once (the ceiling of max_streams)
 MAX_KEYS = 4096                               # buckets kept (devices, and addresses, each): the memory bound
 IDLE_FULL_S = 60                              # a bucket idle this long is full again: nothing is lost by dropping it
 
@@ -78,6 +82,8 @@ class Limits:
         self._shared = {"anon": Bucket(ALL_ANON_BURST, clock()), "meta": Bucket(META_BURST, clock()),
                         "signin": Bucket(SIGNIN_BURST, clock())}
         self._busy = 0
+        self._slot = threading.Condition(self._lock)     # a request left: one waiter may go on
+        self._waiting = 0
         self._streams: dict[str, int] = {}
 
     def _take(self, buckets: dict, key: str, rate: float, burst: float, now: float) -> int:
@@ -181,17 +187,30 @@ class Limits:
             wait = self._take(self._ips, peer or "-", ANON_RATE, ANON_BURST, now)     # its own address first
             return wait or self._take(self._shared, "anon", ALL_ANON_RATE, ALL_ANON_BURST, now)
 
-    def enter(self) -> bool:
-        """A request starts: False when v1 already has its share of concurrent requests."""
-        with self._lock:
+    def enter(self, wait: bool = True) -> bool:
+        """A request starts: False when v1 has its share of concurrent requests and none ends within WAIT_S (at once
+        if not `wait`, or if MAX_WAITING already wait)."""
+        with self._slot:
             if self._busy >= self.max_requests:
-                return False
+                if not wait or self._waiting >= MAX_WAITING:
+                    return False
+                self._waiting += 1
+                try:
+                    if not self._slot.wait_for(lambda: self._busy < self.max_requests, WAIT_S):
+                        return False
+                finally:
+                    self._waiting -= 1
             self._busy += 1
             return True
 
     def leave(self) -> None:
-        with self._lock:
+        with self._slot:
             self._busy = max(0, self._busy - 1)
+            self._slot.notify()
+
+    def waiting(self) -> int:
+        with self._lock:
+            return self._waiting
 
     def open_stream(self, device: str) -> bool:
         """A stream opens for `device`: False at 2 for that device or at the global cap. close_stream when it ends."""
