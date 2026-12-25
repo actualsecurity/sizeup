@@ -520,7 +520,9 @@ class PushService:
             # never composed: a notice that is an alarm now, a button that is ours now, or something to hear that there
             # was not before
             if rec["skipped"] in WAITING:
-                if not a.skip:
+                # (a button that becomes ours 4 h on is old news; an open mayday is still shown, silently)
+                old = rec["skipped"] == "not_ours" and not a.heard and a.said and now - a.said >= rule.HOLD_S
+                if not a.skip and not old:
                     self._forget(a.id)
                     self._new(dataclasses.replace(a, at=now), phones, now)
             elif not a.ended:

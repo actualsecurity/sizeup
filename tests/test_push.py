@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 from datetime import datetime
+from typing import NamedTuple
 import json
 import re
 import time
@@ -951,7 +952,7 @@ def test_nothing_of_the_apps_can_stop_the_airport_ntfy_alert(hub):
 
 
 def test_a_mayday_heard_after_the_same_radios_button_sounds_again(hub, monkeypatch):
-    monkeypatch.setattr(sources, "alarm_rule", lambda cad, alarm: True)
+    decides(hub, monkeypatch, lambda alarm: True)
     hub.phone()
     mayday(hub, text="")
     hub.tick()
@@ -1500,18 +1501,31 @@ def test_a_merge_undone_and_another_made_between_two_looks(hub):
     assert into == f"dispatch:{second}"
 
 
+class Decision(NamedTuple):
+    """Alarms.push_decision's answer (#1276)."""
+    push: bool
+    reason: str = ""
+    incident_id: int | None = None
+
+
+def decides(hub, monkeypatch, ours):
+    """The CAD's rule answers ours(alarm id)."""
+    monkeypatch.setattr(hub.cad.alarms, "push_decision", lambda alarm: Decision(ours(alarm)), raising=False)
+
+
 def button(hub, **kw):
     """An emergency button with nothing heard."""
     mayday(hub, text="", **kw)
 
 
 def test_a_button_alone_alerts_nobody_until_the_cads_rule_says_so_then_sounds(hub, monkeypatch):
+    decides(hub, monkeypatch, lambda alarm: False)
     hub.phone()
     button(hub)
     hub.tick(60)
     hub.tick(20 * 60)                                  # later than an alert's own life: a late yes is still news
     assert hub.sns.sent == []
-    monkeypatch.setattr(sources, "alarm_rule", lambda cad, alarm: True)
+    decides(hub, monkeypatch, lambda alarm: True)
     hub.tick()
     hub.tick()
     assert sounds(hub) == [True] and hub.sns.sent[0][1]["aps"]["interruption-level"] == "critical", titles(hub)
@@ -1520,7 +1534,7 @@ def test_a_button_alone_alerts_nobody_until_the_cads_rule_says_so_then_sounds(hu
 def test_a_queued_button_alarm_asks_again_before_a_phones_first_send(hub, monkeypatch):
     hub.phone()
     ours = [True]
-    monkeypatch.setattr(sources, "alarm_rule", lambda cad, alarm: ours[0])
+    decides(hub, monkeypatch, lambda alarm: ours[0])
     hub.svc._may_send, real = lambda: False, hub.svc._may_send
     button(hub)
     hub.tick()
@@ -1543,8 +1557,7 @@ def test_a_heard_mayday_asks_nobody(hub):
 
 def test_a_mayday_that_becomes_ours_when_our_call_is_entered_after_it_sounds_then(hub, monkeypatch):
     """The CAD's rule may say no when it is heard and yes later: our call entered after another's mayday."""
-    monkeypatch.setattr(sources, "alarm_rule",
-                        lambda cad, alarm: cad.store.one("SELECT 1 AS x FROM incidents") is not None)
+    decides(hub, monkeypatch, lambda alarm: hub.cad.store.one("SELECT 1 AS x FROM incidents") is not None)
     hub.phone()
     heard = datetime.fromtimestamp(hub.clock.t, TZ).strftime("%H:%M")
     mayday(hub)
@@ -1579,3 +1592,47 @@ def test_many_phones_refused_at_once_are_told_to_an_admin(hub):
     hub.tick()
     row = hub.svc.health_row()
     assert row["state"] == "error" and "refused at once" in row["why"], row
+
+
+def test_a_restart_after_a_late_yes_sends_nothing_twice(hub, monkeypatch):
+    ours = [False]
+    decides(hub, monkeypatch, lambda alarm: ours[0])
+    hub.phone()
+    button(hub)
+    hub.tick()
+    ours[0] = True
+    hub.tick()
+    hub.tick()
+    assert sounds(hub) == [True]
+    hub.svc = hub.make()                               # the same database, a new process
+    hub.tick()
+    hub.tick(60)
+    assert sounds(hub) == [True]
+
+
+@pytest.mark.parametrize("heard", ["", "mayday mayday"])
+def test_a_yes_after_the_all_clear_sends_nothing(hub, monkeypatch, heard):
+    ours = [False]
+    decides(hub, monkeypatch, lambda alarm: ours[0])
+    hub.phone()
+    mayday(hub, text=heard)
+    hub.tick()
+    hub.cad.alarms.all_clear(hub.cad.store.one("SELECT id FROM alarms")["id"], {"operator": "Lt. Test"})
+    hub.tick()
+    ours[0] = True
+    hub.tick()
+    hub.tick()
+    assert hub.sns.sent == []
+
+
+def test_a_button_that_becomes_ours_four_hours_on_sends_nothing(hub, monkeypatch):
+    ours = [False]
+    decides(hub, monkeypatch, lambda alarm: ours[0])
+    hub.phone()
+    button(hub)
+    hub.tick()
+    hub.tick(rule.HOLD_S + 60)
+    ours[0] = True
+    hub.tick()
+    hub.tick()
+    assert hub.sns.sent == []

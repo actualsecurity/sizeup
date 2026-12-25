@@ -841,8 +841,8 @@ alerts" row while the feature is on: how many phones, who has not allowed critic
   call is over, it is not.
 - A heard alarm is open until its All clear (`held_until_clear`, sizeup/cad/alarms.py). Whether one of our radio alarms
   alerts is asked in one place, `should_alert` (sizeup/push/sources.py), when composed and before a phone's first send;
-  a later yes alerts then, with its sound while within 4 hours of when it was heard. The CAD's own rule is not in yet:
-  until it is, **a button with nothing heard alerts no phone** and every heard one does.
+  a later yes alerts then, with its sound while within 4 hours of when it was heard, never after the All clear. The
+  answer is the CAD's (`Alarms.push_decision`, #1276).
 - After a gap (the hub down, or push off), calls older than 4 hours are read once, not sent, and counted in Health, back
   to 7 days (an open mayday is still shown, without a sound). Health is also not ok for calls that closed before they could be sent. A reader that fails keeps its own
   place, and is asked for a stretch longer than 4 hours only every 5 minutes.

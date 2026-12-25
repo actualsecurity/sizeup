@@ -50,6 +50,7 @@ class Alert:
     skip: str = ""                      # not to be sent: "late" (counted in Health), "notice" (an alarm not yet one)
     merged_into: str = ""               # this row is now part of that alert: carried over, never "Cancelled"
     raised: float = 0.0                 # when the escalation happened, 0: not known
+    said: float = 0.0                   # a radio alarm: when it was said or pressed
     heard: float = 0.0                  # a mayday still open (no All clear): when it was heard on the radio, else 0
 
     @property
@@ -224,19 +225,19 @@ def _units(cad, a: dict) -> str:
     return ", ".join(out[:4])
 
 
-def alarm_rule(cad, alarm_id: int) -> bool:
-    """STAND-IN for the CAD's one rule for which of our radio alarms alert (sizeup/cad/alarms.py, being written apart):
-    it decides for every one, heard or button, and push has none of its own. Until it is in: a heard one does, a button
-    with nothing heard does not."""
-    r = cad.store.one("SELECT emergency, keywords FROM alarms WHERE id = ?", (alarm_id,))
-    return r is None or not r["emergency"] or bool(json.loads(r["keywords"] or "[]"))
-
-
 def should_alert(cad, alert: str) -> bool:
     """The one place an alarm's alert asks "should this alert?": when it is composed and again before each phone's
-    first send, so a later yes still alerts, with its sound."""
+    first send, so a later yes still alerts, with its sound. The answer is the CAD's (Alarms.push_decision, #1276), a
+    pure read of the facts now; whether it was sent, is cleared or is too old is push's own."""
     num = alert.partition(":")[2]
-    return alarm_rule(cad, int(num)) if num.isdigit() else True
+    if not num.isdigit():
+        return True
+    decide = getattr(cad.alarms, "push_decision", None)
+    if decide is not None:
+        return bool(decide(int(num)).push)
+    # Until #1276 is in main, and to be removed then: a heard alarm does, a button with nothing heard does not.
+    r = cad.store.one("SELECT emergency, keywords FROM alarms WHERE id = ?", (int(num),))
+    return r is None or not r["emergency"] or bool(json.loads(r["keywords"] or "[]"))
 
 
 def alarms(cad, now: float, since: float) -> list[Alert]:
@@ -285,7 +286,7 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
                          raised=float(r["updated_at"] or 0),
                          skip="notice" if r["level"] == "notice" else
                          "" if should_alert(cad, f"emergency:{r['id']}") else "not_ours",
-                         heard=heard))
+                         heard=heard, said=float(r["at"] or at)))
     return out
 
 
