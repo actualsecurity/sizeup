@@ -1017,4 +1017,46 @@ def test_the_last_tap_holds_for_the_next_hub(tmp_path, slack):
     clock.t += 10
     assert refused(new, fix(clock, age=30)) == "too_old"
     assert new.rigs.take(fix(clock, age=2), RIG, TAB)
-    assert set(json.loads(new.store.meta_get(rigs.TAP_KEY))) == {str(person(new, RIG))}
+    assert set(json.loads(new.store.meta_get(rigs.TAP_KEY))) == {rigs.SWITCHED, str(person(new, RIG))}
+
+
+def test_switched_on_during_a_call_the_share_starts_then(tmp_path, slack):
+    c, clock = make(tmp_path, on=False)
+    call(c, "E60")
+    clock.t += 100
+    post(c, action="set", key="on", value=True)
+    clock.t += 20
+    assert refused(c, fix(clock, age=60)) == "too_old"                  # after the call, before the switch
+    c.shutdown()
+    new, _ = make(tmp_path, clock)                                      # the next hub knows it too
+    assert refused(new, fix(clock, age=60)) == "too_old"
+    assert new.rigs.take(fix(clock, age=2), RIG, TAB)
+    clock.t += 30
+    post(new, action="set", key="on", value=True)                       # already on: nothing starts over
+    assert new.rigs.take(fix(clock, age=20), RIG, TAB)
+
+
+def test_moved_to_another_call_only_what_was_taken_since(slack):
+    c, clock = make()
+    call(c, "E60")
+    clock.t += 60
+    c.rigs.not_in_rig(RIG, TAB)
+    clock.t += 60
+    call(c, "E60")
+    assert c.rigs.sharing("E60").on                                     # another call: sharing again
+    clock.t += 20
+    assert refused(c, fix(clock, age=30)) == "too_old"                  # from before it was moved
+    assert c.rigs.take(fix(clock, age=2), RIG, TAB)
+
+
+def test_a_taps_time_is_kept_before_it_takes_effect(monkeypatch, slack):
+    c, clock = make()
+    call(c, "E60")
+    clock.t += 60
+    c.rigs.not_in_rig(RIG, TAB)
+    clock.t += 60
+    write, seen = c.rigs._write, []
+    monkeypatch.setattr(c.rigs, "_write",
+                        lambda *a, **kw: (seen.append(c.rigs._taps()[str(person(c, RIG))] == clock.t), write(*a, **kw)))
+    c.rigs.choose_phone(RIG, TAB)
+    assert seen == [True]
