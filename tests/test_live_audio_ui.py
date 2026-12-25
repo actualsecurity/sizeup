@@ -1001,6 +1001,8 @@ def test_two_normal_streams_overlapping_the_second_waits_for_its_clip_never_its_
     push(pg)
     wait(pg, f"() => LivePlayer.debug.playing === '{second}'", timeout=8000)
     assert pg.evaluate("() => LivePlayer.debug.t") < 1.0
+    # "playing" comes before the clip's GET has left the browser: its audio running means it has
+    wait(pg, f"() => LivePlayer.debug.playing === '{second}' && LivePlayer.debug.t > 0.3")
     assert len([u for u in fetched if second in u]) == 1, fetched
     assert not pg.errors, pg.errors
 
