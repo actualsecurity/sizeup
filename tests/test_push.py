@@ -1785,3 +1785,42 @@ def test_a_buttons_first_alert_never_sounds_after_ntfys_limit(hub, monkeypatch, 
     assert len(hub.sns.sent) == sent, (titles(hub), until - hub.clock.t)
     if sent:                                             # nor kept at Apple past it
         assert int(hub.sns.sent[0][2]["AWS.SNS.MOBILE.APNS.TTL"]) <= 180
+
+
+def queued_yes(hub):
+    hub.phone()
+    button(hub)
+    hub.svc.due(hub.cad.store.one("SELECT * FROM alarms"), Decision(True, "our_unit"))
+
+
+def kept(hub):
+    return len(hub.svc.store.q("SELECT key FROM push_state WHERE key LIKE 'due:%'"))
+
+
+@pytest.mark.parametrize("how", ["tick", "close"])
+def test_a_yes_given_while_the_hub_drains_is_written_for_the_next_leader(hub, how):
+    queued_yes(hub)
+    hub.svc.draining = lambda: True
+    getattr(hub.svc, how)()
+    assert kept(hub) == 1 and hub.sns.sent == []
+
+
+def test_a_yes_is_not_written_once_the_lease_is_given_up(hub):
+    queued_yes(hub)
+    hub.leader = False
+    hub.svc.tick()
+    hub.svc.close()
+    assert kept(hub) == 0
+
+
+def test_closing_is_not_held_up_by_a_locked_hub_sqlite(hub, tmp_path):
+    queued_yes(hub)
+    other = sqlite3.connect(tmp_path / "hub.sqlite")
+    other.execute("BEGIN EXCLUSIVE")
+    try:
+        began = time.monotonic()
+        hub.svc.close()
+        assert time.monotonic() - began < 2.0 and len(hub.svc._due) == 1
+    finally:
+        other.close()
+    assert hub.svc.store.one("PRAGMA busy_timeout") == {"timeout": 5000}

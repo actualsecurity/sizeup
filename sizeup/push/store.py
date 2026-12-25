@@ -95,6 +95,21 @@ class Store:
         with self._lock:
             return self._conn(True).execute(sql, args).rowcount
 
+    def run_briefly(self, sql: str, args=(), wait_s: float = 0.2) -> None:
+        """run, for a shutdown: waits wait_s at most for this process and for another's lock, else raises."""
+        if not self._lock.acquire(timeout=wait_s):
+            raise TimeoutError("push: the store is busy")
+        try:
+            db = self._conn(True)
+            usual = db.execute("PRAGMA busy_timeout").fetchone()[0]
+            db.execute(f"PRAGMA busy_timeout = {int(wait_s * 1000)}")
+            try:
+                db.execute(sql, args)
+            finally:
+                db.execute(f"PRAGMA busy_timeout = {int(usual)}")
+        finally:
+            self._lock.release()
+
     @contextmanager
     def locked(self):
         """Several statements with no other thread of this process between them."""

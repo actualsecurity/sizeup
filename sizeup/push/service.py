@@ -187,11 +187,17 @@ class PushService:
     def _due_key(num, created_at) -> str:      # (with its time: a restored CAD gives an alarm's number out again)
         return f"due:emergency:{int(num)}:{int(created_at)}"
 
-    def _write_due(self) -> None:
+    def _write_due(self, briefly: bool = False) -> None:
+        """What due queued, written: also while the hub drains (the next leader reads it), never once this one may not
+        write. briefly: at shutdown, which this never holds up."""
+        if not (self.on() and self.store.writable()):
+            return
+        write = self.store.run_briefly if briefly else self.store.run
         try:
-            while self._due:
-                self.store.run("INSERT OR IGNORE INTO push_state (key, at) VALUES (?, ?)", self._due[0])
-                self._due.popleft()
+            for item in list(self._due):
+                write("INSERT OR IGNORE INTO push_state (key, at) VALUES (?, ?)", item)
+                if item in self._due:                  # (close and the watcher may both be here)
+                    self._due.remove(item)
         except FencedWrite:
             raise
         except Exception as e:  # noqa: BLE001 - kept in memory, tried at the next look
@@ -396,15 +402,19 @@ class PushService:
         end = time.monotonic() + wait_s
         while self._busy and time.monotonic() < end:
             time.sleep(0.02)
+        try:
+            self._write_due(briefly=True)          # before the lease goes: the next leader has the CAD's yeses
+        except FencedWrite:
+            pass
 
     def _may_send(self) -> bool:
         return not self._stop.is_set() and not self.draining() and self.on() and self.store.writable()
 
     def tick(self) -> None:
+        self._write_due()                          # (before the check below: a draining hub sends nothing, but keeps)
         if not self._may_send():
             return
         now = self.clock()
-        self._write_due()
         phones = self.store.q("SELECT * FROM push_phones")
         if not phones:
             return
