@@ -458,7 +458,7 @@ def test_every_device_route_is_a_401_for_every_bad_credential(rig):
             s, body = rig.api(path, headers=headers, method=route.method)
             assert (s, body["error"]["code"]) == (401, want), (route.path, name)
         s, body = rig.api(path, tok["access_token"], method=route.method)
-        assert s == 200, route.path  # and the good one still works
+        assert s == (403 if route.role == "app" else 200), route.path  # and the good one still works (CASEY: no admin)
 
 
 def test_a_revoked_device_and_a_deactivated_user_are_a_401_on_every_device_route(rig):
