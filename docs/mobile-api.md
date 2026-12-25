@@ -921,6 +921,15 @@ stream talking, mu-law, a thread per listener: 10 and 40 listeners added **0.3 t
 **0.03 % of a core each** (1.8 % at 60). The audio ring is shared and already capped at 32 MB. Not measured: the Fargate
 task (ARM, slower cores), kernel socket buffers behind `cloudflared`, `pcm16_8k`, the multi-channel reader (not built).
 
+**Dispatch first on the station.** The station streams only so many transmissions at once (`sizeup/cloud/livelane.py`
+`MAX_STREAMS`, read from there) and cannot tell a phone's channel from a console's. So the hub asks for a channel that
+only phones want only while the whole set stays within that number, and drops it as the consoles take more. Channels a
+console hears are never changed by phones, and count no phone's Priority. When not all phone-only channels fit: our fire
+and EMS dispatch and fireground first, then the channel with the most listeners, then the one that has streamed longest,
+so it does not flip back and forth. One left out is in `waiting` on the `listen` and `status` lines: the app says "Not
+live right now", and its recordings come as usual. If the consoles often hold that many, the later improvement is a
+station change: it ranks phone-only channels below Normal, so phones use any idle room and always lose to a console.
+
 Caps: **1 listen per device, 2 per person, 60 on the hub**, apart from the console's 40. Sixty is meant to hold a large
 fire. **Memory needed: budget 2 MB a listen, 120 MB at the cap** (of the task's 3 GB), and the handler sends a joiner's
 backlog in pieces of at most 64 KB.
