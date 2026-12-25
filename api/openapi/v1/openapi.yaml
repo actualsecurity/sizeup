@@ -38,6 +38,12 @@ paths:
     $ref: ./paths/stream.yaml
   /api/v1/me:
     $ref: ./paths/me.yaml
+  /api/v1/me/push:
+    $ref: ./paths/me-push.yaml
+  /api/v1/me/push-choices:
+    $ref: ./paths/me-push-choices.yaml
+  /api/v1/me/push-tests/{key}:
+    $ref: ./paths/me-push-test.yaml
   /api/v1/incoming-page:
     $ref: ./paths/incoming-page.yaml
   /api/v1/me/incoming-pages/{key}:

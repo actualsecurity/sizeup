@@ -489,7 +489,8 @@ change, at-least-once delivery deduplicated by `(kind, id, rev)` (`rev` is compa
 - **Cost:** SNS mobile push is free for the first 1M publishes a month, then about $0.50 per million (**from memory,
   check**). APNs and FCM are free. Apple Developer Program $99 a year; Google Play $25 once.
 - **Unverified:** that SNS passes the APNs `interruption-level` / critical `sound` dictionary and
-  `apns-push-type`/`apns-priority` through unchanged. Prove it in the first push PR.
+  `apns-push-type`/`apns-priority` through unchanged, and the FCM v1 message shape (see 4.1: still unproven after PR 7;
+  prove it on a real sandbox build and an Android device).
 
 **Critical alerts.**
 
@@ -578,6 +579,10 @@ stopgap levels, the APNs headers and the offline behaviour. One notification per
 `prealert:<id>`, updated in place. It sounds once, when the pre-alert first alerts. It names the source, never a person;
 who pressed is on the screen it opens.
 
+A press matched to a call at once still warns: silently on a phone that has already sounded critically for that call,
+critically otherwise. A press sent as **another call** sounds either way (the hub records that on the press). One person's presses sound critically once in 2 minutes on a phone; each further one still
+arrives, with the ordinary sound. The station phone's ring is never held back.
+
 | State | Title | Body | `phase` | Level and sound |
 |---|---|---|---|---|
 | Phone rang | Possible call | Station phone ringing | `new` | the person's: critical (or the stopgap) or ordinary |
@@ -637,8 +642,7 @@ pre-alerts are (90 days, in the CSV export).
 incident as for a ring. No incident, unit, note or alarm is created or changed. This is one of the app's few allowed
 writes (see Scope).
 
-**Delivery is later work** (#563, section 4.3). The `incoming_page` feature flag stays off until pushes work, so nobody
-is ever given a button that only reaches the console. It needs `[prealert]` and the `push` and `auth` features on.
+**Delivery** is section 4.3's, built. The `incoming_page` feature flag is off until it is switched on, and needs `[prealert]` and the `push` and `auth` features on.
 
 **Live updates** (#561): a change kind `incoming_page` (id `current`); the app refetches the GET.
 
@@ -688,10 +692,9 @@ throughout, so turning the new path off (revoke the credential) returns to today
 
 **Needed first:** push delivery proven (#563), and a firmware release in the device's own repository.
 
-### 4.3 Device push: the contract (#563, spec only)
+### 4.3 Device push: the contract (#563)
 
-**Nothing is served or sent yet**, and these paths are not in `openapi.yaml` (a test keeps served routes and spec paths
-the same set). The app is to replace ntfy for responders and runs **beside it** until the admin says otherwise. ntfy
+**Served, and nothing is sent until it is switched on** (4.4). The app is to replace ntfy for responders and runs **beside it** until the admin says otherwise. ntfy
 does not change. Every alert's id, sound and text are below; **critical alerts are the requirement**, time-sensitive is
 only the stopgap until Apple approves the entitlement.
 
@@ -712,7 +715,7 @@ under `/api/v1/me/`. It needs the `push` and `auth` features.
 |---|---|---|---|---|
 | `dispatch` | a new call: from the county feed, a 60 Control page, or an emergency event typed in | critical; a non-emergency event ordinary | 10 min | corrected type or address; Call closed; Cancelled |
 | `prealert` | the station phone ringing; the incoming-page button once built (#1229) | critical | 5 min | The call is in; Dismissed; No call came |
-| `emergency` | an emergency button or a mayday on our radios (a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
+| `emergency` | an emergency button or a mayday that is ours (below; a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
 | `aircraft` | an HPN airport pre-alert the alerts topic gets (or would), an aircraft emergency squawk | ordinary | 15 min | changed details; Ended; Dismissed |
 | `radio` | a radio pre-alert the pre-alert policy pushes, whether or not ntfy took it | **off** | 10 min | none |
 
@@ -760,8 +763,13 @@ pre-alert is "Airport pre-alert", "Airport alert level 2" or "Aircraft emergency
   that failed or waited keeps its sound, however often the words change first, for as long as the call is news (the
   "keeps for" time, counted again from an upgrade, a new mayday or a reopening).
 - **An open mayday keeps longer.** While nobody has pressed All clear (acknowledged is still open; a drill keeps the
-  ordinary times), it sounds critically on a phone that has not heard it until 4 hours after it was heard on the radio,
-  and its text says when that was ("heard 19:00"). After the 4 hours it is shown without a sound.
+  ordinary times), an alert started in time and not delivered may be tried again, critically, until 4 hours after it was
+  heard, and its text says when that was ("heard 19:00"). A critical one waiting at Apple expires then too. After the 4
+  hours it is shown without a sound.
+- **A first alert of a radio alarm** starts no later than ntfy's would (`first_alert_until`, about 33 minutes after the
+  alarm ended or was last pressed). One first due after the All clear is still sent when alarm words were heard: an
+  ordinary alert, never critical, "Already cleared: MAYDAY ...". A button resolved with no words heard is not. The All
+  clear is read again before every try, and an All clear has the same collapse id as the alert it replaces.
 - A send whose outcome is not known (timed out, a server error) may be on the phone: later changes and the end are sent
   to that phone too.
 - After 10 changes to one alert, further ones go only to phones that have heard less than it now calls for. An end is
@@ -840,6 +848,70 @@ mute switch on and a Focus active: it sounds; a second test a moment later is a 
 **What an admin sees.** Settings > Station > Health, "Phone alerts": phones registered, **who has not allowed critical
 alerts**, phones the push service rejects, sends that failed or expired, and calls not sent (too old or first seen late,
 over a cap, switched off, over before they could be sent), for the last 24 hours, kept across restarts.
+
+### 4.4 Device push: as built (#563)
+
+The hub side of 4.3 is `sizeup/push/`, started from #656 by @bentdoug. It is idle until ALL of: the app's sign-in is
+on (#558), a platform application variable is set, `[mobile] enabled` with `features = ["auth", "push"]` (push without
+auth does not start), and this hub is the leader. Tests use a fake SNS only: nothing here has met real SNS or Apple.
+
+A registration belongs to the signed-in device. Sign-out, a revoke and a deactivation remove it at once (the sign-in's
+revoke hook); a sign-in that has run out, which calls no hook, is asked about at every send, and gets nothing.
+
+**A working registration** (`sizeup.push.service.working_registration(device_id)`, for the sign-in: such a phone is
+not to be signed out for being idle) is: push on, the phone registered and allowing notifications, not disabled or
+refused by SNS or Apple since the app last registered it or a send was last accepted, and, within the last 30 days, registered by the app or sent
+something SNS accepted. The expiry rule itself is the sign-in's and is not changed here.
+
+| Setting | What it does |
+|---|---|
+| `SIZEUP_SNS_APNS_SANDBOX_ARN` | the APNs sandbox platform application (debug builds) |
+| `SIZEUP_SNS_APNS_ARN` | the APNs production platform application (TestFlight, store) |
+| `[mobile] critical_alerts`, or `SIZEUP_MOBILE_CRITICAL_ALERTS` on the hub | Apple approved the entitlement: critical instead of time-sensitive. Default false; a value in the environment that is not `true` means false (unset or `none`: the file's) |
+| Settings `notify.devices` | `off` (all kinds), and per kind `on`, `per_hour`; `radio.min_role` (default admin) |
+
+The hub's task role needs `sns:CreatePlatformEndpoint` on the two platform applications, and `sns:Publish`,
+`sns:SetEndpointAttributes` and `sns:DeleteEndpoint` on those applications and their endpoints: never `"*"`. AWS's
+reference names topics as SNS's only resource type ("Actions, resources, and condition keys for Amazon SNS"), but SNS's
+refusals name the platform application, for calls on an endpoint too. That is from other people's reports, not AWS's
+documentation (read 2026-12-25; one report each for the three endpoint actions), so the first test alert has to prove it:
+a refusal is in the hub's log as `push: ...: AuthorizationError`.
+
+A thread ("push-watch", about once a second) reads what the CAD recorded and compares it with what was already composed
+(`push_alerts` in hub.sqlite), so no dispatch, console or ntfy code calls push. Settings > Station > Health has a "Phone
+alerts" row while the feature is on: how many phones, who has not allowed critical alerts, and what was not sent.
+
+- When the CAD folds a page's card or a feed's duplicate into another incident it records it (`incident_merges` in
+  cad.sqlite, in the same transaction as the dismissal; a reopen takes it off). Push reads that, not the timeline.
+- An upgrade to emergency is recorded the same way (`incident_upgrades`), so it counts from when it happened.
+- An emergency page on a non-emergency open event is recorded in `incident_page_emergencies`, in the transaction that
+  puts the page on it; undoing that page's merge takes the record off again.
+- What each phone has been given is kept per call (`push_given`), written only when SNS accepted a send; the rule that
+  reads it is `sizeup/push/rule.py`. While a send to a phone is on the wire, that phone's next send of the same call (a
+  merged card's included) waits; other phones do not.
+- A page shown inside a county call ("Same call?") is that call: one alert, and no second sound unless an emergency
+  page is in a non-emergency call. Taken out as maybe another call, it is told as its own; taken out only because the
+  call is over, it is not.
+- A heard alarm is open until its All clear (`held_until_clear`, sizeup/cad/alarms.py). Whether one of our radio alarms
+  alerts is the CAD's rule (`Alarms.push_decision`; [which ones](cloud.md#which-emergency-buttons-are-pushed)), the
+  same as for ntfy: our own units and fireground, a radio on one of our open calls, a mayday that names us. Not another
+  department's button, nor its mayday on a shared channel (also when only its talker alias says it is theirs) unless one
+  of those holds; in doubt it alerts. It is asked when the alert is composed and before a phone's first send; a later
+  yes alerts then, with its sound, within the limit on a first alert above. A yes the CAD has acted on
+  (`Alarms.on_push`) is kept by push and not taken back.
+- After a gap (the hub down, or push off), calls older than 4 hours are read once, not sent, and counted in Health, back
+  to 7 days. Health is also not ok for calls that closed before they could be sent. A reader that fails keeps its own
+  place, and is asked for a stretch longer than 4 hours only every 5 minutes.
+- A non-emergency feed or page event sounds, never critically: `NON_EMERGENCY_QUIET` in `sizeup/push/sources.py`.
+
+Known limits:
+
+- A hub that dies between SNS accepting a send and recording it sends again: one notification, possibly two sounds.
+- A call that reaches the CAD twice as two incidents (a page and a later feed record that are not joined) alerts twice.
+- Publishing is 16 at once, and 8 more for emergencies only; the next is chosen by urgency each time one ends.
+- iOS only. Tokens are not stored, only the SNS endpoint.
+- Not verified: that SNS passes `interruption-level` and the critical sound object through (its documentation names
+  neither), and the wording of its "already exists" error for a token it knows.
 
 ---
 
@@ -1789,7 +1861,10 @@ Tracked as a checklist in #556.
 
 - The hub's CPU split today (DVR versus the rest); `perf.py` in production has the answer.
 - Exact Fargate, SNS and image-size numbers (list prices from memory).
-- SNS passthrough of iOS critical and time-sensitive fields.
+- SNS passthrough of iOS `interruption-level`, the critical `sound` dictionary and the `AWS.SNS.MOBILE.APNS.*` message
+  attributes (PUSH_TYPE, PRIORITY, TTL), and the FCM v1 wrapper's shape in `sizeup/push/content.py` `fcm()` (from memory:
+  a wrong key means Android silently receives nothing): all unproven until tried on a real sandbox iOS build and an
+  Android device (#563).
 - OpenFreeMap's terms for native and offline use; the camera sources' redistribution terms.
 - Cloudflare plan features (WAF rate limiting, Access for SaaS); Access path precedence with a Bypass application beside
   the main one (test on staging); whether Access for SaaS OIDC allows public clients and app-link redirect URIs.

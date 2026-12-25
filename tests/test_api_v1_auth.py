@@ -458,7 +458,7 @@ def test_every_device_route_is_a_401_for_every_bad_credential(rig):
             s, body = rig.api(path, headers=headers, method=route.method)
             assert (s, body["error"]["code"]) == (401, want), (route.path, name)
         s, body = rig.api(path, tok["access_token"], method=route.method)
-        assert s == 200, route.path  # and the good one still works
+        assert s == (403 if route.role == "app" else 200), route.path  # and the good one still works (CASEY: no admin)
 
 
 def test_a_revoked_device_and_a_deactivated_user_are_a_401_on_every_device_route(rig):
@@ -947,7 +947,8 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
         live = r.path in ("/api/v1/changes", "/api/v1/stream")
         flag = ("auth" if r in served or r.path == "/api/v1/me" else "media" if media
                 else "incoming_page" if "incoming-page" in r.path else "stream" if live
-                else "responders" if r.path.endswith(("/responders", "/response", "/duty")) else "reads")
+                else "responders" if r.path.endswith(("/responders", "/response", "/duty"))
+                else "push" if r.path.startswith("/api/v1/me/") else "reads")
         assert r.flag == flag, (r.method, r.path)
         assert r.role in ("read", "dispatch", "app", "platform") if r.need == "device" else r.role == "", r.path
     assert {(r.method, r.path) for r in served} == {(m, p) for m, p in AUTH_PATHS if p != "/api/v1/me"} | {
