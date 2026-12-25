@@ -58,3 +58,9 @@ def test_a_places_size_up_has_every_part_of_an_incidents_in_the_same_shape():
                         ("/api/v1/incidents/{id}", ("premise", "preplan"))):
         for part in parts:
             assert shape(place[part]) == shape(props(path)[part]), part
+
+
+def test_around_and_documents_are_the_shapes_of_an_incidents_size_up():
+    place = yaml.safe_load((oas.SPEC_DIR / "schemas" / "PlaceSizeUp.yaml").read_text())["properties"]
+    assert place["around"] == {"$ref": "./Around.yaml"}
+    assert place["documents"]["items"] == {"$ref": "./SiteDocument.yaml"}

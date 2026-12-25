@@ -1451,6 +1451,8 @@ For a call that comes in by phone or radio before it is in the system, for a wro
 building and earlier calls, in the shapes of the incident's detail and size-up. A device, the `lookup` flag (off by
 default), the `read` role.
 
+- **`around` (#1262) and `documents` (#1256) too**, each behind its own flag and in the shapes of the incident's
+  size-up: a call not yet in the system gets the weather, the roads in and the building's plans.
 - **The same sources as the console:** the place search behind `/api/cad/places` (the gazetteer in memory, the
   department's place names), the address keys behind History here, premise notes and pre-plan points with their role
   rules. No outside geocoder, at any keystroke.
