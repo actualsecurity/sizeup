@@ -24,7 +24,7 @@ Reset to default = drop the override (one item, or a whole section).
                                    "return_margin_min", "order" (nearest | card), "quarters_status"; "weather_speak"
                                    (true: an NWS warning is said once by the dispatch voice where a console plays
                                    it, never keyed; sizeup/weather.py, #132)
-    channels                       key "FG1" | "South 2" | "tg:307" -> {record?, transcribe?, engine?}: which channel is
+    channels                       key "FG1" | "South 2" | "tg:307" -> {record?, transcribe?, engine?, second?}: which channel is
                                    kept, transcribed, and by what (sizeup/channels.py; Settings > Radios)
     stt                            key "vocabulary" -> [phrases] (Amazon Transcribe's custom vocabulary),
                                    "aws_monthly_limit_usd" -> the monthly AWS limit (sizeup/transcribe.py),
@@ -2944,7 +2944,8 @@ class Editor:
     def _channel_value(self, key: str, cur: dict, vals: dict):
         """The override to store for key: only what differs from the default (REMOVE: nothing does)."""
         dflt = channels_mod.defaults(key, self._aws_channels(), self._record_only(), self._context())
-        new = {k: v for k, v in {**cur, **vals}.items() if k in channels_mod.FIELDS and v != dflt.get(k)}
+        new = {k: v for k, v in {**cur, **vals}.items()
+               if k in channels_mod.HUB_FIELDS and v != dflt.get(k, True if k == "second" else None)}
         if channels_mod.is_tg(key):
             new.pop("record", None)
         return new or REMOVE
@@ -3010,7 +3011,7 @@ class Editor:
         return out
 
     def _channels_op(self, action: str, body: dict, op: str) -> dict:
-        """set {key, record?, transcribe?, engine?} | set_many {keys, transcribe?, engine?} | reset {key}.
+        """set {key, record?, transcribe?, engine?, second?} | set_many {keys, transcribe?, engine?} | reset {key}.
         A talkgroup's record goes to its own Record switch (the station's TalkgroupPrefs)."""
         ctx = self.cad.radio_ctx
         locked = ctx.channels_locked() if ctx is not None else ""
@@ -3025,7 +3026,7 @@ class Editor:
             if body.get("engine") == "aws":           # (#896: AWS is pinned AWS; "aws" is never stored again)
                 body = {**body, "engine": channels_mod.PIN_AWS}
             try:
-                vals = {k: channels_mod.clean(k, {f: body.get(f) for f in channels_mod.FIELDS}) for k in keys}
+                vals = {k: channels_mod.clean(k, {f: body.get(f) for f in channels_mod.HUB_FIELDS}) for k in keys}
             except ValueError as e:
                 raise CadError(str(e)) from None
             changes, audit, applied = [], [], []
@@ -3051,7 +3052,8 @@ class Editor:
                 after = channels_mod.pref(key, {key: {} if new is REMOVE else new}, aws, ro, self._context())
                 if before != after:
                     changes.append((channels_mod.SECTION, key, new))
-                    audit.append(("radios", f"channel/{key}", {k: before[k] for k in v}, {k: after[k] for k in v}))
+                    audit.append(("radios", f"channel/{key}", {k: before.get(k, True) for k in v},
+                                  {k: after.get(k, True) for k in v}))
             if not changes and not applied:
                 return {"ok": True}
             out = self._commit(changes, op, applied + audit)

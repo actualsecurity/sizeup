@@ -176,6 +176,8 @@ def page_from_dict(d: dict) -> Page:
     for k in ("radio_id", "unit"):
         if d.get(k):
             setattr(p, k, str(d[k]))
+    if isinstance(d.get("second"), dict):    # our page's two readings (sizeup/cloud/secondread.py)
+        p.second = dict(d["second"])  # type: ignore[attr-defined]
     p.stt = d.get("stt", "")  # type: ignore[attr-defined]   (aws | both: Amazon Transcribe on the hub)
     if d.get("alt_model"):
         p.alt_text, p.alt_model = d.get("alt_text", ""), d["alt_model"]  # type: ignore[attr-defined]

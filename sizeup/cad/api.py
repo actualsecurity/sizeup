@@ -137,7 +137,7 @@ POST /api/cad/settings/<section>          {action, ..., operator?}: event_types 
                                           dispatch {action: "voice_preview"} -> {text, audio_url, audio_note}:
                                           a sample said by the voice set now (the same render as a dispatch)
                                           channels {action: set | set_many | reset, key ("FG1", "tg:307") | keys,
-                                          record?, transcribe?, engine?: local | aws | both} (Settings > Radios) |
+                                          record?, transcribe?, engine?: local | aws | both, second?} (Settings > Radios) |
                                           stt {action: set | reset, key: vocabulary | aws_monthly_limit_usd, value}
                                           | {action: push}: the vocabulary to Amazon Transcribe (sizeup/channels.py)
                                           tones (the tone book, #80/#115/#122): {action: set, a_hz, b_hz, places, service,
@@ -785,7 +785,7 @@ def _settings(m, b, o, c):
 def _channels(m, b, o, c):
     act = str(b.get("action") or "")
     what = ", ".join(f"{k} {'on' if b[k] else 'off'}" if isinstance(b[k], bool) else f"{k} {b[k]}"
-                     for k in ("record", "transcribe", "engine") if b.get(k) is not None)
+                     for k in ("record", "transcribe", "engine", "second") if b.get(k) is not None)
     if act == "reset":
         return f"Channel {_clip(b.get('key'), 30)}: back to the default", ""
     if act == "set_many":
