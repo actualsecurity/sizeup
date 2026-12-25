@@ -58,6 +58,7 @@ class Ctx(NamedTuple):
     peer: str = ""                              # the client address (Cf-Connecting-Ip behind the tunnel)
     read: Callable | None = None                # read(limit) -> the request body, None when missing or too big: only
                                                 # after the request is admitted (the sign-in's POSTs, /auth/v1/token)
+    alive: Callable | None = None                 # alive(): the person and device are still good (an answer that stays open)
 
 
 class Raw(NamedTuple):
@@ -98,6 +99,10 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/channels", reads.channels, "device", "media", "read"),
     Route("GET", "/api/v1/channels/{key}/recordings", reads.recordings_of, "device", "media", "read"),
     Route("GET", "/api/v1/clips/{id}/audio", reads.clip_audio, "device", "media", "read"),
+    # live listening (#564): reads with a lease
+    Route("GET", "/api/v1/listen", reads.listen_open, "device", "media", "read"),
+    Route("GET", "/api/v1/listen/{listen_id}/keep", reads.listen_keep, "device", "media", "read"),
+    Route("GET", "/api/v1/listen/{listen_id}/end", reads.listen_end, "device", "media", "read"),
     # the incoming-page button (#1229): the role is the floor; who may press is a permission of the person, asked by the
     # raise itself (sizeup/incoming.py)
     Route("GET", "/api/v1/incoming-page", incoming.get_pages, "device", "incoming_page", "read"),

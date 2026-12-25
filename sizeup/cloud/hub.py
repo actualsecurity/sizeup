@@ -1529,6 +1529,7 @@ class HubApp(App):
             self.hub.relay.service_of = self._live_service
             self.hub.relay.ours_of = self.cad.row_ours
             self.cad.live_audio = self.hub.relay.state
+            self.cad.live_relay = self.hub.relay                  # the app's listens (#564)
         # the Radio page's source tree (#415): the station's talkgroups and systems, as its state says them
         self.cad.source_rows = lambda: self.hub.talkgroups or []
         self.cad.rows_reported = lambda: self.hub.talkgroups_reported     # saved rows (#1248) start no re-tag

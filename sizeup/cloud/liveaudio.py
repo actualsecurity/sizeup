@@ -64,6 +64,8 @@ from collections import deque
 from typing import Callable, Iterator
 
 from sizeup import sourcekeys
+# the station's own cap on streams at once, from where it is defined: phones only get the room it leaves (#564)
+from sizeup.cloud.livelane import MAX_STREAMS as STATION_STREAMS
 
 CAP = "live_audio"
 PATH = "/api/station/live"
@@ -98,6 +100,9 @@ MAX_LISTENERS_PER_PERSON_IDS = 8     # a person's heartbeating tabs counted for 
 MAX_WANT_SOURCES = 400
 MAX_WANT_CHANNELS = 256              # the union in live_want, at most (Priority ones first: Want.channels)
 PRIORITY, NORMAL = 2, 1                 # a channel's demand: the highest level any listener holds it at
+PHONE_ONLY = 0.5                     # at the stream cap, a channel only phones want: under every console's
+PHONE_LEASE_S = 12.0                 # a phone's listen counts this long after its last keep (#564)
+SENT = -1                            # follow()'s mark: this stream's end has been sent
 KIND_RANK = {"paging": 3, "fm": 2, "p25": 2, "airband": 1}     # at the stream cap, after demand (the station's tiers)
 LISTEN_MAX_S = 180.0                 # one GET at most this long
 KEEPALIVE_S = 5.0
@@ -334,6 +339,11 @@ class Want:
         # (diff) any change of the set: (before size, after size, {added: level}, [removed], {key: (old level, new level)})
         self.on_diff: Callable[[int, int, dict, list, dict], None] = lambda *a: None
         self._salt = os.urandom(8)                                       # (an opaque listener id never maps back to a person)
+        # the app's listens (#564), apart from the consoles': listen id -> (channels, those of ours first, expires)
+        self._phones: dict[str, tuple[frozenset, frozenset, float]] = {}
+        self._phone_only: frozenset = frozenset()          # asked of the station for phones alone
+        self._phone_since: dict[str, float] = {}           # ... each since when
+        self._waiting: frozenset = frozenset()             # wanted by phones alone, no room for now
 
     def _bump(self) -> None:
         self.rev = max(self.rev + 1, int(self.clock() * 1000))
@@ -403,6 +413,49 @@ class Want:
         with self._lock:
             return self._levels.get(channel, 0)
 
+    def phone(self, lid: str, channels, first=(), lease_s: float = PHONE_LEASE_S) -> None:
+        """A phone's listen (#564), opened or kept: its station channels, `first` those of them that go first when not
+        every phone-only channel fits (our dispatch and fireground). It never changes what a console asks for."""
+        with self._lock:
+            self._phones[lid] = (frozenset(channels), frozenset(first), self.clock() + lease_s)
+        self.channels()
+
+    def phone_end(self, lid: str) -> None:
+        with self._lock:
+            self._phones.pop(lid, None)
+        self.channels()
+
+    def phone_only(self) -> frozenset:
+        """The channels streaming now for phones alone."""
+        self.channels()
+        with self._lock:
+            return self._phone_only
+
+    def waiting(self, channels) -> list[str]:
+        """Those of `channels` only phones want that have no room on the station now."""
+        self.channels()
+        with self._lock:
+            return sorted(self._waiting & frozenset(channels))
+
+    def _phone_room(self, console: frozenset, phones: list, now: float) -> tuple[frozenset, frozenset]:
+        """(taken, waiting) among the channels only phones want: as many as the station's cap leaves beside the
+        consoles'. Ours first, then the most listeners, then the one streaming longest (so it doesn't flip)."""
+        listeners: dict[str, int] = {}
+        first: set = set()
+        for chans, ours, _ in phones:
+            first |= ours
+            for c in chans:
+                listeners[c] = listeners.get(c, 0) + 1
+        try:
+            left = [c for c in listeners if c not in console and self.record_ok(record_key(c))]
+        except Exception:  # noqa: BLE001 - as below: a settings read never streams what may be off
+            left = []
+        with self._lock:
+            since = self._phone_since
+            left.sort(key=lambda c: (c not in first, -listeners[c], since.get(c, math.inf), c))
+        room = max(0, STATION_STREAMS - len(console))
+        return frozenset(left[:room]), frozenset(left[room:])
+
     def channels(self) -> frozenset:
         """The union now (listeners past their lease dropped, Record off left out); a change moves rev."""
         now = self.clock()
@@ -412,10 +465,14 @@ class Want:
                 expired |= self._listeners.pop(k)[0]
             union = frozenset(c for v in self._listeners.values() for c in v[0])
             levels = {c: NORMAL for c in union}
+            for k in [k for k, v in self._phones.items() if v[2] <= now]:
+                del self._phones[k]
+            phones = list(self._phones.values())
             for v in self._listeners.values():
                 for c in v[1]:
                     levels[c] = PRIORITY
-        wanted_any = union                    # (a lapse is judged against what anyone still wants, before the filters)
+        # (a lapse is judged against what anyone still wants, before the filters)
+        wanted_any = union | frozenset(c for v in phones for c in v[0])
         try:
             union = frozenset(c for c in union if self.record_ok(record_key(c)))
         except Exception:  # noqa: BLE001 - a settings read never streams what may be off: nothing then
@@ -423,9 +480,13 @@ class Want:
         # (a bound): the Priority ones first, then FM and paging, airband, P25
         rank = {"fm": 0, "airband": 1, "p25": 2}
         union = frozenset(sorted(union, key=lambda c: (-levels.get(c, 0), rank.get(c.split(":", 1)[0], 3), c))[:MAX_WANT_CHANNELS])
+        taken, waiting = self._phone_room(union, phones, now)
+        union |= taken                        # (beside the consoles' set, which stays what it was)
         changed = False
         diff = None
         with self._lock:
+            self._phone_only, self._waiting = taken, waiting
+            self._phone_since = {c: self._phone_since.get(c, now) for c in taken}
             before = len(self._set)          # (a change of level alone: the same size, no edge)
             old_levels = self._levels         # (replaced below, never mutated: no copy per call)
             if union != self._set:
@@ -437,8 +498,8 @@ class Want:
                 self._set = union
                 self._bump()
                 changed = True
-            self._levels = {c: levels[c] for c in union}
-            prio = frozenset(c for c in union if levels[c] == PRIORITY)
+            self._levels = {c: levels.get(c, NORMAL) for c in union}
+            prio = frozenset(c for c in union if self._levels[c] == PRIORITY)
             if prio != self._prio:            # (the station lets Priority displace Normal: a change is a new rev)
                 self._prio = prio
                 if not changed:
@@ -1064,6 +1125,8 @@ class Relay:
         An emergency on a channel someone hears ranks as Priority (the admin, #1035: "emergency = priority when its on a
         talkgroup freq or channel we are listening to"); nobody wanting it, it is never taken at all (ingest)."""
         level = self.want.level(channel)
+        if level and channel in self.want.phone_only():
+            return (PHONE_ONLY, KIND_RANK.get(kind, 0), -start)
         return (PRIORITY if emergency and level else level, KIND_RANK.get(kind, 0), -start)
 
     def _end_closed(self, st: Stream, now: float, why: str, reason: str = "cap") -> None:
@@ -1155,8 +1218,9 @@ class Relay:
         """The push's live_audio: {on, streams}. on: the station streams and this hub relays (the player sends its
         heartbeat only then)."""
         self.sweep()
+        phones = self.want.phone_only()      # (a console is shown what consoles hear, as before the app listened)
         with self.cond:
-            items = sorted(self.streams.values(), key=lambda s: s.start)
+            items = sorted((s for s in self.streams.values() if s.channel not in phones), key=lambda s: s.start)
         out = []
         for st in items:
             row = {"sid": st.sid, "kind": st.kind, "source": st.source, "system": st.system, "channel": st.label,
@@ -1267,6 +1331,45 @@ class Relay:
                 return
             if not lines and not yield_head:
                 yield b"\n"                  # (keep-alive: proxies keep an idle answer open)
+
+    def follow(self, channels, marks: dict, told: set, have: dict) -> list[tuple]:
+        """(cond held) What a phone's listen (#564) has to send now of the streams on `channels`: (sid, the stream or
+        None when it is gone, its first line is due, chunk lines, its end). marks: sid -> the next seq, SENT once its end
+        went; told: the sids whose first line went; have: sid -> the seq a reopening phone wants from. All three are the
+        caller's, kept between calls (marks starts as over())."""
+        out = []
+        for st in sorted(self.streams.values(), key=lambda s: s.start):
+            mark = marks.get(st.sid)
+            if mark == SENT:
+                continue
+            if st.channel not in channels:
+                if st.sid in told:                       # (taken off the listen part way)
+                    marks[st.sid] = SENT
+                    out.append((st.sid, None, False, [], {"outcome": "lost", "clips": []}))
+                continue
+            seq = have.get(st.sid, 0) if mark is None else mark
+            lines = [ln for n, ln, _, _ in st.chunks if n >= seq]
+            if lines:
+                seq = st.chunks[-1][0] + 1
+            due = st.sid not in told
+            told.add(st.sid)
+            marks[st.sid] = SENT if st.end is not None else seq
+            if due or lines or st.end is not None:
+                out.append((st.sid, st, due, lines, st.end))
+        for sid in [s for s in marks if s not in self.streams]:
+            if marks.pop(sid) != SENT and sid in told:
+                out.append((sid, None, False, [], {"outcome": "lost", "clips": []}))
+            told.discard(sid)
+        return out
+
+    def over(self, have: dict) -> dict:
+        """follow()'s first marks: the transmissions already over, which a new listen doesn't replay unless in `have`."""
+        with self.cond:
+            return {s.sid: SENT for s in self.streams.values() if s.end is not None and s.sid not in have}
+
+    def on_air_channels(self) -> set:
+        with self.cond:
+            return {s.channel for s in self.streams.values() if s.end is None and not s.closed}
 
     def panel(self) -> dict:
         """The counts (perf, tests): streams, bytes, listeners, drops by reason."""

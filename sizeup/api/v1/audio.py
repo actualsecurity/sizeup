@@ -1,5 +1,5 @@
 """Radio recordings for the app (#564, docs/mobile-api.md section 5.1): who may hear what, the channels, a channel's
-newest transmissions and a clip's audio. Live listening is not here.
+newest transmissions and a clip's audio. Live listening is listen.py.
 
 The rule is one function, Heard.may(source): an encrypted talkgroup, Record off, tier off or activity only, and a
 talkgroup the station has not listed (nothing says it may be played) are refused: not listed, `has_audio` false, and the
@@ -22,6 +22,7 @@ from urllib.parse import unquote
 import numpy as np
 
 from sizeup import sourcekeys, tiers
+from sizeup.cloud import liveaudio
 
 from . import paging
 from .errors import error
@@ -89,12 +90,16 @@ def channels(cad, principal, headers, clock) -> tuple:
     heard = Heard(cad)
     here = bool(cad.station_here())
     on_air = set(tree.get("live") or ())
+    relay = cad.live_relay
+    available = here and relay is not None and bool(relay.station_live())
+    streaming = relay.on_air_channels() if available else set()
     items = [{"key": s["key"], "name": s["name"], "group": s["group"], "system_label": s["system_label"],
-              "service": s["service"] or "", "ours": bool(s["ours"]), "live": False,
+              "service": s["service"] or "", "ours": bool(s["ours"]),
+              "live": liveaudio.channel_of_source(s["key"]) in streaming,
               "busy": s["key"] in on_air if here else None, "last_heard_at": s["last"]}
              for s in tree["sources"] if heard.may(s["key"])]
     rev = paging.rev_of(items)
-    return paging.answer(headers, {"items": items, "live_available": False, "server_time": clock(), "rev": rev}, rev)
+    return paging.answer(headers, {"items": items, "live_available": available, "server_time": clock(), "rev": rev}, rev)
 
 
 def recordings(cad, raw_key: str, query: dict, principal, headers, clock, to_row) -> tuple:

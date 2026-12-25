@@ -943,7 +943,7 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
         if (r.method, r.path) == ("GET", "/api/v1/meta"):
             continue
         assert (r.need == "public") == (not r.path.startswith("/api/v1/")), (r.method, r.path)
-        media = r.path.startswith(("/api/v1/channels", "/api/v1/clips/"))     # the recordings (#564)
+        media = r.path.startswith(("/api/v1/channels", "/api/v1/clips/", "/api/v1/listen"))     # the radio (#564)
         flag = ("auth" if r in served or r.path == "/api/v1/me" else "media" if media
                 else "incoming_page" if "incoming-page" in r.path else "reads")
         assert r.flag == flag, (r.method, r.path)

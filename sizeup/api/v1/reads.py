@@ -29,7 +29,7 @@ from sizeup import sourcekeys
 from sizeup import rbac
 from sizeup.cad.store import CadError         # the CAD's own exception for no such row or a refusal, nothing else
 
-from . import audio, paging
+from . import audio, listen, paging
 from .errors import error
 from .paging import BadRequest
 from .rev import rev_of
@@ -85,6 +85,7 @@ class Reads:
         # the CAD's own clock: the console's `time`, and what its tests move; log: v1's sink (handler.py), the
         # class of a failure only, never a note's text
         self._cad, self.clock, self.log = cad, clock or cad.clock, log or (lambda msg: None)
+        self.listens = listen.Listens()                      # the app's live listens (listen.py)
         self._incidents = _Cached(self._build_incidents, LIST_AGE_S, self.clock)
         self._units = _Cached(self._build_units, LIST_AGE_S, self.clock)
         self._alarms = _Cached(self._build_alarms, ALARM_AGE_S, self.clock)
@@ -244,6 +245,16 @@ class Reads:
         rev = paging.list_rev([a["rev"] for a in items], None)
         return paging.answer(headers, {"items": items, "next": None, "server_time": self.clock(), "rev": rev}, rev)
 
+    # -- live listening (listen.py) --------------------------------------------------------------------------------
+    def listen_open(self, query: dict, principal, alive, features: dict, method: str) -> tuple:
+        return self.listens.open(self, self._cad, query, principal, alive, features, method)
+
+    def listen_keep(self, listen_id: str, principal) -> tuple:
+        return self.listens.keep(self._cad, listen_id, principal)
+
+    def listen_end(self, listen_id: str, principal) -> tuple:
+        return self.listens.end(self._cad, listen_id, principal)
+
     # -- radio recordings (audio.py) -------------------------------------------------------------------------------
 
     def channels(self, principal, headers) -> tuple:
@@ -302,6 +313,18 @@ def units(ctx):
 
 def alarms(ctx):
     return _serve(ctx, lambda r: r.alarms(ctx.headers))
+
+
+def listen_open(ctx):
+    return _serve(ctx, lambda r: r.listen_open(ctx.query, ctx.principal, ctx.alive, ctx.features or {}, ctx.method))
+
+
+def listen_keep(ctx):
+    return _serve(ctx, lambda r: r.listen_keep(ctx.params["listen_id"], ctx.principal))
+
+
+def listen_end(ctx):
+    return _serve(ctx, lambda r: r.listen_end(ctx.params["listen_id"], ctx.principal))
 
 
 def channels(ctx):

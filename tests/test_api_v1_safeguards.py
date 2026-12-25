@@ -424,8 +424,11 @@ def concrete(route) -> str:
     return re.sub(r"\{\w+\}", "1", route.path)
 
 
-def test_every_route_that_is_not_public_is_a_401_without_a_person_over_http():
+def test_every_route_that_is_not_public_is_a_401_without_a_person_over_http(monkeypatch):
+    from sizeup.api.v1 import limits
     from tests.test_api_v1 import serve
+
+    monkeypatch.setattr(limits, "ANON_BURST", 1000.0)   # (more routes than one address's burst: not what is tested)
 
     class Access:
         def identify(self, headers):

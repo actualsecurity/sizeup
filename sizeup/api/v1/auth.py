@@ -276,6 +276,13 @@ class AuthService:
         self.db.touch(d["id"])
         return Principal(d["id"], d["email"], p.name)
 
+    def still_good(self, principal) -> bool:
+        """The device is still signed in and its person still theirs: asked while an answer stays open (the listen, #564),
+        as resolve asks on each request."""
+        d = self.db.device(principal.device)
+        return bool(d is not None and d["active"] and d["email"] == principal.email and self.clock() <= d["ends_at"]
+                    and self._person_of(d) is not None)
+
     def _person_of(self, d: dict):
         """The person a device belongs to, if their row is still theirs: active, under the email the device was enrolled
         with, and the SAME operators row. Else None: a removed row, a changed email or an email since given to another
