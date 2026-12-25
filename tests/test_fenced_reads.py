@@ -668,7 +668,11 @@ class Leader:
         self.lease.write_text(json.dumps({"generation": 3, "valid_until": time.monotonic() + valid_s, "holder": "t"}))
 
     def has(self, tid):
-        return any(t.id == tid for t in list(self.app.store.loose) + [x for i in self.app.store.incidents for x in i.traffic])
+        return self.row(tid) is not None
+
+    def row(self, tid):
+        traffic = list(self.app.store.loose) + [x for i in self.app.store.incidents for x in i.traffic]
+        return next((t for t in traffic if t.id == tid), None)
 
     def close(self):
         self.server.shutdown()
@@ -687,7 +691,8 @@ def test_a_station_upload_during_a_drain_lands_on_the_new_leader(tmp_path, monke
     b = None
     try:
         first = fm_segment(st)
-        assert wait(lambda: a.has(first), 15) and wait(lambda: st.link.outbox.pending()[0] == 0, 10)
+        # its transcript too, an event of its own queued a moment after the clip's: only then is the outbox empty for good
+        assert wait(lambda: a.has(first) and a.row(first).text, 15) and wait(lambda: st.link.outbox.pending()[0] == 0, 10)
         a.server.gate.draining.set()                                 # SIGTERM: draining
         time.sleep(0.01)
         tid = fm_segment(st)
