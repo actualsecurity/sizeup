@@ -87,7 +87,7 @@ def wait(pg, js, timeout=10000):
 def armed_and_wanting(pg, site):
     listen_on(pg)
     wait(pg, "() => LivePlayer.debug.wanted.includes('fm:FG1')")
-    assert until(lambda: "fm:FG1" in site.wanted()), site.wanted()
+    assert pw_until(pg, lambda: "fm:FG1" in site.wanted()), site.wanted()
 
 
 def test_playback_starts_from_the_stream_before_the_clip_exists_and_the_clip_never_replays(browser, site):  # noqa: F811
@@ -396,7 +396,8 @@ def test_a_stop_chosen_while_live_looks_off_still_leaves_the_set_at_once(browser
     site.relay.station_live = lambda: False
     blip(pg, "off")
     pg.click({"live_off": "#lp-live", "listen_off": "#lp-off", "pause": "#lp-pp"}[act])
-    assert until(lambda: site.wanted() == [], timeout=3), site.wanted()
+    # (pw_until: the page's routes hold its requests, the [] one too, while the test only sleeps)
+    assert pw_until(pg, lambda: site.wanted() == [], timeout=3), site.wanted()
     assert [] in got, got
     assert not pg.errors, pg.errors
 
@@ -441,7 +442,7 @@ def test_a_closed_p25_stream_plays_whole_frees_the_player_and_hands_over_at_its_
     pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
     listen_on(pg)
     wait(pg, "() => LivePlayer.debug.wanted.includes('p25:westchester:2222')")
-    assert until(lambda: "p25:westchester:2222" in site.wanted()), site.wanted()
+    assert pw_until(pg, lambda: "p25:westchester:2222" in site.wanted()), site.wanted()
     s0 = time.time()
     sid = f"c1-t{int(s0)}"
     base = {"sid": sid, "kind": "p25", "key": "p25:westchester:2222", "source": "PD Main", "system": "westchester",
@@ -625,7 +626,7 @@ def police_console(browser, site, air, script=""):  # noqa: F811
     pg = _console_without(browser, site, air, script) if script else open_console(browser, site, air)
     listen_on(pg)
     wait(pg, "() => LivePlayer.debug.wanted.includes('p25:westchester:2222')")
-    assert until(lambda: "p25:westchester:2222" in site.wanted()), site.wanted()
+    assert pw_until(pg, lambda: "p25:westchester:2222" in site.wanted()), site.wanted()
     return pg
 
 
