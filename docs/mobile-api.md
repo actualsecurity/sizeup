@@ -738,7 +738,7 @@ critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
 ```json
 {"aps": {"alert": {"title": "Structure fire", "body": "12 Example St"},
          "sound": {"critical": 1, "name": "default", "volume": 1.0},
-         "interruption-level": "critical", "thread-id": "dispatch"},
+         "interruption-level": "critical", "thread-id": "dispatch", "content-available": 1},
  "sizeup": {"v": 1, "kind": "dispatch", "id": "dispatch:412", "rev": 1, "phase": "new", "incident": "412",
             "at": 1767225600.0, "expires_at": 1767226200.0, "drill": false, "test": false}}
 ```
@@ -751,6 +751,10 @@ critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
 | APNs priority | 10 | 10 | 5 |
 | collapse id | the alert's `id` | the same | the same |
 | expiry | the table above | what is left of it, at least 2 min | the same |
+
+`content-available: 1` goes with every `dispatch`, `emergency` and `aircraft` push, changes and ends too: iOS then also
+wakes the app, which reads the call again for its lock screen card. iOS doesn't after a force-quit or with Background App
+Refresh off, and may hold it back. The push type stays `alert`.
 
 **What a push may say:** the call's type and its address, unit ids for an emergency, the channel. **Never** comments or
 notes, a caller, patient details, a dispatcher's or anyone's name, or what was heard on the radio. An address is only
