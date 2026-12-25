@@ -156,4 +156,4 @@ READ_TIER = {
 # the Logs (platform), the Data sources (app admins and dispatchers read; editing and Refresh now are platform).
 OTHER_READ_TIER = {"/api/cad/logs": "platform", "/api/cad/logs/status": "platform",
                    "/api/cad/export/activity.csv": "platform", "/api/cad/activity": "platform (others'; one's own: read)",
-                   "/api/cad/datasources": "dispatch"}
+                   "/api/cad/datasources": "dispatch", "/api/cad/responders": "active"}
