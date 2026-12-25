@@ -799,3 +799,34 @@ def test_two_radios_one_ours_or_one_unnamed(tmp_path, ntfy):
     assert cad.alarms.push_decision(half).reason == m.PUSH_CALL_ON_CHANNEL
     mine = radio(cad, "button", "t-3", unit="E988 P1, E64 P1", radio_id="9880005, 9880006")
     assert cad.alarms.push_decision(mine).reason == m.PUSH_OUR_UNIT
+
+
+# -- found by the alias review -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("alias", ["E64FF1", "E64OFF", "E64OIC", "E64A", "L31FF2", "ENG64", "PC12", "PC-12", "PC_12",
+                                   "PCFD12", "PCFD_12", "PT CHESTER 12", "PORT CHEST", "C2391", "CAR2391", "2391A"])
+def test_our_alias_however_it_is_cut_is_pushed(tmp_path, ntfy, kind, alias):
+    cad = setup(tmp_path, ntfy)
+    radio(cad, kind, unit=alias)
+    assert len(sent(cad, ntfy, kind)) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("alias", ["SAMPLETOWN FF", "SAMPLETOWN FD E988", "E988FF2", "CHIEF E988"])
+def test_a_mutual_aid_alias_with_more_than_its_code_is_on_our_call(tmp_path, ntfy, kind, alias):
+    cad = setup(tmp_path, ntfy)
+    iid = call(cad, "E64")
+    outside_unit(cad, iid, "E988", "Sampletown FD")
+    radio(cad, kind, unit=alias)
+    assert len(sent(cad, ntfy, kind)) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("alias", ["RB CHIEF", "RYE BROOK FF 3", "E14FF"])
+def test_a_joint_towns_alias_is_on_the_call_its_units_are_on(tmp_path, ntfy, kind, alias):
+    cad = setup(tmp_path, ntfy)
+    call(cad, "E64", THEIRS)
+    radio(cad, kind, unit=alias)
+    assert len(sent(cad, ntfy, kind)) == 1

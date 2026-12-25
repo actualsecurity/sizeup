@@ -82,6 +82,7 @@ from typing import Callable, NamedTuple
 from sizeup.logerr import kind as errkind
 from sizeup import addrunit, logscrub, radionames
 from sizeup.cad.outside import _abbrev, _key, dept_key
+from sizeup.cad.lists import HOME_DEPARTMENT
 from sizeup.cad.pagematch import mutual_aid
 from sizeup.cad.radios import fm_system, is_dispatcher
 from sizeup.cad.sources import PAGING
@@ -482,6 +483,23 @@ GENERIC_ALIAS = re.compile(r"(?:unknown|unk)(?![a-z]).*|(?:(?:mrrs|radio|portabl
 PORTABLE_SUFFIX = re.compile(r"(?<=\d)[\s\-]*(?:PORTABLE|PORT|PT|P|MOBILE|MOB)[\s#.\-]*\d*$", re.I)
 
 
+# the department's own name at the start of an alias, however it is cut short ("PC12", "PC-FD", "PT CHESTER 12")
+HOME_ALIAS = re.compile(r"^\W*(?:P[\s._-]*C(?:[\s._-]*F[\s._-]*D)?(?![A-Za-z])|P(?:OR)?T[\s._-]*CH[A-Za-z]*)"
+                        r"(?![\s._-]*(?:PD|EMS|POLICE|AMB))", re.I)
+ROLE_SUFFIX = re.compile(r"(?<=\d)[\s\-]*(?:FF|OFF|OIC|LT|CPT|CAPT)\d*$", re.I)
+NOT_A_TOWN = {"fire", "department", "dept", "fd", "district", "volunteer", "vol", "company", "co", "the", "of"}
+
+
+def says_department(alias: str, department: str) -> bool:
+    """The alias names the department or its town: "SAMPLETOWN FF", "RB CHIEF" (Rye Brook)."""
+    town = [w for w in re.findall(r"[a-z]+", str(department or "").lower()) if w not in NOT_A_TOWN]
+    if not town:
+        return False
+    said = " " + " ".join(re.findall(r"[a-z]+", str(alias or "").lower())) + " "
+    short = "".join(w[0] for w in town)
+    return f" {' '.join(town)} " in said or (len(town) > 1 and (f" {short} " in said or f" {short}fd " in said))
+
+
 def real_alias(alias: str, radio_id: str) -> bool:
     """Does a talker alias name someone? Not empty, the ID itself, a long bare number, a console's or a filler."""
     a = " ".join(str(alias or "").split())
@@ -492,10 +510,11 @@ def real_alias(alias: str, radio_id: str) -> bool:
 
 
 def alias_codes(alias: str) -> list[str]:
-    """The ways a talker alias may hold a unit code: its leading words ("E88 P1": E88), a portable suffix off."""
+    """The ways a talker alias may hold a unit code: any run of its words ("E88 P1", "FD CHIEF 2421"), a portable or
+    role suffix off ("E88FF2")."""
     words = [w for w in re.split(r"[\s/_.,()]+", str(alias or "")) if w]
-    heads = [" ".join(words[:i]) for i in range(1, min(len(words), 5) + 1)]
-    return list(dict.fromkeys(x for h in heads for x in (h, PORTABLE_SUFFIX.sub("", h)) if x))
+    runs = [" ".join(words[i:j]) for i in range(len(words)) for j in range(i + 1, min(len(words), i + 4) + 1)]
+    return list(dict.fromkeys(x for r in runs for x in (r, PORTABLE_SUFFIX.sub("", r), ROLE_SUFFIX.sub("", r)) if x))
 
 
 def first_alert_until(a: dict) -> float:
@@ -1377,12 +1396,30 @@ class Alarms:
 
     def _ours_by_alias(self, a: dict) -> bool:
         """The alias holds a code of the department's own, written another way ("E64P1", "Engine 64 Mobile")."""
-        if not self._said_aliases(a):
+        said = self._said_aliases(a)
+        if not said:
             return False
         board = self.cad.outside._board()
         own = {*self.cad.radios.pcfd, *(r["name"] for r in self.store.q(
             "SELECT name FROM units WHERE board = 'main' AND department = '' AND mutual_aid = 0"))}
-        return bool(self._alias_forms(a, board) & {f for code in own for f in self._forms(code, board)})
+        if self._alias_forms(a, board) & {f for code in own for f in self._forms(code, board)}:
+            return True
+        return any(rx.search(x) for code in own for rx in [self._own_rx(code, board)] for x in said)
+
+    def _own_rx(self, code: str, board: dict):
+        """Our unit's code anywhere in an alias, whatever is stuck to it: "E64FF1", "ENG64", "C2391", "2391A"."""
+        u = board.get(_key(code)) or {}
+        names = [code, u.get("spoken") or ""]
+        alts = []
+        for n in names:
+            m = re.fullmatch(r"\s*([A-Za-z][A-Za-z ]*?)[\s\-]*(\d+)\s*", n)
+            if m:
+                word, num = m[1], m[2]
+                for w in {word, word[:3], word[:4]} if " " not in word else {word}:
+                    alts.append(r"(?<![A-Za-z0-9])" + w.replace(" ", r"[\s\-_.]*") + r"[\s\-_.]*" + num + r"(?!\d)")
+            elif n.strip().isdigit():
+                alts.append(r"(?<!\d)" + n.strip() + r"(?!\d)")
+        return re.compile("|".join(alts) or r"(?!)", re.I)
 
     def _other_department(self, a: dict, labelled: bool) -> str:
         """The aliases when the radio is identified as another department's: every ID on the transmission has one that
@@ -1393,7 +1430,7 @@ class Alarms:
         self.cad.feed._refresh()
         ids = [x.strip() for x in str(a["radio_id"] or "").split(",") if x.strip()]
         ranges = [(self.cad.radios.range_of("p25", rid) or {}).get("label") or "" for rid in ids]
-        if any(x and (BARE_PC.search(x) or self.cad.feed.matcher.match(talker=x))
+        if any(x and (BARE_PC.search(x) or HOME_ALIAS.search(x) or self.cad.feed.matcher.match(talker=x))
                for x in [*self._said_aliases(a), *ranges]):
             return ""
         return ", ".join(dict.fromkeys(aliases))
@@ -1439,18 +1476,25 @@ class Alarms:
             if dept_key(dept) not in ours:
                 working = True
             depts.append(dept)
-        return working, {dept_key(d) for d in depts if d} - ours - {""}
+        depts += [r["department"] for r in self.store.q(              # joint towns too: theirs, not ours, on the call
+            "SELECT u.department FROM assignments s JOIN units u ON u.id = s.unit_id WHERE s.incident_id = ? AND "
+            "(s.cleared_at IS NULL OR s.cleared_at >= ?)", (iid, at))]
+        return working, {d for d in depts if d and dept_key(d) not in self._home() | {""}}
+
+    def _home(self) -> set[str]:
+        return {dept_key(HOME_DEPARTMENT)}
 
     def _on_call_by_alias(self, a: dict, units: list[str], calls: dict, at: float) -> int | None:
         """The open call that the alias's unit code is on (the county feed's list, outside and mutual-aid units), or
-        that the alias's department is working on (another of its apparatus or chiefs)."""
+        that the alias's department is on (another of its apparatus or chiefs, or its name)."""
         if not calls or not (units or self._said_aliases(a)):
             return None
         outside = self.cad.outside
         board = outside._board()
         mine = self._alias_forms(a, board) | {f for u in units for f in self._forms(u, board)}
-        theirs = {dept_key(outside.county_dept(c)) for x in self._said_aliases(a) for c in alias_codes(x)}
-        theirs -= outside._ours() | {""}
+        said = self._said_aliases(a)
+        theirs = {dept_key(outside.county_dept(c)) for x in said for c in alias_codes(x)}
+        theirs -= self._home() | {""}
         ctx = outside.context()
         for iid in calls:
             codes = self._feed_codes(iid)
@@ -1462,8 +1506,10 @@ class Alarms:
                 "(s.cleared_at IS NULL OR s.cleared_at >= ?)", (iid, at))]
             if mine & {f for c in codes if c for f in self._forms(c, board)}:
                 return iid
-            if theirs and theirs & self._outside_on(iid, at, ctx)[1]:
-                return iid
+            if said:
+                depts = self._outside_on(iid, at, ctx)[1]
+                if theirs & {dept_key(d) for d in depts} or any(says_department(x, d) for x in said for d in depts):
+                    return iid
         return None
 
     def _outside_scene(self, calls: dict, at: float) -> int | None:
@@ -1552,7 +1598,8 @@ class Alarms:
         self.cad.feed._refresh()
         matcher = self.cad.feed.matcher
         alias = str(a["unit"] or "").replace(" EMERGENCY", "")
-        if matcher.match(talker=alias) or BARE_PC.search(alias):
+        if matcher.match(talker=alias) or BARE_PC.search(alias) or any(HOME_ALIAS.search(x.strip())
+                                                                       for x in alias.split(",")):
             return True
         if not words:
             return False
