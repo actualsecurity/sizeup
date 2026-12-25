@@ -3,6 +3,10 @@ One alert and no second sound, whichever came first; a page taken out as maybe a
 Invented streets."""
 from __future__ import annotations
 
+import contextlib
+import json
+import threading
+
 import pytest
 
 from tests.test_incident_sources import T0, Rig
@@ -120,3 +124,45 @@ def test_a_page_taken_out_because_its_call_is_over_makes_no_new_alert(nest):
         nest.look()
     assert not inside(nest, page)
     assert sounds(nest.hub).count(True) == 1, titles(nest.hub)
+
+
+def watch_mid_way(nest, monkeypatch) -> list:
+    """A watcher that looks (its own thread, as on a hub) as soon as the merge has made its first write."""
+    store, started = nest.rig.cad.store, []
+    tx = store.tx
+
+    @contextlib.contextmanager
+    def seen():
+        with tx() as db:
+            yield db
+        if not started:
+            started.append(threading.Thread(target=nest.hub.tick))
+            started[0].start()
+            started[0].join(0.3)
+            started.append(started[0].is_alive())
+    monkeypatch.setattr(store, "tx", seen)
+    return started
+
+
+@pytest.mark.parametrize("how", ["a person merges it", "read again, it is proven the call"])
+def test_a_nested_page_merged_into_its_call_sends_no_second_alert(nest, monkeypatch, how):
+    call = nest.county()
+    nest.look()
+    page = nest.page()
+    nest.look()
+    assert inside(nest, page) == call and sounds(nest.hub) == [True]
+    sources = nest.rig.cad.sources
+    started = watch_mid_way(nest, monkeypatch)
+    if how == "a person merges it":
+        sources.merge_page(page, call, "Lt. Test", nested=True)
+    else:
+        rep = nest.rig.cad.store.one("SELECT * FROM source_reports WHERE source = 'paging' AND incident_id = ?", (page,))
+        data = json.loads(rep["data"])
+        got = sources.rematch_page(rep["ref"], page, data["at"], FEED_AT, data["units"], data)
+        assert got == ("attached", call)
+    started[0].join(5)
+    assert started[1] is True                      # the watcher waited: it never reads the page half moved
+    for _ in range(3):
+        nest.look()
+    assert nest.rig.cad.store.incident(page)["status"] == "dismissed"
+    assert sounds(nest.hub).count(True) == 1 and "Cancelled" not in titles(nest.hub), titles(nest.hub)
