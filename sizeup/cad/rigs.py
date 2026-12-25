@@ -1,19 +1,25 @@
 """Where a rig's signed-in device says it is (GitHub #1285, temporary): the provider behind Cad.positions.
 
 An admin ties one signed-in person to one unit (Settings > Users; the master switch there is off by default). That
-person's app sends fixes; this module takes one only while the unit is on a call or on its way back, keeps the latest
+person picks ONE of their devices to stand in for the rig, by a tap on it; only its fixes count, and nothing moves the
+choice by being quiet. That device sends fixes; this module takes one only while the unit is on a call or on its way back, keeps the latest
 per unit and source IN MEMORY (no track; no coordinates in the database, logs, audit or exports), and drops it the
 moment any of that stops being true: every read checks the switch, the tie and sharing() again. A restart or a
 handover forgets every fix, and the rigs are placed by status again (mapview.locate).
 
     unit_of(email)         the unit this sign-in is tied to, or None
+    phone_of(unit)         the chosen device's id, or None
+    choose_phone(email, device)   this device stands in for the rig (on another one it takes over; undoes not_in_rig)
+    free_phone(email, device)     that device signed out or was revoked: if it was the chosen one, none is, fix dropped
+    not_in_rig(email, device)     the chosen device says it isn't in the rig: off until the unit is on ANOTHER call
     sharing(unit, now)     Sharing(on, reason, until): a pure read
-    take(fix, by)          one fix from the device signed in as `by` -> the position kept, or FixRefused(code, message)
+    take(fix, by, device)  one fix from that device signed in as `by` -> the position kept, or FixRefused(code, message)
     put(unit, position)    another source's fix (a vendor feed; tests and dev: Cad._feed_position)
     positions()            {unit: position}: what Cad.positions returns
-    forget(email)          drop this sign-in's fix now (its device was revoked)
+    forget(email)          drop this sign-in's fix now (deactivated, or the tie changed)
 
-It never writes anything, and a fix never moves a unit's status.
+The database keeps the choice only: the device's id and the call "not in the rig" was said on (operators.rig_phone /
+rig_out), never where anything is. A fix never writes and never moves a unit's status.
 """
 
 from __future__ import annotations
@@ -34,19 +40,20 @@ MIN_ARRIVAL_S = 2.0               # a unit's fixes are taken at most this often 
 MAX_ACCURACY_M = 100.0            # a fix said to be less accurate than this is refused
 JUMP_MS = 60.0                    # farther than this speed allows (plus JUMP_SLACK_M) since the last fix: a jump
 JUMP_SLACK_M = 150.0
-JUMP_HOLD_S = 30.0                # a jump replaces the fix kept only once nothing agreeing with that one has come for this long
+HOME_FIXES = 2                    # returning: this many fixes in a row at its own station (AT_HOME_KM) and it is in quarters
+MAX_DEVICE_ID = 128
 MAX_HELD = 500                    # (units x sources: far more than a department has)
 
 
 class Sharing(NamedTuple):
     on: bool
-    reason: str                   # on_call | returning | in_quarters | not_on_call | not_tied | off
+    reason: str                   # on_call | returning | in_quarters | not_on_call | not_tied | off | not_in_rig
     until: float | None           # epoch s: when it ends by itself (None when off)
 
 
 class FixRefused(Exception):
-    """A fix not taken. code: not_tied | wrong_unit | not_sharing | bad_fix | too_old | from_the_future |
-    inaccurate | too_often. The message never carries a coordinate."""
+    """A fix (or a device's say) not taken. code: not_tied | no_phone | other_phone | wrong_unit | not_sharing |
+    bad_fix | too_old | from_the_future | inaccurate | too_often. The message never carries a coordinate."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -64,11 +71,13 @@ class Rigs:
     def __init__(self, cad):
         self.cad = cad
         self._lock = threading.Lock()                       # the three dicts below; never held over a database read
-        self._held: dict[tuple[str, str], tuple[dict, str]] = {}   # (unit, source) -> (position, the sign-in's email)
+        # (unit, source) -> (position, the sign-in's email, its device)
+        self._held: dict[tuple[str, str], tuple[dict, str, str]] = {}
         self._arrived: dict[str, float] = {}                # unit -> when its last fix arrived (our clock)
-        self._kept_at: dict[str, float] = {}                # unit -> when the fix kept for it arrived
         self._jump: dict[str, dict] = {}                    # unit -> a refused jump, waiting for a second to agree
-        self._forgot: dict[str, int] = {}                   # email -> how often forget() (a take() under way sees it)
+        self._forgot: dict[str, int] = {}                   # email -> how often dropped (a take() under way sees it)
+        self._near: dict[str, tuple] = {}                   # unit -> (the clear's time, email, fixes in a row at its station)
+        self._done: dict[int, float] = {}                   # unit id -> the clear whose trip home its device ended
         self._rows: tuple | None = None                     # (key, units by name, open incidents, clears, quarters)
 
     # -- who and when -------------------------------------------------------------------------------------------
@@ -87,6 +96,82 @@ class Rigs:
             return None
         r = self.cad.store.one("SELECT rig_unit FROM operators WHERE email = ? AND active = 1 AND rig_unit != ''", (email,))
         return r["rig_unit"] if r else None
+
+    def _tied(self) -> dict[str, tuple[str, str, str]]:
+        """unit -> (email, the chosen device or '', the call "not in the rig" was said on or '')."""
+        return {r["rig_unit"]: (r["email"], r["rig_phone"], r["rig_out"]) for r in self.cad.store.q(
+            "SELECT rig_unit, email, rig_phone, rig_out FROM operators WHERE rig_unit != '' AND active = 1 AND email != ''")}
+
+    def phone_of(self, unit: str) -> str | None:
+        t = self._tied().get(unit)
+        return (t[1] or None) if t else None
+
+    def keep(self, unit: str) -> str | None:
+        """For what is worked out from a fix (routes.py): who it belongs to while it may be kept, else None."""
+        t = self._tied().get(unit)
+        if t is None or not t[1] or not self.sharing(unit).on:
+            return None
+        return f"{t[0]} {t[1]}"
+
+    # -- the chosen device --------------------------------------------------------------------------------------
+
+    def _row(self, email: str) -> dict | None:
+        email = (email or "").strip().lower()
+        return self.cad.store.one("SELECT id, name, email, rig_unit, rig_phone, rig_out FROM operators WHERE email = ? "
+                                  "AND active = 1 AND rig_unit != ''", (email,)) if email else None
+
+    def _write(self, row: dict, column: str, value: str, what: str, old: str, new: str) -> None:
+        """One choice saved and audited (never the device's id). A standby hub: FencedWrite, nothing written."""
+        settings, now = self.cad.settings, self.cad.store.clock()
+        with self.cad.store.tx() as db:
+            db.execute(f"UPDATE operators SET {column} = ?, updated_at = ? WHERE id = ?", (value, now, row["id"]))
+            settings._audit(db, now, settings.recorded(row["name"], row["email"]), "users",
+                            f"{row['name']} ({what})", old, new)
+
+    def _chosen(self, email: str, device: str) -> dict:
+        """The tie, when `device` is its chosen one; else FixRefused."""
+        row = self._row(email)
+        if row is None:
+            raise FixRefused("not_tied", "this sign-in is not tied to a unit")
+        if not row["rig_phone"]:
+            raise FixRefused("no_phone", f"no phone chosen for {row['rig_unit']}")
+        if device != row["rig_phone"]:
+            raise FixRefused("other_phone", f"another phone stands in for {row['rig_unit']}")
+        return row
+
+    def choose_phone(self, email: str, device: str) -> None:
+        if not isinstance(device, str) or not 0 < len(device) <= MAX_DEVICE_ID:
+            raise ValueError("device: the device's id")
+        row = self._row(email)
+        if row is None:
+            raise FixRefused("not_tied", "this sign-in is not tied to a unit")
+        if row["rig_phone"] != device:
+            self._drop(row["email"])                            # the other phone's place goes first
+            self._write(row, "rig_phone", device, "rig phone", "chosen" if row["rig_phone"] else "",
+                        "another phone" if row["rig_phone"] else "chosen")
+        if row["rig_out"]:
+            self._write(row, "rig_out", "", "rig sharing", "not in the rig", "on")
+
+    def free_phone(self, email: str, device: str) -> None:
+        row = self._row(email)
+        if row is None or not device or row["rig_phone"] != device:
+            return                                              # another of their devices: the rig's stays
+        self._drop(row["email"])
+        self._write(row, "rig_phone", "", "rig phone", "chosen", "")
+
+    def not_in_rig(self, email: str, device: str) -> None:
+        row = self._chosen(email, device)
+        self._drop(row["email"])
+        units, open_ids, clears, _ = self._board(self.cad.clock())
+        u = units.get(row["rig_unit"])
+        if u is None:
+            return
+        if u.get("incident_id") in open_ids and self.cad.lists.role(u["status"]) != "free":
+            call = u["incident_id"]
+        else:
+            call = (clears.get(u["id"]) or {}).get("incident_id")
+        if call is not None and row["rig_out"] != str(call):
+            self._write(row, "rig_out", str(call), "rig sharing", "on", "not in the rig")
 
     def _board(self, now: float) -> tuple[dict, set, dict, dict]:
         """(units by name, the open incidents' ids, each unit's latest clear, when each last reported in quarters):
@@ -110,7 +195,11 @@ class Rigs:
         """May this unit's device location be used now? On while it is on an open call (ON_CALL_MAX_S at most) and on
         its way back from one (mapview.locate's "returning": until the in-quarters status, or the drive home plus the
         return margin, RETURN_MAX_S at most)."""
-        return self._sharing(unit, self.cad.clock() if now is None else now, self.enabled(), self.ties())
+        return self._sharing(unit, self.cad.clock() if now is None else now, self.enabled(), self._tied())
+
+    def arrived(self, unit_id: int, cleared_at: float) -> bool:
+        """Its device brought it back to its station from that clear: no trip home is left to estimate (Cad.clears)."""
+        return self._done.get(unit_id) == cleared_at
 
     def _sharing(self, unit: str, now: float, on: bool, ties: dict) -> Sharing:
         if not on:
@@ -120,15 +209,22 @@ class Rigs:
         if unit not in ties or u is None or mapview.is_placeholder(u, self.cad.lists):
             return Sharing(False, "not_tied", None)
         role = self.cad.lists.role(u["status"])
+        out = ties[unit][2]                                 # "not in the rig", said on this call
         if role == "oos":
             return Sharing(False, "not_on_call", None)
         if u.get("incident_id") in open_ids and role != "free":
+            if out == str(u["incident_id"]):
+                return Sharing(False, "not_in_rig", None)
             since = u.get("assigned_at") or u.get("status_at")
             if since and now < since + ON_CALL_MAX_S:
                 return Sharing(True, "on_call", since + ON_CALL_MAX_S)
             return Sharing(False, "not_on_call", None)
         station = next((f for f in self.cad.firehouses if f["name"] == u.get("station")), None)
         clear = clears.get(u["id"])
+        if clear and out == str(clear["incident_id"]):
+            return Sharing(False, "not_in_rig", None)
+        if clear and self.arrived(u["id"], clear["cleared_at"]):
+            return Sharing(False, "in_quarters", None)
         # reported in quarters since it cleared: that trip home is over, whatever its status says later
         if clear and back.get(u["id"], 0) > clear["cleared_at"] + mapview.QUARTERS_GRACE_S:
             return Sharing(False, "in_quarters" if u["status"] == self.cad.eta.quarters_status else "not_on_call", None)
@@ -142,15 +238,13 @@ class Rigs:
 
     # -- fixes in -----------------------------------------------------------------------------------------------
 
-    def take(self, fix: dict, by: str) -> dict:
+    def take(self, fix: dict, by: str, device: str) -> dict:
         """One fix {unit?, lat, lon, at (epoch s), heading?, speed?, accuracy? (metres)} from the device signed in as
-        `by` (a verified email) -> the position kept {lat, lon, at, source, heading?, speed?, accuracy?}."""
+        `by` (a verified email), `device` its id (the chosen one) -> the position kept {lat, lon, at, source, heading?, speed?, accuracy?}."""
         now = self.cad.clock()
         email = (by or "").strip().lower()
         forgot = self._forgot.get(email, 0)
-        unit = self.unit_of(email)
-        if unit is None:
-            raise FixRefused("not_tied", "this sign-in is not tied to a unit")
+        unit = self._chosen(email, device)["rig_unit"]
         if not isinstance(fix, dict):
             raise FixRefused("bad_fix", "a fix is an object")
         if fix.get("unit") not in (None, unit):
@@ -166,23 +260,44 @@ class Rigs:
             if last is not None and 0 <= now - last < MIN_ARRIVAL_S:
                 raise FixRefused("too_often", f"at most one fix every {MIN_ARRIVAL_S:g} s")
             held = self._held.get((unit, SOURCE))
-            prior = held[0] if held and held[1] == email and now - held[0]["at"] <= mapview.POSITION_MAX_AGE_S else None
+            prior = held[0] if held and held[1:] == (email, device) and now - held[0]["at"] <= mapview.POSITION_MAX_AGE_S else None
             if prior and pos["at"] <= prior["at"]:
                 raise FixRefused("too_old", "older than the fix already here")
             self._arrived[unit] = now
             if prior and _jumped(prior, pos):
-                # one wild fix is refused. Later ones that agree with it take over only once the place kept has gone
-                # quiet (JUMP_HOLD_S): then the one kept was the wrong one. So a second device on the same sign-in,
-                # somewhere else, can't take the rig from one that keeps reporting.
+                # one wild fix is refused; a second that agrees with it means the one kept was the wrong one
                 seen = self._jump.get(unit)
-                agrees = seen is not None and pos["at"] > seen["at"] and not _jumped(seen, pos)
-                if not agrees or now - self._kept_at.get(unit, now) < JUMP_HOLD_S:
+                if seen is None or pos["at"] <= seen["at"] or _jumped(seen, pos):
                     self._jump[unit] = pos
                     raise FixRefused("bad_fix", "too far from the last fix for the time between them")
             self._jump.pop(unit, None)
-            self._held[(unit, SOURCE)] = (pos, email)
-            self._kept_at[unit] = now
+            self._held[(unit, SOURCE)] = (pos, email, device)
+        if share.reason == "returning":
+            self._at_home(unit, email, pos, now)
+        else:
+            self._near.pop(unit, None)
         return dict(pos)
+
+    def _at_home(self, unit: str, email: str, pos: dict, now: float) -> None:
+        """A device at its own station is in quarters, whatever the status says: on the way back, HOME_FIXES in a row
+        there end that trip (one wild fix doesn't). Never on an open call. No home station: the time cap stands."""
+        units, _, clears, _ = self._board(now)
+        u = units[unit]
+        clear = clears.get(u["id"])
+        home = next((f["ll"] for f in self.cad.firehouses if f["name"] == u.get("station")), None)
+        if not clear or home is None or eta.haversine_km([pos["lon"], pos["lat"]], home) > mapview.AT_HOME_KM:
+            self._near.pop(unit, None)
+            return
+        was = self._near.get(unit)
+        n = was[2] + 1 if was and was[:2] == (clear["cleared_at"], email) else 1
+        self._near[unit] = (clear["cleared_at"], email, n)
+        if n < HOME_FIXES:
+            return
+        with self._lock:
+            self._done[u["id"]] = clear["cleared_at"]
+            self._held.pop((unit, SOURCE), None)
+            self._near.pop(unit, None)
+        raise FixRefused("not_sharing", f"{unit} is not sharing its location (in_quarters)")
 
     def _clean(self, fix: dict, unit: str, now: float) -> dict:
         raw = {k: fix.get(k) for k in ("lat", "lon", "at")}
@@ -216,7 +331,7 @@ class Rigs:
             raise ValueError("rig-login fixes come through take()")
         with self._lock:
             if (unit, source) in self._held or len(self._held) < MAX_HELD:
-                self._held[(unit, source)] = (dict(position), "")
+                self._held[(unit, source)] = (dict(position), "", "")
 
     # -- fixes out ----------------------------------------------------------------------------------------------
 
@@ -229,13 +344,13 @@ class Rigs:
         with self._lock:
             held = list(self._held.items())
         if any(source == SOURCE for (_, source), _ in held):
-            on, ties, leader = self.enabled(), self.ties(), self.cad.may_write()
+            on, ties, leader = self.enabled(), self._tied(), self.cad.may_write()
         best: dict[str, tuple] = {}
         gone = []
         for key, value in held:
-            (unit, source), (pos, email) = key, value
+            (unit, source), (pos, email, device) = key, value
             if now - pos["at"] > mapview.POSITION_MAX_AGE_S or (source == SOURCE and not (
-                    leader and ties.get(unit) == email and self._sharing(unit, now, on, ties).on)):
+                    leader and ties.get(unit, ("", ""))[:2] == (email, device) and self._sharing(unit, now, on, ties).on)):
                 gone.append((key, value))
                 continue
             order = (not mapview.stale_position(pos, now), RANK.get(source, FEED_RANK), pos["at"])
@@ -256,9 +371,14 @@ class Rigs:
         self.positions()
 
     def forget(self, email: str) -> None:
-        email = (email or "").strip().lower()
+        self._drop((email or "").strip().lower())
+
+    def _drop(self, email: str) -> None:
+        if not email:
+            return
         with self._lock:
             self._forgot[email] = self._forgot.get(email, 0) + 1
-            for key in [k for k, (_, by) in self._held.items() if email and by == email]:
+            for key in [k for k, v in self._held.items() if v[1] == email]:
                 del self._held[key]
                 self._jump.pop(key[0], None)
+                self._near.pop(key[0], None)

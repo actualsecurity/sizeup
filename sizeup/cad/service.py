@@ -957,7 +957,8 @@ class Cad:
         key = (self.store.state_rev, int(now // STATE_CLOCK_S))   # (and the minute: a clear ages out with no write)
         if self._clears is None or self._clears[0] != key:
             self._clears = (key, self.store.recent_clears(now - mapview.RECENT_S))
-        return self._clears[1]
+        # not the trips home a rig's own device has ended (rigs.py): it is at its station, not on an estimate
+        return {k: c for k, c in self._clears[1].items() if not self.rigs.arrived(k, c["cleared_at"])}
 
     def locations(self, units: list[dict] | None = None, now: float | None = None) -> dict[str, dict | None]:
         """unit code -> where it is now, estimated (mapview.locate): AVL, on a call, returning, its station."""

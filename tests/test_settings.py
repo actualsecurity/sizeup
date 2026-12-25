@@ -291,8 +291,8 @@ def test_operators_add_edit_deactivate_and_the_picker():
     assert cols == {"id", "name", "role", "active", "created_at", "updated_at", "email", "callsign",   # email: Access sign-in
                     "last_seen", "last_ip", "last_ua",                       # sizeup/cad/activity.py
                     "can_page",                                              # sizeup/incoming.py
-                    "rig_unit"}                                              # sizeup/cad/rigs.py
-    assert set(cad.settings_get()["operators"][0]) == cols - {"last_seen", "last_ip", "last_ua", "can_page", "rig_unit"}   # an admin's to see
+                    "rig_unit", "rig_phone", "rig_out"}                      # sizeup/cad/rigs.py
+    assert set(cad.settings_get()["operators"][0]) == cols - {"last_seen", "last_ip", "last_ua", "can_page", "rig_unit", "rig_phone", "rig_out"}   # an admin's to see
 
 
 # -- export / import --------------------------------------------------------------------------------------------

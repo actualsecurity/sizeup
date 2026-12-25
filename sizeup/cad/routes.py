@@ -62,8 +62,8 @@ it to the road. Nothing here runs per frame: a move is made once, and only a sta
     out of service  (or any status not on a call nor free): its trip is ended, nothing frozen
     a restart       the trips and the moves are kept in the CAD's meta (persist: SAVE_KEY) and read back on the
                     first build, so a restart or a hot/cold handover goes on from the same estimate
-    a live fix      always wins: no move, any trip forgotten. A rig's signed-in device's (#1285): no trail, no trip
-                    from it, and nothing made from it is kept
+    a live fix      always wins: no move, any trip forgotten. A rig's signed-in device's (#1285): no trail, and nothing
+                    made from it is saved; its last fix starts a responding rig's route only while the unit still shares
 
 Firehouse gates (the bay doors): a route from a rig in quarters (by status: placed at its station; or a live fix within
 AT_HOME_KM of its own station) starts at its firehouse's egress, the bay-door apron, and joins the street the rigs pull
@@ -127,9 +127,12 @@ class Routes:
                  closures: Callable[[], list[dict]] = lambda: [], firehouses: Callable[[], list[dict]] = lambda: [],
                  clock: Callable[[], float] = time.time, log: Callable[[str], None] = print,
                  spawn: Callable[[Callable[[], None]], None] | None = None,
-                 persist: tuple[Callable[[], str | None], Callable[[str], None]] | None = None):
+                 persist: tuple[Callable[[], str | None], Callable[[str], None]] | None = None,
+                 keep: Callable[[str], str | None] = lambda unit: None):
         """spawn(fn): runs the closures' penalties off the state build (a thread; tests: at once). persist: (load,
-        save) of the trips and moves as JSON (the CAD's meta: Store.meta_get / meta_put), #453."""
+        save) of the trips and moves as JSON (the CAD's meta: Store.meta_get / meta_put), #453. keep(unit): whose
+        device's fix may still be kept for this unit, None when none (cad/rigs.py). While it is the same one, its last fix, gone quiet, still starts the
+        route (in memory, never saved)."""
         self.graph, self.params, self.closures, self.firehouses = graph, params, closures, firehouses
         self.spawn = spawn or (lambda fn: threading.Thread(target=fn, name="route-closures", daemon=True).start())
         self.clock, self.log = clock, log
@@ -143,7 +146,8 @@ class Routes:
         self.stats = {"routed": 0, "last_ms": None, "why": {}}
         self.trips: dict[str, dict] = {}        # unit -> its trip home (#453)
         self.fixes: dict[str, tuple] = {}       # unit -> ([lon, lat], at): its last live fix (a trip's start)
-        self.persist = persist
+        self.persist, self.keep = persist, keep
+        self.private: dict[str, tuple] = {}     # unit -> ([lon, lat], at, keep): its device's last fix (never saved)
         self._loaded = persist is None
         self._saved = ""
         self._calls: dict[tuple, roadgraph.Call] = {}   # a call's words -> roadgraph.Call (the last state build's)
@@ -263,7 +267,22 @@ class Routes:
             self._save()
             return out
 
+    def _forget_private(self, now: float) -> None:
+        """Whatever came from a device's fix goes the moment that unit stops sharing, or another device stands in, or
+        the fix is LAST_FIX_S old."""
+        for u in [u for u, f in self.private.items() if now - f[1] > LAST_FIX_S or self.keep(u) != f[2]]:
+            del self.private[u]
+        for k in [k for k, e in self.cache.items() if e.get("private") and self.keep(k[0]) != e["private"]]:
+            del self.cache[k]
+        for u in [u for u, t in self.trips.items() if t.get("private") and self.keep(u) != t["private"]]:
+            del self.trips[u]
+
+    def _owner(self, m: dict):
+        """False, or for a marker placed by a device's fix: whose (never saved either way)."""
+        return (self.keep(m["unit"]) or True) if _private(m) else False
+
     def _for_map(self, markers: list[dict], now: float, incidents: list[dict] | None) -> dict:
+        self._forget_private(now)
         self._trail(markers, now)
         trails = {u: [[p[0], p[1]] for p in t] for u, t in self.trails.items() if len(t) >= 2}
         g = self.graph()
@@ -293,7 +312,7 @@ class Routes:
             seen.add(key)
             try:
                 ent = prev = self.cache.get(key)
-                if ent is not None and ent.get("private") and m.get("source") != RIG_LOGIN:
+                if ent is not None and ent.get("private") and not _private(m):
                     ent = prev = None                  # its sign-in fix is gone: so is the path drawn from it
                     del self.cache[key]
                 if prev is None:                       # moved to another call while moving by estimate: on from there
@@ -359,7 +378,8 @@ class Routes:
         d = _m(a, to)
         ent = {"to": to, "origin": a, "anchor": here, "coords": [a, to], "cum": [0.0, d], "m": d,
                "s": eta.drive_s(a, to, p), "sig": None, "from": "status", "at": now, "why": "line", "fix_at": None,
-               "away": 0, "along": 0.0, "remain": d, "by": "line", "number": m.get("incident_number") or ""}
+               "away": 0, "along": 0.0, "remain": d, "by": "line", "number": m.get("incident_number") or "",
+               "private": self._owner(m)}
         ent["move"] = make_move(now, d, ent["s"], ease=False, short=st[2]) if st else None
         self.cache[(m["unit"], m["incident_id"])] = ent
         return ent
@@ -411,24 +431,32 @@ class Routes:
         u = m["unit"]
         place = m.get("place")
         if place == "position":                    # a live fix: always wins
-            if m.get("source") == RIG_LOGIN:       # a sign-in's: never remembered (no trip starts from it)
+            fix = ([m["lon"], m["lat"]], m["at"] if _num(m.get("at")) else now)
+            if m.get("source") == RIG_LOGIN:       # a sign-in's: kept apart, only while it shares (_forget_private)
                 self.fixes.pop(u, None)
+                self.private[u] = (*fix, self.keep(u))
             else:
-                self.fixes[u] = ([m["lon"], m["lat"]], m["at"] if _num(m.get("at")) else now)
+                self.private.pop(u, None)
+                self.fixes[u] = fix
             self.trips.pop(u, None)
             return
         if place not in PLACED:                    # at a call (on location)
             self.trips.pop(u, None)
+            self.private.pop(u, None)
             return
         home = self._home(m.get("station") or "")
         trip = self.trips.get(u)
         if m.get("look") == "available":
+            self.private.pop(u, None)
+            quiet = any(e.get("private") for k, e in self.cache.items() if k[0] == u)
             rel = self._released(m, now, trip)
             if rel is not None:
                 trip = self._trip(g, rel, home, now, p, pen) if home is not None else None
                 if trip is None:
                     self.trips.pop(u, None)
                 else:
+                    if quiet and rel[0][0] == "cancel":        # from where a device's last fix had it moving
+                        trip["private"] = self.keep(u) or True
                     self.trips[u] = trip
             if trip is None:
                 return
@@ -455,12 +483,16 @@ class Routes:
                 trip["froze"] = (_est(trip, t)[0], t)
             ll, t = trip["froze"]
             m.update(place="enroute", group=f"unit:{u}", lon=ll[0], lat=ll[1], ring=0, start_at=t, est=True)
+            if trip.get("private"):
+                m["private"] = True
         else:
-            f = self.fixes.get(u)
+            f = self.fixes.get(u) or self.private.get(u)
             if f is None or home is None or eta.haversine_km(f[0], home) <= AT_HOME_KM:
                 return
             if now - f[1] <= LAST_FIX_S:           # from its last live fix
                 m.update(place="enroute", group=f"unit:{u}", lon=f[0][0], lat=f[0][1], ring=0, start_at=f[1], est=True)
+                if u in self.private:
+                    m["private"] = True
             elif now - f[1] <= OUT_S:
                 m["start_unknown"] = True          # out, where unknown: not moved
 
@@ -593,7 +625,7 @@ class Routes:
                "s": r["s"], "sig": sig, "from": "fix" if fix else "status", "at": now, "why": why, "fix_at": m.get("at"),
                "away": 0, "along": 0.0, "remain": cum[-1], "by": "road", "number": m.get("incident_number") or "",
                "move": mv, "gate": [list(gate[0]), gate[1], round(lead, 1)] if gate else None,
-               "private": m.get("source") == RIG_LOGIN}
+               "private": self._owner(m)}
         self.cache[(m["unit"], m["incident_id"])] = ent
         return ent
 
@@ -637,7 +669,7 @@ class Routes:
             if not self._loaded:
                 self._load()
             t = self.trips.get(unit)
-            if t is None or "froze" in t:
+            if t is None or "froze" in t or (t.get("private") and self.keep(unit) != t["private"]):
                 return None
             if t.get("done") or now >= t["move"]["done_at"]:
                 return {"home": True, "ll": list(t["home"])}
@@ -687,8 +719,9 @@ class Routes:
         if not self.persist:
             return
         keep = ("to", "origin", "anchor", "coords", "cum", "m", "s", "from", "at", "why", "by", "number", "move", "gate")
-        doc = {"trips": {u: dict(t, key=list(t["key"])) for u, t in self.trips.items()},
-               "moves": {f"{k[0]}|{k[1]}": {x: e.get(x) for x in keep} for k, e in self.cache.items() if e.get("move")}}
+        doc = {"trips": {u: dict(t, key=list(t["key"])) for u, t in self.trips.items() if not t.get("private")},
+               "moves": {f"{k[0]}|{k[1]}": {x: e.get(x) for x in keep} for k, e in self.cache.items()
+                         if e.get("move") and not e.get("private")}}
         raw = json.dumps(doc, separators=(",", ":"))
         if raw == self._saved:
             return
@@ -748,6 +781,11 @@ def street_of(address: str | None) -> str:
     a = re.split(r"[,(]", address or "")[0]
     a = re.sub(r"^\s*\d+[a-z]?(?:\s*[-\u2013/]\s*\d+[a-z]?)?\s+", "", a, flags=re.I).strip()
     return a if re.search(r"[a-z]", a, re.I) else ""
+
+
+def _private(m: dict) -> bool:
+    """A marker placed by a sign-in device's fix, live or its last (never saved)."""
+    return m.get("source") == RIG_LOGIN or bool(m.get("private"))
 
 
 def _m(a, b) -> float:

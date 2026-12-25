@@ -5,19 +5,23 @@ Invented people (@example.org) and made-up points near the firehouse the other m
 import json
 import math
 import threading
+from pathlib import Path
 
 import pytest
 
+from sizeup import roadgraph
 from sizeup.cad import mapview, rigs
 from sizeup.cad.api import CadApi
 from sizeup.cad.rigs import FixRefused, Sharing
 from sizeup.cad.routes import SAVE_KEY, Routes
 from sizeup.cad.service import Cad, Settings
 from sizeup.cad.store import CadError
+from sizeup.fence import FencedWrite
 from sizeup.cad.settings import TierRefused
 
 T0 = 1_791_400_000.0
 RIG, RIG2 = "rig-tablet@example.org", "rig-two@example.org"
+TAB, PHONE = "device-tablet", "device-phone"
 CALL = (41.0000, -73.6700)
 
 
@@ -39,6 +43,7 @@ def make(tmp_path=None, clock=None, on=True, tie=True, log=None):
         add(c, "Rig Two", RIG2)
         if tie:
             post(c, action="tie", id=person(c, RIG), unit="E60")
+            c.rigs.choose_phone(RIG, TAB)
         if on:
             post(c, action="set", key="on", value=True)
     return c, clock
@@ -78,7 +83,7 @@ def fix(clock, north=0.0, east=0.0, age=0.0, **kw):
 
 def refused(c, f, by=RIG):
     with pytest.raises(FixRefused) as e:
-        c.rigs.take(f, by)
+        c.rigs.take(f, by, TAB)
     assert not any(ch.isdigit() and "41." in e.value.message for ch in e.value.message)
     return e.value.code
 
@@ -101,6 +106,7 @@ def test_off_by_default_and_nothing_tied():
     assert c.rigs.unit_of(RIG) is None and c.rigs.sharing("E60") == Sharing(False, "off", None)
     assert refused(c, fix(clock)) == "not_tied"
     post(c, action="tie", id=person(c, RIG), unit="E60")
+    c.rigs.choose_phone(RIG, TAB)
     call(c, "E60")
     assert c.rigs.unit_of(" Rig-Tablet@Example.org ") == "E60"
     assert c.rigs.sharing("E60").reason == "off" and refused(c, fix(clock)) == "not_sharing"
@@ -115,7 +121,7 @@ def test_one_person_a_unit_one_unit_a_person_audited():
     post(c, action="untie", id=person(c, RIG))
     assert c.rigs.ties() == {}
     log = [(a["operator"], a["key"], a["old"], a["new"])
-           for a in reversed(c.settings.audit_log("users")) if "rig" in a["key"]]
+           for a in reversed(c.settings.audit_log("users")) if "(rig location)" in a["key"] or "rig_location" in a["key"]]
     who = "Rig Tablet (rig location)"
     assert log == [("Chief Sample", who, "", "E60"), ("Chief Sample", "rig_location/on", "off", "on"),
                    ("Chief Sample", who, "E60", "E61"), ("Chief Sample", who, "E61", "")]
@@ -152,13 +158,13 @@ def test_sharing_follows_the_call_and_never_moves_a_status():
         clock.t += 5
         s = c.rigs.sharing("E60")
         assert (s.on, s.reason) == (True, "on_call")
-        c.rigs.take(fix(clock), RIG)
+        c.rigs.take(fix(clock), RIG, TAB)
         assert status_of(c, "E60") == code                     # a fix never moves a status
     c.unit_status(uid(c, "E60"), {"status": "AV"})
     clock.t += 5
     s = c.rigs.sharing("E60")
     assert (s.on, s.reason) == (True, "returning") and s.until > clock.t
-    c.rigs.take(fix(clock), RIG)
+    c.rigs.take(fix(clock), RIG, TAB)
     assert marker(c, "E60")["place"] == "position"
     clock.t += 30                      # (AQ set with the release itself is still the way home: mapview, #453)
     c.unit_status(uid(c, "E60"), {"status": "AQ"})
@@ -174,7 +180,7 @@ def test_returning_ends_by_itself():
     s = c.rigs.sharing("E60")
     assert s.reason == "returning" and s.until - cleared < 600     # the drive home + the margin
     clock.t = s.until - 2
-    c.rigs.take(fix(clock), RIG)
+    c.rigs.take(fix(clock), RIG, TAB)
     assert "E60" in c.positions()
     clock.t = s.until + 1
     assert c.rigs.sharing("E60").reason == "not_on_call"
@@ -197,7 +203,7 @@ def test_an_unclosed_call_stops_sharing():
     start = clock.t
     assert c.rigs.sharing("E60").until == start + rigs.ON_CALL_MAX_S
     clock.t = start + rigs.ON_CALL_MAX_S - 10
-    c.rigs.take(fix(clock), RIG)
+    c.rigs.take(fix(clock), RIG, TAB)
     clock.t = start + rigs.ON_CALL_MAX_S + 1
     assert c.rigs.sharing("E60") == Sharing(False, "not_on_call", None)
     assert c.positions() == {}
@@ -217,7 +223,7 @@ def test_out_of_service_does_not_share():
 def test_the_fix_goes_at_once(how):
     c, clock = make()
     call(c, "E60")
-    c.rigs.take(fix(clock), RIG)
+    c.rigs.take(fix(clock), RIG, TAB)
     assert marker(c, "E60")["place"] == "position"
     oid = person(c, RIG)
     if how == "untie":
@@ -257,7 +263,7 @@ def test_a_standby_hub_takes_nothing():
 def test_a_restart_forgets_fixes_and_keeps_ties(tmp_path):
     c, clock = make(tmp_path)
     call(c, "E60")
-    c.rigs.take(fix(clock), RIG)
+    c.rigs.take(fix(clock), RIG, TAB)
     c2, _ = make(tmp_path, clock)
     assert c2.positions() == {} and c2.rigs.unit_of(RIG) == "E60" and c2.rigs.enabled()
     assert marker(c2, "E60")["place"] == "station" and c2.locations()["E60"]["where"] == "station"
@@ -275,7 +281,7 @@ def test_refusals():
                 fix(clock, accuracy=-1), fix(clock, lat_=0) | {"lon": float("nan")}):
         assert refused(c, bad) == "bad_fix", bad
     assert refused(c, fix(clock, accuracy=rigs.MAX_ACCURACY_M + 1)) == "inaccurate"
-    kept = c.rigs.take(fix(clock, unit="E60", accuracy=10, heading=-1, speed=-1), RIG)
+    kept = c.rigs.take(fix(clock, unit="E60", accuracy=10, heading=-1, speed=-1), RIG, TAB)
     assert "heading" not in kept and "speed" not in kept and kept["source"] == "rig-login"
     assert "accuracy" not in c.positions()["E60"]
 
@@ -285,7 +291,7 @@ def test_a_wrong_clock_on_the_phone():
     call(c, "E60")
     assert refused(c, fix(clock, age=-120)) == "from_the_future"       # phone 2 min ahead
     assert refused(c, fix(clock, age=400)) == "too_old"                # phone far behind
-    assert c.rigs.take(fix(clock, age=-45), RIG)["at"] == clock.t      # a little ahead: never fresher than now
+    assert c.rigs.take(fix(clock, age=-45), RIG, TAB)["at"] == clock.t      # a little ahead: never fresher than now
     clock.t += 5
     assert refused(c, fix(clock, age=30)) == "too_old"                 # older than the one here
 
@@ -293,46 +299,33 @@ def test_a_wrong_clock_on_the_phone():
 def test_too_often_is_by_arrival_and_late_fixes_are_fine():
     c, clock = make()
     call(c, "E60")
-    c.rigs.take(fix(clock), RIG)
+    c.rigs.take(fix(clock), RIG, TAB)
     clock.t += 1
     assert refused(c, fix(clock)) == "too_often"
     clock.t += 90                                    # a dead spot, then the newest of the queued fixes, 40 s old
-    c.rigs.take(fix(clock, north=300, age=40), RIG)
+    c.rigs.take(fix(clock, north=300, age=40), RIG, TAB)
     clock.t += 1
     assert refused(c, fix(clock, north=300)) == "too_often"      # whatever its own time says
     clock.t += 1.5
-    c.rigs.take(fix(clock, north=300), RIG)
+    c.rigs.take(fix(clock, north=300), RIG, TAB)
 
 
 def test_a_jump_is_refused_and_one_bad_fix_does_not_lock_out():
     c, clock = make()
     call(c, "E60")
-    c.rigs.take(fix(clock), RIG)
+    c.rigs.take(fix(clock), RIG, TAB)
     clock.t += 5
     assert refused(c, fix(clock, north=20_000)) == "bad_fix"
     clock.t += 5
-    c.rigs.take(fix(clock, north=50), RIG)                   # the next good one is taken
+    c.rigs.take(fix(clock, north=50), RIG, TAB)                   # the next good one is taken
     # ... and when the FIRST one kept was the wild one: two that agree replace it
     c.rigs.forget(RIG)
     clock.t += 5
-    c.rigs.take(fix(clock, north=20_000), RIG)
+    c.rigs.take(fix(clock, north=20_000), RIG, TAB)
     clock.t += 5
     assert refused(c, fix(clock)) == "bad_fix"
-    clock.t += rigs.JUMP_HOLD_S                             # nothing has agreed with the wild one since
-    c.rigs.take(fix(clock, north=40), RIG)
-    assert c.positions()["E60"]["lat"] < 41.01
-
-
-def test_a_second_device_elsewhere_does_not_take_the_rig():
-    c, clock = make()
-    call(c, "E60")
-    c.rigs.take(fix(clock), RIG)
-    for k in range(30):                  # the tablet in the rig, and a phone 3 km off on the same sign-in, twice as often
-        clock.t += 5
-        if k % 3 == 0:
-            c.rigs.take(fix(clock), RIG)
-        else:
-            assert refused(c, fix(clock, north=3000)) == "bad_fix"
+    clock.t += 5
+    c.rigs.take(fix(clock, north=40), RIG, TAB)
     assert c.positions()["E60"]["lat"] < 41.01
 
 
@@ -372,12 +365,12 @@ def test_the_alert_settings_unit_list_still_answers():
 def test_two_sources():
     c, clock = make()
     call(c, "E60")
-    c.rigs.take(fix(clock), RIG)
+    c.rigs.take(fix(clock), RIG, TAB)
     vendor = dict(fix(clock, north=100, age=20), unit="E60", source="avl-vendor")
     c._feed_position(vendor)
     assert c.positions()["E60"]["source"] == "avl-vendor"      # above the sign-in's, though older
     clock.t += 50                                              # the vendor's now stale
-    c.rigs.take(fix(clock), RIG)
+    c.rigs.take(fix(clock), RIG, TAB)
     assert c.positions()["E60"]["source"] == "rig-login"       # a fresh fix over a stale one
     c._feed_position(dict(fix(clock, north=100), unit="E60", source="avl-vendor"))
     c._feed_position(dict(fix(clock, north=100, age=1), unit="E60", source="other-feed"))
@@ -400,7 +393,7 @@ def test_moving_fixes_live_stale_expired_and_the_others_estimated():
     seen = []
     for k in range(4):
         clock.t += 5
-        c.rigs.take(fix(clock, north=-40 * k, speed=8, heading=180), RIG)
+        c.rigs.take(fix(clock, north=-40 * k, speed=8, heading=180), RIG, TAB)
         m = marker(c, "E60")
         assert (m["place"], m["stale"], m["source"], m["at"]) == ("position", False, "rig-login", clock.t)
         assert "age" not in m
@@ -424,7 +417,7 @@ def test_recommendation_with_one_rig_live():
     inc = call(c, "E60")
     clear_call(c, clock, inc)
     c.unit_status(uid(c, "E61"), {"status": "AV"})
-    c.rigs.take(fix(clock, north=-500), RIG)                            # E60: beside the next call
+    c.rigs.take(fix(clock, north=-500), RIG, TAB)                            # E60: beside the next call
     nxt = c.create({"type": "STRU", "address": "1 Test St", "lat": 41.0005, "lon": -73.6700, "operator": "x"})
     units = {u["name"]: u for u in c.recommend(nxt["id"], {})["units"]}
     assert "live position" in units["E60"]["reason"] and "live" not in units.get("E61", {}).get("reason", "")
@@ -440,7 +433,7 @@ def test_no_trail_no_trip_and_no_coordinate_kept(tmp_path):
     c.unit_status(uid(c, "E60"), {"status": "RS"})
     for k in range(3):
         clock.t += 5
-        c.rigs.take({"lat": 41.0087654 + k * 1e-4, "lon": -73.6654321, "at": clock.t}, RIG)
+        c.rigs.take({"lat": 41.0087654 + k * 1e-4, "lon": -73.6654321, "at": clock.t}, RIG, TAB)
         st = c.state()
         assert st["map"]["trails"] == {}
         line = next(r for r in st["map"]["routes"] if r["unit"] == "E60") if st["map"]["routes"] else None
@@ -464,6 +457,250 @@ def test_the_page_data_and_api(tmp_path):
     page = CadApi(c).get("/api/cad/settings", "")
     body = json.loads(page[1])["rig_location"]
     assert body["on"] is True and body["ties"] == {str(person(c, RIG)): "E60"} and "E60" in body["units"]
+
+
+# -- in quarters by where the device is ----------------------------------------------------------------
+
+HOME = [-73.66692, 41.00253]          # PCFD Headquarters
+
+
+def home_fix(clock, **kw):
+    return {"lat": HOME[1], "lon": HOME[0], "at": clock.t, **kw}
+
+
+def test_driving_home_after_the_county_said_in_quarters_ends_at_the_station():
+    c, clock = make()
+    inc = call(c, "E60")
+    c.unit_status(uid(c, "E60"), {"status": "OL"})
+    clock.t += 600
+    c.unit_status(uid(c, "E60"), {"status": "AQ"})                 # the county's release: in quarters, at once
+    assert c.rigs.sharing("E60").reason == "returning" and inc
+    for north in (-100, -200):                                     # driving home
+        clock.t += 10
+        c.rigs.take(fix(clock, north=north), RIG, TAB)
+    clock.t += 30
+    c.rigs.take(home_fix(clock), RIG, TAB)                              # one fix there: not yet
+    assert c.rigs.sharing("E60").on
+    clock.t += 5
+    c.rigs.take(fix(clock, north=-280, east=-150), RIG, TAB)            # ... and not in a row
+    clock.t += 5
+    c.rigs.take(home_fix(clock), RIG, TAB)
+    assert c.rigs.sharing("E60").on
+    clock.t += 5
+    assert refused(c, home_fix(clock)) == "not_sharing"            # two in a row: in quarters
+    assert c.rigs.sharing("E60") == Sharing(False, "in_quarters", None) and c.positions() == {}
+    assert marker(c, "E60")["place"] == "station"                  # not back on the estimated way home
+    assert c.locations()["E60"]["where"] == "station"
+    clock.t += 5
+    assert refused(c, home_fix(clock)) == "not_sharing"
+
+
+def test_at_the_station_on_the_way_to_a_call_or_on_a_call_there_still_shares():
+    c, clock = make()
+    call(c, "E60")
+    c.unit_status(uid(c, "E60"), {"status": "RS"})
+    for _ in range(4):
+        clock.t += 5
+        c.rigs.take(home_fix(clock), RIG, TAB)
+    assert c.rigs.sharing("E60").reason == "on_call"
+    at_house = c.create({"type": "STRU", "address": "2 Test St", "lat": HOME[1], "lon": HOME[0], "operator": "x"})
+    c2, clock2 = make()
+    inc = c2.create({"type": "STRU", "address": "2 Test St", "lat": HOME[1], "lon": HOME[0], "operator": "x"})
+    c2.dispatch(inc["id"], {"unit_ids": [uid(c2, "E60")], "operator": "x"})
+    c2.unit_status(uid(c2, "E60"), {"status": "OL"})
+    for _ in range(4):
+        clock2.t += 5
+        c2.rigs.take(home_fix(clock2), RIG, TAB)
+    assert c2.rigs.sharing("E60").reason == "on_call" and at_house
+
+
+def test_no_home_station_keeps_the_time_cap():
+    c, clock = make()
+    c.unit_station(uid(c, "E60"), {"station": ""})
+    inc = call(c, "E60")
+    clear_call(c, clock, inc)
+    for _ in range(3):
+        clock.t += 5
+        c.rigs.take(home_fix(clock), RIG, TAB)
+    assert c.rigs.sharing("E60").reason == "returning"
+
+
+# -- routes on a road graph (made-up streets) ----------------------------------------------------------
+
+
+def test_the_route_starts_at_the_fix_and_stays_there_when_the_fix_ages_out(tmp_path):
+    from tests.test_rig_routes import Ways
+
+    w = Ways()
+    west, east = -73.6800, -73.6600
+    for lat in (41.0000, 41.0050):                       # two streets: the call's and the rig's
+        w.add([[west, lat], [-73.6700, lat], [HOME[0], lat], [east, lat]], name=f"Test Street {lat}")
+    for lon in (west, -73.6700, HOME[0], east):
+        w.add([[lon, 41.0000], [lon, 41.00253], [lon, 41.0050]], name=f"Test Avenue {lon}")
+    graph = w.graph()
+    assert isinstance(graph, roadgraph.Graph)
+    c, clock = make(tmp_path)
+    store = c.store
+    c.routes = Routes(lambda: graph, lambda: c.eta, firehouses=lambda: c.firehouses, clock=clock, log=lambda m: None,
+                      persist=(lambda: store.meta_get(SAVE_KEY), lambda v: store.meta_put(SAVE_KEY, v)),
+                      keep=lambda u: c.rigs.keep(u))
+    call(c, "E60")
+    c.unit_status(uid(c, "E60"), {"status": "RS"})
+    here = [-73.6765432, 41.0050]                        # far from the station, on the north street
+
+    def route():
+        return next(r for r in c.state()["map"]["routes"] if r["unit"] == "E60")
+
+    def near_fix(p):
+        return abs(p[0] - here[0]) < 2e-4 and abs(p[1] - here[1]) < 2e-4
+
+    c.rigs.take({"lat": here[1], "lon": here[0], "at": clock.t}, RIG, TAB)
+    assert route()["from"] == "fix" and near_fix(route()["coords"][0])
+    clock.t += mapview.POSITION_STALE_S + 30             # stale: still at the fix
+    assert marker(c, "E60")["stale"] and near_fix(route()["coords"][0])
+    clock.t += mapview.POSITION_MAX_AGE_S                # aged out: estimated on from there, not from the station
+    m = marker(c, "E60")
+    assert m["place"] == "enroute" and near_fix([m["lon"], m["lat"]]) and near_fix(route()["coords"][0])
+    clock.t += 5
+    assert near_fix(route()["coords"][0])
+    dump = "\n".join(store.db.iterdump())
+    assert "73.6765" not in dump
+    c.rigs.choose_phone(RIG, PHONE)                      # another phone stands in: the first one's place is gone
+    assert not near_fix(route()["coords"][0]) and c.routes.private == {}
+    c.rigs.choose_phone(RIG, TAB)
+    c.rigs.take({"lat": here[1], "lon": here[0], "at": clock.t}, RIG, TAB)
+    assert near_fix(route()["coords"][0])
+    post(c, action="set", key="on", value=False)         # no longer shared: what came from the fix goes at once
+    assert marker(c, "E60")["place"] == "station" and not near_fix(route()["coords"][0])
+    assert c.routes.private == {}
+
+
+# -- the one chosen phone ------------------------------------------------------------------------------
+
+
+def said(c, code, fn, *a):
+    with pytest.raises(FixRefused) as e:
+        fn(*a)
+    assert e.value.code == code
+
+
+def sharing_call(tmp_path=None):
+    c, clock = make(tmp_path)
+    call(c, "E60")
+    c.rigs.take(fix(clock), RIG, TAB)
+    clock.t += 5
+    return c, clock
+
+
+def test_two_phones_on_one_login():
+    c, clock = sharing_call()
+    for _ in range(40):                      # however long the chosen one is quiet, the other never takes over
+        clock.t += 30
+        said(c, "other_phone", c.rigs.take, fix(clock, north=3000), RIG, PHONE)
+    assert c.rigs.phone_of("E60") == TAB and c.positions() == {}
+    said(c, "other_phone", c.rigs.not_in_rig, RIG, PHONE)
+    c.rigs.take(fix(clock), RIG, TAB)
+    c.rigs.choose_phone(RIG, PHONE)          # the deliberate tap: it takes over, the old place goes
+    assert c.rigs.phone_of("E60") == PHONE and c.positions() == {} and c.rigs.keep("E60").endswith(PHONE)
+    said(c, "other_phone", c.rigs.take, fix(clock), RIG, TAB)
+    clock.t += 5
+    c.rigs.take(fix(clock, north=3000), RIG, PHONE)          # no jump against the other phone's place
+    said(c, "not_tied", c.rigs.choose_phone, "stranger@example.org", TAB)
+    log = [(a["key"], a["old"], a["new"]) for a in c.settings.audit_log("users")]
+    assert ("Rig Tablet (rig phone)", "chosen", "another phone") in log
+    assert not any(TAB in str(a) or PHONE in str(a) for a in c.settings.audit_log())
+    assert TAB not in json.dumps(c.settings.export()) + json.dumps(c.settings.page())
+
+
+def test_no_phone_chosen():
+    c, clock = make()
+    call(c, "E60")
+    post(c, action="clear_phone", id=person(c, RIG))
+    said(c, "no_phone", c.rigs.take, fix(clock), RIG, TAB)
+    said(c, "no_phone", c.rigs.not_in_rig, RIG, TAB)
+    assert c.rigs.phone_of("E60") is None and c.rigs.sharing("E60").on and c.rigs.keep("E60") is None
+
+
+def test_only_the_chosen_phone_signing_out_frees_the_choice():
+    c, clock = sharing_call()
+    c.rigs.free_phone(RIG, PHONE)            # their other phone signs out: nothing moves
+    assert c.rigs.phone_of("E60") == TAB and "E60" in c.positions()
+    c.rigs.free_phone(RIG, TAB)
+    assert c.rigs.phone_of("E60") is None and c.positions() == {}
+    said(c, "no_phone", c.rigs.take, fix(clock), RIG, TAB)
+
+
+@pytest.mark.parametrize("how", ["clear", "untie", "retie", "deactivate", "email"])
+def test_changing_the_tie_clears_the_choice(how):
+    c, clock = sharing_call()
+    oid = person(c, RIG)
+    if how == "clear":
+        post(c, action="clear_phone", id=oid)
+    elif how == "untie":
+        post(c, action="untie", id=oid)
+        post(c, action="tie", id=oid, unit="E60")
+    elif how == "retie":
+        post(c, action="tie", id=oid, unit="E61")
+    elif how == "deactivate":
+        c.settings.post("users", {"action": "deactivate", "id": oid})
+        c.settings.post("users", {"action": "activate", "id": oid})
+    else:
+        c.settings.post("users", {"action": "edit", "id": oid, "email": "other@example.org"})
+    assert c.store.one("SELECT rig_phone FROM operators WHERE id = ?", (oid,))["rig_phone"] == ""
+    assert c.positions() == {}
+
+
+def test_not_in_rig_lasts_until_another_call(tmp_path):
+    c, clock = sharing_call(tmp_path)
+    first = c.store.units()
+    c.rigs.not_in_rig(RIG, TAB)
+    assert c.rigs.sharing("E60") == Sharing(False, "not_in_rig", None) and c.positions() == {} and first
+    assert refused(c, fix(clock)) == "not_sharing"
+    c2, _ = make(tmp_path, clock)                                  # a hub restart: still off
+    assert c2.rigs.sharing("E60").reason == "not_in_rig" and c2.rigs.phone_of("E60") == TAB
+    c2.unit_status(uid(c2, "E60"), {"status": "OL"})
+    clock.t += 60
+    c2.unit_status(uid(c2, "E60"), {"status": "AV"})               # ... the way back from that call too
+    assert c2.rigs.sharing("E60").reason == "not_in_rig"
+    clock.t += 60
+    call(c2, "E60")                                                # another call
+    assert c2.rigs.sharing("E60").reason == "on_call"
+    c2.rigs.take(fix(clock), RIG, TAB)
+    assert "E60" in c2.positions()
+
+
+def test_choosing_again_undoes_not_in_rig():
+    c, clock = sharing_call()
+    c.rigs.not_in_rig(RIG, TAB)
+    c.rigs.choose_phone(RIG, TAB)
+    assert c.rigs.sharing("E60").reason == "on_call"
+    c.rigs.take(fix(clock), RIG, TAB)
+    assert "E60" in c.positions()
+
+
+def test_restart_keeps_the_choice_in_each_state(tmp_path):
+    c, clock = make(tmp_path, tie=False)
+    post(c, action="tie", id=person(c, RIG), unit="E60")
+    assert make(tmp_path, clock)[0].rigs.phone_of("E60") is None
+    c.rigs.choose_phone(RIG, TAB)
+    assert make(tmp_path, clock)[0].rigs.phone_of("E60") == TAB
+    c.rigs.free_phone(RIG, TAB)
+    assert make(tmp_path, clock)[0].rigs.phone_of("E60") is None
+
+
+def test_a_standby_hub_changes_no_choice():
+    c, clock = sharing_call()
+    c.may_write = lambda: False
+    for fn, device in ((c.rigs.choose_phone, PHONE), (c.rigs.free_phone, TAB), (c.rigs.not_in_rig, TAB)):
+        with pytest.raises(FencedWrite):
+            fn(RIG, device)
+    assert c.rigs.phone_of("E60") == TAB and c.positions() == {}
+    assert refused(c, fix(clock)) == "not_sharing"
+
+
+def test_the_revoke_hook_is_free_phone():
+    src = (Path(__file__).resolve().parent.parent / "sizeup/api/v1/wire.py").read_text()
+    assert "cad.rigs.free_phone(" in src and "cad.rigs.forget(" not in src
 
 
 # -- the page ------------------------------------------------------------------------------------------
@@ -492,6 +729,12 @@ def test_tie_and_remove_on_the_users_page(tmp_path):
             row.get_by_label("Rig", exact=True).select_option("E60")
             row.get_by_role("button", name="Remove rig").wait_for()
             assert c.rigs.ties() == {"E60": RIG}
+            row.get_by_text("No phone yet").wait_for()
+            c.rigs.choose_phone(RIG, TAB)
+            row.get_by_text("Phone chosen").wait_for()
+            row.get_by_role("button", name="Clear phone").click()
+            row.get_by_text("No phone yet").wait_for()
+            assert c.rigs.phone_of("E60") is None
             row.get_by_role("button", name="Remove rig").click()
             row.get_by_role("button", name="Remove rig").wait_for(state="detached")
             assert c.rigs.ties() == {}

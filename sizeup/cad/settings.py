@@ -1596,12 +1596,15 @@ class Editor:
         return {"on": a.get("on") is True,
                 "ties": {str(r["id"]): r["rig_unit"] for r in
                          self.store.q("SELECT id, rig_unit FROM operators WHERE rig_unit != ''")},
+                # whether each has chosen a phone (never which one)
+                "phones": {str(r["id"]): True for r in
+                           self.store.q("SELECT id FROM operators WHERE rig_unit != '' AND rig_phone != ''")},
                 "units": [u["name"] for u in (self.store.units() if units is None else units)
                           if u["board"] and not u["placeholder"]]}
 
     def _rig_op(self, action: str, body: dict, op: str, guard: bool = False, actor: str | None = None) -> dict:
         """set {key: on, value} | reset {key: on}: the switch. tie {id, unit} | untie {id}: whose rig a person's device
-        is (one person a unit, one unit a person). Admins; an app admin ties no platform admin."""
+        is (one person a unit, one unit a person). clear_phone {id}: no device of theirs stands in. Admins; an app admin ties no platform admin."""
         def done(out):
             self.cad.rigs.prune()                       # what may no longer be shared goes now
             return {**out, RIG_SECTION: self.rig_page()}
@@ -1616,13 +1619,21 @@ class Editor:
                 return done({"ok": True})
             return done(self._commit([(RIG_SECTION, "on", v if v else REMOVE)], op,
                                      [("users", f"{RIG_SECTION}/on", "on" if cur else "off", "on" if v else "off")]))
-        if action not in ("tie", "untie"):
-            raise CadError("action: set, reset, tie or untie")
+        if action not in ("tie", "untie", "clear_phone"):
+            raise CadError("action: set, reset, tie, untie or clear_phone")
         oid = body.get("id")
         if not isinstance(oid, int) or isinstance(oid, bool):
             raise CadError("id: the operator's id")
         who = self._operator(oid)
-        cur = self.store.one("SELECT rig_unit FROM operators WHERE id = ?", (oid,))["rig_unit"]
+        row = self.store.one("SELECT rig_unit, rig_phone FROM operators WHERE id = ?", (oid,))
+        cur = row["rig_unit"]
+        if action == "clear_phone":
+            if row["rig_phone"]:
+                now = self.store.clock()
+                with self.store.tx() as db:
+                    db.execute("UPDATE operators SET rig_phone = '', updated_at = ? WHERE id = ?", (now, oid))
+                    self._audit(db, now, op, "users", f"{who['name']} (rig phone)", "chosen", None)
+            return done({"ok": True})
         unit = ""
         if action == "tie":
             if actor is not None and rbac.role_of(actor) != "platform_admin" \
@@ -1640,7 +1651,8 @@ class Editor:
             return done({"ok": True})
         now = self.store.clock()
         with self.store.tx() as db:
-            db.execute("UPDATE operators SET rig_unit = ?, updated_at = ? WHERE id = ?", (unit, now, oid))
+            db.execute("UPDATE operators SET rig_unit = ?, rig_phone = '', rig_out = '', updated_at = ? WHERE id = ?",
+                       (unit, now, oid))
             self._audit(db, now, op, "users", f"{who['name']} (rig location)", cur or None, unit or None)
         return done({"ok": True})
 
@@ -4410,7 +4422,7 @@ class Editor:
                 self._audit(db, now, op, "users", cur["name"], {k: a for k, (a, _) in diff.items()},
                             {k: b for k, (_, b) in diff.items()})
             if unrig:
-                db.execute("UPDATE operators SET rig_unit = '' WHERE id = ?", (oid,))
+                db.execute("UPDATE operators SET rig_unit = '', rig_phone = '', rig_out = '' WHERE id = ?", (oid,))
                 self._audit(db, now, op, "users", f"{cur['name']} (rig location)", rig, None)
             if page != held:                                       # its own entry
                 self._audit(db, now, op, "users", f"{cur['name']} (can send incoming page)", held, page)
@@ -4769,7 +4781,7 @@ class Editor:
             if ops is not None:
                 for o in ops:      # an email the file gives someone else moves to them (the file wins)
                     if o["email"]:
-                        db.execute("UPDATE operators SET email = '', can_page = 0, rig_unit = '' WHERE email = ? AND name != ?",
+                        db.execute("UPDATE operators SET email = '', can_page = 0, rig_unit = '', rig_phone = '', rig_out = '' WHERE email = ? AND name != ?",
                                    (o["email"], o["name"]))
                 for o in ops:
                     row = db.execute("SELECT id FROM operators WHERE name = ?", (o["name"],)).fetchone()
@@ -4778,10 +4790,13 @@ class Editor:
                         # person loses it, as by hand: email on the right of CASE is the row's before this)
                         db.execute("UPDATE operators SET name = ?, role = ?, active = ?, "
                                    "can_page = CASE WHEN email = ? AND ? THEN can_page ELSE 0 END, "
-                                   "rig_unit = CASE WHEN email = ? AND ? THEN rig_unit ELSE '' END, email = ?, "
+                                   "rig_unit = CASE WHEN email = ? AND ? THEN rig_unit ELSE '' END, "
+                                   "rig_phone = CASE WHEN email = ? AND ? THEN rig_phone ELSE '' END, "
+                                   "rig_out = CASE WHEN email = ? AND ? THEN rig_out ELSE '' END, email = ?, "
                                    "callsign = ?, updated_at = ? WHERE id = ?",
                                    (o["name"], o.get("role", "dispatcher"), int(o.get("active", True)), o["email"],
                                     int(o.get("active", True)), o["email"], int(o.get("active", True)),
+                                    o["email"], int(o.get("active", True)), o["email"], int(o.get("active", True)),
                                     o["email"], o["callsign"], now, row[0]))
                     else:
                         db.execute("INSERT INTO operators (name, role, active, created_at, updated_at, email, callsign) "

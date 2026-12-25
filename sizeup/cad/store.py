@@ -707,7 +707,9 @@ class Store:
             self.migrated.append(f"operators.role: {n} admin -> platform_admin")
         for col, decl in (("last_seen", "REAL"), ("last_ip", "TEXT NOT NULL DEFAULT ''"), ("last_ua", "TEXT NOT NULL DEFAULT ''"),
                           ("can_page", "INTEGER NOT NULL DEFAULT 0"),      # "can send incoming page" (#1229)
-                          ("rig_unit", "TEXT NOT NULL DEFAULT ''")):       # whose rig their device is (#1285, cad/rigs.py)
+                          ("rig_unit", "TEXT NOT NULL DEFAULT ''"),        # whose rig their device is (#1285, cad/rigs.py)
+                          ("rig_phone", "TEXT NOT NULL DEFAULT ''"),       # ... the one device chosen (its id)
+                          ("rig_out", "TEXT NOT NULL DEFAULT ''")):        # ... the call it said "not in the rig" on
             if col not in cols:                          # when each was last seen (sizeup/cad/activity.py)
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} {decl}")
         self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS operators_rig ON operators(rig_unit) WHERE rig_unit != ''")

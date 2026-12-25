@@ -2449,7 +2449,13 @@ function sRig(o, who) {
     unit ? `${who}: rig ${unit}` : `${who}: rig removed`);
   const box = el("span", "row s-rig");
   box.append(sSelect([["", "No rig"], ...[...new Set([...r.units, ...(tied ? [tied] : [])])].map((u) => [u, u])], tied, tie, "Rig"));
-  if (tied) box.append(sBtn("Remove rig", "Stop using this person's device as the rig's location", () => tie("")));
+  if (tied) {
+    const phone = !!r.phones[o.id];
+    box.append(el("span", `chip s-state ${phone ? "added" : "pending"}`, phone ? "Phone chosen" : "No phone yet"));
+    if (phone) box.append(sBtn("Clear phone", "No phone stands in for this rig until one is chosen on it",
+      () => sPost("rig_location", { action: "clear_phone", id: o.id }, `${who}: phone cleared`)));
+    box.append(sBtn("Remove rig", "Stop using this person's device as the rig's location", () => tie("")));
+  }
   return box;
 }
 
@@ -2523,7 +2529,7 @@ function sUsers(panel) {
   }
   const [rigLabel, rigOn] = sCheck("Rig location", S.data.rig_location.on,
     "A rig tied to a person's device shows where that device is, only while the rig is on a call or returning. "
-      + "Sign that person in on the rig's own device only.");
+      + "Only the one phone that person chooses in the app counts.");
   rigOn.addEventListener("change", () => sPost("rig_location", { action: "set", key: "on", value: rigOn.checked },
     `Rig location ${rigOn.checked ? "on" : "off"}`));
   panel.replaceChildren(...sHead("Users", `${signedIn}\n${roles}\nOnce there is an operator, the Operator field becomes a picker of the active ones.`),
