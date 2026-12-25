@@ -49,6 +49,19 @@ aircraft    an aircraft emergency near HPN from public ADS-B data (sizeup/aircra
             "ADS-B: squawk ended", with an "Ended" push. Marked everywhere as public ADS-B data, not an official
             notification. Drill mode marks it like any other alarm.
 
+Which alarms are pushed (the owner, 2026-12-25: "only push pcfd emergency button pushes to the phones or
+rigs related to our calls"; and another department's spoken mayday on Fire/EMS 15 while we aren't on that call: "for
+now it should not"): Alarms.push_decision. It decides the pushes only: every console and wall board shows,
+sounds, acknowledges and clears an alarm the same either way (the card adds "No push: not ours"). An aircraft alarm, a
+drill and a mayday heard on one of our own analog channels are pushed as always. A mayday heard on a shared channel
+(a county talkgroup, paging) is pushed when the radio or its unit is ours or on an open call, the words name our units,
+department or towns, or we have an open emergency call that may be on that channel (the setting
+shared_mayday_ours_only, on by default; off: every heard mayday is pushed). A button alone (no alarm words heard) is pushed when its radio is
+one of the department's units; or its unit or radio is on one of the open calls; or nothing names its unit and it is on
+one of our own analog fireground channels, or on a shared channel an open call is operating on. When that can't be told
+(an error, missing data) it is pushed. One not pushed is looked at again (recheck, every RECHECK_S, and on each new
+transcript) and pushed once, late, if it becomes ours, up to MAX_AGE_S * LATE_FILL_SLACK after it ended.
+
 Runs on the CAD of record (all-in-one or the hub). A station forwarding to a hub raises nothing itself: it
 sends the hub an "alarm" event for the button at the end of the call, and the transcripts as always.
 """
@@ -60,10 +73,11 @@ import re
 import threading
 import time
 from datetime import datetime
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from sizeup.logerr import kind as errkind
 from sizeup import addrunit, logscrub, radionames
+from sizeup.cad.radios import fm_system
 from sizeup.cad.store import OPERATOR_MAX, TZ, CadError
 
 SECTION = "alarms"                         # settings_overrides section (audited under "system")
@@ -72,6 +86,7 @@ GAP_WORDS = 6
 NEGATORS = frozenset({"no", "not", "none", "nobody", "nothing", "negative", "zero"})
 KEYWORDS = ("mayday", "may day may day", "emergency traffic", "firefighter down", "fire fighter down", "member down",
             "lost firefighter", "lost fire fighter", "par ... missing", "par ... unaccounted")
+SETTING_KEYS = ("keywords", "channels", "other", "drill", "shared_mayday_ours_only")
 OTHER = ("notice", "alarm", "off")         # the emergency button on a talkgroup that isn't ours, by someone not ours
 MAX_KEYWORDS, MAX_PHRASE_CHARS, MAX_PHRASE_WORDS, MAX_CHANNELS = 50, 60, 8, 20
 MAX_AGE_S = 30 * 60                        # a transmission that ended longer ago than this raises nothing
@@ -107,7 +122,8 @@ RECENT_S = 10 * 60                         # acknowledged alarms listed this lon
 KEEP_S = 90 * 86400
 ADSB_CHANNEL = "ADS-B (public data)"
 ADSB_NOTE = "Public ADS-B data, not official"
-COLUMNS = (("source", "TEXT NOT NULL DEFAULT ''"), ("subject", "TEXT NOT NULL DEFAULT ''"),   # added after #128
+COLUMNS = (("repeat_at", "REAL"), ("pushed", "INTEGER"), ("push_note", "TEXT NOT NULL DEFAULT ''"),        # push_decision
+           ("source", "TEXT NOT NULL DEFAULT ''"), ("subject", "TEXT NOT NULL DEFAULT ''"),   # added after #128
            ("clear_by", "TEXT NOT NULL DEFAULT ''"), ("clear_at", "REAL"),                    # All clear, 2026-10-14
            ("stuck", "TEXT NOT NULL DEFAULT ''"),                                            # #190
            ("late", "REAL NOT NULL DEFAULT 0"),                                             # #747
@@ -116,6 +132,37 @@ COLUMNS = (("source", "TEXT NOT NULL DEFAULT ''"), ("subject", "TEXT NOT NULL DE
 # every mayday ever acknowledged without one: those whose transmission ended over MAX_AGE_S before the upgrade (too old
 # to raise, today) are left off (held = 0); they can still be cleared from their Radio row.
 HELD_MAX = 100                             # the newest this many on the screens
+RECHECK_S = 5.0                            # an alarm not pushed yet is looked at again this often (Alarms.watch)
+# Alarms.push_decision's reasons. Push:
+PUSH_AIRCRAFT = "aircraft"                 # an aircraft emergency (ADS-B)
+PUSH_HEARD = "heard"                       # mayday words on our own analog channel (or shared_mayday_ours_only off)
+PUSH_NAMES_US = "names_us"                 # a shared channel's mayday naming our unit, department or town
+PUSH_OPEN_EMERGENCY = "open_emergency"     # a shared channel's mayday while an emergency call of ours may be on it
+PUSH_DRILL = "drill"                       # drill mode: as before, never filtered
+PUSH_OUR_UNIT = "our_unit"                 # the radio is on one of the department's units
+PUSH_ON_OUR_CALL = "on_our_call"           # its unit or radio is assigned or linked to an open call
+PUSH_OUR_FIREGROUND = "our_fireground"     # an unidentified radio on our own analog channel
+PUSH_CALL_ON_CHANNEL = "call_on_channel"   # an unidentified radio on a shared channel an open call is operating on
+PUSH_NAMED = "named"                       # a radio a person named in Settings, with no unit: may be one of ours
+PUSH_UNSURE = "unsure"                     # it couldn't be told (an error, missing data): push
+# No push:
+NOPUSH_NOT_OURS = "not_ours"               # another department's radio, on none of the open calls
+NOPUSH_NO_CALL = "no_call"                 # an unidentified radio on a shared channel no open call is on
+NOPUSH_MAYDAY = "no_mayday"                # a shared channel's mayday that isn't ours
+NOPUSH_LATE_WORDS = "late_words"           # a notice: alarm words that came too late to push
+PUSH_WHY = {
+    PUSH_AIRCRAFT: "aircraft emergency", PUSH_HEARD: "alarm words heard", PUSH_DRILL: "drill",
+    PUSH_NAMES_US: "the words name us", PUSH_OPEN_EMERGENCY: "we have an open emergency call",
+    NOPUSH_MAYDAY: "Mayday on a shared channel: not our radio, on none of our open calls, not naming us, and no "
+                   "emergency call of ours on that channel",
+    PUSH_OUR_UNIT: "our unit", PUSH_ON_OUR_CALL: "on one of our open calls",
+    PUSH_OUR_FIREGROUND: "unidentified radio on our fireground channel",
+    PUSH_CALL_ON_CHANNEL: "unidentified radio on a channel one of our open calls is using",
+    PUSH_NAMED: "a radio named in Settings with no unit, or aliased as ours: may be ours",
+    PUSH_UNSURE: "couldn't tell whose it is",
+    NOPUSH_NOT_OURS: "Another department's radio, on none of our open calls",
+    NOPUSH_NO_CALL: "Unidentified radio on a shared channel none of our open calls is using",
+    NOPUSH_LATE_WORDS: "Alarm words heard too late to push"}
 WINDOW_SLACK_S = 5.0                       # a window that began later than this after an alarm ended isn't its own
 TOKEN = re.compile(r"(?:[A-Za-z]\.){2,}|[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)*")
 CHANNEL = re.compile(r"tg:\d{1,9}|[A-Za-z0-9][A-Za-z0-9 ./_-]{0,39}")
@@ -150,13 +197,40 @@ CREATE TABLE IF NOT EXISTS alarms (
   clear_at REAL,
   stuck TEXT NOT NULL DEFAULT '',       -- the flag turned out stuck (#190): on whom, "BUS237 (21237)"
   late REAL NOT NULL DEFAULT 0,         -- #747: a P25 call from while sizeup was down: s after it ended it was raised
-  held INTEGER NOT NULL DEFAULT 1       -- 0: from before the held list, too old to put on it
+  held INTEGER NOT NULL DEFAULT 1,      -- 0: from before the held list, too old to put on it
+  repeat_at REAL,                       -- the button's last repeat press merged into this one (the late push's age)
+  pushed INTEGER,                       -- ntfy's alert: 1 sent, 0 not, NULL not recorded (an older row, an aircraft)
+  push_note TEXT NOT NULL DEFAULT ''    -- the push_decision reason
 );
 CREATE INDEX IF NOT EXISTS alarms_ack ON alarms(ack_at);
 """
 
 
+def _county() -> str:
+    from sizeup import sourcekeys
+    return sourcekeys.COUNTY
+
+
 # -- the words -----------------------------------------------------------------------------------------
+
+# Whether words name us, for the push only (the feed's matcher, made to miss less: a needless push costs far less
+# than a missed one): "PC" / "P.C." anywhere (never another agency's), and numbers said as words.
+BARE_PC = re.compile(r"(?<![\w.-])P\.?\s?C\.?(?![\w-])(?!\s*(?:PD|P\.D|EMS|E\.M\.S|police|ambulance)(?![a-z]))", re.I)
+_ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+         "seventeen eighteen nineteen").split()
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+_NUM = "|".join(sorted([*_ONES, *_TENS, "oh"], key=len, reverse=True))
+NUMBER_WORDS = re.compile(rf"(?<![a-z])(?:(?:{'|'.join(_TENS)})[\s-]+(?:{'|'.join(_ONES[1:10])})(?![a-z])|(?:{_NUM})(?![a-z]))", re.I)
+
+
+def number_forms(text: str) -> list[str]:
+    """text as written, with number words as digits ("twenty three ninety one" -> "23 91"), and with neighbouring
+    numbers run together ("six four" -> "64", "2391")."""
+    def digits(m):
+        got = [w for w in re.split(r"[\s-]+", m.group(0).lower()) if w]
+        return str(sum(0 if w == "oh" else _ONES.index(w) if w in _ONES else 10 * (_TENS.index(w) + 2) for w in got))
+    said = NUMBER_WORDS.sub(digits, text or "")
+    return list(dict.fromkeys([text or "", said, re.sub(r"(?<=\d)[\s-]+(?=\d)", "", said)]))
 
 
 def tokens(text: str) -> list[tuple[str, int, int]]:
@@ -267,11 +341,11 @@ def clean(key: str, value):
         if value not in OTHER:
             raise CadError(f"other: {', '.join(OTHER)}")
         return value
-    if key == "drill":
+    if key in ("drill", "shared_mayday_ours_only"):
         if not isinstance(value, bool):
-            raise CadError("drill: true or false")
+            raise CadError(f"{key}: true or false")
         return value
-    raise CadError("key: keywords, channels, other or drill")
+    raise CadError(f"key: {', '.join(SETTING_KEYS)}")
 
 
 def _hms(at: float | None) -> str:
@@ -386,6 +460,14 @@ def aircraft_text(ev: dict) -> str:
 
 
 # -- the alarms ------------------------------------------------------------------------------------------
+
+
+class PushDecision(NamedTuple):
+    """Alarms.push_decision's answer. reason: one of the PUSH_* / NOPUSH_* constants (PUSH_WHY: in words).
+    incident_id: the open call that made it ours, when one did."""
+    push: bool
+    reason: str
+    incident_id: int | None = None
 
 
 class Windows:
@@ -550,6 +632,12 @@ class Alarms:
         self._lock = threading.RLock()
         self.on_change: Callable[[], None] = lambda: None
         self.on_clear: Callable[[dict], None] = lambda a: None
+        # THE moment an alarm's alert becomes due: at once, or late (a radio identified, a unit assigned, words heard).
+        # Called once per alarm (per run of the process), with the alarm and its PushDecision, whatever ntfy is set
+        # to; never for one push_decision says no to. A second sender (the app's) hooks this and keeps its own record.
+        self.on_push: Callable[[dict, PushDecision], None] = lambda a, d: None
+        self._hooked: set[int] = set()
+        self._unrecorded: set[int] = set()        # pushed, but the record couldn't be written: never twice
         self.notifier = None                      # sizeup/notify.py Notifier, or None: no pushes
         self.public_url = ""                      # the CAD's address, for the push's link
         self.windows = Windows(clock=self.clock, log=log)
@@ -578,7 +666,8 @@ class Alarms:
         return [*s.tactical, *(f"tg:{t}" for t in tgs)]
 
     def defaults(self) -> dict:
-        return {"keywords": list(KEYWORDS), "channels": self.default_channels(), "other": "notice", "drill": False}
+        return {"keywords": list(KEYWORDS), "channels": self.default_channels(), "other": "notice", "drill": False,
+                "shared_mayday_ours_only": True}
 
     def config(self) -> dict:
         ov = self.cad.settings.section(SECTION)          # every state push: never every override (#446)
@@ -594,8 +683,8 @@ class Alarms:
         """set {key: keywords | channels | other | drill, value} | reset {key}. Audited ("system")."""
         from sizeup.cad.settings import REMOVE
         key = body.get("key")
-        if key not in ("keywords", "channels", "other", "drill"):
-            raise CadError("key: keywords, channels, other or drill")
+        if key not in SETTING_KEYS:
+            raise CadError(f"key: {', '.join(SETTING_KEYS)}")
         cur = self.config()
         dflt = self.defaults()[key]
         if action == "set":
@@ -693,6 +782,9 @@ class Alarms:
         a = self._on_traffic(t)
         if emergency and a is not None and a.get("emergency") and not a.get("clear_at"):
             self.windows.link(t.get("talkgroup"), a["id"])
+        if a is not None and self._announce(a["id"]):
+            self.on_change()
+            a = self.get(a["id"])
         return a
 
     def _on_traffic(self, t: dict) -> dict | None:
@@ -712,7 +804,7 @@ class Alarms:
         start = float(t.get("start") or now)
         end = float(t.get("end") or start)
         rig = str(t.get("rig") or "")
-        pushed = acked_line = None
+        acked_line = None
         via = str(t.get("via") or "")
         with self._lock:
             cur = self.store.one("SELECT * FROM alarms WHERE traffic_id = ?", (tid,))
@@ -741,6 +833,13 @@ class Alarms:
                                           start - STUCK_WITHIN_S if late else 1))
                 if cur is not None:
                     self.log(f"alarms: {tid}: radio {rid}'s emergency button again: alarm {cur['id']}")
+                    # still pressing: not too old to push yet; a rig named since it was raised is said
+                    if cur["pushed"] == 0 or (rig and not cur["rig"]):
+                        with self.store.tx() as db:
+                            self._touch(aid=cur["id"])
+                            db.execute("UPDATE alarms SET repeat_at = MAX(COALESCE(repeat_at, 0), ?), "
+                                       "rig = CASE WHEN rig = '' THEN ? ELSE rig END, updated_at = ? WHERE id = ?",
+                                       (end, rig, now, cur["id"]))
                     if not heard:
                         return self.get(cur["id"])
                     cur = None                          # new words: their own alarm
@@ -763,8 +862,8 @@ class Alarms:
                     self._touch(tid)
                     aid = db.execute(
                         "INSERT INTO alarms (traffic_id, at, end, created_at, updated_at, level, emergency, via, keywords, spans, "
-                        "text, named, channel, talkgroup, unit, rig, radio_id, drill, late) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "text, named, channel, talkgroup, unit, rig, radio_id, drill, late, pushed) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
                         (tid, start, end, now, now, level, int(emergency), via if emergency else "", json.dumps(heard),
                          json.dumps(spans), text,
                          json.dumps(named), str(t.get("source") or ""), t.get("talkgroup"), str(t.get("unit") or ""), rig,
@@ -773,8 +872,6 @@ class Alarms:
                 a = self.get(aid)
                 self.log(f"alarms: {'DRILL ' if a['drill'] else ''}{level.upper()} {line(a)}"
                          + (f" ({logscrub.said(text)})" if text else ""))     # (never the words)
-                if level == "alarm":
-                    pushed = a
             else:
                 a = self._row(cur)
                 kws = list(a["keywords"]) + [k for k in heard if k not in a["keywords"]]
@@ -802,16 +899,17 @@ class Alarms:
                                 via if emergency else "", rig,
                                 str(t.get("unit") or ""), a["id"]))
                 if level == "alarm" and a["level"] == "notice" and not a["clear_at"]:   # (resolved: never again)
-                    pushed = self.get(a["id"])
-                    self.log(f"alarms: notice {a['id']} is now an ALARM: {line(pushed)}")
+                    with self.store.tx() as db:     # (a notice was never pushed, whatever its row says: now due)
+                        db.execute("UPDATE alarms SET pushed = 0 WHERE id = ?", (a["id"],))
+                    self.log(f"alarms: notice {a['id']} is now an ALARM: {line(self.get(a['id']))}")
                 elif kws != a["keywords"]:
                     self.log(f"alarms: {a['id']} also heard {', '.join(k for k in kws if k not in a['keywords'])}")
                 a = self.get(a["id"])
                 acked_line = a if a["ack_at"] else None
             if not a["incident_id"]:
                 a = self._link(a, acked_line is not None)
-        if pushed is not None:
-            self._push(self.get(pushed["id"]))
+        self._announce(a["id"])                      # (before the screens' look: the card says what became of it)
+        a = self.get(a["id"])
         self.on_change()
         return a
 
@@ -869,6 +967,7 @@ class Alarms:
                      str(ev.get("meaning") or "emergency"))).lastrowid
             a = self._link(self.get(aid))
         self.log(f"alarms: {'DRILL ' if a['drill'] else ''}ALARM {line(a)}: {a['text']}")
+        self._hook(a, PushDecision(True, PUSH_AIRCRAFT))
         if push:
             self._push(a, who={"units": [(aircraft_label(ev), ev.get("type") or "")], "channel": ADSB_CHANNEL,
                                "incident": str(a.get("incident_number") or ""), "address": str(a.get("incident_address") or "")})
@@ -988,7 +1087,7 @@ class Alarms:
                 with self.store.tx() as db:
                     self.store._event(db, a["incident_id"], "alarm", self._ack_line(a), op, at=now)
         self.log(f"alarms: {a['level']} {aid} acknowledged by {op}: {line(a)}")
-        if a["level"] == "alarm":
+        if a["level"] == "alarm" and a["pushed"] != 0:       # (only for an alarm whose alert went out; None: older)
             self._push(a, ack=True)
         self.on_change()
         return a
@@ -1073,6 +1172,341 @@ class Alarms:
             return False
         return True
 
+    # -- whether it is pushed ---------------------------------------------------------------------------------
+
+    def push_decision(self, alarm) -> PushDecision:
+        """Should this alarm's alert go to phones, as the facts are NOW? alarm: an id or a row (read again by its id).
+        A pure read: no writes, no sends, nothing remembered; ask as often as wanted. It answers for every kind
+        (button, heard mayday, both, aircraft, notice, drill) and says nothing of whether it was sent, is cleared or is
+        too old: those are the sender's.
+
+        Push: PUSH_AIRCRAFT, PUSH_HEARD, PUSH_NAMES_US, PUSH_OPEN_EMERGENCY, PUSH_DRILL, PUSH_OUR_UNIT, PUSH_ON_OUR_CALL, PUSH_OUR_FIREGROUND,
+        PUSH_CALL_ON_CHANNEL, PUSH_NAMED,
+        PUSH_UNSURE (any error or missing data).
+        No push: NOPUSH_NOT_OURS, NOPUSH_NO_CALL, NOPUSH_MAYDAY, NOPUSH_LATE_WORDS.
+        Words and the button on one alarm: pushed if either says so. A notice is pushed only for a positive PUSH_*
+        reason (it then becomes an alarm): when that can't be told it stays a notice, never pushed, as before."""
+        notice = False
+        try:
+            a = self.get(int(alarm["id"] if isinstance(alarm, dict) else alarm))
+            notice = a["level"] == "notice"
+            if a["source"] == "adsb":
+                return PushDecision(True, PUSH_AIRCRAFT)
+            if a["keywords"]:
+                if notice:
+                    return PushDecision(False, NOPUSH_LATE_WORDS)
+                if a["drill"]:
+                    return PushDecision(True, PUSH_DRILL)
+                heard = self._heard_decision(a)
+                if heard.push or not a["emergency"]:
+                    return heard
+                button = self._button_decision(a, False)
+                return button if button.push else heard
+            if a["drill"] and not notice:
+                return PushDecision(True, PUSH_DRILL)
+            if not a["emergency"]:
+                raise ValueError("neither the button nor words")
+            return self._button_decision(a, notice)
+        except Exception as e:  # noqa: BLE001 - when in doubt, push
+            self.log(f"alarms: push decision: {type(e).__name__}: {'a notice stays one' if notice else 'pushing'}")
+            return PushDecision(False, NOPUSH_NOT_OURS) if notice else PushDecision(True, PUSH_UNSURE)
+
+    def _identity(self, a: dict) -> tuple[list[str], bool, bool, bool]:
+        """(the units behind an alarm's radio, as logged and as the radios list has them now; one of them is the
+        department's; a radio of it that nothing names; a radio of it a person named with no unit)."""
+        radios = self.cad.radios
+        if not getattr(radios, "pcfd", None):
+            raise LookupError("no unit list")
+
+        def split(s):
+            return [x.strip() for x in str(s or "").split(",") if x.strip()]
+        named = split(a["rig"])
+        ids = split(a["radio_id"])
+        unresolved, labelled = 0, False
+        for rid in ids:
+            system = fm_system(rid) if a["talkgroup"] is None else "p25"
+            hit = radios.resolve(system, rid)
+            if hit:
+                named.append(hit["unit"])
+            else:
+                unresolved += 1
+                row = radios.get(system, rid.upper() if system == "mdc" else rid)
+                labelled = labelled or bool(row and row["edited"] and row["label"] and not row["unit"])
+        for alias in split(a["unit"]):
+            hit = radios.unit_for_alias(alias.removesuffix(" EMERGENCY"))
+            if hit:
+                named.append(hit[0])
+        units, ours = [], False
+        for u in dict.fromkeys(named):
+            r = self.store.one("SELECT board, department, mutual_aid FROM units WHERE name = ?", (u,))
+            # the department's own: its apparatus and chiefs, and its other codes on the main board (ROAD239, ...)
+            mine = self._ours(u) or bool(r and r["board"] == "main" and not r["department"] and not r["mutual_aid"])
+            if mine or (r and r["board"]):
+                units.append(u)
+                ours = ours or mine
+        unknown = not units or (len(ids) > 1 and unresolved > 0)
+        return units, ours, unknown, labelled and unknown
+
+    def _button_decision(self, a: dict, notice: bool) -> PushDecision:
+        units, ours, unknown, labelled = self._identity(a)
+        if ours:
+            return PushDecision(True, PUSH_OUR_UNIT)
+        now, at = self.clock(), float(a["at"])
+        calls = self._open_calls(at)
+        iid = self._on_call(a, units, calls, at, now)
+        if iid is not None:
+            return PushDecision(True, PUSH_ON_OUR_CALL, iid)
+        if not unknown:
+            return PushDecision(False, NOPUSH_NOT_OURS)
+        if not notice and (labelled or self._names_us(a, words=False)):
+            return PushDecision(True, PUSH_NAMED)
+        fire = a["channel"] in self.config()["channels"]
+        tg = a["talkgroup"]
+        if tg is None:
+            if not a["channel"]:
+                raise LookupError("no channel")
+            if a["channel"] not in {*self.cad.s.paging, *self.cad.s.airband} and (fire or not notice):
+                return PushDecision(True, PUSH_OUR_FIREGROUND)        # our own receiver's fireground: nobody else's
+            key = a["channel"]
+        else:
+            key = f"tg:{int(tg)}"
+        working: set[int] = set()                  # the calls whose operating channel is known
+        marks = ",".join("?" * len(calls))
+        if calls:
+            for r in self.store.q(f"SELECT incident_id, talkgroup FROM incident_channels WHERE removed_at IS NULL AND "
+                                  f"incident_id IN ({marks})", tuple(calls)):
+                if r["talkgroup"] == tg:
+                    return PushDecision(True, PUSH_CALL_ON_CHANNEL)
+                working.add(r["incident_id"])
+            if tg is not None and self.store.one(          # one of its units, or a person, put that channel on it
+                    f"SELECT 1 AS x FROM radio_links l JOIN radio_traffic t ON t.id = l.traffic_id WHERE l.incident_id IN "
+                    f"({marks}) AND l.why IN ('unit', 'manual') AND t.talkgroup = ? AND t.system IN ('', ?) LIMIT 1",
+                    (*calls, tg, _county())):
+                return PushDecision(True, PUSH_CALL_ON_CHANNEL)
+        # which channel a call uses isn't known: on a fire channel (ours, paging, the county's fire talkgroups; never
+        # police or another service's), any open emergency call. Dispatch and airport talkgroups carry every call.
+        channels = self.config()["channels"]
+        if a["channel"] in channels or key in channels or a["channel"] in self.cad.s.paging \
+                or (tg is not None and tg in self.cad.opchan.names()):
+            always = tg in {*self.cad.s.incident_talkgroups, *self.cad.s.airport_talkgroups}
+            if any(c["emergency"] and (always or i not in working) for i, c in calls.items()):
+                return PushDecision(True, PUSH_CALL_ON_CHANNEL)
+        return PushDecision(False, NOPUSH_NO_CALL)
+
+    def _open_calls(self, at: float) -> dict:
+        """The calls not closed or dismissed (or closed only since `at`), newest first."""
+        return {r["id"]: r for r in self.store.q(
+            "SELECT id, emergency, created_at FROM incidents WHERE status != 'dismissed' AND "
+            "(status != 'closed' OR closed_at >= ?) ORDER BY created_at DESC", (at,))}
+
+    def _heard_decision(self, a: dict) -> PushDecision:
+        """A heard alarm. Our own analog channels: always (and anything that can't be classed as shared). A county
+        talkgroup or paging: only when it is ours (the module's notes)."""
+        tg = a["talkgroup"]
+        shared = tg is not None or a["channel"] in {*self.cad.s.paging, *self.cad.s.airband}
+        if not shared or self.config()["shared_mayday_ours_only"] is False:
+            return PushDecision(True, PUSH_HEARD)
+        units, ours, _unknown, labelled = self._identity(a)
+        if ours:
+            return PushDecision(True, PUSH_OUR_UNIT)
+        now, at = self.clock(), float(a["at"])
+        calls = self._open_calls(at)
+        iid = self._on_call(a, units, calls, at, now)
+        if iid is not None:
+            return PushDecision(True, PUSH_ON_OUR_CALL, iid)
+        if a["named"] or self._names_us(a):
+            return PushDecision(True, PUSH_NAMES_US)
+        if labelled:
+            return PushDecision(True, PUSH_NAMED)
+        emergencies = [i for i, c in calls.items() if c["emergency"]]
+        if emergencies:
+            # paging, dispatch and airport talkgroups carry every call; else a call known to work elsewhere isn't this
+            if tg is None or tg in {*self.cad.s.incident_talkgroups, *self.cad.s.airport_talkgroups}:
+                return PushDecision(True, PUSH_OPEN_EMERGENCY)
+            working: dict[int, set] = {}
+            for r in self.store.q(f"SELECT incident_id, talkgroup FROM incident_channels WHERE removed_at IS NULL AND "
+                                  f"incident_id IN ({','.join('?' * len(emergencies))})", emergencies):
+                working.setdefault(r["incident_id"], set()).add(r["talkgroup"])
+            if any(i not in working or tg in working[i] for i in emergencies):
+                return PushDecision(True, PUSH_OPEN_EMERGENCY)
+        return PushDecision(False, NOPUSH_MAYDAY)
+
+    def _names_us(self, a: dict, words: bool = True) -> bool:
+        """The talker's alias ("PC-FD 12") or, with words, any transcript of it names our units, department or towns
+        (the dispatch feed's matcher; Rye Brook's too)."""
+        self.cad.feed._refresh()
+        matcher = self.cad.feed.matcher
+        alias = str(a["unit"] or "").replace(" EMERGENCY", "")
+        if matcher.match(talker=alias):
+            return True
+        if not words:
+            return False
+        texts = [a["text"]]
+        for r in self.store.q("SELECT text, alt_text, corr_text FROM radio_traffic WHERE id = ?", (a["traffic_id"],)):
+            texts += r.values()                       # the other model's words, an earlier or corrected transcript
+        return any(BARE_PC.search(x) or any(matcher.match(f) or matcher.units_named(f) for f in number_forms(x))
+                   for x in texts if x)
+
+    def _on_call(self, a: dict, units: list[str], calls: dict, at: float, now: float) -> int | None:
+        """The open call the alarm's unit or radio is on: the alarm's own link, an assignment (or its feed's unit list)
+        covering the button or since, or a transmission of theirs linked to it. None: none."""
+        if a["incident_id"] in calls:
+            return a["incident_id"]
+        r = self.store.one("SELECT incident_id FROM radio_links WHERE traffic_id = ? AND incident_id IN "
+                           f"({','.join('?' * len(calls)) or 'NULL'}) LIMIT 1", (a["traffic_id"], *calls))
+        if r:
+            return r["incident_id"]
+        if not calls:
+            return None
+        marks, um = ",".join("?" * len(calls)), ",".join("?" * len(units))
+        if units:
+            r = self.store.one(
+                f"SELECT s.incident_id FROM assignments s JOIN units u ON u.id = s.unit_id WHERE u.name IN ({um}) AND "
+                f"s.incident_id IN ({marks}) AND s.assigned_at IS NOT NULL AND (s.cleared_at IS NULL OR s.cleared_at >= ?) "
+                "LIMIT 1", (*units, *calls, at))
+            if r:
+                return r["incident_id"]
+            ctx = self.cad.radiolog.context(at, now)        # (the feeds' unit lists too)
+            for iid in calls:
+                if set(units) & self.cad.radiolog._units_on(ctx, iid, now):
+                    return iid
+            iid = self._requested(units, calls, ctx, now)
+            if iid is not None:
+                return iid
+            r = self.store.one(f"SELECT incident_id FROM radio_links WHERE why = 'unit' AND unit IN ({um}) AND "
+                               f"incident_id IN ({marks}) LIMIT 1", (*units, *calls))
+            if r:
+                return r["incident_id"]
+        fm = a["talkgroup"] is None
+        for rid in [x.strip() for x in str(a["radio_id"] or "").split(",") if x.strip()]:
+            r = self.store.one(
+                f"SELECT l.incident_id FROM radio_links l JOIN radio_traffic t ON t.id = l.traffic_id WHERE l.incident_id "
+                f"IN ({marks}) AND (', ' || t.radio_id || ', ') LIKE ? AND "
+                + ("t.talkgroup IS NULL" if fm else "t.talkgroup IS NOT NULL AND t.system IN ('', ?)") + " LIMIT 1",
+                (*calls, f"%, {rid}, %", *([] if fm else [_county()])))
+            if r:
+                return r["incident_id"]
+        return None
+
+    def _requested(self, units: list[str], calls: dict, ctx: dict, now: float) -> int | None:
+        """The open call that asked for the department of one of these units as a whole: its request code ("242_FAST",
+        "266_Eng") or its placeholder ("DPT242") is on it. Whose "242" is: the department of unit DPT242 or 2421..."""
+        theirs = {r["department"] for u in units
+                  for r in self.store.q("SELECT department FROM units WHERE name = ?", (u,)) if r["department"]}
+        if not theirs:
+            return None
+        for iid in calls:
+            codes = {r["name"] for r in ctx["assigns"].get(iid, [])
+                     if r["cleared_at"] is None} | self.cad.radiolog._units_on(ctx, iid, now)
+            for code in codes:
+                m = re.fullmatch(r"DPT(\d{3,4})|(\d{3,4})_\w+", code)
+                if not m:
+                    continue
+                n = m.group(1) or m.group(2)
+                if any(r["department"] in theirs for r in self.store.q(
+                        "SELECT department FROM units WHERE name = ? OR name GLOB ?", (f"DPT{n}", f"{n}[0-9]"))):
+                    return iid
+        return None
+
+    def _hook(self, a: dict, d: PushDecision) -> None:
+        if a["id"] in self._hooked:
+            return
+        self._hooked.add(a["id"])
+        try:
+            self.on_push(a, d)
+        except Exception as e:  # noqa: BLE001 - another sender never stands in the way of this one
+            self.log(f"alarms: {a['id']}: on_push: {errkind(e)}")
+
+    def _announce(self, aid: int) -> bool:
+        """The one place a transmission's alarm is pushed, at once or late: not yet pushed (pushed = 0), young enough,
+        and push_decision says so. Recorded before it is sent, so it goes once, through a restart too. True when the
+        alarm's row changed. Never raises."""
+        try:
+            a = self.get(aid)
+            now = self.clock()
+            if a["pushed"] != 0 or a["source"] == "adsb" or aid in self._unrecorded \
+                    or now - float(a["repeat_at"] or a["end"] or a["at"]) > MAX_AGE_S * LATE_FILL_SLACK \
+                    or (a["clear_at"] and not a["keywords"]):        # a button resolved: never. Words: still told
+                return False
+            d = self.push_decision(aid)                              # (outside our lock: it only reads)
+            late = now - float(a["created_at"]) > 2 * RECHECK_S or bool(a["push_note"])
+            units = ""
+            if d.push and not a["rig"]:
+                try:
+                    units = ", ".join(self._identity(a)[0])          # named since it was raised: the push says who
+                except Exception:  # noqa: BLE001 - the push names the radio
+                    pass
+            with self._lock:
+                a = self.get(aid)
+                if a["pushed"] != 0 or aid in self._unrecorded or (a["clear_at"] and not a["keywords"]):
+                    return False
+                if not d.push:
+                    note = d.reason if a["level"] == "alarm" else ""
+                    if note == a["push_note"]:
+                        return False
+                    with self.store.tx() as db:
+                        self._touch(aid=aid)
+                        db.execute("UPDATE alarms SET push_note = ? WHERE id = ?", (note, aid))
+                    self.log(f"alarms: {aid}: no push: {PUSH_WHY.get(note, note)}")
+                    return True
+                try:
+                    with self.store.tx() as db:
+                        self._touch(aid=aid)
+                        db.execute("UPDATE alarms SET pushed = 1, push_note = ?, level = 'alarm', updated_at = ?, "
+                                   "rig = CASE WHEN rig = '' THEN ? ELSE rig END WHERE id = ?", (d.reason, now, units, aid))
+                        if d.incident_id and not a["incident_id"]:
+                            db.execute("UPDATE alarms SET incident_id = ? WHERE id = ?", (d.incident_id, aid))
+                            self.store._event(db, d.incident_id, "alarm", line(a), at=now)
+                            if a["ack_at"]:
+                                self.store._event(db, d.incident_id, "alarm", self._ack_line(a), a["ack_by"], at=now)
+                except Exception as e:  # noqa: BLE001 - not recorded: pushed all the same, once in this run
+                    self._unrecorded.add(aid)
+                    self.log(f"alarms: {aid}: push not recorded: {type(e).__name__}")
+                a = self.get(aid)
+            if late:
+                self.log(f"alarms: {aid}: pushed late: {PUSH_WHY.get(d.reason, d.reason)}")
+            note = ""
+            if late:
+                waited = max(0, now - float(a["at"]))
+                waited = f"{round(waited)} s" if waited < 90 else f"{round(waited / 60)} min"
+                note = f"sent {waited} after: {PUSH_WHY.get(d.reason, d.reason)}"
+                if a["ack_at"]:
+                    note += f" · acknowledged by {a['ack_by']} at {_hms(a['ack_at'])}"
+                if a["clear_at"]:
+                    note += f" · all clear from {a['clear_by']} at {_hms(a['clear_at'])}"
+            self._hook(a, d)
+            try:
+                sent = self._push(a, note=note)
+            except Exception as e:  # noqa: BLE001 - tried again, never left marked as pushed
+                self.log(f"alarms: {aid}: push: {errkind(e)}")
+                sent = False
+            if not sent and aid not in self._unrecorded:
+                with self.store.tx() as db:           # not queued: tried again (recheck)
+                    db.execute("UPDATE alarms SET pushed = 0 WHERE id = ?", (aid,))
+            return True
+        except Exception as e:  # noqa: BLE001 - the alarm stands; recheck tries again
+            self.log(f"alarms: {aid}: push: {type(e).__name__}")
+            return False
+
+    def recheck(self) -> None:
+        """The alarms not pushed, looked at again: a radio named, a unit assigned, a channel put on a call since."""
+        if not self.store.may_write():
+            return
+        rows = self.store.q("SELECT id FROM alarms WHERE pushed = 0 AND source != 'adsb' AND COALESCE(repeat_at, end, at) >= ? "
+                            "AND (clear_at IS NULL OR keywords != '[]') ORDER BY id",
+                            (self.clock() - MAX_AGE_S * LATE_FILL_SLACK,))
+        if sum([self._announce(r["id"]) for r in rows]):
+            self.on_change()
+
+    def watch(self, stop: threading.Event, active: Callable[[], bool] = lambda: True) -> None:
+        """recheck every RECHECK_S until stop (the app's "alarm-recheck" thread; active: the CAD of record)."""
+        while not stop.wait(RECHECK_S):
+            try:
+                if active():
+                    self.recheck()
+            except Exception as e:  # noqa: BLE001 - tried again
+                self.log(f"alarms: recheck: {type(e).__name__}")
+
     # -- the push (sizeup/notify.py) --------------------------------------------------------------------------
 
     def push_address(self, a: dict, address: str) -> str:
@@ -1093,11 +1527,12 @@ class Alarms:
 
     def _still_open(self, a: dict) -> str:
         """"STILL OPEN: 2 other alarms (another from E64: emergency button at 14:02:11)", "" for none: every other full
-        alarm, heard or button, nobody has cleared, from the last STILL_OPEN_S; a drill only beside a drill. The one
-        from the same unit or radio is named."""
+        alarm, heard or button, nobody has cleared, from the last STILL_OPEN_S, but never a button whose alert wasn't
+        pushed (push_decision: not ours); a drill only beside a drill. The one from the same unit or radio is named."""
         rows = [self._row(r) for r in self.store.q(
             "SELECT * FROM alarms WHERE clear_at IS NULL AND level = 'alarm' AND source != 'adsb' AND "
-            "(emergency = 1 OR keywords != '[]') AND id != ? AND at >= ? AND (drill = 0 OR ?) ORDER BY at DESC",
+            "(emergency = 1 OR keywords != '[]') AND (COALESCE(pushed, 1) != 0 OR keywords != '[]') AND "
+            "id != ? AND at >= ? AND (drill = 0 OR ?) ORDER BY at DESC",
             (a["id"], self.clock() - self.STILL_OPEN_S, int(a["drill"])))]
         if not rows:
             return ""
@@ -1109,10 +1544,11 @@ class Alarms:
         return out + (f" (another from {who(same)}: {what(same)} at {_hms(same['at'])})" if same else "")
 
     def _push_all_clear(self, a: dict) -> None:
-        """A full alarm's All clear, once (all_clear refuses a second). Not a notice's, an aircraft's, or one from
-        before the upgrade (held 0: old news)."""
+        """A full alarm's All clear, once (all_clear refuses a second). Not a notice's, an aircraft's, one whose alert
+        wasn't pushed, or one from before the upgrade (held 0: old news)."""
         n = self.notifier
-        if n is None or not n.enabled or a["level"] != "alarm" or a.get("source") == "adsb" or not a["held"]:
+        if n is None or not n.enabled or a["level"] != "alarm" or a.get("source") == "adsb" or not a["held"] \
+                or a["pushed"] == 0:
             return
         try:
             body = [self._still_open(a), f"{_hms(a['at'])}" + (f" · radio {a['radio_id']}" if a["radio_id"] else ""),
@@ -1131,13 +1567,14 @@ class Alarms:
         except Exception as e:  # noqa: BLE001 - a push never stands in the way of the all clear
             self.log(f"alarms: all clear push not sent: {errkind(e)}")
 
-    def _push(self, a: dict, ack: bool = False, ended: str = "", who=None) -> None:
+    def _push(self, a: dict, ack: bool = False, ended: str = "", who=None, note: str = "") -> bool:
         """Title: what, then who / where (notify.compose: "MAYDAY · E64 P1 (Engine 64) on FG1 · 26-000015 100 S Ridge St");
         body: when, what was heard, the units it names, who acknowledged. An aircraft (source "adsb"): its line
-        (aircraft_text), "Ended: ..." when its emergency ended. Never Tapout's topics (notify.py refuses them)."""
+        (aircraft_text), "Ended: ..." when its emergency ended. Never Tapout's topics (notify.py refuses them).
+        False: it couldn't be queued (nothing to send counts as True)."""
         n = self.notifier
         if n is None or not n.enabled:
-            return
+            return True
         adsb = a.get("source") == "adsb"
         head = what(a).upper()
         if late_note(a):                          # (#747) its own time in the body; how late, in the title
@@ -1154,6 +1591,8 @@ class Alarms:
             body.append(f"units named: {', '.join(a['named'])}")
         if ack:
             body.append(f"acknowledged by {a['ack_by']} at {_hms(a['ack_at'])}")
+        if note:
+            body.append(note)
         if a["drill"]:
             body.append("DRILL (training): not a real emergency")
         prio = 3 if a["drill"] or ended else (4 if ack else 5)
@@ -1164,9 +1603,10 @@ class Alarms:
         try:
             who = dict(who if who is not None else self.who_of(a))
             who["address"] = self.push_address(a, who.get("address") or "")
-            n.send(title, " · ".join(body), prio, tags, click, who=who)
+            return n.send(title, " · ".join(body), prio, tags, click, who=who) is not False
         except Exception as e:  # noqa: BLE001 - a push never stands in the way of the alarm
             self.log(f"alarms: push not sent: {errkind(e)}")
+            return False
 
     # -- reading ---------------------------------------------------------------------------------------------
 
@@ -1186,6 +1626,8 @@ class Alarms:
         for r in rows:
             a = self._row(r)
             a["what"], a["who"] = what(a), who(a)
+            if a.get("push_note", "").startswith(("not_", "no_")) and a.get("pushed") == 0:
+                a["push_why"] = PUSH_WHY.get(a["push_note"], "")    # the card: "No push: not ours", this in its hover
             if late_note(a):                      # (#747) the screens say it is late: "... (raised 4 min late)"
                 a["what"] += f" ({late_note(a)})"
             a["talker"] = self.who_of(a)

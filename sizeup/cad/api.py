@@ -295,7 +295,7 @@ POST /api/cad/alarm/<id>/clear            {operator?}  all clear (resolved, not 
                                           too; in the chronology; dispatchers and admins
 POST /api/cad/reminders/ack               {key, operator}: a reminder (sizeup/cad/reminders.py) OK for everyone for the
                                           snooze minutes; in the event's chronology. Dispatchers and admins
-POST /api/cad/settings/alarms             {action: set | reset, key: keywords | channels | other | drill, value}: admins
+POST /api/cad/settings/alarms             {action: set | reset, key: keywords | channels | other | drill | shared_mayday_ours_only, value}: admins
 GET  /api/cad/datasources[?rev=]          Settings > Data sources (#186, sizeup/datasources.py): every data pull with
                                           {key, name, group, source, last_fetched, next_due, ok, error, items, bytes,
                                           schedule (managed | builtin | none), every, running, ...}, rev; ?rev= the same:
