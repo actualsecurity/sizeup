@@ -494,11 +494,12 @@ devices, about 40 calls) on the Notifier thread.
   ([§5](#5-audio-video-and-maps)). The presigned 20-min Listen link stays for ntfy.
 - Device pushes never touch ntfy topics, so the protected-topic machinery is unaffected.
 
-### 4.1 Incoming calls: the phone ring and the incoming-page button (#1229, spec only)
+### 4.1 Incoming calls: the phone ring and the incoming-page button (#1229)
 
 The app warns every member that **a call is coming**, before it is in the system. Two things say so: the station phone
-ringing (today's pre-alert, `sizeup/prealert.py`) and one big button for a member allowed to press it. **Nothing is served or sent
-yet**, and the paths are not in `openapi.yaml` (a test keeps served routes and spec paths the same set).
+ringing (today's pre-alert, `sizeup/prealert.py`) and one big button for a member allowed to press it. **The hub side is served,
+off by default** (`[mobile] features = ["incoming_page"]`, with `[prealert]` on). Nothing is sent to phones until the
+pushes of section 4.3 are.
 
 **It reaches nobody who does not have the app.** The station phone's existing ring alert stays in place alongside it,
 until the admin says otherwise; a member with both hears both. The hub publishes nothing for this on ntfy, and never
@@ -523,16 +524,23 @@ a new thing the hub does with the same row.
 place and it matches the call the same way. There is no console button. The console row must say an incoming page was
 sent, and by whom, not "Phone ringing".
 
-- A pre-alert holds at most one ring and one press. A press or a ring **joins** the newest pre-alert that lacks its
-  kind and is open, or was matched and began within the last 2 minutes. So a ring and a press for one call are one row.
-  Two rings stay two pre-alerts, as today.
+- A pre-alert holds at most one ring and one press. A press or a ring **joins** the newest one that lacks its kind
+  only when the ring and the press are within 2 minutes of each other. A press joins an open one, or one already
+  matched. A ring joins a press's matched one only if it rang before that call was entered: a later ring may be the next
+  call, so it is its own pre-alert and alerts as a ring always has. Two rings stay two pre-alerts, as today.
 - Each source restarts the window: it expires the pre-alert window after the newest one.
 - A new pre-alert matches a call made up to 2 minutes before, as a ring does now. It still alerts the phones, since it
   may be a second call.
-- A press that joins a matched one sends nothing: the call is already in, and the answer says which. If it is another
-  call, the sender says so and the app sends a new key with `another_call`.
+- A press that joins sends nothing new when the call is already in, and the answer says which. A sender who says it is
+  **another call** (`another_call`, a new key) always gets a pre-alert of its own, which alerts: past an open incoming
+  page, an unmatched ring or a call already in. Only the cooldown holds it.
 - A dismissed, cancelled or expired one is never joined. A test ring is never joined, and a test or late ring alerts
   nobody.
+- One matched call takes one press: a second without `another_call` is `already_raised`.
+- A key refused as `too_old` stays refused, so an earlier copy of that press arriving late raises nothing.
+- With the feature listed, the hub refuses to start without `auth`, `push` and `[prealert]`.
+- A cancelled press is replaced by the next one on the same pre-alert (one the phone rang for too).
+- A press whose key was cancelled before it arrived is answered `cooling_down` with `retry_after_s` 0.
 
 **What a phone shows** is the push of kind `prealert` in section 4.3 (#1236), which has the payload, the critical and
 stopgap levels, the APNs headers and the offline behaviour. One notification per pre-alert, id and collapse id
@@ -575,7 +583,7 @@ left of it and at least 2 minutes. A match does not replace the dispatch alert i
 **A retry cannot alert twice.** The app makes a `key` for each press. The hub keeps each key's outcome (24 h at least)
 and looks it up before anything else.
 
-**Cooldown.** While an incoming page is open, another press by anyone raises nothing: `already_raised`, showing who
+**Cooldown.** While an incoming page is open, another press by anyone without `another_call` raises nothing: `already_raised`, showing who
 raised it and when, and what is known of the alerts. A second sender cannot cancel it from the app (it is not
 theirs); a dispatcher or admin can dismiss it at the console, as with a ring. After a cancel, presses raise nothing for 30 s
 (`cooling_down`).
