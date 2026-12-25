@@ -148,6 +148,8 @@ MAX_METRICS_JSON = 4 * 1024 * 1024    # ... and unpacked
 MAX_STT_BODY = 12 * 1024 * 1024       # STT inputs, gzipped (the station sends ~256 KB of FLAC a post; one may be 8 MB)
 MAX_STT_JSON = 16 * 1024 * 1024       # ... and unpacked (base64)
 STT_WAIT_MAX_S = 30.0                 # read_stt_audio's wait_s at most this
+KEPT_KEY = "talkgroups"                # hub.sqlite: the last talkgroup rows the station sent (#1248)
+KEPT_NOT = ("count", "last", "dropped")   # ... without what changes with every transmission
 LIVE_STALE_S = 8.0       # a "talking now" snapshot older than this is dropped (the station resends every 2 s)
 TTS_WAIT_S = 20.0        # the dispatch voice: the station renders it; longer than this = text only
 CALL_WAIT_S = 12.0       # an SDR / talkgroup switch (the monitor's switch gives up at 15 s)
@@ -360,7 +362,11 @@ class Hub:
         self.status: dict | None = None          # the station's last report (state "status")
         self.status_refused: dict | None = None  # the latest status left out for its shape ({at, why, n, since})
         self.live_refused: dict | None = None    # ... and talker / page going out
+        # the station's talkgroup rows; after a restart or a takeover the last ones it sent, until it reports (#1248)
         self.talkgroups: list[dict] = []
+        self.talkgroups_reported = False         # the station has sent its rows to this process
+        self._kept = ""                          # ... the rows as written to hub.sqlite
+        self._kept_lock = threading.Lock()       # over self.talkgroups and the saved copy together
         self.skew = 0.0                          # hub clock - station clock (s)
         self.boot_id = ""                        # the station's machine boot, as its last state post said (#795, #927)
         self.proc = ""                           # its sizeup process (#927: a new one = sizeup started again)
@@ -368,6 +374,7 @@ class Hub:
         self._lock = threading.Lock()
         self._ingest = threading.Lock()
         self.epoch = app.mdb.get("station_epoch")
+        self._restore_talkgroups()
         self.seq = int(app.mdb.get("station_seq", "0") or 0)
         self._failed: tuple[str, int, int] = ("", 0, 0)   # (epoch, seq, tries) of a source_event that failed to apply
         # the events it couldn't apply lately, {(epoch, seq): {seq, type, reason, error}}: listed again on a retry
@@ -958,15 +965,56 @@ class Hub:
     def _take_talkgroups(self, tgs: list) -> None:
         # the station's rows are TalkgroupPrefs.state(): "tier_set" (another system's talkgroup: a tier, never
         # Record / Main / Transcribe) as its own page has it (App.talkgroups_state), from the tier each carries
-        self.talkgroups = [dict(r, tier_set=r.get("tier") is not None) if isinstance(r, dict) and "tier_set" not in r
-                           else r for r in tgs]
+        rows = [dict(r, tier_set=r.get("tier") is not None) if isinstance(r, dict) and "tier_set" not in r
+                else r for r in tgs]
         # the switches beside the tier (App.talkgroups_state): from its tier when a station from before them sent none
-        self.talkgroups = [r if not isinstance(r, dict) or "alerts" in r else
-                           dict(r, transcribe=r.get("tier") in tiers.TRANSCRIBED,
-                                alerts=r.get("tier") == tiers.ALERT if r.get("tier_set") else None)
-                           for r in self.talkgroups]
-        if self.talkgroups:     # a source's re-tag that waited for what the station lists (its automatic service)
+        rows = [r if not isinstance(r, dict) or "alerts" in r else
+                dict(r, transcribe=r.get("tier") in tiers.TRANSCRIBED,
+                     alerts=r.get("tier") == tiers.ALERT if r.get("tier_set") else None)
+                for r in rows]
+        with self._kept_lock:
+            self.talkgroups, self.talkgroups_reported = rows, True
+            self._keep_talkgroups()
+        if rows:                # a source's re-tag that waited for what the station lists (its automatic service)
             getattr(getattr(self.app, "cad", None), "retag_resume", lambda **k: None)(rows_came=True)
+
+    def _keep_talkgroups(self) -> None:
+        """(_kept_lock held) The rows to hub.sqlite for the next process (#1248), without what changes with every
+        transmission (KEPT_NOT), and only when they differ: a post every few seconds writes nothing."""
+        kept = sorted(({k: v for k, v in r.items() if k not in KEPT_NOT} for r in self.talkgroups
+                       if isinstance(r, dict)), key=lambda r: str(r.get("source")))
+        raw = json.dumps(kept, sort_keys=True, separators=(",", ":"))
+        if raw == self._kept:
+            return
+        try:
+            self.app.mdb.put(KEPT_KEY, raw)
+            self._kept = raw
+        except Exception as e:  # noqa: BLE001 - never in the way of the station's post
+            self.log(f"hub: talkgroups not kept: {type(e).__name__}: {e}")
+
+    def _restore_talkgroups(self) -> None:
+        """Nothing kept, or unreadable: no talkgroups, as before the station's first report."""
+        try:
+            raw = self.app.mdb.get(KEPT_KEY)
+            rows = json.loads(raw) if raw else []
+            if isinstance(rows, list) and all(isinstance(r, dict) for r in rows):
+                self.talkgroups = [dict(r, count=0, last=None, dropped=0) for r in rows]
+                self._kept = raw
+        except Exception as e:  # noqa: BLE001
+            self.log(f"hub: kept talkgroups not read: {type(e).__name__}: {e}")
+
+    def keep_off(self, match, tier: str | None) -> None:
+        """A talkgroup is being turned off here (Record off; tier: off or activity only): its rows say so at once, in
+        memory and in the saved copy, whether or not the station can be told. Off wins over a saved row; the station's
+        next report is its word again."""
+        def off(r):
+            r = dict(r, record=False)
+            if tier:
+                r.update(tier=tier, transcribe=False, alerts=False if r.get("tier_set") else None)
+            return r
+        with self._kept_lock:
+            self.talkgroups = [off(r) if isinstance(r, dict) and match(r) else r for r in self.talkgroups]
+            self._keep_talkgroups()
 
     def _refused(self, part: str, why: str, sid: str = "") -> None:
         """A part of a state post left out for its shape ("status": the last good one stays; "live": that talker /
@@ -1483,6 +1531,7 @@ class HubApp(App):
             self.cad.live_audio = self.hub.relay.state
         # the Radio page's source tree (#415): the station's talkgroups and systems, as its state says them
         self.cad.source_rows = lambda: self.hub.talkgroups or []
+        self.cad.rows_reported = lambda: self.hub.talkgroups_reported     # saved rows (#1248) start no re-tag
         # Our calls: another system's talkgroups with Main on, as the station's rows say (the county's Main is main_tg)
         self.cad.ours_others = lambda: sorted(
             (str(r["system"]), int(r["tg"])) for r in (self.hub.talkgroups or []) if isinstance(r, dict) and r.get("ours")
@@ -4209,6 +4258,7 @@ class HubApp(App):
     def state(self) -> dict:
         st = super().state()
         st["talkgroups"] = self.hub.talkgroups
+        st["talkgroups_last_known"] = bool(self.hub.talkgroups) and not self.hub.talkgroups_reported   # (#1248)
         st["p25_systems"] = _part(self.hub.status, "p25_systems", list) or []      # (#409) the station's other P25 systems
         st["rerun"] = self.hub.rerun()
         st["cloud"] = self.hub.cad_cloud()
@@ -4318,11 +4368,21 @@ class HubApp(App):
             if why:
                 return why
             record = None
+        off = tier if tier in (tiers.IGNORE, tiers.ACTIVITY) else None
+        keep_off = None
+        if off or record is False:       # before and after: a report taken while the station was answering says "on"
+            src = sourcekeys.p25(system or sourcekeys.COUNTY, int(tg))
+            keep_off = lambda: self.hub.keep_off(lambda r: r.get("source") == src, off)
+            keep_off()
         if system == sourcekeys.COUNTY and tier is None and "p25_systems" not in (self.hub.status or {}):
             system = ""                                # the county's, to a station from before #409: as it always went
         if tier is not None or system:                 # (#409: a station from before this refuses the extra arguments)
-            return self._switch("set_talkgroup", int(tg), record, main, tier, str(system or ""))
-        return self._switch("set_talkgroup", int(tg), record, main)
+            err = self._switch("set_talkgroup", int(tg), record, main, tier, str(system or ""))
+        else:
+            err = self._switch("set_talkgroup", int(tg), record, main)
+        if keep_off is not None:
+            keep_off()
+        return err
 
     def _all_clear_sent(self, a: dict) -> None:
         """An alarm's All clear here: the station decides what is kept (App._call), so its emergency window closes
@@ -4339,7 +4399,13 @@ class HubApp(App):
         threading.Thread(target=send, name="all-clear", daemon=True).start()
 
     def set_talkgroup_group(self, group: str, record: bool | None = None, main: bool | None = None) -> str | None:
-        return self._switch("set_talkgroup_group", str(group), record, main)
+        keep_off = lambda: self.hub.keep_off(lambda r: r.get("group") == str(group), None)
+        if record is False:
+            keep_off()
+        err = self._switch("set_talkgroup_group", str(group), record, main)
+        if record is False:
+            keep_off()
+        return err
 
     def retranscribe(self, ids: list[str] | None = None, as_alt: bool = False) -> int:
         """Each one the way its channel says now: "aws" with Amazon Transcribe here (on the clip in
