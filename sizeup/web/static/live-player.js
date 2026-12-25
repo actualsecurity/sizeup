@@ -1704,16 +1704,20 @@ window.LivePlayer = (() => {
   }
   // The push says this stream ended (or it is gone) while it plays here: its GET should bring the end; if it hasn't
   // finished END_WAIT_MS past what it has buffered (its GET dead or stalled), it is ended here, as cut short (lost):
-  // the player moves on, and its clip, if one comes, plays from where live stopped
+  // the player moves on, and its clip, if one comes, plays from where live stopped. A GET that brought more chunks
+  // since the watch was set is neither (#1250: a stream resumed, or queued, whose end is known already has nothing
+  // buffered until its GET answers; judged then, it was cut END_WAIT_MS in): judged again from what it has now
   function endWatch(L) {
     if (L.watch) return;
     const el = st.over && st.over.live === L ? b : a;
     const left = el.sink && actx ? el.sink.ahead() : 0;
+    const had = el.sink ? el.sink.state.chunks.length : 0;
     L.watch = setTimeout(() => {
       const on = st.over && st.over.live === L ? b : st.cur && st.cur.live === L ? a : null;
       if (!on || L.finished || L.settled) return;
       // under a Priority one, or paused (held, a hand play): judged again when it plays on (play)
       if ((st.over && on === a) || (on.sink && on.sink.state.paused)) { L.watch = 0; return; }
+      if (on.sink && on.sink.state.chunks.length > had) { L.watch = 0; endWatch(L); return; }
       L.gap = true;
       if (on.sink) on.sink.state.gaveUp = on.sink.state.gaveUp || (L.gone ? "gone" : "end");
       ended(on);

@@ -2491,30 +2491,38 @@ def test_a_chunk_lost_mid_stream_then_a_lost_end_plays_its_same_id_clip_from_the
     assert not pg.errors, pg.errors
 
 
-def test_a_resume_whose_ring_still_reaches_where_it_stopped_has_no_hole(browser, site):  # noqa: F811
+@pytest.mark.parametrize("answers", ["at_once", "after_the_end"])
+def test_a_resume_whose_ring_still_reaches_where_it_stopped_has_no_hole(browser, site, answers):  # noqa: F811
     """#1192: a stream sent back to the queue partway (the browser refused sound: requeued) resumes from the ring with
     a new GET from where it stopped. The ring's front was trimmed meanwhile (its header's `first` 2), but it still
-    reaches that point: no chunk is missing from there, so no hole, and its clip (heard live to its end) never plays."""
+    reaches that point: no chunk is missing from there, so no hole, and its clip (heard live to its end) never plays.
+    after_the_end (#1250): the resumed GET answers only after the push said the stream ended, when the player has
+    nothing buffered yet: it still plays to its end, never cut END_WAIT_MS after the push."""
     air = Air()
     fetched = []
     pg = police_console(browser, site, air)
     pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    gets, held, resumed = [], [], []
+
+    def answer(route):
+        gets.append(route.request.url)
+        if len(gets) == 1:
+            route.continue_()                          # the first GET: the hub's, live
+        elif answers == "at_once":
+            fulfill(route)
+        else:
+            held.append(route)
+
+    def fulfill(route):
+        route.fulfill(status=200, body=b"\n".join(resumed) + b"\n", content_type="application/x-ndjson")
+    pg.route(lambda url: "/api/live/" in url and "/want" not in url, answer)
     s0 = time.time()
     sid = f"9999-{s0:.3f}_770000000.0-call_{int(s0) % 1000}-t0"
     pd_stream(site, sid, s0, 4.0)
     end = {"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 4.0}]}
     lines = b"".join(site.relay.listen(sid, 0, wait=False)).splitlines()
     head = json.loads(lines[0])
-    resumed = [json.dumps({**head, "first": 2}).encode(), *lines[3:], json.dumps({"end": end}).encode()]
-    gets = []
-
-    def answer(route):
-        gets.append(route.request.url)
-        if len(gets) == 1:
-            route.continue_()                          # the first GET: the hub's, live
-        else:
-            route.fulfill(status=200, body=b"\n".join(resumed) + b"\n", content_type="application/x-ndjson")
-    pg.route(lambda url: "/api/live/" in url and "/want" not in url, answer)
+    resumed += [json.dumps({**head, "first": 2}).encode(), *lines[3:], json.dumps({"end": end}).encode()]
     wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 1.0")
     pg.evaluate("""() => { const real = HTMLMediaElement.prototype.play; let once = true;
         HTMLMediaElement.prototype.play = function () {
@@ -2528,6 +2536,10 @@ def test_a_resume_whose_ring_still_reaches_where_it_stopped_has_no_hole(browser,
     wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'", timeout=10000)
     pd_stream(site, sid, s0, 0, end=end)
     push(pg)
+    if answers == "after_the_end":
+        assert pw_until(pg, lambda: held)
+        pg.wait_for_timeout(1000)                      # the end known, nothing of the resumed GET here yet
+        fulfill(held[0])
     wait(pg, f"() => LivePlayer.seen('{sid}') && !LivePlayer.debug.playing", timeout=10000)
     assert len(gets) == 2, gets
     assert pg.evaluate(f"() => LivePlayer.hole('{sid}')") is None
