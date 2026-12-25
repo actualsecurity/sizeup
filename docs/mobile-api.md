@@ -660,8 +660,10 @@ transmissions are already in `GET /api/v1/incidents/{id}` (`radio`), each with `
 **Who may hear what** is checked on the hub at each request, for the list, a channel's recordings, a call's rows, every
 clip by its own id (and, when built, every new transmission of a listen). Encrypted, Record off, and tier off or
 activity-only channels are refused: not listed, `has_audio` false, `channel_key` null, the clip a 404. So is a
-talkgroup the station has not listed, since nothing says it may be played (after a hub restart that is every
-talkgroup until the station's first report, and it stays so while the station is away). Another P25 system's traffic is
+talkgroup the station has not listed, since nothing says it may be played. After a hub restart the last talkgroup rows
+the station sent are used until it reports again (#1248), so what was playable stays so with the station away; one
+turned off from the hub meanwhile is refused at once. One turned off at the station itself while it can't reach the hub
+is not known here until its next report. Another P25 system's traffic is
 for signed-in people, and a device always is one. **One difference from the console:** its `/api/audio` still plays a
 clip recorded before Record was turned off; the app does not.
 

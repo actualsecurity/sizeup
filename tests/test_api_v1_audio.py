@@ -477,3 +477,31 @@ def test_the_hub_serves_its_store_by_its_own_switches(tmp_path):
     app.channel_pref = lambda key: {"record": True}
     app.audio.get = down
     assert fetch(v1, "hub-clip")[0] == 503
+
+
+@pytest.mark.parametrize("switch", [lambda app: app.set_talkgroup(65001, record=False),
+                                    lambda app: app.set_talkgroup_group("Example County Fire", record=False)],
+                         ids=["one talkgroup", "its group"])
+def test_after_a_restart_with_the_station_away_the_kept_rows_decide_and_off_holds(tmp_path, switch):
+    """#1248: the rows the hub kept are what says a talkgroup may be played."""
+    start = lambda: HubApp(hub_cfg(tmp_path), log=lambda m: None)         # noqa: E731
+    key, cid, other = f"p25:{COUNTY}:65001", "kept-clip", f"p25:example:65010"
+    app = start()
+    app.hub._state(json.dumps({"at": 0, "status": {"id": "st", "talkgroups": [
+        tg(65001), tg(65010, "example", group="Example Works")]}}).encode())
+    for k, c in ((key, cid), (other, "other-clip")):
+        app.audio.put(c, WAV, channel="Example", at=app.cad.clock())
+        add(app.cad, k, c)
+
+    def heard(app, k, c):
+        v1 = v1_for(app.cad)
+        listed = [x["key"] for x in json.loads(get(v1, "/api/v1/channels")[1])["items"]]
+        return (k in listed, get(v1, f"/api/v1/channels/{k}/recordings")[0], fetch(v1, c)[0])
+
+    app = start()
+    assert not app.hub.connected() and not app.hub.talkgroups_reported
+    assert heard(app, key, cid) == heard(app, other, "other-clip") == (True, 200, 200)
+    assert "back" in switch(app)
+    assert heard(app, key, cid) == (False, 404, 404)
+    again = start()
+    assert heard(again, key, cid) == (False, 404, 404) and heard(again, other, "other-clip") == (True, 200, 200)
