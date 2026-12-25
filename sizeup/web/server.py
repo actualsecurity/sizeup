@@ -727,7 +727,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
         # one line into the CAD (its commits poke the recorder, which does nothing with the flag off)
         v1.changes = Feed(ChangeLog(Path(cad.cad.store.path).parent / "hub.sqlite",
                                     gate.fence.ok if gate.fence is not None else None),
-                          cad_follow(cad.cad.store), lambda: v1.switches.allows("stream"),
+                          cad_follow(v1.reads), lambda: v1.switches.allows("stream"),
                           fence_ok=gate.fence.ok if gate.fence is not None else None, report=access_log,
                           alarms=alarm_follow(v1.reads), alarms_changed=v1.reads.alarms_changed,
                           lists_changed=v1.reads.lists_changed)

@@ -72,7 +72,7 @@ class Rig:
         kw.update(alarms=alarm_follow(self.reads), alarms_changed=self.reads.alarms_changed,
                   lists_changed=lambda: self.v1.reads.lists_changed())       # (the V1's: what a GET is served from)
         kw.update(feed_kw)
-        self.feed = Feed(self.log, cad_follow(self.store), lambda: self.box.switches().allows("stream"), **kw)
+        self.feed = Feed(self.log, cad_follow(self.reads), lambda: self.box.switches().allows("stream"), **kw)
         self.feed.bind(self.store)
         if live:
             self.feed.attach(self.store)                # (else the recorder runs when a test says: settle())
@@ -866,7 +866,7 @@ def swap_in(new: Path, hub_path: Path) -> None:
 def next_task(r: Rig) -> Rig:
     """The next task on the same CAD and the (possibly restored) hub.sqlite: a new log, feed and V1, prepared."""
     r.log = ChangeLog(r.path / "hub.sqlite", clock=r.clock)
-    r.feed = Feed(r.log, cad_follow(r.store), lambda: True, visible=everyone, valid=signed_in)
+    r.feed = Feed(r.log, cad_follow(r.reads), lambda: True, visible=everyone, valid=signed_in)
     r.feed.bind(r.store)
     r.v1 = V1(switches=r.box.switches(), resolver=lambda h: ME, cad=r.cad, changes=r.feed, log=lambda m: None)
     r.feed.recorder.prepare()
@@ -1317,7 +1317,7 @@ def test_a_scan_costs_the_same_however_long_the_calls_are_and_keeps_the_reads_re
                 steps[0] += 1
             r.store.db.set_progress_handler(tick, 10)
             try:
-                return dict(cad_follow(r.store))["incident"]({}), steps[0]
+                return dict(cad_follow(r.reads))["incident"]({}), steps[0]
             finally:
                 r.store.db.set_progress_handler(None, 0)
         add(10, 1_791_400_000.0)
@@ -1738,41 +1738,133 @@ def test_the_retry_backs_off_and_a_failure_that_goes_on_is_said_again(rig, monke
     assert len(said) == 2 and "7 in a row" in said[1] and "incident, unit" in said[1]     # 1000 s, then 60 s on
 
 
-# -- what only the call's detail shows ------------------------------------------------------------------------------
+# -- a call's rev is what its detail returns ------------------------------------------------------------------------
 
-def test_a_change_only_the_detail_shows_is_announced_and_the_lists_rev_is_the_logs(rig):
+def one_call(rig) -> tuple[int, str]:
+    """A dispatched call with one radio row on it, settled."""
     rig.box.flags["reads"] = True
     inc = rig.incident(("E63",))
-    iid = str(inc["id"])
-    rig.settle()
-
-    def moved(what):
-        out = [c for c in rig.settle() if c.kind == "incident" and c.id == iid]
-        assert len(out) == 1, what
-        rig.reads.lists_changed()
-        rig.v1.reads.lists_changed()
-        listed = {v["id"]: v["rev"] for _, v in rig.v1.reads.incidents_all()}
-        assert listed[iid] == out[0].rev, what
-
-    def detail():
-        return rig.get(path=f"/api/v1/incidents/{iid}", epoch=False)[1]
-    before = detail()
     rig.cad.comms.record(radio_tx("fg-1", rig.clock.t + 1, rig="E63", text="engine on location"))
-    moved("a radio row linked")
-    after = detail()
-    assert after["rev"] != before["rev"] and [r["text"] for r in after["radio"]] == ["engine on location"]
-    rig.cad.comms.record(radio_tx("fg-1", rig.clock.t + 1, rig="E63", text="engine on location, smoke showing"))
-    moved("its text changed")
-    did = rig.store.one("SELECT id FROM dispatches WHERE incident_id = ?", (inc["id"],))["id"]
-    for column, value in (("audio_state", "ready"), ("transmitted", 1), ("tx_note", "sent late")):
-        with rig.store.tx() as db:
-            db.execute(f"UPDATE dispatches SET {column} = ? WHERE id = ?", (value, did))
-        moved(column)
-    with rig.store.tx() as db:
-        db.execute("UPDATE incidents SET type_note = 'made-up note' WHERE id = ?", (inc["id"],))
-    moved("type_note")
-    rig.touch()
-    assert not [c for c in rig.settle() if c.kind == "incident"]        # and nothing else moves it
+    rig.settle()
+    return inc["id"], str(inc["id"])
+
+
+def views(rig, iid: str) -> tuple[dict, str, str]:
+    """(the detail without its rev and clock, its rev in the list, the log's)."""
+    rig.clock.t += 10                                     # past every list's floor and the radio rows' spell
+    rig.v1.reads.lists_changed()
+    status, detail, _ = rig.get(path=f"/api/v1/incidents/{iid}", epoch=False)
+    assert status == 200, detail
+    listed = {v["id"]: v["rev"] for _, v in rig.v1.reads.incidents_all()}[iid]
+    return {k: v for k, v in detail.items() if k not in ("rev", "server_time")}, listed, detail["rev"]
+
+
+def test_the_lists_rev_moves_when_the_detail_does_and_not_otherwise(rig):
+    """Every column of the call's row, its dispatches and its radio row is changed in turn: the rev in the lists (and
+    the log) moves exactly when GET /incidents/{id} returns something else. A field added to the detail and not to
+    the rev fails here (serialize.incident_revs)."""
+    iid, key = one_call(rig)
+    rig.feed.recorder.follow[0][1].clock = rig.clock             # (views() moves it past a radio rows' spell)
+    rig.v1.limits.admit = lambda *a, **k: 0                       # (hundreds of reads: not the rate limit's test)
+    store = rig.store
+    did = store.one("SELECT id FROM dispatches WHERE incident_id = ?", (iid,))["id"]
+    keep = {"id", "incident_id", "number", "status", "created_at", "accepted_at", "closed_at", "until_at",
+            "geo", "map_layers"}                                 # (ids, the lifecycle, a column read as JSON)
+    moved, still = set(), set()
+    for table, where, arg in (("incidents", "id", iid), ("dispatches", "id", did), ("radio_traffic", "id", "fg-1")):
+        for col in store.q(f"PRAGMA table_info({table})"):
+            name, kind = col["name"], col["type"].upper()
+            if table != "radio_traffic" and name in keep or table == "radio_traffic" and name in ("id", "system"):
+                continue
+            old = store.one(f"SELECT \"{name}\" AS v FROM {table} WHERE {where} = ?", (arg,))["v"]
+            new = ("[7]" if name == "unit_ids" else 7 if "INT" in kind else 7.5 if "REAL" in kind else "made-up")
+            if new == old:
+                continue
+            before = views(rig, key)
+            rig.feed.recorder.flush(timed=True)
+            try:
+                with store.tx() as db:
+                    db.execute(f"UPDATE {table} SET \"{name}\" = ? WHERE {where} = ?", (new, arg))
+                    if table == "radio_traffic":
+                        store.touch("fg-1")                # as every writer of a radio row does (comms.py)
+            except sqlite3.IntegrityError:
+                continue                                  # a column with a fixed set of values
+            after = views(rig, key)
+            logged = [c for c in rig.feed.recorder.flush(timed=True) if c.kind == "incident" and c.id == key]
+            changed = after[0] != before[0]
+            assert (after[1] != before[1]) == changed, (table, name)
+            assert [c.rev for c in logged] == ([after[1]] if changed else []), (table, name)
+            (moved if changed else still).add((table, name))
+    assert {("incidents", "type_note"), ("incidents", "remarks"), ("dispatches", "text"), ("radio_traffic", "text")} <= moved
+    assert {("dispatches", "audio_state"), ("dispatches", "transmitted"), ("dispatches", "tx_note"),
+            ("radio_traffic", "model")} <= still
+
+
+def test_a_radio_rows_audio_arriving_with_no_commit_is_announced(rig):
+    clips = set()
+    rig.cad.has_clip = lambda cid: cid in clips
+    iid, key = one_call(rig)
+    before = views(rig, key)
+    assert rig.feed.recorder.again() == changelog.EXPIRY_S          # a recent row with no clip: it looks again
+    clips.add("fg-1")
+    out = rig.feed.recorder.flush(timed=True)
+    after = views(rig, key)
+    assert after[0]["radio"][0]["has_audio"] and after[1] != before[1]
+    assert [(c.kind, c.id, c.rev) for c in out] == [("incident", key, after[1])]
+    assert rig.feed.recorder.again() is None
+
+
+def test_radio_rows_alone_announce_a_call_at_most_once_every_5_s(rig):
+    follow = rig.feed.recorder.follow[0][1]
+    now = [1000.0]
+    follow.clock = lambda: now[0]
+    rig.cad.has_clip = lambda cid: True                              # (no clip is still to come)
+    iid, key = one_call(rig)
+    now[0] += 60
+    n = [1]
+
+    def said() -> list:
+        return [c.id for c in rig.feed.recorder.flush(timed=True) if c.kind == "incident"]
+
+    def key_up():
+        n[0] += 1
+        rig.cad.comms.record(radio_tx(f"fg-{n[0]}", rig.clock.t + n[0], rig="E63", text=f"made-up words {n[0]}"))
+    key_up()
+    assert said() == [key]                                           # after a quiet spell: at once
+    now[0] += 1
+    key_up()
+    assert said() == [] and follow.again() == 4.0                    # held, and a flush is booked
+    now[0] += 1
+    key_up()
+    assert said() == []
+    now[0] += 3
+    assert said() == [key] and follow.again() is None                # the spell ends: both rows, once
+    now[0] += 1
+    key_up()
+    assert said() == []
+    rig.cad.note(iid, {"text": "made-up note", "operator": "Lt. Ruiz"})
+    assert said() == [key]                                           # anything else: at once, the rows with it
+    assert follow.again() is None and said() == []
+
+
+def test_a_held_radio_change_goes_out_with_no_further_commit(tmp_path, monkeypatch):
+    monkeypatch.setattr(changelog, "RADIO_EVERY_S", 0.3)
+    r = Rig(tmp_path, live=True)
+    try:
+        r.feed.prepare()
+        inc = r.incident(("E63",))
+        sub, got = r.feed.subscribe(), []
+
+        def calls():
+            got.extend(c for c in sub.get(0.05) if c.kind == "incident" and c.id == str(inc["id"]))
+            return len(got)
+        wait_for(calls)
+        for k in (1, 2):
+            seen = len(got)
+            r.cad.comms.record(radio_tx(f"fg-{k}", r.clock.t + k, rig="E63", text=f"made-up words {k}"))
+            wait_for(lambda: calls() > seen)                         # the second: held, then out by itself
+    finally:
+        r.close()
 
 
 # -- streams: a device's own stale ones, and their threads ----------------------------------------------------------

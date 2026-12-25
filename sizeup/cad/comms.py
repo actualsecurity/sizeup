@@ -1273,7 +1273,8 @@ class Comms:
                             f"WHERE k.traffic_id = l.traffic_id AND k.incident_id = l.incident_id) AS link_kept FROM radio_links l "
                             f"JOIN radio_traffic t ON t.id = l.traffic_id WHERE l.incident_id IN ({','.join('?' * len(ids))}) "
                             + ("" if self._sees_context() else f"AND t.system IN {sources.OURS_SQL} ")
-                            + "ORDER BY t.start DESC", ids)
+                            + "ORDER BY t.start DESC" + (" LIMIT ?" if len(ids) == 1 else ""),
+                            [*ids, limit] if len(ids) == 1 else ids)      # (one event: no row past the limit is read)
         for r in rows:
             lst = out[r.pop("incident_id")]
             if len(lst) < limit:

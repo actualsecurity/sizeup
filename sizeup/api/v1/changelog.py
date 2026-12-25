@@ -67,7 +67,7 @@ from typing import Callable, NamedTuple
 from sizeup.fence import FencedWrite, GuardedConnection
 
 from .rev import rev_of
-from .serialize import incident_item, unit
+from .serialize import unit
 
 RETENTION_S = 7 * 86400
 MAX_ROWS = 100_000
@@ -79,6 +79,7 @@ EXPIRY_S = 5.0                 # while an alarm is listed: how soon one that lef
 RETRY_S = 1.0                  # a recorder tries a failed (or fenced) write again after this, commit or not ...
 RETRY_MAX_S = 60.0             # ... doubling up to this
 REPORT_EVERY_S = 60.0          # a failure that goes on is said again this often
+RADIO_EVERY_S = 5.0            # radio rows alone announce a given call at most this often
 PRUNE_EVERY_S = 3600.0
 SUBSCRIBER_QUEUE = 256         # one stream's queue: past it the stream is dropped (it resumes from the database)
 # the stream's timing, in one place
@@ -350,11 +351,12 @@ class Recorder:
                  notify: Callable[[list[Change]], None], batch_s: float = BATCH_S,
                  report: Callable[[str], None] | None = None, version: Callable[[], int] | None = None,
                  gap_s: float = 0.0, expiry_s: float | None = None, before: Callable[[], None] | None = None,
-                 publish: threading.Lock | None = None, prunes: bool = True):
+                 publish: threading.Lock | None = None, prunes: bool = True,
+                 again: Callable[[], float | None] | None = None):
         self.log, self.follow, self.active, self.notify = log, follow, active, notify
         self.batch_s, self.report = batch_s, report or (lambda m: None)
         self.gap_s, self.expiry_s, self.before = gap_s, expiry_s, before
-        self.publish, self.prunes = publish or threading.Lock(), prunes
+        self.publish, self.prunes, self.again = publish or threading.Lock(), prunes, again
         self.kinds = [k for k, _ in follow]
         self._listed = False
         self._failures = 0                    # writes failed in a row: the next try's backoff
@@ -395,7 +397,7 @@ class Recorder:
             poked = self._wake.wait(wait)
             if self._stop.is_set():
                 break
-            if self.batch_s and self._stop.wait(self.batch_s):     # the batch window: a burst of commits is one write
+            if poked and self.batch_s and self._stop.wait(self.batch_s):     # the batch window: a burst of commits is one write
                 break
             self._wake.clear()
             self.flush(timed=not poked)
@@ -407,7 +409,9 @@ class Recorder:
         """How long until the next flush with no commit (None: never)."""
         if self._failures:                    # (on a quiet night no other commit would bring the change out)
             return min(RETRY_MAX_S, RETRY_S * 2 ** min(self._failures - 1, 16))
-        return self.expiry_s if self.expiry_s is not None and self._listed else None
+        waits = [self.expiry_s if self.expiry_s is not None and self._listed else None,
+                 self.again() if self.again is not None else None]
+        return min((w for w in waits if w is not None), default=None)
 
     def _scan(self, heads: dict) -> dict[tuple[str, str], str | None]:
         seen: dict[tuple[str, str], str | None] = {}
@@ -496,27 +500,54 @@ def alarm_follow(reads) -> list[tuple[str, Callable[[dict], dict]]]:
         return out
     return [("alarm", alarms)]
 
-def cad_follow(store) -> list[tuple[str, Callable[[dict], dict]]]:
-    """Incidents and units of a CAD store (sizeup/cad/store.py), as what Recorder follows. The rev of each is the
-    REV THE READS SERVE (docs/mobile-api.md section 3.4): the hash of reads' own serializers' output
-    (serialize.incident_summary and serialize.unit through rev_of, as with_rev does), so a log entry's (kind, id, rev)
-    equals the rev of that object in GET /api/v1/incidents (list items and the snapshot) and /api/v1/units. It is
-    never a hash of a raw row. The detail GET /api/v1/incidents/{id} serves a different object, so its rev is its own.
-    Incidents are the ones the reads list (open, and closed in the last day), from the same scan the reads use:
-    store.incidents_lean() reads the incident rows, their assignments and the newest chronology id of each, never the
-    chronologies; the rows come from the store under its lock and are serialized and hashed after it is released."""
-    def incidents(heads: dict) -> dict:
-        out = {str(i["id"]): incident_item(i)["rev"] for i in store.incidents_lean()}
+class IncidentFollow:
+    """The calls the reads list, each with the rev the lists serve. A change to a call's radio rows alone is told at
+    most once every RADIO_EVERY_S (a working fire keys up every few seconds, and every phone reads again on each
+    change): the first after a quiet spell at once, one held goes out when the spell ends (`again`), and a change to
+    anything else on the call always at once."""
+
+    def __init__(self, reads, clock=time.monotonic):
+        self.reads, self.clock = reads, clock
+        self._told: dict[str, tuple] = {}           # id -> (rev of the rest, radio's hash, when radio was last told)
+        self._due: float | None = None              # when the first held change may go
+
+    def __call__(self, heads: dict) -> dict:
+        now, out, told, due = self.clock(), {}, {}, None
+        for i, (item, rest, radio) in self.reads.incident_parts():
+            id_ = str(i["id"])
+            was = self._told.get(id_)
+            at = was[2] if was else None
+            if (at is not None and now - at < RADIO_EVERY_S and id_ in heads and rest == was[0] and radio != was[1]):
+                out[id_], told[id_] = heads[id_], was                                   # held
+                due = at + RADIO_EVERY_S if due is None else min(due, at + RADIO_EVERY_S)
+                continue
+            out[id_], told[id_] = item["rev"], (rest, radio, now if was and radio != was[1] else at)
+        self._told, self._due = told, due
         for i in heads:
             out.setdefault(i, None)                      # it left the window (closed long ago): not a deletion
         return out
 
+    def again(self) -> float | None:
+        """Seconds until a flush is wanted with no commit: a held change falls due, or a clip is still to come."""
+        waits = [max(0.0, self._due - self.clock()) if self._due is not None else None,
+                 EXPIRY_S if self.reads.audio_waited_for() else None]
+        return min((w for w in waits if w is not None), default=None)
+
+
+def cad_follow(reads) -> list[tuple[str, Callable[[dict], dict]]]:
+    """Incidents and units, as what Recorder follows. The rev of each is the REV THE READS SERVE (docs/mobile-api.md
+    section 3.4): the reads' own functions make it (Reads.incident_parts; serialize.unit through rev_of, as with_rev
+    does), so a log entry's (kind, id, rev) equals the rev of that object in GET /api/v1/incidents (list items and the
+    snapshot) and /api/v1/units. It is never a hash of a raw row. The detail GET /api/v1/incidents/{id} serves a
+    different object, so its rev is its own; an incident's list rev moves when the detail does (serialize.incident_revs).
+    Incidents are the ones the reads list (open, and closed in the last day), from the same scan the reads use:
+    the rows come from the store under its lock and are serialized and hashed after it is released."""
     def units(heads: dict) -> dict:
-        out = {str(u["id"]): rev_of(unit(u)) for u in store.units()}
+        out = {str(u["id"]): rev_of(unit(u)) for u in reads._cad.store.units()}
         for i in heads:
             out.setdefault(i, "")                        # it was followed and is gone
         return out
-    return [("incident", incidents), ("unit", units)]
+    return [("incident", IncidentFollow(reads)), ("unit", units)]
 
 
 class Feed:
@@ -542,7 +573,8 @@ class Feed:
         self._mu = threading.Lock()
         publish = threading.Lock()
         self.recorder = Recorder(log, follow or [], active, self._notify, batch_s, report, version, publish=publish,
-                                 before=lists_changed)
+                                 before=lists_changed,
+                                 again=next((scan.again for _, scan in follow or [] if hasattr(scan, "again")), None))
         self.alarm_recorder = Recorder(log, alarms or [], active, self._notify, 0.0, report, version,
                                        gap_s=ALARM_GAP_S, expiry_s=EXPIRY_S, before=alarms_changed, publish=publish,
                                        prunes=False) if alarms else None

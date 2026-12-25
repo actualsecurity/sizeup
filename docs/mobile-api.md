@@ -425,7 +425,7 @@ change, at-least-once delivery deduplicated by `(kind, id, rev)` (`rev` is compa
   429 is the global cap with no stream of the device's own).
   `rev` is a hash of the whole row: a confirmation oracle only for a row someone could already guess, no practical attack.
   The log's `rev` equals the reads' `rev`: `cad_follow` hashes the output of the reads' serializers
-  (`incident_item`, `unit` through `rev_of`), never a raw row, so a log entry's `(kind, id, rev)` is the `rev` of that
+  (`Reads.incident_parts`, `unit` through `rev_of`), never a raw row, so a log entry's `(kind, id, rev)` is the `rev` of that
   object in `GET /api/v1/incidents` (list items and the snapshot) and `GET /api/v1/units`. A column the API does not show
   (a unit's notes, a caller's name) is not a change. The single-incident GET serves a bigger object (chronology, building
   notes, the person's role view), so its `rev` is its own: the app treats a log entry as "refetch the detail" and never
@@ -893,12 +893,13 @@ writes. A deactivated person gets 403 `user_inactive` from the next request. `/m
 - **Chronology moves the rev.** The incident summary carries `last_event_id` (the largest chronology event id, an
   integer, null only for an incident with no events), so a note or any other event changes the incident's `rev` in
   lists, the snapshot and the detail, though the summary shows no event text.
-- **An incident's `rev` covers its detail too.** In the lists, the snapshot and the log it also moves when something
-  only `GET /api/v1/incidents/{id}` shows does: a radio row linked, unlinked or re-transcribed, the type note, place or
-  aircraft facts, a dispatch's audio or transmit state (not yet in the detail: the app may get an unchanged one). It is
-  therefore **not** the hash of the item's own fields: the app compares it and never computes it. It is made without
-  building the detail (`store.incidents_lean`: the row, the dispatches' state, the count of radio links and the newest
-  radio change among them). Building notes and pre-plan points edited on their own do not move it.
+- **An incident's `rev` covers its detail too.** In the lists, the snapshot and the log it moves when, and only when,
+  something `GET /api/v1/incidents/{id}` returns does (its chronology, dispatches, place and aircraft facts, its radio
+  rows with their `has_audio`); a dispatch's audio and transmit state are not returned, so they move nothing. It is
+  therefore **not** the hash of the item's own fields: the app compares it and never computes it. Building notes and
+  pre-plan points edited on their own are not announced (the app re-reads an open call anyway).
+- **Radio rows alone announce a call at most once every 5 s** (every phone reads again on each change): the first after
+  a quiet spell at once, a change to anything else on the call always at once.
 - **A stream and the sign-in (#652).** An open stream asks every 5 s whether its device is still valid and its person
   still allowed: revoke, sign-out and the end of the session must end it (`revoked`), so sign-in's `valid` has to cover
   all three. An access token that merely expires does not close an open stream.

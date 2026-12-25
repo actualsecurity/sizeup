@@ -286,10 +286,6 @@ CREATE INDEX IF NOT EXISTS radio_links_incident ON radio_links(incident_id);
 """
 RADIO_SCHEMA = SCHEMA[SCHEMA.index("CREATE TABLE IF NOT EXISTS meta"):]
 
-# incident columns only the app's detail shows (serialize.incident_detail): part of the call's rev (incidents_lean)
-DETAIL_COLUMNS = ("type_note", "place_address", "geo_label", "town", "acft_type", "acft_nature", "acft_eta",
-                  "acft_runway", "acft_souls", "acft_level", "acft_fuel", "acft_cargo")
-
 # v5: Settings. Every statement can run again (IF NOT EXISTS): the radio-ID work (v4) creates the
 # same settings_audit table, and either can come first.
 # An Airport event's facts (#105): added to an older database on open (old events keep none).
@@ -2171,15 +2167,17 @@ class Store:
         return self._attach(self.incident_rows(closed_s, closed_max))
 
     def incidents_lean(self) -> list[dict]:
-        """incidents() with only what the app's summary reads (sizeup/api/v1/serialize.py incident_summary), for its
-        lists and the change log (#561): `assignments` (unit, name, status, times) and `events` as just the newest id.
-        The chronology and the dispatch log are never loaded: the newest id is one index lookup per call
-        (events_incident ends in the rowid), so a long call costs what a short one does."""
+        """incidents() with only what the app's lists and the change log need (#561; sizeup/api/v1/serialize.py
+        incident_item): `assignments` (unit, name, status, times), `events` as just the newest id, `dispatches` without
+        their audio and transmit state (the app is never sent those), and `radio_key`: what moves when the call's radio
+        rows may have (None: none linked). No chronology row and no radio row is read here: the newest event id is one
+        index lookup per call (events_incident ends in the rowid), so a long call costs what a short one does."""
         rows = self.incident_rows()
         if not rows:
             return rows
         ids = json.dumps([r["id"] for r in rows])
-        by = {r["id"]: dict(r, emergency=bool(r["emergency"]), assignments=[], events=[]) for r in rows}
+        by = {r["id"]: dict(r, emergency=bool(r["emergency"]), assignments=[], events=[], dispatches=[], radio_key=None)
+              for r in rows}
         for a in self.q("SELECT a.incident_id, a.unit_id, a.dispatched_at, a.enroute_at, a.onscene_at, a.cleared_at, "
                         "u.name, u.status FROM assignments a JOIN units u ON u.id = a.unit_id "
                         "WHERE a.incident_id IN (SELECT value FROM json_each(?)) ORDER BY a.id", (ids,)):
@@ -2188,24 +2186,18 @@ class Store:
                         "AS newest FROM json_each(?) j", (ids,)):
             if e["newest"] is not None:
                 by[e["incident_id"]]["events"] = [{"id": e["newest"]}]
-        for iid, stamp in self._detail_revs(rows, ids).items():
-            by[iid]["detail_rev"] = stamp
-        return list(by.values())
-
-    def _detail_revs(self, rows: list[dict], ids: str) -> dict[int, list]:
-        """Per call, what moves when something only its detail shows does, without reading the detail: the row's own
-        columns, its dispatches' audio and transmit state, its radio links (how many, and the newest entry of the
-        radio change log among their transmissions: a new text, a re-run, an alarm; comms.py)."""
-        out = {r["id"]: [[r.get(k) for k in DETAIL_COLUMNS], None, None] for r in rows}
-        for d in self.q("SELECT incident_id, json_group_array(json_array(id, audio_state, transmitted, tx_note)) AS s "
-                        "FROM dispatches WHERE incident_id IN (SELECT value FROM json_each(?)) GROUP BY incident_id", (ids,)):
-            out[d["incident_id"]][1] = d["s"]
-        logged = self.q("SELECT 1 FROM sqlite_master WHERE name = 'radio_changes'")      # (the Radio log's, comms.py)
+        for d in self.q("SELECT incident_id, id, at, operator, kind, text, unit_ids FROM dispatches "
+                        "WHERE incident_id IN (SELECT value FROM json_each(?)) ORDER BY at, id", (ids,)):
+            by[d["incident_id"]]["dispatches"].append(dict(d, unit_ids=json.loads(d["unit_ids"] or "[]")))
+        # the radio log's change log (comms.py): every writer of a row or a link notes it there; a "reset" entry when
+        # many rows changed at once (a radio renamed: the talker shown on rows already logged)
+        logged = self.q("SELECT 1 FROM sqlite_master WHERE name = 'radio_changes'")
         newest = "(SELECT MAX(seq) FROM radio_changes c WHERE c.traffic_id = l.traffic_id)" if logged else "NULL"
+        reset = self.one("SELECT MAX(seq) AS s FROM radio_changes WHERE traffic_id = 'reset'")["s"] if logged else None
         for r in self.q(f"SELECT incident_id, COUNT(*) AS n, MAX({newest}) AS newest FROM radio_links l "
                         "WHERE incident_id IN (SELECT value FROM json_each(?)) GROUP BY incident_id", (ids,)):
-            out[r["incident_id"]][2] = [r["n"], r["newest"]]
-        return out
+            by[r["incident_id"]]["radio_key"] = (r["n"], r["newest"], reset)
+        return list(by.values())
 
     def full(self, iid: int) -> dict:
         """One event with everything (the Incident Database opens old ones this way)."""
