@@ -176,8 +176,9 @@ class LiveTalk:
                  tg_name: Callable[[int], str] = lambda tg: f"TG {tg}",
                  learn: Callable[[str, str, float], None] = _noop, clock: Callable[[], float] = time.time,
                  on_change: Callable[[], None] = _noop, main: Callable[[int], bool] = lambda tg: True,
-                 debug: Callable[[str], None] | None = None):
+                 debug: Callable[[str], None] | None = None, known: Callable[[str], str] = lambda src: ""):
         self.resolve, self.tg_name, self.learn, self.clock = resolve, tg_name, learn, clock
+        self.known = known      # radio ID -> the alias on file, for one the log hasn't named since the start
         self.main = main        # talkgroups shown in Radio traffic (an unidentified talker is shown only there)
         self.on_change = on_change
         self.debug = debug      # one line per talker named on a main talkgroup: how fast it went out
@@ -196,6 +197,10 @@ class LiveTalk:
         self._cut_log: deque[tuple[float, str, int, str, str]] = deque(maxlen=20000)
 
     # -- P25 -------------------------------------------------------------------------------------
+
+    def alias(self, src: str) -> str:
+        """The alias of a radio ID: the log's, else the one on file (known)."""
+        return self.aliases.get(src) or self.known(src)
 
     def feed_line(self, line: str) -> bool:
         """One line of trunk-recorder output (its log, or a unit-script line). True when the live
@@ -301,7 +306,7 @@ class LiveTalk:
         if call["src"] == src:
             call["seen"] = now
             return False
-        call.update(src=src, alias=self.aliases.get(src, ""), talk_since=now, seen=now)
+        call.update(src=src, alias=self.alias(src), talk_since=now, seen=now)
         call["shown"].add(src)
         self._named.append((call, via))
         return True
@@ -377,7 +382,7 @@ class LiveTalk:
 
     def _entry(self, system: str, key: str, tg: int, src: str, alias: str, since: float, talk_since: float,
                ended: bool = False) -> dict:
-        alias = alias or self.aliases.get(src, "")
+        alias = alias or self.alias(src)
         r = self.resolve("p25", src, alias) if src else None
         return {"key": f"p25:{system}:{key}:{src}", "system": "p25", "channel": self.tg_name(tg), "tg": tg,
                 "radio_id": src, "alias": alias, "rig": (r or {}).get("unit", ""), "label": (r or {}).get("label", ""),
