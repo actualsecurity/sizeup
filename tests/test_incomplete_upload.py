@@ -104,25 +104,36 @@ def _conn(hub):
 
 
 def test_a_steady_slow_upload_is_not_cut_by_the_idle_timeout(hub, monkeypatch, capsys):
-    """BODY_READ_S is an idle timeout, not a total deadline: bytes arriving every 0.1 s for ~1.9 s (timeout 1.5 s: the
-    whole upload outlasts it, no single gap comes near it) are taken. (With a 0.5 s timeout and 0.2 s gaps a loaded CI
-    machine stalling the client for 0.3 s made the hub answer 408 and close: the test's sendall got a BrokenPipeError.)"""
+    """BODY_READ_S is an idle timeout, not a total deadline: a body read 3 bytes every 0.1 s for ~1.9 s (timeout 1.5 s:
+    the whole read outlasts it, no single gap comes near it) is taken. The hub's own reads set the pace, with the body
+    already sent: a client thread pacing it could be stalled past the timeout on a loaded machine (#1246)."""
     import sizeup.web.server as server
     monkeypatch.setattr(server, "BODY_READ_S", 1.5)
     body = json.dumps({"epoch": "e1", "events": [], "pad": "x" * 15}).encode()
+    reads = []                                   # (when each piece was read, the socket's timeout then)
+    handler = hub.server.httpd.RequestHandlerClass
+    setup = handler.setup
+
+    def slow_reads(self):
+        setup(self)
+        read1 = self.rfile.read1
+
+        def piece(n=-1):
+            time.sleep(0.1)
+            reads.append((time.monotonic(), self.connection.gettimeout()))
+            return read1(min(n, 3))
+        self.rfile.read1 = piece
+    monkeypatch.setattr(handler, "setup", slow_reads)
     s = _conn(hub)
     try:
         s.sendall((f"POST /api/station/events HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n"
-                   f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n").encode())
-        t0 = time.monotonic()
-        for i in range(0, len(body), 3):         # 3 bytes at a time, 0.1 s apart: ~1.9 s in all
-            s.sendall(body[i:i + 3])
-            time.sleep(0.1)
-        assert time.monotonic() - t0 > 1.5       # the whole upload outlasted the idle timeout
+                   f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n").encode() + body)
         code, data = _response(s)
     finally:
         s.close()
     assert code == 200, data[:200]
+    assert reads[-1][0] - reads[0][0] > 1.5      # the whole read outlasted the idle timeout
+    assert {t for _, t in reads} == {1.5}        # ... each piece given all of it, never what a deadline has left
     assert "incomplete upload" not in capsys.readouterr().out
 
 

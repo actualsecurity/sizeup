@@ -4991,6 +4991,7 @@ class HubApp(SecondReading, App):
         # radio pre-alerts (sizeup/intel): the "intel" thread, as App.start() starts it. Without it every transcript
         # handed to the engine waited in its queue unread: no rule was ever tried on the hub
         self.cad.intel.start()
+        self._alarm_recheck()
         self.perf.start()
         self._started = True                      # the phone pre-alert: the hub's own subscription
         self.prealert_sync()

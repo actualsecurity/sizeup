@@ -50,6 +50,12 @@ def test_the_environment_switches_on_what_the_file_leaves_off(tmp_path, monkeypa
     assert cfg.mobile_apple_team_id == "ABCDE12345" and cfg.mobile_apple_bundle_ids == ("org.example.sizeup",)
 
 
+def test_the_environment_switches_on_the_stream_with_the_sign_in(tmp_path, monkeypatch):
+    env(monkeypatch, enabled="true", features="auth,reads,stream")
+    cfg = conf(tmp_path, HUB)
+    assert cfg.mobile_enabled and cfg.mobile_features == ("auth", "reads", "stream") and cfg.mobile_note == ""
+
+
 def test_the_environment_switches_off_what_the_file_has_on(tmp_path, monkeypatch):
     env(monkeypatch, enabled="false")
     assert not conf(tmp_path, HUB.replace("false", "true")).mobile_enabled
@@ -63,7 +69,7 @@ def test_an_unset_value_leaves_the_file(tmp_path, monkeypatch, value):
 
 
 @pytest.mark.parametrize("bad", [
-    {"enabled": "yes"}, {"features": "auth,stream"}, {"features": "incoming_page"}, {"clients": "not json"},
+    {"enabled": "yes"}, {"features": "stream"}, {"features": "incoming_page"}, {"clients": "not json"},
     {"clients": CLIENTS.replace("https://", "http://")}, {"clients": CLIENTS.replace("/app/signed-in", "/*")},
     {"apple_team_id": "abc"}, {"apple_bundle_ids": "org.example.sizeup,"}])
 def test_a_bad_value_leaves_the_app_off_and_the_hub_starts(tmp_path, monkeypatch, bad):

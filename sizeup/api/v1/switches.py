@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Callable, Mapping
 
-DEFAULT_MAX_REQUESTS, DEFAULT_MAX_STREAMS = 8, 16      # v1's share of concurrent requests and open streams
+DEFAULT_MAX_REQUESTS, DEFAULT_MAX_STREAMS = 8, 64      # v1's share of concurrent requests and open streams (a phone each)
 
 # The app's feature flags, as `meta.features` reports them. Each stays off until its pull request is proven: the
 # route table names the one a route needs (routes.Route.flag).

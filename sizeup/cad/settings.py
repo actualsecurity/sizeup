@@ -4159,14 +4159,14 @@ class Editor:
 
     def person(self, email: str) -> dict:
         """{email, name, callsign, operator} for a verified email. An email not on the list is added
-        (named by its email, a dispatcher) so an admin can give it a name in Settings > Users."""
+        (named by its email, a viewer: the least) so an admin can name them and pick their role in Settings > Users."""
         email = email.strip().lower()
         if not EMAIL.fullmatch(email):
             raise CadError("not an email address")
         r = self.store.one("SELECT name, callsign FROM operators WHERE email = ?", (email,))
         if r is None and not self.store.may_write():
             # a fenced hub task (not the leader, sizeup/fence.py, #501): signed in all the same, nothing written: the
-            # row the leader would give them (one entered by hand under this email as its name), else a dispatcher
+            # row the leader would give them (one entered by hand under this email as its name), else a viewer
             # named by their email; the leader adds them on their next request there
             r = self._unlinked(email) or {"name": email, "callsign": ""}
         elif r is None:
@@ -4176,7 +4176,7 @@ class Editor:
                 if row is None:
                     now = self.store.clock()
                     db.execute("INSERT INTO operators (name, role, active, created_at, updated_at, email) "
-                               "VALUES (?, 'dispatcher', 1, ?, ?, ?)", (email, now, now, email))
+                               "VALUES (?, 'viewer', 1, ?, ?, ?)", (email, now, now, email))
                     self._audit(db, now, email, "users", email, None,
                                 {"email": email, "seen": "signed in through Cloudflare Access (not named yet)"})
                     self.store.rev += 1
@@ -4204,7 +4204,7 @@ class Editor:
         p = self.person(email)
         r = (self.store.one("SELECT role, active FROM operators WHERE email = ?", (p["email"],))
              or (None if self.store.may_write() else self._unlinked(p["email"]))      # fenced: as the leader would
-             or {"role": "dispatcher", "active": 1})
+             or {"role": "viewer", "active": 1})
         admins = self.admins()
         active, role = bool(r["active"]), rbac.role_of(r["role"])
         may = "platform_admin" if not admins else role if active and role in OPERATOR_ROLES else "viewer"
@@ -4214,7 +4214,7 @@ class Editor:
     def standing_readonly(self, email: str) -> dict:
         """standing() for a reader that must not write (the mobile app's reads, #560): the same role, active, may and
         bootstrap, but never person()'s side effects. An email not on the list is NOT added (no operators row, no
-        settings audit row, no store.rev bump): it is a viewer, never a dispatcher. A bad email raises CadError, as
+        settings audit row, no store.rev bump): it is a viewer and is not added. A bad email raises CadError, as
         person() does. {email, role, active, may, bootstrap}."""
         email = email.strip().lower()
         if not EMAIL.fullmatch(email):
