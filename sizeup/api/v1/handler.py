@@ -124,6 +124,7 @@ class V1:
             return error(401, "unauthorized", "sign in")
         if not self.limits.enter(wait=not public):
             return error(503, "busy", "the hub is busy: try again", 1)
+        replaced: list[Body] = []                      # a stream this one took the slot of
         try:
             if not public and (refused := self._forbidden(route, principal)):
                 return refused
@@ -133,7 +134,7 @@ class V1:
             # finished (status, body, content type, headers), which is what errors.error() makes
             res = route.handler(ctx)
             if len(res) == 2 and isinstance(res[1], StreamPlan):   # SSE (#561): its own slot; checked before len(res)
-                return self._stream(res[1], route, principal)
+                return self._stream(res[1], route, principal, replaced)
             if len(res) == 4:
                 return res
             status, obj, extra = (*res, {})[:3]
@@ -145,8 +146,10 @@ class V1:
             return status, body, JSON, out
         finally:
             self.limits.leave()
+            for old in replaced:
+                old.end()                              # its thread is gone before this one goes on; no slot held
 
-    def _stream(self, plan: StreamPlan, route: Route, principal) -> tuple[int, Body, str, dict]:
+    def _stream(self, plan: StreamPlan, route: Route, principal, replaced: list) -> tuple[int, Body, str, dict]:
         """2 streams per device and the global cap (limits.open_stream). A device over its two gets the NEWEST: its
         oldest stream is closed (reason `superseded`) and the new one accepted (a phone that changed networks leaves a
         stale stream open until the hub notices it, and would otherwise be refused); at the global cap too, if the
@@ -155,7 +158,6 @@ class V1:
         ends. The person is asked again as it runs, by the rule that let the request in (_forbidden)."""
         plan.allowed = lambda: self._forbidden(route, principal) is None
         device = principal.device
-        old = None
         with self._streams_mu:
             if not self.limits.open_stream(device):
                 mine = self._streams.get(device, [])
@@ -163,6 +165,7 @@ class V1:
                     return error(429, "too_many_streams", "too many open streams: try again", 10)
                 old = mine.pop(0)
                 old.evict()                                              # (gives its slot back, and drops itself)
+                replaced.append(old)
                 if not self.limits.open_stream(device):
                     return error(429, "too_many_streams", "too many open streams: try again", 10)
 
@@ -173,8 +176,6 @@ class V1:
                         self._streams[device].remove(body)
             body = Body(plan, done, lambda: not (self.switches.enabled() and self.switches.allows("stream")))
             self._streams.setdefault(device, []).append(body)
-        if old is not None:
-            old.end()                                    # outside the lock: its thread is gone before this one goes on
         return 200, body, "text/event-stream", {"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"}
 
     def _forbidden(self, route: Route, principal) -> tuple[int, bytes, str, dict] | None:

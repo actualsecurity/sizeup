@@ -1522,6 +1522,8 @@ class Comms:
                     return
                 try:
                     self._write_log(db, rows, n_def)
+                    if n_def:
+                        self._tell_late()
                 except Exception as e:  # noqa: BLE001 - never the writer's problem
                     # (still under the store's lock: the timer's write shares _deferred, one at a time, no row lost)
                     if not self._defer(rows, e):
@@ -1564,6 +1566,7 @@ class Comms:
                     self.changes_floor_o = int(top_o or 0)
                 self.changes_broken = self._said_broken = False
         if n_def:                                       # what had met a locked file is in now (both ways): once
+            self.store.state_rev += 1                   # (and no commit says so: _tell_late)
             if any(r[3] for r in rows[:n_def]):
                 self.ours_rev += 1                     # (readers see what landed late)
             self._deferred = self._deferred[n_def:]
@@ -1585,8 +1588,19 @@ class Comms:
                     if not self._defer(rows, e):
                         self._deferred, self._defer_since = [], 0.0
                         self._changes_off(f"an entry could not be written ({errkind(e)})")
+                    return
+            self._tell_late()                           # outside the lock: the write is in whatever a listener does
         except Exception:  # noqa: BLE001
             pass
+
+    def _tell_late(self) -> None:
+        """Entries written late (deferred): the commit they are about poked the listeners before they were in, so they
+        are poked again (the app's change log hashes what these entries say moved)."""
+        for fn in self.store.commit_listeners:
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _schedule_deferred(self) -> None:
         t0 = self._defer_timer

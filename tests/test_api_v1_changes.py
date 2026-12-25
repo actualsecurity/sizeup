@@ -22,6 +22,7 @@ from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.rev import rev_of
 from sizeup.api.v1.switches import Switches
+from sizeup.cad import comms as comms_mod
 from sizeup.cad.api import CadApi
 from sizeup.fence import FencedWrite
 from sizeup.web.server import WebServer
@@ -1908,3 +1909,58 @@ def test_a_device_opening_streams_it_never_reads_holds_no_threads(hub, monkeypat
     finally:
         for s in socks:
             s.close()
+
+
+# -- an evicted stream is waited for with no request slot held; a late radio-log write is announced -----------------
+
+def test_the_old_stream_is_ended_after_the_request_slot_is_given_back(rig, monkeypatch):
+    held = []
+    monkeypatch.setattr(stream_mod.Body, "end", lambda self: held.append(rig.v1.limits._busy))
+    streams = [rig.v1.respond("GET", "/api/v1/stream", "", {}) for _ in range(3)]      # the third takes the first's
+    assert [s[0] for s in streams] == [200, 200, 200] and held == [0]
+    for s in streams:
+        s[1].close()
+
+
+@pytest.mark.parametrize("with_the_next_write", [False, True])
+def test_a_deferred_radio_log_write_is_announced_with_no_further_commit(tmp_path, monkeypatch, with_the_next_write):
+    monkeypatch.setattr(changelog, "RADIO_EVERY_S", 0.0)
+    monkeypatch.setattr(comms_mod, "CHANGES_DEFER_EVERY_S", 60.0 if with_the_next_write else 0.4)
+    r = Rig(tmp_path, live=True)
+    try:
+        r.cad.has_clip = lambda cid: True
+        r.feed.prepare()
+        inc = r.incident(("E63",))
+        assert r.cad.voice.wait(10)                     # (the dispatch's voice commits on its own thread, later)
+        comms, sub, got = r.cad.comms, r.feed.subscribe(), []
+
+        def calls():
+            got.extend(c for c in sub.get(0.05) if c.kind == "incident" and c.id == str(inc["id"]))
+            return len(got)
+        comms.record(radio_tx("fg-1", r.clock.t + 1, rig="E63", text="first made-up words"))
+        wait_for(calls)
+        time.sleep(0.2)
+        calls()
+        seen = len(got)
+
+        def broken():
+            raise RuntimeError("a listener's fault")
+        r.store.commit_listeners.insert(0, broken)
+        real, failed = comms._write_log, []
+
+        def locked_once(db, rows, n_def=0):
+            if not failed:
+                failed.append(1)
+                raise sqlite3.OperationalError("database is locked")
+            return real(db, rows, n_def)
+        comms._write_log = locked_once
+        assert comms.retext("fg-1", "the words, run again", "done")               # its text only
+        assert comms._deferred
+        if with_the_next_write:                                  # a row on no call: a commit that is quiet for state
+            time.sleep(0.2)
+            assert calls() == seen
+            comms.record(radio_tx("fg-9", r.clock.t + 9, text="a made-up key-up on no call"))
+        wait_for(lambda: calls() > seen)
+        assert not comms._deferred and not comms.changes_broken
+    finally:
+        r.close()
