@@ -1941,7 +1941,7 @@ window.RadioControls = (() => {
     const nameable = st.names !== null && !!st.namesApi && !roApp();
     const servable = st.services !== null && !!st.servicesApi && !roApp();
     const modeled = !!st.models;
-    const rowSig = (r) => JSON.stringify([shownName(r), shownShort(r), r.record, r.main, r.alerts, r.encrypted, r.count, r.last, r.dropped, !!r.pending, fmtTime(r.last),
+    const rowSig = (r) => JSON.stringify([shownName(r), shownShort(r), r.record, r.main, r.alerts, r.encrypted, r.count, r.last, r.dropped, !!r.pending, fmtTime(r.last), lastKnown(),
                                          st.confirm === r.src, lock, r.transcribe, r.engine, r.effective, !!r.cpending, channelNote(r), r.tier,
                                          r.tier_set, (((st.state && st.state.channels) || {}).sync || {}).state,
                                          nameable, st.renaming === nameKey(r), servable, chosenService(r), autoService(r),
