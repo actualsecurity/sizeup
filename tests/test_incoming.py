@@ -370,7 +370,7 @@ def test_an_old_press_raises_nothing(hub):
     assert e.value.code == "too_old" and hub.rows() == []
 
 
-def test_cancel_and_cooldown(hub):
+def test_cancel_and_no_wait_after_it(hub):
     key = str(uuid.uuid4())
     hub.press(key=key)
     assert hub.svc.cancel(VAL, key)["result"] == "not_raised"            # not theirs
@@ -378,11 +378,19 @@ def test_cancel_and_cooldown(hub):
     res = hub.svc.cancel(JORDAN, key)
     assert res["result"] == "cancelled" and res["page"]["status"] == "cancelled" and res["page"]["my_key"] is None
     assert hub.svc.cancel(JORDAN, key)["result"] == "cancelled"
-    wait = hub.press(VAL)
-    assert (wait["result"], wait["page"], wait["retry_after_s"]) == ("cooling_down", None, 30)
-    assert hub.svc.listing(VAL)["cooldown_until"] == T0 + 30
-    hub.clock.t += 31
-    assert hub.press(VAL)["result"] == "raised"
+    assert hub.svc.listing(VAL)["cooldown_until"] is None
+    again = hub.press(VAL)                                              # in the same second
+    assert again["result"] == "raised" and again["page"]["status"] == "open" and again["retry_after_s"] is None
+    assert [r["status"] for r in hub.rows()] == ["cancelled", "open"]
+
+
+def test_the_sender_may_send_again_at_once_each_time(hub):
+    for _ in range(3):
+        key = str(uuid.uuid4())
+        assert hub.press(key=key)["result"] == "raised"
+        assert hub.svc.cancel(JORDAN, key)["result"] == "cancelled"
+        assert hub.press(key=key)["page"]["status"] == "cancelled"      # a late copy of the cancelled press raises nothing
+    assert len(hub.rows()) == 3 and not hub.pa.state()["open"]
 
 
 def test_cancel_when_the_phone_rang_too(hub):
@@ -392,7 +400,6 @@ def test_cancel_when_the_phone_rang_too(hub):
     res = hub.svc.cancel(JORDAN, key)
     assert res["result"] == "withdrawn" and res["page"]["status"] == "open"
     assert incoming.words(hub.cad.store, int(res["page"]["id"]))[0] == "Station phone ringing"
-    hub.clock.t += 31
     again = hub.press(VAL)
     assert again["result"] == "joined" and len(hub.rows()) == 1
 
@@ -402,6 +409,7 @@ def test_a_cancel_that_beats_its_press(hub):
     assert hub.svc.cancel(JORDAN, key) == {"result": "not_raised", "page": None}
     res = hub.press(key=key)
     assert res["accepted_at"] is None and res["page"] is None and hub.rows() == []
+    assert (res["result"], res["retry_after_s"]) == ("cooling_down", 0)
 
 
 def test_already_ended(hub):
@@ -713,7 +721,6 @@ def test_with_the_real_sign_in(signed_in):
     assert status == 200 and got["result"] == "cancelled"
     # asked on every new press: taken away, the same phone is refused
     post(cad, "users", action="edit", id=ids["Jordan"], can_page=False)
-    cad.store.db.execute("UPDATE incoming_pages SET cancelled_at = 0")          # (past the cooldown)
     assert _app(url, allowed, f"/api/v1/me/incoming-pages/{uuid.uuid4()}", "PUT", {"age_s": 0}) == (403, "forbidden")
     post(cad, "users", action="edit", id=ids["Jordan"], can_page=True)
     # a revoked phone can do neither
