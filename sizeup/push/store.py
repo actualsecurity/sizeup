@@ -116,6 +116,16 @@ class Store:
         with self._lock:
             yield self
 
+    @contextmanager
+    def reading(self, wait_s: float):
+        """locked, for a request that must not be held up: TimeoutError when the store stays busy for wait_s."""
+        if not self._lock.acquire(timeout=wait_s):
+            raise TimeoutError("push: the store is busy")
+        try:
+            yield self
+        finally:
+            self._lock.release()
+
     def close(self) -> None:
         with self._lock:
             if self._db is not None:

@@ -68,8 +68,12 @@ LOOKED_EVERY_S = 60                                   # how often the watcher's 
 LONG_EVERY_S = 300                                    # a reader that owes a long stretch is asked for it this often
 SEEN_S = 86400                                        # how far back Health counts what was not sent
 CAPPED_KINDS = ("aircraft", "radio")                  # no cap drops a call, a pre-alert or an emergency
+PAGE_LATE_S = 30.0                                    # a pre-alert with nothing taken this long after it: not sent
+PAGE_SETTLE_S = 5.0                                   # this soon after it, an earlier "over" may not be the last word
+READ_WAIT_S = 0.2                                     # what a request waits for this process's use of the store
 STALE = frozenset({"EndpointDisabled", "NotFound"})   # SNS rejects the phone (or everything, if the key is bad)
 PERMANENT = frozenset({"InvalidParameter", "InvalidParameterValue", "ValidationError"})   # the message itself
+REFUSED = STALE | PERMANENT | {"AuthorizationError"}      # SNS said no: not on its way (it may heal, and then counts)
 EXISTING = re.compile(r"Endpoint (arn:aws:sns:[^\s]+) already exists", re.I)    # SNS's own words (unproven, docs)
 DEFAULT_POLICY = {"dispatch": {"on": True, "per_hour": 40}, "prealert": {"on": True, "per_hour": 30},
                   "emergency": {"on": True, "per_hour": 60}, "aircraft": {"on": True, "per_hour": 20},
@@ -915,6 +919,50 @@ class PushService:
         next_at = max(now + 0.5, min(next_at, row["expires"] - 1))       # one more try before it expires
         self.store.run("UPDATE push_outbox SET state = 'queued', attempts = attempts + 1, next_at = ?, error = ?, "
                        "updated = ? WHERE alert = ? AND device_id = ?", (next_at, error, now, *key))
+
+    # -- what the app is told of a pre-alert -------------------------------------------------------------------------
+
+    def delivery(self, pid: int) -> dict:
+        """`delivery` of pre-alert `pid` (docs/mobile-api.md section 4.1): {state, phones}. handed_off: the phones SNS
+        took a message for. queued: the phones one is still going to (None: not worked out yet). none: no phone has one
+        or is going to. Called inside a press: reads only, never waits for a send or the watcher, never raises."""
+        alert, age, out = f"prealert:{pid}", 0.0, {"state": "none", "phones": None}
+        try:
+            now = self.clock()
+            r = self.cad.store.one("SELECT p.at, i.last_at FROM prealerts p LEFT JOIN incoming_pages i ON "
+                                   "i.prealert_id = p.id WHERE p.id = ?", (pid,))
+            if r is None:
+                return out
+            age = now - (r["last_at"] or r["at"])
+            wanted = policy(self.settings())["prealert"]["on"]
+            with self.store.reading(READ_WAIT_S):
+                taken = {x["device_id"] for x in self.store.q(
+                    "SELECT device_id FROM push_given WHERE call = ? AND level > 0 UNION SELECT device_id FROM "
+                    "push_outbox WHERE alert = ? AND state = 'accepted'", (alert, alert))}
+                going = [x for x in self.store.q(
+                    "SELECT device_id, attempts, error FROM push_outbox WHERE alert = ? AND state IN ('queued', "
+                    "'sending')", (alert,)) if x["device_id"] not in taken and x["error"] not in REFUSED]
+                # a phone not tried yet is waited for; one being tried again is not, once another has the message
+                untried = any(not x["attempts"] for x in going)
+                if taken and not (untried and self.on() and age <= PAGE_LATE_S):
+                    return {"state": "handed_off", "phones": len(taken)}
+                if not self.on() or age > PAGE_LATE_S:
+                    return out
+                if going:
+                    return {"state": "queued", "phones": len(taken) + len(going)}
+                rec = self._alert(alert)
+                if rec is not None:          # looked at, and no phone is left for it
+                    early = rec["skipped"] == "over" and age <= PAGE_SETTLE_S
+                    return {"state": "queued", "phones": None} if early else out
+                # the watcher has not looked yet: who could be sent it
+                may = [p for p in self.store.q("SELECT email, notifications, created FROM push_phones")
+                       if p["notifications"] != "denied" and p["created"] <= r["at"] + 1
+                       and self.choices(p["email"])["prealert"] != "off"]
+            return {"state": "queued", "phones": len(may)} if wanted and may else out
+        except Exception as e:  # noqa: BLE001 - a press is answered whatever happens here
+            if not isinstance(e, TimeoutError):            # (the store busy for a moment is no fault)
+                self._fail(f"delivery: {type(e).__name__}")
+            return {"state": "queued", "phones": None} if self.on() and age <= PAGE_LATE_S else out
 
     # -- what an admin sees -----------------------------------------------------------------------------------------
 
