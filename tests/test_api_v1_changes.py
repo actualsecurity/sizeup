@@ -1415,7 +1415,9 @@ def test_a_stream_slot_is_released_exactly_once_when_evict_and_the_streams_own_e
         @_closed.setter
         def _closed(self, v):
             self._c = v
-    body = Racy(object(), lambda: released.append(1), lambda: False)
+
+    plan = stream_mod.StreamPlan(type("F", (), {"max_age_s": 1800})(), ME, None)
+    body = Racy(plan, lambda: released.append(1), lambda: False)
     t = [threading.Thread(target=body.close), threading.Thread(target=body.evict)]
     for x in t:
         x.start()
@@ -2040,3 +2042,109 @@ def test_a_failed_write_never_leaves_its_change_to_the_radio_spell(rig):
     rig.log.append = real
     key_up(2)
     assert said() == [str(inc["id"])]                            # the note was never told: not held
+
+
+# -- the age limit and HEAD ----------------------------------------------------------------------------------------
+
+
+def test_a_stream_ends_at_its_age_limit_and_the_app_resumes(hub):
+    hub.feed.max_age_s = 0.6
+    s = Sse(hub.port, headers=dev())
+    name, id_, _ = s.event()
+    t = time.time()
+    e = s.until("close")
+    assert name == "hello" and e[2]["reason"] == "max_age" and 0.3 < time.time() - t < 3 and s.event() is None
+    s.close()
+    wait_for(lambda: hub.v1.limits.streams() == 0)
+    again = Sse(hub.port, headers={**dev(), "Last-Event-ID": id_})
+    assert again.status == 200 and again.until("hello")
+    again.close()
+
+
+def test_the_age_limit_is_30_minutes_spread_so_streams_do_not_end_together():
+    from sizeup.api.v1.changelog import MAX_AGE_S
+    from sizeup.api.v1.stream import Body, StreamPlan
+
+    feed = type("F", (), {"max_age_s": MAX_AGE_S})()
+    ages = []
+    for _ in range(50):
+        t = time.monotonic()
+        ages.append(Body(StreamPlan(feed, ME, None), lambda: None, lambda: False)._expires - t)
+    assert MAX_AGE_S == 1800 and 1619 < min(ages) and max(ages) < 1801 and max(ages) - min(ages) > 60
+
+
+def test_head_takes_no_stream_slot_and_ends_no_stream(hub):
+    a, b = Sse(hub.port, headers=dev()), Sse(hub.port, headers=dev())            # the device's two
+    a.event(), b.event()
+    c = http.client.HTTPConnection("127.0.0.1", hub.port, timeout=5)
+    for who in ("dev-1", "dev-2"):                                  # its own third; another's at a full hub (max 3)
+        for _ in range(3):
+            c.request("HEAD", "/api/v1/stream", headers=dev(who))
+            r = c.getresponse()
+            assert r.status == 200 and r.getheader("Content-Type") == "text/event-stream" and r.read() == b""
+            assert hub.v1.limits.streams() == 2                     # at once: none was ever taken
+    assert a.event(3)[0] == "heartbeat" and b.event(3)[0] == "heartbeat"
+    a.close(), b.close()
+
+
+# -- #1228 and #1240 on the change log ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def nest_streets():
+    """The made-up map of tests/test_page_nest.py, put back afterwards."""
+    from sizeup.cad import sources as src
+    from tests.test_page_nest import MAP
+
+    old, unindexed = src.STREETS, src._UNINDEXED
+    src.set_streets(MAP)
+    yield
+    src.STREETS, src._UNINDEXED = old, unindexed
+
+
+def test_a_page_nested_in_a_county_call_is_announced_once_like_any_change(tmp_path, nest_streets):
+    from sizeup.api.v1.reads import Reads
+    from tests.test_page_nest import nested, scene
+
+    rig, county, page = scene(tmp_path, "47 Dummerford Avenue")
+    assert nested(rig, page)
+    reads = Reads(rig.cad)
+    log = ChangeLog(tmp_path / "log.sqlite")
+    feed = Feed(log, cad_follow(reads), lambda: True, visible=everyone, valid=signed_in, alarms=alarm_follow(reads),
+                alarms_changed=reads.alarms_changed, lists_changed=reads.lists_changed)
+    feed.bind(rig.cad.store)
+
+    def settle():
+        return sorted({(c.kind, c.id) for r in feed.recorders for c in r.flush()})
+
+    settle()                                                        # the baseline
+    rig.poll(), rig.poll()                                          # the county feed says the same again
+    assert settle() == []
+    rig.cad.sources.separate_page(page, "Casey")                   # "Kept as its own call" on the page card's timeline
+    assert settle() == [("incident", str(page))]
+    assert settle() == []
+    rig.cad.merge(page, {"into": county, "operator": "Casey"})
+    assert {("incident", str(county)), ("incident", str(page))} <= set(settle())
+    assert settle() == []
+    rig.poll()
+    assert settle() == []
+    feed.close()
+
+
+def test_a_held_mayday_is_quiet_until_its_all_clear_which_is_announced(rig):
+    inc = rig.incident(("E63",))
+    a = mayday(rig.cad, rig.clock)
+    with rig.store.tx() as db:
+        db.execute("UPDATE alarms SET incident_id = ? WHERE id = ?", (inc["id"], a["id"]))
+    rig.cad.alarm_ack(a["id"], {"operator": "Lt. Ruiz"})
+    rig.settle()
+    rig.clock.t += 3600                                            # past the console's "recent": held
+    rig.settle()
+    rig.feed.alarm_recorder.flush(timed=True)
+    for _ in range(3):
+        rig.touch()
+        assert rig.settle() == [] and rig.feed.alarm_recorder.flush(timed=True) == []
+    rig.cad.alarm_clear(a["id"], {"operator": "Lt. Ruiz"})
+    got = {(c.kind, c.id): c.rev for c in rig.settle()}
+    assert got[("alarm", str(a["id"]))] == "" and ("incident", str(inc["id"])) in got
+    assert rig.settle() == []

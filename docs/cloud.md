@@ -1616,8 +1616,8 @@ One append-only log of references `(seq, epoch, kind, id, rev, at)` (no payload,
 - **Phones after a deploy.** Every connected phone's stream closes at once and each gets a 409. v1 serves `[mobile]
   max_requests` (8) requests at a time; a signed-in request over that waits up to 0.5 s for a slot (at most 128 wait)
   before 503 `busy`, so 64 phones reading at once measured none. Each phone costs a few ms of
-  CPU. **So the app waits a random 0 to 5 s before reconnecting** after `close` `stopping`, `handover` or
-  `epoch_changed`, a 409 or a 503 (not after its own network drop), then does it all at once: `/changes`, `/alarms`, the
+  CPU. **So the app waits a random 0 to 5 s before reconnecting** after `close` `stopping`, `handover`,
+  `epoch_changed` or `max_age`, a 409 or a 503 (not after its own network drop), then does it all at once: `/changes`, `/alarms`, the
   stream, the snapshot with the `If-None-Match` it has (a 304 when nothing changed, else about 75 KB uncompressed).
   `[mobile] max_streams` (64 by default, 128 at most) is how many phones can be connected at all; a stale
   stream the hub has not noticed yet counts until it does.

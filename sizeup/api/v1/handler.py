@@ -161,6 +161,8 @@ class V1:
             if len(res) == 2 and isinstance(res[1], Raw):       # the sign-in's redirect, pages and OAuth answers
                 return self._raw(res)
             if len(res) == 2 and isinstance(res[1], StreamPlan):   # SSE (#561): its own slot; checked before len(res)
+                if method == "HEAD":                            # asks only what a GET would say: no slot taken
+                    return 200, b"", "text/event-stream", {"Cache-Control": "no-store, no-transform"}
                 return self._stream(res[1], route, principal, replaced)
             if len(res) == 4:
                 return res

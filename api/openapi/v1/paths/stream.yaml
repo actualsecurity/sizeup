@@ -4,14 +4,16 @@ get:
   description: >
     The change log as `text/event-stream`, for an app in the foreground. Events: `hello` (epoch, head, server_time; its SSE `id` is `<epoch>-<seq>`, the cursor the stream starts from), `change`
     (a Change with `server_time`; its SSE `id` is `<epoch>-<seq>`), `heartbeat` (every 15 s when idle, no id) and `close`
-    (reason: stopping, handover, slow, epoch_changed, revoked, superseded; then the connection ends and the app reconnects). Resume with
+    (reason: stopping, handover, slow, epoch_changed, revoked, superseded, max_age; then the connection ends and the app reconnects). Resume with
     `Last-Event-ID` (EventSource sends it itself) or `after` and `epoch` (a seq without its epoch is a 400 `bad_cursor`);
     with neither the stream starts at the head. The epoch is new at every start of the hub. A
     cursor of another epoch is a 409 and one older than the log a 410, before the stream opens, as for `/api/v1/changes`.
     At most 2 streams per device: a third replaces the device's oldest, which ends with reason `superseded` (a phone that
     changed networks leaves a stale stream open). The global cap is a 429 `too_many_streams`. A client that cannot keep up is
-    closed and resumes by its id. Kinds: incident, unit, alarm (an item
-    of GET /api/v1/alarms; an empty rev: no longer listed). After `close` stopping, handover or epoch_changed, a 409 or a 503,
+    closed and resumes by its id.
+    Every stream ends with `max_age` within 30 minutes of opening: the app reconnects within 5 s, with a fresh access
+    token, and resumes by its id. Kinds: incident, unit, alarm (an item
+    of GET /api/v1/alarms; an empty rev: no longer listed). After `close` stopping, handover, epoch_changed or max_age, a 409 or a 503,
     wait a random 0 to 5 s before reconnecting (every phone got it at once). Served only while the `stream` feature is on.
   parameters:
     - name: after

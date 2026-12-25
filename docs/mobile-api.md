@@ -467,8 +467,9 @@ change, at-least-once delivery deduplicated by `(kind, id, rev)` (`rev` is compa
   rule (the person is active and may `read`, asked of Settings; incidents, units and alarms) and `Feed.valid` is
   `AuthService.valid` (the device still signed in, asked every 5 s). A revoke, a sign-out, the end of the sign-in (30 days
   idle, 180 in all), a deactivation and a demotion end an open stream (`close` `revoked`); an access token that only
-  expired does not. After a demotion the app reopens it (every role may read). Without the sign-in (no token key or no
-  Access) both routes answer 503 `unavailable`, and a config with `stream` but not `auth` refuses to start. Details: [cloud.md](cloud.md#the-apps-change-log-apiv1changes-and-apiv1stream-561).
+  expired does not. After a demotion the app reopens it (every role may read). A stream also ends after 30 minutes at most
+  (`close` `max_age`, each a little sooner): the app reconnects within 5 s with a fresh access token and resumes by its
+  id. Without the sign-in (no token key or no Access) nobody can be signed in, so both routes answer 401, and a config with `stream` but not `auth` refuses to start. Details: [cloud.md](cloud.md#the-apps-change-log-apiv1changes-and-apiv1stream-561).
 - **Unverified:** which sources besides `radio_changes.seq` already have a monotonic sequence.
 
 ---

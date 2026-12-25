@@ -91,6 +91,8 @@ RETRY_MS = 3000                # EventSource's reconnect delay (the console's is
 STREAM_WRITE_S = 10.0          # a client that takes no bytes for this long is dropped (it resumes by id)
 BACKLOG_ROWS = 500
 VALID_EVERY_S = 5.0            # a stream asks whether its device is still valid this often
+MAX_AGE_S = 1800.0             # a stream is ended this long after it opened, at most ...
+MAX_AGE_SPREAD = 0.1           # ... each up to this share sooner, so they don't all reconnect at once
 
 MOBILE_KINDS = frozenset({"incident", "unit", "alarm"})
 
@@ -599,6 +601,7 @@ class Feed:
         self.log, self.kinds, self.visible, self.fence_ok = log, kinds, visible, fence_ok
         self.valid = valid
         self.heartbeat_s, self.tick_s, self.queue = heartbeat_s, tick_s, queue
+        self.max_age_s = MAX_AGE_S
         self._subs: set[Subscription] = set()
         self._mu = threading.Lock()
         publish = threading.Lock()

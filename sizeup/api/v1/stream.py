@@ -19,7 +19,8 @@ switched networks leaves a stale stream open until the hub notices. A stream's q
 (changelog.Subscription): a client that cannot keep up is closed, and resumes from the database. A stream ends
 cleanly (event `close`, reason) when the mobile switch or the `stream` flag goes off or the hub drains (stopping),
 when it loses its lease (handover), when the log's epoch changes (epoch_changed), when a newer stream of its device
-took its slot (superseded), when its device is no longer valid or its person no longer allowed the route: deactivated, demoted, or below its role (revoked)
+took its slot (superseded), when its device is no longer valid or its person no longer allowed the route: deactivated, demoted, or below its role (revoked),
+when it has been open for its maximum age (max_age: 30 minutes, each a little sooner; the app opens a new one)
 and when the client closes. It holds its
 thread only while it is open: a thread waiting on a Condition, woken by a flush, a heartbeat or the tick
 (feed.tick_s, which only checks the stop conditions); an idle stream reads nothing from the database. A stream is a
@@ -29,11 +30,12 @@ timeout."""
 from __future__ import annotations
 
 import json
+import random
 import threading
 import time
 from typing import Callable
 
-from .changelog import BACKLOG_ROWS, RETRY_MS, VALID_EVERY_S, ChangeLogClosed, Feed, public
+from .changelog import BACKLOG_ROWS, MAX_AGE_SPREAD, RETRY_MS, VALID_EVERY_S, ChangeLogClosed, Feed, public
 from .changes import one, parse_cursor, unavailable
 
 MIN_WAIT_S = 0.01              # never a zero wait: a loop with nothing to wait for would spin
@@ -89,6 +91,7 @@ class Body:
         self._closed = self._evicted = False
         self._close_mu = threading.Lock()
         self._valid_at = time.monotonic()
+        self._expires = self._valid_at + plan.feed.max_age_s * (1 - MAX_AGE_SPREAD * random.random())
         self._sub = None
         self._ran = False
         self._exited = threading.Event()
@@ -215,6 +218,8 @@ class Body:
             return "slow"
         if feed.log.epoch != epoch:
             return "epoch_changed"
+        if time.monotonic() >= self._expires:
+            return "max_age"
         if time.monotonic() - self._valid_at >= VALID_EVERY_S:
             self._valid_at = time.monotonic()
             if not self._still_allowed():
