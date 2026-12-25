@@ -6,7 +6,7 @@ properties:
     enum: [raised, joined, already_raised, cooling_down]
     description: >
       raised: a new pre-alert. joined: added to the one there already (the phone rang, or its call just came in:
-      see page.status). already_raised: an incoming page is open, nothing new was sent; page.sources says who
+      see page.status). already_raised: one is open or its call is in, nothing new was sent (see another_call); page.sources says who
       and when. cooling_down: just cancelled, nothing was raised; press again after retry_after_s. Read an unknown
       value as "not raised".
   page:

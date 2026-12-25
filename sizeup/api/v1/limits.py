@@ -40,6 +40,7 @@ SIGNIN_ADDR_RATE, SIGNIN_ADDR_BURST = 2.0, 120.0          # ... one address's (I
 SIGNIN_DEVICE_RATE, SIGNIN_DEVICE_BURST = 10 / 60, 10.0   # ... one device's, once its token is known
 READS_PER_NETWORK, READS_TOTAL = 80, 200                  # sign-in POST bodies being read at once
 SIGNIN_SLOTS, SIGNIN_WAIT_S = 4, 2.0                      # sign-in POSTs at once, and how long one waits for a slot
+DEVICE_BODIES, DEVICE_BODIES_TOTAL = 2, 200               # signed-in PUT bodies being read at once: per device, in all
 MAX_KEYS = 4096                               # buckets kept (devices, and addresses, each): the memory bound
 IDLE_FULL_S = 60                              # a bucket idle this long is full again: nothing is lost by dropping it
 
@@ -72,6 +73,7 @@ class Limits:
         self._signin_ips: dict[str, Bucket] = {}
         self._meta_ips: dict[str, Bucket] = {}
         self._reads: dict[str, int] = {}
+        self._bodies: dict[str, int] = {}
         self._signin_slots = threading.BoundedSemaphore(SIGNIN_SLOTS)
         self._shared = {"anon": Bucket(ALL_ANON_BURST, clock()), "meta": Bucket(META_BURST, clock()),
                         "signin": Bucket(SIGNIN_BURST, clock())}
@@ -130,6 +132,26 @@ class Limits:
                 self._reads[key] -= 1
             else:
                 self._reads.pop(key, None)
+
+    def start_body(self, device: str) -> int:
+        """A signed-in PUT's body is about to be read: 0 (end_body when it is done), else 429 (this device has its share
+        going) or 503 (all devices have). Counted apart from the sign-in's reads, so neither holds up the other, and by
+        device, so the phones of one network share nothing here."""
+        with self._lock:
+            n = self._bodies.get(device, 0)
+            if n >= DEVICE_BODIES:
+                return 429
+            if sum(self._bodies.values()) >= DEVICE_BODIES_TOTAL:
+                return 503
+            self._bodies[device] = n + 1
+            return 0
+
+    def end_body(self, device: str) -> None:
+        with self._lock:
+            if self._bodies.get(device, 0) > 1:
+                self._bodies[device] -= 1
+            else:
+                self._bodies.pop(device, None)
 
     def enter_signin(self) -> bool:
         """A sign-in POST (its body already read) takes a slot, waiting up to SIGNIN_WAIT_S for one."""
