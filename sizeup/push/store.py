@@ -54,6 +54,8 @@ class Store:
         self._lock = threading.RLock()
         self._db: sqlite3.Connection | None = None
         self._made = False
+        self._aside: sqlite3.Connection | None = None
+        self._aside_lock = threading.Lock()
 
     def writable(self) -> bool:
         return self._may_write is None or bool(self._may_write())
@@ -117,16 +119,37 @@ class Store:
             yield self
 
     @contextmanager
-    def reading(self, wait_s: float):
-        """locked, for a request that must not be held up: TimeoutError when the store stays busy for wait_s."""
-        if not self._lock.acquire(timeout=wait_s):
+    def aside(self):
+        """Reads of one moment on a read-only connection of their own, never behind the lock a send holds (WAL: nor
+        behind a writer). Yields q(sql, args), empty while there is nothing here. A wait is for another such read only."""
+        if not self._aside_lock.acquire(timeout=1.0):
             raise TimeoutError("push: the store is busy")
         try:
-            yield self
+            if self._aside is None and os.path.exists(self.path):
+                self._aside = sqlite3.connect(f"{Path(self.path).resolve().as_uri()}?mode=ro", uri=True, timeout=0.2,
+                                              check_same_thread=False, isolation_level=None)
+            db = self._aside
+            if db is None:
+                yield lambda sql, args=(): []
+                return
+
+            def q(sql: str, args=()) -> list[dict]:
+                cur = db.execute(sql, args)
+                names = [d[0] for d in cur.description]
+                return [dict(zip(names, r)) for r in cur.fetchall()]
+            db.execute("BEGIN")
+            try:
+                yield q if q("SELECT 1 AS x FROM sqlite_master WHERE name = 'push_outbox'") else lambda sql, args=(): []
+            finally:
+                db.execute("COMMIT")
         finally:
-            self._lock.release()
+            self._aside_lock.release()
 
     def close(self) -> None:
+        with self._aside_lock:
+            if self._aside is not None:
+                self._aside.close()
+                self._aside = None
         with self._lock:
             if self._db is not None:
                 self._db.close()

@@ -31,9 +31,9 @@ class Button(Pages):
         super().__init__(tmp_path)
         self.button.delivery = self.hub.svc.delivery
 
-    def tap(self):
+    def tap(self, age=0.0):
         """A press, with no look by the watcher yet -> (its page's delivery)."""
-        return self.button.raise_page(JORDAN, str(uuid.uuid4()), 0.0)["page"]["delivery"]
+        return self.button.raise_page(JORDAN, str(uuid.uuid4()), age)["page"]["delivery"]
 
     def now(self):
         [item] = self.button.listing(JORDAN)["items"]
@@ -161,8 +161,8 @@ def test_a_press_already_matched_to_its_call(button):
     assert button.now() == sent(1)
 
 
-def test_a_busy_store_holds_up_no_press(button):
-    button.press()
+def held_store(button):
+    """The send path's lock, held by another thread -> release()."""
     held, done = threading.Event(), threading.Event()
 
     def hold():
@@ -173,13 +173,49 @@ def test_a_busy_store_holds_up_no_press(button):
     t = threading.Thread(target=hold, daemon=True)
     t.start()
     assert held.wait(5)
+    return lambda: (done.set(), t.join())
+
+
+def test_a_sent_page_reads_sent_while_the_send_path_holds_the_store(button):
+    button.press()
+    button.hub.clock.t += service.PAGE_LATE_S + 30
+    release = held_store(button)
     began = time.monotonic()
     try:
-        assert button.now() == queued(None)
+        assert button.now() == sent(1)
         assert time.monotonic() - began < 2 and not button.hub.svc.problem
     finally:
-        done.set()
-        t.join()
+        release()
+
+
+def test_what_cannot_be_read_is_never_not_sent(button, monkeypatch):
+    button.tap()
+    button.hub.clock.t += service.PAGE_LATE_S + 30
+
+    def broken():
+        raise OSError("made up")
+
+    with monkeypatch.context() as m:
+        m.setattr(button.hub.svc.store, "aside", broken)
+        assert button.now() == queued(None)
+    button.hub.tick()
+    assert button.now() == sent(1)
+    monkeypatch.setattr(button.hub.svc.store, "aside", broken)
+    assert button.now() == sent(1)
+
+
+def test_a_late_press_is_waited_for_from_when_the_hub_took_it(button):
+    button.hub.clock.t += 60                             # (the phone was registered before the tap)
+    assert button.tap(age=35.0) == queued(1)
+    button.hub.tick()
+    assert button.now() == sent(1)
+
+
+def test_sent_stays_sent_when_that_phone_signs_out(button):
+    button.press()
+    assert button.now() == sent(1)
+    button.hub.svc.unregister("d1")
+    assert button.now() == sent(1)
 
 
 # -- as the hub builds it ---------------------------------------------------------------------------------------------
