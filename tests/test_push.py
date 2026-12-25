@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import http.client
+from datetime import datetime
 import json
 import re
 import time
@@ -11,6 +12,7 @@ import pytest
 from sizeup.cad import sources as cad_sources
 from sizeup.cad.service import Cad, Settings
 from sizeup.fence import FencedWrite
+from sizeup.cad.store import TZ
 from sizeup.push import rule, service, sns, sources
 from sizeup.push.store import Store
 
@@ -393,7 +395,7 @@ def test_a_card_edited_during_the_send_sounds_once_then_updates_silently(hub):
 def test_a_call_over_before_it_could_be_sent_is_counted(hub):
     hub.phone()
     iid = hub.call()
-    hub.sns.fail = [sns.SnsError("x", "Network")]
+    hub.sns.fail = [sns.SnsError("x", "Throttling", 400)]
     hub.tick()
     hub.cad.store.close(iid, hub.cad.store.lists.disposition_codes[0], operator="x")
     hub.tick(5)
@@ -1286,7 +1288,7 @@ def test_after_a_merge_the_phone_keeps_its_one_notification(hub):
 
 def test_a_call_upgraded_reaches_a_phone_registered_since_it_was_made(hub):
     hub.phone()
-    iid = hub.call(emergency=False)
+    iid = card_of(hub, emergency=False)
     hub.tick()
     hub.clock.t += 60
     hub.phone("d2", "lee@example.org")
@@ -1334,3 +1336,160 @@ def test_a_closed_cards_record_is_not_the_closing_of_the_call_it_joins(hub):
     for _ in range(3):
         hub.tick(10)
     assert len(loud(hub)) == 1
+
+
+# -- a send with no known outcome, maydays, the change limit --------------------------------------------------------
+
+@pytest.mark.parametrize("error", [("x", "Network"), ("x", "HTTP 500", 500), ("x", "BadAnswer")])
+def test_a_send_that_may_have_arrived_is_told_the_end(hub, error):
+    hub.phone()
+    iid = hub.call()
+    hub.sns.fail = [sns.SnsError(*error)]
+    hub.tick()
+    close_quietly(hub, iid)
+    hub.tick()
+    hub.tick(40)
+    assert titles(hub)[-1] == "Call closed" and sounds(hub)[-1] is False
+    assert "failed or expired" not in hub.svc.health_row()["why"]
+
+
+def test_a_refused_send_is_not_told_the_end(hub):
+    hub.phone()
+    iid = hub.call()
+    hub.sns.fail = [sns.SnsError("x", "Throttling", 400)]
+    hub.tick()
+    close_quietly(hub, iid)
+    hub.tick()
+    hub.tick(40)
+    assert hub.sns.sent == [] and hub.svc.store.q("SELECT * FROM push_given") == []
+
+
+def blocked(hub, seconds, step=30):
+    """SNS refuses everything for this long."""
+    hub.sns.fail = [sns.SnsError("x", "Throttling", 400)] * 100000
+    for _ in range(int(seconds // step)):
+        hub.tick(step)
+    hub.sns.fail = []
+    hub.tick(31)
+
+
+@pytest.mark.parametrize("after,sounding", [(20 * 60, [True]), (rule.HOLD_S - 600, [True]), (rule.HOLD_S + 60, [False])])
+def test_an_open_mayday_not_delivered_in_time(hub, after, sounding):
+    hub.phone()
+    mayday(hub)
+    heard = datetime.fromtimestamp(hub.clock.t, TZ).strftime("%H:%M")
+    hub.tick()
+    hub.sns.sent.clear()
+    hub.svc.store.run("DELETE FROM push_given")
+    hub.svc.store.run("UPDATE push_outbox SET state = 'queued'")
+    blocked(hub, after)
+    assert sounds(hub) == sounding
+    assert f"heard {heard}" in hub.sns.sent[-1][1]["aps"]["alert"]["body"]
+
+
+def test_an_acknowledged_mayday_still_sounds_until_all_clear(hub):
+    hub.phone()
+    mayday(hub)
+    hub.sns.fail = [sns.SnsError("x", "Throttling", 400)]
+    hub.tick()
+    raw(hub, "UPDATE alarms SET ack_at = ?, ack_by = 'x', updated_at = ?", (hub.clock.t, hub.clock.t))
+    blocked(hub, 1800)
+    assert sounds(hub) == [True]
+
+
+@pytest.mark.parametrize("how", ["all clear", "button only", "drill"])
+def test_only_an_open_mayday_keeps_longer(hub, how):
+    hub.phone()
+    mayday(hub, **({"text": "engine six one", "emergency": True} if how == "button only" else {}))
+    if how == "drill":
+        raw(hub, "UPDATE alarms SET drill = 1")
+    if how == "all clear":
+        raw(hub, "UPDATE alarms SET clear_at = ?, clear_by = 'x'", (hub.clock.t,))
+    blocked(hub, 1800)
+    assert hub.sns.sent == []
+
+
+def churn(hub, iid, n=service.MAX_REVS + 2):
+    for k in range(n):
+        hub.cad.store.update_incident(iid, {"address": f"{k} Example St"}, "x")
+        hub.tick()
+
+
+@pytest.mark.parametrize("missed", [False, True])
+def test_the_change_limit_never_holds_back_an_upgrade(hub, missed):
+    hub.phone()
+    iid = card_of(hub, emergency=False)
+    hub.tick()
+    churn(hub, iid)
+    assert hub.svc.store.one("SELECT rev FROM push_alerts")["rev"] >= service.MAX_REVS
+    before = len(hub.sns.sent)
+    if missed:                                        # the upgrade's own send is refused for a while
+        hub.sns.fail = [sns.SnsError("x", "Throttling", 400)] * 2
+    upgrade(hub, iid)
+    for _ in range(3):
+        churn(hub, iid, 1)
+        hub.tick(10)
+    assert len(loud(hub)) == 1 and len(hub.sns.sent) > before
+
+
+def test_past_the_limit_a_phone_that_heard_it_all_gets_nothing_more(hub):
+    hub.phone()
+    iid = hub.call()
+    hub.tick()
+    churn(hub, iid)
+    before = len(hub.sns.sent)
+    churn(hub, iid, 3)
+    assert len(hub.sns.sent) == before
+
+
+def test_a_merge_carries_what_is_news(hub):
+    hub.phone()
+    call = card_of(hub, emergency=False)
+    hub.tick()
+    hub.svc.store.run("DELETE FROM push_given")           # the old call never reached the phone
+    hub.svc.store.run("UPDATE push_outbox SET state = 'failed'")
+    hub.clock.t += 3600
+    card = card_of(hub, emergency=False)
+    fail_once(hub)
+    hub.tick()
+    hub.sns.sent.clear()
+    hub.cad.store.dismiss(card, operator="x", into=call)
+    hub.tick(5)
+    hub.tick(5)
+    assert sounds(hub) == [True]                      # the card's news is the call's, however old the call is
+
+
+def queued(hub, iid):
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = 'queued' WHERE id = ?", (iid,))
+
+
+def test_a_reopening_goes_with_a_card_merged_before_it_was_told(hub):
+    hub.phone()
+    old = card_of(hub, emergency=False)
+    hub.tick()
+    close_quietly(hub, old)
+    hub.tick(rule.RESOUND_S + 60)
+    hub.cad.store.reopen(old, "x")
+    queued(hub, old)
+    fail_once(hub)
+    hub.tick()                                        # seen open again; that send does not get through
+    new = card_of(hub, emergency=False)
+    hub.cad.store.dismiss(old, operator="x", into=new)
+    for _ in range(3):
+        hub.tick(10)
+    assert sounds(hub) == [True, False, True]           # heard, closed (silent), heard again on the new call
+
+
+def test_a_merge_undone_and_another_made_between_two_looks(hub):
+    hub.phone()
+    first, second, third = (card_of(hub, emergency=False) for _ in range(3))
+    hub.tick()
+    hub.cad.store.dismiss(second, operator="x", into=first)
+    hub.tick()
+    hub.cad.store.reopen(second, "x")                 # undone, and at once the third folded into it
+    queued(hub, second)
+    hub.cad.store.dismiss(third, operator="x", into=second)
+    hub.tick()
+    into = hub.svc.store.one("SELECT into_id FROM push_alerts WHERE id = ?", (f"dispatch:{third}",))["into_id"]
+    assert into == f"dispatch:{second}"

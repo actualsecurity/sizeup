@@ -3939,13 +3939,16 @@ class Sources:
                                (card, PAGING, m["ref"], m["into_id"]))
             undo = json.loads(m["undo"] or "{}")
             self._put_back(t, undo)
-            self._page_urgency_undone(t["id"], c, m["ref"])
             with self.store.tx() as db:
                 db.execute("UPDATE page_merges SET merged_at = NULL, merged_by = '', undone_at = ?, undone_by = ? "
                            "WHERE card_id = ? AND into_id = ?", (now, operator or "", card, m["into_id"]))
                 self.store._event(db, card, "feed", f"Merge into {_ref(t)} undone{by}: on its own again", operator or "", at=now)
                 self.store._event(db, t["id"], "feed", f"Page card {_ref(c)} taken back out{by}", operator or "", at=now)
             self.log(f"incident sources: page event {card} merge into event {t['id']} undone")
+            try:                                             # last, and its own: it never leaves an undo half done
+                self._page_urgency_undone(t["id"], c, m["ref"])
+            except Exception as e:  # noqa: BLE001 - only the app's alerts read this record
+                self.log(f"incident sources: event {t['id']} page urgency record not updated: {type(e).__name__}")
             return self.store.incident(card)
 
     def _page_urgency_undone(self, iid: int, card: dict, ref: str) -> None:

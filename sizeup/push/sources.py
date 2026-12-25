@@ -12,11 +12,13 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Callable
 
 from sizeup import addrunit
 from sizeup.cad.sources import FEED_SOURCE, MATCH_WINDOW_S, alert_location
+from sizeup.cad.store import TZ
 
 LOOK_S = 4 * 3600                       # how long after a call its changes and ending still reach phones
 # kind -> seconds after which a new alert is stale: not sent, and APNs drops it
@@ -46,6 +48,7 @@ class Alert:
     skip: str = ""                      # not to be sent: "late" (counted in Health), "notice" (an alarm not yet one)
     merged_into: str = ""               # this row is now part of that alert: carried over, never "Cancelled"
     raised: float = 0.0                 # when the escalation happened, 0: not known
+    heard: float = 0.0                  # a mayday still open (no All clear): when it was heard on the radio, else 0
 
     @property
     def expires(self) -> float:
@@ -185,7 +188,7 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
         "SELECT a.id, a.at, a.created_at, a.late, a.level, a.emergency, a.keywords, a.channel, a.rig, a.unit, a.drill, "
         "a.source, a.subject, a.ack_at, a.ack_by, a.clear_at, a.updated_at, a.incident_id, i.address, i.address_alert, i.geo_label, "
         "i.unit AS place_unit FROM alarms a LEFT JOIN incidents i ON i.id = a.incident_id WHERE a.created_at >= ?",
-        (since,))
+        (since - 2 * TTL["emergency"],))      # (past the 4 h a mayday stays news, so its All clear is still seen)
     out = []
     for r in rows:
         at = float(r["created_at"])              # (one raised late counts from when it was raised, as ntfy sends it)
@@ -217,9 +220,13 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
             what = f"{what} (raised {max(1, round(float(r['late']) / 60))} min late)"
         if r["drill"]:
             what = f"DRILL: {what}"
-        out.append(Alert(f"emergency:{r['id']}", "emergency", _line(what, TITLE_MAX), _line(body, BODY_MAX), at, ended,
+        heard = float(r["at"] or at) if mayday and not ended and not r["drill"] else 0.0
+        said = f" · heard {datetime.fromtimestamp(float(r['at'] or at), TZ):%H:%M}" if mayday else ""
+        out.append(Alert(f"emergency:{r['id']}", "emergency", _line(what, TITLE_MAX),
+                         _line(body, BODY_MAX - len(said)) + said, at, ended,
                          str(r["incident_id"] or ""), bool(r["drill"]), born=at, escalation=int(mayday),
-                         raised=float(r["updated_at"] or 0), skip="notice" if r["level"] == "notice" else ""))
+                         raised=float(r["updated_at"] or 0), skip="notice" if r["level"] == "notice" else "",
+                         heard=heard))
     return out
 
 

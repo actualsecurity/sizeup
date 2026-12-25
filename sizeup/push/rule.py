@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 SILENT, NORMAL, LOUD = 0, 1, 2         # also the levels of a call and of what a phone was given (SILENT: nothing)
+HOLD_S = 4 * 3600                      # a mayday not yet All clear sounds to a phone that hasn't heard it until then
 RESOUND_S = 600                        # reopened this long after the phone last heard it: it hears it again
 
 
@@ -27,11 +28,12 @@ class Call(NamedTuple):
     reopened: float                    # when it was last opened again, 0: never
     ended: bool
     ttl: float                         # how long after either of those a sound is still news
+    held: float = 0.0                  # an open mayday: news until then instead (HOLD_S after it was heard), 0: no
 
 
 def sound(given: Given, call: Call, now: float) -> int:
     """SILENT, NORMAL or LOUD for a send made now. SILENT to a phone with nothing of the call: nothing to send."""
-    if call.ended or now >= max(call.fresh, call.reopened) + call.ttl:
+    if call.ended or now >= (call.held or max(call.fresh, call.reopened) + call.ttl):
         return SILENT
     if call.level > given.level or call.step > given.step:
         return call.level

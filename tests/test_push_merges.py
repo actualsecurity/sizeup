@@ -329,3 +329,20 @@ def test_an_undone_merge_takes_its_urgency_off_the_county_call(tmp_path, monkeyp
     assert [r["type"] for r in rig.cad.store.q(urgent, (a,))] == (["STRUCTURE"] if another else [])
     phones.tick()
     assert (titles()[-1] == county) is not another
+
+
+def test_an_undo_is_complete_when_the_urgency_record_cannot_be_updated(tmp_path, monkeypatch):
+    rig, phones = rig_of(tmp_path, monkeypatch)
+    monkeypatch.setattr(rig.cad.lists, "is_emergency", lambda typ, sub="": typ == "HAZARD")
+    rig.at(20)
+    a = feed_event(rig, "A1", ELSEWHERE, ("PCFD",), typ="INVEST/GAS-ODOR")
+    rig.at(60)
+    card = rig.page("p1", PAGE)["id"]
+    rig.cad.merge(card, {"into": a, "operator": "Lt. Test"})
+
+    def boom(*a, **kw):
+        raise RuntimeError("disk")
+    monkeypatch.setattr(rig.cad.sources, "_page_urgency_undone", boom)
+    rig.cad.merge(card, {"undo": True, "operator": "Lt. Test"})
+    assert status(rig, card) == "queued"
+    assert rig.cad.store.q("SELECT 1 FROM page_merges WHERE undone_at IS NULL") == []

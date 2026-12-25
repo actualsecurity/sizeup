@@ -29,7 +29,7 @@ SCHEMA = (
     # stands (rule.py); into_id: the alert it was merged into
     """CREATE TABLE IF NOT EXISTS push_alerts (
   id TEXT PRIMARY KEY, push_id TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL, level INTEGER NOT NULL,
-  step INTEGER NOT NULL, fresh REAL NOT NULL, reopened REAL NOT NULL DEFAULT 0, title TEXT NOT NULL, body TEXT NOT NULL,
+  step INTEGER NOT NULL, fresh REAL NOT NULL, reopened REAL NOT NULL DEFAULT 0, held REAL NOT NULL DEFAULT 0, title TEXT NOT NULL, body TEXT NOT NULL,
   incident TEXT NOT NULL DEFAULT '', ended INTEGER NOT NULL, drill INTEGER NOT NULL DEFAULT 0,
   skipped TEXT NOT NULL DEFAULT '', into_id TEXT NOT NULL DEFAULT '', born REAL NOT NULL, expires REAL NOT NULL,
   created REAL NOT NULL)""",
@@ -38,7 +38,8 @@ SCHEMA = (
   alert TEXT NOT NULL, device_id TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL, test TEXT NOT NULL DEFAULT '',
   expires REAL NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0,
   error TEXT NOT NULL DEFAULT '', updated REAL NOT NULL, PRIMARY KEY (alert, device_id))""",
-    # what each phone has been given of each call, written only when SNS accepted a send (rule.py Given)
+    # what each phone has been given of each call (rule.py Given). Level 0: a send was tried and its outcome is not
+    # known (it timed out), so the phone may have a notification; what it heard counts only when SNS accepted the send
     """CREATE TABLE IF NOT EXISTS push_given (
   device_id TEXT NOT NULL, call TEXT NOT NULL, level INTEGER NOT NULL, step INTEGER NOT NULL, sound_at REAL NOT NULL,
   rev INTEGER NOT NULL, push_id TEXT NOT NULL, PRIMARY KEY (device_id, call))""",
