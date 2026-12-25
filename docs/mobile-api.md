@@ -1062,7 +1062,11 @@ which replaces the signed media URL above for clips (cameras and HLS still need 
   memory up 6 to 8 MB in either form; `/api/v1/channels` answered in 1 to 9 ms meanwhile. The request slots (8) are held
   while the clip is read from the store, not while it is sent: of 20 asking in the same instant one got 503 `busy`, and
   none when spread over half a second. At most 3 clips are
-  read from the store at once, so a slow store can't take all 8: the next waits 1 s, then gets 503 `busy`.
+  fetched from the store at once, so a slow store can't take all 8: the next is told 503 `busy` with `Retry-After`
+  at once. A clip the hub already has (memory, its database or its disk cache) is not counted. Phones asking together
+  for a clip it does not have each fetch it, so all but three are told to come back.
+- **A download already running** asks again every 5 s, between pieces, whether the app's switch, the phone's sign-in,
+  the person and the channel still allow it, and is cut if not.
 
 #### Alerts, lock screen, CarPlay
 

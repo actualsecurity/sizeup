@@ -33,6 +33,7 @@ PIECE = 32 * 1024                  # bytes sent at a time: what one download hol
 # much of its buffer has drained, so a phone that reads steadily at 16 KB/s showed waits of 35 s (measured): at 15 s
 # every such download was cut part way. A stalled one costs a thread and a file, and the caps bound them.
 WRITE_TIMEOUT_S = 120.0
+RECHECK_S = 5.0                    # how often a running download asks again whether it may go on
 MIN_WHOLE_S, MIN_RATE = 600.0, 4000   # a whole download: at least 10 minutes, or its size at 4 KB/s
 RECENT_DEFAULT, RECENT_MAX = 20, 50
 CACHE = "private, max-age=86400"
@@ -163,7 +164,8 @@ class Download:
     write_timeout = WRITE_TIMEOUT_S
 
     def __init__(self, spool, head: bytes, at: int, convert: bool, tail: bytes, size: int, first: int, last: int,
-                 release):
+                 release, allowed):
+        self._allowed, self._recheck = allowed, time.monotonic() + RECHECK_S
         self.spool, self.head, self.at, self.convert, self.tail = spool, head, at, convert, tail
         self.tail_at = size - len(tail)            # (a mu-law file of odd length ends in a pad byte)
         self.first, self.length, self._release = first, last - first + 1, release
@@ -178,6 +180,10 @@ class Download:
         while left > 0:
             if self.stop() or time.monotonic() > self.deadline:
                 raise TimeoutError("download cut short")       # the connection closes; the phone resumes with Range
+            if time.monotonic() >= self._recheck:               # signed out, deactivated or Record off since it began
+                self._recheck = time.monotonic() + RECHECK_S
+                if not self._still_allowed():
+                    raise TimeoutError("download cut short")
             if pos < len(self.head):
                 piece = self.head[pos:pos + min(left, PIECE)]
             elif pos >= self.tail_at and self.tail:
@@ -198,6 +204,12 @@ class Download:
             left -= len(piece)
             yield piece
 
+    def _still_allowed(self) -> bool:
+        try:
+            return self._allowed()
+        except Exception:  # noqa: BLE001 - a check that fails is a no
+            return False
+
     def close(self) -> None:
         if self._release is not None:
             self._release, release = None, self._release
@@ -205,7 +217,7 @@ class Download:
             release()
 
 
-def clip(cad, raw_id: str, query: dict, principal, headers, limits) -> tuple:
+def clip(cad, raw_id: str, query: dict, principal, headers, limits, alive) -> tuple:
     cid = unquote(raw_id)
     fmt = paging.one(query, "format") or "wav"
     if fmt not in ("wav", "mulaw"):
@@ -221,14 +233,17 @@ def clip(cad, raw_id: str, query: dict, principal, headers, limits) -> tuple:
     release = lambda: limits.close_download(principal.device)
     spool = None
     try:
-        if not limits.open_store_read():
-            return error(503, "busy", "recordings are slow to read just now: try again", 2)
         try:
-            wav = cad.clip_audio(cid)
+            wav = cad.clip_local(cid)
+            if wav is None:                                     # only a fetch from the store is counted
+                if not limits.open_store_read():
+                    return error(503, "busy", "recordings are slow to read just now: try again", 2)
+                try:
+                    wav = cad.clip_audio(cid)
+                finally:
+                    limits.close_store_read()
         except OSError:
             return error(503, "unavailable", "the recording can't be read now: try again", 5)
-        finally:
-            limits.close_store_read()
         if not wav:
             return missing
         etag = f'"{hashlib.sha256(wav).hexdigest()[:24]}-{fmt}"'
@@ -253,7 +268,9 @@ def clip(cad, raw_id: str, query: dict, principal, headers, limits) -> tuple:
                 h["Content-Range"] = f"bytes {first}-{last}/{size}"
         spool = tempfile.TemporaryFile()
         spool.write(wav)
-        body = Download(spool, head, at, convert, tail, size, first, last, release)
+        source = source_of(row)
+        body = Download(spool, head, at, convert, tail, size, first, last, release,
+                        lambda: alive() and Heard(cad).may(source))
         spool = release = None                                  # the body's from here
         return status, body, "audio/wav", h
     finally:

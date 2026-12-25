@@ -58,6 +58,7 @@ class Ctx(NamedTuple):
     peer: str = ""                              # the client address (Cf-Connecting-Ip behind the tunnel)
     read: Callable | None = None                # read(limit) -> the request body, None when missing or too big: only
                                                 # after the request is admitted (the sign-in's POSTs, /auth/v1/token)
+    alive: Callable | None = None                 # alive(): the switches and the sign-in still good (a long answer)
 
     changes: object = None       # the change log's Feed (#561), None where there is none
 

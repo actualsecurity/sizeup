@@ -167,7 +167,7 @@ class V1:
                 return refused
             ctx = Ctx(parse_qs(query), headers, params, principal, features=self.switches.features(), reads=self.reads,
                       limits=self.limits, method=method, peer=peer, read=read,
-                      changes=self.changes)
+                      changes=self.changes, alive=lambda: self._still(route, principal))
             # a handler answers (status, object), (status, object, headers) (object None: no body, a 304, #560) or a
             # finished (status, body, content type, headers), which is what errors.error() makes
             res = route.handler(ctx)
@@ -256,6 +256,11 @@ class V1:
             return self._raw(route.handler(ctx))
         finally:
             self.limits.leave_signin()
+
+    def _still(self, route: Route, principal) -> bool:
+        """Whether an answer still being sent may go on: the switches and the sign-in, as they are now."""
+        return (self.switches.enabled() and self.switches.allows(route.flag) and principal is not None
+                and (self.auth is None or self.auth.valid(principal)))
 
     def _who(self, headers) -> tuple:
         """(principal, None) for a signed-in person's device, else (None, the reasoned Refusal or None)."""
