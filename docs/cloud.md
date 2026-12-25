@@ -2178,6 +2178,22 @@ its challenger) decode a sampled share of its clips in shadow, AWS's text the re
   agreement 0.8 or more, and no worse than AWS on the time and the edits where there are 10 of them), or "not yet".
   Only an admin moves a channel off AWS: nothing here switches a channel.
 
+### Second reading for our pages
+
+A page whose tones are ours is read by two engines (`sizeup/cloud/secondread.py`, the hub). The channel's engine goes
+first and its text is shown as ever. The other one is asked beside it and never waited for: after a whisper (GPU or
+station), Amazon Transcribe on a stream of its own, only under the monthly limit (never the reserve); after Amazon
+Transcribe, a GPU worker that can start it, else the station's whisper once AWS's text is in.
+
+The better reading is chosen by evidence (`sizeup/pagepick.py`): words at all, a confirmed address, agreement with a
+county call in the page's window, a number and street heard, the call type; a tie is Amazon Transcribe's. It goes
+through the re-read path: a queued, untouched card may be corrected or join the county's call; an accepted or edited
+card keeps its address; nothing alerts again. When the two name different places and no open county call decides it,
+the one not used stays on the card as "Also heard" (two at most), on the map or not: one the map lacks sets the address
+text only, never a pin. The transcript's hover says which and why; `stt_runs` keeps both (role `second`), and
+Health counts the outcomes. Settings > Radios: "2nd reading" on the paging channel (on by default; platform admins). A
+`both` channel already has two readings and is left as it is.
+
 ## Phone pre-alert (Tapout)
 
 > "can we bake in the ntfy.sh feed from tapout into this? lets receive that feed as a possible

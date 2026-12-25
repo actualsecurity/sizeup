@@ -6,6 +6,7 @@ import re
 import threading
 import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 import yaml
@@ -16,7 +17,13 @@ from sizeup.cloud.hubstore import MonitorDb
 from sizeup.fence import FencedWrite
 from tests import openapi_spec as oas
 from tests.test_cad import make_cad
+from tests.test_dispatch_modes import AutoRig
+from tests.test_page_feed_score import FEED_AT, PAGE as FEED_PAGE, lost_number, places
+from tests.test_page_fuzzy_match import DISTRICT_STREETS, feed, gas_page
 from tests.test_incident_sources import T0, Rig
+from tests.test_page_nest import nested as card_of
+from tests.test_page_nest import scene, streets  # noqa: F401 - the made-up street map, for every test here
+from tests.test_street_only import feed_event
 
 PEOPLE = (("Casey", "platform_admin", 1), ("Jordan", "dispatcher", 1), ("Val", "viewer", 1), ("Gone", "viewer", 0),
           ("member@example.org", "viewer", 1))
@@ -123,11 +130,12 @@ def hub(tmp_path):
 
 # -- off by default ------------------------------------------------------------------------------------------------
 
-def test_nothing_in_the_hub_uses_it_yet():
+def test_only_the_apps_api_uses_it():
     root = Path(R.__file__).parent
-    users = [p.name for p in root.rglob("*.py")
-             if p != Path(R.__file__) and re.search(r"(import|from sizeup[\w.]*) .*\bresponders\b", p.read_text())]
-    assert users == []                                   # the handlers' PR changes this, with its flags
+    users = sorted(p.name for p in root.rglob("*.py")
+                   if re.search(r"from sizeup\.responders import|import sizeup\.responders|from sizeup import .*\bresponders\b",
+                                p.read_text()))
+    assert users == ["responding.py", "wire.py"]         # behind the `responders` flag, off (test_api_v1_responders.py)
 
 
 def test_reading_and_constructing_make_no_table(hub):
@@ -257,7 +265,7 @@ def test_a_deactivated_person_drops_off_and_their_rows_stay(hub):
 
 def test_duty_open_ended_ends_after_a_day(hub):
     res = hub.duty()
-    assert res["current"] == {"on": True, "since": T0, "until": T0 + R.DUTY_S, "updated_at": T0}
+    assert res["current"] == {"on": True, "since": T0, "until": T0 + R.DUTY_S, "updated_at": T0, "place": None}
     hub.clock.t += 3600
     hub.duty(who="casey", until=T0 + 7200)
     assert hub.duty(until=T0 + 40000)["current"]["since"] == T0           # extending keeps since
@@ -310,17 +318,15 @@ def test_merged_cards_read_together_and_undo_takes_them_back(tmp_path):
 
 
 def _nested(tmp_path):
-    """The page's card shown inside the county call's, as #1228 has it (its columns are not on this branch's base)."""
-    rig, hub, page, county = _two_cards(tmp_path)
-    with rig.cad.store.tx() as db:
-        cols = [r[1] for r in db.execute("PRAGMA table_info(page_merges)")]
-        for name, kind in (("nested", "INTEGER NOT NULL DEFAULT 0"), ("separate_at", "REAL")):
-            if name not in cols:
-                db.execute(f"ALTER TABLE page_merges ADD COLUMN {name} {kind}")
-        db.execute("DELETE FROM page_merges WHERE card_id = ?", (page,))
-        db.execute("INSERT INTO page_merges (card_id, into_id, ref, offered_at, nested) VALUES (?, ?, 'p', 0, 1)",
-                   (page, county))
-    return rig, hub, page, county
+    """The real thing (#1228): the county's alarm, then a page saying its address wrong, shown inside the call's card."""
+    rig, county, page = scene(tmp_path, "47 Dummerford Avenue", dt=30)
+    assert card_of(rig, page)["into"] == county
+    return rig, Hub(tmp_path, cad=rig.cad, clock=rig.clock), page, county
+
+
+def _second_call(rig) -> int:
+    """A second county call the page could be: nesting takes the page back out (maybe_other)."""
+    return feed_event(rig, "A2", "47 PATTERNWOOD AVE", ("PCFD",), typ="ALARM/RESD", dt=35)
 
 
 def _sql(rig, sql, *args):
@@ -391,9 +397,10 @@ def test_separate_in_between_gives_each_card_its_own(tmp_path, ended):
     hub.answer(county)
     hub.answer(page, "casey")
     assert _both(hub, county, page) == ["responding", "responding"]
-    _sql(rig, "UPDATE page_merges SET separate_at = 1 WHERE card_id = ?", page)     # nested stays 1
     if ended:
-        _sql(rig, "UPDATE page_merges SET nested = 0 WHERE card_id = ?", page)
+        rig.cad.sources.separate_page(page, "Lt. Test")
+    else:                                                          # a write half done: nested stays 1
+        _sql(rig, "UPDATE page_merges SET separate_at = 1 WHERE card_id = ?", page)
     assert _both(hub, county, page) == ["responding", None]
     assert _both(hub, county, page, "Casey") == [None, "responding"]
     rig.at(100)
@@ -404,17 +411,9 @@ def test_separate_in_between_gives_each_card_its_own(tmp_path, ended):
 
 
 def _taken_out(rig, page, county, why):
-    """#1228 takes the page back out of the county's card for good, with this reason in page_full (None: a page_full
-    that records none)."""
-    _sql(rig, "CREATE TABLE IF NOT EXISTS page_full (card_id INTEGER PRIMARY KEY, at REAL NOT NULL)")
-    _sql(rig, "UPDATE page_merges SET nested = 0 WHERE card_id = ?", page)
-    _sql(rig, "INSERT INTO page_full (card_id, at) VALUES (?, ?)", page, rig.clock())
-    have = [r["name"] for r in rig.cad.store.q("PRAGMA table_info(page_full)")]        # (#1228 makes the columns itself)
-    if why is not None:
-        for name, kind in (("into_id", "INTEGER"), ("why", "TEXT NOT NULL DEFAULT ''")):
-            if name not in have:
-                _sql(rig, f"ALTER TABLE page_full ADD COLUMN {name} {kind}")
-        _sql(rig, "UPDATE page_full SET into_id = ?, why = ? WHERE card_id = ?", county, why, page)
+    """#1228 takes the page back out of the county's card for good, for this reason, by its own code."""
+    rig.cad.sources._pop(page, why)
+    assert rig.cad.store.one("SELECT why FROM page_full WHERE card_id = ?", (page,))["why"] == why
 
 
 def _shown_as_one(tmp_path):
@@ -427,7 +426,7 @@ def _shown_as_one(tmp_path):
     return rig, hub, page, county
 
 
-@pytest.mark.parametrize("why", ["never", "no table"])
+@pytest.mark.parametrize("why", ["never", "no row"])
 def test_a_page_nothing_was_taken_out_of_stays_linked(tmp_path, why):
     rig, hub, page, county = _shown_as_one(tmp_path)
     if why == "never":
@@ -442,12 +441,12 @@ def test_a_page_nothing_was_taken_out_of_stays_linked(tmp_path, why):
 
 def test_separated_is_two_calls(tmp_path):
     rig, hub, page, county = _shown_as_one(tmp_path)
-    _taken_out(rig, page, county, "separated")
+    rig.cad.sources.separate_page(page, "Lt. Test")
     assert _both(hub, county, page) == ["responding", None]
     assert _both(hub, county, page, "Casey") == [None, "responding"]
 
 
-@pytest.fixture(params=["maybe_other", "person", "call_over", "", "a reason added later", None])
+@pytest.fixture(params=["maybe_other", "person", "call_over", "", "a reason added later"])
 def undecided(request, tmp_path):
     rig, hub, page, county = _shown_as_one(tmp_path)
     _taken_out(rig, page, county, request.param)
@@ -496,9 +495,36 @@ def test_undecided_then_one_again(undecided):
     assert _both(hub, county, page) == ["not_coming"] * 2 and _both(hub, county, page, "Casey") == ["responding"] * 2
 
 
+@pytest.mark.parametrize("status", ["responding", "not_coming"])
+@pytest.mark.parametrize("taken_out", [True, False], ids=["taken out, then merged", "merged from the nest"])
+def test_a_page_merged_into_another_call_takes_none_of_its_answers_back(tmp_path, taken_out, status):
+    """Nested in call A, merged by a person into call B: A and B never read each other's answers."""
+    rig, hub, page, a = _nested(tmp_path)
+    hub.answer(a, "val", "arrived")
+    hub.answer(page, "casey")                                      # on the page's card, while it was shown in A
+    if taken_out:
+        b = _second_call(rig)
+        assert card_of(rig, page) is None
+        assert rig.cad.store.one("SELECT why FROM page_full WHERE card_id = ?", (page,))["why"] == "maybe_other"
+    else:                                                          # a second call it could be, the look not yet run
+        hub.r.settle()
+        with mock.patch.object(rig.cad.sources, "settle_nested"), mock.patch.object(rig.cad.sources, "_recheck_safe"):
+            b = _second_call(rig)
+        assert card_of(rig, page)["into"] == a
+    rig.cad.sources.merge_page(page, b, "Lt. Test")
+    rig.at(100)
+    hub.answer(b, "val", status)
+    hub.answer(b, "jordan", status)
+    hub.r.settle()
+    assert sorted(hub.listed(a)) == [("Val", "arrived")]
+    assert sorted(hub.listed(b)) == sorted([("Casey", "responding"), ("Jordan", status), ("Val", status)])
+    assert sorted(hub.listed(page)) == sorted(hub.listed(b))       # the page's card is B's now
+    mine = hub.r.responders(a, hub.id["val"], "p1")["mine"]
+    assert mine["status"] == "arrived"
+
+
 def test_a_page_with_a_page_full_row_is_not_shown_inside_anything(tmp_path):
     rig, hub, page, county = _nested(tmp_path)
-    _sql(rig, "CREATE TABLE IF NOT EXISTS page_full (card_id INTEGER PRIMARY KEY, at REAL NOT NULL)")
     _sql(rig, "INSERT INTO page_full (card_id, at) VALUES (?, 0)", page)          # nested still 1: a write half done
     assert hub.r.calls.family(page)[0] == page
 
@@ -880,3 +906,338 @@ def test_leadership_lost_before_the_area_object_is_written(hub):
     with pytest.raises(FencedWrite):
         hub.report()
     assert hub.blob.data == before
+
+
+# -- where on duty (#1254) -----------------------------------------------------------------------------------------
+
+SITES = [{"id": "example-1", "name": "Example Engine Co. 1", "ll": [20.0, 10.0]},
+         {"name": "No id", "ll": [20.0, 10.0]},
+         {"id": "example-2", "name": "Example Ladder Co. 2", "ll": [20.5, 10.5]}]
+
+
+@pytest.fixture
+def at(hub):
+    """The hub with invented firehouses: at(place="example-1") puts Val on duty."""
+    sites = [dict(s) for s in SITES]
+    hub.r.places = lambda: sites
+
+    def on(who="val", phone="p1", seq=None, age=0, on_=True, **kw):
+        body = {"on": on_, "seq": hub.nxt(seq), "age_s": age, **kw}
+        return hub.r.set_duty(hub.id[who], phone, body)
+    on.sites, on.hub = sites, hub
+    return on
+
+
+def shown(hub, who="val"):
+    mine = hub.r.duty(hub.id[who], "p1")["mine"]
+    return mine["place"] and mine["place"]["name"]
+
+
+def test_the_firehouses_are_listed_in_the_files_order_without_those_with_no_id(at):
+    assert at.hub.r.duty(at.hub.id["val"], "p1")["places"] == [
+        {"id": "example-1", "name": "Example Engine Co. 1", "lat": 10.0, "lon": 20.0},
+        {"id": "example-2", "name": "Example Ladder Co. 2", "lat": 10.5, "lon": 20.5}]
+
+
+def test_changing_only_the_place_keeps_since_and_until(at):
+    first = at(place="example-1", until=T0 + 3600)["current"]
+    at.hub.clock.t += 600
+    now = at(place="example-2")["current"]
+    assert (now["since"], now["until"], now["updated_at"]) == (first["since"], first["until"], T0 + 600)
+    assert now["place"] == {"id": "example-2", "name": "Example Ladder Co. 2"}
+    assert at.hub.r.duty(at.hub.id["casey"], "c1")["items"][0]["place"] == now["place"]
+    # without a place: "on" again is what it was, another 24 h, and the place stays
+    again = at()["current"]
+    assert again["until"] == at.hub.clock() + R.DUTY_S and again["place"] == now["place"]
+
+
+@pytest.mark.parametrize("nowhere", [None, "", "no-such-house", "x" * 500])
+def test_no_place_and_an_unknown_one_never_lose_the_duty(at, nowhere):
+    at(place="example-1")
+    got = at(place=nowhere)
+    assert got["result"] == "applied" and got["current"]["on"] and got["current"]["place"] is None
+
+
+def test_an_empty_place_is_the_same_as_null_so_a_retry_stays_one(at):
+    at(seq=1, place=None)
+    assert at(seq=1, place="")["result"] == "unchanged"
+
+
+def test_off_clears_it_and_is_never_refused_for_it(at):
+    at(place="example-1")
+    got = at(on_=False, place=7)
+    assert got["result"] == "applied" and got["current"]["place"] is None
+    assert at()["current"]["place"] is None                          # on again: nothing is remembered
+    with pytest.raises(R.Invalid):
+        at(place=7)
+
+
+def test_the_place_is_part_of_what_a_seq_stood_for(at):
+    at(seq=1, place="example-1")
+    assert at(seq=1, place="example-1", age=5)["result"] == "unchanged"
+    for other in ({"place": "example-2"}, {"place": None}, {}):
+        with pytest.raises(R.SeqReused):
+            at(seq=1, **other)
+
+
+def test_two_phones_the_later_tap_names_the_place(at):
+    at(place="example-1", phone="p1")
+    at.hub.clock.t += 100
+    at(place="example-2", phone="p2")
+    late = at(place="example-1", phone="p1", age=50)                 # tapped before p2's, delivered after
+    assert late["result"] == "superseded" and late["current"]["place"]["id"] == "example-2"
+
+
+def test_a_firehouse_reworded_shows_its_new_name_and_one_removed_the_name_it_had(at):
+    at(place="example-1")
+    at.sites[0]["name"] = "Example Engine & Hose 1"
+    assert shown(at.hub) == "Example Engine & Hose 1"
+    del at.sites[0]
+    assert shown(at.hub) == "Example Engine Co. 1"
+    assert at()["current"]["place"]["id"] == "example-1"             # still on duty there, until they say otherwise
+    assert at(place="example-1")["current"]["place"] is None         # it can't be chosen again
+
+
+def test_the_real_firehouses_each_have_an_id_of_their_own():
+    from sizeup.cad.mapview import load_firehouses
+    ids = [f.get("id") for f in load_firehouses()]
+    assert all(ids) and len(set(ids)) == len(ids) and all(re.fullmatch(r"[a-z0-9-]{1,32}", i) for i in ids)
+
+
+def test_a_new_place_without_until_is_judged_as_of_the_tap(at):
+    """On duty for an hour; the place changed 10 minutes before the end with no signal, delivered 30 minutes after."""
+    at(place="example-1", until=T0 + 3600)
+    at.hub.clock.t = T0 + 3600 + 1800
+    got = at(place="example-2", age=1800 + 600)
+    assert got["result"] == "applied"
+    assert got["current"] == {"on": False, "since": None, "until": None, "updated_at": T0 + 3000, "place": None}
+    assert at.hub.r.duty(at.hub.id["casey"], "c1")["items"] == []                  # no new 24 h
+    stored = at.hub.mdb.db.execute("SELECT body FROM responder_changes ORDER BY id DESC LIMIT 1").fetchone()[0]
+    assert json.loads(stored)["until"] == T0 + 3600 and json.loads(stored)["place"]["id"] == "example-2"
+
+
+def test_new_hours_without_a_place_keep_it_also_one_since_taken_off_the_list(at):
+    at(place="example-1", until=T0 + 3600)
+    del at.sites[0]
+    got = at(until=T0 + 7200)["current"]
+    assert (got["since"], got["until"]) == (T0, T0 + 7200)
+    assert got["place"] == {"id": "example-1", "name": "Example Engine Co. 1"}
+
+
+# -- the hub attaches a page card to a call ----------------------------------------------------------------------------
+
+
+def _swept(tmp_path):
+    """Separate cards: the county's event had one engine when the page came. The county then adds the rest, and the hub
+    moves the page onto the call and dismisses its card (sources._sweep_pages)."""
+    rig = AutoRig(tmp_path)
+    county = feed(rig, units=("E61",))
+    rig.at(6 * 60)
+    page = rig.page("p1", gas_page(where="220 Samplewerth Place, between Specimen Street and the dead end"))["id"]
+    assert page != county
+
+    def attach():
+        rig.at(6 * 60 + 30)
+        rig.feed.change("A1", location="20 SAMPLEWORTH PL, RYE BROOK (REAR)")
+        rig.poll()
+        rig.at(7 * 60)
+        rig.feed.change("A1", units=("E61", "E58", "L30"))
+        rig.poll()
+    return rig, Hub(tmp_path, cad=rig.cad, clock=rig.clock), page, county, attach
+
+
+def _read_again(tmp_path, monkeypatch):
+    """Separate cards: the first reading of the page had no place. Its repeat names one, and the hub moves it onto the
+    county's call and dismisses the card (sources.rematch_page)."""
+    lost_number(monkeypatch)
+    rig = AutoRig(tmp_path)
+    places(rig)
+    county = feed_event(rig, "A1", FEED_AT, ("E60",), typ="INVEST/GAS-ODOR")
+    rig.at(90)
+    page = rig.page("p1", "Port Chester Fire Department, full response, inside odor of gas.")["id"]
+    assert page != county
+
+    def attach():
+        rig.at(100)
+        assert rig.page("p2", FEED_PAGE)["id"] == county
+    return rig, Hub(tmp_path, cad=rig.cad, clock=rig.clock), page, county, attach
+
+
+@pytest.mark.parametrize("path", ["the county's update", "the page read again"])
+def test_a_card_the_hub_attaches_to_the_call_takes_its_answers_there(tmp_path, monkeypatch, streets, path):
+    if path == "the county's update":
+        streets(DISTRICT_STREETS)
+    rig, hub, page, county, attach = _swept(tmp_path) if path == "the county's update" \
+        else _read_again(tmp_path, monkeypatch)
+    hub.answer(county, "jordan")
+    hub.answer(page, "casey")
+    hub.answer(page, "val", "not_coming")
+    assert sorted(hub.listed(county)) == [("Jordan", "responding")]          # two cards, two calls so far
+    attach()
+    assert rig.cad.store.incident(page)["status"] == "dismissed"
+    assert rig.cad.store.one("SELECT 1 AS x FROM page_merges WHERE merged_at IS NOT NULL") is None
+    want = [("Casey", "responding"), ("Jordan", "responding"), ("Val", "not_coming")]
+    assert sorted(hub.listed(county)) == want and sorted(hub.listed(page)) == want
+    assert page in hub.r.calls.linked(0)
+
+
+# -- nobody who stood down shows as responding again ---------------------------------------------------------------------
+
+
+def _stood_down(tmp_path):
+    """Val: responding on call A, then "not coming" on the page's card shown inside A."""
+    rig, hub, page, a = _nested(tmp_path)
+    hub.answer(a)
+    rig.at(60)
+    hub.answer(page, status="not_coming")
+    assert _both(hub, a, page) == ["not_coming"] * 2
+    rig.at(70)
+    return rig, hub, page, a
+
+
+def _anew(rig, hub, call):
+    rig.at(200)
+    hub.answer(call)
+    assert dict(hub.listed(call))["Val"] == "responding"
+
+
+@pytest.mark.parametrize("taken_out", [True, False], ids=["taken out, then merged", "merged from the nest"])
+def test_a_stand_down_still_counts_after_a_merge_into_another_call(tmp_path, taken_out):
+    rig, hub, page, a = _stood_down(tmp_path)
+    if taken_out:
+        b = _second_call(rig)
+    else:
+        hub.r.settle()
+        with mock.patch.object(rig.cad.sources, "settle_nested"), mock.patch.object(rig.cad.sources, "_recheck_safe"):
+            b = _second_call(rig)
+    rig.cad.sources.merge_page(page, b, "Lt. Test")
+    assert _both(hub, a, b) == ["not_coming"] * 2
+    assert hub.r.responders(a, hub.id["val"], "p1")["counts"]["not_coming"] == 1
+    _anew(rig, hub, a)
+    assert dict(hub.listed(b))["Val"] == "not_coming"
+
+
+@pytest.mark.parametrize("taken_out", [True, False], ids=["after it came back out", "from the nest"])
+def test_a_stand_down_still_counts_after_separate(tmp_path, taken_out):
+    rig, hub, page, a = _stood_down(tmp_path)
+    if taken_out:
+        _second_call(rig)
+        assert card_of(rig, page) is None
+    rig.cad.sources.separate_page(page, "Lt. Test")
+    assert _both(hub, a, page) == ["not_coming"] * 2
+    _anew(rig, hub, a)
+    assert _both(hub, a, page) == ["responding", "not_coming"]
+
+
+def test_a_stand_down_still_counts_after_a_merge_is_undone(tmp_path):
+    rig, hub, page, county = _two_cards(tmp_path)
+    hub.answer(county)
+    rig.at(30)
+    rig.cad.sources.merge_page(page, county, "Lt. Test")
+    hub.answer(page, status="not_coming")
+    rig.at(60)
+    rig.cad.sources.unmerge_page(page, "Lt. Test")
+    assert _both(hub, county, page) == ["not_coming"] * 2
+    _anew(rig, hub, county)
+
+
+def test_a_stand_down_still_counts_when_the_hub_attaches_the_page_elsewhere(tmp_path):
+    """Nested in A, then attached by the hub to B: A keeps the stand-down and reads nothing else of B's."""
+    rig, hub, page, a = _stood_down(tmp_path)
+    b = _second_call(rig)
+    rig.cad.sources._sweep_pages(b, [rig.cad.store.incident(page)], closed=False)
+    assert rig.cad.store.incident(page)["status"] == "dismissed"
+    hub.answer(b, "jordan")
+    assert hub.listed(a) == [("Val", "not_coming")]
+    assert sorted(hub.listed(b)) == [("Jordan", "responding"), ("Val", "not_coming")]
+    _anew(rig, hub, a)
+
+
+def test_a_stand_down_on_the_call_still_counts_on_the_card_that_leaves(tmp_path):
+    """The other way round: responding on the page's card, then not coming on the call. It adds nobody to the card."""
+    rig, hub, page, a = _nested(tmp_path)
+    hub.answer(page)
+    rig.at(60)
+    hub.answer(a, status="not_coming")
+    hub.answer(a, "casey", "not_coming")                     # never answered the page's card
+    b = _second_call(rig)
+    rig.at(70)
+    rig.cad.sources.merge_page(page, b, "Lt. Test")
+    assert hub.listed(b) == [("Val", "not_coming")]
+    assert sorted(hub.listed(a)) == [("Casey", "not_coming"), ("Val", "not_coming")]
+
+
+@pytest.mark.parametrize("on_the_card", [True, False], ids=["also answered on the card", "only on the two calls"])
+@pytest.mark.parametrize("how", ["merged by a person", "attached by the hub"])
+def test_an_old_calls_stand_down_never_replaces_an_answer_given_on_the_new_call(tmp_path, how, on_the_card):
+    """Nested in A, with B open beside it. Coming to B, not coming to A: the page then goes to B."""
+    rig, hub, page, a = _nested(tmp_path)
+    hub.r.settle()
+    with mock.patch.object(rig.cad.sources, "settle_nested"), mock.patch.object(rig.cad.sources, "_recheck_safe"):
+        b = _second_call(rig)
+    hub.answer(b, status="arrived")
+    rig.at(60)
+    if on_the_card:
+        hub.answer(page)
+    rig.at(70)
+    hub.answer(a, status="not_coming")
+    assert card_of(rig, page)["into"] == a
+    rig.at(80)
+    if how == "merged by a person":
+        rig.cad.sources.merge_page(page, b, "Lt. Test")
+    else:
+        rig.cad.sources._sweep_pages(b, [rig.cad.store.incident(page)], closed=False)
+    assert rig.cad.store.incident(page)["status"] == "dismissed"
+    assert hub.listed(b) == [("Val", "arrived")] and hub.listed(page) == [("Val", "arrived")]
+    assert hub.listed(a) == [("Val", "not_coming")]
+
+
+# -- what settle() costs ------------------------------------------------------------------------------------------------
+
+
+def _copies(rig, iid: int, rows: list[dict]) -> list[int]:
+    """Incidents like this one, each with these columns changed."""
+    like = rig.cad.store.one("SELECT * FROM incidents WHERE id = ?", (iid,))
+    del like["id"]
+    out = []
+    with rig.cad.store.tx() as db:
+        for change in rows:
+            row = {**like, **change}
+            row.update({k: f"{row[k]}-{len(out)}-{change['source_ref']}" for k in ("number",) if row.get(k)})
+            out.append(db.execute(f"INSERT INTO incidents ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+                                  list(row.values())).lastrowid)
+    return out
+
+
+def _old_calls(rig, county: int, start: int, n: int) -> None:
+    ids = _copies(rig, county, [{"source_ref": f"feed:county:old{k}", "created_at": T0 - 30 * 86400, "status": "closed"}
+                                for k in range(start, start + n)])
+    with rig.cad.store.tx() as db:
+        db.executemany("INSERT INTO source_reports (source, ref, rank, label, incident_id, first_seen, updated_at, data) "
+                       "VALUES ('county', ?, 1, 'CAD', ?, 0, 0, '{}')", [(f"old{start + k}", i) for k, i in enumerate(ids)])
+
+
+def test_settle_costs_no_more_with_years_of_old_calls(tmp_path):
+    rig, hub, page, county = _two_cards(tmp_path)
+    cards = _copies(rig, page, [{"source_ref": f"monitor:c{k}", "status": "dismissed", "closed_at": T0 + 30}
+                                for k in range(5)])
+    with rig.cad.store.tx() as db:
+        db.executemany("INSERT INTO source_reports (source, ref, rank, label, incident_id, first_seen, updated_at, data) "
+                       "VALUES ('paging', ?, 1000, 'Paging', ?, 0, 0, '{}')", [(f"c{k}", county) for k in range(5)])
+    hub.r.settle()                                            # the pairs written once; then what every change costs
+    assert set(cards) <= set(hub.r.calls.family(county)[1])
+
+    def settle() -> list[tuple]:
+        asked, q = [], rig.cad.store.q
+        with mock.patch.object(rig.cad.store, "q", lambda sql, args=(): asked.append((sql, args)) or q(sql, args)):
+            hub.r.settle()
+        return asked
+
+    _old_calls(rig, county, 0, 20)
+    few = settle()
+    _old_calls(rig, county, 20, 400)
+    many = settle()
+    assert len(many) == len(few) > 0
+    for sql, args in many:                                    # and none of them reads through the old ones
+        plan = [r["detail"] for r in rig.cad.store.q(f"EXPLAIN QUERY PLAN {sql}", args)]
+        assert not [x for x in plan if re.match(r"SCAN (i|r|incidents|source_reports)\b", x)], (sql, plan)

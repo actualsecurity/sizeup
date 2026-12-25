@@ -12,11 +12,14 @@ import pytest
 
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.limits import Limits
+from sizeup.api.v1.responding import ResponderService
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.routes import ROUTES
 from sizeup.api.v1.switches import Switches
 from sizeup.incoming import IncomingPages
 from sizeup.prealert import PreAlerts
+from sizeup.cloud.hubstore import MonitorDb
+from sizeup.responders import CadCalls, CadPeople, Responders
 from tests.test_api_v1_reads import link_radio, seed
 from tests.test_settings import post
 
@@ -28,6 +31,10 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
     # (decided 2026-12-24, docs/mobile-api.md "Scope"): these write the pre-alert's own tables, never a call or a unit
     ("PUT", "/api/v1/me/incoming-pages/{key}"): "raising an incoming page, by a person an admin allowed to (#1229)",
     ("PUT", "/api/v1/me/incoming-pages/{key}/cancellation"): "cancelling the person's own incoming page (#1229)",
+    ("PUT", "/api/v1/me/incidents/{id}/response"):
+        "the person's own answer for a call, kept in hub.sqlite (#567): no incident, unit or chronology changes",
+    ("PUT", "/api/v1/me/duty"):
+        "the person's own duty, kept in hub.sqlite (#567): nothing of the CAD changes",
 }
 
 PEOPLE = {"Bearer t-viewer": "val@example.org", "Bearer t-dispatcher": "jordan@example.org",
@@ -41,8 +48,11 @@ def resolver(headers):
 
 
 def make_v1(cad):
+    cad.responders = ResponderService(Responders(MonitorDb(":memory:"), CadPeople(cad.store), CadCalls(cad.store)),
+                                      cad, lambda: True)
     # (stream on too: the change log's routes then reach their own fail-closed 503, not a flag-off 404)
-    return V1(switches=Switches(lambda: True, lambda: {"reads": True, "auth": True, "incoming_page": True, "stream": True}), resolver=resolver, cad=cad,
+    flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True}
+    return V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
 
@@ -111,7 +121,8 @@ FAIL_CLOSED = {"/api/v1/changes", "/api/v1/stream"}
 def all_gets(cad):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
-             "/api/v1/incoming-page": "", "/api/v1/me": "", "/api/v1/changes": "", "/api/v1/stream": ""}
+             "/api/v1/incoming-page": "", "/api/v1/me": "", "/api/v1/duty": "", "/api/v1/changes": "",
+             "/api/v1/stream": ""}
     out = []
     for r in ROUTES:
         if r.method != "GET" or r.path == "/api/v1/meta":
@@ -134,11 +145,24 @@ def test_no_read_changes_a_byte_of_the_cad_for_any_kind_of_person(cad, token):
         if token != "Bearer t-inactive" and path in FAIL_CLOSED:
             assert status == 503, (path, status)
             continue
-        assert status in ((403,) if token == "Bearer t-inactive" else (200, 404)), (path, status)
+        # (responder status is for the people on the list; an unknown email can't sign in, and is refused here too)
+        refused = token == "Bearer t-inactive" or (token == "Bearer t-unknown" and path.endswith(("/responders", "/duty")))
+        assert status in ((403,) if refused else (200, 404)), (path, status)
         if "999999" not in path:
-            assert status == (403 if token == "Bearer t-inactive" else 200), path
+            assert status == (403 if refused else 200), path
     assert fingerprint(cad) == before
     assert cad.store.one("SELECT COUNT(*) AS n FROM operators")["n"] == people_before     # nobody was added by a read
+
+
+def test_a_persons_own_answer_and_duty_change_nothing_in_the_cad(cad):
+    v1 = make_v1(cad)
+    before = fingerprint(cad)
+    for path, body in ((f"/api/v1/me/incidents/{cad.ids[0]}/response", {"status": "responding", "to": "scene"}),
+                       ("/api/v1/me/duty", {"on": True})):
+        raw = json.dumps({**body, "seq": 1, "age_s": 0}).encode()
+        status, out, _, _ = v1.respond("PUT", path, "", {"Authorization": "Bearer t-viewer"}, read=lambda n: raw)
+        assert status == 200 and json.loads(out)["result"] == "applied", (path, out)
+    assert fingerprint(cad) == before
 
 
 def test_an_unknown_email_is_a_viewer_and_is_never_added(cad):

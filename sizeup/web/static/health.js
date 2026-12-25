@@ -511,6 +511,13 @@ const StationHealth = (() => {
         kids.push(t, dl([["Clips 1 h", `${nh.gpu || 0} GPU · ${nh.station || 0} station · ${nh.aws || 0} AWS · ${nh.back || 0} back`,
           nn && off / nn > 0.5 ? "hl-warn" : ""]]));
       }
+      const two = sp.second || {};          // our pages' two readings (sizeup/pagepick.py)
+      if (Object.keys(two).length) {
+        const t = el("h3", "hl-sub", "Second reading");
+        t.title = "Our pages read by two engines, last 7 days: the same address, or which reading stayed";
+        kids.push(t, dl([["Pages 7 d", `${two.agree || 0} agree · ${two.kept || 0} first kept · ${two.used || 0} second used · `
+          + `${two.undecided || 0} undecided`, ""]]));
+      }
       const lat = sp.latency || [];
       if (lat.length) {
         const lh = el("h3", "hl-sub", "Speech-to-text latency");
