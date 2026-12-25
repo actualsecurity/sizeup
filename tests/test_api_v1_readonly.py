@@ -35,7 +35,7 @@ def resolver(headers):
 
 
 def make_v1(cad):
-    return V1(switches=Switches(lambda: True, lambda: {"reads": True, "auth": True}), resolver=resolver, cad=cad,
+    return V1(switches=Switches(lambda: True, lambda: {"reads": True, "auth": True, "media": True}), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
 
@@ -94,12 +94,20 @@ def cad(tmp_path):
 def all_gets(cad):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
-             "/api/v1/me": ""}
+             "/api/v1/me": "", "/api/v1/channels": ""}
+    # a recording to read (#564): a row on a channel with Record on, and its audio
+    link_radio(cad, cad.ids[0], "FG1-clip", "", "On scene")
+    cad.channel_record, cad.has_clip = lambda label: True, lambda cid: cid == "FG1-clip"
+    cad.clip_audio = lambda cid: b"RIFF" + bytes(64)
     out = []
     for r in ROUTES:
         if r.method != "GET" or r.path == "/api/v1/meta":
             continue
-        if "{id}" in r.path:
+        if r.path == "/api/v1/clips/{id}/audio":
+            out += [(r.path.replace("{id}", i), "") for i in ("FG1-clip", "999999")]
+        elif r.path == "/api/v1/channels/{key}/recordings":
+            out += [(r.path.replace("{key}", k), "") for k in ("fm:FG1", "999999")]
+        elif "{id}" in r.path:
             out += [(r.path.replace("{id}", str(i)), "") for i in cad.ids + [999999]]       # and one that is not there
         else:
             assert r.path in paths, f"{r.path}: a new read route: add it to this guard"
@@ -110,9 +118,10 @@ def all_gets(cad):
 @pytest.mark.parametrize("token", sorted(PEOPLE))
 def test_no_read_changes_a_byte_of_the_cad_for_any_kind_of_person(cad, token):
     people_before = cad.store.one("SELECT COUNT(*) AS n FROM operators")["n"]
+    gets = all_gets(cad)                                     # (it seeds the recording: before the fingerprint)
     before = fingerprint(cad)
     v1 = make_v1(cad)
-    for path, query in all_gets(cad):
+    for path, query in gets:
         status = v1.respond("GET", path, query, {"Authorization": token})[0]
         assert status in ((403,) if token == "Bearer t-inactive" else (200, 404)), (path, status)
         if "999999" not in path:

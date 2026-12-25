@@ -88,13 +88,4 @@ allOf:
       radio:
         type: array
         items:
-          type: object
-          required: [id, at, channel, text, unit, emergency, has_audio]
-          properties:
-            id: {type: string}
-            at: {type: number}
-            channel: {type: string}
-            text: {type: string}
-            unit: {type: string, description: "The talker's alias as the row says it; no radio ID."}
-            emergency: {type: boolean}
-            has_audio: {type: boolean}
+          $ref: ./RadioRow.yaml

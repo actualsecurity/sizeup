@@ -145,8 +145,8 @@ class V1:
         try:
             if not public and (refused := self._forbidden(route, principal)):
                 return refused
-            ctx = Ctx(parse_qs(query), headers, params, principal, self.switches.features(), self.reads,
-                      method, peer, read)
+            ctx = Ctx(parse_qs(query), headers, params, principal, features=self.switches.features(), reads=self.reads,
+                      limits=self.limits, method=method, peer=peer, read=read)
             # a handler answers (status, object), (status, object, headers) (object None: no body, a 304, #560) or a
             # finished (status, body, content type, headers), which is what errors.error() makes
             res = route.handler(ctx)
@@ -182,8 +182,9 @@ class V1:
         if not self.limits.enter_signin():
             return self._raw(self.auth.slow_down(route.path, 503, 1))
         try:
-            ctx = Ctx(parse_qs(query), headers, params, None, self.switches.features(), self.reads, method, peer,
-                      lambda limit: body if body is None or len(body) <= limit else None)
+            ctx = Ctx(parse_qs(query), headers, params, None, features=self.switches.features(), reads=self.reads,
+                      limits=self.limits, method=method, peer=peer,
+                      read=lambda limit: body if body is None or len(body) <= limit else None)
             return self._raw(route.handler(ctx))
         finally:
             self.limits.leave_signin()

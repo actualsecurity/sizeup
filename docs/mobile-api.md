@@ -807,7 +807,7 @@ over a cap, switched off, over before they could be sent), for the last 24 hours
 | Media | Today | For the app |
 |---|---|---|
 | Clip / dispatch WAV | `GET /api/audio/<id>.wav`, `/api/cad/dispatch/<id>.wav` with the cookie | `GET /api/v1/media/clip/<id>` with a bearer returns `{url, expires_at}`: an **S3 presigned URL** (clips already in S3) or a **hub-signed media URL** (`/m/<token>`, HMAC, 5 min, bound to the device and the object). AVPlayer and ExoPlayer can't reliably send `Authorization` on streamed media, hence URLs |
-| Live radio and clips | console only | [§5.1](#51-radio-audio-live-and-recorded-564-spec-only): the token in a header, no signed URL |
+| Live radio and clips | console only | [§5.1](#51-radio-audio-live-and-recorded-564): the token in a header, no signed URL |
 | Listen | presigned S3, 20 min, random key | reused as is |
 | Format | WAV (no ffmpeg in the hub image) | WAV is about 1 MB a minute. **ffmpeg in the hub image** (D11) gives AAC at 24 kbit/s, 0.18 MB a minute, before the app plays much audio on cellular. The image grows by about 40-80 MB (**unverified**) |
 | Camera live HLS | proxied, cookie, 8 streams hub-wide | a hub-signed token in the path; the hub **rewrites playlists** so every chunklist and segment URL carries it. Mobile viewers count against `STREAM_MAX` (8), so the app shows "busy" gracefully. About 26 KB/s per stream |
@@ -819,11 +819,13 @@ over a cap, switched off, over before they could be sent), for the last 24 hours
 **Unverified:** OpenFreeMap's terms for app traffic and offline packs (free, keyless, no SLA; confirm before shipping
 offline maps, or self-host PMTiles of the response area); the camera sources' terms for redistribution to mobile viewers.
 
-### 5.1 Radio audio: live and recorded (#564, spec only)
+### 5.1 Radio audio: live and recorded (#564)
 
 A responder on the way hears the channel, on cellular, with the phone locked, often in a car. Speech-to-text mishears;
-the recording is the truth. **Nothing here is served yet** and the paths are not in `openapi.yaml`
-(`tests/test_api_v1_audio_spec.py` holds them). Behind the `media` feature, a signed-in device, role `read`.
+the recording is the truth. **The recordings are built** (the list, a channel's newest transmissions, a clip's audio and
+the rows' new fields), behind the `media` feature, which is off. **Live listening is not**: its paths are not in
+`openapi.yaml` (`tests/test_api_v1_audio_spec.py` holds them), and it waits for a test on a real phone. All need a
+signed-in device with role `read`.
 
 | Endpoint | What |
 |---|---|
@@ -831,16 +833,21 @@ the recording is the truth. **Nothing here is served yet** and the paths are not
 | `GET /api/v1/listen?channel=…` | listen live: one long NDJSON answer |
 | `GET /api/v1/listen/{listen_id}/keep` | still listening |
 | `GET /api/v1/listen/{listen_id}/end` | stop now |
+| `GET /api/v1/channels/{key}/recordings` | a channel's newest transmissions (`limit`, `since`) |
 | `GET /api/v1/clips/{id}/audio` | a recording |
 
 All are GETs. A listen is a lease in the hub's memory: it changes no dispatch data and writes no database. The call's
-transmissions are already in `GET /api/v1/incidents/{id}` (`radio`: id, channel, time, text, `has_audio`). It does
-**not** send their length today: the handler adds `duration_s`, `channel_key` and `voice_at_s` (`schemas/RadioAudio.yaml`).
+transmissions are already in `GET /api/v1/incidents/{id}` (`radio`), each with `has_audio`, `duration_s`, `channel_key` and, for a page, `voice_at_s`.
 
-**Who may hear what** is the console's rules, checked on the hub for the list, for every new transmission of a listen
-and for every clip: other P25 systems only for a signed-in person (a device always is one), then the relay's `may_hear`
-hook. Encrypted, Record off, and tier off or activity-only channels are not listed and never streamed. A recording made
-before Record was turned off stays playable, as on the console.
+**Who may hear what** is checked on the hub at each request, for the list, a channel's recordings, a call's rows, every
+clip by its own id (and, when built, every new transmission of a listen). Encrypted, Record off, and tier off or
+activity-only channels are refused: not listed, `has_audio` false, `channel_key` null, the clip a 404. So is a
+talkgroup the station has not listed, since nothing says it may be played. After a hub restart the last talkgroup rows
+the station sent are used until it reports again (#1248), so what was playable stays so with the station away; one
+turned off from the hub meanwhile is refused at once. One turned off at the station itself while it can't reach the hub
+is not known here until its next report. Another P25 system's traffic is
+for signed-in people, and a device always is one. **One difference from the console:** its `/api/audio` still plays a
+clip recorded before Record was turned off; the app does not.
 
 **The live rules** (#986): the station streams a channel only while some listen or console listener holds it. Live
 chunks are never stored, never shown as a recording, never sent to speech-to-text. The recording is the clip.
@@ -933,6 +940,16 @@ which replaces the signed media URL above for clips (cameras and HLS still need 
 - **Fetch** what the person taps, and at most the next few. Not a whole call unasked. Honour Low Data Mode.
 - **Cache.** `Cache-Control: private, max-age=86400`, with an ETag. Files stay out of backups and are deleted on sign-out
   and on `device_revoked`.
+- **A slow phone** holds no v1 request slot and no lock, and about 32 KB of memory, not the file: the clip is put in an
+  unnamed temporary file and sent in pieces, the mu-law form converted as it goes. Downloads have their own cap (4 a
+  device, 64 on the hub: 503 `busy`). One that takes nothing for 120 s, or is still going at a deploy, is closed; the
+  app resumes with `Range` and `If-Range`. Why 120 s: a socket reports room again only after much of its buffer has
+  drained, and a phone reading steadily at 16 KB/s left one write waiting 35 s. Measured on a development Mac over
+  localhost, 20 phones at once at 16 KB/s each, a 2-minute clip (1.9 MB; 0.96 MB as mu-law): all 20 whole; process
+  memory up 6 to 8 MB in either form; `/api/v1/channels` answered in 1 to 9 ms meanwhile. The request slots (8) are held
+  while the clip is read from the store, not while it is sent: of 20 asking in the same instant one got 503 `busy`, and
+  none when spread over half a second. At most 3 clips are
+  read from the store at once, so a slow store can't take all 8: the next waits 1 s, then gets 503 `busy`.
 
 #### Alerts, lock screen, CarPlay
 
@@ -951,8 +968,8 @@ which replaces the signed media URL above for clips (cameras and HLS still need 
 
 The station does not change. On the hub: a reader that follows the streams of several channels, and a lease per
 listener (today a fixed 6 s); a streaming answer in `/api/v1` (its handlers return whole bodies today), which holds no
-request slot; `alert` lines; the five handlers; the three row fields. About 600 lines and as much again of tests, in
-two PRs (recordings first: they are small and useful alone). All of it waits for device sign-in (#558).
+request slot; `alert` lines; the four listen and list handlers' live half. The recordings are built. Both use device sign-in (#558):
+`[mobile] features` takes `"media"` only together with `"auth"`, and the hub refuses to start otherwise.
 
 Sources: Apple, [playback category](https://developer.apple.com/documentation/avfaudio/avaudiosession/category-swift.struct/playback),
 [HLS authoring specification](https://developer.apple.com/documentation/http-live-streaming/hls-authoring-specification-for-apple-devices),

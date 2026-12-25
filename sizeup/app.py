@@ -752,6 +752,9 @@ class App:
             self._wire_receiver(r)
         self.cad.paging = lambda: self.paging_state()
         self.cad.has_clip = self.has_clip
+        self.cad.clip_audio = self.clip                                    # the app's recordings (#564)
+        self.cad.channel_record = lambda label: self.channel_pref(label).get("record", True)
+        self.cad.station_here = lambda: True
         # A page that isn't ours naming our units is flagged (#115's safety net): the feed's unit matcher, for the
         # Radio view's rows too.
         self.cad.comms.names_ours = self.cad.feed.names_ours

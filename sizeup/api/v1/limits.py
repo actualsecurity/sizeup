@@ -34,6 +34,9 @@ WRITE_RATE, WRITE_BURST = 2.0, 10.0
 ANON_RATE, ANON_BURST = 5.0, 15.0            # one client address with no principal
 ALL_ANON_RATE, ALL_ANON_BURST = 50.0, 100.0  # every such client together
 STREAMS_PER_DEVICE = 2
+DOWNLOADS_PER_DEVICE, DOWNLOADS = 4, 64       # clip downloads being sent at once (#564): a thread and a file each
+STORE_READS, STORE_WAIT_S = 3, 1.0            # clips being read from the store at once, each holding a request slot;
+                                              # the next waits this long, then 503: a slow store can't take all 8
 META_RATE, META_BURST = 50.0, 600.0           # `meta`, from every address together
 SIGNIN_RATE, SIGNIN_BURST = 50.0, 600.0       # anonymous sign-in requests, every address together: their own
 SIGNIN_ADDR_RATE, SIGNIN_ADDR_BURST = 2.0, 120.0          # ... one address's (IPv6: one /64)
@@ -77,6 +80,8 @@ class Limits:
                         "signin": Bucket(SIGNIN_BURST, clock())}
         self._busy = 0
         self._streams: dict[str, int] = {}
+        self._downloads: dict[str, int] = {}
+        self._store_reads = threading.BoundedSemaphore(STORE_READS)
 
     def _take(self, buckets: dict, key: str, rate: float, burst: float, now: float) -> int:
         """0: taken. Else the seconds until a token is back. Caller holds the lock."""
@@ -190,3 +195,32 @@ class Limits:
     def streams(self) -> int:
         with self._lock:
             return sum(self._streams.values())
+
+    def open_download(self, device: str) -> bool:
+        """A clip download starts: apart from the request slots, so a slow phone holds none of those. close_download
+        when its last byte is sent or the phone is gone."""
+        with self._lock:
+            if (self._downloads.get(device, 0) >= DOWNLOADS_PER_DEVICE
+                    or sum(self._downloads.values()) >= DOWNLOADS):
+                return False
+            self._downloads[device] = self._downloads.get(device, 0) + 1
+            return True
+
+    def close_download(self, device: str) -> None:
+        with self._lock:
+            n = self._downloads.get(device, 0) - 1
+            if n > 0:
+                self._downloads[device] = n
+            else:
+                self._downloads.pop(device, None)
+
+    def downloads(self) -> int:
+        with self._lock:
+            return sum(self._downloads.values())
+
+    def open_store_read(self) -> bool:
+        """A clip is about to be read from the store; waits STORE_WAIT_S for one of STORE_READS. close_store_read after."""
+        return self._store_reads.acquire(timeout=STORE_WAIT_S)
+
+    def close_store_read(self) -> None:
+        self._store_reads.release()
