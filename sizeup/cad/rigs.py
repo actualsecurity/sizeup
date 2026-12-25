@@ -12,7 +12,7 @@ handover forgets every fix, and the rigs are placed by status again (mapview.loc
     choose_phone(email, device)   this device stands in for the rig (on another one it takes over; undoes not_in_rig)
     free_phone(email, device)     that device signed out or was revoked: if it was the chosen one, none is, fix dropped
     not_in_rig(email, device)     the chosen device says it isn't in the rig: off until the unit is on ANOTHER call
-    sharing(unit, now)     Sharing(on, reason, until): a pure read
+    sharing(unit, now)     Sharing(on, reason, until): a pure read; from being put on a call until back in quarters
     take(fix, by, device)  one fix from that device signed in as `by` -> the position kept, or FixRefused(code, message)
     put(unit, position)    another source's fix (a vendor feed; tests and dev: Cad._feed_position)
     positions()            {unit: position}: what Cad.positions returns
@@ -207,14 +207,14 @@ class Rigs:
                 (q, since))} if q else {}
             got = (key, {u["name"]: u for u in store.units()},
                    {r["id"] for r in store.q("SELECT id FROM incidents WHERE status IN ('queued', 'pending', 'active')")},
-                   store.recent_clears(since), back)
+                   store.last_clears(since), back)
             self._rows = got
         return got[1:]
 
     def sharing(self, unit: str, now: float | None = None) -> Sharing:
         """May this unit's device location be used now? On while it is on an open call (ON_CALL_MAX_S at most) and on
-        its way back from one (mapview.locate's "returning": until the in-quarters status, or the drive home plus the
-        return margin, RETURN_MAX_S at most)."""
+        its way back from one, reached or not, until it is in quarters (the status, or its device at its station), the
+        drive home plus the return margin, or RETURN_MAX_S after clearing (_way_home_s)."""
         return self._sharing(unit, self.cad.clock() if now is None else now, self.enabled(), self._tied())
 
     def arrived(self, unit_id: int, cleared_at: float) -> bool:
@@ -250,20 +250,30 @@ class Rigs:
             if since and now < since + ON_CALL_MAX_S:
                 return Sharing(True, "on_call", since + ON_CALL_MAX_S)
             return Sharing(False, "not_on_call", None)
-        station = next((f for f in self.cad.firehouses if f["name"] == u.get("station")), None)
-        clear = clears.get(u["id"])
-        if clear and self.arrived(u["id"], clear["cleared_at"]):
-            return Sharing(False, "in_quarters", None)
-        # reported in quarters since it cleared: that trip home is over, whatever its status says later
-        if clear and back.get(u["id"], 0) > clear["cleared_at"] + mapview.QUARTERS_GRACE_S:
-            return Sharing(False, "in_quarters" if u["status"] == self.cad.eta.quarters_status else "not_on_call", None)
-        loc = mapview.locate(u, role, station, None, None, now, clear, self.cad.eta, self.cad.lists)
-        if loc and loc["where"] in ("returning", "near"):
-            until = min(loc["until"], loc["cleared_at"] + RETURN_MAX_S)
-            if now < until:
-                return Sharing(True, "returning", until)
         q = self.cad.eta.quarters_status
-        return Sharing(False, "in_quarters" if role == "free" and q and u["status"] == q else "not_on_call", None)
+        in_quarters = role == "free" and bool(q) and u["status"] == q
+        clear = clears.get(u["id"])
+        if clear is None or role == "onscene":
+            return Sharing(False, "in_quarters" if in_quarters else "not_on_call", None)
+        # back in quarters: its device said so, or the status has been since it cleared (not the release itself, #453),
+        # whatever it says later
+        if self.arrived(u["id"], clear["cleared_at"]) or (in_quarters and not mapview._released_with(u, clear)):
+            return Sharing(False, "in_quarters", None)
+        if back.get(u["id"], 0) > clear["cleared_at"] + mapview.QUARTERS_GRACE_S:
+            return Sharing(False, "in_quarters" if in_quarters else "not_on_call", None)
+        until = clear["cleared_at"] + self._way_home_s(u, clear)
+        if now < until:
+            return Sharing(True, "returning", until)
+        return Sharing(False, "in_quarters" if in_quarters else "not_on_call", None)
+
+    def _way_home_s(self, unit: dict, clear: dict) -> float:
+        """How long after clearing it may still be on its way back: the drive home plus the return margin (mapview's),
+        RETURN_MAX_S at most; RETURN_MAX_S where there is no drive to estimate (it never reached the call, the call has
+        no map point, or it has no home station)."""
+        home = next((f["ll"] for f in self.cad.firehouses if f["name"] == unit.get("station")), None)
+        if clear.get("onscene_at") is None or clear.get("lat") is None or clear.get("lon") is None or home is None:
+            return RETURN_MAX_S
+        return min(eta.return_window_s([clear["lon"], clear["lat"]], home, self.cad.eta), RETURN_MAX_S)
 
     # -- fixes in -----------------------------------------------------------------------------------------------
 

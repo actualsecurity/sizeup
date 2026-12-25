@@ -1114,14 +1114,18 @@ class Store:
             r["station"] = self.lists.station(r["name"])    # home firehouse: the data file, or Settings
         return rows
 
+    def last_clears(self, since: float) -> dict[int, dict]:
+        """unit id -> the latest call it cleared since then, reached or not {incident_id, number, lat, lon,
+        cleared_at, onscene_at} (rigs.py: a device shares on the way back from any call)."""
+        rows = self.q("SELECT a.unit_id, a.incident_id, a.cleared_at, a.onscene_at, i.number, i.lat, i.lon FROM assignments a "
+                      "JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at >= ? ORDER BY a.cleared_at, a.id", (since,))
+        return {r["unit_id"]: r for r in rows}           # the latest wins
+
     def recent_clears(self, since: float) -> dict[int, dict]:
         """unit id -> the latest call it cleared since then, having been on location there
         {incident_id, number, lat, lon, cleared_at} (where a returning rig drives home from:
         sizeup/cad/mapview.py locate()). A call it was cancelled from en route doesn't count."""
-        rows = self.q("SELECT a.unit_id, a.incident_id, a.cleared_at, a.onscene_at, i.number, i.lat, i.lon FROM assignments a "
-                      "JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at >= ? ORDER BY a.cleared_at, a.id", (since,))
-        latest = {r["unit_id"]: r for r in rows}         # the latest wins
-        return {k: r for k, r in latest.items() if r["onscene_at"] is not None}
+        return {k: r for k, r in self.last_clears(since).items() if r["onscene_at"] is not None}
 
     def unit(self, uid: int) -> dict:
         u = next((u for u in self.units() if u["id"] == uid), None)

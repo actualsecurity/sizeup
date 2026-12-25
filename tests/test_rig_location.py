@@ -791,3 +791,98 @@ def test_tie_and_remove_on_the_users_page(tmp_path):
             browser.close()
     finally:
         ws.shutdown()
+
+
+# -- cancelled or cleared before it arrived (from being put on a call until back in quarters) -----------
+
+
+def cancelled(c, clock, unit="E60", code="CN", after=60):
+    """Put on a call, responding, cancelled en route."""
+    inc = call(c, unit)
+    c.unit_status(uid(c, unit), {"status": "RS"})
+    clock.t += after
+    c.unit_status(uid(c, unit), {"status": code})
+    assert c.store.q("SELECT 1 AS x FROM assignments WHERE cleared_at IS NULL") == []
+    return inc
+
+
+def test_a_cancelled_rig_shares_on_its_way_back():
+    c, clock = make()
+    cancelled(c, clock)
+    cleared = clock.t
+    assert c.rigs.sharing("E60") == Sharing(True, "returning", cleared + rigs.RETURN_MAX_S)
+    # without a fix: placed by today's rule, never estimated from a call it didn't reach
+    assert marker(c, "E60")["place"] == "station" and c.locations()["E60"]["where"] == "station"
+    clock.t += 30
+    c.rigs.take(fix(clock), RIG, TAB)
+    assert marker(c, "E60")["place"] == "position" and c.locations()["E60"]["where"] == "position"
+    nxt = c.create({"type": "STRU", "address": "1 Test St", "lat": 41.0051, "lon": -73.6700, "operator": "x"})
+    units = {u["name"]: u for u in c.recommend(nxt["id"], {})["units"]}
+    assert "live position" in units["E60"]["reason"]
+    clock.t = cleared + rigs.RETURN_MAX_S + 1
+    assert not c.rigs.sharing("E60").on and c.positions() == {}
+
+
+def test_a_cancelled_rigs_fix_going_stale_on_the_way_back():
+    c, clock = make()
+    cancelled(c, clock)
+    c.rigs.take(fix(clock), RIG, TAB)
+    clock.t += mapview.POSITION_STALE_S + 1
+    assert marker(c, "E60")["stale"] is True and c.locations()["E60"]["where"] == "station"
+    clock.t += mapview.POSITION_MAX_AGE_S
+    assert marker(c, "E60")["place"] == "station" and c.locations()["E60"]["where"] == "station"
+    assert c.rigs.sharing("E60").reason == "returning"
+    c.rigs.take(fix(clock), RIG, TAB)
+    assert marker(c, "E60")["place"] == "position"
+
+
+def test_a_cancel_while_still_at_the_station_ends_with_two_fixes():
+    c, clock = make()
+    cancelled(c, clock, after=5)
+    c.rigs.take(home_fix(clock), RIG, TAB)
+    clock.t += 5
+    assert refused(c, home_fix(clock)) == "not_sharing"
+    assert c.rigs.sharing("E60") == Sharing(False, "in_quarters", None) and c.positions() == {}
+
+
+def test_cancelled_then_in_quarters():
+    c, clock = make()
+    cancelled(c, clock)
+    clock.t += 30
+    c.unit_status(uid(c, "E60"), {"status": "AQ"})
+    assert c.rigs.sharing("E60").reason == "in_quarters"
+
+
+def test_cancelled_then_put_on_another_call():
+    c, clock = make()
+    cancelled(c, clock)
+    c.rigs.take(fix(clock), RIG, TAB)
+    clock.t += 30
+    call(c, "E60")
+    assert c.rigs.sharing("E60").reason == "on_call" and "E60" in c.positions()
+    c.unit_status(uid(c, "E60"), {"status": "RS"})
+    c.unit_status(uid(c, "E60"), {"status": "CN"})
+    assert c.rigs.sharing("E60") == Sharing(True, "returning", clock.t + rigs.RETURN_MAX_S)
+
+
+def test_a_cancelled_rig_after_a_restart(tmp_path):
+    c, clock = make(tmp_path)
+    cancelled(c, clock)
+    until = c.rigs.sharing("E60").until
+    c2, _ = make(tmp_path, clock)
+    assert c2.rigs.sharing("E60") == Sharing(True, "returning", until) and c2.positions() == {}
+    c2.rigs.take(fix(clock), RIG, TAB)
+    assert "E60" in c2.positions()
+
+
+def test_cleared_before_arriving_and_from_a_call_with_no_map_point():
+    c, clock = make()
+    call(c, "E60")
+    clock.t += 30
+    c.unit_status(uid(c, "E60"), {"status": "AV"})                   # cleared, never responding
+    assert c.rigs.sharing("E60").until == clock.t + rigs.RETURN_MAX_S
+    c2, clock2 = make()
+    inc = c2.create({"type": "STRU", "address": "Nowhere in particular", "operator": "x"})
+    c2.dispatch(inc["id"], {"unit_ids": [uid(c2, "E60")], "operator": "x"})
+    clear_call(c2, clock2, inc)                                       # reached, but no drive home to estimate
+    assert c2.rigs.sharing("E60") == Sharing(True, "returning", clock2.t + rigs.RETURN_MAX_S)
