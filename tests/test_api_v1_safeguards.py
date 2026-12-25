@@ -695,7 +695,7 @@ def conf(tmp_path, text: str):
 def test_mobile_is_off_without_a_section_and_the_shipped_configs_say_off():
     assert load(ROOT / "config.example.toml").mobile_enabled is False
     hub = load(ROOT / "deploy" / "hub" / "config.hub.toml")
-    assert hub.mobile_enabled is False and (hub.mobile_max_requests, hub.mobile_max_streams) == (8, 64)
+    assert hub.mobile_enabled is False and (hub.mobile_max_requests, hub.mobile_max_streams) == (8, 128)
     assert "[mobile]" not in (ROOT / "deploy" / "station" / "config.station.toml").read_text()
 
 
@@ -818,3 +818,34 @@ def test_only_a_signed_in_request_waits(monkeypatch):
     assert v1.respond("GET", "/api/v1/things", "", {})[0] == 503
     assert v1.respond("GET", "/api/v1/meta", "", {})[0] == 503
     assert asked == [True, False]
+
+
+def test_an_alerts_burst_waits_for_a_slot_and_none_is_turned_away():
+    """A hundred phones, five reads each, in one instant (tools/mobile_burst.py): all wait their turn."""
+    limits = Limits()
+    got, start = [], threading.Barrier(500)
+
+    def read():
+        start.wait()
+        ok = limits.enter()
+        if ok:
+            time.sleep(0.005)
+            limits.leave()
+        got.append(ok)
+
+    threads = [threading.Thread(target=read) for _ in range(500)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert got.count(True) == 500
+
+
+def test_a_port_queue_the_kernel_would_cut_is_said_at_start(tmp_path):
+    f = tmp_path / "somaxconn"
+    f.write_text("128\n")
+    assert "128" in web_server.backlog_note(str(f)) and str(web_server.LISTEN_BACKLOG) in web_server.backlog_note(str(f))
+    for enough in ("512\n", "4096\n", "not a number"):
+        f.write_text(enough)
+        assert web_server.backlog_note(str(f)) == ""
+    assert web_server.backlog_note(str(tmp_path / "absent")) == ""

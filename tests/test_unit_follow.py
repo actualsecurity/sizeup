@@ -2,7 +2,7 @@
 
 The user: "can we add the same follow function and highlight function with our rigs/units/apparatus too? we will get
 rig location data in here soon enough". The aircraft layer's Follow and rings (#352) for our rigs, through one shared
-helper (mapfollow.js), and live fixes drawn as aircraft are (glide.js's follower), with no AVL provider yet.
+helper (mapfollow.js), and live fixes drawn as aircraft are (glide.js's follower), with sizeup/cad/rigs.py (#1285) the provider behind it.
 
   the hub     Cad.positions stays the single input. mapview.ingest() checks the generic ingest shape a future provider
               hands in ({unit, lat, lon, at, heading?, speed?, source}); Cad._feed_position() feeds one (tests and dev
@@ -149,7 +149,7 @@ def test_fed_fixes_reach_the_maps_through_cad_positions_alone():
 
 
 def test_no_provider_feeds_it():
-    """The source isn't chosen: nothing in the app sets Cad.positions or feeds fixes."""
+    """No vendor source is chosen: nothing in the app replaces Cad.positions or feeds another source's fixes."""
     for p in (ROOT / "sizeup").rglob("*.py"):
         t = p.read_text()
         assert "._feed_position(" not in t.replace("Cad._feed_position(", ""), p          # (named in docs, never called)

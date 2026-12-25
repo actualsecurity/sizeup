@@ -32,6 +32,7 @@ from sizeup import rbac
 from sizeup.fence import FencedWrite
 
 from . import reads
+from .changelog import ChangeLogClosed
 from .errors import JSON, error
 from .limits import STREAMS_PER_DEVICE, Limits
 from .principal import Refusal, Resolver, none_yet, person
@@ -92,6 +93,8 @@ class V1:
             return self._respond(method, path, query, headers, peer, read)
         except FencedWrite:
             raise                             # the handover signal: the server answers it as a 503
+        except ChangeLogClosed:               # a drain closed the log under a request still waiting for its slot
+            return error(503, "busy", "the hub is busy: try again", 1)
         except Exception as e:                # a v1 failure is v1's: the class only, never a token, header or body
             try:
                 self.log(f"api v1: {method} {self._where(path)} failed: {type(e).__name__}")

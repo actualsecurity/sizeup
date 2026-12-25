@@ -20,7 +20,7 @@
   #s-subtabs[hidden] { display: none; }
   /* Radio > Channels (names, Main, service) and Platform > Speech-to-text > Channel engines (record, transcribe, engine)
      are one RadioControls card each way, the other part's controls out of sight (radio-controls.js mount part) */
-  .radio-controls[data-part=names] :is([data-field=record], [data-field=transcribe], .tg-eng, .tg-mod, .tg-chall, .tg-ev, .tg-promote,
+  .radio-controls[data-part=names] :is([data-field=record], [data-field=transcribe], [data-field=second], .tg-eng, .tg-mod, .tg-chall, .tg-ev, .tg-promote,
     .tg-shadow, .tg-geng, .gsw, .rc-sync, .rc-cost, .rc-limit, .rc-tiers, .vocab-ph-engines) { display: none !important; }
   .radio-controls[data-part=engines] :is([data-field=main], [data-field=alerts], [data-field=activity], .tg-ren, .tg-svc, .tg-shortlbl,
     .vocab-text, .vocab-ph-names) { display: none !important; }
@@ -220,6 +220,7 @@
 
   /* Users > Activity (settings.js sActivity): one line a row, wrapping in a narrow page */
   .s-seen { white-space: nowrap; }
+  .s-rig { gap: var(--s-1); flex-wrap: wrap; }
   .s-act { max-block-size: none; }
   .s-act-row {
     display: grid; gap: var(--s-0) var(--s-3); align-items: baseline; padding-block: var(--s-1); border-block-end: var(--bw) solid var(--line);
