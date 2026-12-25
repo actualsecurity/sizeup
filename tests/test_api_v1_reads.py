@@ -120,7 +120,8 @@ def test_no_principal_is_a_401_and_a_flag_off_is_a_404(cad, path):
 def test_the_routes_need_a_device_the_reads_flag_and_the_least_role():
     from sizeup.api.v1.routes import ROUTES
     own = ("/api/v1/meta", "/api/v1/me", "/api/v1/changes", "/api/v1/stream")   # (the sign-in's and the change log's)
-    mine = [r for r in ROUTES if r.path not in own and r.flag != "incoming_page"]        # (incoming pages: test_incoming.py)
+    mine = [r for r in ROUTES if r.path not in own
+            and r.flag not in ("incoming_page", "responders")]     # (their own: test_incoming.py, test_api_v1_responders.py)
     assert {r.path for r in mine} == {"/api/v1/snapshot", "/api/v1/incidents", "/api/v1/incidents/{id}",
                                       "/api/v1/incidents/{id}/size-up", "/api/v1/units", "/api/v1/alarms"}
     assert all((r.method, r.need, r.flag, r.role) == ("GET", "device", "reads", "read") for r in mine)

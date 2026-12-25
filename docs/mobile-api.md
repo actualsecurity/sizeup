@@ -1557,11 +1557,11 @@ It holds what changes how a crew arrives or works, and nothing else:
 - **Not in it:** trains approaching (the MTA feed is read only while someone looks), village road notices and project
   lists (no dates), tides, vessels, aircraft, cameras, and the other GIS hazards of #797.
 
-### 10.3 Responder status and duty (#567, spec only)
+### 10.3 Responder status and duty (#567)
 
-To replace IamResponding in the app. **Nothing is served yet.** The paths are in `api/openapi/v1/paths/`
-(`responders`, `me-response`, `duty`, `me-duty`) but not in `openapi.yaml`, because a test requires the served routes
-and the spec's paths to be the same set: each goes in with its handler.
+To replace IamResponding in the app. **Served behind the `responders` feature, off by default:** `[mobile] features` with
+`auth` and `responders` (the hub refuses to start with `responders` and no `auth`). The web console shows none of it
+yet, and the app polls until the live kinds below are built.
 
 | Endpoint | What |
 |---|---|
@@ -1611,15 +1611,20 @@ online or last-seen indicator.
 A reopened call (a wrong close undone) shows the answers again, less those since expired.
 
 **Two cards of one call.** An answer stays on the card it was given on. A page merged into or nested in the county's
-card, and a feed's duplicate, are read with that call: each person once, by their latest tap on either card. A person
+card, a page card the hub attached to the call (dismissed, its page moved there), and a feed's duplicate, are read with
+that call: each person once, by their latest tap on either card. A person
 saying it is another call (Separate, or undoing a merge) parts them: each card then has the answers given on it. A nested
 page taken back out for any other reason (the call was over, someone worked on the card, it may be another call, or no
 reason recorded) keeps what was shown: an answer **tapped** while the two were one keeps counting on both, so nobody
 vanishes, until that person next answers on the card it was given on; an answer tapped after it was taken out counts on
-its own card only. If they become one call again, the latest tap counts on both. A closed call reads as at its close.
-**The handlers' PR must** have the hub call `settle()` right after calls change, on the leader, so that the pair is on
-record even when nobody had answered or looked, and test this against nesting's real code (#1228) before the routes go
-live.
+its own card only. If they become one call again, the latest tap counts on both. A card that then moves to another call
+(a person merges it there, or the hub attaches its page there) is that call's: it and the call it was in before no longer
+read each other's answers. **Nobody who stood down shows as responding again:** however two cards are split, a
+`not_coming` tapped before the split still counts on the call the card left, until that person taps a newer answer there
+(and on the card itself it replaces an older answer given on that card,
+never one given on the call the card went to: that one counts there). A closed call reads as at its close.
+The pair is on record even when nobody had answered or looked: the leader calls `settle()` within half a second of a
+change to the CAD, on a thread of its own, so no CAD write waits for it.
 
 **Duty.** An `until` may be at most 7 days after the tap. With no `until` it ends 24 h after the tap that set it (decided 2026-12-24), so a forgotten one does not stay on the list.
 

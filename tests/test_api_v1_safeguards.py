@@ -425,8 +425,11 @@ def concrete(route) -> str:
     return re.sub(r"\{\w+\}", "1", route.path)
 
 
-def test_every_route_that_is_not_public_is_a_401_without_a_person_over_http():
+def test_every_route_that_is_not_public_is_a_401_without_a_person_over_http(monkeypatch):
+    from sizeup.api.v1 import limits
     from tests.test_api_v1 import serve
+    # one address asks every route at once, more than its burst: this is about who is asking, not how often
+    monkeypatch.setattr(limits, "ANON_BURST", float(len(GUARDED) + 1))
 
     class Access:
         def identify(self, headers):
@@ -576,19 +579,18 @@ def test_other_methods_are_gated_fenced_and_counted(monkeypatch, method):
     routes = [Route(method, "/api/v1/things", h, "public")]
     monkeypatch.setattr(web_server, "V1", lambda **kw: V1(routes, **{**kw, "switches": ALL_ON}))
     srv, url = serve(role="hub", perf=perf)
-    def counted(n):                                     # the accounting is after the answer is sent: two requests
-        deadline = time.monotonic() + 5                 # close together may be counted in either order
-        while perf.request.call_count < n and time.monotonic() < deadline:
-            time.sleep(0.01)
-        return perf.request.call_count
     try:
+        def counted(n):                                      # the accounting is after the answer is sent
+            deadline = time.monotonic() + 5
+            while perf.request.call_count < n and time.monotonic() < deadline:
+                time.sleep(0.01)
         assert http(url, "/api/v1/things", method)[0] == 200 and inflight == [1]     # a drain waits for it
-        assert counted(1) == 1
+        counted(1)                                           # before the next one's, or the two can swap
         fail.append(True)
         status, headers, body = http(url, "/api/v1/things", method)
         assert status == 503 and json.loads(body)["error"]["code"] == "updating" and headers["Retry-After"] == "2"
         assert srv.gate.wait_idle(5)
-        assert counted(2) == 2
+        counted(2)
         assert [c.args[:3] for c in perf.request.call_args_list] == [(method, "/api/v1/things", 200),
                                                                      (method, "/api/v1/things", 503)]
     finally:
