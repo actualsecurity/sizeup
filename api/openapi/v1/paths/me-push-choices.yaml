@@ -1,0 +1,66 @@
+put:
+  operationId: putMyPushChoices
+  summary: Which alerts I get, and how loud
+  description: >
+    For the signed-in person, on all their phones. The whole set is sent; the last one the hub receives stands, and the
+    app does not queue it. A choice can only be lowered from the kind's default, never raised: `critical` is refused
+    for a kind that is not critical.
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/PushChoices.yaml
+        example:
+          $ref: ../examples/PushChoices.yaml
+  responses:
+    "200":
+      description: The answer.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/PushState.yaml
+          example:
+            $ref: ../examples/PushState.yaml
+    "400":
+      description: "A body that is not the schema's (bad_request), or a level this kind cannot have."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the `push` feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy, or push is not set up on this hub (push_unavailable), with Retry-After where it helps."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

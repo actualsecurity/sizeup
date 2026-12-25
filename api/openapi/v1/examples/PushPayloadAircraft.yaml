@@ -1,0 +1,17 @@
+aps:
+  alert:
+    title: "Aircraft emergency near HPN"
+    body: "Squawk 7700 (emergency)"
+  sound: default
+  interruption-level: active
+  thread-id: aircraft
+sizeup:
+  v: 1
+  kind: aircraft
+  id: "aircraft:7"
+  rev: 1
+  phase: new
+  at: 1767225600.0
+  expires_at: 1767226500.0
+  drill: false
+  test: false

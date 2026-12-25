@@ -307,7 +307,7 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 |---|---|---|
 | Authorization code | 60 s, single use | stored hashed |
 | Access token | 15 min | Compact token signed **HMAC-SHA256** with a key from SSM (`kid` for rotation), carrying `sub` (email), `did`, `iat`, `exp`. Stdlib only. The alg is fixed and never read from the token |
-| Refresh token | A new one on every use; **30 days idle, 180 days absolute** | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
+| Refresh token | A new one on every use; **30 days idle, 180 days absolute** (idle: [see below](#how-long-a-session-lasts-1252-not-built-yet)) | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
 | Reuse detection | A refresh token presented after it is dead **revokes the device** | When one may be sent again: [below](#device-sign-in-558-what-shipped) |
 | Per-request check | The device is active and the user is active; role from `standing()` | Cached by settings rev, so a revoke or deactivation takes effect on the **next request**, not at token expiry |
 | Revoke (admin) | Settings > Users > the person's devices > Revoke | Deletes refresh tokens and the push endpoint, writes the audit log. The app's next call gets `401 device_revoked` and the app wipes its cache |
@@ -315,6 +315,31 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 | Deactivate a user | Revokes all their devices | This is how a member is removed: taking them out of Cloudflare Access does **not** end the app's sign-in |
 | Logout | `POST /auth/v1/revoke` (RFC 7009) for the device's tokens and push endpoint | No Access logout needed: the ephemeral sheet kept no Access cookie |
 | Audit | `activity.py` gets `device_enrolled`, `refresh` (once a day, not each), `revoked`, `refused`, with device id, app version, IP, UA | |
+
+#### How long a session lasts (#1252, not built yet)
+
+Decided by the admin on 2026-12-24. A phone that exists to be alerted stays signed in although nobody opens the app.
+
+- **Working alert registration:** the phone is registered for push, it last reported notifications as allowed, and Apple
+  has not refused it.
+- **While it has one, the 30-day idle expiry does not apply.** The session still ends on revoke or deactivation.
+- **180 days** after the sign-in through Cloudflare Access the session ends. Nothing extends it: not a refresh, not the
+  registration. No alert is sent to the phone after it. Signing in again, before or after, starts a new 180 days in the
+  same device slot.
+- **`session_expires_at`** (unix seconds) is in every token answer. The app warns 14, 3 and 1 days before, and offers to
+  sign in again. It should schedule those warnings on the phone when it gets the value, so that they appear although the
+  app is not opened.
+- **When the registration stops working** (alerts turned off, app deleted, refused by Apple, or the hub stops sending
+  alerts), the idle rule applies again from the last use, **but not sooner than 7 days after the registration was last
+  seen working**, and never past the 180 days. So a phone that was not opened for more than 30 days is not signed out at
+  that moment: opening the app within the 7 days keeps the session. The hub notes "seen working" at most once a day, so
+  this costs one small write per phone per day.
+- **What the hub cannot see:** iOS reports neither a deleted app nor alerts turned off in iOS Settings. The hub learns of
+  the first when Apple refuses a send, and of the second when the app next runs. Until then the registration counts as
+  working; the 180 days still apply.
+- **The admin's device list** (Settings > Users) shows when each phone was last used and when its session ends if it is
+  not used again: the 180-day date with a working registration, else the idle date when that is sooner. A session that
+  has ended is not listed as active. A phone that should no longer have access is revoked there.
 
 **Options considered.**
 
@@ -621,6 +646,159 @@ still subscribed there, so members keep that subscription for as long as it is t
 throughout, so turning the new path off (revoke the credential) returns to today.
 
 **Needed first:** push delivery proven (#563), and a firmware release in the device's own repository.
+
+### 4.3 Device push: the contract (#563, spec only)
+
+**Nothing is served or sent yet**, and these paths are not in `openapi.yaml` (a test keeps served routes and spec paths
+the same set). The app is to replace ntfy for responders and runs **beside it** until the admin says otherwise. ntfy
+does not change. Every alert's id, sound and text are below; **critical alerts are the requirement**, time-sensitive is
+only the stopgap until Apple approves the entitlement.
+
+| Endpoint | Who | What |
+|---|---|---|
+| `GET /api/v1/me/push` | every member | is this phone registered, my choices, is critical on |
+| `PUT /api/v1/me/push` | every member | register this phone's token and report what it may do |
+| `DELETE /api/v1/me/push` | every member | remove it (sign-out; a revoked device is removed by the hub) |
+| `PUT /api/v1/me/push-choices` | every member | which alerts, and how loud (all my phones) |
+| `PUT /api/v1/me/push-tests/{key}` | app admins | one test alert to this phone only |
+
+This replaces `/api/v1/devices/{id}/push` of the first design: the phone is the token's device, and the app's writes are
+under `/api/v1/me/`. It needs the `push` and `auth` features.
+
+**Kinds.**
+
+| Kind | What raises it | Default | Expires after | Updates and end (silent) |
+|---|---|---|---|---|
+| `dispatch` | a new call: from the county feed, a 60 Control page, or an emergency event typed in | critical; a non-emergency event ordinary | 10 min | corrected type or address; Call closed; Cancelled |
+| `prealert` | the station phone ringing; the incoming-page button once built (#1229) | critical | 5 min | The call is in; Dismissed; No call came |
+| `emergency` | an emergency button or a mayday on our radios (a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
+| `aircraft` | an HPN airport pre-alert the alerts topic gets (or would), an aircraft emergency squawk | ordinary | 15 min | changed details; Ended; Dismissed |
+| `radio` | a radio pre-alert the pre-alert policy pushes, whether or not ntfy took it | **off** | 10 min | none |
+
+- The hub's own health (the status topic) is not sent to phones: it stays on ntfy.
+- **A person's choice** is `critical`, `ordinary` or `off` for the first three, `ordinary` or `off` for the last two:
+  lowering only. Before saving a lower choice for one of the first three the app must show, and have confirmed:
+  "**You may miss a call. This phone will not sound for [dispatches] when it is muted or in a Focus.**" (`off`: "You will
+  not be told about [dispatches] by this app.").
+- `radio` is opt-in, and only for roles the admin allows (app admins by default): these carry police traffic.
+- A person who is deactivated or whose device is revoked gets nothing, from the next send.
+
+**When a phone gets critical.** All of: the hub's `[mobile] critical_alerts = true`, the phone's last report is
+`critical: authorized`, the kind is critical and the person has not lowered it, and it is not a drill. Otherwise a
+critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
+
+**The payload** (`schemas/PushPayload.yaml`, one example per kind in `examples/PushPayload*.yaml`). Critical:
+
+```json
+{"aps": {"alert": {"title": "Structure fire", "body": "12 Example St"},
+         "sound": {"critical": 1, "name": "default", "volume": 1.0},
+         "interruption-level": "critical", "thread-id": "dispatch"},
+ "sizeup": {"v": 1, "kind": "dispatch", "id": "dispatch:412", "rev": 1, "phase": "new", "incident": "412",
+            "at": 1767225600.0, "expires_at": 1767226200.0, "drill": false, "test": false}}
+```
+
+| | New alert | Change | End |
+|---|---|---|---|
+| `interruption-level` | `critical` (stopgap `time-sensitive`); ordinary `active` | `active` | `passive` |
+| `sound` | critical: the object above; else `"default"` | none | none |
+| push type | `alert` | `alert` | `alert` |
+| APNs priority | 10 | 10 | 5 |
+| collapse id | the alert's `id` | the same | the same |
+| expiry | the table above | what is left of it, at least 2 min | the same |
+
+**What a push may say:** the call's type and its address, unit ids for an emergency, the channel. **Never** comments or
+notes, a caller, patient details, a dispatcher's or anyone's name, or what was heard on the radio. An address is only
+one that parsed as an address, a known place or a map result: never free text. None: the type alone. Titles are fixed
+words and the department's type names: an emergency is "MAYDAY", "Emergency button" or "Radio emergency"; an airport
+pre-alert is "Airport pre-alert", "Airport alert level 2" or "Aircraft emergency near HPN".
+
+**It reaches the phone with its sound, or an admin sees that it did not.** A duplicate is better than a miss.
+
+- Whether a send sounds is decided when it is made, from two things only: what Amazon SNS has already accepted for
+  that phone of this call (nothing, an ordinary sound, a critical one; when), and how the call stands then. So a send
+  that failed or waited keeps its sound, however often the words change first, for as long as the call is news (the
+  "keeps for" time, counted again from an upgrade, a new mayday or a reopening).
+- **An open mayday keeps longer.** While nobody has pressed All clear (acknowledged is still open; a drill keeps the
+  ordinary times), it sounds critically on a phone that has not heard it until 4 hours after it was heard on the radio,
+  and its text says when that was ("heard 19:00"). After the 4 hours it is shown without a sound.
+- A send whose outcome is not known (timed out, a server error) may be on the phone: later changes and the end are sent
+  to that phone too.
+- After 10 changes to one alert, further ones go only to phones that have heard less than it now calls for. An end is
+  always sent.
+- Everything but a refusal of the message itself is tried again until the alert expires. If the hub cannot tell whether
+  a person may have it (a passing error), it stays queued; only a definite no drops it.
+- No cap drops a `dispatch`, `prealert` or `emergency`: an unusual number is shown to admins and still sent. `aircraft`
+  and `radio` have hourly caps.
+- A phone SNS rejects is marked and shown to admins, not deleted: a bad key would reject all of them.
+
+**Update in place.** The collapse id is the alert's id, so iOS shows one notification per alert. A change or an end has
+no `sound`; an end never has one, whatever the phone had before. `rev` counts up: ignore an older one. An end goes only
+to phones that were sent the alert. An alert **sounds again** (`phase: new`) when a non-emergency event becomes an
+emergency (counted from the upgrade, however old the call), a mayday is heard on a radio whose button already alerted,
+an airport alert level is declared or raised, the radio pre-alert is pushed again, or a closed or dismissed call is
+reopened 10 minutes or more after it last sounded (sooner: updated silently; a phone never reached still gets its
+sound). A notice that becomes an alarm sounds then. When the CAD merges one incident into another, the notification
+carries over to the one that survives: it never says Cancelled for a live call. It is silent for a phone that has heard
+what the phone heard of either one counts: it is silent for a phone that has heard either as loudly as the survivor now
+calls for, and sounds for one that has not.
+
+**Once per call.** A phone is told a call is an emergency with one critical sound: not again when its type goes to
+non-emergency and back, or when the CAD merges a card that already sounded into the call. A mayday, a declared airport
+level and a reopen (above) are new things to hear. **An emergency page on a call the county has as non-emergency**
+(attached, swept or merged) makes it an emergency for alerts from then, titled with what the page said; the event's own
+type is not changed. A page whose type was not recognized counts as an emergency, as its own card would. Two incidents
+that each alerted before anything joined them have sounded twice.
+
+**What is critical (decided 2026-12-24).** Among new calls only emergencies are critical by default: any other call
+makes an ordinary sound, and becomes critical if it is upgraded to an emergency. A mayday or emergency button, the
+station phone's ring and the incoming-page button are critical. A person may lower any of these, never raise.
+
+**How a new call sounds, beside ntfy.** ntfy sends every new county-feed incident alike, emergency or not, at priority 4;
+sizeup sends ntfy nothing for a page's own card. Phones sound for both, and only an emergency is critical.
+
+**What the app shows when it cannot reach the hub:** the payload's own title and body as sent. Nothing is fetched to
+display a notification, and no notification service extension is needed. Opening one while the hub is unreachable shows
+that text, its time (`at`) and "Can't reach the hub: this may be out of date". After `expires_at`, show it as old.
+
+**No delivery claims.** The most the hub knows is that Amazon SNS accepted a message. No answer says sent or delivered.
+
+**Amazon SNS and Apple.**
+
+| Needed | How SNS carries it | Documented? |
+|---|---|---|
+| the payload (`interruption-level`, the `sound` object) | the `APNS` / `APNS_SANDBOX` string of `Publish` (`MessageStructure=json`) | custom payloads: yes. These two keys are not named, and passing them **unchanged is not promised** |
+| push type | attribute `AWS.SNS.MOBILE.APNS.PUSH_TYPE` | yes |
+| priority | `AWS.SNS.MOBILE.APNS.PRIORITY` | yes |
+| expiry | `AWS.SNS.MOBILE.APNS.TTL` (`APNS_SANDBOX.TTL`), seconds from publish; SNS passes on what is left | yes |
+| collapse id | `AWS.SNS.MOBILE.APNS.COLLAPSE_ID` (APNs: at most 64 bytes) | listed by name; its behaviour is not described |
+
+Sources: AWS SNS developer guide, "Amazon SNS message attributes" (reserved attributes for mobile push), "time to live
+message attribute" and "platform-specific payloads"; Apple, "Sending notification requests to APNs" and "Generating a
+remote notification" (read 2026-12-24). Nothing found says SNS cannot carry any of them. **None is proven**: before
+anyone relies on this, a test alert to a real phone must show each one (the test path below). If a critical alert does
+not arrive critical, SNS (D2) has to be reconsidered.
+
+**Apple's side, and a new app version.** A critical alert needs (1) Apple's approval of the Critical Alerts entitlement
+for the app, (2) **a build signed with it**, which asks the person for critical alerts, and (3) the person allowing it.
+An installed build made before the approval cannot be given the entitlement, so **one new app version is needed**; the
+hub side is then one config change. Written this way from the start, that version only adds the entitlement: the app
+reports `criticalAlertSetting` and handles both levels already. Time-sensitive needs the app's "Time Sensitive
+Notifications" capability, no approval.
+
+**What the app must do.** Ask for alert, sound and (in a build with the entitlement) `criticalAlert` permission; register
+for remote notifications; `PUT` the token and both permissions **at every launch**, at sign-in, on a new token and when
+a permission changed (it also tells the push service to use a phone it had rejected);
+`DELETE` at sign-out; show the person, plainly, when critical alerts are not allowed and how to allow them; offer the
+choices with the warning above; show app admins "Send test alert"; open `incident` on a tap; no handling is needed for a
+notification to update or stay silent.
+
+**Test path.** An app admin presses "Send test alert" (level `critical`): one "TEST: critical alert" goes to that phone
+only. It works while `critical_alerts` is still off, so it is proven before the switch. Check on a real phone with the
+mute switch on and a Focus active: it sounds; a second test a moment later is a separate notification.
+
+**What an admin sees.** Settings > Station > Health, "Phone alerts": phones registered, **who has not allowed critical
+alerts**, phones the push service rejects, sends that failed or expired, and calls not sent (too old or first seen late,
+over a cap, switched off, over before they could be sent), for the last 24 hours, kept across restarts.
 
 ---
 
@@ -1074,6 +1252,8 @@ is issued or accepted); or remove the key. Turning off does not revoke devices: 
    token is dead or idle by then, unless the device has signed in again since.
 8. **Removing a member** is deactivating them in Settings > Users. Taking them out of Cloudflare Access stops the web
    console, not the app's sign-in.
+9. Not served yet (#1252): every token answer will carry `session_expires_at`. Schedule warnings on the phone 14, 3 and
+   1 days before it, replacing the earlier ones each time the value changes, and remove them at sign-out.
 
 ---
 
@@ -1283,6 +1463,14 @@ record even when nobody had answered or looked, and test this against nesting's 
 live.
 
 **Duty.** An `until` may be at most 7 days after the tap. With no `until` it ends 24 h after the tap that set it (decided 2026-12-24), so a forgotten one does not stay on the list.
+
+**Where (`place`).** Duty can say which of our firehouses, or none. `GET /api/v1/duty` lists them as `places` from
+`data/firehouses.json`, as the maps load it, in the file's order; each has an `id` of its own in the file, which stays
+when a name is reworded (an entry without one is not offered). The app suggests the nearest from the phone's location
+**on the phone: the position is never sent**. This is not "in the area" (10.4). A change of place alone is an ordinary
+change (`seq`, `age_s`) that keeps `since` and `until`. An id the hub does not know is taken as no place, so the duty is
+never lost to it. A firehouse later taken off the list keeps the name it had on the duty. The place is kept in the
+history as long as the duty is.
 
 **Live updates (#561, not merged yet: #653).** Two new change kinds, both visible to every signed-in person: `responders`
 (id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`

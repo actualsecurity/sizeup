@@ -1,0 +1,12 @@
+type: object
+required: [key, level, state]
+properties:
+  key:
+    type: string
+  level:
+    type: string
+    enum: [critical, ordinary]
+  state:
+    type: string
+    enum: [queued, accepted, failed, expired]
+    description: "accepted: the push service took it. Nothing says it reached the phone."
