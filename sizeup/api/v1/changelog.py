@@ -80,6 +80,7 @@ RETRY_S = 1.0                  # a recorder tries a failed (or fenced) write aga
 RETRY_MAX_S = 60.0             # ... doubling up to this
 REPORT_EVERY_S = 60.0          # a failure that goes on is said again this often
 RADIO_EVERY_S = 5.0            # radio rows alone announce a given call at most this often
+WAIT_FLOOR_S = 0.2             # a recorder never flushes again sooner than this with no commit: no state may spin it
 PRUNE_EVERY_S = 3600.0
 SUBSCRIBER_QUEUE = 256         # one stream's queue: past it the stream is dropped (it resumes from the database)
 # the stream's timing, in one place
@@ -406,12 +407,22 @@ class Recorder:
             wait = self._next_wait()
 
     def _next_wait(self) -> float | None:
-        """How long until the next flush with no commit (None: never)."""
+        """How long until the next flush with no commit (None: never), never under WAIT_FLOOR_S."""
+        if not self.active():                 # (flush does nothing: whatever is waiting waits for the flag)
+            return None
         if self._failures:                    # (on a quiet night no other commit would bring the change out)
             return min(RETRY_MAX_S, RETRY_S * 2 ** min(self._failures - 1, 16))
         waits = [self.expiry_s if self.expiry_s is not None and self._listed else None,
                  self.again() if self.again is not None else None]
-        return min((w for w in waits if w is not None), default=None)
+        wait = min((w for w in waits if w is not None), default=None)
+        return None if wait is None else max(WAIT_FLOOR_S, wait)
+
+    def _written(self) -> None:
+        """What the last scan found is in the log: a follower that keeps what it told takes it now, not before."""
+        for _, scan in self.follow:
+            done = getattr(scan, "written", None)
+            if done is not None:
+                done()
 
     def _scan(self, heads: dict) -> dict[tuple[str, str], str | None]:
         seen: dict[tuple[str, str], str | None] = {}
@@ -429,6 +440,7 @@ class Recorder:
                 return
             now = [(k, i, r) for (k, i), r in self._scan({}).items() if r]
             self.log.baseline(now, self.kinds)
+            self._written()
             self._listed = bool(now)
             self._ready = True
 
@@ -453,6 +465,7 @@ class Recorder:
                 self.before()
             with self.publish:
                 out = self.log.append(changes) if changes else []
+                self._written()
                 if out:
                     self.notify(out)
             self._seen_version, self._failures, self._said_at = v, 0, None
@@ -509,6 +522,7 @@ class IncidentFollow:
     def __init__(self, reads, clock=time.monotonic):
         self.reads, self.clock = reads, clock
         self._told: dict[str, tuple] = {}           # id -> (rev of the rest, radio's hash, when radio was last told)
+        self._seen: dict[str, tuple] = {}           # ... as the last scan would have it, once written
         self._due: float | None = None              # when the first held change may go
 
     def __call__(self, heads: dict) -> dict:
@@ -522,10 +536,15 @@ class IncidentFollow:
                 due = at + RADIO_EVERY_S if due is None else min(due, at + RADIO_EVERY_S)
                 continue
             out[id_], told[id_] = item["rev"], (rest, radio, now if was and radio != was[1] else at)
-        self._told, self._due = told, due
+        self._seen, self._due = told, due
         for i in heads:
             out.setdefault(i, None)                      # it left the window (closed long ago): not a deletion
         return out
+
+    def written(self) -> None:
+        """The last scan's revs are in the log. A write that failed never gets here: what it would have said still
+        counts as untold, so the 5 s spell cannot hold it back."""
+        self._told = self._seen
 
     def again(self) -> float | None:
         """Seconds until a flush is wanted with no commit: a held change falls due, or a clip is still to come."""

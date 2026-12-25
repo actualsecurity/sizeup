@@ -898,6 +898,8 @@ writes. A deactivated person gets 403 `user_inactive` from the next request. `/m
   rows with their `has_audio`); a dispatch's audio and transmit state are not returned, so they move nothing. It is
   therefore **not** the hash of the item's own fields: the app compares it and never computes it. Building notes and
   pre-plan points edited on their own are not announced (the app re-reads an open call anyway).
+- **A clip stored after its radio row** is no CAD write: it is looked for every 5 s for 10 minutes from when the row
+  was first seen without it, however old the row.
 - **Radio rows alone announce a call at most once every 5 s** (every phone reads again on each change): the first after
   a quiet spell at once, a change to anything else on the call always at once.
 - **A stream and the sign-in (#652).** An open stream asks every 5 s whether its device is still valid and its person

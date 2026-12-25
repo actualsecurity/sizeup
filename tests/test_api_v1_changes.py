@@ -15,6 +15,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from sizeup.api.v1 import changelog
+from sizeup.api.v1 import reads as changelog_reads
 from sizeup.api.v1 import stream as stream_mod
 from sizeup.api.v1.changelog import Change, ChangeLog, Feed, Subscription, alarm_follow, cad_follow
 from sizeup.api.v1.handler import V1
@@ -1964,3 +1965,78 @@ def test_a_deferred_radio_log_write_is_announced_with_no_further_commit(tmp_path
         assert not comms._deferred and not comms.changes_broken
     finally:
         r.close()
+
+
+# -- no state spins a recorder; an old row's clip; what a failed write would have said -------------------------------
+
+def test_the_flag_going_off_with_a_radio_change_held_books_no_flush(tmp_path):
+    r = Rig(tmp_path)
+    try:
+        rec, follow = r.feed.recorder, r.feed.recorder.follow[0][1]
+        now = [1000.0]
+        follow.clock = lambda: now[0]
+        r.cad.has_clip = lambda cid: True
+        inc = r.incident(("E63",))
+        r.settle()
+        for k in (1, 2):                                        # the second is held
+            r.cad.comms.record(radio_tx(f"fg-{k}", r.clock.t + k, rig="E63", text=f"made-up words {k}"))
+            rec.flush(timed=True)
+        assert follow.again() is not None and inc
+        now[0] += 60                                            # overdue: again() says 0
+        r.box.flags["stream"] = False
+        assert rec.flush(timed=True) == [] and follow.again() == 0.0 and rec._next_wait() is None
+    finally:
+        r.close()
+
+
+def test_a_recorder_never_waits_less_than_its_floor(tmp_path):
+    r = Rig(tmp_path, live=True)
+    try:
+        r.feed.prepare()
+        rec, flushes = r.feed.recorder, []
+        rec.again = lambda: 0.0                                 # whatever state would say so
+        assert rec._next_wait() == changelog.WAIT_FLOOR_S >= 0.1
+        real = rec.flush
+        rec.flush = lambda timed=False: flushes.append(1) or real(timed)
+        r.incident(("E63",))
+        time.sleep(1.0)
+        assert 1 <= len(flushes) <= 1.0 / changelog.WAIT_FLOOR_S + 2
+    finally:
+        r.close()
+
+
+def test_a_clip_for_a_row_from_a_backlog_still_moves_the_rev(rig):
+    clips = set()
+    rig.cad.has_clip = lambda cid: cid in clips
+    rig.box.flags["reads"] = True
+    inc = rig.incident(("E63",))
+    rig.cad.comms.record(radio_tx("fg-1", rig.clock.t + 1, rig="E63", text="engine on location"))
+    rig.clock.t += changelog_reads.AUDIO_WAIT_S * 3             # the row is old when it is first looked at
+    rig.settle()
+    assert rig.feed.recorder.again() == changelog.EXPIRY_S
+    clips.add("fg-1")
+    out = rig.feed.recorder.flush(timed=True)
+    assert [(c.kind, c.id) for c in out] == [("incident", str(inc["id"]))]
+
+
+def test_a_failed_write_never_leaves_its_change_to_the_radio_spell(rig):
+    follow = rig.feed.recorder.follow[0][1]
+    follow.clock = lambda: 1000.0                               # every flush inside one spell
+    rig.cad.has_clip = lambda cid: True
+    inc = rig.incident(("E63",))
+    rig.settle()
+
+    def key_up(k):
+        rig.cad.comms.record(radio_tx(f"fg-{k}", rig.clock.t + k, rig="E63", text=f"made-up words {k}"))
+
+    def said():
+        return [c.id for c in rig.feed.recorder.flush(timed=True) if c.kind == "incident"]
+    key_up(1)
+    assert said() == [str(inc["id"])]                            # the spell starts
+    real = rig.log.append
+    rig.log.append = lambda e: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked"))
+    rig.cad.note(inc["id"], {"text": "made-up note", "operator": "Lt. Ruiz"})
+    assert said() == []
+    rig.log.append = real
+    key_up(2)
+    assert said() == [str(inc["id"])]                            # the note was never told: not held

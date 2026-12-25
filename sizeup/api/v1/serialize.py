@@ -177,7 +177,7 @@ def incident_revs(i: dict, radio: str) -> tuple[dict, str, str]:
     return {**out, "rev": rev_of([rest, radio])}, rest, radio
 
 
-# Event kinds (store._event)# Event kinds (store._event) whose text is the CAD's own wording or an operator's note: sent. Not listed, so never sent
+# Event kinds (store._event) whose text is the CAD's own wording or an operator's note: sent. Not listed, so never sent
 # as text: "system" (its "Caller info: name · address · phone" line), "radio" (a row's words, possibly another P25
 # system's), "feed" (a page or a feed's text, up to 2000 characters), "prealert", and any kind added later.
 EVENT_TEXT_KINDS = frozenset({"created", "accepted", "dismissed", "note", "upgrade", "dispatch", "remarks", "tones",

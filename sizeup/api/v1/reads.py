@@ -50,7 +50,7 @@ class Unavailable(Exception):
     """The CAD could not answer (a fault the CAD itself swallowed): 503, never an empty list the app would trust."""
 
 
-AUDIO_WAIT_S = 600.0          # a radio row this recent with no clip may still get one (the change log looks again)
+AUDIO_WAIT_S = 600.0          # a radio row with no clip is looked at again this long after it was first seen without one
 
 
 class _Cached:
@@ -96,7 +96,7 @@ class Reads:
         self._incidents = _Cached(self._build_incidents, LIST_AGE_S, self.clock)
         self._units = _Cached(self._build_units, LIST_AGE_S, self.clock)
         self._alarms = _Cached(self._build_alarms, ALARM_AGE_S, self.clock)
-        self._radio: dict[int, tuple] = {}    # call -> (its radio_key, the hash of its rows, [(id, start) with no audio])
+        self._radio: dict[int, tuple] = {}    # call -> (its radio_key, its rows' hash, {id with no audio: first seen so})
 
     # -- the cached, role-independent lists ---------------------------------------------------------------------
 
@@ -130,18 +130,19 @@ class Reads:
         if key is None:
             self._radio.pop(iid, None)
             return ""
-        hit = self._radio.get(iid)
-        if hit is None or hit[0] != key or any(self._cad.has_clip(t) for t, _ in hit[2]):
+        hit, now = self._radio.get(iid), self.clock()
+        if hit is None or hit[0] != key or any(self._cad.has_clip(t) for t, seen in hit[2].items()
+                                               if now - seen <= AUDIO_WAIT_S):
             rows, shown = self._radio_of(iid, True)                  # (True: a signed-in person, as every app user)
-            since = self.clock() - AUDIO_WAIT_S
-            waiting = [(r["id"], r.get("start") or 0) for r in rows if not r["has_audio"] and (r.get("start") or 0) >= since]
+            was = hit[2] if hit else {}               # (however old the row: one from a backlog gets its wait too)
+            waiting = {r["id"]: was.get(r["id"], now) for r in rows if not r["has_audio"]}
             hit = self._radio[iid] = (key, rev_of(shown), waiting)
         return hit[1]
 
     def audio_waited_for(self) -> bool:
-        """A listed call has a recent radio row with no clip yet: its arrival is no CAD commit, so look again soon."""
+        """A listed call has a radio row lately found with no clip: its arrival is no CAD commit, so look again soon."""
         since = self.clock() - AUDIO_WAIT_S
-        return any(start >= since for _, _, waiting in list(self._radio.values()) for _, start in waiting)
+        return any(seen >= since for _, _, waiting in list(self._radio.values()) for seen in list(waiting.values()))
 
     def _build_units(self) -> list[tuple[tuple, dict]]:
         out = [((u.get("sort") or 0, u["id"]), with_rev(unit(u))) for u in self._cad.store.units()]
