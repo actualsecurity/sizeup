@@ -1122,6 +1122,14 @@ live.
 
 **Duty.** An `until` may be at most 7 days after the tap. With no `until` it ends 24 h after the tap that set it (decided 2026-12-24), so a forgotten one does not stay on the list.
 
+**Where (`place`).** Duty can say which of our firehouses, or none. `GET /api/v1/duty` lists them as `places` from
+`data/firehouses.json`, as the maps load it, in the file's order; each has an `id` of its own in the file, which stays
+when a name is reworded (an entry without one is not offered). The app suggests the nearest from the phone's location
+**on the phone: the position is never sent**. This is not "in the area" (10.4). A change of place alone is an ordinary
+change (`seq`, `age_s`) that keeps `since` and `until`. An id the hub does not know is taken as no place, so the duty is
+never lost to it. A firehouse later taken off the list keeps the name it had on the duty. The place is kept in the
+history as long as the duty is.
+
 **Live updates (#561, not merged yet: #653).** Two new change kinds, both visible to every signed-in person: `responders`
 (id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`
 and `ETag` also cover `mine` (never `server_time`), so as with an incident's detail the app takes an entry as "refetch"

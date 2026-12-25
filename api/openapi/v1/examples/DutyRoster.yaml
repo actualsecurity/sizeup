@@ -2,7 +2,11 @@ items:
   - person: {id: "12", name: Casey Example, callsign: ""}
     since: 1767204000.0
     until: 1767247200.0
-mine: {"on": false, since: null, until: null, updated_at: null}
+    place: {id: example-engine-1, name: Example Engine Co. 1}
+mine: {"on": false, since: null, until: null, updated_at: null, place: null}
+places:
+  - {id: example-engine-1, name: Example Engine Co. 1, lat: 10.0, lon: 20.0}
+  - {id: example-ladder-2, name: Example Ladder Co. 2, lat: 10.01, lon: 20.01}
 last_seq: 58
 server_time: 1767225700.0
 rev: 1a2b3c4d5e6f7081
