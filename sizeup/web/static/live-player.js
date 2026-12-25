@@ -1711,13 +1711,15 @@ window.LivePlayer = (() => {
     if (L.watch) return;
     const el = st.over && st.over.live === L ? b : a;
     const left = el.sink && actx ? el.sink.ahead() : 0;
-    const had = el.sink ? el.sink.state.chunks.length : 0;
+    const sink = el.sink, had = sink ? sink.state.chunks.length : 0;
     L.watch = setTimeout(() => {
       const on = st.over && st.over.live === L ? b : st.cur && st.cur.live === L ? a : null;
-      if (!on || L.finished || L.settled) return;
+      if (L.finished || L.settled) return;
+      if (!on) { L.watch = 0; return; }           // back in the queue: judged again when it plays on (play)
       // under a Priority one, or paused (held, a hand play): judged again when it plays on (play)
       if ((st.over && on === a) || (on.sink && on.sink.state.paused)) { L.watch = 0; return; }
-      if (on.sink && on.sink.state.chunks.length > had) { L.watch = 0; endWatch(L); return; }
+      // (resumed since, its GET a new one: what was measured is gone)
+      if (on.sink && (on.sink !== sink || on.sink.state.chunks.length > had)) { L.watch = 0; endWatch(L); return; }
       L.gap = true;
       if (on.sink) on.sink.state.gaveUp = on.sink.state.gaveUp || (L.gone ? "gone" : "end");
       ended(on);

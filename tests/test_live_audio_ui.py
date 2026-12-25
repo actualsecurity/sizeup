@@ -2553,6 +2553,45 @@ def test_a_resume_whose_ring_still_reaches_where_it_stopped_has_no_hole(browser,
     assert not pg.errors, pg.errors
 
 
+def test_an_end_watch_set_before_a_resume_never_cuts_the_resumed_stream(browser, site):  # noqa: F811
+    """#1250: the end came while the stream played (its watch set), then the browser refused sound and a tap resumed it
+    with a new GET. The watch set for the GET before is not the new one's: still unanswered when it runs out, the
+    resumed stream is not cut."""
+    air = Air()
+    pg = police_console(browser, site, air)
+    gets, held = [], []
+
+    def answer(route):
+        gets.append(route.request.url)
+        if len(gets) == 1:
+            route.continue_()
+        else:
+            held.append(route)
+    pg.route(lambda url: "/api/live/" in url and "/want" not in url, answer)
+    s0 = time.time()
+    sid = f"9999-{s0:.3f}_770000000.0-call_{int(s0) % 1000}-t0"
+    pd_stream(site, sid, s0, 4.0)
+    end = {"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 4.0}]}
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 1.0")
+    pd_stream(site, sid, s0, 0, end=end)                # its watch: the ~3 s left to play, and END_WAIT_MS
+    push(pg)
+    ended_at = time.time()
+    pg.evaluate("""() => { const real = HTMLMediaElement.prototype.play; let once = true;
+        HTMLMediaElement.prototype.play = function () {
+          if (once) { once = false; return Promise.reject(Object.assign(new Error("no"), { name: "NotAllowedError" })); }
+          return real.call(this); }; }""")
+    air.heard("fg-1", "fm:FG1", "fire", True, 1.0, "FG1")
+    push(pg)
+    wait(pg, f"() => !LivePlayer.armed && LivePlayer.debug.paused === 'live:{sid}'")
+    pg.click("#lp-on")
+    assert pw_until(pg, lambda: held)
+    pg.wait_for_timeout(max(0, ended_at + 7.0 - time.time()) * 1000)          # past when that watch runs out
+    lines = b"".join(site.relay.listen(sid, 0, wait=False))
+    held[0].fulfill(status=200, body=lines, content_type="application/x-ndjson")
+    wait(pg, f"() => LivePlayer.seen('{sid}') && !LivePlayer.debug.playing", timeout=10000)
+    assert not pg.errors, pg.errors
+
+
 # -- muted while live is not heard (2026-12-14): the player's mute or volume 0 while a stream plays ---------------------
 def _silence(pg, how, on=True):
     if how == "mute":
