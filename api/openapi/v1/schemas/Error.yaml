@@ -10,7 +10,7 @@ properties:
         description: >
           A machine code, stable. A code the app does not know is handled by the status. Codes so far:
           unauthorized (401), user_inactive (403: the person's account was deactivated), forbidden (403: their role may not do this), not_found (404), method_not_allowed (405, with Allow), uri_too_long (414),
-          push_full (409), push_failed (502), not_registered and critical_not_allowed (409) and push_unavailable (503)
+          body_too_large (413), push_full (409), push_failed (502), not_registered and critical_not_allowed (409) and push_unavailable (503)
           (device push, #563, not served yet),
           station (409: this host is a station, not the hub), updating (503 during a deploy handover, with
           Retry-After), internal (500: the handler failed), busy (503: v1's share of concurrent requests is used
