@@ -4,7 +4,8 @@ put:
   description: >
     Turns the signed-in person's own duty on (optionally until a time) or off. Safe to send again (`seq`); two
     phones of one person are ordered by when each was tapped. A change delivered after its own `until` has passed
-    is applied and `current` is off.
+    is applied and `current` is off. Going on duty can say where (`place`, one of our firehouses); the phone picks
+    the nearest to suggest by itself and never sends its position.
   requestBody:
     required: true
     content:

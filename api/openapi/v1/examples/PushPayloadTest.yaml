@@ -1,0 +1,20 @@
+aps:
+  alert:
+    title: "TEST: critical alert"
+    body: "A test from sizeup. Nothing has happened."
+  sound:
+    critical: 1
+    name: default
+    volume: 1.0
+  interruption-level: critical
+  thread-id: dispatch
+sizeup:
+  v: 1
+  kind: dispatch
+  id: "test:7f3a9c21-0001"
+  rev: 1
+  phase: new
+  at: 1767225600.0
+  expires_at: 1767226200.0
+  drill: false
+  test: true

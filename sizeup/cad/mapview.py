@@ -73,7 +73,7 @@ import re
 from pathlib import Path
 
 from sizeup import addrunit
-from sizeup.cad import eta
+from sizeup.cad import eta, pagenest
 from sizeup.cad.lists import ROOT
 from sizeup.cad import airport
 
@@ -438,6 +438,15 @@ def _one_row_each(units: list[dict], open_incs: dict) -> list[dict]:
     return out
 
 
+def _on_its_call(inc: dict, open_incs: dict) -> bool:
+    """A page shown inside a county call's card whose map point is that call's (within pagenest.PIN_M): no pin of its
+    own. One farther off keeps its pin: the page may be right and the county wrong."""
+    call = open_incs.get((inc.get("nested_in") or {}).get("into"))
+    if call is None or call.get("lat") is None or call.get("lon") is None:
+        return False
+    return pagenest.metres((inc["lat"], inc["lon"]), (call["lat"], call["lon"])) <= pagenest.PIN_M
+
+
 def map_slice(units: list[dict], incidents: list[dict], role, firehouses: list[dict],
               positions: dict | None = None, now: float = 0.0, joint=lambda code: "",
               clears: dict | None = None, params: eta.Params | None = None, display: dict | None = None,
@@ -481,7 +490,8 @@ def map_slice(units: list[dict], incidents: list[dict], role, firehouses: list[d
     pins = [{"id": i["id"], "number": i.get("number") or "", "status": i["status"], "emergency": bool(i.get("emergency")),
              "type": i.get("type") or "", "subtype": i.get("subtype") or "", "address": addrunit.shown(i.get("address") or "", i.get("unit") or ""),
              "lat": i["lat"], "lon": i["lon"]}
-            for i in open_incs.values() if i.get("lat") is not None and i.get("lon") is not None]
+            for i in open_incs.values() if i.get("lat") is not None and i.get("lon") is not None
+            and not _on_its_call(i, open_incs)]
     return {"stations": firehouses, "markers": markers, "unset": unset, "incidents": pins,
             "avl": {"stale_s": POSITION_STALE_S, "max_age_s": POSITION_MAX_AGE_S, "horizon_s": POSITION_HORIZON_S},
             "display": dict(display) if display else display_zooms()}
@@ -510,7 +520,8 @@ def overview(incidents: list[dict], tactical=("FG1",)) -> list[dict]:
     snippet) or None, note (the newest timeline note, else the newest entry) or None, channels (where
     its traffic comes over: for the "talking now" light), lat, lon."""
     out = []
-    for i in sorted((i for i in incidents if i["status"] in ("queued", "pending", "active")), key=lambda i: i["created_at"]):
+    for i in sorted((i for i in incidents if i["status"] in ("queued", "pending", "active")),
+                    key=lambda i: i["created_at"]):
         on = [a for a in i.get("assignments") or [] if not a.get("cleared_at")]
         radio = next((r for r in i.get("radio") or [] if (r.get("text") or "").strip()), None) or \
             next(iter(i.get("radio") or []), None)
@@ -529,7 +540,7 @@ def overview(incidents: list[dict], tactical=("FG1",)) -> list[dict]:
                       "dispatcher": bool(radio.get("dispatcher"))} if radio else None,
             "note": {"at": note["at"], "kind": note["kind"], "text": _snippet(note["text"], 200), "operator": note.get("operator") or "",
                      "units": [x for x in (note.get("units") or "").split(",") if x]} if note else None,
-            "channels": channels,
+            "channels": channels, **({"nested": True} if i.get("nested_in") else {}),   # (in its county call's card)
             **({k: i.get(k) for k in airport.FIELDS} if i.get("type") == airport.TYPE else {}),   # the tower's facts (#105)
             # a notification's sub-type and its hydrants held OOS (sizeup/cad/notif.py): the wall board's list
             **({"notif": {"kind_name": i["notif"].get("kind_name", ""), "oos": i["notif"].get("oos", 0)}} if i.get("notif") else {}),
