@@ -4914,6 +4914,11 @@ class HubApp(App):
                 self._clean_hub(background=True)
             except Exception as e:  # cleanup must never take the display down
                 self.hub.log(f"hub: cleanup error: {type(e).__name__}: {e}")
+            try:                                  # the app's ended sign-ins (#558), where the sign-in is built
+                if prune := getattr(self, "mobile_prune", None):
+                    prune()
+            except Exception as e:  # noqa: BLE001 - never takes anything down
+                self.hub.log(f"mobile sign-in: prune error: {type(e).__name__}: {e}")
             try:                                  # every transcript as written (#639): KEEP_DAYS, a batch a pass
                 self.stt_runs.prune()             # (the leader's only: Runs checks)
             except Exception as e:  # noqa: BLE001 - never takes anything down

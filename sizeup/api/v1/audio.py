@@ -221,14 +221,14 @@ def clip(cad, raw_id: str, query: dict, principal, headers, limits) -> tuple:
     release = lambda: limits.close_download(principal.device)
     spool = None
     try:
-        if not limits.open_read():
+        if not limits.open_store_read():
             return error(503, "busy", "recordings are slow to read just now: try again", 2)
         try:
             wav = cad.clip_audio(cid)
         except OSError:
             return error(503, "unavailable", "the recording can't be read now: try again", 5)
         finally:
-            limits.close_read()
+            limits.close_store_read()
         if not wav:
             return missing
         etag = f'"{hashlib.sha256(wav).hexdigest()[:24]}-{fmt}"'

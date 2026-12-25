@@ -32,6 +32,8 @@ paths:
     $ref: ./paths/channel-recordings.yaml
   /api/v1/clips/{id}/audio:
     $ref: ./paths/clip-audio.yaml
+  /api/v1/me:
+    $ref: ./paths/me.yaml
 components:
   securitySchemes:
     deviceToken:

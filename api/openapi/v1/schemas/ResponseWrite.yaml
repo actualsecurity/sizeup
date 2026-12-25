@@ -20,7 +20,8 @@ properties:
     description: >
       This phone's own counter: one higher for every change the person makes on it, never reused. A retry sends the
       same seq. It orders one phone's changes and makes a retry harmless.
-      One counter for all of a phone's writes will do.
+      One counter for all of a phone's writes will do. Keep it with the
+      device's tokens, and count on from the `last_seq` the hub's answers give.
   age_s:
     type: number
     minimum: 0

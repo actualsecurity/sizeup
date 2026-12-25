@@ -6,6 +6,12 @@ so v1 load cannot starve the console on the hub's one small task (#446).
   flooder cannot drain the shared bucket: it is only taken once its own address passes). `meta` has a shared bucket
   of its own, so a flood of bad-token requests cannot starve an app's launch. Address buckets live apart from the
   device buckets, so a flood of made-up addresses never evicts a device's;
+- the sign-in (#558) has its own: a station house shares one address and its phones open the app at once, so an
+  address (an IPv6 one by its /64) gets 120 at once and 2 a second. A POST carrying a token the hub issued counts
+  against that device alone (10 a minute), whatever else comes from its address, and so does a genuine access token
+  that has expired. The sign-in's POSTs also have a small pool of slots of their own, and wait briefly for one; how
+  many of their bodies are being read at once is capped too, per address and in all (a read holds a thread);
+- `meta` is what every phone asks for as it opens, so it counts an address the same generous way;
 - a cap on v1's concurrent requests, and on its open streams (none yet), apart from the console's;
 - at most 2 concurrent streams per device.
 
@@ -15,6 +21,7 @@ client that rotates the header can starve `meta` and the anonymous bucket, and o
 tunnel's single address bucket with every other such caller."""
 from __future__ import annotations
 
+import ipaddress
 import math
 import threading
 import time
@@ -30,7 +37,12 @@ STREAMS_PER_DEVICE = 2
 DOWNLOADS_PER_DEVICE, DOWNLOADS = 4, 64       # clip downloads being sent at once (#564): a thread and a file each
 STORE_READS, STORE_WAIT_S = 3, 1.0            # clips being read from the store at once, each holding a request slot;
                                               # the next waits this long, then 503: a slow store can't take all 8
-META_RATE, META_BURST = 50.0, 100.0           # `meta`, from every address together
+META_RATE, META_BURST = 50.0, 600.0           # `meta`, from every address together
+SIGNIN_RATE, SIGNIN_BURST = 50.0, 600.0       # anonymous sign-in requests, every address together: their own
+SIGNIN_ADDR_RATE, SIGNIN_ADDR_BURST = 2.0, 120.0          # ... one address's (IPv6: one /64)
+SIGNIN_DEVICE_RATE, SIGNIN_DEVICE_BURST = 10 / 60, 10.0   # ... one device's, once its token is known
+READS_PER_NETWORK, READS_TOTAL = 80, 200                  # sign-in POST bodies being read at once
+SIGNIN_SLOTS, SIGNIN_WAIT_S = 4, 2.0                      # sign-in POSTs at once, and how long one waits for a slot
 MAX_KEYS = 4096                               # buckets kept (devices, and addresses, each): the memory bound
 IDLE_FULL_S = 60                              # a bucket idle this long is full again: nothing is lost by dropping it
 
@@ -42,6 +54,17 @@ class Bucket:
         self.tokens, self.at = burst, now
 
 
+def network(peer: str) -> str:
+    """The address a sign-in's limit counts: an IPv6 one by its /64 (one line holds a whole one)."""
+    try:
+        ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer or "-"
+    if ip.version == 4:
+        return peer
+    return str(ip.ipv4_mapped or ipaddress.ip_network((ip.packed, 64), strict=False))
+
+
 class Limits:
     def __init__(self, max_requests: int = DEFAULT_MAX_REQUESTS, max_streams: int = DEFAULT_MAX_STREAMS,
                  clock: Callable[[], float] = time.monotonic):
@@ -49,11 +72,16 @@ class Limits:
         self._lock = threading.Lock()
         self._devices: dict[str, Bucket] = {}
         self._ips: dict[str, Bucket] = {}
-        self._shared = {"anon": Bucket(ALL_ANON_BURST, clock()), "meta": Bucket(META_BURST, clock())}
+        self._signin_ips: dict[str, Bucket] = {}
+        self._meta_ips: dict[str, Bucket] = {}
+        self._reads: dict[str, int] = {}
+        self._signin_slots = threading.BoundedSemaphore(SIGNIN_SLOTS)
+        self._shared = {"anon": Bucket(ALL_ANON_BURST, clock()), "meta": Bucket(META_BURST, clock()),
+                        "signin": Bucket(SIGNIN_BURST, clock())}
         self._busy = 0
         self._streams: dict[str, int] = {}
         self._downloads: dict[str, int] = {}
-        self._reads = threading.BoundedSemaphore(STORE_READS)
+        self._store_reads = threading.BoundedSemaphore(STORE_READS)
 
     def _take(self, buckets: dict, key: str, rate: float, burst: float, now: float) -> int:
         """0: taken. Else the seconds until a token is back. Caller holds the lock."""
@@ -78,19 +106,63 @@ class Limits:
         for k in idle:
             del buckets[k]
 
-    def admit(self, device: str | None, write: bool, peer: str = "", public: bool = False) -> int:
+    def signin(self, device: str, peer: str) -> int:
+        """A sign-in request: 0, or the Retry-After seconds. device: the one whose token it carries ("": none known)."""
+        now = self.clock()
+        with self._lock:
+            if device:
+                return self._take(self._devices, f"s:{device}", SIGNIN_DEVICE_RATE, SIGNIN_DEVICE_BURST, now)
+            wait = self._take(self._signin_ips, network(peer), SIGNIN_ADDR_RATE, SIGNIN_ADDR_BURST, now)
+            return wait or self._take(self._shared, "signin", SIGNIN_RATE, SIGNIN_BURST, now)
+
+    def start_read(self, peer: str) -> int:
+        """A sign-in POST's body is about to be read: 0 (end_read when it is done), else the status to answer at once,
+        429 (its address has its share of reads going) or 503 (the hub has)."""
+        key = network(peer)
+        with self._lock:
+            n = self._reads.get(key, 0)
+            if n >= READS_PER_NETWORK:
+                return 429
+            if sum(self._reads.values()) >= READS_TOTAL:
+                return 503
+            self._reads[key] = n + 1
+            return 0
+
+    def end_read(self, peer: str) -> None:
+        key = network(peer)
+        with self._lock:
+            if self._reads.get(key, 0) > 1:
+                self._reads[key] -= 1
+            else:
+                self._reads.pop(key, None)
+
+    def enter_signin(self) -> bool:
+        """A sign-in POST (its body already read) takes a slot, waiting up to SIGNIN_WAIT_S for one."""
+        return self._signin_slots.acquire(timeout=SIGNIN_WAIT_S)
+
+    def leave_signin(self) -> None:
+        self._signin_slots.release()
+
+    def admit(self, device: str | None, write: bool, peer: str = "", public: bool = False, shared: str = "meta",
+              expired: str = "") -> int:
         """0: go on. Else the Retry-After seconds (a 429). device: the device's key, None: unauthenticated.
-        public: the route needs no token (meta), so it has its own shared bucket."""
+        public: the route needs no token, so it has a shared bucket of its own: `meta` for meta (the app's launch),
+        `signin` for the sign-in's public routes, so a flood on one never drains the other. expired: the device of a
+        genuine access token past its time, counted against that device and not the address."""
+        if public and shared == "signin":
+            return self.signin("", peer)
         now = self.clock()
         with self._lock:
             if device:
                 rate, burst = (WRITE_RATE, WRITE_BURST) if write else (READ_RATE, READ_BURST)
                 return self._take(self._devices, f"{'w' if write else 'r'}:{device}", rate, burst, now)
+            if expired:
+                return self._take(self._devices, f"x:{expired}", READ_RATE, READ_BURST, now)
+            if public:                                                                # meta: its own address first
+                wait = self._take(self._meta_ips, network(peer), SIGNIN_ADDR_RATE, SIGNIN_ADDR_BURST, now)
+                return wait or self._take(self._shared, "meta", META_RATE, META_BURST, now)
             wait = self._take(self._ips, peer or "-", ANON_RATE, ANON_BURST, now)     # its own address first
-            if wait:
-                return wait
-            name, rate, burst = ("meta", META_RATE, META_BURST) if public else ("anon", ALL_ANON_RATE, ALL_ANON_BURST)
-            return self._take(self._shared, name, rate, burst, now)
+            return wait or self._take(self._shared, "anon", ALL_ANON_RATE, ALL_ANON_BURST, now)
 
     def enter(self) -> bool:
         """A request starts: False when v1 already has its share of concurrent requests."""
@@ -146,9 +218,9 @@ class Limits:
         with self._lock:
             return sum(self._downloads.values())
 
-    def open_read(self) -> bool:
-        """A clip is about to be read from the store; waits STORE_WAIT_S for one of STORE_READS. close_read after."""
-        return self._reads.acquire(timeout=STORE_WAIT_S)
+    def open_store_read(self) -> bool:
+        """A clip is about to be read from the store; waits STORE_WAIT_S for one of STORE_READS. close_store_read after."""
+        return self._store_reads.acquire(timeout=STORE_WAIT_S)
 
-    def close_read(self) -> None:
-        self._reads.release()
+    def close_store_read(self) -> None:
+        self._store_reads.release()

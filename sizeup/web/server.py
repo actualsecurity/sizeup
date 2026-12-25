@@ -44,6 +44,8 @@ Every POST on the station (and all-in-one; not the hub, behind Cloudflare Access
 it came from another site (#307: Sec-Fetch-Site not same-origin / none, else an Origin not this host): it binds
 127.0.0.1, but a page open in the station PC's browser could still post. Its own page, and tools with neither header
 (tools/airband_ab.py, curl), are unaffected.
+GET|POST /auth/v1/..., GET /.well-known/{apple-app-site-association,assetlinks.json}   the app's sign-in
+                                (sizeup/api/v1/auth.py, #558)
 GET  /api/v1/...                the mobile app's versioned API (sizeup/api/v1, spec in api/openapi/v1/, #557): the hub only
                                (409 on the station), errors always {"error": {"code", "message", "retry_after_s"?}}
 GET  /healthz                   {"ok": true, version, build, role}: cheap, for the container health check
@@ -657,6 +659,7 @@ def swap_audit(cad, missing: str) -> dict:
 
 
 BODY_READ_S = 30.0       # a request body that stops coming for this long is incomplete (408)
+APP_BODY_S = 5.0         # ... and a POST to the app's API has this long for the whole of it
 
 
 class _Incomplete(BaseException):
@@ -677,7 +680,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                  airband_ab: Callable[..., str | None] | None = None, reception=None,
                  gate: Gate | None = None, health_fn: Callable[[], dict] | None = None, perf=None,
                  clip_context: Callable[[str], bool] | None = None, adapter_password=None, mobile=None,
-                 mobile_resolver=None, live=None):
+                 mobile_resolver=None, live=None, mobile_auth=None):
     """live: the hub's live-audio relay (sizeup/cloud/liveaudio.py Relay, #986): GET /api/live/<sid>, POST /api/live/want.
     clip_context(id): the clip is another P25 system's (#419): served only to a signed-in person
     (sizeup/sourcekeys.py may_see_context), a 404 to anyone else. cad: a CadApi (sizeup/cad/api.py) and cad_b its own broadcaster (the console's state is
@@ -718,7 +721,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
         return station_ui and path.startswith("/api/cad/") and (method, path) not in STATION_CAD
 
     # /api/v1: the mobile app's versioned API (sizeup/api/v1, #557), before /api/cad/. mobile: its switches (#619)
-    v1 = V1(switches=mobile, resolver=mobile_resolver, log=access_log, cad=getattr(cad, "cad", None))
+    # mobile_auth: the app's sign-in (sizeup/api/v1/auth.py, #558): its routes and its resolver unless one is injected
+    v1 = V1(switches=mobile, resolver=mobile_resolver, log=access_log, cad=getattr(cad, "cad", None), auth=mobile_auth)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -832,12 +836,12 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                                    b"<p>Sign in through Cloudflare Access to use sizeup: reload this page.</p>",
                               "text/html; charset=utf-8") or False
 
-        def _v1(self, path: str, query: str) -> None:
+        def _v1(self, path: str, query: str, read: Callable | None = None) -> None:
             """/api/v1 (sizeup/api/v1): the hub's. A station has no CAD, so no API for the app: 409 in v1's envelope."""
             if station_ui:
                 self.close_connection = True     # a POST's body is left unread
                 return self._send(*v1_errors.error(409, "station", "this is the station: the app's API is on the hub"))
-            res = v1.respond(self.command, path, query, self.headers, self._client()[0] or self.client_address[0])
+            res = v1.respond(self.command, path, query, self.headers, self._client()[0] or self.client_address[0], read)
             slow = getattr(res[1], "write_timeout", None)        # a clip sent in pieces (sizeup/api/v1/audio.py, #564)
             if slow is None:
                 return self._send(*res)
@@ -1346,25 +1350,30 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                     return self._send(200, json.dumps(station_mode.state()).encode(), "application/json")
             self._send(404, b"not found\n", "text/plain")
 
-        def _body(self, limit: int) -> bytes | None:
+        def _body(self, limit: int, total_s: float | None = None) -> bytes | None:
             """The request body, or None when it's missing a length or bigger than limit. Fewer bytes than its
             Content-Length (the client went away, or stalled): never handed on, answered 408 (_Incomplete)."""
             try:
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 return None
-            return self._read(n) if 0 <= n <= limit else None
+            return self._read(n, total_s) if 0 <= n <= limit else None
 
-        def _read(self, n: int) -> bytes:
+        def _read(self, n: int, total_s: float | None = None) -> bytes:
             """n bytes of the body (n <= what the caller allows): all of them, or 408 {error: incomplete_body} and a
             line in the log (the path and the byte counts only), never a short body for a handler to call bad JSON (a
             400 is a refusal for good to a station: it would set its event aside, sizeup/cloud/station.py _rejected;
             408 it sends again unchanged). A caller that reads less than the Content-Length passes what it wants."""
             before = self.connection.gettimeout()
             parts, got = [], 0
+            end = None if total_s is None else time.monotonic() + total_s
             try:
                 self.connection.settimeout(BODY_READ_S)
                 while got < n:                     # (a read that times out keeps what came before it, to be counted)
+                    if end is not None:
+                        if (left := end - time.monotonic()) <= 0:
+                            break
+                        self.connection.settimeout(left)
                     b = self.rfile.read1(min(65536, n - got))
                     if not b:
                         break
@@ -1471,8 +1480,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if path == "/api/live/want" and live is not None:
                 return self._live_want()
             if v1.handles(path):
-                self.close_connection = True     # no POST is served yet: the body is left unread
-                return self._v1(path, urlsplit(self.path).query)
+                self.close_connection = True     # a refused POST's body is left unread (the sign-in reads its own)
+                return self._v1(path, urlsplit(self.path).query, lambda limit: self._body(limit, APP_BODY_S))
             if cad_refused("POST", path):
                 self.close_connection = True     # the body is left unread
                 return self._send(409, station_says(), "application/json")
@@ -1969,7 +1978,7 @@ class WebServer:
                  airband_ab=None, listener=None, vessels=None, perf=None, reception=None,
                  clip_context: Callable[[str], bool] | None = None, adapter_password=None, set_groups=None,
                  replace_sdr=None,
-                 mobile=None, mobile_resolver=None, live=None):
+                 mobile=None, mobile_resolver=None, live=None, mobile_auth=None):
         """listener: a socket already bound and listening on (host, port) to serve from (sizeup/app.py run_gated: the
         hub's port answered "updating" while the app was built; the connections that came meanwhile are served)."""
         self.access = access
@@ -2003,7 +2012,8 @@ class WebServer:
             vessels=vessels, set_groups=set_groups, replace_sdr=replace_sdr,
             airband_ab=airband_ab, reception=reception, gate=self.gate, health_fn=health_fn, perf=perf,
             clip_context=clip_context, adapter_password=adapter_password, mobile=mobile,
-            mobile_resolver=mobile_resolver, live=live))
+            mobile_resolver=mobile_resolver, live=live,
+            mobile_auth=mobile_auth))
         if listener is not None:
             self.httpd.socket.close()                 # (the one TCPServer made, never bound)
             self.httpd.socket = listener
