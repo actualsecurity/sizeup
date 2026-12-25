@@ -2446,3 +2446,41 @@ def test_a_failing_registration_check_is_a_no_and_breaks_nothing(rig):
     rig.svc.tidy()
     assert "refresh_token" in rig.refresh(t["refresh_token"])[1]
     assert any("registration check failed" in line for line in rig.logs)
+
+
+def test_a_registration_check_that_raises_counts_as_no(rig):
+    def broken(did):
+        raise RuntimeError("invented")
+
+    rig.svc.has_alerts = broken
+    t, did, t0 = signed_in(rig)
+    janitor(rig, t0 + 25 * DAY)
+    assert rig.svc.db.session_until(did) == t0 + 30 * DAY  # nothing moved
+    assert devadmin.listing(rig.svc, "", True)["devices"][0]["ends_at"] == t0 + 30 * DAY
+    janitor(rig, t0 + 31 * DAY)
+    assert rig.refresh(t["refresh_token"])[1]["error"] == "invalid_grant"
+
+
+def test_only_the_phone_with_working_alerts_is_kept_alive(rig):
+    on = alerting(rig)
+    with_alerts, without = rig.sign_in(CASEY), rig.sign_in(RIVA)
+    t0 = rig.clock.t
+    on.add(with_alerts["device_id"])
+    janitor(rig, t0 + 40 * DAY)
+    assert rig.svc.session_live(with_alerts["device_id"])
+    assert not rig.svc.session_live(without["device_id"])
+    assert rig.refresh(without["refresh_token"])[1]["error"] == "invalid_grant"
+    assert "refresh_token" in rig.refresh(with_alerts["refresh_token"])[1]
+
+
+def test_the_hourly_check_still_runs_after_the_clock_is_set_back(rig):
+    asked = []
+    rig.svc.has_alerts = lambda did: asked.append(did) or False
+    signed_in(rig)
+    rig.clock.t += DAY
+    rig.svc.tidy()
+    rig.svc.tidy()
+    assert len(asked) == 1  # hourly
+    rig.clock.t -= 7200
+    rig.svc.tidy()
+    assert len(asked) == 2

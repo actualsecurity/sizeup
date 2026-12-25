@@ -200,10 +200,10 @@ class DeviceDb:
             return
         from sizeup.fence import bookkeeping
 
-        with bookkeeping():
-            self._tx(lambda db: db.execute(
+        with bookkeeping(), self.mdb._lock:  # one autocommit write: a row was found, so its table is there
+            self.mdb.db.execute(
                 f"UPDATE mobile_refresh SET idle_until = MIN(absolute_until, ?) WHERE {due}",
-                (now + ALERT_GRACE_S + ALERT_WRITE_S, did, now, now + ALERT_GRACE_S)))
+                (now + ALERT_GRACE_S + ALERT_WRITE_S, did, now, now + ALERT_GRACE_S))
 
     def session_until(self, did: str) -> float:
         """When this device's sign-in ends if the app is not opened again: the latest of its live refresh tokens' idle and

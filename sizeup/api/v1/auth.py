@@ -340,7 +340,7 @@ class AuthService:
         working alerts (devices.keep_alive)."""
         self.db.prune()
         now = self.clock()
-        if now - self._noted < PRUNE_EVERY_S:
+        if 0 <= now - self._noted < PRUNE_EVERY_S:  # a clock set back runs it
             return
         self._noted = now
         for d in self.db.devices():
