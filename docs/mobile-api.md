@@ -307,7 +307,7 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 |---|---|---|
 | Authorization code | 60 s, single use | stored hashed |
 | Access token | 15 min | Compact token signed **HMAC-SHA256** with a key from SSM (`kid` for rotation), carrying `sub` (email), `did`, `iat`, `exp`. Stdlib only. The alg is fixed and never read from the token |
-| Refresh token | A new one on every use; **30 days idle, 180 days absolute** | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
+| Refresh token | A new one on every use; **30 days idle, 180 days absolute** (idle: [see below](#how-long-a-session-lasts-1252-not-built-yet)) | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
 | Reuse detection | A refresh token presented after it is dead **revokes the device** | When one may be sent again: [below](#device-sign-in-558-what-shipped) |
 | Per-request check | The device is active and the user is active; role from `standing()` | Cached by settings rev, so a revoke or deactivation takes effect on the **next request**, not at token expiry |
 | Revoke (admin) | Settings > Users > the person's devices > Revoke | Deletes refresh tokens and the push endpoint, writes the audit log. The app's next call gets `401 device_revoked` and the app wipes its cache |
@@ -315,6 +315,31 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 | Deactivate a user | Revokes all their devices | This is how a member is removed: taking them out of Cloudflare Access does **not** end the app's sign-in |
 | Logout | `POST /auth/v1/revoke` (RFC 7009) for the device's tokens and push endpoint | No Access logout needed: the ephemeral sheet kept no Access cookie |
 | Audit | `activity.py` gets `device_enrolled`, `refresh` (once a day, not each), `revoked`, `refused`, with device id, app version, IP, UA | |
+
+#### How long a session lasts (#1252, not built yet)
+
+Decided by the admin on 2026-12-24. A phone that exists to be alerted stays signed in although nobody opens the app.
+
+- **Working alert registration:** the phone is registered for push, it last reported notifications as allowed, and Apple
+  has not refused it.
+- **While it has one, the 30-day idle expiry does not apply.** The session still ends on revoke or deactivation.
+- **180 days** after the sign-in through Cloudflare Access the session ends. Nothing extends it: not a refresh, not the
+  registration. No alert is sent to the phone after it. Signing in again, before or after, starts a new 180 days in the
+  same device slot.
+- **`session_expires_at`** (unix seconds) is in every token answer. The app warns 14, 3 and 1 days before, and offers to
+  sign in again. It should schedule those warnings on the phone when it gets the value, so that they appear although the
+  app is not opened.
+- **When the registration stops working** (alerts turned off, app deleted, refused by Apple, or the hub stops sending
+  alerts), the idle rule applies again from the last use, **but not sooner than 7 days after the registration was last
+  seen working**, and never past the 180 days. So a phone that was not opened for more than 30 days is not signed out at
+  that moment: opening the app within the 7 days keeps the session. The hub notes "seen working" at most once a day, so
+  this costs one small write per phone per day.
+- **What the hub cannot see:** iOS reports neither a deleted app nor alerts turned off in iOS Settings. The hub learns of
+  the first when Apple refuses a send, and of the second when the app next runs. Until then the registration counts as
+  working; the 180 days still apply.
+- **The admin's device list** (Settings > Users) shows when each phone was last used and when its session ends if it is
+  not used again: the 180-day date with a working registration, else the idle date when that is sooner. A session that
+  has ended is not listed as active. A phone that should no longer have access is revoked there.
 
 **Options considered.**
 
@@ -1210,6 +1235,8 @@ is issued or accepted); or remove the key. Turning off does not revoke devices: 
    token is dead or idle by then, unless the device has signed in again since.
 8. **Removing a member** is deactivating them in Settings > Users. Taking them out of Cloudflare Access stops the web
    console, not the app's sign-in.
+9. Not served yet (#1252): every token answer will carry `session_expires_at`. Schedule warnings on the phone 14, 3 and
+   1 days before it, replacing the earlier ones each time the value changes, and remove them at sign-out.
 
 ---
 
