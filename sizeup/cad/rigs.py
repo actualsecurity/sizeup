@@ -19,7 +19,8 @@ handover forgets every fix, and the rigs are placed by status again (mapview.loc
     forget(email)          drop this sign-in's fix now (deactivated, or the tie changed)
 
 The database keeps only: the device's id and the assignment "not in the rig" was said at (operators.rig_phone /
-rig_out), and which trips home a device ended (meta: unit id -> the clear's time). Never where anything is. A fix
+rig_out), which trips home a device ended (meta: unit id -> the clear's time) and when each person last tapped
+and the switch was last turned on (TAP_KEY). Never where anything is. A fix
 never moves a unit's status.
 """
 
@@ -45,6 +46,11 @@ JUMP_MS = 60.0                    # farther than this speed allows (plus JUMP_SL
 JUMP_SLACK_M = 150.0
 HOME_FIXES = 2                    # returning: this many fixes in a row at its own station (AT_HOME_KM) and it is in quarters
 MAX_DEVICE_ID = 128
+EARLY_SLACK_S = 5.0               # a fix counts only from this long after the share started or the last tap: its time is
+                                  # worked out from an age, so time on the way here makes it look later than it was
+TAP_KEY = "rigs.tap"              # the CAD's meta: operator id -> when their last tap was, and SWITCHED -> when the
+SWITCHED = "switch"               # switch was last turned on (times, never a place), so that a hub taking over refuses
+                                  # what was taken before them too
 HOME_KEY = "rigs.home"            # the CAD's meta: the trips home devices have ended, kept across a restart
 MAX_HELD = 500                    # (units x sources: far more than a department has)
 
@@ -72,6 +78,8 @@ def _jumped(a: dict, b: dict) -> bool:
 
 
 class Rigs:
+    Refused = FixRefused          # for sizeup/api/v1, which imports nothing of the CAD
+
     def __init__(self, cad):
         self.cad = cad
         self._home = threading.RLock()                      # the trips ended at home: read, changed, written as one
@@ -165,6 +173,7 @@ class Rigs:
         row = self._row(email)
         if row is None:
             raise FixRefused("not_tied", "this sign-in is not tied to a unit")
+        self._tapped(row["id"])                                 # first: no fix gets in between the tap and its time
         if row["rig_phone"] != device:
             self._drop(row["email"])                            # the other phone's place goes first
             self._write(row, "rig_phone", device, "rig phone", "chosen" if row["rig_phone"] else "",
@@ -187,6 +196,33 @@ class Rigs:
         mark = str(r["id"] or 0)
         if row["rig_out"] != mark:
             self._write(row, "rig_out", mark, "rig sharing", "on", "not in the rig")
+        self._tapped(row["id"])
+
+    def _taps(self) -> dict[str, float]:
+        try:
+            return {str(k): float(v) for k, v in json.loads(self.cad.store.meta_get(TAP_KEY) or "{}").items()}
+        except (ValueError, TypeError, AttributeError):
+            return {}
+
+    def switched_on(self) -> None:
+        """Settings is about to turn the switch on: a share of a call already open starts now."""
+        self._tapped(SWITCHED)
+
+    def _tapped(self, operator_id: int | str) -> None:
+        with self._home:                                    # two taps at once: neither's time is lost
+            self.cad.store.meta_put(TAP_KEY, json.dumps({**self._taps(), str(operator_id): self.cad.clock()}))
+
+    def _not_before(self, operator_id: int, unit: str, reason: str, now: float) -> float:
+        """The earliest a fix may have been taken: when this share started (the unit was put on the call, or on the one
+        it is returning from), the person's last tap or the switch going on, whichever is latest, plus EARLY_SLACK_S."""
+        units, _, clears, _ = self._board(now)
+        u = units[unit]
+        if reason == "on_call":
+            start = u.get("assigned_at") or u.get("status_at")
+        else:
+            start = clears[u["id"]].get("assigned_at") or clears[u["id"]]["cleared_at"]
+        taps = self._taps()
+        return max(start or 0.0, taps.get(str(operator_id), 0.0), taps.get(SWITCHED, 0.0)) + EARLY_SLACK_S
 
     def _moved_on(self, unit_id: int, mark: int) -> bool:
         """Put on another call since that assignment: a newer one, on an incident none of the older ones are on."""
@@ -291,7 +327,8 @@ class Rigs:
         now = self.cad.clock()
         email = (by or "").strip().lower()
         forgot = self._forgot.get(email, 0)
-        unit = self._chosen(email, device)["rig_unit"]
+        row = self._chosen(email, device)
+        unit = row["rig_unit"]
         if not isinstance(fix, dict):
             raise FixRefused("bad_fix", "a fix is an object")
         if fix.get("unit") not in (None, unit):
@@ -300,6 +337,8 @@ class Rigs:
         if not share.on or not self.cad.may_write():        # a fenced (standby) task takes nothing
             raise FixRefused("not_sharing", f"{unit} is not sharing its location ({share.reason})")
         pos = self._clean(fix, unit, now)
+        if pos["at"] < self._not_before(row["id"], unit, share.reason, now):
+            raise FixRefused("too_old", "taken before this sharing began")
         with self._lock:
             if self._forgot.get(email, 0) != forgot:        # its device was revoked while this was being checked
                 raise FixRefused("not_sharing", f"{unit} is not sharing its location")
