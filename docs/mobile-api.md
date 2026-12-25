@@ -33,6 +33,8 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
   - a member's **own** status: their answer for a call, their duty
     ([§10.3](#103-responder-status-and-duty-567-spec-only)), and in or out of the area with the choice to share it
     ([§10.4](#104-in-the-area-d5-decided-2026-12-24)). Every active member may set theirs;
+  - a member's **own** company on their profile ([§10.5](#105-profiles-and-titles-1273-spec-only)), never their rank
+    or qualifications;
   - for a member an admin has allowed to (**can send incoming page**, a permission of the person, not a role),
     **raising an incoming page** (a warning that a call is coming), and cancelling their own.
 
@@ -1495,6 +1497,32 @@ field is refused.
 - **Live updates:** a stream event `area` with no data and no `id`, never in the change log. The app refetches, and also
   refetches when it comes to the foreground. It drops a row at its `expires_at` by itself.
 - **Switch:** its own feature flag, `area`, apart from `responders`.
+
+---
+
+### 10.5 Profiles and titles (#1273, spec only)
+
+Everyone who signs in has a profile: the person in Settings > Users, with three more things.
+
+- **Company** (or rig), from a list the admins keep. The person picks their own; an admin can set or correct it. A
+  company has a home firehouse from duty's list (10.3, `DutySite`, same ids): that is the person's normal location.
+- **Rank**, at most one (Chief, Assistant Chief, Captain, Lieutenant to start with).
+- **Qualifications**, any number (ECC, LCC, RCC to start with: engine, ladder and rescue company chauffeur).
+
+Only admins set ranks and qualifications, and edit their list (short form and full name). **A title gives no
+permission:** roles are separate and unchanged.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/me/profile` | my company, rank and qualifications, and the companies to choose from |
+| `PUT /api/v1/me/profile` | my company, or none |
+
+**Feature `profiles`,** with `auth`, the `read` role. Wherever a person is listed (`Person`), `company`, `rank` and
+`quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
+`ResponseList` also gets `qual_counts`: of those coming, how many have each qualification, and how many of them are
+going to the station. Older apps ignore all of it. With no company and no title, everything is as before.
+
+The paths are in `api/openapi/v1/paths/me-profile.yaml`, not yet in `openapi.yaml`: they go in with the handler.
 
 ---
 

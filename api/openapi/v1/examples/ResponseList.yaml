@@ -1,7 +1,12 @@
 incident_id: "1042"
 open: true
 items:
-  - person: {id: "7", name: Alex Sample, callsign: ""}
+  - person:
+      id: "7"
+      name: Alex Sample
+      callsign: ""
+      company: {id: example-engine-co, name: Example Engine Co.}
+      quals: [{id: ecc, short: ECC, name: Engine Company Chauffeur}]
     status: responding
     to: station
     eta_at: 1767226080.0
@@ -12,6 +17,9 @@ items:
     eta_at: null
     updated_at: 1767225690.0
 counts: {to_station: 1, to_scene: 0, arrived: 0, not_coming: 1}
+qual_counts:
+  - {id: ecc, short: ECC, name: Engine Company Chauffeur, coming: 1, to_station: 1}
+  - {id: lcc, short: LCC, name: Ladder Company Chauffeur, coming: 0, to_station: 0}
 mine:
   person: {id: "7", name: Alex Sample, callsign: ""}
   status: responding
