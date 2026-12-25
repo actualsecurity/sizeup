@@ -1815,8 +1815,6 @@ def test_the_default_and_shipped_configs_build_no_sign_in(tmp_path):
     for f in ("config.example.toml", "deploy/hub/config.hub.toml"):
         cfg = load(root / f)
         assert not cfg.mobile_enabled and cfg.mobile_features == () and cfg.mobile_clients == ()
-    with pytest.raises(Exception, match="mobile.features"):
-        conf(tmp_path, '[mobile]\nfeatures = ["reads"]\n')
     with pytest.raises(Exception, match='"stream" needs "auth"'):       # who may be told is asked of the sign-in
         conf(tmp_path, '[mobile]\nfeatures = ["stream"]\n')
     assert conf(tmp_path, '[mobile]\nfeatures = ["auth", "stream"]\n').mobile_features == ("auth", "stream")
@@ -2585,6 +2583,27 @@ def test_a_signed_in_stream_hears_changes_and_closes_when_the_sign_in_no_longer_
         s.close()
     for s in streams.values():
         s.close()
+
+
+def test_the_stream_ignores_an_access_jwt_of_another_application(live_hub, monkeypatch):
+    """Behind an Access application that admits the app's service token, every request arrives with that application's
+    JWT: the stream asks neither it nor the console's Access, only the device token."""
+    from tests.test_api_v1_changes import Sse
+
+    h = live_hub
+    h.app.cad.settings.post("users", {"action": "add", "name": "Casey Rivera", "email": CASEY, "role": "dispatcher"})
+    token = enroll(h.v1, CASEY)["access_token"]
+    asked = []
+    monkeypatch.setattr(FakeAccess, "identify", lambda self, headers: asked.append(1))       # (enrolled: not again)
+    jwt = "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJhbm90aGVyLWFwcCJ9.c2ln"                            # invented, and not ours
+    access = {"Cf-Access-Jwt-Assertion": jwt, "Cookie": f"CF_Authorization={jwt}", "X-Test-User": CASEY}
+    s = Sse(h.port, headers=access)                                          # no device token: nobody
+    assert s.status == 401
+    s.close()
+    s = Sse(h.port, headers={**access, "Authorization": f"Bearer {token}"})
+    assert s.status == 200 and s.until("hello")
+    s.close()
+    assert not asked
 
 
 def test_a_stream_stays_valid_past_the_access_token_and_not_past_the_sign_in(rig):

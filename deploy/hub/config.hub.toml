@@ -145,6 +145,8 @@ channels = ["FG1", "PC repeater"]
 # a station's (a station's config refuses it). Off: /api/v1 answers 404 beside `GET /api/v1/meta`, and nothing
 # reads a token key, creates a table or sends a push. Read once at start: a change needs a restart (no app release).
 # max_requests: v1's share of concurrent requests (1 to 64); max_streams: of open streams, 2 a device (0 to 128).
+# A hub also takes enabled, features, clients, apple_team_id and apple_bundle_ids from SIZEUP_MOBILE_* (SSM; set, one
+# replaces the key here): the hostname and the Apple ids stay out of this public file (docs/mobile-api.md "Switching on").
 [mobile]
 enabled = false
 # max_requests = 8
@@ -157,7 +159,7 @@ enabled = false
 # wildcard); apple_team_id 10 characters A-Z 0-9; at most 8
 # apple_bundle_ids; android_sha256 at most 8 certificates, UPPERCASE hex pairs joined by colons (32 pairs).
 # apple_* and android_* fill the /.well-known/ association files (public values).
-# features = ["auth"]   # also "stream" (the live stream and change list, only with "auth") and "incoming_page" (above)
+# features = ["auth", "reads"]   # reads: the app's read-only screens. Also "stream" (live changes, only with "auth"), "incoming_page"
 # clients = [{ id = "sizeup-ios", platform = "ios", redirect_uris = ["https://hub.example.org/app/signed-in"] }]
 # apple_team_id = "ABCDE12345"
 # apple_bundle_ids = ["org.example.sizeup"]

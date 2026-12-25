@@ -231,5 +231,86 @@ def test_a_card_held_open_drops_the_nested_buttons_when_the_page_comes_out(brows
     pg.wait_for_function("document.querySelectorAll('#q-queued > li').length === 2")
     county(site, eid="A2", where="47 MODELTON ST")                      # two calls it could be: the page is out
     pg.wait_for_function("!cad.state.incidents.some((i) => i.nested_in)")
-    pg.wait_for_function("![...document.querySelectorAll('button')].some((b) => b.offsetParent && b.textContent === 'Separate')")
+    pg.wait_for_function("![...document.querySelectorAll('button')].some((b) => b.offsetParent && b.textContent === 'Separate' "
+                         "&& !b.title.startsWith('Two calls:'))")      # (the row's own, not "two calls": below)
     assert pg.errors == [] and p
+
+
+def came_out(site):
+    """A page shown in the county call's card, then out of it: a second county call it could be."""
+    county(site)
+    p = page(site)
+    a = site.cad.store.one("SELECT into_id FROM page_merges WHERE card_id = ? AND nested = 1", (p,))["into_id"]
+    county(site, "A2", "47 PATTERNWOOD AVE")
+    assert site.cad.store.one("SELECT why FROM page_full WHERE card_id = ?", (p,))["why"] == "maybe_other"
+    return a, p
+
+
+def why(site, p):
+    return site.cad.store.one("SELECT why FROM page_full WHERE card_id = ?", (p,))["why"]
+
+
+def card(pg, p):
+    return pg.locator(f'#q-queued > li[data-key="{p}"], #q-pending > li[data-key="{p}"], '
+                      f'#q-nonemerg > li[data-key="{p}"], #q-active > li[data-key="{p}"]')
+
+
+@pytest.mark.parametrize("how", ["keyboard", "touch"])
+def test_a_card_that_came_out_has_separate_beside_merge_into(browser, site, how):
+    a, p = came_out(site)
+    pg = console(browser, site, has_touch=how == "touch")
+    x = card(pg, p).locator(".q-merge button", has_text="Separate")
+    x.wait_for()
+    merge = card(pg, p).locator(".q-merge button", has_text="Merge into")
+    assert merge.is_visible()
+    assert x.get_attribute("title") == "Two calls: keep apart from " + merge.inner_text().split()[-1]
+    assert pg.locator("#q-queued > li button", has_text="Separate").count() == 1        # that card only
+    box = x.bounding_box()
+    least = 44 if pg.evaluate("matchMedia('(pointer: coarse)').matches") else 24
+    assert round(box["height"], 1) >= least and round(box["width"], 1) >= least
+    if how == "touch":
+        x.tap()
+    else:
+        x.focus()
+        pg.keyboard.press("Enter")
+    x.wait_for(state="detached")
+    assert why(site, p) == "separated" and card(pg, p).locator("button", has_text="Merge into").is_visible()
+    assert pg.errors == []
+
+
+def test_an_accepted_card_that_came_out_keeps_separate_on_its_card_and_its_page(browser, site):
+    a, p = came_out(site)
+    site.cad.accept(p, {"type": "ALARM", "subtype": "COMM"})
+    pg = console(browser, site)
+    card(pg, p).locator("button", has_text="Separate").wait_for()
+    card(pg, p).locator(".qh").click()
+    x = pg.locator("#d-apart button", has_text="Separate")
+    x.wait_for()
+    assert x.get_attribute("title").startswith("Two calls: keep apart from ")
+    x.click()
+    x.wait_for(state="detached")
+    card(pg, p).locator("button", has_text="Separate").wait_for(state="detached")
+    assert why(site, p) == "separated" and site.cad.store.incident(p)["status"] == "pending" and pg.errors == []
+
+
+def test_a_card_never_nested_has_no_separate(browser, site):
+    county(site)
+    p = page(site, text=PAGE.replace("47 Dummerford", "88 Dummerford"))
+    pg = console(browser, site)
+    card(pg, p).wait_for()
+    assert pg.locator("button", has_text="Separate").count() == 0
+    card(pg, p).locator(".qh").click()
+    pg.wait_for_function("!document.querySelector('#d-queued').hidden")
+    assert pg.locator("button", has_text="Separate").count() == 0 and not pg.locator("#d-apart").is_visible()
+
+
+def test_separate_is_not_put_beside_another_calls_merge(browser, site):
+    a, p = came_out(site)
+    b = next(r["id"] for r in site.cad.store.q("SELECT id FROM incidents WHERE source = 'CAD feed'") if r["id"] != a)
+    with site.cad.store.tx() as db:                                   # an earlier offer of another call
+        db.execute("INSERT INTO page_merges (card_id, into_id, ref, why, offered_at) VALUES (?, ?, 'x', 'near', 0)", (p, b))
+    pg = console(browser, site)
+    x = card(pg, p).locator("button", has_text="Separate")
+    x.wait_for()
+    assert card(pg, p).locator(".q-merge", has_text="Merge into").locator("button", has_text="Separate").count() == 0
+    assert x.count() == 1
