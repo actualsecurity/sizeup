@@ -961,6 +961,9 @@ class App:
             self.prealert = PreAlerts(self.cad, cfg.prealert_server, "", "", cfg.prealert_expire_min,
                                       cfg.prealert_heartbeat_stale_min, log=log, topics=_pa_topics,
                                       heartbeat_every_min=cfg.prealert_heartbeat_every_min)
+            if cfg.mobile_enabled and "incoming_page" in cfg.mobile_features:    # the app's button (#1229)
+                from sizeup.incoming import IncomingPages
+                self.prealert.page = IncomingPages(self.prealert)
             self.prealert_sync()
         # Pushes (sizeup/notify.py Pushes, [alerts]): our own ntfy topics by kind: the emergency alarms
         # (sizeup/cad/alarms.py, #128, aircraft squawks too) to the alerts topic; station health and Amazon
