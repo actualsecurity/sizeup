@@ -1,0 +1,28 @@
+type: object
+description: >
+  The newest fix, or after a dead spot the last few; or that the person is not in the rig. The unit is the one the
+  signed-in person is tied to: a request cannot name one.
+required: [fixes]
+additionalProperties: false
+properties:
+  fixes:
+    type: array
+    maxItems: 10
+    description: "Only the newest (least age_s) is used. Empty only with not_in_rig."
+    items:
+      $ref: ./RigFix.yaml
+  not_in_rig:
+    type: boolean
+    description: >
+      True: the person says this phone is not in the rig. The hub forgets the place this phone gave at once, and answers
+      share false (reason not_in_rig) until the unit is put on another call. Sent with an empty `fixes`.
+if:
+  required: [not_in_rig]
+  properties:
+    not_in_rig: {const: true}
+then:
+  properties:
+    fixes: {maxItems: 0}
+else:
+  properties:
+    fixes: {minItems: 1}

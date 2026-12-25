@@ -1,0 +1,17 @@
+type: object
+description: >
+  The unit an admin tied the signed-in person to, and whether their app should send its location now. The hub decides;
+  the app never does.
+required: [unit_id, name, share]
+properties:
+  unit_id: {type: string}
+  name: {type: string, description: "The board code, E60."}
+  share:
+    type: boolean
+    description: >
+      True from the moment the unit is put on a call until it is back in quarters (docs/mobile-api.md section 6.1).
+  reason:
+    type: string
+    description: >
+      Not required: why. on_call | returning (share true); in_quarters | not_on_call | not_tied | off | not_in_rig
+      (false). A client goes by `share` and reads an unknown reason as none.

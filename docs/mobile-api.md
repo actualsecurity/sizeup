@@ -35,7 +35,9 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
     ([§10.4](#104-in-the-area-d5-decided-2026-12-24)), and which firehouse their phone is at, which may set their duty
     ([§10.3](#103-responder-status-and-duty-567-spec-only), 2026-12-25). Every active member may set theirs;
   - for a member an admin has allowed to (**can send incoming page**, a permission of the person, not a role),
-    **raising an incoming page** (a warning that a call is coming), and cancelling their own.
+    **raising an incoming page** (a warning that a call is coming), and cancelling their own;
+  - for a person an admin has **tied to a unit**, that rig's location while it is on a call, or that they are not in it
+    ([§6.1](#61-rig-location-from-a-phone-1285-spec-only)), kept in memory only.
 
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
 - A read must not write either: `tests/test_api_v1_readonly.py` fingerprints every table of `cad.sqlite` around every
@@ -1023,10 +1025,8 @@ person's location.
 
 **Two different features.**
 
-1. **Rig AVL from a device in the rig.** A device enrolled *as a unit* (an admin binds a device to a unit code) posts
-   `POST /api/v1/units/{code}/position {lat, lon, at, heading?, speed?, accuracy}` every 5 s while moving. It goes
-   straight into `Cad.positions` through `mapview.ingest`, **in memory** (as aircraft and vessels do). At most a
-   downsampled track is persisted (one fix every 30 s, kept with the incident). Useful even if a vendor API never comes.
+1. **Rig location from a phone signed in as that rig** (#1285, spec only; behind the `rigs` feature, off). Specified
+   in [§6.1](#61-rig-location-from-a-phone-1285-spec-only).
 2. **Responder status ("I'm responding").** A new `responders` domain:
    - `POST /api/v1/incidents/{id}/responding {to: station|scene, eta_s?}` (with `Idempotency-Key`), plus cancel and
      arrived.
@@ -1050,6 +1050,60 @@ which replaces point 2 above and takes no location.
 
 **Overlap (D4):** IamResponding or another vendor may already do (2) for the department (#43, [cad-plan.md](cad-plan.md)).
 Building it duplicates a tool members may already use.
+
+### 6.1 Rig location from a phone (#1285, spec only)
+
+A stopgap until a vendor's feed (#43) or a login of each rig's own: a phone (later an iPad mounted in the rig) shows
+where that rig is, on the console's map and in the app.
+
+**What replaces the older design.** This section proposed a device enrolled as a unit, a `POST` naming the unit, and a
+track point every 30 s. Now: an admin ties one signed-in **person** to one unit in Settings (nobody by default, one person
+a unit, taken away with one click); the request names no unit; and **no track is kept**. It is also the one exception to
+D5's "no position from a member's phone": a person tied to a unit, while that rig is on a call. **A person not tied to a
+unit never sends a location.**
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/snapshot` | optional `my_rig`: my unit and whether to share now |
+| `PUT /api/v1/me/rig/position` | my rig's newest fixes, or "not in the rig"; the answer says whether to go on |
+| `GET /api/v1/rigs` | where each unit is now, live or estimated |
+
+**When to share** is the hub's decision (`share`): from the moment the unit is put on a call until it is back in
+quarters. Back means, after it cleared: the in-quarters status (not one set with the release itself, #453), or a fix at
+its home station; and after a limit the hub sets, so a status nobody set does not keep a phone sharing. A cancelled rig
+is on its way back like any other. Taking the tie away, deactivating the person or revoking the phone ends it at once.
+
+**A phone not in its rig matters.** Dispatch recommendations use these places, so a phone tied to a rig and somewhere
+else could get the wrong unit sent. While sharing, the app says which rig the phone is acting as and that it must be in
+it, with a large **Not in the rig** button. That stops it at once for this call and tells the hub (`not_in_rig`), which
+forgets the place this phone gave rather than let it stand for 300 s. The app never starts silently: on each call it
+says so plainly the first time.
+
+**Starting.** The app learns `my_rig` from the snapshot it already reads, and each answer to a fix repeats `share`. It
+starts only while the app is open (from the dispatch alert, say): iOS does not let an app with "While Using" permission
+start location by itself while closed. Once started it goes on with the screen locked, with iOS's location indicator
+showing, until `share` is false or the person stops it.
+
+**Sending.** About every 5 s while moving and every 30 s when stopped (a place is drawn stale after 60 s). `age_s`, not a
+phone time. After a dead spot, the last few (at most 10) in one request; only the newest is used, and one older than
+300 s is dropped. With nothing reaching the hub the place goes stale, then (300 s) the unit is drawn by its status
+again, as today.
+
+**Refusals are answers.** A fix the hub won't use is a 200: stop (`share` false: not tied, not sharing) or drop it and go
+on (`kept` false: too old, too inaccurate, too often, a time ahead of the hub's).
+
+**On the hub.** The newest fix of the request goes into `Cad.positions`, in memory, on the leader; a handover loses it
+until the next one. Nothing is written to SQLite per fix (no last-seen, no audit, no change-log entry), nothing is logged
+but the route, and the body is read before a slot is taken, so a slow phone holds up no read. A vendor's feed, when
+there is one, feeds the same place; which wins is decided then.
+
+**Who sees it.** Everyone who sees the console's map: `GET /api/v1/rigs` is that map's units, no more. Never in a push or
+a machine feed.
+
+**The app's map.** It asks for places only while a map of an open call is on screen, about every 5 s with
+`If-None-Match`. Places are in no other answer, so a moving rig changes neither the snapshot's `rev` nor a call's.
+
+**Not verified:** anything on a real phone: background delivery, battery, and App Review.
 
 ---
 

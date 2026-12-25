@@ -1,0 +1,13 @@
+type: object
+description: >
+  Every unit the console's map draws, where it draws it. A unit it doesn't draw (no known place) is not listed. `rev`
+  hashes `items`.
+required: [items, server_time, rev]
+properties:
+  items:
+    type: array
+    items:
+      $ref: ./RigPlace.yaml
+  server_time: {type: number}
+  rev:
+    $ref: ./Rev.yaml
