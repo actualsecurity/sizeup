@@ -89,3 +89,28 @@ allOf:
         type: array
         items:
           $ref: ./RadioRow.yaml
+      pages:
+        type: array
+        maxItems: 50
+        description: >
+          The 60 Control pages of this call, oldest first (#1271). Optional, and not served yet: absent means the hub
+          does not say, [] that there is no page. A page is listed only where the person sees it on the console: one
+          a person took off the call, or whose radio row `radio` would leave out, is not. Every text is scrubbed as the
+          radio rows' is. The call's rev covers this list.
+        items:
+          type: object
+          required: [at, type, channel, text, opened, nested, incident_id]
+          properties:
+            at: {type: number, description: "When the page was on the air."}
+            type: {type: string, description: "The kind of call the page said; empty when none was made out."}
+            channel: {type: string}
+            text: {type: string, description: "The words heard (a transcript, which can be wrong); empty when there are none."}
+            opened: {type: boolean, description: "This page made the call. False on every page of a call a CAD feed or a person made."}
+            nested:
+              type: boolean
+              description: >
+                Shown inside the call as "Same call?": it may be this call, and no person has said so. Show it as
+                unconfirmed. It can leave the list again, as a card of its own.
+            incident_id:
+              type: [string, "null"]
+              description: "A nested page's own card, also in the incident list; null for any other page."

@@ -5,7 +5,12 @@ properties:
   "on": {type: boolean}
   since: {type: [number, "null"], description: "When they went on; extending keeps it. Null when off."}
   until: {type: [number, "null"], description: "When it ends by itself, hub clock. Null when off."}
-  updated_at: {type: [number, "null"], description: "Their last change; null if they never made one."}
+  updated_at: {type: [number, "null"], description: "The last change, theirs or automatic; null if there never was one."}
+  auto:
+    type: boolean
+    description: >
+      True while this duty was set by the phone's arriving at a firehouse (10.3); any hand change makes it false. Not
+      required; left out is false. Only the person sees it.
   place:
     description: "Where they are on duty. Null: not at a firehouse, or off. Not required."
     oneOf:

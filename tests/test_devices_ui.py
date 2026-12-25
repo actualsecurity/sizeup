@@ -17,7 +17,7 @@ from tests.test_reception_ui import DOM
 
 STATIC = Path(__file__).resolve().parent.parent / "sizeup" / "web" / "static"
 NODE = shutil.which("node") or shutil.which("node", path="/opt/homebrew/bin:/usr/local/bin")
-NAMES = ("sAgo", "sBtn", "sCard", "sHelp", "sCardHead", "sAsk", "sMsg", "sDevices", "sDevicesRender")
+NAMES = ("sAgo", "sBtn", "sCard", "sHelp", "sCardHead", "sAsk", "sMsg", "sDay", "sDevices", "sDevicesRender")
 
 # the shared fake DOM up to its api/fetch stubs, then what this card needs of the rest of the page
 HARNESS = DOM.split("const IN = JSON.parse(")[0] + r"""
@@ -77,6 +77,8 @@ def dev(did, name, email, active=True, platform="ios", version="1.2.0", seen=300
         "revoked_at": None if active else NOW - (revoked or 5),
         "revoked_why": "",
         "active": active,
+        "ends_at": NOW + 30 * 86400 if active else 0,
+        "ended": False,
     }
 
 
@@ -157,6 +159,19 @@ def test_a_revoked_device_shows_one_chip_and_no_button(tmp_path):
     row = out["rows"][0]
     assert row["buttons"] == [] and row["chips"] == ["revoked just now"] and "retired" in row["cls"]
     assert "Revoked" not in row["text"] and "Seen" not in row["text"]  # the one fact, once
+
+
+def test_an_active_device_shows_when_its_session_ends(tmp_path):
+    out = run(tmp_path, listing([dev("dv0000000000000001", "Casey's iPhone", "casey@example.org")]))
+    assert "Ends Feb 14" in out["rows"][0]["spans"] and out["rows"][0]["chips"] == []
+
+
+def test_a_session_that_has_ended_says_so_counts_as_not_active_and_can_still_be_revoked(tmp_path):
+    ended = dict(dev("dv0000000000000001", "Old phone", "casey@example.org"), ended=True, ends_at=0)
+    out = run(tmp_path, listing([ended]))
+    row = out["rows"][0]
+    assert row["chips"] == ["ended"] and "Ends " not in row["text"] and out["info"] == "0 active"
+    assert [b["t"] for b in row["buttons"]] == ["Revoke"]
 
 
 def test_text_is_rendered_as_text_never_as_markup(tmp_path):

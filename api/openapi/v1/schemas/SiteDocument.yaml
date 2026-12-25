@@ -1,0 +1,28 @@
+type: object
+description: A building's site document, as the console lists it on the incident (#459).
+required: [id, kind, title, floor, content_type, bytes, pages, page_images, plan_page, admin_only, nearby, updated_at]
+properties:
+  id: {type: string}
+  kind:
+    type: string
+    description: >
+      floor_plan, site_plan, preplan, inspection, hazmat, contacts, photo or other. The app shows a kind it does not know
+      as other.
+  title: {type: string}
+  floor: {type: [string, "null"], description: 'As typed: "1", "B1", "Roof".'}
+  content_type: {type: string, description: "Of the file: application/pdf, image/png or image/jpeg."}
+  bytes: {type: integer, description: "The file's size: what a full download costs."}
+  pages: {type: integer, minimum: 1, description: "A PDF's pages; 1 for a picture."}
+  page_images:
+    type: boolean
+    description: >
+      The hub can make a picture of each page (GET /api/v1/documents/{id}/pages/{page}), a thumbnail included (size=thumb
+      of page 1). False: only the file.
+  plan_page:
+    type: [integer, "null"]
+    description: A floor or site plan made from a PDF, the page the console draws on the map, so the one to open first.
+  admin_only: {type: boolean, description: "Only admins are sent such a document."}
+  nearby:
+    type: boolean
+    description: True when it is matched by place, not by the call's building, so it may be a neighbour's.
+  updated_at: {type: number, description: "Unix seconds: last changed (title, kind, floor, page)."}
