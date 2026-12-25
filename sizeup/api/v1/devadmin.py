@@ -26,8 +26,8 @@ PUBLIC = (
 
 
 def _public(svc, d: dict) -> dict:
-    """ends_at: when an active device's sign-in ends if the app is not opened again (devices.session_until)."""
-    ends = svc.db.session_until(d["id"]) if d["active"] else 0.0
+    """ends_at: when an active device's sign-in ends if the app is not opened again (AuthService.session_end)."""
+    ends = svc.session_end(d["id"]) if d["active"] else 0.0
     d = {**d, "ends_at": ends, "ended": d["active"] and svc.clock() >= ends}
     return {k: d[k] for k in PUBLIC}
 

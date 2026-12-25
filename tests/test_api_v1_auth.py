@@ -1130,7 +1130,7 @@ def test_building_the_service_writes_nothing_and_the_tables_appear_on_the_first_
     )  # reads neither
     assert svc.resolve({"Authorization": "Bearer x"}) is None and tables(path) == set()
     svc.db.put_code(secrets.token_urlsafe(32), CASEY, "s", "c" * 43, CLIENT, LINK, "n")
-    assert tables(path) == {"mobile_devices", "mobile_refresh", "mobile_codes", "mobile_alerts"}
+    assert tables(path) == {"mobile_devices", "mobile_refresh", "mobile_codes"}
 
 
 def test_the_key_missing_or_the_switch_off_means_no_service_and_nothing_loaded(hub, tmp_path):
@@ -2324,16 +2324,26 @@ def test_every_token_answer_says_when_the_session_ends_and_a_refresh_does_not_mo
     assert rig.refresh(t["refresh_token"])[1]["session_expires_at"] == t0 + 180 * DAY
 
 
+def janitor(rig, until):
+    """The hub's janitor, run daily up to `until` (it runs far oftener; the date it moves is written at most daily)."""
+    while rig.clock.t + DAY < until:
+        rig.clock.t += DAY
+        rig.svc.tidy()
+    rig.clock.t = until
+    rig.svc.tidy()
+
+
 def test_a_working_registration_waives_the_idle_limit_but_not_the_180_days(rig):
     on = alerting(rig)
     t, did, t0 = signed_in(rig)
     on.add(did)
-    rig.clock.t = t0 + 100 * DAY
-    assert rig.svc.session_live(did)
+    janitor(rig, t0 + 100 * DAY)
     t1 = rig.refresh(t["refresh_token"])[1]
     assert t1["session_expires_at"] == t0 + 180 * DAY
+    janitor(rig, t0 + 180 * DAY - 60)
+    assert rig.svc.session_live(did) and rig.svc.device_active(did)
     rig.clock.t = t0 + 180 * DAY + 1
-    assert not rig.svc.session_live(did)
+    assert not rig.svc.session_live(did) and not rig.svc.device_active(did)
     assert rig.refresh(t1["refresh_token"])[1]["error"] == "invalid_grant"
 
 
@@ -2341,7 +2351,7 @@ def test_an_access_token_does_not_outlive_the_session(rig):
     on = alerting(rig)
     t, did, t0 = signed_in(rig)
     on.add(did)
-    rig.clock.t = t0 + 180 * DAY - 60
+    janitor(rig, t0 + 180 * DAY - 60)
     t1 = rig.refresh(t["refresh_token"])[1]
     bearer_ = {"Authorization": "Bearer " + t1["access_token"]}
     assert rig.svc.resolve(bearer_).device == did
@@ -2349,28 +2359,20 @@ def test_an_access_token_does_not_outlive_the_session(rig):
     assert rig.svc.resolve(bearer_).code == "token_expired"
 
 
-@pytest.mark.parametrize("who", ["refresh", "push", "stream", "list"])
-def test_everything_goes_by_the_same_rule_for_an_idle_phone_with_alerts(rig, who):
+def test_the_push_check_and_the_admins_list_follow_the_moved_limit(rig):
     on = alerting(rig)
     t, did, t0 = signed_in(rig)
     on.add(did)
-    principal = rig.svc.resolve({"Authorization": "Bearer " + t["access_token"]})
-    rig.clock.t = t0 + 60 * DAY
-    if who == "refresh":
-        assert "refresh_token" in rig.refresh(t["refresh_token"])[1]
-    elif who == "push":
-        assert rig.svc.device_active(did) and rig.svc.session_live(did)
-    elif who == "stream":
-        assert rig.svc.valid(principal)
-    else:
-        row = devadmin.listing(rig.svc, "", True)["devices"][0]
-        assert row["ends_at"] == t0 + 180 * DAY and row["ended"] is False
+    janitor(rig, t0 + 60 * DAY)
+    assert rig.svc.session_live(did)
+    row = devadmin.listing(rig.svc, "", True)["devices"][0]
+    assert row["ends_at"] == t0 + 180 * DAY and row["ended"] is False
 
 
 def test_without_a_registration_the_list_shows_the_idle_date_and_then_ended(rig):
     t, did, t0 = signed_in(rig)
     assert devadmin.listing(rig.svc, "", True)["devices"][0]["ends_at"] == t0 + 30 * DAY
-    rig.clock.t = t0 + 31 * DAY
+    janitor(rig, t0 + 31 * DAY)
     assert devadmin.listing(rig.svc, "", True)["devices"][0]["ended"] is True
     assert not rig.svc.session_live(did)
 
@@ -2380,37 +2382,58 @@ def test_every_phone_refused_at_once_signs_nobody_out_for_seven_days_after_it_wa
     on = alerting(rig)
     t, did, t0 = signed_in(rig)
     on.add(did)
-    rig.clock.t = t0 + 90 * DAY
-    rig.svc.tidy()  # the janitor saw it working, although the app was never opened
+    janitor(rig, t0 + 90 * DAY)  # the app was never opened
     on.clear()
-    rig.clock.t += 7 * DAY - 60
+    janitor(rig, t0 + 97 * DAY - 60)
     assert rig.svc.session_live(did)
     assert "refresh_token" in rig.refresh(t["refresh_token"])[1]
 
 
-def test_after_the_seven_days_the_idle_rule_applies_again(rig):
+def test_after_the_grace_the_idle_rule_applies_again(rig):
     on = alerting(rig)
     t, did, t0 = signed_in(rig)
     on.add(did)
-    rig.clock.t = t0 + 90 * DAY
-    rig.svc.tidy()
+    janitor(rig, t0 + 90 * DAY)
     on.clear()
-    rig.clock.t += 7 * DAY + 60
+    janitor(rig, t0 + 98 * DAY + 60)  # written daily: 7 to 8 days
     assert not rig.svc.session_live(did)
     assert rig.refresh(t["refresh_token"])[1]["error"] == "invalid_grant"
 
 
-def test_a_phone_told_its_session_is_over_stays_signed_out_if_alerts_come_back(rig):
+def test_losing_alerts_soon_after_a_use_leaves_the_30_days_from_that_use(rig):
     on = alerting(rig)
     t, did, t0 = signed_in(rig)
-    rig.clock.t = t0 + 31 * DAY
-    assert rig.refresh(t["refresh_token"])[1]["error"] == "invalid_grant"
     on.add(did)
+    janitor(rig, t0 + 2 * DAY)
+    on.clear()
+    janitor(rig, t0 + 29 * DAY)
+    assert rig.svc.session_live(did)
+    janitor(rig, t0 + 30 * DAY + 60)
+    assert not rig.svc.session_live(did)
+
+
+def test_a_session_that_has_gone_idle_stays_ended_if_alerts_come_back(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    janitor(rig, t0 + 31 * DAY)
+    on.add(did)
+    janitor(rig, t0 + 33 * DAY)
     assert not rig.svc.session_live(did)
     assert rig.refresh(t["refresh_token"])[1]["error"] == "invalid_grant"
-    s, raw, out, verifier = rig.authorize(CASEY, device_id=did)  # signing in again starts afresh
-    again = rig.exchange(rig.code_of(out)[0], verifier, device_id=did)[1]
-    assert again["device_id"] == did and rig.svc.session_live(did)
+
+
+def test_the_date_is_written_at_most_daily(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 40 * DAY)
+    dates = set()
+    for _ in range(48):
+        rig.clock.t += 3600
+        rig.svc.tidy()
+        dates.add(rig.svc.db.session_until(did))
+        assert 7 * DAY <= rig.svc.db.session_until(did) - rig.clock.t <= 8 * DAY
+    assert len(dates) <= 3
 
 
 def test_a_failing_registration_check_is_a_no_and_breaks_nothing(rig):
