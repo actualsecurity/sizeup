@@ -685,7 +685,10 @@ pre-alert is "Airport pre-alert", "Airport alert level 2" or "Aircraft emergency
 
 **It reaches the phone with its sound, or an admin sees that it did not.** A duplicate is better than a miss.
 
-- An alert keeps its sound until Amazon SNS has accepted it for that phone, however often its words change first.
+- Whether a send sounds is decided when it is made, from two things only: what Amazon SNS has already accepted for
+  that phone of this call (nothing, an ordinary sound, a critical one; when), and how the call stands then. So a send
+  that failed or waited keeps its sound, however often the words change first, for as long as the call is news (the
+  "keeps for" time, counted again from an upgrade, a new mayday or a reopening).
 - Everything but a refusal of the message itself is tried again until the alert expires. If the hub cannot tell whether
   a person may have it (a passing error), it stays queued; only a definite no drops it.
 - No cap drops a `dispatch`, `prealert` or `emergency`: an unusual number is shown to admins and still sent. `aircraft`
@@ -700,7 +703,8 @@ an airport alert level is declared or raised, the radio pre-alert is pushed agai
 reopened 10 minutes or more after it last sounded (sooner: updated silently; a phone never reached still gets its
 sound). A notice that becomes an alarm sounds then. When the CAD merges one incident into another, the notification
 carries over to the one that survives: it never says Cancelled for a live call. It is silent for a phone that has heard
-the survivor, and sounds if the phone has not, or if the merged one was an emergency and the survivor is not.
+what the phone heard of either one counts: it is silent for a phone that has heard either as loudly as the survivor now
+calls for, and sounds for one that has not.
 
 **Once per call.** A phone is told a call is an emergency with one critical sound: not again when its type goes to
 non-emergency and back, or when the CAD merges a card that already sounded into the call. A mayday, a declared airport
