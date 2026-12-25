@@ -152,3 +152,32 @@ def test_a_press_from_before_another_call_was_recorded_reads_as_not_said(pages):
     pages.hub.clock.t += 200
     pages.press(another=True)
     assert pages.hub.cad.store.q("SELECT another_call FROM incoming_pages ORDER BY prealert_id")[-1] == {"another_call": 1}
+
+
+def test_the_type_is_in_the_alert_and_the_note_never(pages):
+    key = str(uuid.uuid4())
+    pages.button.raise_page(JORDAN, key, 0.0, False, "STRU", "Smoke at 12 Example Ave")
+    pages.hub.clock.t += 1
+    pages.hub.tick()
+    pages.hub.tick()
+    assert pages.pages() == [("Possible call", "Structure fire · Incoming page", "critical", True, "new")]
+    pages.button.describe(JORDAN, key, "STRU", "Other words")            # only the note: no phone is told
+    pages.hub.tick()
+    pages.hub.tick()
+    assert len(pages.pages()) == 1
+    assert "Example" not in str(pages.hub.sns.sent) and "Other words" not in str(pages.hub.sns.sent)
+
+
+def test_a_type_given_later_updates_the_alert_without_a_sound(pages):
+    key, _ = pages.press()
+    pages.button.describe(JORDAN, key, "MVA", "")
+    pages.hub.tick()
+    pages.hub.tick()
+    assert pages.pages()[1:] == [("Possible call", "MVA · Incoming page", "active", False, "changed")]
+    assert len({p["sizeup"]["id"] for _, p, _ in pages.hub.sns.sent}) == 1
+    pages.ring()
+    pages.button.cancel(JORDAN, key)
+    pages.hub.tick()
+    pages.hub.tick()
+    assert [body for _, body, *_ in pages.pages()[2:]] == ["MVA · Station phone ringing and incoming page",
+                                                           "Station phone ringing"]

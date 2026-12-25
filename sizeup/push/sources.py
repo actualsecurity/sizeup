@@ -216,7 +216,8 @@ def prealerts(cad, now: float, since: float) -> list[Alert]:
     out = []
     for r in rows:
         ended = r["status"] != "open"
-        page = page_words(cad.store, r["id"])           # the incoming-page button on it (#1229): what it changes
+        # the incoming-page button on it (#1229): what it changes
+        page = page_words(cad.store, r["id"], lambda code: _line(cad.lists.name("event_types", code), 60))
         body, newest = page or ("Station phone ringing", float(r["at"]))
         out.append(Alert(f"prealert:{r['id']}", "prealert",
                          PRE_ENDED.get(r["status"], "Dismissed") if ended else "Possible call", body, float(r["at"]),

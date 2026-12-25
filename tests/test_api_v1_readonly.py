@@ -34,6 +34,7 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
     ("PUT", "/api/v1/me/push-tests/{key}"): "one test alert to the caller's own phone: a push_outbox row (#563)",
     # (decided 2026-12-24, docs/mobile-api.md "Scope"): these write the pre-alert's own tables, never a call or a unit
     ("PUT", "/api/v1/me/incoming-pages/{key}"): "raising an incoming page, by a person an admin allowed to (#1229)",
+    ("PUT", "/api/v1/me/incoming-pages/{key}/details"): "what the person says of their own incoming page (#1229)",
     ("PUT", "/api/v1/me/incoming-pages/{key}/cancellation"): "cancelling the person's own incoming page (#1229)",
     ("PUT", "/api/v1/me/incidents/{id}/response"):
         "the person's own answer for a call, kept in hub.sqlite (#567): no incident, unit or chronology changes",

@@ -544,6 +544,7 @@ publishes to the phone ring device's topic or its status topic.
 | `GET /api/v1/incoming-page` | every member | what is open or just ended, may I raise |
 | `PUT /api/v1/me/incoming-pages/{key}` | a member with **can send incoming page** | one press |
 | `PUT /api/v1/me/incoming-pages/{key}/cancellation` | whoever pressed | cancel it |
+| `PUT /api/v1/me/incoming-pages/{key}/details` | whoever pressed, while they may still send | say what it may be |
 
 **Audience (decided 2026-12-24).** Every active member with the app signed in, on by default. A person changes it with
 their push choice for `prealert` (`PUT /api/v1/me/push-choices`, section 4.3, #1236): `critical` (the default),
@@ -625,6 +626,16 @@ and looks it up before anything else.
 raised it and when, and what is known of the alerts. A second sender cannot cancel it from the app (it is not
 theirs); a dispatcher or admin can dismiss it at the console, as with a ring. Whoever may send
 may press again at once after a cancel, their own or anyone's (decided 2026-12-25): `cooldown_until` is always null.
+
+**Details (decided 2026-12-25).** The sender may say what the call may be: an event type (one tap, from the list's
+`types`) and a note of up to 200 characters. Both are optional, with the press or after it while the page is open, and
+never hold up or refuse a press: a type the hub no longer has is left out, a long note is cut. Unconfirmed.
+
+- The **type** leads the notification's body ("Structure fire · Incoming page"). Given after the press, it changes the
+  notification in place without a sound.
+- The **note** is the sender's own words, so it is never in a notification: only in the app and at the console.
+- Both go with a cancel, and are kept in the event log and the CSV export.
+- An older hub has no `types`: the app then offers and sends none.
 
 **Cancel.** Only one's own press, from any of one's phones (`my_key`). It tells the same phones that were alerted.
 

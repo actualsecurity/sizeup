@@ -83,6 +83,7 @@
   .pa-what { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pa-t { color: var(--text); }
   .pa-src { display: block; color: var(--text-2); font-size: var(--fs-xs); line-height: var(--lh-xs); overflow: hidden; text-overflow: ellipsis; }
+  .pa-said { display: block; color: var(--text); white-space: normal; overflow-wrap: anywhere; }   /* what the sender of an incoming page said */
   .pa-age { font-weight: 700; }
   /* the airport pre-alert (airport-alerts.js, #233): HPN ATC heard something that could become a call for us */
   .aa {

@@ -113,6 +113,7 @@ ROUTES: list[Route] = [
     # raise itself (sizeup/incoming.py)
     Route("GET", "/api/v1/incoming-page", incoming.get_pages, "device", "incoming_page", "read"),
     Route("PUT", "/api/v1/me/incoming-pages/{key}", incoming.put_page, "device", "incoming_page", "read"),
+    Route("PUT", "/api/v1/me/incoming-pages/{key}/details", incoming.put_details, "device", "incoming_page", "read"),
     Route("PUT", "/api/v1/me/incoming-pages/{key}/cancellation", incoming.put_cancellation, "device", "incoming_page",
           "read"),
     # responder status and duty (#567): everyone signed in reads, and writes their own only
