@@ -1100,9 +1100,11 @@ unit never sends a location.**
 
 **When to share** is the hub's decision (`share`): from the moment the unit is put on a call until it is back in
 quarters. After it cleared, the return ends at the first of: the in-quarters status (not one set with the release itself,
-#453), a fix at its own station, the estimated drive home plus a margin, or 60 min. A share while on a call ends 6 h
-after the assignment. A cancelled rig is on its way back like any other. Taking the tie away, the master switch,
-deactivating the person or revoking the phone ends it at once.
+#453), two fixes in a row at its own station, the estimated drive home plus a margin, or 60 min. A share while on a call
+ends 6 h after the assignment, and a call closed later than that doesn't start one again. A cancelled rig is on its way
+back like any other, except one taken off within 5 minutes that never responded, which doesn't share. A unit out of
+service doesn't either. Taking the tie away, turning off the master switch (in Settings, off by default, apart from the
+feature), deactivating the person or revoking the phone ends it at once.
 
 **One phone.** Fixes count only from the one phone chosen to stand in for the rig, by a tap on that phone
 (`in_rig: true`). A second phone on the same sign-in is refused and says so ("Another phone is sending this rig's
@@ -1124,16 +1126,17 @@ showing, until `share` is false or the person stops it.
 
 **Sending.** Every 5 to 10 s while moving and every 30 s when stopped (a place is drawn stale after 60 s). `age_s`, not a
 phone time. After a dead spot, the last few (at most 10) in one request; only the newest is used, and one older than
-300 s is not kept, nor one less accurate than 100 m, nor one arriving under 2 s after the last for the unit. With nothing reaching the hub the place goes stale, then (300 s) the unit is drawn by its status
+300 s is not kept, nor one less accurate than 100 m, nor one arriving under 2 s after the last for the unit, nor one
+farther from the last than a rig could have gone (a second that agrees with it is taken). With nothing reaching the hub the place goes stale, then (300 s) the unit is drawn by its status
 again, as today.
 
 **Refusals are answers.** A fix the hub won't use is a 200: stop (`share` false: not tied, not sharing, not this phone)
-or drop it and go on (`kept` false: too old, too inaccurate, too often). A negative heading or speed is dropped from the
+or drop it and go on (`kept` false: too old, too inaccurate, too often, an impossible jump). A negative heading or speed is dropped from the
 fix, not the fix.
 
 **On the hub.** The newest fix of the request goes into `Cad.positions`, in memory, on the leader; a handover loses it
 until the next one. Nothing is written to SQLite per fix (no last-seen, no audit, no change-log entry). Which phone is
-chosen is kept; where it is, never. A standby hub answers a tap with 503. A request's body is never logged or put in the activity log: only the route, and the body is read before a slot is taken, so a slow phone holds up no read. A vendor's feed, when
+chosen is kept, and that a trip home ended; where it is, never. A standby hub answers a tap with 503. A request's body is never logged or put in the activity log: only the route, and the body is read before a slot is taken, so a slow phone holds up no read. A vendor's feed, when
 there is one, feeds the same place; which wins is decided then.
 
 **Who sees it.** Everyone who sees the console's map: `GET /api/v1/rigs` is that map's units, no more. Never in a push or

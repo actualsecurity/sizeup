@@ -11,7 +11,7 @@ properties:
     type: boolean
     description: >
       Whether the fix was taken. False with share true (too old, too inaccurate, too soon after the last, a time ahead of
-      the hub's): drop it and go on with the next.
+      the hub's, too far from the last for the time between): drop it and go on with the next.
   reason:
     type: string
     description: >
