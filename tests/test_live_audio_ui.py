@@ -426,7 +426,8 @@ def test_a_player_fetches_only_the_streams_in_its_own_selection(browser, site): 
     assert pd in pushed and fg in pushed and '"data"' not in pushed and "chunks" not in pushed
     wait(pg, f"() => LivePlayer.debug.playing === 'live:{fg}'")
     pg.wait_for_timeout(1500)
-    assert any(fg in u for u in gets) and not any("2222" in u for u in gets), gets
+    # (the channel's own sid prefix: "2222" alone is also in another stream's millisecond id whenever the clock has it)
+    assert any(fg in u for u in gets) and not any("p25:westchester:2222:" in unquote(u) for u in gets), gets
     assert not pg.errors, pg.errors
 
 
