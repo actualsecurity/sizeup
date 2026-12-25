@@ -1,0 +1,15 @@
+type: object
+description: >
+  A radio channel or talkgroup the signed-in person may play, under the console's rules. One they may not (encrypted,
+  Record off, tier off or activity only, or refused to them) is not listed at all.
+required: [key, name, group, system_label, service, ours, live, busy, last_heard_at]
+properties:
+  key: {type: string, description: "Opaque; the app sends it back as `channel` and never parses it."}
+  name: {type: string, description: "The channel's name as the console shows it: the lock screen's and CarPlay's title."}
+  group: {type: string}
+  system_label: {type: string}
+  service: {type: string, description: "fire, ems, police, air ...: a value the app does not know is read as other."}
+  ours: {type: boolean, description: "One of the department's own."}
+  live: {type: boolean, description: "It can be listened to live now. False: its recordings only."}
+  busy: {type: [boolean, "null"], description: "A hint: someone is transmitting now. Null: not known (the station is away)."}
+  last_heard_at: {type: [number, "null"], description: "Unix seconds of the last transmission."}

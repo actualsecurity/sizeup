@@ -307,7 +307,7 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 |---|---|---|
 | Authorization code | 60 s, single use | stored hashed |
 | Access token | 15 min | Compact token signed **HMAC-SHA256** with a key from SSM (`kid` for rotation), carrying `sub` (email), `did`, `iat`, `exp`. Stdlib only. The alg is fixed and never read from the token |
-| Refresh token | A new one on every use; **30 days idle, 180 days absolute** | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
+| Refresh token | A new one on every use; **30 days idle, 180 days absolute** (idle: [see below](#how-long-a-session-lasts-1252-not-built-yet)) | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
 | Reuse detection | A refresh token presented after it is dead **revokes the device** | When one may be sent again: [below](#device-sign-in-558-what-shipped) |
 | Per-request check | The device is active and the user is active; role from `standing()` | Cached by settings rev, so a revoke or deactivation takes effect on the **next request**, not at token expiry |
 | Revoke (admin) | Settings > Users > the person's devices > Revoke | Deletes refresh tokens and the push endpoint, writes the audit log. The app's next call gets `401 device_revoked` and the app wipes its cache |
@@ -315,6 +315,31 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 | Deactivate a user | Revokes all their devices | This is how a member is removed: taking them out of Cloudflare Access does **not** end the app's sign-in |
 | Logout | `POST /auth/v1/revoke` (RFC 7009) for the device's tokens and push endpoint | No Access logout needed: the ephemeral sheet kept no Access cookie |
 | Audit | `activity.py` gets `device_enrolled`, `refresh` (once a day, not each), `revoked`, `refused`, with device id, app version, IP, UA | |
+
+#### How long a session lasts (#1252, not built yet)
+
+Decided by the admin on 2026-12-24. A phone that exists to be alerted stays signed in although nobody opens the app.
+
+- **Working alert registration:** the phone is registered for push, it last reported notifications as allowed, and Apple
+  has not refused it.
+- **While it has one, the 30-day idle expiry does not apply.** The session still ends on revoke or deactivation.
+- **180 days** after the sign-in through Cloudflare Access the session ends. Nothing extends it: not a refresh, not the
+  registration. No alert is sent to the phone after it. Signing in again, before or after, starts a new 180 days in the
+  same device slot.
+- **`session_expires_at`** (unix seconds) is in every token answer. The app warns 14, 3 and 1 days before, and offers to
+  sign in again. It should schedule those warnings on the phone when it gets the value, so that they appear although the
+  app is not opened.
+- **When the registration stops working** (alerts turned off, app deleted, refused by Apple, or the hub stops sending
+  alerts), the idle rule applies again from the last use, **but not sooner than 7 days after the registration was last
+  seen working**, and never past the 180 days. So a phone that was not opened for more than 30 days is not signed out at
+  that moment: opening the app within the 7 days keeps the session. The hub notes "seen working" at most once a day, so
+  this costs one small write per phone per day.
+- **What the hub cannot see:** iOS reports neither a deleted app nor alerts turned off in iOS Settings. The hub learns of
+  the first when Apple refuses a send, and of the second when the app next runs. Until then the registration counts as
+  working; the 180 days still apply.
+- **The admin's device list** (Settings > Users) shows when each phone was last used and when its session ends if it is
+  not used again: the 180-day date with a working registration, else the idle date when that is sooner. A session that
+  has ended is not listed as active. A phone that should no longer have access is revoked there.
 
 **Options considered.**
 
@@ -650,6 +675,159 @@ throughout, so turning the new path off (revoke the credential) returns to today
 
 **Needed first:** push delivery proven (#563), and a firmware release in the device's own repository.
 
+### 4.3 Device push: the contract (#563, spec only)
+
+**Nothing is served or sent yet**, and these paths are not in `openapi.yaml` (a test keeps served routes and spec paths
+the same set). The app is to replace ntfy for responders and runs **beside it** until the admin says otherwise. ntfy
+does not change. Every alert's id, sound and text are below; **critical alerts are the requirement**, time-sensitive is
+only the stopgap until Apple approves the entitlement.
+
+| Endpoint | Who | What |
+|---|---|---|
+| `GET /api/v1/me/push` | every member | is this phone registered, my choices, is critical on |
+| `PUT /api/v1/me/push` | every member | register this phone's token and report what it may do |
+| `DELETE /api/v1/me/push` | every member | remove it (sign-out; a revoked device is removed by the hub) |
+| `PUT /api/v1/me/push-choices` | every member | which alerts, and how loud (all my phones) |
+| `PUT /api/v1/me/push-tests/{key}` | app admins | one test alert to this phone only |
+
+This replaces `/api/v1/devices/{id}/push` of the first design: the phone is the token's device, and the app's writes are
+under `/api/v1/me/`. It needs the `push` and `auth` features.
+
+**Kinds.**
+
+| Kind | What raises it | Default | Expires after | Updates and end (silent) |
+|---|---|---|---|---|
+| `dispatch` | a new call: from the county feed, a 60 Control page, or an emergency event typed in | critical; a non-emergency event ordinary | 10 min | corrected type or address; Call closed; Cancelled |
+| `prealert` | the station phone ringing; the incoming-page button once built (#1229) | critical | 5 min | The call is in; Dismissed; No call came |
+| `emergency` | an emergency button or a mayday on our radios (a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
+| `aircraft` | an HPN airport pre-alert the alerts topic gets (or would), an aircraft emergency squawk | ordinary | 15 min | changed details; Ended; Dismissed |
+| `radio` | a radio pre-alert the pre-alert policy pushes, whether or not ntfy took it | **off** | 10 min | none |
+
+- The hub's own health (the status topic) is not sent to phones: it stays on ntfy.
+- **A person's choice** is `critical`, `ordinary` or `off` for the first three, `ordinary` or `off` for the last two:
+  lowering only. Before saving a lower choice for one of the first three the app must show, and have confirmed:
+  "**You may miss a call. This phone will not sound for [dispatches] when it is muted or in a Focus.**" (`off`: "You will
+  not be told about [dispatches] by this app.").
+- `radio` is opt-in, and only for roles the admin allows (app admins by default): these carry police traffic.
+- A person who is deactivated or whose device is revoked gets nothing, from the next send.
+
+**When a phone gets critical.** All of: the hub's `[mobile] critical_alerts = true`, the phone's last report is
+`critical: authorized`, the kind is critical and the person has not lowered it, and it is not a drill. Otherwise a
+critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
+
+**The payload** (`schemas/PushPayload.yaml`, one example per kind in `examples/PushPayload*.yaml`). Critical:
+
+```json
+{"aps": {"alert": {"title": "Structure fire", "body": "12 Example St"},
+         "sound": {"critical": 1, "name": "default", "volume": 1.0},
+         "interruption-level": "critical", "thread-id": "dispatch"},
+ "sizeup": {"v": 1, "kind": "dispatch", "id": "dispatch:412", "rev": 1, "phase": "new", "incident": "412",
+            "at": 1767225600.0, "expires_at": 1767226200.0, "drill": false, "test": false}}
+```
+
+| | New alert | Change | End |
+|---|---|---|---|
+| `interruption-level` | `critical` (stopgap `time-sensitive`); ordinary `active` | `active` | `passive` |
+| `sound` | critical: the object above; else `"default"` | none | none |
+| push type | `alert` | `alert` | `alert` |
+| APNs priority | 10 | 10 | 5 |
+| collapse id | the alert's `id` | the same | the same |
+| expiry | the table above | what is left of it, at least 2 min | the same |
+
+**What a push may say:** the call's type and its address, unit ids for an emergency, the channel. **Never** comments or
+notes, a caller, patient details, a dispatcher's or anyone's name, or what was heard on the radio. An address is only
+one that parsed as an address, a known place or a map result: never free text. None: the type alone. Titles are fixed
+words and the department's type names: an emergency is "MAYDAY", "Emergency button" or "Radio emergency"; an airport
+pre-alert is "Airport pre-alert", "Airport alert level 2" or "Aircraft emergency near HPN".
+
+**It reaches the phone with its sound, or an admin sees that it did not.** A duplicate is better than a miss.
+
+- Whether a send sounds is decided when it is made, from two things only: what Amazon SNS has already accepted for
+  that phone of this call (nothing, an ordinary sound, a critical one; when), and how the call stands then. So a send
+  that failed or waited keeps its sound, however often the words change first, for as long as the call is news (the
+  "keeps for" time, counted again from an upgrade, a new mayday or a reopening).
+- **An open mayday keeps longer.** While nobody has pressed All clear (acknowledged is still open; a drill keeps the
+  ordinary times), it sounds critically on a phone that has not heard it until 4 hours after it was heard on the radio,
+  and its text says when that was ("heard 19:00"). After the 4 hours it is shown without a sound.
+- A send whose outcome is not known (timed out, a server error) may be on the phone: later changes and the end are sent
+  to that phone too.
+- After 10 changes to one alert, further ones go only to phones that have heard less than it now calls for. An end is
+  always sent.
+- Everything but a refusal of the message itself is tried again until the alert expires. If the hub cannot tell whether
+  a person may have it (a passing error), it stays queued; only a definite no drops it.
+- No cap drops a `dispatch`, `prealert` or `emergency`: an unusual number is shown to admins and still sent. `aircraft`
+  and `radio` have hourly caps.
+- A phone SNS rejects is marked and shown to admins, not deleted: a bad key would reject all of them.
+
+**Update in place.** The collapse id is the alert's id, so iOS shows one notification per alert. A change or an end has
+no `sound`; an end never has one, whatever the phone had before. `rev` counts up: ignore an older one. An end goes only
+to phones that were sent the alert. An alert **sounds again** (`phase: new`) when a non-emergency event becomes an
+emergency (counted from the upgrade, however old the call), a mayday is heard on a radio whose button already alerted,
+an airport alert level is declared or raised, the radio pre-alert is pushed again, or a closed or dismissed call is
+reopened 10 minutes or more after it last sounded (sooner: updated silently; a phone never reached still gets its
+sound). A notice that becomes an alarm sounds then. When the CAD merges one incident into another, the notification
+carries over to the one that survives: it never says Cancelled for a live call. It is silent for a phone that has heard
+what the phone heard of either one counts: it is silent for a phone that has heard either as loudly as the survivor now
+calls for, and sounds for one that has not.
+
+**Once per call.** A phone is told a call is an emergency with one critical sound: not again when its type goes to
+non-emergency and back, or when the CAD merges a card that already sounded into the call. A mayday, a declared airport
+level and a reopen (above) are new things to hear. **An emergency page on a call the county has as non-emergency**
+(attached, swept or merged) makes it an emergency for alerts from then, titled with what the page said; the event's own
+type is not changed. A page whose type was not recognized counts as an emergency, as its own card would. Two incidents
+that each alerted before anything joined them have sounded twice.
+
+**What is critical (decided 2026-12-24).** Among new calls only emergencies are critical by default: any other call
+makes an ordinary sound, and becomes critical if it is upgraded to an emergency. A mayday or emergency button, the
+station phone's ring and the incoming-page button are critical. A person may lower any of these, never raise.
+
+**How a new call sounds, beside ntfy.** ntfy sends every new county-feed incident alike, emergency or not, at priority 4;
+sizeup sends ntfy nothing for a page's own card. Phones sound for both, and only an emergency is critical.
+
+**What the app shows when it cannot reach the hub:** the payload's own title and body as sent. Nothing is fetched to
+display a notification, and no notification service extension is needed. Opening one while the hub is unreachable shows
+that text, its time (`at`) and "Can't reach the hub: this may be out of date". After `expires_at`, show it as old.
+
+**No delivery claims.** The most the hub knows is that Amazon SNS accepted a message. No answer says sent or delivered.
+
+**Amazon SNS and Apple.**
+
+| Needed | How SNS carries it | Documented? |
+|---|---|---|
+| the payload (`interruption-level`, the `sound` object) | the `APNS` / `APNS_SANDBOX` string of `Publish` (`MessageStructure=json`) | custom payloads: yes. These two keys are not named, and passing them **unchanged is not promised** |
+| push type | attribute `AWS.SNS.MOBILE.APNS.PUSH_TYPE` | yes |
+| priority | `AWS.SNS.MOBILE.APNS.PRIORITY` | yes |
+| expiry | `AWS.SNS.MOBILE.APNS.TTL` (`APNS_SANDBOX.TTL`), seconds from publish; SNS passes on what is left | yes |
+| collapse id | `AWS.SNS.MOBILE.APNS.COLLAPSE_ID` (APNs: at most 64 bytes) | listed by name; its behaviour is not described |
+
+Sources: AWS SNS developer guide, "Amazon SNS message attributes" (reserved attributes for mobile push), "time to live
+message attribute" and "platform-specific payloads"; Apple, "Sending notification requests to APNs" and "Generating a
+remote notification" (read 2026-12-24). Nothing found says SNS cannot carry any of them. **None is proven**: before
+anyone relies on this, a test alert to a real phone must show each one (the test path below). If a critical alert does
+not arrive critical, SNS (D2) has to be reconsidered.
+
+**Apple's side, and a new app version.** A critical alert needs (1) Apple's approval of the Critical Alerts entitlement
+for the app, (2) **a build signed with it**, which asks the person for critical alerts, and (3) the person allowing it.
+An installed build made before the approval cannot be given the entitlement, so **one new app version is needed**; the
+hub side is then one config change. Written this way from the start, that version only adds the entitlement: the app
+reports `criticalAlertSetting` and handles both levels already. Time-sensitive needs the app's "Time Sensitive
+Notifications" capability, no approval.
+
+**What the app must do.** Ask for alert, sound and (in a build with the entitlement) `criticalAlert` permission; register
+for remote notifications; `PUT` the token and both permissions **at every launch**, at sign-in, on a new token and when
+a permission changed (it also tells the push service to use a phone it had rejected);
+`DELETE` at sign-out; show the person, plainly, when critical alerts are not allowed and how to allow them; offer the
+choices with the warning above; show app admins "Send test alert"; open `incident` on a tap; no handling is needed for a
+notification to update or stay silent.
+
+**Test path.** An app admin presses "Send test alert" (level `critical`): one "TEST: critical alert" goes to that phone
+only. It works while `critical_alerts` is still off, so it is proven before the switch. Check on a real phone with the
+mute switch on and a Focus active: it sounds; a second test a moment later is a separate notification.
+
+**What an admin sees.** Settings > Station > Health, "Phone alerts": phones registered, **who has not allowed critical
+alerts**, phones the push service rejects, sends that failed or expired, and calls not sent (too old or first seen late,
+over a cap, switched off, over before they could be sent), for the last 24 hours, kept across restarts.
+
 ---
 
 ## 5. Audio, video and maps
@@ -657,6 +835,7 @@ throughout, so turning the new path off (revoke the credential) returns to today
 | Media | Today | For the app |
 |---|---|---|
 | Clip / dispatch WAV | `GET /api/audio/<id>.wav`, `/api/cad/dispatch/<id>.wav` with the cookie | `GET /api/v1/media/clip/<id>` with a bearer returns `{url, expires_at}`: an **S3 presigned URL** (clips already in S3) or a **hub-signed media URL** (`/m/<token>`, HMAC, 5 min, bound to the device and the object). AVPlayer and ExoPlayer can't reliably send `Authorization` on streamed media, hence URLs |
+| Live radio and clips | console only | [§5.1](#51-radio-audio-live-and-recorded-564-spec-only): the token in a header, no signed URL |
 | Listen | presigned S3, 20 min, random key | reused as is |
 | Format | WAV (no ffmpeg in the hub image) | WAV is about 1 MB a minute. **ffmpeg in the hub image** (D11) gives AAC at 24 kbit/s, 0.18 MB a minute, before the app plays much audio on cellular. The image grows by about 40-80 MB (**unverified**) |
 | Camera live HLS | proxied, cookie, 8 streams hub-wide | a hub-signed token in the path; the hub **rewrites playlists** so every chunklist and segment URL carries it. Mobile viewers count against `STREAM_MAX` (8), so the app shows "busy" gracefully. About 26 KB/s per stream |
@@ -667,6 +846,150 @@ throughout, so turning the new path off (revoke the credential) returns to today
 
 **Unverified:** OpenFreeMap's terms for app traffic and offline packs (free, keyless, no SLA; confirm before shipping
 offline maps, or self-host PMTiles of the response area); the camera sources' terms for redistribution to mobile viewers.
+
+### 5.1 Radio audio: live and recorded (#564, spec only)
+
+A responder on the way hears the channel, on cellular, with the phone locked, often in a car. Speech-to-text mishears;
+the recording is the truth. **Nothing here is served yet** and the paths are not in `openapi.yaml`
+(`tests/test_api_v1_audio_spec.py` holds them). Behind the `media` feature, a signed-in device, role `read`.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/channels` | the channels the person may play, with a busy hint |
+| `GET /api/v1/listen?channel=…` | listen live: one long NDJSON answer |
+| `GET /api/v1/listen/{listen_id}/keep` | still listening |
+| `GET /api/v1/listen/{listen_id}/end` | stop now |
+| `GET /api/v1/clips/{id}/audio` | a recording |
+
+All are GETs. A listen is a lease in the hub's memory: it changes no dispatch data and writes no database. The call's
+transmissions are already in `GET /api/v1/incidents/{id}` (`radio`: id, channel, time, text, `has_audio`). It does
+**not** send their length today: the handler adds `duration_s`, `channel_key` and `voice_at_s` (`schemas/RadioAudio.yaml`).
+
+**Who may hear what** is the console's rules, checked on the hub for the list, for every new transmission of a listen
+and for every clip: other P25 systems only for a signed-in person (a device always is one), then the relay's `may_hear`
+hook. Encrypted, Record off, and tier off or activity-only channels are not listed and never streamed. A recording made
+before Record was turned off stays playable, as on the console.
+
+**The live rules** (#986): the station streams a channel only while some listen or console listener holds it. Live
+chunks are never stored, never shown as a recording, never sent to speech-to-text. The recording is the clip.
+
+#### Live format
+
+The hub already has the audio as 250 ms chunks of 8 kHz μ-law in a shared in-memory ring (`sizeup/cloud/liveaudio.py`).
+
+| | Raw chunks + `AVAudioEngine` (**recommended**) | HLS + `AVPlayer` | Endless AAC/MP3/WAV + `AVPlayer` |
+|---|---|---|---|
+| Delay after key-up | about 1.3 to 2 s (#1036's budget, the web player) | 4 s at best with 1 s segments; 18 s or more with Apple's 6 s target | unknown: the player's own buffer |
+| Data while talking | 11 KB/s (mu-law, base64, JSON), about 40 MB per hour of speech | at least 4 KB/s (AAC 32 kbit/s) plus playlists | 4 KB/s or more |
+| Data while quiet | keep-alives and `keep`, about 1 MB an hour (estimate) | silent segments, about 14 MB an hour or more | silence, continuous |
+| Hub CPU and memory | no encoding; see the cost below | an encoder and segmenter for each listened channel; ffmpeg in the image | an encoder for each channel |
+| New hub code | a follow-many-streams reader over the ring | encoder, silence filler, segmenter, playlists, auth for media | encoder, silence filler |
+| Sends the bearer header | yes (`URLSession`) | no supported way: needs a signed URL or cookie | the same |
+| Locked screen | **must be proven on a phone** | the documented way | undocumented for live |
+
+Why not HLS: Apple's authoring spec asks for 6 s target durations and at least six segments in a live playlist, and RFC
+8216 has a player start three target durations from the end. Radio is silent most of the time, so the hub would have to
+make and encode silence to keep the playlist moving. Why not an endless stream: Apple requires byte-range support of
+servers for progressive media, and we found no Apple document of a live use of it.
+
+**Battery.** A live listen keeps the cellular radio and the audio hardware awake in every option. That is the price of
+listening, so the app ends the listen whenever nothing can be heard.
+
+**The spike that decides it, before any handler is written.** On a real iPhone, locked, on cellular and in CarPlay, for
+an hour with long quiet stretches: does the app stay running and receive, with the `audio` background mode, a `.playback`
+session and the engine rendering zeros between transmissions? Apple's developer forum says playing silence to stay
+alive is not a supported technique (read only as a search excerpt), and we found nothing on whether a quiet radio
+being listened to counts. Also: does
+`URLSession` deliver each line as it arrives with the `Authorization` header (Apple lists that header as reserved), and
+what does a notification sound do to our audio? If it fails, the fallbacks are HLS from the same ring (slower, much
+more hub code, a signed URL), or Apple's PushToTalk framework (unverified for receive-only use, needs its own pushes).
+
+#### A listen's life
+
+- **Open.** The first line names the listen, its channels and the lease (12 s, kept every 4 s). Lines follow: `stream`,
+  `audio`, `end`, `alert`, `status`, `close`, and an empty line every 5 s when quiet. One connection carries every
+  channel of the listen, so a new transmission costs no new request. The app plays one transmission at a time: Priority
+  first, then in air-time order.
+- **Keep.** Only while the person can hear it. A keep with an expired token is a 401: refresh and repeat (the refresh
+  token must be readable with the phone locked: Keychain "after first unlock"). A revoked device or deactivated person
+  stops within one lease.
+- **End.** `end`, or close the connection. The app ends on: Listen off, pause, mute, a phone call or other
+  interruption, headphones or the car disconnecting. It reopens after an interruption only if Listen is still on.
+- **Lost signal.** The lease lapses 12 s after the last keep; the station then stops within a few seconds. The app, on
+  12 s without a line or on `NWPathMonitor` reporting a new path, opens again (waits of 0.5, 1, 2, then 5 s) with the
+  same channels and `have=`. The hub keeps an ended transmission's audio only about 10 s: what was missed longer ago is
+  not replayed live. Its recording is in the call's radio.
+- **Network change.** The same: the new listen supersedes the old one, which is often still open on the dead path.
+- **Locked.** Nothing changes, if the spike holds.
+- **Deploy.** The old hub sends `close` `handover`, or the connection drops. Opening may answer 503 `updating` with
+  `Retry-After`; `keep` answers 404 `listen_ended`. The app opens again. The ring is the old hub's alone, so the
+  transmission on the air may be lost live; its recording arrives at the new hub. The station may refuse that one
+  transmission for 60 s if it posts before the app is back.
+- **Recording or live.** After `end` `clip` with every `seq` heard, the clips are heard: don't play them again. With a
+  gap, or `lost`, play the clip from where live stopped.
+- **Station away.** `live_available` is false and nothing streams. Recordings still work.
+
+#### Cost and limits
+
+Measured on 2026-12-24 on a development Mac over loopback (no TLS, no tunnel), with the real relay and ring, one
+stream talking, mu-law, a thread per listener: 10 and 40 listeners added **0.3 to 0.7 MB each**; 60 joining a full
+120 s ring added 48 MB, **0.8 MB each**, since a listener joining late is sent what the ring holds. CPU was about
+**0.03 % of a core each** (1.8 % at 60). The audio ring is shared and already capped at 32 MB. Not measured: the Fargate
+task (ARM, slower cores), kernel socket buffers behind `cloudflared`, `pcm16_8k`, the multi-channel reader (not built).
+
+Caps: **1 listen per device, 2 per person, 60 on the hub**, apart from the console's 40. Sixty is meant to hold a large
+fire. **Memory needed: budget 2 MB a listen, 120 MB at the cap** (of the task's 3 GB), and the handler sends a joiner's
+backlog in pieces of at most 64 KB.
+
+**Short of memory, new listens go first.** While the task's memory use is above 80 %, a new listen is refused (503
+`busy`, `Retry-After`). This happens before dispatch, the console or anyone already listening feels anything: no
+running listen is dropped to make room, and recordings still play. A test holds this.
+
+A write that does not complete in 10 s drops the connection; there is no per-listener queue; a listen ends after 4
+hours. The hub once ran out of memory from a slow leak: the handler's tests must open and drop thousands of listens and
+show the relay's listeners, threads and slots back at zero, and Health shows open listens and refusals.
+
+#### Recordings
+
+Fetched with the token in a header, kept on the phone, played from the file. So **no signed URL is needed for audio**,
+which replaces the signed media URL above for clips (cameras and HLS still need one, #564).
+
+- **Size.** The WAV is 16 KB/s, about 1 MB a minute; an 8 s transmission is 128 KB. `format=mulaw` halves it and is made
+  in the hub from the WAV on request (numpy, as the relay already converts live chunks), never stored. That `AVAudioPlayer`
+  plays a mu-law WAV is part of the spike. AAC would be about five times smaller than WAV but needs ffmpeg in the image
+  (D11): not needed for audio alone; decide again on measured use.
+- **Fetch** what the person taps, and at most the next few. Not a whole call unasked. Honour Low Data Mode.
+- **Cache.** `Cache-Control: private, max-age=86400`, with an ETag. Files stay out of backups and are deleted on sign-out
+  and on `device_revoked`.
+
+#### Alerts, lock screen, CarPlay
+
+- **Never over an alert.** The listen sends `alert` (a dispatch, an emergency alarm, an incoming page), so the app knows
+  even though it may not learn of the push. For the alert's sound and any spoken announcement: live audio is turned down
+  to a quarter, as the console does for its tone, never paused; a recording is paused and resumed. An emergency
+  transmission is never turned down. The system's interruptions (a call, Siri) end the listen.
+- **Now Playing.** Live: title = the channel's `name`, artist = "Live" and the key-up's time,
+  `MPNowPlayingInfoPropertyIsLiveStream` = 1; commands play and pause (pause ends the listen). Quiet: the channels'
+  names, "Listening". A recording: title = the channel, artist = its time, with duration and position; play, pause,
+  previous and next in the call's list. No transcript, address or unit on the lock screen.
+- **CarPlay** needs Apple's CarPlay audio entitlement (`com.apple.developer.carplay-audio`), asked for separately.
+  Activate the audio session only when the person starts listening: it stops the car's own radio.
+
+#### Hub work
+
+The station does not change. On the hub: a reader that follows the streams of several channels, and a lease per
+listener (today a fixed 6 s); a streaming answer in `/api/v1` (its handlers return whole bodies today), which holds no
+request slot; `alert` lines; the five handlers; the three row fields. About 600 lines and as much again of tests, in
+two PRs (recordings first: they are small and useful alone). All of it waits for device sign-in (#558).
+
+Sources: Apple, [playback category](https://developer.apple.com/documentation/avfaudio/avaudiosession/category-swift.struct/playback),
+[HLS authoring specification](https://developer.apple.com/documentation/http-live-streaming/hls-authoring-specification-for-apple-devices),
+[reserved headers](https://developer.apple.com/documentation/foundation/nsurlrequest),
+[byte ranges](https://developer.apple.com/library/archive/documentation/AppleApplications/Reference/SafariWebContent/CreatingVideoforSafarioniPhone/CreatingVideoforSafarioniPhone.html),
+[on playing silence](https://developer.apple.com/forums/thread/677098),
+[CarPlay guide](https://developer.apple.com/download/files/CarPlay-Developer-Guide.pdf),
+[live stream Now Playing](https://developer.apple.com/documentation/mediaplayer/mpnowplayinginfopropertyislivestream);
+[RFC 8216](https://www.rfc-editor.org/rfc/rfc8216.txt).
 
 ---
 
@@ -940,6 +1263,8 @@ is issued or accepted); or remove the key. Turning off does not revoke devices: 
    token is dead or idle by then, unless the device has signed in again since.
 8. **Removing a member** is deactivating them in Settings > Users. Taking them out of Cloudflare Access stops the web
    console, not the app's sign-in.
+9. Not served yet (#1252): every token answer will carry `session_expires_at`. Schedule warnings on the phone 14, 3 and
+   1 days before it, replacing the earlier ones each time the value changes, and remove them at sign-out.
 
 ---
 
@@ -1161,6 +1486,14 @@ record even when nobody had answered or looked, and test this against nesting's 
 live.
 
 **Duty.** An `until` may be at most 7 days after the tap. With no `until` it ends 24 h after the tap that set it (decided 2026-12-24), so a forgotten one does not stay on the list.
+
+**Where (`place`).** Duty can say which of our firehouses, or none. `GET /api/v1/duty` lists them as `places` from
+`data/firehouses.json`, as the maps load it, in the file's order; each has an `id` of its own in the file, which stays
+when a name is reworded (an entry without one is not offered). The app suggests the nearest from the phone's location
+**on the phone: the position is never sent**. This is not "in the area" (10.4). A change of place alone is an ordinary
+change (`seq`, `age_s`) that keeps `since` and `until`. An id the hub does not know is taken as no place, so the duty is
+never lost to it. A firehouse later taken off the list keeps the name it had on the duty. The place is kept in the
+history as long as the duty is.
 
 **Live updates (#561, not merged yet: #653).** Two new change kinds, both visible to every signed-in person: `responders`
 (id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`

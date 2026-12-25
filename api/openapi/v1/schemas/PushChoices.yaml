@@ -1,0 +1,9 @@
+type: object
+additionalProperties: false
+required: [dispatch, prealert, emergency, aircraft, radio]
+properties:
+  dispatch: {type: string, enum: [critical, ordinary, "off"]}
+  prealert: {type: string, enum: [critical, ordinary, "off"]}
+  emergency: {type: string, enum: [critical, ordinary, "off"]}
+  aircraft: {type: string, enum: [ordinary, "off"]}
+  radio: {type: string, enum: [ordinary, "off"]}

@@ -1,0 +1,17 @@
+aps:
+  alert:
+    title: "The call is in"
+    body: "Station phone ringing"
+  interruption-level: passive
+  thread-id: prealert
+sizeup:
+  v: 1
+  kind: prealert
+  id: "prealert:88"
+  rev: 2
+  phase: ended
+  incident: "412"
+  at: 1767225600.0
+  expires_at: 1767225900.0
+  drill: false
+  test: false

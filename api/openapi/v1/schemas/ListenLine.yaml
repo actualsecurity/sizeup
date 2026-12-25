@@ -1,0 +1,86 @@
+description: >
+  One line of a listen's `application/x-ndjson` body. An empty line is a keep-alive. A line whose `type` the app does
+  not know is ignored. The first line is `listen`.
+type: object
+required: [type]
+properties:
+  type: {type: string}
+oneOf:
+  - title: listen
+    required: [type, listen_id, lease_s, keep_every_s, live_available, channels, refused, server_time]
+    properties:
+      type: {const: listen}
+      listen_id: {type: string, description: "Random, and good only with the token of the device that opened it."}
+      lease_s: {type: number}
+      keep_every_s: {type: number}
+      live_available: {type: boolean}
+      channels: {type: array, items: {type: string}}
+      refused:
+        type: array
+        description: Asked for and not given. Why is not said (no such channel and not yours look the same).
+        items: {type: string}
+      server_time: {type: number}
+  - title: stream
+    description: A transmission begins (or is on the air when the listen opens).
+    required: [type, sid, channel, name, at, emergency, provisional]
+    properties:
+      type: {const: stream}
+      sid: {type: string}
+      channel: {type: string, description: "The channel's key."}
+      name: {type: string}
+      at: {type: number, description: "Unix seconds it was keyed."}
+      emergency: {type: boolean}
+      provisional: {type: boolean, description: "It may turn out to be noise (`end` outcome `dropped`)."}
+  - title: audio
+    description: About a quarter of a second of 8 kHz mono audio.
+    required: [type, sid, seq, t0, ms, codec, data]
+    properties:
+      type: {const: audio}
+      sid: {type: string}
+      seq: {type: integer, minimum: 0, description: "Per stream, from 0; a jump is missing audio."}
+      t0: {type: number, description: "Unix seconds of the first sample."}
+      ms: {type: number, exclusiveMinimum: 0, maximum: 500}
+      codec: {type: string, enum: [mulaw8k, pcm16_8k], description: "G.711 mu-law, or int16 little-endian."}
+      data: {type: string, contentEncoding: base64}
+  - title: end
+    required: [type, sid, outcome, clips]
+    properties:
+      type: {const: end}
+      sid: {type: string}
+      outcome:
+        type: string
+        enum: [clip, dropped, lost]
+        description: "clip: recorded as these; dropped: noise or too short, no recording; lost: the live copy is incomplete."
+      clips:
+        type: array
+        items:
+          type: object
+          required: [id, offset_s, dur_s]
+          properties:
+            id: {type: string, description: "For /api/v1/clips/{id}/audio."}
+            offset_s: {type: number, description: "Where the clip starts in the stream (may be slightly negative)."}
+            dur_s: {type: number, exclusiveMinimum: 0}
+  - title: alert
+    description: An alert is sounding on the person's devices. Make way for it. It carries no content of the alert.
+    required: [type, kind, id, at]
+    properties:
+      type: {const: alert}
+      kind: {type: string, description: "dispatch, alarm or incoming_page; one the app does not know counts as an alert."}
+      id: {type: string}
+      at: {type: number}
+  - title: status
+    required: [type, live_available]
+    properties:
+      type: {const: status}
+      live_available: {type: boolean}
+  - title: close
+    description: The last line, when the hub ends the listen itself.
+    required: [type, reason]
+    properties:
+      type: {const: close}
+      reason:
+        type: string
+        enum: [superseded, handover, lapsed, revoked, ended, expired]
+        description: >
+          superseded and ended: the app's own doing, do not reopen. handover and lapsed: reopen if the person still has
+          Listen on. revoked: stop. expired (4 hours): stop and say so. An unknown reason is read as handover.

@@ -93,6 +93,11 @@ paths:
         an exchanged one after the 24 hours, revokes the device. Access token: 15 minutes, accepted 30 seconds past its
         `exp`. Refresh token: 30 days idle, 180 days absolute.
 
+        How long a session lasts (#1252, decided, not served yet): while the device has a working alert registration
+        the 30 days idle do not apply. The session ends 180 days after the sign-in through Cloudflare Access, whatever
+        happens in between; `session_expires_at` says when. After a registration stops working, the idle rule applies
+        again from the last use, but not sooner than 7 days after the registration was last seen working.
+
         Limits: a request carrying a token the hub issued counts against that device (10 a minute), any other against
         its address (IPv6: its /64; 120 at once, 2 a second). The body must arrive within 5 seconds (408). 429 and 503
         carry Retry-After: wait and send the same request. They may also come in the /api/v1 error envelope (a deploy
@@ -187,6 +192,12 @@ components:
         expires_in: {type: integer, description: "Seconds. Refresh at 80%, or on 401 token_expired."}
         refresh_token: {type: string, description: "Rotated on every use, so always store the new one."}
         device_id: {type: string}
+        session_expires_at:
+          type: number
+          description: >
+            Not served yet (#1252). Unix seconds. When this sign-in ends at the latest: 180 days after the sign-in
+            through Cloudflare Access. Refreshing does not move it; signing in again does. The app warns 14, 3 and 1
+            days before. It is not the idle expiry, which can end a session without a working alert registration sooner.
     RevokeRequest:
       type: object
       required: [token]

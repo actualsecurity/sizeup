@@ -641,7 +641,17 @@ class El {
   constructor(tag) { this.tagName = tag.toUpperCase(); this.className = ""; this.textContent = ""; this.children = []; this.hidden = false;
     this.title = ""; this.attrs = {}; }
   get classList() { return { toggle() {}, add() {}, remove() {}, contains: () => false }; }
-  append(...ns) { for (const n of ns) if (n && typeof n === "object") this.children.push(n); }
+  append(...ns) { for (const n of ns) this.insertBefore(n, null); }
+  get dataset() { return (this._data = this._data || {}); }
+  insertBefore(n, ref) {
+    if (!n || typeof n !== "object") return;
+    if (n.parent) n.remove();
+    const i = ref ? this.children.indexOf(ref) : -1;
+    this.children.splice(i < 0 ? this.children.length : i, 0, n);
+    n.parent = this;
+  }
+  remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; }
+  replaceWith(n) { this.parent.insertBefore(n, this); this.remove(); }
   replaceChildren(...ns) { this.children = []; this.append(...ns); }
   setAttribute(k, v) { this.attrs[k] = v; } addEventListener() {} after() {}
   get text() { return [this.textContent, ...this.children.map((c) => c.text)].filter(Boolean).join(""); }

@@ -10,6 +10,8 @@ properties:
         description: >
           A machine code, stable. A code the app does not know is handled by the status. Codes so far:
           unauthorized (401), user_inactive (403: the person's account was deactivated), forbidden (403: their role may not do this), not_found (404), method_not_allowed (405, with Allow), uri_too_long (414),
+          body_too_large (413), push_full (409), push_failed (502), not_registered and critical_not_allowed (409) and push_unavailable (503)
+          (device push, #563, not served yet),
           station (409: this host is a station, not the hub), updating (503 during a deploy handover, with
           Retry-After), internal (500: the handler failed), busy (503: v1's share of concurrent requests is used
           up, with Retry-After), rate_limited (429, with Retry-After), too_old (409: an incoming page pressed too long ago),
@@ -18,6 +20,7 @@ properties:
           `epoch`), cursor_too_old (410, with `oldest`), too_many_streams (429: the hub's cap on all streams). With the
           responder writes (#567, not served yet): call_closed (409), seq_reused (422). With in-the-area (not served yet):
           area_off and other_device (409).
+          Radio audio (#564): no_channel (404); live listening adds listen_ended (404) and too_many_streams (429).
           Sign-in (#558), all 401: token_expired (refresh silently), device_revoked and
           user_inactive (wipe local data, sign in again). /auth/v1/token's own errors are OAuth's
           ({"error": "invalid_grant"}, see auth.openapi.yaml).
