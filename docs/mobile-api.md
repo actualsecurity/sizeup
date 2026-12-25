@@ -567,7 +567,7 @@ sent, and by whom, not "Phone ringing".
   may be a second call.
 - A press that joins sends nothing new when the call is already in, and the answer says which. A sender who says it is
   **another call** (`another_call`, a new key) always gets a pre-alert of its own, which alerts: past an open incoming
-  page, an unmatched ring or a call already in. Only the cooldown holds it.
+  page, an unmatched ring or a call already in.
 - A dismissed, cancelled or expired one is never joined. A test ring is never joined, and a test or late ring alerts
   nobody.
 - One matched call takes one press: a second without `another_call` is `already_raised`.
@@ -621,10 +621,10 @@ left of it and at least 2 minutes. A match does not replace the dispatch alert i
 **A retry cannot alert twice.** The app makes a `key` for each press. The hub keeps each key's outcome (24 h at least)
 and looks it up before anything else.
 
-**Cooldown.** While an incoming page is open, another press by anyone without `another_call` raises nothing: `already_raised`, showing who
+**No wait.** While an incoming page is open, another press by anyone without `another_call` raises nothing: `already_raised`, showing who
 raised it and when, and what is known of the alerts. A second sender cannot cancel it from the app (it is not
-theirs); a dispatcher or admin can dismiss it at the console, as with a ring. After a cancel, presses raise nothing for 30 s
-(`cooling_down`).
+theirs); a dispatcher or admin can dismiss it at the console, as with a ring. Whoever may send
+may press again at once after a cancel, their own or anyone's (decided 2026-12-25): `cooldown_until` is always null.
 
 **Cancel.** Only one's own press, from any of one's phones (`my_key`). It tells the same phones that were alerted.
 

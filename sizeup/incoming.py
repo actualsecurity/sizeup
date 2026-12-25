@@ -23,7 +23,6 @@ SOURCE = "Incoming page"
 MAX_AGE_S = 60.0               # a key not seen before, pressed longer ago than this: too_old
 JOIN_S = 120.0                 # a ring and a press are one pre-alert only when this close in time
 UNUSED_KEYS = 20               # of a person's keys that raised nothing, the newest this many are kept
-COOLDOWN_S = 30.0              # after a cancel, a press raises nothing
 ENDED_LIST_S = 600.0           # GET lists the ones ended this recently beside the open ones
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS incoming_pages (prealert_id INTEGER PRIMARY KEY, ring_at REAL, paged_at REAL NOT NULL, "
@@ -163,11 +162,6 @@ class IncomingPages:
         rows = self.pa._rows("p.id = ?", (pid,))
         return self._view(rows[0], me, self.pa.clock()) if rows else None
 
-    def _cooldown(self, now: float) -> float | None:
-        r = self.store.one("SELECT MAX(cancelled_at) AS at FROM incoming_pages")
-        until = (r["at"] or 0) + COOLDOWN_S
-        return until if until > now else None
-
     def listing(self, email: str) -> dict:
         """GET /api/v1/incoming-page, without server_time and rev. Writes nothing."""
         now = self.pa.clock()
@@ -175,7 +169,7 @@ class IncomingPages:
         rows = self.pa._rows("p.test = 0 AND p.note != 'received late' AND (p.status = 'open' OR p.outcome_at >= ?)",
                              (now - ENDED_LIST_S,), 50)
         return {"items": [self._view(p, who and who["id"], now) for p in rows],
-                "can_raise": self.may_send(email) is not None, "cooldown_until": self._cooldown(now)}
+                "can_raise": self.may_send(email) is not None, "cooldown_until": None}    # (no wait; the app reads the field)
 
     # -- the press and its cancel ------------------------------------------------------------------------------------
 
@@ -195,10 +189,8 @@ class IncomingPages:
 
     def _answer(self, result: str, pid: int | None, me: int, accepted: float | None) -> dict:
         retry = None
-        if result == "cooling_down":
-            now = self.pa.clock()
-            until = self._cooldown(now)
-            retry, pid = max(0, int(until - now + 0.999)) if until else 0, None
+        if result == "cooling_down":               # its cancel came first: nothing was raised, and there is no wait
+            retry, pid = 0, None
         return {"result": result, "page": self._page(pid, me), "retry_after_s": retry, "accepted_at": accepted}
 
     def _keep(self, db, me: int, key: str, pid: int | None, result: str, accepted: float | None, now: float) -> None:
@@ -234,7 +226,7 @@ class IncomingPages:
                     self._keep(db, who["id"], key, None, "too_old", None, now)
                 raise too_old
             at = now - age_s
-            result, pid = self._decide(another_call, at, now)
+            result, pid = self._decide(another_call, at)
             accepted = now if result in ("raised", "joined") else None
             with self.store.tx() as db:
                 if accepted is not None:
@@ -246,10 +238,8 @@ class IncomingPages:
                 self._note(email, "action", "Sent an incoming page")
             return self._answer(result, pid, who["id"], accepted), accepted is not None
 
-    def _decide(self, another_call: bool, at: float, now: float) -> tuple[str, int | None]:
+    def _decide(self, another_call: bool, at: float) -> tuple[str, int | None]:
         """What a new press does: (result, the pre-alert it is about; None for a new one)."""
-        if self._cooldown(now) is not None:
-            return "cooling_down", None
         if another_call:                 # the sender says it is not the one shown: its own pre-alert, which alerts
             return "raised", None
         is_open = self.store.one("SELECT p.id FROM incoming_pages i JOIN prealerts p ON p.id = i.prealert_id WHERE "
