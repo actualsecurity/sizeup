@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from urllib.parse import urlencode
 
 import pytest
@@ -259,14 +260,29 @@ def test_a_fault_in_recording_never_costs_the_answer(cad, monkeypatch):
     size_up(cad, first(cad, "100 example ave"), "casey")
 
 
+def stand_in_around(cad, read):
+    """What Cad.around is to the look-up (#1262): a reader built as Around(cad, clock, spawn), with one job at a time."""
+    class Stand:
+        def __init__(self, cad, clock=lambda: 0.0, spawn=None):
+            self.clock, self.spawn, self._working = clock, spawn, set()
+            self.weather = self.roads = self.roadwork = None
+
+        def connect(self, weather=None, roads=None, roadwork=None):
+            self.weather, self.roads, self.roadwork = weather, roads, roadwork
+
+        def read(self, inc):
+            return read(self, inc)
+    return Stand(cad)
+
+
 def test_around_and_documents_go_with_it_when_the_hub_sends_them(cad, monkeypatch):
     """The two parts whose own handlers are #1262's and #1256's, stood in for here: asked about the place's map point and
     building, sent as they come, and named in `failed` when they cannot be read."""
     asked = []
     place = first(cad, "100 example ave")
     reads, val = cad.v1.reads, resolver(hdr("val"))
-    stand_in = type("A", (), {"read": lambda self, inc: asked.append(inc) or {"weather": None}})()
-    monkeypatch.setattr(cad, "around", stand_in, raising=False)
+    monkeypatch.setattr(cad, "around", stand_in_around(cad, lambda _, inc: asked.append(inc) or {"weather": None}),
+                        raising=False)
     monkeypatch.setattr(reads, "_documents", lambda inc, may: asked.append((inc["bldg_key"], may)) or [], raising=False)
 
     def ask(**on):
@@ -278,3 +294,25 @@ def test_around_and_documents_go_with_it_when_the_hub_sends_them(cad, monkeypatc
     monkeypatch.setattr(reads, "_documents", lambda *a: 1 / 0)
     body = ask(with_documents=True)
     assert body["documents"] is None and body["failed"] == ["documents"]
+
+
+def test_a_look_ups_drive_in_has_a_worker_of_its_own_and_lets_a_live_calls_go_first(cad, monkeypatch):
+    began, ran = [], threading.Event()
+
+    def read(reader, inc):
+        if "drive" not in reader._working:                  # as Around does: one job of a kind at a time
+            reader._working.add("drive")
+            began.append(reader)
+            reader.spawn(ran.set)
+        return {"weather": reader.weather}
+    live = stand_in_around(cad, read)
+    live.weather = "the hub's"
+    monkeypatch.setattr(cad, "around", live, raising=False)
+    live._working.add("drive")                              # a live call's is being worked out
+    assert cad.lookup.around({}) == {"weather": "the hub's"}           # answered, and its own job taken on all the same
+    assert began and began[0] is not live
+    assert not ran.wait(0.2)                                # not while the call's is running
+    live._working.clear()
+    assert ran.wait(5)
+    cad.lookup.around({})
+    assert len(began) == 1                                  # one reader, kept

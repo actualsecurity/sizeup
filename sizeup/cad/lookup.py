@@ -11,6 +11,8 @@ import binascii
 import json
 import math
 import re
+import threading
+import time
 
 from sizeup.cad.sources import proper_case
 from sizeup.cad.surroundings import Surroundings
@@ -18,6 +20,7 @@ from sizeup.cad.surroundings import Surroundings
 KINDS = ("address", "place", "intersection", "milemarker", "exit")     # a street alone is no place to size up
 Q_MIN, Q_MAX = 3, 80
 LIMIT, LIMIT_MAX = 8, 10
+YIELD_S = 30.0               # a look-up's background job waits this long at most for a live call's
 WIDE = 30                    # hits ranked before our district is put first, so one of ours further down is not lost
 OUR_TOWNS = 2                # the first of the lists' town order: the district
 AREA = (40.0, 42.0, -75.0, -72.0)                                     # lat, lat, lon, lon: as the console's "near"
@@ -132,6 +135,27 @@ class Lookup:
         self._cad = cad
         # its own answers, so browsing never pushes out what a tone-out's phones are reading
         self.surroundings = Surroundings(cad)
+        self._around = None
+        self._lock = threading.Lock()
+
+    def around(self, inc: dict) -> dict:
+        """What is around a looked-up place (#1262): a second reader of the calls' own kind (cad.around), over the same
+        providers, so the drive in is worked out on a worker of the look-up's own. A live call's never finds it taken."""
+        live = self._cad.around
+        with self._lock:
+            if self._around is None:
+                self._around = type(live)(self._cad, clock=live.clock, spawn=self._spawn)
+            self._around.connect(weather=live.weather, roads=live.roads, roadwork=live.roadwork)
+        return self._around.read(inc)
+
+    def _spawn(self, work) -> None:
+        """A look-up's background job, started once no live call's is running: they share the processor."""
+        def after_the_calls():
+            until = time.monotonic() + YIELD_S
+            while self._cad.around._working and time.monotonic() < until:
+                time.sleep(0.05)
+            work()
+        threading.Thread(target=after_the_calls, name="lookup-way-in", daemon=True).start()
 
     def search(self, text: str, near=None, limit: int = LIMIT) -> tuple[list[dict], bool] | None:
         """search() below; None with no gazetteer."""

@@ -294,7 +294,7 @@ class Reads:
             parts = self._surroundings(self._cad.lookup.surroundings, inc, failed)
         more = {}
         if with_around:                        # the map point and the street are enough for it, keyed or not
-            more["around"] = self._part("around", lambda i: self._cad.around.read(i), inc, failed)
+            more["around"] = self._part("around", self._cad.lookup.around, inc, failed)
         if with_documents:                     # which building's: not known without its key
             if "history" in failed and inc.get("bldg_key") is None:
                 more["documents"] = None
