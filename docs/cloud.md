@@ -1292,6 +1292,12 @@ checked in `CadApi.post` and, for the monitor's own POSTs, in `server.py`):
 | viewer | look only (no writes) |
 | deactivated (any role) | look only, "Your account is deactivated" |
 
+**Profiles** (#1273, `[mobile] features` with `"profiles"`, off by default): Settings > Users > Companies and titles,
+where app admins and up keep the companies (each with a firehouse), ranks and qualifications, and set each person's,
+and their **app role** (firefighter, the default; chauffeur; officer). Each signed-in person picks their own company in
+the profile menu > My profile (`/api/cad/profile`). A title or an app role gives no website access. The settings export
+carries none of it, and an import keeps what is there.
+
 To remove a member, deactivate them in Settings > Users. Removing them from Cloudflare Access does not end the
 phone app's sign-in ([mobile-api.md](mobile-api.md#device-sign-in-558-what-shipped)).
 

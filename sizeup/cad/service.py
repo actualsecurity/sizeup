@@ -221,6 +221,7 @@ class Cad:
     def __init__(self, s: Settings, geocoder: Callable[[str], list[dict] | None] | None = None,
                  log: Callable[[str], None] = print, clock: Callable[[], float] = time.time):
         self.s, self.geocoder, self.log, self.clock = s, geocoder, log, clock
+        self.profiles = False        # member profiles (#1273): [mobile] features "profiles", set by app.make_server
         self.update_notice = updatenotice.Notice()     # "update coming" on the consoles (sizeup/updatenotice.py)
         self.lists = lists_mod.load(s.lists or None)          # ListsError: the file says what's wrong
         self.store = Store(s.db or ":memory:", clock=clock, lists=self.lists)

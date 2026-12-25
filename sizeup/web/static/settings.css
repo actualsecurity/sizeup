@@ -86,6 +86,7 @@
   .s-row.on { background: var(--hover); }
   .s-email { flex: 1 1 14rem; min-inline-size: 9rem; }
   .s-callsign { inline-size: 6.5rem; }
+  .s-qual { display: inline-flex; align-items: center; gap: .3rem; }
 
   .chip.s-state.default { --c: var(--dim); }
   .chip.s-state.edited { --c: var(--ok); }

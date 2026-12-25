@@ -7355,6 +7355,7 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
                       max_requests=cfg.mobile_max_requests, max_streams=cfg.mobile_max_streams)
     from sizeup.api.v1.wire import make_auth     # the app's sign-in (#558): None unless [mobile] turns it on
     mobile_auth = make_auth(cfg, app, access, mobile, log)
+    app.cad.profiles = cfg.mobile_enabled and "profiles" in cfg.mobile_features      # the website's part (#1273)
     server = WebServer(cfg.host, cfg.port, app.scene(), app.state, app.clip, app.set_mode,
                        app.set_talkgroup, app.set_talkgroup_group, app.retranscribe, cad=CadApi(app.cad),
                        station=getattr(app, "hub", None), health=health_info(cfg), access=access,

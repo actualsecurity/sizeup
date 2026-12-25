@@ -319,6 +319,7 @@ enabled = false
 # apple_bundle_ids; android_sha256 at most 8 certificates, UPPERCASE hex pairs joined by colons (32 pairs).
 # apple_* and android_* fill the /.well-known/ association files (public values).
 # features = ["auth"]   # the only feature a config can switch on yet
+# "profiles" (#1273) switches on the website's part: companies, titles and app roles in Settings > Users, and My profile.
 # clients = [{ id = "sizeup-ios", platform = "ios", redirect_uris = ["https://hub.example.org/app/signed-in"] }]
 # apple_team_id = "ABCDE12345"
 # apple_bundle_ids = ["org.example.sizeup"]

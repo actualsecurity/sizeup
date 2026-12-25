@@ -121,6 +121,9 @@ GET  /api/cad/activity?email=&kind=&since=&limit=
                                           else only their own (403 for someone else's)
 GET  /api/cad/export/activity.csv?email=&kind=&since=   the same as a spreadsheet: admins only
 GET  /api/cad/settings                    the Settings page: lists, units, dispatch, operators, system (sizeup/cad/settings.py)
+GET  /api/cad/profile                     my profile (#1273, [mobile] features "profiles"; 404 else; signed in only):
+                                          {company, rank, quals, app_role, companies: [{id, name, home}]}
+POST /api/cad/profile                     {company: id | ""}: the signed-in person's own company, nothing else
 GET  /api/cad/settings/export             every setting as one JSON file (edits, run cards, operators)
 GET  /api/cad/settings/audit?section=     every Settings change (who, section, key, old -> new), newest first
 POST /api/cad/settings/<section>          {action, ..., operator?}: event_types | event_subtypes | dispositions |
@@ -631,6 +634,7 @@ WRITES = (
     (re.compile(r"/api/cad/stations"), "platform"),                         # stations' tokens (sizeup/cloud/stations.py)
     (re.compile(r"/api/cad/stt-workers"), "platform"),                      # GPU workers' tokens (sizeup/cloud/sttworkers.py)
     (re.compile(r"/api/cad/health/dismiss"), "platform"),                   # Health's Dismiss: station health is the platform's
+    (re.compile(r"/api/cad/profile"), "active"),                            # one's own company (#1273): the sign-in's row only
     (re.compile(r"/api/cad/devices"), "active"),                            # revoke a device: own, or an app admin's (#558)
     (DVR_PIN, "dispatch"),                                                  # keep recording a camera (#277)
     (DVR_CLIP, "dispatch"),                                                 # save a camera clip on an event (#323)
@@ -955,6 +959,7 @@ DOES = (
     (re.compile(r"/api/cad/settings/channels"), _channels),
     (re.compile(r"/api/cad/settings/stt"), _stt),
     (re.compile(r"/api/cad/settings/squelch"), _squelch),
+    (re.compile(r"/api/cad/profile"), lambda m, b, o, c: ("Set my company", "")),
     (SETTINGS, _settings),
     (re.compile(r"/api/cad/runcards"), lambda m, b, o, c: (f"Changed settings: run card {_clip(b.get('type'), 50)} saved", "")),
     (re.compile(r"/api/cad/runcards/delete"), lambda m, b, o, c: (f"Changed settings: run card {_clip(b.get('type'), 50)} deleted", "")),
@@ -1588,9 +1593,15 @@ class CadApi:
                 out = self.cad.settings.whoami(who.email if who is not None else "")
                 if getattr(self.cad, "devices", None) is not None:      # the app's sign-in is on: its devices card
                     out["app_signin"] = True
+                if self.cad.profiles and out["source"] == "access":
+                    out["profile"] = True            # the profile menu's "My profile"
                 return _json(200, out)
             if path in ("/api/cad/activity", "/api/cad/export/activity.csv"):
                 return self._activity(parse_qs(query), who, csv=path.endswith(".csv"))
+            if path == "/api/cad/profile" and self.cad.profiles:
+                if who is None or not who.email:
+                    return _json(403, {"error": "Sign in"})
+                return _json(200, self.cad.settings.my_profile(who.email))
             if path == "/api/cad/settings":
                 return _json(200, self.cad.settings_get())
             if path == "/api/cad/settings/export":
@@ -1752,7 +1763,12 @@ class CadApi:
                     return self._devices(who, body)      # its own role check, its own activity (#558)
             elif DOCS.fullmatch(path):
                 body["_may"] = "dispatcher"            # all-in-one: an editor of site documents, never an admin (#459)
-            out = self._write(path, body, signed, st["may"] if signed else None)
+            if path == "/api/cad/profile" and c.profiles:
+                if not signed:                     # whose it would be is the sign-in's, never the body's
+                    return _json(403, {"error": "Sign in"})
+                out = c.settings.set_my_company(who.email, body)
+            else:
+                out = self._write(path, body, signed, st["may"] if signed else None)
         except TierRefused as e:               # the write itself refused it (defence in depth, Settings.post / _users_op)
             if signed:
                 self.refused(path, who, f"needs {e.need}; {e.role}", client)

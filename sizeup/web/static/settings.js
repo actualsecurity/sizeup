@@ -43,7 +43,8 @@ const S_NAV = [
       ["alerts", "Alerts", { p: "system", cards: ["alarms", "intel", "atc"] }],
       ["records", "Records", { p: "system", cards: ["records", "stt_fix", "audit"] }]]],
     ["users", "Users", [
-      ["people", "People", { p: "users", part: "people" }], ["activity", "Activity", { p: "users", part: "activity", need: "who" }]]]]],
+      ["people", "People", { p: "users", part: "people" }], ["titles", "Companies and titles", { p: "users", part: "titles", need: "profiles" }],
+      ["activity", "Activity", { p: "users", part: "activity", need: "who" }]]]]],
   ["platform", "Platform", [
     ["health", "Health", [
       ["health", "Health", { p: "station", stab: "health", need: "hub" }], ["logs", "Logs", { p: "station", stab: "logs", need: "hub" }]]],
@@ -86,6 +87,8 @@ const sSubs = (sec) => (Array.isArray(sec[2]) ? sec[2] : null);
 function sPlaceOk(g, place) {
   if (g === "platform" && !canDo("platform")) return false;
   if (place.need === "who") return !!cad.who;
+  // member profiles (#1273): only where the hub has them on (before the settings are here: only a link straight to it)
+  if (place.need === "profiles") return S.data ? !!S.data.profiles : location.hash.includes("/users/titles");
   if (place.need && cad.state) return sIsHub() === (place.need === "hub");
   return true;
 }
@@ -2429,6 +2432,97 @@ function sChannels(c) {
     sHelp("The labels the dispatch box offers. Logged with each dispatch; nothing transmits.")), rows, tools);
 }
 
+// ---- companies and titles (#1273) -----------------------------------------------------------------
+// The admins' three lists, then who has what. The server checks every change (sizeup/cad/settings.py _profiles_op).
+const S_APP_ROLES = [["firefighter", "Firefighter"], ["chauffeur", "Chauffeur"], ["officer", "Officer"]];
+
+// The app role a title suggests: a chauffeur qualification "chauffeur", a rank "officer" (not one listed below
+// Lieutenant). Only ever higher than what they have; the admin confirms, and titles themselves give nothing.
+function sSuggest(p, person, { rank, qual }) {
+  const level = (r) => S_APP_ROLES.findIndex(([k]) => k === r);
+  let to = "";
+  if (rank) {
+    const lt = p.ranks.findIndex((r) => r.id === "lieutenant"), at = p.ranks.findIndex((r) => r.id === rank);
+    if (at >= 0 && (lt < 0 || at <= lt)) to = "officer";
+  }
+  if (qual && /chauffeur/i.test((p.quals.find((q) => q.id === qual) || {}).name || "")) to = "chauffeur";
+  return level(to) > level(person.app_role) ? to : "";
+}
+
+function sTitleList(p, list, title, help) {
+  const rows = p[list], co = list === "companies";
+  const send = (body, done) => sPost("profiles", { list, ...body }, done);
+  const houses = [["", "No firehouse"], ...p.sites.map((s) => [s.id, s.name])];
+  const ol = el("ol", "s-rows");
+  rows.forEach((x, i) => {
+    const li = el("li", "s-row");
+    const label = co ? x.name : x.short;
+    if (!co) li.append(sInput(x.short, 8, "Short", (v) => { if (v && v !== x.short) send({ action: "edit", id: x.id, short: v }); }, "s-callsign"));
+    li.append(sInput(x.name, 60, "Name", (v) => { if (v && v !== x.name) send({ action: "edit", id: x.id, name: v }); }, "s-name"));
+    if (co) li.append(sSelect(houses, x.firehouse || "", (v) => send({ action: "edit", id: x.id, firehouse: v }), `${label}: firehouse`));
+    li.append(el("span", "spacer"));
+    if (i) li.append(sBtn("Up", `Move ${label} up`, () => send({ action: "move", id: x.id, up: true })));
+    li.append(sBtn("Remove", "", () => sAsk(`Remove ${label}? It comes off everyone who has it.`,
+      () => send({ action: "remove", id: x.id }, `${label} removed`), "Remove")));
+    ol.append(li);
+  });
+  if (!rows.length) ol.append(el("li", "empty", "None"));
+  const f = el("form", "row s-add");
+  const short = co ? null : sInput("", 8, "Short", null, "s-callsign");
+  const name = sInput("", 60, "Name", null, "s-name");
+  const house = co ? sSelect(houses, "", null, "Firehouse") : null;
+  const add = el("button", "primary", "Add");
+  add.type = "submit";
+  f.append(...[short, name, house, add].filter(Boolean));
+  f.addEventListener("submit", (e) => {
+    e.preventDefault();
+    send({ action: "add", name: name.value.trim(), ...(co ? { firehouse: house.value } : { short: short.value.trim() }) },
+      `${name.value.trim()} added`);
+  });
+  return sCard(sCardHead(title, "", help ? sHelp(help) : null), ol, f);
+}
+
+function sTitles(panel, p) {
+  const ol = el("ol", "s-rows users");
+  const assign = (id, body) => sPost("profiles", { action: "assign", id, ...body });
+  // a title saved: offer the app role that goes with it
+  const give = async (o, body, title) => {
+    if (!await assign(o.id, body)) return;
+    const to = sSuggest(p, o, title);
+    if (!to) return;
+    const word = S_APP_ROLES.find(([k]) => k === to)[1];
+    if (await UI.confirm(`Also make ${o.name}'s app role ${word}?`, { ok: word, cancel: "No", danger: false })) {
+      assign(o.id, { app_role: to });
+    }
+  };
+  for (const o of p.people) {
+    const li = el("li", "s-row");
+    li.append(el("span", "s-name", o.name),
+      sSelect([["", "No company"], ...p.companies.map((c) => [c.id, c.name])], o.company, (v) => assign(o.id, { company: v }), `${o.name}: company`),
+      sSelect([["", "No rank"], ...p.ranks.map((r) => [r.id, r.short])], o.rank, (v) => give(o, { rank: v }, { rank: v }), `${o.name}: rank`));
+    for (const q of p.quals) {
+      const box = el("input");
+      box.type = "checkbox";
+      box.checked = o.quals.includes(q.id);
+      box.setAttribute("aria-label", `${o.name}: ${q.name}`);
+      box.addEventListener("change", () => give(o,
+        { quals: box.checked ? [...o.quals, q.id] : o.quals.filter((x) => x !== q.id) }, { qual: box.checked ? q.id : "" }));
+      const l = el("label", "s-qual");
+      l.title = q.name;
+      l.append(box, el("span", "", q.short));
+      li.append(l);
+    }
+    li.append(el("span", "spacer"), el("span", "dim small", "App role"),
+      sSelect(S_APP_ROLES, o.app_role, (v) => assign(o.id, { app_role: v }), `${o.name}: app role`));
+    ol.append(li);
+  }
+  if (!p.people.length) ol.append(el("li", "empty", "None"));
+  panel.replaceChildren(...sHead("Companies and titles", "Companies and titles show beside names and give no access. "
+      + "App role is what someone is in the phone app; website access is set under People."),
+    sTitleList(p, "companies", "Companies"), sTitleList(p, "ranks", "Ranks", "Highest first."),
+    sTitleList(p, "quals", "Qualifications"), sCard(sCardHead("Who has what", `${p.people.length} active`), ol));
+}
+
 // ---- users ----------------------------------------------------------------------------------------
 
 function sUsers(panel) {
@@ -2488,6 +2582,7 @@ function sUsers(panel) {
       + "platform admin with a sign-in email, anyone signed in can change everything; after that the last one can't be demoted or deactivated."
     : "Roles are recorded here, not enforced. On the hub (Cloudflare Access) they are: platform admin everything, app admin "
       + "the department's Settings, dispatcher runs calls, viewer read-only.";
+  if (S.place.part === "titles" && S.data.profiles) return sTitles(panel, S.data.profiles);
   const act = S.place.part === "activity";
   if (act && cad.who) {                  // signed in through Cloudflare Access: there is activity to show
     const card = sCard(null);
