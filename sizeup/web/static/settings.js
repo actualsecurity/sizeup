@@ -2525,6 +2525,16 @@ function sTitles(panel, p) {
 
 // ---- users ----------------------------------------------------------------------------------------
 
+// "Can send incoming page" (sizeup/incoming.py): a permission of the person, whatever their role
+function sCanPage(o, who) {
+  const [label, box] = sCheck("Incoming page", !!o.can_page,
+    "Can send incoming page: warn every member from the app that a call is coming");
+  box.disabled = !o.can_page && !(o.active && o.email);
+  box.addEventListener("change", () => sPost("users", { action: "edit", id: o.id, can_page: box.checked },
+    `${who}: ${box.checked ? "can" : "cannot"} send incoming page`));
+  return label;
+}
+
 function sUsers(panel) {
   const ops = S.data.operators;
   const ol = el("ol", "s-rows users");
@@ -2543,6 +2553,7 @@ function sUsers(panel) {
       }, "s-callsign"),
       sSelect(o.role === "platform_admin" ? S_OP_ROLES : sRoleChoices(), o.role, (v) => sPost("users", { action: "edit", id: o.id, role: v }, `${who}: ${v}`), "Role"),
       unnamed ? el("span", "chip s-state pending", "no name") : null,
+      S.data.incoming_page ? sCanPage(o, who) : null,
       el("span", `chip s-state ${o.active ? "added" : "retired"}`, o.active ? "active" : "inactive"),
       cad.who && o.email ? Object.assign(el("span", "s-seen dim small", sSeenText(o.email)), { title: sSeenTip(o.email) }) : null,
       el("span", "spacer"),

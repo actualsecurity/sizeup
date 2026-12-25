@@ -290,6 +290,7 @@ def test_operators_add_edit_deactivate_and_the_picker():
     cols = {r["name"] for r in cad.store.q("PRAGMA table_info(operators)")}
     assert cols == {"id", "name", "role", "active", "created_at", "updated_at", "email", "callsign",   # email: Access sign-in
                     "last_seen", "last_ip", "last_ua",                       # sizeup/cad/activity.py
+                    "can_page",                                              # sizeup/incoming.py
                     "company", "rank", "quals", "app_role"}                  # sizeup/cad/profiles.py
     assert set(cad.settings_get()["operators"][0]) == {"id", "name", "role", "active", "created_at", "updated_at",
                                                        "email", "callsign"}
