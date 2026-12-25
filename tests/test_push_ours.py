@@ -197,6 +197,19 @@ def test_past_the_age_limit_nothing_is_pushed_late(tmp_path, ntfy):
     assert pushed(cad, ntfy) == []
 
 
+def test_the_limit_for_a_first_alert_is_one_public_rule(tmp_path, ntfy):
+    cad = setup(tmp_path, ntfy)
+    a = cad.alarms.get(button(cad, **FIRE)["id"])
+    end = float(a["end"] or a["at"])
+    assert m.first_alert_until({**a, "repeat_at": None}) == pytest.approx(end + 33 * 60)
+    assert m.first_alert_until({**a, "repeat_at": end + 100}) == pytest.approx(end + 100 + 33 * 60)
+    for dt, n in ((5, 0), (-5, 1)):                                  # just past it, just inside it: the sender agrees
+        cad.store.db.execute("UPDATE alarms SET repeat_at = ?, rig = 'E64' WHERE id = ?",
+                             (cad.alarms.clock() - 33 * 60 - dt, a["id"]))
+        cad.alarms.recheck()
+        assert len(pushed(cad, ntfy)) == n
+
+
 def test_an_all_cleared_button_is_never_pushed_late(tmp_path, ntfy):
     cad = setup(tmp_path, ntfy)
     a = button(cad, **FIRE)

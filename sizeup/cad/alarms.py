@@ -462,6 +462,12 @@ def aircraft_text(ev: dict) -> str:
 # -- the alarms ------------------------------------------------------------------------------------------
 
 
+def first_alert_until(a: dict) -> float:
+    """When it is too late for an alarm's FIRST alert, for every sender (ntfy, the phone app): about 33 minutes after it
+    ended, or was last pressed. a: an alarm's row. (Alarms.recheck's query keeps the same limit.)"""
+    return float(a["repeat_at"] or a["end"] or a["at"]) + MAX_AGE_S * LATE_FILL_SLACK
+
+
 class PushDecision(NamedTuple):
     """Alarms.push_decision's answer. reason: one of the PUSH_* / NOPUSH_* constants (PUSH_WHY: in words).
     incident_id: the open call that made it ours, when one did."""
@@ -1425,7 +1431,7 @@ class Alarms:
             a = self.get(aid)
             now = self.clock()
             if a["pushed"] != 0 or a["source"] == "adsb" or aid in self._unrecorded \
-                    or now - float(a["repeat_at"] or a["end"] or a["at"]) > MAX_AGE_S * LATE_FILL_SLACK \
+                    or now > first_alert_until(a) \
                     or (a["clear_at"] and not a["keywords"]):        # a button resolved: never. Words: still told
                 return False
             d = self.push_decision(aid)                              # (outside our lock: it only reads)
