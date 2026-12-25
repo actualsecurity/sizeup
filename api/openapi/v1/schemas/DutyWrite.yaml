@@ -8,6 +8,14 @@ properties:
       Optional, only with on true: when duty ends, unix seconds on the HUB's clock (the app converts the time
       picked using `server_time`). Must be after the tap,
       and at most 7 days after it. Left out: 24 h after the tap.
+  place:
+    type: [string, "null"]
+    maxLength: 64
+    description: >
+      Optional: the id of the firehouse (from `places`), or null for "not at a firehouse". An empty string means the same
+      as null (a client that leaves a null out of the body sends that). Left out while on duty: the place stays. With on false it is ignored: going off clears it. An id the hub does not know is taken as null; the
+      duty itself is never refused for it. With `place` and no `until`, a duty already running keeps its `until` (and,
+      as always, its `since`): this is how only the place is changed.
   seq:
     type: integer
     minimum: 1

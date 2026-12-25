@@ -6,3 +6,8 @@ properties:
   since: {type: [number, "null"], description: "When they went on; extending keeps it. Null when off."}
   until: {type: [number, "null"], description: "When it ends by itself, hub clock. Null when off."}
   updated_at: {type: [number, "null"], description: "Their last change; null if they never made one."}
+  place:
+    description: "Where they are on duty. Null: not at a firehouse, or off. Not required."
+    oneOf:
+      - $ref: ./DutyPlace.yaml
+      - type: "null"
