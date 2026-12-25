@@ -73,6 +73,7 @@ class Rig:
         self.cad = cad(tmp_path, self.clock)
         self.store = self.cad.store
         self.cad.auto.set_mode("pcfd", "Lt. Ruiz")           # dispatching by hand is a PCFD-mode action
+        self.cad.channel_record = lambda label: True          # (as the hub wires it: a row's audio is what may be played)
         self.box = box or Box()
         self.fence = [True]
         self.log = ChangeLog(tmp_path / "hub.sqlite", lambda: self.fence[0], clock=self.clock)

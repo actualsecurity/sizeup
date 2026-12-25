@@ -1,9 +1,0 @@
-type: object
-description: >
-  Three fields a call's radio row (IncidentDetail `radio`) gains with radio audio (#564). The call detail requires every
-  field it names to be served, so they are held here until the handler's pull request moves them into it.
-required: [duration_s, channel_key, voice_at_s]
-properties:
-  duration_s: {type: number, minimum: 0, description: "The transmission's length."}
-  channel_key: {type: [string, "null"], description: "The row's channel as /api/v1/channels keys it, to listen to it live; null: not one the person may play."}
-  voice_at_s: {type: [number, "null"], minimum: 0, description: "A page: where the voice starts, after the tones; null otherwise."}

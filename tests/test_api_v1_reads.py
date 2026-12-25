@@ -775,7 +775,8 @@ def test_every_read_answers_in_the_specs_shape_over_http_and_a_304_has_no_body(c
 # -- the spec and the served shapes agree both ways -----------------------------------------------------------
 
 EXAMPLES = {"Incident": "Incident", "Unit": "Unit", "Alarm": "Alarm", "IncidentDetail": "IncidentDetail",
-            "SizeUp": "SizeUp"}
+            "SizeUp": "SizeUp",
+            "ChannelList": "ChannelList", "RecordingList": "RecordingList"}
 
 
 def test_every_example_file_validates_against_its_schema():

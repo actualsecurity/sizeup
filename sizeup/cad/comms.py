@@ -1291,6 +1291,24 @@ class Comms:
             self.fix(shown)
         return out
 
+    def row(self, tid: str) -> dict | None:
+        """One row of the radio log: what says which channel a clip is (the app's clip download, #564)."""
+        return self.store.one("SELECT id, source, system, talkgroup, channel FROM radio_traffic WHERE id = ?", (tid,))
+
+    def on_source(self, source: str, limit: int, since: float | None = None) -> list[dict]:
+        """One source's newest rows, newest first, shown as on a call (for_incidents). The caller has checked that the
+        reader may hear the source."""
+        rows = self.store.q("SELECT t.* FROM radio_traffic t WHERE t.source = ? AND t.start > ? "
+                            "ORDER BY t.start DESC LIMIT ?", (source, since or 0.0, max(1, int(limit))))
+        rows = [_tones(r, self.paging, self.names_ours) for r in rows]
+        with_alarms(self.store, rows)
+        self._display(rows)
+        if self.atc is not None:
+            self.atc(rows)
+        if self.fix is not None:
+            self.fix(rows)
+        return rows
+
     def events_of(self, tids: list[str]) -> dict[str, list[dict]]:
         return events_of(self.store, tids)
 
