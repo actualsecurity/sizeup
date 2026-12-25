@@ -2945,7 +2945,7 @@ class Editor:
         """The override to store for key: only what differs from the default (REMOVE: nothing does)."""
         dflt = channels_mod.defaults(key, self._aws_channels(), self._record_only(), self._context())
         new = {k: v for k, v in {**cur, **vals}.items()
-               if k in channels_mod.FIELDS and v != dflt.get(k, True if k == "second" else None)}
+               if k in channels_mod.HUB_FIELDS and v != dflt.get(k, True if k == "second" else None)}
         if channels_mod.is_tg(key):
             new.pop("record", None)
         return new or REMOVE
@@ -3026,7 +3026,7 @@ class Editor:
             if body.get("engine") == "aws":           # (#896: AWS is pinned AWS; "aws" is never stored again)
                 body = {**body, "engine": channels_mod.PIN_AWS}
             try:
-                vals = {k: channels_mod.clean(k, {f: body.get(f) for f in channels_mod.FIELDS}) for k in keys}
+                vals = {k: channels_mod.clean(k, {f: body.get(f) for f in channels_mod.HUB_FIELDS}) for k in keys}
             except ValueError as e:
                 raise CadError(str(e)) from None
             changes, audit, applied = [], [], []

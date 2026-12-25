@@ -59,8 +59,9 @@ import re
 
 ENGINES = ("local", "aws", "both", "auto", "auto_bg", "auto_norm")   # + "pin:<id>" (sizeup/sttroute.py PIN_RE)
 PIN_AWS = "pin:aws"        # (sizeup/sttroute.py PIN_AWS) "aws" is only what an old station is sent, never stored (#896)
-FIELDS = ("record", "transcribe", "engine", "second")
-# second: "Second reading for our pages" (a paging channel; sizeup/cloud/secondread.py), on unless false; the hub's own
+FIELDS = ("record", "transcribe", "engine")          # what a station keeps of a choice
+# + "Second reading for our pages" (a paging channel; sizeup/cloud/secondread.py), on unless false: the hub's own
+HUB_FIELDS = (*FIELDS, "second")
 # "tg:307": the county system's talkgroup; "p25:<system>:<tg>": another P25 system's (#409, sizeup/sourcekeys.py)
 KEY = re.compile(r"tg:\d{1,9}|p25:[a-z][a-z0-9_-]{0,23}:\d{1,9}|[A-Za-z0-9][A-Za-z0-9 ./_-]{0,39}")
 DEFAULT_AWS = ("South 2", "FG1", "FG2", "tg:307")
@@ -136,7 +137,7 @@ def pref(key: str, overrides: dict, aws_channels=DEFAULT_AWS, record_only=DEFAUL
     p = defaults(key, aws_channels, record_only, context)
     o = overrides.get(key)
     if isinstance(o, dict):
-        p.update({k: v for k, v in o.items() if k in FIELDS})
+        p.update({k: v for k, v in o.items() if k in HUB_FIELDS})
     return p
 
 

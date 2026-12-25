@@ -1654,6 +1654,9 @@ class HubApp(SecondReading, App):
             self._apply_page_text(d)
         elif kind == "retext":
             pid = self._id(d)
+            if self._second_late_first(pid, str(d.get("text") or ""), str(d.get("model") or ""),
+                                       str(d.get("status") or "done"), d.get("confidence")):
+                return
             with self._lock:
                 page = next((p for p in self.pages if p.id == pid), None)
             if page is not None and getattr(page, "stt", "") == "aws" and (
@@ -1737,6 +1740,9 @@ class HubApp(SecondReading, App):
 
     def _apply_page_text(self, d: dict) -> None:
         pid = self._id(d)
+        if self._second_late_first(pid, str(d.get("raw") or ""), str(d.get("model") or ""),
+                                   str(d.get("status") or "done"), d.get("confidence")):
+            return
         with self._lock:
             page = next((p for p in self.pages if p.id == pid), None)
         if page is None:                              # its "page" never came: take this one as it
@@ -2196,6 +2202,7 @@ class HubApp(SecondReading, App):
             if job.kind == "page" and job.page is not None:
                 job.page.status, job.page.model = "error", note
                 self._stt_row(job.id, "error", note)
+                self._second_first(job.page)
                 self.sync()
             else:
                 self._retext(job.id, "", "error", None, note, why="transcription failed:")

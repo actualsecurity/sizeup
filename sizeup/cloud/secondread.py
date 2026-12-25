@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from sizeup import pagepick, stt_quality, sttmodels, sttpool
 from sizeup.app import App, AwsJob
 from sizeup.cad import runcards
-from sizeup.stt import judge
+from sizeup.stt import LIVE, judge
 
 SECOND_MAX_S = 10 * 60.0     # a reading this long after the page aired changes nothing (and is not asked again)
 LANE = "second"              # the AWS stream the second readings go in
@@ -54,15 +54,19 @@ class SecondReading:
                     or not self._may_write_audio()):
                 return
             depts, half = self._second_depts(page)
-            if not self.store.is_ours(depts):
+            if not self.store.is_ours(depts) or self._second_old(page):
                 return
-            st = {"at": time.time(), "depts": list(depts), "tones_half": half, "first": None, "second": None,
-                  "done": False}
+            st = {"depts": list(depts), "tones_half": half, "first": None, "second": None, "done": False}
             page.second = st
             self._second_send(page, st)
             self._save_page(page)
         except Exception as e:  # noqa: BLE001 - one reading then
             self.hub.log(f"second reading {page.id}: {type(e).__name__}")
+
+    def _second_old(self, page) -> bool:
+        """Aired too long ago (a station's backlog after an outage) for a second reading to change anything."""
+        end = self._hub_time(page.end)
+        return end is not None and time.time() - end > SECOND_MAX_S
 
     def _second_send(self, page, st: dict) -> None:
         """To the engine that hasn't the first: who has it now decides which."""
@@ -82,7 +86,7 @@ class SecondReading:
             st["want"] = "aws"
             self.aws.submit(key, AwsJob("page", pid, key, second=True), pcm, lane=LANE)
             return
-        cls, avoid = self._pool_class(page, key), self._guard_avoid()
+        cls, avoid = LIVE, self._guard_avoid()              # (never ahead of another page's first reading)
         from sizeup import sttroute
         if self.sttpool.norm_place(len(pcm) / 8000.0, avoid, sttroute.NORM_GPU_BUDGET_S)[0]:
             prompt, vocab_v = self._pool_prompt_v(page)
@@ -219,8 +223,21 @@ class SecondReading:
         if not st or st.get("done") or st.get("second") is not None:
             return False
         want = st.get("want", "")
-        return want in ("aws", "gpu") or (want == "station"
-                                          and stt_quality.engine_of(str(getattr(item, "model", "") or "")) == "aws")
+        engine = stt_quality.engine_of(str(getattr(item, "model", "") or ""))
+        return want == "gpu" or (want == "aws" and engine != "aws") or (want == "station" and engine == "aws")
+
+    def _second_late_first(self, pid: str, text: str, model: str, status: str, conf) -> bool:
+        """The first reading's words after it was given up on and the second one is the page's text: kept as a run
+        only. Applying them would overwrite the choice, and could queue a second card."""
+        page = self._second_page_of(pid)
+        st = page.second if page is not None else None
+        if not st or not st["done"] or st.get("pick") != pagepick.USED or (st.get("first") or {}).get("status") != "error" \
+                or st.get("late_seen") or pid in self._rerun_ids:
+            return False
+        st["late_seen"] = True                              # (once: what comes later is a person's re-run)
+        self._save_page(page)
+        self._stt_ran(pid, stt_quality.engine_of(model), model, text, status, conf, item=page, role="late")
+        return True
 
     # -- the choice -------------------------------------------------------------------------------------------
 
@@ -262,7 +279,7 @@ class SecondReading:
             if first is None or second is None:
                 return False
             st["done"] = True
-        if (first["engine"] == second["engine"] and first["status"] != "error") or time.time() - st["at"] > SECOND_MAX_S \
+        if (first["engine"] == second["engine"] and first["status"] != "error") or self._second_old(page) \
                 or (page.status == "done" and page.raw != first["text"]):     # (read again by someone since)
             self._save_page(page)
             return False
@@ -272,10 +289,11 @@ class SecondReading:
         st.update(pick=ch.outcome, why=ch.why)
         self._save_page(page)
         card = self._second_card(page)
+        alone = self._second_alone(page)
         route = self._second_route(page.id)
         if ch.second:
             self._second_apply(page, st, ch, d, card, had=a.usable)
-        elif ch.outcome == pagepick.UNDECIDED and card is not None and b.real:
+        elif ch.outcome == pagepick.UNDECIDED and card is not None and b.real and alone:
             g = b.geo
             self.cad.page_other_address(card, {"label": g["label"], "lat": g.get("lat"), "lon": g.get("lon"),
                                                "town": g.get("town", ""), "confidence": g.get("confidence", 0),
@@ -285,6 +303,12 @@ class SecondReading:
         self.hub.log(f"second reading {page.id}: {ch.outcome} ({first['engine']} then {second['engine']})")
         self.sync()
         return True
+
+    def _second_alone(self, page) -> bool:
+        """Its monitor incident has no other page on it (a later page merged into another's card never moves or
+        marks it)."""
+        inc = next((i for i in list(self.store.incidents) if page.id in i.pages), None)
+        return inc is not None and inc.pages == [page.id]
 
     def _second_card(self, page) -> dict | None:
         inc = next((i for i in list(self.store.incidents) if page.id in i.pages), None)
@@ -300,6 +324,7 @@ class SecondReading:
         one = st["second"]
         movable = card is None or not self.cad.page_card_fixed(card)
         known = any(page.id in i.pages for i in list(self.store.incidents))
+        page.flagged = False  # type: ignore[attr-defined]   (given up on before: this is its text now)
         self._retext(page.id, one["text"], "done", one.get("conf"), one["model"], why="second reading", quiet=had,
                      vocab_v=one.get("vocab_v") or "", reread_page=movable and known, picked=ch.on)
         if not known and movable and card is None and d is not None:
@@ -338,7 +363,7 @@ class SecondReading:
         for page in pages:
             st = page.second
             try:
-                if time.time() - st["at"] > SECOND_MAX_S:
+                if self._second_old(page):
                     continue
                 if st["first"] is None and page.status in ("done", "no_speech", stt_quality.UNCLEAR):
                     self._second_first(page)

@@ -358,3 +358,54 @@ def test_amazon_transcribe_first_and_no_gpu_asks_the_station_after(hubs, monkeyp
     assert h.settled()
     (card,) = h.cards()
     assert card["address"].startswith("412 Sample Rd") and not getattr(h.the_page(), "alt_model", "")
+
+
+def test_review_a_later_pages_second_reading_never_moves_the_card_it_merged_into(hubs):
+    h = hubs(said=RIGHT.replace("412 Sample Road", "88 Specimen Street"))
+    assert hub_post(h.run, "channels", {"action": "set", "key": "South 2", "second": False})[0] == 200
+    h.page("pg0")
+    h.whisper(RIGHT)
+    assert wait(lambda: len(h.cards()) == 1, 5)
+    assert hub_post(h.run, "channels", {"action": "set", "key": "South 2", "second": True})[0] == 200
+    h.page("pg1")
+    assert h.second_in()
+    h.whisper(RIGHT.replace("412 Sample Road", "88 Specimen Street"))
+    assert h.settled()
+    (card,) = h.cards()
+    assert card["address"].startswith("412 Sample Rd") and not card["geo_alts"]
+
+
+@pytest.mark.parametrize("how", ["page_text", "retext"])
+def test_review_the_first_reading_arriving_after_it_was_given_up_on_changes_nothing(hubs, how):
+    h = hubs()
+    h.page()
+    assert h.second_in()
+    h.app._aws_give_up(h.the_page(), "page", "no text from the station", model="speech-to-text")
+    assert h.settled()
+    (card,) = h.cards()
+    h.app.cad.store.dismiss(card["id"], operator="t", reason="t")
+    if how == "page_text":
+        h.whisper(WRONG)
+    else:
+        h.event("retext", {"id": "pg1", "text": WRONG, "status": "done", "model": "m.bin", "confidence": None})
+    assert wait(lambda: any(r["role"] == "late" for r in h.app.stt_runs.of("pg1")), 10)
+    assert h.cards() == [] and h.the_page().raw == RIGHT
+
+
+def test_review_the_chosen_readings_type_reaches_an_untyped_card(hubs):
+    h = hubs()
+    h.page()
+    assert h.second_in()
+    h.whisper("Port Chester Fire Department, respond to 9 Nowhere Lane.")
+    assert h.settled()
+    (card,) = h.cards()
+    assert card["address"].startswith("412 Sample Rd") and card["type"]
+
+
+def test_review_an_old_page_from_a_backlog_is_not_read_twice(hubs, monkeypatch):
+    h = hubs()
+    real = h.app._hub_time
+    monkeypatch.setattr(h.app, "_hub_time", lambda t: None if t is None else real(t) - 3600)
+    h.page()
+    time.sleep(0.5)
+    assert h.fake.handshakes == 0 and not getattr(h.the_page(), "second", None)

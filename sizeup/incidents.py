@@ -267,7 +267,8 @@ class IncidentStore:
         and this one is (or reads no less surely). Never a confirmed location for one that is not, nor for another
         confirmed one that reads less surely. The first reading's location stands when it stays (on_page).
         picked: this reading was chosen over the page's other one (sizeup/pagepick.py): the same location now confirmed
-        counts, and "county" (a county call agrees) beats a surer geocode score; still never unconfirmed for confirmed."""
+        counts, its call type fills an unknown one, and "county" (a county call agrees) beats a surer geocode score;
+        still never unconfirmed for confirmed, and only an incident this page alone is on."""
         if not d.location:
             return None
         with self._lock:
@@ -275,18 +276,23 @@ class IncidentStore:
             if inc is None:
                 return None
             same = (inc.location or "").strip().lower() == d.location.strip().lower()
+            if picked and inc.pages != [page_id]:
+                return None                  # (another page is on it too: a second reading never moves it)
             if same and not picked:
                 return None
+            if picked and inc.incident_type == "Unknown" and d.incident_type != "Unknown":
+                inc.incident_type, inc.category = d.incident_type, d.category
+                inc.code = inc.code or getattr(d, "code", "")
             was = inc.geo
             g = self._geocode(replace(d, text=" ... ".join(inc.page_text)), list(inc.tone_departments))
             sure = lambda x: bool(x) and x.get("confirmed", True) is not False     # noqa: E731
             if was is not None and sure(was):
                 if not sure(g) or (picked != "county" and g.get("confidence", 0) < was.get("confidence", 0)):
-                    return None
+                    return inc if same else None
             elif not sure(g) and inc.location and (was is None or g is None or g.get("confidence", 0) < was.get("confidence", 0)):
-                return None                  # nothing says it is better: the first reading stands
+                return inc if same and picked else None    # nothing says it is better: the first reading stands
             if same and not (sure(g) and not sure(was)):
-                return None
+                return inc                   # (the same place: matched again with what else it says)
             inc.location, inc.geo = d.location, g
             inc.qualifier = getattr(d, "qualifier", "") or ""
             if d.cross_street:
