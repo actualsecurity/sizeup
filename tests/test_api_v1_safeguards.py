@@ -576,15 +576,19 @@ def test_other_methods_are_gated_fenced_and_counted(monkeypatch, method):
     routes = [Route(method, "/api/v1/things", h, "public")]
     monkeypatch.setattr(web_server, "V1", lambda **kw: V1(routes, **{**kw, "switches": ALL_ON}))
     srv, url = serve(role="hub", perf=perf)
+    def counted(n):                                     # the accounting is after the answer is sent: two requests
+        deadline = time.monotonic() + 5                 # close together may be counted in either order
+        while perf.request.call_count < n and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return perf.request.call_count
     try:
         assert http(url, "/api/v1/things", method)[0] == 200 and inflight == [1]     # a drain waits for it
+        assert counted(1) == 1
         fail.append(True)
         status, headers, body = http(url, "/api/v1/things", method)
         assert status == 503 and json.loads(body)["error"]["code"] == "updating" and headers["Retry-After"] == "2"
         assert srv.gate.wait_idle(5)
-        deadline = time.monotonic() + 5                  # the accounting is after the answer is sent
-        while perf.request.call_count < 2 and time.monotonic() < deadline:
-            time.sleep(0.01)
+        assert counted(2) == 2
         assert [c.args[:3] for c in perf.request.call_args_list] == [(method, "/api/v1/things", 200),
                                                                      (method, "/api/v1/things", 503)]
     finally:
