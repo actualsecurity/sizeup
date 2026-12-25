@@ -7364,8 +7364,9 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
                       max_requests=cfg.mobile_max_requests, max_streams=cfg.mobile_max_streams)
     if cfg.mobile_note:
         log(f"mobile: {cfg.mobile_note}")
-    from sizeup.api.v1.wire import make_auth     # the app's sign-in (#558): None unless [mobile] turns it on
-    mobile_auth = make_auth(cfg, app, access, mobile, log)
+    from sizeup.api.v1.wire import make_auth, make_responders   # each None unless [mobile] turns it on
+    mobile_auth = make_auth(cfg, app, access, mobile, log)       # the app's sign-in (#558)
+    make_responders(cfg, app, mobile, log)                       # responder status and duty (#567)
     if cfg.cloud_role == "hub" and (short := backlog_note()):
         log(short)                              # (said once, so a deploy shows what the task allows)
     server = WebServer(cfg.host, cfg.port, app.scene(), app.state, app.clip, app.set_mode,
