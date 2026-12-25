@@ -98,6 +98,10 @@ class Reads:
         self._alarms = _Cached(self._build_alarms, ALARM_AGE_S, self.clock)
         self._radio: dict[int, tuple] = {}    # call -> (its radio_key, its rows' hash, {id with no audio: first seen so})
 
+    def responders(self):
+        """The responder and duty service (#567, sizeup/api/v1/responding.py), or None where it isn't built."""
+        return getattr(self._cad, "responders", None)
+
     # -- the cached, role-independent lists ---------------------------------------------------------------------
 
     def _build_incidents(self) -> list[tuple[tuple, dict]]:
