@@ -76,10 +76,11 @@ class SignIn:
 class Hub:
     """A CAD, the push service and the fakes around it; publishes run inline."""
 
-    def __init__(self, tmp_path, **kw):
-        self.clock = Clock()
+    def __init__(self, tmp_path, cad=None, clock=None, **kw):
+        self.clock = clock or Clock()
         self.path = tmp_path
-        self.cad = Cad(Settings(db=str(tmp_path / "cad.sqlite")), clock=self.clock, log=lambda m: None)
+        tmp_path.mkdir(exist_ok=True)
+        self.cad = cad or Cad(Settings(db=str(tmp_path / "cad.sqlite")), clock=self.clock, log=lambda m: None)
         self.sns, self.signin, self.logs = FakeSns(), SignIn(), []
         self.people = {"pat@example.org": {"active": True, "may": "viewer"},
                        "lee@example.org": {"active": True, "may": "app_admin"}}
@@ -949,7 +950,8 @@ def test_nothing_of_the_apps_can_stop_the_airport_ntfy_alert(hub):
     assert len(ntfy.at_send) == 3 and r2["data"]["pushed"]
 
 
-def test_a_mayday_heard_after_the_same_radios_button_sounds_again(hub):
+def test_a_mayday_heard_after_the_same_radios_button_sounds_again(hub, monkeypatch):
+    monkeypatch.setattr(sources, "button_is_ours", lambda cad, alarm: True)
     hub.phone()
     mayday(hub, text="")
     hub.tick()
@@ -1496,3 +1498,44 @@ def test_a_merge_undone_and_another_made_between_two_looks(hub):
     hub.tick()
     into = hub.svc.store.one("SELECT into_id FROM push_alerts WHERE id = ?", (f"dispatch:{third}",))["into_id"]
     assert into == f"dispatch:{second}"
+
+
+def button(hub, **kw):
+    """An emergency button with nothing heard."""
+    mayday(hub, text="", **kw)
+
+
+def test_a_button_alone_alerts_nobody_until_the_cads_rule_says_so_then_sounds(hub, monkeypatch):
+    hub.phone()
+    button(hub)
+    hub.tick(60)
+    hub.tick(20 * 60)                                  # later than an alert's own life: a late yes is still news
+    assert hub.sns.sent == []
+    monkeypatch.setattr(sources, "button_is_ours", lambda cad, alarm: True)
+    hub.tick()
+    hub.tick()
+    assert sounds(hub) == [True] and hub.sns.sent[0][1]["aps"]["interruption-level"] == "critical", titles(hub)
+
+
+def test_a_queued_button_alarm_asks_again_before_a_phones_first_send(hub, monkeypatch):
+    hub.phone()
+    ours = [True]
+    monkeypatch.setattr(sources, "button_is_ours", lambda cad, alarm: ours[0])
+    hub.svc._may_send, real = lambda: False, hub.svc._may_send
+    button(hub)
+    hub.tick()
+    ours[0] = False
+    hub.svc._may_send = real
+    hub.tick()
+    assert hub.sns.sent == []
+    ours[0] = True
+    hub.tick()
+    hub.tick()
+    assert sounds(hub) == [True], titles(hub)
+
+
+def test_a_heard_mayday_asks_nobody(hub):
+    hub.phone()
+    mayday(hub)
+    hub.tick()
+    assert sounds(hub) == [True]

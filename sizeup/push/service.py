@@ -56,6 +56,8 @@ UPDATE_MIN_S = 120                                    # a change or ending lives
 MAX_REVS = 10                                         # a row that keeps flapping stops updating (never its end)
 KEEP_S = 2 * 86400                                    # sends; what was composed is kept longer than a gap is read back
 DISABLED_KEEP_S = 7 * 86400                           # a rejected phone that never registered again
+WAITING = ("notice", "not_ours")           # skipped until the alarm becomes one to tell
+ASK_AGAIN_S = 5.0                          # a queued alarm that should not alert just now
 WORKING_S = 30 * 86400                                # a registration counts as working this long (working())
 GAP_MAX_S = 7 * 86400                                 # how far back a gap in watching is counted
 LOOKED_EVERY_S = 60                                   # how often the watcher's last look is written down
@@ -499,12 +501,19 @@ class PushService:
         if first:
             fresh = max(fresh, a.at)
         news = rose or fresh > rec["fresh"]
+        # an alarm that should not alert after all, before any phone was given it: held, as if never composed
+        if a.skip == "not_ours" and not rec["skipped"] and not self.store.one(
+                "SELECT 1 AS x FROM push_given WHERE call = ?", (a.id,)):
+            self._forget(a.id)
+            return self._record(a, now, a.skip)
         if rec["skipped"]:
-            # never composed: a notice that is an alarm now, or something to hear that there was not before
-            if rec["skipped"] == "notice" and not a.skip:
-                self._forget(a.id)
-                self._new(dataclasses.replace(a, at=now), phones, now)
-            elif rec["skipped"] != "notice" and not a.ended:
+            # never composed: a notice that is an alarm now, a button that is ours now, or something to hear that there
+            # was not before
+            if rec["skipped"] in WAITING:
+                if not a.skip:
+                    self._forget(a.id)
+                    self._new(dataclasses.replace(a, at=now), phones, now)
+            elif not a.ended:
                 again = opened and rec["skipped"] == "over"        # closed before it was told, and open: news now
                 if news or again:
                     self._forget(a.id)
@@ -741,6 +750,11 @@ class PushService:
         now = self.clock()
         if row["expires"] <= now:
             return self._set(key, "expired")
+        if (row["kind"] == "emergency" and not row["test"] and not self._given(key[1], row["alert"])
+                and not sources.should_alert(self.cad, row["alert"])):
+            self.store.run("UPDATE push_outbox SET state = 'queued', next_at = ? WHERE alert = ? AND device_id = ?",
+                           (now + ASK_AGAIN_S, *key))
+            return
         with self.store.locked():                      # (one state of the call, not half of a change)
             view, rec = self._view(key, row, now)
         if view is None:

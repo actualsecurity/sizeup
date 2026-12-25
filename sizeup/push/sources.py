@@ -17,13 +17,15 @@ from types import SimpleNamespace
 from typing import Callable
 
 from sizeup import addrunit
-from sizeup.cad.sources import FEED_SOURCE, MATCH_WINDOW_S, alert_location
+from sizeup.cad import pagenest
+from sizeup.cad.alarms import held_until_clear
+from sizeup.cad.sources import FEED_SOURCE, MATCH_WINDOW_S, PAGE_SOURCE, PAGING, alert_location
 from sizeup.cad.store import TZ
 
 LOOK_S = 4 * 3600                       # how long after a call its changes and ending still reach phones
 # kind -> seconds after which a new alert is stale: not sent, and APNs drops it
 TTL = {"dispatch": 600, "prealert": 300, "emergency": 900, "aircraft": 900, "radio": 600}
-CALL_SOURCES = ("CAD feed", "60 Control page")
+CALL_SOURCES = ("CAD feed", PAGE_SOURCE)
 UNIT_PART = re.compile(r"(Apt|Unit|Ste|Rm|Fl|Bldg) [A-Za-z0-9-]{1,6}|#[A-Za-z0-9-]{1,6}")
 TITLE_MAX, BODY_MAX = 120, 200
 # A non-emergency feed or page event sounds like any other alert, never critically. False: critical like a dispatch.
@@ -94,6 +96,36 @@ def _survivor(cad, iid: int) -> int:
     return at if at != iid else 0
 
 
+# a page's card is made a moment before it is put inside its call: for this long its report's own word is taken
+NESTING_S = 30.0
+
+
+def _nested_in(cad, r: dict, now: float) -> int:
+    """The county call this page's card is shown inside (#1228, "Same call?"), else 0: the same call to a phone, one
+    alert. One taken out as maybe another call is a call of its own again; one taken out only because that call is over
+    stays part of it."""
+    if r["source"] != PAGE_SOURCE or r["status"] != "queued":
+        return 0
+    row = cad.store.one("SELECT into_id FROM page_merges WHERE card_id = ? AND nested = 1 UNION ALL "
+                        "SELECT into_id FROM page_full WHERE card_id = ? AND why = ? AND into_id IS NOT NULL",
+                        (r["id"], r["id"], pagenest.CALL_OVER))
+    if row is not None:
+        return int(row["into_id"])
+    if now - r["created_at"] > NESTING_S or cad.store.one(
+            "SELECT 1 AS x FROM page_merges WHERE card_id = ? UNION ALL SELECT 1 FROM page_full WHERE card_id = ?",
+            (r["id"], r["id"])):
+        return 0
+    rep = cad.store.one("SELECT data FROM source_reports WHERE source = ? AND ref = ?", (PAGING, str(r["source_ref"] or "").removeprefix("monitor:")))
+    offer = json.loads((rep or {}).get("data") or "{}").get("merge_offer") or {}
+    return int(offer["into"]) if offer.get("nest") is True else 0
+
+
+def _nested_emergency(cad, iid: int) -> dict | None:
+    """The first emergency page shown inside this call, else None."""
+    return cad.store.one("SELECT c.created_at, c.type, c.subtype FROM page_merges m JOIN incidents c ON c.id = "
+                         "m.card_id WHERE m.into_id = ? AND m.nested = 1 AND c.emergency ORDER BY c.created_at", (iid,))
+
+
 def _first_seen_late(cad, r: dict, now: float) -> bool | None:
     """A feed's event first seen long after its dispatch (an outage, a first run): the CAD's own note says so, but it is
     written after the incident is, so the feed's own time is read too. None: not known yet."""
@@ -126,15 +158,25 @@ DISPATCH_SQL = (
 
 
 def dispatches(cad, now: float, since: float) -> list[Alert]:
+    # not while a county event is being applied: the call is made and its page put inside it in one step
+    with cad.sources._lock:
+        return _dispatches(cad, now, since)
+
+
+def _dispatches(cad, now: float, since: float) -> list[Alert]:
     rows = cad.store.q(DISPATCH_SQL, (since, since, since))
     out = []
     for r in rows:
+        inside = None if r["emergency"] or r["paged"] else _nested_emergency(cad, r["id"])
+        if inside:                                              # as one attached to it would make it
+            r = dict(r, paged=max(inside["created_at"], r["created_at"]), page_type=inside["type"],
+                     page_subtype=inside["subtype"])
         paged = bool(r["paged"]) and not r["emergency"]          # an emergency page on a non-emergency event
         emergency = bool(r["emergency"]) or paged
         if not (r["source"] in CALL_SOURCES or emergency):
             continue
         aid, born = f"dispatch:{r['id']}", float(r["created_at"])
-        survivor = _survivor(cad, r["id"])
+        survivor = _survivor(cad, r["id"]) or _nested_in(cad, r, now)
         if survivor:
             out.append(Alert(aid, "dispatch", "", "", born, born=born, merged_into=f"dispatch:{survivor}"))
             continue
@@ -144,7 +186,7 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
         if late is None:
             continue
         where = address_of(r)
-        if r["source"] == "60 Control page" and not r["geo_label"]:
+        if r["source"] == PAGE_SOURCE and not r["geo_label"]:
             where = f"{where} (unconfirmed)" if where else NO_ADDRESS
         title, ended = _type_of(cad, r), r["status"] in ("closed", "dismissed")
         if paged:                                                # what the page said, not the event's own type
@@ -182,12 +224,28 @@ def _units(cad, a: dict) -> str:
     return ", ".join(out[:4])
 
 
+def button_is_ours(cad, alarm_id: int) -> bool:
+    """Does an emergency button alone alert? The rule is the CAD's (sizeup/cad/alarms.py: our own radios, units on our
+    open calls, an unidentified radio on our own fireground) and push has none of its own. Until it is in, no."""
+    return False
+
+
+def should_alert(cad, alert: str) -> bool:
+    """The one place an alarm's alert asks "should this alert?": when it is composed and again before each phone's
+    first send, so a later yes still alerts, with its sound. A heard alarm does; a button alone is the CAD's to say."""
+    num = alert.partition(":")[2]
+    r = cad.store.one("SELECT emergency, keywords FROM alarms WHERE id = ?", (int(num),)) if num.isdigit() else None
+    if r is None or not r["emergency"] or json.loads(r["keywords"] or "[]"):
+        return True
+    return button_is_ours(cad, int(num))
+
+
 def alarms(cad, now: float, since: float) -> list[Alert]:
     """Our maydays and emergency buttons (level "alarm"), and aircraft emergency squawks."""
     rows = cad.store.q(
         "SELECT a.id, a.at, a.created_at, a.late, a.level, a.emergency, a.keywords, a.channel, a.rig, a.unit, a.drill, "
         "a.source, a.subject, a.ack_at, a.ack_by, a.clear_at, a.updated_at, a.incident_id, i.address, i.address_alert, i.geo_label, "
-        "i.unit AS place_unit FROM alarms a LEFT JOIN incidents i ON i.id = a.incident_id WHERE a.created_at >= ?",
+        f"i.unit AS place_unit, ({held_until_clear('a')}) AS open_heard FROM alarms a LEFT JOIN incidents i ON i.id = a.incident_id WHERE a.created_at >= ?",
         (since - 2 * TTL["emergency"],))      # (past the 4 h a mayday stays news, so its All clear is still seen)
     out = []
     for r in rows:
@@ -220,12 +278,14 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
             what = f"{what} (raised {max(1, round(float(r['late']) / 60))} min late)"
         if r["drill"]:
             what = f"DRILL: {what}"
-        heard = float(r["at"] or at) if mayday and not ended and not r["drill"] else 0.0
+        heard = float(r["at"] or at) if r["open_heard"] and not r["drill"] else 0.0
         said = f" · heard {datetime.fromtimestamp(float(r['at'] or at), TZ):%H:%M}" if mayday else ""
         out.append(Alert(f"emergency:{r['id']}", "emergency", _line(what, TITLE_MAX),
                          _line(body, BODY_MAX - len(said)) + said, at, ended,
                          str(r["incident_id"] or ""), bool(r["drill"]), born=at, escalation=int(mayday),
-                         raised=float(r["updated_at"] or 0), skip="notice" if r["level"] == "notice" else "",
+                         raised=float(r["updated_at"] or 0),
+                         skip="notice" if r["level"] == "notice" else
+                         "" if should_alert(cad, f"emergency:{r['id']}") else "not_ours",
                          heard=heard))
     return out
 

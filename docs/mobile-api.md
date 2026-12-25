@@ -836,6 +836,12 @@ alerts" row while the feature is on: how many phones, who has not allowed critic
 - What each phone has been given is kept per call (`push_given`), written only when SNS accepted a send; the rule that
   reads it is `sizeup/push/rule.py`. While a send to a phone is on the wire, that phone's next send of the same call (a
   merged card's included) waits; other phones do not.
+- A page shown inside a county call ("Same call?") is that call: one alert, and no second sound unless an emergency
+  page is in a non-emergency call. Taken out as maybe another call, it is told as its own; taken out only because the
+  call is over, it is not.
+- A heard alarm is open until its All clear (`held_until_clear`, sizeup/cad/alarms.py). An emergency button alone asks
+  one place, `should_alert` (sizeup/push/sources.py), when composed and before a phone's first send. The CAD's rule for
+  it is not in yet, so **a button with nothing heard alerts no phone**.
 - After a gap (the hub down, or push off), calls older than 4 hours are read once, not sent, and counted in Health, back
   to 7 days (an open mayday is still shown, without a sound). Health is also not ok for calls that closed before they could be sent. A reader that fails keeps its own
   place, and is asked for a stretch longer than 4 hours only every 5 minutes.
