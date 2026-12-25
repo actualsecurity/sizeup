@@ -334,9 +334,11 @@ def fake_rtl_fm(tmp_path, absent_runs: int, audio_s: float = 3.0) -> str:
 
 def wait_for(pred, s=20.0):
     end = time.monotonic() + s
-    while time.monotonic() < end and not pred():
+    got = pred()
+    while not got and time.monotonic() < end:                  # the first true one counts: never asked again
         time.sleep(0.02)
-    return pred()
+        got = pred()
+    return got
 
 
 def test_a_dongle_gone_is_said_once_and_once_when_it_is_back(tmp_path):

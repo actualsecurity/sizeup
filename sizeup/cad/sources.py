@@ -187,6 +187,7 @@ sizeup/sources/runner.py (they come here as "source_event" / "source_health" thr
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import re
@@ -3422,17 +3423,18 @@ class Sources:
             if ev is not None and ev.inc["id"] in apart:
                 ev = None
             if join is not None and not self._touched_page(iid, data.get("ref") or ""):
-                self._put(PAGING, ref, PAGING_RANK, PAGING_LABEL, at, rec)
-                with self.store.tx() as db:
-                    db.execute("UPDATE source_reports SET incident_id = ? WHERE source = ? AND ref = ?", (join["id"], PAGING, ref))
-                    self.store._event(db, iid, "feed", f"Page attached to {_ref(join)}", at=self.clock())
-                self._page_attached(join, rec)
-                if ev is not None and ev.decision == "strong":
-                    self._matched_by(ev, rec, card=iid)
-                self._moved(iid, join["id"])
-                self.store.dismiss(iid, operator=PAGING_LABEL, reason=f"attached to {_ref(join)}")
-                self.log(f"incident sources: page event {iid} attached to event {join['id']}, dismissed")
-                return "attached", join["id"]
+                with self._joining(iid, join["id"]):
+                    self._put(PAGING, ref, PAGING_RANK, PAGING_LABEL, at, rec)
+                    with self.store.tx() as db:
+                        db.execute("UPDATE source_reports SET incident_id = ? WHERE source = ? AND ref = ?", (join["id"], PAGING, ref))
+                        self.store._event(db, iid, "feed", f"Page attached to {_ref(join)}", at=self.clock())
+                    self._page_attached(join, rec)
+                    if ev is not None and ev.decision == "strong":
+                        self._matched_by(ev, rec, card=iid)
+                    self._moved(iid, join["id"])
+                    self.store.dismiss(iid, operator=PAGING_LABEL, reason=f"attached to {_ref(join)}")
+                    self.log(f"incident sources: page event {iid} attached to event {join['id']}, dismissed")
+                    return "attached", join["id"]
             if ev is not None:                               # weak, or strong on a card a person touched: the button
                 self._offer(iid, ev.inc, ref, ev.why)        # only (page_merges); the notes below are main's
             self._recheck_safe(iid, rec, location)           # nested: the new words may take it out (never put in)
@@ -4337,6 +4339,30 @@ class Sources:
         not open. What it changes on the incident (its cross street, its scope, the page's audio links) is kept in
         page_merges.undo for unmerge_page. nested: asked from the "Same call?" row inside that call's card: refused
         when it is no longer shown there (a screen behind another's Separate)."""
+        with self._lock, self._joining(card, into):
+            return self._merge_page(card, into, operator, nested)
+
+    @contextlib.contextmanager
+    def _joining(self, card: int, into: int):
+        """While a page's card shown inside a call is being put onto it, in several writes: it stays shown there until it
+        is dismissed, never for a moment as a card of its own (merge_state). It failed part way: a full card."""
+        row = self.store.one("SELECT * FROM page_merges WHERE card_id = ? AND into_id = ? AND nested = 1", (card, into))
+        joins = self.__dict__.setdefault("_joins", {})
+        if row is not None and self._shown_nested(self.store.incident(card), row, self.store.incident(into)):
+            joins[card] = into
+        try:
+            yield
+        except BaseException:
+            if joins.pop(card, None) is not None:
+                self._pop(card, pagenest.PERSON)
+                with self.store.lock:
+                    self.store.rev += 1                     # the screens were told it is still inside
+            raise
+        finally:
+            joins.pop(card, None)
+
+    def _merge_page(self, card: int, into: int, operator: str, nested: bool) -> dict:
+        """merge_page, its lock held."""
         with self._lock:
             c, t = self.store.incident(card), self.store.incident(into)
             rep = self.store.one("SELECT * FROM source_reports WHERE source = ? AND incident_id = ?", (PAGING, card))
@@ -4521,7 +4547,8 @@ class Sources:
             if card["status"] == "queued" and r["merged_at"] is None and t["status"] in OPEN and "merge_offer" not in card \
                     and not said:
                 card["merge_offer"] = {"into": t["id"], "ref": _ref(t), "address": t["address"] or "", "why": r["why"]}
-            if self._shown_nested(card, r, t):
+            if self._shown_nested(card, r, t) or (
+                    card["status"] == "queued" and self.__dict__.get("_joins", {}).get(card["id"]) == t["id"]):
                 card["nested_in"] = {"into": t["id"], "ref": _ref(t), "address": t["address"] or "", "why": r["why"]}
             elif card["status"] == "dismissed" and r["merged_at"] is not None and r["undone_at"] is None:
                 card["merged_into"] = {"into": t["id"], "ref": _ref(t)}

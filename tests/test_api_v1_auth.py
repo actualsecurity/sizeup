@@ -946,7 +946,8 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
         media = r.path.startswith(("/api/v1/channels", "/api/v1/clips/"))     # the recordings (#564)
         live = r.path in ("/api/v1/changes", "/api/v1/stream")
         flag = ("auth" if r in served or r.path == "/api/v1/me" else "media" if media
-                else "incoming_page" if "incoming-page" in r.path else "stream" if live else "reads")
+                else "incoming_page" if "incoming-page" in r.path else "stream" if live
+                else "responders" if r.path.endswith(("/responders", "/response", "/duty")) else "reads")
         assert r.flag == flag, (r.method, r.path)
         assert r.role in ("read", "dispatch", "app", "platform") if r.need == "device" else r.role == "", r.path
     assert {(r.method, r.path) for r in served} == {(m, p) for m, p in AUTH_PATHS if p != "/api/v1/me"} | {
