@@ -1,0 +1,58 @@
+get:
+  operationId: keepListen
+  summary: Renew a listen's lease
+  description: >
+    Says the person is still listening. It changes only the lease, which is in the hub's memory: no dispatch data, and
+    nothing is written to a database. Send it every `keep_every_s` only while audio can be heard: not while paused,
+    muted or interrupted.
+  parameters:
+    - name: listen_id
+      in: path
+      required: true
+      description: From the listen's first line.
+      schema: {type: string, pattern: "^[0-9a-f]{32}$"}
+  responses:
+    "200":
+      description: Kept.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/ListenKeep.yaml
+          example:
+            $ref: ../examples/ListenKeep.yaml
+    "404":
+      description: "listen_ended: it lapsed, was superseded, or the hub restarted. Open a new one if still listening."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "Not signed in."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "rate_limited, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "updating, busy or unavailable, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "default":
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

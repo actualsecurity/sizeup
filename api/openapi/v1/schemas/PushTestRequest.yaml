@@ -1,0 +1,7 @@
+type: object
+additionalProperties: false
+required: [level]
+properties:
+  level:
+    type: string
+    enum: [critical, ordinary]

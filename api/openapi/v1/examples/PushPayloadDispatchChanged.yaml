@@ -1,0 +1,17 @@
+aps:
+  alert:
+    title: "Structure fire"
+    body: "14 Example St"
+  interruption-level: active
+  thread-id: dispatch
+sizeup:
+  v: 1
+  kind: dispatch
+  id: "dispatch:412"
+  rev: 2
+  phase: changed
+  incident: "412"
+  at: 1767225600.0
+  expires_at: 1767226200.0
+  drill: false
+  test: false

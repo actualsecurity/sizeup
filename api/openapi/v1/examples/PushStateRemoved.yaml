@@ -1,0 +1,13 @@
+registered: false
+environment: null
+notifications: null
+critical: null
+choices:
+  dispatch: critical
+  prealert: ordinary
+  emergency: critical
+  aircraft: ordinary
+  radio: "off"
+available:
+  critical: false
+  radio: false

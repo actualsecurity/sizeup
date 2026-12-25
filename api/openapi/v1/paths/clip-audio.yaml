@@ -1,0 +1,85 @@
+get:
+  operationId: getClipAudio
+  summary: A recorded transmission's audio
+  description: >
+    The complete recording: a row of a call's radio with `has_audio`, or a clip a listen's `end` named. Fetch it with
+    the token, keep the file and play it from there: seeking is then local. A clip never changes. No signed or public
+    URL exists for it. A clip the person may not hear answers as one that does not exist.
+  parameters:
+    - name: id
+      in: path
+      required: true
+      description: The clip's id, percent-encoded.
+      schema: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9:._ -]{0,159}$"}
+    - name: format
+      in: query
+      required: false
+      description: >
+        wav (default): the recording as made, 8 kHz mono 16-bit, 16 KB a second. mulaw: the same as a G.711 mu-law WAV,
+        half the size, made on request and not stored.
+      schema: {type: string, enum: [wav, mulaw]}
+    - name: Range
+      in: header
+      required: false
+      description: "One byte range, to resume a download."
+      schema: {type: string}
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The WAV file.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Accept-Ranges:
+          schema: {type: string, const: bytes}
+        Cache-Control:
+          schema: {type: string}
+          example: "private, max-age=86400"
+      content:
+        audio/wav:
+          schema: {type: string, contentMediaType: audio/wav}
+    "206":
+      description: The bytes asked for, with Content-Range.
+      content:
+        audio/wav:
+          schema: {type: string, contentMediaType: audio/wav}
+    "304":
+      description: Not modified. No body.
+    "416":
+      description: The range is past the end. No body; Content-Range says the size.
+    "404":
+      description: "not_found: no such clip, past its retention, or not the person's to hear."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "Not signed in."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "rate_limited, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "updating, busy or unavailable, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "default":
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
