@@ -13,6 +13,8 @@ Order, so that a v1 problem never reaches the console (docs/mobile-api.md "Shari
     on a route that isn't public: 401;
  6. v1's share of concurrent requests: 503 + Retry-After when it is used up;
     (a sign-in POST instead has its body read first, then its own limit and its own slots: _signin_post)
+    (a PUT's body is read just before this, under a cap of its own on the bodies being read: a slow one holds no slot;
+     who is asking is then looked up again, as it is now)
  7. the person's standing, on every route that isn't public: deactivated, or below the route's role: 403. The same
     rules as the CAD API's (rbac.allows), never writing a row (Settings.standing_readonly). No standing to ask about
     (no CAD): 403 too;
@@ -127,11 +129,7 @@ class V1:
         principal, refusal = None, None
         public = route.need == "public"   # anything else needs a person: a need nobody knows is not public
         if not public:
-            principal = self.resolver(headers)
-            if isinstance(principal, Refusal):     # a reasoned 401 (token_expired, device_revoked, user_inactive)
-                principal, refusal = None, principal
-            elif not person(principal):           # fail closed: not a device of a person, whatever the resolver said
-                principal = None
+            principal, refusal = self._who(headers)
         # a flood of bad tokens is limited per address too
         wait = self.limits.admit(principal.device if principal else None, write=route.method != "GET", peer=peer,
                                  public=public, shared=route.bucket or "meta",
@@ -139,7 +137,19 @@ class V1:
         if wait:
             return error(429, "rate_limited", "too many requests: slow down", wait)
         if not public and principal is None:
-            return error(401, *((refusal.code, refusal.message) if refusal else ("unauthorized", "sign in")))
+            return self._unauthorized(refusal)
+        if read is not None and route.method == "PUT" and principal:    # a body, read before a slot is taken
+            device = principal.device
+            if busy := self.limits.start_body(device):
+                return error(busy, "busy" if busy == 503 else "rate_limited", "the hub is busy: try again", 1)
+            try:
+                body = read(BODY_MAX)
+            finally:
+                self.limits.end_body(device)
+            read = lambda limit: body if body is None or len(body) <= limit else None  # noqa: E731
+            principal, refusal = self._who(headers)     # as it is now that the body is in, not as it was before
+            if principal is None:
+                return self._unauthorized(refusal)
         if not self.limits.enter():
             return error(503, "busy", "the hub is busy: try again", 1)
         try:
@@ -188,6 +198,17 @@ class V1:
             return self._raw(route.handler(ctx))
         finally:
             self.limits.leave_signin()
+
+    def _who(self, headers) -> tuple:
+        """(principal, None) for a signed-in person's device, else (None, the reasoned Refusal or None)."""
+        principal = self.resolver(headers)
+        if isinstance(principal, Refusal):     # a reasoned 401 (token_expired, device_revoked, user_inactive)
+            return None, principal
+        return (principal if person(principal) else None), None     # fail closed: whatever the resolver said
+
+    @staticmethod
+    def _unauthorized(refusal) -> tuple[int, bytes, str, dict]:
+        return error(401, *((refusal.code, refusal.message) if refusal else ("unauthorized", "sign in")))
 
     def _forbidden(self, route: Route, principal) -> tuple[int, bytes, str, dict] | None:
         """The 403 for this person on this route, else None. A route with no role is "platform", as an unclassified
