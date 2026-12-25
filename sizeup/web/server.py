@@ -158,6 +158,8 @@ import mimetypes
 import os
 import re
 import secrets
+import select
+import socket
 import threading
 import time
 import zlib
@@ -171,6 +173,7 @@ from sizeup import fence as fence_mod
 from sizeup import memdiag
 from sizeup import sourcekeys
 from sizeup.api.v1 import errors as v1_errors
+from sizeup.api.v1.changelog import STREAM_WRITE_S, ChangeLog, Feed, alarm_follow, cad_follow, reads_visible
 from sizeup.api.v1.handler import V1
 from sizeup.cad import prefs as prefs_mod
 from sizeup import rbac
@@ -724,6 +727,19 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
     # /api/v1: the mobile app's versioned API (sizeup/api/v1, #557), before /api/cad/. mobile: its switches (#619)
     # mobile_auth: the app's sign-in (sizeup/api/v1/auth.py, #558): its routes and its resolver unless one is injected
     v1 = V1(switches=mobile, resolver=mobile_resolver, log=access_log, cad=getattr(cad, "cad", None), auth=mobile_auth)
+    if cad is not None and role != "station" and getattr(getattr(cad.cad, "store", None), "path", ":memory:") != ":memory:":
+        # the change log (#561): hub.sqlite beside the CAD's database, made on first use while the `stream` flag is on;
+        # one line into the CAD (its commits poke the recorder, which does nothing with the flag off)
+        v1.changes = Feed(ChangeLog(Path(cad.cad.store.path).parent / "hub.sqlite",
+                                    gate.fence.ok if gate.fence is not None else None),
+                          cad_follow(v1.reads), lambda: v1.switches.allows("stream"),
+                          fence_ok=gate.fence.ok if gate.fence is not None else None, report=access_log,
+                          alarms=alarm_follow(v1.reads), alarms_changed=v1.reads.alarms_changed,
+                          lists_changed=v1.reads.lists_changed)
+        if mobile_auth is not None:       # without the sign-in the feed has neither check, and answers 503
+            v1.changes.visible = reads_visible(v1.reads)
+            v1.changes.valid = mobile_auth.valid
+        v1.changes.attach(cad.cad.store)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -842,8 +858,59 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if station_ui:
                 self.close_connection = True     # a POST's body is left unread
                 return self._send(*v1_errors.error(409, "station", "this is the station: the app's API is on the hub"))
-            return self._send(*v1.respond(self.command, path, query, self.headers,
-                                          self._client()[0] or self.client_address[0], read))
+            r = v1.respond(self.command, path, query, self.headers, self._client()[0] or self.client_address[0], read)
+            if getattr(r[1], "sse", False):          # /api/v1/stream (#561): headers now, events until it ends
+                return self._v1_stream(*r)
+            return self._send(*r)
+
+        def _v1_stream(self, status: int, body, ctype: str, headers: dict) -> None:
+            """SSE for the app: a client that takes no bytes for STREAM_WRITE_S is dropped; the stream ends with a
+            drain, a lost lease (the body's own checks too) and gives its slot back whatever happens."""
+            try:
+                self.answered = True
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                if self.command == "HEAD":
+                    return
+                if perf is not None:
+                    threading.current_thread().name = "http-stream"
+                self.connection.settimeout(STREAM_WRITE_S)
+
+                def write(raw: bytes) -> None:
+                    self.wfile.write(raw)
+                    self.wfile.flush()
+
+                # the app closed its end: its slot is free at once, not at the next heartbeat
+                def gone() -> bool:
+                    try:
+                        if not select.select([self.connection], [], [], 0)[0]:
+                            return False
+                        return self.connection.recv(1, socket.MSG_PEEK) == b""
+                    except BlockingIOError:
+                        return False
+                    except (OSError, ValueError):
+                        return True
+
+                def shut() -> None:          # (a newer stream of this device: a write blocked on this one ends)
+                    try:
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                    except (OSError, ValueError):
+                        pass
+                body.shut = shut
+
+                def stop() -> bool:          # (a lost lease is the body's own check: its close reason is "handover")
+                    return gate.draining.is_set() or gone()
+                try:
+                    body.run(write, stop)
+                except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+                    pass
+            finally:
+                body.close()
 
         def _doc_file(self, path: str, query: str) -> None:
             """GET /api/cad/preplan/docs/<id>/file | plan (#459): streamed from the store; a client that takes no bytes
@@ -1939,6 +2006,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             gz = assets.gz(a) if len(a["body"]) >= GZIP_MIN and compressible(a["ctype"]) and accepts_gzip(self.headers) else None
             self._send(200, a["body"], a["ctype"], {"ETag": a["etag"], "Cache-Control": cc}, gz=gz)
 
+    Handler.v1 = v1                  # (WebServer.drain: the change log's last batch is written)
     return Handler
 
 
@@ -1949,6 +2017,8 @@ ADAPTER_PASSWORD = "/api/cad/adapter-password"
 ADAPTER_PASSWORD_BODY = 65536   # two values of at most 4 KB each, JSON-escaped
 PROFILE_WAIT_S = 60.0   # POST /api/cad/perf/profile answers with the profile up to this long; longer: 202, then GET
 MEM_PATH = "/api/cad/perf/mem"   # what grows in the hub's memory (sizeup/memdiag.py): admins only
+
+LISTEN_BACKLOG = 128     # the port's queue of connections not yet accepted
 
 
 class WebServer:
@@ -1983,6 +2053,10 @@ class WebServer:
             perf.push_src = self.cad_broadcaster.stats       # (#1100) the push counters on the perf lines
 
         class Httpd(ThreadingHTTPServer):
+            # connections waiting to be accepted (Python's 5 reset some when every phone reconnects at once, and the
+            # console's requests wait in the same queue)
+            request_queue_size = LISTEN_BACKLOG
+
             def process_request_thread(self, request, client_address) -> None:
                 try:
                     super().process_request_thread(request, client_address)
@@ -2003,6 +2077,7 @@ class WebServer:
         if listener is not None:
             self.httpd.socket.close()                 # (the one TCPServer made, never bound)
             self.httpd.socket = listener
+            listener.listen(LISTEN_BACKLOG)      # (it was opened with the "updating" answer's 5)
             self.httpd.server_address = listener.getsockname()
         self.httpd.daemon_threads = True
 
@@ -2053,6 +2128,8 @@ class WebServer:
                 self.cad_broadcaster.stop()
             if self.perf is not None:
                 self.perf.profile_cancel()       # (a profile's answer is waiting on it)
+            if getattr(self.httpd.RequestHandlerClass.v1, "changes", None) is not None:
+                self.httpd.RequestHandlerClass.v1.changes.close()    # the app's streams end; the last batch is written
             if not self.gate.wait_idle(wait_s):
                 print(f"sizeup: {self.gate.inflight} request(s) still in flight after {wait_s:.0f} s: stopping anyway", flush=True)
             self.httpd.shutdown()

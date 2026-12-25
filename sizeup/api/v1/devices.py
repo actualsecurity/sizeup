@@ -163,6 +163,13 @@ class DeviceDb:
         d = self.device(did)
         return bool(d and d["active"])
 
+    def signed_in(self, did: str) -> bool:
+        """Has the device's sign-in a refresh token still good? Not after a revoke or a sign-out (they are deleted), nor
+        past its end: idle 30 days, or 180 days in all."""
+        now = self.clock()
+        return bool(self._q("SELECT 1 FROM mobile_refresh WHERE device_id = ? AND dead = 0 AND idle_until >= ? "
+                            "AND absolute_until >= ? LIMIT 1", (did, now, now)))
+
     @staticmethod
     def _fetch(db, did: str) -> dict | None:
         r = db.execute(f"{SELECT_DEVICE} WHERE id = ?", (did,)).fetchone()

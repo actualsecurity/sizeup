@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import API_VERSION, incoming, push, reads
+from . import API_VERSION, changes, incoming, push, reads, stream
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -58,6 +58,8 @@ class Ctx(NamedTuple):
     read: Callable | None = None                # read(limit) -> the request body, None when missing or too big: only
                                                 # after the request is admitted (the sign-in's POSTs, /auth/v1/token)
 
+    changes: object = None       # the change log's Feed (#561), None where there is none
+
 
 class Raw(NamedTuple):
     """A handler's answer that is not the v1 JSON envelope: the sign-in's redirect, its pages and the OAuth endpoints
@@ -93,6 +95,8 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/units", reads.units, "device", "reads", "read"),
     Route("GET", "/api/v1/alarms", reads.alarms, "device", "reads", "read"),
     Route("GET", "/api/v1/me", me, "device", "auth", "read"),
+    Route("GET", "/api/v1/changes", changes.handle, "device", "stream", "read"),
+    Route("GET", "/api/v1/stream", stream.handle, "device", "stream", "read"),
     # alerts to the app (#563): the token's own phone and person
     Route("GET", "/api/v1/me/push", push.get_push, "device", "push", "read"),
     Route("PUT", "/api/v1/me/push", push.put_push, "device", "push", "read"),

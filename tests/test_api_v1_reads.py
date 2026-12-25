@@ -146,7 +146,8 @@ def test_each_object_carries_the_hash_of_the_rest_of_it(cad):
     for kind in ("incidents", "units", "alarms"):
         for o in snap[kind]:
             body = {k: v for k, v in o.items() if k != "rev"}
-            assert o["rev"] == rev_of(body)
+            # an incident item's also covers what only its detail shows (serialize.incident_revs): opaque to a client
+            assert (o["rev"] == rev_of(body)) == (kind != "incidents")
     inc, unit = snap["incidents"][0], snap["units"][0]
     assert unit["rev"] == get(v1, "/api/v1/units", "limit=1")[1]["items"][0]["rev"]
     assert inc["rev"] != unit["rev"]
@@ -663,12 +664,13 @@ def test_alarms_open_then_recent_and_a_cad_fault_is_a_503(cad):
 def counted_builds(c):
     built = {"incidents": 0, "units": 0}
     for name in built:
-        real = getattr(c.store, name)
+        method = {"incidents": "incidents_lean"}.get(name, name)          # (what the list is built from)
+        real = getattr(c.store, method)
 
         def counted(*a, _real=real, _k=name, **kw):
             built[_k] += 1
             return _real(*a, **kw)
-        setattr(c.store, name, counted)
+        setattr(c.store, method, counted)
     return built
 
 

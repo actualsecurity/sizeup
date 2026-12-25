@@ -151,9 +151,30 @@ def incident_summary(i: dict) -> dict:
             "source": i.get("source") or "", "created_at": i.get("created_at"), "accepted_at": i.get("accepted_at"),
             "closed_at": i.get("closed_at"), "until_at": i.get("until_at"),
             # moves with the chronology (a note adds an event): the change log hashes this summary, which shows
-            # nothing of the events themselves. The largest id, not a count: the CAD keeps only the last 300 events.
+            # nothing of the events themselves. The largest id, not a count: the detail carries only the last 300 events.
             "last_event_id": max((e["id"] for e in i.get("events") or [] if e.get("id") is not None), default=None),
             "units": [_assignment(a) for a in i.get("assignments") or []]}
+
+
+def detail_facts(full: dict) -> dict:
+    """The fields the detail adds from the call's own row."""
+    return {"type_note": scrub(full.get("type_note")), "place_address": scrub(full.get("place_address")),
+            "geo_label": full.get("geo_label") or "", "town": full.get("town") or "",
+            "aircraft": ({"type": full.get("acft_type") or "", "nature": full.get("acft_nature") or "",
+                          "eta_min": full.get("acft_eta"), "runway": full.get("acft_runway") or "",
+                          "souls": full.get("acft_souls"), "level": full.get("acft_level"),
+                          "fuel": full.get("acft_fuel") or "", "cargo": full.get("acft_cargo") or ""}
+                         if full.get("acft_type") else None)}
+
+
+def incident_revs(i: dict, radio: str) -> tuple[dict, str, str]:
+    """(an item of the lists and the snapshot with its rev, the rev of everything but the radio rows, the rows' own).
+    i: store.incidents_lean(); radio: the hash of the call's radio rows as the detail returns them. The item's rev
+    covers what GET /incidents/{id} returns of the call (not the premise and pre-plan notes), by the detail's own
+    functions, so it moves when the detail does and not otherwise. Those parts are hashed, not sent."""
+    out = incident_summary(i)
+    rest = rev_of({**out, **detail_facts(i), "_dispatches": [_dispatch(d) for d in (i.get("dispatches") or [])[-DISPATCH_MAX:]]})
+    return {**out, "rev": rev_of([rest, radio])}, rest, radio
 
 
 # Event kinds (store._event) whose text is the CAD's own wording or an operator's note: sent. Not listed, so never sent
@@ -225,14 +246,8 @@ def incident_detail(full: dict, premise: list, preplan: list, radio: list, units
     """One incident with its chronology, dispatches and what the person's role may see on its building (no rev yet).
     units: the board's unit names; radio_ids: the call's alarms' (alarm_line)."""
     out = incident_summary(full)
+    out.update(detail_facts(full))
     out.update({
-        "type_note": scrub(full.get("type_note")), "place_address": scrub(full.get("place_address")),
-        "geo_label": full.get("geo_label") or "", "town": full.get("town") or "",
-        "aircraft": ({"type": full.get("acft_type") or "", "nature": full.get("acft_nature") or "",
-                      "eta_min": full.get("acft_eta"), "runway": full.get("acft_runway") or "",
-                      "souls": full.get("acft_souls"), "level": full.get("acft_level"),
-                      "fuel": full.get("acft_fuel") or "", "cargo": full.get("acft_cargo") or ""}
-                     if full.get("acft_type") else None),
         "events": [_event(e, units, radio_ids) for e in (full.get("events") or [])[-EVENT_MAX:]],
         "dispatches": [_dispatch(d) for d in (full.get("dispatches") or [])[-DISPATCH_MAX:]],
         "premise": [_premise(n) for n in premise], "preplan": [_preplan(p) for p in preplan], "radio": radio})
