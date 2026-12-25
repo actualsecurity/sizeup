@@ -1082,7 +1082,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts only `auth` so far; each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads` and `incoming_page` so far; each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (503 busy), per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (enforced when streaming lands; none yet); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
@@ -1099,6 +1099,53 @@ person adds the Bypass and checks it with `curl` (no cookie on `/api/cad/state` 
 
 `tests/test_api_v1_safeguards.py` walks the route table: every route that isn't public is a 401 without a person and a
 403 for a deactivated one, and roles are refused as the CAD API refuses them, so a new route is covered as it lands.
+
+### Switching on (sign-in and reads)
+
+The hub takes these from its environment (SSM parameters `/sizeup-hub/mobile-*`), each replacing the config file's key:
+`SIZEUP_MOBILE_ENABLED` (`true` | `false`), `SIZEUP_MOBILE_FEATURES` (`auth,reads`), `SIZEUP_MOBILE_CLIENTS` (the file's
+`clients`, as JSON), `SIZEUP_MOBILE_APPLE_TEAM_ID`, `SIZEUP_MOBILE_APPLE_BUNDLE_IDS`, and the key
+`SIZEUP_MOBILE_TOKEN_KEYS`. Unset or `none` leaves the file's value. A value that fails the file's checks leaves the app's
+API off, logs `mobile: off: ...` and starts the hub as usual.
+
+In this order. `<hub host>` is the hub's hostname.
+
+1. **Parameters.** `bash 35-mobile.sh` (in `sizeup-aws`). It asks for the hostname, the Apple Team ID and the bundle ID,
+   makes the signing key and leaves the switch at `false`.
+2. **Merge** the pull request that reads these variables, then the one that names the parameters in
+   `deploy/aws/taskdef.json`. Wait for the deploy.
+3. **Cloudflare Access.** One more application on `<hub host>`, policy **Bypass**, Everyone, with these paths:
+   `/api/v1/`, `/auth/v1/token`, `/auth/v1/revoke`, `/.well-known/`. Not `/auth/v1/authorize`.
+4. **Check, still off** (no cookie: plain `curl -si`):
+
+   | `https://<hub host>` + | must answer |
+   |---|---|
+   | `/api/cad/state` | 302 to Cloudflare Access's login |
+   | `/auth/v1/authorize` | 302 to Cloudflare Access's login |
+   | `/api/v1/meta` | 200, every feature `false` |
+   | `/api/v1/snapshot` | 404 `not_found` |
+   | `/.well-known/apple-app-site-association` | 401 (the hub's "Sign in through Cloudflare Access") |
+
+   If either of the first two is not Access's login, delete the Bypass application and stop.
+5. **Switch on.** `bash 35-mobile.sh on`. The log must say `mobile sign-in: on`.
+6. **Check, on:**
+
+   | `https://<hub host>` + | must answer |
+   |---|---|
+   | `/api/cad/state`, `/auth/v1/authorize` | 302 to Cloudflare Access's login, as before |
+   | `/api/v1/meta` | 200, `auth` and `reads` `true`, the rest `false` |
+   | `/api/v1/me`, `/api/v1/snapshot` | 401 `unauthorized` |
+   | `/.well-known/apple-app-site-association` | 200, JSON naming `<team id>.<bundle id>` |
+   | `curl -si -d grant_type=refresh_token -d refresh_token=x https://<hub host>/auth/v1/token` | 400 `invalid_grant` |
+
+7. **The phone.** Install from TestFlight now, not earlier (iOS reads the association file when an app is installed),
+   and sign in. The person must be on Settings > Users.
+
+**Switch off:** `bash 35-mobile.sh off` (the parameter and a new hub task; no build). Every `/api/v1` path but `meta` is a
+404, and tokens stop working. To close the edge too, delete the Bypass application. One phone: Settings > Users > its
+device > Revoke.
+
+With `reads` alone and no device push, a phone not opened for 30 days signs in again.
 
 ### Device sign-in (#558): what shipped
 

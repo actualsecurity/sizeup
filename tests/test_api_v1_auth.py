@@ -1814,7 +1814,7 @@ def test_the_default_and_shipped_configs_build_no_sign_in(tmp_path):
         cfg = load(root / f)
         assert not cfg.mobile_enabled and cfg.mobile_features == () and cfg.mobile_clients == ()
     with pytest.raises(Exception, match="mobile.features"):
-        conf(tmp_path, '[mobile]\nfeatures = ["reads"]\n')
+        conf(tmp_path, '[mobile]\nfeatures = ["stream"]\n')
 
 
 # -- a device does not outlive its person's row ------------------------------------------------------------------------
