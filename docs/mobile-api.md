@@ -822,9 +822,9 @@ over a cap, switched off, over before they could be sent), for the last 24 hours
 | Live radio and clips | console only | [§5.1](#51-radio-audio-live-and-recorded-564-spec-only): the token in a header, no signed URL |
 | Listen | presigned S3, 20 min, random key | reused as is |
 | Format | WAV (no ffmpeg in the hub image) | WAV is about 1 MB a minute. **ffmpeg in the hub image** (D11) gives AAC at 24 kbit/s, 0.18 MB a minute, before the app plays much audio on cellular. The image grows by about 40-80 MB (**unverified**) |
-| Camera live HLS | proxied, cookie, 8 streams hub-wide | a hub-signed token in the path; the hub **rewrites playlists** so every chunklist and segment URL carries it. Mobile viewers count against `STREAM_MAX` (8), so the app shows "busy" gracefully. About 26 KB/s per stream |
+| Camera live HLS | proxied, cookie, 8 streams hub-wide | [§5.3](#53-cameras-near-a-call-1261-spec-only): a short-lived ticket in the path; a phone never takes a stream slot from the console. About 26 KB/s per viewer |
 | DVR / attachments HLS | `/dvr/index.m3u8`, `/attachments/<id>/index.m3u8`, audited | the same token rewriting; views still audited per person and device |
-| Site documents | streamed, no links | [§5.2](#52-site-documents-1256-spec-only): the token in a header, no signed URL, as recordings. Nothing kept past the call |
+| Site documents | streamed, no links | [§5.4](#54-site-documents-1256-spec-only): a path fetched with the token ([§5.2](#52-links-to-media)). Nothing kept past the call |
 | Map | MapLibre GL JS + OpenFreeMap, style built in JS | **MapLibre Native** (iOS and Android, BSD) with the same tiles. The style moves to the server: `GET /api/v1/map/style.json`, generated from one source shared with `map-style.js`, so both clients match. OSM data is ODbL: attribution is required in the app |
 | Layers | GeoJSON with ETag | v1 wrappers (`/api/v1/layers/<key>?bbox=`), the same caching |
 
@@ -977,7 +977,71 @@ Sources: Apple, [playback category](https://developer.apple.com/documentation/av
 
 ---
 
-### 5.2 Site documents (#1256, spec only)
+### 5.2 Links to media
+
+One scheme for every file or stream an answer points to: recordings, camera pictures and video, pre-plan documents and
+photos.
+
+1. An answer gives a **path on the hub** (`/api/v1/…`), never a full URL and never a source's or a store's address. The
+   field is null when there is nothing to fetch.
+2. The path is fetched with the **device token** in `Authorization`. The fetch checks again that this person may see
+   this thing, under the console's rules; if not, it answers as if it did not exist (404).
+3. A file has an `ETag`, `Cache-Control: private` (`no-store` where its section says so), and `Range` when it is worth
+   resuming. No redirect to storage and no presigned URL. What the app keeps, and for how long, is in the thing's own
+   section; whatever it keeps stays out of backups and is deleted on sign-out and `device_revoked`.
+4. A slow download holds no request slot or lock and does not hold up a deploy (as built for recordings).
+5. Only where a **player can't send headers** (live video) is there a ticket in the path: random, kept on the hub,
+   for one device, one person and one thing, GET only, short, ended at once by a revoke or deactivation, never logged.
+
+### 5.3 Cameras near a call (#1261, spec only)
+
+A responder on the way sees the road near the address. The hub already has the cameras, their state, their stills and
+their video (`sizeup/roads.py`); nothing new is fetched from a source that the console does not fetch. Behind a new
+`cameras` feature (needs `auth`), off. Role `read`: every signed-in person sees cameras on the console.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/incidents/{id}/size-up` | a `cameras` part (`schemas/CamerasNear.yaml`) |
+| `GET /api/v1/cameras/{id}/still` | the latest picture |
+| `GET /api/v1/cameras/{id}/live` | a ticket to watch |
+| `GET /api/v1/video/{ticket}/{name}` | the playlists and segments, for the player |
+
+**Which cameras.** At most 4: first what the console's Cameras panel shows for the event (on a highway the camera just
+before and after it, facing its way when one does; then those within 300 m), then the nearest others within 1.5 km.
+Down cameras are left out and counted. `direction` is the road direction the source gives, not a compass bearing of the
+lens, and is often empty. The part carries no picture times, so the size-up's `rev` changes only when the set or a
+camera's state does.
+
+**Stills, built first.** The hub already keeps each camera's last picture and asks the camera again only after half its
+cadence (4 to 15 s), however many are looking. A phone adds:
+- **To the sources:** nothing for a picture the console has; else at most one fetch per camera per that interval. Phones
+  get at most 2 of the hub's 4 fetch places, and the kept picture when both are taken, so the console never waits on them.
+  A fetch holds a request slot for up to 8 s: the 2 places bound that too.
+- **To the hub:** no new memory (at most 200 pictures are kept now), and the picture's bytes out per phone per new
+  picture; 304 otherwise. **The sizes of the sources' pictures have not been measured** (the hub accepts up to 3 MB).
+  At 50 KB, 20 phones showing 4 cameras once a minute is about 67 KB/s. The handler measures real sizes first; if they
+  are large, it needs a smaller copy made on the hub (Pillow is in the image), which costs CPU.
+
+**Live video.** `live` answers with a playlist path holding a ticket; the hub serves the source's HLS through the same
+relay as the console's viewer (512x288, about 26 KB/s, some 94 MB an hour), and the names in the playlists are relative,
+so they stay under the ticket. A ticket ends 30 s after the last playlist request, after 10 minutes in any case (the app
+asks again), on a revoke or deactivation, and at a deploy. Caps: 1 viewing per device, 2 per person, 6 phone viewers on
+the hub (about 156 KB/s out). Not played on a real phone yet: `AVPlayer` with these playlists is the first thing the
+handler PR tries.
+
+**The console keeps its 8 streams.** A stream is per camera, however many watch.
+- Joining a camera the console already streams takes no slot.
+- A phone may open a stream only while fewer than 8 are open, and at most 2 streams may be watched by phones alone.
+- When the console asks for a stream and all 8 are open, the hub closes the newest phone-only stream and gives the
+  console its place. The phone's next request gets 503 `busy`; the app shows the still.
+- The count the console sees leaves phone-only streams out.
+
+This needs a change in `Roads.stream` (today the first come keeps the slot); the console's behaviour is unchanged.
+
+**For the admin:** the sources' terms for showing their pictures and video in a phone app are **not verified** (§5,
+"Unverified"). `attribution` travels with every camera and the app shows it. Settle the terms before turning `cameras` on.
+
+### 5.4 Site documents (#1256, spec only)
 
 The building's floor plans, site plans, pre-plan and inspection sheets, hazmat and contact sheets and photos (#459), as
 the console shows them beside a call. **Nothing here is served yet** and the paths are not in `openapi.yaml`
@@ -993,7 +1057,7 @@ Pre-plan **points** and their notes are already in the incident's detail (`prepl
 
 - **Who sees what** is the console's rule: anyone signed in and active sees the documents, an admin-only one only an
   admin. To everyone else it is not in the list and its id is a 404.
-- **The same way in as recordings** ([§5.1](#recordings)): the device's short-lived access token in a header. No signed or
+- **Links** are the scheme of [§5.2](#52-links-to-media): the device's short-lived access token in a header. No signed or
   public URL, and no second scheme.
 - **Slow connections are the normal case.** A file may be 25 MB: 4 minutes at 100 KB/s, 26 minutes at 16 KB/s. So the app
   shows the list at once (it is small), then the page picture of what the person taps (at most 2048 px on the longer side;

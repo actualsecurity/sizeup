@@ -4,7 +4,7 @@ get:
   description: >
     The whole file the console opens: a PDF, PNG or JPEG of at most 25 MB. Fetch it with the token. No signed or public
     URL exists for it. On a slow connection show a page image first and fetch this only when the person asks for it. The
-    app keeps nothing of it past the call (docs/mobile-api.md section 5.2). A document the person may not see answers as
+    app keeps nothing of it past the call (docs/mobile-api.md section 5.4). A document the person may not see answers as
     one that does not exist.
   parameters:
     - name: id

@@ -1,0 +1,57 @@
+get:
+  operationId: getCameraLive
+  summary: Ask to watch a camera live
+  description: >
+    A read with a lease: it changes nothing but who is watching. Answers with a playlist for the player. A phone never
+    takes a live stream slot from the console: see docs/mobile-api.md section 5.3. Behind the `cameras` feature.
+  parameters:
+    - name: id
+      in: path
+      required: true
+      description: The camera's id from the size-up, percent-encoded.
+      schema: {type: string, pattern: "^[A-Za-z0-9_.:-]{1,64}$"}
+  responses:
+    "200":
+      description: The ticket.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/CameraLive.yaml
+          example:
+            $ref: ../examples/CameraLive.yaml
+    "401":
+      description: "Not signed in."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "Deactivated (user_inactive) or not allowed."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "not_found: no such camera, it has no video, or the feature is off."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "rate_limited, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "busy (no stream or viewer to be had) or no_video (the source gives none now), with Retry-After: show the still."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "default":
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

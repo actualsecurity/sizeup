@@ -1,0 +1,12 @@
+type: object
+required: [url, expires_at, idle_s, kbytes_per_s, attribution]
+properties:
+  url:
+    type: string
+    description: >
+      The camera's HLS playlist on the hub, for the player. It holds a ticket: no header is needed, and it is good for
+      this camera, this device and this viewing only. Never stored, logged or shared.
+  expires_at: {type: number, description: "When the ticket ends whatever happens: at most 10 minutes on."}
+  idle_s: {type: integer, description: "It also ends this long after the last playlist request."}
+  kbytes_per_s: {type: integer, description: "About what watching costs the phone."}
+  attribution: {type: string}

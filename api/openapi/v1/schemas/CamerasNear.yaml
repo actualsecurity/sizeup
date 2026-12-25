@@ -1,0 +1,12 @@
+type: object
+description: >
+  The size-up's `cameras` part (#1261), added to SizeUp.yaml when it is served. Null there: not known (the call has no
+  map point, the hub has no camera source, or the `cameras` feature is off), which is not the same as an empty list.
+required: [items, down]
+properties:
+  items:
+    type: array
+    maxItems: 4
+    items:
+      $ref: ./CameraNear.yaml
+  down: {type: integer, minimum: 0, description: "Cameras close by that are left out because they are down."}

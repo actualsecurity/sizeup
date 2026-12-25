@@ -1,0 +1,25 @@
+type: object
+description: >
+  A traffic camera near a call. The same cameras, in the same order, as the console's Cameras panel on the event, then the
+  nearest others. It names a picture and a video only by a path on the hub, never the source's own address.
+required: [id, name, road, direction, distance_m, rel, miles, side, facing, state, why, source, attribution, still, live]
+properties:
+  id: {type: string, pattern: "^[A-Za-z0-9_.:-]{1,64}$"}
+  name: {type: string}
+  road: {type: string, description: "Empty when the source does not say."}
+  direction: {type: string, description: "The road direction it watches, as the source words it (Northbound); empty when not known."}
+  distance_m: {type: integer, minimum: 0, description: "From the call's map point, in a straight line."}
+  rel:
+    type: string
+    description: >
+      Where it is from the call: at; before or after it on the highway, in the direction of travel; side (a side of it,
+      the direction of travel not known); nearby (as the crow flies). Clients must tolerate a value they do not know.
+  miles: {type: [number, "null"], description: "Along the highway, for at, before, after and side; else null."}
+  side: {type: string, description: "For a highway camera, which way from the call it is (north, south, east, west); else empty."}
+  facing: {type: boolean, description: "It watches the call's direction of travel."}
+  state: {type: string, enum: [ok, stale], description: "stale: still offered, but see why. A camera that is down is not listed."}
+  why: {type: string, description: "A few words when stale; empty when ok."}
+  source: {type: string}
+  attribution: {type: string, description: "Shown with the picture and the video, as the source's terms ask."}
+  still: {type: [string, "null"], description: "The path of its picture; null when the camera has none."}
+  live: {type: [string, "null"], description: "The path to ask for live video at; null when it has none."}
