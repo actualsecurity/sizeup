@@ -296,3 +296,25 @@ def test_held_until_clear_is_the_one_condition(tmp_path):
     assert ids() == [a] == held(cad)
     cad.alarm_clear(a, OP)
     assert ids() == []
+
+
+def test_the_apps_list_keeps_an_acknowledged_heard_mayday_until_all_clear(tmp_path, monkeypatch, ntfy):
+    """Alarms.unresolved (what /api/v1/alarms and the snapshot add): no 12 h or 2 h limit on a held mayday, and the
+    newer alarms never push it out. Reading it alerts nobody."""
+    cad = make_cad(tmp_path)
+    notified(cad, ntfy)
+    a = mayday(cad)
+    cad.alarm_ack(a["id"], OP)
+    ids = lambda: [r["id"] for r in cad.alarms.unresolved()]
+    cad.store.db.execute("UPDATE alarms SET at = at - 86400, end = end - 86400, ack_at = ack_at - 86400, "
+                         "created_at = created_at - 86400")
+    assert ids() == [a["id"]] == held(cad)
+    b = mayday(cad, tid="FG1-2", radio_id="6501", rig="E65")          # a newer one, open
+    said = titles(cad, ntfy)
+    monkeypatch.setattr("sizeup.cad.alarms.UNRESOLVED_MAX", 1)
+    assert ids() == [a["id"]]                                        # the held one first
+    monkeypatch.undo()
+    assert ids() == [a["id"], b["id"]]
+    assert titles(cad, ntfy) == said                                 # reading it pushed nothing
+    cad.alarm_clear(a["id"], OP)
+    assert ids() == [b["id"]]

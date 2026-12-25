@@ -31,6 +31,8 @@ IDLE_S = 30 * 86400  # a refresh token unused this long is dead
 ABSOLUTE_S = 180 * 86400  # the device signs in again through Access after this
 RETRY_S = 24 * 3600  # a token may be exchanged again this long after its first exchange, while no child was presented
 MAX_CHILDREN = 5  # ... for at most this many children in all
+ALERT_GRACE_S = 7 * 86400  # idle expiry waits at least this long after alerts were last seen working (#1252)
+ALERT_WRITE_S = 86400  # ... and the date is moved at most this often per device
 TOUCH_S = 300  # last_seen is written at most this often per device
 KEEP_REVOKED_S = 30 * 86400  # a revoked device is shown (Settings) this long
 NAME_MAX, VERSION_MAX = 60, 32
@@ -71,6 +73,11 @@ DEVICE_COLUMNS = (
     "revoked_at",
     "revoked_by",
     "revoked_why",
+)
+# a device's columns and when its sign-in ends: every refresh row of a sign-in carries the same absolute_until
+SELECT_DEVICE = (
+    f"SELECT {', '.join(DEVICE_COLUMNS)}, (SELECT absolute_until FROM mobile_refresh r WHERE r.device_id = "
+    "mobile_devices.id LIMIT 1) FROM mobile_devices"
 )
 
 
@@ -128,7 +135,8 @@ class DeviceDb:
 
     @staticmethod
     def _device(r) -> dict:
-        d = dict(zip(DEVICE_COLUMNS, r))
+        d = dict(zip((*DEVICE_COLUMNS, "ends_at"), r))
+        d["ends_at"] = d["ends_at"] or 0.0  # no refresh token left: the sign-in has ended and was pruned
         d["active"] = d["revoked_at"] is None
         return d
 
@@ -141,7 +149,7 @@ class DeviceDb:
             if hit and now - hit[0] < CACHE_S:
                 return dict(hit[1]) if hit[1] else None
             gen = self._gen                  # a write that lands during the read below moves it (see _tx)
-        r = self._q(f"SELECT {', '.join(DEVICE_COLUMNS)} FROM mobile_devices WHERE id = ?", (did,))
+        r = self._q(f"{SELECT_DEVICE} WHERE id = ?", (did,))
         row = self._device(r[0]) if r else None
         with self._lock:
             if gen == self._gen:             # no write since the read began: the row is not older than the database
@@ -157,14 +165,14 @@ class DeviceDb:
 
     @staticmethod
     def _fetch(db, did: str) -> dict | None:
-        r = db.execute(f"SELECT {', '.join(DEVICE_COLUMNS)} FROM mobile_devices WHERE id = ?", (did,)).fetchone()
+        r = db.execute(f"{SELECT_DEVICE} WHERE id = ?", (did,)).fetchone()
         return DeviceDb._device(r) if r else None
 
     def devices(self, email: str = "") -> list[dict]:
         """Active devices and the ones revoked in the last KEEP_REVOKED_S, newest first; one person's or everyone's."""
         floor = self.clock() - KEEP_REVOKED_S
         rows = self._q(
-            f"SELECT {', '.join(DEVICE_COLUMNS)} FROM mobile_devices "
+            f"{SELECT_DEVICE} "
             "WHERE (revoked_at IS NULL OR revoked_at >= ?)"
             + (" AND email = ?" if email else "")
             + " ORDER BY created DESC, id",
@@ -178,6 +186,31 @@ class DeviceDb:
 
     def emails_with_devices(self) -> set[str]:
         return {r[0] for r in self._q("SELECT DISTINCT email FROM mobile_devices WHERE revoked_at IS NULL")}
+
+    # -- how long a session lasts (#1252) -------------------------------------------------------------------------
+
+    def keep_alive(self, did: str) -> None:
+        """The device's alert registration works now: its live, unexpired tokens do not go idle for at least
+        ALERT_GRACE_S from now (never past the sign-in's end). Moving the stored limit is the whole rule (#1252): every
+        check of it follows, and when the registration stops the later of this date and 30 days from the last use
+        stands. A session that has already gone idle stays ended. Written at most daily, as bookkeeping."""
+        now = self.clock()
+        due = ("device_id = ? AND dead = 0 AND idle_until >= ? AND idle_until < MIN(absolute_until, ?)")
+        if not self._q(f"SELECT 1 FROM mobile_refresh WHERE {due} LIMIT 1", (did, now, now + ALERT_GRACE_S)):
+            return
+        from sizeup.fence import bookkeeping
+
+        with bookkeeping(), self.mdb._lock:  # one autocommit write: a row was found, so its table is there
+            self.mdb.db.execute(
+                f"UPDATE mobile_refresh SET idle_until = MIN(absolute_until, ?) WHERE {due}",
+                (now + ALERT_GRACE_S + ALERT_WRITE_S, did, now, now + ALERT_GRACE_S))
+
+    def session_until(self, did: str) -> float:
+        """When this device's sign-in ends if the app is not opened again: the latest of its live refresh tokens' idle and
+        absolute limits, 0 with none (rotate() holds them to the same two)."""
+        r = self._q("SELECT MAX(MIN(idle_until, absolute_until)) FROM mobile_refresh WHERE device_id = ? AND dead = 0",
+                    (did,))
+        return float(r[0][0] or 0) if r else 0.0
 
     # -- authorization codes --------------------------------------------------------------------------------------
 
@@ -310,7 +343,7 @@ class DeviceDb:
         or an exchanged one past RETRY_S, is reuse: the device is revoked.
 
         "ok" (device["retried"]: how many children the token already had); "unknown" (never issued, or long gone);
-        "expired" (idle 30 days or absolute 180: sign in again); "revoked" (the device was); "reuse"; "limit" (it has
+        "expired" (idle 30 days or absolute 180: sign in again; keep_alive moves the idle limit); "revoked" (the device was); "reuse"; "limit" (it has
         MAX_CHILDREN: nothing is issued or revoked)."""
         now, h, new = self.clock(), digest(token), secrets.token_urlsafe(32)
 

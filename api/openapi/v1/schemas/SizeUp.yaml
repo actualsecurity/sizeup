@@ -75,10 +75,12 @@ properties:
               properties:
                 type: {type: string, description: "The event type code (ALARM)."}
                 total: {type: integer}
+  around:
+    $ref: ./Around.yaml
   failed:
     type: array
     description: The parts the hub could not read this time; ask again. Empty when all were read.
-    items: {type: string, description: "hydrants | building | history; clients must tolerate a value they do not know."}
+    items: {type: string, description: "hydrants | building | history | around; clients must tolerate a value they do not know."}
   server_time: {type: number}
   rev:
     $ref: ./Rev.yaml
