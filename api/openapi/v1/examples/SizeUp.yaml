@@ -15,6 +15,9 @@ history:
     false_alarms: 1
     by_type:
       - {type: ALARM, total: 1}
+documents:
+  - {id: "12", kind: floor_plan, title: Example first floor, floor: "1", content_type: application/pdf, bytes: 2400000, pages: 3, page_images: true, plan_page: 2, admin_only: false, nearby: false, updated_at: 1764547200.0}
+  - {id: "15", kind: photo, title: Example rear door, floor: null, content_type: image/jpeg, bytes: 3100000, pages: 1, page_images: true, plan_page: null, admin_only: false, nearby: false, updated_at: 1764547200.0}
 failed: []
 server_time: 1767225800.0
 rev: 5a6b7c8d9e0f1a2b

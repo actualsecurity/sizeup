@@ -98,4 +98,7 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/channels", reads.channels, "device", "media", "read"),
     Route("GET", "/api/v1/channels/{key}/recordings", reads.recordings_of, "device", "media", "read"),
     Route("GET", "/api/v1/clips/{id}/audio", reads.clip_audio, "device", "media", "read"),
+    # site documents (#1256): the "documents" flag, off until proven; the list is in the size-up, with the same flag
+    Route("GET", "/api/v1/documents/{id}/file", reads.document_file, "device", "documents", "read"),
+    Route("GET", "/api/v1/documents/{id}/pages/{page}", reads.document_page, "device", "documents", "read"),
 ]

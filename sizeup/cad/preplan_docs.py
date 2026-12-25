@@ -323,6 +323,17 @@ class PreplanDocs:
             raise CadError(f"no document {did}")             # an admin-only one, to anyone else: none
         return d
 
+    def row(self, did: int, may: str) -> dict | None:
+        """The active document this person may see, else None (an admin-only one, to anyone else: none)."""
+        try:
+            return self._row(did, may)
+        except CadError:
+            return None
+
+    def original(self, d: dict):
+        """A document's stored file, opened (sizeup/docstore.py Opened; DocStoreError). The caller closes it."""
+        return self.store.open(self.store.key(d["ref"], f"original.{docfiles.MIMES[d['mime']]}"))
+
     def one(self, did: int, may: str) -> dict:
         """GET /api/cad/preplan/docs/<id>: the document and its building's footprint (the align tool's snap)."""
         d = self._row(did, may)

@@ -427,7 +427,7 @@ def device_routes(rig=None):
     answer), so what is tested is who gets in."""
     routes = [r for r in ROUTES if r.need != "public"]
     if rig is not None:
-        rig.flags["reads"] = rig.flags["media"] = True
+        rig.flags["reads"] = rig.flags["media"] = rig.flags["documents"] = True
         rig.v1 = V1([r._replace(handler=lambda ctx: (200, {})) for r in routes] + rig.svc.routes(),
                     switches=rig.switches, resolver=rig.svc.resolve, limits=Limits(8, 16, rig.pace),
                     cad=SettingsOf(rig.dir))
@@ -452,7 +452,7 @@ def test_every_device_route_is_a_401_for_every_bad_credential(rig):
     tok = rig.sign_in(CASEY)
     cases = bad_credentials(rig, tok["access_token"])
     for route in device_routes(rig):
-        path = route.path.replace("{id}", "x").replace("{key}", "x")
+        path = route.path.replace("{id}", "x").replace("{key}", "x").replace("{page}", "1")
         for name, (headers, want) in cases.items():
             s, body = rig.api(path, headers=headers)
             assert (s, body["error"]["code"]) == (401, want), (route.path, name)
@@ -466,7 +466,7 @@ def test_a_revoked_device_and_a_deactivated_user_are_a_401_on_every_device_route
     rig.dir.set(OTIS, active=0)
     first = True
     for route in device_routes(rig):
-        path = route.path.replace("{id}", "x").replace("{key}", "x")
+        path = route.path.replace("{id}", "x").replace("{key}", "x").replace("{page}", "1")
         assert rig.api(path, revoked["access_token"])[1]["error"]["code"] == "device_revoked"
         # the first call after the deactivation says why, and revokes the device; from then on it is a revoked one
         assert rig.api(path, gone["access_token"])[1]["error"]["code"] == ("user_inactive" if first else "device_revoked")
@@ -941,7 +941,8 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
             continue
         assert (r.need == "public") == (not r.path.startswith("/api/v1/")), (r.method, r.path)
         media = r.path.startswith(("/api/v1/channels", "/api/v1/clips/"))     # the recordings (#564)
-        assert r.flag == ("auth" if r in served or r.path == "/api/v1/me" else "media" if media else "reads"), r.path
+        assert r.flag == ("auth" if r in served or r.path == "/api/v1/me" else "media" if media else
+                          "documents" if r.path.startswith("/api/v1/documents/") else "reads"), r.path
         assert r.role in ("read", "dispatch", "app", "platform") if r.need == "device" else r.role == "", r.path
     assert {(r.method, r.path) for r in served} == {(m, p) for m, p in AUTH_PATHS if p != "/api/v1/me"} | {
         ("POST", "/auth/v1/authorize")}

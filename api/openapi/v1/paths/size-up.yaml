@@ -3,8 +3,8 @@ get:
   summary: What is around a call
   description: >
     The nearest hydrants with estimated hose lays, the building's county records and the department's earlier calls there
-    (see the schema: null, empty and failed are three different answers). The same for every role. It changes rarely, so ask
-    again with `If-None-Match`.
+    (see the schema: null, empty and failed are three different answers). The same for every role but for `documents`,
+    the building's site documents (#1256). It changes rarely, so ask again with `If-None-Match`.
   parameters:
     - name: id
       in: path

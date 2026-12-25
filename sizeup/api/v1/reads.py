@@ -8,8 +8,8 @@ Same rules as the console, for the person the device token names (principal.py):
     read here is the least role, "read", so a viewer gets all of it, and what a role may not see is left out where
     the console leaves it out: premise notes and pre-plan points by category/kind (`for_incident(inc, may)`), another
     P25 system's radio rows unless sourcekeys.may_see_context (the thread's request context is the person's);
-  - site documents (admin only in the console) and the radio log itself are not served here at all, nor is anything
-    the console's ADMIN_READS keeps to admins; nothing a viewer could not see is built into the shared caches: the
+  - site documents (documents.py, #1256) by the console's rule: an admin-only one to admins; the radio log itself is
+    not served here at all, nor is anything the console's ADMIN_READS keeps to admins; nothing a viewer could not see is built into the shared caches: the
     cached objects are the role-independent ones (summaries, units, alarms), the role-dependent parts (premise,
     pre-plan, radio) are built per request, for one incident only.
 
@@ -29,11 +29,11 @@ from sizeup import sourcekeys
 from sizeup import rbac
 from sizeup.cad.store import CadError         # the CAD's own exception for no such row or a refusal, nothing else
 
-from . import audio, paging
+from . import audio, documents, paging
 from .errors import error
 from .paging import BadRequest
 from .rev import rev_of
-from .serialize import RADIO_MAX, alarm, incident_detail, incident_summary, radio_row, radio_rows, size_up, unit, with_rev
+from .serialize import RADIO_MAX, alarm, incident_detail, incident_summary, radio_row, radio_rows, site_document, size_up, unit, with_rev
 
 OPEN = ("queued", "pending", "active")
 SNAPSHOT_MAX = 200                    # open incidents (rows) in the snapshot: open calls are few, this is a guard
@@ -88,6 +88,7 @@ class Reads:
         self._incidents = _Cached(self._build_incidents, LIST_AGE_S, self.clock)
         self._units = _Cached(self._build_units, LIST_AGE_S, self.clock)
         self._alarms = _Cached(self._build_alarms, ALARM_AGE_S, self.clock)
+        self._pages = documents.Pages()                             # drawn document pages (documents.py)
 
     # -- the cached, role-independent lists ---------------------------------------------------------------------
 
@@ -204,8 +205,9 @@ class Reads:
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
-    def size_up(self, raw_id: str, headers) -> tuple:
-        """The same for every role: hydrants, county records and past calls are open to anyone signed in on the console."""
+    def size_up(self, raw_id: str, principal, headers, with_documents: bool = False) -> tuple:
+        """Hydrants, county records and past calls are the same for every role, as anyone signed in sees them on the
+        console; the site documents (sent only with the `documents` feature) are by role: admin-only ones to admins."""
         if not re.fullmatch(r"[0-9]{1,12}", raw_id):
             return error(404, "not_found", "no such incident")
         try:
@@ -220,8 +222,29 @@ class Reads:
                 self.log(f"api v1: size-up {name}: {type(e).__name__}")
                 parts[name] = None
                 failed.append(name)
+        if with_documents:
+            try:
+                parts["documents"] = self._documents(inc, self.may(principal))
+            except Exception as e:  # noqa: BLE001 - as the other parts
+                self.log(f"api v1: size-up documents: {type(e).__name__}")
+                parts["documents"] = None
+                failed.append("documents")
         body = with_rev(size_up(inc, parts, failed))
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
+
+    def _documents(self, inc: dict, may: str) -> list[dict] | None:
+        """The building's site documents as the console lists them for this role; None with no document storage."""
+        docs = self._cad.preplan_docs
+        if docs.store is None:
+            return None
+        return [site_document(d, documents.drawable(d["mime"])) for d in docs.for_incident(inc, may)]
+
+    def document_file(self, did: str, principal, headers, limits) -> tuple:
+        return documents.file(self._cad, did, principal, self.may(principal), headers, limits, self.log)
+
+    def document_page(self, did: str, number: str, query: dict, principal, headers, limits) -> tuple:
+        return documents.page(self._cad, self._pages, did, number, query, principal, self.may(principal), headers,
+                              limits, self.log)
 
     def units(self, query: dict, headers) -> tuple:
         limit = paging.limit_of(query, UNITS_DEFAULT, UNITS_MAX)
@@ -288,7 +311,8 @@ def incident(ctx):
 
 
 def size_up_of(ctx):
-    return _serve(ctx, lambda r: r.size_up(ctx.params["id"], ctx.headers))
+    on = bool((ctx.features or {}).get("documents"))
+    return _serve(ctx, lambda r: r.size_up(ctx.params["id"], ctx.principal, ctx.headers, on))
 
 
 def units(ctx):
@@ -309,3 +333,12 @@ def recordings_of(ctx):
 
 def clip_audio(ctx):
     return _serve(ctx, lambda r: r.clip(ctx.params["id"], ctx.query, ctx.principal, ctx.headers, ctx.limits))
+
+
+def document_file(ctx):
+    return _serve(ctx, lambda r: r.document_file(ctx.params["id"], ctx.principal, ctx.headers, ctx.limits))
+
+
+def document_page(ctx):
+    return _serve(ctx, lambda r: r.document_page(ctx.params["id"], ctx.params["page"], ctx.query, ctx.principal,
+                                                 ctx.headers, ctx.limits))
