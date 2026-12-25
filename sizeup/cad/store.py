@@ -1149,7 +1149,12 @@ class Store:
         maybe = {r["unit_id"]: r["prev"] for r in self.q(
             "SELECT a.unit_id, f.prev FROM assignments a JOIN full_rigs f ON f.assignment_id = a.id "
             f"WHERE a.cleared_at IS NULL AND {assumed('a')}")}
+        firm = {r["unit_id"]: r["firm_at"] for r in self.q(
+            "SELECT a.unit_id, f.firm_at FROM assignments a JOIN full_rigs f ON f.assignment_id = a.id "
+            "WHERE a.cleared_at IS NULL AND f.firm_at IS NOT NULL")}
         for r in rows:
+            if r["id"] in firm:
+                r["firm_at"] = firm[r["id"]]            # added by the rule, then really on it from then (rigs.py)
             r["assumed"] = r["id"] in maybe             # on its call only by the full department rule (fulldept.py)
             if r["assumed"]:
                 r["assumed_from"] = maybe[r["id"]]      # the free status it had: where the maps keep it

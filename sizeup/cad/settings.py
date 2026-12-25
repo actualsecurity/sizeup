@@ -1618,6 +1618,8 @@ class Editor:
                 raise CadError("on: true or false")
             if v == cur:
                 return done({"ok": True})
+            if v:
+                self.cad.rigs.switched_on()             # before it is on: only what is taken from now counts
             return done(self._commit([(RIG_SECTION, "on", v if v else REMOVE)], op,
                                      [("users", f"{RIG_SECTION}/on", "on" if cur else "off", "on" if v else "off")]))
         if action not in ("tie", "untie", "clear_phone"):

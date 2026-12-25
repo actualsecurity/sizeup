@@ -1,0 +1,136 @@
+"""/api/v1 rig location from a phone (#1285, docs/mobile-api.md section 6.1), behind the `rigs` feature. The rules are
+sizeup/cad/rigs.py's: who is tied to which unit, the one chosen phone, when it shares and which fix is taken. This only
+translates. The person and the device are the signed-in device's, never a body's, and a body is never logged.
+
+A standby hub (a handover) answers a write with 503 before the rules are asked: they would refuse the fix as "not
+sharing", which tells a phone to stop, and it must simply send the next one."""
+from __future__ import annotations
+
+import json
+import math
+
+from .errors import error
+
+MAX_BODY = 4096
+MAX_FIXES = 10
+MAX_AGE_S = 3600.0
+EVERY_S = 5                       # send no oftener than this while moving
+NOT_THIS_PHONE = ("not_tied", "no_phone", "other_phone")
+# name: (least, most, whether every fix has it); a negative heading or speed is "unknown" and the module drops it
+FIX_FIELDS = {"lat": (-90, 90, True), "lon": (-180, 180, True), "age_s": (0, MAX_AGE_S, True),
+              "heading": (-math.inf, 360, False), "speed": (-math.inf, 100, False), "accuracy": (0, math.inf, False)}
+
+
+class _Bad(Exception):
+    pass
+
+
+def _body(ctx, only: str):
+    raw = ctx.read(MAX_BODY) if ctx.read is not None else None
+    if raw is None:
+        raise _Bad(f"a body of at most {MAX_BODY} bytes, with its Content-Length")
+    try:
+        obj = json.loads(raw)
+    except (ValueError, RecursionError):
+        obj = None
+    if not isinstance(obj, dict) or set(obj) != {only}:
+        raise _Bad(f"a JSON object with `{only}` and nothing else")
+    return obj[only]
+
+
+def _number(v, least: float, most: float) -> bool:
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v) and least <= v <= most
+    except OverflowError:                      # a whole number too large to be a float
+        return False
+
+
+def _newest(fixes) -> dict:
+    if not isinstance(fixes, list) or not 0 < len(fixes) <= MAX_FIXES:
+        raise _Bad(f"fixes: a list of 1 to {MAX_FIXES}")
+    for f in fixes:
+        if not isinstance(f, dict) or set(f) - set(FIX_FIELDS):
+            raise _Bad("a fix: lat, lon, age_s and optionally heading, speed, accuracy")
+        for name, (least, most, needed) in FIX_FIELDS.items():
+            if (needed or name in f) and not _number(f.get(name), least, most):
+                raise _Bad(f"a fix's {name} is missing or out of range")
+    return min(fixes, key=lambda f: f["age_s"])
+
+
+def my_rig(reads, principal) -> dict | None:
+    """MyRig: the signed-in person's unit and whether to share; None when they are tied to none."""
+    rigs = reads.rigs()
+    code = rigs.unit_of(principal.email)
+    unit = next((u for _, u in reads.units_all() if u["name"] == code), None) if code else None
+    if unit is None:
+        return None
+    share, phone = rigs.sharing(code), rigs.phone_of(code)
+    return {"unit_id": unit["id"], "name": code, "share": share.on,
+            "this_phone": None if not phone else phone == principal.device, "reason": share.reason}
+
+
+def _result(reads, unit: str | None, share: bool, kept: bool, reason: str) -> tuple:
+    unit_id = next((u["id"] for _, u in reads.units_all() if u["name"] == unit), None)
+    out = {"share": share, "unit_id": unit_id, "kept": kept, "reason": reason, "server_time": reads.clock()}
+    if share:
+        out["every_s"] = EVERY_S
+    return 200, out
+
+
+def _handover():
+    return error(503, "updating", "the hub is handing over: try again", 2)
+
+
+def _handler(fn):
+    def handle(ctx):
+        if ctx.reads is None or ctx.reads.rigs() is None:
+            return error(503, "unavailable", "rig location is not set up on this hub", 30)
+        try:
+            return fn(ctx, ctx.reads, ctx.reads.rigs())
+        except _Bad as e:
+            return error(400, "bad_request", str(e))
+    return handle
+
+
+@_handler
+def put_position(ctx, reads, rigs):
+    fix = dict(_newest(_body(ctx, "fixes")))
+    if not reads.leads():
+        return _handover()
+    email, device = ctx.principal.email, ctx.principal.device
+    unit = rigs.unit_of(email)
+    if unit is None:
+        return _result(reads, None, False, False, "not_tied")
+    fix["at"] = reads.clock() - fix.pop("age_s")
+    try:
+        rigs.take(fix, email, device)
+        kept = True
+    except rigs.Refused as e:
+        if e.code in NOT_THIS_PHONE:
+            return _result(reads, unit, False, False, e.code)
+        if not reads.leads():                  # it was handed over while this one was being looked at
+            return _handover()
+        kept = False
+    share = rigs.sharing(unit)
+    return _result(reads, unit, share.on, kept, share.reason)
+
+
+@_handler
+def put_phone(ctx, reads, rigs):
+    in_rig = _body(ctx, "in_rig")
+    if not isinstance(in_rig, bool):
+        raise _Bad("in_rig: true or false")
+    if not reads.leads():
+        return _handover()
+    try:
+        (rigs.choose_phone if in_rig else rigs.not_in_rig)(ctx.principal.email, ctx.principal.device)
+    except rigs.Refused:
+        pass                                   # not allowed now: nothing changed, and the answer shows how it is
+    return 200, {"my_rig": my_rig(reads, ctx.principal), "server_time": reads.clock()}
+
+
+@_handler
+def get_places(ctx, reads, rigs):
+    return reads.rig_places(ctx.headers)
