@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import API_VERSION, changes, incoming, push, reads, responding, stream
+from . import API_VERSION, changes, incoming, push, reads, responding, rigs, stream
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -120,4 +120,8 @@ ROUTES: list[Route] = [
     Route("PUT", "/api/v1/me/incidents/{id}/response", responding.put_response, "device", "responders", "read"),
     Route("GET", "/api/v1/duty", responding.get_duty, "device", "responders", "read"),
     Route("PUT", "/api/v1/me/duty", responding.put_duty, "device", "responders", "read"),
+    # rig location from a phone (#1285): only the person tied to a unit has anything to write, which cad/rigs.py asks
+    Route("PUT", "/api/v1/me/rig/position", rigs.put_position, "device", "rigs", "read"),
+    Route("PUT", "/api/v1/me/rig/phone", rigs.put_phone, "device", "rigs", "read"),
+    Route("GET", "/api/v1/rigs", rigs.get_places, "device", "rigs", "read"),
 ]

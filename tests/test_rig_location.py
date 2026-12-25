@@ -33,6 +33,15 @@ class Clock:
         return self.t
 
 
+SLACK = rigs.EARLY_SLACK_S
+
+
+@pytest.fixture(autouse=True)
+def no_slack(monkeypatch):
+    """These send a fix in the very second of a dispatch or a tap. The margin has tests of its own, at the end."""
+    monkeypatch.setattr(rigs, "EARLY_SLACK_S", 0.0)
+
+
 def make(tmp_path=None, clock=None, on=True, tie=True, log=None):
     clock = clock or Clock()
     c = Cad(Settings(db=str(tmp_path / "cad.sqlite") if tmp_path else ""), log=log or (lambda m: None), clock=clock)
@@ -943,3 +952,111 @@ def test_two_rigs_home_at_the_same_moment_are_both_home():
     [t.start() for t in ts]
     [t.join(10) for t in ts]
     assert len(ends) == 2 and all(c.rigs.arrived(u["id"], clock.t) for u in us)
+
+
+# -- only what was taken while sharing ---------------------------------------------------------------
+
+@pytest.fixture
+def slack(monkeypatch, no_slack):
+    monkeypatch.setattr(rigs, "EARLY_SLACK_S", SLACK)
+
+
+def test_a_fix_from_before_the_unit_was_put_on_the_call_is_too_old(slack):
+    c, clock = make()
+    clock.t += 100
+    call(c, "E60")
+    clock.t += 20
+    assert refused(c, fix(clock, age=60)) == "too_old"                  # cached from before the call
+    assert refused(c, fix(clock, age=20 - SLACK + 1)) == "too_old"      # a shade after it: within the margin
+    assert c.rigs.positions() == {}
+    assert c.rigs.take(fix(clock, age=20 - SLACK - 1), RIG, TAB)
+
+
+def test_on_the_way_back_the_start_is_still_that_calls(slack):
+    c, clock = make()
+    clock.t += 100
+    inc = call(c, "E60")
+    clear_call(c, clock, inc, after=60)
+    assert c.rigs.sharing("E60").reason == "returning"
+    assert refused(c, fix(clock, age=90)) == "too_old"                  # before it was put on that call
+    assert c.rigs.take(fix(clock, age=30), RIG, TAB)                    # taken on the call, sent on the way back
+
+
+def test_a_fix_from_while_not_in_the_rig_is_too_old_once_back(slack):
+    c, clock = make()
+    call(c, "E60")
+    clock.t += 60
+    c.rigs.not_in_rig(RIG, TAB)
+    clock.t += 60
+    c.rigs.choose_phone(RIG, TAB)
+    clock.t += 10
+    assert refused(c, fix(clock, age=30)) == "too_old"
+    assert c.rigs.take(fix(clock, age=2), RIG, TAB)
+
+
+def test_another_phone_taking_over_starts_from_its_tap(slack):
+    c, clock = make()
+    call(c, "E60")
+    clock.t += 60
+    c.rigs.choose_phone(RIG, PHONE)
+    clock.t += 10
+    with pytest.raises(FixRefused, match="before"):
+        c.rigs.take(fix(clock, age=30), RIG, PHONE)
+    assert c.rigs.take(fix(clock, age=2), RIG, PHONE)
+
+
+def test_the_last_tap_holds_for_the_next_hub(tmp_path, slack):
+    c, clock = make(tmp_path)
+    call(c, "E60")
+    clock.t += 60
+    c.rigs.not_in_rig(RIG, TAB)
+    clock.t += 60
+    c.rigs.choose_phone(RIG, TAB)
+    c.shutdown()
+    new, _ = make(tmp_path, clock)                                      # takes over: nothing in memory
+    clock.t += 10
+    assert refused(new, fix(clock, age=30)) == "too_old"
+    assert new.rigs.take(fix(clock, age=2), RIG, TAB)
+    assert set(json.loads(new.store.meta_get(rigs.TAP_KEY))) == {rigs.SWITCHED, str(person(new, RIG))}
+
+
+def test_switched_on_during_a_call_the_share_starts_then(tmp_path, slack):
+    c, clock = make(tmp_path, on=False)
+    call(c, "E60")
+    clock.t += 100
+    post(c, action="set", key="on", value=True)
+    clock.t += 20
+    assert refused(c, fix(clock, age=60)) == "too_old"                  # after the call, before the switch
+    c.shutdown()
+    new, _ = make(tmp_path, clock)                                      # the next hub knows it too
+    assert refused(new, fix(clock, age=60)) == "too_old"
+    assert new.rigs.take(fix(clock, age=2), RIG, TAB)
+    clock.t += 30
+    post(new, action="set", key="on", value=True)                       # already on: nothing starts over
+    assert new.rigs.take(fix(clock, age=20), RIG, TAB)
+
+
+def test_moved_to_another_call_only_what_was_taken_since(slack):
+    c, clock = make()
+    call(c, "E60")
+    clock.t += 60
+    c.rigs.not_in_rig(RIG, TAB)
+    clock.t += 60
+    call(c, "E60")
+    assert c.rigs.sharing("E60").on                                     # another call: sharing again
+    clock.t += 20
+    assert refused(c, fix(clock, age=30)) == "too_old"                  # from before it was moved
+    assert c.rigs.take(fix(clock, age=2), RIG, TAB)
+
+
+def test_a_taps_time_is_kept_before_it_takes_effect(monkeypatch, slack):
+    c, clock = make()
+    call(c, "E60")
+    clock.t += 60
+    c.rigs.not_in_rig(RIG, TAB)
+    clock.t += 60
+    write, seen = c.rigs._write, []
+    monkeypatch.setattr(c.rigs, "_write",
+                        lambda *a, **kw: (seen.append(c.rigs._taps()[str(person(c, RIG))] == clock.t), write(*a, **kw)))
+    c.rigs.choose_phone(RIG, TAB)
+    assert seen == [True]
