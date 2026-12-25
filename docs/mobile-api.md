@@ -1463,6 +1463,8 @@ For a call that comes in by phone or radio before it is in the system, for a wro
 building and earlier calls, in the shapes of the incident's detail and size-up. A device, the `lookup` flag (off by
 default), the `read` role.
 
+- **`around` (#1262) and `documents` (#1256) too**, each behind its own flag and in the shapes of the incident's
+  size-up: a call not yet in the system gets the weather, the roads in and the building's plans.
 - **The same sources as the console:** the place search behind `/api/cad/places` (the gazetteer in memory, the
   department's place names), the address keys behind History here, premise notes and pre-plan points with their role
   rules. No outside geocoder, at any keystroke.
@@ -1470,8 +1472,8 @@ default), the `read` role.
 - **Our district first**, whatever else matches better elsewhere. Spelling is corrected only when nothing matches as
   typed, so a right address is never "corrected".
 - **Never more than a role sees:** the console's place search, History here and premise notes are open to anyone signed
-  in, by role for notes and points. Site documents and the radio log are not served. A place name's internal note is not
-  sent by the search.
+  in, by role for notes and points; site documents follow §5.2's rule. The radio log is not served. A place name's
+  internal note is not sent by the search.
 - **Address history is sensitive.** Per person, over all their devices: 30 different places in 10 minutes, 150 in a day
   (the numbers are the admin's to change); a place already opened that day is free. Each place opened is a line in the
   person's activity (kind `search`, at most once in 10 minutes for the same place), readable by them and the platform
