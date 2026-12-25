@@ -165,6 +165,25 @@ def test_hub_refuses_a_missing_or_wrong_token_and_everything_without_one_configu
         nohub.close()
 
 
+def test_a_state_asked_for_before_the_first_push_is_never_empty(tmp_path, monkeypatch):
+    """#1245: a page loading before the broadcast thread's first build got 200 {} (and its stream {} as the whole
+    state). Here the thread never starts: every answer is before its first push."""
+    from sizeup.web import server
+    monkeypatch.setattr(server.Broadcaster, "start", lambda self: None)
+    hub = HubRun(hub_cfg(tmp_path, cloud_token=""))
+    try:
+        for path in ("/api/state", "/api/stream"):
+            hub.server.broadcaster._seq, hub.server.broadcaster._sections = 0, {}      # (before the first push again)
+            with urllib.request.urlopen(hub.url + path, timeout=10) as r:
+                if path == "/api/state":
+                    state = json.loads(r.read())
+                else:
+                    state = json.loads(next(ln for ln in r if ln.startswith(b"data: "))[6:])
+            assert state["radios"][0]["label"] == "Station", path
+    finally:
+        hub.close()
+
+
 # -- traffic, transcripts, talking now -------------------------------------------------------------------
 
 

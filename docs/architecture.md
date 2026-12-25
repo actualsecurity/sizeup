@@ -191,7 +191,7 @@ Two engines, chosen per channel in Settings > Radios (`sizeup/channels.py`): `lo
 | Outside units (mutual aid) | Another department's units on our call, from the feed's unit lists and group units and from their radios on the call's channels: assigned after ours with their department, never board units, staffing, reminders or pushes | `outside.py` |
 | Who was dispatched | Full department or specific units. Page: apparatus named gives units; else a department's tones plus a call type, "full department" said (as speech-to-text hears it), or its own all-call tones with a place and no test or meeting wording give the full department. Feed: a department entry or placeholder with no unit listed, or a comment that says so. The page's reading shows whenever it has one. | `scope.py` |
 | Rig routes | The probable path of each responding rig on a road graph built from OpenStreetMap; motion estimates; routes leave and enter firehouses by the bay doors (an ingress may be `via: "lot"`, back in through a lot's drive aisles). `Cad.positions` is the single hook for a live AVL feed; no provider sets it yet. | `routes.py`, `roadgraph.py`, `mapview.py` |
-| Alarms | Emergency button and mayday, acknowledged and cleared at the console, pushed | `alarms.py` |
+| Alarms | Emergency button and mayday, acknowledged and cleared at the console, pushed (`push_decision`: a button alone only when ours) | `alarms.py` |
 | Radios | Radio ID to rig registry (MDC, FleetSync, P25); new IDs are asked about, never guessed | `radios.py`, `newids.py` |
 | Tone book | Agencies, places, services and their tone pairs | `tonelist.py` |
 | History and search | Address and building keys, "History here", premise notes, the Search page | `addrkey.py`, `history.py`, `premise.py` |

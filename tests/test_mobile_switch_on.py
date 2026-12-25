@@ -33,6 +33,14 @@ def test_a_config_can_switch_on_reads(tmp_path):
     assert cfg.mobile_features == ("auth", "reads") and not cfg.mobile_enabled
 
 
+def test_responders_switches_on_the_same_way_and_is_off_by_default(tmp_path, monkeypatch):
+    assert "responders" not in conf(tmp_path, HUB).mobile_features
+    assert conf(tmp_path, HUB + 'features = ["auth", "responders"]\n').mobile_features == ("auth", "responders")
+    env(monkeypatch, enabled="true", features="auth,responders", clients=CLIENTS)
+    cfg = conf(tmp_path, HUB)
+    assert cfg.mobile_enabled and cfg.mobile_features == ("auth", "responders") and cfg.mobile_note == ""
+
+
 def test_every_reads_route_wants_a_device_and_the_read_role():
     reads = [r for r in ROUTES if r.flag == "reads"]
     assert {r.path for r in reads} == {
@@ -50,6 +58,12 @@ def test_the_environment_switches_on_what_the_file_leaves_off(tmp_path, monkeypa
     assert cfg.mobile_apple_team_id == "ABCDE12345" and cfg.mobile_apple_bundle_ids == ("org.example.sizeup",)
 
 
+def test_the_environment_switches_on_the_stream_with_the_sign_in(tmp_path, monkeypatch):
+    env(monkeypatch, enabled="true", features="auth,reads,stream")
+    cfg = conf(tmp_path, HUB)
+    assert cfg.mobile_enabled and cfg.mobile_features == ("auth", "reads", "stream") and cfg.mobile_note == ""
+
+
 def test_the_environment_switches_off_what_the_file_has_on(tmp_path, monkeypatch):
     env(monkeypatch, enabled="false")
     assert not conf(tmp_path, HUB.replace("false", "true")).mobile_enabled
@@ -63,7 +77,8 @@ def test_an_unset_value_leaves_the_file(tmp_path, monkeypatch, value):
 
 
 @pytest.mark.parametrize("bad", [
-    {"enabled": "yes"}, {"features": "auth,stream"}, {"features": "incoming_page"}, {"clients": "not json"},
+    {"enabled": "yes"}, {"features": "stream"}, {"features": "incoming_page"}, {"features": "responders"},
+    {"clients": "not json"},
     {"clients": CLIENTS.replace("https://", "http://")}, {"clients": CLIENTS.replace("/app/signed-in", "/*")},
     {"apple_team_id": "abc"}, {"apple_bundle_ids": "org.example.sizeup,"}])
 def test_a_bad_value_leaves_the_app_off_and_the_hub_starts(tmp_path, monkeypatch, bad):

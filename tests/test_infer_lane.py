@@ -527,9 +527,11 @@ def test_a_job_is_none_at_its_deadline_not_a_tick_later():
 
 def wait_until(pred, timeout=2.0):
     end = time.monotonic() + timeout
-    while time.monotonic() < end and not pred():
+    got = pred()
+    while not got and time.monotonic() < end:                  # the first true one counts: never asked again
         time.sleep(0.01)
-    assert pred()
+        got = pred()
+    assert got
 
 
 # -- re-review follow-ups (#733) -------------------------------------------------------------------------------------

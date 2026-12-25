@@ -604,7 +604,7 @@ def _cloud(data: dict) -> dict:
 
 
 MOBILE_REQUESTS_RANGE = (1, 64)       # [mobile] max_requests
-MOBILE_STREAMS_RANGE = (0, 64)        # [mobile] max_streams
+MOBILE_STREAMS_RANGE = (0, 128)       # [mobile] max_streams
 
 
 def _mobile(data: dict, role: str) -> dict:
@@ -630,6 +630,8 @@ def _mobile(data: dict, role: str) -> dict:
         raise ConfigError(f"mobile.features: a list of {', '.join(MOBILE_FEATURES)}")
     if "media" in features and "auth" not in features:
         raise ConfigError('mobile.features: "media" (recordings) needs "auth", the app\'s sign-in')
+    if "stream" in features and "auth" not in features:
+        raise ConfigError('mobile.features: "stream" needs "auth" (who may be told of a change is asked of the sign-in)')
     return dict(mobile_enabled=enabled,
                 mobile_features=tuple(features),
                 mobile_max_requests=whole("max_requests", DEFAULT_MAX_REQUESTS, MOBILE_REQUESTS_RANGE),
@@ -638,7 +640,7 @@ def _mobile(data: dict, role: str) -> dict:
 
 
 # the features a config can switch on; the others (switches.FEATURES) wait for the pull request that proves them
-MOBILE_FEATURES = ("auth", "reads", "incoming_page", "media")
+MOBILE_FEATURES = ("auth", "reads", "stream", "incoming_page", "responders", "media")
 MOBILE_CLIENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MOBILE_HTTPS_URI = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^\s#*?]*")    # an app link: no wildcard, no query
 MOBILE_STRINGS = {"apple_team_id": re.compile(r"[A-Z0-9]{10}"),
@@ -686,6 +688,8 @@ def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
         features = set(mobile.get("mobile_features", ()))
         if "incoming_page" in features and not ({"auth", "push"} <= features and prealert_on):
             raise ConfigError('mobile.features "incoming_page" needs "auth" and "push" there, and [prealert]')
+        if "responders" in features and "auth" not in features:
+            raise ConfigError('mobile.features "responders" needs "auth" there')
         return mobile
     mobile = checked(data)
     if role != "hub":

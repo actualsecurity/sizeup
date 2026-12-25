@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,13 +49,30 @@ def test_only_the_dev_token_is_a_device():
         assert mobile_hub.resolver(h) is None, h
 
 
-def test_reads_and_the_sign_in_are_the_only_features_on():
-    assert {k for k, v in mobile_hub.mobile().features().items() if v} == {"reads", "auth"}
+def test_reads_the_sign_in_and_the_stream_are_the_only_features_on():
+    assert {k for k, v in mobile_hub.mobile().features().items() if v} == {"reads", "auth", "stream"}
+
+
+def fake_server():
+    """What local_only needs of a WebServer: the handler class that holds /api/v1 and its change feed."""
+    feed = SimpleNamespace(visible=None, valid=None)
+    handler = SimpleNamespace(v1=SimpleNamespace(changes=feed))
+    return SimpleNamespace(httpd=SimpleNamespace(RequestHandlerClass=handler)), feed
+
+
+def test_the_change_log_is_opened_to_the_made_up_device_and_no_other_without_the_sign_in():
+    server, feed = fake_server()
+    mobile_hub.fake_device_too(server)
+    ours = mobile_hub.resolver({"Authorization": f"Bearer {mobile_hub.TOKEN}"})
+    other = ours._replace(device="another-phone")
+    assert feed.valid(ours) and feed.visible(ours, None)
+    assert not feed.valid(other) and not feed.visible(other, None)
 
 
 def test_it_always_binds_to_this_machine():
     got = {}
-    make = mobile_hub.local_only(lambda host, port, *a, **kw: got.update(host=host, port=port, a=a, **kw))
+    server, _ = fake_server()
+    make = mobile_hub.local_only(lambda host, port, *a, **kw: got.update(host=host, port=port, a=a, **kw) or server)
     make("0.0.0.0", 8090, "scene", cad="cad", mobile="the config's", mobile_resolver=None)
     assert (got["host"], got["port"], got["a"], got["cad"]) == ("127.0.0.1", 8090, ("scene",), "cad")
     assert got["mobile_resolver"] is mobile_hub.resolver and got["mobile"].allows("reads")
@@ -73,7 +91,11 @@ def ran(tmp_path, monkeypatch):
     os.environ.update(HOSTILE)
     monkeypatch.setattr(sys, "path", list(sys.path))
     served, armed = [], []
-    monkeypatch.setattr(app_mod, "WebServer", lambda host, port, *a, **kw: {"host": host, "port": port, **kw})
+    def server_stub(host, port, *a, **kw):
+        server, _ = fake_server()
+        server.host, server.port, server.kw = host, port, kw
+        return server
+    monkeypatch.setattr(app_mod, "WebServer", server_stub)
     monkeypatch.setattr(outbound, "arm", lambda role: armed.append(role) or "")
     monkeypatch.setattr(app_mod, "serve", lambda cfg: served.append((cfg, app_mod.WebServer("0.0.0.0", cfg.port))) or 0)
     read, real = [], app_mod.load
@@ -81,7 +103,7 @@ def ran(tmp_path, monkeypatch):
     assert mobile_hub.main(["--port", "8123", "--state", str(tmp_path / "s")]) == 0
     assert armed == [""] and read[0].parent == ROOT and not read[0].exists()      # its config file is gone again
     (cfg, server), = served
-    return SimpleNamespace(cfg=cfg, server=server, state=(tmp_path / "s").resolve(), env=dict(os.environ))
+    return SimpleNamespace(cfg=cfg, server={"host": server.host, "port": server.port, **server.kw}, state=(tmp_path / "s").resolve(), env=dict(os.environ))
 
 
 def test_main_serves_this_machine_only_with_the_dev_device(ran):
@@ -148,6 +170,32 @@ def test_nothing_deployed_knows_the_dev_token():
     for p in [*(ROOT / "sizeup").rglob("*.py"), *(ROOT / "deploy").rglob("*.toml")]:
         t = p.read_text(errors="replace")
         assert "mobile_hub" not in t and mobile_hub.TOKEN not in t, p
+
+
+@pytest.mark.hand_dispatch_gate
+def test_the_app_follows_its_stream(tmp_path, monkeypatch):
+    from sizeup.web.server import WebServer
+    from tests.test_cloud import HubRun, hub_cfg
+    monkeypatch.setattr(app_mod, "WebServer", mobile_hub.local_only(WebServer))
+    hub = HubRun(hub_cfg(tmp_path))
+    try:
+        api = f"{hub.url}/api/v1"
+        for _ in range(100):                      # 503 until the recorder has made its baseline
+            code, start = get(f"{api}/changes", mobile_hub.TOKEN)
+            if code == 200:
+                break
+            time.sleep(0.1)
+        assert code == 200 and get(f"{api}/changes", "other")[0] == 401
+        hub.app.cad.create({"type": "STRU", "address": "1 Example Rd", "operator": "Casey"})
+        url = f"{api}/stream?after={start['cursor']}&epoch={start['epoch']}"
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {mobile_hub.TOKEN}"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            assert r.headers["Content-Type"] == "text/event-stream"
+            while (line := r.readline()) != b"event: change\n":
+                assert line
+            assert json.loads(r.readline()[len(b"data: "):])["kind"] in ("incident", "unit")
+    finally:
+        hub.close()
 
 
 @pytest.mark.hand_dispatch_gate

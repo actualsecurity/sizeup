@@ -112,13 +112,14 @@ earlier call.
 ### The phone app's API
 
 ```sh
-.venv/bin/python tools/mobile_hub.py                  # an all-in-one on :8090 with /api/v1's reads on, its own state
+.venv/bin/python tools/mobile_hub.py                  # an all-in-one on :8090 with /api/v1's reads and stream on, its own state
 .venv/bin/python tools/dev_seed.py --building         # in a second shell
 curl -H "Authorization: Bearer dev-local" http://127.0.0.1:8090/api/v1/snapshot
+curl -N -H "Authorization: Bearer dev-local" http://127.0.0.1:8090/api/v1/stream      # live changes (SSE)
 ```
 
-Until sign-in exists (#558), `/api/v1` answers 404 or 401 on every other instance. This tool injects one made-up device
-from outside `sizeup/`, so nothing deployed can accept its token. It binds to 127.0.0.1 only, and opens no radio. A phone
+The dev token is one made-up device this tool injects from outside `sizeup/`, so nothing deployed can accept it (the
+tool also runs the real sign-in as a made-up person). It binds to 127.0.0.1 only, and opens no radio. A phone
 on the network can't reach it; the iOS Simulator can.
 
 ### Hub and station, both local

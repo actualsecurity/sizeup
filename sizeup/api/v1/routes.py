@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import API_VERSION, incoming, reads
+from . import API_VERSION, changes, incoming, reads, responding, stream
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -59,6 +59,8 @@ class Ctx(NamedTuple):
     read: Callable | None = None                # read(limit) -> the request body, None when missing or too big: only
                                                 # after the request is admitted (the sign-in's POSTs, /auth/v1/token)
     alive: Callable | None = None                 # alive(): the person and device are still good (an answer that stays open)
+
+    changes: object = None       # the change log's Feed (#561), None where there is none
 
 
 class Raw(NamedTuple):
@@ -99,6 +101,8 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/channels", reads.channels, "device", "media", "read"),
     Route("GET", "/api/v1/channels/{key}/recordings", reads.recordings_of, "device", "media", "read"),
     Route("GET", "/api/v1/clips/{id}/audio", reads.clip_audio, "device", "media", "read"),
+    Route("GET", "/api/v1/changes", changes.handle, "device", "stream", "read"),
+    Route("GET", "/api/v1/stream", stream.handle, "device", "stream", "read"),
     # live listening (#564): reads with a lease
     Route("GET", "/api/v1/listen", reads.listen_open, "device", "media", "read"),
     Route("GET", "/api/v1/listen/{listen_id}/keep", reads.listen_keep, "device", "media", "read"),
@@ -109,4 +113,9 @@ ROUTES: list[Route] = [
     Route("PUT", "/api/v1/me/incoming-pages/{key}", incoming.put_page, "device", "incoming_page", "read"),
     Route("PUT", "/api/v1/me/incoming-pages/{key}/cancellation", incoming.put_cancellation, "device", "incoming_page",
           "read"),
+    # responder status and duty (#567): everyone signed in reads, and writes their own only
+    Route("GET", "/api/v1/incidents/{id}/responders", responding.get_responders, "device", "responders", "read"),
+    Route("PUT", "/api/v1/me/incidents/{id}/response", responding.put_response, "device", "responders", "read"),
+    Route("GET", "/api/v1/duty", responding.get_duty, "device", "responders", "read"),
+    Route("PUT", "/api/v1/me/duty", responding.put_duty, "device", "responders", "read"),
 ]

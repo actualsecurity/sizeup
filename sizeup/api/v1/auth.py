@@ -328,10 +328,12 @@ class AuthService:
         return d["ends_at"] if d and end >= self.clock() and self._alerting(device_id) else end
 
     def valid(self, principal) -> bool:
-        """Is this principal's device still active, and its person (a long-lived stream asks, #561)? Not the token's
-        expiry: a revoke or a deactivation is what ends a stream."""
+        """Is this principal's device still signed in, and its person still theirs (a long-lived stream asks, #561)? A
+        revoke, a sign-out, the end of the sign-in (idle 30 days or 180 in all) and a deactivation end it. Not the
+        access token's expiry: the app refreshes that without reopening its stream."""
         d = self.db.device(principal.device)
-        return bool(d and d["email"] == principal.email and self.device_active(principal.device))
+        return bool(d and d["email"] == principal.email and self.device_active(principal.device)
+                    and self.db.signed_in(principal.device))
 
     def _alerting(self, device_id: str) -> bool:
         """has_alerts; a check that fails is a no (the grace keeps a session through a passing fault)."""
