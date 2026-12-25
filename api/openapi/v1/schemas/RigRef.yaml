@@ -1,0 +1,6 @@
+type: object
+description: A rig someone is getting.
+required: [id, name]
+properties:
+  id: {type: string, description: "The unit's id."}
+  name: {type: string, description: "Its board code, E60."}

@@ -110,9 +110,11 @@ def quiet(request):
 
 def wait(cond, s=5.0) -> bool:
     end = time.monotonic() + s
-    while time.monotonic() < end and not cond():
+    got = cond()
+    while not got and time.monotonic() < end:                  # the first true one counts: never asked again
         time.sleep(0.01)
-    return bool(cond())
+        got = cond()
+    return bool(got)
 
 
 def timed(fn) -> float:

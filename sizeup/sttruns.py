@@ -72,9 +72,10 @@ ENGINE_INPUT = {"station-whisper": "stt-src", "aws": "listening-8k"}
 
 def engine_input(engine: str) -> str:
     return ENGINE_INPUT.get(engine, "")
-ROLES = ("text", "alt", "late", "rerun", "catchup", "discarded", "challenger", "shadow")   # discarded: a loop or its
+ROLES = ("text", "alt", "late", "rerun", "catchup", "discarded", "challenger", "shadow", "second")   # discarded: a loop or its
 # context read back, not used; challenger: a challenger model's transcript (sizeup/sttscore.py: never the text of
-# record); shadow: a GPU candidate's on an AWS channel, AWS the reference (#878)
+# record); shadow: a GPU candidate's on an AWS channel, AWS the reference (#878); second: our page's other engine
+# (sizeup/cloud/secondread.py; its score {"pick": outcome} says what came of the pair)
 KEEP_DAYS = 90.0
 # the dispatcher's trailing time (#727): added to a file from before them (Runs._open)
 _TEXT = "TEXT NOT NULL DEFAULT ''"
@@ -336,6 +337,22 @@ class Runs:
                 return sorted(r[0] for r in cur.fetchall() if r[0])
         except Exception:  # noqa: BLE001 - none
             return []
+
+    def picks(self, since: float) -> dict[str, int]:
+        """Our pages' two readings since then, by outcome (sizeup/pagepick.py OUTCOMES)."""
+        if not self._exists():
+            return {}
+        try:
+            with self._lock:
+                rows = self._open().execute("SELECT score FROM stt_runs WHERE role = 'second' AND done_at >= ? AND "
+                                            "score != ''", (since,)).fetchall()
+            out: dict[str, int] = {}
+            for (s,) in rows:
+                k = str(json.loads(s).get("pick") or "")
+                out[k] = out.get(k, 0) + 1
+            return out
+        except Exception:  # noqa: BLE001 - none
+            return {}
 
     def text_of(self, clip_id: str, model: str = "") -> str:
         """The raw words of a clip's text of record (its run in role text, the newest; model: that model's), ""

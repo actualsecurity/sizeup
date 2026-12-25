@@ -3,6 +3,7 @@ See config.example.toml for every option with comments."""
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -249,6 +250,7 @@ class Config:
     # [mobile] (sizeup/api/v1, docs/mobile-api.md "Sharing the production hub", #619): the hub's own, never a station's.
     # Off unless the section says `enabled = true`: /api/v1 then answers 404 beside its meta.
     mobile_enabled: bool = False
+    mobile_critical_alerts: bool = False    # Apple approved the app's Critical Alerts entitlement (#563)
     mobile_max_requests: int = DEFAULT_MAX_REQUESTS      # v1's share of concurrent requests
     mobile_max_streams: int = DEFAULT_MAX_STREAMS      # ... and of open streams (none yet)
     mobile_features: tuple = ()                        # the app features switched on (MOBILE_FEATURES); none
@@ -258,6 +260,7 @@ class Config:
     mobile_apple_bundle_ids: tuple = ()
     mobile_android_package: str = ""
     mobile_android_sha256: tuple = ()
+    mobile_note: str = ""                              # why the app's API was left off (a bad SIZEUP_MOBILE_* value)
     # [prealert] (sizeup/prealert.py): Tapout's ntfy feed, read only, on the CAD of record (hub or
     # all-in-one; never a station forwarding to a hub). Off unless the section is in the config.
     prealert_enabled: bool = False
@@ -602,7 +605,7 @@ def _cloud(data: dict) -> dict:
 
 
 MOBILE_REQUESTS_RANGE = (1, 64)       # [mobile] max_requests
-MOBILE_STREAMS_RANGE = (0, 64)        # [mobile] max_streams
+MOBILE_STREAMS_RANGE = (0, 128)       # [mobile] max_streams
 
 
 def _mobile(data: dict, role: str) -> dict:
@@ -612,11 +615,15 @@ def _mobile(data: dict, role: str) -> dict:
         return {}
     if role == "station":
         raise ConfigError("[mobile]: the hub's section, not a station's")
-    mo = _take(data["mobile"], "mobile", {"enabled", "features", "max_requests", "max_streams", "clients", "apple_team_id",
+    mo = _take(data["mobile"], "mobile", {"enabled", "features", "max_requests", "max_streams", "critical_alerts", "clients", "apple_team_id",
                                           "apple_bundle_ids", "android_package", "android_sha256"})
     enabled = mo.get("enabled", False)
     if not isinstance(enabled, bool):
         raise ConfigError("mobile.enabled: true or false")
+
+    critical = mo.get("critical_alerts", False)
+    if not isinstance(critical, bool):
+        raise ConfigError("mobile.critical_alerts: true or false")
 
     def whole(key: str, default: int, bounds: tuple[int, int]) -> int:
         v = mo.get(key, default)
@@ -626,7 +633,13 @@ def _mobile(data: dict, role: str) -> dict:
     features = mo.get("features", [])
     if not isinstance(features, list) or not all(f in MOBILE_FEATURES for f in features):
         raise ConfigError(f"mobile.features: a list of {', '.join(MOBILE_FEATURES)}")
-    return dict(mobile_enabled=enabled,
+    if "media" in features and "auth" not in features:
+        raise ConfigError('mobile.features: "media" (recordings) needs "auth", the app\'s sign-in')
+    if "push" in features and "auth" not in features:       # an alert goes only to a signed-in phone
+        raise ConfigError("mobile.features: push needs auth")
+    if "stream" in features and "auth" not in features:
+        raise ConfigError('mobile.features: "stream" needs "auth" (who may be told of a change is asked of the sign-in)')
+    return dict(mobile_enabled=enabled, mobile_critical_alerts=critical,
                 mobile_features=tuple(features),
                 mobile_max_requests=whole("max_requests", DEFAULT_MAX_REQUESTS, MOBILE_REQUESTS_RANGE),
                 mobile_max_streams=whole("max_streams", DEFAULT_MAX_STREAMS, MOBILE_STREAMS_RANGE),
@@ -634,13 +647,78 @@ def _mobile(data: dict, role: str) -> dict:
 
 
 # the features a config can switch on; the others (switches.FEATURES) wait for the pull request that proves them
-MOBILE_FEATURES = ("auth", "incoming_page")
+MOBILE_FEATURES = ("auth", "reads", "stream", "push", "incoming_page", "responders", "media", "rigs", "rig_choice")
 MOBILE_CLIENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MOBILE_HTTPS_URI = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^\s#*?]*")    # an app link: no wildcard, no query
 MOBILE_STRINGS = {"apple_team_id": re.compile(r"[A-Z0-9]{10}"),
                   "android_package": re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,150}")}
 MOBILE_LISTS = {"apple_bundle_ids": re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,150}"),
                 "android_sha256": re.compile(r"([0-9A-F]{2}:){31}[0-9A-F]{2}")}
+
+
+# [mobile] keys a hub may also take from its environment (SSM secrets in deploy/aws/taskdef.json): the public repo can't
+# carry the hub's hostname or the Apple account's ids, and the switches there need no code change. Set, one replaces the
+# file's key; unset, empty or "none" (SSM holds no empty value) leaves it.
+MOBILE_ENV = {"enabled": "SIZEUP_MOBILE_ENABLED", "features": "SIZEUP_MOBILE_FEATURES",
+              "clients": "SIZEUP_MOBILE_CLIENTS", "apple_team_id": "SIZEUP_MOBILE_APPLE_TEAM_ID",
+              "apple_bundle_ids": "SIZEUP_MOBILE_APPLE_BUNDLE_IDS"}
+# [mobile] critical_alerts from the environment, apart from the others: a bad value means off (time-sensitive), never the
+# app's API off
+MOBILE_CRITICAL_ENV = "SIZEUP_MOBILE_CRITICAL_ALERTS"
+
+
+def _mobile_env() -> dict:
+    """The keys the environment sets, typed as the file would have them (_mobile then checks them the same way)."""
+    out: dict = {}
+    for key, name in MOBILE_ENV.items():
+        v = os.environ.get(name, "").strip()
+        if not v or v == "none":
+            continue
+        if key == "enabled":
+            if v not in ("true", "false"):
+                raise ConfigError(f"{name}: true or false")
+            out[key] = v == "true"
+        elif key in ("features", "apple_bundle_ids"):
+            out[key] = [x.strip() for x in v.split(",")]
+        elif key == "clients":
+            try:
+                out[key] = json.loads(v)
+            except ValueError:
+                raise ConfigError(f"{name}: a JSON list of {{id, platform, redirect_uris}}") from None
+        else:
+            out[key] = v
+    return out
+
+
+def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
+    """[mobile] with the hub's environment over it. A bad value in the file stops startup, as any other; a bad one in the
+    environment must not stop the console, so the app's API is left off and mobile_note says why."""
+    def checked(d: dict) -> dict:
+        mobile = _mobile(d, role)
+        features = set(mobile.get("mobile_features", ()))
+        if "incoming_page" in features and not ({"auth", "push"} <= features and prealert_on):
+            raise ConfigError('mobile.features "incoming_page" needs "auth" and "push" there, and [prealert]')
+        if "responders" in features and "auth" not in features:
+            raise ConfigError('mobile.features "responders" needs "auth" there')
+        if "rigs" in features and "auth" not in features:
+            raise ConfigError('mobile.features "rigs" needs "auth" there')
+        if "rig_choice" in features and "responders" not in features:
+            raise ConfigError('mobile.features "rig_choice" needs "responders" there')
+        return mobile
+    mobile = checked(data)
+    if role != "hub":
+        return mobile
+    critical = os.environ.get(MOBILE_CRITICAL_ENV, "").strip()
+    if critical and critical != "none":
+        mobile = {**mobile, "mobile_critical_alerts": critical == "true"}
+    try:
+        env = _mobile_env()
+        if not env:
+            return mobile
+        merged = checked({**data, "mobile": {**data.get("mobile", {}), **env}})
+        return {**merged, "mobile_critical_alerts": mobile.get("mobile_critical_alerts", False)}
+    except ConfigError as e:
+        return {**mobile, "mobile_enabled": False, "mobile_note": f"off: a SIZEUP_MOBILE_ value is not valid ({e})"}
 
 
 def _mobile_signin(mo: dict) -> dict:
@@ -1552,10 +1630,7 @@ def load(path: str | Path) -> Config:
         raise ConfigError("SIZEUP_PORT: a port number") from None
     cloud = _cloud(data)
     pa = _prealert(data)
-    mobile = _mobile(data, cloud.get("cloud_role", ""))
-    if "incoming_page" in mobile.get("mobile_features", ()) and not (
-            {"auth", "push"} <= set(mobile["mobile_features"]) and pa.get("prealert_enabled")):
-        raise ConfigError('mobile.features "incoming_page" needs "auth" and "push" there, and [prealert]')
+    mobile = _mobile_with_env(data, cloud.get("cloud_role", ""), bool(pa.get("prealert_enabled")))
     state_dir = Path(os.environ["SIZEUP_STATE_DIR"]).expanduser() if os.environ.get("SIZEUP_STATE_DIR", "").strip() else base
     radio = _take(data.get("radio", {}), "radio", {"rtl_fm", "channels", "tones_file", "shared_device", "start_mode", "sdrs", "sdr_names", "sdr_ignore",
                                                  "auto_assign", "auto_assign_order", "airband_multichannel", "live_ab"})

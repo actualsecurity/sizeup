@@ -1,0 +1,6 @@
+share: true
+unit_id: "7"
+kept: true
+reason: on_call
+every_s: 5
+server_time: 1767225800.0
