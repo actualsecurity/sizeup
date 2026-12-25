@@ -12,7 +12,7 @@ DEFAULT_MAX_REQUESTS, DEFAULT_MAX_STREAMS = 8, 128     # v1's share of concurren
 # route table names the one a route needs (routes.Route.flag).
 # There is no "writes" flag on purpose: the app is a situational-awareness tool and nothing can turn writes on
 # (the owner's rule, docs/mobile-api.md "Scope"; tests/test_api_v1_readonly.py).
-FEATURES = ("auth", "reads", "stream", "push", "media", "responders", "incoming_page")
+FEATURES = ("auth", "reads", "stream", "push", "media", "responders", "incoming_page", "rig_choice")
 
 
 class Switches:

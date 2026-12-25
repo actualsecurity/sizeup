@@ -27,6 +27,11 @@ properties:
     oneOf:
       - $ref: ./Response.yaml
       - type: "null"
+  rig_choice:
+    description: >
+      Only for a driver or an officer (a driving qualification or a rank on their profile), with the `rig_choice` feature, while the call is open: what to
+      ask them after "to the station". Left out for everyone else, who answers with one tap.
+    $ref: ./RigChoice.yaml
   last_seq:
     type: [integer, "null"]
     description: >

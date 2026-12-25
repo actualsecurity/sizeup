@@ -1317,7 +1317,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`) and `incoming_page` (with `auth` and `push`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `rig_choice` (with `responders`) and `incoming_page` (with `auth` and `push`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
@@ -1730,7 +1730,7 @@ yet, and the app polls until the live kinds below are built.
 | Endpoint | What |
 |---|---|
 | `GET /api/v1/incidents/{id}/responders` | who has answered for a call |
-| `PUT /api/v1/me/incidents/{id}/response` | my answer: responding (to the station or the scene, with an optional ETA), arrived, not coming |
+| `PUT /api/v1/me/incidents/{id}/response` | my answer: responding (to the station or the scene, with an optional ETA; to the station, also which firehouse and rig), arrived, not coming |
 | `GET /api/v1/duty` | who is on duty now |
 | `PUT /api/v1/me/duty` | my duty: on (optionally until a time) or off |
 
@@ -1762,6 +1762,24 @@ changed. A write is a `PUT` of the whole value with `seq` and `age_s`.
   answer that acknowledged its change. If a later `current` (or `mine`) is missing or has an older `updated_at`, it
   sends the change again, once: the same `seq` with a new `age_s`.
   **Known limit:** until that phone's app next runs, a "not coming" the restore lost still shows the member as coming.
+
+**Which rig (`rig_choice`, off by default, with `responders`).** A driver or an officer who is going to the station also
+says which firehouse and which rig, so that everyone sees who is getting what. It goes by their profile (#1273), not by a
+permission role: any rank is an officer, a driving qualification (ECC, LCC, RCC, or one the list marks `driver`) a
+driver, and someone can be both. For everyone else "to the station" stays one tap.
+
+- `ResponseList.rig_choice` is there only for the people asked, and only while the call is open. No `rig_choice` (the
+  feature off, an older hub, no profiles stored yet): the app asks nothing.
+- **What is offered:** the department's apparatus that is available or in quarters and on no call, or dispatched to this
+  call and not out yet (a page assigns the due rigs before anyone is in them). Never a chief's car, a placeholder or
+  another agency's unit. A rig with no home firehouse set (Settings > Units) has `place_id` null and shows under every one.
+- The answer's `PUT` takes optional `place` and `rig` with responding to the station. The app sends "to the station" at
+  the first tap and again, with a new `seq`, as each is picked: a choice not finished never costs the answer.
+- **Two people on one rig** are both kept: a driver and an officer ride together. The app shows who already has a rig.
+- An unknown id, or one from a person who isn't asked, is left out and the answer stands. A rig that left after the tap
+  still counts. `arrived` keeps both; to the scene and not coming drop them.
+- `Response.place` and `Response.rig` go to everyone who reads the list. Nothing changes the unit, its status or the
+  call's units.
 
 **Clocks.** No phone time is ever sent. `age_s` and `eta_s` are durations; `until` is picked on the phone and converted
 to the hub's clock with `server_time`.
