@@ -259,12 +259,13 @@ class SecondReading:
         if d.location:
             try:
                 r.geo = self.store._geocode(d, list(st["depts"]))
-                r.county = self._second_county(page, st, d, r.geo)
+                agrees = self._second_county(page, st, d, r.geo)
+                r.county, r.county_open = bool(agrees), agrees == "open"
             except Exception as e:  # noqa: BLE001 - no proof for this reading then
                 self.hub.log(f"second reading {page.id}: evidence: {type(e).__name__}")
         return r, d
 
-    def _second_county(self, page, st: dict, d, geo) -> bool:
+    def _second_county(self, page, st: dict, d, geo) -> str:
         cad = self.cad
         towns = cad._page_towns(SimpleNamespace(tone_departments=st["depts"], departments=st["depts"]))
         sure = bool(geo and geo.get("label")) and geo.get("confirmed", True) is not False
@@ -296,26 +297,39 @@ class SecondReading:
         st.update(pick=ch.outcome, why=ch.why)
         self._save_page(page)
         card = self._second_card(page)
-        alone = self._second_alone(page)
         route = self._second_route(page.id)
         if ch.second:
             self._second_apply(page, st, ch, d, card, had=a.usable)
-        elif ch.outcome == pagepick.UNDECIDED and card is not None and b.real and alone:
-            g = b.geo
-            self.cad.page_other_address(card, {"label": g["label"], "lat": g.get("lat"), "lon": g.get("lon"),
-                                               "town": g.get("town", ""), "confidence": g.get("confidence", 0),
-                                               "why": "the other reading"})
+        self._second_also_heard(page, st, a, b, ch)
         self._second_route_write(page.id, route if not ch.second else self._second_route(page.id) or route, ch.why)
         self._second_run(page, ch.outcome)
         self.hub.log(f"second reading {page.id}: {ch.outcome} ({first['engine']} then {second['engine']})")
         self.sync()
         return True
 
-    def _second_alone(self, page) -> bool:
-        """Its monitor incident has no other page on it (a later page merged into another's card never moves or
-        marks it)."""
-        inc = next((i for i in list(self.store.incidents) if page.id in i.pages), None)
-        return inc is not None and inc.pages == [page.id]
+    def _second_also_heard(self, page, st: dict, a, b, ch) -> None:
+        """The reading the card does not show never vanishes when it named another place with a number and street:
+        "Also heard" on the card (Cad.page_other_address decides which cards take it). Not when an open county call
+        decided between them."""
+        won, lost = (b, a) if ch.second else (a, b)
+        if not (a.usable and b.usable) or (won.county_open and not lost.county) or not pagepick.another_place(a, b):
+            return
+        card = self._second_card(page)
+        if card is None:
+            return
+        towns = self.cad._page_towns(SimpleNamespace(tone_departments=st["depts"], departments=st["depts"]))
+        for r in (a, b):
+            if r.heard < 2:
+                continue
+            if r.real:
+                g = r.geo
+                alt = {"label": g["label"], "lat": g.get("lat"), "lon": g.get("lon"), "town": g.get("town", ""),
+                       "confidence": g.get("confidence", 0), "why": "the other reading"}
+            else:                                      # not on the map: its words only, never a point
+                alt = {"label": self.cad._page_address(r.location.title(), {}, towns), "lat": None, "lon": None,
+                       "town": "", "why": "the other reading"}
+            self.cad.page_other_address(card, alt, r.location)
+            card = self._second_card(page) or card
 
     def _second_card(self, page) -> dict | None:
         inc = next((i for i in list(self.store.incidents) if page.id in i.pages), None)

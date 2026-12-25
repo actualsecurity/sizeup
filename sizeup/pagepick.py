@@ -14,7 +14,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sizeup.cad.sources import place_key, same_place
+from sizeup.cad.fuzzy import STREET_SIM, fold, name_sim
+from sizeup.cad.sources import place_key, same_place, same_place_halved, street_part
 
 AGREE, KEPT, USED, UNDECIDED = "agree", "kept", "used", "undecided"
 OUTCOMES = (AGREE, KEPT, USED, UNDECIDED)
@@ -28,6 +29,7 @@ class Reading:
     geo: dict | None = None
     county: bool = False
     typed: bool = False
+    county_open: bool = False     # that county call is still open
 
     @property
     def real(self) -> bool:
@@ -60,6 +62,30 @@ def same_address(a: Reading, b: Reading) -> bool:
         return x.lower() == y.lower() or same_place(x, y)
     x, y = a.location.strip(), b.location.strip()
     return x.lower() == y.lower() or bool(x and y and same_place(x, y))
+
+
+def _name(s: str) -> str:
+    """The street's name as said, folded: no house number, no suffix."""
+    words = street_part(s).split()[1:]
+    return fold("".join(words[:-1] if len(words) > 1 else words))
+
+
+def _spelled(a: str, b: str) -> bool:
+    """One house number and suffix, the street's name spelled another way (letters swapped, split or doubled)."""
+    x, y = place_key(a), place_key(b)
+    if x is None or y is None or x[0] != "addr" or y[0] != "addr" or x[1] != y[1] or x[2:4] != y[2:4] or x[5] != y[5]:
+        return False
+    m, n = (_name(s) for s in (a, b))
+    swapped = len(m) == len(n) and sorted(m) == sorted(n) and sum(c != d for c, d in zip(m, n)) == 2
+    return m == n or swapped or name_sim(m, n) >= STREET_SIM
+
+
+def another_place(a: Reading, b: Reading) -> bool:
+    """The two name places a person must be told apart: not one address, not one house number said twice, not one
+    street spelled two ways (two streets the map both has are two streets, however alike)."""
+    if same_address(a, b) or same_place_halved(a.location, b.location):
+        return False
+    return (a.real and b.real) or not _spelled(a.location, b.location)
 
 
 _DECIDED = ((0, "unclear", "the other was unclear"), (1, "real", "address confirmed"),

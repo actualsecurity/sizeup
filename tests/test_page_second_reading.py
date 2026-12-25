@@ -256,7 +256,9 @@ def test_a_worse_second_reading_changes_nothing(hubs):
     h.whisper(RIGHT)
     assert h.settled()
     (card,) = h.cards()
-    assert card["address"].startswith("412 Sample Rd") and h.the_page().raw == RIGHT and not card["geo_alts"]
+    assert card["address"].startswith("412 Sample Rd") and h.the_page().raw == RIGHT
+    (other,) = card["geo_alts"] if isinstance(card["geo_alts"], list) else json.loads(card["geo_alts"])
+    assert other["label"].startswith("9 Nowhere") and other["lat"] is None and other["second"] is True
     assert h.app.stt_runs.picks(0) == {"kept": 1}
 
 

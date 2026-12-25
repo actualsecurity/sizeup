@@ -729,7 +729,7 @@ function fillQueueItem(li, inc) {
   if (inc.status === "queued") {
     if (inc.type_note) li.append(el("div", "qs warn", inc.type_note));
     if (unconfirmed(inc)) li.append(el("div", "qs warn", "Location unconfirmed: pick it on the event"));   // (#176; #278: an instruction, on screen)
-    else if (otherHeard(inc).length) li.append(el("div", "qs warn", `Also heard: ${otherHeard(inc)[0].label}`));
+    if (otherHeard(inc).length) li.append(el("div", "qs warn", `Also heard: ${otherHeard(inc).map((a) => a.label).join(" · ")}`));
     const mo = inc.merge_offer;          // the CAD feed's event this page may be (sizeup/cad/pagematch.py): one tap
     if (mo && !BOARD && canDo("dispatch")) li.append(mergeRow(inc, "qs q-merge"));
     else li.append(el("div", "qs dim", mo ? `Same call as ${mo.ref}?` : "Accept or Dismiss"));
@@ -900,7 +900,7 @@ function renderQueue() {
   for (const i of incidents()) if (i.status === "queued" && !isNested(i)) full.add(i.id); else full.delete(i.id);
   const byAge = (a, b) => a.created_at - b.created_at;        // oldest first
   const sig = (i) => JSON.stringify([i.nested_in && i.nested_in.into, i.status, i.number, i.type, i.subtype, i.address, i.unit, i.location_qualifier, i.id === cad.sel, i.emergency,
-    i.until_at, untilInfo(i)?.text, i.disposition, i.type_note, unconfirmed(i), otherHeard(i).length, i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name)]),
+    i.until_at, untilInfo(i)?.text, i.disposition, i.type_note, unconfirmed(i), otherHeard(i).map((a) => a.label), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name)]),
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
     i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
     i.apart && [i.apart.into, i.apart.ref],
@@ -4007,15 +4007,16 @@ async function saveEdit(e) {
 // A page's location its own words don't confirm (#176: no cross street fits, another town, two readings, a sound-alike):
 // not on the map; the readings to pick from, best first. Picking one places the event (an edit like any other).
 function unconfirmed(inc) {
-  return inc.lat == null && Array.isArray(inc.geo_alts) && inc.geo_alts.length > 0;
+  return inc.lat == null && Array.isArray(inc.geo_alts) && inc.geo_alts.some((a) => !a.second);
 }
-// The page's two readings gave two addresses and nothing decides it: the other one, beside the address it keeps.
+// The page's two readings named two places: the one the card does not show, beside the address it keeps.
 function otherHeard(inc) {
   return (Array.isArray(inc.geo_alts) ? inc.geo_alts : []).filter((a) => a.second);
 }
 function renderGeoAlts(inc) {
   const box = $("#d-geo-alts");
-  const alts = !isOpen(inc) ? [] : unconfirmed(inc) ? inc.geo_alts : otherHeard(inc);
+  const heard = isOpen(inc) ? otherHeard(inc) : [];
+  const alts = !isOpen(inc) ? [] : unconfirmed(inc) ? [...inc.geo_alts.filter((a) => !a.second), ...heard] : heard;
   const can = !BOARD && canDo("dispatch");
   const sig = JSON.stringify([inc.id, alts, can]);
   show(box, alts.length > 0);
@@ -4023,11 +4024,14 @@ function renderGeoAlts(inc) {
   box._sig = sig;
   box.replaceChildren();
   if (!alts.length) return;
-  box.append(el("div", "dim small", !unconfirmed(inc) ? "Also heard:" : can ? "Which one did the page mean?" : "Readings of the page:"));
+  if (unconfirmed(inc)) box.append(el("div", "dim small", can ? "Which one did the page mean?" : "Readings of the page:"));
   for (const a of alts) {
+    if (a === heard[0]) box.append(el("div", "dim small", "Also heard:"));
     const b = el("button", "mini geo-alt");
     b.type = "button";
-    b.append(el("span", "", a.label), el("span", "dim small", [a.why, `${Number(a.confidence || 0).toFixed(2)}`].filter(Boolean).join(" · ")));
+    const off = a.lat == null;
+    b.append(el("span", "", a.label), el("span", "dim small", [a.why, off ? "" : Number(a.confidence || 0).toFixed(2)].filter(Boolean).join(" · ")));
+    if (off) b.title = "Not on the map: sets the address text only, no pin";
     b.disabled = !can;
     b.addEventListener("click", () => pickGeoAlt(inc.id, a));
     box.append(b);
@@ -4035,7 +4039,10 @@ function renderGeoAlts(inc) {
 }
 async function pickGeoAlt(id, a) {
   try {
-    await api("POST", `/api/cad/incident/${id}`, { address: a.label, lat: a.lat, lon: a.lon, geo_label: a.label, operator: operator() });
+    // (not on the map: the words only, never a pin, nor one guessed for them; geo_suggested: no person's pin)
+    const at = a.lat == null ? { lat: null, lon: null, geo_label: "", geo_suggested: true }
+      : { lat: a.lat, lon: a.lon, geo_label: a.label };
+    await api("POST", `/api/cad/incident/${id}`, { address: a.label, ...at, operator: operator() });
   } catch (err) {
     UI.toast(err.message, "err");
   }

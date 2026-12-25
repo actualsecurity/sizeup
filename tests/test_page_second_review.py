@@ -3,6 +3,7 @@ failing second reading, its priority, and a replay of misheard pairs). Invented 
 
 from __future__ import annotations
 
+import json
 import time
 from types import SimpleNamespace
 
@@ -213,8 +214,102 @@ def test_replay_the_choice_is_never_worse_than_the_first_reading_alone(hubs, mon
     assert not worse
 
 
-@pytest.mark.xfail(strict=True, reason="known limit: the map confirms the wrong reading and not the right one")
-def test_replay_a_right_address_the_map_lacks_against_a_wrong_one_it_has():
-    right = pagepick.Reading("gpu-worker", True, "450 sample road", {"label": "450 Sample Road", "confirmed": False})
-    wrong = pagepick.Reading("aws", True, "419 sample road", {"label": "419 Sample Road", "confirmed": True})
-    assert not pagepick.choose(right, wrong).second
+# -- the reading not used is still on the card -------------------------------------------------------------------------
+
+NEW = RIGHT.replace("412 Sample Road", "450 Sample Road")       # a right address the map doesn't have yet
+BARE = RIGHT.replace("412 Sample Road", "Sample Road")
+
+
+def _alts(card):
+    a = card["geo_alts"] or []
+    return [x for x in (a if isinstance(a, list) else json.loads(a)) if x.get("second")]
+
+
+@pytest.mark.parametrize("first", [NEW, WRONG])
+def test_a_right_address_the_map_lacks_is_on_the_card_whichever_reading_wins(hubs, first):
+    h = hubs(said=WRONG if first == NEW else NEW)
+    h.page()
+    assert h.second_in()
+    h.whisper(first)
+    assert h.settled()
+    (card,) = h.cards()
+    assert card["address"].startswith("419 Sample Rd") and card["lat"] is not None
+    (other,) = _alts(card)
+    assert other["label"].startswith("450 Sample") and other["lat"] is None
+    h.app.cad.from_monitor(h.app.store.incidents[-1])           # a repeat of the page keeps it
+    assert _alts(h.cards()[0]) == [other]
+
+
+def test_a_street_only_reading_replaced_by_another_street_says_nothing_it_did_not_hear(hubs):
+    h = hubs(said=RIGHT.replace("412 Sample Road", "88 Specimen Street"))
+    h.page()
+    assert h.second_in()
+    h.whisper(BARE)                                              # no number: not an address to offer
+    assert h.settled()
+    assert not _alts(h.cards()[0])
+
+
+def test_an_accepted_card_offers_the_reading_it_did_not_take(hubs, monkeypatch):
+    h = hubs()
+    held = _held(h, monkeypatch)
+    h.page()
+    h.whisper(NEW)
+    assert wait(lambda: len(h.cards()) == 1, 5)
+    (card,) = h.cards()
+    with h.app.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = 'active', type = 'ALARM', subtype = 'COMM' WHERE id = ?", (card["id"],))
+    h.app._aws_done(held[0], RIGHT, 0.9)
+    assert h.settled()
+    (after,) = h.cards()
+    assert after["address"] == card["address"] and [a["label"][:10] for a in _alts(after)] == ["412 Sample"]
+
+
+def test_an_address_a_person_set_gets_nothing(hubs, monkeypatch):
+    h = hubs()
+    held = _held(h, monkeypatch)
+    h.page()
+    h.whisper(NEW)
+    assert wait(lambda: len(h.cards()) == 1, 5)
+    h.app.cad.sources.mark_manual(h.cards()[0]["id"], ["location"], "t")
+    h.app._aws_done(held[0], RIGHT, 0.9)
+    assert h.settled()
+    assert not h.cards()[0]["geo_alts"]
+
+
+def test_two_entries_at_most(hubs):
+    h = hubs(said=NOWHERE)
+    h.page()
+    assert h.second_in()
+    h.whisper(RIGHT)
+    assert h.settled()
+    card = h.app.cad.store.incident(h.cards()[0]["id"])
+    for n in ("1 Specimen Lane", "2 Specimen Lane"):
+        h.app.cad.page_other_address(h.app.cad.store.incident(card["id"]), {"label": n, "lat": None, "lon": None})
+    assert [a["label"][:1] for a in _alts(h.cards()[0])] == ["9", "1"]
+
+
+@pytest.mark.parametrize(("a", "b", "real", "told"), [
+    ("412 sample road", "412412 sample road", False, False),      # the number read twice
+    ("412 sample road", "412 sampel road", False, False),         # one street, two spellings
+    ("412 sample road", "412 sam ple road", False, False),
+    ("412 sample road", "412 simple road", True, True),           # two streets the map has
+    ("412 sample road", "419 sample road", False, True),
+    ("412 sample road", "412 specimen road", False, True),
+    ("412 sample road", "412 sample street", False, True),
+])
+def test_which_differences_a_person_is_told(a, b, real, told):
+    def r(loc):
+        return pagepick.Reading("aws", True, loc, {"label": loc.title(), "confirmed": real})
+    assert pagepick.another_place(r(a), r(b)) is told and pagepick.another_place(r(b), r(a)) is told
+
+
+def test_the_county_call_that_decided_it_offers_nothing(hubs, monkeypatch):
+    h = hubs()
+    held = _held(h, monkeypatch)
+    call = _county(h, "412 SAMPLE ROAD", "ALARM/COMM")
+    h.page()
+    h.whisper(NEW)
+    assert wait(lambda: len(h.cards()) == 2, 5)
+    h.app._aws_done(held[0], RIGHT, 0.9)
+    assert h.settled()
+    assert [c["id"] for c in h.cards()] == [call] and not h.cards()[0]["geo_alts"]
