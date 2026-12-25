@@ -42,7 +42,7 @@ class Alert:
     drill: bool = False
     born: float = 0.0                   # when the CAD row was made: the same number with another one is another call
     quiet: bool = False                 # it sounds, never critically (a non-emergency event)
-    escalation: int = 0                 # rises when it must sound again
+    escalation: int = 0                 # rises with a new thing to hear (a mayday, an airport level, a repeat push)
     skip: str = ""                      # not to be sent: "late" (counted in Health), "notice" (an alarm not yet one)
     merged_into: str = ""               # this row is now part of that alert: carried over, never "Cancelled"
     raised: float = 0.0                 # when the escalation happened, 0: not known
@@ -151,7 +151,7 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
             word = "Call closed" if r["status"] == "closed" else "Cancelled"
             title, where = word, " · ".join(x for x in (title, where) if x)
         out.append(Alert(aid, "dispatch", title, where or NO_ADDRESS, max(born, upgraded), ended, str(r["id"]), born=born,
-                         quiet=NON_EMERGENCY_QUIET and not emergency, escalation=int(emergency), skip="late" if late else "", raised=upgraded))
+                         quiet=NON_EMERGENCY_QUIET and not emergency, skip="late" if late else "", raised=upgraded))
     return out
 
 

@@ -24,23 +24,24 @@ SCHEMA = (
     # when the watcher last read the CAD: after a gap, what came in meanwhile is read once and counted
     "CREATE TABLE IF NOT EXISTS push_state (key TEXT PRIMARY KEY, at REAL NOT NULL)",
     "CREATE TABLE IF NOT EXISTS push_choices (email TEXT PRIMARY KEY, choices TEXT NOT NULL, updated REAL NOT NULL)",
-    # id: what the CAD row is ("dispatch:7"); push_id: the notification's collapse id (a merge keeps the phone's);
-    # born: when that CAD row was made (a restored database may give the number to another call)
+    # id: what the CAD row is ("dispatch:7"); push_id: the notification's collapse id; born: when that CAD row was made
+    # (a restored database may give the number to another call). level, step, fresh, reopened, ended: the call as it
+    # stands (rule.py); into_id: the alert it was merged into
     """CREATE TABLE IF NOT EXISTS push_alerts (
-  id TEXT PRIMARY KEY, push_id TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL, sound_rev INTEGER NOT NULL,
-  escalation INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, incident TEXT NOT NULL DEFAULT '',
-  ended INTEGER NOT NULL, skipped TEXT NOT NULL DEFAULT '', born REAL NOT NULL, at REAL NOT NULL,
-  expires REAL NOT NULL, created REAL NOT NULL)""",
-    # a phone has heard the alert once accepted_rev >= sound_rev: until then whatever is sent sounds. heard_loud: it
-    # has had the call as an emergency, which it is told once. owed: an ending overtook a sound it never had
+  id TEXT PRIMARY KEY, push_id TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL, level INTEGER NOT NULL,
+  step INTEGER NOT NULL, fresh REAL NOT NULL, reopened REAL NOT NULL DEFAULT 0, title TEXT NOT NULL, body TEXT NOT NULL,
+  incident TEXT NOT NULL DEFAULT '', ended INTEGER NOT NULL, drill INTEGER NOT NULL DEFAULT 0,
+  skipped TEXT NOT NULL DEFAULT '', into_id TEXT NOT NULL DEFAULT '', born REAL NOT NULL, expires REAL NOT NULL,
+  created REAL NOT NULL)""",
+    # what is still to be sent: a phone and an alert, no words and nothing about how it will sound
     """CREATE TABLE IF NOT EXISTS push_outbox (
-  alert TEXT NOT NULL, device_id TEXT NOT NULL, push_id TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL,
-  sound_rev INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, incident TEXT NOT NULL DEFAULT '',
-  ended INTEGER NOT NULL DEFAULT 0, drill INTEGER NOT NULL DEFAULT 0, quiet INTEGER NOT NULL DEFAULT 0,
-  test TEXT NOT NULL DEFAULT '', at REAL NOT NULL, expires REAL NOT NULL, state TEXT NOT NULL,
-  accepted_rev INTEGER NOT NULL DEFAULT 0, heard_loud INTEGER NOT NULL DEFAULT 0, owed INTEGER NOT NULL DEFAULT 0,
-  attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0,
+  alert TEXT NOT NULL, device_id TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL, test TEXT NOT NULL DEFAULT '',
+  expires REAL NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0,
   error TEXT NOT NULL DEFAULT '', updated REAL NOT NULL, PRIMARY KEY (alert, device_id))""",
+    # what each phone has been given of each call, written only when SNS accepted a send (rule.py Given)
+    """CREATE TABLE IF NOT EXISTS push_given (
+  device_id TEXT NOT NULL, call TEXT NOT NULL, level INTEGER NOT NULL, step INTEGER NOT NULL, sound_at REAL NOT NULL,
+  rev INTEGER NOT NULL, push_id TEXT NOT NULL, PRIMARY KEY (device_id, call))""",
     "CREATE INDEX IF NOT EXISTS push_outbox_state ON push_outbox (state, next_at)",
 )
 

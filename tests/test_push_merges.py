@@ -296,3 +296,36 @@ def test_an_emergency_page_on_a_quiet_county_call_says_what_the_page_said(tmp_pa
     assert said["interruption-level"] == "critical" and said["alert"]["title"] != quiet
     assert said["alert"]["title"].startswith(rig.cad.lists.name("event_types", "HAZARD"))
     assert (now["type"], now["subtype"], now["emergency"]) == (was["type"], was["subtype"], 0)
+
+
+# -- an undone merge takes the page's urgency back off the call -------------------------------------------------------
+
+@pytest.mark.parametrize("another", [False, True])
+def test_an_undone_merge_takes_its_urgency_off_the_county_call(tmp_path, monkeypatch, another):
+    rig, phones = rig_of(tmp_path, monkeypatch)
+    monkeypatch.setattr(rig.cad.lists, "is_emergency", lambda typ, sub="": typ in ("HAZARD", "STRUCTURE"))
+    rig.at(20)
+    a = feed_event(rig, "A1", ELSEWHERE, ("PCFD",), typ="INVEST/GAS-ODOR")
+    phones.tick()
+
+    def titles():
+        return [p["aps"]["alert"]["title"] for p in phones.payloads() if p["sizeup"].get("incident") == str(a)]
+
+    county = titles()[-1]
+    rig.at(60)
+    card = rig.page("p1", PAGE)["id"]
+    phones.tick()
+    rig.cad.merge(card, {"into": a, "operator": "Lt. Test"})
+    urgent = "SELECT type FROM incident_page_emergencies WHERE incident_id = ?"
+    assert [r["type"] for r in rig.cad.store.q(urgent, (a,))] == ["HAZARD"]
+    phones.tick()
+    assert titles()[-1] != county
+    if another:                                        # another emergency page is on the call too
+        with rig.cad.store.tx() as db:
+            db.execute("INSERT INTO source_reports (source, ref, rank, incident_id, first_seen, updated_at, data) SELECT source, "
+                       "'other', rank, ?, first_seen, updated_at, ? FROM source_reports WHERE source = 'paging' LIMIT 1",
+                       (a, '{"f": {"type": "STRUCTURE"}}'))
+    rig.cad.merge(card, {"undo": True, "operator": "Lt. Test"})
+    assert [r["type"] for r in rig.cad.store.q(urgent, (a,))] == (["STRUCTURE"] if another else [])
+    phones.tick()
+    assert (titles()[-1] == county) is not another

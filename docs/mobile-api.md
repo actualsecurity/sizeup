@@ -685,7 +685,10 @@ pre-alert is "Airport pre-alert", "Airport alert level 2" or "Aircraft emergency
 
 **It reaches the phone with its sound, or an admin sees that it did not.** A duplicate is better than a miss.
 
-- An alert keeps its sound until Amazon SNS has accepted it for that phone, however often its words change first.
+- Whether a send sounds is decided when it is made, from two things only: what Amazon SNS has already accepted for
+  that phone of this call (nothing, an ordinary sound, a critical one; when), and how the call stands then. So a send
+  that failed or waited keeps its sound, however often the words change first, for as long as the call is news (the
+  "keeps for" time, counted again from an upgrade, a new mayday or a reopening).
 - Everything but a refusal of the message itself is tried again until the alert expires. If the hub cannot tell whether
   a person may have it (a passing error), it stays queued; only a definite no drops it.
 - No cap drops a `dispatch`, `prealert` or `emergency`: an unusual number is shown to admins and still sent. `aircraft`
@@ -700,7 +703,8 @@ an airport alert level is declared or raised, the radio pre-alert is pushed agai
 reopened 10 minutes or more after it last sounded (sooner: updated silently; a phone never reached still gets its
 sound). A notice that becomes an alarm sounds then. When the CAD merges one incident into another, the notification
 carries over to the one that survives: it never says Cancelled for a live call. It is silent for a phone that has heard
-the survivor, and sounds if the phone has not, or if the merged one was an emergency and the survivor is not.
+what the phone heard of either one counts: it is silent for a phone that has heard either as loudly as the survivor now
+calls for, and sounds for one that has not.
 
 **Once per call.** A phone is told a call is an emergency with one critical sound: not again when its type goes to
 non-emergency and back, or when the CAD merges a card that already sounded into the call. A mayday, a declared airport
@@ -785,7 +789,10 @@ alerts" row while the feature is on: how many phones, who has not allowed critic
   cad.sqlite, in the same transaction as the dismissal; a reopen takes it off). Push reads that, not the timeline.
 - An upgrade to emergency is recorded the same way (`incident_upgrades`), so it counts from when it happened.
 - An emergency page on a non-emergency open event is recorded in `incident_page_emergencies`, in the transaction that
-  puts the page on it. A merge waits while a send of the merged card is on the wire.
+  puts the page on it; undoing that page's merge takes the record off again.
+- What each phone has been given is kept per call (`push_given`), written only when SNS accepted a send; the rule that
+  reads it is `sizeup/push/rule.py`. While a send to a phone is on the wire, that phone's next send of the same call (a
+  merged card's included) waits; other phones do not.
 - After a gap (the hub down, or push off), calls older than 4 hours are read once, not sent, and counted in Health, back
   to 7 days. Health is also not ok for calls that closed before they could be sent. A reader that fails keeps its own
   place, and is asked for a stretch longer than 4 hours only every 5 minutes.

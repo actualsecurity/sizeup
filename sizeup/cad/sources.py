@@ -3939,6 +3939,7 @@ class Sources:
                                (card, PAGING, m["ref"], m["into_id"]))
             undo = json.loads(m["undo"] or "{}")
             self._put_back(t, undo)
+            self._page_urgency_undone(t["id"], c, m["ref"])
             with self.store.tx() as db:
                 db.execute("UPDATE page_merges SET merged_at = NULL, merged_by = '', undone_at = ?, undone_by = ? "
                            "WHERE card_id = ? AND into_id = ?", (now, operator or "", card, m["into_id"]))
@@ -3946,6 +3947,27 @@ class Sources:
                 self.store._event(db, t["id"], "feed", f"Page card {_ref(c)} taken back out{by}", operator or "", at=now)
             self.log(f"incident sources: page event {card} merge into event {t['id']} undone")
             return self.store.incident(card)
+
+    def _page_urgency_undone(self, iid: int, card: dict, ref: str) -> None:
+        """The record that the merged card's page made this event an emergency for the app's alerts (store.py
+        page_emergency), taken off with the page; made again when a page still on the event is one."""
+        was = self.store.one("SELECT at, type, subtype FROM incident_page_emergencies WHERE incident_id = ?", (iid,))
+        if was is None:
+            return
+        page = self._report(PAGING, ref)
+        f = (json.loads(page["data"] or "{}").get("f") or {}) if page else {}
+        theirs = {(card["type"] or "", card["subtype"] or ""), (f.get("type") or "", f.get("subtype") or "")}
+        if (was["type"], was["subtype"]) not in theirs:       # another page's, or a duplicate's
+            return
+        left = [json.loads(r["data"] or "{}").get("f") or {} for r in self.store.q(
+            "SELECT data FROM source_reports WHERE source = ? AND incident_id = ?", (PAGING, iid))]
+        with self.store.tx() as db:
+            db.execute("DELETE FROM incident_page_emergencies WHERE incident_id = ?", (iid,))
+            for f in left:
+                typ, sub = f.get("type") or "", f.get("subtype") or ""
+                if self.cad.lists.is_emergency(typ, sub):
+                    self.store.page_emergency(db, iid, typ, sub, was["at"])
+                    break
 
     def _put_back(self, t: dict, undo: dict) -> None:
         """unmerge_page: the feed's incident as it was before the merge, field by field, where nothing changed since."""

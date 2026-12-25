@@ -11,7 +11,7 @@ import pytest
 from sizeup.cad import sources as cad_sources
 from sizeup.cad.service import Cad, Settings
 from sizeup.fence import FencedWrite
-from sizeup.push import service, sns, sources
+from sizeup.push import rule, service, sns, sources
 from sizeup.push.store import Store
 
 ARN = "arn:aws:sns:us-east-1:000000000000:app/APNS/sizeup-test"
@@ -765,7 +765,7 @@ def card_of(hub, **kw):
     return hub.call(source="60 Control page", geo_label="12 Example St", status="queued", **kw)
 
 
-@pytest.mark.parametrize("wait, again", [(service.RESOUND_S, True), (service.RESOUND_S - 30, False)])
+@pytest.mark.parametrize("wait, again", [(rule.RESOUND_S, True), (rule.RESOUND_S - 30, False)])
 def test_a_reopen_sounds_again_only_ten_minutes_after_the_last_sound(hub, wait, again):
     hub.phone()
     card = card_of(hub)
@@ -1011,7 +1011,7 @@ def test_an_emergency_card_merged_into_a_quiet_call_still_sounds_critically(hub,
     hub.sns.fail = [sns.SnsError("Throttling", "x")]
     hub.tick()                                        # the emergency card's send has not got through
     if not heard:                                     # nor had the quiet call's
-        raw_hub(hub, "UPDATE push_outbox SET accepted_rev = 0, state = 'failed' WHERE alert = ?", f"dispatch:{call}")
+        unheard(hub, f"dispatch:{call}", "failed")
     hub.cad.store.dismiss(card, operator="x", into=call)
     before = len(hub.sns.sent)
     hub.tick(10)
@@ -1028,7 +1028,7 @@ def test_a_merge_moves_the_card_to_a_phone_the_other_call_never_reached(hub, sta
     card = card_of(hub, emergency=False)
     hub.sns.fail = [sns.SnsError("Throttling", "x")]
     hub.tick()
-    raw_hub(hub, f"UPDATE push_outbox SET accepted_rev = 0, state = '{state}' WHERE alert = ?", f"dispatch:{call}")
+    unheard(hub, f"dispatch:{call}", state)
     hub.sns.sent.clear()
     hub.cad.store.dismiss(card, operator="x", into=call)
     hub.tick(10)
@@ -1036,8 +1036,10 @@ def test_a_merge_moves_the_card_to_a_phone_the_other_call_never_reached(hub, sta
     assert sounds(hub) == [True]
 
 
-def raw_hub(hub, sql, *args):
-    hub.svc.store.run(sql, args)
+def unheard(hub, alert, state):
+    """As if no send of this alert had reached the phone."""
+    hub.svc.store.run("DELETE FROM push_given WHERE call = ?", (alert,))
+    hub.svc.store.run("UPDATE push_outbox SET state = ? WHERE alert = ?", (state, alert))
 
 
 def test_an_ending_never_sounds(hub):
@@ -1048,7 +1050,7 @@ def test_an_ending_never_sounds(hub):
     hub.cad.store.close(iid, done, operator="x")
     hub.tick()
     hub.sns.fail = [sns.SnsError("Throttling", "x")]
-    hub.tick(service.RESOUND_S)
+    hub.tick(rule.RESOUND_S)
     hub.cad.store.reopen(iid, operator="x")
     hub.tick()                                        # it sounds again, and that send fails
     hub.cad.store.close(iid, done, operator="x")
@@ -1109,8 +1111,6 @@ def test_a_type_going_to_and_from_emergency_is_one_critical_sound(hub):
         flip(hub, iid, False)
         hub.cad.store.update_incident(iid, {"address": f"{hub.clock.t:.0f} Example St"}, "x")
         hub.tick()
-        # the highest it has ever been is kept
-        assert hub.svc.store.one("SELECT escalation FROM push_alerts")["escalation"] == 1
         flip(hub, iid, True)
         hub.tick()
     assert len(loud(hub)) == 1
@@ -1184,3 +1184,153 @@ def test_the_alerts_look_reads_no_table_of_events_through(hub):
     plan = [r["detail"] for r in hub.cad.store.q("EXPLAIN QUERY PLAN " + sources.DISPATCH_SQL, (1.0, 1.0, 1.0))]
     assert not [p for p in plan if re.match(r"SCAN (i|u|p|e|incidents|incident_\w+|events)\b", p)], plan
     assert any("incidents_created" in p for p in plan), plan
+
+
+# -- decided when sent, from what the phone has been given (rule.py) -----------------------------------------------
+
+@pytest.mark.parametrize("given,call,now,expected", [
+    ((0, 0, 0), (2, 0, 100, 0, False), 101, 2),            # never heard of it: the call's own level
+    ((0, 0, 0), (1, 0, 100, 0, False), 101, 1),
+    ((1, 0, 100), (2, 0, 200, 0, False), 201, 2),          # an emergency now
+    ((2, 0, 100), (2, 0, 100, 0, False), 101, 0),          # heard it
+    ((2, 0, 100), (1, 0, 100, 0, False), 101, 0),
+    ((2, 0, 100), (2, 1, 200, 0, False), 201, 2),          # something new (a mayday)
+    ((0, 0, 0), (2, 0, 100, 0, True), 101, 0),             # over
+    ((0, 0, 0), (2, 0, 100, 0, False), 700, 0),            # no news any more
+    ((2, 0, 100), (2, 0, 100, 800, False), 801, 2),        # opened again long after it was heard
+    ((2, 0, 100), (2, 0, 100, 300, False), 301, 0)])       # or soon after
+def test_the_sound_of_a_send(given, call, now, expected):
+    assert rule.sound(rule.Given(*given), rule.Call(*call, ttl=600), now) == expected
+
+
+def fail_once(hub):
+    hub.sns.fail = [sns.SnsError("Throttling", "x")]
+
+
+def test_a_merge_into_a_call_still_unsent_and_a_later_change_is_one_sound(hub):
+    hub.phone()
+    call = card_of(hub, emergency=False)
+    fail_once(hub)
+    hub.tick()                                        # the quiet call's own send has not got through
+    card = card_of(hub)
+    hub.tick()                                        # the emergency card sounds
+    hub.cad.store.dismiss(card, operator="x", into=call)
+    hub.tick(40)
+    hub.cad.store.update_incident(call, {"address": "14 Example St"}, "x")
+    hub.tick(40)
+    assert len(loud(hub)) == 1
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_an_emergency_first_seen_on_a_closed_call_is_heard_when_it_is_reopened(hub, merged):
+    hub.phone()
+    call = card_of(hub, emergency=False)
+    hub.tick()
+    if merged:
+        card = card_of(hub)
+        hub.cad.store.dismiss(card, operator="x", into=call)
+    else:
+        upgrade(hub, call)
+    with hub.cad.store.tx() as db:                    # closed before the watcher looks
+        db.execute("UPDATE incidents SET status = 'closed' WHERE id = ?", (call,))
+    hub.tick()
+    assert loud(hub) == []
+    hub.cad.store.reopen(call, "x")
+    hub.tick(5)
+    assert len(loud(hub)) == 1
+
+
+def test_a_card_on_the_wire_holds_only_that_phone(hub):
+    out = []
+    hub.svc = hub.make(submit=out.append)
+    hub.phone()
+    call = card_of(hub, emergency=False)
+    hub.tick()
+    out.pop(0)()
+    hub.phone("d2", "lee@example.org")
+    card = card_of(hub)
+    hub.tick()                                        # the card to both phones
+    assert len(out) == 2
+    out.pop(0)()                                      # d1's answers, d2's hangs
+    hung = out.pop(0)
+    hub.cad.store.dismiss(card, operator="x", into=call)
+    hub.sns.sent.clear()
+    hub.tick()
+    assert len(out) == 1                              # d1 is sent the call now
+    out.pop(0)()
+    hub.tick(30)
+    assert out == []                                  # d2 waits for its own
+    hung()
+    hub.tick()
+    out.pop(0)()
+    assert len(loud(hub)) == 1                        # (d2's card: it arrived once, and the call is silent to it)
+
+
+def test_after_a_merge_the_phone_keeps_its_one_notification(hub):
+    hub.phone()
+    call = card_of(hub, emergency=False)
+    fail_once(hub)
+    hub.tick()                                        # the call itself never got to the phone
+    hub.svc.store.run("UPDATE push_outbox SET state = 'failed'")
+    card = card_of(hub)
+    hub.tick()                                        # its card did
+    had = hub.sns.sent[-1]
+    hub.cad.store.dismiss(card, operator="x", into=call)
+    hub.tick(40)
+    hub.tick(40)
+    now = hub.sns.sent[-1]
+    assert now[1]["sizeup"]["incident"] == str(call)
+    assert now[2]["AWS.SNS.MOBILE.APNS.COLLAPSE_ID"] == had[2]["AWS.SNS.MOBILE.APNS.COLLAPSE_ID"]
+    assert now[1]["sizeup"]["rev"] > had[1]["sizeup"]["rev"]          # (the app ignores an older one)
+
+
+def test_a_call_upgraded_reaches_a_phone_registered_since_it_was_made(hub):
+    hub.phone()
+    iid = hub.call(emergency=False)
+    hub.tick()
+    hub.clock.t += 60
+    hub.phone("d2", "lee@example.org")
+    upgrade(hub, iid)
+    hub.tick()
+    assert len(loud(hub)) == 2
+
+
+def close_quietly(hub, iid):
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = 'closed' WHERE id = ?", (iid,))
+
+
+def test_a_reopening_before_a_merge_does_not_sound_to_the_cards_phones_again(hub):
+    hub.phone()
+    call = card_of(hub, emergency=False)
+    fail_once(hub)
+    hub.tick()
+    hub.svc.store.run("UPDATE push_outbox SET state = 'failed'")      # the call never got to the phone
+    card = card_of(hub)
+    hub.tick()                                        # the card sounds
+    close_quietly(hub, call)
+    hub.tick(rule.RESOUND_S + 60)
+    hub.cad.store.reopen(call, "x")                   # opened again, before the card is found to be it
+    fail_once(hub)
+    hub.tick()
+    hub.svc.store.run("UPDATE push_outbox SET state = 'failed' WHERE state = 'queued'")
+    hub.cad.store.dismiss(card, operator="x", into=call)
+    for _ in range(3):
+        hub.tick(10)
+    assert len(loud(hub)) == 1
+
+
+def test_a_closed_cards_record_is_not_the_closing_of_the_call_it_joins(hub):
+    hub.phone()
+    card = card_of(hub)
+    hub.tick()
+    close_quietly(hub, card)
+    hub.tick()
+    hub.clock.t += rule.RESOUND_S + 60
+    call = card_of(hub, emergency=False)              # not looked at before the card is found to be it
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET status = 'queued' WHERE id = ?", (card,))
+    hub.cad.store.dismiss(card, operator="x", into=call)
+    for _ in range(3):
+        hub.tick(10)
+    assert len(loud(hub)) == 1

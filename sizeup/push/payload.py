@@ -1,4 +1,4 @@
-"""One outbox row -> what SNS is given: the APNs payload (api/openapi/v1/schemas/PushPayload.yaml) and the message
+"""One send (the alert as it is now, and whether it sounds) -> what SNS is given: the APNs payload (api/openapi/v1/schemas/PushPayload.yaml) and the message
 attributes. UNPROVEN against real SNS and Apple: that SNS passes `interruption-level` and the critical `sound` object
 through unchanged (its documentation names neither)."""
 from __future__ import annotations
@@ -20,11 +20,10 @@ def aps(row: dict, level: str) -> dict:
 
 
 def phase(row: dict) -> str:
-    """"new" (it sounds) until the phone has been sent the alert's latest sounding; then "changed". "ended" is never
-    "new": an ending makes no sound, whatever the phone has had."""
+    """"new" when this send sounds (rule.py), else "changed". "ended" for a call that is over: it never sounds."""
     if row["ended"]:
         return "ended"
-    return "new" if row["accepted_rev"] < row["sound_rev"] else "changed"
+    return "new" if row["sound"] else "changed"
 
 
 def build(row: dict, level: str) -> dict:
