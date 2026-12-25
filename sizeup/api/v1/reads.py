@@ -129,6 +129,11 @@ class Reads:
 
     # -- the person -----------------------------------------------------------------------------------------------
 
+    def incoming_pages(self):
+        """The incoming-page service (sizeup/incoming.py, #1229), None where this hub has no pre-alerts or the button is
+        off. The one thing reached through here that writes: the pre-alert's own tables, never a call or a unit."""
+        return getattr(getattr(self._cad, "prealert", None), "page", None)
+
     def standing(self, principal) -> dict | None:
         """The person's standing in Settings, None when there is none to give (not an email). Read only: an unknown
         email is a viewer and is never added to the CAD. The handler asks it before every route that needs a person

@@ -937,6 +937,11 @@ class Editor:
         out["dispatch"] = self._dispatch_page(L, ov)
         out["reminders"] = reminders.page(ov.get(REM_SECTION))
         out["operators"] = self.operators()
+        if self.page_button():          # (the Users page's tick box; without the button nothing changes)
+            out["incoming_page"] = True
+            held = {r["id"] for r in self.store.q("SELECT id FROM operators WHERE can_page = 1")}
+            for o in out["operators"]:
+                o["can_page"] = o["id"] in held
         out["operator_roles"] = list(OPERATOR_ROLES)
         out["tiers"] = self.tiers()
         out["system"] = self._system(ov, places=len(self._places_cached()[2]))      # (ov is without them)
@@ -4111,6 +4116,27 @@ class Editor:
             r["active"] = bool(r["active"])
         return rows
 
+    # "Can send incoming page" (#1229): a permission of a person, not of a role. Off for everyone until an admin turns
+    # it on; nobody holds or gives it while there is no admin; only shown where the button is on.
+
+    def page_button(self) -> bool:
+        return getattr(getattr(self.cad, "prealert", None), "page", None) is not None
+
+    def known_member(self, email: str) -> dict | None:
+        """{id, name, callsign, email} of the active person who signs in with this email, else None. Writes nothing."""
+        email = (email or "").strip().lower()
+        if not email:
+            return None
+        return self.store.one("SELECT id, name, callsign, email FROM operators WHERE email = ? AND active = 1", (email,))
+
+    def may_send_page(self, email: str) -> dict | None:
+        """known_member() when they may send an incoming page now."""
+        who = self.known_member(email)
+        if who is None or not self.admins():
+            return None
+        r = self.store.one("SELECT can_page FROM operators WHERE id = ?", (who["id"],))
+        return who if r and r["can_page"] == 1 else None
+
     def operator_names(self) -> list[str]:
         return [r["name"] for r in self.store.q("SELECT name FROM operators WHERE active = 1 ORDER BY name COLLATE NOCASE")]
 
@@ -4293,17 +4319,37 @@ class Editor:
             new["active"] = action == "activate"
         else:
             raise CadError("action: add, edit, deactivate or activate")
+        held = bool(self.store.one("SELECT can_page FROM operators WHERE id = ?", (oid,))["can_page"])
+        page = held
+        if action == "edit" and "can_page" in body:
+            if not self.page_button():
+                raise CadError("can_page: the incoming-page button is off here")
+            if not isinstance(body["can_page"], bool):
+                raise CadError("can_page: true or false")
+            page = body["can_page"]
+            if page and not held:
+                if not self.admins():
+                    raise CadError("Make someone an admin first: nobody can give this until there is one")
+                if not (new["active"] and new["email"]):
+                    raise CadError("can_page: for an active person with a sign-in email")
+        if not new["active"] or new["email"] != cur["email"]:
+            page = False            # deactivated or another sign-in: off, and not restored by itself
         diff = {k: (cur[k], new[k]) for k in ("name", "role", "active", "email", "callsign") if cur[k] != new[k]}
-        if not diff:
+        if not diff and page == held:
             return cur
         if guard and _is_admin(cur) and not _is_admin(new):
             self._keep_an_admin([new if o["id"] == oid else o for o in self.operators()],
                                 f"{cur['name']} is the last admin: make someone else an admin first "
                                 "(nobody could change Settings after that)")
         with self.store.tx() as db:
-            db.execute("UPDATE operators SET name = ?, role = ?, active = ?, email = ?, callsign = ?, updated_at = ? WHERE id = ?",
-                       (new["name"], new["role"], int(new["active"]), new["email"], new["callsign"], now, oid))
-            self._audit(db, now, op, "users", cur["name"], {k: a for k, (a, _) in diff.items()}, {k: b for k, (_, b) in diff.items()})
+            db.execute("UPDATE operators SET name = ?, role = ?, active = ?, email = ?, callsign = ?, can_page = ?, "
+                       "updated_at = ? WHERE id = ?",
+                       (new["name"], new["role"], int(new["active"]), new["email"], new["callsign"], int(page), now, oid))
+            if diff:
+                self._audit(db, now, op, "users", cur["name"], {k: a for k, (a, _) in diff.items()},
+                            {k: b for k, (_, b) in diff.items()})
+            if page != held:                                       # its own entry
+                self._audit(db, now, op, "users", f"{cur['name']} (can send incoming page)", held, page)
             if "platform_admin" in (cur["role"], new["role"]) and "role" in diff:     # its own entry
                 self._audit(db, now, op, "users", f"{cur['name']} (platform_admin)", cur["role"], new["role"])
         if "active" in diff and not new["active"] or "email" in diff:
@@ -4659,13 +4705,18 @@ class Editor:
             if ops is not None:
                 for o in ops:      # an email the file gives someone else moves to them (the file wins)
                     if o["email"]:
-                        db.execute("UPDATE operators SET email = '' WHERE email = ? AND name != ?", (o["email"], o["name"]))
+                        db.execute("UPDATE operators SET email = '', can_page = 0 WHERE email = ? AND name != ?",
+                                   (o["email"], o["name"]))
                 for o in ops:
                     row = db.execute("SELECT id FROM operators WHERE name = ?", (o["name"],)).fetchone()
                     if row:
-                        db.execute("UPDATE operators SET name = ?, role = ?, active = ?, email = ?, callsign = ?, updated_at = ? "
-                                   "WHERE id = ?", (o["name"], o.get("role", "dispatcher"), int(o.get("active", True)),
-                                                    o["email"], o["callsign"], now, row[0]))
+                        # (a file neither carries nor gives "can send incoming page"; a deactivated or re-emailed
+                        # person loses it, as by hand: email on the right of CASE is the row's before this)
+                        db.execute("UPDATE operators SET name = ?, role = ?, active = ?, "
+                                   "can_page = CASE WHEN email = ? AND ? THEN can_page ELSE 0 END, email = ?, "
+                                   "callsign = ?, updated_at = ? WHERE id = ?",
+                                   (o["name"], o.get("role", "dispatcher"), int(o.get("active", True)), o["email"],
+                                    int(o.get("active", True)), o["email"], o["callsign"], now, row[0]))
                     else:
                         db.execute("INSERT INTO operators (name, role, active, created_at, updated_at, email, callsign) "
                                    "VALUES (?, ?, ?, ?, ?, ?, ?)", (o["name"], o.get("role", "dispatcher"),
