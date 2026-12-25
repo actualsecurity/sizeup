@@ -188,10 +188,14 @@ POST /api/cad/incident/<id>/note          {text, units?: ["E63"], places?: [{lab
 GET  /api/cad/incident/<id>/units?q=e6    unit autocomplete: on the event first, then fire units, then the rest
 POST /api/cad/incident/<id>/recommend     {type?, subtype?}      -> {units, unfilled, already, card, note}
 POST /api/cad/incident/<id>/feed-use      {field: type|location} -> the event: the CAD feed's value over a person's (#297)
-POST /api/cad/incident/<id>/merge         {into, operator?} a page's own queued card merged into the CAD feed's event it
+POST /api/cad/incident/<id>/merge         {into, nested?, operator?} (nested true: from the "Same call?" row, 400 when
+                                          no longer shown there) a page's own queued card merged into the CAD feed's event it
                                           is (the card's "Merge into #N", sizeup/cad/pagematch.py): its page goes there,
                                           the card dismissed | {undo: true, operator?} that merge undone (the card queued
                                           again). Dispatchers and admins; 400 for a card with units on it
+POST /api/cad/incident/<id>/separate      {operator?} a page shown inside a county call's card ("Same call?", incident
+                                          nested_in {into, ref, address, why}, sizeup/cad/pagenest.py) kept as its own
+                                          call: its own card from then on, remembered. Dispatchers and admins
 POST /api/cad/incident/<id>/auto-undo     {step, operator?}  an automatic step (60 Control dispatching, #311; the event's
                                           auto.steps) taken back: the unit (or the close) is then a person's
 POST /api/cad/incident/<id>/keep          {traffic_id, undo?, operator?}  an automatic radio-log link (mention / fireground,
@@ -510,7 +514,7 @@ class NeedsConfirm(CadError):
 
 JSON = "application/json"
 MAX_BODY = 65536
-INCIDENT = re.compile(r"/api/cad/incident/(\d{1,9})(?:/(accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade|attach|link|unlink|keep|return|feed-use|auto-undo|merge))?")
+INCIDENT = re.compile(r"/api/cad/incident/(\d{1,9})(?:/(accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade|attach|link|unlink|keep|return|feed-use|auto-undo|merge|separate))?")
 INCIDENT_CHANNEL = re.compile(r"/api/cad/incident/(\d{1,9})/channel")          # its operating channel (opchannel.py)
 SUGGEST = re.compile(r"/api/cad/incident/(\d{1,9})/units")
 HERE = re.compile(r"/api/cad/incident/(\d{1,9})/here")                          # History here (#403)
@@ -584,7 +588,7 @@ ADMIN_READS = {
 # route inventory fails on a POST path with no entry).
 WRITES = (
     (re.compile(r"/api/cad/incident(?:/\d{1,9}(?:/(?:accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade"
-                r"|attach|link|unlink|keep|return|feed-use|auto-undo|merge))?)?"), "dispatch"),      # events, notes, dispatches, radio links
+                r"|attach|link|unlink|keep|return|feed-use|auto-undo|merge|separate))?)?"), "dispatch"),      # events, notes, dispatches, radio links
     (INCIDENT_CHANNEL, "dispatch"),                                         # an event's operating channel (opchannel.py)
     (NOTIF_KIND, "dispatch"),                                               # a notification's sub-type (notif.py)
     (NOTIF_HYD, "app"),                                                     # ... its hydrants: hydrant edits are the app admins'
@@ -685,7 +689,7 @@ def _created(m, b, o, c):
 def _on_incident(m, b, o, c):
     iid, act = int(m.group(1)), m.group(2)
     n = _number(c, iid)
-    ev = n or ("a 60 Control page" if act in ("dismiss", "accept", "reopen", "merge") else f"event {iid}")
+    ev = n or ("a 60 Control page" if act in ("dismiss", "accept", "reopen", "merge", "separate") else f"event {iid}")
     if act is None:                      # a quiet edit / one after close: said so, not read as a live change
         how = "Quiet edit (after close)" if o.get("status") == "closed" else "Quiet edit" if b.get("quiet") is True else "Edited"
         return f"{how} {ev}: {', '.join(k for k in b if k not in ('operator', 'quiet')) or 'nothing'}", n
@@ -704,6 +708,8 @@ def _on_incident(m, b, o, c):
             return f"Undid the merge of {ev}: back in the queue", n
         return f"Merged {ev} into {_number(c, b['into']) or 'event ' + str(b['into'])}" if isinstance(b.get("into"), int) \
             else f"Merged {ev}", n
+    if act == "separate":
+        return f"Kept {ev} as its own call", n
     if act == "reopen":
         return f"Reopened {ev}" + (f": {o['status']}" if o.get("status") else ""), n
     if act == "note":
@@ -1864,7 +1870,8 @@ class CadApi:
             fn = {None: c.update, "accept": c.accept, "dismiss": c.dismiss, "close": c.close, "reopen": c.reopen, "note": c.note,
                   "recommend": c.recommend, "preview": c.preview, "dispatch": c.dispatch, "upgrade": c.upgrade,
                   "attach": c.attach, "link": c.link_traffic, "unlink": c.unlink_traffic, "keep": c.keep_traffic,
-                  "return": c.return_unit, "feed-use": c.feed_use, "auto-undo": c.auto_undo, "merge": c.merge}[action]
+                  "return": c.return_unit, "feed-use": c.feed_use, "auto-undo": c.auto_undo, "merge": c.merge,
+                  "separate": lambda i, b: c.sources.separate_page(i, str(b.get("operator") or "")[:320])}[action]
             return fn(iid, body)
         if m := UNIT.fullmatch(path):
             return c.unit_status(int(m.group(1)), body)

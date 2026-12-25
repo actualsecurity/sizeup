@@ -157,6 +157,22 @@
   .q-merge { margin-block-start: var(--s-1); font-weight: 700; }
   .qmerge { margin-block: var(--s-1); font-weight: 700; }
   .qmerge[hidden] { display: none; }
+  /* a page that may be this call's second copy, inside the call's card (sizeup/cad/pagenest.py): "Same call?", what the
+     page heard, its audio, Merge or Separate. Boxed and accented so it is never missed. */
+  .q-nest { margin-block-start: var(--s-1); padding: var(--s-1) var(--s-2); border: 1px solid var(--warn, #E0A030);
+            border-inline-start-width: 4px; border-radius: var(--r-1, 4px); display: flex; flex-direction: column; gap: var(--s-0); cursor: default; }
+  .q-nest .qn-h { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-2); align-items: baseline; }
+  .q-nest .qn-t { color: var(--dim); }
+  .q-nest .qn-a { all: unset; cursor: pointer; overflow-wrap: anywhere; min-block-size: var(--ctl-sm); text-decoration: underline dotted; }
+  .q-nest .qn-a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  .q-nest .qn-w { all: unset; cursor: pointer; overflow-wrap: anywhere; min-block-size: var(--ctl-sm); display: -webkit-box;
+                  -webkit-box-orient: vertical; -webkit-line-clamp: 5; line-clamp: 5; overflow: hidden; }
+  .q-nest .qn-w.all { display: block; }
+  .q-nest .qn-w:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  .q-nest .qn-b { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); }
+  .q-nest .qn-b button { min-block-size: var(--ctl-lg); }   /* (the --ctl tokens are 44 px and up for a finger) */
+  @media (pointer: coarse) { .q-nest .qn-b button, .q-nest .qn-a { min-inline-size: var(--ctl); } }
+  .d-nested { display: flex; flex-direction: column; gap: var(--s-1); margin-block-start: var(--s-3); }
   .qi .chips { margin-block-start: var(--s-1); }
   /* from the Overview's old cards (#217): a rig on the call talking now lights the card and rings its chip, with a TX
      line; the call's newest transmission and note, one line each, on the Overview only */
@@ -1334,7 +1350,7 @@
      swing, never on/off), its chip ("Pending 6 min", "DP 6 min") the click's OK; reduced motion: a steady highlight */
   [data-rem] { --rem: var(--warn); }
   /* (not over who is talking, nor a call's live ring: those keep their own cue while it lasts) */
-  :is(.q > li.qi, .ov-card, .ulist > li.urow, .on-units > li.ou, .card.inc > .card-head)[data-rem]:not(.talking, .live) {
+  :is(.q > li.qi, .q-nest, .ov-card, .ulist > li.urow, .on-units > li.ou, .card.inc > .card-head)[data-rem]:not(.talking, .live) {
     outline: 2px solid var(--rem); outline-offset: -2px; animation: rempulse 2s ease-in-out infinite;
   }
   :is(.chip, .b-unit)[data-rem]:not(.talking) { outline: 2px solid var(--rem); outline-offset: 1px; animation: rempulse 2s ease-in-out infinite; }
@@ -1356,7 +1372,7 @@
   .cm-rig .lbl .rem-chip { margin-inline-start: var(--s-0); padding-inline: var(--s-0); font: inherit; }
   @media (prefers-reduced-motion: reduce) {
     [data-rem], [data-rem] .lbl { animation: none !important; }
-    :is(.q > li.qi, .ov-card, .ulist > li.urow, .on-units > li.ou, .card.inc > .card-head, .chip, .b-unit)[data-rem]:not(.talking, .live),
+    :is(.q > li.qi, .q-nest, .ov-card, .ulist > li.urow, .on-units > li.ou, .card.inc > .card-head, .chip, .b-unit)[data-rem]:not(.talking, .live),
     .cm-rig.rv[data-rem]:not(.talking) .lbl { background-color: color-mix(in srgb, var(--rem) 16%, var(--raised)); }
   }
 
