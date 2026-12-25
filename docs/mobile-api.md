@@ -1056,11 +1056,11 @@ department's earlier calls there. A device, the `reads` flag, the `read` role; t
   the call moves or the data changes (64 answers at most). A request waits 3 s at most for another's answer, then says
   `failed`. An answer whose hose lays faulted is not kept.
 
-### 10.3 Responder status and duty (#567, spec only)
+### 10.3 Responder status and duty (#567)
 
-To replace IamResponding in the app. **Nothing is served yet.** The paths are in `api/openapi/v1/paths/`
-(`responders`, `me-response`, `duty`, `me-duty`) but not in `openapi.yaml`, because a test requires the served routes
-and the spec's paths to be the same set: each goes in with its handler.
+To replace IamResponding in the app. **Served behind the `responders` feature, off by default:** `[mobile] features` with
+`auth` and `responders` (the hub refuses to start with `responders` and no `auth`). The web console shows none of it
+yet, and the app polls until the live kinds below are built.
 
 | Endpoint | What |
 |---|---|
@@ -1116,9 +1116,9 @@ page taken back out for any other reason (the call was over, someone worked on t
 reason recorded) keeps what was shown: an answer **tapped** while the two were one keeps counting on both, so nobody
 vanishes, until that person next answers on the card it was given on; an answer tapped after it was taken out counts on
 its own card only. If they become one call again, the latest tap counts on both. A closed call reads as at its close.
-**The handlers' PR must** have the hub call `settle()` right after calls change, on the leader, so that the pair is on
-record even when nobody had answered or looked, and test this against nesting's real code (#1228) before the routes go
-live.
+The pair is on record even when nobody had answered or looked: the leader calls `settle()` within half a second of a
+change to the CAD, on a thread of its own, so no CAD write waits for it. **Before the feature is turned on,** this is
+tested against nesting's real code (#1228).
 
 **Duty.** An `until` may be at most 7 days after the tap. With no `until` it ends 24 h after the tap that set it (decided 2026-12-24), so a forgotten one does not stay on the list.
 
