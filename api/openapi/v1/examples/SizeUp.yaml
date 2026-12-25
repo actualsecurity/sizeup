@@ -15,6 +15,29 @@ history:
     false_alarms: 1
     by_type:
       - {type: ALARM, total: 1}
+around:
+  weather:
+    observed_at: 1767222000.0
+    station: KHPN
+    wind: {mph: 14, gust_mph: 27, from_deg: 315, from: NW}
+    temp_f: 29
+    temp_concern: freezing
+    precipitation: Light Snow
+  alerts:
+    checked_at: 1767225600.0
+    items:
+      - {event: Winter Storm Warning, level: warning, until: 1767250800.0}
+  roads:
+    checked_at: 1767225600.0
+    sources: [511NY, Thruway]
+    way_in_checked: true
+    items:
+      - {text: "Road closed: Example Ave between Sample St and Test St until 3:00 PM (511NY)", closure: full, road: Example Ave, where: way_in, stations: [Station 1], distance_ft: 2100, until: 1767250800.0, updated: 1767200000.0, source: 511NY}
+  rail:
+    as_of: ""
+    items:
+      - {name: Example Rail Line, distance_ft: 180, note: "Overhead wires: treat as live"}
+  highways: {as_of: "2026-01-01", items: []}
 failed: []
 server_time: 1767225800.0
 rev: 5a6b7c8d9e0f1a2b

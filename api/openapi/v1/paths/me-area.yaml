@@ -1,10 +1,11 @@
 put:
   operationId: putMyArea
-  summary: Report in or out
+  summary: Report in or out, and at which firehouse
   description: >
-    Sent by the phone when it crosses the boundary, and again whenever it gets to run
+    Sent by the phone when it crosses the edge of a region, and again whenever it gets to run
     and can check, so the value does not expire while the phone is working. It expires 12 h after `age_s` says it
-    was found. A report already that old changes nothing (superseded). No history is kept.
+    was found. A report already that old changes nothing (superseded). No history of it is kept. With `at`, the hub also
+    sets automatic duty (on after 5 minutes there, off 30 minutes after leaving); duty set by hand is not touched.
   requestBody:
     required: true
     content:
