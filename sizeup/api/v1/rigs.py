@@ -39,7 +39,12 @@ def _body(ctx, only: str):
 
 
 def _number(v, least: float, most: float) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and least <= v <= most
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v) and least <= v <= most
+    except OverflowError:                      # a whole number too large to be a float
+        return False
 
 
 def _newest(fixes) -> dict:

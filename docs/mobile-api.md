@@ -1116,6 +1116,11 @@ Signing the chosen phone out or revoking it frees the choice, and the hub forget
 phone sends. `my_rig.this_phone` tells a phone which it is. The chosen phone and "not in the rig" are kept across a hub
 restart; a tap that isn't allowed changes nothing.
 
+**Only what was taken while sharing.** A fix counts only if it was taken after the unit was put on the call (for a
+return, the call it is returning from) and after the person's last tap, either way, with 5 s of margin. An earlier one,
+such as a place a phone had cached, is answered like any old one (`kept` false, go on). The hub keeps the time of the
+last tap, never a place, so this holds across a handover. An app drops such a location itself rather than send it.
+
 **A phone not in its rig matters.** Dispatch recommendations use these places, so a phone tied to a rig and somewhere
 else could get the wrong unit sent. While sharing, the app says which rig the phone is acting as and that it must be in
 it, with a large **Not in the rig** button. That stops it at once for this call and tells the hub (`in_rig: false`),

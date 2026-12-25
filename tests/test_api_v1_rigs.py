@@ -35,7 +35,7 @@ class Api:
         return status, json.loads(out) if out else None, extra
 
     def send(self, who="tab", *fixes):
-        self.clock.t += 5
+        self.clock.t += 10
         return self.call("PUT", POSITION, who, {"fixes": list(fixes) or [SPOT]})
 
 
@@ -137,6 +137,8 @@ def test_a_handover_during_a_tap_is_the_servers_to_answer(api, monkeypatch):
     (POSITION, {"fixes": [SPOT], "unit": "E61"}), (POSITION, {"fixes": [{"lat": 41, "lon": -73}]}),
     (POSITION, {"fixes": [{**SPOT, "lat": "41"}]}), (POSITION, b'{"fixes":[{"lat":NaN,"lon":0,"age_s":0}]}'),
     (POSITION, None), (PHONE_TAP, {"in_rig": "yes"}), (PHONE_TAP, {"in_rig": True, "device": "x"}),
+    *((POSITION, {"fixes": [{**SPOT, name: sign * 10 ** 400}]}) for name in
+      ("lat", "lon", "age_s", "heading", "speed", "accuracy") for sign in (1, -1)),
 ])
 def test_a_body_that_is_not_the_specs_is_refused(api, path, body):
     status, got, _ = api.call("PUT", path, body=body)
