@@ -68,7 +68,8 @@ window.PreAlert = (() => {
 
   // p.page: the app's incoming-page button is on it (sizeup/incoming.py): {by, at, rang, cancelled}
   const pressed = (p) => p.page && !p.page.cancelled;
-  const what = (p) => p.test ? "Test ring" : !pressed(p) ? "Phone ringing" : p.page.rang ? "Phone ringing + incoming page" : "Incoming page";
+  // (a row the button made says so in its source, also when the feature has been switched off since)
+  const what = (p) => p.test ? "Test ring" : !pressed(p) ? (p.source === "Incoming page" ? p.source : "Phone ringing") : p.page.rang ? "Phone ringing + incoming page" : "Incoming page";
 
   function row(p, deps) {
     const li = el("li", "pa" + (p.test ? " test" : ""));

@@ -6,9 +6,12 @@ import base64
 import hashlib
 import json
 import secrets
+import shutil
 import socket
+import subprocess
 import time
 import uuid
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
@@ -17,8 +20,9 @@ from jsonschema import Draft202012Validator
 
 from sizeup import app as sizeup_app
 from sizeup import config, incoming
+from sizeup.api.v1 import limits
 from sizeup.api.v1.handler import V1
-from sizeup.api.v1.principal import Principal
+from sizeup.api.v1.principal import Principal, Refusal
 from sizeup.api.v1.switches import Switches
 from sizeup.api.v1.tokens import ENV as TOKEN_KEYS
 from sizeup.app import make_app
@@ -47,6 +51,9 @@ class Clock:
 
     def __call__(self):
         return self.t
+
+
+NODE = shutil.which("node") or shutil.which("node", path="/opt/homebrew/bin:/usr/local/bin")
 
 
 class Hub:
@@ -557,6 +564,97 @@ def test_a_slow_body_holds_no_slot(tmp_path):
     code = h.v1.respond("PUT", f"/api/v1/me/incoming-pages/{uuid.uuid4()}", "", {"Authorization": JORDAN},
                         read=lambda n: asked.append(n) or b'{"age_s": 0}')[0]
     assert code == 503 and asked                            # the body was in before a slot was asked for
+
+
+# -- a PUT's body is read before a slot is taken -------------------------------------------------------------------
+
+def _one_device(h):
+    """The hub's handler with one device a person (Hub's own resolver makes a new one each request)."""
+    h.v1.resolver = lambda headers: Principal(f"dev-{headers['Authorization']}", headers["Authorization"])
+    h.allow("Jordan", "Val")
+
+
+def _put(h, email=JORDAN, read=None, peer="198.51.100.7"):
+    status, raw, _, _ = h.v1.respond("PUT", f"/api/v1/me/incoming-pages/{uuid.uuid4()}", "", {"Authorization": email},
+                                     peer, read or (lambda n: b'{"age_s": 0}'))
+    return status, json.loads(raw)
+
+
+def test_how_many_bodies_of_one_device_are_read_at_once(tmp_path):
+    h = Hub(tmp_path)
+    _one_device(h)
+    for _ in range(limits.DEVICE_BODIES):
+        assert h.v1.limits.start_body(f"dev-{JORDAN}") == 0
+    asked = []
+    status, got = _put(h, read=lambda n: asked.append(n))
+    assert (status, got["error"]["code"], asked) == (429, "rate_limited", [])
+    assert _put(h, VAL)[0] == 200                                   # another phone on the same network: its own
+    h.v1.limits.end_body(f"dev-{JORDAN}")
+    assert _put(h)[0] != 429
+
+
+def test_how_many_bodies_in_all(tmp_path, monkeypatch):
+    h = Hub(tmp_path)
+    _one_device(h)
+    monkeypatch.setattr(limits, "DEVICE_BODIES_TOTAL", 1)
+    assert h.v1.limits.start_body("dev-other") == 0
+    assert _put(h)[0] == 503
+    h.v1.limits.end_body("dev-other")
+    assert _put(h)[0] == 200
+
+
+def test_the_counter_is_given_back_when_a_read_fails(tmp_path):
+    h = Hub(tmp_path)
+    _one_device(h)
+
+    def broken(n):
+        raise OSError("gone")
+    for _ in range(limits.DEVICE_BODIES + 1):
+        assert _put(h, read=broken)[0] == 500
+
+
+def test_the_sign_ins_reads_and_a_devices_do_not_hold_each_other_up(tmp_path):
+    h = Hub(tmp_path)
+    _one_device(h)
+    peer = "198.51.100.7"
+    for _ in range(limits.READS_PER_NETWORK):
+        assert h.v1.limits.start_read(peer) == 0                    # the address's sign-in reads: all taken
+    assert _put(h, peer=peer)[0] == 200
+    h.v1.limits.end_read(peer)
+    for i in range(limits.DEVICE_BODIES_TOTAL):
+        assert h.v1.limits.start_body(f"dev-{i}") == 0              # every signed-in read taken
+    assert h.v1.limits.start_read(peer) == 0
+
+
+@pytest.mark.parametrize("code", ["device_revoked", "token_expired", "user_inactive"])
+def test_a_device_is_looked_up_again_once_the_body_is_in(tmp_path, code):
+    h = Hub(tmp_path)
+    _one_device(h)
+
+    def read(n):                                                    # revoked while the body came in
+        h.v1.resolver = lambda headers: Refusal(code, "no longer")
+        return b'{"age_s": 0}'
+    status, got = _put(h, read=read)
+    assert (status, got["error"]["code"]) == (401, code) and h.rows() == []
+
+
+# -- the console, the feature switched off since --------------------------------------------------------------------
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_a_pressed_row_is_still_an_incoming_page_once_the_feature_is_off():
+    js = Path(web_server.__file__).parent / "static" / "prealert.js"
+    script = """
+    const said = [];
+    global.setInterval = () => 0;
+    global.window = global;
+    global.Radio = { prealert: (title) => said.push(title) };
+    require(process.argv[1]);
+    window.PreAlert.notify({ open: [] });
+    window.PreAlert.notify({ open: [{ id: 1, source: "Incoming page" }, { id: 2, source: "Tapout HQ phone" }] });
+    console.log(JSON.stringify(said));
+    """
+    out = subprocess.run([NODE, "-e", script, str(js)], capture_output=True, text=True, timeout=30)
+    assert json.loads(out.stdout) == ["Incoming page", "Phone ringing"], out.stderr
 
 
 # -- end to end, with the real sign-in --------------------------------------------------------------------------------
