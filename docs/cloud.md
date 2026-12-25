@@ -1252,8 +1252,8 @@ Access sends every request it lets through to the origin with a signed JWT
 * **uses the email as the operator**: every CAD write (events, notes, dispatches, unit status, run
   cards, radio IDs, Settings edits and their audit) records the signed-in person, whatever the page
   sent (`CadApi.post`). The name comes from **Settings → Users**, where an operator can have a
-  sign-in email and a callsign; someone signing in for the first time is added under their email,
-  "not named yet", for an admin to name. Recorded as `Alex <alex@example.org>` (just the email
+  sign-in email and a callsign; someone signing in for the first time is added under their email
+  as a viewer, "not named yet", for an admin to name and give a role. Recorded as `Alex <alex@example.org>` (just the email
   until named): the chronology shows "Alex" with the email as its tooltip, the audit log and CSV
   exports the whole thing.
 * **shows it**: `GET /api/cad/whoami` → `{email, name, callsign, source: "access" | "none", role,
@@ -1332,7 +1332,7 @@ on the file the old build will open), before it starts.
 **No admin yet:** until there is an *active platform admin with a sign-in email*, anyone signed in may do what
 a platform admin does, so the first person can set things up (Settings says "No admin yet: anyone signed in
 can change settings. Make someone an admin."). Someone signing in for the first time is added as a
-dispatcher. **No lockout:** once there is such an admin, the last one can't be demoted, deactivated or
+viewer (read-only), for an admin to raise in Settings > Users, where new people are listed first. **No lockout:** once there is such an admin, the last one can't be demoted, deactivated or
 have their email removed, and a settings import can't leave none (`409`, dry run included): make
 someone else an admin first.
 
