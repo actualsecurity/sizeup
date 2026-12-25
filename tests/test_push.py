@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+from sizeup.cad import alarms as cad_alarms
 from sizeup.cad import sources as cad_sources
 from sizeup.cad.service import Cad, Settings
 from sizeup.fence import FencedWrite
@@ -1562,7 +1563,7 @@ def test_a_mayday_that_becomes_ours_when_our_call_is_entered_after_it_sounds_the
     heard = datetime.fromtimestamp(hub.clock.t, TZ).strftime("%H:%M")
     mayday(hub)
     hub.tick()
-    hub.tick(2 * 3600)
+    hub.tick(20 * 60)
     assert hub.sns.sent == []
     hub.call()
     hub.tick()
@@ -1610,29 +1611,95 @@ def test_a_restart_after_a_late_yes_sends_nothing_twice(hub, monkeypatch):
     assert sounds(hub) == [True]
 
 
-@pytest.mark.parametrize("heard", ["", "mayday mayday"])
-def test_a_yes_after_the_all_clear_sends_nothing(hub, monkeypatch, heard):
+def clear(hub):
+    hub.cad.alarms.all_clear(hub.cad.store.one("SELECT id FROM alarms")["id"], {"operator": "Lt. Test"})
+
+
+def test_a_first_alert_due_after_the_all_clear_is_an_ordinary_one_that_says_so(hub, monkeypatch):
     ours = [False]
     decides(hub, monkeypatch, lambda alarm: ours[0])
     hub.phone()
-    mayday(hub, text=heard)
+    mayday(hub)
     hub.tick()
-    hub.cad.alarms.all_clear(hub.cad.store.one("SELECT id FROM alarms")["id"], {"operator": "Lt. Test"})
-    hub.tick()
+    clear(hub)
+    hub.tick(60)
     ours[0] = True
     hub.tick()
     hub.tick()
-    assert hub.sns.sent == []
+    assert level(hub) == ("active", True) and len(hub.sns.sent) == 1, hub.sns.sent
+    assert titles(hub)[0].startswith("Already cleared: MAYDAY") and hub.sns.sent[0][1]["sizeup"]["phase"] == "new"
+    hub.svc = hub.make()
+    hub.tick()
+    hub.tick(60)
+    assert len(hub.sns.sent) == 1
 
 
-def test_a_button_that_becomes_ours_four_hours_on_sends_nothing(hub, monkeypatch):
+def test_an_alert_queued_when_the_all_clear_came_is_no_longer_critical(hub):
+    hub.phone()
+    fail_once(hub)
+    mayday(hub)
+    hub.tick()
+    clear(hub)
+    hub.tick(60)
+    hub.tick(60)
+    assert level(hub) == ("active", True) and titles(hub)[-1].startswith("Already cleared: "), titles(hub)
+
+
+def test_a_button_resolved_before_it_was_ours_sends_nothing(hub, monkeypatch):
     ours = [False]
     decides(hub, monkeypatch, lambda alarm: ours[0])
     hub.phone()
     button(hub)
     hub.tick()
-    hub.tick(rule.HOLD_S + 60)
+    clear(hub)
+    hub.tick()
     ours[0] = True
     hub.tick()
     hub.tick()
     assert hub.sns.sent == []
+
+
+@pytest.mark.parametrize("cleared", [False, True])
+@pytest.mark.parametrize("heard", ["", "mayday mayday"])
+def test_no_first_alert_starts_past_the_age_ntfys_has(hub, monkeypatch, heard, cleared):
+    ours = [False]
+    decides(hub, monkeypatch, lambda alarm: ours[0])
+    hub.phone()
+    mayday(hub, text=heard)
+    hub.tick()
+    if cleared:
+        clear(hub)
+    hub.tick(cad_alarms.MAX_AGE_S * cad_alarms.LATE_FILL_SLACK + 60)
+    ours[0] = True
+    hub.tick()
+    hub.tick()
+    assert hub.sns.sent == []
+
+
+def test_a_retry_after_an_all_clear_not_read_yet_waits_and_then_is_ordinary(hub):
+    hub.phone()
+    fail_once(hub)
+    mayday(hub)
+    hub.tick()                                        # started while open, not delivered
+    clear(hub)
+    hub.clock.t += 120
+    hub.svc._pick()                                   # the retry comes before the next look at the CAD
+    assert hub.sns.sent == []
+    hub.tick()
+    hub.tick()
+    assert level(hub) == ("active", True) and len(hub.sns.sent) == 1, hub.sns.sent
+    assert titles(hub)[0].startswith("Already cleared: MAYDAY")
+
+
+def test_a_critical_mayday_waits_at_apple_no_longer_than_its_4_hours_and_the_all_clear_replaces_it(hub):
+    hub.phone()
+    heard = hub.clock.t
+    mayday(hub)
+    hub.tick()
+    clear(hub)
+    hub.tick()
+    (_, first, a), (_, done, b) = hub.sns.sent
+    assert first["aps"]["interruption-level"] == "critical" and first["sizeup"]["expires_at"] <= heard + rule.HOLD_S + 5
+    ident = "AWS.SNS.MOBILE.APNS.COLLAPSE_ID"
+    assert a[ident] == b[ident] and "sound" not in done["aps"]
+    assert done["sizeup"]["expires_at"] >= first["sizeup"]["expires_at"]

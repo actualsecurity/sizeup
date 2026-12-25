@@ -384,6 +384,8 @@ def test_random_orders_keep_the_sound_rule(block, monkeypatch):
     for seed in range(block * SEEDS, (block + 1) * SEEDS):
         with monkeypatch.context() as m:
             m.setattr(sources, "should_alert", lambda cad, alert: True)     # (no CAD behind the model's alarms)
+            m.setattr(sources, "is_cleared", lambda cad, alert: False)
+            m.setattr(sources, "has_words", lambda cad, alert: False)
             try:
                 w = run(seed, m)
             except AssertionError as e:

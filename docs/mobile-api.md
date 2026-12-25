@@ -719,8 +719,13 @@ pre-alert is "Airport pre-alert", "Airport alert level 2" or "Aircraft emergency
   that failed or waited keeps its sound, however often the words change first, for as long as the call is news (the
   "keeps for" time, counted again from an upgrade, a new mayday or a reopening).
 - **An open mayday keeps longer.** While nobody has pressed All clear (acknowledged is still open; a drill keeps the
-  ordinary times), it sounds critically on a phone that has not heard it until 4 hours after it was heard on the radio,
-  and its text says when that was ("heard 19:00"). After the 4 hours it is shown without a sound.
+  ordinary times), an alert started in time and not delivered may be tried again, critically, until 4 hours after it was
+  heard, and its text says when that was ("heard 19:00"). A critical one waiting at Apple expires then too. After the 4
+  hours it is shown without a sound.
+- **A first alert of a radio alarm** starts no later than ntfy's would (`first_alert_until`, about 33 minutes after the
+  alarm ended or was last pressed). One first due after the All clear is still sent when alarm words were heard: an
+  ordinary alert, never critical, "Already cleared: MAYDAY ...". A button resolved with no words heard is not. The All
+  clear is read again before every try, and an All clear has the same collapse id as the alert it replaces.
 - A send whose outcome is not known (timed out, a server error) may be on the phone: later changes and the end are sent
   to that phone too.
 - After 10 changes to one alert, further ones go only to phones that have heard less than it now calls for. An end is
@@ -841,10 +846,10 @@ alerts" row while the feature is on: how many phones, who has not allowed critic
   call is over, it is not.
 - A heard alarm is open until its All clear (`held_until_clear`, sizeup/cad/alarms.py). Whether one of our radio alarms
   alerts is asked in one place, `should_alert` (sizeup/push/sources.py), when composed and before a phone's first send;
-  a later yes alerts then, with its sound while within 4 hours of when it was heard, never after the All clear. The
+  a later yes alerts then, with its sound, within the limit on a first alert above. The
   answer is the CAD's (`Alarms.push_decision`, #1276).
 - After a gap (the hub down, or push off), calls older than 4 hours are read once, not sent, and counted in Health, back
-  to 7 days (an open mayday is still shown, without a sound). Health is also not ok for calls that closed before they could be sent. A reader that fails keeps its own
+  to 7 days. Health is also not ok for calls that closed before they could be sent. A reader that fails keeps its own
   place, and is asked for a stretch longer than 4 hours only every 5 minutes.
 - A non-emergency feed or page event sounds, never critically: `NON_EMERGENCY_QUIET` in `sizeup/push/sources.py`.
 

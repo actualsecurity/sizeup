@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Callable
 
 from sizeup import addrunit
+from sizeup.cad import alarms as cad_alarms
 from sizeup.cad import pagenest
 from sizeup.cad.alarms import held_until_clear
 from sizeup.cad.sources import FEED_SOURCE, MATCH_WINDOW_S, PAGE_SOURCE, PAGING, alert_location
@@ -50,7 +51,8 @@ class Alert:
     skip: str = ""                      # not to be sent: "late" (counted in Health), "notice" (an alarm not yet one)
     merged_into: str = ""               # this row is now part of that alert: carried over, never "Cancelled"
     raised: float = 0.0                 # when the escalation happened, 0: not known
-    said: float = 0.0                   # a radio alarm: when it was said or pressed
+    words: bool = False                 # a radio alarm with alarm words heard: still told after its All clear
+    first_until: float = 0.0            # a radio alarm: no first alert starts after this (as ntfy's), 0: no limit
     heard: float = 0.0                  # a mayday still open (no All clear): when it was heard on the radio, else 0
 
     @property
@@ -240,11 +242,34 @@ def should_alert(cad, alert: str) -> bool:
     return r is None or not r["emergency"] or bool(json.loads(r["keywords"] or "[]"))
 
 
+def has_words(cad, alert: str) -> bool:
+    """Alarm words were heard on this radio alarm: ntfy still tells one first due after its All clear; a button alone
+    that was resolved, never."""
+    num = alert.partition(":")[2]
+    r = cad.store.one("SELECT keywords FROM alarms WHERE id = ?", (int(num),)) if num.isdigit() else None
+    return bool(r and json.loads(r["keywords"] or "[]"))
+
+
+def is_cleared(cad, alert: str) -> bool:
+    """The All clear has been given, as the alarm stands this moment: asked before every send of it."""
+    num = alert.partition(":")[2]
+    r = cad.store.one("SELECT clear_at FROM alarms WHERE id = ?", (int(num),)) if num.isdigit() else None
+    return bool(r and r["clear_at"])
+
+
+def _first_until(a: dict) -> float:
+    """When it is too late to start this alarm's first alert: every sender's one limit (#1276)."""
+    shared = getattr(cad_alarms, "first_alert_until", None)
+    if shared is not None:
+        return shared(a)
+    # Until #1276 is in main, and to be removed then: what it says.
+    return float(a.get("repeat_at") or a["end"] or a["at"]) + cad_alarms.MAX_AGE_S * cad_alarms.LATE_FILL_SLACK
+
+
 def alarms(cad, now: float, since: float) -> list[Alert]:
     """Our maydays and emergency buttons (level "alarm"), and aircraft emergency squawks."""
     rows = cad.store.q(
-        "SELECT a.id, a.at, a.created_at, a.late, a.level, a.emergency, a.keywords, a.channel, a.rig, a.unit, a.drill, "
-        "a.source, a.subject, a.ack_at, a.ack_by, a.clear_at, a.updated_at, a.incident_id, i.address, i.address_alert, i.geo_label, "
+        "SELECT a.*, i.address, i.address_alert, i.geo_label, "
         f"i.unit AS place_unit, ({held_until_clear('a')}) AS open_heard FROM alarms a LEFT JOIN incidents i ON i.id = a.incident_id WHERE a.created_at >= ?",
         (since - 2 * TTL["emergency"],))      # (past the 4 h a mayday stays news, so its All clear is still seen)
     out = []
@@ -286,7 +311,8 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
                          raised=float(r["updated_at"] or 0),
                          skip="notice" if r["level"] == "notice" else
                          "" if should_alert(cad, f"emergency:{r['id']}") else "not_ours",
-                         heard=heard, said=float(r["at"] or at)))
+                         heard=heard, words=bool(words),
+                         first_until=_first_until(r)))
     return out
 
 
