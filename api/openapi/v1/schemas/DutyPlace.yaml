@@ -1,0 +1,8 @@
+type: object
+description: >
+  The firehouse a member is on duty at. `name` is the hub's current one for the id; for a firehouse since taken off the
+  hub's list, the name it had when the member chose it.
+required: [id, name]
+properties:
+  id: {type: string, description: "Stable: it does not change when the name is reworded."}
+  name: {type: string}

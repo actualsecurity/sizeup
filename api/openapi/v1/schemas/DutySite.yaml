@@ -1,0 +1,8 @@
+type: object
+description: A firehouse a member can go on duty at.
+required: [id, name, lat, lon]
+properties:
+  id: {type: string}
+  name: {type: string}
+  lat: {type: number}
+  lon: {type: number}
