@@ -37,6 +37,7 @@ RANK = {SOURCE: 0}                # the source order: any other source (a vendor
 FEED_RANK = 1
 
 ON_CALL_MAX_S = 6 * 3600.0        # an on-call share ends this long after the unit was put on the call, closed or not
+TAKEN_BACK_S = 5 * 60.0           # put on a call and off it this soon, never responding: it had not left, no way back
 RETURN_MAX_S = 3600.0             # ... a returning one this long after clearing at most (else the drive home + margin)
 MIN_ARRIVAL_S = 2.0               # a unit's fixes are taken at most this often (by when they arrive here)
 MAX_ACCURACY_M = 100.0            # a fix said to be less accurate than this is refused
@@ -73,6 +74,7 @@ def _jumped(a: dict, b: dict) -> bool:
 class Rigs:
     def __init__(self, cad):
         self.cad = cad
+        self._home = threading.RLock()                      # the trips ended at home: read, changed, written as one
         self._lock = threading.Lock()                       # the three dicts below; never held over a database read
         # (unit, source) -> (position, the sign-in's email, its device)
         self._held: dict[tuple[str, str], tuple[dict, str, str]] = {}
@@ -223,14 +225,15 @@ class Rigs:
 
     def _trips_ended(self) -> dict[int, float]:
         store = self.cad.store
-        got, rev = self._done, store.state_rev
-        if got is None or got[0] != rev:
-            try:
-                doc = {int(k): float(v) for k, v in json.loads(store.meta_get(HOME_KEY) or "{}").items()}
-            except (ValueError, TypeError, AttributeError):
-                doc = {}
-            got = self._done = (rev, doc)
-        return got[1]
+        with self._home:
+            got, rev = self._done, store.state_rev
+            if got is None or got[0] != rev:
+                try:
+                    doc = {int(k): float(v) for k, v in json.loads(store.meta_get(HOME_KEY) or "{}").items()}
+                except (ValueError, TypeError, AttributeError):
+                    doc = {}
+                got = self._done = (rev, doc)
+            return got[1]
 
     def _sharing(self, unit: str, now: float, on: bool, ties: dict) -> Sharing:
         if not on:
@@ -260,6 +263,11 @@ class Rigs:
         if self.arrived(u["id"], clear["cleared_at"]) or (in_quarters and not mapview._released_with(u, clear)):
             return Sharing(False, "in_quarters", None)
         if back.get(u["id"], 0) > clear["cleared_at"] + mapview.QUARTERS_GRACE_S:
+            return Sharing(False, "in_quarters" if in_quarters else "not_on_call", None)
+        on_it = clear["cleared_at"] - (clear.get("assigned_at") or clear["cleared_at"])
+        if on_it >= ON_CALL_MAX_S or (clear.get("enroute_at") is None and clear.get("onscene_at") is None
+                                      and on_it <= TAKEN_BACK_S):
+            # a call nobody closed until long after (its share ended then), or a unit put on it by mistake
             return Sharing(False, "in_quarters" if in_quarters else "not_on_call", None)
         until = clear["cleared_at"] + self._way_home_s(u, clear)
         if now < until:
@@ -332,10 +340,12 @@ class Rigs:
         self._near[unit] = (clear["cleared_at"], email, n)
         if n < HOME_FIXES:
             return
-        ended = dict(self._trips_ended())
-        ended[u["id"]] = clear["cleared_at"]
-        self.cad.store.meta_put(HOME_KEY, json.dumps(ended))
-        self._done = None
+        with self._home:                                    # two rigs home at once: neither's mark is lost
+            self._done = None
+            ended = dict(self._trips_ended())
+            ended[u["id"]] = clear["cleared_at"]
+            self.cad.store.meta_put(HOME_KEY, json.dumps(ended))
+            self._done = None
         with self._lock:
             self._held.pop((unit, SOURCE), None)
             self._near.pop(unit, None)

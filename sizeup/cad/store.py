@@ -1116,8 +1116,9 @@ class Store:
 
     def last_clears(self, since: float) -> dict[int, dict]:
         """unit id -> the latest call it cleared since then, reached or not {incident_id, number, lat, lon,
-        cleared_at, onscene_at} (rigs.py: a device shares on the way back from any call)."""
-        rows = self.q("SELECT a.unit_id, a.incident_id, a.cleared_at, a.onscene_at, i.number, i.lat, i.lon FROM assignments a "
+        assigned_at, enroute_at, cleared_at, onscene_at} (rigs.py: a device shares on the way back from any call)."""
+        rows = self.q("SELECT a.unit_id, a.incident_id, a.assigned_at, a.enroute_at, a.cleared_at, a.onscene_at, i.number, i.lat, i.lon "
+                      "FROM assignments a "
                       "JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at >= ? ORDER BY a.cleared_at, a.id", (since,))
         return {r["unit_id"]: r for r in rows}           # the latest wins
 

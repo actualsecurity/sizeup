@@ -878,11 +878,68 @@ def test_a_cancelled_rig_after_a_restart(tmp_path):
 def test_cleared_before_arriving_and_from_a_call_with_no_map_point():
     c, clock = make()
     call(c, "E60")
-    clock.t += 30
-    c.unit_status(uid(c, "E60"), {"status": "AV"})                   # cleared, never responding
+    clock.t += 30 + rigs.TAKEN_BACK_S
+    c.unit_status(uid(c, "E60"), {"status": "AV"})                   # cleared; nobody ever set it responding
     assert c.rigs.sharing("E60").until == clock.t + rigs.RETURN_MAX_S
     c2, clock2 = make()
     inc = c2.create({"type": "STRU", "address": "Nowhere in particular", "operator": "x"})
     c2.dispatch(inc["id"], {"unit_ids": [uid(c2, "E60")], "operator": "x"})
     clear_call(c2, clock2, inc)                                       # reached, but no drive home to estimate
     assert c2.rigs.sharing("E60") == Sharing(True, "returning", clock2.t + rigs.RETURN_MAX_S)
+
+
+# -- the review of the cancelled-rig rule -------------------------------------------------------------------------
+
+
+def test_a_call_closed_long_after_does_not_start_sharing_again():
+    """Its share ended by itself; whoever closes the forgotten call hours later must not switch the phone back on."""
+    c, clock = make()
+    call(c, "E60")
+    clock.t += 16 * 3600
+    assert not c.rigs.sharing("E60").on
+    c.unit_status(uid(c, "E60"), {"status": "AV"})
+    assert c.rigs.sharing("E60") == Sharing(False, "not_on_call", None) and refused(c, fix(clock)) == "not_sharing"
+
+
+@pytest.mark.parametrize("responding, on", [(False, False), (True, True)])
+def test_a_unit_put_on_a_call_by_mistake_has_no_way_back(responding, on):
+    c, clock = make()
+    call(c, "E60")
+    clock.t += 5
+    if responding:
+        c.unit_status(uid(c, "E60"), {"status": "RS"})
+    clock.t += 15
+    c.unit_status(uid(c, "E60"), {"status": "AV"})
+    assert c.rigs.sharing("E60").on is on
+
+
+def test_two_rigs_home_at_the_same_moment_are_both_home():
+    """Each mark is read, changed and written in one go: the other rig's is never written over."""
+    import threading
+    c, clock = make()
+    ends = {}
+    gate, put = threading.Barrier(2, timeout=1), c.store.meta_put
+
+    def slow(key, value):
+        if key == rigs.HOME_KEY:
+            try:
+                gate.wait()                                 # both would be here at once without the lock
+            except threading.BrokenBarrierError:
+                pass
+        return put(key, value)
+    c.store.meta_put = slow
+    us = [u for u in c.store.units() if u["name"] in ("E60", "E61")]
+    clears = {u["id"]: {"cleared_at": clock.t} for u in us}
+    c.rigs._board = lambda now: ({u["name"]: dict(u, station="S") for u in us}, set(), clears, {})
+    c.firehouses = [{"name": "S", "ll": HOME}]
+
+    def arrive(name):
+        for _ in range(rigs.HOME_FIXES):
+            try:
+                c.rigs._at_home(name, f"{name}@example.org", {"lat": HOME[1], "lon": HOME[0]}, clock.t)
+            except FixRefused as e:
+                ends[name] = e.message
+    ts = [threading.Thread(target=arrive, args=(n,)) for n in ("E60", "E61")]
+    [t.start() for t in ts]
+    [t.join(10) for t in ts]
+    assert len(ends) == 2 and all(c.rigs.arrived(u["id"], clock.t) for u in us)
