@@ -4,6 +4,9 @@ items:
     expires_at: 1767261600.0
 mine: {sharing: "on", this_device: true, inside: false, reported_at: 1767225000.0, expires_at: 1767268200.0, updated_at: 1767225600.0}
 boundary: {lat: 0.0, lon: 0.0, radius_m: 3000}
+regions:
+  - {id: example-engine-1, kind: firehouse, lat: 0.001, lon: 0.001, radius_m: 150}
+  - {id: area, kind: area, lat: 0.0, lon: 0.0, radius_m: 3000}
 last_seq: 58
 server_time: 1767225700.0
 rev: 2a3b4c5d6e7f8091

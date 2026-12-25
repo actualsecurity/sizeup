@@ -2,9 +2,9 @@ get:
   operationId: getSizeUp
   summary: What is around a call
   description: >
-    The nearest hydrants with estimated hose lays, the building's county records and the department's earlier calls there
-    (see the schema: null, empty and failed are three different answers). The same for every role. It changes rarely, so ask
-    again with `If-None-Match`.
+    The nearest hydrants with estimated hose lays, the building's county records, the department's earlier calls there,
+    and, with the hub's `around` flag on, the weather, road closures, rail and highways around the address (see the schema:
+    null, empty and failed are three different answers). The same for every role. Ask again with `If-None-Match`.
   parameters:
     - name: id
       in: path
