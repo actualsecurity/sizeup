@@ -870,8 +870,10 @@ something SNS accepted. The expiry rule itself is the sign-in's and is not chang
 | `[mobile] critical_alerts`, or `SIZEUP_MOBILE_CRITICAL_ALERTS` on the hub | Apple approved the entitlement: critical instead of time-sensitive. Default false; a value in the environment that is not `true` means false (unset or `none`: the file's) |
 | Settings `notify.devices` | `off` (all kinds), and per kind `on`, `per_hour`; `radio.min_role` (default admin) |
 
-The hub's task role needs `sns:CreatePlatformEndpoint` on the two applications, and `sns:SetEndpointAttributes`,
-`sns:DeleteEndpoint` and `sns:Publish` on their endpoints.
+The hub's task role needs `sns:CreatePlatformEndpoint`, `sns:Publish`, `sns:SetEndpointAttributes` and
+`sns:DeleteEndpoint` on `"*"`: topics are the only resource type an SNS policy can name, and all but `Publish` take none,
+so platform application and endpoint ARNs cannot narrow it (AWS, "Using identity-based policies with Amazon SNS" and
+"Actions, resources, and condition keys for Amazon SNS", read 2026-12-25).
 
 A thread ("push-watch", about once a second) reads what the CAD recorded and compares it with what was already composed
 (`push_alerts` in hub.sqlite), so no dispatch, console or ntfy code calls push. Settings > Station > Health has a "Phone
