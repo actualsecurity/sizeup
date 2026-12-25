@@ -67,7 +67,7 @@ from typing import Callable, NamedTuple
 from sizeup.fence import FencedWrite, GuardedConnection
 
 from .rev import rev_of
-from .serialize import incident_summary, unit
+from .serialize import incident_item, unit
 
 RETENTION_S = 7 * 86400
 MAX_ROWS = 100_000
@@ -76,7 +76,9 @@ PRUNE_ROWS = 5000
 BATCH_S = 1.0                  # a poke waits this long so a burst of commits is one write
 ALARM_GAP_S = 0.2              # the alarm recorder's scans are at least this far apart (no wait before the first)
 EXPIRY_S = 5.0                 # while an alarm is listed: how soon one that left by time alone is noticed
-RETRY_S = 1.0                  # the alarm recorder tries a failed scan again after this, commit or not
+RETRY_S = 1.0                  # a recorder tries a failed (or fenced) write again after this, commit or not ...
+RETRY_MAX_S = 60.0             # ... doubling up to this
+REPORT_EVERY_S = 60.0          # a failure that goes on is said again this often
 PRUNE_EVERY_S = 3600.0
 SUBSCRIBER_QUEUE = 256         # one stream's queue: past it the stream is dropped (it resumes from the database)
 # the stream's timing, in one place
@@ -354,7 +356,8 @@ class Recorder:
         self.gap_s, self.expiry_s, self.before = gap_s, expiry_s, before
         self.publish, self.prunes = publish or threading.Lock(), prunes
         self.kinds = [k for k, _ in follow]
-        self._listed = self._failed = False
+        self._listed = False
+        self._failures = 0                    # writes failed in a row: the next try's backoff
         self.version = version
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -362,7 +365,7 @@ class Recorder:
         self._start = threading.Lock()        # poke's, held only to start the thread (see LOCK ORDER)
         self._base = threading.Lock()         # the baseline's, held across the CAD scan: poke never takes it
         self._ready = False
-        self._said = False
+        self._said_at: float | None = None
         self._seen_version: int | None = None
 
     def poke(self) -> None:
@@ -398,9 +401,13 @@ class Recorder:
             self.flush(timed=not poked)
             if self.gap_s and self._stop.wait(self.gap_s):         # (a poke meanwhile is kept, and served next)
                 break
-            wait = None
-            if self.expiry_s is not None:
-                wait = RETRY_S if self._failed else self.expiry_s if self._listed else None
+            wait = self._next_wait()
+
+    def _next_wait(self) -> float | None:
+        """How long until the next flush with no commit (None: never)."""
+        if self._failures:                    # (on a quiet night no other commit would bring the change out)
+            return min(RETRY_MAX_S, RETRY_S * 2 ** min(self._failures - 1, 16))
+        return self.expiry_s if self.expiry_s is not None and self._listed else None
 
     def _scan(self, heads: dict) -> dict[tuple[str, str], str | None]:
         seen: dict[tuple[str, str], str | None] = {}
@@ -426,6 +433,7 @@ class Recorder:
         last time. Never raises."""
         try:
             if not self.active():
+                self._failures = 0
                 return []
             self.prepare()
             if self.prunes:
@@ -443,20 +451,24 @@ class Recorder:
                 out = self.log.append(changes) if changes else []
                 if out:
                     self.notify(out)
-            self._seen_version, self._failed = v, False
+            self._seen_version, self._failures, self._said_at = v, 0, None
             self._listed = any(seen.values())
             return out
         except FencedWrite:
             self._seen_version = None
+            self._failures += 1                          # (the lease may be fresh again with no further commit)
             return []                                    # not the leader: nothing written, nothing to say
         except ChangeLogClosed:
             return []
         except Exception as e:  # noqa: BLE001 - a failure here is the log's, never the CAD's
-            self._seen_version, self._failed = None, True
-            if not self._said:
-                self._said = True
+            self._seen_version = None
+            self._failures += 1
+            now = time.monotonic()
+            if self._said_at is None or now - self._said_at >= REPORT_EVERY_S:
+                self._said_at = now
                 try:
-                    self.report(f"api v1: the change log could not be written ({type(e).__name__})")
+                    again = f", {self._failures} in a row: {', '.join(self.kinds)}" if self._failures > 1 else ""
+                    self.report(f"api v1: the change log could not be written ({type(e).__name__}{again})")
                 except Exception:  # noqa: BLE001
                     pass
             return []
@@ -494,7 +506,7 @@ def cad_follow(store) -> list[tuple[str, Callable[[dict], dict]]]:
     store.incidents_lean() reads the incident rows, their assignments and the newest chronology id of each, never the
     chronologies; the rows come from the store under its lock and are serialized and hashed after it is released."""
     def incidents(heads: dict) -> dict:
-        out = {str(i["id"]): rev_of(incident_summary(i)) for i in store.incidents_lean()}
+        out = {str(i["id"]): incident_item(i)["rev"] for i in store.incidents_lean()}
         for i in heads:
             out.setdefault(i, None)                      # it left the window (closed long ago): not a deletion
         return out

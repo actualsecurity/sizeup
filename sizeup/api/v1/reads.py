@@ -33,7 +33,7 @@ from . import paging
 from .errors import error
 from .paging import BadRequest
 from .rev import rev_of
-from .serialize import RADIO_MAX, alarm, incident_detail, incident_summary, radio_rows, size_up, unit, with_rev
+from .serialize import RADIO_MAX, alarm, incident_detail, incident_item, radio_rows, size_up, unit, with_rev
 
 OPEN = ("queued", "pending", "active")
 SNAPSHOT_MAX = 200                    # open incidents (rows) in the snapshot: open calls are few, this is a guard
@@ -98,7 +98,7 @@ class Reads:
 
     def _build_incidents(self) -> list[tuple[tuple, dict]]:
         """[((created_at, id), summary with rev)], newest first: open ones however old, closed ones of the last day."""
-        out = [((i["created_at"], i["id"]), with_rev(incident_summary(i))) for i in self._cad.store.incidents_lean()]
+        out = [((i["created_at"], i["id"]), incident_item(i)) for i in self._cad.store.incidents_lean()]
         out.sort(key=lambda kv: kv[0], reverse=True)
         return out
 

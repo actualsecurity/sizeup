@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import socket
 import sqlite3
 import threading
 import time
@@ -13,6 +14,8 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 
+from sizeup.api.v1 import changelog
+from sizeup.api.v1 import stream as stream_mod
 from sizeup.api.v1.changelog import Change, ChangeLog, Feed, Subscription, alarm_follow, cad_follow
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.limits import Limits
@@ -25,6 +28,7 @@ from sizeup.web.server import WebServer
 from tests import openapi_spec as oas
 from tests.test_alarms import tx
 from tests.test_radios import Clock, cad, uid
+from tests.test_radios import tx as radio_tx
 
 DOC = oas.spec()
 ME = Principal("dev-0001", "member@example.org")
@@ -1482,9 +1486,9 @@ def test_an_alarm_list_that_cannot_be_built_is_never_read_as_no_alarms(rig, monk
     monkeypatch.setattr(rig.cad, "alarms_state", lambda now=None: None)
     rig.touch()
     assert [c for c in rig.feed.alarm_recorder.flush()] == [] and rig.log.head() == head
-    assert rig.feed.alarm_recorder._failed
+    assert rig.feed.alarm_recorder._failures
     monkeypatch.undo()
-    assert rig.feed.alarm_recorder.flush() == [] and not rig.feed.alarm_recorder._failed
+    assert rig.feed.alarm_recorder.flush() == [] and not rig.feed.alarm_recorder._failures
 
 
 def test_the_alarm_scan_writes_nothing_to_cad_sqlite(rig):
@@ -1676,3 +1680,139 @@ def test_the_console_answers_at_once_while_the_apps_requests_wait_for_a_slot(hub
     for t in ts:
         t.join(2)
     assert got == [False] * 20
+
+
+# -- a write that fails is tried again with no further commit ------------------------------------------------------
+
+def test_a_failed_incident_write_is_tried_again_with_no_further_commit(tmp_path, monkeypatch):
+    """On a quiet night no other commit comes: an open app still hears of the new call."""
+    monkeypatch.setattr(changelog, "RETRY_S", 0.05)
+    r = Rig(tmp_path, live=True)
+    try:
+        r.feed.prepare()
+        real, fails = r.log.append, []
+
+        def append(entries):
+            if len(fails) < 3:
+                fails.append(1)
+                raise sqlite3.OperationalError("database is locked")
+            return real(entries)
+        r.log.append = append
+        sub = r.feed.subscribe()
+        inc = r.incident(("E63",))                                 # the last commit
+        got = []
+        wait_for(lambda: got.extend(sub.get(0.1)) or any(c.kind == "incident" and c.id == str(inc["id"]) for c in got))
+        assert len(fails) == 3 and r.feed.recorder._failures == 0
+    finally:
+        r.close()
+
+
+def test_a_fenced_write_is_tried_again_too(tmp_path, monkeypatch):
+    monkeypatch.setattr(changelog, "RETRY_S", 0.05)
+    r = Rig(tmp_path, live=True)
+    try:
+        r.feed.prepare()
+        r.fence[0] = False
+        sub = r.feed.subscribe()
+        r.incident(("E63",))
+        time.sleep(0.2)
+        r.fence[0] = True                                          # the lease is fresh again: no commit follows
+        got = []
+        wait_for(lambda: got.extend(sub.get(0.1)) or any(c.kind == "incident" for c in got))
+    finally:
+        r.close()
+
+
+def test_the_retry_backs_off_and_a_failure_that_goes_on_is_said_again(rig, monkeypatch):
+    said, now = [], [1000.0]
+    rec = rig.feed.recorder
+    rec.report = said.append
+    monkeypatch.setattr(changelog.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(rig.log, "heads", lambda: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error")))
+    waits = []
+    for _ in range(9):
+        rec.flush(timed=True)
+        waits.append(rec._next_wait())
+        now[0] += 10
+    assert waits == [1, 2, 4, 8, 16, 32, 60, 60, 60]
+    assert len(said) == 2 and "7 in a row" in said[1] and "incident, unit" in said[1]     # 1000 s, then 60 s on
+
+
+# -- what only the call's detail shows ------------------------------------------------------------------------------
+
+def test_a_change_only_the_detail_shows_is_announced_and_the_lists_rev_is_the_logs(rig):
+    rig.box.flags["reads"] = True
+    inc = rig.incident(("E63",))
+    iid = str(inc["id"])
+    rig.settle()
+
+    def moved(what):
+        out = [c for c in rig.settle() if c.kind == "incident" and c.id == iid]
+        assert len(out) == 1, what
+        rig.reads.lists_changed()
+        rig.v1.reads.lists_changed()
+        listed = {v["id"]: v["rev"] for _, v in rig.v1.reads.incidents_all()}
+        assert listed[iid] == out[0].rev, what
+
+    def detail():
+        return rig.get(path=f"/api/v1/incidents/{iid}", epoch=False)[1]
+    before = detail()
+    rig.cad.comms.record(radio_tx("fg-1", rig.clock.t + 1, rig="E63", text="engine on location"))
+    moved("a radio row linked")
+    after = detail()
+    assert after["rev"] != before["rev"] and [r["text"] for r in after["radio"]] == ["engine on location"]
+    rig.cad.comms.record(radio_tx("fg-1", rig.clock.t + 1, rig="E63", text="engine on location, smoke showing"))
+    moved("its text changed")
+    did = rig.store.one("SELECT id FROM dispatches WHERE incident_id = ?", (inc["id"],))["id"]
+    for column, value in (("audio_state", "ready"), ("transmitted", 1), ("tx_note", "sent late")):
+        with rig.store.tx() as db:
+            db.execute(f"UPDATE dispatches SET {column} = ? WHERE id = ?", (value, did))
+        moved(column)
+    with rig.store.tx() as db:
+        db.execute("UPDATE incidents SET type_note = 'made-up note' WHERE id = ?", (inc["id"],))
+    moved("type_note")
+    rig.touch()
+    assert not [c for c in rig.settle() if c.kind == "incident"]        # and nothing else moves it
+
+
+# -- streams: a device's own stale ones, and their threads ----------------------------------------------------------
+
+def test_at_the_global_cap_a_device_still_replaces_its_own_stream(tmp_path):
+    box = Box()
+    r = Rig(tmp_path, box)
+    try:
+        r.settle()
+        r.v1.limits.max_streams = 2
+        who = {"now": "a"}
+        r.v1.resolver = lambda h: Principal(who["now"], "x@example.org")
+
+        def open_(dev):
+            who["now"] = dev
+            return r.v1.respond("GET", "/api/v1/stream", "", {})
+        first, other = open_("a"), open_("b")
+        again = open_("a")
+        assert again[0] == 200 and first[1]._evicted and r.v1.limits.streams() == 2
+        assert open_("c")[0] == 429                                     # nothing of its own to give up
+        for s in (other, again):
+            s[1].close()
+        assert r.v1.limits.streams() == 0
+    finally:
+        r.close()
+
+
+def test_a_device_opening_streams_it_never_reads_holds_no_threads(hub, monkeypatch):
+    monkeypatch.setattr(stream_mod, "PAD", b":" + b" " * (8 * 1024 * 1024) + b"\n\n")     # a write that blocks
+    hub.v1.limits.admit = lambda *a, **k: 0                             # (not the rate limit's test)
+    before, socks = threading.active_count(), []
+    try:
+        for _ in range(12):
+            s = socket.socket()
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            s.connect(("127.0.0.1", hub.port))
+            s.sendall(b"GET /api/v1/stream HTTP/1.1\r\nHost: x\r\nX-Test-Device: dev-9\r\n\r\n")
+            assert s.recv(15) == b"HTTP/1.1 200 OK"
+            socks.append(s)
+        wait_for(lambda: threading.active_count() - before <= 2, 3.0)     # its two, far inside STREAM_WRITE_S
+    finally:
+        for s in socks:
+            s.close()

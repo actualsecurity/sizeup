@@ -37,4 +37,8 @@ properties:
     items:
       $ref: ./Assignment.yaml
   rev:
-    $ref: ./Rev.yaml
+    description: >
+      An incident's also moves when something only its detail shows does (radio rows, a dispatch's audio and transmit
+      state, the type note, place, aircraft), so it is not the hash of the fields here: compare it, never compute it.
+    allOf:
+      - $ref: ./Rev.yaml

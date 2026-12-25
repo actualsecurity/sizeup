@@ -147,7 +147,8 @@ def test_each_object_carries_the_hash_of_the_rest_of_it(cad):
     for kind in ("incidents", "units", "alarms"):
         for o in snap[kind]:
             body = {k: v for k, v in o.items() if k != "rev"}
-            assert o["rev"] == rev_of(body)
+            # an incident item's also covers what only its detail shows (serialize.incident_item): opaque to a client
+            assert (o["rev"] == rev_of(body)) == (kind != "incidents")
     inc, unit = snap["incidents"][0], snap["units"][0]
     assert unit["rev"] == get(v1, "/api/v1/units", "limit=1")[1]["items"][0]["rev"]
     assert inc["rev"] != unit["rev"]

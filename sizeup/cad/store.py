@@ -286,6 +286,10 @@ CREATE INDEX IF NOT EXISTS radio_links_incident ON radio_links(incident_id);
 """
 RADIO_SCHEMA = SCHEMA[SCHEMA.index("CREATE TABLE IF NOT EXISTS meta"):]
 
+# incident columns only the app's detail shows (serialize.incident_detail): part of the call's rev (incidents_lean)
+DETAIL_COLUMNS = ("type_note", "place_address", "geo_label", "town", "acft_type", "acft_nature", "acft_eta",
+                  "acft_runway", "acft_souls", "acft_level", "acft_fuel", "acft_cargo")
+
 # v5: Settings. Every statement can run again (IF NOT EXISTS): the radio-ID work (v4) creates the
 # same settings_audit table, and either can come first.
 # An Airport event's facts (#105): added to an older database on open (old events keep none).
@@ -2184,7 +2188,24 @@ class Store:
                         "AS newest FROM json_each(?) j", (ids,)):
             if e["newest"] is not None:
                 by[e["incident_id"]]["events"] = [{"id": e["newest"]}]
+        for iid, stamp in self._detail_revs(rows, ids).items():
+            by[iid]["detail_rev"] = stamp
         return list(by.values())
+
+    def _detail_revs(self, rows: list[dict], ids: str) -> dict[int, list]:
+        """Per call, what moves when something only its detail shows does, without reading the detail: the row's own
+        columns, its dispatches' audio and transmit state, its radio links (how many, and the newest entry of the
+        radio change log among their transmissions: a new text, a re-run, an alarm; comms.py)."""
+        out = {r["id"]: [[r.get(k) for k in DETAIL_COLUMNS], None, None] for r in rows}
+        for d in self.q("SELECT incident_id, json_group_array(json_array(id, audio_state, transmitted, tx_note)) AS s "
+                        "FROM dispatches WHERE incident_id IN (SELECT value FROM json_each(?)) GROUP BY incident_id", (ids,)):
+            out[d["incident_id"]][1] = d["s"]
+        logged = self.q("SELECT 1 FROM sqlite_master WHERE name = 'radio_changes'")      # (the Radio log's, comms.py)
+        newest = "(SELECT MAX(seq) FROM radio_changes c WHERE c.traffic_id = l.traffic_id)" if logged else "NULL"
+        for r in self.q(f"SELECT incident_id, COUNT(*) AS n, MAX({newest}) AS newest FROM radio_links l "
+                        "WHERE incident_id IN (SELECT value FROM json_each(?)) GROUP BY incident_id", (ids,)):
+            out[r["incident_id"]][2] = [r["n"], r["newest"]]
+        return out
 
     def full(self, iid: int) -> dict:
         """One event with everything (the Incident Database opens old ones this way)."""

@@ -888,6 +888,13 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                     except (OSError, ValueError):
                         return True
 
+                def shut() -> None:          # (a newer stream of this device: a write blocked on this one ends)
+                    try:
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                    except (OSError, ValueError):
+                        pass
+                body.shut = shut
+
                 def stop() -> bool:          # (a lost lease is the body's own check: its close reason is "handover")
                     return gate.draining.is_set() or gone()
                 try:

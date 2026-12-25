@@ -149,17 +149,20 @@ class V1:
     def _stream(self, plan: StreamPlan, route: Route, principal) -> tuple[int, Body, str, dict]:
         """2 streams per device and the global cap (limits.open_stream). A device over its two gets the NEWEST: its
         oldest stream is closed (reason `superseded`) and the new one accepted (a phone that changed networks leaves a
-        stale stream open until the hub notices it, and would otherwise be refused). Only the global cap is a 429. The
+        stale stream open until the hub notices it, and would otherwise be refused); at the global cap too, if the
+        device has a stream of its own. Only the global cap with none is a 429. The
         body ends itself when mobile or the `stream` flag goes off (read as it runs), and gives its slot back when it
         ends. The person is asked again as it runs, by the rule that let the request in (_forbidden)."""
         plan.allowed = lambda: self._forbidden(route, principal) is None
         device = principal.device
+        old = None
         with self._streams_mu:
             if not self.limits.open_stream(device):
                 mine = self._streams.get(device, [])
-                if len(mine) < STREAMS_PER_DEVICE:                       # not the per-device cap: the global one
+                if not mine:                                             # the global cap, and nothing of its own
                     return error(429, "too_many_streams", "too many open streams: try again", 10)
-                mine.pop(0).evict()                                      # (gives its slot back, and drops itself)
+                old = mine.pop(0)
+                old.evict()                                              # (gives its slot back, and drops itself)
                 if not self.limits.open_stream(device):
                     return error(429, "too_many_streams", "too many open streams: try again", 10)
 
@@ -170,6 +173,8 @@ class V1:
                         self._streams[device].remove(body)
             body = Body(plan, done, lambda: not (self.switches.enabled() and self.switches.allows("stream")))
             self._streams.setdefault(device, []).append(body)
+        if old is not None:
+            old.end()                                    # outside the lock: its thread is gone before this one goes on
         return 200, body, "text/event-stream", {"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"}
 
     def _forbidden(self, route: Route, principal) -> tuple[int, bytes, str, dict] | None:

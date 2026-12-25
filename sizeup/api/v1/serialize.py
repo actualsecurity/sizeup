@@ -156,6 +156,13 @@ def incident_summary(i: dict) -> dict:
             "units": [_assignment(a) for a in i.get("assignments") or []]}
 
 
+def incident_item(i: dict) -> dict:
+    """An item of the lists and the snapshot: the summary with its rev. The rev also covers `detail_rev`
+    (store.incidents_lean: what only the call's detail shows), which is not sent: it moves when either does."""
+    out = incident_summary(i)
+    return {**out, "rev": rev_of({**out, "_detail": i.get("detail_rev")})}
+
+
 # Event kinds (store._event) whose text is the CAD's own wording or an operator's note: sent. Not listed, so never sent
 # as text: "system" (its "Caller info: name · address · phone" line), "radio" (a row's words, possibly another P25
 # system's), "feed" (a page or a feed's text, up to 2000 characters), "prealert", and any kind added later.

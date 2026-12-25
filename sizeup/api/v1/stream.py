@@ -37,6 +37,7 @@ from .changelog import BACKLOG_ROWS, RETRY_MS, VALID_EVERY_S, ChangeLogClosed, F
 from .changes import one, parse_cursor, unavailable
 
 MIN_WAIT_S = 0.01              # never a zero wait: a loop with nothing to wait for would spin
+END_WAIT_S = 0.2               # an evicted stream gets this long to say so and end, then its connection is shut
 PAD = b":" + b" " * 1024 + b"\n\n"   # a proxy that holds a response until it has enough passes the first event on (the
 #                                      console pads 2 KB; a phone's first event does not need more than this)
 
@@ -88,12 +89,29 @@ class Body:
         self._closed = self._evicted = False
         self._close_mu = threading.Lock()
         self._valid_at = time.monotonic()
+        self._sub = None
+        self._ran = False
+        self._exited = threading.Event()
+        self.shut: Callable[[], None] | None = None          # the server's: shut the connection (ends a blocked write)
 
     def evict(self) -> None:
         """A newer stream of the same device takes this one's slot: it ends within a tick (reason `superseded`), and its
-        slot is given back now (close is once)."""
+        slot is given back now (close is once). The caller then calls end()."""
         self._evicted = True
+        sub = self._sub
+        if sub is not None:
+            sub.close()                                      # (wakes it: no wait for the tick)
         self.close()
+
+    def end(self) -> None:
+        """An evicted stream's thread ends now, not when its client next takes bytes: a client that reads nothing
+        would hold a thread for every stream it opens."""
+        if self._ran and self._exited.wait(END_WAIT_S):
+            return
+        if self.shut is not None:
+            self.shut()
+            if self._ran:
+                self._exited.wait(END_WAIT_S)
 
     def close(self) -> None:
         """Once, whichever thread gets here first (evict() runs on another request's thread): the check and the set are
@@ -108,7 +126,8 @@ class Body:
         """Write until the client goes (write raises: left to the caller), `stop()` or ours says so. Returns why it
         ended (for the log and the close event)."""
         feed = self.plan.feed
-        sub = feed.subscribe()
+        self._ran = True
+        sub = self._sub = feed.subscribe()
         try:
             try:
                 why = self._serve(write, stop, sub)
@@ -121,6 +140,7 @@ class Body:
             return why
         finally:
             feed.unsubscribe(sub)
+            self._exited.set()
 
     def _serve(self, write, stop, sub) -> str:
         feed, log = self.plan.feed, self.plan.feed.log
@@ -185,10 +205,10 @@ class Body:
 
     def _why_open(self, stop, sub, epoch) -> str:
         feed = self.plan.feed
+        if self._evicted:                        # (first: eviction closes the subscription to wake the stream)
+            return "superseded"
         if self._stop() or stop() or sub.closed:
             return "stopping"
-        if self._evicted:
-            return "superseded"
         if not feed.writable():
             return "handover"
         if sub.dropped:
