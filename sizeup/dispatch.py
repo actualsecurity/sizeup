@@ -116,6 +116,13 @@ STREET = re.compile(rf"\b((?:[a-z]+\s+){{1,4}}?{SUFFIX})\b")
 STOP_WORDS = {"the", "a", "an", "and", "in", "at", "on", "of", "to", "for", "cross", "between", "corner",
               "respond", "responding", "report", "reported", "female", "male", "year", "old"}
 
+# A bare number that is no engine: the dispatcher's own name ("60 Control, Port Chester ...": every page opens with it),
+# also heard without its "Control" when the page opens with it ("60 to Port Chester", "60 0 Port Chester"), and an age.
+# At the start it stays when more apparatus, another number or "respond" follows ("60, 63, Ladder 31").
+NOT_ENGINES = re.compile(r"\b\d{1,2}(?:\s\d)?\s+(?:control|ctrl)\b|\b\d{1,3}\s+(?:year|yr|month|week|day)s?\s+old\b|"
+                         r"^\W*60(?:\s0)?\b(?=[\s,.;:]+(?!and\b|respond|tower|engine|ladder|rescue|squad|truck|"
+                         r"battalion|car\b|chief|ambulance|medic|utility|tanker|brush)[a-z])")
+
 
 @dataclass
 class Dispatch:
@@ -651,9 +658,16 @@ def parse(text: str, known=None, qualifiers=None) -> Dispatch:
     # Bare numbers before the address are often engines read without the word ("174, 175, Ladder 1");
     # the app checks them against the apparatus roster.
     head = masked[: a.start()] if a else ""                  # (never before a highway: dates, times, run numbers)
-    for n in re.findall(r"\b(\d{1,3})\b", head):
-        if int(n) not in d.numbers:
+    # ("260, 260 Sample Road": the house number said ahead of itself is no engine either)
+    house = set(a.group(1).split("-")) if a else set()
+    for n in re.findall(r"\b(\d{1,3})\b", NOT_ENGINES.sub(" , ", head)):
+        if n not in house and int(n) not in d.numbers:
             d.numbers.append(int(n))
+    # ("60,260 Sample Road": the house number said twice, the first one's start lost; only when it is the one number there)
+    tail = re.search(r"\b(\d{2})[\s,.]*$", head)
+    if tail and d.numbers == [int(tail.group(1))] and not d.units and any(
+            len(h) > 2 and h.endswith(tail.group(1)) for h in house):
+        d.numbers.clear()
     if hw is not None:                                    # a highway's marker or exit: the place
         d.location = hw.shown()
         d.qualifier = _said_before(said, hw.start, quals)
