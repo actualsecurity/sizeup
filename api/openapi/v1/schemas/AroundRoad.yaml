@@ -1,0 +1,24 @@
+type: object
+description: One road closure or road work near a call, or on the way to it.
+required: [text, closure, road, where, stations, distance_ft, until, updated, source]
+properties:
+  text:
+    type: string
+    description: >
+      The console's line ("Road closed: Example Ave between A St and B St until 3:00 PM (511NY)").
+  closure:
+    type: string
+    description: "full | ramp | lanes | alternating | detour, or empty when the source does not say; tolerate others."
+  road: {type: string, description: "As the source names it; may be empty."}
+  where:
+    type: string
+    description: >
+      "near" (at the address or on its street) or "way_in" (on the usual drive from a firehouse); tolerate others.
+  stations:
+    type: array
+    description: For way_in, the short names of the firehouses whose usual drive it is on; else empty.
+    items: {type: string}
+  distance_ft: {type: integer, description: "From the call's map point, to the nearest 10 ft."}
+  until: {type: [number, "null"], description: "Unix seconds; null when the source gives no end."}
+  updated: {type: [number, "null"], description: "When the source last changed it; null when it does not say."}
+  source: {type: string}
