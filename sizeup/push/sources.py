@@ -224,20 +224,19 @@ def _units(cad, a: dict) -> str:
     return ", ".join(out[:4])
 
 
-def button_is_ours(cad, alarm_id: int) -> bool:
-    """Does an emergency button alone alert? The rule is the CAD's (sizeup/cad/alarms.py: our own radios, units on our
-    open calls, an unidentified radio on our own fireground) and push has none of its own. Until it is in, no."""
-    return False
+def alarm_rule(cad, alarm_id: int) -> bool:
+    """STAND-IN for the CAD's one rule for which of our radio alarms alert (sizeup/cad/alarms.py, being written apart):
+    it decides for every one, heard or button, and push has none of its own. Until it is in: a heard one does, a button
+    with nothing heard does not."""
+    r = cad.store.one("SELECT emergency, keywords FROM alarms WHERE id = ?", (alarm_id,))
+    return r is None or not r["emergency"] or bool(json.loads(r["keywords"] or "[]"))
 
 
 def should_alert(cad, alert: str) -> bool:
     """The one place an alarm's alert asks "should this alert?": when it is composed and again before each phone's
-    first send, so a later yes still alerts, with its sound. A heard alarm does; a button alone is the CAD's to say."""
+    first send, so a later yes still alerts, with its sound."""
     num = alert.partition(":")[2]
-    r = cad.store.one("SELECT emergency, keywords FROM alarms WHERE id = ?", (int(num),)) if num.isdigit() else None
-    if r is None or not r["emergency"] or json.loads(r["keywords"] or "[]"):
-        return True
-    return button_is_ours(cad, int(num))
+    return alarm_rule(cad, int(num)) if num.isdigit() else True
 
 
 def alarms(cad, now: float, since: float) -> list[Alert]:

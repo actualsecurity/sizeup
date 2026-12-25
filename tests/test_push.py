@@ -951,7 +951,7 @@ def test_nothing_of_the_apps_can_stop_the_airport_ntfy_alert(hub):
 
 
 def test_a_mayday_heard_after_the_same_radios_button_sounds_again(hub, monkeypatch):
-    monkeypatch.setattr(sources, "button_is_ours", lambda cad, alarm: True)
+    monkeypatch.setattr(sources, "alarm_rule", lambda cad, alarm: True)
     hub.phone()
     mayday(hub, text="")
     hub.tick()
@@ -1511,7 +1511,7 @@ def test_a_button_alone_alerts_nobody_until_the_cads_rule_says_so_then_sounds(hu
     hub.tick(60)
     hub.tick(20 * 60)                                  # later than an alert's own life: a late yes is still news
     assert hub.sns.sent == []
-    monkeypatch.setattr(sources, "button_is_ours", lambda cad, alarm: True)
+    monkeypatch.setattr(sources, "alarm_rule", lambda cad, alarm: True)
     hub.tick()
     hub.tick()
     assert sounds(hub) == [True] and hub.sns.sent[0][1]["aps"]["interruption-level"] == "critical", titles(hub)
@@ -1520,7 +1520,7 @@ def test_a_button_alone_alerts_nobody_until_the_cads_rule_says_so_then_sounds(hu
 def test_a_queued_button_alarm_asks_again_before_a_phones_first_send(hub, monkeypatch):
     hub.phone()
     ours = [True]
-    monkeypatch.setattr(sources, "button_is_ours", lambda cad, alarm: ours[0])
+    monkeypatch.setattr(sources, "alarm_rule", lambda cad, alarm: ours[0])
     hub.svc._may_send, real = lambda: False, hub.svc._may_send
     button(hub)
     hub.tick()
@@ -1539,3 +1539,21 @@ def test_a_heard_mayday_asks_nobody(hub):
     mayday(hub)
     hub.tick()
     assert sounds(hub) == [True]
+
+
+def test_a_mayday_that_becomes_ours_when_our_call_is_entered_after_it_sounds_then(hub, monkeypatch):
+    """The CAD's rule may say no when it is heard and yes later: our call entered after another's mayday."""
+    monkeypatch.setattr(sources, "alarm_rule",
+                        lambda cad, alarm: cad.store.one("SELECT 1 AS x FROM incidents") is not None)
+    hub.phone()
+    heard = datetime.fromtimestamp(hub.clock.t, TZ).strftime("%H:%M")
+    mayday(hub)
+    hub.tick()
+    hub.tick(2 * 3600)
+    assert hub.sns.sent == []
+    hub.call()
+    hub.tick()
+    hub.tick()
+    ours = [p for _, p, _ in hub.sns.sent if p["sizeup"]["kind"] == "emergency"]
+    assert len(ours) == 1 and ours[0]["aps"]["interruption-level"] == "critical" and "sound" in ours[0]["aps"]
+    assert f"heard {heard}" in ours[0]["aps"]["alert"]["body"]
