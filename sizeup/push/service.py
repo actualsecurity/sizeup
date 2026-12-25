@@ -278,11 +278,25 @@ class PushService:
         if not self.on():
             return False
         r = self.store.one("SELECT * FROM push_phones WHERE device_id = ?", (device_id,))
-        if r is None or r["disabled"] is not None or r["notifications"] == "denied":
-            return False
-        if r["refused"] and r["refused"] >= r["updated"] and not (r["accepted"] or 0) > r["refused"]:
-            return False
-        return self.clock() - max(r["updated"], r["accepted"] or 0) < WORKING_S
+        return r is not None and self._setup(r) == "ok"
+
+    def _setup(self, r: dict) -> str:
+        """One registration: "denied" (the phone turned notifications off), "failing" (disabled, refused since, or
+        neither registered nor accepted within WORKING_S) or "ok"."""
+        if r["notifications"] == "denied":
+            return "denied"
+        if r["disabled"] is not None or (r["refused"] and r["refused"] >= r["updated"]
+                                         and not (r["accepted"] or 0) > r["refused"]):
+            return "failing"
+        return "ok" if self.clock() - max(r["updated"], r["accepted"] or 0) < WORKING_S else "failing"
+
+    def setups(self) -> dict[str, str] | None:
+        """Every registered phone's state (_setup), by device id, in one read, for Settings > Users. None: push is off.
+        It says only what the hub knows (registered and accepted), not that alerts arrive."""
+        if not self.on():
+            return None
+        return {r["device_id"]: self._setup(r) for r in self.store.q(
+            "SELECT device_id, notifications, disabled, refused, accepted, updated FROM push_phones")}
 
     def register(self, device_id: str, email: str, env: str, token: str, notifications: str, critical: str) -> None:
         """Register or replace this phone (the app does so at every launch). PushError: not set up (503), SNS refused

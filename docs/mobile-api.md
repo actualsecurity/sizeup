@@ -313,8 +313,8 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 | Refresh token | A new one on every use; **30 days idle, 180 days absolute** (idle: [see below](#how-long-a-session-lasts-1252)) | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
 | Reuse detection | A refresh token presented after it is dead **revokes the device** | When one may be sent again: [below](#device-sign-in-558-what-shipped) |
 | Per-request check | The device is active and the user is active; role from `standing()` | Cached by settings rev, so a revoke or deactivation takes effect on the **next request**, not at token expiry |
-| Revoke (admin) | Settings > Users > the person's devices > Revoke | Deletes refresh tokens and the push endpoint, writes the audit log. The app's next call gets `401 device_revoked` and the app wipes its cache |
-| Revoke (self) | The app's "Sign out", or "My devices" on the web | the same |
+| Revoke (admin) | Settings > Users > the person > Phones > Revoke | Deletes refresh tokens and the push endpoint, writes the audit log. The app's next call gets `401 device_revoked` and the app wipes its cache |
+| Revoke (self) | The app's "Sign out", or one's own page in Settings > Users on the web | the same |
 | Deactivate a user | Revokes all their devices | This is how a member is removed: taking them out of Cloudflare Access does **not** end the app's sign-in |
 | Logout | `POST /auth/v1/revoke` (RFC 7009) for the device's tokens and push endpoint | No Access logout needed: the ephemeral sheet kept no Access cookie |
 | Audit | `activity.py` gets `device_enrolled`, `refresh` (once a day, not each), `revoked`, `refused`, with device id, app version, IP, UA | |
@@ -343,7 +343,7 @@ Decided by the admin on 2026-12-24. A phone that exists to be alerted stays sign
 - **What the hub cannot see:** iOS reports neither a deleted app nor alerts turned off in iOS Settings. The hub learns of
   the first when Apple refuses a send, and of the second when the app next runs. Until then the registration counts as
   working; the 180 days still apply.
-- **The admin's device list** (Settings > Users) shows when each phone was last used and when its session ends if it is
+- **A person's phone list** (Settings > Users > the person) shows when each phone was last used and when its session ends if it is
   not used again: the 180-day date with a working registration, else the idle date when that is sooner. A session that
   has ended is not listed as active. A phone that should no longer have access is revoked there.
 
@@ -1380,7 +1380,7 @@ In this order. `<hub host>` is the hub's hostname.
 task; no build). Off, every `/api/v1` path but `meta` is a 404.
 
 **`off` is a pause, not a sign-out.** Switching on again revives every session. To end a phone for good, revoke it
-(Settings > Users > its device) or deactivate the person, **while it is on**. A person who leaves must be deactivated in
+(Settings > Users > the person > Phones) or deactivate the person, **while it is on**. A person who leaves must be deactivated in
 Settings > Users: removing them from Cloudflare Access alone doesn't end their phone's sign-in.
 
 With `reads` alone and no device push, a phone not opened for 30 days signs in again.
@@ -1461,8 +1461,10 @@ caps and rate limits as `/api/v1`, and never reaches `CadApi`. The token and rev
   Another task's cache (a task draining across a handoff) can be at most 5 seconds stale. A task that lost the lease
   writes nothing, so a code or refresh token sent to it is not spent. `/api/v1` accepts an access token up to 30 seconds
   past its `exp`.
-- `/api/cad/devices` (GET, POST `{action: revoke, id}`) is the console's side (Settings > Users: devices, and "My devices"
-  for anyone). App admins see and revoke everyone's; a platform admin's device only a platform admin (or its owner). `AuthService.add_revoke_hook(fn(device))` registers a hook called when a device is revoked (a failing hook is
+- `/api/cad/devices` (GET, POST `{action: revoke, id}`) is the console's side (Settings > Users: each person's phones,
+  and one's own for anyone). Each row also says `rig` (the phone chosen for the person's rig) and, for an active one
+  where push is on, `alerts`: `ok` (registered, nothing has refused it), `none`, `denied` (turned off on the phone) or
+  `failing`. No push address or token. App admins see and revoke everyone's; a platform admin's device only a platform admin (or its owner). `AuthService.add_revoke_hook(fn(device))` registers a hook called when a device is revoked (a failing hook is
   logged and ignored): the push pull request removes the device's SNS endpoint there, and uses
   `AuthService.device_active(id)` before it sends (true only for a non-revoked device of an ACTIVE person, read from
   Settings now, so a deactivation counts even if the revoke that follows it failed).
