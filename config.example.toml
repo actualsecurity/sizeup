@@ -331,6 +331,7 @@ enabled = false
 # android_sha256 = ["AA:BB:...:FF"]   # the signing certificate's SHA-256: 32 uppercase hex pairs, colon-separated
 # "responders" in `features` (with "auth"): who is coming to a call and who is on duty, from the app (#567,
 # docs/mobile-api.md section 10.3). Kept in hub.sqlite; nothing of the CAD changes.
+# "rig_choice" (with "responders"): drivers and officers going to the station say which firehouse and which rig.
 
 # [prealert]: the phone pre-alert. Tapout (an ESP32 on the PCFD headquarters phone line, repo
 # firehouse-ring-alerter) posts to ntfy.sh when the station's phone rings; the CAD shows each ring
