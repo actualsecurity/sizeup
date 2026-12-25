@@ -222,8 +222,8 @@ def test_an_exact_address_keeps_its_5_min_window(tmp_path):
 
 
 def test_a_similar_street_in_another_town_never_joins(tmp_path):
+    rig = Rig(tmp_path)                                                  # (it sets the known towns: alone, none are known)
     assert src.heard_place("220 Samplewerth Place, Rye Brook", "20 SAMPLEWORTH PL, GREENWICH") == ""
-    rig = Rig(tmp_path)
     a = feed(rig, location="20 SAMPLEWORTH PL, GREENWICH")
     rig.at(60)
     assert rig.page("p1", gas_page())["id"] != a                         # a PCFD page: the district, not Greenwich

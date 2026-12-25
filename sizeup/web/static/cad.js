@@ -505,6 +505,10 @@ function stopPlay() {
   if (was) playing("");
 }
 player.addEventListener("ended", stopPlay);
+// a clip stopped: a card held in full while it played may now be in its call's card (isNested)
+window.addEventListener("sizeup:playing", (e) => {
+  if (!e.detail.url && cad.state && (cad.state.incidents || []).some((p) => p.nested_in)) render();
+});
 // paused from outside (a media key, the live player taking the audio): the clip is no longer playing
 player.addEventListener("pause", () => { if (nowPlaying.url && !player.ended && nowPlaying.on) stopPlay(); });
 // A clip that failed because the sign-in ended is played again once signed in (session.js, #818), unless something
@@ -721,6 +725,7 @@ function fillQueueItem(li, inc) {
   if (nl) li.append(nl);
   const ask = globalThis.DispatchMode && isOpen(inc) && DispatchMode.closeRow(inc, autoDeps());   // County in service: close? (#311)
   if (ask) li.append(ask);
+  for (const p of nestedPages(inc.id)) li.append(nestedRow(p));   // a page that may be this call's second copy: "Same call?"
   if (inc.status === "queued") {
     if (inc.type_note) li.append(el("div", "qs warn", inc.type_note));
     if (unconfirmed(inc)) li.append(el("div", "qs warn", "Location unconfirmed: pick it on the event"));   // (#176; #278: an instruction, on screen)
@@ -795,19 +800,108 @@ function renderPrealert() {
   show($("#intel-open"), intelOk);
   show($("#q-intel-all"), intelOk);
 }
+// The pages shown inside a county call's card (sizeup/cad/pagenest.py): a page whose address nothing proves is that
+// call, and nothing says is another. Its own card is in the state as ever (its audio, its text, "Merge into #N"); the
+// queue leaves it out and the call's card carries it: what it heard, its audio, Merge or Separate.
+function nestedPages(id) {
+  return incidents().filter((p) => isNested(p) && p.nested_in.into === id).sort((a, b) => a.created_at - b.created_at);
+}
+// Nothing is taken into a row under a dispatcher: a page's full card open on this screen, or whose audio is playing,
+// stays a full card here until they leave it (cad.fullSeen: the cards this screen has shown in full).
+function isNested(p) {
+  return !!p.nested_in && !(cad.fullSeen && cad.fullSeen.has(p.id) && inUse(p));
+}
+function inUse(p) {
+  return (cad.mode === "view" && cad.sel === p.id)
+    || (!!nowPlaying.url && (p.radio || []).some((t) => [clipUrl(t, false), clipUrl(t, true)].includes(nowPlaying.url)));
+}
+// the page's words as heard (its card's "60 Control page 14:31: ..." remarks)
+function heardWords(p) {
+  return String(p.remarks || "").split("\n").filter((x) => x.startsWith("60 Control page "))
+    .map((x) => x.replace(/^60 Control page \d\d:\d\d: /, "")).join(" / ");
+}
+function nestedSig(id) {
+  return nestedPages(id).map((p) => [p.id, p.address, p.type, p.subtype, p.nested_in.why, p.nested_in.ref, heardWords(p),
+    (p.radio || []).filter((t) => t.why === "page").map((t) => [t.id, t.has_audio, t.voice_at])]);
+}
+function nestedRow(p, cls = "") {
+  const n = p.nested_in, row = el("div", `qs q-nest ${cls}`.trim());
+  row.dataset.remInc = String(p.id); row.dataset.remChip = ""; row.dataset.remSlot = ".qn-h";   // "Page not accepted" (reminders.js)
+  row.setAttribute("role", "group");
+  row.setAttribute("aria-label", `Same call? ${locText(p) || "No location"}`);
+  row.addEventListener("click", (e) => e.stopPropagation());
+  const head = el("div", "qn-h");
+  head.append(el("b", "", "Same call?"), el("span", "qn-t", typeText(p) || "No type"));
+  const heard = el("button", "qn-a", locText(p) || "No location");
+  heard.type = "button";
+  heard.title = `${incTitle(p)}: open the page\n${n.why || ""}`;
+  heard.addEventListener("click", (e) => { e.stopPropagation(); selectIncident(p.id); });
+  const acts = el("div", "qn-b");
+  const pg = (p.radio || []).filter((t) => t.why === "page").sort((a, b) => a.start - b.start)[0];
+  if (pg) {                                        // the page's audio, as on its own card (from where the voice starts)
+    const b = Icon.play(el("button", "play"));
+    b.type = "button";
+    b.disabled = pg.has_audio === false;
+    b.title = pg.has_audio === false ? "Audio expired" : `Play the page (${fmtTime(pg.start, true)})`;
+    playBtn(b, clipUrl(pg, false));
+    acts.append(b);
+  }
+  if (!BOARD && canDo("dispatch")) {
+    const go = (b, run) => b.addEventListener("click", (e) => { e.stopPropagation(); b.disabled = true; run().finally(() => { b.disabled = false; }); });
+    const m = el("button", "sm primary", "Merge");
+    m.type = "button";
+    m.title = `Merge into ${n.ref}${n.address ? `: ${n.address}` : ""}`;
+    go(m, () => mergeIncident(p.id, { into: n.into, nested: true }));
+    const x = el("button", "sm", "Separate");
+    x.type = "button";
+    x.title = "Another call: its own card";
+    go(x, () => separateIncident(p.id));
+    acts.append(m, x);
+  }
+  row.append(head, heard);
+  const said = heardWords(p);                       // what the page said, always: two lines; a tap (or the hover) all of it
+  if (said) {
+    const w = el("button", "qn-w", said);
+    w.type = "button";
+    w.title = said;
+    const open = (cad.wordsOpen ||= new Set());
+    w.classList.toggle("all", open.has(p.id));
+    w.setAttribute("aria-expanded", String(open.has(p.id)));
+    w.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!open.delete(p.id)) open.add(p.id);
+      w.classList.toggle("all", open.has(p.id));
+      w.setAttribute("aria-expanded", String(open.has(p.id)));
+    });
+    row.append(w);
+  }
+  row.append(acts);
+  return row;
+}
+// A nested page kept as its own call (POST separate): its own card from then on, remembered.
+async function separateIncident(iid) {
+  try {
+    await api("POST", `/api/cad/incident/${iid}/separate`, { operator: operator() });
+    UI.toast("Kept as its own call");
+  } catch (e) {
+    UI.toast(e.message, "err");
+  }
+}
 function queueExtra(i) {              // what the queue card shows from the call's summary (#217), for its signature
   const o = isOpen(i) ? callSummary(i.id) : null;
   const ask = i.auto && i.auto.close_pending ? i.auto.close_pending.id : null;    // County in service: close? (#311)
   return o ? [o.radio, o.note, callLive(o).map((e) => [e.key, e.rig, e.channel, e.alias]), ask] : ask;
 }
 function renderQueue() {
-  const all = incidents();
+  const all = incidents().filter((i) => !isNested(i));       // a nested page is in its call's card (nestedRow)
+  const full = (cad.fullSeen ||= new Set());
+  for (const i of incidents()) if (i.status === "queued" && !isNested(i)) full.add(i.id); else full.delete(i.id);
   const byAge = (a, b) => a.created_at - b.created_at;        // oldest first
-  const sig = (i) => JSON.stringify([i.status, i.number, i.type, i.subtype, i.address, i.unit, i.location_qualifier, i.id === cad.sel, i.emergency,
+  const sig = (i) => JSON.stringify([i.nested_in && i.nested_in.into, i.status, i.number, i.type, i.subtype, i.address, i.unit, i.location_qualifier, i.id === cad.sel, i.emergency,
     i.until_at, untilInfo(i)?.text, i.disposition, i.type_note, unconfirmed(i), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name)]),
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
     i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
-    globalThis.Notif ? Notif.sig(i) : "", queueExtra(i)]);
+    nestedSig(i.id), globalThis.Notif ? Notif.sig(i) : "", queueExtra(i)]);
   const opts = { key: (i) => String(i.id), sig, make: queueItem, fill: fillQueueItem };
   syncList($("#q-queued"), all.filter((i) => i.status === "queued").sort(byAge), { ...opts, empty: "None" });
   syncList($("#q-pending"), all.filter((i) => i.status === "pending" && i.emergency).sort(byAge),
@@ -855,8 +949,15 @@ function mergeRow(inc, cls) {
   const b = el("button", "sm primary", `Merge into ${mo.ref}`);
   b.type = "button";
   b.title = `${mo.address ? `${mo.ref}: ${mo.address}\n` : ""}${mo.why || ""}`;
-  b.addEventListener("click", (e) => { e.stopPropagation(); b.disabled = true; mergeIncident(inc.id, { into: mo.into }).finally(() => { b.disabled = false; }); });
+  b.addEventListener("click", (e) => { e.stopPropagation(); b.disabled = true; mergeIncident(inc.id, { into: mo.into, ...(inc.nested_in ? { nested: true } : {}) }).finally(() => { b.disabled = false; }); });
   row.append(el("span", "", `Same call as ${mo.ref}?`), " ", b);
+  if (inc.nested_in && inc.nested_in.into === mo.into) {   // shown inside that call's card: or another call
+    const x = el("button", "sm", "Separate");
+    x.type = "button";
+    x.title = "Another call: its own card";
+    x.addEventListener("click", (e) => { e.stopPropagation(); x.disabled = true; separateIncident(inc.id).finally(() => { x.disabled = false; }); });
+    row.append(" ", x);
+  }
   return row;
 }
 // A closed event back on the boards (POST reopen): Pending, no unit on it (one put on: Active); a dismissed
@@ -942,7 +1043,7 @@ function renderDetail() {
     const mbox = $("#d-qmerge"), mo = inc.merge_offer;
     show(mbox, !!mo);
     if (mo) {
-      const sig = JSON.stringify([inc.id, mo, BOARD || !canDo("dispatch")]);
+      const sig = JSON.stringify([inc.id, mo, inc.nested_in && inc.nested_in.into, BOARD || !canDo("dispatch")]);
       if (mbox._sig !== sig) {
         mbox._sig = sig;
         if (BOARD || !canDo("dispatch")) mbox.replaceChildren(el("span", "", `Same call as ${mo.ref}?`));
@@ -997,6 +1098,7 @@ function renderDetail() {
   $("#d-caller").title = inc.phone_error ? `Stored number fails the check (${inc.phone_error}): fix it with Edit` : "";
   renderAirport(inc, open);
   if (window.Notif) Notif.card(inc, open);                 // a notification's sub-type and hydrants OOS (notif.js)
+  renderNested(inc);
   renderSourcePages(inc);
   renderComments(inc);
   renderMap(inc);
@@ -1070,6 +1172,15 @@ function airportSoulsToLevel(pre) {
 // The 60 Control page(s) an event came from (comms.py why "page", #64): play over the page's text, from the
 // queue through Accept and after. An event from before the link has none: no button, nothing guessed.
 // One play button (#80): it starts at the voice (the tones skipped); "Play with tones" is in the "⋯" menu.
+function renderNested(inc) {
+  const box = $("#d-nested"), pages = nestedPages(inc.id);
+  const sig = JSON.stringify([inc.id, nestedSig(inc.id), BOARD || !canDo("dispatch")]);
+  if (box._sig !== sig) {
+    box._sig = sig;
+    box.replaceChildren(...pages.map((p) => nestedRow(p, "d-nest")));
+  }
+  show(box, pages.length > 0);
+}
 function renderSourcePages(inc) {
   const box = $("#d-pages");
   const pages = (inc.radio || []).filter((t) => t.why === "page").sort((a, b) => a.start - b.start);
@@ -1724,10 +1835,13 @@ function txMenuItems(t) {
     }
     items.push("-");
   }
-  // a quiet emergency (emLoud: no strip under the header for it, alarm.js): seen / resolved from its row
-  if (canDo("dispatch") && t.alarm_id && !t.clear_at && !emLoud(t)) {
-    if (!t.ack_at) items.push({ label: "Acknowledge emergency", run: () => alarmTx(t, "ack") });
-    if (t.emergency) items.push({ label: "All clear", hint: "ends the emergency window", run: () => alarmTx(t, "clear") });
+  // a quiet emergency (emLoud: no strip under the header for it, alarm.js): seen / resolved from its row;
+  // a mayday heard (the full alarm): resolved from its row too
+  const mayday = t.alarm_level === "alarm" && (t.keywords || []).length > 0;
+  if (canDo("dispatch") && t.alarm_id && !t.clear_at && (mayday || !emLoud(t))) {
+    if (!t.ack_at && !emLoud(t)) items.push({ label: "Acknowledge emergency", run: () => alarmTx(t, "ack") });
+    if (t.emergency || mayday) items.push({ label: "All clear", hint: t.emergency ? "ends the emergency window" : "resolved",
+                                            run: () => alarmTx(t, "clear") });
     items.push("-");
   }
   if (canDo("platform")) {            // (POST /api/retranscribe: STT spend, a platform admin's)
@@ -1755,6 +1869,9 @@ function addToPage(t) {
   }));
 }
 async function alarmTx(t, what) {       // what: "ack" | "clear" (POST /api/cad/alarm/<id>/ack | clear)
+  // with more than one alarm up, All clear asks first, by name (alarm.js)
+  if (what === "clear" && window.Alarm && !(await Alarm.confirmClear(t.alarm_id, { who: t.rig || t.talker || t.radio_id,
+    channel: t.channel, talkgroup: t.talkgroup, at: t.start, text: t.text, drill: t.drill }))) return;
   try {
     await api("POST", `/api/cad/alarm/${t.alarm_id}/${what}`, { operator: operator() });
     UI.toast(what === "ack" ? "Acknowledged" : "All clear", "ok");
