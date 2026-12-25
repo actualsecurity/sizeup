@@ -2032,6 +2032,19 @@ MEM_PATH = "/api/cad/perf/mem"   # what grows in the hub's memory (sizeup/memdia
 LISTEN_BACKLOG = 512     # the port's queue of connections not yet accepted: an alert's phones arrive at once
 
 
+def backlog_note(path: str = "/proc/sys/net/core/somaxconn") -> str:
+    """"" or why the port's queue is shorter than LISTEN_BACKLOG: the kernel cuts listen() down to somaxconn without
+    saying. "" too where it can't be read (not Linux)."""
+    try:
+        with open(path) as f:
+            found = int(f.read())
+    except (OSError, ValueError):
+        return ""
+    if found >= LISTEN_BACKLOG:
+        return ""
+    return f"port queue: net.core.somaxconn is {found}, under the {LISTEN_BACKLOG} asked for (a burst of phones is cut there)"
+
+
 class WebServer:
     def __init__(self, host: str, port: int, scene: dict, state_fn: Callable[[], dict],
                  clip: Callable[[str], bytes | None],

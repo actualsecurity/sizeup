@@ -833,3 +833,13 @@ def test_an_alerts_burst_waits_for_a_slot_and_none_is_turned_away():
     for t in threads:
         t.join()
     assert got.count(True) == 500
+
+
+def test_a_port_queue_the_kernel_would_cut_is_said_at_start(tmp_path):
+    f = tmp_path / "somaxconn"
+    f.write_text("128\n")
+    assert "128" in web_server.backlog_note(str(f)) and str(web_server.LISTEN_BACKLOG) in web_server.backlog_note(str(f))
+    for enough in ("512\n", "4096\n", "not a number"):
+        f.write_text(enough)
+        assert web_server.backlog_note(str(f)) == ""
+    assert web_server.backlog_note(str(tmp_path / "absent")) == ""

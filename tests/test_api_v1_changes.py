@@ -234,6 +234,14 @@ def test_no_cursor_answers_the_head_and_no_changes(rig):
     conforms(body, 200)
 
 
+@pytest.mark.parametrize("path", ["/api/v1/changes", "/api/v1/stream"])
+def test_a_request_that_waited_past_the_logs_close_is_busy_not_an_internal_error(rig, path):
+    """A deploy's drain closes the change log while a request still waits for its slot: 503, so the app tries again."""
+    rig.log.close()
+    status, body, headers = rig.get("after=0", path=path)             # (a cursor: the log is read at once)
+    assert (status, body["error"]["code"], headers["Retry-After"]) == (503, "busy", "1")
+
+
 def test_paging_by_limit_and_the_cursor(rig):
     rig.incident(("E63", "L31", "E60"))
     rig.settle()
