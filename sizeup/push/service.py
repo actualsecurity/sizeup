@@ -30,6 +30,7 @@ import json
 import re
 import threading
 import time
+from collections import deque
 from typing import Callable
 
 from sizeup import rbac
@@ -160,6 +161,7 @@ class PushService:
         self._looked_saved: dict[str, float] = {}
         self._long_next: dict[str, float] = {}         # per reader: when it may next be asked for a long stretch
         self._owes: set[str] = set()                   # readers asked for less than they owe this time
+        self._due: deque = deque(maxlen=1000)          # the CAD's yeses (due) not yet written
         if signin is not None:
             signin.add_revoke_hook(lambda device: self.unregister(str(device["id"])))
 
@@ -174,14 +176,36 @@ class PushService:
     # -- the CAD says an alarm's alert is due (Alarms.on_push) ------------------------------------------------------
 
     def due(self, alarm: dict, decision) -> None:
-        """Kept, so a later change of the facts (a call closed, a restart) never takes back a yes the CAD acted on
-        before a phone was sent it. Aircraft alarms are told as their own kind and need no record."""
+        """Only queued here: this is the CAD's thread, on its way to ntfy, which never waits for the app (hub.sqlite may
+        be locked). The watcher writes it, and tries again. Kept so that a later change of the facts (a call closed, a
+        restart) never takes back a yes the CAD acted on before a phone was sent it. Aircraft alarms are told as their
+        own kind and need no record."""
         if self.on() and alarm["source"] != "adsb":
-            self.store.run("INSERT OR IGNORE INTO push_state (key, at) VALUES (?, ?)",
-                           (f"due:emergency:{alarm['id']}", self.clock()))
+            self._due.append((self._due_key(alarm["id"], alarm["created_at"]), self.clock()))
+
+    @staticmethod
+    def _due_key(num, created_at) -> str:      # (with its time: a restored CAD gives an alarm's number out again)
+        return f"due:emergency:{int(num)}:{int(created_at)}"
+
+    def _write_due(self) -> None:
+        try:
+            while self._due:
+                self.store.run("INSERT OR IGNORE INTO push_state (key, at) VALUES (?, ?)", self._due[0])
+                self._due.popleft()
+        except FencedWrite:
+            raise
+        except Exception as e:  # noqa: BLE001 - kept in memory, tried at the next look
+            self._fail(f"due: {type(e).__name__}")
 
     def _was_due(self, alert: str) -> bool:
-        return self.store.one("SELECT 1 AS x FROM push_state WHERE key = ?", (f"due:{alert}",)) is not None
+        num = alert.partition(":")[2]
+        r = self.cad.store.one("SELECT created_at FROM alarms WHERE id = ?", (int(num),)) \
+            if alert.startswith("emergency:") and num.isdigit() else None
+        if not r:
+            return False
+        key = self._due_key(num, r["created_at"])
+        return any(k == key for k, _ in list(self._due)) \
+            or self.store.one("SELECT 1 AS x FROM push_state WHERE key = ?", (key,)) is not None
 
     def _fail(self, what: str) -> None:
         self.problem, self.problem_at = what, self.clock()
@@ -380,6 +404,7 @@ class PushService:
         if not self._may_send():
             return
         now = self.clock()
+        self._write_due()
         phones = self.store.q("SELECT * FROM push_phones")
         if not phones:
             return
@@ -825,6 +850,15 @@ class PushService:
             view, rec = self._view(key, row, now, words, page)
         if view is None:
             return
+        if row["kind"] == "emergency" and not words and not row["test"]:
+            # a button with nothing heard: no FIRST alert after ntfy's own limit, however late it was composed or
+            # however often it failed; nor kept at Apple past it
+            got = self._given(key[1], row["alert"])
+            until = sources.button_until(self.cad, row["alert"]) if not (got and got["level"]) else 0.0
+            if until:
+                if now >= until:
+                    return self._set(key, "expired")
+                view["expires"] = min(view["expires"], until)
         level = self.level(view, phone)
         had = None
         if rec is not None:            # from here the phone may have it, whatever becomes of the answer

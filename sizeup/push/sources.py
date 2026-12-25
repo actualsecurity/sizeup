@@ -263,6 +263,13 @@ def has_words(cad, alert: str) -> bool:
     return bool(r and json.loads(r["keywords"] or "[]"))
 
 
+def button_until(cad, alert: str) -> float:
+    """When a button alarm's first alert is too late (first_alert_until, as the alarm stands now), 0: no limit."""
+    num = alert.partition(":")[2]
+    r = cad.store.one("SELECT * FROM alarms WHERE id = ?", (int(num),)) if num.isdigit() else None
+    return cad_alarms.first_alert_until(r) if r else 0.0
+
+
 def is_cleared(cad, alert: str) -> bool:
     """The All clear has been given, as the alarm stands this moment: asked before every send of it."""
     num = alert.partition(":")[2]

@@ -8,6 +8,8 @@ import json
 import re
 import time
 
+import sqlite3
+
 import pytest
 
 from sizeup.cad import alarms as cad_alarms
@@ -1722,5 +1724,64 @@ def test_a_yes_the_cad_acted_on_is_kept_when_the_facts_change_before_the_send(hu
 
 def test_the_cads_due_is_not_written_while_push_is_off(hub):
     hub.svc.active = lambda: False
-    hub.svc.due({"id": 1, "source": "p25"}, None)
+    hub.svc.due({"id": 1, "source": "p25", "created_at": 1.0}, None)
+    hub.svc._write_due()
     assert hub.svc.store.q("SELECT key FROM push_state WHERE key LIKE 'due:%'") == []
+
+
+def test_a_kept_yes_is_not_another_alarms_that_got_its_number_after_a_restore(hub, monkeypatch):
+    hub.phone()
+    decides(hub, monkeypatch, lambda alarm: False)
+    hub.svc._may_send, real = lambda: False, hub.svc._may_send
+    button(hub)
+    hub.svc.due(hub.cad.store.one("SELECT * FROM alarms"), Decision(True, "our_unit"))
+    hub.svc._write_due()
+    raw(hub, "UPDATE alarms SET created_at = created_at + 100")     # the CAD restored: the number given out again
+    hub.svc._may_send = real
+    hub.tick()
+    hub.tick()
+    assert hub.sns.sent == [], titles(hub)
+
+
+def test_the_cads_yes_never_waits_for_hub_sqlite_and_is_written_when_it_can_be(hub, monkeypatch):
+    hub.phone()
+    decides(hub, monkeypatch, lambda alarm: False)
+    hub.svc._may_send, real = lambda: False, hub.svc._may_send
+    button(hub)
+    run, asked = hub.svc.store.run, []
+
+    def locked(sql, args=()):
+        asked.append(sql)
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(hub.svc.store, "run", locked)
+    hub.svc.due(hub.cad.store.one("SELECT * FROM alarms"), Decision(True, "our_unit"))
+    assert asked == []                                    # the CAD's thread touched nothing
+    hub.svc._write_due()
+    assert asked and len(hub.svc._due) == 1               # not written: kept
+    monkeypatch.setattr(hub.svc.store, "run", run)
+    hub.svc._may_send = real
+    hub.tick()
+    hub.tick()
+    assert not hub.svc._due and sounds(hub) == [True], titles(hub)
+
+
+@pytest.mark.parametrize("down, sent", [(10 * 60, 0), (60, 1)])
+def test_a_buttons_first_alert_never_sounds_after_ntfys_limit(hub, monkeypatch, down, sent):
+    hub.phone()
+    ours = [False]
+    decides(hub, monkeypatch, lambda alarm: ours[0])
+    button(hub)
+    until = cad_alarms.first_alert_until(hub.cad.store.one("SELECT * FROM alarms"))
+    hub.tick()
+    ours[0] = True
+    hub.sns.fail = [sns.SnsError("x", "Network")] * 1000
+    hub.tick(until - hub.clock.t - 180)                 # composed: a late yes, 3 minutes before the limit
+    back = hub.clock.t + down
+    while hub.clock.t < back:
+        hub.tick(30)
+    hub.sns.fail = []
+    hub.tick(30)
+    hub.tick(30)
+    assert len(hub.sns.sent) == sent, (titles(hub), until - hub.clock.t)
+    if sent:                                             # nor kept at Apple past it
+        assert int(hub.sns.sent[0][2]["AWS.SNS.MOBILE.APNS.TTL"]) <= 180

@@ -386,6 +386,8 @@ def test_random_orders_keep_the_sound_rule(block, monkeypatch):
             m.setattr(sources, "should_alert", lambda cad, alert: True)     # (no CAD behind the model's alarms)
             m.setattr(sources, "is_cleared", lambda cad, alert: False)
             m.setattr(sources, "has_words", lambda cad, alert: False)
+            m.setattr(sources, "button_until", lambda cad, alert: 0.0)
+            m.setattr(service.PushService, "_was_due", lambda self, alert: False)
             try:
                 w = run(seed, m)
             except AssertionError as e:
