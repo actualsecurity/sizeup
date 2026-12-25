@@ -233,4 +233,4 @@ def test_phones_streams_are_not_in_the_consoles_push_and_rank_below_it(monkeypat
     rig.ingest("s2", b)
     assert [s["channel"] for s in rig.relay.state()["streams"]] == ["FG1"]
     st = rig.relay.streams
-    assert rig.relay._rank("fm", b, 0.0) < rig.relay._rank("fm", a, 0.0) and set(st) == {"s1", "s2"}
+    assert rig.relay._rank(b, "fm", 0.0) < rig.relay._rank(a, "fm", 0.0) and set(st) == {"s1", "s2"}
