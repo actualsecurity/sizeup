@@ -17,6 +17,9 @@ from sizeup.cloud.hubstore import MonitorDb
 from sizeup.fence import FencedWrite
 from tests import openapi_spec as oas
 from tests.test_cad import make_cad
+from tests.test_dispatch_modes import AutoRig
+from tests.test_page_feed_score import FEED_AT, PAGE as FEED_PAGE, lost_number, places
+from tests.test_page_fuzzy_match import DISTRICT_STREETS, feed, gas_page
 from tests.test_incident_sources import T0, Rig
 from tests.test_page_nest import nested as card_of
 from tests.test_page_nest import scene, streets  # noqa: F401 - the made-up street map, for every test here
@@ -1019,3 +1022,142 @@ def test_new_hours_without_a_place_keep_it_also_one_since_taken_off_the_list(at)
     got = at(until=T0 + 7200)["current"]
     assert (got["since"], got["until"]) == (T0, T0 + 7200)
     assert got["place"] == {"id": "example-1", "name": "Example Engine Co. 1"}
+
+
+# -- the hub attaches a page card to a call ----------------------------------------------------------------------------
+
+
+def _swept(tmp_path):
+    """Separate cards: the county's event had one engine when the page came. The county then adds the rest, and the hub
+    moves the page onto the call and dismisses its card (sources._sweep_pages)."""
+    rig = AutoRig(tmp_path)
+    county = feed(rig, units=("E61",))
+    rig.at(6 * 60)
+    page = rig.page("p1", gas_page(where="220 Samplewerth Place, between Specimen Street and the dead end"))["id"]
+    assert page != county
+
+    def attach():
+        rig.at(6 * 60 + 30)
+        rig.feed.change("A1", location="20 SAMPLEWORTH PL, RYE BROOK (REAR)")
+        rig.poll()
+        rig.at(7 * 60)
+        rig.feed.change("A1", units=("E61", "E58", "L30"))
+        rig.poll()
+    return rig, Hub(tmp_path, cad=rig.cad, clock=rig.clock), page, county, attach
+
+
+def _read_again(tmp_path, monkeypatch):
+    """Separate cards: the first reading of the page had no place. Its repeat names one, and the hub moves it onto the
+    county's call and dismisses the card (sources.rematch_page)."""
+    lost_number(monkeypatch)
+    rig = AutoRig(tmp_path)
+    places(rig)
+    county = feed_event(rig, "A1", FEED_AT, ("E60",), typ="INVEST/GAS-ODOR")
+    rig.at(90)
+    page = rig.page("p1", "Port Chester Fire Department, full response, inside odor of gas.")["id"]
+    assert page != county
+
+    def attach():
+        rig.at(100)
+        assert rig.page("p2", FEED_PAGE)["id"] == county
+    return rig, Hub(tmp_path, cad=rig.cad, clock=rig.clock), page, county, attach
+
+
+@pytest.mark.parametrize("path", ["the county's update", "the page read again"])
+def test_a_card_the_hub_attaches_to_the_call_takes_its_answers_there(tmp_path, monkeypatch, streets, path):
+    if path == "the county's update":
+        streets(DISTRICT_STREETS)
+    rig, hub, page, county, attach = _swept(tmp_path) if path == "the county's update" \
+        else _read_again(tmp_path, monkeypatch)
+    hub.answer(county, "jordan")
+    hub.answer(page, "casey")
+    hub.answer(page, "val", "not_coming")
+    assert sorted(hub.listed(county)) == [("Jordan", "responding")]          # two cards, two calls so far
+    attach()
+    assert rig.cad.store.incident(page)["status"] == "dismissed"
+    assert rig.cad.store.one("SELECT 1 AS x FROM page_merges WHERE merged_at IS NOT NULL") is None
+    want = [("Casey", "responding"), ("Jordan", "responding"), ("Val", "not_coming")]
+    assert sorted(hub.listed(county)) == want and sorted(hub.listed(page)) == want
+    assert page in hub.r.calls.linked(0)
+
+
+# -- nobody who stood down shows as responding again ---------------------------------------------------------------------
+
+
+def _stood_down(tmp_path):
+    """Val: responding on call A, then "not coming" on the page's card shown inside A."""
+    rig, hub, page, a = _nested(tmp_path)
+    hub.answer(a)
+    rig.at(60)
+    hub.answer(page, status="not_coming")
+    assert _both(hub, a, page) == ["not_coming"] * 2
+    rig.at(70)
+    return rig, hub, page, a
+
+
+def _anew(rig, hub, call):
+    rig.at(200)
+    hub.answer(call)
+    assert dict(hub.listed(call))["Val"] == "responding"
+
+
+@pytest.mark.parametrize("taken_out", [True, False], ids=["taken out, then merged", "merged from the nest"])
+def test_a_stand_down_still_counts_after_a_merge_into_another_call(tmp_path, taken_out):
+    rig, hub, page, a = _stood_down(tmp_path)
+    if taken_out:
+        b = _second_call(rig)
+    else:
+        hub.r.settle()
+        with mock.patch.object(rig.cad.sources, "settle_nested"), mock.patch.object(rig.cad.sources, "_recheck_safe"):
+            b = _second_call(rig)
+    rig.cad.sources.merge_page(page, b, "Lt. Test")
+    assert _both(hub, a, b) == ["not_coming"] * 2
+    assert hub.r.responders(a, hub.id["val"], "p1")["counts"]["not_coming"] == 1
+    _anew(rig, hub, a)
+    assert dict(hub.listed(b))["Val"] == "not_coming"
+
+
+def test_a_stand_down_still_counts_after_separate(tmp_path):
+    rig, hub, page, a = _stood_down(tmp_path)
+    rig.cad.sources.separate_page(page, "Lt. Test")
+    assert _both(hub, a, page) == ["not_coming"] * 2
+    _anew(rig, hub, a)
+    assert _both(hub, a, page) == ["responding", "not_coming"]
+
+
+def test_a_stand_down_still_counts_after_a_merge_is_undone(tmp_path):
+    rig, hub, page, county = _two_cards(tmp_path)
+    hub.answer(county)
+    rig.at(30)
+    rig.cad.sources.merge_page(page, county, "Lt. Test")
+    hub.answer(page, status="not_coming")
+    rig.at(60)
+    rig.cad.sources.unmerge_page(page, "Lt. Test")
+    assert _both(hub, county, page) == ["not_coming"] * 2
+    _anew(rig, hub, county)
+
+
+def test_a_stand_down_still_counts_when_the_hub_attaches_the_page_elsewhere(tmp_path):
+    """Nested in A, then attached by the hub to B: A keeps the stand-down and reads nothing else of B's."""
+    rig, hub, page, a = _stood_down(tmp_path)
+    b = _second_call(rig)
+    rig.cad.sources._sweep_pages(b, [rig.cad.store.incident(page)], closed=False)
+    assert rig.cad.store.incident(page)["status"] == "dismissed"
+    hub.answer(b, "jordan")
+    assert hub.listed(a) == [("Val", "not_coming")]
+    assert sorted(hub.listed(b)) == [("Jordan", "responding"), ("Val", "not_coming")]
+    _anew(rig, hub, a)
+
+
+def test_a_stand_down_on_the_call_still_counts_on_the_card_that_leaves(tmp_path):
+    """The other way round: responding on the page's card, then not coming on the call. It adds nobody to the card."""
+    rig, hub, page, a = _nested(tmp_path)
+    hub.answer(page)
+    rig.at(60)
+    hub.answer(a, status="not_coming")
+    hub.answer(a, "casey", "not_coming")                     # never answered the page's card
+    b = _second_call(rig)
+    rig.at(70)
+    rig.cad.sources.merge_page(page, b, "Lt. Test")
+    assert hub.listed(b) == [("Val", "not_coming")]
+    assert sorted(hub.listed(a)) == [("Casey", "not_coming"), ("Val", "not_coming")]

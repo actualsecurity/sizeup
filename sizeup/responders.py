@@ -16,13 +16,16 @@ by the tap, dated as receive time less age_s. "Thing" is one call's answer, the 
 Standing down (not coming, duty off, pause, off, out) is taken even with a low seq when it was tapped more than
 RESTART_S after everything that phone sent before: its counter started over.
 
-Two cards for one call (CadCalls.family): a page merged into, or nested in, the county's card, and a feed's duplicate
+Two cards for one call (CadCalls.family): a page merged into, or nested in, the county's card, a page card the hub
+attached to the call (dismissed, its paging report moved there), and a feed's duplicate
 folded into the kept call. Answers stay on the card they were given on and are read together: each person counts once,
 by their latest tap on either card. Once two cards have been one call they stay one for the answers, however they are
 arranged after (a nested page its own card again): the pair is written down (responder_linked) when an answer is taken
 or read, and by settle(). Only a person saying it is another call parts them (Separate, or undoing a merge): each card
-then has its own answers. A card a person then merges into another call is that call's: no link it had to any
-other is followed. Where nesting took a page back out for any other reason (page_full: the call over, someone worked on
+then has its own answers. A card that then moves to another call (a person merges it there, or the hub attaches its
+page there) is that call's: no link it had to any other is followed. However two are split, a "not coming" tapped
+before the split still counts on the call the card left, until a later tap there, so that nobody who stood down shows
+as responding again. Where nesting took a page back out for any other reason (page_full: the call over, someone worked on
 the card, maybe another call, or none given), an answer tapped while the two were one keeps counting on both until that
 person next answers on the card it was given on, and an answer tapped after the page was taken out counts on its own
 card only. A closed call reads as at its close. A card a person dismissed by hand as a duplicate has no
@@ -142,6 +145,9 @@ class Scope(NamedTuple):
     call: Call
     since: dict[str, float]      # thing -> its card's created_at: every card that is, or has been, one call with it
     cuts: dict[str, float]       # thing -> only its answers tapped by then count here (taken out of the call since)
+    # thing -> (made, split, alone): a card that was one with this call until `split`. Its "not coming" tapped by then
+    # still counts here; alone: also for someone with no other answer here (this is the call it left, not the card)
+    stood: dict[str, tuple[float, float, bool]] = {}
 
 
 class CadCalls:
@@ -161,14 +167,25 @@ class CadCalls:
         r = self.store.one("SELECT created_at FROM incidents WHERE id = ?", (iid,))
         return None if r is None else r["created_at"]
 
-    def parted(self, card: int, calls: list[int]) -> bool:
-        """A person said this card is another call than these: its Separate (#1228), or a merge of it undone."""
-        if (self.taken_out(card) or ("", 0.0))[0] == "separated":
-            return True
+    def split(self, card: int, call: int) -> float | None:
+        """When this card stopped being one with that call for the answers; None: it hasn't. A person says so (its
+        Separate, #1228, or a merge of it undone), or the card has moved to another call (moved())."""
+        calls = [call, *self.family(call)[1]]
         marks = ",".join("?" * len(calls))
-        return any(self._q(f"SELECT 1 AS x FROM page_merges WHERE card_id = ? AND into_id IN ({marks}) AND {what} LIMIT 1",
-                           (card, *calls))
-                   for what in ("separate_at IS NOT NULL", "undone_at IS NOT NULL AND merged_at IS NULL"))
+        times = []
+        for column, more in (("separate_at", ""), ("undone_at", " AND merged_at IS NULL")):
+            times += [r["at"] for r in self._q(f"SELECT {column} AS at FROM page_merges WHERE card_id = ? AND into_id IN "
+                                               f"({marks}) AND {column} IS NOT NULL{more}", (card, *calls))]
+        if (to := self.moved(card)) and self.family(to[0])[0] != self.family(call)[0]:
+            times.append(to[1])
+        out = self._q("SELECT * FROM page_full WHERE card_id = ?", (card,))
+        why = (out[0].get("why") or "") if out else "never"
+        if why == "separated" and not times:
+            times.append(out[0]["at"])
+        elif times and why != "never" and out[0].get("into_id") in calls:
+            # taken out of this very call before the split: what was tapped after that was never read there
+            times.append(out[0]["at"])
+        return min(times) if times else None
 
     def linked(self, since: float) -> list[int]:
         """Cards made since then that may be part of another card's call now (family() decides)."""
@@ -179,6 +196,9 @@ class CadCalls:
         cards += [r["id"] for r in self._q(
             "SELECT i.id FROM incidents i JOIN source_reports r ON i.source_ref = 'feed:' || r.source || ':' || r.ref "
             "WHERE i.created_at >= ? AND r.merged_into != ''", (since,))]
+        cards += [r["id"] for r in self._q(
+            "SELECT i.id FROM incidents i JOIN source_reports r ON r.source = 'paging' AND i.source_ref = 'monitor:' || r.ref "
+            "WHERE i.created_at >= ? AND i.status = 'dismissed' AND r.incident_id != i.id", (since,))]
         return sorted(set(cards))
 
     def taken_out(self, card: int) -> tuple[str, float] | None:
@@ -209,15 +229,21 @@ class CadCalls:
                 return []
             raise
 
-    def merged_into(self, card: int) -> int | None:
-        """The call a person has merged this card into, as it stands now."""
-        rows = self._q("SELECT into_id FROM page_merges WHERE card_id = ? AND merged_at IS NOT NULL "
+    def moved(self, card: int) -> tuple[int, float] | None:
+        """(the call this card's page has gone to, when): a person merged the card into it, or else the hub attached
+        the page to it (the card dismissed, its paging report on that incident: sources._sweep_pages, rematch_page).
+        None: it is where it was."""
+        rows = self._q("SELECT into_id, merged_at AS at FROM page_merges WHERE card_id = ? AND merged_at IS NOT NULL "
                        "ORDER BY merged_at DESC LIMIT 1", (card,))
-        return rows[0]["into_id"] if rows else None
+        if not rows:
+            rows = self._q("SELECT r.incident_id AS into_id, i.closed_at AS at FROM incidents i JOIN source_reports r "
+                           "ON r.source = 'paging' AND i.source_ref = 'monitor:' || r.ref WHERE i.id = ? AND i.status = 'dismissed' "
+                           "AND r.incident_id != i.id LIMIT 1", (card,))
+        return (rows[0]["into_id"], rows[0]["at"] or 0.0) if rows else None
 
     def _parent(self, card: int) -> int | None:
-        if (into := self.merged_into(card)) is not None:
-            return into
+        if (to := self.moved(card)) is not None:
+            return to[0]
         rows = self._nested(card)
         if rows:
             return rows[0]["into_id"]
@@ -266,6 +292,8 @@ class CadCalls:
         for r in self._q("SELECT source, ref FROM source_reports WHERE incident_id = ? AND merged_into != ''", (card,)):
             maybe += [i["id"] for i in self._q("SELECT id FROM incidents WHERE source_ref = ?",
                                               (f"feed:{r['source']}:{r['ref']}",))]
+        maybe += [i["id"] for i in self._q("SELECT i.id FROM source_reports r JOIN incidents i ON i.source_ref = "
+                                           "'monitor:' || r.ref WHERE r.source = 'paging' AND r.incident_id = ?", (card,))]
         return [c for c in maybe if c != card and self._parent(c) == card]
 
 
@@ -364,10 +392,12 @@ class Responders:
 
     @staticmethod
     def _current(db, person: str, since: dict[str, float], until: float | None = None,
-                 cuts: dict[str, float] | None = None) -> dict | None:
+                 cuts: dict[str, float] | None = None,
+                 stood: dict[str, tuple[float, float, bool]] | None = None) -> dict | None:
         """The person's value now over these things (a call's cards): each thing's newest applied row, then the latest
         tap among them. until: a closed call's close (what came after is not in its record). cuts: of another card, only
-        the answer that stood by then, and not once they have answered that card again."""
+        the answer that stood by then, and not once they have answered that card again. stood (Scope): a "not coming"
+        from a card since split off still counts, until a later tap here."""
         per = {}
         marks = ",".join("?" * len(since))
         for r in db.execute(f"SELECT id, device, acted_at, received_at, body, thing FROM responder_changes WHERE person "
@@ -375,6 +405,14 @@ class Responders:
             if r[3] >= since[r[5]] and (until is None or r[3] <= until):
                 per[r[5]] = r
         per = {t: r for t, r in per.items() if not (cuts and t in cuts and r[2] > cuts[t])}
+        kept = []
+        for thing, (made, split, alone) in (stood or {}).items():
+            rows = [r for r in db.execute("SELECT id, device, acted_at, received_at, body, thing FROM responder_changes "
+                                          "WHERE person = ? AND applied = 1 AND thing = ? ORDER BY id", (person, thing))
+                    if r[3] >= made and r[2] <= split and (until is None or r[3] <= until)]
+            if rows and json.loads(rows[-1][4])["status"] == "not_coming" and (alone or per):
+                kept.append(rows[-1])
+        per.update({r[5]: r for r in kept})
         if not per:
             return None
         r = max(per.values(), key=lambda r: (r[2], r[0]))
@@ -418,6 +456,7 @@ class Responders:
             raise NoSuchCall("no such incident")
         root, family = self.calls.family(iid)
         cards, todo = {iid, *family}, [iid, *family]
+        left: dict[int, tuple[float, bool]] = {}           # card no longer read -> (since when, alone)
         while todo:
             card = todo.pop()
             for a, a_made, b, b_made in self._rows("SELECT card, card_made, call, call_made FROM responder_linked WHERE "
@@ -425,12 +464,13 @@ class Responders:
                 other = b if a == card else a
                 if other in cards or (self.calls.made(a), self.calls.made(b)) != (a_made, b_made):
                     continue
-                # (the call, or whatever it has since been folded into: a Separate from either parts them)
-                if self.calls.parted(a, [b, *self.calls.family(b)[1]]):
-                    continue
-                # (a card a person has since merged is that call's: its stored link to any other is not followed)
-                into = self.calls.merged_into(a)
-                if into is not None and self.calls.family(into)[0] != self.calls.family(b)[0]:
+                # (the call, or whatever it has since been folded into: a Separate from either parts them; a card
+                # that has moved to another call is that call's)
+                if (at := self.calls.split(a, b)) is not None:
+                    alone = card == b                        # we hold the call, and it is the card that left
+                    for c in [other] if alone else [other, *self.calls.family(other)[1]]:
+                        was = left.get(c, (at, False))
+                        left[c] = (min(at, was[0]), alone or was[1])
                     continue
                 new = [c for c in (other, *self.calls.family(other)[1]) if c not in cards]
                 cards.update(new)
@@ -444,7 +484,9 @@ class Responders:
             when = [outs[x] for x in (c, *own) if x in outs]
             if when:
                 cuts[f"call:{c}"] = min(when)
-        return Scope(state, {f"call:{c}": self.calls.made(c) or 0.0 for c in sorted(cards)}, cuts)
+        stood = {f"call:{c}": (self.calls.made(c) or 0.0, at, alone)
+                 for c, (at, alone) in sorted(left.items()) if c not in cards}
+        return Scope(state, {f"call:{c}": self.calls.made(c) or 0.0 for c in sorted(cards)}, cuts, stood)
 
     def _link(self, iid: int) -> None:
         """The cards that are one call now are written down, so that they stay one for the answers."""
@@ -513,7 +555,7 @@ class Responders:
 
         with self._tx() as db:
             def current():
-                return self._current(db, person, scope.since, call.closed_at, scope.cuts)
+                return self._current(db, person, scope.since, call.closed_at, scope.cuts, scope.stood)
 
             result = self._change(db, person, device, f"call:{iid}", current, scope.since[f"call:{iid}"], seq, digest,
                                   acted, now, status == "not_coming", make, check)
@@ -528,13 +570,14 @@ class Responders:
         scope = self._call(iid)
         call = scope.call
         at = call.closed_at or self.clock()
-        marks = ",".join("?" * len(scope.since))
+        things = [*scope.since, *scope.stood]
+        marks = ",".join("?" * len(things))
         ids = [r[0] for r in self._rows(f"SELECT DISTINCT person FROM responder_changes WHERE applied = 1 AND thing IN "
-                                        f"({marks})", list(scope.since))]
+                                        f"({marks})", things)]
         items = []
         if ids:
             with self.mdb._lock:
-                rows = {p: self._current(self.mdb.db, p, scope.since, call.closed_at, scope.cuts)
+                rows = {p: self._current(self.mdb.db, p, scope.since, call.closed_at, scope.cuts, scope.stood)
                         for p in ids if p in people}
             items = [x for p, row in rows.items() if (x := self._response(people[p], row, at))]
         items.sort(key=lambda x: (x["updated_at"], x["person"]["id"]))
