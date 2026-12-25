@@ -225,7 +225,7 @@
   .s-person { border-block-end: var(--bw) solid var(--line); }
   .s-person:last-child { border-block-end: 0; }
   .s-person-row {
-    display: grid; align-items: center; column-gap: var(--s-3); min-block-size: max(44px, var(--ctl)); padding-inline: var(--s-1);
+    display: grid; align-items: center; column-gap: var(--s-3); min-block-size: var(--ctl-lg); padding-inline: var(--s-1);
     grid-template-columns: minmax(8rem, 2fr) minmax(0, 0.8fr) 7.5rem 5rem 5rem 8rem 10rem;
     color: var(--text); text-decoration: none;
   }
@@ -233,7 +233,10 @@
   .s-person-row:hover { background: var(--hover); }
   .s-p-name { font-weight: 600; }
   .s-person.retired .s-person-row > span:not(.s-p-state) { opacity: 0.62; }
-  .s-back { align-self: start; display: inline-flex; align-items: center; min-block-size: max(44px, var(--ctl)); }
+  .s-allusers { align-self: start; display: inline-flex; align-items: center; min-block-size: var(--ctl); }
+  .s-phone { column-gap: var(--s-3); }
+  .s-p-alerts { justify-self: start; }
+  .s-seen { margin-block: 0 var(--s-2); }
   .s-person-page { display: flex; flex-direction: column; gap: var(--gutter); }
   .s-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr)); gap: var(--s-3); align-items: end; }
   .s-fields :is(input[type=text], select) { flex: none; inline-size: 100%; max-inline-size: none; min-block-size: var(--ctl); }

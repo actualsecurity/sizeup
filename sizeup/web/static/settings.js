@@ -2547,7 +2547,7 @@ function sPeopleList(panel) {
 
 // One person, a card a subject: who they are, what they may do, their rig, their phones, what they did lately
 function sPersonPage(panel, o) {
-  const back = el("a", "nav ro-ok s-back", "‹ All users");
+  const back = el("a", "nav ro-ok s-allusers", "‹ All users");
   back.href = "#settings/app/users/people";
   if (!o) { panel.replaceChildren(back, sCard(null, el("p", "empty", "No such person"))); return; }
   const who = sWho(o), unnamed = sNoName(o), page = el("div", "s-person-page");
