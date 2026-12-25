@@ -2128,6 +2128,7 @@ function sDispatch(panel) {
     sCard(sCardHead("Transmit", "", sHelp(`${d.transmit.note}. Read-only here.`)),
       el("span", "pill tx-off", d.transmit.enabled ? "Transmit on" : "Transmit off"), el("p", "dim small", "No radio interface")),
     d.weather_speak ? sWeatherSpeak(d.weather_speak) : null,
+    d.full_department ? sFullDept(d.full_department) : null,
     S.data.reminders ? sReminders(S.data.reminders) : null);
   sPreview();
 }
@@ -2189,6 +2190,17 @@ function sReminders(r) {
     edited ? sBtn("Reset all", "", () => sAsk("Reset the reminders to their defaults?",
       () => sPost("reminders", { action: "reset_section" }, "Reminders reset"), "Reset"), "danger-quiet") : null),
   rows);
+}
+
+// Whether 60 Control mode puts a full department's rigs on by itself (sizeup/cad/fulldept.py). On by default.
+function sFullDept(f) {
+  const [lab, cb] = sCheck("Add full department rigs", f.value,
+    "60 Control mode: a full department call with no rig named gets the department's engines, a ladder and a rescue");
+  cb.addEventListener("change", () => sPost("dispatch", { action: "set", key: "full_department", value: cb.checked },
+    `Full department rigs ${cb.checked ? "on" : "off"}`));
+  return sCard(sCardHead("Full department", f.value ? "on" : "off",
+    sHelp("A full department call with no rig named in the page or the county's first entry: its rigs go on as dispatched. "
+      + "One that has not moved is taken off when its pair responds, and stays free for another call.")), lab);
 }
 
 // A National Weather Service warning said once by the dispatch voice (weather.js, #132): played where a console is

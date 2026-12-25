@@ -118,6 +118,23 @@ PLACEHOLDER_SCHEMA = """CREATE TABLE IF NOT EXISTS placeholder_releases (
 RETAG_SCHEMA = """CREATE TABLE IF NOT EXISTS radio_retag_pending (
     key TEXT PRIMARY KEY, at REAL NOT NULL, operator TEXT NOT NULL DEFAULT '')"""
 
+# Rigs put on a call only by the full department rule (sizeup/cad/fulldept.py). One is "assumed" while nothing says it
+# went: no en route / on location time, and no status, person, county listing or page naming it since (firm_at). An
+# assumed rig shows as dispatched, but it is not committed: alerts, radio links, rig sharing and reports leave it out
+# (assumed()). off: why it came off while assumed (swap | scope | moved); '' for anything else.
+FULL_SCHEMA = ("CREATE TABLE IF NOT EXISTS full_rigs (assignment_id INTEGER PRIMARY KEY, prev TEXT NOT NULL DEFAULT '', "
+               "added_at REAL NOT NULL, firm_at REAL, off TEXT NOT NULL DEFAULT '')")
+# (an assignment's id may be used again after a delete: its mark goes with it)
+FULL_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS full_rigs_gone AFTER DELETE ON assignments BEGIN "
+                "DELETE FROM full_rigs WHERE assignment_id = old.id; END")
+
+
+def assumed(a: str = "a") -> str:
+    """SQL: the assignments row `a` is a full department rig nothing says went."""
+    return (f"({a}.enroute_at IS NULL AND {a}.onscene_at IS NULL AND {a}.id IN "
+            "(SELECT assignment_id FROM full_rigs WHERE firm_at IS NULL))")
+
+
 SCHEMA = """
 CREATE TABLE units (
   id INTEGER PRIMARY KEY,
@@ -591,6 +608,8 @@ class Store:
             self.db.execute(stmt)
         self.db.execute(PLACEHOLDER_SCHEMA)               # which unit's sign-on released a placeholder (undo puts it back)
         self.db.execute(RETAG_SCHEMA)                     # a source's rows still to re-tag (settings radio_services)
+        self.db.execute(FULL_SCHEMA)                      # full department rigs not yet heard from (fulldept.py)
+        self.db.execute(FULL_TRIGGER)
         for stmt in oos_mod.SCHEMA.split(";"):            # automation refused on an out-of-service unit (oos.py)
             if stmt.strip():
                 self.db.execute(stmt)
@@ -1127,7 +1146,13 @@ class Store:
                       "LEFT JOIN assignments a ON a.id = (SELECT MAX(id) FROM assignments b WHERE b.unit_id = u.id "
                       "AND b.cleared_at IS NULL) "     # one row per unit: a placeholder on several calls shows its latest
                       "LEFT JOIN incidents i ON i.id = a.incident_id ORDER BY u.sort, u.id")
+        maybe = {r["unit_id"]: r["prev"] for r in self.q(
+            "SELECT a.unit_id, f.prev FROM assignments a JOIN full_rigs f ON f.assignment_id = a.id "
+            f"WHERE a.cleared_at IS NULL AND {assumed('a')}")}
         for r in rows:
+            r["assumed"] = r["id"] in maybe             # on its call only by the full department rule (fulldept.py)
+            if r["assumed"]:
+                r["assumed_from"] = maybe[r["id"]]      # the free status it had: where the maps keep it
             r["incident_ids"] = [r["incident_id"]] if r["incident_id"] else []
             r["placeholder"] = self.lists.placeholder(r["name"])
             if r["placeholder"]:                         # the one status offered for it (cad.js)
@@ -1152,7 +1177,8 @@ class Store:
         assigned_at, enroute_at, cleared_at, onscene_at} (rigs.py: a device shares on the way back from any call)."""
         rows = self.q("SELECT a.unit_id, a.incident_id, a.assigned_at, a.enroute_at, a.cleared_at, a.onscene_at, i.number, i.lat, i.lon "
                       "FROM assignments a "
-                      "JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at >= ? ORDER BY a.cleared_at, a.id", (since,))
+                      "JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at >= ? "
+                      f"AND NOT {assumed('a')} ORDER BY a.cleared_at, a.id", (since,))   # (one that never went: no way back)
         return {r["unit_id"]: r for r in rows}           # the latest wins
 
     def recent_clears(self, since: float) -> dict[int, dict]:
@@ -1259,6 +1285,49 @@ class Store:
             with self.lock:
                 rows = self.db.execute(sql, (iid,)).fetchall()
         return bool(dept) and any(not L.placeholder(r["name"]) and L.department_of(r["name"]) == dept for r in rows)
+
+    # -- full department rigs (fulldept.py) -----------------------------------------------------------------
+
+    @staticmethod
+    def _firm(db, aid: int, now: float) -> None:
+        db.execute("UPDATE full_rigs SET firm_at = ? WHERE assignment_id = ? AND firm_at IS NULL", (now, aid))
+
+    def full_firm(self, iid: int, uid: int) -> None:
+        """The county lists it, a page names it, or a person keeps it: the unit is really on this call."""
+        r = self.one("SELECT f.assignment_id AS id FROM full_rigs f JOIN assignments a ON a.id = f.assignment_id WHERE "
+                     "a.incident_id = ? AND a.unit_id = ? AND a.cleared_at IS NULL AND f.firm_at IS NULL", (iid, uid))
+        if r is not None:
+            with self.tx() as db:
+                self._firm(db, r["id"], self.clock())
+
+    def is_assumed(self, iid: int, uid: int) -> bool:
+        return self.one(f"SELECT 1 AS x FROM assignments a WHERE a.incident_id = ? AND a.unit_id = ? AND a.cleared_at IS NULL "
+                        f"AND {assumed('a')}", (iid, uid)) is not None
+
+    def full_dropped(self, iid: int, uid: int) -> bool:
+        """The unit's latest time on this call was the rule's own, taken off again by automation: it may go back on."""
+        r = self.one("SELECT f.off FROM assignments a LEFT JOIN full_rigs f ON f.assignment_id = a.id WHERE "
+                     "a.incident_id = ? AND a.unit_id = ? ORDER BY a.id DESC LIMIT 1", (iid, uid))
+        return bool(r and r["off"])
+
+    def full_off(self, iid: int, uid: int, operator: str, why: str, off: str) -> bool:
+        """An assumed rig off the call, back to the free status it had (no timeline line: the caller's one line)."""
+        L = self.lists
+        now = self.clock()
+        with self.tx() as db:
+            r = db.execute("SELECT a.id AS aid, f.prev, u.name, u.board, u.status FROM assignments a JOIN units u ON "
+                           "u.id = a.unit_id JOIN full_rigs f ON f.assignment_id = a.id WHERE a.incident_id = ? AND "
+                           f"a.unit_id = ? AND a.cleared_at IS NULL AND {assumed('a')}", (iid, uid)).fetchone()
+            if r is None:
+                return False
+            db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, r["aid"]))
+            db.execute("UPDATE full_rigs SET off = ? WHERE assignment_id = ?", (off, r["aid"]))
+            back = r["prev"] if L.role(r["prev"]) == "free" else L.free_for(r["name"], r["board"])
+            if L.role(r["status"]) != "oos":
+                db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (back, now, uid))
+                self._history(db, uid, r["status"], back, iid, operator, now, why)
+        self._unassigned(iid)
+        return True
 
     def restore_placeholders(self, iid: int, uid: int, operator: str = "") -> list[str]:
         """The sign-on of unit uid on this call was undone: each placeholder of its department released there (by it or
@@ -1391,6 +1460,8 @@ class Store:
             db.execute("UPDATE units SET status = ?, status_at = ?, out_of_service = ? WHERE id = ?",
                        (status, now, note if role == "oos" else "", uid))
             if a is not None:
+                if role not in ("free", "oos"):          # a status on the call: it is really on it
+                    self._firm(db, a["id"], now)
                 if role in ON_TIMES:
                     db.execute(f"UPDATE assignments SET {ON_TIMES[role]} = COALESCE({ON_TIMES[role]}, ?) "
                                "WHERE id = ?", (now, a["id"]))
@@ -1927,6 +1998,9 @@ class Store:
 
         def kept(db, iid) -> list:
             on = self._on_it(db, iid)
+            maybe = {r["name"] for r in db.execute("SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE "
+                                                   f"a.incident_id = ? AND a.cleared_at IS NULL AND {assumed('a')}", (iid,))}
+            on = [n for n in on if n not in maybe]
             if not on and self.holds is not None and (why := self.holds(db, iid)):
                 return [(why,)]
             return on
@@ -2013,14 +2087,15 @@ class Store:
 
     @_oos_gated(lambda a: (list(a["unit_ids"]), a["iid"], a["status"] or ("" if a["attach"] else a["self"].lists.status_for("dispatched"))))
     def assign(self, iid: int, unit_ids: list[int], operator: str = "", attach: bool = False, verb: str = "",
-               quiet: bool = False, status: str = "", by: str = AUTO) -> list[str]:
+               quiet: bool = False, status: str = "", by: str = AUTO, silent: bool = False) -> list[str]:
         """Units dispatched to the event (PENDING -> ACTIVE), or, attach=True, attached with no
         dispatch (a non-emergency event: logged on the chronology, unit status unchanged). A unit
         committed elsewhere is moved (its old assignment cleared, noted on both chronologies);
         one already on this event stays. verb: how the chronology says it ("added to the assignment");
         default the dispatched status ("E63 dispatched").
         status (a responding / on-location code): on the event with no dispatch in that status, its
-        time stamped and Disp left empty ("2395 added responding (not dispatched)")."""
+        time stamped and Disp left empty ("2395 added responding (not dispatched)").
+        silent: no line per unit (the caller writes one for the set: fulldept.py)."""
         now = self.clock()
         dispatched = self.lists.status_for("dispatched")
         moved, added, left = [], [], []
@@ -2033,8 +2108,12 @@ class Store:
                     a = db.execute("SELECT a.*, i.number FROM assignments a JOIN incidents i ON i.id = a.incident_id "
                                    "WHERE a.unit_id = ? AND a.incident_id = ? AND a.cleared_at IS NULL", (uid, iid)).fetchone()
                 if a is not None and a["incident_id"] == iid:
+                    if by == PERSON:
+                        self._firm(db, a["id"], now)
                     continue
                 if a is not None:
+                    db.execute(f"UPDATE full_rigs SET off = 'moved' WHERE assignment_id IN (SELECT a.id FROM assignments a "
+                               f"WHERE a.id = ? AND {assumed('a')})", (a["id"],))
                     db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, a["id"]))
                     self._event(db, a["incident_id"], "status", f"{u['name']} reassigned to another event", operator, uid, now)
                     moved.append(f"{u['name']} (from {a['number']})")
@@ -2062,8 +2141,9 @@ class Store:
                         left.append(iid)
                 elif not attach:
                     db.execute("UPDATE units SET status = ?, status_at = ? WHERE id = ?", (dispatched, now, uid))
-                    self._event(db, iid, "status", f"{u['name']} {verb or self.lists.status_phrase(dispatched, u['name'], u['board'])}",
-                                operator, uid, now)
+                    if not silent:
+                        self._event(db, iid, "status", f"{u['name']} {verb or self.lists.status_phrase(dispatched, u['name'], u['board'])}",
+                                    operator, uid, now)
                     self._history(db, uid, u["status"], dispatched, iid, operator, now)
                 added.append(u["name"])
             self._staffed(db, iid, operator, now)

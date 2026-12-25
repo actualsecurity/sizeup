@@ -300,7 +300,7 @@ class Routes:
             return got[0]
         backs = self._trips(markers, now, g, p, pen)
         going = [m for m in markers if m.get("look") in GOING and m.get("incident_id") and m.get("line_to")
-                 and m.get("lon") is not None]
+                 and m.get("lon") is not None and not m.get("assumed")]
         if not going:
             self.cache.clear()
             self.failed.clear()
@@ -457,7 +457,8 @@ class Routes:
             return
         home = self._home(m.get("station") or "")
         trip = self.trips.get(u)
-        if m.get("look") == "available":
+        look = "available" if m.get("assumed") else m.get("look")   # assumed on a call: its trip home goes on
+        if look == "available":
             self.private.pop(u, None)
             quiet = any(e.get("private") for k, e in self.cache.items() if k[0] == u)
             rel = self._released(m, now, trip)
@@ -484,7 +485,7 @@ class Routes:
                     _at_home(m, trip["home"])
                 return
             out.append(self._apply(m, trip, now))
-        elif m.get("look") not in GOING:           # out of service (any status neither free nor on a call)
+        elif look not in GOING:                    # out of service (any status neither free nor on a call)
             self.trips.pop(u, None)
             return
         elif trip is not None:                     # on a call while on its way home: from where it was then

@@ -943,3 +943,43 @@ def test_two_rigs_home_at_the_same_moment_are_both_home():
     [t.start() for t in ts]
     [t.join(10) for t in ts]
     assert len(ends) == 2 and all(c.rigs.arrived(u["id"], clock.t) for u in us)
+
+
+# -- a rig on a call only by the full department rule (sizeup/cad/fulldept.py) ---------------------------------------
+
+
+def _full_dept_rig(tmp_path):
+    """A 60 Control mode call whose full department put E60 on, which nothing says has moved."""
+    from tests.test_full_department import R, full
+    r = R(tmp_path)
+    add(r.cad, "Rig Tablet", RIG)
+    post(r.cad, action="tie", id=person(r.cad, RIG), unit="E60")
+    r.cad.rigs.choose_phone(RIG, TAB)
+    post(r.cad, action="set", key="on", value=True)
+    full(r)
+    assert r.cad.store.unit(uid(r.cad, "E60"))["assumed"] is True
+    assert not r.cad.rigs.sharing("E60").on
+    return r
+
+
+@pytest.mark.hand_dispatch_gate
+def test_an_added_rig_shares_only_once_responding(tmp_path):
+    r = _full_dept_rig(tmp_path)
+    r.heard("E60", "Engine 60 responding", T0 + 60, "307-1-call_1-t0")
+    assert r.cad.rigs.sharing("E60").reason == "on_call" and r.cad.rigs.sharing("E60").on
+
+
+@pytest.mark.hand_dispatch_gate
+def test_an_added_rig_shares_once_the_county_names_it(tmp_path):
+    r = _full_dept_rig(tmp_path)
+    r.change_(units=("DPT239", "E60"))
+    assert r.cad.rigs.sharing("E60").reason == "on_call"
+
+
+@pytest.mark.hand_dispatch_gate
+def test_an_added_rig_taken_off_unmoved_has_no_way_back(tmp_path):
+    r = _full_dept_rig(tmp_path)
+    r.clock.t += 60
+    r.paged("p2", "Port Chester Fire Department, Engine 62, respond to a fire alarm, 412 Sample Road.")
+    assert not r.cad.store.unit(uid(r.cad, "E60"))["incident_id"]
+    assert not r.cad.rigs.sharing("E60").on and r.cad.positions() == {}

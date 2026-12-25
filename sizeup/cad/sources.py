@@ -203,7 +203,7 @@ from typing import Callable
 from sizeup.logerr import kind as errkind
 from sizeup.cad import feedtypes, pagematch, pagenest
 from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, snap
-from sizeup.cad.store import OPEN, TZ, CadError
+from sizeup.cad.store import OPEN, TZ, CadError, assumed
 from sizeup.dispatch import addresses, highway, near_marker, parse, same_marker, split_joined
 from sizeup.fence import FencedWrite
 from sizeup import addrunit
@@ -2019,7 +2019,7 @@ class Sources:
     def _units_of(self, iid: int) -> list[str]:
         """The units on an incident now: assignments not cleared, and the units its reports name."""
         out = [r["name"] for r in self.store.q("SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
-                                               "WHERE a.incident_id = ? AND a.cleared_at IS NULL", (iid,))]
+                                               f"WHERE a.incident_id = ? AND a.cleared_at IS NULL AND NOT {assumed('a')}", (iid,))]
         for r in self.store.q("SELECT data FROM source_reports WHERE incident_id = ? AND merged_into = ''", (iid,)):
             out += list(json.loads(r["data"] or "{}").get("units") or [])
         return out
@@ -4694,6 +4694,13 @@ class Sources:
                 self.log(f"incident sources: {type(e).__name__}")
             self._expire()
             self._settle()
+            self._full_rigs()
+
+    def _full_rigs(self) -> None:
+        """Full department rigs (sizeup/cad/fulldept.py): no page yet, a restart, a unit gone out of service."""
+        auto = getattr(self.cad, "auto", None)
+        if auto is not None and self.cad.may_write():
+            auto.sweep()
 
     def _settle(self) -> None:
         """Active events with no unit left on them back to pending (Cad.settle_unstaffed, from the stored assignments)."""
@@ -5028,7 +5035,7 @@ class Sources:
                 return None                                  # dispatch answering, not opening the call
             busy = {r["name"] for r in self.store.q("SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
                                                     "JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at IS NULL "
-                                                    "AND i.status IN ('pending', 'active')")}
+                                                    f"AND i.status IN ('pending', 'active') AND NOT {assumed('a')}")}
             if why in busy:
                 return None                                  # a unit already on a call: traffic about it
         said = t["text"].strip()

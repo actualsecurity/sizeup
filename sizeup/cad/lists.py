@@ -185,6 +185,7 @@ class Lists:
     dispatch_tones: dict = field(default_factory=dict)     # joint town -> [(hz, s), ...] | None (not known yet)
     agency_status_sets: dict = field(default_factory=dict) # {"default", "sets": {id: {statuses, labels}}, "boards"}
     unit_placeholders: str = ""                            # regex: a department's placeholder code ('' = none)
+    full_department: dict = field(default_factory=dict)    # department -> {"always", "spare_for_engines", "pairs"}
     location_qualifiers: tuple[dict, ...] = ()             # {"code", "name", "short", "spoken"}: where at a location
     notification_kinds: tuple[dict, ...] = ()              # {"code", "name"}: a Notification's sub-type (notif.py)
     path: str = ""
@@ -981,6 +982,8 @@ def build(d: dict, where: str, path: str | Path = "") -> Lists:
     except re.error:
         raise ListsError(f"{where}: unit_placeholders: a regular expression for placeholder codes") from None
 
+    full = _full_department(d.get("full_department"), units, attach_kinds, where)
+
     order = tuple(str(t) for t in d.get("geo_town_order") or [])
     aliases = {str(k).lower(): str(v) for k, v in (d.get("geo_town_aliases") or {}).items()}
     for t in order:
@@ -996,7 +999,36 @@ def build(d: dict, where: str, path: str | Path = "") -> Lists:
                  status_flow=flow,
                  lead_in_joint_only={str(t): str(v) for t, v in only.items()}, dispatch_tones=tones,
                  free_status=free_status, release_on_close=release, type_subtypes_partial=tsp, agency_status_sets=agency_sets,
-                 unit_placeholders=ph, location_qualifiers=quals, notification_kinds=kinds_n, path=str(path))
+                 unit_placeholders=ph, full_department=full, location_qualifiers=quals, notification_kinds=kinds_n, path=str(path))
+
+
+def _full_department(v, units: dict, attach_kinds, where: str) -> dict:
+    """The rigs a full department response puts on (sizeup/cad/fulldept.py), per department: "always" each goes,
+    "spare_for_engines" one goes for an engine out of service, each of "pairs" [first, second] sends one. A code no
+    longer in units (removed in Settings) is skipped when used."""
+    out, seen = {}, set()
+    if v is None:
+        return out
+    if not isinstance(v, dict):
+        raise ListsError(f"{where}: full_department: department -> {{always, spare_for_engines, pairs}}")
+    for dept, x in v.items():
+        what = f"{where}: full_department[{dept!r}]"
+        if not isinstance(x, dict) or set(x) - {"always", "spare_for_engines", "pairs"}:
+            raise ListsError(f"{what}: {{always, spare_for_engines, pairs}}")
+        always, spares, pairs = x.get("always") or [], x.get("spare_for_engines") or [], x.get("pairs") or []
+        if not all(isinstance(y, list) for y in (always, spares, pairs)) \
+                or not all(isinstance(p, list) and len(p) == 2 for p in pairs):
+            raise ListsError(f"{what}: always and spare_for_engines are lists of codes, pairs [first, second]")
+        codes = [*always, *spares, *(c for p in pairs for c in p)]
+        for c in codes:
+            if not isinstance(c, str) or c in seen:
+                raise ListsError(f"{what}: {c!r}: a unit code, named once")
+            if c in units and unit_response(units[c], attach_kinds) != "fire":
+                raise ListsError(f"{what}: {c!r} is mutual aid or an agency")
+            seen.add(c)
+        out[str(dept)] = {"always": tuple(always), "spare_for_engines": tuple(spares),
+                          "pairs": tuple(tuple(p) for p in pairs)}
+    return out
 
 
 def _qualifiers(d: dict, where: str) -> tuple[dict, ...]:

@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS dispatch_scope (
   page TEXT NOT NULL DEFAULT '',        -- the page's own reading [kind, departments, its line, the tones heard so far]:
                                         -- it stands (#370 review);
                                         -- a moved card's goes with it
-  feed TEXT NOT NULL DEFAULT ''         -- the feed's reading [kind, departments]: shown only with no page reading
+  feed TEXT NOT NULL DEFAULT '',        -- the feed's reading [kind, departments]: shown only with no page reading
+  said INTEGER NOT NULL DEFAULT 0       -- a page said "full department" outright (said_full)
 );
 """
 
@@ -313,6 +314,8 @@ class Scope:
             have = {c[1] for c in self.store.db.execute("PRAGMA table_info(dispatch_scope)")}
             if "feed" not in have:                       # a table from before the page won (#370 review)
                 self.store.db.execute("ALTER TABLE dispatch_scope ADD COLUMN feed TEXT NOT NULL DEFAULT ''")
+            if "said" not in have:                       # a page said "full department" outright (fulldept.py)
+                self.store.db.execute("ALTER TABLE dispatch_scope ADD COLUMN said INTEGER NOT NULL DEFAULT 0")
 
     def roster(self) -> list[str]:
         """The units on the boards (their codes): the configured apparatus a page's units are read against."""
@@ -344,8 +347,21 @@ class Scope:
             units = []
             line = before[2] if len(before) > 2 else ""
             return self._reading(iid, *got, note=note, line=line, tones=seen)
-        return self._reading(iid, *got, note=note, line=page_line(heard, list(units or []), tones, typ, text=text),
-                             tones=seen)
+        out = self._reading(iid, *got, note=note, line=page_line(heard, list(units or []), tones, typ, text=text),
+                            tones=seen)
+        if got[0] == FULL and said_full(text, [*got[1], *heard]):
+            self._say_full(iid)
+        return out
+
+    def _say_full(self, iid: int) -> None:
+        with self.store.tx() as db:
+            db.execute("UPDATE dispatch_scope SET said = 1 WHERE incident_id = ? AND said = 0", (iid,))
+
+    def page_reading(self, iid: int) -> tuple[str, list, bool] | None:
+        """The page's own reading (kind, departments, "full department" said outright), else None."""
+        r = self.store.one("SELECT page, said FROM dispatch_scope WHERE incident_id = ?", (iid,))
+        got = _parse(r["page"]) if r is not None else None
+        return (got[0], got[1], bool(r["said"])) if got else None
 
     @staticmethod
     def _feed_of(r) -> tuple[str, list] | None:
@@ -443,12 +459,14 @@ class Scope:
         """A page's card moved onto another incident (Sources.rematch_page, _sweep_pages): its page's reading goes
         with it (it stands there too) and its one line, kind "tones", with " · feed: ..." when the feed
         says otherwise (once: never if that text is there already)."""
-        r = self.store.one("SELECT page FROM dispatch_scope WHERE incident_id = ?", (src,))
+        r = self.store.one("SELECT page, said FROM dispatch_scope WHERE incident_id = ?", (src,))
         if r is None or not r["page"]:
             return
         kind, depts, *rest = json.loads(r["page"])
         line = rest[0] if rest else ""
         feed, _ = self._reading(dst, kind, list(depts), note=False, line=line, tones=rest[1] if len(rest) > 1 else [])
+        if r["said"]:
+            self._say_full(dst)
         text = (line + (f" · feed: {feed}" if feed else "")) if line else ""
         if not text:
             return

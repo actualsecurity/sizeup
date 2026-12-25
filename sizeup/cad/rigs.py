@@ -30,6 +30,7 @@ import threading
 from typing import NamedTuple
 
 from sizeup.cad import eta, mapview
+from sizeup.cad.store import assumed
 
 SECTION = "rig_location"          # Settings: {"on": true} (the master switch; absent: off)
 SOURCE = mapview.RIG_LOGIN        # "rig-login"
@@ -192,7 +193,7 @@ class Rigs:
         """Put on another call since that assignment: a newer one, on an incident none of the older ones are on."""
         return self.cad.store.one(
             "SELECT 1 AS x FROM assignments n WHERE n.unit_id = ? AND n.id > ? AND n.incident_id NOT IN "
-            "(SELECT incident_id FROM assignments o WHERE o.unit_id = ? AND o.id <= ?) LIMIT 1",
+            f"(SELECT incident_id FROM assignments o WHERE o.unit_id = ? AND o.id <= ?) AND NOT {assumed('n')} LIMIT 1",
             (unit_id, mark, unit_id, mark)) is not None
 
     def _board(self, now: float) -> tuple[dict, set, dict, dict]:
@@ -248,7 +249,7 @@ class Rigs:
             return Sharing(False, "not_in_rig", None)
         if role == "oos":
             return Sharing(False, "not_on_call", None)
-        if u.get("incident_id") in open_ids and role != "free":
+        if u.get("incident_id") in open_ids and role != "free" and not u.get("assumed"):
             since = u.get("assigned_at") or u.get("status_at")
             if since and now < since + ON_CALL_MAX_S:
                 return Sharing(True, "on_call", since + ON_CALL_MAX_S)

@@ -86,7 +86,7 @@ from sizeup.cad.lists import HOME_DEPARTMENT
 from sizeup.cad.pagematch import mutual_aid
 from sizeup.cad.radios import fm_system, is_dispatcher
 from sizeup.cad.sources import PAGING
-from sizeup.cad.store import OPERATOR_MAX, TZ, CadError
+from sizeup.cad.store import OPERATOR_MAX, TZ, CadError, assumed
 from sizeup.talkers import spoken
 
 SECTION = "alarms"                         # settings_overrides section (audited under "system")
@@ -1512,7 +1512,7 @@ class Alarms:
                 depts.append(x["department"])
         ours = outside._ours()
         for r in self.store.q("SELECT u.name, u.department FROM assignments s JOIN units u ON u.id = s.unit_id WHERE "
-                              "s.incident_id = ? AND (s.cleared_at IS NULL OR s.cleared_at >= ?)", (iid, at)):
+                              f"s.incident_id = ? AND (s.cleared_at IS NULL OR s.cleared_at >= ?) AND NOT {assumed('s')}", (iid, at)):
             m = re.fullmatch(r"DPT(\d{3,4})|(\d{3,4})_\w+", r["name"])
             if m:                                         # a department asked for as a whole
                 dept = r["department"] or outside.county()[1].get(m.group(1) or m.group(2), "")
@@ -1525,7 +1525,7 @@ class Alarms:
             depts.append(dept)
         depts += [r["department"] for r in self.store.q(              # joint towns too: theirs, not ours, on the call
             "SELECT u.department FROM assignments s JOIN units u ON u.id = s.unit_id WHERE s.incident_id = ? AND "
-            "(s.cleared_at IS NULL OR s.cleared_at >= ?)", (iid, at))]
+            f"(s.cleared_at IS NULL OR s.cleared_at >= ?) AND NOT {assumed('s')}", (iid, at))]
         return working, {d for d in depts if d and dept_key(d) not in self._home() | {""}}
 
     def _home(self) -> set[str]:
@@ -1550,7 +1550,7 @@ class Alarms:
                 codes += [r["code"], r["unit"], r["name"]]
             codes += [r["name"] for r in self.store.q(
                 "SELECT u.name FROM assignments s JOIN units u ON u.id = s.unit_id WHERE s.incident_id = ? AND "
-                "(s.cleared_at IS NULL OR s.cleared_at >= ?)", (iid, at))]
+                f"(s.cleared_at IS NULL OR s.cleared_at >= ?) AND NOT {assumed('s')}", (iid, at))]
             if mine & {f for c in codes if c for f in self._forms(c, board)}:
                 return iid
             if said:
@@ -1597,7 +1597,7 @@ class Alarms:
             own = self._own_units()                    # a long, quiet job we are still on
             return any(r["name"] in own for r in self.store.q(
                 "SELECT u.name FROM assignments s JOIN units u ON u.id = s.unit_id WHERE s.incident_id = ? AND "
-                "s.assigned_at IS NOT NULL AND s.cleared_at IS NULL", (iid,)))
+                f"s.assigned_at IS NOT NULL AND s.cleared_at IS NULL AND NOT {assumed('s')}", (iid,)))
         except Exception as e:  # noqa: BLE001 - when in doubt, the call is live
             self.log(f"alarms: call age: {type(e).__name__}")
             return True
@@ -1680,6 +1680,7 @@ class Alarms:
             r = self.store.one(
                 f"SELECT s.incident_id FROM assignments s JOIN units u ON u.id = s.unit_id WHERE u.name IN ({um}) AND "
                 f"s.incident_id IN ({marks}) AND s.assigned_at IS NOT NULL AND (s.cleared_at IS NULL OR s.cleared_at >= ?) "
+                f"AND NOT {assumed('s')} "
                 "LIMIT 1", (*units, *calls, at))
             if r:
                 return r["incident_id"]

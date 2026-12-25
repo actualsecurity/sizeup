@@ -1,0 +1,463 @@
+"""Full department rigs (sizeup/cad/fulldept.py). Synthetic only: a scripted county feed and made-up pages."""
+
+from __future__ import annotations
+
+import pytest
+
+from sizeup.cad import lists as lists_mod
+from sizeup.cad.store import CadError
+from sizeup.dispatch import parse
+from sizeup.incidents import IncidentStore
+from tests.test_dispatch_modes import AutoRig
+from tests.test_incident_sources import T0
+
+ADDR = "412 Sample Road"
+PC = ["E58", "E60", "E61", "E62", "E63", "E64", "TL2", "R40"]
+PAGE = f"Port Chester Fire Department, respond to a fire alarm, {ADDR}."
+PAGE_SAID = f"Port Chester Fire Department, full department, respond to a fire alarm, {ADDR}."
+PAGE_UNITS = f"Port Chester Fire Department, Engine 60, Ladder 31, respond to a fire alarm, {ADDR}."
+pytestmark = pytest.mark.hand_dispatch_gate
+
+
+class R(AutoRig):
+    def county(self, units=("DPT239",), eid="A1", location=ADDR, kind="ALARM/COMM", **kw):
+        self.feed.put(eid, **{"type": kind, "location": location, "units": units,
+                              "times": {"dispatched": self.clock.t}, **kw})
+        self.poll()
+
+    def paged(self, pid="p1", text=PAGE, depts=("Port Chester FD",), new=False):
+        if new:
+            self.monitor = IncidentStore({"Port Chester FD", "Rye Brook FD"}, geocode=lambda d: None)
+        return self.cad.from_monitor(self.monitor.on_page(pid, list(depts), parse(text), at=self.clock.t))
+
+    def change_(self, eid="A1", **kw):
+        self.feed.change(eid, **kw)
+        self.poll()
+
+    def on_call(self, eid="A1") -> list[str]:
+        return sorted(a["name"] for a in self.inc(eid)["assignments"] if not a["cleared_at"])
+
+    def rigs(self, eid="A1") -> list[str]:
+        return [n for n in self.on_call(eid) if not n.startswith("DPT")]
+
+    def lines(self, eid="A1") -> list[str]:
+        return [e["text"] for e in self.inc(eid)["events"]]
+
+    def full_lines(self, eid="A1") -> list[str]:
+        return [t for t in self.lines(eid) if t.startswith("Full department:")]
+
+    def person(self, name, status, **kw):
+        return self.cad.unit_status(self.uid(name), {"status": status, "operator": "Lt. Test", **kw})
+
+    def tick(self):
+        self.cad.auto.sweep()
+
+    def heard(self, name, text, t, tid):
+        return self.radio(tid, t, text, rig=name, unit=name)
+
+
+@pytest.fixture
+def rig(tmp_path):
+    return R(tmp_path)
+
+
+def full(rig, eid="A1"):
+    """The county's placeholder, then the page 34 s later."""
+    rig.county(eid=eid)
+    rig.at(34)
+    rig.paged()
+
+
+def second(rig, eid="B1", units=("DPT239",), dt=300, location="88 Invented Avenue", **kw):
+    rig.at(dt)
+    rig.county(units=units, eid=eid, location=location, **kw)
+
+
+# -- the set -------------------------------------------------------------------------------------------------------
+
+
+def test_a_paged_full_department_gets_the_set_with_one_line(rig):
+    rig.county()
+    assert rig.rigs() == []                                     # not before the page (nor 90 s)
+    rig.at(34)
+    rig.paged()
+    assert rig.rigs() == sorted(PC) and "DPT239" in rig.on_call()
+    assert all(rig.status(n) == "DP" for n in PC)
+    assert rig.here("E60")["dispatched_at"] == T0 and rig.here("E60")["enroute_at"] is None
+    assert rig.full_lines() == ["Full department: E58, E60, E61, E62, E63, E64, TL2, R40 dispatched"]
+    assert not [t for t in rig.lines() if t.startswith("E60 ")]
+    for n in ("E59", "L31", "R41", "E14", "L30", "2391", "U65", "M40"):
+        assert rig.on(n) is None, n
+
+
+def test_rye_brook_paged_gets_its_ladder(rig):
+    rig.county(units=("DPT266",))
+    rig.paged(depts=("Rye Brook FD",), text=PAGE.replace("Port Chester", "Rye Brook"))
+    assert rig.rigs() == ["L30"]
+
+
+def test_a_rig_the_county_lists_at_creation_means_those_only(rig):
+    rig.county(units=("E60",))
+    rig.at(34)
+    rig.paged()
+    assert rig.rigs() == ["E60"]
+    rig.at(200)
+    rig.tick()
+    assert rig.rigs() == ["E60"]
+
+
+def test_a_page_saying_full_department_is_full_despite_the_countys_rig(rig):
+    rig.county(units=("E60",))
+    rig.paged(text=PAGE_SAID)
+    assert rig.rigs() == sorted(PC)
+
+
+def test_a_page_naming_rigs_gets_those_only(rig):
+    rig.county()
+    rig.paged(text=PAGE_UNITS)
+    rig.at(200)
+    rig.tick()
+    assert rig.rigs() == ["E60", "L31"] and not rig.full_lines()
+
+
+def test_a_rig_signing_on_later_is_no_evidence_against_it(rig):
+    rig.county()
+    rig.change_(units=("DPT239", "E62"))
+    rig.paged()
+    assert rig.rigs() == sorted(PC)
+
+
+def test_no_page_in_90_s_and_only_the_placeholder(rig):
+    rig.county()
+    rig.at(89)
+    rig.tick()
+    assert rig.rigs() == []
+    rig.at(91)
+    rig.cad.sources._full_rigs()                                # the sources' ticker
+    assert rig.rigs() == sorted(PC) and len(rig.full_lines()) == 1
+
+
+def test_no_page_and_a_rig_listed_waits(rig):
+    rig.county(units=("DPT239", "E60"))
+    rig.at(500)
+    rig.tick()
+    assert rig.rigs() == ["E60"]
+
+
+@pytest.mark.parametrize("kind", ["MUTUAL AID", "NOTIF/DRILL", "ZZZ UNKNOWN"])
+def test_never_on_mutual_aid_a_notification_or_no_type(rig, kind):
+    rig.county(kind=kind)
+    inc = rig.inc()
+    if inc["status"] == "queued" and kind != "ZZZ UNKNOWN":
+        rig.paged()
+    rig.at(200)
+    rig.tick()
+    assert rig.rigs() == []
+
+
+def test_never_in_pcfd_mode_or_switched_off(rig):
+    rig.mode("pcfd")
+    full(rig)
+    rig.at(200)
+    rig.tick()
+    assert rig.rigs() == []
+
+
+def test_the_switch(rig):
+    assert rig.cad.settings_get()["dispatch"]["full_department"]["value"] is True
+    rig.cad.settings_post("dispatch", {"action": "set", "key": "full_department", "value": False, "operator": "JD"})
+    full(rig)
+    rig.at(200)
+    rig.tick()
+    assert rig.rigs() == []
+    rig.cad.settings_post("dispatch", {"action": "reset", "key": "full_department", "operator": "JD"})
+    rig.tick()
+    assert rig.rigs() == sorted(PC)
+
+
+def test_a_restart_between_the_county_and_the_page(rig):
+    from sizeup.cad.automode import AutoDispatch
+    rig.county()
+    rig.cad.auto = AutoDispatch(rig.cad, clock=rig.clock, log=lambda m: None)
+    rig.at(34)
+    rig.paged()
+    assert rig.rigs() == sorted(PC)
+    rig.cad.auto = AutoDispatch(rig.cad, clock=rig.clock, log=lambda m: None)
+    rig.tick()
+    assert len(rig.full_lines()) == 1 and rig.rigs() == sorted(PC)
+
+
+def test_repeated_reports_and_pages_never_add_again(rig):
+    full(rig)
+    for i in range(3):
+        rig.at(60 + i)
+        rig.paged()
+        rig.change_(comments=((rig.clock.t, f"note {i}"),))
+        rig.tick()
+    assert len(rig.full_lines()) == 1 and rig.rigs() == sorted(PC)
+    rig.heard("E58", "Engine 58 returning to quarters", T0 + 70, "307-1-call_1-t0")
+    rig.tick()
+    assert rig.on("E58")["cleared_at"] and "E58" not in rig.rigs()   # came off: never put back
+
+
+# -- pairs, out of service ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", ["OS", "UNMANNED"])
+def test_the_first_of_a_pair_out_sends_the_second(rig, status):
+    rig.person("TL2", status)
+    rig.person("R40", status)
+    full(rig)
+    assert "L31" in rig.rigs() and "R41" in rig.rigs() and "TL2" not in rig.rigs() and "R40" not in rig.rigs()
+
+
+def test_the_spare_engine_only_for_one_out_of_service_not_unmanned(rig):
+    rig.person("E61", "UNMANNED")
+    full(rig)
+    assert "E61" not in rig.rigs() and "E59" not in rig.rigs()
+
+
+def test_the_spare_engine_for_one_out_of_service(rig):
+    rig.person("E61", "OS")
+    full(rig)
+    assert "E61" not in rig.rigs() and "E59" in rig.rigs()
+
+
+def test_going_out_of_service_before_moving(rig):
+    full(rig)
+    rig.at(60)
+    rig.person("TL2", "OS")
+    rig.person("E62", "OS")
+    assert "TL2" not in rig.rigs() and "E62" not in rig.rigs()
+    assert "L31" in rig.rigs() and "E59" in rig.rigs()
+    rig.tick()
+    rig.person("TL2", "AV")                                      # back: the substitute stays
+    assert "TL2" not in rig.rigs() and "L31" in rig.rigs()
+
+
+@pytest.mark.parametrize("how", ["county", "radio", "person"])
+def test_the_other_of_the_pair_takes_the_unmoved_one_off(rig, how):
+    full(rig)
+    rig.at(120)
+    if how == "county":
+        rig.change_(units=("DPT239", "L31"), unit_times={"L31": {"responding": T0 + 110}})
+    elif how == "radio":
+        rig.heard("L31", "Ladder 31 responding", T0 + 120, "307-2-call_2-t0")
+    else:
+        rig.put_on(rig.iid(), "L31", "RS")
+    assert "L31" in rig.rigs() and "TL2" not in rig.rigs()
+    assert rig.status("TL2") == "AV"
+    assert [t for t in rig.lines() if t.endswith("TL2 taken off")] == ["L31 responding: TL2 taken off"]
+    assert rig.cad.store.last_clears(0).get(rig.uid("TL2")) is None
+
+
+def test_both_of_a_pair_moved_both_stay(rig):
+    full(rig)
+    rig.heard("TL2", "Tower Ladder 2 responding", T0 + 60, "307-3-call_3-t0")
+    rig.put_on(rig.iid(), "L31", "RS")
+    rig.tick()
+    assert {"TL2", "L31"} <= set(rig.rigs())
+
+
+def test_a_swap_undone_puts_it_back_for_good(rig):
+    full(rig)
+    rig.put_on(rig.iid(), "L31", "RS")
+    step = next(s for s in rig.inc()["auto"]["steps"] if s["kind"] == "swap")
+    rig.cad.auto_undo(rig.iid(), {"step": step["id"], "operator": "Lt. Test"})
+    rig.tick()
+    assert {"TL2", "L31"} <= set(rig.rigs())
+
+
+# -- a later page ----------------------------------------------------------------------------------------------------
+
+
+def test_a_page_correcting_itself(rig):
+    full(rig)
+    rig.at(90)
+    rig.paged("p2", PAGE_UNITS)
+    assert rig.rigs() == ["E60", "L31"]
+    assert rig.status("E58") == "AV"
+    rig.tick()
+    assert rig.rigs() == ["E60", "L31"]
+    rig.at(120)
+    rig.paged("p3", PAGE_SAID)
+    assert set(rig.rigs()) >= {"E58", "E60", "E61", "L31", "R40"}
+    assert "TL2" not in rig.rigs()                              # L31 is on it now
+
+
+# -- two calls -------------------------------------------------------------------------------------------------------
+
+
+def test_the_county_listing_it_on_another_call_takes_it(rig):
+    full(rig)
+    second(rig, units=("TL2", "E60"))
+    assert rig.rigs("B1") == ["E60", "TL2"]
+    assert "E60" not in rig.rigs() and "L31" in rig.rigs()      # the pair's other in its place on the first
+    assert rig.cad.store.last_clears(0).get(rig.uid("E60")) is None
+
+
+def test_a_newer_full_department_takes_them_and_an_older_one_never_steals_back(rig):
+    full(rig)
+    second(rig)
+    rig.at(334)
+    rig.paged("p9", PAGE.replace(ADDR, "88 Invented Avenue"), new=True)
+    assert {"E58", "E60", "TL2", "R40"} <= set(rig.rigs("B1"))
+    rig.tick()
+    rig.tick()
+    assert "E60" not in rig.rigs() and "E60" in rig.rigs("B1")
+    assert {"L31", "R41"} <= set(rig.rigs())
+
+
+def test_a_rig_that_moved_stays(rig):
+    full(rig)
+    rig.heard("E60", "Engine 60 responding", T0 + 60, "307-4-call_4-t0")
+    second(rig, units=("E60",))
+    assert "E60" in rig.rigs() and "E60" not in rig.rigs("B1")
+
+
+def test_responding_with_two_calls_open_is_not_tied_to_the_first(rig):
+    full(rig)
+    second(rig, units=("E62",))
+    rig.heard("E58", "Engine 58 responding", T0 + 320, "307-5-call_5-t0")
+    assert rig.status("E58") == "DP" and rig.here("E58")["enroute_at"] is None
+    assert [h["unit"] for h in rig.cad.status_hints()] == ["E58"]
+
+
+def test_responding_with_only_the_new_call_recent_moves_it(rig):
+    full(rig)
+    second(rig, units=("E62",), dt=3000)
+    rig.heard("E58", "Engine 58 responding", T0 + 3020, "307-6-call_6-t0")
+    assert rig.here("E58", "B1") and rig.status("E58") == "RS" and rig.here("E58") is None
+
+
+def test_a_person_assigns_it_elsewhere(rig):
+    full(rig)
+    second(rig, units=("E62",))
+    rig.put_on(rig.iid("B1"), "TL2")
+    rig.tick()
+    assert rig.here("TL2", "B1") and "L31" in rig.rigs()
+
+
+def test_it_is_offered_to_the_phone_app_and_the_recommendation(rig):
+    from sizeup.responders import CadRigs
+    full(rig)
+    second(rig, units=("E62",))
+    names = [u["name"] for u in CadRigs(rig.cad).available({rig.iid("B1")})]
+    assert "E60" in names and "TL2" in names
+    rig.heard("E60", "Engine 60 responding", T0 + 9000, "307-7-call_7-t0")
+    assert rig.cad.store.unit(rig.uid("TL2"))["assumed"] is True
+
+
+# -- the end, undo, people ------------------------------------------------------------------------------------------
+
+
+def test_the_countys_in_service_closes_it_with_the_set_unmoved(rig):
+    full(rig)
+    rig.at(600)
+    rig.change_(times={"dispatched": T0, "in_service": T0 + 590})
+    inc = rig.inc()
+    assert inc["status"] == "closed" and rig.on_call() == []
+    assert not any("close?" in t for t in rig.lines())
+    assert all(rig.status(n) == "AV" for n in PC) and rig.cad.store.last_clears(0).get(rig.uid("E60")) is None
+    rig.at(640)
+    rig.paged()                                                 # a late page: nothing
+    rig.tick()
+    assert rig.on_call() == []
+    rows = rig.cad.history.q if False else None
+    from sizeup.cad import export
+    assert "E60" not in export.incidents_csv(rig.cad.store).decode("utf-8-sig")
+
+
+def test_undo_of_the_close_puts_them_back(rig):
+    full(rig)
+    rig.at(600)
+    rig.change_(times={"dispatched": T0, "in_service": T0 + 590})
+    rig.cad.auto_undo(rig.iid(), {"step": rig.step("close")["id"], "operator": "Lt. Test"})
+    rig.tick()
+    assert rig.rigs() == sorted(PC)
+
+
+def test_one_undo_takes_the_set_off_and_it_stays_off(rig):
+    full(rig)
+    rig.heard("E60", "Engine 60 responding", T0 + 60, "307-8-call_8-t0")
+    rig.cad.auto_undo(rig.iid(), {"step": rig.step("full")["id"], "operator": "Lt. Test"})
+    assert rig.rigs() == ["E60"] and rig.status("E58") == "AV" and "DPT239" not in rig.rigs()
+    rig.at(120)
+    rig.paged("p2", PAGE_SAID)
+    rig.tick()
+    assert rig.rigs() == ["E60"]
+    with pytest.raises(CadError):
+        rig.cad.auto_undo(rig.iid(), {"step": 99999, "operator": "Lt. Test"})
+
+
+def test_a_persons_removal_and_status_are_left_alone(rig):
+    full(rig)
+    rig.person("E58", "AV")
+    rig.person("TL2", "AV")
+    rig.tick()
+    rig.paged("p2", PAGE_UNITS)
+    rig.paged("p3", PAGE_SAID)
+    assert "E58" not in rig.rigs() and "TL2" not in rig.rigs() and "L31" in rig.rigs()
+
+
+def test_the_placeholder_stays_until_a_unit_signs_on(rig):
+    full(rig)
+    assert "DPT239" in rig.on_call()
+    rig.heard("E60", "Engine 60 responding", T0 + 60, "307-9-call_9-t0")
+    assert "DPT239" not in rig.on_call()
+
+
+# -- what an assumed rig is not ------------------------------------------------------------------------------------
+
+
+def test_an_assumed_rig_pulls_in_no_radio_and_shares_nothing(rig):
+    full(rig)
+    iid = rig.iid()
+    assert rig.radio("307-30-call_30-t0", T0 + 40, "Engine 63, checking the hydrant", rig="E63", unit="E63") == []
+    assert rig.cad.rigs.sharing("E63").reason != "on_call"
+    assert not rig.cad.rigs.sharing("E63").on
+    rig.heard("E63", "Engine 63 responding", T0 + 60, "307-31-call_31-t0")
+    assert "307-31-call_31-t0" in rig.links(iid)
+
+
+def test_the_data_files_rigs_exist(rig):
+    L = rig.cad.lists
+    for x in L.full_department.values():
+        for c in [*x["always"], *x["spare_for_engines"], *(c for p in x["pairs"] for c in p)]:
+            assert c in L.units
+
+
+@pytest.mark.parametrize("bad", [[], {"Port Chester": {"pairs": [["TL2"]]}}, {"Port Chester": {"never": []}},
+                                 {"Port Chester": {"always": ["E60", "E60"]}}])
+def test_a_bad_block_is_refused(bad):
+    d = lists_mod.read()
+    d["full_department"] = bad
+    with pytest.raises(lists_mod.ListsError):
+        lists_mod.build(d, "test")
+
+
+def test_the_maps_keep_it_in_quarters_until_it_is_en_route(rig):
+    from sizeup.cad.mapview import is_placeholder
+    for n in PC:
+        rig.cad.unit_station(rig.uid(n), {"station": "PCFD Headquarters"})
+    from sizeup.cad.routes import Routes
+    rig.cad.routes = Routes(lambda: None, lambda: rig.cad.eta, firehouses=lambda: rig.cad.firehouses, clock=rig.clock,
+                            log=lambda m: None)
+    before = {m["unit"]: (m["place"], m["lon"], m["lat"]) for m in rig.cad.state()["map"]["markers"]}
+    rig.county()
+    with rig.cad.store.tx() as db:                               # the call has a map point
+        db.execute("UPDATE incidents SET lat = 41.0, lon = -73.67")
+    rig.at(34)
+    rig.paged()
+    assert rig.rigs() == sorted(PC)
+    mp = rig.cad.state()["map"]
+    got = {m["unit"]: m for m in mp["markers"] if not is_placeholder(m)}
+    for n in PC:
+        assert n in got
+        assert (got[n]["place"], got[n]["lon"], got[n]["lat"]) == before[n] and got[n]["line_to"] is None, n
+    assert not [r for r in mp["routes"] if r["unit"] in PC]
+    assert rig.cad.locations()["E60"]["where"] == "station"
+    rig.heard("E60", "Engine 60 responding", T0 + 60, "307-40-call_40-t0")
+    m = next(m for m in rig.cad.state()["map"]["markers"] if m["unit"] == "E60")
+    assert m["line_to"] and not m.get("assumed")
+    assert [r for r in rig.cad.state()["map"]["routes"] if r["unit"] == "E60" and r["eta_s"]]
