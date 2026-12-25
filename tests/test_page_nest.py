@@ -1019,3 +1019,70 @@ def test_separate_is_a_dispatchers_and_parts_the_responder_answers(tmp_path):
     assert not calls.parted(p, [a])
     rig.cad.sources.separate_page(p, "Lt. Test")
     assert calls.parted(p, [a])
+
+
+# -- merging never flashes the page as a card of its own --------------------------------------------------------------
+
+
+def watched(rig, p, out):
+    """What a screen could be sent after every write (each is a rev, and a push): (its status, the call it is inside)."""
+    store, tx = rig.cad.store, rig.cad.store.tx
+    state = {"in": False}
+
+    class Seen:
+        def __init__(self):
+            self.t = tx()
+
+        def __enter__(self):
+            return self.t.__enter__()
+
+        def __exit__(self, *e):
+            r = self.t.__exit__(*e)
+            if not state["in"] and not e[0]:
+                state["in"] = True
+                try:
+                    look(rig, p, out)
+                finally:
+                    state["in"] = False
+            return r
+    store.tx = Seen
+
+
+def look(rig, p, out):
+    i = next((x for x in rig.cad.state()["incidents"] if x["id"] == p), None)
+    out.append((i["status"], (i.get("nested_in") or {}).get("into")) if i else ("gone", None))
+
+
+def test_a_merge_shows_the_page_inside_until_it_is_gone(tmp_path):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    out = []
+    watched(rig, p, out)
+    rig.cad.sources.merge_page(p, a, "Lt. Test", nested=True)
+    assert out and ("queued", None) not in out and rig.cad.store.incident(p)["status"] == "dismissed"
+
+
+def test_a_reading_that_joins_shows_the_page_inside_until_it_is_gone(tmp_path):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    out = []
+    watched(rig, p, out)
+    src_ = rig.cad.sources
+    rep = rig.cad.store.one("SELECT * FROM source_reports WHERE source = 'paging' AND incident_id = ?", (p,))
+    data = json.loads(rep["data"])
+    how, got = src_.rematch_page(rep["ref"], p, data["at"], "47 Sampleford Avenue", data["units"], data)    # read again: proven
+    assert (how, got) == ("attached", a) and rig.cad.store.incident(p)["status"] == "dismissed"
+    assert out and ("queued", None) not in out
+
+
+def test_a_merge_that_fails_part_way_is_a_full_card_again(tmp_path, monkeypatch):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    rev = None
+
+    def fails(*x, **k):
+        nonlocal rev
+        rev = rig.cad.store.rev
+        raise RuntimeError("disk")
+    monkeypatch.setattr(rig.cad.store, "dismiss", fails)
+    with pytest.raises(RuntimeError):
+        rig.cad.sources.merge_page(p, a, "Lt. Test", nested=True)
+    assert nested(rig, p) is None and state_inc(rig, p)["status"] == "queued"
+    assert rig.cad.store.rev > rev                                   # ... and the screens are told
