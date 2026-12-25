@@ -26,7 +26,10 @@ from typing import Callable
 from sizeup.cad.export import _csv, ts
 from sizeup.fence import bookkeeping
 
-KINDS = ("signin", "action", "refused", "search")   # search: a Search page query or its CSV (#403)
+# search: a Search page query or its CSV (#403). The app's device sign-in (#558, sizeup/api/v1/auth.py):
+# device_enrolled, refresh (once a day per device), revoked; its refusals are "refused" (with the device id, address
+# and browser).
+KINDS = ("signin", "action", "refused", "search", "device_enrolled", "refresh", "revoked")
 KEEP_S = 90 * 86400            # rows older than this are dropped
 PRUNE_EVERY_S = 86400
 SEEN_EVERY_S = 60              # operators.last_seen: at most this often per person (no write per request)
@@ -55,9 +58,10 @@ class Activity:
     # -- writing ------------------------------------------------------------------------------------------
 
     def record(self, email: str, kind: str, route: str = "", summary: str = "", number: str | None = None,
-               ok: bool = True, ip: str = "", ua: str = "", session: str = "", logged: str | None = None) -> None:
+               ok: bool = True, ip: str = "", ua: str = "", session: str = "", logged: str | None = None,
+               log_who: str | None = None) -> None:
         """logged: what the server log (CloudWatch) says instead of the summary (a search's filters can hold an address
-        or a name: they stay in this table only)."""
+        or a name: they stay in this table only); log_who: who the log names instead of the email."""
         if not email or kind not in KINDS:
             return
         now = self.clock()
@@ -67,7 +71,7 @@ class Activity:
                 "INSERT INTO user_activity (at, email, kind, route, summary, incident_number, ok, ip, ua, session) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (now, email, kind, route, summary, number or None, int(ok), ip, ua, session[:64]))
-        self.log(f"CAD activity: {email}: {summary if logged is None else logged}{f' [{number}]' if number else ''} ({route}) ip={ip or '-'}"
+        self.log(f"CAD activity: {email if log_who is None else log_who}: {summary if logged is None else logged}{f' [{number}]' if number else ''} ({route}) ip={ip or '-'}"
                  + (f" ua={ua[:60]}" if kind == "signin" else ""))
         self._maybe_prune(now)
 

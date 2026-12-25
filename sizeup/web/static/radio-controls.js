@@ -1471,7 +1471,10 @@ window.RadioControls = (() => {
     setTalkgroup(r, field, next);
   }
 
+  // the rows are the ones saved before the hub started, without counts, until the station reports (#1248)
+  const lastKnown = () => !!(st.state && st.state.talkgroups_last_known);
   function heardText(r) {
+    if (lastKnown()) return "";
     if (!r.count && !r.last) return "Not heard";
     const n = `${r.count} call${r.count === 1 ? "" : "s"}`;
     return r.last ? `${n}, last ${fmtTime(r.last)}` : n;
@@ -1923,7 +1926,7 @@ window.RadioControls = (() => {
     const count = (p) => rows.filter(p).length;
     const aws = rows.concat(fmRows()).filter((r) => r.record && r.transcribe && ["aws", "pin:aws", "both"].includes(r.engine)).length;
     setText(n.tgSum, (rows.length || fm.length) ? `${fmRows().length} FM, ${rows.length} TGs, ${count((r) => r.main)} main, `
-      + `${count((r) => r.record)} recording, ${aws} on AWS, ${count((r) => r.count)} heard, ${count((r) => r.encrypted)} encrypted`
+      + `${count((r) => r.record)} recording, ${aws} on AWS, ${lastKnown() ? "talkgroups last known" : `${count((r) => r.count)} heard`}, ${count((r) => r.encrypted)} encrypted`
       + (shown.length !== rows.length ? `, ${shown.length} shown` : "") : "");
     setText(n.tgErr, st.error);
     show(n.tgErr, !!st.error);
@@ -1938,7 +1941,7 @@ window.RadioControls = (() => {
     const nameable = st.names !== null && !!st.namesApi && !roApp();
     const servable = st.services !== null && !!st.servicesApi && !roApp();
     const modeled = !!st.models;
-    const rowSig = (r) => JSON.stringify([shownName(r), shownShort(r), r.record, r.main, r.alerts, r.encrypted, r.count, r.last, r.dropped, !!r.pending, fmtTime(r.last),
+    const rowSig = (r) => JSON.stringify([shownName(r), shownShort(r), r.record, r.main, r.alerts, r.encrypted, r.count, r.last, r.dropped, !!r.pending, fmtTime(r.last), lastKnown(),
                                          st.confirm === r.src, lock, r.transcribe, r.engine, r.effective, !!r.cpending, channelNote(r), r.tier,
                                          r.tier_set, (((st.state && st.state.channels) || {}).sync || {}).state,
                                          nameable, st.renaming === nameKey(r), servable, chosenService(r), autoService(r),

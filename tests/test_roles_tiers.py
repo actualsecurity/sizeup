@@ -99,6 +99,7 @@ SAMPLES = [                                              # (path, body, the leve
     ("/api/cad/intel/3/notes", {}, "active"),
     ("/api/cad/intel/3/aircraft", {}, "active"),
     ("/api/cad/intel/notes/3", {}, "active"),
+    ("/api/cad/devices", {}, "active"),                       # the app's devices: one's own (#558)
     ("/api/cad/intel/notes/3/done", {}, "app"),
     ("/api/cad/intel/notes/3/alias", {}, "app"),
     ("/api/cad/alarm/3/ack", {}, "dispatch"),
@@ -169,6 +170,7 @@ def test_the_samples_name_every_writes_entry():
 def test_the_matrix_each_role_is_allowed_or_403_by_tier(api, email):
     role = ROLE_OF[email]
     active = email != DEE
+    api.cad.devices = object()                               # the app's sign-in on: its route is classified
     for path, body, need in SAMPLES:
         mine = rbac.reaches(role, need) or (need == "active" and active)
         before = api.cad.activity.rows(email, "refused")

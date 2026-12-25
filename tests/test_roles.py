@@ -99,7 +99,8 @@ def test_the_permission_map():
     assert [p.pattern for p, need in WRITES if need == "active"] == [r"/api/cad/intel/\d{1,9}/feedback",
                                                                     r"/api/cad/intel/(\d{1,9})/notes",
                                                                     r"/api/cad/intel/(\d{1,9})/aircraft",
-                                                                    r"/api/cad/intel/notes/\d{1,9}"]
+                                                                    r"/api/cad/intel/notes/\d{1,9}",
+                                                                    r"/api/cad/devices"]     # the app's devices (#558)
     assert needs("/api/cad/intel/notes/7/done") == "app" and needs("/api/cad/intel/notes/7") == "active"
 
 

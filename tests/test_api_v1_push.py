@@ -97,8 +97,8 @@ def test_only_an_app_admin_sends_a_test_and_only_to_their_own_phone(rig):
 
 
 @pytest.mark.parametrize("request_text, status", [
-    ("PUT /api/v1/me/push HTTP/1.1\r\nAuthorization: Bearer me\r\n\r\n", b"411"),
-    ("PUT /api/v1/me/push HTTP/1.1\r\nAuthorization: Bearer me\r\nContent-Length: +5\r\n\r\n", b"400"),
+    ("PUT /api/v1/me/push HTTP/1.1\r\nAuthorization: Bearer me\r\n\r\n", b"400"),
+    ("PUT /api/v1/me/push HTTP/1.1\r\nAuthorization: Bearer me\r\nContent-Length: 99999\r\n\r\n", b"413"),
     ("DELETE /api/v1/me/push HTTP/1.1\r\nAuthorization: Bearer me\r\nContent-Length: 4\r\n\r\nabcd", b"200"),
 ])
 def test_a_body_that_is_missing_or_not_read_never_stays_on_the_connection(rig, request_text, status):

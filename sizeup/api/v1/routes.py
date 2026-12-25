@@ -19,6 +19,8 @@ from __future__ import annotations
 import time
 from typing import Callable, NamedTuple
 
+from sizeup import rbac
+
 from . import API_VERSION, push, reads
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
@@ -38,6 +40,7 @@ class Route(NamedTuple):
     need: str          # one of NEEDS (see above)
     flag: str = ""     # one of switches.FEATURES (see above)
     role: str = ""     # one of ROLES, "" for a public route (see above)
+    bucket: str = ""   # a public route's shared rate-limit bucket: "signin" (limits.py), else meta's
 
 
 class Ctx(NamedTuple):
@@ -50,7 +53,18 @@ class Ctx(NamedTuple):
     features: dict | None = None
     # the read-only facade over the CAD (never the Cad or a CadApi); None where there is no CAD (#560)
     reads: "reads.Reads | None" = None
-    read: Callable | None = None   # read(limit) -> the body, None when over it: only after the token and the limits
+    method: str = "GET"
+    peer: str = ""                              # the client address (Cf-Connecting-Ip behind the tunnel)
+    read: Callable | None = None                # read(limit) -> the request body, None when missing or too big: only
+                                                # after the request is admitted (the sign-in's POSTs, /auth/v1/token)
+
+
+class Raw(NamedTuple):
+    """A handler's answer that is not the v1 JSON envelope: the sign-in's redirect, its pages and the OAuth endpoints
+    (/auth/v1/*, /.well-known/): (status, Raw(body, content type, headers)). Never cached unless it says so."""
+    body: bytes
+    ctype: str = "application/json"
+    headers: dict | None = None
 
 
 def meta(ctx: Ctx) -> tuple[int, dict]:
@@ -58,6 +72,15 @@ def meta(ctx: Ctx) -> tuple[int, dict]:
     off). epoch is the change log's (#561): null until there is one."""
     return 200, {"api": API_VERSION, "min_app": dict(MIN_APP), "features": dict(ctx.features or {}),
                  "server_time": time.time(), "epoch": None}
+
+
+def me(ctx: Ctx) -> tuple[int, dict]:
+    """GET /api/v1/me (#558): who this device is, as Settings > Users has them right now: the app shows the name and
+    hides what the role may not do (role and tier: /api/cad/whoami's `may` and `tier`)."""
+    p = ctx.principal
+    may = (ctx.reads.standing(p) if ctx.reads is not None else reads.NOBODY)["may"]
+    return 200, {"email": p.email, "name": p.name or p.email, "role": may, "tier": rbac.tier_of(may),
+                 "device_id": p.device}
 
 
 ROUTES: list[Route] = [
@@ -69,6 +92,7 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/incidents/{id}/size-up", reads.size_up_of, "device", "reads", "read"),
     Route("GET", "/api/v1/units", reads.units, "device", "reads", "read"),
     Route("GET", "/api/v1/alarms", reads.alarms, "device", "reads", "read"),
+    Route("GET", "/api/v1/me", me, "device", "auth", "read"),
     # alerts to the app (#563): the token's own phone and person
     Route("GET", "/api/v1/me/push", push.get_push, "device", "push", "read"),
     Route("PUT", "/api/v1/me/push", push.put_push, "device", "push", "read"),

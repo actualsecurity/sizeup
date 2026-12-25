@@ -1,0 +1,20 @@
+type: object
+required: [email, name, role, tier, device_id]
+properties:
+  email:
+    type: string
+    description: The sign-in email, lower case.
+  name:
+    type: string
+    description: The name in Settings > Users (the email until someone names them).
+  role:
+    type: string
+    enum: [platform_admin, app_admin, dispatcher, viewer]
+    description: The console role now (/api/cad/whoami's `may`). A client reads an unknown value as viewer.
+  tier:
+    type: string
+    enum: [platform, app, dispatch, read]
+    description: The highest level the role reaches.
+  device_id:
+    type: string
+    description: This device's id (also `did` in the access token and `device_id` of the token response).

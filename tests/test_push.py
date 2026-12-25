@@ -66,6 +66,9 @@ class SignIn:
     def device_active(self, device_id):
         return device_id not in self.revoked
 
+    def session_live(self, device_id):
+        return True
+
     def add_revoke_hook(self, fn):
         self.hooks.append(fn)
 

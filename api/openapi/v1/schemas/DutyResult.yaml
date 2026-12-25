@@ -1,5 +1,5 @@
 type: object
-required: [result, current, server_time]
+required: [result, current, server_time, last_seq]
 properties:
   result:
     type: string
@@ -10,4 +10,10 @@ properties:
       superseded.
   current:
     $ref: ./Duty.yaml
+  last_seq:
+    type: [integer, "null"]
+    description: >
+      The highest `seq` the hub holds from the phone asking (in or out reports count only in the area's
+      answers); null if none. The app counts on from it (its own
+      counter may have started over).
   server_time: {type: number}

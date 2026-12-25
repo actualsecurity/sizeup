@@ -56,6 +56,7 @@ UPDATE_MIN_S = 120                                    # a change or ending lives
 MAX_REVS = 10                                         # a row that keeps flapping stops updating (never its end)
 KEEP_S = 2 * 86400                                    # sends; what was composed is kept longer than a gap is read back
 DISABLED_KEEP_S = 7 * 86400                           # a rejected phone that never registered again
+WORKING_S = 30 * 86400                                # a registration counts as working this long (working())
 GAP_MAX_S = 7 * 86400                                 # how far back a gap in watching is counted
 LOOKED_EVERY_S = 60                                   # how often the watcher's last look is written down
 LONG_EVERY_S = 300                                    # a reader that owes a long stretch is asked for it this often
@@ -130,8 +131,9 @@ class PushService:
                  critical_on: bool = False, settings: Callable[[], dict] | None = None,
                  draining: Callable[[], bool] | None = None, clock=time.time, log=print,
                  submit: Callable | None = None):
-        """signin: the app's sign-in, the only two things asked of it: device_active(device_id) -> bool (not revoked,
-        its person active) and add_revoke_hook(fn(device)). None: nothing is registered or sent.
+        """signin: the app's sign-in, the only three things asked of it: device_active(device_id) -> bool (not revoked,
+        its person active), session_live(device_id) -> bool (not run out) and add_revoke_hook(fn(device)). None: nothing
+        is registered or sent.
         standing(email) -> {active, may}: the person in Settings, read only. submit(fn): runs a publish (tests)."""
         self.store, self.apps, self.cad, self.standing, self.signin = store, apps, cad, standing, signin
         self.sns, self.critical_on, self.clock, self.log = sns, bool(critical_on), clock, log
@@ -180,7 +182,8 @@ class PushService:
         """(may this phone get alerts: yes, no, or None: can't tell now; the person's level)."""
         try:
             st = self.standing(email)
-            return bool(st["active"] and self.signin.device_active(device_id)), st["may"]
+            return bool(st["active"] and self.signin.device_active(device_id)
+                        and self.signin.session_live(device_id)), st["may"]
         except Exception as e:  # noqa: BLE001
             self._fail(f"person not checked: {type(e).__name__}")
             return None, ""
@@ -213,6 +216,18 @@ class PushService:
                 "notifications": r["notifications"] if r else None, "critical": r["critical"] if r else None,
                 "choices": self.choices(email),
                 "available": {"critical": self.critical_on, "radio": self._radio_ok(st["may"])}}
+
+    def working(self, device_id: str) -> bool:
+        """Does this device have a registration that works? Push is on; SNS has not disabled or refused it since the app
+        last registered; the phone allows notifications; and within WORKING_S the app registered it or SNS accepted a
+        send to it. Reads one row. It says nothing about the sign-in (which asks this, and must not be asked back)."""
+        if not self.on():
+            return False
+        r = self.store.one("SELECT * FROM push_phones WHERE device_id = ?", (device_id,))
+        if r is None or r["disabled"] is not None or r["notifications"] == "denied" or \
+                (r["refused"] or 0) >= r["updated"]:
+            return False
+        return self.clock() - max(r["updated"], r["accepted"] or 0) < WORKING_S
 
     def register(self, device_id: str, email: str, env: str, token: str, notifications: str, critical: str) -> None:
         """Register or replace this phone (the app does so at every launch). PushError: not set up (503), SNS refused
@@ -745,14 +760,15 @@ class PushService:
                 self.store.run("DELETE FROM push_given WHERE device_id = ? AND call = ? AND level = 0",
                                (key[1], key[0]))          # refused: it has nothing
             if e.code in STALE:                        # marked, never deleted here: a bad key rejects every phone
-                self.store.run("UPDATE push_phones SET disabled = COALESCE(disabled, ?) WHERE device_id = ? AND "
-                               "endpoint = ?", (self.clock(), phone["device_id"], phone["endpoint"]))
+                self.store.run("UPDATE push_phones SET disabled = COALESCE(disabled, ?), refused = ? WHERE device_id = ? "
+                               "AND endpoint = ?", (self.clock(), self.clock(), phone["device_id"], phone["endpoint"]))
             self._fail(f"not accepted: {e.code}")
             if e.code in PERMANENT:
                 return self._set(key, "failed", e.code)
             return self._retry(key, e.code)
-        if phone["disabled"]:
-            self.store.run("UPDATE push_phones SET disabled = NULL WHERE device_id = ?", (phone["device_id"],))
+        # (disabled is lifted so the phone is tried; a refusal stands until the app registers again: working())
+        self.store.run("UPDATE push_phones SET disabled = NULL, accepted = ? WHERE device_id = ?",
+                       (self.clock(), phone["device_id"]))
         with self.store.locked():
             if rec is not None:                        # what the phone has now (of the call it is part of by now)
                 call = self._call_of(key[0])
@@ -829,3 +845,13 @@ def install(service: PushService | None) -> None:
 
 def installed() -> PushService | None:
     return _service
+
+
+def working_registration(device_id: str) -> bool:
+    """For the sign-in (a phone with a working registration is not signed out for being idle): PushService.working, and
+    False where push is not set up or cannot be read."""
+    service = installed()
+    try:
+        return service is not None and service.working(device_id)
+    except Exception:  # noqa: BLE001 - unknown is not working
+        return False

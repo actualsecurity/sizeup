@@ -366,6 +366,8 @@ class Cad:
         # ([{source, system, name, group, service, tier, ours, encrypted, department, last}], App.talkgroups_state; the
         # hub: the station's), and each P25 system's label ({name: label}). Without them: what the log itself says.
         self.source_rows: Callable[[], list[dict]] = lambda: []
+        # False while source_rows are only the last known ones (the hub after a restart): no re-tag acts on them
+        self.rows_reported: Callable[[], bool] = lambda: True
         self.source_systems: Callable[[], dict[str, str]] = lambda: {}
         self.source_freqs: Callable[[], dict[str, str]] = lambda: {}      # an FM / airband channel's MHz, by its label
         # The maps (sizeup/cad/mapview.py): live unit positions {code: {lat, lon, at, heading?, speed?, source?}}
@@ -2551,7 +2553,9 @@ class Cad:
                         return
                     try:
                         chosen = self.radio_services.get(key)
-                        auto = chosen or self.auto_service(key)          # (a choice needs no automatic service)
+                        auto = chosen                                    # (a choice needs no automatic service)
+                        if auto is None and (sourcekeys.parse(key) is None or self.rows_reported()):
+                            auto = self.auto_service(key)                # (a talkgroup's: the station's own rows)
                         if auto is None:
                             if key not in self.retag_waiting:
                                 self.log(f"CAD: {key}: re-tag waits for the station's talkgroups (its automatic service)")
