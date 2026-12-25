@@ -743,6 +743,7 @@ function fillQueueItem(li, inc) {
     }
     li.append(foot);
   }
+  if (inc.apart && offersApart(inc)) li.append(apartRow(inc, "qs q-merge"));
   const on = openAssignments(inc);
   if (on.length) {
     const chips = el("div", "chips");
@@ -901,6 +902,7 @@ function renderQueue() {
     i.until_at, untilInfo(i)?.text, i.disposition, i.type_note, unconfirmed(i), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name)]),
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
     i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
+    i.apart && [i.apart.into, i.apart.ref],
     nestedSig(i.id), globalThis.Notif ? Notif.sig(i) : "", queueExtra(i)]);
   const opts = { key: (i) => String(i.id), sig, make: queueItem, fill: fillQueueItem };
   syncList($("#q-queued"), all.filter((i) => i.status === "queued").sort(byAge), { ...opts, empty: "None" });
@@ -951,13 +953,28 @@ function mergeRow(inc, cls) {
   b.title = `${mo.address ? `${mo.ref}: ${mo.address}\n` : ""}${mo.why || ""}`;
   b.addEventListener("click", (e) => { e.stopPropagation(); b.disabled = true; mergeIncident(inc.id, { into: mo.into, ...(inc.nested_in ? { nested: true } : {}) }).finally(() => { b.disabled = false; }); });
   row.append(el("span", "", `Same call as ${mo.ref}?`), " ", b);
-  if (inc.nested_in && inc.nested_in.into === mo.into) {   // shown inside that call's card: or another call
-    const x = el("button", "sm", "Separate");
-    x.type = "button";
-    x.title = "Another call: its own card";
-    x.addEventListener("click", (e) => { e.stopPropagation(); x.disabled = true; separateIncident(inc.id).finally(() => { x.disabled = false; }); });
-    row.append(" ", x);
-  }
+  if (inc.nested_in && inc.nested_in.into === mo.into) row.append(" ", separateButton(inc, "Another call: its own card"));   // shown inside that call's card: or another call
+  else if (apartBeside(inc)) row.append(" ", separateButton(inc, apartTip(inc)));
+  return row;
+}
+function separateButton(inc, tip) {
+  const x = el("button", "sm", "Separate");
+  x.type = "button";
+  x.title = tip;
+  x.addEventListener("click", (e) => { e.stopPropagation(); x.disabled = true; separateIncident(inc.id).finally(() => { x.disabled = false; }); });
+  return x;
+}
+// A page taken back out of a call's card, undecided (incident.apart): "two calls" can still be said, also once
+// accepted. A queued card with a "Merge into" that same call has the button beside it (mergeRow); otherwise it is on
+// its own, never beside another call's Merge.
+const apartTip = (inc) => `Two calls: keep apart from ${inc.apart.ref}`;
+const apartBeside = (inc) => !!inc.apart && !!inc.merge_offer && inc.merge_offer.into === inc.apart.into;
+function offersApart(inc) {
+  return !!inc.apart && !(inc.status === "queued" && apartBeside(inc)) && !BOARD && canDo("dispatch");
+}
+function apartRow(inc, cls) {
+  const row = el("div", cls);
+  row.append(separateButton(inc, apartTip(inc)));
   return row;
 }
 // A closed event back on the boards (POST reopen): Pending, no unit on it (one put on: Active); a dismissed
@@ -1036,6 +1053,12 @@ function renderDetail() {
   $("#d-edit").title = open ? "" : "Edit the record without reopening: marked “after close”";
   if (!(inc.status === "pending" || inc.status === "active")) show($("#close-form"), false);
   show($("#d-queued"), inc.status === "queued");
+  const apart = $("#d-apart"), asig = offersApart(inc) ? JSON.stringify([inc.id, inc.apart]) : "";
+  if (apart._sig !== asig) {
+    apart._sig = asig;
+    apart.replaceChildren(...(asig ? [separateButton(inc, apartTip(inc))] : []));
+  }
+  show(apart, !!asig);
   if (inc.status === "queued") {
     const qsrc = inc.feed && inc.source === "CAD feed" ? inc.feed.label : inc.source === "60 Control radio" ? "60 Control radio" : "60 Control page";
     setText($("#d-qhead"), `${qsrc}: set type, then Accept or Dismiss`);
@@ -1043,7 +1066,7 @@ function renderDetail() {
     const mbox = $("#d-qmerge"), mo = inc.merge_offer;
     show(mbox, !!mo);
     if (mo) {
-      const sig = JSON.stringify([inc.id, mo, inc.nested_in && inc.nested_in.into, BOARD || !canDo("dispatch")]);
+      const sig = JSON.stringify([inc.id, mo, inc.nested_in && inc.nested_in.into, inc.apart, BOARD || !canDo("dispatch")]);
       if (mbox._sig !== sig) {
         mbox._sig = sig;
         if (BOARD || !canDo("dispatch")) mbox.replaceChildren(el("span", "", `Same call as ${mo.ref}?`));
@@ -4780,7 +4803,7 @@ function askAdmin() {
   return a.length ? `Ask an admin (${a.join(", ")})` : "Ask an admin";
 }
 // What a viewer can't press on the dispatch screen (reading, filtering, playing, the maps stay).
-const RO_DISPATCH = "#new-incident, #new-form :is(input, select, textarea, #new-create), #d-accept, #d-dismiss, #d-qmerge button, #d-edit, "
+const RO_DISPATCH = "#new-incident, #new-form :is(input, select, textarea, #new-create), #d-accept, #d-dismiss, #d-qmerge button, #d-apart button, #d-edit, "
   + "#d-close, #d-reopen, #d-queued select, #close-form :is(select, #c-close), #edit-form :is(input, select, textarea, #edit-save), "
   + "#d-attach :is(select, button:not(.help)), #o-open, #o-form :is(input, button:not(#o-cancel)), #d-dispatch :is(input, select, textarea, button:not(#u-cancel):not(.help)), #note-text, #note-add, "
   + ".ubtns button, .pa-dismiss";        // (a transmission's menu leaves out what the role can't do: txMenuItems)

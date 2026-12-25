@@ -32,6 +32,10 @@ paths:
     $ref: ./paths/channel-recordings.yaml
   /api/v1/clips/{id}/audio:
     $ref: ./paths/clip-audio.yaml
+  /api/v1/changes:
+    $ref: ./paths/changes.yaml
+  /api/v1/stream:
+    $ref: ./paths/stream.yaml
   /api/v1/me:
     $ref: ./paths/me.yaml
   /api/v1/incoming-page:

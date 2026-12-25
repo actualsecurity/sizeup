@@ -194,8 +194,11 @@ POST /api/cad/incident/<id>/merge         {into, nested?, operator?} (nested tru
                                           the card dismissed | {undo: true, operator?} that merge undone (the card queued
                                           again). Dispatchers and admins; 400 for a card with units on it
 POST /api/cad/incident/<id>/separate      {operator?} a page shown inside a county call's card ("Same call?", incident
-                                          nested_in {into, ref, address, why}, sizeup/cad/pagenest.py) kept as its own
-                                          call: its own card from then on, remembered. Dispatchers and admins
+                                          nested_in {into, ref, address, why}, sizeup/cad/pagenest.py), or one taken back
+                                          out of it (incident apart {into, ref}), queued or accepted, kept as its own
+                                          call: its own card from then on, remembered; units, status and address are
+                                          not touched. Said already: no change. 400 for a card never shown inside a
+                                          call. Dispatchers and admins
 POST /api/cad/incident/<id>/auto-undo     {step, operator?}  an automatic step (60 Control dispatching, #311; the event's
                                           auto.steps) taken back: the unit (or the close) is then a person's
 POST /api/cad/incident/<id>/keep          {traffic_id, undo?, operator?}  an automatic radio-log link (mention / fireground,
@@ -295,7 +298,7 @@ POST /api/cad/alarm/<id>/clear            {operator?}  all clear (resolved, not 
                                           too; in the chronology; dispatchers and admins
 POST /api/cad/reminders/ack               {key, operator}: a reminder (sizeup/cad/reminders.py) OK for everyone for the
                                           snooze minutes; in the event's chronology. Dispatchers and admins
-POST /api/cad/settings/alarms             {action: set | reset, key: keywords | channels | other | drill, value}: admins
+POST /api/cad/settings/alarms             {action: set | reset, key: keywords | channels | other | drill | shared_mayday_ours_only, value}: admins
 GET  /api/cad/datasources[?rev=]          Settings > Data sources (#186, sizeup/datasources.py): every data pull with
                                           {key, name, group, source, last_fetched, next_due, ok, error, items, bytes,
                                           schedule (managed | builtin | none), every, running, ...}, rev; ?rev= the same:
