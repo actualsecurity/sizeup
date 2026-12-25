@@ -2008,14 +2008,17 @@ class Alarms:
 
     def unresolved(self, now: float | None = None) -> list[dict]:
         """Every alarm that is not over, the newest UNRESOLVED_MAX: for the app (sizeup/api/v1), which shows one until it
-        is; the console keeps its own rules (state). Not acknowledged; or acknowledged with no all clear, while its call
-        is open (LINKED_S at most) or, on no call, for UNLINKED_S. A drill's and an aircraft's end with the
-        acknowledgement, as a notice does."""
+        is; the console keeps its own rules (state). Not acknowledged; or a heard mayday held until its All clear
+        (held_until_clear, the newest HELD_MAX as on the console, and these first); or acknowledged with no all clear,
+        while its call is open (LINKED_S at most) or, on no call, for UNLINKED_S. Of these last, a drill's and an
+        aircraft's end with the acknowledgement, as a notice does. It only reads: nobody is alerted."""
         now = self.clock() if now is None else now
+        held = f"SELECT h.id FROM alarms h WHERE h.ack_at IS NOT NULL AND {held_until_clear('h')} ORDER BY h.at DESC, h.id DESC LIMIT ?"
         return self._rows("a.id IN (SELECT x.id FROM alarms x LEFT JOIN incidents o ON o.id = x.incident_id "
-                          "WHERE x.level = 'alarm' AND x.clear_at IS NULL AND (x.ack_at IS NULL OR (x.drill = 0 AND x.source != 'adsb' "
-                          "AND ((o.status IN ('queued', 'pending', 'active') AND x.ack_at >= ?) OR (o.id IS NULL AND x.ack_at >= ?)))) "
-                          "ORDER BY x.at DESC, x.id DESC LIMIT ?)", (now - LINKED_S, now - UNLINKED_S, UNRESOLVED_MAX), UNRESOLVED_MAX)
+                          f"WHERE x.id IN ({held}) OR (x.level = 'alarm' AND x.clear_at IS NULL AND (x.ack_at IS NULL OR (x.drill = 0 AND x.source != 'adsb' "
+                          "AND ((o.status IN ('queued', 'pending', 'active') AND x.ack_at >= ?) OR (o.id IS NULL AND x.ack_at >= ?))))) "
+                          f"ORDER BY x.id IN ({held}) DESC, x.at DESC, x.id DESC LIMIT ?)",
+                          (HELD_MAX, now - LINKED_S, now - UNLINKED_S, HELD_MAX, UNRESOLVED_MAX), UNRESOLVED_MAX)
 
     def _quiet(self, traffic_id: str = "", alarm_id=None, tg=None) -> bool:
         """Someone else's emergency on a service Settings > Radios > Emergencies doesn't list (fire and EMS by default:

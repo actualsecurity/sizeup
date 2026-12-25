@@ -1578,7 +1578,7 @@ enabled = false      # the master switch: off, /api/v1/* is a 404 in v1's envelo
   a key it doesn't know. Unknown keys are refused. The config is read once at start: a change is one line and a restart.
 - Off: nothing reads a token key, creates a table or sends a push, and `meta.features` reports every flag false.
 - Per-feature flags (auth, reads, stream, writes, push, media, responders) are in `meta.features`, each off until its
-  pull request is proven (`[mobile] features`, only `auth` so far; a settings
+  pull request is proven (`[mobile] features`: `auth`, `reads` and `incoming_page` so far; a settings
   policy); a route whose flag is off answers as if it did not exist.
 - Rate limits are in memory per device (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`), and per
   address for requests with no device token.

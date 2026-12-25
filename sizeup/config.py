@@ -3,6 +3,7 @@ See config.example.toml for every option with comments."""
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -258,6 +259,7 @@ class Config:
     mobile_apple_bundle_ids: tuple = ()
     mobile_android_package: str = ""
     mobile_android_sha256: tuple = ()
+    mobile_note: str = ""                              # why the app's API was left off (a bad SIZEUP_MOBILE_* value)
     # [prealert] (sizeup/prealert.py): Tapout's ntfy feed, read only, on the CAD of record (hub or
     # all-in-one; never a station forwarding to a hub). Off unless the section is in the config.
     prealert_enabled: bool = False
@@ -634,13 +636,63 @@ def _mobile(data: dict, role: str) -> dict:
 
 
 # the features a config can switch on; the others (switches.FEATURES) wait for the pull request that proves them
-MOBILE_FEATURES = ("auth",)
+MOBILE_FEATURES = ("auth", "reads", "incoming_page")
 MOBILE_CLIENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MOBILE_HTTPS_URI = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^\s#*?]*")    # an app link: no wildcard, no query
 MOBILE_STRINGS = {"apple_team_id": re.compile(r"[A-Z0-9]{10}"),
                   "android_package": re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,150}")}
 MOBILE_LISTS = {"apple_bundle_ids": re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,150}"),
                 "android_sha256": re.compile(r"([0-9A-F]{2}:){31}[0-9A-F]{2}")}
+
+
+# [mobile] keys a hub may also take from its environment (SSM secrets in deploy/aws/taskdef.json): the public repo can't
+# carry the hub's hostname or the Apple account's ids, and the switches there need no code change. Set, one replaces the
+# file's key; unset, empty or "none" (SSM holds no empty value) leaves it.
+MOBILE_ENV = {"enabled": "SIZEUP_MOBILE_ENABLED", "features": "SIZEUP_MOBILE_FEATURES",
+              "clients": "SIZEUP_MOBILE_CLIENTS", "apple_team_id": "SIZEUP_MOBILE_APPLE_TEAM_ID",
+              "apple_bundle_ids": "SIZEUP_MOBILE_APPLE_BUNDLE_IDS"}
+
+
+def _mobile_env() -> dict:
+    """The keys the environment sets, typed as the file would have them (_mobile then checks them the same way)."""
+    out: dict = {}
+    for key, name in MOBILE_ENV.items():
+        v = os.environ.get(name, "").strip()
+        if not v or v == "none":
+            continue
+        if key == "enabled":
+            if v not in ("true", "false"):
+                raise ConfigError(f"{name}: true or false")
+            out[key] = v == "true"
+        elif key in ("features", "apple_bundle_ids"):
+            out[key] = [x.strip() for x in v.split(",")]
+        elif key == "clients":
+            try:
+                out[key] = json.loads(v)
+            except ValueError:
+                raise ConfigError(f"{name}: a JSON list of {{id, platform, redirect_uris}}") from None
+        else:
+            out[key] = v
+    return out
+
+
+def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
+    """[mobile] with the hub's environment over it. A bad value in the file stops startup, as any other; a bad one in the
+    environment must not stop the console, so the app's API is left off and mobile_note says why."""
+    def checked(d: dict) -> dict:
+        mobile = _mobile(d, role)
+        features = set(mobile.get("mobile_features", ()))
+        if "incoming_page" in features and not ({"auth", "push"} <= features and prealert_on):
+            raise ConfigError('mobile.features "incoming_page" needs "auth" and "push" there, and [prealert]')
+        return mobile
+    mobile = checked(data)
+    if role != "hub":
+        return mobile
+    try:
+        env = _mobile_env()
+        return checked({**data, "mobile": {**data.get("mobile", {}), **env}}) if env else mobile
+    except ConfigError as e:
+        return {**mobile, "mobile_enabled": False, "mobile_note": f"off: a SIZEUP_MOBILE_ value is not valid ({e})"}
 
 
 def _mobile_signin(mo: dict) -> dict:
@@ -1552,7 +1604,7 @@ def load(path: str | Path) -> Config:
         raise ConfigError("SIZEUP_PORT: a port number") from None
     cloud = _cloud(data)
     pa = _prealert(data)
-    mobile = _mobile(data, cloud.get("cloud_role", ""))
+    mobile = _mobile_with_env(data, cloud.get("cloud_role", ""), bool(pa.get("prealert_enabled")))
     state_dir = Path(os.environ["SIZEUP_STATE_DIR"]).expanduser() if os.environ.get("SIZEUP_STATE_DIR", "").strip() else base
     radio = _take(data.get("radio", {}), "radio", {"rtl_fm", "channels", "tones_file", "shared_device", "start_mode", "sdrs", "sdr_names", "sdr_ignore",
                                                  "auto_assign", "auto_assign_order", "airband_multichannel", "live_ab"})
