@@ -465,12 +465,15 @@ def test_an_operators_email_is_in_no_line_whatever_the_operator_string_was(tmp_p
         assert "all clear from" in text and "acknowledged by" in text and "Reopened by" in text    # not seeded here)
 
 
-def _acked_mayday(cad, minutes=11, linked=True):
-    """A mayday on the first call (or on none), acknowledged that long ago."""
+def _acked_mayday(cad, minutes=11, linked=True, heard=True):
+    """A mayday on the first call (or on none), acknowledged that long ago. heard=False: one not held until All clear
+    (as a button's with no words), so the time limits apply."""
     a = cad.alarms.on_traffic(tx("FG1-3", "Engine 60 mayday mayday", rig="E60", unit="E60 P1", radio_id="6401",
                                  at=cad.clock() - 1))
     with cad.store.tx() as db:
         db.execute("UPDATE alarms SET incident_id = ? WHERE id = ?", (cad.ids[0] if linked else None, a["id"]))
+        if not heard:
+            db.execute("UPDATE alarms SET held = 0 WHERE id = ?", (a["id"],))
     cad.alarm_ack(a["id"], {"operator": "Casey"})
     cad.clock.t += minutes * 60
     return a
@@ -490,7 +493,7 @@ def test_an_acknowledged_mayday_is_listed_until_the_all_clear(cad):
 
 
 def test_an_acknowledged_mayday_is_listed_once_and_goes_with_its_call(cad):
-    a = _acked_mayday(cad, minutes=5)
+    a = _acked_mayday(cad, minutes=5, heard=False)
     assert _listed(cad) == [(str(a["id"]), "recent")]                                # (still in the console's: once)
     cad.clock.t += 3600
     assert len(_listed(cad)) == 1
@@ -512,13 +515,13 @@ def test_more_alarms_than_the_console_lists_leave_no_mayday_out(cad):
 
 
 def test_a_call_reopened_days_later_does_not_bring_its_mayday_back(cad):
-    _acked_mayday(cad)
+    _acked_mayday(cad, heard=False)
     cad.clock.t += 2 * 86400
     assert _listed(cad) == []
 
 
 def test_an_acknowledged_mayday_on_no_call_is_listed_for_two_hours(cad):
-    a = _acked_mayday(cad, minutes=119, linked=False)
+    a = _acked_mayday(cad, minutes=119, linked=False, heard=False)
     assert _listed(cad) == [(str(a["id"]), "recent")]
     cad.clock.t += 120
     assert _listed(cad) == []
@@ -526,9 +529,22 @@ def test_an_acknowledged_mayday_on_no_call_is_listed_for_two_hours(cad):
 
 @pytest.mark.parametrize("change", ["drill = 1", "source = 'adsb'", "level = 'notice'"])
 def test_a_drill_an_aircraft_and_a_notice_are_let_go_as_before(cad, change):
-    a = _acked_mayday(cad)
+    a = _acked_mayday(cad, heard=False)
     with cad.store.tx() as db:
         db.execute(f"UPDATE alarms SET {change} WHERE id = ?", (a["id"],))
+    assert _listed(cad) == []
+
+
+@pytest.mark.parametrize("change", ["status = 'closed'", "drill = 1"])
+def test_a_heard_mayday_stays_until_all_clear_as_on_the_console(cad, change):
+    a = _acked_mayday(cad)
+    with cad.store.tx() as db:
+        db.execute(f"UPDATE {'incidents' if change.startswith('status') else 'alarms'} SET {change} WHERE id = ?",
+                   (cad.ids[0] if change.startswith("status") else a["id"],))
+    cad.clock.t += 2 * 86400
+    assert [x["id"] for x in cad.state()["alarms"]["held"]] == [a["id"]]
+    assert _listed(cad) == [(str(a["id"]), "recent")]
+    cad.alarm_clear(a["id"], {"operator": "Casey"})
     assert _listed(cad) == []
 
 
