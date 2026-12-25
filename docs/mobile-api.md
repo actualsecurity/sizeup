@@ -1156,7 +1156,7 @@ In this order. `<hub host>` is the hub's hostname.
    makes the signing key and leaves the switch at `false`.
 2. **Merge** the pull request that reads these variables, then the one that names the parameters in
    `deploy/aws/taskdef.json`. Wait for the deploy.
-3. **Cloudflare Access.** One more application on `<hub host>`, policy **Bypass**, Everyone, with these paths:
+3. **Cloudflare.** First the rate rule on `/api/v1/` and `/auth/v1/token` (#580). Then one more Access application on `<hub host>`, policy **Bypass**, Everyone, with these paths:
    `/api/v1/`, `/auth/v1/token`, `/auth/v1/revoke`, `/.well-known/`. Not `/auth/v1/authorize`.
 4. **Check, still off** (no cookie: plain `curl -si`):
 
@@ -1183,9 +1183,12 @@ In this order. `<hub host>` is the hub's hostname.
 7. **The phone.** Install from TestFlight now, not earlier (iOS reads the association file when an app is installed),
    and sign in. The person must be on Settings > Users.
 
-**Switch off:** `bash 35-mobile.sh off` (the parameter and a new hub task; no build). Every `/api/v1` path but `meta` is a
-404, and tokens stop working. To close the edge too, delete the Bypass application. One phone: Settings > Users > its
-device > Revoke.
+**To close it fast:** delete the Bypass application first, then `bash 35-mobile.sh off` (the parameter and a new hub
+task; no build). Off, every `/api/v1` path but `meta` is a 404.
+
+**`off` is a pause, not a sign-out.** Switching on again revives every session. To end a phone for good, revoke it
+(Settings > Users > its device) or deactivate the person, **while it is on**. A person who leaves must be deactivated in
+Settings > Users: removing them from Cloudflare Access alone doesn't end their phone's sign-in.
 
 With `reads` alone and no device push, a phone not opened for 30 days signs in again.
 
