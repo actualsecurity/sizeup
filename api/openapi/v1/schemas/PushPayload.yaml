@@ -42,6 +42,9 @@ properties:
         enum: [critical, time-sensitive, active, passive]
       thread-id:
         type: string
+      content-available:
+        description: "iOS also wakes the app, to bring the call on the lock screen up to date. Only `dispatch`, `emergency` and `aircraft`."
+        const: 1
   sizeup:
     type: object
     required: [v, kind, id, rev, phase, at, expires_at, drill, test]
