@@ -46,6 +46,12 @@ paths:
     $ref: ./paths/duty.yaml
   /api/v1/me/duty:
     $ref: ./paths/me-duty.yaml
+  /api/v1/me/rig/position:
+    $ref: ./paths/me-rig-position.yaml
+  /api/v1/me/rig/phone:
+    $ref: ./paths/me-rig-phone.yaml
+  /api/v1/rigs:
+    $ref: ./paths/rig-places.yaml
 components:
   securitySchemes:
     deviceToken:

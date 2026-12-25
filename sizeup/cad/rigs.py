@@ -72,6 +72,8 @@ def _jumped(a: dict, b: dict) -> bool:
 
 
 class Rigs:
+    Refused = FixRefused          # for sizeup/api/v1, which imports nothing of the CAD
+
     def __init__(self, cad):
         self.cad = cad
         self._home = threading.RLock()                      # the trips ended at home: read, changed, written as one
