@@ -60,6 +60,7 @@ class SecondReading:
             page.second = st
             self._second_send(page, st)
             self._save_page(page)
+            self._second_first(page)                    # (the first may be in already; a no-op while it isn't)
         except Exception as e:  # noqa: BLE001 - one reading then
             self.hub.log(f"second reading {page.id}: {type(e).__name__}")
 
@@ -109,13 +110,17 @@ class SecondReading:
 
     def _second_station(self, pid: str) -> None:
         """The station's whisper for the second reading (its answer comes as "alt_text"), off the caller's thread."""
+        page = self._second_page_of(pid)
+        if page is None or not self.hub.connected():
+            return
+        page.second["asked"] = True                     # (only then is an "alt_text" its answer)
+
         def ask() -> None:
             try:
                 self._station_rerun([pid], True)
             except ValueError as e:
                 self.hub.log(f"second reading {pid}: {str(e)[:120]}")
-        if self.hub.connected():
-            threading.Thread(target=ask, name="second-reading-station", daemon=True).start()
+        threading.Thread(target=ask, name="second-reading-station", daemon=True).start()
 
     # -- the answers ------------------------------------------------------------------------------------------
 
@@ -197,12 +202,14 @@ class SecondReading:
         first = page.second["first"]
         if first is not None and first["engine"] == "aws":
             self._second_station(pid)
+        elif page.status == stt_quality.UNCLEAR:        # (its re-ask was held for this reading: ask now)
+            self._unclear(page, page.label)
 
     def _second_station_text(self, pid: str, text: str, model: str) -> bool:
         """An "alt_text" event: True when it is the second reading asked of the station (never the row's alt)."""
         page = self._second_page_of(pid)
-        if page is None or page.second.get("want") != "station" or page.second["done"] \
-                or page.second["second"] is not None:
+        if page is None or page.second.get("want") != "station" or not page.second.get("asked") \
+                or page.second["done"] or page.second["second"] is not None:
             return False
         self._second_got(pid, text, None, "station-whisper", model)
         return True

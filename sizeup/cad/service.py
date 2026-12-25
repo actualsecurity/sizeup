@@ -3149,6 +3149,8 @@ class Cad:
             fill.pop("address_raw", None)
             fill.pop("location_qualifier", None)       # ... and where at it (as heard with it)
             fill.pop("unit", None)                     # ... and its apartment
+        if corrected and f["address"] != old["address"]:    # the wrong reading's apartment goes with its address
+            fill["unit"] = f["unit"]
         if corrected or (old["geo_alts"] and sure and old["lat"] is None):   # the repeat confirmed it (#176)
             fill.update(address=f["address"], address_raw=f["address_raw"], cross_street=f["cross_street"], lat=f["lat"], lon=f["lon"],
                         location_qualifier=f.get("location_qualifier", ""),

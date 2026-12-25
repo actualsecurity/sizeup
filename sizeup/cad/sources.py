@@ -3365,7 +3365,8 @@ class Sources:
     def page_agrees(self, at: float, location: str, units, typ: str, data: dict) -> bool:
         """Read only: does a page's reading agree with a county call in its time window? The call's own place exactly,
         the same call by the rules a join needs (open: _page_same_call; finished: _finished_same_call; the veto), or
-        the score's "strong" (page_feed). Whether that call has a page already doesn't matter here."""
+        the score's "strong" (page_feed). Whether that call has a page already doesn't matter here. Never a county call
+        of another kind than the reading says (both known): a misheard number with an ambulance on it proves nothing."""
         if place_key(location) is None:
             return False
         self._towns()
@@ -3380,10 +3381,15 @@ class Sources:
             if not any(place_key(x) is not None and same_place(location, x) for x in places):
                 continue
             same = self._page_same_call(inc, at, typ) if inc["status"] in OPEN else self._finished_same_call(inc, at)
-            if same and not self._vetoed(inc, location, rec):
+            if same and self._kind_fits(inc, typ) and not self._vetoed(inc, location, rec):
                 return True
         ev = self.page_feed(at, location, rec)
-        return ev is not None and ev.decision == "strong"
+        return ev is not None and ev.decision == "strong" and self._kind_fits(ev.inc, typ)
+
+    @staticmethod
+    def _kind_fits(inc: dict, typ: str) -> bool:
+        ours, theirs = pagematch.families(typ), pagematch.families(inc["type"], inc["subtype"])
+        return not ours or not theirs or bool(ours & theirs)
 
     def created_by_page(self, ref: str, iid: int, similar: dict | list | None = None) -> None:
         """The page made its own incident: on its report, and noted "possibly the same" as each near one (page())."""
