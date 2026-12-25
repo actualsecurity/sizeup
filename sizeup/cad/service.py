@@ -56,6 +56,7 @@ from sizeup.cad import scope as scope_mod
 from sizeup.cad.scope import Scope
 from sizeup.cad import radios as radios_mod
 from sizeup.cad.radios import OTHER_P25, Registry, RadioError, is_pcfd
+from sizeup.cad.rigs import Rigs
 from sizeup.cad import settings as settings_mod
 from sizeup.cad import lists as lists_mod
 from sizeup.cad.dispatcher import AudioUnavailable
@@ -380,11 +381,10 @@ class Cad:
         self.rows_reported: Callable[[], bool] = lambda: True
         self.source_systems: Callable[[], dict[str, str]] = lambda: {}
         self.source_freqs: Callable[[], dict[str, str]] = lambda: {}      # an FM / airband channel's MHz, by its label
-        # The maps (sizeup/cad/mapview.py): live unit positions {code: {lat, lon, at, heading?, speed?, source?}}
-        # from a future AVL feed (IamResponding, Red Alert, an iPad app; #358). The single input: no provider sets
-        # it yet (the source isn't chosen); _feed_position() feeds fixes in the ingest shape for tests and dev.
-        self.positions: Callable[[], dict[str, dict]] = lambda: {}
-        self._fed: dict[str, dict] = {}
+        # The maps (sizeup/cad/mapview.py): live unit positions {code: {lat, lon, at, heading?, speed?, source?}}.
+        # The single input (#358): sizeup/cad/rigs.py, a rig's signed-in device (#1285) and any other source.
+        self.rigs = Rigs(self)
+        self.positions: Callable[[], dict[str, dict]] = self.rigs.positions
         # The probable path of each responding rig (#360, sizeup/cad/routes.py): the app sets it when the road graph
         # is on (sizeup/roadgraph.py); None: no routes, the maps draw the straight line and estimates stay straight-line.
         self.routes = None
@@ -599,7 +599,9 @@ class Cad:
         st = self._state[1]
         now = self.clock()
         pos = self._positions(now)
-        units = [dict(u, position=pos[u["name"]]) if u["name"] in pos else u for u in st["units"]] if pos else st["units"]
+        # a sign-in's fix is on its map marker only: on the units too, every fix would send every page the unit list again
+        shown = {k: v for k, v in pos.items() if v.get("source") != mapview.RIG_LOGIN}
+        units = [dict(u, position=shown[u["name"]]) if u["name"] in shown else u for u in st["units"]] if shown else st["units"]
         # comms_rev: what GET /api/cad/comms calls its rev; the Radio view and the board ask again only when it moves (#137)
         return dict(st, units=units, map=self.map_slice(units, st["incidents"], pos, now), time=now, rev=rev,
                     comms_rev=self.comms.rev_for(),
@@ -946,11 +948,8 @@ class Cad:
 
     def _feed_position(self, fix: dict) -> None:
         """Tests and local dev only (#358): one fix in mapview's ingest shape {unit, lat, lon, at, heading?,
-        speed?, source}, kept as that unit's latest and handed to the maps through Cad.positions, the single
-        input. Not a provider: nothing in the app calls it."""
-        code, pos = mapview.ingest(fix)
-        self._fed[code] = pos
-        self.positions = lambda: dict(self._fed)
+        speed?, source}, as another source's (Rigs.put). Not a provider: nothing in the app calls it."""
+        self.rigs.put(*mapview.ingest(fix))
 
     def map_slice(self, units: list[dict], incs: list[dict], pos: dict, now: float) -> dict:
         tags = {c: j["tag"] for j in self.lists.joint_response.values() for c in j["units"]}
@@ -968,14 +967,18 @@ class Cad:
         key = (self.store.state_rev, int(now // STATE_CLOCK_S))   # (and the minute: a clear ages out with no write)
         if self._clears is None or self._clears[0] != key:
             self._clears = (key, self.store.recent_clears(now - mapview.RECENT_S))
-        return self._clears[1]
+        # not the trips home a rig's own device has ended (rigs.py): it is at its station, not on an estimate
+        return {k: c for k, c in self._clears[1].items() if not self.rigs.arrived(k, c["cleared_at"])}
 
     def locations(self, units: list[dict] | None = None, now: float | None = None) -> dict[str, dict | None]:
         """unit code -> where it is now, estimated (mapview.locate): AVL, on a call, returning, its station."""
         now = self.clock() if now is None else now
         units = self.store.units() if units is None else units
         incs = self.store.q("SELECT id, number, status, lat, lon FROM incidents WHERE status IN ('queued', 'pending', 'active')")
-        out = mapview.locations(units, incs, self.lists.role, self.firehouses, self._positions(now), now,
+        # a sign-in's fix gone quiet (stale) places nothing for the recommendation: the estimate is the safer guess
+        pos = {k: v for k, v in self._positions(now).items()
+               if v.get("source") != mapview.RIG_LOGIN or not mapview.stale_position(v, now)}
+        out = mapview.locations(units, incs, self.lists.role, self.firehouses, pos, now,
                                 self.clears(now), self.eta, lists=self.lists)
         return self._with_trips(out, now) if self.routes is not None else out
 
@@ -2695,8 +2698,8 @@ class Cad:
             raise CadError(r["error"])
         return dict(r, incident_id=iid, number=inc["number"])
 
-    def rigs(self) -> dict:
-        """The board units for the alert settings (PCFD's own flagged)."""
+    def rig_list(self) -> dict:
+        """GET /api/cad/rigs: the board units for the alert settings (PCFD's own flagged)."""
         return {"units": [{"name": u["name"], "kind": u["kind"], "pcfd": is_pcfd(u), "department": u["department"]}
                           for u in self.store.units() if u["board"]]}
     # -- settings (sizeup/cad/settings.py) ---------------------------------------------------------

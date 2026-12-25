@@ -709,9 +709,13 @@ class Store:
             n = self.db.execute("UPDATE operators SET role = 'platform_admin' WHERE role = 'admin'").rowcount
             self.migrated.append(f"operators.role: {n} admin -> platform_admin")
         for col, decl in (("last_seen", "REAL"), ("last_ip", "TEXT NOT NULL DEFAULT ''"), ("last_ua", "TEXT NOT NULL DEFAULT ''"),
-                          ("can_page", "INTEGER NOT NULL DEFAULT 0")):     # "can send incoming page" (#1229)
+                          ("can_page", "INTEGER NOT NULL DEFAULT 0"),      # "can send incoming page" (#1229)
+                          ("rig_unit", "TEXT NOT NULL DEFAULT ''"),        # whose rig their device is (#1285, cad/rigs.py)
+                          ("rig_phone", "TEXT NOT NULL DEFAULT ''"),       # ... the one device chosen (its id)
+                          ("rig_out", "TEXT NOT NULL DEFAULT ''")):        # ... the call it said "not in the rig" on
             if col not in cols:                          # when each was last seen (sizeup/cad/activity.py)
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} {decl}")
+        self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS operators_rig ON operators(rig_unit) WHERE rig_unit != ''")
 
     def _v2_to_v3(self, db) -> None:
         """unit_history.note: the reason given for out of service / unmanned. Old rows keep ''."""
@@ -1119,14 +1123,19 @@ class Store:
             r["station"] = self.lists.station(r["name"])    # home firehouse: the data file, or Settings
         return rows
 
+    def last_clears(self, since: float) -> dict[int, dict]:
+        """unit id -> the latest call it cleared since then, reached or not {incident_id, number, lat, lon,
+        assigned_at, enroute_at, cleared_at, onscene_at} (rigs.py: a device shares on the way back from any call)."""
+        rows = self.q("SELECT a.unit_id, a.incident_id, a.assigned_at, a.enroute_at, a.cleared_at, a.onscene_at, i.number, i.lat, i.lon "
+                      "FROM assignments a "
+                      "JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at >= ? ORDER BY a.cleared_at, a.id", (since,))
+        return {r["unit_id"]: r for r in rows}           # the latest wins
+
     def recent_clears(self, since: float) -> dict[int, dict]:
         """unit id -> the latest call it cleared since then, having been on location there
         {incident_id, number, lat, lon, cleared_at} (where a returning rig drives home from:
         sizeup/cad/mapview.py locate()). A call it was cancelled from en route doesn't count."""
-        rows = self.q("SELECT a.unit_id, a.incident_id, a.cleared_at, a.onscene_at, i.number, i.lat, i.lon FROM assignments a "
-                      "JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at >= ? ORDER BY a.cleared_at, a.id", (since,))
-        latest = {r["unit_id"]: r for r in rows}         # the latest wins
-        return {k: r for k, r in latest.items() if r["onscene_at"] is not None}
+        return {k: r for k, r in self.last_clears(since).items() if r["onscene_at"] is not None}
 
     def unit(self, uid: int) -> dict:
         u = next((u for u in self.units() if u["id"] == uid), None)

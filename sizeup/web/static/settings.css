@@ -220,6 +220,7 @@
 
   /* Users > Activity (settings.js sActivity): one line a row, wrapping in a narrow page */
   .s-seen { white-space: nowrap; }
+  .s-rig { gap: var(--s-1); flex-wrap: wrap; }
   .s-act { max-block-size: none; }
   .s-act-row {
     display: grid; gap: var(--s-0) var(--s-3); align-items: baseline; padding-block: var(--s-1); border-block-end: var(--bw) solid var(--line);
