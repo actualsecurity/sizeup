@@ -9,7 +9,7 @@ import re
 import pytest
 
 from sizeup.api.v1.routes import ROUTES
-from sizeup.config import MOBILE_ENV, ConfigError
+from sizeup.config import MOBILE_CRITICAL_ENV, MOBILE_ENV, ConfigError
 from tests.test_api_v1_auth import conf
 
 HUB = '[cloud]\nrole = "hub"\n[mobile]\nenabled = false\n'
@@ -19,7 +19,7 @@ CLIENTS = json.dumps([{"id": "sizeup-ios", "platform": "ios", "redirect_uris": [
 
 @pytest.fixture(autouse=True)
 def no_env(monkeypatch):
-    for name in MOBILE_ENV.values():
+    for name in (*MOBILE_ENV.values(), MOBILE_CRITICAL_ENV):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -64,6 +64,24 @@ def test_the_environment_switches_on_the_stream_with_the_sign_in(tmp_path, monke
     assert cfg.mobile_enabled and cfg.mobile_features == ("auth", "reads", "stream") and cfg.mobile_note == ""
 
 
+def test_the_environment_switches_on_push_time_sensitive_with_no_setting(tmp_path, monkeypatch):
+    env(monkeypatch, enabled="true", features="auth,reads,push")
+    cfg = conf(tmp_path, HUB)
+    assert cfg.mobile_enabled and cfg.mobile_features == ("auth", "reads", "push") and cfg.mobile_note == ""
+    assert cfg.mobile_critical_alerts is False      # until Apple approves: everything critical goes time-sensitive
+
+
+@pytest.mark.parametrize("value, on_file, on", [
+    ("true", "false", True), ("false", "true", False), ("yes", "true", False), ("TRUE", "false", False),
+    ("", "true", True), ("none", "true", True), ("", "false", False)])
+@pytest.mark.parametrize("others", [{}, {"features": "auth,reads,push"}])
+def test_critical_alerts_from_the_environment_never_leaves_the_app_off(tmp_path, monkeypatch, value, on_file, on, others):
+    monkeypatch.setenv(MOBILE_CRITICAL_ENV, value)
+    env(monkeypatch, **others)
+    cfg = conf(tmp_path, HUB.replace("false", "true") + f"critical_alerts = {on_file}\n")
+    assert cfg.mobile_enabled and cfg.mobile_critical_alerts is on and cfg.mobile_note == ""
+
+
 def test_the_environment_switches_off_what_the_file_has_on(tmp_path, monkeypatch):
     env(monkeypatch, enabled="false")
     assert not conf(tmp_path, HUB.replace("false", "true")).mobile_enabled
@@ -77,8 +95,8 @@ def test_an_unset_value_leaves_the_file(tmp_path, monkeypatch, value):
 
 
 @pytest.mark.parametrize("bad", [
-    {"enabled": "yes"}, {"features": "stream"}, {"features": "incoming_page"}, {"features": "responders"},
-    {"clients": "not json"},
+    {"enabled": "yes"}, {"features": "stream"}, {"features": "push"}, {"features": "auth,pushes"},
+    {"features": "incoming_page"}, {"features": "responders"}, {"clients": "not json"},
     {"clients": CLIENTS.replace("https://", "http://")}, {"clients": CLIENTS.replace("/app/signed-in", "/*")},
     {"apple_team_id": "abc"}, {"apple_bundle_ids": "org.example.sizeup,"}])
 def test_a_bad_value_leaves_the_app_off_and_the_hub_starts(tmp_path, monkeypatch, bad):
