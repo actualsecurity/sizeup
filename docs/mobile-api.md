@@ -790,8 +790,8 @@ which replaces the signed media URL above for clips (cameras and HLS still need 
 
 The station does not change. On the hub: a reader that follows the streams of several channels, and a lease per
 listener (today a fixed 6 s); a streaming answer in `/api/v1` (its handlers return whole bodies today), which holds no
-request slot; `alert` lines; the four listen and list handlers' live half. The recordings are built. All of it waits for device
-sign-in (#558) to be reachable.
+request slot; `alert` lines; the four listen and list handlers' live half. The recordings are built. Both use device sign-in (#558):
+`[mobile] features` takes `"media"` only together with `"auth"`, and the hub refuses to start otherwise.
 
 Sources: Apple, [playback category](https://developer.apple.com/documentation/avfaudio/avaudiosession/category-swift.struct/playback),
 [HLS authoring specification](https://developer.apple.com/documentation/http-live-streaming/hls-authoring-specification-for-apple-devices),
