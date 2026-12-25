@@ -21,7 +21,8 @@ folded into the kept call. Answers stay on the card they were given on and are r
 by their latest tap on either card. Once two cards have been one call they stay one for the answers, however they are
 arranged after (a nested page its own card again): the pair is written down (responder_linked) when an answer is taken
 or read, and by settle(). Only a person saying it is another call parts them (Separate, or undoing a merge): each card
-then has its own answers. Where nesting took a page back out for any other reason (page_full: the call over, someone worked on
+then has its own answers. A card a person then merges into another call is that call's: no link it had to any
+other is followed. Where nesting took a page back out for any other reason (page_full: the call over, someone worked on
 the card, maybe another call, or none given), an answer tapped while the two were one keeps counting on both until that
 person next answers on the card it was given on, and an answer tapped after the page was taken out counts on its own
 card only. A closed call reads as at its close. A card a person dismissed by hand as a duplicate has no
@@ -29,8 +30,7 @@ stored link: its answers stay on it. An answer received before its incident was 
 the same id (a restored database): ignored.
 
 REQUIRED of whoever serves this: call settle() whenever calls change. Without it, two cards that were one call only
-while nobody answered or looked are not known to have been. Right after the CAD's change, on the leader, is enough. And before any route goes live, a
-test against nesting's real code (#1228): the tests here write its rows by hand.
+while nobody answered or looked are not known to have been. Right after the CAD's change, on the leader, is enough.
 
 "In the area" keeps only current values: who shares, and from which phone, in hub.sqlite; in or out in one object
 (AreaBlob: an S3 object in a bucket WITHOUT versioning, overwritten), never in SQLite, whose replicas keep old pages.
@@ -209,10 +209,16 @@ class CadCalls:
                 return []
             raise
 
-    def _parent(self, card: int) -> int | None:
+    def merged_into(self, card: int) -> int | None:
+        """The call a person has merged this card into, as it stands now."""
         rows = self._q("SELECT into_id FROM page_merges WHERE card_id = ? AND merged_at IS NOT NULL "
                        "ORDER BY merged_at DESC LIMIT 1", (card,))
-        rows = rows or self._nested(card)
+        return rows[0]["into_id"] if rows else None
+
+    def _parent(self, card: int) -> int | None:
+        if (into := self.merged_into(card)) is not None:
+            return into
+        rows = self._nested(card)
         if rows:
             return rows[0]["into_id"]
         # a feed's duplicate folded into the kept call: its own report was retired and moved there (sources._merge)
@@ -421,6 +427,10 @@ class Responders:
                     continue
                 # (the call, or whatever it has since been folded into: a Separate from either parts them)
                 if self.calls.parted(a, [b, *self.calls.family(b)[1]]):
+                    continue
+                # (a card a person has since merged is that call's: its stored link to any other is not followed)
+                into = self.calls.merged_into(a)
+                if into is not None and self.calls.family(into)[0] != self.calls.family(b)[0]:
                     continue
                 new = [c for c in (other, *self.calls.family(other)[1]) if c not in cards]
                 cards.update(new)

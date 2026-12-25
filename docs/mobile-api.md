@@ -1513,10 +1513,11 @@ saying it is another call (Separate, or undoing a merge) parts them: each card t
 page taken back out for any other reason (the call was over, someone worked on the card, it may be another call, or no
 reason recorded) keeps what was shown: an answer **tapped** while the two were one keeps counting on both, so nobody
 vanishes, until that person next answers on the card it was given on; an answer tapped after it was taken out counts on
-its own card only. If they become one call again, the latest tap counts on both. A closed call reads as at its close.
+its own card only. If they become one call again, the latest tap counts on both. A card a person then merges into
+another call is that call's: it and the call it was in before no longer read each other's answers. A closed call reads as
+at its close.
 The pair is on record even when nobody had answered or looked: the leader calls `settle()` within half a second of a
-change to the CAD, on a thread of its own, so no CAD write waits for it. **Before the feature is turned on,** this is
-tested against nesting's real code (#1228).
+change to the CAD, on a thread of its own, so no CAD write waits for it.
 
 **Duty.** An `until` may be at most 7 days after the tap. With no `until` it ends 24 h after the tap that set it (decided 2026-12-24), so a forgotten one does not stay on the list.
 

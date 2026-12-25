@@ -6,6 +6,7 @@ import re
 import threading
 import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 import yaml
@@ -17,6 +18,9 @@ from sizeup.fence import FencedWrite
 from tests import openapi_spec as oas
 from tests.test_cad import make_cad
 from tests.test_incident_sources import T0, Rig
+from tests.test_page_nest import nested as card_of
+from tests.test_page_nest import scene, streets  # noqa: F401 - the made-up street map, for every test here
+from tests.test_street_only import feed_event
 
 PEOPLE = (("Casey", "platform_admin", 1), ("Jordan", "dispatcher", 1), ("Val", "viewer", 1), ("Gone", "viewer", 0),
           ("member@example.org", "viewer", 1))
@@ -311,17 +315,15 @@ def test_merged_cards_read_together_and_undo_takes_them_back(tmp_path):
 
 
 def _nested(tmp_path):
-    """The page's card shown inside the county call's, as #1228 has it (its columns are not on this branch's base)."""
-    rig, hub, page, county = _two_cards(tmp_path)
-    with rig.cad.store.tx() as db:
-        cols = [r[1] for r in db.execute("PRAGMA table_info(page_merges)")]
-        for name, kind in (("nested", "INTEGER NOT NULL DEFAULT 0"), ("separate_at", "REAL")):
-            if name not in cols:
-                db.execute(f"ALTER TABLE page_merges ADD COLUMN {name} {kind}")
-        db.execute("DELETE FROM page_merges WHERE card_id = ?", (page,))
-        db.execute("INSERT INTO page_merges (card_id, into_id, ref, offered_at, nested) VALUES (?, ?, 'p', 0, 1)",
-                   (page, county))
-    return rig, hub, page, county
+    """The real thing (#1228): the county's alarm, then a page saying its address wrong, shown inside the call's card."""
+    rig, county, page = scene(tmp_path, "47 Dummerford Avenue", dt=30)
+    assert card_of(rig, page)["into"] == county
+    return rig, Hub(tmp_path, cad=rig.cad, clock=rig.clock), page, county
+
+
+def _second_call(rig) -> int:
+    """A second county call the page could be: nesting takes the page back out (maybe_other)."""
+    return feed_event(rig, "A2", "47 PATTERNWOOD AVE", ("PCFD",), typ="ALARM/RESD", dt=35)
 
 
 def _sql(rig, sql, *args):
@@ -392,9 +394,10 @@ def test_separate_in_between_gives_each_card_its_own(tmp_path, ended):
     hub.answer(county)
     hub.answer(page, "casey")
     assert _both(hub, county, page) == ["responding", "responding"]
-    _sql(rig, "UPDATE page_merges SET separate_at = 1 WHERE card_id = ?", page)     # nested stays 1
     if ended:
-        _sql(rig, "UPDATE page_merges SET nested = 0 WHERE card_id = ?", page)
+        rig.cad.sources.separate_page(page, "Lt. Test")
+    else:                                                          # a write half done: nested stays 1
+        _sql(rig, "UPDATE page_merges SET separate_at = 1 WHERE card_id = ?", page)
     assert _both(hub, county, page) == ["responding", None]
     assert _both(hub, county, page, "Casey") == [None, "responding"]
     rig.at(100)
@@ -405,17 +408,9 @@ def test_separate_in_between_gives_each_card_its_own(tmp_path, ended):
 
 
 def _taken_out(rig, page, county, why):
-    """#1228 takes the page back out of the county's card for good, with this reason in page_full (None: a page_full
-    that records none)."""
-    _sql(rig, "CREATE TABLE IF NOT EXISTS page_full (card_id INTEGER PRIMARY KEY, at REAL NOT NULL)")
-    _sql(rig, "UPDATE page_merges SET nested = 0 WHERE card_id = ?", page)
-    _sql(rig, "INSERT INTO page_full (card_id, at) VALUES (?, ?)", page, rig.clock())
-    have = [r["name"] for r in rig.cad.store.q("PRAGMA table_info(page_full)")]        # (#1228 makes the columns itself)
-    if why is not None:
-        for name, kind in (("into_id", "INTEGER"), ("why", "TEXT NOT NULL DEFAULT ''")):
-            if name not in have:
-                _sql(rig, f"ALTER TABLE page_full ADD COLUMN {name} {kind}")
-        _sql(rig, "UPDATE page_full SET into_id = ?, why = ? WHERE card_id = ?", county, why, page)
+    """#1228 takes the page back out of the county's card for good, for this reason, by its own code."""
+    rig.cad.sources._pop(page, why)
+    assert rig.cad.store.one("SELECT why FROM page_full WHERE card_id = ?", (page,))["why"] == why
 
 
 def _shown_as_one(tmp_path):
@@ -428,7 +423,7 @@ def _shown_as_one(tmp_path):
     return rig, hub, page, county
 
 
-@pytest.mark.parametrize("why", ["never", "no table"])
+@pytest.mark.parametrize("why", ["never", "no row"])
 def test_a_page_nothing_was_taken_out_of_stays_linked(tmp_path, why):
     rig, hub, page, county = _shown_as_one(tmp_path)
     if why == "never":
@@ -443,12 +438,12 @@ def test_a_page_nothing_was_taken_out_of_stays_linked(tmp_path, why):
 
 def test_separated_is_two_calls(tmp_path):
     rig, hub, page, county = _shown_as_one(tmp_path)
-    _taken_out(rig, page, county, "separated")
+    rig.cad.sources.separate_page(page, "Lt. Test")
     assert _both(hub, county, page) == ["responding", None]
     assert _both(hub, county, page, "Casey") == [None, "responding"]
 
 
-@pytest.fixture(params=["maybe_other", "person", "call_over", "", "a reason added later", None])
+@pytest.fixture(params=["maybe_other", "person", "call_over", "", "a reason added later"])
 def undecided(request, tmp_path):
     rig, hub, page, county = _shown_as_one(tmp_path)
     _taken_out(rig, page, county, request.param)
@@ -497,9 +492,36 @@ def test_undecided_then_one_again(undecided):
     assert _both(hub, county, page) == ["not_coming"] * 2 and _both(hub, county, page, "Casey") == ["responding"] * 2
 
 
+@pytest.mark.parametrize("status", ["responding", "not_coming"])
+@pytest.mark.parametrize("taken_out", [True, False], ids=["taken out, then merged", "merged from the nest"])
+def test_a_page_merged_into_another_call_takes_none_of_its_answers_back(tmp_path, taken_out, status):
+    """Nested in call A, merged by a person into call B: A and B never read each other's answers."""
+    rig, hub, page, a = _nested(tmp_path)
+    hub.answer(a, "val", "arrived")
+    hub.answer(page, "casey")                                      # on the page's card, while it was shown in A
+    if taken_out:
+        b = _second_call(rig)
+        assert card_of(rig, page) is None
+        assert rig.cad.store.one("SELECT why FROM page_full WHERE card_id = ?", (page,))["why"] == "maybe_other"
+    else:                                                          # a second call it could be, the look not yet run
+        hub.r.settle()
+        with mock.patch.object(rig.cad.sources, "settle_nested"), mock.patch.object(rig.cad.sources, "_recheck_safe"):
+            b = _second_call(rig)
+        assert card_of(rig, page)["into"] == a
+    rig.cad.sources.merge_page(page, b, "Lt. Test")
+    rig.at(100)
+    hub.answer(b, "val", status)
+    hub.answer(b, "jordan", status)
+    hub.r.settle()
+    assert sorted(hub.listed(a)) == [("Val", "arrived")]
+    assert sorted(hub.listed(b)) == sorted([("Casey", "responding"), ("Jordan", status), ("Val", status)])
+    assert sorted(hub.listed(page)) == sorted(hub.listed(b))       # the page's card is B's now
+    mine = hub.r.responders(a, hub.id["val"], "p1")["mine"]
+    assert mine["status"] == "arrived"
+
+
 def test_a_page_with_a_page_full_row_is_not_shown_inside_anything(tmp_path):
     rig, hub, page, county = _nested(tmp_path)
-    _sql(rig, "CREATE TABLE IF NOT EXISTS page_full (card_id INTEGER PRIMARY KEY, at REAL NOT NULL)")
     _sql(rig, "INSERT INTO page_full (card_id, at) VALUES (?, 0)", page)          # nested still 1: a write half done
     assert hub.r.calls.family(page)[0] == page
 
