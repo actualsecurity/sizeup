@@ -3,7 +3,9 @@ put:
   summary: Use this phone for my rig, or not in the rig
   description: >
     Only on the person's own tap. Fixes count from one phone only, the one chosen here; nothing else moves it, however
-    long it is quiet. Signing that phone out or revoking it frees the choice. Sent again it changes nothing.
+    long it is quiet. Signing that phone out or revoking it frees the choice. Sent again it changes nothing. A tap that isn't
+    allowed now (not in the rig from a phone that isn't the chosen one, say) changes nothing either: the answer shows my
+    rig as it is.
   requestBody:
     required: true
     content:

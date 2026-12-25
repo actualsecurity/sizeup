@@ -1079,7 +1079,8 @@ deactivating the person or revoking the phone ends it at once.
 (`in_rig: true`). A second phone on the same sign-in is refused and says so ("Another phone is sending this rig's
 location"), however long the first has been quiet; moving the rig over is the same deliberate tap on the new phone.
 Signing the chosen phone out or revoking it frees the choice, and the hub forgets the place it gave. With none chosen, no
-phone sends. `my_rig.this_phone` tells a phone which it is.
+phone sends. `my_rig.this_phone` tells a phone which it is. The chosen phone and "not in the rig" are kept across a hub
+restart; a tap that isn't allowed changes nothing.
 
 **A phone not in its rig matters.** Dispatch recommendations use these places, so a phone tied to a rig and somewhere
 else could get the wrong unit sent. While sharing, the app says which rig the phone is acting as and that it must be in
@@ -1103,7 +1104,7 @@ fix, not the fix.
 
 **On the hub.** The newest fix of the request goes into `Cad.positions`, in memory, on the leader; a handover loses it
 until the next one. Nothing is written to SQLite per fix (no last-seen, no audit, no change-log entry). Which phone is
-chosen is kept; where it is, never. A request's body is never logged or put in the activity log: only the route, and the body is read before a slot is taken, so a slow phone holds up no read. A vendor's feed, when
+chosen is kept; where it is, never. A standby hub answers a tap with 503. A request's body is never logged or put in the activity log: only the route, and the body is read before a slot is taken, so a slow phone holds up no read. A vendor's feed, when
 there is one, feeds the same place; which wins is decided then.
 
 **Who sees it.** Everyone who sees the console's map: `GET /api/v1/rigs` is that map's units, no more. Never in a push or
