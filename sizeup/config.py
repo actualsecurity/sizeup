@@ -676,7 +676,7 @@ def _mobile_env() -> dict:
     return out
 
 
-def _mobile_hub(data: dict, role: str, prealert_on: bool) -> dict:
+def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
     """[mobile] with the hub's environment over it. A bad value in the file stops startup, as any other; a bad one in the
     environment must not stop the console, so the app's API is left off and mobile_note says why."""
     def checked(d: dict) -> dict:
@@ -1604,7 +1604,7 @@ def load(path: str | Path) -> Config:
         raise ConfigError("SIZEUP_PORT: a port number") from None
     cloud = _cloud(data)
     pa = _prealert(data)
-    mobile = _mobile_hub(data, cloud.get("cloud_role", ""), bool(pa.get("prealert_enabled")))
+    mobile = _mobile_with_env(data, cloud.get("cloud_role", ""), bool(pa.get("prealert_enabled")))
     state_dir = Path(os.environ["SIZEUP_STATE_DIR"]).expanduser() if os.environ.get("SIZEUP_STATE_DIR", "").strip() else base
     radio = _take(data.get("radio", {}), "radio", {"rtl_fm", "channels", "tones_file", "shared_device", "start_mode", "sdrs", "sdr_names", "sdr_ignore",
                                                  "auto_assign", "auto_assign_order", "airband_multichannel", "live_ab"})
