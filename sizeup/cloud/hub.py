@@ -4183,6 +4183,11 @@ class HubApp(SecondReading, App):
             return None
         return self.audio.get(cid)
 
+    def clip_local(self, cid: str) -> bytes | None:
+        if not CLIP_ID.fullmatch(cid) or ".." in cid or cid.endswith(STT_SRC):
+            return None
+        return self.audio.local(cid)
+
     def has_clip(self, cid: str) -> bool:
         return not cid.endswith(STT_SRC) and self.audio.has(cid)
 

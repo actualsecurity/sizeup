@@ -88,7 +88,7 @@ class Body:
 
     def __init__(self, plan: StreamPlan, on_close: Callable[[], None], stop: Callable[[], bool]):
         self.plan, self._on_close, self._stop = plan, on_close, stop
-        self._closed = self._evicted = False
+        self._closed = self._evicted = self._cut = False
         self._close_mu = threading.Lock()
         self._valid_at = time.monotonic()
         self._expires = self._valid_at + plan.feed.max_age_s * (1 - MAX_AGE_SPREAD * random.random())
@@ -109,8 +109,9 @@ class Body:
     def end(self) -> None:
         """An evicted stream's thread ends now, not when its client next takes bytes: a client that reads nothing
         would hold a thread for every stream it opens."""
-        if self._ran and self._exited.wait(END_WAIT_S):
+        if self._exited.wait(END_WAIT_S):
             return
+        self._cut = True             # (before shut is read: a server thread that has not set it yet shuts it in run())
         if self.shut is not None:
             self.shut()
             if self._ran:
@@ -132,6 +133,8 @@ class Body:
         self._ran = True
         sub = self._sub = feed.subscribe()
         try:
+            if self._cut and self.shut is not None:
+                self.shut()
             try:
                 why = self._serve(write, stop, sub)
             except ChangeLogClosed:              # the feed was closed (a drain) under an open stream

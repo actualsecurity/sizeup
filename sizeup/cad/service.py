@@ -372,6 +372,7 @@ class Cad:
         # the app's recordings (#564, sizeup/api/v1/audio.py), set by the app: a clip's bytes (OSError: not readable
         # now), a channel's Record switch and whether the station is there. Unset: nothing is played
         self.clip_audio: Callable[[str], bytes | None] = lambda cid: None
+        self.clip_local: Callable[[str], bytes | None] = lambda cid: None     # ... only if no store need be asked
         self.channel_record: Callable[[str], bool] = lambda label: False
         self.station_here: Callable[[], bool] = lambda: False
         # Is this talkgroup "Main" (the station's switch, Settings > Radios)? The app sets it; alone: the incident talkgroups.

@@ -320,8 +320,8 @@ class Reads:
     def recordings(self, key: str, query: dict, principal, headers) -> tuple:
         return audio.recordings(self._cad, key, query, principal, headers, self.clock, radio_row)
 
-    def clip(self, cid: str, query: dict, principal, headers, limits) -> tuple:
-        return audio.clip(self._cad, cid, query, principal, headers, limits)
+    def clip(self, cid: str, query: dict, principal, headers, limits, alive) -> tuple:
+        return audio.clip(self._cad, cid, query, principal, headers, limits, alive)
 
     def _safe(self, fn) -> list:
         """What a building's notes/points add (or the names an alarm's line needs) never breaks the call (the console's own rule); a fault is logged by
@@ -393,4 +393,4 @@ def recordings_of(ctx):
 
 
 def clip_audio(ctx):
-    return _serve(ctx, lambda r: r.clip(ctx.params["id"], ctx.query, ctx.principal, ctx.headers, ctx.limits))
+    return _serve(ctx, lambda r: r.clip(ctx.params["id"], ctx.query, ctx.principal, ctx.headers, ctx.limits, ctx.alive))

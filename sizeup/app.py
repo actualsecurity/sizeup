@@ -754,6 +754,7 @@ class App:
         self.cad.paging = lambda: self.paging_state()
         self.cad.has_clip = self.has_clip
         self.cad.clip_audio = self.clip                                    # the app's recordings (#564)
+        self.cad.clip_local = self.clip_local
         self.cad.channel_record = lambda label: self.channel_pref(label).get("record", True)
         self.cad.station_here = lambda: True
         # A page that isn't ours naming our units is flagged (#115's safety net): the feed's unit matcher, for the
@@ -6761,6 +6762,10 @@ class App:
             return sources.is_context(row)
         m = re.match(r"(\d{1,9})-", base)
         return bool(m) and int(m.group(1)) in sources.context_talkgroups()
+
+    def clip_local(self, cid: str) -> bytes | None:
+        """A clip read without asking a store (the hub's differs): here every clip is in memory or on disk."""
+        return self.clip(cid)
 
     def has_clip(self, cid: str) -> bool:
         with self._lock:

@@ -7,15 +7,17 @@ import base64
 import hashlib
 import json
 import secrets
+import socket
 import threading
 import urllib.parse
 
 import pytest
 
 from sizeup import app as app_mod
+from sizeup.api.v1 import audio
 from sizeup.api.v1.tokens import ENV
 from sizeup.config import ConfigError
-from tests.test_api_v1_audio import WAV, add
+from tests.test_api_v1_audio import WAV, add, wav
 from tests.test_api_v1_auth import CASEY, CLIENT, LINK, RIVA, SECRET, FakeAccess, fields, http
 from tests.test_cloud import hub_cfg
 from tests.test_settings import post
@@ -23,6 +25,7 @@ from tests.test_settings import post
 
 @pytest.fixture
 def hub(tmp_path, monkeypatch):
+    monkeypatch.setattr(audio, "RECHECK_S", 0.0)
     monkeypatch.setenv(ENV, f"k1:{SECRET}")
     monkeypatch.setattr(app_mod, "access_verifier", lambda cfg: FakeAccess())
     cfg = hub_cfg(tmp_path, mobile_enabled=True, mobile_features=("auth", "media"), host="127.0.0.1", port=0,
@@ -102,6 +105,37 @@ def test_without_a_token_nothing_is_played_or_listed(hub):
     refused(url, None, "unauthorized")
     refused(url, None, "unauthorized", **{"X-Test-User": CASEY})            # the console's sign-in is not the app's
     refused(url, "made-up-token", "unauthorized")
+
+
+@pytest.mark.parametrize("end", ["signed out", "deactivated", "record off"])
+def test_a_download_running_is_cut_part_way(hub, end):
+    app, url = hub
+    big = wav(4_000_000)                                     # 8 MB: far more than the sockets buffer
+    app.audio.put("big-clip", big, channel="Example Fire", at=app.cad.clock())
+    add(app.cad, "fm:Example Fire", "big-clip")
+    token = enroll(url)["access_token"]
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    s.settimeout(20)
+    s.connect(("127.0.0.1", int(url.rsplit(":", 1)[1])))
+    try:
+        s.sendall(f"GET /api/v1/clips/big-clip/audio HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\r\n".encode())
+        got = s.recv(1000)
+        assert got.startswith(b"HTTP/1.1 200")
+        if end == "signed out":
+            assert http(url, "/auth/v1/revoke", "POST", {"Content-Type": "application/x-www-form-urlencoded"},
+                        urllib.parse.urlencode({"token": token}).encode())[0] == 200
+        elif end == "deactivated":
+            casey = app.cad.store.one("SELECT id FROM operators WHERE email = ?", (CASEY,))["id"]
+            post(app.cad, "users", action="deactivate", id=casey)
+        else:
+            app.channel_pref = lambda key: {"record": False}
+        n = len(got)
+        while (piece := s.recv(65536)):
+            n += len(piece)
+    finally:
+        s.close()
+    assert n < len(big), end
 
 
 def test_media_without_the_sign_in_refuses_to_start(tmp_path):

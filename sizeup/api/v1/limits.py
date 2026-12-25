@@ -37,8 +37,8 @@ ANON_RATE, ANON_BURST = 5.0, 15.0            # one client address with no princi
 ALL_ANON_RATE, ALL_ANON_BURST = 50.0, 100.0  # every such client together
 STREAMS_PER_DEVICE = 2
 DOWNLOADS_PER_DEVICE, DOWNLOADS = 4, 64       # clip downloads being sent at once (#564): a thread and a file each
-STORE_READS, STORE_WAIT_S = 3, 1.0            # clips being read from the store at once, each holding a request slot;
-                                              # the next waits this long, then 503: a slow store can't take all 8
+STORE_READS = 3                               # clips being fetched from the store at once, each holding a request slot;
+                                              # the next is told 503 at once: a slow store can't take all 8
 META_RATE, META_BURST = 50.0, 600.0           # `meta`, from every address together
 SIGNIN_RATE, SIGNIN_BURST = 50.0, 600.0       # anonymous sign-in requests, every address together: their own
 SIGNIN_ADDR_RATE, SIGNIN_ADDR_BURST = 2.0, 120.0          # ... one address's (IPv6: one /64)
@@ -262,8 +262,9 @@ class Limits:
             return sum(self._downloads.values())
 
     def open_store_read(self) -> bool:
-        """A clip is about to be read from the store; waits STORE_WAIT_S for one of STORE_READS. close_store_read after."""
-        return self._store_reads.acquire(timeout=STORE_WAIT_S)
+        """A clip is about to be fetched from the store: False, without waiting, when STORE_READS are already.
+        close_store_read after."""
+        return self._store_reads.acquire(blocking=False)
 
     def close_store_read(self) -> None:
         self._store_reads.release()

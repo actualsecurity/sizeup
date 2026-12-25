@@ -354,29 +354,79 @@ def test_the_hub_sends_at_most_64_downloads_at_once():
     assert lim.open_download("one-more")
 
 
-def test_a_slow_store_holds_three_request_slots_and_the_next_is_told_to_come_back(cad, monkeypatch):
-    monkeypatch.setattr(v1_limits, "STORE_WAIT_S", 0.05)
+def test_a_hung_store_blocks_neither_the_other_reads_nor_a_clip_the_hub_has(cad):
+    """Three fetches hang; 40 phones ask for a clip in memory while other reads go on."""
+    hung, here = cid_of("fm:Example Fire"), cid_of(f"p25:{COUNTY}:65001")
     reading, go = threading.Semaphore(0), threading.Event()
 
-    def slow(cid):
-        reading.release()
-        go.wait(10)
+    def fetched(cid):
+        if cid == hung:
+            reading.release()
+            go.wait(20)
         return WAV
-    cad.clip_audio = slow
-    v1, cid, got = v1_for(cad), cid_of("fm:Example Fire"), []
-    ts = [threading.Thread(target=lambda: got.append(fetch(v1, cid)[0])) for _ in range(v1_limits.STORE_READS)]
+    cad.clip_audio = fetched
+    cad.clip_local = lambda cid: WAV if cid == here else None
+    v1 = v1_for(cad)
+    got, clips, reads = [], [], []
+    held = [threading.Thread(target=lambda: got.append(fetch(v1, hung)[0])) for _ in range(v1_limits.STORE_READS)]
+
+    def phone(n):
+        status, body, _, _ = v1.respond("GET", f"/api/v1/clips/{here}/audio", "", hdr("val"))
+        if not isinstance(body, bytes):
+            body.close()
+        clips.append(status)
     try:
-        for t in ts:
+        for t in held:
             t.start()
-        assert all(reading.acquire(timeout=5) for _ in ts)
-        status, body, headers = fetch(v1, cid)
+        assert all(reading.acquire(timeout=5) for _ in held)
+        asked = time.monotonic()
+        status, body, headers = fetch(v1, hung)              # a fourth fetch: told at once
         assert status == 503 and json.loads(body)["error"]["code"] == "busy" and headers["Retry-After"] == "2"
-        assert get(v1, "/api/v1/channels")[0] == 200
+        assert time.monotonic() - asked < 0.5
+        phones = [threading.Thread(target=phone, args=(n,)) for n in range(40)]
+        for t in phones:
+            t.start()
+        reads = [get(v1, "/api/v1/channels")[0] for _ in range(10)]
+        for t in phones:
+            t.join(20)
+        assert reads == [200] * 10
+        # (one device for them all here: 4 downloads at once is its cap, so each closes at once)
+        assert clips.count(200) >= 1 and len(clips) == 40
+        assert [fetch(v1, here)[0] for _ in range(40)] == [200] * 40
     finally:
         go.set()
-        for t in ts:
+        for t in held:
             t.join(10)
-    assert got == [200] * len(ts) and v1.limits.downloads() == 0 and fetch(v1, cid)[0] == 200
+    assert got == [200] * len(held) and v1.limits.downloads() == 0 and fetch(v1, hung)[0] == 200
+
+
+def started(v1, cid):
+    """A download with its first piece read: (the body, the rest of it)."""
+    status, body, _, _ = v1.respond("GET", f"/api/v1/clips/{cid}/audio", "", hdr("val"))
+    assert status == 200
+    pieces = iter(body)
+    next(pieces)
+    return body, pieces
+
+
+@pytest.mark.parametrize("off", ["record", "media"])
+def test_a_download_is_cut_when_its_channel_or_the_switch_goes_off(cad, monkeypatch, off):
+    monkeypatch.setattr(audio, "RECHECK_S", 0.0)
+    cid = cid_of("fm:Example Fire")
+    cad.audio[cid] = wav(100_000)
+    flags = {"reads": True, "media": True}
+    v1 = V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
+            limits=Limits(clock=lambda: 0.0 + next(TICK)))
+    body, pieces = started(v1, cid)
+    next(pieces)                                             # nothing changed: it goes on
+    if off == "record":
+        cad.channel_record = lambda label: False
+    else:
+        flags["media"] = False
+    with pytest.raises(TimeoutError):
+        next(pieces)
+    body.close()
+    assert v1.limits.downloads() == 0
 
 
 @pytest.mark.parametrize("key", ["fm:No Such Channel", "air:Example Fire", "fm:", "other:Example Fire"])
@@ -476,6 +526,8 @@ def test_the_hub_serves_its_store_by_its_own_switches(tmp_path):
         raise OSError("s3")
     app.channel_pref = lambda key: {"record": True}
     app.audio.get = down
+    assert fetch(v1, "hub-clip")[0] == 200                               # in memory: the store is not asked
+    app.cad.clip_local = lambda cid: None
     assert fetch(v1, "hub-clip")[0] == 503
 
 

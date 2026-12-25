@@ -261,7 +261,7 @@ class V1:
     def _still(self, route: Route, principal) -> bool:
         """Whether a request that stays open may go on: the switches, the sign-in and the person, as they are now."""
         return (self.switches.enabled() and self.switches.allows(route.flag) and principal is not None
-                and (self.auth is None or self.auth.still_good(principal))
+                and (self.auth is None or self.auth.valid(principal))
                 and self._forbidden(route, principal) is None)
 
     def _who(self, headers) -> tuple:
