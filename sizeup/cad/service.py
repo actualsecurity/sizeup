@@ -3139,21 +3139,59 @@ class Cad:
         auth = self.sources.authority(old["id"])
         if auth is not None and auth < PAGING_RANK:    # a feed's fields rule it: the page's repeat changes nothing
             return old
+        # the page's other reading was chosen (sizeup/pagepick.py): its own card, still as the page made it, takes its
+        # confirmed place
+        corrected = bool(getattr(inc, "picked", False) and sure and old["source_ref"] == ref
+                         and not self.sources._touched_page(old["id"], ref))
         fill = {k: v for k, v in f.items() if k == "remarks" or
                 (k not in ("type", "subtype", "type_note", "geo_alts") and v not in (None, "") and old[k] in (None, ""))}
         if "address" not in fill:                      # the text an address came from goes only with that address
             fill.pop("address_raw", None)
             fill.pop("location_qualifier", None)       # ... and where at it (as heard with it)
             fill.pop("unit", None)                     # ... and its apartment
-        if old["geo_alts"] and sure:                   # the repeat confirmed what the first reading couldn't (#176)
+        if corrected or (old["geo_alts"] and sure and old["lat"] is None):   # the repeat confirmed it (#176)
             fill.update(address=f["address"], address_raw=f["address_raw"], cross_street=f["cross_street"], lat=f["lat"], lon=f["lon"],
                         location_qualifier=f.get("location_qualifier", ""),
                         geo_label=f["geo_label"], geo_alts="")
-        elif old["geo_alts"] and alts:                 # still unconfirmed: the readings as they stand now
+        elif old["geo_alts"] and alts and old["lat"] is None:     # still unconfirmed: the readings as they stand now
             fill["geo_alts"] = f["geo_alts"]
         if not old["type"] and typ:                    # the repeat said what it is
             fill.update(type=typ, subtype=sub, type_note=note)
         return self.store.update_incident(old["id"], fill, log=False)
+
+    def page_card(self, monitor_id: str, pages) -> dict | None:
+        """The event a monitor incident's page is on (from_monitor's ways of finding it), None for none."""
+        old = self.store.by_source_ref(f"monitor:{monitor_id}")
+        got = self.sources.paging_incident(str(monitor_id))
+        if got is None and old is None:
+            got = self.sources.page_incident(pages)
+        if got and (old is None or (old["status"] == "dismissed" and got != old["id"])):
+            old = self.store.incident(got)
+        return old
+
+    def page_card_fixed(self, card: dict) -> bool:
+        """Its address is never changed by a second reading: accepted or later, a feed's, or worked on by anyone."""
+        return (card["status"] != "queued" or self.sources._has_feed(card["id"])
+                or "location" in self.sources.manual(card["id"])
+                or (str(card["source_ref"] or "").startswith("monitor:")
+                    and self.sources._touched_page(card["id"], card["source_ref"])))
+
+    def page_other_address(self, card: dict, alt: dict) -> bool:
+        """Two readings of its page gave two addresses and nothing decides it: the other one offered on the card
+        (geo_alts, "second": True) beside the address it keeps. Never on a finished one, a feed's, or one whose
+        location a person set."""
+        if (card["status"] not in ("queued", "pending", "active") or self.sources._has_feed(card["id"])
+                or "location" in self.sources.manual(card["id"])):
+            return False
+        have = [a for a in card.get("geo_alts") or [] if isinstance(a, dict)] \
+            if isinstance(card.get("geo_alts"), list) else json.loads(card.get("geo_alts") or "[]")
+        if any(a.get("label") == alt["label"] for a in have):
+            return False
+        self.store.update_incident(card["id"], {"geo_alts": json.dumps([*have, dict(alt, second=True)][:4])},
+                                   operator="Paging", log=False)
+        with self.store.tx() as db:
+            self.store._event(db, card["id"], "tones", f"Second reading heard: {alt['label']}", "Paging", at=self.clock())
+        return True
 
     def _page_finished_on(self, iid: int, inc, lines: list[str]) -> bool:
         """A page on an incident already closed or dismissed (it aired before the call ended, processed after: an outage's

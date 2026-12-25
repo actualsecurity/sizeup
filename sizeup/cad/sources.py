@@ -3362,6 +3362,29 @@ class Sources:
                 return True
         return False
 
+    def page_agrees(self, at: float, location: str, units, typ: str, data: dict) -> bool:
+        """Read only: does a page's reading agree with a county call in its time window? The call's own place exactly,
+        the same call by the rules a join needs (open: _page_same_call; finished: _finished_same_call; the veto), or
+        the score's "strong" (page_feed). Whether that call has a page already doesn't matter here."""
+        if place_key(location) is None:
+            return False
+        self._towns()
+        rec = dict(data, location=location, units=list(units or []), at=at)
+        rows = self.store.q(f"SELECT * FROM incidents WHERE created_at BETWEEN ? AND ? AND status IN "
+                            f"({','.join('?' * len(OPEN + FINISHED))})",
+                            (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *OPEN, *FINISHED))
+        for inc in rows:
+            if not self._has_feed(inc["id"]):
+                continue
+            places = [match_address(inc), inc["place_address"], inc["geo_label"], *self._feed_locations(inc["id"])]
+            if not any(place_key(x) is not None and same_place(location, x) for x in places):
+                continue
+            same = self._page_same_call(inc, at, typ) if inc["status"] in OPEN else self._finished_same_call(inc, at)
+            if same and not self._vetoed(inc, location, rec):
+                return True
+        ev = self.page_feed(at, location, rec)
+        return ev is not None and ev.decision == "strong"
+
     def created_by_page(self, ref: str, iid: int, similar: dict | list | None = None) -> None:
         """The page made its own incident: on its report, and noted "possibly the same" as each near one (page())."""
         with self.store.tx() as db:

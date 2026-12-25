@@ -729,6 +729,7 @@ function fillQueueItem(li, inc) {
   if (inc.status === "queued") {
     if (inc.type_note) li.append(el("div", "qs warn", inc.type_note));
     if (unconfirmed(inc)) li.append(el("div", "qs warn", "Location unconfirmed: pick it on the event"));   // (#176; #278: an instruction, on screen)
+    else if (otherHeard(inc).length) li.append(el("div", "qs warn", `Also heard: ${otherHeard(inc)[0].label}`));
     const mo = inc.merge_offer;          // the CAD feed's event this page may be (sizeup/cad/pagematch.py): one tap
     if (mo && !BOARD && canDo("dispatch")) li.append(mergeRow(inc, "qs q-merge"));
     else li.append(el("div", "qs dim", mo ? `Same call as ${mo.ref}?` : "Accept or Dismiss"));
@@ -899,7 +900,7 @@ function renderQueue() {
   for (const i of incidents()) if (i.status === "queued" && !isNested(i)) full.add(i.id); else full.delete(i.id);
   const byAge = (a, b) => a.created_at - b.created_at;        // oldest first
   const sig = (i) => JSON.stringify([i.nested_in && i.nested_in.into, i.status, i.number, i.type, i.subtype, i.address, i.unit, i.location_qualifier, i.id === cad.sel, i.emergency,
-    i.until_at, untilInfo(i)?.text, i.disposition, i.type_note, unconfirmed(i), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name)]),
+    i.until_at, untilInfo(i)?.text, i.disposition, i.type_note, unconfirmed(i), otherHeard(i).length, i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name)]),
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
     i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
     i.apart && [i.apart.into, i.apart.ref],
@@ -4008,9 +4009,13 @@ async function saveEdit(e) {
 function unconfirmed(inc) {
   return inc.lat == null && Array.isArray(inc.geo_alts) && inc.geo_alts.length > 0;
 }
+// The page's two readings gave two addresses and nothing decides it: the other one, beside the address it keeps.
+function otherHeard(inc) {
+  return (Array.isArray(inc.geo_alts) ? inc.geo_alts : []).filter((a) => a.second);
+}
 function renderGeoAlts(inc) {
   const box = $("#d-geo-alts");
-  const alts = isOpen(inc) && unconfirmed(inc) ? inc.geo_alts : [];
+  const alts = !isOpen(inc) ? [] : unconfirmed(inc) ? inc.geo_alts : otherHeard(inc);
   const can = !BOARD && canDo("dispatch");
   const sig = JSON.stringify([inc.id, alts, can]);
   show(box, alts.length > 0);
@@ -4018,7 +4023,7 @@ function renderGeoAlts(inc) {
   box._sig = sig;
   box.replaceChildren();
   if (!alts.length) return;
-  box.append(el("div", "dim small", can ? "Which one did the page mean?" : "Readings of the page:"));
+  box.append(el("div", "dim small", !unconfirmed(inc) ? "Also heard:" : can ? "Which one did the page mean?" : "Readings of the page:"));
   for (const a of alts) {
     const b = el("button", "mini geo-alt");
     b.type = "button";

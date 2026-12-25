@@ -59,7 +59,8 @@ import re
 
 ENGINES = ("local", "aws", "both", "auto", "auto_bg", "auto_norm")   # + "pin:<id>" (sizeup/sttroute.py PIN_RE)
 PIN_AWS = "pin:aws"        # (sizeup/sttroute.py PIN_AWS) "aws" is only what an old station is sent, never stored (#896)
-FIELDS = ("record", "transcribe", "engine")
+FIELDS = ("record", "transcribe", "engine", "second")
+# second: "Second reading for our pages" (a paging channel; sizeup/cloud/secondread.py), on unless false; the hub's own
 # "tg:307": the county system's talkgroup; "p25:<system>:<tg>": another P25 system's (#409, sizeup/sourcekeys.py)
 KEY = re.compile(r"tg:\d{1,9}|p25:[a-z][a-z0-9_-]{0,23}:\d{1,9}|[A-Za-z0-9][A-Za-z0-9 ./_-]{0,39}")
 DEFAULT_AWS = ("South 2", "FG1", "FG2", "tg:307")
@@ -118,7 +119,7 @@ def clean(key: str, raw: dict) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("an object")
     out = {}
-    for f in ("record", "transcribe"):
+    for f in ("record", "transcribe", "second"):
         if raw.get(f) is not None:
             if not isinstance(raw[f], bool):
                 raise ValueError(f"{f}: true or false")
@@ -146,7 +147,9 @@ def for_station(overrides: dict, record_only=DEFAULT_RECORD_ONLY, select_ok: boo
     a station from before the engine selector (its check_map refuses the whole map with one it doesn't know) gets the
     nearest old engine (sizeup/sttroute.py legacy); the hub still routes its clips by the choice itself."""
     from sizeup import sttroute
-    out = {k: dict(v) for k, v in overrides.items() if isinstance(v, dict)}
+    # ("second" is the hub's alone: a station keeps none of it, so it is never sent)
+    out = {k: {f: x for f, x in v.items() if f != "second"} for k, v in overrides.items() if isinstance(v, dict)}
+    out = {k: v for k, v in out.items() if v}
     if not select_ok:
         out = {k: dict(v, engine=sttroute.legacy(v["engine"])) if sttroute.is_new(v.get("engine", "")) else v
                for k, v in out.items()}

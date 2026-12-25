@@ -768,9 +768,10 @@ class AwsTranscriber:
         dollars, the pool's limit, and each channel's share {channel: {minutes, usd}}."""
         m = self.usage.month(pool)
         live: dict[str, float] = {}
-        for c, w in list(self._workers.items()):
-            if w.session is not None and pool_of(c) == pool:
-                live[c] = max(MIN_BILLED_S, w.session.sent_s)
+        for w in list(self._workers.values()):
+            c, s = w.channel, w.session
+            if s is not None and pool_of(c) == pool:
+                live[c] = live.get(c, 0.0) + max(MIN_BILLED_S, s.sent_s)
         billed = m["billed_s"] + sum(live.values())
         chans = dict(m["channels"])
         for c, sec in live.items():
@@ -873,7 +874,9 @@ class AwsTranscriber:
         self.breaker_ok()
         return True
 
-    def submit(self, channel: str, item, pcm: np.ndarray) -> None:
+    def submit(self, channel: str, item, pcm: np.ndarray, lane: str = "") -> None:
+        """lane: a stream of its own beside the channel's (same channel, vocabulary and budget pool), so what goes
+        in it never waits in front of the channel's own transmissions."""
         pcm = np.asarray(pcm, dtype=np.int16)
         now = self.clock()
         job = Job(channel, item, pcm, submitted=now)
@@ -882,9 +885,10 @@ class AwsTranscriber:
             return self._fail(job, "speech-to-text stopped")
         with self._lock:
             self._open.add(job)
-            w = self._workers.get(channel)
+            slot = f"{channel}\n{lane}" if lane else channel
+            w = self._workers.get(slot)
             if w is None or w.abandoned or not w.is_alive():
-                w = self._new_worker(channel, w, "its thread had stopped")
+                w = self._new_worker(slot, w, "its thread had stopped")
             w.put(job)
         self._watch()
 
@@ -968,7 +972,7 @@ class AwsTranscriber:
 
     def _new_worker(self, channel: str, old: ChannelWorker | None, why: str) -> ChannelWorker:
         """(under _lock) A thread for the channel; one replacing `old` (dead or stuck) takes its jobs."""
-        w = ChannelWorker(self, channel)
+        w = ChannelWorker(self, channel.split("\n")[0])
         if old is not None:
             moved = old.take_over()
             w.q.extend(moved)
