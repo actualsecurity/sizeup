@@ -2,8 +2,8 @@ get:
   operationId: getArea
   summary: Who is in the area
   description: >
-    The members in the area now, the signed-in person's own sharing and the boundary,
-    for everyone signed in. While the app is open it refetches on an `area` stream event.
+    The members in the area now, the signed-in person's own sharing the boundary and
+    the regions to watch, for everyone signed in. While the app is open it refetches on an `area` stream event.
   parameters:
     - $ref: ../parameters/IfNoneMatch.yaml
   responses:
