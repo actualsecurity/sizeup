@@ -53,10 +53,12 @@ class Ctx(NamedTuple):
     features: dict | None = None
     # the read-only facade over the CAD (never the Cad or a CadApi); None where there is no CAD (#560)
     reads: "reads.Reads | None" = None
+    limits: object = None             # limits.Limits: a download's own slots (#564)
     method: str = "GET"
     peer: str = ""                              # the client address (Cf-Connecting-Ip behind the tunnel)
     read: Callable | None = None                # read(limit) -> the request body, None when missing or too big: only
                                                 # after the request is admitted (the sign-in's POSTs, /auth/v1/token)
+    alive: Callable | None = None                 # alive(): the switches and the sign-in still good (a long answer)
 
     changes: object = None       # the change log's Feed (#561), None where there is none
 
@@ -95,6 +97,10 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/units", reads.units, "device", "reads", "read"),
     Route("GET", "/api/v1/alarms", reads.alarms, "device", "reads", "read"),
     Route("GET", "/api/v1/me", me, "device", "auth", "read"),
+    # radio recordings (#564): the "media" flag, off until proven
+    Route("GET", "/api/v1/channels", reads.channels, "device", "media", "read"),
+    Route("GET", "/api/v1/channels/{key}/recordings", reads.recordings_of, "device", "media", "read"),
+    Route("GET", "/api/v1/clips/{id}/audio", reads.clip_audio, "device", "media", "read"),
     Route("GET", "/api/v1/changes", changes.handle, "device", "stream", "read"),
     Route("GET", "/api/v1/stream", stream.handle, "device", "stream", "read"),
     # alerts to the app (#563): the token's own phone and person

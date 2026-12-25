@@ -29,11 +29,11 @@ from sizeup import sourcekeys
 from sizeup import rbac
 from sizeup.cad.store import CadError         # the CAD's own exception for no such row or a refusal, nothing else
 
-from . import paging, rigs
+from . import audio, paging, rigs
 from .errors import error
 from .paging import BadRequest
 from .rev import rev_of
-from .serialize import RADIO_MAX, alarm, incident_detail, incident_revs, radio_rows, size_up, unit, with_rev
+from .serialize import RADIO_MAX, alarm, incident_detail, incident_revs, incident_summary, radio_row, radio_rows, size_up, unit, with_rev
 
 OPEN = ("queued", "pending", "active")
 SNAPSHOT_MAX = 200                    # open incidents (rows) in the snapshot: open calls are few, this is a guard
@@ -129,12 +129,13 @@ class Reads:
         return out
 
     def _radio_of(self, iid: int, principal) -> tuple[list[dict], list[dict]]:
-        """(the call's radio rows as stored, newest first, with has_audio; as the detail returns them)."""
+        """(the call's radio rows as stored, newest first, with the audio fields; as the detail returns them)."""
         with sourcekeys.request_context(principal):                 # a signed-in person: the console's gate
             sees = sourcekeys.may_see_context()
             rows = self._cad.comms.for_incidents([iid], RADIO_MAX)[iid]
+            heard = audio.Heard(self._cad)                          # (only what the person may play, #564)
             for r in rows:                                          # (a clip check each: at most RADIO_MAX files)
-                r["has_audio"] = bool(self._cad.has_clip(r["id"]))
+                r.update(audio.row_audio(r, heard, self._cad.has_clip))
         return rows, radio_rows(rows, sees)
 
     def _radio_stamp(self, i: dict) -> str:
@@ -149,7 +150,7 @@ class Reads:
                                                if now - seen <= AUDIO_WAIT_S):
             rows, shown = self._radio_of(iid, True)                  # (True: a signed-in person, as every app user)
             was = hit[2] if hit else {}               # (however old the row: one from a backlog gets its wait too)
-            waiting = {r["id"]: was.get(r["id"], now) for r in rows if not r["has_audio"]}
+            waiting = {r["id"]: was.get(r["id"], now) for r in rows if not r["has_audio"] and r["channel_key"]}
             hit = self._radio[iid] = (key, rev_of(shown), waiting)
         return hit[1]
 
@@ -327,6 +328,17 @@ class Reads:
         rev = paging.list_rev([a["rev"] for a in items], None)
         return paging.answer(headers, {"items": items, "next": None, "server_time": self.clock(), "rev": rev}, rev)
 
+    # -- radio recordings (audio.py) -------------------------------------------------------------------------------
+
+    def channels(self, principal, headers) -> tuple:
+        return audio.channels(self._cad, principal, headers, self.clock)
+
+    def recordings(self, key: str, query: dict, principal, headers) -> tuple:
+        return audio.recordings(self._cad, key, query, principal, headers, self.clock, radio_row)
+
+    def clip(self, cid: str, query: dict, principal, headers, limits, alive) -> tuple:
+        return audio.clip(self._cad, cid, query, principal, headers, limits, alive)
+
     def _safe(self, fn) -> list:
         """What a building's notes/points add (or the names an alarm's line needs) never breaks the call (the console's own rule); a fault is logged by
         class only (a note's text never reaches a log)."""
@@ -382,3 +394,15 @@ def units(ctx):
 
 def alarms(ctx):
     return _serve(ctx, lambda r: r.alarms(ctx.headers))
+
+
+def channels(ctx):
+    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers))
+
+
+def recordings_of(ctx):
+    return _serve(ctx, lambda r: r.recordings(ctx.params["key"], ctx.query, ctx.principal, ctx.headers))
+
+
+def clip_audio(ctx):
+    return _serve(ctx, lambda r: r.clip(ctx.params["id"], ctx.query, ctx.principal, ctx.headers, ctx.limits, ctx.alive))

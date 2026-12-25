@@ -441,25 +441,36 @@ class AudioDb:
             return True
         return False
 
+    def local(self, aid: str) -> bytes | None:
+        """The bytes if this hub has them without asking the store: memory, the row, the disk cache. Else None."""
+        return self._near(aid)[0]
+
+    def _near(self, aid: str) -> tuple[bytes | None, str]:
+        """(the bytes if they are here, else the store's key to fetch them by: "" when there is nothing to fetch)."""
+        with self._mem:
+            hit = self._recent.get(aid)
+            if hit is not None:
+                self._recent.move_to_end(aid)
+                return hit, ""
+        r = self._read("SELECT wav, key, stored FROM audio WHERE id = ?", (aid,))
+        if not r:
+            return None, ""
+        wav, key, stored = r[0]
+        if wav:
+            return bytes(wav), ""
+        if stored != "store" or not key:
+            return None, ""                        # a row with no audio at all (nothing to try again)
+        if self.cache is not None and (b := self.cache.get(key)) is not None:
+            return b, ""
+        return None, key
+
     def get(self, aid: str, strict: bool = False) -> bytes | None:
         """The bytes wherever they are: the newest clips from memory, a row still holding them, the disk cache, the
         store (then cached). None when there is no such clip. When the clip exists but the store can't be read now:
         None, or with strict (the attachments copy) a StoreError, so the caller tries again instead of taking
         "no audio" for an answer."""
-        with self._mem:
-            hit = self._recent.get(aid)
-            if hit is not None:
-                self._recent.move_to_end(aid)
-                return hit
-        r = self._read("SELECT wav, key, stored FROM audio WHERE id = ?", (aid,))
-        if not r:
-            return None
-        wav, key, stored = r[0]
-        if wav:
-            return bytes(wav)
-        if stored != "store" or not key:
-            return None                            # a row with no audio at all (nothing to try again)
-        if self.cache is not None and (b := self.cache.get(key)) is not None:
+        b, key = self._near(aid)
+        if b is not None or not key:
             return b
         if self.store is None:
             self._say("nostore", f"audio: {aid} is in a store, but none is configured (SIZEUP_AUDIO_BUCKET): no audio")

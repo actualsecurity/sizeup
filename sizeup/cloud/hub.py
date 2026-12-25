@@ -1544,6 +1544,9 @@ class HubApp(SecondReading, App):
         self.paging_state = self.live.paging_state     # the station's page going out now
         self.cad.remote_voice = self.hub.render_voice
         self.cad.audio_blobs = self.audio
+        # the app's recordings (#564): a store that can't be read now is an error, never "no such clip"
+        self.cad.clip_audio = lambda cid: self.audio.get(cid, strict=True) if self.has_clip(cid) else None
+        self.cad.station_here = self.hub.connected
         self.cad.audio_keep_days = cfg.audio_keep_hours / 24          # Settings > System > Audio retention (#414)
         self.cad.audio_event_days = cfg.audio_keep_event_days
         self.cad.preview_blob_keep_s = cfg.audio_keep_hours * 3600     # unused dispatch previews: as long as the clips
@@ -4178,6 +4181,11 @@ class HubApp(SecondReading, App):
         if not CLIP_ID.fullmatch(cid) or ".." in cid or cid.endswith(STT_SRC):   # (an STT input is no clip to play)
             return None
         return self.audio.get(cid)
+
+    def clip_local(self, cid: str) -> bytes | None:
+        if not CLIP_ID.fullmatch(cid) or ".." in cid or cid.endswith(STT_SRC):
+            return None
+        return self.audio.local(cid)
 
     def has_clip(self, cid: str) -> bool:
         return not cid.endswith(STT_SRC) and self.audio.has(cid)

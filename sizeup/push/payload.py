@@ -9,6 +9,8 @@ import math
 CRITICAL, TIME_SENSITIVE, ACTIVE, PASSIVE = "critical", "time-sensitive", "active", "passive"
 CRITICAL_SOUND = {"critical": 1, "name": "default", "volume": 1.0}
 APNS_MAX = 4096
+# What the app's lock screen card shows: a call, a mayday, an aircraft emergency.
+WAKES = frozenset({"dispatch", "emergency", "aircraft"})
 
 
 def aps(row: dict, level: str) -> dict:
@@ -16,6 +18,8 @@ def aps(row: dict, level: str) -> dict:
                  "thread-id": row["kind"]}
     if phase(row) == "new":                # a change or an ending replaces the notification silently
         out["sound"] = CRITICAL_SOUND if level == CRITICAL else "default"
+    if row["kind"] in WAKES:               # iOS also wakes the app, which reads the call again for its lock screen card
+        out["content-available"] = 1
     return out
 
 
