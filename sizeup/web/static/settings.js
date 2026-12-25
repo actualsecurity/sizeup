@@ -2627,12 +2627,14 @@ async function sDevices(force) {
   try { S.dev = await api("GET", "/api/cad/devices"); } catch (e) { S.dev = null; }
   sDevicesRender();
 }
+function sDay(unix) { return new Date(unix * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric" }); }
 function sDevicesRender() {
   const card = $("#s-devices");
   if (!card) return;
   card.hidden = !S.dev;
   if (!S.dev) return;
-  const all = S.dev.all, rows = S.dev.devices, live = rows.filter((d) => d.active).length;
+  const all = S.dev.all, rows = S.dev.devices, live = rows.filter((d) => d.active).length,
+    open = rows.filter((d) => d.active && !d.ended).length;
   const ol = el("ol", "s-rows");
   for (const d of rows) {
     const li = el("li", "s-row" + (d.active ? "" : " retired"));
@@ -2643,13 +2645,15 @@ function sDevicesRender() {
       sDevices(true);
     }, "Revoke"), "ro-ok");
     li.append(...[what, el("span", "dim small", `${d.platform} ${d.app_version}`.trim()), all ? el("span", "dim small", d.email) : null,
-      d.active ? el("span", "dim small", `Seen ${sAgo(d.last_seen)}`) : null, el("span", "spacer"),
+      d.active ? el("span", "dim small", `Seen ${sAgo(d.last_seen)}`) : null,
+      d.active && !d.ended ? el("span", "dim small", `Ends ${sDay(d.ends_at)}`) : null,
+      d.ended ? el("span", "chip s-state retired", "ended") : null, el("span", "spacer"),
       d.active ? revoke : el("span", "chip s-state retired", `revoked ${sAgo(d.revoked_at)}`)].filter(Boolean));
     ol.append(li);
   }
   if (!rows.length) ol.append(el("li", "empty", "None"));
-  card.replaceChildren(sCardHead(all ? "Devices" : "My devices", all ? `${live} active` : `${live} of ${S.dev.max}`, sHelp("The app's sign-ins: a device signs "
-      + "in through Cloudflare Access once, then renews itself. Revoke signs it out at its next request. At most "
+  card.replaceChildren(sCardHead(all ? "Devices" : "My devices", all ? `${open} active` : `${live} of ${S.dev.max}`, sHelp("The app's sign-ins: a device signs "
+      + "in through Cloudflare Access once, then renews itself; Ends is when it signs out if not used again. Revoke signs it out at its next request. At most "
       + `${S.dev.max} per person; revoked ones stay listed for 30 days.`)),
     ...(all ? [el("p", "dim small", "Removing someone from Cloudflare Access doesn't end the app's sign-in: deactivate them here.")] : []), ol);
 }
