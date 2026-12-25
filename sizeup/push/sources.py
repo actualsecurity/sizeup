@@ -22,6 +22,7 @@ from sizeup.cad import pagenest
 from sizeup.cad.alarms import held_until_clear
 from sizeup.cad.sources import FEED_SOURCE, MATCH_WINDOW_S, PAGE_SOURCE, PAGING, alert_location
 from sizeup.cad.store import TZ
+from sizeup.incoming import words as page_words
 
 LOOK_S = 4 * 3600                       # how long after a call its changes and ending still reach phones
 # kind -> seconds after which a new alert is stale: not sent, and APNs drops it
@@ -51,7 +52,8 @@ class Alert:
     skip: str = ""                      # not to be sent: "late" (counted in Health), "notice" (an alarm not yet one)
     merged_into: str = ""               # this row is now part of that alert: carried over, never "Cancelled"
     raised: float = 0.0                 # when the escalation happened, 0: not known
-    words: bool = False                 # a radio alarm with alarm words heard: still told after its All clear
+    tell: bool = False                  # still told though ended: a cleared alarm heard, a page matched to its call
+    newest: float = 0.0                 # a pre-alert's newest source (a second one restarts its window)
     first_until: float = 0.0            # a radio alarm: no first alert starts after this (as ntfy's), 0: no limit
     heard: float = 0.0                  # a mayday still open (no All clear): when it was heard on the radio, else 0
 
@@ -203,7 +205,8 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
     return out
 
 
-PRE_ENDED = {"matched": "The call is in", "dismissed": "Dismissed", "expired": "No call came"}
+PRE_ENDED = {"matched": "The call is in", "dismissed": "Dismissed", "expired": "No call came",
+             "cancelled": "Cancelled"}
 
 
 def prealerts(cad, now: float, since: float) -> list[Alert]:
@@ -213,11 +216,28 @@ def prealerts(cad, now: float, since: float) -> list[Alert]:
     out = []
     for r in rows:
         ended = r["status"] != "open"
+        page = page_words(cad.store, r["id"])           # the incoming-page button on it (#1229): what it changes
+        body, newest = page or ("Station phone ringing", float(r["at"]))
         out.append(Alert(f"prealert:{r['id']}", "prealert",
-                         PRE_ENDED.get(r["status"], "Dismissed") if ended else "Possible call",
-                         "Station phone ringing", float(r["at"]), ended, str(r["incident_id"] or ""),
-                         born=float(r["at"])))
+                         PRE_ENDED.get(r["status"], "Dismissed") if ended else "Possible call", body, float(r["at"]),
+                         ended, str(r["incident_id"] or ""), born=float(r["at"]), newest=newest,
+                         tell=bool(page) and r["status"] == "matched" and now - newest < TTL["prealert"]))
     return out
+
+
+def page_on(cad, alert: str) -> dict | None:
+    """For a pre-alert with the button on it, as it stands: its status, its call, who pressed, when the phone rang
+    (None: it did not), and that person's other pages of the last hour. None: the phone alone."""
+    num = alert.partition(":")[2]
+    if not num.isdigit() or page_words(cad.store, int(num)) is None:
+        return None
+    r = cad.store.one("SELECT p.status, p.incident_id, i.person_id, i.ring_at, i.paged_at FROM incoming_pages i JOIN "
+                      "prealerts p ON p.id = i.prealert_id WHERE p.id = ?", (int(num),))
+    if r is None:
+        return None
+    others = cad.store.q("SELECT prealert_id FROM incoming_pages WHERE person_id = ? AND prealert_id != ? AND "
+                         "paged_at > ?", (r["person_id"], int(num), r["paged_at"] - 3600))
+    return dict(r, others=[f"prealert:{o['prealert_id']}" for o in others])
 
 
 def _units(cad, a: dict) -> str:
@@ -311,7 +331,7 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
                          raised=float(r["updated_at"] or 0),
                          skip="notice" if r["level"] == "notice" else
                          "" if should_alert(cad, f"emergency:{r['id']}") else "not_ours",
-                         heard=heard, words=bool(words),
+                         heard=heard, tell=bool(words),
                          first_until=_first_until(r)))
     return out
 

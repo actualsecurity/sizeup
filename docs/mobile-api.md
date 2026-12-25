@@ -550,6 +550,10 @@ stopgap levels, the APNs headers and the offline behaviour. One notification per
 `prealert:<id>`, updated in place. It sounds once, when the pre-alert first alerts. It names the source, never a person;
 who pressed is on the screen it opens.
 
+A press matched to a call at once still warns: silently on a phone that has already sounded critically for that call,
+critically otherwise. One person's presses sound critically once in 2 minutes on a phone; each further one still
+arrives, with the ordinary sound. The station phone's ring is never held back.
+
 | State | Title | Body | `phase` | Level and sound |
 |---|---|---|---|---|
 | Phone rang | Possible call | Station phone ringing | `new` | the person's: critical (or the stopgap) or ordinary |
@@ -609,8 +613,7 @@ pre-alerts are (90 days, in the CSV export).
 incident as for a ring. No incident, unit, note or alarm is created or changed. This is one of the app's few allowed
 writes (see Scope).
 
-**Delivery is later work** (#563, section 4.3). The `incoming_page` feature flag stays off until pushes work, so nobody
-is ever given a button that only reaches the console. It needs `[prealert]` and the `push` and `auth` features on.
+**Delivery** is section 4.3's, built. The `incoming_page` feature flag is off until it is switched on, and needs `[prealert]` and the `push` and `auth` features on.
 
 **Live updates** (#561): a change kind `incoming_page` (id `current`); the app refetches the GET.
 

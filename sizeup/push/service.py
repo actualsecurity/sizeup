@@ -57,6 +57,7 @@ MAX_REVS = 10                                         # a row that keeps flappin
 KEEP_S = 2 * 86400                                    # sends; what was composed is kept longer than a gap is read back
 DISABLED_KEEP_S = 7 * 86400                           # a rejected phone that never registered again
 WAITING = ("notice", "not_ours")           # skipped until the alarm becomes one to tell
+PRESS_AGAIN_S = 120.0                      # between two critical sounds for one person's incoming pages
 ASK_AGAIN_S = 5.0                          # a queued alarm that should not alert just now
 MANY_REFUSED = 3                           # this many phones refused within REFUSED_S: said as one fault
 REFUSED_S = 600
@@ -482,7 +483,8 @@ class PushService:
                        "(?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        (a.id, push_id or a.id, a.kind, self._level(a), a.escalation, a.at, self._held(a), a.title, a.body,
                         a.incident, int(a.ended), int(a.drill), skipped, into, a.born,
-                        self._keep(a.kind, self._held(a), a.at, now), now))
+                        max(self._keep(a.kind, self._held(a), a.at, now),
+                            a.newest + sources.TTL[a.kind] if a.newest else 0.0), now))
 
     def _forget(self, alert: str) -> None:
         self.store.run("DELETE FROM push_outbox WHERE alert = ?", (alert,))
@@ -520,7 +522,7 @@ class PushService:
             # never composed: a notice that is an alarm now, a button that is ours now, or something to hear that there
             # was not before
             # (or: a button cleared before its words were read as a mayday)
-            if rec["skipped"] in WAITING or (rec["skipped"] == "over" and a.words):
+            if rec["skipped"] in WAITING or (rec["skipped"] == "over" and a.tell):
                 if not a.skip:
                     self._forget(a.id)
                     self._new(dataclasses.replace(a, at=now), phones, now)
@@ -541,7 +543,8 @@ class PushService:
         capped = rec["rev"] >= MAX_REVS and not (news or opened or a.ended or first)
         rev = rec["rev"] + 1
         reopened = now if opened else rec["reopened"]
-        expires = max(rec["expires"], self._keep(a.kind, held, max(fresh, reopened), now), now + UPDATE_MIN_S)
+        expires = max(rec["expires"], self._keep(a.kind, held, max(fresh, reopened), now), now + UPDATE_MIN_S,
+                      a.newest + sources.TTL[a.kind] if a.newest else 0.0)
         with self.store.locked():                      # (no send reads half of it)
             if news or opened or first:                # (a phone that has no row for it yet)
                 self._fan(a.id, a.kind, rev, max(fresh, reopened), expires, phones, now)
@@ -602,9 +605,9 @@ class PushService:
         late = bool(a.first_until) and now > a.first_until
         if a.first_until and not late:          # a radio alarm's first alert may still start: its life counts from now
             a = dataclasses.replace(a, at=now)
-        expires = self._keep(a.kind, self._held(a), a.at, now)
+        expires = max(self._keep(a.kind, self._held(a), a.at, now), a.newest + sources.TTL[a.kind] if a.newest else 0.0)
         # (after its All clear, words heard are still told: _view)
-        skipped = a.skip or ("over" if a.ended and not a.words else "stale" if late or expires <= now else
+        skipped = a.skip or ("over" if a.ended and not a.tell else "stale" if late or expires <= now else
                              "" if pol["on"] else "off")
         if skipped in ("stale", "over") and all(p["created"] > a.at + 1 for p in phones):
             skipped = "before"                         # nobody was registered then: nothing was missed
@@ -716,7 +719,7 @@ class PushService:
                        (state, error, self.clock(), *key))
 
     def _view(self, key: tuple[str, str], row: dict, now: float,
-              words: bool = False) -> tuple[dict | None, dict | None]:
+              words: bool = False, page: dict | None = None) -> tuple[dict | None, dict | None]:
         """What this send says and whether it sounds, decided now; (None, None) when there is nothing to send (the row
         says why, or is gone)."""
         if row["test"]:
@@ -739,8 +742,23 @@ class PushService:
         if cleared:
             sound = rule.NORMAL
             title = title.replace("All clear: ", "Already cleared: ", 1)[:sources.TITLE_MAX]
+        # a press matched to its call at once still warns: silent on a phone that has heard that call critically
+        ended, told, heard_as = bool(rec["ended"]), False, None
+        if page and page["status"] == "matched" and ended and not (got and got["level"]):
+            call = self._given(key[1], self._call_of(f"dispatch:{page['incident_id']}"))
+            ended = False
+            if call and call["level"] >= rule.LOUD:
+                sound, told = rule.SILENT, True
+            else:
+                sound, title = rule.LOUD, "Possible call"
+        # one person's presses sound critically once in PRESS_AGAIN_S; the next still sounds, ordinarily. Never a ring
+        if page and page["ring_at"] is None and sound == rule.LOUD and not got and page["others"]:
+            marks = ",".join("?" * len(page["others"]))
+            if self.store.one(f"SELECT 1 AS x FROM push_given WHERE device_id = ? AND call IN ({marks}) AND level >= ? "
+                              "AND sound_at > ?", (key[1], *page["others"], rule.LOUD, now - PRESS_AGAIN_S)):
+                sound, heard_as = rule.NORMAL, rule.LOUD       # (and no critical sound for it later)
         # nothing of it to update and no news any more: not sent, unless it is a mayday still open (shown silently)
-        if not sound and not got and not (rec["held"] and not rec["ended"]):
+        if not sound and not got and not told and not (rec["held"] and not rec["ended"]):
             if rec["ended"]:
                 self._set(key, "failed", "over before it was sent")
             else:
@@ -752,7 +770,7 @@ class PushService:
                 "push_id": got["push_id"] if got else rec["push_id"],
                 "rev": max(rec["rev"], got["rev"] + 1) if got else rec["rev"],     # (it ignores an older one)
                 "at": max(rec["fresh"], rec["reopened"]), "expires": expires, "drill": bool(rec["drill"]),
-                "test": "", "incident": rec["incident"], "ended": bool(rec["ended"]) and not cleared, "sound": sound}, rec
+                "test": "", "incident": rec["incident"], "ended": ended and not cleared, "sound": sound, "given": heard_as or sound}, rec
 
     def _send(self, key: tuple[str, str]) -> None:
         row = self._row(key)                           # as it is now
@@ -786,8 +804,9 @@ class PushService:
                                (now + wait, *key))
                 return
         words = row["kind"] == "emergency" and sources.has_words(self.cad, row["alert"])
+        page = sources.page_on(self.cad, row["alert"]) if row["kind"] == "prealert" and not row["test"] else None
         with self.store.locked():                      # (one state of the call, not half of a change)
-            view, rec = self._view(key, row, now, words)
+            view, rec = self._view(key, row, now, words, page)
         if view is None:
             return
         level = self.level(view, phone)
@@ -821,7 +840,7 @@ class PushService:
                 call = self._call_of(key[0])
                 sounded = view["sound"]
                 got = self._given(key[1], call)
-                self._give(key[1], call, sounded, rec["step"] if sounded else (got or {"step": 0})["step"],
+                self._give(key[1], call, view["given"], rec["step"] if sounded else (got or {"step": 0})["step"],
                            self.clock() if sounded else 0.0, view["rev"], view["push_id"])
             self.store.run("UPDATE push_outbox SET attempts = 0, next_at = 0, error = '', updated = ?, state = CASE WHEN "
                            "rev = ? THEN 'accepted' ELSE 'queued' END WHERE alert = ? AND device_id = ?",
