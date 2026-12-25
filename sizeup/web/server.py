@@ -431,6 +431,7 @@ class Broadcaster:
         self._wake = threading.Event()
         self._cond = threading.Condition()
         self._building = threading.Lock()     # one publish at a time (publish())
+        self._first = threading.Lock()        # one first publish for those who ask before there is one (first())
         self._seq = 0
         self._sections: dict[str, tuple[bytes, int]] = {}     # key -> (JSON, the seq it last changed at)
         self._gone: dict[str, int] = {}                      # key -> the seq it went away at
@@ -460,6 +461,15 @@ class Broadcaster:
             time.sleep(self.MIN_GAP_S)
             self._wake.wait(max(0.0, self.period_s - self.MIN_GAP_S))
             self._wake.clear()
+
+    def first(self) -> None:
+        """A push now if there has been none: a GET or a stream that beats the broadcast thread's first build is
+        never answered an empty state, {} (#1245)."""
+        if self.snapshot()[0]:
+            return
+        with self._first:
+            if not self.snapshot()[0]:
+                self.publish(trigger="get")
 
     def publish(self, st: dict | None = None, trigger: str = "other") -> int:
         """Build the state now (or take st) and push it; returns its seq. One at a time (the broadcast thread's and a
@@ -1096,6 +1106,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             since = bc.since(next((v for k, v in parse_qsl(query) if k == "since"), None))
             if since is None and fresh:
                 bc.publish(trigger="get")          # outside any request_context: the state every stream shares (#419)
+            bc.first()
             snap = bc.snapshot()
             return self._send(200, bc.body(snap, since), "application/json", {"X-State-Id": bc.ident(snap[0])})
 
@@ -1916,6 +1927,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 hello = b"retry: 2000\n:" + (secrets.token_hex(1024).encode() if z else b" " * 2048) + b"\n\n"
                 self.wfile.write(GZIP_HEAD + deflate_segment(hello) if z else hello)
                 last = None                       # the event this page got last: the next one compressed against it
+                b.first()
                 while not b.stopped:
                     snap = b.snapshot()
                     data = b.event(snap, since, z, last)
