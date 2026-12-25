@@ -1,0 +1,4 @@
+items:
+  - {id: "EX_001", name: "Example Rd at Exit 1", road: "I-99", direction: "Northbound", distance_m: 480, rel: before, miles: 0.3, side: south, facing: true, state: ok, why: "", source: "Example DOT", attribution: "powered by Example DOT", still: "/api/v1/cameras/EX_001/still", live: "/api/v1/cameras/EX_001/live"}
+  - {id: "EX_014", name: "Example Ave at Main St", road: "Example Ave", direction: "", distance_m: 210, rel: nearby, miles: null, side: "", facing: false, state: stale, why: "Example DOT list not updated", source: "Example DOT", attribution: "powered by Example DOT", still: "/api/v1/cameras/EX_014/still", live: null}
+down: 1

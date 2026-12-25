@@ -1,0 +1,50 @@
+get:
+  operationId: getVideoFile
+  summary: A playlist or a segment of a live camera, for the player
+  description: >
+    What the player loads from the `url` of getCameraLive. The names are the ones the playlists give, relative to it.
+    The ticket in the path is the sign-in: no header. GET only.
+  security: []
+  parameters:
+    - name: ticket
+      in: path
+      required: true
+      description: From getCameraLive's url.
+      schema: {type: string, pattern: "^[A-Za-z0-9_-]{22,64}$"}
+    - name: name
+      in: path
+      required: true
+      description: playlist.m3u8, or a file a playlist named.
+      schema: {type: string, pattern: "^[A-Za-z0-9_-]{1,80}\\.(m3u8|ts)$"}
+  responses:
+    "200":
+      description: The playlist (Cache-Control no-store) or the segment.
+      content:
+        application/vnd.apple.mpegurl:
+          schema: {type: string}
+        video/mp2t:
+          schema: {type: string, contentMediaType: video/mp2t}
+    "404":
+      description: "not_found: the ticket is over or unknown, its device was revoked or its person deactivated, or no such file."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "rate_limited, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "busy (the console took the stream) or no_video, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "default":
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

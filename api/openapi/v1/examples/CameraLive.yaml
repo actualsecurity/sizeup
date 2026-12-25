@@ -1,0 +1,5 @@
+url: "/api/v1/video/EXAMPLEticket0000000000/playlist.m3u8"
+expires_at: 1767226200.0
+idle_s: 30
+kbytes_per_s: 26
+attribution: "powered by Example DOT"

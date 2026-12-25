@@ -1,0 +1,74 @@
+get:
+  operationId: getCameraStill
+  summary: A camera's picture
+  description: >
+    The hub's copy of the camera's latest still, with the device token. Ask again no sooner than `X-Image-Cadence`, with
+    `If-None-Match`, and only while it is on screen. Behind the `cameras` feature.
+  parameters:
+    - name: id
+      in: path
+      required: true
+      description: The camera's id from the size-up, percent-encoded.
+      schema: {type: string, pattern: "^[A-Za-z0-9_.:-]{1,64}$"}
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The picture.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Cache-Control:
+          schema: {type: string}
+          example: "private, max-age=15"
+        X-Image-Time:
+          description: When the picture was taken, unix seconds. Shown beside it.
+          schema: {type: integer}
+        X-Image-Cadence:
+          description: How often the source's picture changes, seconds.
+          schema: {type: integer}
+        X-Image-Stale:
+          description: "1: the camera did not answer and this is its last picture."
+          schema: {type: string, const: "1"}
+      content:
+        image/jpeg:
+          schema: {type: string, contentMediaType: image/jpeg}
+        image/png:
+          schema: {type: string, contentMediaType: image/png}
+    "304":
+      description: No newer picture. No body.
+    "401":
+      description: "Not signed in."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "Deactivated (user_inactive) or not allowed."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "no_image: no current picture (the camera is down), or not_found: no such camera, or the feature is off."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "rate_limited, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "updating or busy, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "default":
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
