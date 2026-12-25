@@ -59,7 +59,7 @@ department or towns, or we have an open emergency call that may be on that chann
 shared_mayday_ours_only, on by default; off: every heard mayday is pushed). A button alone (no alarm words heard) is pushed when its radio is
 one of the department's units; or its unit or radio is on one of the open calls; or nothing names its unit and it is on
 one of our own analog fireground channels, or on a shared channel an open call is operating on (a call with nothing on it
-for STALE_CALL_S no longer stands for "any open emergency call"). A radio whose talker alias names someone who isn't ours
+for STALE_CALL_S no longer stands for "any open emergency call"). A radio whose talker alias names a unit or department that isn't ours
 is another department's (_other_department): pushed, button or mayday, only when it is on an open call (also by its
 alias's unit code or department: the county feed's list, outside and mutual-aid units), when a mayday's words name us,
 or, a mayday only, while our emergency call has other departments on it or is mutual aid. When that can't be told
@@ -87,6 +87,7 @@ from sizeup.cad.pagematch import mutual_aid
 from sizeup.cad.radios import fm_system, is_dispatcher
 from sizeup.cad.sources import PAGING
 from sizeup.cad.store import OPERATOR_MAX, TZ, CadError
+from sizeup.talkers import spoken
 
 SECTION = "alarms"                         # settings_overrides section (audited under "system")
 GAP = "..."
@@ -1421,11 +1422,23 @@ class Alarms:
                 alts.append(r"(?<!\d)" + n.strip() + r"(?!\d)")
         return re.compile("|".join(alts) or r"(?!)", re.I)
 
+    def _names_a_unit(self, alias: str) -> bool:
+        """The alias holds a unit's designation or a department's name. A person's ("J SMITH", "LT JONES") is not
+        evidence of whose radio it is: it may well be ours."""
+        outside = self.cad.outside
+        board = outside._board()
+        runs = alias_codes(alias)
+        if any(spoken(r) or spoken(r.upper()) or outside.county_dept(r) or _key(r) in board for r in runs):
+            return True
+        units, numbers = outside.county()
+        names = {*units.values(), *numbers.values(), *self.store.lists.joint_response}
+        return any(says_department(alias, d) for d in names)
+
     def _other_department(self, a: dict, labelled: bool) -> str:
         """The aliases when the radio is identified as another department's: every ID on the transmission has one that
-        names someone, and none of them, nor a label or range a person gave, may be ours. '' otherwise."""
+        names a unit or a department, and none of them, nor a label or range a person gave, may be ours. '' otherwise."""
         aliases = self._aliases(a)
-        if labelled or not aliases or not all(aliases):
+        if labelled or not aliases or not all(x and self._names_a_unit(x) for x in aliases):
             return ""
         self.cad.feed._refresh()
         ids = [x.strip() for x in str(a["radio_id"] or "").split(",") if x.strip()]

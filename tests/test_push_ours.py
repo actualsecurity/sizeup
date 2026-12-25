@@ -830,3 +830,21 @@ def test_a_joint_towns_alias_is_on_the_call_its_units_are_on(tmp_path, ntfy, kin
     call(cad, "E64", THEIRS)
     radio(cad, kind, unit=alias)
     assert len(sent(cad, ntfy, kind)) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("alias", ["J SMITH", "LT JONES", "FF 123", "CAR 5", "E988 P1, J SMITH"])
+def test_a_persons_name_is_not_taken_for_another_department(tmp_path, ntfy, kind, alias):
+    cad = setup(tmp_path, ntfy)
+    call(cad, "E64")
+    two = {"radio_id": "9880001, 9880002"} if "," in alias else {}
+    radio(cad, kind, unit=alias, **two)
+    assert len(sent(cad, ntfy, kind)) == 1
+
+
+@pytest.mark.parametrize("alias", ["T989", "E988 P1", "99A2", "2421", "LT 2421", "RB CHIEF", "Engine 988 Portable 1"])
+def test_a_unit_or_department_alias_is_another_departments(tmp_path, ntfy, alias):
+    cad = setup(tmp_path, ntfy)
+    call(cad, "E64")
+    radio(cad, "button", unit=alias)
+    assert pushed(cad, ntfy) == []

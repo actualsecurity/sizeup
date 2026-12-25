@@ -3729,7 +3729,8 @@ given in the meantime notwithstanding (the push says who gave it). With the butt
 | nothing names its unit, on a shared channel (every county talkgroup, the paging channel) | an open call operates on it: its operating channel, or one of its units heard there. On a fire channel (the alarm channels, paging, the county's fire talkgroups) where a call's channel isn't known: any open emergency call (the dispatch and airport talkgroups: any open emergency call) |
 
 **Another department's radio** (button or mayday): every radio ID on the transmission has a talker alias that names
-someone (not empty, the ID, a filler such as "Portable 1", or a console's), and none of them, nor a label a person
+a unit or a department ("E88 P1", "77A2", a chief's number, "SAMPLETOWN FF"; not empty, the ID, a filler such as
+"Portable 1", a console's, or only a person's name, which may be one of ours), and none of them, nor a label a person
 gave, is ours. Only P25. It is pushed when it is on an open call: as above, or its alias's unit code (portable
 suffix aside) is on the call's county-feed unit list, its outside units or a unit put on it, or the alias's
 department (county mutual aid plan) is working on the call. A mayday also when the words name us, or under the
