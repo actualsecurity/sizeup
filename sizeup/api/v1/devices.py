@@ -31,6 +31,8 @@ IDLE_S = 30 * 86400  # a refresh token unused this long is dead
 ABSOLUTE_S = 180 * 86400  # the device signs in again through Access after this
 RETRY_S = 24 * 3600  # a token may be exchanged again this long after its first exchange, while no child was presented
 MAX_CHILDREN = 5  # ... for at most this many children in all
+ALERT_GRACE_S = 7 * 86400  # idle expiry waits this long after alerts were last seen working (#1252)
+ALERT_SEEN_EVERY_S = 86400  # ... which is written at most this often per device
 TOUCH_S = 300  # last_seen is written at most this often per device
 KEEP_REVOKED_S = 30 * 86400  # a revoked device is shown (Settings) this long
 NAME_MAX, VERSION_MAX = 60, 32
@@ -57,6 +59,8 @@ CREATE TABLE IF NOT EXISTS mobile_codes (
   hash TEXT PRIMARY KEY, email TEXT NOT NULL, session TEXT NOT NULL DEFAULT '', challenge TEXT NOT NULL,
   client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, device_name TEXT NOT NULL DEFAULT '', expires REAL NOT NULL,
   used REAL, device_id TEXT NOT NULL DEFAULT '', operator_id INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS mobile_alerts (
+  device_id TEXT PRIMARY KEY, seen REAL NOT NULL DEFAULT 0, over INTEGER NOT NULL DEFAULT 0);
 """
 DEVICE_COLUMNS = (
     "id",
@@ -71,6 +75,11 @@ DEVICE_COLUMNS = (
     "revoked_at",
     "revoked_by",
     "revoked_why",
+)
+# a device's columns and when its sign-in ends: every refresh row of a sign-in carries the same absolute_until
+SELECT_DEVICE = (
+    f"SELECT {', '.join(DEVICE_COLUMNS)}, (SELECT absolute_until FROM mobile_refresh r WHERE r.device_id = "
+    "mobile_devices.id LIMIT 1) FROM mobile_devices"
 )
 
 
@@ -93,6 +102,8 @@ class DeviceDb:
         # another task's cache (a standby across a handoff) can be at most CACHE_S stale.
         self._cache: dict[str, tuple[float, dict | None]] = {}
         self._gen = 0
+        # fn(device_id) -> bool: its alert registration works (AuthService sets it). Never called inside a transaction.
+        self.alerting: Callable[[str], bool] = lambda did: False
 
     # -- plumbing -------------------------------------------------------------------------------------------------
 
@@ -128,7 +139,8 @@ class DeviceDb:
 
     @staticmethod
     def _device(r) -> dict:
-        d = dict(zip(DEVICE_COLUMNS, r))
+        d = dict(zip((*DEVICE_COLUMNS, "ends_at"), r))
+        d["ends_at"] = d["ends_at"] or 0.0  # no refresh token left: the sign-in has ended and was pruned
         d["active"] = d["revoked_at"] is None
         return d
 
@@ -141,7 +153,7 @@ class DeviceDb:
             if hit and now - hit[0] < CACHE_S:
                 return dict(hit[1]) if hit[1] else None
             gen = self._gen                  # a write that lands during the read below moves it (see _tx)
-        r = self._q(f"SELECT {', '.join(DEVICE_COLUMNS)} FROM mobile_devices WHERE id = ?", (did,))
+        r = self._q(f"{SELECT_DEVICE} WHERE id = ?", (did,))
         row = self._device(r[0]) if r else None
         with self._lock:
             if gen == self._gen:             # no write since the read began: the row is not older than the database
@@ -157,14 +169,14 @@ class DeviceDb:
 
     @staticmethod
     def _fetch(db, did: str) -> dict | None:
-        r = db.execute(f"SELECT {', '.join(DEVICE_COLUMNS)} FROM mobile_devices WHERE id = ?", (did,)).fetchone()
+        r = db.execute(f"{SELECT_DEVICE} WHERE id = ?", (did,)).fetchone()
         return DeviceDb._device(r) if r else None
 
     def devices(self, email: str = "") -> list[dict]:
         """Active devices and the ones revoked in the last KEEP_REVOKED_S, newest first; one person's or everyone's."""
         floor = self.clock() - KEEP_REVOKED_S
         rows = self._q(
-            f"SELECT {', '.join(DEVICE_COLUMNS)} FROM mobile_devices "
+            f"{SELECT_DEVICE} "
             "WHERE (revoked_at IS NULL OR revoked_at >= ?)"
             + (" AND email = ?" if email else "")
             + " ORDER BY created DESC, id",
@@ -178,6 +190,49 @@ class DeviceDb:
 
     def emails_with_devices(self) -> set[str]:
         return {r[0] for r in self._q("SELECT DISTINCT email FROM mobile_devices WHERE revoked_at IS NULL")}
+
+    # -- how long a session lasts (#1252) -------------------------------------------------------------------------
+
+    def alerts_seen(self, did: str) -> float:
+        """When the device's alert registration was last noted as working; 0 when never."""
+        r = self._q("SELECT seen FROM mobile_alerts WHERE device_id = ?", (did,))
+        return r[0][0] if r else 0.0
+
+    def saw_alerts(self, did: str) -> None:
+        """Its registration works now: noted at most daily, as bookkeeping (a task that may not write skips it)."""
+        now = self.clock()
+        if now - self.alerts_seen(did) < ALERT_SEEN_EVERY_S:
+            return
+        from sizeup.fence import bookkeeping
+
+        with bookkeeping():
+            self._tx(lambda db: db.execute(
+                "INSERT INTO mobile_alerts (device_id, seen) VALUES (?, ?) "
+                "ON CONFLICT(device_id) DO UPDATE SET seen = excluded.seen", (did, now)))
+
+    @staticmethod
+    def _deadline(idle: float, absolute: float, alerts, working: bool) -> float:
+        """THE rule for when a sign-in with these limits ends if the app is not opened again. alerts: the device's
+        (seen, over) row or None. With a working alert registration only the absolute limit; without, the idle one, but
+        not sooner than ALERT_GRACE_S after a registration was last seen working. A phone already told its session is
+        over stays signed out, whatever a registration says later."""
+        seen, over = alerts or (0.0, 0)
+        if over:
+            return 0.0
+        if working:
+            return absolute
+        return min(absolute, max(idle, seen + ALERT_GRACE_S if seen else 0.0))
+
+    def session_until(self, did: str) -> float:
+        """When this device's sign-in ends if the app is not opened again; 0 with no live refresh token. rotate(), the
+        push sender, a stream's check and the admin's list all go by it."""
+        r = self._q("SELECT MAX(idle_until), MAX(absolute_until) FROM mobile_refresh WHERE device_id = ? AND dead = 0",
+                    (did,))
+        if not r or r[0][0] is None:
+            return 0.0
+        working = self.alerting(did)
+        a = self._q("SELECT seen, over FROM mobile_alerts WHERE device_id = ?", (did,))
+        return self._deadline(r[0][0], r[0][1], a[0] if a else None, working)
 
     # -- authorization codes --------------------------------------------------------------------------------------
 
@@ -274,6 +329,7 @@ class DeviceDb:
                 did = reuse if r else ""
             if did:
                 db.execute("DELETE FROM mobile_refresh WHERE device_id = ?", (did,))
+                db.execute("DELETE FROM mobile_alerts WHERE device_id = ?", (did,))  # a new sign-in starts afresh
                 db.execute(
                     "UPDATE mobile_devices SET name = ?, platform = ?, app_version = ?, client_id = ?, "
                     "last_seen = ? WHERE id = ?",
@@ -310,9 +366,11 @@ class DeviceDb:
         or an exchanged one past RETRY_S, is reuse: the device is revoked.
 
         "ok" (device["retried"]: how many children the token already had); "unknown" (never issued, or long gone);
-        "expired" (idle 30 days or absolute 180: sign in again); "revoked" (the device was); "reuse"; "limit" (it has
+        "expired" (past _deadline: sign in again); "revoked" (the device was); "reuse"; "limit" (it has
         MAX_CHILDREN: nothing is issued or revoked)."""
         now, h, new = self.clock(), digest(token), secrets.token_urlsafe(32)
+        owner = self.device_of_refresh(token)
+        working = bool(owner) and self.alerting(owner)  # asked before the transaction, and notes "seen"
 
         def work(db):
             r = db.execute(
@@ -330,7 +388,11 @@ class DeviceDb:
             if dead or (used is not None and now > used + RETRY_S):
                 self._revoke(db, did, now, "", "refresh token reused")
                 return REUSE, self._fetch(db, did), ""
-            if now > idle or now > absolute:
+            alerts = db.execute("SELECT seen, over FROM mobile_alerts WHERE device_id = ?", (did,)).fetchone()
+            if now > self._deadline(idle, absolute, alerts, working):
+                db.execute(
+                    "INSERT INTO mobile_alerts (device_id, over) VALUES (?, 1) "
+                    "ON CONFLICT(device_id) DO UPDATE SET over = 1", (did,))
                 return EXPIRED, d, ""
             d["retried"] = 0
             if used is None:

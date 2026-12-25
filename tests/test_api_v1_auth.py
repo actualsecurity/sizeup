@@ -28,6 +28,7 @@ from types import SimpleNamespace
 import pytest
 
 from sizeup.api.v1 import auth as auth_mod
+from sizeup.api.v1 import devadmin
 from sizeup.api.v1.auth import AuthConfig, AuthService, Client
 from sizeup.api.v1.devices import ABSOLUTE_S, IDLE_S, MAX_DEVICES, DeviceDb
 from sizeup.api.v1.handler import V1
@@ -1129,7 +1130,7 @@ def test_building_the_service_writes_nothing_and_the_tables_appear_on_the_first_
     )  # reads neither
     assert svc.resolve({"Authorization": "Bearer x"}) is None and tables(path) == set()
     svc.db.put_code(secrets.token_urlsafe(32), CASEY, "s", "c" * 43, CLIENT, LINK, "n")
-    assert tables(path) == {"mobile_devices", "mobile_refresh", "mobile_codes"}
+    assert tables(path) == {"mobile_devices", "mobile_refresh", "mobile_codes", "mobile_alerts"}
 
 
 def test_the_key_missing_or_the_switch_off_means_no_service_and_nothing_loaded(hub, tmp_path):
@@ -2296,4 +2297,129 @@ def test_the_hub_built_with_the_sign_in_gives_its_janitor_the_prune(hub):
     cfg, app, _ = hub
     svc = make_auth(cfg, app, FakeAccess(), Switches(lambda: True, lambda: {"auth": True}), lambda m: None,
                     {ENV: f"k1:{SECRET}"})
-    assert app.mobile_prune == svc.db.prune
+    assert app.mobile_prune == svc.tidy
+
+
+# -- how long a session lasts (#1252) -----------------------------------------------------------------------------
+
+DAY = 86400
+
+
+def alerting(rig):
+    """The injected registration check, over a set of device ids the test changes."""
+    on = set()
+    rig.svc.has_alerts = lambda did: did in on
+    return on
+
+
+def signed_in(rig):
+    t = rig.sign_in()
+    return t, t["device_id"], rig.clock.t
+
+
+def test_every_token_answer_says_when_the_session_ends_and_a_refresh_does_not_move_it(rig):
+    t, did, t0 = signed_in(rig)
+    assert t["session_expires_at"] == t0 + 180 * DAY
+    rig.clock.t += 20 * DAY
+    assert rig.refresh(t["refresh_token"])[1]["session_expires_at"] == t0 + 180 * DAY
+
+
+def test_a_working_registration_waives_the_idle_limit_but_not_the_180_days(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    rig.clock.t = t0 + 100 * DAY
+    assert rig.svc.session_live(did)
+    t1 = rig.refresh(t["refresh_token"])[1]
+    assert t1["session_expires_at"] == t0 + 180 * DAY
+    rig.clock.t = t0 + 180 * DAY + 1
+    assert not rig.svc.session_live(did)
+    assert rig.refresh(t1["refresh_token"])[1]["error"] == "invalid_grant"
+
+
+def test_an_access_token_does_not_outlive_the_session(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    rig.clock.t = t0 + 180 * DAY - 60
+    t1 = rig.refresh(t["refresh_token"])[1]
+    bearer_ = {"Authorization": "Bearer " + t1["access_token"]}
+    assert rig.svc.resolve(bearer_).device == did
+    rig.clock.t += 120
+    assert rig.svc.resolve(bearer_).code == "token_expired"
+
+
+@pytest.mark.parametrize("who", ["refresh", "push", "stream", "list"])
+def test_everything_goes_by_the_same_rule_for_an_idle_phone_with_alerts(rig, who):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    principal = rig.svc.resolve({"Authorization": "Bearer " + t["access_token"]})
+    rig.clock.t = t0 + 60 * DAY
+    if who == "refresh":
+        assert "refresh_token" in rig.refresh(t["refresh_token"])[1]
+    elif who == "push":
+        assert rig.svc.device_active(did) and rig.svc.session_live(did)
+    elif who == "stream":
+        assert rig.svc.valid(principal)
+    else:
+        row = devadmin.listing(rig.svc, "", True)["devices"][0]
+        assert row["ends_at"] == t0 + 180 * DAY and row["ended"] is False
+
+
+def test_without_a_registration_the_list_shows_the_idle_date_and_then_ended(rig):
+    t, did, t0 = signed_in(rig)
+    assert devadmin.listing(rig.svc, "", True)["devices"][0]["ends_at"] == t0 + 30 * DAY
+    rig.clock.t = t0 + 31 * DAY
+    assert devadmin.listing(rig.svc, "", True)["devices"][0]["ended"] is True
+    assert not rig.svc.session_live(did)
+
+
+def test_every_phone_refused_at_once_signs_nobody_out_for_seven_days_after_it_was_last_seen_working(rig):
+    """A bad push key can mark every registration refused at the same moment."""
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    rig.clock.t = t0 + 90 * DAY
+    rig.svc.tidy()  # the janitor saw it working, although the app was never opened
+    on.clear()
+    rig.clock.t += 7 * DAY - 60
+    assert rig.svc.session_live(did)
+    assert "refresh_token" in rig.refresh(t["refresh_token"])[1]
+
+
+def test_after_the_seven_days_the_idle_rule_applies_again(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    rig.clock.t = t0 + 90 * DAY
+    rig.svc.tidy()
+    on.clear()
+    rig.clock.t += 7 * DAY + 60
+    assert not rig.svc.session_live(did)
+    assert rig.refresh(t["refresh_token"])[1]["error"] == "invalid_grant"
+
+
+def test_a_phone_told_its_session_is_over_stays_signed_out_if_alerts_come_back(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    rig.clock.t = t0 + 31 * DAY
+    assert rig.refresh(t["refresh_token"])[1]["error"] == "invalid_grant"
+    on.add(did)
+    assert not rig.svc.session_live(did)
+    assert rig.refresh(t["refresh_token"])[1]["error"] == "invalid_grant"
+    s, raw, out, verifier = rig.authorize(CASEY, device_id=did)  # signing in again starts afresh
+    again = rig.exchange(rig.code_of(out)[0], verifier, device_id=did)[1]
+    assert again["device_id"] == did and rig.svc.session_live(did)
+
+
+def test_a_failing_registration_check_is_a_no_and_breaks_nothing(rig):
+    def broken(did):
+        raise RuntimeError("invented")
+
+    rig.svc.has_alerts = broken
+    t, did, t0 = signed_in(rig)
+    rig.clock.t = t0 + DAY
+    rig.svc.tidy()
+    assert "refresh_token" in rig.refresh(t["refresh_token"])[1]
+    assert any("registration check failed" in line for line in rig.logs)

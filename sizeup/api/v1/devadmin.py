@@ -20,13 +20,22 @@ PUBLIC = (
     "revoked_at",
     "revoked_why",
     "active",
+    "ends_at",
+    "ended",
 )
+
+
+def _public(svc, d: dict) -> dict:
+    """ends_at: when an active device's sign-in ends if the app is not opened again (devices.session_until)."""
+    ends = svc.db.session_until(d["id"]) if d["active"] else 0.0
+    d = {**d, "ends_at": ends, "ended": d["active"] and svc.clock() >= ends}
+    return {k: d[k] for k in PUBLIC}
 
 
 def listing(svc, email: str, admin: bool) -> dict:
     """GET /api/cad/devices: {devices, max, all}. email: the signed-in person."""
     rows = svc.list_devices("" if admin else email)
-    return {"devices": [{k: d[k] for k in PUBLIC} for d in rows], "max": MAX_DEVICES, "all": admin}
+    return {"devices": [_public(svc, d) for d in rows], "max": MAX_DEVICES, "all": admin}
 
 
 def act(svc, body: dict, email: str, admin: bool) -> dict:
@@ -43,4 +52,4 @@ def act(svc, body: dict, email: str, admin: bool) -> dict:
     d = svc.revoke_device(did, email)
     if d is None:
         raise ValueError("no such active device")
-    return {"ok": True, "device": {k: d[k] for k in PUBLIC}}
+    return {"ok": True, "device": _public(svc, d)}

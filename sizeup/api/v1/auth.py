@@ -40,7 +40,8 @@ from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from .devices import LIMIT, MAX_DEVICES, NAME_MAX, OK, REPLAY, REUSE, REVOKED, VERSION_MAX, DeviceDb, DeviceLimit
+from .devices import (LIMIT, MAX_DEVICES, NAME_MAX, OK, PRUNE_EVERY_S, REPLAY, REUSE, REVOKED, VERSION_MAX, DeviceDb,
+                      DeviceLimit)
 from .people import People
 from .principal import Principal, Refusal
 from .routes import MIN_APP, Ctx, Raw, Route
@@ -147,6 +148,11 @@ def _clean(v: str, n: int) -> str:
     return "".join(ch for ch in (v or "") if ch.isprintable()).strip()[:n]
 
 
+def no_alerts(device_id: str) -> bool:
+    """Until device push says otherwise, no device has a working alert registration."""
+    return False
+
+
 @dataclass
 class AuthService:
     db: DeviceDb
@@ -161,6 +167,12 @@ class AuthService:
     on_revoke: list = field(default_factory=list)  # fn(device dict): the push endpoint of a device dies with it
     allow_schemes: bool = False  # a custom-scheme redirect: only the local development tool, on its own machine
     _logged: dict = field(default_factory=dict)
+    # fn(device_id) -> bool: is this device's alert registration working (#1252)? While it is, idle expiry waits.
+    has_alerts: Callable[[str], bool] = field(default_factory=lambda: no_alerts)
+    _noted: float = float("-inf")
+
+    def __post_init__(self):
+        self.db.alerting = self._alerting
 
     # -- plumbing -------------------------------------------------------------------------------------------------
 
@@ -257,6 +269,8 @@ class AuthService:
                 throttle=(f"r:{d['id']}", REFUSED_LOG_EVERY_S),
             )
             return Refusal("device_revoked", SIGNED_OUT)
+        if self.clock() > d["ends_at"]:  # an access token outlives no sign-in: the refresh says it is over
+            return Refusal("token_expired", "the access token has expired: refresh it", d["id"])
         p = self._person_of(d)
         if p is None:
             self._revoke_stale(d["email"])
@@ -291,16 +305,46 @@ class AuthService:
     # -- for other features (push) --------------------------------------------------------------------------------
 
     def device_active(self, device_id: str) -> bool:
-        """Is this an active device of an active person (the push sender asks)? The person is read from Settings
-        now, so a deactivation counts even if the revoke hook that follows it failed."""
+        """Is this an active device of an active person, its sign-in not past its end (the push sender asks)? The
+        person is read from Settings now, so a deactivation counts even if the revoke hook that follows it failed."""
         d = self.db.device(device_id)
-        return bool(d and d["active"] and self._person_of(d))
+        return bool(d and d["active"] and self.clock() <= d["ends_at"] and self._person_of(d))
+
+    def session_live(self, device_id: str) -> bool:
+        """Is it still signed in: can it still refresh (the push sender asks)? No hook fires when a session runs out,
+        so it is asked at each send."""
+        return self.db.session_until(device_id) > self.clock()
 
     def valid(self, principal) -> bool:
         """Is this principal's device still active, and its person (a long-lived stream asks, #561)? Not the token's
         expiry: a revoke or a deactivation is what ends a stream."""
         d = self.db.device(principal.device)
-        return bool(d and d["email"] == principal.email and self.device_active(principal.device))
+        return bool(d and d["email"] == principal.email and self.device_active(principal.device)
+                    and self.session_live(principal.device))
+
+    def _alerting(self, device_id: str) -> bool:
+        """has_alerts, noting a yes. A check that fails is a no (the grace keeps a session through a passing fault)."""
+        try:
+            works = bool(self.has_alerts(device_id))
+        except Exception as e:  # noqa: BLE001 - another feature's check never breaks the sign-in
+            if not self._throttled("alerts-check", 300):
+                self.log(f"mobile sign-in: the alert registration check failed: {type(e).__name__}")
+            return False
+        if works:
+            self.db.saw_alerts(device_id)
+        return works
+
+    def tidy(self) -> None:
+        """The hub's janitor, every few minutes: prune, and hourly note which signed-in phones have working alerts,
+        so the grace after a registration stops is counted from then and not from the app's last use."""
+        self.db.prune()
+        now = self.clock()
+        if now - self._noted < PRUNE_EVERY_S:
+            return
+        self._noted = now
+        for d in self.db.devices():
+            if d["active"] and now <= d["ends_at"]:
+                self._alerting(d["id"])
 
     def add_revoke_hook(self, fn: Callable[[dict], None]) -> None:
         """fn(device) is called whenever a device is revoked (an admin, the person, a logout, theft detected, a
@@ -468,6 +512,7 @@ class AuthService:
             "expires_in": ACCESS_TTL_S,
             "refresh_token": refresh,
             "device_id": d["id"],
+            "session_expires_at": d["ends_at"],
         }
         return 200, Raw(json.dumps(body, separators=(",", ":")).encode(), headers={"Pragma": "no-cache"})
 
