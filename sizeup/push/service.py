@@ -68,8 +68,12 @@ LOOKED_EVERY_S = 60                                   # how often the watcher's 
 LONG_EVERY_S = 300                                    # a reader that owes a long stretch is asked for it this often
 SEEN_S = 86400                                        # how far back Health counts what was not sent
 CAPPED_KINDS = ("aircraft", "radio")                  # no cap drops a call, a pre-alert or an emergency
+PAGE_LATE_S = 30.0                                    # a pre-alert with nothing taken this long after it: not sent
+PAGE_SETTLE_S = 5.0                                   # this soon after it, an earlier "over" may not be the last word
+SENT_KEPT = 200                                       # pre-alerts whose "sent" is remembered
 STALE = frozenset({"EndpointDisabled", "NotFound"})   # SNS rejects the phone (or everything, if the key is bad)
 PERMANENT = frozenset({"InvalidParameter", "InvalidParameterValue", "ValidationError"})   # the message itself
+REFUSED = STALE | PERMANENT | {"AuthorizationError"}      # SNS said no: not on its way (it may heal, and then counts)
 EXISTING = re.compile(r"Endpoint (arn:aws:sns:[^\s]+) already exists", re.I)    # SNS's own words (unproven, docs)
 DEFAULT_POLICY = {"dispatch": {"on": True, "per_hour": 40}, "prealert": {"on": True, "per_hour": 30},
                   "emergency": {"on": True, "per_hour": 60}, "aircraft": {"on": True, "per_hour": 20},
@@ -162,6 +166,7 @@ class PushService:
         self._long_next: dict[str, float] = {}         # per reader: when it may next be asked for a long stretch
         self._owes: set[str] = set()                   # readers asked for less than they owe this time
         self._due: deque = deque(maxlen=1000)          # the CAD's yeses (due) not yet written
+        self._sent: dict[int, int] = {}                # per pre-alert: the phones last answered as handed_off
         if signin is not None:
             signin.add_revoke_hook(lambda device: self.unregister(str(device["id"])))
 
@@ -915,6 +920,65 @@ class PushService:
         next_at = max(now + 0.5, min(next_at, row["expires"] - 1))       # one more try before it expires
         self.store.run("UPDATE push_outbox SET state = 'queued', attempts = attempts + 1, next_at = ?, error = ?, "
                        "updated = ? WHERE alert = ? AND device_id = ?", (next_at, error, now, *key))
+
+    # -- what the app is told of a pre-alert -------------------------------------------------------------------------
+
+    def delivery(self, pid: int) -> dict:
+        """`delivery` of pre-alert `pid` (docs/mobile-api.md section 4.1): {state, phones}. handed_off: the phones SNS
+        took a message for. queued: the phones one is still going to (None: not worked out). none: no phone has one or
+        is going to. Called inside a press: reads only, never waits for a send or the watcher, never raises. What was
+        sent stays sent (the phone may sign out after), and what cannot be read is never none."""
+        try:
+            out = self._delivery(pid)
+        except Exception as e:  # noqa: BLE001 - a press is answered whatever happens here
+            if not isinstance(e, TimeoutError):            # (a moment's wait for another read is no fault)
+                self._fail(f"delivery: {type(e).__name__}")
+            out = {"state": "queued", "phones": None}
+            if pid not in self._sent:
+                return out
+        if out["state"] == "handed_off":
+            self._sent[pid] = out["phones"]
+            while len(self._sent) > SENT_KEPT:
+                self._sent.pop(next(iter(self._sent)), None)
+        elif pid in self._sent and (out["state"] == "none" or out["phones"] is None):
+            return {"state": "handed_off", "phones": self._sent[pid]}
+        return out
+
+    def _delivery(self, pid: int) -> dict:
+        alert, out = f"prealert:{pid}", {"state": "none", "phones": None}
+        # the 30 s count from when the hub took the press, which may be well after the tap (MAX_AGE_S)
+        r = self.cad.store.one("SELECT p.at, i.last_at, (SELECT MAX(accepted_at) FROM incoming_page_keys k WHERE "
+                               "k.prealert_id = p.id) AS taken FROM prealerts p LEFT JOIN incoming_pages i ON "
+                               "i.prealert_id = p.id WHERE p.id = ?", (pid,))
+        if r is None:
+            return out
+        age = self.clock() - max(r["last_at"] or r["at"], r["taken"] or 0.0)
+        wanted = policy(self.settings())["prealert"]["on"]
+        with self.store.aside() as q:
+            taken = {x["device_id"] for x in q(
+                "SELECT device_id FROM push_given WHERE call = ? AND level > 0 UNION SELECT device_id FROM "
+                "push_outbox WHERE alert = ? AND state = 'accepted'", (alert, alert))}
+            going = [x for x in q(
+                "SELECT device_id, attempts, error FROM push_outbox WHERE alert = ? AND state IN ('queued', "
+                "'sending')", (alert,)) if x["device_id"] not in taken and x["error"] not in REFUSED]
+            # a phone not tried yet is waited for; one being tried again is not, once another has the message
+            untried = any(not x["attempts"] for x in going)
+            if taken and not (untried and self.on() and age <= PAGE_LATE_S):
+                return {"state": "handed_off", "phones": len(taken)}
+            if not self.on() or age > PAGE_LATE_S:
+                return out
+            if going:
+                return {"state": "queued", "phones": len(taken) + len(going)}
+            rec = q("SELECT skipped FROM push_alerts WHERE id = ?", (alert,))
+            if rec:                      # looked at, and no phone is left for it
+                early = rec[0]["skipped"] == "over" and age <= PAGE_SETTLE_S
+                return {"state": "queued", "phones": None} if early else out
+            # the watcher has not looked yet: who could be sent it
+            off = {c["email"] for c in q("SELECT email, choices FROM push_choices")
+                   if json.loads(c["choices"]).get("prealert") == "off"}
+            may = [p for p in q("SELECT email, notifications, created FROM push_phones")
+                   if p["notifications"] != "denied" and p["created"] <= r["at"] + 1 and p["email"].lower() not in off]
+        return {"state": "queued", "phones": len(may)} if wanted and may else out
 
     # -- what an admin sees -----------------------------------------------------------------------------------------
 

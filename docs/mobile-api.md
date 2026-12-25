@@ -644,6 +644,12 @@ pre-alerts are (90 days, in the CSV export).
 incident as for a ring. No incident, unit, note or alarm is created or changed. This is one of the app's few allowed
 writes (see Scope).
 
+**What `delivery` answers**, read from section 4.3's outbox, never waiting for a send:
+
+- `queued`: a message is still going to `phones` phones (`null`: not worked out yet).
+- `handed_off`: the push service took one for `phones` phones. A phone it refused, or one still being tried again, is not counted.
+- `none` (`phones` is `null`): no phone has one or is going to: push is off, no phone is registered, everyone chose off, the push service refused them all, or it has taken nothing 30 s after the hub took the press. What was answered `handed_off` stays so (the phone may sign out after), and a read that fails never answers `none`.
+
 **Delivery** is section 4.3's, built. The `incoming_page` feature flag is off until it is switched on, and needs `[prealert]` and the `push` and `auth` features on.
 
 **Live updates** (#561): a change kind `incoming_page` (id `current`); the app refetches the GET.
