@@ -1,7 +1,6 @@
 """Responder status, duty and "in the area" on the hub (#1223): the rules of the responder spec (#1224,
-docs/mobile-api.md sections 10.3 and 10.4). NOTHING SERVES THIS YET: no route, and nothing constructs it, so it is off.
-The handlers come later and only translate: check the person and the device, call one method, add `server_time` and
-`rev`.
+docs/mobile-api.md sections 10.3 and 10.4). Served by sizeup/api/v1/responding.py, only on a hub with `responders` in `[mobile] features` (off by default). The
+handlers only translate: check the person and the device, call one method, add `server_time` and `rev`.
 
 A person writes only their own rows; the caller takes `person` and `device` from the signed-in device, never from a
 body. Nothing here writes the CAD: it reads calls and people from it (CadCalls, CadPeople) and keeps its own tables in
@@ -167,25 +166,33 @@ class CadCalls:
         r = self.store.one("SELECT created_at FROM incidents WHERE id = ?", (iid,))
         return None if r is None else r["created_at"]
 
-    def split(self, card: int, call: int) -> float | None:
-        """When this card stopped being one with that call for the answers; None: it hasn't. A person says so (its
-        Separate, #1228, or a merge of it undone), or the card has moved to another call (moved())."""
-        calls = [call, *self.family(call)[1]]
+    def parted(self, card: int, calls: list[int]) -> bool:
+        """A person said this card is another call than these: its Separate (#1228), or a merge of it undone."""
+        if (self.taken_out(card) or ("", 0.0))[0] == "separated":
+            return True
         marks = ",".join("?" * len(calls))
-        times = []
+        return any(self._q(f"SELECT 1 AS x FROM page_merges WHERE card_id = ? AND into_id IN ({marks}) AND {what} LIMIT 1",
+                           (card, *calls))
+                   for what in ("separate_at IS NOT NULL", "undone_at IS NOT NULL AND merged_at IS NULL"))
+
+    def split(self, card: int, call: int) -> float | None:
+        """When this card stopped being one with that call for the answers; None: it hasn't. A person says so
+        (parted()), or the card has moved to another call (moved())."""
+        calls = [call, *self.family(call)[1]]
+        to = self.moved(card)
+        times = [to[1]] if to and self.family(to[0])[0] != self.family(call)[0] else []
+        if not times and not self.parted(card, calls):
+            return None
+        marks = ",".join("?" * len(calls))
         for column, more in (("separate_at", ""), ("undone_at", " AND merged_at IS NULL")):
             times += [r["at"] for r in self._q(f"SELECT {column} AS at FROM page_merges WHERE card_id = ? AND into_id IN "
                                                f"({marks}) AND {column} IS NOT NULL{more}", (card, *calls))]
-        if (to := self.moved(card)) and self.family(to[0])[0] != self.family(call)[0]:
-            times.append(to[1])
         out = self._q("SELECT * FROM page_full WHERE card_id = ?", (card,))
-        why = (out[0].get("why") or "") if out else "never"
-        if why == "separated" and not times:
-            times.append(out[0]["at"])
-        elif times and why != "never" and out[0].get("into_id") in calls:
+        if out and (out[0].get("why") or "") != "never":
             # taken out of this very call before the split: what was tapped after that was never read there
-            times.append(out[0]["at"])
-        return min(times) if times else None
+            if out[0].get("into_id") in calls or not times:
+                times.append(out[0]["at"])
+        return min(times) if times else 0.0
 
     def linked(self, since: float) -> list[int]:
         """Cards made since then that may be part of another card's call now (family() decides)."""

@@ -1,0 +1,91 @@
+"""What switching the app on takes (#556): the `reads` feature from a config, and [mobile] keys from the hub's
+environment. The values here are invented."""
+
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+
+from sizeup.api.v1.routes import ROUTES
+from sizeup.config import MOBILE_ENV, ConfigError
+from tests.test_api_v1_auth import conf
+
+HUB = '[cloud]\nrole = "hub"\n[mobile]\nenabled = false\n'
+LINK = "https://hub.example.org/app/signed-in"
+CLIENTS = json.dumps([{"id": "sizeup-ios", "platform": "ios", "redirect_uris": [LINK]}])
+
+
+@pytest.fixture(autouse=True)
+def no_env(monkeypatch):
+    for name in MOBILE_ENV.values():
+        monkeypatch.delenv(name, raising=False)
+
+
+def env(monkeypatch, **values):
+    for key, value in values.items():
+        monkeypatch.setenv(MOBILE_ENV[key], value)
+
+
+def test_a_config_can_switch_on_reads(tmp_path):
+    cfg = conf(tmp_path, HUB + 'features = ["auth", "reads"]\n')
+    assert cfg.mobile_features == ("auth", "reads") and not cfg.mobile_enabled
+
+
+def test_responders_switches_on_the_same_way_and_is_off_by_default(tmp_path, monkeypatch):
+    assert "responders" not in conf(tmp_path, HUB).mobile_features
+    assert conf(tmp_path, HUB + 'features = ["auth", "responders"]\n').mobile_features == ("auth", "responders")
+    env(monkeypatch, enabled="true", features="auth,responders", clients=CLIENTS)
+    cfg = conf(tmp_path, HUB)
+    assert cfg.mobile_enabled and cfg.mobile_features == ("auth", "responders") and cfg.mobile_note == ""
+
+
+def test_every_reads_route_wants_a_device_and_the_read_role():
+    reads = [r for r in ROUTES if r.flag == "reads"]
+    assert {r.path for r in reads} == {
+        "/api/v1/snapshot", "/api/v1/incidents", "/api/v1/incidents/{id}", "/api/v1/incidents/{id}/size-up",
+        "/api/v1/units", "/api/v1/alarms"}
+    assert all(r.method == "GET" and r.need == "device" and r.role == "read" for r in reads)
+
+
+def test_the_environment_switches_on_what_the_file_leaves_off(tmp_path, monkeypatch):
+    env(monkeypatch, enabled="true", features="auth, reads", clients=CLIENTS, apple_team_id="ABCDE12345",
+        apple_bundle_ids="org.example.sizeup")
+    cfg = conf(tmp_path, HUB)
+    assert cfg.mobile_enabled and cfg.mobile_features == ("auth", "reads") and cfg.mobile_note == ""
+    assert cfg.mobile_clients == (("sizeup-ios", "ios", (LINK,)),)
+    assert cfg.mobile_apple_team_id == "ABCDE12345" and cfg.mobile_apple_bundle_ids == ("org.example.sizeup",)
+
+
+def test_the_environment_switches_off_what_the_file_has_on(tmp_path, monkeypatch):
+    env(monkeypatch, enabled="false")
+    assert not conf(tmp_path, HUB.replace("false", "true")).mobile_enabled
+
+
+@pytest.mark.parametrize("value", ["", "none", "  none  "])
+def test_an_unset_value_leaves_the_file(tmp_path, monkeypatch, value):
+    env(monkeypatch, enabled=value, features=value, clients=value, apple_team_id=value, apple_bundle_ids=value)
+    cfg = conf(tmp_path, HUB + 'features = ["auth"]\n')
+    assert not cfg.mobile_enabled and cfg.mobile_features == ("auth",) and cfg.mobile_clients == ()
+
+
+@pytest.mark.parametrize("bad", [
+    {"enabled": "yes"}, {"features": "auth,stream"}, {"features": "incoming_page"}, {"features": "responders"},
+    {"clients": "not json"},
+    {"clients": CLIENTS.replace("https://", "http://")}, {"clients": CLIENTS.replace("/app/signed-in", "/*")},
+    {"apple_team_id": "abc"}, {"apple_bundle_ids": "org.example.sizeup,"}])
+def test_a_bad_value_leaves_the_app_off_and_the_hub_starts(tmp_path, monkeypatch, bad):
+    env(monkeypatch, **{"enabled": "true", **bad})
+    cfg = conf(tmp_path, HUB)
+    assert not cfg.mobile_enabled and re.match(r"off: a SIZEUP_MOBILE_ value", cfg.mobile_note)
+
+
+def test_a_bad_value_in_the_file_still_stops_startup(tmp_path):
+    with pytest.raises(ConfigError):
+        conf(tmp_path, HUB + 'features = ["stream"]\n')
+
+
+def test_only_a_hub_reads_them(tmp_path, monkeypatch):
+    env(monkeypatch, enabled="true")
+    assert not conf(tmp_path, "[mobile]\nenabled = false\n").mobile_enabled

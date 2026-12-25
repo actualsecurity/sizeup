@@ -1117,8 +1117,12 @@ def test_a_stand_down_still_counts_after_a_merge_into_another_call(tmp_path, tak
     assert dict(hub.listed(b))["Val"] == "not_coming"
 
 
-def test_a_stand_down_still_counts_after_separate(tmp_path):
+@pytest.mark.parametrize("taken_out", [True, False], ids=["after it came back out", "from the nest"])
+def test_a_stand_down_still_counts_after_separate(tmp_path, taken_out):
     rig, hub, page, a = _stood_down(tmp_path)
+    if taken_out:
+        _second_call(rig)
+        assert card_of(rig, page) is None
     rig.cad.sources.separate_page(page, "Lt. Test")
     assert _both(hub, a, page) == ["not_coming"] * 2
     _anew(rig, hub, a)
