@@ -715,7 +715,7 @@ under `/api/v1/me/`. It needs the `push` and `auth` features.
 |---|---|---|---|---|
 | `dispatch` | a new call: from the county feed, a 60 Control page, or an emergency event typed in | critical; a non-emergency event ordinary | 10 min | corrected type or address; Call closed; Cancelled |
 | `prealert` | the station phone ringing; the incoming-page button once built (#1229) | critical | 5 min | The call is in; Dismissed; No call came |
-| `emergency` | an emergency button or a mayday on our radios (a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
+| `emergency` | an emergency button or a mayday that is ours (below; a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
 | `aircraft` | an HPN airport pre-alert the alerts topic gets (or would), an aircraft emergency squawk | ordinary | 15 min | changed details; Ended; Dismissed |
 | `radio` | a radio pre-alert the pre-alert policy pushes, whether or not ntfy took it | **off** | 10 min | none |
 
@@ -889,9 +889,12 @@ alerts" row while the feature is on: how many phones, who has not allowed critic
   page is in a non-emergency call. Taken out as maybe another call, it is told as its own; taken out only because the
   call is over, it is not.
 - A heard alarm is open until its All clear (`held_until_clear`, sizeup/cad/alarms.py). Whether one of our radio alarms
-  alerts is asked in one place, `should_alert` (sizeup/push/sources.py), when composed and before a phone's first send;
-  a later yes alerts then, with its sound, within the limit on a first alert above. The
-  answer is the CAD's (`Alarms.push_decision`, #1276).
+  alerts is the CAD's rule (`Alarms.push_decision`; [which ones](cloud.md#which-emergency-buttons-are-pushed)), the
+  same as for ntfy: our own units and fireground, a radio on one of our open calls, a mayday that names us. Not another
+  department's button, nor its mayday on a shared channel (also when only its talker alias says it is theirs) unless one
+  of those holds; in doubt it alerts. It is asked when the alert is composed and before a phone's first send; a later
+  yes alerts then, with its sound, within the limit on a first alert above. A yes the CAD has acted on
+  (`Alarms.on_push`) is kept by push and not taken back.
 - After a gap (the hub down, or push off), calls older than 4 hours are read once, not sent, and counted in Health, back
   to 7 days. Health is also not ok for calls that closed before they could be sent. A reader that fails keeps its own
   place, and is asked for a stretch longer than 4 hours only every 5 minutes.

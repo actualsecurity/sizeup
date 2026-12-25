@@ -22,6 +22,7 @@ def wire(app, switches, signin=None, draining=None, log=print, env=None):
         settings=lambda: (cad.settings.section(NOTIFY_SECTION) or {}).get("devices") or {},
         draining=draining, log=log)
     service.install(svc)
+    cad.alarms.on_push = svc.due           # (does nothing, and writes nothing, while push is off)
     if signin is not None:                 # (#1252: a phone with working alerts is not signed out for being idle)
         signin.has_alerts = svc.working
     health = getattr(app, "health", None)

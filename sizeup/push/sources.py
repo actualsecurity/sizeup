@@ -248,18 +248,11 @@ def _units(cad, a: dict) -> str:
 
 
 def should_alert(cad, alert: str) -> bool:
-    """The one place an alarm's alert asks "should this alert?": when it is composed and again before each phone's
-    first send, so a later yes still alerts, with its sound. The answer is the CAD's (Alarms.push_decision, #1276), a
-    pure read of the facts now; whether it was sent, is cleared or is too old is push's own."""
+    """"Should this alarm's alert go to phones?", as the facts are now: the CAD's rule (Alarms.push_decision), a pure
+    read. A yes the CAD already announced (Alarms.on_push) stands: PushService keeps that record. Whether it was sent,
+    is cleared or is too old is push's own."""
     num = alert.partition(":")[2]
-    if not num.isdigit():
-        return True
-    decide = getattr(cad.alarms, "push_decision", None)
-    if decide is not None:
-        return bool(decide(int(num)).push)
-    # Until #1276 is in main, and to be removed then: a heard alarm does, a button with nothing heard does not.
-    r = cad.store.one("SELECT emergency, keywords FROM alarms WHERE id = ?", (int(num),))
-    return r is None or not r["emergency"] or bool(json.loads(r["keywords"] or "[]"))
+    return not num.isdigit() or bool(cad.alarms.push_decision(int(num)).push)
 
 
 def has_words(cad, alert: str) -> bool:
@@ -275,15 +268,6 @@ def is_cleared(cad, alert: str) -> bool:
     num = alert.partition(":")[2]
     r = cad.store.one("SELECT clear_at FROM alarms WHERE id = ?", (int(num),)) if num.isdigit() else None
     return bool(r and r["clear_at"])
-
-
-def _first_until(a: dict) -> float:
-    """When it is too late to start this alarm's first alert: every sender's one limit (#1276)."""
-    shared = getattr(cad_alarms, "first_alert_until", None)
-    if shared is not None:
-        return shared(a)
-    # Until #1276 is in main, and to be removed then: what it says.
-    return float(a.get("repeat_at") or a["end"] or a["at"]) + cad_alarms.MAX_AGE_S * cad_alarms.LATE_FILL_SLACK
 
 
 def alarms(cad, now: float, since: float) -> list[Alert]:
@@ -332,7 +316,7 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
                          skip="notice" if r["level"] == "notice" else
                          "" if should_alert(cad, f"emergency:{r['id']}") else "not_ours",
                          heard=heard, tell=bool(words),
-                         first_until=_first_until(r)))
+                         first_until=cad_alarms.first_alert_until(r)))
     return out
 
 

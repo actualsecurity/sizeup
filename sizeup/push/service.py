@@ -171,6 +171,18 @@ class PushService:
     def on(self) -> bool:
         return self.ready() and self.active()
 
+    # -- the CAD says an alarm's alert is due (Alarms.on_push) ------------------------------------------------------
+
+    def due(self, alarm: dict, decision) -> None:
+        """Kept, so a later change of the facts (a call closed, a restart) never takes back a yes the CAD acted on
+        before a phone was sent it. Aircraft alarms are told as their own kind and need no record."""
+        if self.on() and alarm["source"] != "adsb":
+            self.store.run("INSERT OR IGNORE INTO push_state (key, at) VALUES (?, ?)",
+                           (f"due:emergency:{alarm['id']}", self.clock()))
+
+    def _was_due(self, alert: str) -> bool:
+        return self.store.one("SELECT 1 AS x FROM push_state WHERE key = ?", (f"due:{alert}",)) is not None
+
     def _fail(self, what: str) -> None:
         self.problem, self.problem_at = what, self.clock()
         try:
@@ -376,6 +388,7 @@ class PushService:
         held = {f.split(":")[0] for f in failed}
         if failed:
             self._fail("not read: " + "; ".join(failed))
+        alerts = [dataclasses.replace(a, skip="") if a.skip == "not_ours" and self._was_due(a.id) else a for a in alerts]
         # merges undone first, then merges (before their survivors are looked at): so nothing is carried to where a
         # call no longer is
         gone = {r["id"] for r in self.store.q("SELECT id FROM push_alerts WHERE into_id != ''")}
@@ -431,6 +444,7 @@ class PushService:
         self.store.run("DELETE FROM push_alerts WHERE created < ?", (now - GAP_MAX_S - 86400,))
         self.store.run("DELETE FROM push_given WHERE call NOT IN (SELECT id FROM push_alerts)")
         self.store.run("DELETE FROM push_outbox WHERE updated < ?", (now - KEEP_S,))
+        self.store.run("DELETE FROM push_state WHERE key LIKE 'due:%' AND at < ?", (now - GAP_MAX_S - 86400,))
         phones = (self.store.one("SELECT COUNT(*) AS n FROM push_phones") or {"n": 0})["n"]
         dead = self.store.q("SELECT device_id FROM push_phones WHERE disabled < ?", (now - DISABLED_KEEP_S,))
         if len(dead) * 2 <= phones:                    # most of them at once is a fault of ours, not dead phones
@@ -796,7 +810,8 @@ class PushService:
             return self._set(key, "expired")
         if row["kind"] == "emergency" and not row["test"]:
             wait = 0.0
-            if not self._given(key[1], row["alert"]) and not sources.should_alert(self.cad, row["alert"]):
+            if not (self._given(key[1], row["alert"]) or self._was_due(row["alert"])
+                    or sources.should_alert(self.cad, row["alert"])):
                 wait = ASK_AGAIN_S
             elif not (self._alert(row["alert"]) or {"ended": 1})["ended"] and sources.is_cleared(self.cad, row["alert"]):
                 wait = 1.0                         # cleared since it was last read: the next look says so, then it goes

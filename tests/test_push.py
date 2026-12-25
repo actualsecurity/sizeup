@@ -343,7 +343,7 @@ def test_the_hubs_hook_is_idle_without_the_sign_in_and_adds_one_health_row(hub, 
     on = {"push": False}
     svc = wire.wire(app, SimpleNamespace(allows=on.get), env={"SIZEUP_SNS_APNS_ARN": ARN}, log=lambda m: None)
     try:
-        assert svc._thread is None and app.health.feeds() == rows
+        assert svc._thread is None and app.health.feeds() == rows and hub.cad.alarms.on_push == svc.due
         on["push"] = True
         assert app.health.feeds()[-1]["state"] == "not configured"
         assert not (tmp_path / "hub.sqlite").exists()
@@ -1703,3 +1703,24 @@ def test_a_critical_mayday_waits_at_apple_no_longer_than_its_4_hours_and_the_all
     ident = "AWS.SNS.MOBILE.APNS.COLLAPSE_ID"
     assert a[ident] == b[ident] and "sound" not in done["aps"]
     assert done["sizeup"]["expires_at"] >= first["sizeup"]["expires_at"]
+
+
+def test_a_yes_the_cad_acted_on_is_kept_when_the_facts_change_before_the_send(hub, monkeypatch):
+    hub.phone()
+    ours = [True]
+    decides(hub, monkeypatch, lambda alarm: ours[0])
+    hub.svc._may_send, real = lambda: False, hub.svc._may_send
+    button(hub)
+    a = hub.cad.store.one("SELECT * FROM alarms")
+    hub.svc.due(a, Decision(True, "our_unit"))              # (Alarms.on_push: wire() hooks it)
+    ours[0] = False                                         # the call closed, say
+    hub.svc._may_send = real
+    hub.tick()
+    hub.tick()
+    assert sounds(hub) == [True], titles(hub)
+
+
+def test_the_cads_due_is_not_written_while_push_is_off(hub):
+    hub.svc.active = lambda: False
+    hub.svc.due({"id": 1, "source": "p25"}, None)
+    assert hub.svc.store.q("SELECT key FROM push_state WHERE key LIKE 'due:%'") == []

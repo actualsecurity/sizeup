@@ -56,6 +56,13 @@ def test_the_environment_switches_on_the_stream_with_the_sign_in(tmp_path, monke
     assert cfg.mobile_enabled and cfg.mobile_features == ("auth", "reads", "stream") and cfg.mobile_note == ""
 
 
+def test_the_environment_switches_on_push_time_sensitive_with_no_setting(tmp_path, monkeypatch):
+    env(monkeypatch, enabled="true", features="auth,reads,push")
+    cfg = conf(tmp_path, HUB)
+    assert cfg.mobile_enabled and cfg.mobile_features == ("auth", "reads", "push") and cfg.mobile_note == ""
+    assert cfg.mobile_critical_alerts is False      # until Apple approves: everything critical goes time-sensitive
+
+
 def test_the_environment_switches_off_what_the_file_has_on(tmp_path, monkeypatch):
     env(monkeypatch, enabled="false")
     assert not conf(tmp_path, HUB.replace("false", "true")).mobile_enabled
@@ -69,7 +76,8 @@ def test_an_unset_value_leaves_the_file(tmp_path, monkeypatch, value):
 
 
 @pytest.mark.parametrize("bad", [
-    {"enabled": "yes"}, {"features": "stream"}, {"features": "incoming_page"}, {"clients": "not json"},
+    {"enabled": "yes"}, {"features": "stream"}, {"features": "push"}, {"features": "auth,pushes"},
+    {"features": "incoming_page"}, {"clients": "not json"},
     {"clients": CLIENTS.replace("https://", "http://")}, {"clients": CLIENTS.replace("/app/signed-in", "/*")},
     {"apple_team_id": "abc"}, {"apple_bundle_ids": "org.example.sizeup,"}])
 def test_a_bad_value_leaves_the_app_off_and_the_hub_starts(tmp_path, monkeypatch, bad):
