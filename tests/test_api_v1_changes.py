@@ -11,6 +11,7 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 from jsonschema import Draft202012Validator
 
@@ -23,6 +24,7 @@ from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.rev import rev_of
 from sizeup.api.v1.switches import Switches
+from sizeup.cad import dispatcher
 from sizeup.cad import comms as comms_mod
 from sizeup.cad.api import CadApi
 from sizeup.fence import FencedWrite
@@ -35,6 +37,12 @@ from tests.test_radios import tx as radio_tx
 DOC = oas.spec()
 ME = Principal("dev-0001", "member@example.org")
 OTHER = Principal("dev-0002", "other@example.org")
+
+
+@pytest.fixture(autouse=True)
+def _a_voice_that_takes_no_time(monkeypatch):
+    """Dispatches here are rendered without macOS `say`: on a loaded Mac one took longer than the tests wait."""
+    monkeypatch.setattr(dispatcher, "tts", lambda text, voice="", rate_wpm=0: np.zeros(1600, np.float32))
 
 
 class Box:
