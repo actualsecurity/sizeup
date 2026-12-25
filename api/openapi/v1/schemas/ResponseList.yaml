@@ -1,7 +1,7 @@
 type: object
 description: >
   Who has answered for one call. A member who is not listed has not been heard from: that is not "not coming".
-required: [incident_id, open, items, counts, mine, server_time, rev]
+required: [incident_id, open, items, counts, mine, server_time, rev, last_seq]
 properties:
   incident_id: {type: string}
   open:
@@ -27,6 +27,12 @@ properties:
     oneOf:
       - $ref: ./Response.yaml
       - type: "null"
+  last_seq:
+    type: [integer, "null"]
+    description: >
+      The highest `seq` the hub holds from the phone asking (in or out reports count only in the area's
+      answers); null if none. The app counts on from it (its own
+      counter may have started over).
   server_time: {type: number}
   rev:
     $ref: ./Rev.yaml

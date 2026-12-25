@@ -1,3 +1,4 @@
 result: applied
-current: {sharing: "on", this_device: true, inside: true, reported_at: 1767225797.0, expires_at: 1767268997.0}
+current: {sharing: "on", this_device: true, inside: true, reported_at: 1767225797.0, expires_at: 1767268997.0, updated_at: 1767225600.0}
+last_seq: 58
 server_time: 1767225800.0
