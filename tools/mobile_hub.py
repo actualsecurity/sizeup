@@ -11,7 +11,7 @@ The sign-in (#558) is the real one: /auth/v1/authorize, /auth/v1/token and /auth
 `org.example.sizeup:/callback` (or --redirect yours). Only Cloudflare Access is stood in for: every authorize is the
 made-up person phone@example.org. Its token key is made on first start and kept in the state folder.
 
-The `reads` flag, which no config key turns on, `stream`, the dev token and the stand-in for Access are injected here, from
+The `reads`, `stream` and `documents` flags, the dev token and the stand-in for Access are injected here, from
 outside, through the seams web/server.py already has (WebServer's `mobile`, `mobile_resolver` and `mobile_auth`), and the change log's two checks are widened on the handler's `v1.changes` for the
 dev token.
 Nothing in sizeup/ knows of this file, so no deployed hub or station can answer this token.
@@ -44,7 +44,7 @@ def resolver(headers):
 
 def mobile():
     from sizeup.api.v1.switches import Switches
-    return Switches(lambda: True, lambda: {"reads": True, "auth": True, "stream": True})
+    return Switches(lambda: True, lambda: {"reads": True, "auth": True, "stream": True, "documents": True})
 
 
 def fake_device_too(server) -> None:
