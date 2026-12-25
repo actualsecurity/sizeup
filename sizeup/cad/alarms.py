@@ -58,7 +58,11 @@ drill and a mayday heard on one of our own analog channels are pushed as always.
 department or towns, or we have an open emergency call that may be on that channel (the setting
 shared_mayday_ours_only, on by default; off: every heard mayday is pushed). A button alone (no alarm words heard) is pushed when its radio is
 one of the department's units; or its unit or radio is on one of the open calls; or nothing names its unit and it is on
-one of our own analog fireground channels, or on a shared channel an open call is operating on. When that can't be told
+one of our own analog fireground channels, or on a shared channel an open call is operating on (a call with nothing on it
+for STALE_CALL_S no longer stands for "any open emergency call"). A radio whose talker alias names someone who isn't ours
+is another department's (_other_department): pushed, button or mayday, only when it is on an open call (also by its
+alias's unit code or department: the county feed's list, outside and mutual-aid units), when a mayday's words name us,
+or, a mayday only, while our emergency call has other departments on it or is mutual aid. When that can't be told
 (an error, missing data) it is pushed. One not pushed is looked at again (recheck, every RECHECK_S, and on each new
 transcript) and pushed once, late, if it becomes ours, up to MAX_AGE_S * LATE_FILL_SLACK after it ended.
 
@@ -77,7 +81,10 @@ from typing import Callable, NamedTuple
 
 from sizeup.logerr import kind as errkind
 from sizeup import addrunit, logscrub, radionames
-from sizeup.cad.radios import fm_system
+from sizeup.cad.outside import _abbrev, _key, dept_key
+from sizeup.cad.pagematch import mutual_aid
+from sizeup.cad.radios import fm_system, is_dispatcher
+from sizeup.cad.sources import PAGING
 from sizeup.cad.store import OPERATOR_MAX, TZ, CadError
 
 SECTION = "alarms"                         # settings_overrides section (audited under "system")
@@ -144,10 +151,12 @@ PUSH_ON_OUR_CALL = "on_our_call"           # its unit or radio is assigned or li
 PUSH_OUR_FIREGROUND = "our_fireground"     # an unidentified radio on our own analog channel
 PUSH_CALL_ON_CHANNEL = "call_on_channel"   # an unidentified radio on a shared channel an open call is operating on
 PUSH_NAMED = "named"                       # a radio a person named in Settings, with no unit: may be one of ours
+PUSH_OUTSIDE_SCENE = "outside_scene"       # another department's mayday; our emergency call has other departments on it
 PUSH_UNSURE = "unsure"                     # it couldn't be told (an error, missing data): push
 # No push:
 NOPUSH_NOT_OURS = "not_ours"               # another department's radio, on none of the open calls
 NOPUSH_NO_CALL = "no_call"                 # an unidentified radio on a shared channel no open call is on
+NOPUSH_OTHER_DEPT = "not_ours_alias"       # its talker alias names another department's radio, on none of the open calls
 NOPUSH_MAYDAY = "no_mayday"                # a shared channel's mayday that isn't ours
 NOPUSH_LATE_WORDS = "late_words"           # a notice: alarm words that came too late to push
 PUSH_WHY = {
@@ -160,6 +169,8 @@ PUSH_WHY = {
     PUSH_CALL_ON_CHANNEL: "unidentified radio on a channel one of our open calls is using",
     PUSH_NAMED: "a radio named in Settings with no unit, or aliased as ours: may be ours",
     PUSH_UNSURE: "couldn't tell whose it is",
+    PUSH_OUTSIDE_SCENE: "we have an open emergency call with other departments",
+    NOPUSH_OTHER_DEPT: "Another department's radio",
     NOPUSH_NOT_OURS: "Another department's radio, on none of our open calls",
     NOPUSH_NO_CALL: "Unidentified radio on a shared channel none of our open calls is using",
     NOPUSH_LATE_WORDS: "Alarm words heard too late to push"}
@@ -460,6 +471,31 @@ def aircraft_text(ev: dict) -> str:
 
 
 # -- the alarms ------------------------------------------------------------------------------------------
+
+
+# "Any open emergency call" (an unidentified radio's) is one with something on it this recently (Alarms._live)
+STALE_CALL_S = 6 * 3600.0
+# A talker alias that names nobody: the words radios are filled with before anyone names them, and their numbers
+GENERIC_ALIAS = re.compile(r"(?:unknown|unk)(?![a-z]).*|(?:(?:mrrs|radio|portable|port|mobile|mob|subscriber|unit|spare|loaner|cache|test|"
+                           r"user|talker|console|consolette|disp|base|default|new|temp|id|rid|p25|p|fd|fire|ems|fg|tac|"
+                           r"ops|channel|ch)(?![a-z])[\s#\-_.:/]*\d*[\s#\-_.:/]*)+", re.I)
+PORTABLE_SUFFIX = re.compile(r"(?<=\d)[\s\-]*(?:PORTABLE|PORT|PT|P|MOBILE|MOB)[\s#.\-]*\d*$", re.I)
+
+
+def real_alias(alias: str, radio_id: str) -> bool:
+    """Does a talker alias name someone? Not empty, the ID itself, a long bare number, a console's or a filler."""
+    a = " ".join(str(alias or "").split())
+    rid = str(radio_id or "").strip()
+    if not a or (rid and rid.upper() in a.upper()) or is_dispatcher(a) or GENERIC_ALIAS.fullmatch(a):
+        return False
+    return any(c.isalpha() for c in a) or 0 < sum(c.isdigit() for c in a) <= 5
+
+
+def alias_codes(alias: str) -> list[str]:
+    """The ways a talker alias may hold a unit code: its leading words ("E88 P1": E88), a portable suffix off."""
+    words = [w for w in re.split(r"[\s/_.,()]+", str(alias or "")) if w]
+    heads = [" ".join(words[:i]) for i in range(1, min(len(words), 5) + 1)]
+    return list(dict.fromkeys(x for h in heads for x in (h, PORTABLE_SUFFIX.sub("", h)) if x))
 
 
 def first_alert_until(a: dict) -> float:
@@ -1187,9 +1223,9 @@ class Alarms:
         too old: those are the sender's.
 
         Push: PUSH_AIRCRAFT, PUSH_HEARD, PUSH_NAMES_US, PUSH_OPEN_EMERGENCY, PUSH_DRILL, PUSH_OUR_UNIT, PUSH_ON_OUR_CALL, PUSH_OUR_FIREGROUND,
-        PUSH_CALL_ON_CHANNEL, PUSH_NAMED,
+        PUSH_CALL_ON_CHANNEL, PUSH_NAMED, PUSH_OUTSIDE_SCENE,
         PUSH_UNSURE (any error or missing data).
-        No push: NOPUSH_NOT_OURS, NOPUSH_NO_CALL, NOPUSH_MAYDAY, NOPUSH_LATE_WORDS.
+        No push: NOPUSH_NOT_OURS, NOPUSH_OTHER_DEPT, NOPUSH_NO_CALL, NOPUSH_MAYDAY, NOPUSH_LATE_WORDS.
         Words and the button on one alarm: pushed if either says so. A notice is pushed only for a positive PUSH_*
         reason (it then becomes an alarm): when that can't be told it stays a notice, never pushed, as before."""
         notice = False
@@ -1251,6 +1287,8 @@ class Alarms:
                 units.append(u)
                 ours = ours or mine
         unknown = not units or (len(ids) > 1 and unresolved > 0)
+        if not ours and self._ours_by_alias(a):
+            ours = True
         return units, ours, unknown, labelled and unknown
 
     def _button_decision(self, a: dict, notice: bool) -> PushDecision:
@@ -1260,12 +1298,17 @@ class Alarms:
         now, at = self.clock(), float(a["at"])
         calls = self._open_calls(at)
         iid = self._on_call(a, units, calls, at, now)
+        if iid is None:
+            iid = self._on_call_by_alias(a, units, calls, at)
         if iid is not None:
             return PushDecision(True, PUSH_ON_OUR_CALL, iid)
+        other = self._other_department(a, labelled)
         if not unknown:
-            return PushDecision(False, NOPUSH_NOT_OURS)
+            return PushDecision(False, NOPUSH_OTHER_DEPT if other else NOPUSH_NOT_OURS)
         if not notice and (labelled or self._names_us(a, words=False)):
             return PushDecision(True, PUSH_NAMED)
+        if other:
+            return PushDecision(False, NOPUSH_OTHER_DEPT)
         fire = a["channel"] in self.config()["channels"]
         tg = a["talkgroup"]
         if tg is None:
@@ -1295,9 +1338,168 @@ class Alarms:
         if a["channel"] in channels or key in channels or a["channel"] in self.cad.s.paging \
                 or (tg is not None and tg in self.cad.opchan.names()):
             always = tg in {*self.cad.s.incident_talkgroups, *self.cad.s.airport_talkgroups}
-            if any(c["emergency"] and (always or i not in working) for i, c in calls.items()):
+            if any(c["emergency"] and (always or i not in working) and self._live(i, at) for i, c in calls.items()):
                 return PushDecision(True, PUSH_CALL_ON_CHANNEL)
         return PushDecision(False, NOPUSH_NO_CALL)
+
+    # -- whose the alias says it is ---------------------------------------------------------------------------
+
+    def _aliases(self, a: dict) -> list[str]:
+        """Each radio ID's talker alias, as sent with this transmission or else as the radios list has it; '' for one
+        that names nobody (real_alias). P25 only: an analog radio's names are the department's own settings."""
+        if a["talkgroup"] is None:
+            return []
+        ids = [x.strip() for x in str(a["radio_id"] or "").split(",") if x.strip()]
+        said = [x.strip().removesuffix(" EMERGENCY") for x in str(a["unit"] or "").split(",") if x.strip()]
+        out = []
+        for k, rid in enumerate(ids):
+            alias = said[k] if len(said) == len(ids) else ""
+            if not alias or alias.upper() == rid.upper():
+                alias = (self.cad.radios.get("p25", rid) or {}).get("alias") or ""
+            out.append(alias if real_alias(alias, rid) else "")
+        return out
+
+    def _said_aliases(self, a: dict) -> list[str]:
+        """Every alias there is for the alarm's radios: the transmission's and the radios list's."""
+        said = [x.strip().removesuffix(" EMERGENCY") for x in str(a["unit"] or "").split(",") if x.strip()]
+        return list(dict.fromkeys([*said, *(x for x in self._aliases(a) if x)]))
+
+    def _forms(self, code: str, board: dict) -> set[str]:
+        """A unit code as compared: as written, abbreviated ("Engine 9901": E9901) and as the board unit it is."""
+        out = {_key(code), _key(_abbrev(str(code)))}
+        u = board.get(_key(code)) or board.get(_key(_abbrev(str(code))))
+        if u:
+            out |= {_key(u["name"]), _key(u["spoken"]), _key(_abbrev(u["spoken"] or ""))}
+        return out - {""}
+
+    def _alias_forms(self, a: dict, board: dict) -> set[str]:
+        return {f for alias in self._said_aliases(a) for c in alias_codes(alias) for f in self._forms(c, board)}
+
+    def _ours_by_alias(self, a: dict) -> bool:
+        """The alias holds a code of the department's own, written another way ("E64P1", "Engine 64 Mobile")."""
+        if not self._said_aliases(a):
+            return False
+        board = self.cad.outside._board()
+        own = {*self.cad.radios.pcfd, *(r["name"] for r in self.store.q(
+            "SELECT name FROM units WHERE board = 'main' AND department = '' AND mutual_aid = 0"))}
+        return bool(self._alias_forms(a, board) & {f for code in own for f in self._forms(code, board)})
+
+    def _other_department(self, a: dict, labelled: bool) -> str:
+        """The aliases when the radio is identified as another department's: every ID on the transmission has one that
+        names someone, and none of them, nor a label or range a person gave, may be ours. '' otherwise."""
+        aliases = self._aliases(a)
+        if labelled or not aliases or not all(aliases):
+            return ""
+        self.cad.feed._refresh()
+        ids = [x.strip() for x in str(a["radio_id"] or "").split(",") if x.strip()]
+        ranges = [(self.cad.radios.range_of("p25", rid) or {}).get("label") or "" for rid in ids]
+        if any(x and (BARE_PC.search(x) or self.cad.feed.matcher.match(talker=x))
+               for x in [*self._said_aliases(a), *ranges]):
+            return ""
+        return ", ".join(dict.fromkeys(aliases))
+
+    # -- who is on a call of ours besides us ------------------------------------------------------------------
+
+    def _feed_codes(self, iid: int) -> list[str]:
+        """Every unit code the call's county-feed reports list, ours or not."""
+        out: list[str] = []
+        for r in self.store.q("SELECT data FROM source_reports WHERE incident_id = ? AND source != ? AND merged_into = ''",
+                              (iid, PAGING)):
+            d = json.loads(r["data"] or "{}")
+            groups = (d.get("extra") or {}).get("group_units")
+            out += d.get("units") or []
+            if isinstance(groups, dict):
+                out += [c for cs in groups.values() if isinstance(cs, list) for c in cs]
+        return [c for c in out if isinstance(c, str)]
+
+    def _outside_on(self, iid: int, at: float, ctx: dict) -> tuple[bool, set[str]]:
+        """(another department is working on the call, which departments as compared): its outside units not taken off
+        or cleared before `at`, the ones a live feed run lists, mutual-aid units put on it and departments asked for."""
+        outside = self.cad.outside
+        working, depts = False, []
+        for r in self.store.q("SELECT o.department, o.shown_dept FROM outside_assignments a JOIN outside_units o ON "
+                              "o.id = a.outside_id WHERE a.incident_id = ? AND a.removed_at IS NULL AND "
+                              "(a.cleared_at IS NULL OR a.cleared_at >= ?)", (iid, at)):
+            working = True
+            depts += [r["department"], r["shown_dept"]]
+        for x in outside.listed(iid, ctx)[0].values():
+            if x["live"]:
+                working = True
+                depts.append(x["department"])
+        ours = outside._ours()
+        for r in self.store.q("SELECT u.name, u.department FROM assignments s JOIN units u ON u.id = s.unit_id WHERE "
+                              "s.incident_id = ? AND (s.cleared_at IS NULL OR s.cleared_at >= ?)", (iid, at)):
+            m = re.fullmatch(r"DPT(\d{3,4})|(\d{3,4})_\w+", r["name"])
+            if m:                                         # a department asked for as a whole
+                dept = r["department"] or outside.county()[1].get(m.group(1) or m.group(2), "")
+            elif self.store.lists.response(r["name"]) == "mutual_aid":
+                dept = self.store.lists.department_of(r["name"]) or outside.county_dept(r["name"])
+            else:
+                continue
+            if dept_key(dept) not in ours:
+                working = True
+            depts.append(dept)
+        return working, {dept_key(d) for d in depts if d} - ours - {""}
+
+    def _on_call_by_alias(self, a: dict, units: list[str], calls: dict, at: float) -> int | None:
+        """The open call that the alias's unit code is on (the county feed's list, outside and mutual-aid units), or
+        that the alias's department is working on (another of its apparatus or chiefs)."""
+        if not calls or not (units or self._said_aliases(a)):
+            return None
+        outside = self.cad.outside
+        board = outside._board()
+        mine = self._alias_forms(a, board) | {f for u in units for f in self._forms(u, board)}
+        theirs = {dept_key(outside.county_dept(c)) for x in self._said_aliases(a) for c in alias_codes(x)}
+        theirs -= outside._ours() | {""}
+        ctx = outside.context()
+        for iid in calls:
+            codes = self._feed_codes(iid)
+            for r in self.store.q("SELECT o.code, o.unit, o.name FROM outside_assignments a JOIN outside_units o ON "
+                                  "o.id = a.outside_id WHERE a.incident_id = ? AND a.removed_at IS NULL", (iid,)):
+                codes += [r["code"], r["unit"], r["name"]]
+            codes += [r["name"] for r in self.store.q(
+                "SELECT u.name FROM assignments s JOIN units u ON u.id = s.unit_id WHERE s.incident_id = ? AND "
+                "(s.cleared_at IS NULL OR s.cleared_at >= ?)", (iid, at))]
+            if mine & {f for c in codes if c for f in self._forms(c, board)}:
+                return iid
+            if theirs and theirs & self._outside_on(iid, at, ctx)[1]:
+                return iid
+        return None
+
+    def _outside_scene(self, calls: dict, at: float) -> int | None:
+        """A live emergency call of ours that other departments are working on, or that is itself mutual aid."""
+        ctx = None
+        for iid, c in calls.items():
+            if not c["emergency"] or not self._live(iid, at):
+                continue
+            i = self.store.incident(iid)
+            if mutual_aid(" ".join(str(i[k] or "") for k in ("subtype", "type_note", "remarks", "address")), i["type"]):
+                return iid
+            ctx = ctx or self.cad.outside.context()
+            if self._outside_on(iid, at, ctx)[0]:
+                return iid
+        return None
+
+    def _live(self, iid: int, at: float) -> bool:
+        """Not plainly stale: the call was made or accepted, or had a timeline line, a unit status change, a unit's
+        time or a transmission linked to it, within STALE_CALL_S before `at` (or since). An error: live."""
+        try:
+            last = self.store.one(
+                "SELECT MAX(t) AS t FROM ("
+                "SELECT MAX(created_at, COALESCE(accepted_at, 0)) AS t FROM incidents WHERE id = ? "
+                "UNION ALL SELECT MAX(at) FROM events WHERE incident_id = ? "
+                "UNION ALL SELECT MAX(at) FROM unit_history WHERE incident_id = ? "
+                "UNION ALL SELECT MAX(MAX(COALESCE(assigned_at, 0), COALESCE(dispatched_at, 0), COALESCE(enroute_at, 0), "
+                "COALESCE(onscene_at, 0), COALESCE(cleared_at, 0))) FROM assignments WHERE incident_id = ? "
+                "UNION ALL SELECT MAX(MAX(COALESCE(assigned_at, 0), COALESCE(dispatched_at, 0), COALESCE(enroute_at, 0), "
+                "COALESCE(onscene_at, 0), COALESCE(command_at, 0), COALESCE(cleared_at, 0))) FROM outside_assignments "
+                "WHERE incident_id = ? "
+                "UNION ALL SELECT MAX(r.start) FROM radio_links l JOIN radio_traffic r ON r.id = l.traffic_id "
+                "WHERE l.incident_id = ?)", (iid,) * 6)["t"]
+            return last is None or float(last) >= at - STALE_CALL_S
+        except Exception as e:  # noqa: BLE001 - when in doubt, the call is live
+            self.log(f"alarms: call age: {type(e).__name__}")
+            return True
 
     def _open_calls(self, at: float) -> dict:
         """The calls not closed or dismissed (or closed only since `at`), newest first."""
@@ -1318,13 +1520,20 @@ class Alarms:
         now, at = self.clock(), float(a["at"])
         calls = self._open_calls(at)
         iid = self._on_call(a, units, calls, at, now)
+        if iid is None:
+            iid = self._on_call_by_alias(a, units, calls, at)
         if iid is not None:
             return PushDecision(True, PUSH_ON_OUR_CALL, iid)
         if a["named"] or self._names_us(a):
             return PushDecision(True, PUSH_NAMES_US)
         if labelled:
             return PushDecision(True, PUSH_NAMED)
-        emergencies = [i for i, c in calls.items() if c["emergency"]]
+        if self._other_department(a, labelled):
+            iid = self._outside_scene(calls, at)
+            if iid is not None:                       # on our scene, maybe, and not listed
+                return PushDecision(True, PUSH_OUTSIDE_SCENE, iid)
+            return PushDecision(False, NOPUSH_OTHER_DEPT)
+        emergencies = [i for i, c in calls.items() if c["emergency"] and self._live(i, at)]
         if emergencies:
             # paging, dispatch and airport talkgroups carry every call; else a call known to work elsewhere isn't this
             if tg is None or tg in {*self.cad.s.incident_talkgroups, *self.cad.s.airport_talkgroups}:
@@ -1343,7 +1552,7 @@ class Alarms:
         self.cad.feed._refresh()
         matcher = self.cad.feed.matcher
         alias = str(a["unit"] or "").replace(" EMERGENCY", "")
-        if matcher.match(talker=alias):
+        if matcher.match(talker=alias) or BARE_PC.search(alias):
             return True
         if not words:
             return False
@@ -1636,6 +1845,11 @@ class Alarms:
             a["what"], a["who"] = what(a), who(a)
             if a.get("push_note", "").startswith(("not_", "no_")) and a.get("pushed") == 0:
                 a["push_why"] = PUSH_WHY.get(a["push_note"], "")    # the card: "No push: not ours", this in its hover
+                if a["push_note"] == NOPUSH_OTHER_DEPT:
+                    try:
+                        a["push_why"] += ": " + ", ".join(dict.fromkeys(x for x in self._aliases(a) if x))
+                    except Exception:  # noqa: BLE001 - the reason without the alias
+                        pass
             if late_note(a):                      # (#747) the screens say it is late: "... (raised 4 min late)"
                 a["what"] += f" ({late_note(a)})"
             a["talker"] = self.who_of(a)

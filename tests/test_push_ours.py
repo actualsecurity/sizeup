@@ -1,5 +1,6 @@
 """Which emergency buttons are pushed (sizeup/cad/alarms.py push_decision; the owner, 2026-12-25: "only push pcfd
 emergency button pushes to the phones or rigs related to our calls"). Invented data; a local stand-in ntfy."""
+import json
 import time
 
 import pytest
@@ -598,3 +599,203 @@ def test_a_crash_while_building_the_push_is_tried_again(tmp_path, ntfy, monkeypa
     monkeypatch.setattr(cad.alarms, "_push", real)
     cad.alarms.recheck()
     assert len(pushed(cad, ntfy)) == 1
+
+
+# -- an alias that names another department's radio ----------------------------------------------------------------
+
+ALIAS = "E988 P1"                   # an invented unit on no board of ours
+
+
+def radio(cad, kind, tid="x-1", unit=ALIAS, radio_id="9880001", **kw):
+    """A button press, or a heard mayday, on the shared channel from a radio that only its alias names."""
+    if kind == "button":
+        return button(cad, tid, unit=unit, radio_id=radio_id, **{**FIRE, **kw})
+    return mayday_tx(cad, tid, unit=unit, radio_id=radio_id, rig="", **kw)
+
+
+def feed_lists(cad, iid, *codes, groups=None):
+    data = {"units": list(codes), "extra": {"group_units": groups} if groups else {}}
+    with cad.store.tx() as db:
+        db.execute("INSERT INTO source_reports (source, ref, rank, incident_id, first_seen, updated_at, data) "
+                   "VALUES ('cad-invented', ?, 1, ?, ?, ?, ?)", (f"r{iid}", iid, time.time(), time.time(), json.dumps(data)))
+
+
+def outside_unit(cad, iid, code, dept="Sampletown FD"):
+    with cad.store.tx() as db:
+        oid = db.execute("INSERT INTO outside_units (code, department, first_seen, last_seen) VALUES (?, ?, ?, ?)",
+                         (code, dept, time.time(), time.time())).lastrowid
+        db.execute("INSERT INTO outside_assignments (incident_id, outside_id, via, listed, assigned_at) "
+                   "VALUES (?, ?, 'radio', 0, ?)", (iid, oid, time.time()))
+
+
+def age(cad, iid, hours):
+    """Everything on the call, this long ago."""
+    then = time.time() - hours * 3600
+    with cad.store.tx() as db:
+        db.execute("UPDATE incidents SET created_at = ?, accepted_at = ? WHERE id = ?", (then, then, iid))
+        db.execute("UPDATE events SET at = ? WHERE incident_id = ?", (then, iid))
+        db.execute("UPDATE unit_history SET at = ? WHERE incident_id = ?", (then, iid))
+        db.execute("UPDATE assignments SET assigned_at = ?, dispatched_at = ?, enroute_at = NULL, onscene_at = NULL "
+                   "WHERE incident_id = ?", (then, then, iid))
+
+
+def sent(cad, ntfy, kind):
+    return pushed(cad, ntfy) if kind == "button" else maydays(cad, ntfy)
+
+
+KINDS = ["button", "mayday"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_alias_of_another_department_is_not_pushed_for_any_open_call(tmp_path, ntfy, kind):
+    cad = setup(tmp_path, ntfy)
+    call(cad, "E64")
+    a = radio(cad, kind)
+    assert sent(cad, ntfy, kind) == [] and shown(cad, a["id"]) == (0, f"Another department's radio: {ALIAS}")
+
+
+@pytest.mark.parametrize("alias", ["", "9880001", "Radio 12", "Portable 1", "Console 2", "60 Ctrl OP 3", "SPARE 4",
+                                   "unknown county radio", "12345678"])
+def test_an_alias_that_names_nobody_leaves_the_radio_unidentified(tmp_path, ntfy, alias):
+    cad = setup(tmp_path, ntfy)
+    call(cad, "E64")
+    radio(cad, "button", unit=alias)
+    assert len(pushed(cad, ntfy)) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("on", ["feed", "group", "outside", "abbreviated", "mutual_aid_unit"])
+def test_an_alias_whose_unit_is_on_our_call_is_pushed(tmp_path, ntfy, kind, on):
+    cad = setup(tmp_path, ntfy)
+    iid = call(cad, "E64")
+    alias = ALIAS
+    if on == "feed":
+        feed_lists(cad, iid, "E988")
+    elif on == "group":
+        feed_lists(cad, iid, groups={"999": ["E988"]})
+    elif on == "outside":
+        outside_unit(cad, iid, "E988")
+    elif on == "abbreviated":
+        feed_lists(cad, iid, "Engine 988")
+    else:
+        unit = next(u for u in cad.store.units() if u["board"] and u["response"] == "mutual_aid"
+                    and u["kind"] != "ma-request" and " " not in u["name"])
+        cad.store.assign(iid, [unit["id"]], "Lt. Ruiz", attach=True)
+        alias = unit["name"] + "-P2"
+    a = radio(cad, kind, unit=alias)
+    assert len(sent(cad, ntfy, kind)) == 1 and a["incident_id"] == iid
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_another_apparatus_of_a_department_working_our_call_is_pushed(tmp_path, ntfy, kind):
+    cad = setup(tmp_path, ntfy)
+    cad.outside._county = ({"E988": "Sampletown FD", "T989": "Sampletown FD"}, {})
+    iid = call(cad, "E64")
+    feed_lists(cad, iid, "E988")
+    radio(cad, kind, unit="T989 P1")
+    assert len(sent(cad, ntfy, kind)) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_alias_unit_put_on_our_call_afterwards_is_pushed_late(tmp_path, ntfy, kind):
+    cad = setup(tmp_path, ntfy)
+    iid = call(cad, "E64")
+    radio(cad, kind)
+    cad.alarms.recheck()
+    assert sent(cad, ntfy, kind) == []
+    outside_unit(cad, iid, "E988")
+    cad.alarms.recheck()
+    cad.alarms.recheck()
+    assert len(sent(cad, ntfy, kind)) == 1
+
+
+@pytest.mark.parametrize("how", ["outside", "feed", "asked", "mutual_aid_call"])
+def test_a_mayday_while_our_emergency_call_has_other_departments_is_pushed_a_button_is_not(tmp_path, ntfy, how):
+    cad = setup(tmp_path, ntfy)
+    iid = call(cad, "E64", typ="STRU")
+    if how == "outside":
+        outside_unit(cad, iid, "E9901")
+    elif how == "feed":
+        cad.outside._county = ({"E9901": "Sampletown FD"}, {})
+        feed_lists(cad, iid, "E9901")
+    elif how == "asked":
+        cad.store.assign(iid, [uid(cad, "DPT242")], "Lt. Ruiz", attach=True)
+    else:
+        cad.store.db.execute("UPDATE incidents SET type = 'MA' WHERE id = ?", (iid,))
+    radio(cad, "button", "b-1")
+    assert pushed(cad, ntfy) == []
+    a = radio(cad, "mayday", "m-1", radio_id="9880002")
+    assert len(maydays(cad, ntfy)) == 1 and a["push_note"] == m.PUSH_OUTSIDE_SCENE
+
+
+def test_a_stale_call_with_other_departments_does_not_push_their_mayday(tmp_path, ntfy):
+    cad = setup(tmp_path, ntfy)
+    iid = call(cad, "E64")
+    outside_unit(cad, iid, "E9901")
+    cad.store.db.execute("UPDATE outside_assignments SET assigned_at = ?", (time.time() - 7 * 3600,))
+    age(cad, iid, 7)
+    radio(cad, "mayday")
+    assert maydays(cad, ntfy) == []
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_stale_call_is_no_open_emergency_for_an_unidentified_radio(tmp_path, ntfy, kind):
+    cad = setup(tmp_path, ntfy)
+    iid = call(cad, "E64")
+    age(cad, iid, 7)
+    radio(cad, kind, unit="")
+    assert sent(cad, ntfy, kind) == []
+    cad.store.db.execute("UPDATE events SET at = ? WHERE incident_id = ?", (time.time() - 5 * 3600, iid))
+    cad.alarms.recheck()                                              # something on it within 6 h: live
+    assert len(sent(cad, ntfy, kind)) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_linked_radio_traffic_keeps_a_call_live_and_an_error_does_too(tmp_path, ntfy, kind, monkeypatch):
+    cad = setup(tmp_path, ntfy)
+    iid = call(cad, "E64")
+    age(cad, iid, 7)
+    assert cad.alarms._live(iid, time.time()) is False
+    cad.record_traffic(tx("old-1", "", source="Fire/EMS 15", talkgroup=307, at=time.time() - 600))
+    cad.store.db.execute("INSERT OR IGNORE INTO radio_links (traffic_id, incident_id, why, unit) VALUES "
+                         "('old-1', ?, 'manual', '')", (iid,))
+    assert cad.alarms._live(iid, time.time()) is True
+    cad.store.db.execute("DELETE FROM radio_links")
+    real = cad.store.one
+
+    def one(sql, *a):
+        if "UNION ALL" in sql:
+            raise RuntimeError("invented")
+        return real(sql, *a)
+    monkeypatch.setattr(cad.store, "one", one)
+    radio(cad, kind, unit="")
+    assert len(sent(cad, ntfy, kind)) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("alias", ["E64P1", "E64 P1", "Engine 64 Mobile", "E-64/P2", "PC SPARE 3", "2391 Chief"])
+def test_our_own_radio_with_an_odd_alias_is_pushed(tmp_path, ntfy, kind, alias):
+    cad = setup(tmp_path, ntfy)
+    radio(cad, kind, unit=alias)
+    assert len(sent(cad, ntfy, kind)) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_alias_in_the_radios_list_counts_too(tmp_path, ntfy, kind):
+    cad = setup(tmp_path, ntfy)
+    call(cad, "E64")
+    cad.radios.heard("p25", "9880001", ALIAS)
+    a = radio(cad, kind, unit="9880001")
+    assert sent(cad, ntfy, kind) == [] and shown(cad, a["id"])[1] == f"Another department's radio: {ALIAS}"
+
+
+def test_two_radios_one_ours_or_one_unnamed(tmp_path, ntfy):
+    cad = setup(tmp_path, ntfy)
+    call(cad, "E64")
+    two = dict(radio_id="9880001, 9880002")
+    theirs = radio(cad, "button", "t-1", unit="E988 P1, T989", **two)
+    assert cad.alarms.push_decision(theirs).reason == m.NOPUSH_OTHER_DEPT
+    half = radio(cad, "button", "t-2", unit="E988 P1, 9880004", radio_id="9880003, 9880004")
+    assert cad.alarms.push_decision(half).reason == m.PUSH_CALL_ON_CHANNEL
+    mine = radio(cad, "button", "t-3", unit="E988 P1, E64 P1", radio_id="9880005, 9880006")
+    assert cad.alarms.push_decision(mine).reason == m.PUSH_OUR_UNIT
