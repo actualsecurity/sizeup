@@ -290,7 +290,7 @@ GET  /api/cad/alarms                      the emergency alarms (sizeup/cad/alarm
                                           settings: {keywords, channels, other, drill, defaults, edited, push}, history}
 POST /api/cad/alarm/<id>/ack              {operator?}  an emergency alarm (or notice) seen: who and when, in the linked
                                           event's chronology too; dispatchers and admins (viewers see it, can't)
-POST /api/cad/alarm/<id>/clear            {operator?}  all clear (resolved, not just seen): its emergency window ends
+POST /api/cad/alarm/<id>/clear            {operator?}  all clear (resolved, not just seen): its button's window ends
                                           (the talkgroup and radio no longer kept with Record off); acknowledges it
                                           too; in the chronology; dispatchers and admins
 POST /api/cad/reminders/ack               {key, operator}: a reminder (sizeup/cad/reminders.py) OK for everyone for the

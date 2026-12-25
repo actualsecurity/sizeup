@@ -1242,11 +1242,18 @@
   .alarm-ack { min-inline-size: 14rem; font-weight: 800; }
   .alarm-unlock { min-block-size: calc(var(--ctl-lg) * 1.25); padding-inline: var(--s-4); background: var(--on-accent);
     color: var(--accent); font-weight: 800; font-size: var(--fs-xl); }
-  .alarm-notices { position: fixed; inset-block-start: var(--hdr-h); inset-inline: 0; z-index: var(--z-popover); display: flex;
+  .alarm-notices { position: fixed; inset-block-start: var(--alarm-top, var(--hdr-h)); inset-inline: 0; z-index: var(--z-popover); display: flex;
     flex-direction: column; gap: var(--s-1); padding: var(--s-2) var(--gutter); background: var(--raised);
     border-block-end: var(--bw-mark) solid var(--err); box-shadow: var(--elev-dialog); }
+  body > header { margin-block-end: var(--alarm-held-h, 0px); }   /* alarm.js: a held mayday covers nothing */
   .alarm-notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
   .alarm-notice b { color: var(--err); }
+  /* maydays waiting for All clear (can be hours): their own scroll, never over the notices or windows */
+  .alarm-held-list { display: flex; flex-direction: column; gap: var(--s-1); max-block-size: 30vh; overflow-y: auto; }
+  .alarm-held-count { font-weight: 700; }
+  .alarm-allclear[aria-disabled="true"] { opacity: 0.5; }
+  .alarm-confirm { z-index: calc(var(--z-toast) - 1); }        /* over the alarm overlay it was asked from */
+  .alarm-confirm-who { margin: 0; font-size: var(--fs-lg); line-height: var(--lh-lg); }
   /* the emergency window (alarms.Windows): "Recording until 20:09 (emergency)", All clear next to Acknowledge */
   .alarm-window { color: var(--warn); font-weight: 700; }
   .alarm-stuck { color: var(--text-2); }               /* "emergency flag stuck on BUS237 (21237)" (#190) */
