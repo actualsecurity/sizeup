@@ -543,7 +543,7 @@ def test_the_route_starts_at_the_fix_and_stays_there_when_the_fix_ages_out(tmp_p
     store = c.store
     c.routes = Routes(lambda: graph, lambda: c.eta, firehouses=lambda: c.firehouses, clock=clock, log=lambda m: None,
                       persist=(lambda: store.meta_get(SAVE_KEY), lambda v: store.meta_put(SAVE_KEY, v)),
-                      keep=lambda u: c.rigs.keep(u))
+                      keep=lambda u, at=None: c.rigs.keep(u, at))
     call(c, "E60")
     c.unit_status(uid(c, "E60"), {"status": "RS"})
     here = [-73.6765432, 41.0050]                        # far from the station, on the north street
@@ -701,6 +701,56 @@ def test_a_standby_hub_changes_no_choice():
 def test_the_revoke_hook_is_free_phone():
     src = (Path(__file__).resolve().parent.parent / "sizeup/api/v1/wire.py").read_text()
     assert "cad.rigs.free_phone(" in src and "cad.rigs.forget(" not in src
+
+
+def test_a_duplicate_call_folded_together_stays_not_in_rig():
+    c, clock = sharing_call()
+    c.rigs.not_in_rig(RIG, TAB)
+    other = c.create({"type": "STRU", "address": "209 Westchester Ave", "lat": CALL[0], "lon": CALL[1], "operator": "x"})
+    with c.store.tx() as db:                       # the feed folds the duplicate: the assignment moves, its id stays
+        db.execute("UPDATE assignments SET incident_id = ? WHERE cleared_at IS NULL", (other["id"],))
+    assert c.rigs.sharing("E60").reason == "not_in_rig"
+
+
+def test_a_trip_ended_at_home_stays_ended_after_a_restart(tmp_path):
+    c, clock = make(tmp_path)
+    inc = call(c, "E60")
+    clear_call(c, clock, inc)
+    c.rigs.take(home_fix(clock), RIG, TAB)
+    clock.t += 5
+    assert refused(c, home_fix(clock)) == "not_sharing"
+    c2, _ = make(tmp_path, clock)
+    assert c2.rigs.sharing("E60").reason == "in_quarters" and c2.locations()["E60"]["where"] == "station"
+    assert refused(c2, fix(clock)) == "not_sharing"
+
+
+@pytest.mark.parametrize("how", ["switch", "phone", "not_in_rig", "standby", "race"])
+def test_nothing_from_a_fix_comes_back(how, monkeypatch):
+    c, clock = make()
+    c.routes = Routes(lambda: None, lambda: c.eta, firehouses=lambda: c.firehouses, clock=clock, log=lambda m: None,
+                      keep=lambda u, at=None: c.rigs.keep(u, at))
+    call(c, "E60")
+    c.unit_status(uid(c, "E60"), {"status": "RS"})
+    c.rigs.take({"lat": 41.0050, "lon": -73.6765432, "at": clock.t}, RIG, TAB)
+    with monkeypatch.context() as mp:
+        if how == "race":                          # another phone chosen between the positions read and the routes
+            real = c.routes.for_map
+            mp.setattr(c.routes, "for_map", lambda *a, **k: (c.rigs.choose_phone(RIG, PHONE), real(*a, **k))[1])
+        c.state()
+    clock.t += mapview.POSITION_MAX_AGE_S + 1      # (no build while it is off: nobody looking)
+    if how == "switch":
+        post(c, action="set", key="on", value=False)
+        post(c, action="set", key="on", value=True)
+    elif how == "phone":
+        post(c, action="clear_phone", id=person(c, RIG))
+        c.rigs.choose_phone(RIG, TAB)
+    elif how == "not_in_rig":
+        c.rigs.not_in_rig(RIG, TAB)
+        call(c, "E60")
+        c.unit_status(uid(c, "E60"), {"status": "RS"})
+    elif how == "standby":
+        c.may_write = lambda: False
+    assert abs(marker(c, "E60")["lon"] - -73.6765432) > 1e-4 and c.routes.private == {}
 
 
 # -- the page ------------------------------------------------------------------------------------------

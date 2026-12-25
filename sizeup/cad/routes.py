@@ -128,7 +128,7 @@ class Routes:
                  clock: Callable[[], float] = time.time, log: Callable[[str], None] = print,
                  spawn: Callable[[Callable[[], None]], None] | None = None,
                  persist: tuple[Callable[[], str | None], Callable[[str], None]] | None = None,
-                 keep: Callable[[str], str | None] = lambda unit: None):
+                 keep: Callable[..., str | None] = lambda unit, at=None: None):
         """spawn(fn): runs the closures' penalties off the state build (a thread; tests: at once). persist: (load,
         save) of the trips and moves as JSON (the CAD's meta: Store.meta_get / meta_put), #453. keep(unit): whose
         device's fix may still be kept for this unit, None when none (cad/rigs.py). While it is the same one, its last fix, gone quiet, still starts the
@@ -276,10 +276,15 @@ class Routes:
             del self.cache[k]
         for u in [u for u, t in self.trips.items() if t.get("private") and self.keep(u) != t["private"]]:
             del self.trips[u]
+        for k in [k for k, f in self.failed.items() if f[4:] == (True,) and self.keep(k[0]) is None]:
+            del self.failed[k]
 
     def _owner(self, m: dict):
-        """False, or for a marker placed by a device's fix: whose (never saved either way)."""
-        return (self.keep(m["unit"]) or True) if _private(m) else False
+        """False, or for a marker placed by a device's fix: whose (never saved either way; True: nobody's any more,
+        gone at the next build)."""
+        if not _private(m):
+            return False
+        return self.keep(m["unit"], m.get("at") if m.get("source") == RIG_LOGIN else None) or True
 
     def _for_map(self, markers: list[dict], now: float, incidents: list[dict] | None) -> dict:
         self._forget_private(now)
@@ -331,6 +336,8 @@ class Routes:
                         n += 1
                         new = self._route(g, m, msig, pens, p, why, now, call, self._start(prev, m, now))
                         if new is not None:
+                            if prev is not None and prev.get("private") and not new["private"]:
+                                new["private"] = prev["private"]    # (it starts from where the fix had it)
                             ent = new
                         elif why == "new" and not (ent and ent.get("by") == "line" and ent["to"] == m["line_to"]):
                             ent = None
@@ -379,7 +386,7 @@ class Routes:
         ent = {"to": to, "origin": a, "anchor": here, "coords": [a, to], "cum": [0.0, d], "m": d,
                "s": eta.drive_s(a, to, p), "sig": None, "from": "status", "at": now, "why": "line", "fix_at": None,
                "away": 0, "along": 0.0, "remain": d, "by": "line", "number": m.get("incident_number") or "",
-               "private": self._owner(m)}
+               "private": self._owner(m) or (prev or {}).get("private", False)}
         ent["move"] = make_move(now, d, ent["s"], ease=False, short=st[2]) if st else None
         self.cache[(m["unit"], m["incident_id"])] = ent
         return ent
@@ -434,7 +441,11 @@ class Routes:
             fix = ([m["lon"], m["lat"]], m["at"] if _num(m.get("at")) else now)
             if m.get("source") == RIG_LOGIN:       # a sign-in's: kept apart, only while it shares (_forget_private)
                 self.fixes.pop(u, None)
-                self.private[u] = (*fix, self.keep(u))
+                owner = self.keep(u, m.get("at"))
+                if owner:
+                    self.private[u] = (*fix, owner)
+                else:
+                    self.private.pop(u, None)
             else:
                 self.private.pop(u, None)
                 self.fixes[u] = fix

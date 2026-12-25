@@ -18,12 +18,14 @@ handover forgets every fix, and the rigs are placed by status again (mapview.loc
     positions()            {unit: position}: what Cad.positions returns
     forget(email)          drop this sign-in's fix now (deactivated, or the tie changed)
 
-The database keeps the choice only: the device's id and the call "not in the rig" was said on (operators.rig_phone /
-rig_out), never where anything is. A fix never writes and never moves a unit's status.
+The database keeps only: the device's id and the assignment "not in the rig" was said at (operators.rig_phone /
+rig_out), and which trips home a device ended (meta: unit id -> the clear's time). Never where anything is. A fix
+never moves a unit's status.
 """
 
 from __future__ import annotations
 
+import json
 import threading
 from typing import NamedTuple
 
@@ -42,6 +44,7 @@ JUMP_MS = 60.0                    # farther than this speed allows (plus JUMP_SL
 JUMP_SLACK_M = 150.0
 HOME_FIXES = 2                    # returning: this many fixes in a row at its own station (AT_HOME_KM) and it is in quarters
 MAX_DEVICE_ID = 128
+HOME_KEY = "rigs.home"            # the CAD's meta: the trips home devices have ended, kept across a restart
 MAX_HELD = 500                    # (units x sources: far more than a department has)
 
 
@@ -77,7 +80,8 @@ class Rigs:
         self._jump: dict[str, dict] = {}                    # unit -> a refused jump, waiting for a second to agree
         self._forgot: dict[str, int] = {}                   # email -> how often dropped (a take() under way sees it)
         self._near: dict[str, tuple] = {}                   # unit -> (the clear's time, email, fixes in a row at its station)
-        self._done: dict[int, float] = {}                   # unit id -> the clear whose trip home its device ended
+        self._done: tuple | None = None                     # (state_rev, {unit id: the clear's time}) as read from meta
+        self._epoch = 0                                     # moves with every Settings change (prune): see keep()
         self._rows: tuple | None = None                     # (key, units by name, open incidents, clears, quarters)
 
     # -- who and when -------------------------------------------------------------------------------------------
@@ -106,12 +110,22 @@ class Rigs:
         t = self._tied().get(unit)
         return (t[1] or None) if t else None
 
-    def keep(self, unit: str) -> str | None:
-        """For what is worked out from a fix (routes.py): who it belongs to while it may be kept, else None."""
+    def keep(self, unit: str, at: float | None = None) -> str | None:
+        """For what is worked out from a fix (routes.py): whose it is while it may be kept, else None. The answer
+        changes with another device, a drop, a Settings change and a new assignment, so nothing outlives any of them.
+        at: only if the fix of that time is still the one held (a choice changed since it was read: None)."""
+        epoch, dropped = self._epoch, dict(self._forgot)          # read first: a change after this shows next time
         t = self._tied().get(unit)
-        if t is None or not t[1] or not self.sharing(unit).on:
+        if t is None or not t[1] or not self.cad.may_write() or not self.sharing(unit).on:
             return None
-        return f"{t[0]} {t[1]}"
+        if at is not None:
+            with self._lock:
+                held = self._held.get((unit, SOURCE))
+            if held is None or held[0]["at"] != at or held[1:] != t[:2]:
+                return None
+        r = self.cad.store.one("SELECT MAX(a.id) AS id FROM assignments a JOIN units u ON u.id = a.unit_id "
+                               "WHERE u.name = ?", (unit,))
+        return f"{epoch} {dropped.get(t[0], 0)} {r['id']} {t[0]} {t[1]}"
 
     # -- the chosen device --------------------------------------------------------------------------------------
 
@@ -120,11 +134,15 @@ class Rigs:
         return self.cad.store.one("SELECT id, name, email, rig_unit, rig_phone, rig_out FROM operators WHERE email = ? "
                                   "AND active = 1 AND rig_unit != ''", (email,)) if email else None
 
-    def _write(self, row: dict, column: str, value: str, what: str, old: str, new: str) -> None:
+    def _write(self, row: dict, column: str, value: str, what: str, old: str, new: str, was: str | None = None) -> None:
         """One choice saved and audited (never the device's id). A standby hub: FencedWrite, nothing written."""
         settings, now = self.cad.settings, self.cad.store.clock()
         with self.cad.store.tx() as db:
-            db.execute(f"UPDATE operators SET {column} = ?, updated_at = ? WHERE id = ?", (value, now, row["id"]))
+            done = db.execute(f"UPDATE operators SET {column} = ?, updated_at = ? WHERE id = ?"
+                              + (f" AND {column} = ?" if was is not None else ""),
+                              (value, now, row["id"], *(() if was is None else (was,)))).rowcount
+            if not done:
+                return
             settings._audit(db, now, settings.recorded(row["name"], row["email"]), "users",
                             f"{row['name']} ({what})", old, new)
 
@@ -157,21 +175,23 @@ class Rigs:
         if row is None or not device or row["rig_phone"] != device:
             return                                              # another of their devices: the rig's stays
         self._drop(row["email"])
-        self._write(row, "rig_phone", "", "rig phone", "chosen", "")
+        self._write(row, "rig_phone", "", "rig phone", "chosen", "", was=device)
 
     def not_in_rig(self, email: str, device: str) -> None:
         row = self._chosen(email, device)
         self._drop(row["email"])
-        units, open_ids, clears, _ = self._board(self.cad.clock())
-        u = units.get(row["rig_unit"])
-        if u is None:
-            return
-        if u.get("incident_id") in open_ids and self.cad.lists.role(u["status"]) != "free":
-            call = u["incident_id"]
-        else:
-            call = (clears.get(u["id"]) or {}).get("incident_id")
-        if call is not None and row["rig_out"] != str(call):
-            self._write(row, "rig_out", str(call), "rig sharing", "on", "not in the rig")
+        r = self.cad.store.one("SELECT MAX(a.id) AS id FROM assignments a JOIN units u ON u.id = a.unit_id "
+                               "WHERE u.name = ?", (row["rig_unit"],))
+        mark = str(r["id"] or 0)
+        if row["rig_out"] != mark:
+            self._write(row, "rig_out", mark, "rig sharing", "on", "not in the rig")
+
+    def _moved_on(self, unit_id: int, mark: int) -> bool:
+        """Put on another call since that assignment: a newer one, on an incident none of the older ones are on."""
+        return self.cad.store.one(
+            "SELECT 1 AS x FROM assignments n WHERE n.unit_id = ? AND n.id > ? AND n.incident_id NOT IN "
+            "(SELECT incident_id FROM assignments o WHERE o.unit_id = ? AND o.id <= ?) LIMIT 1",
+            (unit_id, mark, unit_id, mark)) is not None
 
     def _board(self, now: float) -> tuple[dict, set, dict, dict]:
         """(units by name, the open incidents' ids, each unit's latest clear, when each last reported in quarters):
@@ -199,7 +219,18 @@ class Rigs:
 
     def arrived(self, unit_id: int, cleared_at: float) -> bool:
         """Its device brought it back to its station from that clear: no trip home is left to estimate (Cad.clears)."""
-        return self._done.get(unit_id) == cleared_at
+        return self._trips_ended().get(unit_id) == cleared_at
+
+    def _trips_ended(self) -> dict[int, float]:
+        store = self.cad.store
+        got, rev = self._done, store.state_rev
+        if got is None or got[0] != rev:
+            try:
+                doc = {int(k): float(v) for k, v in json.loads(store.meta_get(HOME_KEY) or "{}").items()}
+            except (ValueError, TypeError, AttributeError):
+                doc = {}
+            got = self._done = (rev, doc)
+        return got[1]
 
     def _sharing(self, unit: str, now: float, on: bool, ties: dict) -> Sharing:
         if not on:
@@ -209,20 +240,18 @@ class Rigs:
         if unit not in ties or u is None or mapview.is_placeholder(u, self.cad.lists):
             return Sharing(False, "not_tied", None)
         role = self.cad.lists.role(u["status"])
-        out = ties[unit][2]                                 # "not in the rig", said on this call
+        out = ties[unit][2]                                 # "not in the rig": off until another call
+        if out and not self._moved_on(u["id"], int(out)):
+            return Sharing(False, "not_in_rig", None)
         if role == "oos":
             return Sharing(False, "not_on_call", None)
         if u.get("incident_id") in open_ids and role != "free":
-            if out == str(u["incident_id"]):
-                return Sharing(False, "not_in_rig", None)
             since = u.get("assigned_at") or u.get("status_at")
             if since and now < since + ON_CALL_MAX_S:
                 return Sharing(True, "on_call", since + ON_CALL_MAX_S)
             return Sharing(False, "not_on_call", None)
         station = next((f for f in self.cad.firehouses if f["name"] == u.get("station")), None)
         clear = clears.get(u["id"])
-        if clear and out == str(clear["incident_id"]):
-            return Sharing(False, "not_in_rig", None)
         if clear and self.arrived(u["id"], clear["cleared_at"]):
             return Sharing(False, "in_quarters", None)
         # reported in quarters since it cleared: that trip home is over, whatever its status says later
@@ -293,8 +322,11 @@ class Rigs:
         self._near[unit] = (clear["cleared_at"], email, n)
         if n < HOME_FIXES:
             return
+        ended = dict(self._trips_ended())
+        ended[u["id"]] = clear["cleared_at"]
+        self.cad.store.meta_put(HOME_KEY, json.dumps(ended))
+        self._done = None
         with self._lock:
-            self._done[u["id"]] = clear["cleared_at"]
             self._held.pop((unit, SOURCE), None)
             self._near.pop(unit, None)
         raise FixRefused("not_sharing", f"{unit} is not sharing its location (in_quarters)")
@@ -367,7 +399,8 @@ class Rigs:
 
     def prune(self) -> None:
         """A Settings change (the switch, a tie, a person): what may no longer be shared goes now."""
-        self._rows = None
+        self._rows, self._done = None, None
+        self._epoch += 1
         self.positions()
 
     def forget(self, email: str) -> None:
