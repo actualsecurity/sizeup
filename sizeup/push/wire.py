@@ -1,0 +1,34 @@
+"""The hub's hook (sizeup/app.py make_server). Builds the service; reads and writes nothing. Without the app's sign-in,
+a platform application, the master switch and the `push` feature it stays idle."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from sizeup.cad.settings import NOTIFY_SECTION
+from sizeup.push import service, sns
+from sizeup.push.store import Store
+
+
+def wire(app, switches, signin=None, draining=None, log=print, env=None):
+    """signin: the app's sign-in service (device_active, session_live, add_revoke_hook, has_alerts), or None: push stays off.
+    switches: api.v1 Switches. draining: () -> bool, the server is handing over."""
+    cfg, cad = app.cfg, app.cad
+    if not cfg.cad_db:
+        return None
+    store = Store(Path(cfg.cad_db).parent / "hub.sqlite", may_write=app.fence.ok if app.fence is not None else None)
+    svc = service.PushService(
+        store, sns.Apps.from_env(env), cad, cad.settings.standing_readonly, signin=signin,
+        active=lambda: switches.allows("push"), critical_on=cfg.mobile_critical_alerts,
+        settings=lambda: (cad.settings.section(NOTIFY_SECTION) or {}).get("devices") or {},
+        draining=draining, log=log)
+    service.install(svc)
+    cad.alarms.on_push = svc.due           # (does nothing, and writes nothing, while push is off)
+    if signin is not None:                 # (#1252: a phone with working alerts is not signed out for being idle)
+        signin.has_alerts = svc.working
+    health = getattr(app, "health", None)
+    if health is not None and getattr(health, "feeds", None) is not None:
+        rows = health.feeds
+        health.feeds = lambda: rows() + [r for r in [svc.health_row()] if r]
+    if svc.ready():
+        svc.start()
+    return svc

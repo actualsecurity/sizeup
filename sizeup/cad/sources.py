@@ -204,7 +204,7 @@ from sizeup.logerr import kind as errkind
 from sizeup.cad import feedtypes, pagematch, pagenest
 from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, snap
 from sizeup.cad.store import OPEN, TZ, CadError
-from sizeup.dispatch import highway, near_marker, parse, same_marker, split_joined
+from sizeup.dispatch import addresses, highway, near_marker, parse, same_marker, split_joined
 from sizeup.fence import FencedWrite
 from sizeup import addrunit
 from sizeup.geo import houserange
@@ -2930,11 +2930,11 @@ class Sources:
                     self.store._event(db, old, "feed", f"{label}: merged into {_ref(i)}"
                                       + ("" if dismiss or fold else " (kept: check it)"), at=now)
                 if fold:                                     # closed in the same transaction as the move
-                    self.store.close_in(db, old, DUPLICATE, label, now)
+                    self.store.close_in(db, old, DUPLICATE, label, now, into=iid)
             self.log(f"incident sources: MERGE {label}: event {old or 'none'} -> {iid}"
                      + (", dismissed" if dismiss else ", closed as a duplicate" if fold else ""))
             if dismiss:
-                self.store.dismiss(old, operator=label, reason=f"merged into {_ref(self.store.incident(iid))}")
+                self.store.dismiss(old, operator=label, reason=f"merged into {_ref(self.store.incident(iid))}", into=iid)
             if fold:
                 self.cad.radiolog.units_soon(iid)            # the units moved: their radio since dispatch here
             if (dismiss or fold) and pages:
@@ -3190,6 +3190,43 @@ class Sources:
         r = self._report(PAGING, ref)
         return r["incident_id"] if r else None
 
+    def _reading(self, at: float, location: str, units, typ: str, data: dict, exclude: int | None = None) -> str:
+        """The address to match a page on: as read (its first), or another its own words also say, when that one is an
+        open county call's and the first is no open incident's. 60 Control says the address twice, and speech-to-text may
+        garble one of them. Two readings of one address only: said in the same page, on a like street or with the same
+        number. The county's number exactly, the same kind of call, and every rule a join has (match_all or the score's
+        "strong", the time window, the veto); two calls it could be: as read."""
+        kp = place_key(location)
+        if kp is None or kp[0] != "addr" or not kp[1]:
+            return location
+        others = []
+        for line in pagenest.transcript(data.get("lines")):
+            said = addresses(line)
+            if any(same_place(location, x) for x in said):
+                others += [x for x in said if not same_place(location, x)]
+        others = [x for x in dict.fromkeys(others) if (k := place_key(x)) is not None and k[0] == "addr"
+                  and (k[1] == kp[1] or self._like_street(k[4], kp[4]))]
+        if not others:
+            return location
+        for inc in self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))}) AND created_at "
+                                "BETWEEN ? AND ?", (*OPEN, at - MATCH_WINDOW_S, at + MATCH_WINDOW_S)):
+            if inc["id"] != exclude and any(place_key(x) is not None and same_place(location, x) for x in
+                                            (match_address(inc), inc["place_address"], inc["geo_label"])):
+                return location                              # an open incident at the address as read
+        found = {}
+        for x in others:
+            rec = dict(data, location=x, units=list(units or []), at=at)
+            inc, _ = self.match_all(PAGING, at, x, units, typ, exclude=exclude, towns=data.get("towns") or ())
+            if inc is None or not self._has_feed(inc["id"]):
+                ev = self.page_feed(at, x, rec, exclude=exclude)
+                inc = ev.inc if ev is not None and ev.decision == "strong" else None
+            if inc is None or not self._page_same_call(inc, at, typ) or self._vetoed(inc, x, rec):
+                continue
+            best = self._best_feed(inc["id"])
+            if self._number_fit_of(inc, json.loads(best["data"] or "{}"), x) == "exact" and self._kind_fits(inc, typ):
+                found.setdefault(inc["id"], x)
+        return next(iter(found.values())) if len(found) == 1 else location
+
     def page(self, ref: str, at: float, location: str, units, data: dict) -> tuple[str, list[dict] | int]:
         """A page for us that made no incident yet: ("attached", id) to the incident a feed has for it, else
         ("create", the incidents it may be the same as, nearest first): the caller makes it now, then
@@ -3204,6 +3241,7 @@ class Sources:
             if known is not None:                            # this very page is on an incident already (its monitor
                 return "attached", known                     # incident gone: a restart, a failover, an hour later)
             typ = str((data.get("f") or {}).get("type") or "")
+            location = rec["location"] = self._reading(at, location, units, typ, data)
             inc, similar = self.match_all(PAGING, at, location, units, typ, towns=data.get("towns") or ())
             open_hit = inc is not None
             if inc is not None and self._has_feed(inc["id"]) and not self._page_same_call(inc, at, typ):
@@ -3431,6 +3469,7 @@ class Sources:
             if rep is None or rep["incident_id"] != iid or own["status"] != "queued" or self._has_feed(iid):
                 return "own", None
             typ = str((data.get("f") or {}).get("type") or "")
+            location = rec["location"] = self._reading(at, location, units, typ, data, exclude=iid)
             inc, similar = self.match_all(PAGING, at, location, units, typ, exclude=iid, towns=data.get("towns") or ())
             open_hit = inc is not None
             if inc is not None and self._has_feed(inc["id"]) and not self._page_same_call(inc, at, typ):
@@ -3465,7 +3504,7 @@ class Sources:
                     if ev is not None and ev.decision == "strong":
                         self._matched_by(ev, rec, card=iid)
                     self._moved(iid, join["id"])
-                    self.store.dismiss(iid, operator=PAGING_LABEL, reason=f"attached to {_ref(join)}")
+                    self.store.dismiss(iid, operator=PAGING_LABEL, reason=f"attached to {_ref(join)}", into=join["id"])
                     self.log(f"incident sources: page event {iid} attached to event {join['id']}, dismissed")
                     return "attached", join["id"]
             if ev is not None:                               # weak, or strong on a card a person touched: the button
@@ -3502,8 +3541,10 @@ class Sources:
                     continue                                 # possibly another open call: a person decides
                 d = json.loads(rep["data"] or "{}")
                 typ = str((d.get("f") or {}).get("type") or p["type"] or "")
-                best, _ = self.match_all(PAGING, rep["first_seen"], d.get("location") or match_address(p),
-                                         d.get("units") or [], typ, exclude=p["id"], towns=d.get("towns") or ())
+                where = self._reading(rep["first_seen"], d.get("location") or match_address(p), d.get("units") or [], typ, d,
+                                      exclude=p["id"])
+                best, _ = self.match_all(PAGING, rep["first_seen"], where, d.get("units") or [], typ,
+                                         exclude=p["id"], towns=d.get("towns") or ())
                 if best is not None and best["id"] == iid and self._page_same_call(best, rep["first_seen"], typ):
                     out.append(p)
                 elif inc["source"] == ALERT_SOURCE:          # the airport alert level's incident (#369): as page() joins it
@@ -3514,7 +3555,7 @@ class Sources:
                         out.append(p)
                 elif (best is None or not self._has_feed(best["id"])) and inc["source"] != ALERT_SOURCE:
                     rec = dict(d, at=rep["first_seen"])      # scored (pagematch), as page() does
-                    ev = self.page_feed(rep["first_seen"], d.get("location") or match_address(p), rec, exclude=p["id"])
+                    ev = self.page_feed(rep["first_seen"], where, rec, exclude=p["id"])
                     if ev is not None and ev.inc["id"] == iid:
                         if ev.decision == "strong":
                             out.append(dict(p, _scored=ev))
@@ -3554,7 +3595,8 @@ class Sources:
                         self.on_page_swept(p, iid, rec)
                     except Exception as e:  # noqa: BLE001 - the move stands whatever a listener does
                         self.log(f"incident sources: page swept: {type(e).__name__}")
-                self.store.dismiss(p["id"], operator=PAGING_LABEL, reason=f"the same call as {_ref(inc)}" + (", closed" if closed else ""))
+                self.store.dismiss(p["id"], operator=PAGING_LABEL, into=iid,
+                                   reason=f"the same call as {_ref(inc)}" + (", closed" if closed else ""))
                 self.log(f"incident sources: page event {p['id']} attached to {'closed ' if closed else ''}event {iid}, dismissed")
                 n += 1
         return n
@@ -4442,7 +4484,7 @@ class Sources:
                            "excluded.merged_at, merged_by = excluded.merged_by, undone_at = NULL, undone_by = '', "
                            "ref = excluded.ref, undo = excluded.undo",
                            (card, into, rep["ref"], now, now, operator or "", json.dumps(undo, default=str)))
-            self.store.dismiss(card, operator=operator or "", reason=f"merged into {_ref(t)}")
+            self.store.dismiss(card, operator=operator or "", reason=f"merged into {_ref(t)}", into=into)
             self.log(f"incident sources: page event {card} merged into event {into} by a person")
             return self.store.incident(into)
 
@@ -4494,7 +4536,32 @@ class Sources:
                 self.store._event(db, t["id"], "feed", f"Page card {_ref(c)} taken back out{by}", operator or "", at=now)
             self._pop(card, pagenest.SEPARATED)              # undone: a person says two calls
             self.log(f"incident sources: page event {card} merge into event {t['id']} undone")
+            try:                                             # last, and its own: it never leaves an undo half done
+                self._page_urgency_undone(t["id"], c, m["ref"])
+            except Exception as e:  # noqa: BLE001 - only the app's alerts read this record
+                self.log(f"incident sources: event {t['id']} page urgency record not updated: {type(e).__name__}")
             return self.store.incident(card)
+
+    def _page_urgency_undone(self, iid: int, card: dict, ref: str) -> None:
+        """The record that the merged card's page made this event an emergency for the app's alerts (store.py
+        page_emergency), taken off with the page; made again when a page still on the event is one."""
+        was = self.store.one("SELECT at, type, subtype FROM incident_page_emergencies WHERE incident_id = ?", (iid,))
+        if was is None:
+            return
+        page = self._report(PAGING, ref)
+        f = (json.loads(page["data"] or "{}").get("f") or {}) if page else {}
+        theirs = {(card["type"] or "", card["subtype"] or ""), (f.get("type") or "", f.get("subtype") or "")}
+        if (was["type"], was["subtype"]) not in theirs:       # another page's, or a duplicate's
+            return
+        left = [json.loads(r["data"] or "{}").get("f") or {} for r in self.store.q(
+            "SELECT data FROM source_reports WHERE source = ? AND incident_id = ?", (PAGING, iid))]
+        with self.store.tx() as db:
+            db.execute("DELETE FROM incident_page_emergencies WHERE incident_id = ?", (iid,))
+            for f in left:
+                typ, sub = f.get("type") or "", f.get("subtype") or ""
+                if self.cad.lists.is_emergency(typ, sub):
+                    self.store.page_emergency(db, iid, typ, sub, was["at"])
+                    break
 
     def _put_back(self, t: dict, undo: dict) -> None:
         """unmerge_page: the feed's incident as it was before the merge, field by field, where nothing changed since."""

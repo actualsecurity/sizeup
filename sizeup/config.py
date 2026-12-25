@@ -250,6 +250,7 @@ class Config:
     # [mobile] (sizeup/api/v1, docs/mobile-api.md "Sharing the production hub", #619): the hub's own, never a station's.
     # Off unless the section says `enabled = true`: /api/v1 then answers 404 beside its meta.
     mobile_enabled: bool = False
+    mobile_critical_alerts: bool = False    # Apple approved the app's Critical Alerts entitlement (#563)
     mobile_max_requests: int = DEFAULT_MAX_REQUESTS      # v1's share of concurrent requests
     mobile_max_streams: int = DEFAULT_MAX_STREAMS      # ... and of open streams (none yet)
     mobile_features: tuple = ()                        # the app features switched on (MOBILE_FEATURES); none
@@ -614,11 +615,15 @@ def _mobile(data: dict, role: str) -> dict:
         return {}
     if role == "station":
         raise ConfigError("[mobile]: the hub's section, not a station's")
-    mo = _take(data["mobile"], "mobile", {"enabled", "features", "max_requests", "max_streams", "clients", "apple_team_id",
+    mo = _take(data["mobile"], "mobile", {"enabled", "features", "max_requests", "max_streams", "critical_alerts", "clients", "apple_team_id",
                                           "apple_bundle_ids", "android_package", "android_sha256"})
     enabled = mo.get("enabled", False)
     if not isinstance(enabled, bool):
         raise ConfigError("mobile.enabled: true or false")
+
+    critical = mo.get("critical_alerts", False)
+    if not isinstance(critical, bool):
+        raise ConfigError("mobile.critical_alerts: true or false")
 
     def whole(key: str, default: int, bounds: tuple[int, int]) -> int:
         v = mo.get(key, default)
@@ -628,9 +633,11 @@ def _mobile(data: dict, role: str) -> dict:
     features = mo.get("features", [])
     if not isinstance(features, list) or not all(f in MOBILE_FEATURES for f in features):
         raise ConfigError(f"mobile.features: a list of {', '.join(MOBILE_FEATURES)}")
+    if "push" in features and "auth" not in features:       # an alert goes only to a signed-in phone
+        raise ConfigError("mobile.features: push needs auth")
     if "stream" in features and "auth" not in features:
         raise ConfigError('mobile.features: "stream" needs "auth" (who may be told of a change is asked of the sign-in)')
-    return dict(mobile_enabled=enabled,
+    return dict(mobile_enabled=enabled, mobile_critical_alerts=critical,
                 mobile_features=tuple(features),
                 mobile_max_requests=whole("max_requests", DEFAULT_MAX_REQUESTS, MOBILE_REQUESTS_RANGE),
                 mobile_max_streams=whole("max_streams", DEFAULT_MAX_STREAMS, MOBILE_STREAMS_RANGE),
@@ -638,7 +645,7 @@ def _mobile(data: dict, role: str) -> dict:
 
 
 # the features a config can switch on; the others (switches.FEATURES) wait for the pull request that proves them
-MOBILE_FEATURES = ("auth", "reads", "stream", "incoming_page", "responders", "rig_choice")
+MOBILE_FEATURES = ("auth", "reads", "stream", "push", "incoming_page", "responders", "rig_choice")
 MOBILE_CLIENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MOBILE_HTTPS_URI = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^\s#*?]*")    # an app link: no wildcard, no query
 MOBILE_STRINGS = {"apple_team_id": re.compile(r"[A-Z0-9]{10}"),
@@ -653,6 +660,9 @@ MOBILE_LISTS = {"apple_bundle_ids": re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,150}
 MOBILE_ENV = {"enabled": "SIZEUP_MOBILE_ENABLED", "features": "SIZEUP_MOBILE_FEATURES",
               "clients": "SIZEUP_MOBILE_CLIENTS", "apple_team_id": "SIZEUP_MOBILE_APPLE_TEAM_ID",
               "apple_bundle_ids": "SIZEUP_MOBILE_APPLE_BUNDLE_IDS"}
+# [mobile] critical_alerts from the environment, apart from the others: a bad value means off (time-sensitive), never the
+# app's API off
+MOBILE_CRITICAL_ENV = "SIZEUP_MOBILE_CRITICAL_ALERTS"
 
 
 def _mobile_env() -> dict:
@@ -694,9 +704,15 @@ def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
     mobile = checked(data)
     if role != "hub":
         return mobile
+    critical = os.environ.get(MOBILE_CRITICAL_ENV, "").strip()
+    if critical and critical != "none":
+        mobile = {**mobile, "mobile_critical_alerts": critical == "true"}
     try:
         env = _mobile_env()
-        return checked({**data, "mobile": {**data.get("mobile", {}), **env}}) if env else mobile
+        if not env:
+            return mobile
+        merged = checked({**data, "mobile": {**data.get("mobile", {}), **env}})
+        return {**merged, "mobile_critical_alerts": mobile.get("mobile_critical_alerts", False)}
     except ConfigError as e:
         return {**mobile, "mobile_enabled": False, "mobile_note": f"off: a SIZEUP_MOBILE_ value is not valid ({e})"}
 

@@ -28,7 +28,7 @@ ENDED_LIST_S = 600.0           # GET lists the ones ended this recently beside t
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS incoming_pages (prealert_id INTEGER PRIMARY KEY, ring_at REAL, paged_at REAL NOT NULL, "
     "person_id INTEGER NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL, callsign TEXT NOT NULL DEFAULT '', "
-    "cancelled_at REAL, last_at REAL NOT NULL)",
+    "cancelled_at REAL, last_at REAL NOT NULL, another_call INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS incoming_page_keys (person_id INTEGER NOT NULL, key TEXT NOT NULL, prealert_id INTEGER, "
     "result TEXT NOT NULL, accepted_at REAL, at REAL NOT NULL, cancel TEXT, PRIMARY KEY (person_id, key))",
 )
@@ -67,6 +67,9 @@ class IncomingPages:
         with self.store.lock:
             for stmt in SCHEMA:
                 self.store.db.execute(stmt)
+            have = {r[1] for r in self.store.db.execute("PRAGMA table_info(incoming_pages)")}
+            if "another_call" not in have:         # a table from before the press recorded it: not said, so 0
+                self.store.db.execute("ALTER TABLE incoming_pages ADD COLUMN another_call INTEGER NOT NULL DEFAULT 0")
 
     def may_send(self, email: str) -> dict | None:
         """The person's operators row when they may send an incoming page now, else None. Anything unclear is None."""
@@ -235,7 +238,7 @@ class IncomingPages:
             accepted = now if result in ("raised", "joined") else None
             with self.store.tx() as db:
                 if accepted is not None:
-                    pid = self._add(db, pid, who, key, at, now)
+                    pid = self._add(db, pid, who, key, at, now, another_call)
                 self._keep(db, who["id"], key, pid, result, accepted, now)
             if result == "raised":
                 pa._match_recent(pid, at)          # a call made just before it, as for a ring
@@ -263,7 +266,7 @@ class IncomingPages:
             return "already_raised", hit["id"]
         return "joined", hit["id"]
 
-    def _add(self, db, pid: int | None, who: dict, key: str, at: float, now: float) -> int:
+    def _add(self, db, pid: int | None, who: dict, key: str, at: float, now: float, another_call: bool) -> int:
         shown, ring_at, last = _shown(who["name"]), None, at
         if pid is None:
             pid = db.execute("INSERT INTO prealerts (ntfy_id, topic, at, received_at, source, title, message, test, status, "
@@ -275,8 +278,8 @@ class IncomingPages:
             ring_at = p[1] if p[1] is not None else p[0]       # no press row yet: the row is the ring's
             last = max(at, ring_at)
         db.execute("INSERT OR REPLACE INTO incoming_pages (prealert_id, ring_at, paged_at, person_id, key, name, callsign, "
-                   "cancelled_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)",
-                   (pid, ring_at, at, who["id"], key, who["name"], who["callsign"], last))
+                   "cancelled_at, last_at, another_call) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+                   (pid, ring_at, at, who["id"], key, who["name"], who["callsign"], last, int(another_call)))
         self.pa._log(db, f"Incoming page sent by {shown}", operator=self.settings.recorded(who["name"], who["email"]), at=at)
         return pid
 

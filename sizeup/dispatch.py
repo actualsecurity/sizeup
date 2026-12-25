@@ -572,6 +572,15 @@ def _said_before(text: str, at: int, quals: list[tuple[str, str]]) -> str:
     return dict(quals).get(m.group(1), "") if m else ""
 
 
+def addresses(text: str) -> list[str]:
+    """Every numbered street address the page's words say, in order, each once ("47473 Sample Ford Avenue ... repeating,
+    473 Sampleford Avenue": both). parse() keeps the first."""
+    t = undouble(re.sub(r"\b(\d+)(?:\s+\1\b)+", r"\1", _spoken_digits(_norm(text or ""))))
+    for p in (UNIT, EMD, TIME_OUT):
+        t = p.sub(" , ", t)
+    return list(dict.fromkeys(f"{m.group(1)} {_clean_street(m.group(2))}" for m in ADDRESS.finditer(t)))
+
+
 def parse(text: str, known=None, qualifiers=None) -> Dispatch:
     """known: the configured apparatus (the station's roster), for "Engine 59/63" (_unit_slash). qualifiers: the
     location qualifiers as said -> their codes ({"across from": "ACROSS"}; None: the CAD's defaults)."""

@@ -28,6 +28,10 @@ from tests.test_settings import post
 # here, each with the reason, and the owner decides the boundary. A route that changes a unit, an acknowledgement, a
 # note, a dispatch or an incident is never allowed here (docs/mobile-api.md "Scope").
 DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
+    ("PUT", "/api/v1/me/push"): "a phone registers its own push address: its own row in push_phones, hub.sqlite (#563)",
+    ("DELETE", "/api/v1/me/push"): "a phone removes its own push address: its own rows in hub.sqlite (#563)",
+    ("PUT", "/api/v1/me/push-choices"): "a person's own alert choices: their row in push_choices, hub.sqlite (#563)",
+    ("PUT", "/api/v1/me/push-tests/{key}"): "one test alert to the caller's own phone: a push_outbox row (#563)",
     # (decided 2026-12-24, docs/mobile-api.md "Scope"): these write the pre-alert's own tables, never a call or a unit
     ("PUT", "/api/v1/me/incoming-pages/{key}"): "raising an incoming page, by a person an admin allowed to (#1229)",
     ("PUT", "/api/v1/me/incoming-pages/{key}/cancellation"): "cancelling the person's own incoming page (#1229)",
@@ -125,7 +129,8 @@ def all_gets(cad):
              "/api/v1/stream": ""}
     out = []
     for r in ROUTES:
-        if r.method != "GET" or r.path == "/api/v1/meta":
+        # (/me/push reads hub.sqlite, never the CAD's tables: tests/test_push.py shows a read creates nothing there)
+        if r.method != "GET" or r.path in ("/api/v1/meta", "/api/v1/me/push"):
             continue
         if "{id}" in r.path:
             out += [(r.path.replace("{id}", str(i)), "") for i in cad.ids + [999999]]       # and one that is not there

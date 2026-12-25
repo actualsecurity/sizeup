@@ -1874,13 +1874,15 @@ def test_a_held_radio_change_goes_out_with_no_further_commit(tmp_path, monkeypat
     r = Rig(tmp_path, live=True)
     try:
         r.feed.prepare()
+        sub, got = r.feed.subscribe(), []               # first: the recorder may tell the call while it is made
         inc = r.incident(("E63",))
-        sub, got = r.feed.subscribe(), []
 
         def calls():
             got.extend(c for c in sub.get(0.05) if c.kind == "incident" and c.id == str(inc["id"]))
             return len(got)
         wait_for(calls)
+        time.sleep(0.2)                                  # (the dispatch's own change too, before the radio's)
+        calls()
         for k in (1, 2):
             seen = len(got)
             r.cad.comms.record(radio_tx(f"fg-{k}", r.clock.t + k, rig="E63", text=f"made-up words {k}"))
@@ -1930,6 +1932,16 @@ def test_a_device_opening_streams_it_never_reads_holds_no_threads(hub, monkeypat
     finally:
         for s in socks:
             s.close()
+
+
+def test_a_stream_evicted_before_its_server_thread_is_ready_is_still_shut(rig):
+    """The client has its 200 before the server's thread gets to the stream (a loaded machine): a newer one takes its
+    slot in between, and the connection is shut as soon as that thread arrives, not after STREAM_WRITE_S."""
+    old = [rig.v1.respond("GET", "/api/v1/stream", "", {})[1] for _ in range(3)][0]     # the third evicts the first
+    shut, order = [], []
+    old.shut = lambda: shut.append(1)                       # (only now does the old stream's thread reach the server)
+    old.run(lambda raw: order.append(len(shut)))
+    assert shut and order[0] == 1                           # shut before the first write
 
 
 # -- an evicted stream is waited for with no request slot held; a late radio-log write is announced -----------------

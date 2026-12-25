@@ -7397,6 +7397,9 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
                        adapter_password=adapter_password(cfg),
                        mobile=mobile, mobile_auth=mobile_auth,
                        live=getattr(getattr(app, "hub", None), "relay", None))
+    if cfg.cloud_role != "station":      # alerts to the app (#563): idle without the app's sign-in
+        from sizeup.push.wire import wire as wire_push
+        wire_push(app, mobile, signin=mobile_auth, draining=server.gate.draining.is_set, log=log)
     # another system's traffic in the shared state only where every reader is verified (#419)
     app.access_enforced = app.cad.comms.context_broadcast = server.access_enforced
 
@@ -7618,6 +7621,9 @@ def serve(cfg: Config, fence=None, phases=None, early=None) -> int:
         pass
     finally:
         t0 = time.monotonic()
+        from sizeup.push import service as push_service
+        if push_service.installed() is not None:
+            push_service.installed().close()      # what is being published records its answer before the lease goes
         app.stop()
         log(f"sizeup: stopped in {time.monotonic() - t0:.1f} s")
     return 0
