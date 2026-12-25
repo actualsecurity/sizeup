@@ -1565,13 +1565,16 @@ SIZEUP_STATE_DIR=$(mktemp -d) SIZEUP_STATION_TOKEN=$(openssl rand -hex 32) \
 
 ### The app's API switches (`[mobile]`, #619)
 
+Alerts to the app (push through Amazon SNS; its switches, caps and the optional `SIZEUP_SNS_*` variables):
+[mobile-api.md section 4.4](mobile-api.md#44-device-push-as-built-563).
+
 The mobile API (`/api/v1`, [mobile-api.md](mobile-api.md)) is built on this hub, so it is inert until switched on:
 
 ```toml
 [mobile]
 enabled = false      # the master switch: off, /api/v1/* is a 404 in v1's envelope beside GET /api/v1/meta
-# max_requests = 8   # v1's share of concurrent requests (1 to 64): over it, a 0.5 s wait, then 503 busy + Retry-After
-# max_streams = 64   # v1's share of open streams (0 to 128; 2 a device; the console's streams are not counted)
+# max_requests = 8   # v1's share of concurrent requests (1 to 64): over it, a 2 s wait, then 503 busy + Retry-After
+# max_streams = 128  # v1's share of open streams (0 to 128; 2 a device; the console's streams are not counted)
 ```
 
 - A hub (or all-in-one) key, never a station's: a station's config refuses the section, and an older release refuses
@@ -1614,12 +1617,12 @@ One append-only log of references `(seq, epoch, kind, id, rev, at)` (no payload,
   fails is tried again after 1 s; a list that cannot be built is never read as empty. **The app still polls
   `GET /api/v1/alarms` about every 30 s in the foreground**: a mayday must not depend on one path.
 - **Phones after a deploy.** Every connected phone's stream closes at once and each gets a 409. v1 serves `[mobile]
-  max_requests` (8) requests at a time; a signed-in request over that waits up to 0.5 s for a slot (at most 128 wait)
+  max_requests` (8) requests at a time; a signed-in request over that waits up to 2 s for a slot (at most 512 wait)
   before 503 `busy`, so 64 phones reading at once measured none. Each phone costs a few ms of
   CPU. **So the app waits a random 0 to 5 s before reconnecting** after `close` `stopping`, `handover`,
   `epoch_changed` or `max_age`, a 409 or a 503 (not after its own network drop), then does it all at once: `/changes`, `/alarms`, the
   stream, the snapshot with the `If-None-Match` it has (a 304 when nothing changed, else about 75 KB uncompressed).
-  `[mobile] max_streams` (64 by default, 128 at most) is how many phones can be connected at all; a stale
+  `[mobile] max_streams` (128 by default, which is also the most) is how many phones can be connected at all; a stale
   stream the hub has not noticed yet counts until it does.
 - **A new epoch at every start.** The epoch is a random token made when the hub process starts (held in memory), and a
   cursor is `<epoch>-<seq>`, so a cursor from an earlier run answers 409 `epoch_changed` and the app resnapshots. This is what
@@ -2177,6 +2180,22 @@ its challenger) decode a sampled share of its clips in shadow, AWS's text the re
   beats AWS on N clips" (40 samples, identifier recall 0.9 or more,
   agreement 0.8 or more, and no worse than AWS on the time and the edits where there are 10 of them), or "not yet".
   Only an admin moves a channel off AWS: nothing here switches a channel.
+
+### Second reading for our pages
+
+A page whose tones are ours is read by two engines (`sizeup/cloud/secondread.py`, the hub). The channel's engine goes
+first and its text is shown as ever. The other one is asked beside it and never waited for: after a whisper (GPU or
+station), Amazon Transcribe on a stream of its own, only under the monthly limit (never the reserve); after Amazon
+Transcribe, a GPU worker that can start it, else the station's whisper once AWS's text is in.
+
+The better reading is chosen by evidence (`sizeup/pagepick.py`): words at all, a confirmed address, agreement with a
+county call in the page's window, a number and street heard, the call type; a tie is Amazon Transcribe's. It goes
+through the re-read path: a queued, untouched card may be corrected or join the county's call; an accepted or edited
+card keeps its address; nothing alerts again. When the two name different places and no open county call decides it,
+the one not used stays on the card as "Also heard" (two at most), on the map or not: one the map lacks sets the address
+text only, never a pin. The transcript's hover says which and why; `stt_runs` keeps both (role `second`), and
+Health counts the outcomes. Settings > Radios: "2nd reading" on the paging channel (on by default; platform admins). A
+`both` channel already has two readings and is left as it is.
 
 ## Phone pre-alert (Tapout)
 

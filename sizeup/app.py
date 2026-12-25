@@ -111,7 +111,7 @@ from sizeup.stt import (CATCHUP, CATCHUP_MAX_CLIP_S, CATCHUP_NOTE, CLASS_NAMES, 
 from sizeup.talkgroups import TalkgroupPrefs
 from sizeup import sourcekeys as sources, tiers
 from sizeup.tts import TtsService
-from sizeup.web.server import WebServer
+from sizeup.web.server import WebServer, backlog_note
 from sizeup.procenv import child_env
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -458,6 +458,7 @@ class AwsJob:
     catchup: bool = False     # a shed clip caught up (sizeup/sttcatchup.py): quiet (no alerts), a failed try on its row
     vocab_v: str = ""         # the vocabulary its stream used (AwsTranscriber sets it): the transcript's vocab_v
     requeue: bool = False     # (with rerun) an unclear transcript asked again by the hub itself: no re-run result said
+    second: bool = False      # our page's second reading (sizeup/cloud/secondread.py): never the row's text by itself
 
 
 @dataclass
@@ -924,7 +925,8 @@ class App:
             store = self.cad.store                    # the trips home and the moves kept across a restart (#453)
             self.cad.routes = Routes(self.roadgraph.ready, lambda: self.cad.eta, self._route_closures,
                                      lambda: self.cad.firehouses, log=log,
-                                     persist=(lambda: store.meta_get(SAVE_KEY), lambda v: store.meta_put(SAVE_KEY, v)))
+                                     persist=(lambda: store.meta_get(SAVE_KEY), lambda v: store.meta_put(SAVE_KEY, v)),
+                                     keep=lambda u, at=None: self.cad.rigs.keep(u, at))
         # Metro-North's trains (sizeup/trains.py, #131): the MTA's feeds, read by the CAD of record while
         # someone looks at the Trains layer or an event near the tracks.
         self.trains = prov["trains"]
@@ -1205,6 +1207,8 @@ class App:
                  rerun_result=getattr(page, "rerun_result", ""),
                  model=getattr(page, "model", ""), stt=getattr(page, "stt", ""),
                  read_twice=page.read_twice, vocab_v=getattr(page, "vocab_v", "") or "")
+        if getattr(page, "second", None):                # our page's two readings (sizeup/cloud/secondread.py)
+            d["second"] = dict(page.second)  # type: ignore[attr-defined]
         if getattr(page, "quality", ""):                 # unclear words (sizeup/stt_quality.py), kept apart
             d.update(quality=page.quality, unclear_text=getattr(page, "unclear_text", ""))  # type: ignore[attr-defined]
         if getattr(page, "alt_model", ""):
@@ -2680,14 +2684,19 @@ class App:
                 out["held" if cid in self._landed else "sent" if cid in self._sent else "unknown"].append(cid)
         return out
 
-    def _page_reread(self, page_id: str, d) -> None:
+    def _page_reread(self, page_id: str, d, picked: str = "") -> None:
         """A page's text read again (a re-run, Transcribe) that now says another location: its monitor incident takes the
         better reading (IncidentStore.reread) and the CAD matches it again (Cad.from_monitor: its own still-queued,
-        untouched card joins the feed's incident, Sources.rematch_page). Nothing alerts; never raises."""
+        untouched card joins the feed's incident, Sources.rematch_page). Nothing alerts; never raises. picked: what
+        chose this reading over the page's other one (sizeup/pagepick.py): the card takes it (from_monitor)."""
         try:
-            inc = self.store.reread(page_id, d)
+            inc = self.store.reread(page_id, d, picked=picked)
             if inc is not None:
-                self.cad.from_monitor(inc)
+                inc.picked = bool(picked)
+                try:
+                    self.cad.from_monitor(inc)
+                finally:
+                    del inc.picked
         except Exception as e:  # the CAD must never stop the monitor
             log(f"CAD: could not match a page read again: {type(e).__name__}: {e}")
 
@@ -3471,7 +3480,8 @@ class App:
 
     def _retext(self, cid: str, text: str, status: str, confidence: float | None, model: str,
                 alt: dict | None = None, why: str = "re-run", quiet: bool = False, vocab_v: str = "",
-                prompted: bool = False, late: bool = False, language: str = "") -> bool:
+                prompted: bool = False, late: bool = False, language: str = "", reread_page: bool = True,
+                picked: str = "") -> bool:
         """New text for a page or transmission already on screen (a re-run here, or one the station
         sent the hub, or Amazon Transcribe's), the old text kept in its history. True = the text changed.
         alt {text, model}: the other engine's transcript, kept to compare ("both"). quiet: a shed clip caught up
@@ -3481,6 +3491,8 @@ class App:
         source it pushes from (Comms.retext intel=True), which scores it at its air time and pushes only while fresh
         (a row that had words and has none now: intel too, to withdraw them). vocab_v: the term
         list or vocabulary that biased the new text (sizeup/stt_terms.py), on the row and the event. late: a P25
+        reread_page False: a page whose card is fixed (accepted, edited, a feed's): the words only, its incident's
+        location never read again. picked: as _page_reread. late: a P25
         call from while sizeup was down (#747; the row's own t.late says so too): no pre-alert either (no ATC, and
         Comms.retext late: the per-incident radio log, and intel as above, which never pushes a late row), but its
         words still go to the alarms (a mayday that only
@@ -3525,8 +3537,8 @@ class App:
                     if t.id == cid), None)
         changed = changed or (old is not None and old != text)
         self.store.retext(cid, text, status, confidence, model, alt=alt)
-        if page is not None and reread is not None:
-            self._page_reread(cid, reread)
+        if page is not None and reread is not None and reread_page:
+            self._page_reread(cid, reread, picked)
         t = next((x for x in list(self.store.loose) + [x for i in self.store.incidents for x in i.traffic]
                   if x.id == cid), None)
         late = late or bool(getattr(t, "late", False))
@@ -7370,6 +7382,8 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
     from sizeup.api.v1.wire import make_auth, make_responders   # each None unless [mobile] turns it on
     mobile_auth = make_auth(cfg, app, access, mobile, log)       # the app's sign-in (#558)
     make_responders(cfg, app, mobile, log)                       # responder status and duty (#567)
+    if cfg.cloud_role == "hub" and (short := backlog_note()):
+        log(short)                              # (said once, so a deploy shows what the task allows)
     server = WebServer(cfg.host, cfg.port, app.scene(), app.state, app.clip, app.set_mode,
                        app.set_talkgroup, app.set_talkgroup_group, app.retranscribe, cad=CadApi(app.cad),
                        station=getattr(app, "hub", None), health=health_info(cfg), access=access,
@@ -7386,6 +7400,9 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
                        adapter_password=adapter_password(cfg),
                        mobile=mobile, mobile_auth=mobile_auth,
                        live=getattr(getattr(app, "hub", None), "relay", None))
+    if cfg.cloud_role != "station":      # alerts to the app (#563): idle without the app's sign-in
+        from sizeup.push.wire import wire as wire_push
+        wire_push(app, mobile, signin=mobile_auth, draining=server.gate.draining.is_set, log=log)
     # another system's traffic in the shared state only where every reader is verified (#419)
     app.access_enforced = app.cad.comms.context_broadcast = server.access_enforced
 
@@ -7607,6 +7624,9 @@ def serve(cfg: Config, fence=None, phases=None, early=None) -> int:
         pass
     finally:
         t0 = time.monotonic()
+        from sizeup.push import service as push_service
+        if push_service.installed() is not None:
+            push_service.installed().close()      # what is being published records its answer before the lease goes
         app.stop()
         log(f"sizeup: stopped in {time.monotonic() - t0:.1f} s")
     return 0

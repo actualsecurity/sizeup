@@ -1002,9 +1002,10 @@ window.CadMap = (() => {
           if (t && !P[k]) { P[k] = h("span", k); rec.lbl.append(P[k]); }
           if (P[k]) { P[k].textContent = t; P[k].hidden = !t; }
         }
-        rec.chars = m.unit.length + (cue.length + 0.5) * 0.75 + (m.tag ? m.tag.length * 0.7 + 0.5 : 0) + (age ? age.length * 0.7 + 0.5 : 0);
+        rec.chars = m.unit.length + (cue.length + 0.5) * 0.75 + (m.tag ? m.tag.length * 0.7 + 0.5 : 0) + (age ? age.length * 0.7 + 0.5 : 0)
+          + (age ? 2.5 : (fx || m.est) ? 3.5 : 0);                 // (cadmap.css's "LIVE" / "EST" / "old")
         e.title = [m.unit + (ICON_NAMES[iconOf(m)] ? ` (${ICON_NAMES[iconOf(m)]})` : ""), st.name,
-                   fx ? `${fx.stale ? "last fix" : "live"} ${agoS(fx.age)} ago${m.source ? ` (${m.source})` : ""}` : "",
+                   fx ? `${fx.stale ? "last fix" : "live"} ${agoS(fx.age)} ago${m.source ? ` (${m.source === "rig-login" ? "rig's device" : m.source})` : ""}` : "",
                    m.place === "returning" ? (m.returning_from ? `returning from ${m.returning_from}` : "returning") + (m.est ? "" : " (est. position)") : "",
                    m.est ? "Estimated from the route and status times, not a real position" : "",
                    late ? "overdue: past its estimated arrival, not on location yet" : "",

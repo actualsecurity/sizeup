@@ -175,6 +175,13 @@ class DeviceDb:
         r = db.execute(f"{SELECT_DEVICE} WHERE id = ?", (did,)).fetchone()
         return DeviceDb._device(r) if r else None
 
+    def session_until(self, did: str) -> float:
+        """When this device's sign-in ends if the app is not opened again: the latest of its live refresh tokens' idle and
+        absolute limits, 0 with none (rotate() holds them to the same two)."""
+        r = self._q("SELECT MAX(MIN(idle_until, absolute_until)) FROM mobile_refresh WHERE device_id = ? AND dead = 0",
+                    (did,))
+        return float(r[0][0] or 0) if r else 0.0
+
     def devices(self, email: str = "") -> list[dict]:
         """Active devices and the ones revoked in the last KEEP_REVOKED_S, newest first; one person's or everyone's."""
         floor = self.clock() - KEEP_REVOKED_S
@@ -211,13 +218,6 @@ class DeviceDb:
             self.mdb.db.execute(
                 f"UPDATE mobile_refresh SET idle_until = MIN(absolute_until, ?) WHERE {due}",
                 (now + ALERT_GRACE_S + ALERT_WRITE_S, did, now, now + ALERT_GRACE_S))
-
-    def session_until(self, did: str) -> float:
-        """When this device's sign-in ends if the app is not opened again: the latest of its live refresh tokens' idle and
-        absolute limits, 0 with none (rotate() holds them to the same two)."""
-        r = self._q("SELECT MAX(MIN(idle_until, absolute_until)) FROM mobile_refresh WHERE device_id = ? AND dead = 0",
-                    (did,))
-        return float(r[0][0] or 0) if r else 0.0
 
     # -- authorization codes --------------------------------------------------------------------------------------
 

@@ -137,7 +137,7 @@ POST /api/cad/settings/<section>          {action, ..., operator?}: event_types 
                                           dispatch {action: "voice_preview"} -> {text, audio_url, audio_note}:
                                           a sample said by the voice set now (the same render as a dispatch)
                                           channels {action: set | set_many | reset, key ("FG1", "tg:307") | keys,
-                                          record?, transcribe?, engine?: local | aws | both} (Settings > Radios) |
+                                          record?, transcribe?, engine?: local | aws | both, second?} (Settings > Radios) |
                                           stt {action: set | reset, key: vocabulary | aws_monthly_limit_usd, value}
                                           | {action: push}: the vocabulary to Amazon Transcribe (sizeup/channels.py)
                                           tones (the tone book, #80/#115/#122): {action: set, a_hz, b_hz, places, service,
@@ -390,6 +390,9 @@ POST /api/cad/settings/atc                {action: set {key: identify | map | vo
                                           talking on HPN Tower (#252, sizeup/atc_talkers.py) on the rows / the map; admins
 POST /api/cad/settings/hydrant_display    {action: set {key: assume_c, value: true | false} | reset {key}}: untested hydrants
                                           drawn as an assumed Class C, marked "C*" (#840, sizeup/cad/hydrants.py); admins
+POST /api/cad/settings/rig_location       {action: set {key: on, value: true | false} | reset {key: on}}: rig location
+                                          (off by default) | {action: tie {id, unit} | untie {id} | clear_phone {id}}: whose rig a person's
+                                          signed-in device is (#1285, sizeup/cad/rigs.py)
 POST /api/cad/settings/dongle_swap        {action: set {key: auto_critical, value: true | false} | reset {key}}: a gone
                                           dongle's Fire/EMS 15 or paging job moved by itself to the one new dongle that
                                           fits (sizeup/cloud/dongleswap.py; off by default); admins
@@ -785,7 +788,7 @@ def _settings(m, b, o, c):
 def _channels(m, b, o, c):
     act = str(b.get("action") or "")
     what = ", ".join(f"{k} {'on' if b[k] else 'off'}" if isinstance(b[k], bool) else f"{k} {b[k]}"
-                     for k in ("record", "transcribe", "engine") if b.get(k) is not None)
+                     for k in ("record", "transcribe", "engine", "second") if b.get(k) is not None)
     if act == "reset":
         return f"Channel {_clip(b.get('key'), 30)}: back to the default", ""
     if act == "set_many":
@@ -1672,7 +1675,7 @@ class CadApi:
             if path == "/api/cad/feed":
                 return _json(200, self.cad.feed_query(parse_qs(query)))
             if path == "/api/cad/rigs":
-                return _json(200, self.cad.rigs())
+                return _json(200, self.cad.rig_list())
             if path == "/api/cad/alarms":
                 return _json(200, self.cad.alarms_page())
             if path in ("/api/cad/search", "/api/cad/search.csv"):

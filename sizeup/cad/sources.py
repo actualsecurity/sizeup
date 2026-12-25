@@ -2930,11 +2930,11 @@ class Sources:
                     self.store._event(db, old, "feed", f"{label}: merged into {_ref(i)}"
                                       + ("" if dismiss or fold else " (kept: check it)"), at=now)
                 if fold:                                     # closed in the same transaction as the move
-                    self.store.close_in(db, old, DUPLICATE, label, now)
+                    self.store.close_in(db, old, DUPLICATE, label, now, into=iid)
             self.log(f"incident sources: MERGE {label}: event {old or 'none'} -> {iid}"
                      + (", dismissed" if dismiss else ", closed as a duplicate" if fold else ""))
             if dismiss:
-                self.store.dismiss(old, operator=label, reason=f"merged into {_ref(self.store.incident(iid))}")
+                self.store.dismiss(old, operator=label, reason=f"merged into {_ref(self.store.incident(iid))}", into=iid)
             if fold:
                 self.cad.radiolog.units_soon(iid)            # the units moved: their radio since dispatch here
             if (dismiss or fold) and pages:
@@ -3363,6 +3363,39 @@ class Sources:
                 return True
         return False
 
+    def page_agrees(self, at: float, location: str, units, typ: str, data: dict) -> str:
+        """Read only: does a page's reading agree with a county call in its time window? The call's own place exactly,
+        the same call by the rules a join needs (open: _page_same_call; finished: _finished_same_call; the veto), or
+        the score's "strong" (page_feed). Whether that call has a page already doesn't matter here. Never a county call
+        of another kind than the reading says (both known): a misheard number with an ambulance on it proves nothing.
+        "open" (the call is), "finished", or "" (none agrees)."""
+        if place_key(location) is None:
+            return ""
+        found = ""
+        self._towns()
+        rec = dict(data, location=location, units=list(units or []), at=at)
+        rows = self.store.q(f"SELECT * FROM incidents WHERE created_at BETWEEN ? AND ? AND status IN "
+                            f"({','.join('?' * len(OPEN + FINISHED))})",
+                            (at - MATCH_WINDOW_S, at + MATCH_WINDOW_S, *OPEN, *FINISHED))
+        for inc in rows:
+            if not self._has_feed(inc["id"]):
+                continue
+            places = [match_address(inc), inc["place_address"], inc["geo_label"], *self._feed_locations(inc["id"])]
+            if not any(place_key(x) is not None and same_place(location, x) for x in places):
+                continue
+            same = self._page_same_call(inc, at, typ) if inc["status"] in OPEN else self._finished_same_call(inc, at)
+            if same and self._kind_fits(inc, typ) and not self._vetoed(inc, location, rec):
+                if inc["status"] in OPEN:
+                    return "open"
+                found = "finished"
+        ev = self.page_feed(at, location, rec)
+        return "open" if ev is not None and ev.decision == "strong" and self._kind_fits(ev.inc, typ) else found
+
+    @staticmethod
+    def _kind_fits(inc: dict, typ: str) -> bool:
+        ours, theirs = pagematch.families(typ), pagematch.families(inc["type"], inc["subtype"])
+        return not ours or not theirs or bool(ours & theirs)
+
     def created_by_page(self, ref: str, iid: int, similar: dict | list | None = None) -> None:
         """The page made its own incident: on its report, and noted "possibly the same" as each near one (page())."""
         with self.store.tx() as db:
@@ -3432,7 +3465,7 @@ class Sources:
                     if ev is not None and ev.decision == "strong":
                         self._matched_by(ev, rec, card=iid)
                     self._moved(iid, join["id"])
-                    self.store.dismiss(iid, operator=PAGING_LABEL, reason=f"attached to {_ref(join)}")
+                    self.store.dismiss(iid, operator=PAGING_LABEL, reason=f"attached to {_ref(join)}", into=join["id"])
                     self.log(f"incident sources: page event {iid} attached to event {join['id']}, dismissed")
                     return "attached", join["id"]
             if ev is not None:                               # weak, or strong on a card a person touched: the button
@@ -3521,7 +3554,8 @@ class Sources:
                         self.on_page_swept(p, iid, rec)
                     except Exception as e:  # noqa: BLE001 - the move stands whatever a listener does
                         self.log(f"incident sources: page swept: {type(e).__name__}")
-                self.store.dismiss(p["id"], operator=PAGING_LABEL, reason=f"the same call as {_ref(inc)}" + (", closed" if closed else ""))
+                self.store.dismiss(p["id"], operator=PAGING_LABEL, into=iid,
+                                   reason=f"the same call as {_ref(inc)}" + (", closed" if closed else ""))
                 self.log(f"incident sources: page event {p['id']} attached to {'closed ' if closed else ''}event {iid}, dismissed")
                 n += 1
         return n
@@ -4409,7 +4443,7 @@ class Sources:
                            "excluded.merged_at, merged_by = excluded.merged_by, undone_at = NULL, undone_by = '', "
                            "ref = excluded.ref, undo = excluded.undo",
                            (card, into, rep["ref"], now, now, operator or "", json.dumps(undo, default=str)))
-            self.store.dismiss(card, operator=operator or "", reason=f"merged into {_ref(t)}")
+            self.store.dismiss(card, operator=operator or "", reason=f"merged into {_ref(t)}", into=into)
             self.log(f"incident sources: page event {card} merged into event {into} by a person")
             return self.store.incident(into)
 
@@ -4461,7 +4495,32 @@ class Sources:
                 self.store._event(db, t["id"], "feed", f"Page card {_ref(c)} taken back out{by}", operator or "", at=now)
             self._pop(card, pagenest.SEPARATED)              # undone: a person says two calls
             self.log(f"incident sources: page event {card} merge into event {t['id']} undone")
+            try:                                             # last, and its own: it never leaves an undo half done
+                self._page_urgency_undone(t["id"], c, m["ref"])
+            except Exception as e:  # noqa: BLE001 - only the app's alerts read this record
+                self.log(f"incident sources: event {t['id']} page urgency record not updated: {type(e).__name__}")
             return self.store.incident(card)
+
+    def _page_urgency_undone(self, iid: int, card: dict, ref: str) -> None:
+        """The record that the merged card's page made this event an emergency for the app's alerts (store.py
+        page_emergency), taken off with the page; made again when a page still on the event is one."""
+        was = self.store.one("SELECT at, type, subtype FROM incident_page_emergencies WHERE incident_id = ?", (iid,))
+        if was is None:
+            return
+        page = self._report(PAGING, ref)
+        f = (json.loads(page["data"] or "{}").get("f") or {}) if page else {}
+        theirs = {(card["type"] or "", card["subtype"] or ""), (f.get("type") or "", f.get("subtype") or "")}
+        if (was["type"], was["subtype"]) not in theirs:       # another page's, or a duplicate's
+            return
+        left = [json.loads(r["data"] or "{}").get("f") or {} for r in self.store.q(
+            "SELECT data FROM source_reports WHERE source = ? AND incident_id = ?", (PAGING, iid))]
+        with self.store.tx() as db:
+            db.execute("DELETE FROM incident_page_emergencies WHERE incident_id = ?", (iid,))
+            for f in left:
+                typ, sub = f.get("type") or "", f.get("subtype") or ""
+                if self.cad.lists.is_emergency(typ, sub):
+                    self.store.page_emergency(db, iid, typ, sub, was["at"])
+                    break
 
     def _put_back(self, t: dict, undo: dict) -> None:
         """unmerge_page: the feed's incident as it was before the merge, field by field, where nothing changed since."""

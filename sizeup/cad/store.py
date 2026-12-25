@@ -91,6 +91,25 @@ LIVE_KINDS = ("closed", "dismissed", "reopened", "alarm")     # never labelled: 
 SOURCES = ("manual", "60 Control page", "CAD feed", "60 Control radio")    # CAD feed: an external incident source (#297);
 # 60 Control radio: an airport alert level declared on the fire radio (#369, sizeup/airport_watch.py)
 ON_TIMES = {"dispatched": "dispatched_at", "enroute": "enroute_at", "onscene": "onscene_at"}
+# A page card or a feed's duplicate folded into another incident: written in the same transaction as the card's
+# dismissal or the duplicate's close, taken off by a reopen. Read by the app's alerts (sizeup/push/sources.py), which
+# must never tell a phone "Cancelled" for a call that goes on elsewhere; nothing on the console reads it.
+MERGE_SCHEMA = ("CREATE TABLE IF NOT EXISTS incident_merges (incident_id INTEGER PRIMARY KEY, into_id INTEGER NOT NULL, "
+                "at REAL NOT NULL)")
+
+# When an open event became an emergency by an edit (a person's, a feed's), written in the edit's transaction. Read by
+# the app's alerts: the upgrade counts from then, however old the event.
+UPGRADE_SCHEMA = "CREATE TABLE IF NOT EXISTS incident_upgrades (incident_id INTEGER PRIMARY KEY, at REAL NOT NULL)"
+
+# An emergency page that landed on an open non-emergency event (joined, swept or merged into it): the event keeps its
+# own type; the app's alerts treat it as an emergency from then, saying the page's type. Read by push alone.
+PAGE_EMERGENCY_SCHEMA = ("CREATE TABLE IF NOT EXISTS incident_page_emergencies (incident_id INTEGER PRIMARY KEY, "
+                         "at REAL NOT NULL, type TEXT NOT NULL DEFAULT '', subtype TEXT NOT NULL DEFAULT '')")
+QUIET_OPEN = "t.emergency = 0 AND t.status IN ('queued', 'pending', 'active')"
+# what the alerts' look reads by time (sizeup/push/sources.py): indexed, it runs every second under the CAD's lock
+PUSH_INDEXES = ("CREATE INDEX IF NOT EXISTS incidents_created ON incidents(created_at)",
+                "CREATE INDEX IF NOT EXISTS incident_upgrades_at ON incident_upgrades(at)",
+                "CREATE INDEX IF NOT EXISTS incident_page_emergencies_at ON incident_page_emergencies(at)")
 PLACEHOLDER_SCHEMA = """CREATE TABLE IF NOT EXISTS placeholder_releases (
     id INTEGER PRIMARY KEY, incident_id INTEGER NOT NULL, placeholder_id INTEGER NOT NULL, assignment_id INTEGER NOT NULL,
     by_unit_id INTEGER NOT NULL, at REAL NOT NULL, restored_at REAL)"""
@@ -565,6 +584,11 @@ class Store:
         for stmt in (ACTIVITY_SCHEMA + EXCLUSION_SCHEMA).split(";"):   # per-person activity, removed links (2026-10-08)
             if stmt.strip():
                 self.db.execute(stmt)
+        self.db.execute(MERGE_SCHEMA)                     # which incident a card or duplicate was folded into
+        self.db.execute(UPGRADE_SCHEMA)                   # when an event became an emergency
+        self.db.execute(PAGE_EMERGENCY_SCHEMA)            # an emergency page on a non-emergency event
+        for stmt in PUSH_INDEXES:
+            self.db.execute(stmt)
         self.db.execute(PLACEHOLDER_SCHEMA)               # which unit's sign-on released a placeholder (undo puts it back)
         self.db.execute(RETAG_SCHEMA)                     # a source's rows still to re-tag (settings radio_services)
         for stmt in oos_mod.SCHEMA.split(";"):            # automation refused on an out-of-service unit (oos.py)
@@ -709,9 +733,13 @@ class Store:
             n = self.db.execute("UPDATE operators SET role = 'platform_admin' WHERE role = 'admin'").rowcount
             self.migrated.append(f"operators.role: {n} admin -> platform_admin")
         for col, decl in (("last_seen", "REAL"), ("last_ip", "TEXT NOT NULL DEFAULT ''"), ("last_ua", "TEXT NOT NULL DEFAULT ''"),
-                          ("can_page", "INTEGER NOT NULL DEFAULT 0")):     # "can send incoming page" (#1229)
+                          ("can_page", "INTEGER NOT NULL DEFAULT 0"),      # "can send incoming page" (#1229)
+                          ("rig_unit", "TEXT NOT NULL DEFAULT ''"),        # whose rig their device is (#1285, cad/rigs.py)
+                          ("rig_phone", "TEXT NOT NULL DEFAULT ''"),       # ... the one device chosen (its id)
+                          ("rig_out", "TEXT NOT NULL DEFAULT ''")):        # ... the call it said "not in the rig" on
             if col not in cols:                          # when each was last seen (sizeup/cad/activity.py)
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} {decl}")
+        self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS operators_rig ON operators(rig_unit) WHERE rig_unit != ''")
 
     def _v2_to_v3(self, db) -> None:
         """unit_history.note: the reason given for out of service / unmanned. Old rows keep ''."""
@@ -1119,14 +1147,19 @@ class Store:
             r["station"] = self.lists.station(r["name"])    # home firehouse: the data file, or Settings
         return rows
 
+    def last_clears(self, since: float) -> dict[int, dict]:
+        """unit id -> the latest call it cleared since then, reached or not {incident_id, number, lat, lon,
+        assigned_at, enroute_at, cleared_at, onscene_at} (rigs.py: a device shares on the way back from any call)."""
+        rows = self.q("SELECT a.unit_id, a.incident_id, a.assigned_at, a.enroute_at, a.cleared_at, a.onscene_at, i.number, i.lat, i.lon "
+                      "FROM assignments a "
+                      "JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at >= ? ORDER BY a.cleared_at, a.id", (since,))
+        return {r["unit_id"]: r for r in rows}           # the latest wins
+
     def recent_clears(self, since: float) -> dict[int, dict]:
         """unit id -> the latest call it cleared since then, having been on location there
         {incident_id, number, lat, lon, cleared_at} (where a returning rig drives home from:
         sizeup/cad/mapview.py locate()). A call it was cancelled from en route doesn't count."""
-        rows = self.q("SELECT a.unit_id, a.incident_id, a.cleared_at, a.onscene_at, i.number, i.lat, i.lon FROM assignments a "
-                      "JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at >= ? ORDER BY a.cleared_at, a.id", (since,))
-        latest = {r["unit_id"]: r for r in rows}         # the latest wins
-        return {k: r for k, r in latest.items() if r["onscene_at"] is not None}
+        return {k: r for k, r in self.last_clears(since).items() if r["onscene_at"] is not None}
 
     def unit(self, uid: int) -> dict:
         u = next((u for u in self.units() if u["id"] == uid), None)
@@ -1649,6 +1682,8 @@ class Store:
         with self.tx() as db:
             db.execute(f"UPDATE incidents SET {', '.join(f'{k} = ?' for k in changes)} WHERE id = ?",
                        (*changes.values(), iid))
+            if changes.get("emergency") == 1 and not closed:
+                db.execute("INSERT OR REPLACE INTO incident_upgrades (incident_id, at) VALUES (?, ?)", (iid, now))
             parts = []
             if "type" in changes or "subtype" in changes:
                 parts.append(f"type: {self.lists.type_label(t, s) or '(none)'}")
@@ -1708,7 +1743,22 @@ class Store:
                         operator, at=now)
         return self.incident(iid)
 
-    def dismiss(self, iid: int, operator: str = "", reason: str = "") -> dict:
+    def _merged(self, db, iid: int, into: int, now: float) -> None:
+        db.execute("INSERT OR REPLACE INTO incident_merges (incident_id, into_id, at) VALUES (?, ?, ?)", (iid, into, now))
+        # an emergency (or one a page made so) folded into a non-emergency event: that one is urgent from now
+        db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, "
+                   f"c.type, c.subtype FROM incidents c, incidents t WHERE c.id = ? AND t.id = ? AND c.emergency AND {QUIET_OPEN}",
+                   (now, iid, into))
+        db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, "
+                   "p.type, p.subtype FROM incident_page_emergencies p, incidents t WHERE p.incident_id = ? AND t.id = ? "
+                   f"AND {QUIET_OPEN}", (now, iid, into))
+
+    def page_emergency(self, db, iid: int, typ: str, subtype: str, now: float) -> None:
+        """An emergency page is on event iid: recorded when that is an open non-emergency one (the first time)."""
+        db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, ?, ? "
+                   f"FROM incidents t WHERE t.id = ? AND {QUIET_OPEN}", (now, typ, subtype, iid))
+
+    def dismiss(self, iid: int, operator: str = "", reason: str = "", into: int | None = None) -> dict:
         inc = self.incident(iid)
         if inc["status"] != "queued":
             raise CadError(f"Event {inc['status']}: not a page")
@@ -1716,6 +1766,8 @@ class Store:
         with self.tx() as db:
             names = self._release_all(db, iid, operator, now)      # a queued page has none: the same rule as Close
             db.execute("UPDATE incidents SET status = 'dismissed', closed_at = ? WHERE id = ?", (now, iid))
+            if into is not None:
+                self._merged(db, iid, into, now)
             self._event(db, iid, "dismissed", "Dismissed" + (f": {reason}" if reason else "")
                         + (f"; cleared {', '.join(names)}" if names else ""), operator, at=now)
         return self.incident(iid)
@@ -1818,12 +1870,14 @@ class Store:
             self.close_in(db, iid, disposition, operator, now)
         return self.incident(iid)
 
-    def close_in(self, db, iid: int, disposition: str, operator: str, now: float) -> None:
+    def close_in(self, db, iid: int, disposition: str, operator: str, now: float, into: int | None = None) -> None:
         """close() in the caller's transaction (sizeup/cad/sources.py _merge: a duplicate closed with the move of its
         units, one transaction); the caller has checked the status and the disposition."""
         names = ", ".join(self._release_all(db, iid, operator, now))
         db.execute("UPDATE incidents SET status = 'closed', closed_at = ?, disposition = ? WHERE id = ?",
                    (now, disposition, iid))
+        if into is not None:
+            self._merged(db, iid, into, now)
         self._event(db, iid, "closed", f"Event closed: {self.lists.name('dispositions', disposition)}"
                     + (f"; cleared {names}" if names else ""), operator, at=now)
 
@@ -1936,6 +1990,7 @@ class Store:
         with self.tx() as db:
             db.execute("UPDATE incidents SET status = ?, closed_at = NULL, disposition = ''"
                        + (", until_at = NULL" if gone else "") + " WHERE id = ?", (status, iid))
+            db.execute("DELETE FROM incident_merges WHERE incident_id = ?", (iid,))
             self._event(db, iid, "reopened", f"Reopened{f' by {who}' if who else ''}; was {was} at {at}"
                         + (f"; until {_when(inc['until_at'], now)} (passed) cleared" if gone else ""), operator, at=now)
             if status == "pending":

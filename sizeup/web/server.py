@@ -48,6 +48,7 @@ GET|POST /auth/v1/..., GET /.well-known/{apple-app-site-association,assetlinks.j
                                 (sizeup/api/v1/auth.py, #558)
 GET  /api/v1/...                the mobile app's versioned API (sizeup/api/v1, spec in api/openapi/v1/, #557): the hub only
                                (409 on the station), errors always {"error": {"code", "message", "retry_after_s"?}}
+PUT|DELETE /api/v1/me/...      the app's push registration, alert choices and test alert (#563, sizeup/push/)
 GET  /healthz                   {"ok": true, version, build, role}: cheap, for the container health check
 GET  /api/session               {"expires_at": unix s | null, "now": unix s}: when the console's Cloudflare Access sign-in
                                ends (the verified token's exp, nothing else from it; null without Access), for its
@@ -2044,7 +2045,20 @@ ADAPTER_PASSWORD_BODY = 65536   # two values of at most 4 KB each, JSON-escaped
 PROFILE_WAIT_S = 60.0   # POST /api/cad/perf/profile answers with the profile up to this long; longer: 202, then GET
 MEM_PATH = "/api/cad/perf/mem"   # what grows in the hub's memory (sizeup/memdiag.py): admins only
 
-LISTEN_BACKLOG = 128     # the port's queue of connections not yet accepted
+LISTEN_BACKLOG = 512     # the port's queue of connections not yet accepted: an alert's phones arrive at once
+
+
+def backlog_note(path: str = "/proc/sys/net/core/somaxconn") -> str:
+    """"" or why the port's queue is shorter than LISTEN_BACKLOG: the kernel cuts listen() down to somaxconn without
+    saying. "" too where it can't be read (not Linux)."""
+    try:
+        with open(path) as f:
+            found = int(f.read())
+    except (OSError, ValueError):
+        return ""
+    if found >= LISTEN_BACKLOG:
+        return ""
+    return f"port queue: net.core.somaxconn is {found}, under the {LISTEN_BACKLOG} asked for (a burst of phones is cut there)"
 
 
 class WebServer:

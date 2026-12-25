@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import API_VERSION, changes, incoming, reads, responding, stream
+from . import API_VERSION, changes, incoming, push, reads, responding, stream
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -107,6 +107,12 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/listen", reads.listen_open, "device", "media", "read"),
     Route("GET", "/api/v1/listen/{listen_id}/keep", reads.listen_keep, "device", "media", "read"),
     Route("GET", "/api/v1/listen/{listen_id}/end", reads.listen_end, "device", "media", "read"),
+    # alerts to the app (#563): the token's own phone and person
+    Route("GET", "/api/v1/me/push", push.get_push, "device", "push", "read"),
+    Route("PUT", "/api/v1/me/push", push.put_push, "device", "push", "read"),
+    Route("DELETE", "/api/v1/me/push", push.delete_push, "device", "push", "read"),
+    Route("PUT", "/api/v1/me/push-choices", push.put_choices, "device", "push", "read"),
+    Route("PUT", "/api/v1/me/push-tests/{key}", push.put_test, "device", "push", "app"),
     # the incoming-page button (#1229): the role is the floor; who may press is a permission of the person, asked by the
     # raise itself (sizeup/incoming.py)
     Route("GET", "/api/v1/incoming-page", incoming.get_pages, "device", "incoming_page", "read"),
