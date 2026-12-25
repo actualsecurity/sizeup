@@ -1603,7 +1603,7 @@ def test_a_viewers_revoke_stays_enabled_because_settings_keeps_ro_ok():
     keep = [ln for ln in (static / "cad.js").read_text().splitlines() if ln.startswith("const RO_SETTINGS_KEEP")]
     assert keep and ".ro-ok" in keep[0] and ".ro-ok *" in keep[0]
     js = (static / "settings.js").read_text()
-    assert 'sBtn("Revoke", "Signs this device out of the app"' in js and '}, "Revoke"), "ro-ok")' in js
+    assert 'sBtn("Revoke", "Signs this phone out of the app"' in js and '}, "Revoke"), "ro-ok")' in js
 
 
 # -- mid-session, restarts, clocks and a deploy's hand-off, on the real console's Settings and a real CAD ------------
