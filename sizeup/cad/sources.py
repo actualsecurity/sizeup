@@ -3223,9 +3223,7 @@ class Sources:
             if inc is None or not self._page_same_call(inc, at, typ) or self._vetoed(inc, x, rec):
                 continue
             best = self._best_feed(inc["id"])
-            ours, theirs = pagematch.families(typ), pagematch.families(inc["type"], inc["subtype"])
-            if self._number_fit_of(inc, json.loads(best["data"] or "{}"), x) == "exact" and not (
-                    ours and theirs and not ours & theirs):
+            if self._number_fit_of(inc, json.loads(best["data"] or "{}"), x) == "exact" and self._kind_fits(inc, typ):
                 found.setdefault(inc["id"], x)
         return next(iter(found.values())) if len(found) == 1 else location
 
