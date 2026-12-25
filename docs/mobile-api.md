@@ -867,7 +867,7 @@ something SNS accepted. The expiry rule itself is the sign-in's and is not chang
 |---|---|
 | `SIZEUP_SNS_APNS_SANDBOX_ARN` | the APNs sandbox platform application (debug builds) |
 | `SIZEUP_SNS_APNS_ARN` | the APNs production platform application (TestFlight, store) |
-| `[mobile] critical_alerts` | Apple approved the entitlement: critical instead of time-sensitive. Default false |
+| `[mobile] critical_alerts`, or `SIZEUP_MOBILE_CRITICAL_ALERTS` on the hub | Apple approved the entitlement: critical instead of time-sensitive. Default false; a value in the environment that is not `true` means false (unset or `none`: the file's) |
 | Settings `notify.devices` | `off` (all kinds), and per kind `on`, `per_hour`; `radio.min_role` (default admin) |
 
 The hub's task role needs `sns:CreatePlatformEndpoint` on the two applications, and `sns:SetEndpointAttributes`,

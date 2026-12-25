@@ -146,8 +146,9 @@ channels = ["FG1", "PC repeater"]
 # reads a token key, creates a table or sends a push. Read once at start: a change needs a restart (no app release).
 # max_requests: v1's share of concurrent requests (1 to 64); max_streams: of open streams, 2 a device (0 to 128).
 # critical_alerts: Apple has approved the app's Critical Alerts entitlement. Off: time-sensitive instead.
-# A hub also takes enabled, features, clients, apple_team_id and apple_bundle_ids from SIZEUP_MOBILE_* (SSM; set, one
-# replaces the key here): the hostname and the Apple ids stay out of this public file (docs/mobile-api.md "Switching on").
+# A hub also takes enabled, features, clients, apple_team_id, apple_bundle_ids and critical_alerts from
+# SIZEUP_MOBILE_* (SSM; set, one replaces the key here): the hostname and the Apple ids stay out of this public file
+# (docs/mobile-api.md "Switching on").
 [mobile]
 enabled = false
 critical_alerts = false

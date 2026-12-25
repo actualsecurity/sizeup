@@ -660,6 +660,9 @@ MOBILE_LISTS = {"apple_bundle_ids": re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,150}
 MOBILE_ENV = {"enabled": "SIZEUP_MOBILE_ENABLED", "features": "SIZEUP_MOBILE_FEATURES",
               "clients": "SIZEUP_MOBILE_CLIENTS", "apple_team_id": "SIZEUP_MOBILE_APPLE_TEAM_ID",
               "apple_bundle_ids": "SIZEUP_MOBILE_APPLE_BUNDLE_IDS"}
+# [mobile] critical_alerts from the environment, apart from the others: a bad value means off (time-sensitive), never the
+# app's API off
+MOBILE_CRITICAL_ENV = "SIZEUP_MOBILE_CRITICAL_ALERTS"
 
 
 def _mobile_env() -> dict:
@@ -697,9 +700,15 @@ def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
     mobile = checked(data)
     if role != "hub":
         return mobile
+    critical = os.environ.get(MOBILE_CRITICAL_ENV, "").strip()
+    if critical and critical != "none":
+        mobile = {**mobile, "mobile_critical_alerts": critical == "true"}
     try:
         env = _mobile_env()
-        return checked({**data, "mobile": {**data.get("mobile", {}), **env}}) if env else mobile
+        if not env:
+            return mobile
+        merged = checked({**data, "mobile": {**data.get("mobile", {}), **env}})
+        return {**merged, "mobile_critical_alerts": mobile.get("mobile_critical_alerts", False)}
     except ConfigError as e:
         return {**mobile, "mobile_enabled": False, "mobile_note": f"off: a SIZEUP_MOBILE_ value is not valid ({e})"}
 
