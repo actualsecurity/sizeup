@@ -32,7 +32,8 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
   push registration and a person's choice of notifications, in `hub.sqlite`), the app may write only:
   - a member's **own** status: their answer for a call, their duty
     ([§10.3](#103-responder-status-and-duty-567-spec-only)), and in or out of the area with the choice to share it
-    ([§10.4](#104-in-the-area-d5-decided-2026-12-24)). Every active member may set theirs;
+    ([§10.4](#104-in-the-area-d5-decided-2026-12-24)), and which firehouse their phone is at, which may set their duty
+    ([§10.3](#103-responder-status-and-duty-567-spec-only), 2026-12-25). Every active member may set theirs;
   - a member's **own** company on their profile ([§10.5](#105-profiles-and-titles-1273-spec-only)), never their rank,
     qualifications or app role;
   - for a member an admin has allowed to (**can send incoming page**, a permission of the person, not a role),
@@ -309,7 +310,7 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 |---|---|---|
 | Authorization code | 60 s, single use | stored hashed |
 | Access token | 15 min | Compact token signed **HMAC-SHA256** with a key from SSM (`kid` for rotation), carrying `sub` (email), `did`, `iat`, `exp`. Stdlib only. The alg is fixed and never read from the token |
-| Refresh token | A new one on every use; **30 days idle, 180 days absolute** (idle: [see below](#how-long-a-session-lasts-1252-not-built-yet)) | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
+| Refresh token | A new one on every use; **30 days idle, 180 days absolute** (idle: [see below](#how-long-a-session-lasts-1252)) | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
 | Reuse detection | A refresh token presented after it is dead **revokes the device** | When one may be sent again: [below](#device-sign-in-558-what-shipped) |
 | Per-request check | The device is active and the user is active; role from `standing()` | Cached by settings rev, so a revoke or deactivation takes effect on the **next request**, not at token expiry |
 | Revoke (admin) | Settings > Users > the person's devices > Revoke | Deletes refresh tokens and the push endpoint, writes the audit log. The app's next call gets `401 device_revoked` and the app wipes its cache |
@@ -318,7 +319,7 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 | Logout | `POST /auth/v1/revoke` (RFC 7009) for the device's tokens and push endpoint | No Access logout needed: the ephemeral sheet kept no Access cookie |
 | Audit | `activity.py` gets `device_enrolled`, `refresh` (once a day, not each), `revoked`, `refused`, with device id, app version, IP, UA | |
 
-#### How long a session lasts (#1252, not built yet)
+#### How long a session lasts (#1252)
 
 Decided by the admin on 2026-12-24. A phone that exists to be alerted stays signed in although nobody opens the app.
 
@@ -334,8 +335,11 @@ Decided by the admin on 2026-12-24. A phone that exists to be alerted stays sign
 - **When the registration stops working** (alerts turned off, app deleted, refused by Apple, or the hub stops sending
   alerts), the idle rule applies again from the last use, **but not sooner than 7 days after the registration was last
   seen working**, and never past the 180 days. So a phone that was not opened for more than 30 days is not signed out at
-  that moment: opening the app within the 7 days keeps the session. The hub notes "seen working" at most once a day, so
-  this costs one small write per phone per day.
+  that moment: opening the app within the 7 days keeps the session.
+- **How:** hourly, for each phone with a working registration, the hub moves the stored idle limit of its live refresh
+  tokens to 8 days from now when it is less than 7 days away (one write a day at most). Every check of the limit follows.
+  Nothing is moved past the 180 days, nor once the limit has passed. Until device push supplies the registration check,
+  no phone has one.
 - **What the hub cannot see:** iOS reports neither a deleted app nor alerts turned off in iOS Settings. The hub learns of
   the first when Apple refuses a send, and of the second when the app next runs. Until then the registration counts as
   working; the 180 days still apply.
@@ -494,11 +498,12 @@ devices, about 40 calls) on the Notifier thread.
   ([§5](#5-audio-video-and-maps)). The presigned 20-min Listen link stays for ntfy.
 - Device pushes never touch ntfy topics, so the protected-topic machinery is unaffected.
 
-### 4.1 Incoming calls: the phone ring and the incoming-page button (#1229, spec only)
+### 4.1 Incoming calls: the phone ring and the incoming-page button (#1229)
 
 The app warns every member that **a call is coming**, before it is in the system. Two things say so: the station phone
-ringing (today's pre-alert, `sizeup/prealert.py`) and one big button for a member allowed to press it. **Nothing is served or sent
-yet**, and the paths are not in `openapi.yaml` (a test keeps served routes and spec paths the same set).
+ringing (today's pre-alert, `sizeup/prealert.py`) and one big button for a member allowed to press it. **The hub side is served,
+off by default** (`[mobile] features = ["incoming_page"]`, with `[prealert]` on). Nothing is sent to phones until the
+pushes of section 4.3 are.
 
 **It reaches nobody who does not have the app.** The station phone's existing ring alert stays in place alongside it,
 until the admin says otherwise; a member with both hears both. The hub publishes nothing for this on ntfy, and never
@@ -523,16 +528,23 @@ a new thing the hub does with the same row.
 place and it matches the call the same way. There is no console button. The console row must say an incoming page was
 sent, and by whom, not "Phone ringing".
 
-- A pre-alert holds at most one ring and one press. A press or a ring **joins** the newest pre-alert that lacks its
-  kind and is open, or was matched and began within the last 2 minutes. So a ring and a press for one call are one row.
-  Two rings stay two pre-alerts, as today.
+- A pre-alert holds at most one ring and one press. A press or a ring **joins** the newest one that lacks its kind
+  only when the ring and the press are within 2 minutes of each other. A press joins an open one, or one already
+  matched. A ring joins a press's matched one only if it rang before that call was entered: a later ring may be the next
+  call, so it is its own pre-alert and alerts as a ring always has. Two rings stay two pre-alerts, as today.
 - Each source restarts the window: it expires the pre-alert window after the newest one.
 - A new pre-alert matches a call made up to 2 minutes before, as a ring does now. It still alerts the phones, since it
   may be a second call.
-- A press that joins a matched one sends nothing: the call is already in, and the answer says which. If it is another
-  call, the sender says so and the app sends a new key with `another_call`.
+- A press that joins sends nothing new when the call is already in, and the answer says which. A sender who says it is
+  **another call** (`another_call`, a new key) always gets a pre-alert of its own, which alerts: past an open incoming
+  page, an unmatched ring or a call already in. Only the cooldown holds it.
 - A dismissed, cancelled or expired one is never joined. A test ring is never joined, and a test or late ring alerts
   nobody.
+- One matched call takes one press: a second without `another_call` is `already_raised`.
+- A key refused as `too_old` stays refused, so an earlier copy of that press arriving late raises nothing.
+- With the feature listed, the hub refuses to start without `auth`, `push` and `[prealert]`.
+- A cancelled press is replaced by the next one on the same pre-alert (one the phone rang for too).
+- A press whose key was cancelled before it arrived is answered `cooling_down` with `retry_after_s` 0.
 
 **What a phone shows** is the push of kind `prealert` in section 4.3 (#1236), which has the payload, the critical and
 stopgap levels, the APNs headers and the offline behaviour. One notification per pre-alert, id and collapse id
@@ -575,7 +587,7 @@ left of it and at least 2 minutes. A match does not replace the dispatch alert i
 **A retry cannot alert twice.** The app makes a `key` for each press. The hub keeps each key's outcome (24 h at least)
 and looks it up before anything else.
 
-**Cooldown.** While an incoming page is open, another press by anyone raises nothing: `already_raised`, showing who
+**Cooldown.** While an incoming page is open, another press by anyone without `another_call` raises nothing: `already_raised`, showing who
 raised it and when, and what is known of the alerts. A second sender cannot cancel it from the app (it is not
 theirs); a dispatcher or admin can dismiss it at the console, as with a ring. After a cancel, presses raise nothing for 30 s
 (`cooling_down`).
@@ -814,7 +826,7 @@ over a cap, switched off, over before they could be sent), for the last 24 hours
 | Format | WAV (no ffmpeg in the hub image) | WAV is about 1 MB a minute. **ffmpeg in the hub image** (D11) gives AAC at 24 kbit/s, 0.18 MB a minute, before the app plays much audio on cellular. The image grows by about 40-80 MB (**unverified**) |
 | Camera live HLS | proxied, cookie, 8 streams hub-wide | a hub-signed token in the path; the hub **rewrites playlists** so every chunklist and segment URL carries it. Mobile viewers count against `STREAM_MAX` (8), so the app shows "busy" gracefully. About 26 KB/s per stream |
 | DVR / attachments HLS | `/dvr/index.m3u8`, `/attachments/<id>/index.m3u8`, audited | the same token rewriting; views still audited per person and device |
-| Site documents | streamed, no links | the same signed path, `Content-Disposition: inline`. Not cached past the session unless "keep for offline" is allowed (D7) |
+| Site documents | streamed, no links | [§5.2](#52-site-documents-1256-spec-only): the token in a header, no signed URL, as recordings. Nothing kept past the call |
 | Map | MapLibre GL JS + OpenFreeMap, style built in JS | **MapLibre Native** (iOS and Android, BSD) with the same tiles. The style moves to the server: `GET /api/v1/map/style.json`, generated from one source shared with `map-style.js`, so both clients match. OSM data is ODbL: attribution is required in the app |
 | Layers | GeoJSON with ETag | v1 wrappers (`/api/v1/layers/<key>?bbox=`), the same caching |
 
@@ -964,6 +976,44 @@ Sources: Apple, [playback category](https://developer.apple.com/documentation/av
 [CarPlay guide](https://developer.apple.com/download/files/CarPlay-Developer-Guide.pdf),
 [live stream Now Playing](https://developer.apple.com/documentation/mediaplayer/mpnowplayinginfopropertyislivestream);
 [RFC 8216](https://www.rfc-editor.org/rfc/rfc8216.txt).
+
+---
+
+### 5.2 Site documents (#1256, spec only)
+
+The building's floor plans, site plans, pre-plan and inspection sheets, hazmat and contact sheets and photos (#459), as
+the console shows them beside a call. **Nothing here is served yet** and the paths are not in `openapi.yaml`
+(`tests/test_api_v1_documents_spec.py` holds them). Behind a feature of its own, `documents` (it needs `auth`), so an
+admin can turn recordings on without these: they hold alarm, Knox and security layouts. A signed-in device, role `read`.
+Pre-plan **points** and their notes are already in the incident's detail (`preplan`).
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/incidents/{id}/size-up` | `documents`: the list (`schemas/SiteDocument.yaml`) |
+| `GET /api/v1/documents/{id}/pages/{page}?size=screen\|thumb` | one page as a small JPEG |
+| `GET /api/v1/documents/{id}/file` | the file as stored |
+
+- **Who sees what** is the console's rule: anyone signed in and active sees the documents, an admin-only one only an
+  admin. To everyone else it is not in the list and its id is a 404.
+- **The same way in as recordings** ([§5.1](#recordings)): the device's short-lived access token in a header. No signed or
+  public URL, and no second scheme.
+- **Slow connections are the normal case.** A file may be 25 MB: 4 minutes at 100 KB/s, 26 minutes at 16 KB/s. So the app
+  shows the list at once (it is small), then the page picture of what the person taps (at most 2048 px on the longer side;
+  a few hundred KB expected for a sheet or a photo, **not measured on real documents**), and fetches the file only when
+  asked, for detail the picture doesn't show. Both take `Range`, so a cut download resumes. The hub allows a write 120 s,
+  as for recordings, not the console's 30 s (#1249).
+- **Pages are drawn when asked**, in the same confined child process as an upload's check (no secrets, niced, limits), one
+  at a time, and kept in the hub's memory only (at most 32 MB), so a tone-out draws a page once. Nothing new is stored and
+  the console's uploads do not change. While one is being drawn another may get 503 `busy` with `Retry-After`.
+- **What the app may keep: nothing past the call.** `Cache-Control: private, no-store`. The app may hold what it fetched
+  while the call is open on the phone, in memory or in files of its own that stay out of backups. It deletes them when the
+  call closes or leaves the phone, when the list no longer names the document, on sign-out, on `device_revoked` and on
+  `user_inactive`, and at launch whatever was left. It offers no save, share or "open in". Keeping documents for offline
+  use (D7: off by default, admins decide per kind) is not built; until the hub says otherwise the answer is no.
+- **Opening is logged** on the hub (the document's number and the device, never its title). The console also puts it in
+  the person's activity, a write to the CAD's database that the app's reads do not make ([Scope](#scope-read-only-situational-awareness));
+  adding it for the app is the owner's decision.
+- **Not here:** the floor plan drawn on the app's map (the plan's corners), and the rest of the Search page's documents.
 
 ---
 
@@ -1237,7 +1287,7 @@ is issued or accepted); or remove the key. Turning off does not revoke devices: 
    token is dead or idle by then, unless the device has signed in again since.
 8. **Removing a member** is deactivating them in Settings > Users. Taking them out of Cloudflare Access stops the web
    console, not the app's sign-in.
-9. Not served yet (#1252): every token answer will carry `session_expires_at`. Schedule warnings on the phone 14, 3 and
+9. Every token answer carries `session_expires_at` (#1252). Schedule warnings on the phone 14, 3 and
    1 days before it, replacing the earlier ones each time the value changes, and remove them at sign-out.
 
 ---
@@ -1383,6 +1433,29 @@ department's earlier calls there. A device, the `reads` flag, the `read` role; t
   the call moves or the data changes (64 answers at most). A request waits 3 s at most for another's answer, then says
   `failed`. An answer whose hose lays faulted is not kept.
 
+#### Around the address (#1262, spec)
+
+An optional `around` on the same answer (`schemas/Around.yaml`), behind the `[mobile]` flag `around` as well as `reads`.
+It holds what changes how a crew arrives or works, and nothing else:
+
+| Part | What | From | Not known when |
+|---|---|---|---|
+| `weather` | wind and gust with the direction it blows from, temperature (flagged at 32 F or colder, 85 F or warmer), rain, snow, ice or fog | the hub's NWS station | the observation is over 2 h old; over 25 km from the hub's area |
+| `alerts` | NWS alerts in force, at most 3 | our county's zones | not read for 15 min and none in force; outside the county |
+| `roads` | closures and road works in effect now, at most 3 | 511NY and Thruway events, the road projects list | 511NY's events not read for 30 min and nothing to show; outside the county |
+| `rail` | a railroad within 100 m | the county's layer | the layer is not loaded; outside the county |
+| `highways` | a highway, parkway or ramp within 100 m | the road graph | no graph; off its area |
+
+- **Near** for a road item: within 300 m of the map point, or on the call's own street within 1.5 km (as the console's
+  incident line), or along the usual drive from one of our firehouses, for items within 3 km of the call. The drive is
+  worked out on the road graph without regard to the closure, so what is closed on the way a crew would take shows up.
+- **No new outside request.** A phone asking reads what the hub has in memory and does not wake a source that is read only
+  while someone looks. Such a source's items count only when it was read in the last hour.
+- **What is thin.** The road feeds are mostly about state roads; a village street closed for local work is usually in none.
+  An empty list is worded "none reported by 511NY, Thruway", never "clear".
+- **Not in it:** trains approaching (the MTA feed is read only while someone looks), village road notices and project
+  lists (no dates), tides, vessels, aircraft, cameras, and the other GIS hazards of #797.
+
 ### 10.3 Responder status and duty (#567, spec only)
 
 To replace IamResponding in the app. **Nothing is served yet.** The paths are in `api/openapi/v1/paths/`
@@ -1457,29 +1530,71 @@ change (`seq`, `age_s`) that keeps `since` and `until`. An id the hub does not k
 never lost to it. A firehouse later taken off the list keeps the name it had on the duty. The place is kept in the
 history as long as the duty is.
 
+**Automatic duty (#1275, asked by the admin 2026-12-25).** This **replaces** two earlier rules: that duty is set only by
+the person's tap, and (10.4) that the phone says only in or out. A phone whose owner has turned on in-the-area sharing
+also says which firehouse it is at (`at` on `PUT /api/v1/me/area`), and the hub sets duty from that. It needs both the
+`area` and `responders` flags. It is never sent by `PUT /api/v1/me/duty`, which stays the person's own hand.
+
+The app gets seconds when it is woken, so the hub does the waiting, from the time the phone says a stay or an absence
+began (`now - for_s`).
+
+| What | Rule |
+|---|---|
+| Going on | 5 minutes after arriving, still at it. `since` is the arrival; `place` the firehouse; `until` 24 h after the arrival |
+| A short visit | left less than 5 minutes after arriving: the duty ends at once, or never starts |
+| Leaving | the duty ends 30 minutes after leaving (`until` says so at once); back inside that, it carries on |
+| A department call | while a call of ours is open during those 30 minutes, they count from its close; never more than 4 h after leaving |
+| Another firehouse | after 5 minutes there, the place changes; `since` stays; `until` is 24 h after this arrival |
+| Forgotten | it ends 24 h after the arrival whatever happens; the same stay does not start another |
+| Paused or off | turning sharing off or pausing it ends an automatic duty at once. So does revoking the phone or deactivating the person |
+
+**By hand wins.** A duty set through `PUT /api/v1/me/duty` (on or off, a changed place or end) is by hand, and arriving
+or leaving never changes it. A stay starts automatic duty only if it **began after** the person's last hand statement
+and, where that was "on", after it ended. So "off" tapped at the firehouse holds until they have left and come back, and
+a late or repeated report cannot undo it. The hub needs no flag for this, only the two times. (The phone counts an
+absence under 10 minutes as the same stay, so a wandering fix at the edge is not "leaving and coming back".)
+
+**Who sees it.** The person: `mine.auto` is true. To others on duty is on duty: `DutyEntry` does not say how.
+
+**Two firehouses close together.** The phone decides which it sends: the one a fix clearly picks; else the person's home
+firehouse (#1273, [§10.5](#105-profiles-and-titles-1273-spec-only): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
+still be that one.
+
+**Kept.** A waiting arrival is in the area's overwritten object (10.4), not in `hub.sqlite`. An automatic duty is a duty:
+its changes are kept 1 year like the others, so the history does show when the person was on at which firehouse.
+
 **Live updates (#561, not merged yet: #653).** Two new change kinds, both visible to every signed-in person: `responders`
 (id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`
 and `ETag` also cover `mine` (never `server_time`), so as with an incident's detail the app takes an entry as "refetch"
 and does not compare the two. Expiry changes a list without a write, so the recorder also checks on a timer. A client
 ignores a kind it does not know.
 
-**Later, not designed:** qualifications (fields on `Person`), schedules (fields on `DutyEntry`), messages (their own
+**Later, not designed:** schedules (fields on `DutyEntry`), messages (their own
 resource), pushes for these, and showing them on the web console.
 
 ### 10.4 In the area (D5, decided 2026-12-24)
 
-The list keeps itself up to date: the phone watches one circle around the district (iOS region monitoring, which needs
-"Always" location permission) and tells the hub only **in** or **out**. No position is sent, and a body with any other
-field is refused.
+The list keeps itself up to date: the phone watches the circles the hub lists in `regions` (iOS region monitoring,
+which needs "Always" and precise location) and tells the hub only **in** or **out**, and since #1275 which firehouse it
+is at. No position is sent, and a body with any other field is refused.
+
+**What replaced what (2026-12-25).** It was one circle and in or out only. Now `regions` has a circle for each
+firehouse (10.3, automatic duty) and one or more for the area, and the report may carry `at` and `for_s`. `boundary`
+stays, for a client built before this.
 
 | Endpoint | What |
 |---|---|
-| `GET /api/v1/area` | who is in the area, my own sharing, the boundary |
+| `GET /api/v1/area` | who is in the area, my own sharing, the boundary, the regions to watch |
 | `PUT /api/v1/me/area/sharing` | on (opt in or resume), paused, off |
-| `PUT /api/v1/me/area` | in or out, from the phone |
+| `PUT /api/v1/me/area` | in or out, and optionally which firehouse, from the phone |
 
-- **Opt-in.** Off until the person turns it on. Only the sharing route turns it on, so a late or repeated report cannot.
+- **Opt-in.** Off until the person turns it on, and that one yes covers automatic duty
+  (10.3) too: the app says so before asking. Only the sharing route turns it on, so a late or repeated report cannot.
   Paused and off forget in or out at once, from any of their phones.
+- **Regions.** At most 20, iOS's limit for one app. `kind` `firehouse` has the firehouse's id; `area` circles may be
+  several, and the phone is in the area when it is in any of them or at a firehouse. Radius is the hub's to set (start at
+  150 m for a firehouse). With no area circle set, only the firehouses are watched.
+- **Confirming.** A phone with a newer finding sends it with a new `seq`, also when nothing changed.
 - **One phone reports:** the one that last turned it on. Otherwise a tablet left at home would keep saying "in" while
   its owner is away. Another phone's report is a 409 `other_device`. Revoking that device turns sharing off.
 - **Age and expiry.** A value expires 12 h after it was found. The phone confirms it whenever it can run; iOS
@@ -1487,8 +1602,10 @@ field is refused.
   its last value, with its age, until then.
 - **Offline.** Only the newest report is queued. A pause or off made offline reaches the hub late: the app says it is
   not sent, and the others may still see the old value until it arrives or expires.
+- **What can be relied on.** iOS wakes the app for a region, usually within minutes, with no promise. Do not rely on it
+  after a force-quit, or after a restart until the phone is unlocked and the app has run. Not verified on a phone.
 - **What others see:** only who is in. Out, paused, off and expired are the same: not listed.
-- **Kept:** the current value only, overwritten. No audit row, no change-log entry, and the value is never in
+- **Kept:** the current value only (in or out, the firehouse and since when), overwritten. No audit row, no change-log entry, and the value is never in
   `hub.sqlite`, whose replicas keep earlier versions. So that a deploy does not empty the list, it is one S3 object
   overwritten in place, in a bucket with versioning off (the handler's PR must check it). The choice to
   share, and which phone, are in `hub.sqlite`. Nothing is logged but the route.
@@ -1506,6 +1623,9 @@ Everyone who signs in has a profile: the person in Settings > Users, with four m
 
 - **Company** (or rig), from a list the admins keep. The person picks their own; an admin can set or correct it. A
   company has a home firehouse from duty's list (10.3, `DutySite`, same ids): that is the person's normal location.
+  Choosing a company puts nobody on duty. Automatic duty (10.3, #1275) uses the home firehouse only to choose between
+  two that are close together; the app reads it from `GET /api/v1/me/profile` (the `home` of the company whose id is
+  `person.company.id`). No company, no home, or `profiles` off: as with no home firehouse.
 - **Rank**, at most one (Chief, Assistant Chief, Captain, Lieutenant to start with).
 - **Qualifications**, any number (ECC, LCC, RCC to start with: engine, ladder and rescue company chauffeur).
 - **App role:** firefighter (everyone's until an admin says otherwise), chauffeur or officer.
@@ -1554,7 +1674,8 @@ Tracked as a checklist in #556.
 - **D5** Location privacy: opt-in, response-only, retention (suggested: positions purged at clear, status kept with the
   incident). **Decided 2026-12-24:** no position from a member's phone at all. "In the area" is opt-in in or out only,
   expires after 12 h, keeps the current value in one overwritten S3 object and no history
-  ([§10.4](#104-in-the-area-d5-decided-2026-12-24)). Status answers and duty are kept 1 year.
+  ([§10.4](#104-in-the-area-d5-decided-2026-12-24)). Status answers and duty are kept 1 year. **Since 2026-12-25** the
+  phone also says which firehouse it is at, and duty follows from it (§10.3, automatic duty).
 - **D6** Who may enroll a device: everyone with a sign-in, or per role? Devices per person (suggested limit: 3)?
 - **D7** Offline caching of pre-plans and site documents on phones (useful at a scene; a lost-device exposure).
   Suggested: off by default, admins decide per document kind.

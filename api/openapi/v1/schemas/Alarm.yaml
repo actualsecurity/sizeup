@@ -6,7 +6,7 @@ required: [id, state, level, at, created_at, what, who, channel, text, emergency
   incident_number, has_clip, quiet, ack_by, ack_at, clear_by, clear_at, rev]
 properties:
   id: {type: string}
-  state: {type: string, description: "open (not acknowledged) | notice | recent (acknowledged: for 10 minutes, and an alarm with no all clear until its call closes, 12 hours at most, or for 2 hours when it is on no call; not a drill's or an aircraft's)."}
+  state: {type: string, description: "open (not acknowledged) | notice | recent (acknowledged: for 10 minutes; a mayday heard in the words until its all clear; another alarm with no all clear until its call closes, 12 hours at most, or for 2 hours when it is on no call; not a drill's or an aircraft's)."}
   level: {type: string, description: "alarm | notice."}
   at: {type: [number, "null"]}
   created_at: {type: [number, "null"]}
