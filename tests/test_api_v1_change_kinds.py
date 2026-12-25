@@ -184,7 +184,7 @@ def test_answers_and_duty_are_heard_and_name_nobody(hub):
     assert 1.0 < b.hears("duty", "roster", timeout=6.0)                   # ... and again when its time runs out
     assert b.get("/api/v1/duty")["items"] == []
     time.sleep(1.1)
-    hub.app.cad.close(int(iid), {"operator": "Lt. Ruiz", "disposition": "Test"})
+    hub.app.cad.close(int(iid), {"operator": "Lt. Ruiz", "disposition": "COMPLETE"})
     b.hears("responders", iid)
     assert b.get(f"/api/v1/incidents/{iid}/responders")["open"] is False
     import sqlite3
