@@ -32,7 +32,8 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
   push registration and a person's choice of notifications, in `hub.sqlite`), the app may write only:
   - a member's **own** status: their answer for a call, their duty
     ([§10.3](#103-responder-status-and-duty-567-spec-only)), and in or out of the area with the choice to share it
-    ([§10.4](#104-in-the-area-d5-decided-2026-12-24)). Every active member may set theirs;
+    ([§10.4](#104-in-the-area-d5-decided-2026-12-24)), and which firehouse their phone is at, which may set their duty
+    ([§10.3](#103-responder-status-and-duty-567-spec-only), 2026-12-25). Every active member may set theirs;
   - for a member an admin has allowed to (**can send incoming page**, a permission of the person, not a role),
     **raising an incoming page** (a warning that a call is coming), and cancelling their own.
 
@@ -1527,6 +1528,39 @@ change (`seq`, `age_s`) that keeps `since` and `until`. An id the hub does not k
 never lost to it. A firehouse later taken off the list keeps the name it had on the duty. The place is kept in the
 history as long as the duty is.
 
+**Automatic duty (#1275, asked by the admin 2026-12-25).** This **replaces** two earlier rules: that duty is set only by
+the person's tap, and (10.4) that the phone says only in or out. A phone whose owner has turned on in-the-area sharing
+also says which firehouse it is at (`at` on `PUT /api/v1/me/area`), and the hub sets duty from that. It needs both the
+`area` and `responders` flags. It is never sent by `PUT /api/v1/me/duty`, which stays the person's own hand.
+
+The app gets seconds when it is woken, so the hub does the waiting, from the time the phone says a stay or an absence
+began (`now - for_s`).
+
+| What | Rule |
+|---|---|
+| Going on | 5 minutes after arriving, still at it. `since` is the arrival; `place` the firehouse; `until` 24 h after the arrival |
+| A short visit | left less than 5 minutes after arriving: the duty ends at once, or never starts |
+| Leaving | the duty ends 30 minutes after leaving (`until` says so at once); back inside that, it carries on |
+| A department call | while a call of ours is open during those 30 minutes, they count from its close; never more than 4 h after leaving |
+| Another firehouse | after 5 minutes there, the place changes; `since` stays; `until` is 24 h after this arrival |
+| Forgotten | it ends 24 h after the arrival whatever happens; the same stay does not start another |
+| Paused or off | turning sharing off or pausing it ends an automatic duty at once. So does revoking the phone or deactivating the person |
+
+**By hand wins.** A duty set through `PUT /api/v1/me/duty` (on or off, a changed place or end) is by hand, and arriving
+or leaving never changes it. A stay starts automatic duty only if it **began after** the person's last hand statement
+and, where that was "on", after it ended. So "off" tapped at the firehouse holds until they have left and come back, and
+a late or repeated report cannot undo it. The hub needs no flag for this, only the two times. (The phone counts an
+absence under 10 minutes as the same stay, so a wandering fix at the edge is not "leaving and coming back".)
+
+**Who sees it.** The person: `mine.auto` is true. To others on duty is on duty: `DutyEntry` does not say how.
+
+**Two firehouses close together.** The phone decides which it sends: the one a fix clearly picks; else the person's home
+firehouse (#1273) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
+still be that one.
+
+**Kept.** A waiting arrival is in the area's overwritten object (10.4), not in `hub.sqlite`. An automatic duty is a duty:
+its changes are kept 1 year like the others, so the history does show when the person was on at which firehouse.
+
 **Live updates (#561, not merged yet: #653).** Two new change kinds, both visible to every signed-in person: `responders`
 (id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`
 and `ETag` also cover `mine` (never `server_time`), so as with an incident's detail the app takes an entry as "refetch"
@@ -1538,18 +1572,27 @@ resource), pushes for these, and showing them on the web console.
 
 ### 10.4 In the area (D5, decided 2026-12-24)
 
-The list keeps itself up to date: the phone watches one circle around the district (iOS region monitoring, which needs
-"Always" location permission) and tells the hub only **in** or **out**. No position is sent, and a body with any other
-field is refused.
+The list keeps itself up to date: the phone watches the circles the hub lists in `regions` (iOS region monitoring,
+which needs "Always" and precise location) and tells the hub only **in** or **out**, and since #1275 which firehouse it
+is at. No position is sent, and a body with any other field is refused.
+
+**What replaced what (2026-12-25).** It was one circle and in or out only. Now `regions` has a circle for each
+firehouse (10.3, automatic duty) and one or more for the area, and the report may carry `at` and `for_s`. `boundary`
+stays, for a client built before this.
 
 | Endpoint | What |
 |---|---|
-| `GET /api/v1/area` | who is in the area, my own sharing, the boundary |
+| `GET /api/v1/area` | who is in the area, my own sharing, the boundary, the regions to watch |
 | `PUT /api/v1/me/area/sharing` | on (opt in or resume), paused, off |
-| `PUT /api/v1/me/area` | in or out, from the phone |
+| `PUT /api/v1/me/area` | in or out, and optionally which firehouse, from the phone |
 
-- **Opt-in.** Off until the person turns it on. Only the sharing route turns it on, so a late or repeated report cannot.
+- **Opt-in.** Off until the person turns it on, and that one yes covers automatic duty
+  (10.3) too: the app says so before asking. Only the sharing route turns it on, so a late or repeated report cannot.
   Paused and off forget in or out at once, from any of their phones.
+- **Regions.** At most 20, iOS's limit for one app. `kind` `firehouse` has the firehouse's id; `area` circles may be
+  several, and the phone is in the area when it is in any of them or at a firehouse. Radius is the hub's to set (start at
+  150 m for a firehouse). With no area circle set, only the firehouses are watched.
+- **Confirming.** A phone with a newer finding sends it with a new `seq`, also when nothing changed.
 - **One phone reports:** the one that last turned it on. Otherwise a tablet left at home would keep saying "in" while
   its owner is away. Another phone's report is a 409 `other_device`. Revoking that device turns sharing off.
 - **Age and expiry.** A value expires 12 h after it was found. The phone confirms it whenever it can run; iOS
@@ -1557,8 +1600,10 @@ field is refused.
   its last value, with its age, until then.
 - **Offline.** Only the newest report is queued. A pause or off made offline reaches the hub late: the app says it is
   not sent, and the others may still see the old value until it arrives or expires.
+- **What can be relied on.** iOS wakes the app for a region, usually within minutes, with no promise. Do not rely on it
+  after a force-quit, or after a restart until the phone is unlocked and the app has run. Not verified on a phone.
 - **What others see:** only who is in. Out, paused, off and expired are the same: not listed.
-- **Kept:** the current value only, overwritten. No audit row, no change-log entry, and the value is never in
+- **Kept:** the current value only (in or out, the firehouse and since when), overwritten. No audit row, no change-log entry, and the value is never in
   `hub.sqlite`, whose replicas keep earlier versions. So that a deploy does not empty the list, it is one S3 object
   overwritten in place, in a bucket with versioning off (the handler's PR must check it). The choice to
   share, and which phone, are in `hub.sqlite`. Nothing is logged but the route.
@@ -1587,7 +1632,8 @@ Tracked as a checklist in #556.
 - **D5** Location privacy: opt-in, response-only, retention (suggested: positions purged at clear, status kept with the
   incident). **Decided 2026-12-24:** no position from a member's phone at all. "In the area" is opt-in in or out only,
   expires after 12 h, keeps the current value in one overwritten S3 object and no history
-  ([§10.4](#104-in-the-area-d5-decided-2026-12-24)). Status answers and duty are kept 1 year.
+  ([§10.4](#104-in-the-area-d5-decided-2026-12-24)). Status answers and duty are kept 1 year. **Since 2026-12-25** the
+  phone also says which firehouse it is at, and duty follows from it (§10.3, automatic duty).
 - **D6** Who may enroll a device: everyone with a sign-in, or per role? Devices per person (suggested limit: 3)?
 - **D7** Offline caching of pre-plans and site documents on phones (useful at a scene; a lost-device exposure).
   Suggested: off by default, admins decide per document kind.

@@ -21,6 +21,14 @@ properties:
     oneOf:
       - $ref: ./Boundary.yaml
       - type: "null"
+  regions:
+    type: array
+    maxItems: 20
+    description: >
+      What the phone watches. Not required: a hub without it has only `boundary`. Area circles may be several (in any of
+      them is in the area). Firehouses are listed only where the hub does automatic duty.
+    items:
+      $ref: ./Region.yaml
   last_seq:
     type: [integer, "null"]
     description: >
