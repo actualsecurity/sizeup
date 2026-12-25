@@ -175,7 +175,7 @@ def test_mayday_words_after_the_all_clear_of_an_unpushed_button_are_still_pushed
     cad.alarm_clear(a["id"], OP)
     button(cad, rig=THEIRS, text="mayday mayday mayday")
     got = titles(cad, ntfy)
-    assert len(got) == 1 and "all clear from Casey" in ntfy.got[-1]["message"]
+    assert len(got) == 1 and got[0].startswith("Already cleared: ") and "all clear from Casey" in ntfy.got[-1]["message"]
 
 
 def test_two_radios_at_once(tmp_path, ntfy):
@@ -488,7 +488,18 @@ def test_an_all_clear_before_our_page_lands_does_not_lose_the_mayday(tmp_path, n
     call(cad, "E64")
     cad.alarms.recheck()
     cad.alarms.recheck()
-    assert len(maydays(cad, ntfy)) == 1 and "all clear from Casey" in ntfy.got[-1]["message"]
+    got = maydays(cad, ntfy)                                          # told, as resolved: never a live MAYDAY
+    assert len(got) == 1 and got[0].startswith("Already cleared: ") and ntfy.got[-1]["priority"] == 4
+    assert "all clear from Casey" in ntfy.got[-1]["message"]
+
+
+def test_a_live_mayday_is_never_worded_as_cleared(tmp_path, ntfy):
+    cad = setup(tmp_path, ntfy)
+    mayday_tx(cad)
+    call(cad, "E64")
+    cad.alarms.recheck()
+    got = maydays(cad, ntfy)
+    assert len(got) == 1 and "cleared" not in got[0].lower() and ntfy.got[-1]["priority"] == 5
 
 
 def test_the_switch_off_pushes_every_heard_mayday_as_before(tmp_path, ntfy):

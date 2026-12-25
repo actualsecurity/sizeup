@@ -1571,15 +1571,17 @@ class Alarms:
         """Title: what, then who / where (notify.compose: "MAYDAY · E64 P1 (Engine 64) on FG1 · 26-000015 100 S Ridge St");
         body: when, what was heard, the units it names, who acknowledged. An aircraft (source "adsb"): its line
         (aircraft_text), "Ended: ..." when its emergency ended. Never Tapout's topics (notify.py refuses them).
-        False: it couldn't be queued (nothing to send counts as True)."""
+        A first alert after its All clear (it turned out to be ours, or its words came after): "Already cleared: ...",
+        one priority down: people should know, not run. False: it couldn't be queued (nothing to send counts as True)."""
         n = self.notifier
         if n is None or not n.enabled:
             return True
         adsb = a.get("source") == "adsb"
+        cleared = bool(a.get("clear_at")) and not ack and not ended
         head = what(a).upper()
         if late_note(a):                          # (#747) its own time in the body; how late, in the title
             head += f" ({late_note(a)})"
-        title = ("DRILL: " if a["drill"] else "") + ("Ended: " if ended else "Acknowledged: " if ack else "") + head
+        title = ("DRILL: " if a["drill"] else "") + ("Ended: " if ended else "Acknowledged: " if ack else "Already cleared: " if cleared else "") + head
         body = [f"{_hms(a['at'])}" + (f" · radio {a['radio_id']}" if a["radio_id"] else "")]
         if ended:
             body = [f"{ended} at {_hms(self.clock())}"]
@@ -1595,7 +1597,7 @@ class Alarms:
             body.append(note)
         if a["drill"]:
             body.append("DRILL (training): not a real emergency")
-        prio = 3 if a["drill"] or ended else (4 if ack else 5)
+        prio = 3 if a["drill"] or ended else (4 if ack or cleared else 5)
         tags = ["white_check_mark"] if ack or ended else (["construction"] if a["drill"] else ["rotating_light"])
         if adsb:
             tags = ["airplane", *tags]
