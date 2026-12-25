@@ -3707,7 +3707,9 @@ not"*. It is pushed when any of these is true, else not (the card says **No push
   Chester and Rye Brook). For this check it also takes a bare "PC" anywhere, numbers said as words ("Engine sixty
   four"), the talker's alias and every transcript kept of the transmission;
 - we have an open emergency call that may be on that channel: any emergency call on the dispatch and airport
-  talkgroups and on paging; on another talkgroup, one working there or whose channel isn't known.
+  talkgroups and on paging; on another talkgroup, one working there or whose channel isn't known. Not for another
+  department's radio (below);
+- another department's radio: an open emergency call of ours has other departments on it, or is mutual aid.
 
 The switch: Settings > System > Alarms, **Shared-channel maydays: push only ours** (`shared_mayday_ours_only`,
 on by default). Off: every heard mayday is pushed, as before. A mayday not pushed is pushed late, once, when a
@@ -3725,6 +3727,16 @@ given in the meantime notwithstanding (the push says who gave it). With the butt
 | a radio a person named in Settings with no unit, or whose alias names us ("PC-FD 12"): a member's own, perhaps | always |
 | nothing names its unit, on our own analog channel (FG1, FG2, the PC repeater: any FM channel that isn't a paging or airband one; one taken off the Settings fire channels gives a notice, never pushed) | always |
 | nothing names its unit, on a shared channel (every county talkgroup, the paging channel) | an open call operates on it: its operating channel, or one of its units heard there. On a fire channel (the alarm channels, paging, the county's fire talkgroups) where a call's channel isn't known: any open emergency call (the dispatch and airport talkgroups: any open emergency call) |
+
+**Another department's radio** (button or mayday): every radio ID on the transmission has a talker alias that names
+someone (not empty, the ID, a filler such as "Portable 1", or a console's), and none of them, nor a label a person
+gave, is ours. Only P25. It is pushed when it is on an open call: as above, or its alias's unit code (portable
+suffix aside) is on the call's county-feed unit list, its outside units or a unit put on it, or the alias's
+department (county mutual aid plan) is working on the call. A mayday also when the words name us, or under the
+rule above. Else the card's hover says **Another department's radio: <alias>**.
+
+**Any open emergency call** is one with a transmission linked, a unit status or time, or a timeline line in the
+6 hours before the alarm (or since); a call made that recently counts. If that can't be told it counts.
 
 A call entered after the button counts too, while the button is young enough to push.
 **In doubt it pushes**: any error or missing data in the decision (logged).
