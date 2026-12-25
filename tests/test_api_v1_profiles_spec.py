@@ -27,3 +27,10 @@ def test_a_person_with_no_company_and_no_title_is_as_before():
 def test_the_examples_with_titles_fit():
     for name in ("ResponseList", "DutyRoster"):
         assert not errors(load(f"schemas/{name}.yaml"), load(f"examples/{name}.yaml"))
+
+
+def test_the_app_role_is_on_ones_own_me_only_and_optional():
+    me = load("schemas/Me.yaml")
+    assert "app_role" not in me["required"]
+    assert me["properties"]["app_role"]["enum"] == ["firefighter", "chauffeur", "officer"]
+    assert "app_role" not in load("schemas/Person.yaml")["properties"]

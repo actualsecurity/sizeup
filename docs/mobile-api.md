@@ -33,8 +33,8 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
   - a member's **own** status: their answer for a call, their duty
     ([§10.3](#103-responder-status-and-duty-567-spec-only)), and in or out of the area with the choice to share it
     ([§10.4](#104-in-the-area-d5-decided-2026-12-24)). Every active member may set theirs;
-  - a member's **own** company on their profile ([§10.5](#105-profiles-and-titles-1273-spec-only)), never their rank
-    or qualifications;
+  - a member's **own** company on their profile ([§10.5](#105-profiles-and-titles-1273-spec-only)), never their rank,
+    qualifications or app role;
   - for a member an admin has allowed to (**can send incoming page**, a permission of the person, not a role),
     **raising an incoming page** (a warning that a call is coming), and cancelling their own.
 
@@ -1502,20 +1502,31 @@ field is refused.
 
 ### 10.5 Profiles and titles (#1273, spec only)
 
-Everyone who signs in has a profile: the person in Settings > Users, with three more things.
+Everyone who signs in has a profile: the person in Settings > Users, with four more things.
 
 - **Company** (or rig), from a list the admins keep. The person picks their own; an admin can set or correct it. A
   company has a home firehouse from duty's list (10.3, `DutySite`, same ids): that is the person's normal location.
 - **Rank**, at most one (Chief, Assistant Chief, Captain, Lieutenant to start with).
 - **Qualifications**, any number (ECC, LCC, RCC to start with: engine, ladder and rescue company chauffeur).
+- **App role:** firefighter (everyone's until an admin says otherwise), chauffeur or officer.
 
-Only admins set ranks and qualifications, and edit their list (short form and full name). **A title gives no
-permission:** roles are separate and unchanged.
+**Two roles, apart.** `role` is website access (platform admin, app admin, dispatcher, viewer), unchanged. `app_role`
+is what someone is in the app, so that a member who also dispatches can be an officer, and more members can be added
+without handing out website roles. Every active member does in the app what is already decided: read calls, set their
+own status and duty. Chauffeur may do the same as firefighter for now, and so may officer, until it is decided what an
+officer may mark on a call. The server checks an app role in one place (`sizeup/rbac.py`, `app_allows`), deny by
+default. "Can send incoming page" stays its own permission.
+
+Only admins set ranks, qualifications and app roles, and edit the two title lists (short form and full name).
+**A title gives no permission.** When an admin gives one, the website suggests the app role that goes with it
+(a chauffeur qualification: chauffeur; Lieutenant and up: officer), and the admin confirms.
 
 | Endpoint | What |
 |---|---|
 | `GET /api/v1/me/profile` | my company, rank and qualifications, and the companies to choose from |
 | `PUT /api/v1/me/profile` | my company, or none |
+
+`GET /api/v1/me` also says `app_role`.
 
 **Feature `profiles`,** with `auth`, the `read` role. Wherever a person is listed (`Person`), `company`, `rank` and
 `quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
