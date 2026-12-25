@@ -771,6 +771,20 @@ def test_every_example_file_validates_against_its_schema():
         assert "Port Chester" not in json.dumps(example)  # fictional
 
 
+def test_a_calls_pages_are_optional_and_a_nested_one_names_its_own_card():
+    """#1271, spec only: an older hub sends no `pages`; a listed page has every field."""
+    import yaml
+    rel = oas.SPEC_DIR / "schemas" / "IncidentDetail.yaml"
+    schema = oas.bundle(yaml.safe_load(rel.read_text()), rel)
+    example = yaml.safe_load((oas.SPEC_DIR / "examples" / "IncidentDetail.yaml").read_text())
+    ok = lambda body: not list(Draft202012Validator(schema).iter_errors(body))
+    assert [(p["opened"], p["nested"], p["incident_id"]) for p in example["pages"]] == [(True, False, None),
+                                                                                       (False, True, "1043")]
+    assert [p["at"] for p in example["pages"]] == sorted(p["at"] for p in example["pages"])
+    assert ok({k: v for k, v in example.items() if k != "pages"}) and ok({**example, "pages": []})
+    assert not ok({**example, "pages": [{"at": 1.0}]})
+
+
 def test_every_field_served_is_in_the_schema_and_every_one_always_served_is_required(cad):
     """Two ways: the served object has no field the spec does not name (so a field cannot be added unlisted), and the
     spec requires every field the server always sends."""

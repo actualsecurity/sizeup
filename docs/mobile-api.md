@@ -1353,6 +1353,12 @@ writes. A deactivated person gets 403 `user_inactive` from the next request. `/m
 
 ---
 
+**A call's pages (#1271, spec only).** The call detail gains an optional `pages` list (`schemas/IncidentDetail.yaml`):
+time, type, channel and words of each 60 Control page on the call, oldest first, which one made it, and which are only
+nested ("Same call?", [#1228](https://github.com/actualsecurity/sizeup/pull/1228)): what the console's call shows, no
+more. Serving it must put the list under the call's `rev`: nesting, Separate and Merge change it without touching the
+call's own row, and the change stream (#561) has to announce the call.
+
 ### 10.2 The size-up as built (#1215)
 
 `GET /api/v1/incidents/{id}/size-up` answers `schemas/SizeUp.yaml`: the nearest hydrants, the building and the
