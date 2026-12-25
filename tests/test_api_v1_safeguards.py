@@ -428,7 +428,8 @@ def concrete(route) -> str:
 def test_every_route_that_is_not_public_is_a_401_without_a_person_over_http(monkeypatch):
     from sizeup.api.v1 import limits
     from tests.test_api_v1 import serve
-    monkeypatch.setattr(limits, "ANON_BURST", 1000.0)      # more routes than one address's burst; limits have tests
+    # one address asks every route at once, more than its burst: this is about who is asking, not how often
+    monkeypatch.setattr(limits, "ANON_BURST", float(len(GUARDED) + 1))
 
     class Access:
         def identify(self, headers):
@@ -579,14 +580,17 @@ def test_other_methods_are_gated_fenced_and_counted(monkeypatch, method):
     monkeypatch.setattr(web_server, "V1", lambda **kw: V1(routes, **{**kw, "switches": ALL_ON}))
     srv, url = serve(role="hub", perf=perf)
     try:
+        def counted(n):                                      # the accounting is after the answer is sent
+            deadline = time.monotonic() + 5
+            while perf.request.call_count < n and time.monotonic() < deadline:
+                time.sleep(0.01)
         assert http(url, "/api/v1/things", method)[0] == 200 and inflight == [1]     # a drain waits for it
+        counted(1)                                           # before the next one's, or the two can swap
         fail.append(True)
         status, headers, body = http(url, "/api/v1/things", method)
         assert status == 503 and json.loads(body)["error"]["code"] == "updating" and headers["Retry-After"] == "2"
         assert srv.gate.wait_idle(5)
-        deadline = time.monotonic() + 5                  # the accounting is after the answer is sent
-        while perf.request.call_count < 2 and time.monotonic() < deadline:
-            time.sleep(0.01)
+        counted(2)
         assert [c.args[:3] for c in perf.request.call_args_list] == [(method, "/api/v1/things", 200),
                                                                      (method, "/api/v1/things", 503)]
     finally:

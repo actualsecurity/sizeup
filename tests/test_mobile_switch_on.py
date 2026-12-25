@@ -33,6 +33,14 @@ def test_a_config_can_switch_on_reads(tmp_path):
     assert cfg.mobile_features == ("auth", "reads") and not cfg.mobile_enabled
 
 
+def test_responders_switches_on_the_same_way_and_is_off_by_default(tmp_path, monkeypatch):
+    assert "responders" not in conf(tmp_path, HUB).mobile_features
+    assert conf(tmp_path, HUB + 'features = ["auth", "responders"]\n').mobile_features == ("auth", "responders")
+    env(monkeypatch, enabled="true", features="auth,responders", clients=CLIENTS)
+    cfg = conf(tmp_path, HUB)
+    assert cfg.mobile_enabled and cfg.mobile_features == ("auth", "responders") and cfg.mobile_note == ""
+
+
 def test_every_reads_route_wants_a_device_and_the_read_role():
     reads = [r for r in ROUTES if r.flag == "reads"]
     assert {r.path for r in reads} == {
@@ -88,7 +96,7 @@ def test_an_unset_value_leaves_the_file(tmp_path, monkeypatch, value):
 
 @pytest.mark.parametrize("bad", [
     {"enabled": "yes"}, {"features": "stream"}, {"features": "push"}, {"features": "auth,pushes"},
-    {"features": "incoming_page"}, {"clients": "not json"},
+    {"features": "incoming_page"}, {"features": "responders"}, {"clients": "not json"},
     {"clients": CLIENTS.replace("https://", "http://")}, {"clients": CLIENTS.replace("/app/signed-in", "/*")},
     {"apple_team_id": "abc"}, {"apple_bundle_ids": "org.example.sizeup,"}])
 def test_a_bad_value_leaves_the_app_off_and_the_hub_starts(tmp_path, monkeypatch, bad):
