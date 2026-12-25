@@ -1292,6 +1292,9 @@ checked in `CadApi.post` and, for the monitor's own POSTs, in `server.py`):
 | viewer | look only (no writes) |
 | deactivated (any role) | look only, "Your account is deactivated" |
 
+To remove a member, deactivate them in Settings > Users. Removing them from Cloudflare Access does not end the
+phone app's sign-in ([mobile-api.md](mobile-api.md#device-sign-in-558-what-shipped)).
+
 Each POST needs a level: `read` < `active` < `dispatch` < `app` < `platform`. platform_admin has all five,
 app_admin up to `app`, dispatcher up to `dispatch`, a viewer `read` (an active viewer also `active`: a vote
 or a note on a radio pre-alert). `sizeup/rbac.py` holds the tables: `SECTION_TIER` (every
@@ -1575,13 +1578,14 @@ enabled = false      # the master switch: off, /api/v1/* is a 404 in v1's envelo
   a key it doesn't know. Unknown keys are refused. The config is read once at start: a change is one line and a restart.
 - Off: nothing reads a token key, creates a table or sends a push, and `meta.features` reports every flag false.
 - Per-feature flags (auth, reads, stream, writes, push, media, responders) are in `meta.features`, each off until its
-  pull request is proven (code-driven until a feature wires a source, e.g. `[mobile] features` or a settings
+  pull request is proven (`[mobile] features`: `auth`, and `stream` with it; a settings
   policy); a route whose flag is off answers as if it did not exist.
 - Rate limits are in memory per device (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`), and per
   address for requests with no device token.
 - The console refuses a device bearer on `/api/cad/*`. The hub's own Access check is skipped on `/api/v1/*` (a device
   token is the only identity there), but Cloudflare Access at the edge still applies to it: **no Access Bypass for
   `/api/v1/` until #558 and #581 are merged and deployed, and the request-body fix deployed** ([mobile-api.md](mobile-api.md#sharing-the-production-hub)).
+- The app's device sign-in (`/auth/v1/*`, the token key `SIZEUP_MOBILE_TOKEN_KEYS`, Settings > Users devices, the manual steps): [mobile-api.md](mobile-api.md#device-sign-in-558-what-shipped).
 
 ### The app's change log, `/api/v1/changes` and `/api/v1/stream` (#561)
 
@@ -1632,8 +1636,8 @@ One append-only log of references `(seq, epoch, kind, id, rev, at)` (no payload,
 - **Streams:** 2 per device (a third replaces the device's oldest, which ends with reason `superseded`: a phone that
   changed networks leaves a stale stream open) and `[mobile] max_streams` overall (the only 429 `too_many_streams`), 15 s heartbeats, a bounded queue
   per stream (256: a slow client is closed and resumes from the database), a 10 s write timeout, and each ends on a drain, a
-  lost lease, the flag or the switch going off, an epoch change, a revoked device, a person deactivated or no longer
-  allowed the route, or the client closing. Every 5 s it asks `Feed.valid` and the handler's own rule
+  lost lease, the flag or the switch going off, an epoch change, a revoked or signed-out device, a person deactivated,
+  demoted or no longer allowed the route, or the client closing. Every 5 s it asks `Feed.valid` and the handler's own rule
   (`V1._forbidden`: `reads.standing`, the route's `role`); a check that fails ends the stream (`revoked`). `hello` and `change` carry the SSE id the client resumes from. Who may ask is handler.py's, by the
   route's `need` and `role`, as for the reads (403 `user_inactive` or `forbidden`). A stream is in the
   server's `gate.inflight` until it ends; the drain closes the feed first, so `wait_idle` does not run to its timeout.
@@ -1644,17 +1648,17 @@ One append-only log of references `(seq, epoch, kind, id, rev, at)` (no payload,
   list a flush is about 8 ms of CPU, nearly all of it the units (`store.units()`), at 0 or 2,000 events; the longest
   the CAD's lock is held is about 1.5 ms. At one flush a second at most, **the hub's slower, shared CPU needs a soak and
   CPU check (#446) before the `stream` flag is turned on.**
-- **Conditions before the `stream` flag (#652):** the resolver (PR 2) must supply `Feed.visible` (role and sourcekeys) and
-  `Feed.valid` (is the device still signed in); `valid()` runs every 5 s on a stream's thread and must not use any
-  write-on-read path (a last-seen update, an audit write): reads only. The log's references are a side channel for
-  anything a person may not see. `visible` hides the entries but not that `head` and `cursor` moved (their timing and
-  number), gets the reference and not the object (so it cannot classify a deleted one), and an incident's
-  `last_event_id` moves for every chronology event, including kinds a person is not shown. Today every signed-in person
-  reads every incident and unit, so none of this hides anything yet; it must be settled before something is hidden.
-- **Not built:** the `wait=` long poll, `/api/v1/snapshot` (PR 4), the machine feed's view, `meta.epoch` (still null), and
-  per-person filtering: `Feed.visible` fails closed (503 `unavailable`), so PR 2's resolver must supply it (role and
-  sourcekeys) and `valid(principal)` before the `stream` flag is turned on.
-- **Off / undo:** the `stream` flag (off in production: no source wires it yet). The tables may stay.
+- **Who may hear (#558, #652):** `Feed.visible` is the reads' rule (active, may `read`; kinds incident, unit, alarm) and
+  `Feed.valid` is `AuthService.valid`: the device not revoked, the person still theirs and active, and a refresh token
+  still good (not signed out, not idle 30 days, not 180 days old). Both only read. A demotion also ends a stream. The log's
+  references are a side channel for anything a person may not see: `visible` hides the entries but not that `head` and
+  `cursor` moved, gets the reference and not the object, and an incident's `last_event_id` moves for every chronology
+  event. Today every signed-in person reads every incident and unit, so this hides nothing yet; settle it before something
+  is hidden.
+- **Before turning `stream` on in production:** `features = ["auth", "stream"]` (`stream` without `auth` refuses to
+  start) and the soak and CPU check above.
+- **Not built:** the `wait=` long poll, `/api/v1/snapshot` (PR 4), the machine feed's view, `meta.epoch` (still null).
+- **Off / undo:** take `"stream"` out of `[mobile] features` (off by default, and in the shipped configs). The tables may stay.
 
 ## Speech-to-text per channel: whisper on the station, Amazon Transcribe on the hub
 

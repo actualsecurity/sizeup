@@ -6,14 +6,16 @@ properties:
     type: number
     description: >
       Optional, only with on true: when duty ends, unix seconds on the HUB's clock (the app converts the time
-      picked using `server_time`). Must be after the tap. Left out: 24 h after the tap.
+      picked using `server_time`). Must be after the tap,
+      and at most 7 days after it. Left out: 24 h after the tap.
   seq:
     type: integer
     minimum: 1
     description: >
       This phone's own counter: one higher for every change the person makes on it, never reused. A retry sends the
       same seq. It orders one phone's changes and makes a retry harmless.
-      One counter for all of a phone's writes will do.
+      One counter for all of a phone's writes will do. Keep it with the
+      device's tokens, and count on from the `last_seq` the hub's answers give.
   age_s:
     type: number
     minimum: 0

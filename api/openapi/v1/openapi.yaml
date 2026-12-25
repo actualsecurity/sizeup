@@ -30,6 +30,8 @@ paths:
     $ref: ./paths/changes.yaml
   /api/v1/stream:
     $ref: ./paths/stream.yaml
+  /api/v1/me:
+    $ref: ./paths/me.yaml
 components:
   securitySchemes:
     deviceToken:

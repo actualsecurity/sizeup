@@ -57,7 +57,8 @@ For the app developer.
 
 - **Run the hub locally:** [development.md](development.md) (setup, all-in-one, `tools/dev_seed.py` for invented
   calls). All-in-one has no Cloudflare Access, so every route is open: that is the place to prototype. For
-  `/api/v1` itself, run `tools/mobile_hub.py`: it answers a made-up device until sign-in exists (#558).
+  `/api/v1` itself, run `tools/mobile_hub.py`: it answers a made-up token, and runs the real sign-in (#558) with a
+  made-up person in Cloudflare Access's place.
 - **The contract:** `/api/v1` and its OpenAPI specs ([§7](#7-openapi)) live in this repo and are owned by the platform
   side. Generate the Swift and Kotlin clients from the specs at a pinned commit of this repo.
 - **Changing the API:** open an issue here first that says what the app needs and why, then a spec-only PR (the YAML
@@ -267,16 +268,18 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 
 1. The app generates `code_verifier` and `state` and opens `ASWebAuthenticationSession` (iOS,
    `prefersEphemeralWebBrowserSession = true`, so no Access cookie stays in Safari) or a Custom Tab (Android) at
-   `https://<hub>/auth/v1/authorize?response_type=code&client_id=sizeup-ios&redirect_uri=<app link>&code_challenge=<S256>&code_challenge_method=S256&state=…&device_name=…`
+   `https://<hub>/auth/v1/authorize?response_type=code&client_id=sizeup-ios&redirect_uri=https://<hub>/app/signed-in&code_challenge=<S256>&code_challenge_method=S256&state=…&device_name=…`
 2. **That path is under the existing Access application** (the whole hostname), so it needs no Access change. Access
    shows its login page; the person enters their email and PIN (or later the identity provider). Access sends the
    browser on to the `authorize` URL, and the request reaches the hub with `Cf-Access-Jwt-Assertion`.
 3. The hub, in a dedicated handler:
    - verifies the JWT with the existing `AccessVerifier`;
-   - resolves `settings.standing(email)` and refuses a deactivated or unknown user with a page, not a redirect;
+   - looks the person up in Settings > Users and refuses a deactivated or unknown one with a page, not a redirect;
    - checks `client_id` and `redirect_uri` against a fixed allow-list (exact match);
-   - stores `code → (email, Access session id, code_challenge, client_id, device_name, expires +60 s, used=false)`;
-   - answers `302 <redirect_uri>?code=…&state=…`.
+   - answers a **page** naming the app, the phone and the person, with one button. Nothing is stored yet;
+   - when the person presses it (a POST from that page: same origin, bound to their Access session and to what the
+     page showed), makes the same checks again, stores the code for 60 s and answers `302 <redirect_uri>?code=…&state=…`.
+     No code is made without the person's action.
 4. The app calls `POST /auth/v1/token` (`grant_type=authorization_code`, `code`, `code_verifier`, `client_id`,
    `redirect_uri`, plus `platform`, `app_version`). The hub checks `S256(verifier) == challenge`, that the code is
    unused and unexpired, and the client and redirect. It creates the `devices` row and returns
@@ -286,15 +289,16 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 
 **Details.**
 
-- Prefer an **https redirect** (iOS Universal Link, Android App Link) to a custom scheme, which any app can claim.
-  `ASWebAuthenticationSession` with an https callback needs **iOS 17.4+** (`Callback.https(host:path:)`). Below that, a
-  custom scheme is acceptable *because PKCE makes an intercepted code useless*.
+- A deployed hub accepts **only https redirects** (iOS Universal Link, Android App Link): an app link is tied to the app
+  the association files name, a custom scheme is not. PKCE ties a code to whoever started the request, not to a
+  particular app, which is why both this rule and the confirm page apply. A custom scheme (`<bundle id>:/callback`) works
+  only on the local `tools/mobile_hub.py`, which serves its own machine. `ASWebAuthenticationSession` with an https
+  callback needs **iOS 17.4+**, so that is the oldest iOS that can sign in to a deployed hub.
 - **The link-association files must be reachable without Access.** Apple's CDN fetches
   `/.well-known/apple-app-site-association` and Google fetches `/.well-known/assetlinks.json`, with no cookie, so they
   need a **Bypass** on `/.well-known/`. The files are public by nature (team ID, bundle ID, certificate fingerprint).
   Alternatively, host them on a separate small domain used only for the redirect.
-- The code is bound to the PKCE challenge **and** to the Access session (`Identity.session`): never reusable, and the
-  enrollment appears as one "signed in" in the activity log.
+- The code is bound to the PKCE challenge and is never reusable; the confirm page is bound to the Access session.
 - Access's own JWT is **never** given to the app. The hub reads it once at enrollment and discards it.
 
 **Token lifetimes, refresh, revocation, logout.**
@@ -303,12 +307,12 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 |---|---|---|
 | Authorization code | 60 s, single use | stored hashed |
 | Access token | 15 min | Compact token signed **HMAC-SHA256** with a key from SSM (`kid` for rotation), carrying `sub` (email), `did`, `iat`, `exp`. Stdlib only. The alg is fixed and never read from the token |
-| Refresh token | Rotated on every use; **30 days idle, 180 days absolute** | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
-| Reuse detection | An already-rotated refresh token presented again **revokes the device** | the standard theft signal |
+| Refresh token | A new one on every use; **30 days idle, 180 days absolute** | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
+| Reuse detection | A refresh token presented after it is dead **revokes the device** | When one may be sent again: [below](#device-sign-in-558-what-shipped) |
 | Per-request check | The device is active and the user is active; role from `standing()` | Cached by settings rev, so a revoke or deactivation takes effect on the **next request**, not at token expiry |
 | Revoke (admin) | Settings > Users > the person's devices > Revoke | Deletes refresh tokens and the push endpoint, writes the audit log. The app's next call gets `401 device_revoked` and the app wipes its cache |
 | Revoke (self) | The app's "Sign out", or "My devices" on the web | the same |
-| Deactivate a user | Revokes all their devices | |
+| Deactivate a user | Revokes all their devices | This is how a member is removed: taking them out of Cloudflare Access does **not** end the app's sign-in |
 | Logout | `POST /auth/v1/revoke` (RFC 7009) for the device's tokens and push endpoint | No Access logout needed: the ephemeral sheet kept no Access cookie |
 | Audit | `activity.py` gets `device_enrolled`, `refresh` (once a day, not each), `revoked`, `refused`, with device id, app version, IP, UA | |
 
@@ -345,8 +349,8 @@ production hub".)
     closes the `CadApi.permit` trap ([§1.4](#14-identity-today)). Cookies are ignored on `/api/v1/` (so CSRF does not
     apply). Device tokens are refused on `/api/cad/*`, and Access cookies on `/api/v1/*`.
   - **Rate limits:** a Cloudflare WAF rate-limiting rule on `/api/v1/` and `/auth/v1/token` (**unverified** on the
-    account's plan); in the hub, a token bucket per IP for unauthenticated requests (for example 10 a minute on
-    `/auth/v1/token`) and per device for the rest; 429 with `Retry-After`.
+    account's plan); in the hub, a token bucket per address for requests with no token the hub issued and per device for the rest (the
+    sign-in's numbers: [what shipped](#device-sign-in-558-what-shipped)); 429 with `Retry-After`.
   - **Small surface:** only `/auth/v1/token`, `/auth/v1/revoke`, `/api/v1/meta` and `/.well-known/` answer without a
     token, and `meta` reveals nothing beyond versions.
   - **Tests, required in the PR:** every `/api/v1` route returns 401 without a token, and with an expired, tampered,
@@ -394,7 +398,7 @@ declared type. So: **foreground stream + background push + cursor resume.**
 
 | State | Mechanism |
 |---|---|
-| App in foreground | `GET /api/v1/stream?after=<seq>&epoch=<e>` (SSE). Events `change` = a reference `{seq, epoch, kind: incident\|unit\|alarm, id, rev, at, server_time}` (no payload, no `op`: a deletion, or an alarm no longer listed, is an empty `rev`), each with `id: <epoch>-<seq>` (`hello` has one too: the cursor the stream starts from); resume with `Last-Event-ID`. An `event: heartbeat` every 15 s (not 1 s state pushes). Filtered per principal (kinds, and a visibility predicate PR 2 supplies: until then the feed is not served) |
+| App in foreground | `GET /api/v1/stream?after=<seq>&epoch=<e>` (SSE). Events `change` = a reference `{seq, epoch, kind: incident\|unit\|alarm, id, rev, at, server_time}` (no payload, no `op`: a deletion, or an alarm no longer listed, is an empty `rev`), each with `id: <epoch>-<seq>` (`hello` has one too: the cursor the stream starts from); resume with `Last-Event-ID`. An `event: heartbeat` every 15 s (not 1 s state pushes). Filtered per principal (incidents, units and alarms, by the reads' role rule; 503 without the sign-in) |
 | Backgrounded or killed | APNs/FCM ([§4](#4-pushes-to-the-app)). The push carries a reference (kind, id), not the object |
 | Back to foreground | `GET /api/v1/changes?after=<cursor>&limit=500`, then reopen the stream. `410 {oldest}` means the cursor is too old: resnapshot with `GET /api/v1/snapshot` (active incidents, units, open alarms) |
 | Bad network | The same `changes` endpoint as a long poll (`&wait=25`, under Cloudflare's 100 s) (planned, not in #561) |
@@ -434,10 +438,12 @@ change, at-least-once delivery deduplicated by `(kind, id, rev)` (`rev` is compa
   announce a change up to about a second before a list GET shows it: a client that gets a change event refetches the
   single object (the detail GET is not cached; a list refetch may be one rebuild late).
   **Not built:** the `wait=` long poll, `/api/v1/snapshot` (PR 4), the machine feed's view (the log takes kinds per
-  consumer for it), `meta.epoch` (still null), and per-person filtering: `Feed.visible` fails closed, so `changes` and
-  `stream` answer 503 `unavailable` until PR 2's resolver supplies a predicate from the person's role and sourcekeys (and
-  a `valid(principal)` check that cuts a revoked device off mid-stream). Both must be wired before the `stream` flag is
-  turned on. Details: [cloud.md](cloud.md#the-apps-change-log-apiv1changes-and-apiv1stream-561).
+  consumer for it), `meta.epoch` (still null). **Who may hear** is the sign-in's (#558): `Feed.visible` is the reads' own
+  rule (the person is active and may `read`, asked of Settings; incidents, units and alarms) and `Feed.valid` is
+  `AuthService.valid` (the device still signed in, asked every 5 s). A revoke, a sign-out, the end of the sign-in (30 days
+  idle, 180 in all), a deactivation and a demotion end an open stream (`close` `revoked`); an access token that only
+  expired does not. After a demotion the app reopens it (every role may read). Without the sign-in (no token key or no
+  Access) both routes answer 503 `unavailable`, and a config with `stream` but not `auth` refuses to start. Details: [cloud.md](cloud.md#the-apps-change-log-apiv1changes-and-apiv1stream-561).
 - **Unverified:** which sources besides `radio_changes.seq` already have a monotonic sequence.
 
 ---
@@ -773,11 +779,11 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and code-driven until a feature's pull request wires a source (for example `[mobile] features = [...]` or a settings policy). A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, and `stream` (only together with `auth`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 0.5 s, at most 128 at once, then 503 busy), per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (enforced when streaming lands; none yet); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
-| Fail closed | `principal.py` is the resolver seam (section 1.4): a route that isn't `public` is a 401 without a person (every one, until #558) and a 403 for a deactivated one, one below its `role`, or one with no role to check (no CAD) (`handler.py`, the CAD API's rules); v1 never hands a handler a `CadApi`; a bearer is refused on `/api/cad/*`; Access is not v1's door (a cookie never makes a principal) |
+| Fail closed | `principal.py` is the resolver seam (section 1.4): a route that isn't `public` is a 401 without a person (the sign-in's resolver, #558, below) and a 403 for a deactivated one, one below its `role`, or one with no role to check (no CAD) (`handler.py`, the CAD API's rules); v1 never hands a handler a `CadApi`; a bearer is refused on `/api/cad/*`; Access is not v1's door (a cookie never makes a principal) |
 
 Rollback: an older release refuses a config file that has `[mobile]`, so a rollback reverts the code and the config together. Turn it off: `[mobile] enabled = false` and a restart (`meta.features` then reads all false: no app release). Undo: revert
 the pull request; a table a feature created lazily may stay, nothing reads it once the flag is off.
@@ -790,6 +796,150 @@ person adds the Bypass and checks it with `curl` (no cookie on `/api/cad/state` 
 
 `tests/test_api_v1_safeguards.py` walks the route table: every route that isn't public is a 401 without a person and a
 403 for a deactivated one, and roles are refused as the CAD API refuses them, so a new route is covered as it lands.
+
+### Device sign-in (#558): what shipped
+
+Built, inert until switched on (`[mobile] enabled`, `features = ["auth"]`, and the token key below). Code in `sizeup/api/v1/`:
+`tokens.py` (HMAC tokens, opaque codes and refresh tokens), `devices.py` (the `hub.sqlite` tables), `auth.py` (the
+endpoints and the resolver), `people.py` (who a person is now), `devadmin.py` (Settings), `wire.py` (builds it from the
+hub's config); spec in `api/openapi/v1/auth.openapi.yaml` (the `/auth/v1` and `/.well-known/` paths) and `paths/me.yaml`.
+
+| Endpoint | Door | Notes |
+|---|---|---|
+| `GET /auth/v1/authorize` | Cloudflare Access (the main application) | Verifies Access's JWT with the console's `AccessVerifier`. Unknown or deactivated person, unknown client or redirect, a fourth device, a bad request: an HTML page, never a redirect. Success: the confirm page |
+| `POST /auth/v1/authorize` | Cloudflare Access (the main application) | The confirm page's button: same origin, the page's tag; `302 <redirect_uri>?code=&state=` |
+| `POST /auth/v1/token` | none (the code or token is the credential) | `authorization_code` + PKCE S256, and `refresh_token` (below). Limits below |
+| `POST /auth/v1/revoke` | none | RFC 7009: the refresh or access token presented signs its device out; always 200 |
+| `GET /.well-known/apple-app-site-association`, `/assetlinks.json` | none | From config; 404 until set |
+| `GET /api/v1/me` | device token | `{email, name, role, tier, device_id}`; flag `auth`, role `read` |
+
+While the sign-in is off (`[mobile] enabled`, `features` or the key), `/auth/v1/*` and `/.well-known/` are not served at
+all (the hub answers them as it did before there was one) and `/api/v1/me` is a 404 or 401. On, they go through the same catch-all,
+caps and rate limits as `/api/v1`, and never reaches `CadApi`. The token and revoke endpoints speak OAuth's error shape
+(`{"error": "invalid_grant", "error_description"}`) because AppAuth parses that; every `/api/v1` error is the envelope.
+
+**Decisions and deviations from the design text** (say so in review):
+
+- **Who may enroll (D6):** everyone on Settings > Users who is not deactivated, whatever their role. An email that is
+  not on the list is refused with a page ("open the console once ... or ask an admin"): `authorize` does not use
+  `settings.standing()`, which ADDS an operator for an unseen email, because a device must never create a person. Opening
+  the console once does add them (as a dispatcher), and then they can enroll.
+- **One role check.** A `Principal` is `(device, email, name)` and carries no role. The handler asks Settings on every
+  request (`standing_readonly`, `rbac.allows`: the console's rules, #581). The resolver only says who, and refuses
+  (`Refusal(code, message)`, a 401) `token_expired`, `device_revoked` and `user_inactive`.
+- **A code is spent on first presentation**, whatever else is wrong (wrong verifier, client or redirect). A replay of a
+  spent code revokes the device it made.
+- **Sending a refresh token again** (an answer that never arrived):
+  - Exchanging token T1 issues a child. While no child of T1 has been presented, T1 may be sent again and gets another
+    child; all of those are good.
+  - The first child presented wins: T1 and its other children are dead from then on. Presenting anything dead is reuse
+    and revokes the device.
+  - T1 may be sent again for 24 hours from its first exchange (retries do not extend that); its idle and absolute expiry
+    still apply. At most 5 children, then `429`, which revokes nothing. After the 24 hours T1 is dead.
+  - Dead tokens stay in the table until the sign-in's 180 days end, so reuse is seen however late, and so `/revoke` still
+    works with one. A retried refresh is logged, without token or email.
+- **Re-sign-in keeps its slot:** `authorize` and `token` accept the app's own `device_id`, so signing in again at the
+  180-day limit does not use a fourth slot. Revoked devices stay listed 30 days, then drop out of the list (rows stay).
+- **No per-request database work beyond one indexed read** of the device (and the person from a cache keyed by the
+  settings rev). `last_seen` is written at most every 5 minutes.
+- **A device belongs to its person's row**, not just to an email: it is good only while that same Settings > Users row is
+  active and still holds the email it was enrolled with. Deactivating, changing or clearing the email, an import, or the
+  row going away ends it: Settings revokes at once (`Editor.on_people_change`), and the resolver, the refresh and the
+  code exchange check the row on every use and revoke what they refuse.
+- **The real code binding is PKCE.** The code row also carries the Access session id, but only for the activity log (the
+  design text above says "bound to the Access session": it is not checked, a verifier proves the app). `device_name` is
+  cut to 60 characters, not rejected.
+- **The person must be on the list first.** An unseen email is refused with a page ("open the console once ... or ask an
+  admin"). The console's `Settings.person()` auto-adds an unseen Access email as a DISPATCHER on its first request, so
+  a person who opens the console becomes a dispatcher and can then sign in to the app; the app's sign-in itself never
+  adds anyone. On the console's bootstrap rule (no active admin yet: everyone signed in counts as admin) every person is
+  "admin" on `/api/cad/devices`; mobile itself never bootstraps.
+- **Limits.** The sign-in's POSTs have their body read first (5 seconds for all of it, else `408`), then their own pool
+  of 4 slots, waiting up to 2 seconds for one (`503`). At most 80 of their bodies are read at once from one address and
+  200 in all; one more is answered at once (`429`, `503`). A request carrying a token the hub issued counts against that
+  device alone (10 a minute); any other against its address, an IPv6 one by its /64 (120 at once, 2 a second), and then
+  against a bucket all such requests share (600 at once, 50 a second). So phones behind one station-house address are not
+  held up by each other or by anything else from it. A genuine access token that has expired counts against its device
+  too. `GET /api/v1/meta` counts an address the same way (120 at once, 2 a second, an IPv6 one by its /64; all
+  addresses together 600 at once, 50 a second). `429` and `503` carry `Retry-After`. At most 5 outstanding unexpired codes per person.
+- **The device row is cached 5 seconds** in the process (so a request does not take the hub.sqlite lock). Every write
+  clears the cache, and a read that began before a write never stores its row, so a revoke is immediate in this process.
+  Another task's cache (a task draining across a handoff) can be at most 5 seconds stale. A task that lost the lease
+  writes nothing, so a code or refresh token sent to it is not spent. `/api/v1` accepts an access token up to 30 seconds
+  past its `exp`.
+- `/api/cad/devices` (GET, POST `{action: revoke, id}`) is the console's side (Settings > Users: devices, and "My devices"
+  for anyone). App admins see and revoke everyone's; a platform admin's device only a platform admin (or its owner). `AuthService.add_revoke_hook(fn(device))` registers a hook called when a device is revoked (a failing hook is
+  logged and ignored): the push pull request removes the device's SNS endpoint there, and uses
+  `AuthService.device_active(id)` before it sends (true only for a non-revoked device of an ACTIVE person, read from
+  Settings now, so a deactivation counts even if the revoke that follows it failed).
+- The activity log gains kinds `device_enrolled`, `refresh` (once a day per device), `revoked`; refusals are `refused`.
+  Each carries the device id, address and browser (the app's version is in the device row and the summary).
+
+**Config** (`[mobile]`, in `deploy/hub/config.hub.toml`, commented; unknown keys stay refused, so a rollback reverts the
+code and the config together): `features = ["auth"]` (`"stream"` may join it, never without it), `clients = [{ id, platform = "ios"|"android", redirect_uris = [...] }]` (exact strings:
+`https://host/path`, never a wildcard or http), `apple_team_id`, `apple_bundle_ids`,
+`android_package`, `android_sha256`. The apple and android values are public, not secrets.
+
+**Manual steps (a person). Step 1 can break every deploy if done out of order:**
+
+1. **The signing key: SSM parameter first, then the taskdef line.** Create an SSM SecureString parameter (for example
+   `/sizeup-hub/mobile-token-keys`) holding `k1:<43 random characters>`
+   (`python3 -c "import secrets;print('k1:' + secrets.token_urlsafe(32))"`), then add one line
+   to the container's `secrets` in `deploy/aws/taskdef.json`: `{"name": "SIZEUP_MOBILE_TOKEN_KEYS", "valueFrom": "<that
+   parameter's ARN>"}`, in a separate pull request. Create the parameter FIRST: a secret naming a parameter that does not
+   exist blocks every deploy (this pull request deliberately does not touch the task definition). Key format: a kid of
+   1 to 16 characters `A-Za-z0-9_-`, a secret of at least 32 characters from `A-Za-z0-9_+/=.-` with at least 10
+   different characters (a repeated character is refused); a malformed variable is the same as an unset one. Rotation: put
+   `k2:<new>,k1:<old>` (the first signs, both verify), deploy, wait 15 minutes (the longest access token), then drop `k1`.
+2. **Turn it on:** `[mobile] enabled = true`, `features = ["auth"]` and `clients` in the hub's config, and a restart. The
+   sign-in is only built on the hub role with a hub database, with Cloudflare Access configured (`[cloud] access_team`
+   and `access_aud`: authorize needs a verified person) and a usable key; otherwise it logs one line and stays off.
+3. **Cloudflare Bypass (only after #558 and #581 are merged and deployed, and the request-body fix deployed; a person makes it in the dashboard):** one more
+   Access application on the hub's hostname with a Bypass policy for the paths `/auth/v1/token`, `/auth/v1/revoke`,
+   `/api/v1/` and `/.well-known/`. `/auth/v1/authorize` stays under the main application (the one place a person meets
+   Access). Then verify with `curl`: no cookie on `/api/cad/state` still gets Access's login; no cookie on `/api/v1/meta`
+   reaches the hub's 200; no cookie on `/api/v1/me` is the hub's `401 unauthorized`; no cookie on `/auth/v1/authorize` still
+   gets Access's login. Add a WAF rate-limit rule on `/auth/v1/token` if the plan has one (unverified).
+4. **Link association** (needed before anyone can sign in). The redirect is exactly `https://<hub host>/app/signed-in`,
+   listed like that in the iOS client's `redirect_uris`. From the app developer: the Apple Team ID and bundle id(s), the
+   Android package and the signing certificate's SHA-256, into `apple_team_id`, `apple_bundle_ids`, `android_package`,
+   `android_sha256`. The hub then serves `https://<hub host>/.well-known/apple-app-site-association` (no Access, no
+   token: the `/.well-known/` Bypass):
+
+   ```json
+   {"applinks": {"details": [{"appIDs": ["<TEAM ID>.<bundle id>"], "components": [{"/": "/app/signed-in"}]}]},
+    "webcredentials": {"apps": ["<TEAM ID>.<bundle id>"]}}
+   ```
+
+   The app lists `webcredentials:<hub host>` in its Associated Domains (`ASWebAuthenticationSession`'s https callback
+   uses it) and may list `applinks:<hub host>`. The hub serves no page at `/app/signed-in`: the system hands that address
+   to the app.
+
+**Off and undo.** Turn off: take `"auth"` out of `features` (or `enabled = false`) and restart (no key is read, no token
+is issued or accepted); or remove the key. Turning off does not revoke devices: that is Settings > Users. Undo: revert the pull request; the three `mobile_*` tables in
+`hub.sqlite` may stay (nothing reads them). A person's or a device's access is revoked in Settings > Users.
+
+**Notes for the app team:**
+
+1. Refresh single-flight, and store the new refresh token before using the new access token. Keep the previous one. If
+   an answer is lost, send the same token again. On `invalid_grant`, try the previous token once, only within 24 hours of
+   its replacement, before signing out.
+2. Use an ephemeral browser session (no Access cookie stays); the sign-in sheet shows an HTML page for every refusal.
+3. Wipe local data and go back to sign-in on `invalid_grant` (after the one try above), `device_revoked` or
+   `user_inactive` (from `/auth/v1/token`). From `/api/v1`: a 401 `token_expired` means refresh now; a 401
+   `device_revoked` or `user_inactive` means refresh now (the answer says whether it is over); after any other 401 renew
+   at most once a minute. A 403 means the account is off only with code `user_inactive`. After an admin or self revoke
+   the device's refresh tokens are deleted, so a refresh answers `invalid_grant`.
+4. Keep `device_id` when a sign-in ends and send it to both `/auth/v1/authorize` (query) and `/auth/v1/token` (form):
+   signing in again then keeps its slot.
+5. `device_limit` (403 at token, or a page at authorize): three devices are signed in; sign one out first.
+6. `429` and `503` carry `Retry-After`: wait, then send the same request. `/auth/v1/token` and `/revoke` may also
+   answer 500, 503 or 409 in the `/api/v1` envelope (`error` is an object, not a string). A 409 on a code exchange: start
+   the sign-in again. `408`: send it again.
+7. Signed out while offline? Call `/auth/v1/revoke` later with the old refresh token. It revokes the device even if the
+   token is dead or idle by then, unless the device has signed in again since.
+8. **Removing a member** is deactivating them in Settings > Users. Taking them out of Cloudflare Access stops the web
+   console, not the app's sign-in.
 
 ---
 
@@ -903,8 +1053,8 @@ writes. A deactivated person gets 403 `user_inactive` from the next request. `/m
 - **Radio rows alone announce a call at most once every 5 s** (every phone reads again on each change): the first after
   a quiet spell at once, a change to anything else on the call always at once.
 - **A stream and the sign-in (#652).** An open stream asks every 5 s whether its device is still valid and its person
-  still allowed: revoke, sign-out and the end of the session must end it (`revoked`), so sign-in's `valid` has to cover
-  all three. An access token that merely expires does not close an open stream.
+  still allowed: revoke, sign-out, the end of the session, deactivation and demotion end it (`revoked`). An access
+  token that merely expires does not close an open stream.
 - **Source of truth.** `reads.py` and `serialize.py` define the shapes and `rev` (`rev_of` over the serialized object,
   the `rev` key itself excluded; `with_rev` adds it). The stream's `(kind, id, rev)` (PR 5) and the write answers and
   `If-Match` (PR 6) must reuse `rev_of` and `with_rev` on these same shapes. `epoch` stays null until PR 5.
@@ -978,6 +1128,15 @@ changed. A write is a `PUT` of the whole value with `seq` and `age_s`.
   This is as exact as the time a request spends on the way, so the app gives up on a request after about 15 s and
   sends it again with a new `age_s`.
 - The answer always carries `current`: the app shows that, not what it sent.
+- **A counter that starts over.** The app keeps the counter with the device's tokens in the keychain. Every list and
+  answer also carries `last_seq`, the highest the hub holds from this phone; the app counts on from whichever is higher,
+  and if a change just made comes back `superseded` with nothing newer in `current`, sends it again above `last_seq`.
+  Standing down (not coming, duty off, pause, off, out) is never refused for a low or reused `seq` when it was tapped
+  more than 30 s after what that phone sent before.
+- **A hub that went back** (its database restored from a little earlier). The app remembers the `updated_at` of the
+  answer that acknowledged its change. If a later `current` (or `mine`) is missing or has an older `updated_at`, it
+  sends the change again, once: the same `seq` with a new `age_s`.
+  **Known limit:** until that phone's app next runs, a "not coming" the restore lost still shows the member as coming.
 
 **Clocks.** No phone time is ever sent. `age_s` and `eta_s` are durations; `until` is picked on the phone and converted
 to the hub's clock with `server_time`.
@@ -988,10 +1147,20 @@ looks as before: not listed (not heard from, never "not coming") or their earlie
 online or last-seen indicator.
 
 **Call closed.** A new answer is a 409 `call_closed`. The list stays readable with `open: false`, as it was at the close.
-A reopened call (a wrong close undone) shows the answers again, less those since expired. Answers stay on the card they were given on:
-what to do when two cards of one call are merged is for the handler's PR.
+A reopened call (a wrong close undone) shows the answers again, less those since expired.
 
-**Duty.** With no `until` it ends 24 h after the tap that set it (decided 2026-12-24), so a forgotten one does not stay on the list.
+**Two cards of one call.** An answer stays on the card it was given on. A page merged into or nested in the county's
+card, and a feed's duplicate, are read with that call: each person once, by their latest tap on either card. A person
+saying it is another call (Separate, or undoing a merge) parts them: each card then has the answers given on it. A nested
+page taken back out for any other reason (the call was over, someone worked on the card, it may be another call, or no
+reason recorded) keeps what was shown: an answer **tapped** while the two were one keeps counting on both, so nobody
+vanishes, until that person next answers on the card it was given on; an answer tapped after it was taken out counts on
+its own card only. If they become one call again, the latest tap counts on both. A closed call reads as at its close.
+**The handlers' PR must** have the hub call `settle()` right after calls change, on the leader, so that the pair is on
+record even when nobody had answered or looked, and test this against nesting's real code (#1228) before the routes go
+live.
+
+**Duty.** An `until` may be at most 7 days after the tap. With no `until` it ends 24 h after the tap that set it (decided 2026-12-24), so a forgotten one does not stay on the list.
 
 **Live updates (#561, not merged yet: #653).** Two new change kinds, both visible to every signed-in person: `responders`
 (id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`

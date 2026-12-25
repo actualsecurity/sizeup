@@ -19,7 +19,7 @@ switched networks leaves a stale stream open until the hub notices. A stream's q
 (changelog.Subscription): a client that cannot keep up is closed, and resumes from the database. A stream ends
 cleanly (event `close`, reason) when the mobile switch or the `stream` flag goes off or the hub drains (stopping),
 when it loses its lease (handover), when the log's epoch changes (epoch_changed), when a newer stream of its device
-took its slot (superseded), when its device is no longer valid or its person no longer allowed the route: deactivated, or below its role (revoked)
+took its slot (superseded), when its device is no longer valid or its person no longer allowed the route: deactivated, demoted, or below its role (revoked)
 and when the client closes. It holds its
 thread only while it is open: a thread waiting on a Condition, woken by a flush, a heartbeat or the tick
 (feed.tick_s, which only checks the stop conditions); an idle stream reads nothing from the database. A stream is a

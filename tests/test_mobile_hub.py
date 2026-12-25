@@ -1,14 +1,19 @@
 """tools/mobile_hub.py: a local all-in-one that answers the phone app's API with one made-up device, on this machine
 only; and tools/dev_seed.py --building, the size-up it serves. Everything is invented."""
 
+import base64
 import dataclasses
+import hashlib
+import html
 import importlib.util
 import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,8 +49,8 @@ def test_only_the_dev_token_is_a_device():
         assert mobile_hub.resolver(h) is None, h
 
 
-def test_reads_and_the_stream_are_the_only_features_on():
-    assert {k for k, v in mobile_hub.mobile().features().items() if v} == {"reads", "stream"}
+def test_reads_the_sign_in_and_the_stream_are_the_only_features_on():
+    assert {k for k, v in mobile_hub.mobile().features().items() if v} == {"reads", "auth", "stream"}
 
 
 def fake_server():
@@ -55,9 +60,9 @@ def fake_server():
     return SimpleNamespace(httpd=SimpleNamespace(RequestHandlerClass=handler)), feed
 
 
-def test_the_change_log_is_opened_to_the_one_made_up_device_only():
+def test_the_change_log_is_opened_to_the_made_up_device_and_no_other_without_the_sign_in():
     server, feed = fake_server()
-    mobile_hub.fake_device_only(server)
+    mobile_hub.fake_device_too(server)
     ours = mobile_hub.resolver({"Authorization": f"Bearer {mobile_hub.TOKEN}"})
     other = ours._replace(device="another-phone")
     assert feed.valid(ours) and feed.visible(ours, None)
@@ -230,3 +235,56 @@ def test_a_building_without_a_hydrant_layer_is_seeded_all_the_same(tmp_path, mon
         assert "no hydrants (no hydrant layer here" in capsys.readouterr().out
     finally:
         hub.close()
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw):
+        return None
+
+
+def test_the_real_sign_in_works_against_it_as_the_made_up_person(tmp_path, monkeypatch):
+    """What the app does, over HTTP: authorize (Access stood in for), the code for tokens with its PKCE verifier, the
+    API with the access token, a refresh, a sign-out."""
+    from sizeup.web.server import WebServer
+    from tests.test_cloud import base
+
+    monkeypatch.setattr(app_mod, "WebServer", mobile_hub.local_only(WebServer, tmp_path / "dev"))
+    app = app_mod.make_app(base(cad_db=str(tmp_path / "cad.sqlite"))).start()        # all-in-one, as the tool runs
+    server = app_mod.make_server(app)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.httpd.server_address[1]}"
+    try:
+        verifier = "v" * 64
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        q = urllib.parse.urlencode({"response_type": "code", "client_id": mobile_hub.CLIENT, "state": "s1",
+                                    "redirect_uri": mobile_hub.REDIRECT, "code_challenge": challenge,
+                                    "code_challenge_method": "S256"})
+        with urllib.request.urlopen(f"{url}/auth/v1/authorize?{q}", timeout=10) as r:
+            page = r.read().decode()
+        press = {k: html.unescape(v) for k, v in re.findall(r'<input type=hidden name="(\w+)" value="([^"]*)">', page)}
+        try:
+            urllib.request.build_opener(NoRedirect).open(urllib.request.Request(
+                f"{url}/auth/v1/authorize", urllib.parse.urlencode(press).encode(), {"Origin": url}), timeout=10)
+            raise AssertionError("no redirect")
+        except urllib.error.HTTPError as e:
+            assert e.code == 302
+            back = urllib.parse.parse_qs(urllib.parse.urlsplit(e.headers["Location"]).query)
+
+        def post(path, **form):
+            data = urllib.parse.urlencode(form).encode()
+            with urllib.request.urlopen(f"{url}{path}", data=data, timeout=10) as r:
+                return json.loads(r.read())
+
+        tok = post("/auth/v1/token", grant_type="authorization_code", code=back["code"][0], code_verifier=verifier,
+                   client_id=mobile_hub.CLIENT, redirect_uri=mobile_hub.REDIRECT)
+        status, me = get(f"{url}/api/v1/me", tok["access_token"])
+        assert status == 200 and me["email"] == mobile_hub.EMAIL
+        assert get(f"{url}/api/v1/snapshot", tok["access_token"])[0] == 200
+        assert get(f"{url}/api/v1/snapshot", mobile_hub.TOKEN)[0] == 200         # the dev token still works
+        new = post("/auth/v1/token", grant_type="refresh_token", refresh_token=tok["refresh_token"],
+                   client_id=mobile_hub.CLIENT)
+        post("/auth/v1/revoke", token=new["refresh_token"])
+        assert get(f"{url}/api/v1/me", new["access_token"])[1]["error"]["code"] == "device_revoked"
+    finally:
+        server.shutdown()
+        app.stop()

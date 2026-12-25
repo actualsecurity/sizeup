@@ -64,6 +64,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+from sizeup import rbac
 from sizeup.fence import FencedWrite, GuardedConnection
 
 from .rev import rev_of
@@ -569,14 +570,24 @@ def cad_follow(reads) -> list[tuple[str, Callable[[dict], dict]]]:
     return [("incident", IncidentFollow(reads)), ("unit", units)]
 
 
+def reads_visible(reads) -> Callable[[object, Change], bool]:
+    """Feed.visible for a signed-in device: the reads' own rule. Its person is active and may "read" (rbac), asked of
+    Settings now; incidents, units and alarms are the same for every such role (the detail's notes, which differ by
+    role, are not in the log). A kind the app's API does not serve is never told."""
+    def visible(principal, change: Change) -> bool:
+        st = reads.standing(principal)
+        return change.kind in MOBILE_KINDS and st is not None and st["active"] and rbac.allows(st, "read")
+    return visible
+
+
 class Feed:
     """What /api/v1/changes and /api/v1/stream share: the log, the recorder that fills it and the subscribers. Built
     once by the hub (server.py) and handed to V1.
 
     visible(principal, change) -> bool: may this person be told of this reference. FAILS CLOSED: with none supplied
-    nothing is shown and the routes answer 503 `unavailable`, so the sign-in work (#558, PR 2) must supply it from the
-    person's role and sourcekeys before the `stream` flag is turned on. valid(principal) -> bool: is the device still
-    signed in (a revoked one is cut off mid-stream). Both fail closed: with either missing the routes answer 503."""
+    nothing is shown and the routes answer 503 `unavailable`; server.py supplies reads_visible with the sign-in.
+    valid(principal) -> bool: is the device still signed in (AuthService.valid; a revoked one is cut off mid-stream).
+    Both fail closed: with either missing the routes answer 503."""
 
     def __init__(self, log: ChangeLog, follow: list | None = None, active: Callable[[], bool] = lambda: True,
                  visible: Callable[[object, Change], bool] | None = None, kinds: frozenset = MOBILE_KINDS,

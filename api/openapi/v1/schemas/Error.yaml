@@ -17,8 +17,10 @@ properties:
           or the change log is not ready, with Retry-After). Change log (#561): bad_limit (400), epoch_changed (409, with
           `epoch`), cursor_too_old (410, with `oldest`), too_many_streams (429: the hub's cap on all streams). With the
           responder writes (#567, not served yet): call_closed (409), seq_reused (422). With in-the-area (not served yet):
-          area_off and other_device (409). Planned with sign-in (#558): token_expired, device_revoked, invalid_grant,
-          upgrade_required.
+          area_off and other_device (409).
+          Sign-in (#558), all 401: token_expired (refresh silently), device_revoked and
+          user_inactive (wipe local data, sign in again). /auth/v1/token's own errors are OAuth's
+          ({"error": "invalid_grant"}, see auth.openapi.yaml).
       message:
         type: string
         description: Human text.

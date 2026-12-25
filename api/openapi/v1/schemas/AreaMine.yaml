@@ -1,9 +1,10 @@
 type: object
 description: The signed-in person's own sharing. Off until they turn it on.
-required: [sharing, this_device, inside, reported_at, expires_at]
+required: [sharing, this_device, inside, reported_at, expires_at, updated_at]
 properties:
   sharing: {type: string, enum: ["off", paused, "on"]}
   this_device: {type: boolean, description: "This phone is the one that reports. One phone at a time."}
   inside: {type: [boolean, "null"], description: "Null: not known (not on, nothing reported yet, or expired)."}
   reported_at: {type: [number, "null"], description: "When the phone last found this, hub clock."}
   expires_at: {type: [number, "null"], description: "When the hub forgets it unless reported again."}
+  updated_at: {type: [number, "null"], description: "The last change of the switch, from any phone; null if never."}

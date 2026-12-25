@@ -305,12 +305,16 @@ def test_requests_without_a_principal_are_limited_per_address_and_all_together()
     clock = Clock()
     v1 = V1(table([]), switches=Box(reads=True).switches(), limits=Limits(clock=clock))
     codes = lambda peer, n: [v1.respond("GET", "/api/v1/meta", "", {}, peer)[0] for _ in range(n)]
-    assert codes("203.0.113.5", 15) == [200] * 15 and codes("203.0.113.5", 1) == [429]
+    assert codes("203.0.113.5", 120) == [200] * 120 and codes("203.0.113.5", 1) == [429]   # meta: every phone at once
     assert codes("203.0.113.6", 1) == [200]                          # another address
+    codes("2001:db8:1:2::1", 120)                                    # an IPv6 line is its /64
+    assert codes("2001:db8:1:2:ffff::9", 1) == [429] and codes("2001:db8:1:3::1", 1) == [200]
+    bad = lambda n: [v1.respond("GET", "/api/v1/things", "", {}, "203.0.113.8")[0] for _ in range(n)]
+    assert bad(15) == [401] * 15 and bad(1) == [429]                 # no principal elsewhere: 15
     # a flood of bad tokens is limited too, and still a 401 until it is
     assert v1.respond("GET", "/api/v1/things", "", {}, "203.0.113.7")[0] == 401
-    for i in range(100):                                              # many addresses: the shared bucket (burst 100)
-        v1.respond("GET", "/api/v1/meta", "", {}, f"198.51.100.{i % 250}")
+    for i in range(600):                                              # many addresses: the shared bucket (burst 600)
+        v1.respond("GET", "/api/v1/meta", "", {}, f"198.51.{i // 250}.{i % 250}")
     assert v1.respond("GET", "/api/v1/meta", "", {}, "198.51.100.250")[0] == 429
 
 
@@ -726,8 +730,8 @@ def test_a_flood_from_one_address_is_a_429_through_the_servers_address_wiring(hu
     for v in h.v1s:                    # the limiter refills on the real clock: a slow machine would earn a 16th request
         now = v.limits.clock()
         v.limits.clock = lambda now=now: now
-    codes = [http(h.url, "/api/v1/meta", headers={"Cf-Connecting-Ip": "203.0.113.5"})[0] for _ in range(20)]
-    assert codes == [200] * 15 + [429] * 5                       # burst 15 from one address, as Cloudflare names it
+    codes = [http(h.url, "/api/v1/meta", headers={"Cf-Connecting-Ip": "203.0.113.5"})[0] for _ in range(125)]
+    assert codes == [200] * 120 + [429] * 5                      # burst 120 from one address, as Cloudflare names it
     status, headers, body = http(h.url, "/api/v1/meta", headers={"Cf-Connecting-Ip": "203.0.113.5"})
     assert status == 429 and headers["Retry-After"] == "1" and json.loads(body)["error"]["code"] == "rate_limited"
     assert http(h.url, "/api/v1/meta", headers={"Cf-Connecting-Ip": "203.0.113.6"})[0] == 200     # another address

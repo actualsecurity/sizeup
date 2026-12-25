@@ -46,12 +46,12 @@ class Box:
 
 
 def signed_in(principal) -> bool:
-    """A device check that accepts every device (PR 2 supplies the real one: revoked and deactivated are refused)."""
+    """A device check that accepts every device (the real one is AuthService.valid)."""
     return True
 
 
 def everyone(principal, change) -> bool:
-    """A visibility predicate that shows every reference (PR 2 supplies the real one from role and sourcekeys)."""
+    """A visibility predicate that shows every reference (the real one is changelog.reads_visible)."""
     return True
 
 
