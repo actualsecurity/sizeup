@@ -6,7 +6,7 @@ No role here: what a person may do is the handler's one check, from Settings (ha
 
 Read only, on purpose. The console's `settings.standing()` ADDS an operator for an email it has not seen (a first Access
 sign-in); a device token must never do that (an admin who edits a person's email would otherwise leave the old email's
-devices minting a new dispatcher). So an email that is not on the list is `None`, and the sign-in refuses it.
+devices minting a new account). So an email that is not on the list is `None`, and the sign-in refuses it.
 
 lookup(email) -> {id, name, active} | None is settings.known_person; rev() is the settings rev. Both are the app's
 (sizeup/api/v1/wire.py): this package never imports the CAD."""

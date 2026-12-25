@@ -326,7 +326,7 @@ CREATE TABLE IF NOT EXISTS settings_overrides (
 CREATE TABLE IF NOT EXISTS operators (  -- who works the console
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  role TEXT NOT NULL DEFAULT 'dispatcher',   -- platform_admin | app_admin | dispatcher | viewer (legacy: admin)
+  role TEXT NOT NULL DEFAULT 'viewer',       -- platform_admin | app_admin | dispatcher | viewer (legacy: admin)
   active INTEGER NOT NULL DEFAULT 1,
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL,
