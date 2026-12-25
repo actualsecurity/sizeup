@@ -15,6 +15,8 @@ from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.routes import ROUTES
 from sizeup.api.v1.switches import Switches
+from sizeup.incoming import IncomingPages
+from sizeup.prealert import PreAlerts
 from tests.test_api_v1_reads import link_radio, seed
 from tests.test_settings import post
 
@@ -22,7 +24,11 @@ from tests.test_settings import post
 # push registration, in hub.sqlite; never the CAD). Empty on purpose: the pull requests that build them add their routes
 # here, each with the reason, and the owner decides the boundary. A route that changes a unit, an acknowledgement, a
 # note, a dispatch or an incident is never allowed here (docs/mobile-api.md "Scope").
-DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {}
+DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
+    # (decided 2026-12-24, docs/mobile-api.md "Scope"): these write the pre-alert's own tables, never a call or a unit
+    ("PUT", "/api/v1/me/incoming-pages/{key}"): "raising an incoming page, by a person an admin allowed to (#1229)",
+    ("PUT", "/api/v1/me/incoming-pages/{key}/cancellation"): "cancelling the person's own incoming page (#1229)",
+}
 
 PEOPLE = {"Bearer t-viewer": "val@example.org", "Bearer t-dispatcher": "jordan@example.org",
           "Bearer t-admin": "casey@example.org", "Bearer t-unknown": "newcomer@example.org",
@@ -36,7 +42,7 @@ def resolver(headers):
 
 def make_v1(cad):
     # (stream on too: the change log's routes then reach their own fail-closed 503, not a flag-off 404)
-    return V1(switches=Switches(lambda: True, lambda: {"reads": True, "auth": True, "stream": True}), resolver=resolver, cad=cad,
+    return V1(switches=Switches(lambda: True, lambda: {"reads": True, "auth": True, "incoming_page": True, "stream": True}), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
 
@@ -89,6 +95,9 @@ def cad(tmp_path):
     c.premise.create({"incident_id": ids[0], "text": "Knox box at the side door", "category": "access",
                       "operator": "Casey"})
     post(c, "premise_visibility", action="set", key="medical", value="admin")
+    c.prealert = PreAlerts(c, log=lambda m: None)            # the incoming-page button on, with one ring to read
+    c.prealert.page = IncomingPages(c.prealert)
+    c.prealert.ring({"id": "m1", "topic": "example", "time": c.clock(), "title": "STATION PHONE RINGING", "message": ""})
     return c
 
 
@@ -102,7 +111,7 @@ FAIL_CLOSED = {"/api/v1/changes", "/api/v1/stream"}
 def all_gets(cad):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
-             "/api/v1/me": "", "/api/v1/changes": "", "/api/v1/stream": ""}
+             "/api/v1/incoming-page": "", "/api/v1/me": "", "/api/v1/changes": "", "/api/v1/stream": ""}
     out = []
     for r in ROUTES:
         if r.method != "GET" or r.path == "/api/v1/meta":

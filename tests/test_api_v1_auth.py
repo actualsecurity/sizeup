@@ -223,9 +223,9 @@ class Rig:
         assert status == 200, tok
         return tok
 
-    def api(self, path="/api/v1/me", token=None, headers=None):
+    def api(self, path="/api/v1/me", token=None, headers=None, method="GET"):
         h = {**({"Authorization": f"Bearer {token}"} if token else {}), **(headers or {})}
-        s, raw, ctype, out = self.call("GET", path, headers=h)
+        s, raw, ctype, out = self.call(method, path, headers=h)
         return s, json.loads(raw)
 
 
@@ -427,7 +427,7 @@ def device_routes(rig=None):
     answer), so what is tested is who gets in."""
     routes = [r for r in ROUTES if r.need != "public"]
     if rig is not None:
-        rig.flags["reads"] = rig.flags["stream"] = True
+        rig.flags.update({r.flag: True for r in routes})
         rig.v1 = V1([r._replace(handler=lambda ctx: (200, {})) for r in routes] + rig.svc.routes(),
                     switches=rig.switches, resolver=rig.svc.resolve, limits=Limits(8, 16, rig.pace),
                     cad=SettingsOf(rig.dir))
@@ -454,9 +454,9 @@ def test_every_device_route_is_a_401_for_every_bad_credential(rig):
     for route in device_routes(rig):
         path = route.path.replace("{id}", "x")
         for name, (headers, want) in cases.items():
-            s, body = rig.api(path, headers=headers)
+            s, body = rig.api(path, headers=headers, method=route.method)
             assert (s, body["error"]["code"]) == (401, want), (route.path, name)
-        s, body = rig.api(path, tok["access_token"])
+        s, body = rig.api(path, tok["access_token"], method=route.method)
         assert s == 200, route.path  # and the good one still works
 
 
@@ -467,10 +467,12 @@ def test_a_revoked_device_and_a_deactivated_user_are_a_401_on_every_device_route
     first = True
     for route in device_routes(rig):
         path = route.path.replace("{id}", "x")
-        assert rig.api(path, revoked["access_token"])[1]["error"]["code"] == "device_revoked"
+        was = rig.api(path, revoked["access_token"], method=route.method)
+        assert was[1]["error"]["code"] == "device_revoked"
         # the first call after the deactivation says why, and revokes the device; from then on it is a revoked one
-        assert rig.api(path, gone["access_token"])[1]["error"]["code"] == ("user_inactive" if first else "device_revoked")
-        assert rig.api(path, revoked["access_token"])[0] == rig.api(path, gone["access_token"])[0] == 401
+        got = rig.api(path, gone["access_token"], method=route.method)
+        assert got[1]["error"]["code"] == ("user_inactive" if first else "device_revoked")
+        assert was[0] == got[0] == 401
         first = False
 
 
@@ -941,7 +943,8 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
             continue
         assert (r.need == "public") == (not r.path.startswith("/api/v1/")), (r.method, r.path)
         live = r.path in ("/api/v1/changes", "/api/v1/stream")
-        assert r.flag == ("auth" if r in served or r.path == "/api/v1/me" else "stream" if live else "reads"), (r.method, r.path)
+        flag = "auth" if r in served or r.path == "/api/v1/me" else "incoming_page" if "incoming-page" in r.path else "stream" if live else "reads"
+        assert r.flag == flag, (r.method, r.path)
         assert r.role in ("read", "dispatch", "app", "platform") if r.need == "device" else r.role == "", r.path
     assert {(r.method, r.path) for r in served} == {(m, p) for m, p in AUTH_PATHS if p != "/api/v1/me"} | {
         ("POST", "/auth/v1/authorize")}
