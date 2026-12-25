@@ -1,0 +1,23 @@
+type: object
+additionalProperties: false
+required: [token, environment, notifications, critical]
+properties:
+  token:
+    type: string
+    pattern: "^[0-9a-fA-F]{64,400}$"
+    description: "The APNs device token, as hexadecimal."
+  environment:
+    type: string
+    enum: [sandbox, production]
+    description: "Which APNs the build's token is for: sandbox for a debug build, production for TestFlight and the store."
+  notifications:
+    type: string
+    enum: [authorized, provisional, denied, not_determined]
+    description: "iOS `authorizationStatus`."
+  critical:
+    type: string
+    enum: [authorized, denied, not_determined, not_supported]
+    description: >
+      iOS `criticalAlertSetting`: enabled is authorized, disabled is denied, notSupported is not_supported (a build
+      without Apple's entitlement); not_determined before the person was asked. The hub sends this phone a critical alert
+      only while this is authorized.

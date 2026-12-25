@@ -1,0 +1,21 @@
+aps:
+  alert:
+    title: "Structure fire"
+    body: "12 Example St"
+  sound:
+    critical: 1
+    name: default
+    volume: 1.0
+  interruption-level: critical
+  thread-id: dispatch
+sizeup:
+  v: 1
+  kind: dispatch
+  id: "dispatch:412"
+  rev: 1
+  phase: new
+  incident: "412"
+  at: 1767225600.0
+  expires_at: 1767226200.0
+  drill: false
+  test: false
