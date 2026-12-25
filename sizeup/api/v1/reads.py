@@ -29,7 +29,7 @@ from sizeup import sourcekeys
 from sizeup import rbac
 from sizeup.cad.store import CadError         # the CAD's own exception for no such row or a refusal, nothing else
 
-from . import audio, paging
+from . import audio, paging, rigs
 from .errors import error
 from .paging import BadRequest
 from .rev import rev_of
@@ -43,6 +43,7 @@ LIST_AGE_S = 30.0                     # incidents and units: the longest a list 
 #                                       in the last day" window moves with time, a unit's board with a settings edit)
 ALARM_AGE_S = 1.0                     # alarms age out by the clock (notices, the just acknowledged): the console's 1 s
 REBUILD_FLOOR_S = 1.0                 # the shortest time between two rebuilds of a list, so a burst of writes (a voice
+PLACES_AGE_S = 2.0                    # the map's places: a fix moves no counter, so by age
 #                                       render, radio rows) costs one rebuild a second, not one per poll (#446)
 
 
@@ -96,11 +97,20 @@ class Reads:
         self._incidents = _Cached(self._build_incidents, LIST_AGE_S, self.clock)
         self._units = _Cached(self._build_units, LIST_AGE_S, self.clock)
         self._alarms = _Cached(self._build_alarms, ALARM_AGE_S, self.clock)
+        self._places = _Cached(self._build_places, PLACES_AGE_S, self.clock)
         self._radio: dict[int, tuple] = {}    # call -> (its radio_key, its rows' hash, {id with no audio: first seen so})
 
     def responders(self):
         """The responder and duty service (#567, sizeup/api/v1/responding.py), or None where it isn't built."""
         return getattr(self._cad, "responders", None)
+
+    def rigs(self):
+        """Rig location from a phone (#1285, sizeup/cad/rigs.py); its writes are its own, never a call or a unit."""
+        return getattr(self._cad, "rigs", None)
+
+    def leads(self) -> bool:
+        """Whether this is the hub's writer: False for a standby during a handover."""
+        return bool(self._cad.may_write())
 
     # -- the cached, role-independent lists ---------------------------------------------------------------------
 
@@ -170,6 +180,22 @@ class Reads:
         out.sort(key=lambda a: (a["at"] or 0, a["id"]), reverse=True)
         return [with_rev(a) for a in out]
 
+    def _build_places(self) -> list[dict]:
+        """The console map's own markers (Cad.map_places)."""
+        out = []
+        for m in self._cad.map_places():
+            live = m["place"] == "position"
+            out.append({"unit_id": str(m["id"]), "name": m["unit"], "lat": m["lat"], "lon": m["lon"], "live": live,
+                        "at": m["at"] if live else None, "stale": bool(live and m.get("stale")),
+                        "heading": m.get("heading") if live else None})
+        out.sort(key=lambda p: (p["name"], p["unit_id"]))
+        return out
+
+    def rig_places(self, headers) -> tuple:
+        items = self._places.get(self._cad.store.state_rev)
+        rev = rev_of(items)
+        return paging.answer(headers, {"items": items, "server_time": self.clock(), "rev": rev}, rev)
+
     def lists_changed(self) -> None:
         """The change log is about to announce a call or a unit: as alarms_changed, for their two lists."""
         self._incidents.invalidate()
@@ -221,15 +247,16 @@ class Reads:
 
     # -- the reads ------------------------------------------------------------------------------------------------
 
-    def snapshot(self, headers) -> tuple:
+    def snapshot(self, headers, mine=None) -> tuple:
+        """mine: what is the signed-in person's own (`my_rig`), added to the body and to its rev."""
         incs = [s for _, s in self.incidents_all() if s["status"] in OPEN][:SNAPSHOT_MAX]
         units = [u for _, u in self.units_all()][:UNITS_MAX]
         alarms = self.alarms_all()
         rev = rev_of({"incidents": [i["rev"] for i in incs], "units": [u["rev"] for u in units],
-                      "alarms": [a["rev"] for a in alarms]})
+                      "alarms": [a["rev"] for a in alarms], **(mine or {})})
         # epoch: the change log's (#561, PR 5): null until there is one
         body = {"incidents": incs, "units": units, "alarms": alarms, "server_time": self.clock(), "epoch": None,
-                "rev": rev}
+                "rev": rev, **(mine or {})}
         return paging.answer(headers, body, rev)
 
     def incidents(self, query: dict, headers) -> tuple:
@@ -338,7 +365,15 @@ def _serve(ctx, fn):
 
 
 def snapshot(ctx):
-    return _serve(ctx, lambda r: r.snapshot(ctx.headers))
+    def read(r):
+        mine = None
+        if (ctx.features or {}).get("rigs") and r.rigs() is not None:
+            try:
+                mine = {"my_rig": rigs.my_rig(r, ctx.principal)}
+            except Exception as e:  # noqa: BLE001 - the rig's part never costs the calls their snapshot
+                r.log(f"api v1: my rig: {type(e).__name__}")
+        return r.snapshot(ctx.headers, mine)
+    return _serve(ctx, read)
 
 
 def incidents(ctx):

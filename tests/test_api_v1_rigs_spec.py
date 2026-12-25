@@ -2,6 +2,7 @@
 out of the snapshot, so a moving rig never makes a phone read it again."""
 from __future__ import annotations
 
+from tests import openapi_spec as oas
 from tests.test_api_v1_responders_spec import check, errors, load
 
 RIGS = {
@@ -12,6 +13,7 @@ RIGS = {
 
 
 def test_the_rig_spec_is_valid_and_its_examples_fit():
+    assert set(RIGS) <= set(oas.spec()["paths"])                  # served, so in openapi.yaml
     check(RIGS)
 
 

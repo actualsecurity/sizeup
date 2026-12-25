@@ -37,7 +37,7 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
   - for a member an admin has allowed to (**can send incoming page**, a permission of the person, not a role),
     **raising an incoming page** (a warning that a call is coming), and cancelling their own;
   - for a person an admin has **tied to a unit**, that rig's location while it is on a call, or that they are not in it
-    ([§6.1](#61-rig-location-from-a-phone-1285-spec-only)), kept in memory only.
+    ([§6.1](#61-rig-location-from-a-phone-1285)), kept in memory only.
 
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
 - A read must not write either: `tests/test_api_v1_readonly.py` fingerprints every table of `cad.sqlite` around every
@@ -1151,8 +1151,8 @@ person's location.
 
 **Two different features.**
 
-1. **Rig location from a phone signed in as that rig** (#1285, spec only; behind the `rigs` feature, off). Specified
-   in [§6.1](#61-rig-location-from-a-phone-1285-spec-only).
+1. **Rig location from a phone signed in as that rig** (#1285; behind the `rigs` feature, off). Specified
+   in [§6.1](#61-rig-location-from-a-phone-1285).
 2. **Responder status ("I'm responding").** A new `responders` domain:
    - `POST /api/v1/incidents/{id}/responding {to: station|scene, eta_s?}` (with `Idempotency-Key`), plus cancel and
      arrived.
@@ -1177,10 +1177,13 @@ which replaces point 2 above and takes no location.
 **Overlap (D4):** IamResponding or another vendor may already do (2) for the department (#43, [cad-plan.md](cad-plan.md)).
 Building it duplicates a tool members may already use.
 
-### 6.1 Rig location from a phone (#1285, spec only)
+### 6.1 Rig location from a phone (#1285)
 
 A stopgap until a vendor's feed (#43) or a login of each rig's own: a phone (later an iPad mounted in the rig) shows
 where that rig is, on the console's map and in the app.
+
+**Served behind the `rigs` feature, off by default:** `[mobile] features` with `auth` and `rigs`. Nothing is shared
+until an admin also turns the master switch on in Settings and ties a person to a unit.
 
 **What replaces the older design.** This section proposed a device enrolled as a unit, a `POST` naming the unit, and a
 track point every 30 s. Now: an admin ties one signed-in **person** to one unit in Settings (nobody by default, one person
@@ -1210,6 +1213,12 @@ Signing the chosen phone out or revoking it frees the choice, and the hub forget
 phone sends. `my_rig.this_phone` tells a phone which it is. The chosen phone and "not in the rig" are kept across a hub
 restart; a tap that isn't allowed changes nothing.
 
+**Only what was taken while sharing.** A fix counts only if it was taken after the unit was put on the call (for a
+return, the call it is returning from), after the person's last tap, either way, and after the master switch was last
+turned on, with 5 s of margin. An earlier one,
+such as a place a phone had cached, is answered like any old one (`kept` false, go on). The hub keeps the times of the
+last tap and of the switch, never a place, so this holds across a handover. An app drops such a location itself rather than send it.
+
 **A phone not in its rig matters.** Dispatch recommendations use these places, so a phone tied to a rig and somewhere
 else could get the wrong unit sent. While sharing, the app says which rig the phone is acting as and that it must be in
 it, with a large **Not in the rig** button. That stops it at once for this call and tells the hub (`in_rig: false`),
@@ -1238,6 +1247,10 @@ there is one, feeds the same place; which wins is decided then.
 
 **Who sees it.** Everyone who sees the console's map: `GET /api/v1/rigs` is that map's units, no more. Never in a push or
 a machine feed.
+
+**Where the places come from.** The console map's own placing, worked out without writing anything (`Cad.map_places`).
+A rig on its way home is drawn along the road only once the console's own builds have routed that trip; else by the
+straight-line estimate.
 
 **The app's map.** It asks for places only while a map of an open call is on screen, about every 5 s with
 `If-None-Match`. Places are in no other answer, so a moving rig changes neither the snapshot's `rev` nor a call's.
