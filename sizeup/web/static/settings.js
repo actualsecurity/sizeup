@@ -467,12 +467,12 @@ function sRefresh() {
   if (wall && S.data.camera_wall) sCardSwap(wall, sCameraWall(S.data.camera_wall));
 }
 
-async function sPost(section, body, done) {
+async function sPost(section, body, done, stay) {      // stay: a refusal redraws nothing (the caller puts its control back)
   const op = operator();
   if (!op) {
     sMsg("Enter operator name (top right)");
     ($("#operator-pick").hidden ? $("#operator") : $("#operator-pick")).focus();
-    sRender(true, true);
+    if (!stay) sRender(true, true);
     return null;
   }
   try {
@@ -484,7 +484,7 @@ async function sPost(section, body, done) {
     return r;
   } catch (e) {
     sMsg(e.message);
-    sRender(true, true);          // the switches go back to what is saved; what was typed stays
+    if (!stay) sRender(true, true);          // the switches go back to what is saved; what was typed stays
     return null;
   }
 }
@@ -2473,6 +2473,9 @@ function sPersonRow(o) {
   const state = el("span", "s-p-state");
   if (sNoName(o)) state.append(el("span", "chip s-state pending", "new"));
   if (!o.active) state.append(el("span", "chip s-state retired", "inactive"));
+  const quiet = Object.assign(el("span", "chip s-state pending s-p-alerts", "Alerts not set up"),
+    { hidden: true, title: "None of their signed-in phones has alerts set up" });
+  state.append(quiet);
   a.append(Object.assign(el("span", "s-p-name", sWho(o)), { title: sWho(o) }), el("span", "s-p-call", o.callsign),
     el("span", "s-p-role", sRoleName(o.role)), el("span", "s-p-rig", rig ? `Rig ${rig}` : ""),
     el("span", "s-p-phones dim"), el("span", "s-p-seen dim"), state);
@@ -2549,24 +2552,34 @@ function sPersonPage(panel, o) {
   if (!o) { panel.replaceChildren(back, sCard(null, el("p", "empty", "No such person"))); return; }
   const who = sWho(o), unnamed = sNoName(o), page = el("div", "s-person-page");
   if (o.role === "platform_admin") page.dataset.tier = "platform";   // an app admin may not touch it (locked in cad.js roLockAll)
-  // saved, or refused: either way the page shows what the hub has, with the focus back where it was
-  const change = async (section, body, done) => {
-    const key = (document.activeElement && document.activeElement.dataset.key) || "";
-    const r = await sPost(section, body, done);
+  // A field someone else is typing in is never redrawn under them (a redraw would also send what they have so far): a
+  // refusal only puts back the control that was sent, and a saved change waits for them to leave the field (sRender).
+  const change = async (section, body, done, back) => {
+    const from = (document.activeElement && document.activeElement.dataset.key) || "";
+    const r = await sPost(section, body, done, true);
     if (String(o.id) !== S.person || S.section !== "users") return;
-    sRender(true, !!r);
+    if (!r) { if (back) back(); sLoad(); return; }
+    const a = document.activeElement;
+    if (a && page.contains(a) && a.matches(S_TEXTY) && a.value !== a._base) return;
+    const key = (a && a.dataset.key) || (a === document.body ? from : "");
+    sRender(true, false);
     const again = key && $("#s-users").querySelector(`[data-key="${key}"]`);
-    if (again && document.activeElement === document.body) again.focus({ preventScroll: true });
+    if (again) again.focus({ preventScroll: true });
   };
-  const edit = (body, done) => change("users", { action: "edit", id: o.id, ...body }, done);
+  const edit = (body, done, back) => change("users", { action: "edit", id: o.id, ...body }, done, back);
+  const now = () => sPerson(o.id) || o;        // (the person as the hub has them: a redraw may be waiting)
   const keyed = (n, key) => { n.dataset.key = `person-${o.id}-${key}`; return n; };
   const field = (label, control) => {
     const l = el("label", "field", label);
     l.append(control);
     return l;
   };
+  // apply(v, back): back puts the saved value in place of v after a refusal (unless something else was typed since)
   const text = (label, key, value, max, apply) => {
-    const i = keyed(sInput(value, max, label, (v) => apply(v, i), `s-${key}`), key);
+    const i = keyed(sInput(value, max, label, (v) => {
+      const typed = i.value;
+      apply(v, () => { if (i.value === typed) i.value = i._base ?? value; });
+    }, `s-${key}`), key);
     return field(label, i);
   };
 
@@ -2578,30 +2591,34 @@ function sPersonPage(panel, o) {
       () => change("users", { action: "deactivate", id: o.id }, `${who} deactivated`))
     : sBtn("Activate", "", () => change("users", { action: "activate", id: o.id }, `${who} activated`));
   const head = sHead(who, "", state, onOff);
+  if (page.dataset.tier) head[0].dataset.tier = page.dataset.tier;
 
   const person = el("div", "s-fields");
+  const shownName = () => (sNoName(now()) ? "" : now().name);
   person.append(
-    text("Name", "name", unnamed ? "" : o.name, 60, (v, i) => {
-      if (!v) i.value = unnamed ? "" : o.name;           // a name is never removed
-      else if (v !== o.name) edit({ name: v }, `${who} renamed ${v}`);
+    text("Name", "name", shownName(), 60, (v, back) => {
+      if (!v) person.querySelector(".s-name").value = shownName();           // a name is never removed
+      else if (v !== now().name) edit({ name: v }, `${who} renamed ${v}`, back);
     }),
-    text("Email", "email", o.email, 254, (v) => {
-      if (v.toLowerCase() !== o.email) edit({ email: v }, v ? `${who}: ${v}` : `${who}: email removed`);
+    text("Email", "email", o.email, 254, (v, back) => {
+      if (v.toLowerCase() !== now().email) edit({ email: v }, v ? `${who}: ${v}` : `${who}: email removed`, back);
     }),
-    text("Callsign", "callsign", o.callsign, 20, (v) => {
-      if (v !== o.callsign) edit({ callsign: v }, `${who}: callsign ${v || "removed"}`);
+    text("Callsign", "callsign", o.callsign, 20, (v, back) => {
+      if (v !== now().callsign) edit({ callsign: v }, `${who}: callsign ${v || "removed"}`, back);
     }));
 
   const access = el("div", "s-fields");
-  access.append(field("Role", keyed(sSelect(o.role === "platform_admin" ? S_OP_ROLES : sRoleChoices(), o.role,
-    (v) => edit({ role: v }, `${who}: ${sRoleName(v)}`), "Role"), "role")));
+  const role = sSelect(o.role === "platform_admin" ? S_OP_ROLES : sRoleChoices(), o.role,
+    (v) => edit({ role: v }, `${who}: ${sRoleName(v)}`, () => { role.value = now().role; }), "Role");
+  access.append(field("Role", keyed(role, "role")));
   if (S.data.incoming_page) {
     // "Can send incoming page" (sizeup/incoming.py): a permission of the person, whatever their role
     const [label, box] = sCheck("Incoming page", !!o.can_page,
       "Can send incoming page: warn every member from the app that a call is coming");
     box.disabled = !o.can_page && !(o.active && o.email);
     keyed(box, "can-page");
-    box.addEventListener("change", () => edit({ can_page: box.checked }, `${who}: ${box.checked ? "can" : "cannot"} send incoming page`));
+    box.addEventListener("change", () => edit({ can_page: box.checked }, `${who}: ${box.checked ? "can" : "cannot"} send incoming page`,
+      () => { box.checked = !!now().can_page; }));
     access.append(label);
   }
 
@@ -2621,9 +2638,10 @@ function sRigCard(o, who, change, keyed) {
   const r = S.data.rig_location, tied = r.ties[o.id] || "";
   if (!tied && !(r.on && o.active && o.email)) return null;
   const tie = (unit) => change("rig_location", unit ? { action: "tie", id: o.id, unit } : { action: "untie", id: o.id },
-    unit ? `${who}: rig ${unit}` : `${who}: rig removed`);
+    unit ? `${who}: rig ${unit}` : `${who}: rig removed`, () => { pick.value = S.data.rig_location.ties[o.id] || ""; });
   const row = el("div", "row s-rig");
-  row.append(keyed(sSelect([["", "No rig"], ...[...new Set([...r.units, ...(tied ? [tied] : [])])].map((u) => [u, u])], tied, tie, "Rig"), "rig"));
+  const pick = sSelect([["", "No rig"], ...[...new Set([...r.units, ...(tied ? [tied] : [])])].map((u) => [u, u])], tied, tie, "Rig");
+  row.append(keyed(pick, "rig"));
   if (tied && r.phones[o.id]) row.append(sBtn("Clear phone", "No phone stands in for this rig until one is chosen on it",
     () => change("rig_location", { action: "clear_phone", id: o.id }, `${who}: phone cleared`)));
   if (tied) row.append(sBtn("Remove rig", "Stop using this person's phone as the rig's location", () => tie("")));
@@ -2705,6 +2723,8 @@ function sPeopleFill() {
     const phones = sPhonesOf(o), n = phones ? phones.filter(sSignedIn).length : null, seen = sLastSeen(o);
     setText(li.querySelector(".s-p-phones"), n === null ? "" : n ? `${n} phone${n > 1 ? "s" : ""}` : "No phone");
     setText(li.querySelector(".s-p-seen"), seen ? `Seen ${sAgo(seen)}` : "");
+    const on = (phones || []).filter(sSignedIn);      // (no "alerts" on them: push is off, or the hub can't say)
+    li.querySelector(".s-p-alerts").hidden = !(o.active && on.some((d) => d.alerts) && !on.some((d) => d.alerts === "ok"));
   }
   const orphans = $("#s-devices");
   if (orphans) {

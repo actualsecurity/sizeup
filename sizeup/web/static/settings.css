@@ -226,7 +226,7 @@
   .s-person:last-child { border-block-end: 0; }
   .s-person-row {
     display: grid; align-items: center; column-gap: var(--s-3); min-block-size: max(44px, var(--ctl)); padding-inline: var(--s-1);
-    grid-template-columns: minmax(8rem, 2fr) minmax(0, 0.8fr) 7.5rem 5rem 5rem 8rem 5rem;
+    grid-template-columns: minmax(8rem, 2fr) minmax(0, 0.8fr) 7.5rem 5rem 5rem 8rem 10rem;
     color: var(--text); text-decoration: none;
   }
   .s-person-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; }
@@ -516,6 +516,7 @@
     .s-p-phones { grid-column: 1; }
     .s-p-seen { grid-column: 2 / 4; }
     .s-person-row > span:empty { display: none; }
+    .s-p-state { justify-self: end; }
     .sm-lab, .sm-url { flex: 1 1 100%; max-inline-size: none; }
     /* Tones: a card a pair (name first, then its tones and marks, its actions at the end) */
     .s-tones thead { display: none; }

@@ -1374,7 +1374,8 @@ and each person's page shows their last five lines and the address they were las
 ### Settings → Users
 
 The list is one line a person (name, callsign, role, rig, phones signed in, last seen, new or inactive); a new
-sign-in is on top. A line opens that person's page (`#settings/app/users/<id>`): name, email, callsign, role,
+sign-in is on top. A line says *Alerts not set up* when none of the person's signed-in phones has its alerts set up.
+A line opens that person's page (`#settings/app/users/<id>`): name, email, callsign, role,
 activate / deactivate, *Incoming page*, their rig, their phones and their recent activity. **Add** opens the new
 person's page. A part the viewer may not see is left out: phones are everyone's for an app admin and above, else
 one's own; activity is anyone's for a platform admin, else one's own.

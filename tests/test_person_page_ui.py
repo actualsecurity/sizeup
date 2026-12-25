@@ -259,6 +259,7 @@ def test_an_app_admin_cannot_change_a_platform_admins_page(site, browser):  # no
     page = pg.locator(".s-person-page")
     assert page.locator("input:not([disabled]), select:not([disabled]), button:not([disabled]):not(.ro-ok):not(.help)").count() == 0
     assert page.locator("button:has-text('Revoke')").count() == 0
+    assert pg.locator("#s-users button:has-text('Deactivate')").is_disabled()
     assert not pg.is_visible("#s-person-act")           # someone else's activity: a platform admin's
     assert not [u for u in pg.asked if "activity?email=casey" in u]
     assert pg.errors == []
@@ -329,4 +330,57 @@ def test_a_narrow_screen_has_no_sideways_scroll_and_large_targets(site, browser,
     small = pg.evaluate("""() => [...document.querySelectorAll(
         '#s-users a, #s-users button:not(.help), #s-users select, #s-users input[type=text]')].filter((n) => n.offsetParent && n.getBoundingClientRect().height < 43).map((n) => n.outerHTML)""")
     assert small == []
+    pg.context.close()
+
+
+@pytest.mark.parametrize("then", ["keeps typing", "only leaves"])
+def test_a_refusal_in_flight_keeps_what_is_typed_in_the_next_field(site, browser, then):  # noqa: F811
+    ids = people(site)
+    pg = open_page(browser, site, f"/cad#settings/app/users/{ids[JORDAN]}", PLATFORM, [])
+    held = []
+    pg.route(site.base + "/api/cad/settings/users", lambda route: held.append(route))
+    name, call = "#s-users input[aria-label=Name]", "#s-users input[aria-label=Callsign]"
+    pg.fill(name, "Casey Sample")                       # taken: refused
+    pg.press(name, "Tab")                               # (to Email)
+    pg.click(call)
+    pg.fill(call, "C-55")
+    pg.wait_for_timeout(200)
+    held.pop().continue_()
+    pg.wait_for_function("document.querySelector('#s-msg').textContent.includes('already')")
+    pg.wait_for_timeout(300)
+    assert pg.input_value(name) == "Jordan Example" and pg.input_value(call) == "C-55"
+    assert pg.evaluate("document.activeElement.getAttribute('aria-label')") == "Callsign"
+    assert not held                                     # (nothing redrawn: the half-typed callsign isn't sent)
+    pg.unroute(site.base + "/api/cad/settings/users")
+    if then == "keeps typing":
+        pg.keyboard.press("End")
+        pg.keyboard.type("5")
+    pg.keyboard.press("Tab")
+    want = "C-555" if then == "keeps typing" else "C-55"
+    pg.wait_for_function(f"S.data.operators.find((o) => o.id === {ids[JORDAN]}).callsign === '{want}'")
+    assert pg.input_value(call) == want and pg.input_value(name) == "Jordan Example"
+    # back to the old name while the page may not have been redrawn: still sent
+    for value in ("Jordan Sample", "Jordan Example"):
+        pg.fill(name, value)
+        pg.press(name, "Enter")
+        pg.wait_for_function(f"S.data.operators.find((o) => o.id === {ids[JORDAN]}).name === '{value}'")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_the_list_says_who_has_no_phone_set_up_for_alerts(site, browser):  # noqa: F811
+    people(site)
+    phones = sample_phones() + [phone("dv0000000000000009", "Riva's iPhone", RIVA, alerts="denied")]
+    pg = open_page(browser, site, "/cad#settings/app/users/people", PLATFORM, phones)
+    pg.wait_for_function("document.querySelector('#settings ol.users .s-p-phones').textContent")
+    said = pg.locator("#settings ol.users .s-p-alerts:visible")
+    assert said.count() == 2                            # Casey and Riva: Jordan has one set up, the new one no phone
+    assert row(pg, "Riva Placeholder").locator(".s-p-alerts").is_visible()
+    assert row(pg, "Casey Sample").locator(".s-p-alerts").is_visible()
+    shot(pg, "users-list-desktop")
+    pg.context.close()
+    off = [{k: v for k, v in d.items() if k != "alerts"} for d in phones]       # push off: nothing said
+    pg = open_page(browser, site, "/cad#settings/app/users/people", PLATFORM, off)
+    pg.wait_for_function("document.querySelector('#settings ol.users .s-p-phones').textContent")
+    assert pg.locator("#settings ol.users .s-p-alerts:visible").count() == 0
     pg.context.close()
