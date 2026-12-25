@@ -32,10 +32,16 @@ def _public(svc, d: dict) -> dict:
     return {k: d[k] for k in PUBLIC}
 
 
-def listing(svc, email: str, admin: bool) -> dict:
-    """GET /api/cad/devices: {devices, max, all}. email: the signed-in person."""
-    rows = svc.list_devices("" if admin else email)
-    return {"devices": [_public(svc, d) for d in rows], "max": MAX_DEVICES, "all": admin}
+def listing(svc, email: str, admin: bool, chosen=(), setups: dict | None = None) -> dict:
+    """GET /api/cad/devices: {devices, max, all}. email: the signed-in person. chosen: the device ids picked for a rig
+    (each such row: rig true). setups: PushService.setups(), None where the hub can't say (no "alerts" then; else
+    "ok", "none", "denied" or "failing" on each active row). No push address or token is read or given."""
+    rows = [_public(svc, d) for d in svc.list_devices("" if admin else email)]
+    for d in rows:
+        d["rig"] = d["active"] and d["id"] in chosen
+        if setups is not None and d["active"]:
+            d["alerts"] = setups.get(d["id"], "none")
+    return {"devices": rows, "max": MAX_DEVICES, "all": admin}
 
 
 def act(svc, body: dict, email: str, admin: bool) -> dict:

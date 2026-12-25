@@ -1827,3 +1827,19 @@ def test_closing_is_not_held_up_by_a_locked_hub_sqlite(hub, tmp_path):
     finally:
         other.close()
     assert hub.svc.store.one("PRAGMA busy_timeout") == {"timeout": 5000}
+
+
+def test_settings_is_told_each_phones_alert_setup_in_one_read(hub, monkeypatch):
+    for d in ("ok", "off", "gone", "old"):
+        hub.phone(d, f"{d}@example.org")
+    hub.svc.store.run("UPDATE push_phones SET notifications = 'denied' WHERE device_id = 'off'")
+    hub.svc.store.run("UPDATE push_phones SET disabled = ? WHERE device_id = 'gone'", (hub.clock(),))
+    hub.svc.store.run("UPDATE push_phones SET updated = 0 WHERE device_id = 'old'")
+    asked, q = [], hub.svc.store.q
+    monkeypatch.setattr(hub.svc.store, "q", lambda sql, *a: asked.append(sql) or q(sql, *a))
+    got = hub.svc.setups()
+    assert got == {"ok": "ok", "off": "denied", "gone": "failing", "old": "failing"}
+    assert len(asked) == 1 and "endpoint" not in asked[0]
+    assert [hub.svc.working(d) for d in ("ok", "off", "gone", "old")] == [True, False, False, False]
+    hub.svc.active = lambda: False
+    assert hub.svc.setups() is None

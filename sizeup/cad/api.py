@@ -1492,7 +1492,9 @@ class CadApi:
         may = self.cad.settings.standing(who.email)["may"]
         admin = rbac.reaches(may, rbac.SECTION_TIER["users"])          # devices are the people's: the users tier
         if body is None:
-            return _json(200, devadmin.listing(svc, who.email, admin))
+            chosen = {r["rig_phone"] for r in self.cad.store.q(
+                "SELECT rig_phone FROM operators WHERE rig_unit != '' AND rig_phone != ''")}
+            return _json(200, devadmin.listing(svc, who.email, admin, chosen, self._alert_setups()))
         did = body.get("id")
         if (admin and may != "platform_admin" and isinstance(did, str)
                 and self._platform_device(svc, did, who.email)):    # an app admin never touches a platform admin
@@ -1505,6 +1507,18 @@ class CadApi:
             return _json(403, {"error": str(e)})
         except ValueError as e:
             return _json(400, {"error": str(e)})
+
+    def _alert_setups(self) -> dict | None:
+        """Which phones have alerts set up, or None where the hub can't say (no push, off, or its file not readable)."""
+        from sizeup.push import service as push
+        service = push.installed()
+        if service is None:
+            return None
+        try:
+            return service.setups()
+        except Exception as e:  # noqa: BLE001 - the list and Revoke don't wait on this
+            self.cad.log(f"CAD: users: phones' alert state not read ({type(e).__name__})")
+            return None
 
     def _platform_device(self, svc, did: str, actor: str) -> bool:
         """Is this another person's device, and they a platform admin?"""
