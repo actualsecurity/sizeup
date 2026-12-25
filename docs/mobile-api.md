@@ -339,7 +339,10 @@ Decided by the admin on 2026-12-24. A phone that exists to be alerted stays sign
   working; the 180 days still apply.
 - **The admin's device list** (Settings > Users) shows when each phone was last used and when its session ends if it is
   not used again: the 180-day date with a working registration, else the idle date when that is sooner. A session that
-  has ended is not listed as active. A phone that should no longer have access is revoked there.
+  has ended is shown as ended, not active. A phone that should no longer have access is revoked there.
+- **One rule** answers a token refresh, the push sender, a live stream and that list.
+- **Over is over:** once a refresh has been refused because the session ran out, a registration that works again does
+  not bring it back; signing in again does.
 
 **Options considered.**
 
