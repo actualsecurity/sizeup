@@ -16,6 +16,8 @@ from sizeup.api.v1.responding import ResponderService
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.routes import ROUTES
 from sizeup.api.v1.switches import Switches
+from sizeup.incoming import IncomingPages
+from sizeup.prealert import PreAlerts
 from sizeup.cloud.hubstore import MonitorDb
 from sizeup.responders import CadCalls, CadPeople, Responders
 from tests.test_api_v1_reads import link_radio, seed
@@ -26,6 +28,9 @@ from tests.test_settings import post
 # here, each with the reason, and the owner decides the boundary. A route that changes a unit, an acknowledgement, a
 # note, a dispatch or an incident is never allowed here (docs/mobile-api.md "Scope").
 DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
+    # (decided 2026-12-24, docs/mobile-api.md "Scope"): these write the pre-alert's own tables, never a call or a unit
+    ("PUT", "/api/v1/me/incoming-pages/{key}"): "raising an incoming page, by a person an admin allowed to (#1229)",
+    ("PUT", "/api/v1/me/incoming-pages/{key}/cancellation"): "cancelling the person's own incoming page (#1229)",
     ("PUT", "/api/v1/me/incidents/{id}/response"):
         "the person's own answer for a call, kept in hub.sqlite (#567): no incident, unit or chronology changes",
     ("PUT", "/api/v1/me/duty"):
@@ -45,8 +50,8 @@ def resolver(headers):
 def make_v1(cad):
     cad.responders = ResponderService(Responders(MonitorDb(":memory:"), CadPeople(cad.store), CadCalls(cad.store)),
                                       cad, lambda: True)
-    return V1(switches=Switches(lambda: True, lambda: {"reads": True, "auth": True, "responders": True}),
-              resolver=resolver, cad=cad,
+    flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True}
+    return V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
 
@@ -99,13 +104,16 @@ def cad(tmp_path):
     c.premise.create({"incident_id": ids[0], "text": "Knox box at the side door", "category": "access",
                       "operator": "Casey"})
     post(c, "premise_visibility", action="set", key="medical", value="admin")
+    c.prealert = PreAlerts(c, log=lambda m: None)            # the incoming-page button on, with one ring to read
+    c.prealert.page = IncomingPages(c.prealert)
+    c.prealert.ring({"id": "m1", "topic": "example", "time": c.clock(), "title": "STATION PHONE RINGING", "message": ""})
     return c
 
 
 def all_gets(cad):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
-             "/api/v1/me": "", "/api/v1/duty": ""}
+             "/api/v1/incoming-page": "", "/api/v1/me": "", "/api/v1/duty": ""}
     out = []
     for r in ROUTES:
         if r.method != "GET" or r.path == "/api/v1/meta":

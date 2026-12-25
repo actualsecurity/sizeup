@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import API_VERSION, reads, responding
+from . import API_VERSION, incoming, reads, responding
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -93,6 +93,12 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/units", reads.units, "device", "reads", "read"),
     Route("GET", "/api/v1/alarms", reads.alarms, "device", "reads", "read"),
     Route("GET", "/api/v1/me", me, "device", "auth", "read"),
+    # the incoming-page button (#1229): the role is the floor; who may press is a permission of the person, asked by the
+    # raise itself (sizeup/incoming.py)
+    Route("GET", "/api/v1/incoming-page", incoming.get_pages, "device", "incoming_page", "read"),
+    Route("PUT", "/api/v1/me/incoming-pages/{key}", incoming.put_page, "device", "incoming_page", "read"),
+    Route("PUT", "/api/v1/me/incoming-pages/{key}/cancellation", incoming.put_cancellation, "device", "incoming_page",
+          "read"),
     # responder status and duty (#567): everyone signed in reads, and writes their own only
     Route("GET", "/api/v1/incidents/{id}/responders", responding.get_responders, "device", "responders", "read"),
     Route("PUT", "/api/v1/me/incidents/{id}/response", responding.put_response, "device", "responders", "read"),

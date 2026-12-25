@@ -634,7 +634,7 @@ def _mobile(data: dict, role: str) -> dict:
 
 
 # the features a config can switch on; the others (switches.FEATURES) wait for the pull request that proves them
-MOBILE_FEATURES = ("auth", "responders")
+MOBILE_FEATURES = ("auth", "incoming_page", "responders")
 MOBILE_CLIENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MOBILE_HTTPS_URI = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^\s#*?]*")    # an app link: no wildcard, no query
 MOBILE_STRINGS = {"apple_team_id": re.compile(r"[A-Z0-9]{10}"),
@@ -1553,6 +1553,9 @@ def load(path: str | Path) -> Config:
     cloud = _cloud(data)
     pa = _prealert(data)
     mobile = _mobile(data, cloud.get("cloud_role", ""))
+    if "incoming_page" in mobile.get("mobile_features", ()) and not (
+            {"auth", "push"} <= set(mobile["mobile_features"]) and pa.get("prealert_enabled")):
+        raise ConfigError('mobile.features "incoming_page" needs "auth" and "push" there, and [prealert]')
     if "responders" in mobile.get("mobile_features", ()) and "auth" not in mobile["mobile_features"]:
         raise ConfigError('mobile.features "responders" needs "auth" there')
     state_dir = Path(os.environ["SIZEUP_STATE_DIR"]).expanduser() if os.environ.get("SIZEUP_STATE_DIR", "").strip() else base

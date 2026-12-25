@@ -159,7 +159,7 @@ def test_every_route_declares_its_flag_its_role_and_who_may_call_it():
         else:
             assert r.need == "device" and r.flag in FEATURES, (r.method, r.path)   # the flag it needs
             assert r.role in ROLES, (r.method, r.path)                              # and the least role
-    assert set(FEATURES) == {"auth", "reads", "stream", "push", "media", "responders"}
+    assert set(FEATURES) == {"auth", "reads", "stream", "push", "media", "responders", "incoming_page"}
 
 
 # -- the catch-all ----------------------------------------------------------------------------------------------
@@ -576,14 +576,17 @@ def test_other_methods_are_gated_fenced_and_counted(monkeypatch, method):
     monkeypatch.setattr(web_server, "V1", lambda **kw: V1(routes, **{**kw, "switches": ALL_ON}))
     srv, url = serve(role="hub", perf=perf)
     try:
+        def counted(n):                                      # the accounting is after the answer is sent
+            deadline = time.monotonic() + 5
+            while perf.request.call_count < n and time.monotonic() < deadline:
+                time.sleep(0.01)
         assert http(url, "/api/v1/things", method)[0] == 200 and inflight == [1]     # a drain waits for it
+        counted(1)                                           # before the next one's, or the two can swap
         fail.append(True)
         status, headers, body = http(url, "/api/v1/things", method)
         assert status == 503 and json.loads(body)["error"]["code"] == "updating" and headers["Retry-After"] == "2"
         assert srv.gate.wait_idle(5)
-        deadline = time.monotonic() + 5                  # the accounting is after the answer is sent
-        while perf.request.call_count < 2 and time.monotonic() < deadline:
-            time.sleep(0.01)
+        counted(2)
         assert [c.args[:3] for c in perf.request.call_args_list] == [(method, "/api/v1/things", 200),
                                                                      (method, "/api/v1/things", 503)]
     finally:
