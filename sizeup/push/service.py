@@ -747,7 +747,8 @@ class PushService:
         if page and page["status"] == "matched" and ended and not (got and got["level"]):
             call = self._given(key[1], self._call_of(f"dispatch:{page['incident_id']}"))
             ended = False
-            if call and call["level"] >= rule.LOUD:
+            # (unless the sender said it is another call: then it alerts, whatever this one was matched to)
+            if call and call["level"] >= rule.LOUD and not page["another_call"]:
                 sound, told = rule.SILENT, True
             else:
                 sound, title = rule.LOUD, "Possible call"

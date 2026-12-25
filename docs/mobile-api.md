@@ -551,7 +551,7 @@ stopgap levels, the APNs headers and the offline behaviour. One notification per
 who pressed is on the screen it opens.
 
 A press matched to a call at once still warns: silently on a phone that has already sounded critically for that call,
-critically otherwise. One person's presses sound critically once in 2 minutes on a phone; each further one still
+critically otherwise. A press sent as **another call** sounds either way (the hub records that on the press). One person's presses sound critically once in 2 minutes on a phone; each further one still
 arrives, with the ordinary sound. The station phone's ring is never held back.
 
 | State | Title | Body | `phase` | Level and sound |

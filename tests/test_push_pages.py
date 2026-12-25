@@ -127,3 +127,28 @@ def test_another_persons_first_page_and_the_station_phone_are_never_held_back(pa
     pages.hub.clock.t += 200
     pages.ring()
     assert pages.pages()[-1][2:4] == ("critical", True)
+
+
+def test_a_press_said_to_be_another_call_sounds_even_when_matched_to_one_the_phone_heard(pages):
+    pages.call()
+    pages.hub.tick()
+    pages.press(another=True)
+    assert pages.button.pa.state()["open"] == []                       # matched to that call at once
+    assert pages.pages() == [("Possible call", "Incoming page", "critical", True, "new")], pages.hub.sns.sent
+
+
+def test_a_press_from_before_another_call_was_recorded_reads_as_not_said(pages):
+    pages.call()
+    pages.hub.tick()
+    pages.button.raise_page(JORDAN, str(uuid.uuid4()), 0.0, True)
+    with pages.hub.cad.store.tx() as db:                               # a table as it was before the column
+        db.execute("ALTER TABLE incoming_pages DROP COLUMN another_call")
+    pages.hub.clock.t += 1
+    pages.hub.tick()
+    pages.hub.tick()
+    assert pages.pages() == [("The call is in", "Incoming page", "active", False, "changed")], pages.hub.sns.sent
+    IncomingPages(pages.pa)                                            # the next start adds it
+    assert pages.hub.cad.store.one("SELECT another_call FROM incoming_pages") == {"another_call": 0}
+    pages.hub.clock.t += 200
+    pages.press(another=True)
+    assert pages.hub.cad.store.q("SELECT another_call FROM incoming_pages ORDER BY prealert_id")[-1] == {"another_call": 1}

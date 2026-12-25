@@ -231,13 +231,13 @@ def page_on(cad, alert: str) -> dict | None:
     num = alert.partition(":")[2]
     if not num.isdigit() or page_words(cad.store, int(num)) is None:
         return None
-    r = cad.store.one("SELECT p.status, p.incident_id, i.person_id, i.ring_at, i.paged_at FROM incoming_pages i JOIN "
-                      "prealerts p ON p.id = i.prealert_id WHERE p.id = ?", (int(num),))
+    r = cad.store.one("SELECT i.*, p.status, p.incident_id FROM incoming_pages i JOIN prealerts p ON p.id = "
+                      "i.prealert_id WHERE p.id = ?", (int(num),))        # (i.*: a row from before another_call has none)
     if r is None:
         return None
     others = cad.store.q("SELECT prealert_id FROM incoming_pages WHERE person_id = ? AND prealert_id != ? AND "
                          "paged_at > ?", (r["person_id"], int(num), r["paged_at"] - 3600))
-    return dict(r, others=[f"prealert:{o['prealert_id']}" for o in others])
+    return dict(r, another_call=bool(r.get("another_call")), others=[f"prealert:{o['prealert_id']}" for o in others])
 
 
 def _units(cad, a: dict) -> str:
