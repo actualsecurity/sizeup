@@ -689,6 +689,13 @@ pre-alert is "Airport pre-alert", "Airport alert level 2" or "Aircraft emergency
   that phone of this call (nothing, an ordinary sound, a critical one; when), and how the call stands then. So a send
   that failed or waited keeps its sound, however often the words change first, for as long as the call is news (the
   "keeps for" time, counted again from an upgrade, a new mayday or a reopening).
+- **An open mayday keeps longer.** While nobody has pressed All clear (acknowledged is still open; a drill keeps the
+  ordinary times), it sounds critically on a phone that has not heard it until 4 hours after it was heard on the radio,
+  and its text says when that was ("heard 19:00"). After the 4 hours it is shown without a sound.
+- A send whose outcome is not known (timed out, a server error) may be on the phone: later changes and the end are sent
+  to that phone too.
+- After 10 changes to one alert, further ones go only to phones that have heard less than it now calls for. An end is
+  always sent.
 - Everything but a refusal of the message itself is tried again until the alert expires. If the hub cannot tell whether
   a person may have it (a passing error), it stays queued; only a definite no drops it.
 - No cap drops a `dispatch`, `prealert` or `emergency`: an unusual number is shown to admins and still sent. `aircraft`
