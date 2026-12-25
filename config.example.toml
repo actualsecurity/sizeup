@@ -310,6 +310,10 @@ channels = ["FG1", "PC repeater"]  # labels on the dispatch log only (FG1, or th
 [mobile]
 enabled = false
 critical_alerts = false
+# features: what is switched on. "auth": the app's sign-in. "push": alerts to the app; needs "auth". "incoming_page":
+# the app's button that warns a call is coming (docs/mobile-api.md section 4.1); needs "auth" and "push" here too, and
+# [prealert]: phones must get alerts. Who may press it: Settings > Users.
+# features = []
 # max_requests = 8
 # max_streams = 16
 # The app's sign-in (#558, docs/mobile-api.md section 3.3): needs `enabled = true`, `features = ["auth"]` and a token key,

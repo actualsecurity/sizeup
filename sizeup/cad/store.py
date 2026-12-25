@@ -729,7 +729,8 @@ class Store:
         if self.may_write() and self.db.execute("SELECT 1 FROM operators WHERE role = 'admin' LIMIT 1").fetchone():
             n = self.db.execute("UPDATE operators SET role = 'platform_admin' WHERE role = 'admin'").rowcount
             self.migrated.append(f"operators.role: {n} admin -> platform_admin")
-        for col, decl in (("last_seen", "REAL"), ("last_ip", "TEXT NOT NULL DEFAULT ''"), ("last_ua", "TEXT NOT NULL DEFAULT ''")):
+        for col, decl in (("last_seen", "REAL"), ("last_ip", "TEXT NOT NULL DEFAULT ''"), ("last_ua", "TEXT NOT NULL DEFAULT ''"),
+                          ("can_page", "INTEGER NOT NULL DEFAULT 0")):     # "can send incoming page" (#1229)
             if col not in cols:                          # when each was last seen (sizeup/cad/activity.py)
                 self.db.execute(f"ALTER TABLE operators ADD COLUMN {col} {decl}")
 

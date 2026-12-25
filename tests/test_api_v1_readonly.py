@@ -15,6 +15,8 @@ from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.routes import ROUTES
 from sizeup.api.v1.switches import Switches
+from sizeup.incoming import IncomingPages
+from sizeup.prealert import PreAlerts
 from tests.test_api_v1_reads import link_radio, seed
 from tests.test_settings import post
 
@@ -27,6 +29,9 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
     ("DELETE", "/api/v1/me/push"): "a phone removes its own push address: its own rows in hub.sqlite (#563)",
     ("PUT", "/api/v1/me/push-choices"): "a person's own alert choices: their row in push_choices, hub.sqlite (#563)",
     ("PUT", "/api/v1/me/push-tests/{key}"): "one test alert to the caller's own phone: a push_outbox row (#563)",
+    # (decided 2026-12-24, docs/mobile-api.md "Scope"): these write the pre-alert's own tables, never a call or a unit
+    ("PUT", "/api/v1/me/incoming-pages/{key}"): "raising an incoming page, by a person an admin allowed to (#1229)",
+    ("PUT", "/api/v1/me/incoming-pages/{key}/cancellation"): "cancelling the person's own incoming page (#1229)",
 }
 
 PEOPLE = {"Bearer t-viewer": "val@example.org", "Bearer t-dispatcher": "jordan@example.org",
@@ -40,7 +45,7 @@ def resolver(headers):
 
 
 def make_v1(cad):
-    return V1(switches=Switches(lambda: True, lambda: {"reads": True, "auth": True}), resolver=resolver, cad=cad,
+    return V1(switches=Switches(lambda: True, lambda: {"reads": True, "auth": True, "incoming_page": True}), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
 
@@ -93,13 +98,16 @@ def cad(tmp_path):
     c.premise.create({"incident_id": ids[0], "text": "Knox box at the side door", "category": "access",
                       "operator": "Casey"})
     post(c, "premise_visibility", action="set", key="medical", value="admin")
+    c.prealert = PreAlerts(c, log=lambda m: None)            # the incoming-page button on, with one ring to read
+    c.prealert.page = IncomingPages(c.prealert)
+    c.prealert.ring({"id": "m1", "topic": "example", "time": c.clock(), "title": "STATION PHONE RINGING", "message": ""})
     return c
 
 
 def all_gets(cad):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
-             "/api/v1/me": ""}
+             "/api/v1/incoming-page": "", "/api/v1/me": ""}
     out = []
     for r in ROUTES:
         # (/me/push reads hub.sqlite, never the CAD's tables: tests/test_push.py shows a read creates nothing there)

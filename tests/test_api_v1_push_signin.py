@@ -179,6 +179,20 @@ def test_a_registration_stops_working(hub):
     assert service.working_registration("dv0000000000000000") is False
 
 
+def test_working_alerts_keep_an_idle_sign_in_and_the_hub_is_told_by_push(hub):
+    tok = hub.sign_in()
+    hub.register(tok)
+    svc = hub.app.cad.devices
+    device = svc.list_devices(CASEY)[0]["id"]
+    assert svc.has_alerts(device) is True
+    with hub.app.mdb._lock:                             # close to going idle
+        hub.app.mdb.db.execute("UPDATE mobile_refresh SET idle_until = ?", (time.time() + 3600,))
+    svc.tidy()
+    assert svc.db.session_until(device) > time.time() + 6 * 86400
+    hub.api("DELETE", "/api/v1/me/push", tok)
+    assert svc.has_alerts(device) is False
+
+
 def test_push_without_auth_does_not_start():
     with pytest.raises(ConfigError, match="push needs auth"):
         _mobile({"mobile": {"enabled": True, "features": ["push"]}}, "hub")

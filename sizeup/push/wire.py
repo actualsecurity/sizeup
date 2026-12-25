@@ -10,7 +10,7 @@ from sizeup.push.store import Store
 
 
 def wire(app, switches, signin=None, draining=None, log=print, env=None):
-    """signin: the app's sign-in service (device_active, add_revoke_hook), or None: push stays off.
+    """signin: the app's sign-in service (device_active, session_live, add_revoke_hook, has_alerts), or None: push stays off.
     switches: api.v1 Switches. draining: () -> bool, the server is handing over."""
     cfg, cad = app.cfg, app.cad
     if not cfg.cad_db:
@@ -22,6 +22,8 @@ def wire(app, switches, signin=None, draining=None, log=print, env=None):
         settings=lambda: (cad.settings.section(NOTIFY_SECTION) or {}).get("devices") or {},
         draining=draining, log=log)
     service.install(svc)
+    if signin is not None:                 # (#1252: a phone with working alerts is not signed out for being idle)
+        signin.has_alerts = svc.working
     health = getattr(app, "health", None)
     if health is not None and getattr(health, "feeds", None) is not None:
         rows = health.feeds
