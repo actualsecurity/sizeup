@@ -3764,10 +3764,82 @@ an "Unknown — TG 9211 · MAIN" card, and PD Dispatch stayed as it was. Tests: 
 - Tests: `tests/test_comms_views.py`, `tests/test_comms_changes.py` (it walks every writer of the radio log and fails
   for one that leaves no entry), `tests/test_radio_nav.py`.
 
+### Which emergency buttons are pushed
+
+The owner, 2026-12-25: *"only push pcfd emergency button pushes to the phones or rigs related to our calls"*.
+The rule decides **pushes only**. Every console and wall board shows, sounds, acknowledges and clears an alarm
+as before; one not pushed says **No push: not ours** on its card, the reason in the hover.
+
+**Always pushed, as before:** an aircraft alarm, every alarm in drill mode, and a mayday heard on one of our own
+analog channels (whoever said it).
+
+**A heard mayday on a shared channel** (any alarm phrase on a county talkgroup or the paging channel). The owner,
+2026-12-25, of another department's mayday on Fire/EMS 15 while we aren't on that call: *"for now it should
+not"*. It is pushed when any of these is true, else not (the card says **No push: not ours**):
+
+- the radio is ours (or a person named it in Settings with no unit);
+- its unit or radio is on one of our open calls;
+- the words name one of our units, our department or our towns (the same matcher as the dispatch feed: Port
+  Chester and Rye Brook). For this check it also takes a bare "PC" anywhere, numbers said as words ("Engine sixty
+  four"), the talker's alias and every transcript kept of the transmission;
+- we have an open emergency call that may be on that channel: any emergency call on the dispatch and airport
+  talkgroups and on paging; on another talkgroup, one working there or whose channel isn't known. Not for another
+  department's radio (below);
+- another department's radio: an open emergency call of ours has other departments on it, or is mutual aid.
+
+The switch: Settings > System > Alarms, **Shared-channel maydays: push only ours** (`shared_mayday_ours_only`,
+on by default). Off: every heard mayday is pushed, as before. A mayday not pushed is pushed late, once, when a
+call of ours opens, a unit of ours is put on it, the radio is named or a better transcript names us, an All clear
+given in the meantime notwithstanding (the push says who gave it). With the button and words on one alarm, either rule pushes it.
+
+**A button alone** (no alarm words heard) is pushed when:
+
+| Its radio | Pushed when |
+|---|---|
+| on one of the department's units (apparatus, chiefs, and the other codes on the main board) | always |
+| its unit or radio on an open call: assigned, in the feed's unit list, or a transmission of it linked (mutual aid and neighbours too) | always |
+| a unit of a department an open call asked for as a whole (`242_FAST`, `266_Eng`, `DPT242`) | always |
+| another department's unit, on no open call | never |
+| a radio a person named in Settings with no unit, or whose alias names us ("PC-FD 12"): a member's own, perhaps | always |
+| nothing names its unit, on our own analog channel (FG1, FG2, the PC repeater: any FM channel that isn't a paging or airband one; one taken off the Settings fire channels gives a notice, never pushed) | always |
+| nothing names its unit, on a shared channel (every county talkgroup, the paging channel) | an open call operates on it: its operating channel, or one of its units heard there. On a fire channel (the alarm channels, paging, the county's fire talkgroups) where a call's channel isn't known: any open emergency call (the dispatch and airport talkgroups: any open emergency call) |
+
+**Another department's radio** (button or mayday): every radio ID on the transmission has a talker alias that names
+a unit or a department ("E88 P1", "77A2", a chief's number, "SAMPLETOWN FD"; a town name or its initials only with
+FD, FIRE, DEPT, EMS, CHIEF, CAR or a unit number beside it, and not after an initial, rank or role, since towns are
+surnames too; not empty, the ID, a filler such as
+"Portable 1", a console's, or only a person's name, which may be one of ours), and none of them, nor a label a person
+gave, is ours. Only P25. It is pushed when it is on an open call: as above, or its alias's unit code (portable
+suffix aside) is on the call's county-feed unit list, its outside units or a unit put on it, or the alias's
+department (county mutual aid plan) is working on the call. A mayday also when the words name us, or under the
+rule above. Else the card's hover says **Another department's radio: <alias>**.
+A mutual-aid **button** whose department isn't on the call is not pushed; only a mayday is.
+
+**Any open emergency call** is one with a transmission linked, a unit status or time, or a timeline line in the
+6 hours before the alarm (or since); a call made that recently counts. With a unit of ours still assigned and not
+cleared it counts until 24 hours after its last activity. If that can't be told it counts.
+
+A call entered after the button counts too, while the button is young enough to push.
+**In doubt it pushes**: any error or missing data in the decision (logged).
+
+**Late:** one not pushed is looked at again every 5 s and on each new transcript (the CAD of record). A radio
+named, a unit assigned, a call opened or moved onto its channel, or mayday words in its transcript push it once, up to 33
+minutes after it ended or was last pressed again (`MAX_AGE_S` x `LATE_FILL_SLACK`); the push says how long after, and why. After an All
+clear only mayday words still push a button.
+
+**Acknowledged** and **All clear** pushes go only for an alarm whose alert was pushed, and **STILL OPEN** counts
+only those, plus any heard mayday. Alarms from before this have no record and behave as before.
+
+In the code: `Alarms.push_decision(id or row)` (`sizeup/cad/alarms.py`), a pure read giving
+`PushDecision(push, reason, incident_id)`; `Alarms.on_push(alarm, decision)` is called once when an alarm's
+alert becomes due, for another sender to hook. Columns `alarms.pushed` and `alarms.push_note` are ntfy's own
+record.
+
 ### Emergencies that aren't ours (#514)
 
-An emergency button on someone else's talkgroup is recorded, kept, alarmed and pushed as before
-(Settings > System > Alarms, `other`: notice, alarm or off). How loud it is **on screen** is a setting: Settings > Radios > Emergencies
+An emergency button on someone else's talkgroup is recorded, kept and alarmed as before
+(Settings > System > Alarms, `other`: notice, alarm or off); whether it is pushed:
+[Which emergency buttons are pushed](#which-emergency-buttons-are-pushed). How loud it is **on screen** is a setting: Settings > Radios > Emergencies
 (admins, audited as Radios; section `radio_emergencies`, key `prominent`).
 
 | | |

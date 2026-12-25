@@ -2325,6 +2325,11 @@ class App:
 
     # -- the emergency alarms (sizeup/cad/alarms.py, #128) ------------------------------------------------
 
+    def _alarm_recheck(self) -> None:
+        """An emergency button not pushed is looked at again (alarms.push_decision): the CAD of record's."""
+        threading.Thread(target=self.cad.alarms.watch, args=(self._stopping, lambda: not self.forwarding()),
+                         name="alarm-recheck", daemon=True).start()
+
     def _alarm(self, t: Traffic, text: str | None = None) -> None:
         """A transmission (new, or new text) to the alarms: the CAD of record raises them. A station forwarding
         to a hub doesn't (the hub does, from the same transmission). Another P25 system's (#409) raises none,
@@ -6812,6 +6817,7 @@ class App:
         self._terms_cleanup()
         if not self.forwarding():
             self.cad.intel.start()                # radio pre-alerts (sizeup/intel): the "intel" thread
+        self._alarm_recheck()
         self.attachments.start()                  # linked transmissions copied to the attachments bucket (#323)
         self.cad.preplan_docs.start()             # site documents: objects no document names, swept (#459)
         threading.Thread(target=self.cad.place_index, name="places", daemon=True).start()   # built before the first "@"

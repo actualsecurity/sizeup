@@ -318,3 +318,14 @@ def test_with_many_waiting_the_newest_is_in_view_and_the_count_shown(engine, sit
     assert "E71" in held_rows(pg).first.inner_text()
     top, box = pg.locator(".alarm-held-list").bounding_box(), held_rows(pg).first.bounding_box()
     assert box["y"] >= top["y"] - 1 and box["y"] + box["height"] <= top["y"] + top["height"] + 1
+
+
+def test_a_button_that_is_not_pushed_says_so_on_its_card(engine, site):
+    """push_decision (tests/test_push_ours.py): the console is the same; the card adds it, the reason in the hover."""
+    say(site, text="", emergency=True, rig="E14", radio_id="1401")
+    pg = console(engine, site)
+    note = pg.locator(".alarm-overlay:not([hidden]) .alarm-nopush")
+    note.wait_for()
+    assert note.inner_text() == "No push: not ours" and "none of our open calls" in note.get_attribute("title")
+    assert pg.get_by_role("button", name="Acknowledge").count() == 1 and not pg.errors
+    shot(pg, "no-push-card")
