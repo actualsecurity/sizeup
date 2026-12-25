@@ -52,7 +52,7 @@ def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | No
     svc = AuthService(DeviceDb(mdb, time.time), keys, people, access, config, switches, activity, log,
                       allow_schemes=allow_schemes)
     cad.devices = svc  # Settings > Users: devices (CadApi /api/cad/devices)
-    app.mobile_prune = svc.db.prune  # run by the hub's janitor; it paces itself to once an hour
+    app.mobile_prune = svc.tidy  # run by the hub's janitor; it paces itself to once an hour
     cad.settings.on_people_change = svc.people_changed  # deactivated, re-emailed or imported away: revoked at once
     log(f"mobile sign-in: on (key ids {', '.join(keys.kids())}, {len(config.clients)} app(s))")
     return svc
