@@ -439,6 +439,7 @@ class Responders:
         self.mdb, self.people, self.calls, self.blob, self.clock = mdb, people, calls, blob, clock
         self.places = places            # the firehouses as the maps load them (cad.mapview.load_firehouses)
         self.rigs = rigs                # None: nobody is asked which rig they are getting (`rig_choice` off)
+        self.on_change: Callable[[], None] | None = None               # an answer or a duty was written
         self._area_lock = threading.RLock()
         self._cache: tuple[dict, str | None, float] | None = None       # (people's values, tag, read at)
 
@@ -474,6 +475,14 @@ class Responders:
                 if db.in_transaction:
                     db.execute("ROLLBACK")
                 raise
+
+    def _changed(self) -> None:
+        """After a commit: whoever tells the apps. Never fails the write."""
+        if self.on_change is not None:
+            try:
+                self.on_change()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _person(self, person: str) -> dict:
         people = self.people.active()
@@ -626,7 +635,8 @@ class Responders:
                 db.executemany("INSERT OR IGNORE INTO responder_linked (card, card_made, call, call_made) VALUES "
                                "(?, ?, ?, ?)", new)
         except FencedWrite:
-            pass                                             # no longer the leader: the leader writes it
+            return                                           # no longer the leader: the leader writes it
+        self._changed()
 
     def settle(self) -> None:
         """REQUIRED: the hub calls this whenever calls change (a card nested, merged, folded), so that the cards that are
@@ -715,14 +725,13 @@ class Responders:
             result = self._change(db, person, device, f"call:{iid}", current, scope.since[f"call:{iid}"], seq, digest,
                                   acted, now, status == "not_coming", make, check)
             cur = current()
+        self._changed()
         return {"result": result, "current": self._response(who, cur, call.closed_at or now),
                 "last_seq": self._last_seq(person, device)}
 
-    def responders(self, iid: int, me: str, device: str) -> dict:
-        """GET /api/v1/incidents/{id}/responders, without server_time and rev."""
+    def _items(self, scope: Scope) -> list[dict]:
+        """Who has answered for these cards, as everyone sees it."""
         people = self.people.active()
-        self._link(iid)
-        scope = self._call(iid)
         call = scope.call
         at = call.closed_at or self.clock()
         things = [*scope.since, *scope.stood]
@@ -736,6 +745,23 @@ class Responders:
                         for p in ids if p in people}
             items = [x for p, row in rows.items() if (x := self._response(people[p], row, at))]
         items.sort(key=lambda x: (x["updated_at"], x["person"]["id"]))
+        return items
+
+    def answered(self) -> bool:
+        """Has anyone ever answered a call here."""
+        return bool(self._rows("SELECT 1 FROM responder_changes WHERE thing LIKE 'call:%' LIMIT 1"))
+
+    def shown(self, iid: int) -> tuple[bool, list[dict]]:
+        """(the call is open, who has answered) as GET lists them. Reads only, unlike responders()."""
+        scope = self._call(iid)
+        return scope.call.open, self._items(scope)
+
+    def responders(self, iid: int, me: str, device: str) -> dict:
+        """GET /api/v1/incidents/{id}/responders, without server_time and rev."""
+        self._link(iid)
+        scope = self._call(iid)
+        call = scope.call
+        items = self._items(scope)
         counts = {"to_station": 0, "to_scene": 0, "arrived": 0, "not_coming": 0}
         for x in items:
             counts[f"to_{x['to']}" if x["status"] == "responding" else x["status"]] += 1
@@ -813,6 +839,7 @@ class Responders:
             result = self._change(db, person, device, "duty", current, 0.0, seq, _digest(asked), acted, now, not on,
                                   make, check)
             cur = current()
+        self._changed()
         return {"result": result, "current": self._duty(cur), "last_seq": self._last_seq(person, device)}
 
     def duty(self, me: str, device: str) -> dict:

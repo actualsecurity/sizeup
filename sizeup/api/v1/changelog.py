@@ -67,6 +67,7 @@ from typing import Callable, NamedTuple
 from sizeup import rbac
 from sizeup.fence import FencedWrite, GuardedConnection
 
+from .responding import RESPONDING_S
 from .rev import rev_of
 from .serialize import unit
 
@@ -94,7 +95,11 @@ VALID_EVERY_S = 5.0            # a stream asks whether its device is still valid
 MAX_AGE_S = 1800.0             # a stream is ended this long after it opened, at most ...
 MAX_AGE_SPREAD = 0.1           # ... each up to this share sooner, so they don't all reconnect at once
 
-MOBILE_KINDS = frozenset({"incident", "unit", "alarm"})
+CREW_BATCH_S = 0.1             # responders, duty, incoming pages: the first change goes at once ...
+CREW_GAP_S = 1.0               # ... and what comes within this long after it goes out as one
+
+MOBILE_KINDS = frozenset({"incident", "unit", "alarm", "responders", "duty", "incoming_page"})
+PAGES_SEEN = 20                # the newest pre-alerts the incoming_page rev covers
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS mobile_changelog (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
@@ -572,6 +577,95 @@ def cad_follow(reads) -> list[tuple[str, Callable[[dict], dict]]]:
     return [("incident", IncidentFollow(reads)), ("unit", units)]
 
 
+class _Timed:
+    """A follower whose list also changes by time alone: `again` asks for a look when the next one is due. It never
+    raises (the feed is served only once every recorder has its baseline): a failure says so and leaves the heads."""
+
+    def __init__(self, reads, on: Callable[[str], bool], report: Callable[[str], None] | None = None,
+                 clock: Callable[[], float] = time.time):
+        self.reads, self.on, self.report, self.clock = reads, on, report or (lambda m: None), clock
+        self.due: float | None = None
+        self._said = ""
+
+    def __call__(self, heads: dict) -> dict:
+        try:
+            due: list[float] = []
+            out = self.look(heads, due)
+            self.due, self._said = min((t for t in due if t > self.clock()), default=None), ""
+            return out
+        except Exception as e:  # noqa: BLE001 - the class only
+            if type(e).__name__ != self._said:
+                self._said = type(e).__name__
+                self.report(f"api v1: {self.kind} changes could not be read ({self._said})")
+            return {}
+
+    def again(self) -> float | None:
+        return None if self.due is None else max(0.0, self.due - self.clock())
+
+
+class RespondersFollow(_Timed):
+    """Who is coming, by call: the rev hashes what everyone sees (GET's items, and whether the call is open). A call
+    nobody has answered is never announced."""
+    kind = "responders"
+
+    def look(self, heads: dict, due: list) -> dict:
+        svc = self.reads.responders()
+        if svc is None or not self.on("responders") or not svc.responders.answered():
+            return {}
+        out: dict = {}
+        with svc.responders.calls.once():
+            listed = {str(i["id"]) for i in self.reads._cad.store.incidents_lean()}
+            for iid in listed:
+                is_open, items = svc.responders.shown(int(iid))
+                if items or iid in heads:
+                    out[iid] = rev_of({"open": is_open, "items": items})
+                if is_open:
+                    due += [max(x["updated_at"], x["eta_at"] or 0) + RESPONDING_S
+                            for x in items if x["status"] == "responding"]
+        for i in heads:
+            out.setdefault(i, None)                      # it left the window: not a deletion
+        return out
+
+
+class DutyFollow(_Timed):
+    kind = "duty"
+
+    def look(self, heads: dict, due: list) -> dict:
+        svc = self.reads.responders()
+        if svc is None or not self.on("responders"):
+            return {}
+        items = svc.responders.duty("", "")["items"]
+        due += [x["until"] for x in items]
+        return {"roster": rev_of({"items": items})}
+
+
+class IncomingPageFollow(_Timed):
+    """The warnings of a call: raised, joined by the ring, cancelled, tied to a call, dismissed, run out. The rev is
+    over their ids, states and times: no name, and not what became of the phone messages."""
+    kind = "incoming_page"
+
+    def look(self, heads: dict, due: list) -> dict:
+        page = self.reads.incoming_pages()
+        if page is None or not self.on("incoming_page"):
+            return {}
+        rows = page.store.q("SELECT p.id, p.status, p.incident_id, p.at, i.ring_at, i.paged_at, i.cancelled_at, "
+                            "i.last_at FROM prealerts p LEFT JOIN incoming_pages i ON i.prealert_id = p.id WHERE "
+                            "p.test = 0 AND p.note != 'received late' ORDER BY p.id DESC LIMIT ?", (PAGES_SEEN,))
+        now = self.clock()
+        for r in rows:
+            if r["status"] == "open":
+                ends = (r["last_at"] or r["at"]) + page.pa.expire_s
+                due.append(ends)
+                if ends <= now:
+                    r["status"] = "expired"              # (as GET says it, before a tick records it)
+        return {"current": rev_of({"pages": rows})}
+
+
+def crew_follow(reads, on: Callable[[str], bool], report=None) -> list[tuple[str, Callable[[dict], dict]]]:
+    """Responders, duty and incoming pages; `on(feature)`: a feature that is off is never announced."""
+    return [(c.kind, c(reads, on, report)) for c in (RespondersFollow, DutyFollow, IncomingPageFollow)]
+
+
 def reads_visible(reads) -> Callable[[object, Change], bool]:
     """Feed.visible for a signed-in device: the reads' own rule. Its person is active and may "read" (rbac), asked of
     Settings now; incidents, units and alarms are the same for every such role (the detail's notes, which differ by
@@ -597,7 +691,7 @@ class Feed:
                  heartbeat_s: float = HEARTBEAT_S, tick_s: float = TICK_S, queue: int = SUBSCRIBER_QUEUE,
                  valid: Callable[[object], bool] | None = None, version: Callable[[], int] | None = None,
                  alarms: list | None = None, alarms_changed: Callable[[], None] | None = None,
-                 lists_changed: Callable[[], None] | None = None):
+                 lists_changed: Callable[[], None] | None = None, crew: list | None = None):
         self.log, self.kinds, self.visible, self.fence_ok = log, kinds, visible, fence_ok
         self.valid = valid
         self.heartbeat_s, self.tick_s, self.queue = heartbeat_s, tick_s, queue
@@ -611,11 +705,25 @@ class Feed:
         self.alarm_recorder = Recorder(log, alarms or [], active, self._notify, 0.0, report, version,
                                        gap_s=ALARM_GAP_S, expiry_s=EXPIRY_S, before=alarms_changed, publish=publish,
                                        prunes=False) if alarms else None
-        self.recorders = [r for r in (self.alarm_recorder, self.recorder) if r is not None]
+        # responders, duty, incoming pages: responders and duty are written outside the CAD (crew_changed counts them)
+        self._crew_writes, self._store = 0, None
+        timed = [scan.again for _, scan in crew or [] if hasattr(scan, "again")]
+        self.crew_recorder = Recorder(
+            log, crew, active, self._notify, CREW_BATCH_S, report,
+            lambda: (self._store.state_rev if self._store is not None else 0, self._crew_writes), gap_s=CREW_GAP_S,
+            publish=publish, prunes=False,
+            again=lambda: min((w for fn in timed if (w := fn()) is not None), default=None)) if crew else None
+        self.recorders = [r for r in (self.alarm_recorder, self.recorder, self.crew_recorder) if r is not None]
 
     def poke(self) -> None:
         for r in self.recorders:
             r.poke()
+
+    def crew_changed(self) -> None:
+        """An answer or a duty was written (not a CAD commit). Cheap and never raises."""
+        self._crew_writes += 1
+        if self.crew_recorder is not None:
+            self.crew_recorder.poke()
 
     def prepare(self) -> None:
         for r in self.recorders:
@@ -623,6 +731,7 @@ class Feed:
 
     def bind(self, store) -> None:
         """Tie the recorder to a CAD store's change counter (the gate that skips a flush with nothing new since)."""
+        self._store = store
         for r in self.recorders:
             r.version = r.version or (lambda: store.state_rev)
 
