@@ -7353,8 +7353,9 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
     access = access_verifier(cfg)
     mobile = Switches(lambda: cfg.mobile_enabled, lambda: {f: True for f in cfg.mobile_features},
                       max_requests=cfg.mobile_max_requests, max_streams=cfg.mobile_max_streams)
-    from sizeup.api.v1.wire import make_auth     # the app's sign-in (#558): None unless [mobile] turns it on
-    mobile_auth = make_auth(cfg, app, access, mobile, log)
+    from sizeup.api.v1.wire import make_auth, make_responders   # each None unless [mobile] turns it on
+    mobile_auth = make_auth(cfg, app, access, mobile, log)       # the app's sign-in (#558)
+    make_responders(cfg, app, mobile, log)                       # responder status and duty (#567)
     server = WebServer(cfg.host, cfg.port, app.scene(), app.state, app.clip, app.set_mode,
                        app.set_talkgroup, app.set_talkgroup_group, app.retranscribe, cad=CadApi(app.cad),
                        station=getattr(app, "hub", None), health=health_info(cfg), access=access,

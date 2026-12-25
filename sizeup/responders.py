@@ -306,10 +306,12 @@ def _digest(value: dict) -> str:
 
 
 class Responders:
-    def __init__(self, mdb, people, calls, blob: AreaBlob | None = None, clock: Callable[[], float] = time.time):
+    def __init__(self, mdb, people, calls, blob: AreaBlob | None = None, clock: Callable[[], float] = time.time,
+                 places: Callable[[], list[dict]] = list):
         """mdb: the hub's MonitorDb (hub.sqlite). blob: the area object (None: in the area is unavailable). Lock order:
         the area lock, then mdb's; the CAD and the object are never read or written under mdb's lock."""
         self.mdb, self.people, self.calls, self.blob, self.clock = mdb, people, calls, blob, clock
+        self.places = places            # the firehouses as the maps load them (cad.mapview.load_firehouses)
         self._area_lock = threading.RLock()
         self._cache: tuple[dict, str | None, float] | None = None       # (people's values, tag, read at)
 
@@ -535,13 +537,25 @@ class Responders:
 
     # -- duty -----------------------------------------------------------------------------------------------------
 
+    def _sites(self) -> list[dict]:
+        """The firehouses duty can be at, in the file's order: those with an id of their own."""
+        return [{"id": f["id"], "name": f["name"], "lat": f["ll"][1], "lon": f["ll"][0]} for f in self.places()
+                if f.get("id")]
+
+    def _place(self, stored: dict | None) -> dict | None:
+        """A stored place as shown: today's name for its id; one since taken off the list keeps the name it had."""
+        if stored is None:
+            return None
+        now = next((s["name"] for s in self._sites() if s["id"] == stored["id"]), None)
+        return {"id": stored["id"], "name": now or stored["name"]}
+
     def _duty(self, row: dict | None) -> dict:
         if row is None:
-            return {"on": False, "since": None, "until": None, "updated_at": None}
+            return {"on": False, "since": None, "until": None, "updated_at": None, "place": None}
         b = row["body"]
         on = b["on"] and b["until"] > self.clock()
         return {"on": on, "since": b["since"] if on else None, "until": b["until"] if on else None,
-                "updated_at": row["acted_at"]}
+                "updated_at": row["acted_at"], "place": self._place(b.get("place")) if on else None}
 
     def set_duty(self, person: str, device: str, body: dict) -> dict:
         """PUT /api/v1/me/duty -> {result, current}. until is on the hub's clock."""
@@ -554,6 +568,12 @@ class Responders:
             raise Invalid("until: only with on")
         if until is not None:
             until = _number(until, "until")
+        # where: left out (the place stays), "" or null (not at a firehouse), else an id; off ignores it, so that a
+        # stand-down is never refused for it
+        said, place = on and "place" in body, body.get("place") if on else None
+        if place is not None and not isinstance(place, str):
+            raise Invalid("place: a firehouse's id, or null")
+        place = place or None
         self._person(person)
         now = self.clock()
         acted = now - age
@@ -564,17 +584,24 @@ class Responders:
 
         def make(cur):
             if not on:
-                return {"on": False, "since": None, "until": None}
+                return {"on": False, "since": None, "until": None, "place": None}
             was = cur["body"] if cur else None
-            since = was["since"] if was and was["on"] and was["until"] > acted else acted
-            return {"on": True, "since": since, "until": until if until is not None else acted + DUTY_S}
+            running = bool(was and was["on"] and was["until"] > acted)
+            ends = until
+            if ends is None:                                  # only the place changed: the duty runs as it did
+                ends = was["until"] if said and running else acted + DUTY_S
+            where = was.get("place") if running else None
+            if said:                                          # (an id we don't know: no place, the duty stands)
+                where = next(({"id": s["id"], "name": s["name"]} for s in self._sites() if s["id"] == place), None)
+            return {"on": True, "since": was["since"] if running else acted, "until": ends, "place": where}
 
         with self._tx() as db:
             def current():
                 return self._current(db, person, {"duty": 0.0})
 
-            result = self._change(db, person, device, "duty", current, 0.0, seq, _digest({"on": on, "until": until}),
-                                  acted, now, not on, make, check)
+            asked = {"on": on, "until": until, **({"place": place} if said else {})}
+            result = self._change(db, person, device, "duty", current, 0.0, seq, _digest(asked), acted, now, not on,
+                                  make, check)
             cur = current()
         return {"result": result, "current": self._duty(cur), "last_seq": self._last_seq(person, device)}
 
@@ -588,9 +615,10 @@ class Responders:
         for p, row in all_.items():
             d = self._duty(row)
             if d["on"] and p in people:
-                items.append({"person": people[p], "since": d["since"], "until": d["until"]})
+                items.append({"person": people[p], "since": d["since"], "until": d["until"], "place": d["place"]})
         items.sort(key=lambda x: (x["since"], x["person"]["id"]))
-        return {"items": items, "mine": self._duty(all_.get(me)), "last_seq": self._last_seq(me, device)}
+        return {"items": items, "mine": self._duty(all_.get(me)), "places": self._sites(),
+                "last_seq": self._last_seq(me, device)}
 
     # -- in the area ----------------------------------------------------------------------------------------------
 

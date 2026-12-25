@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import API_VERSION, reads
+from . import API_VERSION, reads, responding
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -93,4 +93,9 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/units", reads.units, "device", "reads", "read"),
     Route("GET", "/api/v1/alarms", reads.alarms, "device", "reads", "read"),
     Route("GET", "/api/v1/me", me, "device", "auth", "read"),
+    # responder status and duty (#567): everyone signed in reads, and writes their own only
+    Route("GET", "/api/v1/incidents/{id}/responders", responding.get_responders, "device", "responders", "read"),
+    Route("PUT", "/api/v1/me/incidents/{id}/response", responding.put_response, "device", "responders", "read"),
+    Route("GET", "/api/v1/duty", responding.get_duty, "device", "responders", "read"),
+    Route("PUT", "/api/v1/me/duty", responding.put_duty, "device", "responders", "read"),
 ]

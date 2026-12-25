@@ -13,6 +13,7 @@ Order, so that a v1 problem never reaches the console (docs/mobile-api.md "Shari
     on a route that isn't public: 401;
  6. v1's share of concurrent requests: 503 + Retry-After when it is used up;
     (a sign-in POST instead has its body read first, then its own limit and its own slots: _signin_post)
+    (a PUT's body is read just before this, under the same cap on bodies being read: a slow one holds no slot)
  7. the person's standing, on every route that isn't public: deactivated, or below the route's role: 403. The same
     rules as the CAD API's (rbac.allows), never writing a row (Settings.standing_readonly). No standing to ask about
     (no CAD): 403 too;
@@ -140,6 +141,14 @@ class V1:
             return error(429, "rate_limited", "too many requests: slow down", wait)
         if not public and principal is None:
             return error(401, *((refusal.code, refusal.message) if refusal else ("unauthorized", "sign in")))
+        if read is not None and route.method == "PUT":    # a body, read before a slot is taken, as a sign-in POST's
+            if busy := self.limits.start_read(peer):
+                return error(busy, "busy" if busy == 503 else "rate_limited", "the hub is busy: try again", 1)
+            try:
+                body = read(BODY_MAX)
+            finally:
+                self.limits.end_read(peer)
+            read = lambda limit: body if body is None or len(body) <= limit else None  # noqa: E731
         if not self.limits.enter():
             return error(503, "busy", "the hub is busy: try again", 1)
         try:

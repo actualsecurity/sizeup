@@ -123,11 +123,12 @@ def hub(tmp_path):
 
 # -- off by default ------------------------------------------------------------------------------------------------
 
-def test_nothing_in_the_hub_uses_it_yet():
+def test_only_the_apps_api_uses_it():
     root = Path(R.__file__).parent
-    users = [p.name for p in root.rglob("*.py")
-             if p != Path(R.__file__) and re.search(r"(import|from sizeup[\w.]*) .*\bresponders\b", p.read_text())]
-    assert users == []                                   # the handlers' PR changes this, with its flags
+    users = sorted(p.name for p in root.rglob("*.py")
+                   if re.search(r"from sizeup\.responders import|import sizeup\.responders|from sizeup import .*\bresponders\b",
+                                p.read_text()))
+    assert users == ["responding.py", "wire.py"]         # behind the `responders` flag, off (test_api_v1_responders.py)
 
 
 def test_reading_and_constructing_make_no_table(hub):
@@ -257,7 +258,7 @@ def test_a_deactivated_person_drops_off_and_their_rows_stay(hub):
 
 def test_duty_open_ended_ends_after_a_day(hub):
     res = hub.duty()
-    assert res["current"] == {"on": True, "since": T0, "until": T0 + R.DUTY_S, "updated_at": T0}
+    assert res["current"] == {"on": True, "since": T0, "until": T0 + R.DUTY_S, "updated_at": T0, "place": None}
     hub.clock.t += 3600
     hub.duty(who="casey", until=T0 + 7200)
     assert hub.duty(until=T0 + 40000)["current"]["since"] == T0           # extending keeps since
@@ -880,3 +881,99 @@ def test_leadership_lost_before_the_area_object_is_written(hub):
     with pytest.raises(FencedWrite):
         hub.report()
     assert hub.blob.data == before
+
+
+# -- where on duty (#1254) -----------------------------------------------------------------------------------------
+
+SITES = [{"id": "example-1", "name": "Example Engine Co. 1", "ll": [20.0, 10.0]},
+         {"name": "No id", "ll": [20.0, 10.0]},
+         {"id": "example-2", "name": "Example Ladder Co. 2", "ll": [20.5, 10.5]}]
+
+
+@pytest.fixture
+def at(hub):
+    """The hub with invented firehouses: at(place="example-1") puts Val on duty."""
+    sites = [dict(s) for s in SITES]
+    hub.r.places = lambda: sites
+
+    def on(who="val", phone="p1", seq=None, age=0, on_=True, **kw):
+        body = {"on": on_, "seq": hub.nxt(seq), "age_s": age, **kw}
+        return hub.r.set_duty(hub.id[who], phone, body)
+    on.sites, on.hub = sites, hub
+    return on
+
+
+def shown(hub, who="val"):
+    mine = hub.r.duty(hub.id[who], "p1")["mine"]
+    return mine["place"] and mine["place"]["name"]
+
+
+def test_the_firehouses_are_listed_in_the_files_order_without_those_with_no_id(at):
+    assert at.hub.r.duty(at.hub.id["val"], "p1")["places"] == [
+        {"id": "example-1", "name": "Example Engine Co. 1", "lat": 10.0, "lon": 20.0},
+        {"id": "example-2", "name": "Example Ladder Co. 2", "lat": 10.5, "lon": 20.5}]
+
+
+def test_changing_only_the_place_keeps_since_and_until(at):
+    first = at(place="example-1", until=T0 + 3600)["current"]
+    at.hub.clock.t += 600
+    now = at(place="example-2")["current"]
+    assert (now["since"], now["until"], now["updated_at"]) == (first["since"], first["until"], T0 + 600)
+    assert now["place"] == {"id": "example-2", "name": "Example Ladder Co. 2"}
+    assert at.hub.r.duty(at.hub.id["casey"], "c1")["items"][0]["place"] == now["place"]
+    # without a place: "on" again is what it was, another 24 h, and the place stays
+    again = at()["current"]
+    assert again["until"] == at.hub.clock() + R.DUTY_S and again["place"] == now["place"]
+
+
+@pytest.mark.parametrize("nowhere", [None, "", "no-such-house", "x" * 500])
+def test_no_place_and_an_unknown_one_never_lose_the_duty(at, nowhere):
+    at(place="example-1")
+    got = at(place=nowhere)
+    assert got["result"] == "applied" and got["current"]["on"] and got["current"]["place"] is None
+
+
+def test_an_empty_place_is_the_same_as_null_so_a_retry_stays_one(at):
+    at(seq=1, place=None)
+    assert at(seq=1, place="")["result"] == "unchanged"
+
+
+def test_off_clears_it_and_is_never_refused_for_it(at):
+    at(place="example-1")
+    got = at(on_=False, place=7)
+    assert got["result"] == "applied" and got["current"]["place"] is None
+    assert at()["current"]["place"] is None                          # on again: nothing is remembered
+    with pytest.raises(R.Invalid):
+        at(place=7)
+
+
+def test_the_place_is_part_of_what_a_seq_stood_for(at):
+    at(seq=1, place="example-1")
+    assert at(seq=1, place="example-1", age=5)["result"] == "unchanged"
+    for other in ({"place": "example-2"}, {"place": None}, {}):
+        with pytest.raises(R.SeqReused):
+            at(seq=1, **other)
+
+
+def test_two_phones_the_later_tap_names_the_place(at):
+    at(place="example-1", phone="p1")
+    at.hub.clock.t += 100
+    at(place="example-2", phone="p2")
+    late = at(place="example-1", phone="p1", age=50)                 # tapped before p2's, delivered after
+    assert late["result"] == "superseded" and late["current"]["place"]["id"] == "example-2"
+
+
+def test_a_firehouse_reworded_shows_its_new_name_and_one_removed_the_name_it_had(at):
+    at(place="example-1")
+    at.sites[0]["name"] = "Example Engine & Hose 1"
+    assert shown(at.hub) == "Example Engine & Hose 1"
+    del at.sites[0]
+    assert shown(at.hub) == "Example Engine Co. 1"
+    assert at()["current"]["place"]["id"] == "example-1"             # still on duty there, until they say otherwise
+    assert at(place="example-1")["current"]["place"] is None         # it can't be chosen again
+
+
+def test_the_real_firehouses_each_have_an_id_of_their_own():
+    from sizeup.cad.mapview import load_firehouses
+    ids = [f.get("id") for f in load_firehouses()]
+    assert all(ids) and len(set(ids)) == len(ids) and all(re.fullmatch(r"[a-z0-9-]{1,32}", i) for i in ids)

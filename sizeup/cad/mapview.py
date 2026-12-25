@@ -171,7 +171,8 @@ def display_limits(key: str) -> tuple[float, float]:
 
 
 def load_firehouses(path: str | Path | None = None) -> list[dict]:
-    """data/firehouses.json: [{name, address, ll: [lon, lat], short?, egress?, ingress?}]; [] if it can't be read.
+    """data/firehouses.json: [{name, address, ll: [lon, lat], id?, short?, egress?, ingress?}]; [] if it can't be read.
+    id: the station's own, which stays when its name is reworded (where someone is on duty, #1254).
     egress / ingress: {lat, lon, street, via?}, the bay-door apron and the street the rigs pull out onto (and back in
     from: ingress, the same as egress unless given; via "lot": back in through a lot); a bad one is left out (sizeup/cad/routes.py: the address's
     street then)."""
@@ -180,6 +181,7 @@ def load_firehouses(path: str | Path | None = None) -> list[dict]:
     except (OSError, ValueError, KeyError, TypeError):
         return []
     return [{"name": str(f["name"]), "address": str(f.get("address") or ""), "ll": [float(f["ll"][0]), float(f["ll"][1])],
+             **({"id": str(f["id"])[:32]} if f.get("id") else {}),
              **({"short": str(f["short"])[:12]} if f.get("short") else {}),      # a short name (#376)
              **{k: g for k in ("egress", "ingress") if (g := _gate(f.get(k))) is not None}}
             for f in fh if isinstance(f, dict) and f.get("name") and isinstance(f.get("ll"), list) and len(f["ll"]) == 2]
