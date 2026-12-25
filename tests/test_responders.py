@@ -1165,3 +1165,79 @@ def test_a_stand_down_on_the_call_still_counts_on_the_card_that_leaves(tmp_path)
     rig.cad.sources.merge_page(page, b, "Lt. Test")
     assert hub.listed(b) == [("Val", "not_coming")]
     assert sorted(hub.listed(a)) == [("Casey", "not_coming"), ("Val", "not_coming")]
+
+
+@pytest.mark.parametrize("on_the_card", [True, False], ids=["also answered on the card", "only on the two calls"])
+@pytest.mark.parametrize("how", ["merged by a person", "attached by the hub"])
+def test_an_old_calls_stand_down_never_replaces_an_answer_given_on_the_new_call(tmp_path, how, on_the_card):
+    """Nested in A, with B open beside it. Coming to B, not coming to A: the page then goes to B."""
+    rig, hub, page, a = _nested(tmp_path)
+    hub.r.settle()
+    with mock.patch.object(rig.cad.sources, "settle_nested"), mock.patch.object(rig.cad.sources, "_recheck_safe"):
+        b = _second_call(rig)
+    hub.answer(b, status="arrived")
+    rig.at(60)
+    if on_the_card:
+        hub.answer(page)
+    rig.at(70)
+    hub.answer(a, status="not_coming")
+    assert card_of(rig, page)["into"] == a
+    rig.at(80)
+    if how == "merged by a person":
+        rig.cad.sources.merge_page(page, b, "Lt. Test")
+    else:
+        rig.cad.sources._sweep_pages(b, [rig.cad.store.incident(page)], closed=False)
+    assert rig.cad.store.incident(page)["status"] == "dismissed"
+    assert hub.listed(b) == [("Val", "arrived")] and hub.listed(page) == [("Val", "arrived")]
+    assert hub.listed(a) == [("Val", "not_coming")]
+
+
+# -- what settle() costs ------------------------------------------------------------------------------------------------
+
+
+def _copies(rig, iid: int, rows: list[dict]) -> list[int]:
+    """Incidents like this one, each with these columns changed."""
+    like = rig.cad.store.one("SELECT * FROM incidents WHERE id = ?", (iid,))
+    del like["id"]
+    out = []
+    with rig.cad.store.tx() as db:
+        for change in rows:
+            row = {**like, **change}
+            row.update({k: f"{row[k]}-{len(out)}-{change['source_ref']}" for k in ("number",) if row.get(k)})
+            out.append(db.execute(f"INSERT INTO incidents ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+                                  list(row.values())).lastrowid)
+    return out
+
+
+def _old_calls(rig, county: int, start: int, n: int) -> None:
+    ids = _copies(rig, county, [{"source_ref": f"feed:county:old{k}", "created_at": T0 - 30 * 86400, "status": "closed"}
+                                for k in range(start, start + n)])
+    with rig.cad.store.tx() as db:
+        db.executemany("INSERT INTO source_reports (source, ref, rank, label, incident_id, first_seen, updated_at, data) "
+                       "VALUES ('county', ?, 1, 'CAD', ?, 0, 0, '{}')", [(f"old{start + k}", i) for k, i in enumerate(ids)])
+
+
+def test_settle_costs_no_more_with_years_of_old_calls(tmp_path):
+    rig, hub, page, county = _two_cards(tmp_path)
+    cards = _copies(rig, page, [{"source_ref": f"monitor:c{k}", "status": "dismissed", "closed_at": T0 + 30}
+                                for k in range(5)])
+    with rig.cad.store.tx() as db:
+        db.executemany("INSERT INTO source_reports (source, ref, rank, label, incident_id, first_seen, updated_at, data) "
+                       "VALUES ('paging', ?, 1000, 'Paging', ?, 0, 0, '{}')", [(f"c{k}", county) for k in range(5)])
+    hub.r.settle()                                            # the pairs written once; then what every change costs
+    assert set(cards) <= set(hub.r.calls.family(county)[1])
+
+    def settle() -> list[tuple]:
+        asked, q = [], rig.cad.store.q
+        with mock.patch.object(rig.cad.store, "q", lambda sql, args=(): asked.append((sql, args)) or q(sql, args)):
+            hub.r.settle()
+        return asked
+
+    _old_calls(rig, county, 0, 20)
+    few = settle()
+    _old_calls(rig, county, 20, 400)
+    many = settle()
+    assert len(many) == len(few) > 0
+    for sql, args in many:                                    # and none of them reads through the old ones
+        plan = [r["detail"] for r in rig.cad.store.q(f"EXPLAIN QUERY PLAN {sql}", args)]
+        assert not [x for x in plan if re.match(r"SCAN (i|r|incidents|source_reports)\b", x)], (sql, plan)

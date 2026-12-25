@@ -1574,7 +1574,8 @@ its own card only. If they become one call again, the latest tap counts on both.
 (a person merges it there, or the hub attaches its page there) is that call's: it and the call it was in before no longer
 read each other's answers. **Nobody who stood down shows as responding again:** however two cards are split, a
 `not_coming` tapped before the split still counts on the call the card left, until that person taps a newer answer there
-(and on the card itself it still overrides an older answer). A closed call reads as at its close.
+(and on the card itself it replaces an older answer given on that card,
+never one given on the call the card went to: that one counts there). A closed call reads as at its close.
 The pair is on record even when nobody had answered or looked: the leader calls `settle()` within half a second of a
 change to the CAD, on a thread of its own, so no CAD write waits for it.
 
