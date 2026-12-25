@@ -176,6 +176,8 @@ def test_a_correction_and_the_close_replace_it_silently(hub):
     assert ended["aps"]["interruption-level"] == "passive" and ended["aps"]["alert"]["title"] == "Call closed"
     assert a3["AWS.SNS.MOBILE.APNS.PRIORITY"] == "5"
     assert [p["sizeup"]["rev"] for p in (first, changed, ended)] == [1, 2, 3]
+    # each one also wakes the app, to change or take off the call on the lock screen
+    assert all(p["aps"]["content-available"] == 1 for p in (first, changed, ended))
 
 
 def test_critical_needs_the_config_the_phone_and_the_persons_choice(hub, tmp_path):
@@ -271,6 +273,7 @@ def test_the_phone_ringing_then_the_call(hub):
     (_, ring, _), (_, gone, _) = hub.sns.sent
     assert ring["aps"]["alert"] == {"title": "Possible call", "body": "Station phone ringing"}
     assert ring["aps"]["interruption-level"] == "critical"
+    assert "content-available" not in ring["aps"]                       # no call yet: nothing to read again
     assert gone["aps"]["alert"]["title"] == "Dismissed" and "sound" not in gone["aps"]
     assert "Jordan" not in json.dumps(gone) and "sales" not in json.dumps(gone)
 

@@ -55,7 +55,7 @@ def make_v1(cad):
     cad.responders = ResponderService(Responders(MonitorDb(":memory:"), CadPeople(cad.store), CadCalls(cad.store)),
                                       cad, lambda: True)
     # (stream on too: the change log's routes then reach their own fail-closed 503, not a flag-off 404)
-    flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True}
+    flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True}
     return V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
@@ -125,14 +125,22 @@ FAIL_CLOSED = {"/api/v1/changes", "/api/v1/stream"}
 def all_gets(cad):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
-             "/api/v1/incoming-page": "", "/api/v1/me": "", "/api/v1/duty": "", "/api/v1/changes": "",
-             "/api/v1/stream": ""}
+             "/api/v1/incoming-page": "", "/api/v1/me": "", "/api/v1/duty": "", "/api/v1/channels": "",
+             "/api/v1/changes": "", "/api/v1/stream": ""}
+    # a recording to read (#564): a row on a channel with Record on, and its audio
+    link_radio(cad, cad.ids[0], "FG1-clip", "", "On scene")
+    cad.channel_record, cad.has_clip = lambda label: True, lambda cid: cid == "FG1-clip"
+    cad.clip_audio = lambda cid: b"RIFF" + bytes(64)
     out = []
     for r in ROUTES:
         # (/me/push reads hub.sqlite, never the CAD's tables: tests/test_push.py shows a read creates nothing there)
         if r.method != "GET" or r.path in ("/api/v1/meta", "/api/v1/me/push"):
             continue
-        if "{id}" in r.path:
+        if r.path == "/api/v1/clips/{id}/audio":
+            out += [(r.path.replace("{id}", i), "") for i in ("FG1-clip", "999999")]
+        elif r.path == "/api/v1/channels/{key}/recordings":
+            out += [(r.path.replace("{key}", k), "") for k in ("fm:FG1", "999999")]
+        elif "{id}" in r.path:
             out += [(r.path.replace("{id}", str(i)), "") for i in cad.ids + [999999]]       # and one that is not there
         else:
             assert r.path in paths, f"{r.path}: a new read route: add it to this guard"
@@ -143,9 +151,10 @@ def all_gets(cad):
 @pytest.mark.parametrize("token", sorted(PEOPLE))
 def test_no_read_changes_a_byte_of_the_cad_for_any_kind_of_person(cad, token):
     people_before = cad.store.one("SELECT COUNT(*) AS n FROM operators")["n"]
+    gets = all_gets(cad)                                     # (it seeds the recording: before the fingerprint)
     before = fingerprint(cad)
     v1 = make_v1(cad)
-    for path, query in all_gets(cad):
+    for path, query in gets:
         status = v1.respond("GET", path, query, {"Authorization": token})[0]
         if token != "Bearer t-inactive" and path in FAIL_CLOSED:
             assert status == 503, (path, status)

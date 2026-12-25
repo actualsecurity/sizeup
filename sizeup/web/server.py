@@ -868,10 +868,24 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if station_ui:
                 self.close_connection = True     # a POST's body is left unread
                 return self._send(*v1_errors.error(409, "station", "this is the station: the app's API is on the hub"))
-            r = v1.respond(self.command, path, query, self.headers, self._client()[0] or self.client_address[0], read)
-            if getattr(r[1], "sse", False):          # /api/v1/stream (#561): headers now, events until it ends
-                return self._v1_stream(*r)
-            return self._send(*r)
+            res = v1.respond(self.command, path, query, self.headers, self._client()[0] or self.client_address[0], read)
+            if getattr(res[1], "sse", False):          # /api/v1/stream (#561): headers now, events until it ends
+                return self._v1_stream(*res)
+            slow = getattr(res[1], "write_timeout", None)        # a clip sent in pieces (sizeup/api/v1/audio.py, #564)
+            if slow is None:
+                return self._send(*res)
+            res[1].stop = gate.draining.is_set                   # cut between pieces once draining, and not counted
+            gate.leave()                                         # as in flight: a deploy never waits on a slow phone
+            self.left_gate = True
+            before = self.connection.gettimeout()
+            self.connection.settimeout(slow)
+            try:
+                return self._send(*res)
+            finally:
+                try:
+                    self.connection.settimeout(before)
+                except OSError:
+                    pass
 
         def _v1_stream(self, status: int, body, ctype: str, headers: dict) -> None:
             """SSE for the app: a client that takes no bytes for STREAM_WRITE_S is dropped; the stream ends with a
@@ -1231,7 +1245,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             try:
                 self._fenced(self._get)
             finally:
-                gate.leave()
+                if not self.__dict__.pop("left_gate", False):    # (a clip download left it before streaming, _v1)
+                    gate.leave()
                 if perf is not None:
                     self._account()
 
