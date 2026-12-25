@@ -28,6 +28,7 @@ from types import SimpleNamespace
 import pytest
 
 from sizeup.api.v1 import auth as auth_mod
+from sizeup.api.v1 import devadmin
 from sizeup.api.v1.auth import AuthConfig, AuthService, Client
 from sizeup.api.v1.devices import ABSOLUTE_S, IDLE_S, MAX_DEVICES, DeviceDb
 from sizeup.api.v1.handler import V1
@@ -223,9 +224,9 @@ class Rig:
         assert status == 200, tok
         return tok
 
-    def api(self, path="/api/v1/me", token=None, headers=None):
+    def api(self, path="/api/v1/me", token=None, headers=None, method="GET"):
         h = {**({"Authorization": f"Bearer {token}"} if token else {}), **(headers or {})}
-        s, raw, ctype, out = self.call("GET", path, headers=h)
+        s, raw, ctype, out = self.call(method, path, headers=h)
         return s, json.loads(raw)
 
 
@@ -423,11 +424,11 @@ def bad_credentials(rig: Rig, device_token: str) -> dict:
 
 
 def device_routes(rig=None):
-    """Every route that needs a person, from the table. With a rig: serve them all (both flags on, handlers that only
+    """Every route that needs a person, from the table. With a rig: serve them all (their flags on, handlers that only
     answer), so what is tested is who gets in."""
     routes = [r for r in ROUTES if r.need != "public"]
     if rig is not None:
-        rig.flags["reads"] = True
+        rig.flags.update({r.flag: True for r in routes})
         rig.v1 = V1([r._replace(handler=lambda ctx: (200, {})) for r in routes] + rig.svc.routes(),
                     switches=rig.switches, resolver=rig.svc.resolve, limits=Limits(8, 16, rig.pace),
                     cad=SettingsOf(rig.dir))
@@ -454,9 +455,9 @@ def test_every_device_route_is_a_401_for_every_bad_credential(rig):
     for route in device_routes(rig):
         path = route.path.replace("{id}", "x")
         for name, (headers, want) in cases.items():
-            s, body = rig.api(path, headers=headers)
+            s, body = rig.api(path, headers=headers, method=route.method)
             assert (s, body["error"]["code"]) == (401, want), (route.path, name)
-        s, body = rig.api(path, tok["access_token"])
+        s, body = rig.api(path, tok["access_token"], method=route.method)
         assert s == 200, route.path  # and the good one still works
 
 
@@ -467,10 +468,12 @@ def test_a_revoked_device_and_a_deactivated_user_are_a_401_on_every_device_route
     first = True
     for route in device_routes(rig):
         path = route.path.replace("{id}", "x")
-        assert rig.api(path, revoked["access_token"])[1]["error"]["code"] == "device_revoked"
+        was = rig.api(path, revoked["access_token"], method=route.method)
+        assert was[1]["error"]["code"] == "device_revoked"
         # the first call after the deactivation says why, and revokes the device; from then on it is a revoked one
-        assert rig.api(path, gone["access_token"])[1]["error"]["code"] == ("user_inactive" if first else "device_revoked")
-        assert rig.api(path, revoked["access_token"])[0] == rig.api(path, gone["access_token"])[0] == 401
+        got = rig.api(path, gone["access_token"], method=route.method)
+        assert got[1]["error"]["code"] == ("user_inactive" if first else "device_revoked")
+        assert was[0] == got[0] == 401
         first = False
 
 
@@ -940,7 +943,8 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
         if (r.method, r.path) == ("GET", "/api/v1/meta"):
             continue
         assert (r.need == "public") == (not r.path.startswith("/api/v1/")), (r.method, r.path)
-        assert r.flag == ("auth" if r in served or r.path == "/api/v1/me" else "reads"), (r.method, r.path)
+        flag = "auth" if r in served or r.path == "/api/v1/me" else "incoming_page" if "incoming-page" in r.path else "reads"
+        assert r.flag == flag, (r.method, r.path)
         assert r.role in ("read", "dispatch", "app", "platform") if r.need == "device" else r.role == "", r.path
     assert {(r.method, r.path) for r in served} == {(m, p) for m, p in AUTH_PATHS if p != "/api/v1/me"} | {
         ("POST", "/auth/v1/authorize")}
@@ -2296,4 +2300,190 @@ def test_the_hub_built_with_the_sign_in_gives_its_janitor_the_prune(hub):
     cfg, app, _ = hub
     svc = make_auth(cfg, app, FakeAccess(), Switches(lambda: True, lambda: {"auth": True}), lambda m: None,
                     {ENV: f"k1:{SECRET}"})
-    assert app.mobile_prune == svc.db.prune
+    assert app.mobile_prune == svc.tidy
+
+
+# -- how long a session lasts (#1252) -----------------------------------------------------------------------------
+
+DAY = 86400
+
+
+def alerting(rig):
+    """The injected registration check, over a set of device ids the test changes."""
+    on = set()
+    rig.svc.has_alerts = lambda did: did in on
+    return on
+
+
+def signed_in(rig):
+    t = rig.sign_in()
+    return t, t["device_id"], rig.clock.t
+
+
+def test_every_token_answer_says_when_the_session_ends_and_a_refresh_does_not_move_it(rig):
+    t, did, t0 = signed_in(rig)
+    assert t["session_expires_at"] == t0 + 180 * DAY
+    rig.clock.t += 20 * DAY
+    assert rig.refresh(t["refresh_token"])[1]["session_expires_at"] == t0 + 180 * DAY
+
+
+def janitor(rig, until):
+    """The hub's janitor, run daily up to `until` (it runs far oftener; the date it moves is written at most daily)."""
+    while rig.clock.t + DAY < until:
+        rig.clock.t += DAY
+        rig.svc.tidy()
+    rig.clock.t = until
+    rig.svc.tidy()
+
+
+def test_a_working_registration_waives_the_idle_limit_but_not_the_180_days(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 100 * DAY)
+    t1 = rig.refresh(t["refresh_token"])[1]
+    assert t1["session_expires_at"] == t0 + 180 * DAY
+    janitor(rig, t0 + 180 * DAY - 60)
+    assert rig.svc.session_live(did) and rig.svc.device_active(did)
+    rig.clock.t = t0 + 180 * DAY + 1
+    assert not rig.svc.session_live(did) and not rig.svc.device_active(did)
+    assert rig.refresh(t1["refresh_token"])[1]["error"] == "invalid_grant"
+
+
+def test_an_access_token_does_not_outlive_the_session(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 180 * DAY - 60)
+    t1 = rig.refresh(t["refresh_token"])[1]
+    bearer_ = {"Authorization": "Bearer " + t1["access_token"]}
+    assert rig.svc.resolve(bearer_).device == did
+    rig.clock.t += 120
+    assert rig.svc.resolve(bearer_).code == "token_expired"
+
+
+def test_the_push_check_and_the_admins_list_follow_the_moved_limit(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 60 * DAY)
+    assert rig.svc.session_live(did)
+    row = devadmin.listing(rig.svc, "", True)["devices"][0]
+    assert row["ends_at"] == t0 + 180 * DAY and row["ended"] is False
+
+
+def test_without_a_registration_the_list_shows_the_idle_date_and_then_ended(rig):
+    t, did, t0 = signed_in(rig)
+    assert devadmin.listing(rig.svc, "", True)["devices"][0]["ends_at"] == t0 + 30 * DAY
+    janitor(rig, t0 + 31 * DAY)
+    assert devadmin.listing(rig.svc, "", True)["devices"][0]["ended"] is True
+    assert not rig.svc.session_live(did)
+
+
+def test_every_phone_refused_at_once_signs_nobody_out_for_seven_days_after_it_was_last_seen_working(rig):
+    """A bad push key can mark every registration refused at the same moment."""
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 90 * DAY)  # the app was never opened
+    on.clear()
+    janitor(rig, t0 + 97 * DAY - 60)
+    assert rig.svc.session_live(did)
+    assert "refresh_token" in rig.refresh(t["refresh_token"])[1]
+
+
+def test_after_the_grace_the_idle_rule_applies_again(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 90 * DAY)
+    on.clear()
+    janitor(rig, t0 + 98 * DAY + 60)  # written daily: 7 to 8 days
+    assert not rig.svc.session_live(did)
+    assert rig.refresh(t["refresh_token"])[1]["error"] == "invalid_grant"
+
+
+def test_losing_alerts_soon_after_a_use_leaves_the_30_days_from_that_use(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 2 * DAY)
+    on.clear()
+    janitor(rig, t0 + 29 * DAY)
+    assert rig.svc.session_live(did)
+    janitor(rig, t0 + 30 * DAY + 60)
+    assert not rig.svc.session_live(did)
+
+
+def test_a_session_that_has_gone_idle_stays_ended_if_alerts_come_back(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    janitor(rig, t0 + 31 * DAY)
+    on.add(did)
+    janitor(rig, t0 + 33 * DAY)
+    assert not rig.svc.session_live(did)
+    assert rig.refresh(t["refresh_token"])[1]["error"] == "invalid_grant"
+
+
+def test_the_date_is_written_at_most_daily(rig):
+    on = alerting(rig)
+    t, did, t0 = signed_in(rig)
+    on.add(did)
+    janitor(rig, t0 + 40 * DAY)
+    dates = set()
+    for _ in range(48):
+        rig.clock.t += 3600
+        rig.svc.tidy()
+        dates.add(rig.svc.db.session_until(did))
+        assert 7 * DAY <= rig.svc.db.session_until(did) - rig.clock.t <= 8 * DAY
+    assert len(dates) <= 3
+
+
+def test_a_failing_registration_check_is_a_no_and_breaks_nothing(rig):
+    def broken(did):
+        raise RuntimeError("invented")
+
+    rig.svc.has_alerts = broken
+    t, did, t0 = signed_in(rig)
+    rig.clock.t = t0 + DAY
+    rig.svc.tidy()
+    assert "refresh_token" in rig.refresh(t["refresh_token"])[1]
+    assert any("registration check failed" in line for line in rig.logs)
+
+
+def test_a_registration_check_that_raises_counts_as_no(rig):
+    def broken(did):
+        raise RuntimeError("invented")
+
+    rig.svc.has_alerts = broken
+    t, did, t0 = signed_in(rig)
+    janitor(rig, t0 + 25 * DAY)
+    assert rig.svc.db.session_until(did) == t0 + 30 * DAY  # nothing moved
+    assert devadmin.listing(rig.svc, "", True)["devices"][0]["ends_at"] == t0 + 30 * DAY
+    janitor(rig, t0 + 31 * DAY)
+    assert rig.refresh(t["refresh_token"])[1]["error"] == "invalid_grant"
+
+
+def test_only_the_phone_with_working_alerts_is_kept_alive(rig):
+    on = alerting(rig)
+    with_alerts, without = rig.sign_in(CASEY), rig.sign_in(RIVA)
+    t0 = rig.clock.t
+    on.add(with_alerts["device_id"])
+    janitor(rig, t0 + 40 * DAY)
+    assert rig.svc.session_live(with_alerts["device_id"])
+    assert not rig.svc.session_live(without["device_id"])
+    assert rig.refresh(without["refresh_token"])[1]["error"] == "invalid_grant"
+    assert "refresh_token" in rig.refresh(with_alerts["refresh_token"])[1]
+
+
+def test_the_hourly_check_still_runs_after_the_clock_is_set_back(rig):
+    asked = []
+    rig.svc.has_alerts = lambda did: asked.append(did) or False
+    signed_in(rig)
+    rig.clock.t += DAY
+    rig.svc.tidy()
+    rig.svc.tidy()
+    assert len(asked) == 1  # hourly
+    rig.clock.t -= 7200
+    rig.svc.tidy()
+    assert len(asked) == 2

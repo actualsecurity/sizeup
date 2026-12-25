@@ -417,6 +417,7 @@ class PreAlerts:
         self._stopping = threading.Event()
         self._thread: threading.Thread | None = None
         self.on_change: Callable[[], None] = lambda: None       # make_server: push the screens now
+        self.page = None        # the incoming-page button (sizeup/incoming.py IncomingPages): set only when it is on
         with self.store.lock:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
@@ -535,7 +536,10 @@ class PreAlerts:
 
     def prune(self) -> int:
         with self.store.lock:
-            return self.store.db.execute("DELETE FROM prealerts WHERE at < ?", (self.clock() - KEEP_S,)).rowcount
+            n = self.store.db.execute("DELETE FROM prealerts WHERE at < ?", (self.clock() - KEEP_S,)).rowcount
+        if self.page is not None:
+            self.page.prune(self.clock() - KEEP_S)
+        return n
 
     # -- the ring topic ---------------------------------------------------------------------------------
 
@@ -550,16 +554,22 @@ class PreAlerts:
         r = parse_ring(msg)
         now = self.clock()
         late = now - r["at"] > self.expire_s       # replayed after an outage: on record, not news
+        topic = str(msg.get("topic") or self.ring_stream.topic)[:64]
         with self._lock:
             with self.store.tx() as db:
-                cur = db.execute("INSERT OR IGNORE INTO prealerts (ntfy_id, topic, at, received_at, source, title, message, "
-                                 "test, status, outcome_at, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                 (mid, str(msg.get("topic") or self.ring_stream.topic)[:64], r["at"], now, SOURCE,
-                                  r["title"], r["message"], int(r["test"]), "expired" if late else "open",
-                                  now if late else None, "received late" if late else ""))
-                if not cur.rowcount:
-                    return None
-                pid = cur.lastrowid
+                pid = None      # (the button on, and pressed for this call: its pre-alert is the ring's too)
+                if (self.page is not None and not late and not r["test"]
+                        and db.execute("SELECT 1 FROM prealerts WHERE ntfy_id = ?", (mid,)).fetchone() is None):
+                    pid = self.page.join_ring(db, mid, topic, SOURCE, r, now)
+                if pid is None:
+                    cur = db.execute("INSERT OR IGNORE INTO prealerts (ntfy_id, topic, at, received_at, source, title, "
+                                     "message, test, status, outcome_at, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                     (mid, topic, r["at"], now, SOURCE, r["title"], r["message"], int(r["test"]),
+                                      "expired" if late else "open", now if late else None,
+                                      "received late" if late else ""))
+                    if not cur.rowcount:
+                        return None
+                    pid = cur.lastrowid
                 self._log(db, f"Phone pre-alert ({SOURCE}){' TEST' if r['test'] else ''}: {r['title']}"
                               + (f": {r['message']}" if r["message"] else ""), at=r["at"])
                 if late:
@@ -567,7 +577,7 @@ class PreAlerts:
                                   f"{_ago(now - r['at'])} after the ring", at=now)
             self.log(f"prealert: {'TEST ' if r['test'] else ''}phone ringing at {_hms(r['at'])} ({SOURCE})"
                      + (" (received late: expired)" if late else ""))
-            if not late and not r["test"]:
+            if not late and not r["test"] and (self.page is None or self.get(pid)["status"] == "open"):
                 self._match_recent(pid, r["at"])
                 # Never a reason to check the CAD feed early (the user's decision): the incident sources are not poked
         self.on_change()
@@ -615,21 +625,26 @@ class PreAlerts:
                 gap = float(inc["created_at"]) - p["at"]
                 when = f"{_ago(abs(gap))} {'before' if gap >= 0 else 'after'} this event"
                 what = "60 Control page" if inc["source"] == "60 Control page" else "event"
-                self._log(db, f"Phone pre-alert {_hms(p['at'])} matched: {SOURCE} rang {when} ({what})", iid=inc["id"], at=now)
+                how = "sent" if self._what(pid) == "Incoming page" else f"{SOURCE} rang"
+                self._log(db, f"{self._what(pid)} {_hms(p['at'])} matched: {how} {when} ({what})", iid=inc["id"], at=now)
         self.log(f"prealert: matched {len(ids)} pre-alert(s) to {inc.get('number') or 'a 60 Control page'} (event {inc['id']})")
 
     def tick(self, now: float | None = None) -> int:
         """Expire the open pre-alerts nobody answered in time. The number expired."""
         now = self.clock() if now is None else now
         with self._lock:
-            old = self.store.q("SELECT id, at FROM prealerts WHERE status = 'open' AND at < ?", (now - self.expire_s,))
+            if self.page is None:
+                old = self.store.q("SELECT id, at FROM prealerts WHERE status = 'open' AND at < ?", (now - self.expire_s,))
+            else:               # (the newest source's time counts)
+                old = self.page.expired(now - self.expire_s)
             if not old:
                 return 0
             with self.store.tx() as db:
                 for p in old:
                     db.execute("UPDATE prealerts SET status = 'expired', outcome_at = ? WHERE id = ? AND status = 'open'",
                                (now, p["id"]))
-                    self._log(db, f"Phone pre-alert {_hms(p['at'])} expired: no call within {self.expire_s / 60:g} min", at=now)
+                    self._log(db, f"{self._what(p['id'])} {_hms(p['at'])} expired: no call within {self.expire_s / 60:g} min",
+                              at=now)
         return len(old)
 
     def dismiss(self, pid: int, body: dict) -> dict:
@@ -649,10 +664,14 @@ class PreAlerts:
             with self.store.tx() as db:
                 db.execute("UPDATE prealerts SET status = 'dismissed', outcome_at = ?, operator = ?, note = ? WHERE id = ?",
                            (now, op, reason, pid))
-                self._log(db, f"Phone pre-alert {_hms(p['at'])} dismissed" + (f": {reason}" if reason else ""),
+                self._log(db, f"{self._what(pid)} {_hms(p['at'])} dismissed" + (f": {reason}" if reason else ""),
                           operator=op, at=now)
         self.on_change()
         return self.get(pid)
+
+    def _what(self, pid: int) -> str:
+        """What a pre-alert's event-log lines call it."""
+        return "Incoming page" if self.page is not None and self.page.button_only(pid) else "Phone pre-alert"
 
     def get(self, pid: int) -> dict:
         rows = self._rows("p.id = ?", (pid,))
@@ -788,6 +807,8 @@ class PreAlerts:
         now = self.clock() if now is None else now
         self.tick(now)
         items = self._rows("p.at >= ?", (now - LIST_S,), 50)
+        if self.page is not None:
+            self.page.decorate(items)
         return {"time": now, "source": SOURCE, "expire_s": self.expire_s, "items": items,
                 "open": [p for p in items if p["status"] == "open"],
                 "tapout": self.tapout(now),
@@ -803,6 +824,11 @@ class PreAlerts:
         return {"key": "prealert", "label": "Phone pre-alert (Tapout)", "state": state,
                 "why": ring.last_error if state == "error" else "", "at": ring.last_event_at}
 
+    def _csv_note(self, r: dict) -> str:
+        if self.page is None:
+            return r["note"]
+        return "; ".join(x for x in (r["note"], self.page.csv_note(r["id"])) if x)
+
     def csv(self) -> bytes:
         """GET /api/cad/export/prealerts.csv: every ring kept (90 days) with its outcome, oldest first."""
         rows = list(reversed(self._rows("1 = 1", (), 100000)))
@@ -814,5 +840,5 @@ class PreAlerts:
                         r["status"], _ts(r["outcome_at"]),
                         f"{r['outcome_at'] - r['at']:.0f}" if r["outcome_at"] else "",
                         r["incident_number"] or (f"#{r['incident_id']}" if r["incident_id"] else ""),
-                        r["operator"], r["note"], r["ntfy_id"]])
+                        r["operator"], self._csv_note(r), r["ntfy_id"]])
         return buf.getvalue().encode("utf-8-sig")
