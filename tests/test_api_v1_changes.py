@@ -1858,13 +1858,15 @@ def test_a_held_radio_change_goes_out_with_no_further_commit(tmp_path, monkeypat
     r = Rig(tmp_path, live=True)
     try:
         r.feed.prepare()
+        sub, got = r.feed.subscribe(), []               # first: the recorder may tell the call while it is made
         inc = r.incident(("E63",))
-        sub, got = r.feed.subscribe(), []
 
         def calls():
             got.extend(c for c in sub.get(0.05) if c.kind == "incident" and c.id == str(inc["id"]))
             return len(got)
         wait_for(calls)
+        time.sleep(0.2)                                  # (the dispatch's own change too, before the radio's)
+        calls()
         for k in (1, 2):
             seen = len(got)
             r.cad.comms.record(radio_tx(f"fg-{k}", r.clock.t + k, rig="E63", text=f"made-up words {k}"))
