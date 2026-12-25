@@ -427,10 +427,10 @@ declared type. So: **foreground stream + background push + cursor resume.**
 
 | State | Mechanism |
 |---|---|
-| App in foreground | `GET /api/v1/stream?after=<cursor>` (SSE). Typed events `{kind: incident\|unit\|alarm\|prealert\|…, id, rev, op: upsert\|delete, data}`, each with `id: <cursor>`; resume with `Last-Event-ID`. A heartbeat comment every 15 s (not 1 s state pushes). Filtered per principal (role, sourcekeys) |
+| App in foreground | `GET /api/v1/stream?after=<seq>&epoch=<e>` (SSE). Events `change` = a reference `{seq, epoch, kind: incident\|unit\|alarm, id, rev, at, server_time}` (no payload, no `op`: a deletion, or an alarm no longer listed, is an empty `rev`), each with `id: <epoch>-<seq>` (`hello` has one too: the cursor the stream starts from); resume with `Last-Event-ID`. An `event: heartbeat` every 15 s (not 1 s state pushes). Filtered per principal (incidents, units and alarms, by the reads' role rule; 503 without the sign-in) |
 | Backgrounded or killed | APNs/FCM ([§4](#4-pushes-to-the-app)). The push carries a reference (kind, id), not the object |
 | Back to foreground | `GET /api/v1/changes?after=<cursor>&limit=500`, then reopen the stream. `410 {oldest}` means the cursor is too old: resnapshot with `GET /api/v1/snapshot` (active incidents, units, open alarms) |
-| Bad network | The same `changes` endpoint as a long poll (`&wait=25`, under Cloudflare's 100 s) |
+| Bad network | The same `changes` endpoint as a long poll (`&wait=25`, under Cloudflare's 100 s) (planned, not in #561) |
 
 **Why not reuse the console's `Broadcaster`:** its ids reset on every handoff; it holds no history; its payload is the
 UI blob, the same for every viewer; and it pushes every second even when idle, which costs a phone radio wake-ups.
@@ -438,13 +438,42 @@ UI blob, the same for every viewer; and it pushes every second even when idle, w
 **Why not WebSockets:** nothing needs client-to-server streaming, SSE already passes the Cloudflare Tunnel in
 production, and native SSE clients are small (URLSession bytes, OkHttp-sse).
 
-**One change log** (`sizeup/changes.py`), built once and shared with the planned `/api/feed/v1`: references
-`(seq, at, kind, id)` hydrated at read time, an epoch, 7-day retention, 410 when a cursor is too old, 409 on an epoch
-change, at-least-once delivery deduplicated by `(kind, id, rev)`. `/api/feed/v1/events`, `/api/v1/changes` and
+**One change log** (`sizeup/api/v1/changelog.py`), built once and shared with the planned `/api/feed/v1`: references
+`(seq, epoch, kind, id, rev, at)` hydrated at read time, an epoch, 7-day retention, 410 when a cursor is too old, 409 on an epoch
+change, at-least-once delivery deduplicated by `(kind, id, rev)` (`rev` is compared, never computed: below). `/api/feed/v1/events`, `/api/v1/changes` and
 `/api/v1/stream` are three views of it with different scopes and hydrators.
 
-- The epoch lives in the database, not the process, so it survives handoffs.
+- The epoch is new at every start of the hub (a random token held in memory): a cursor from an earlier run answers 409
+  and the app resnapshots once, so a restore (Litestream may give back a hub.sqlite a second behind) can never hand a
+  phone a seq it already has. The log never writes to cad.sqlite.
 - Writes to it are batched off the request path, and none happen at startup (the startup-writes rule, PR #507).
+- **As built (#561):** `sizeup/api/v1/changelog.py` (the log, the recorder, the feed), `changes.py`, `stream.py`, `rev.py`.
+  The log lives in `hub.sqlite`; kinds so far are `incident`, `unit` and `alarm` (the radio log, incoming pages and
+  positions are not logged); a deletion is a row with an empty `rev`. `410 cursor_too_old` carries `oldest` (the smallest cursor still
+  served), `409 epoch_changed` the new `epoch`. Events: `hello`, `change`, `heartbeat`, `close`.
+  **DEVIATION from the design:** the SSE `id` and `Last-Event-ID` carry `<epoch>-<seq>` (not a bare cursor), so
+  EventSource's automatic resume gets epoch validation; the plain `after` + `epoch` form still works, and a seq with no
+  epoch (`after=57`, `Last-Event-ID: 57`) is a 400 `bad_cursor`. A device over its two streams gets the newest: its oldest is
+  closed with reason `superseded`, also at the global cap, and its connection is shut if it does not end at once (the only
+  429 is the global cap with no stream of the device's own).
+  `rev` is a hash of the whole row: a confirmation oracle only for a row someone could already guess, no practical attack.
+  The log's `rev` equals the reads' `rev`: `cad_follow` hashes the output of the reads' serializers
+  (`Reads.incident_parts`, `unit` through `rev_of`), never a raw row, so a log entry's `(kind, id, rev)` is the `rev` of that
+  object in `GET /api/v1/incidents` (list items and the snapshot) and `GET /api/v1/units`. A column the API does not show
+  (a unit's notes, a caller's name) is not a change. The single-incident GET serves a bigger object (chronology, building
+  notes, the person's role view), so its `rev` is its own: the app treats a log entry as "refetch the detail" and never
+  compares revs across the two. The summary carries the newest chronology event's id (`last_event_id`), so a note or any
+  other event on a call is a log entry for that incident. The reads' lists have a 1 s rebuild floor, so the log can
+  announce a change up to about a second before a list GET shows it: a client that gets a change event refetches the
+  single object (the detail GET is not cached; a list refetch may be one rebuild late).
+  **Not built:** the `wait=` long poll, `/api/v1/snapshot` (PR 4), the machine feed's view (the log takes kinds per
+  consumer for it), `meta.epoch` (still null). **Who may hear** is the sign-in's (#558): `Feed.visible` is the reads' own
+  rule (the person is active and may `read`, asked of Settings; incidents, units and alarms) and `Feed.valid` is
+  `AuthService.valid` (the device still signed in, asked every 5 s). A revoke, a sign-out, the end of the sign-in (30 days
+  idle, 180 in all), a deactivation and a demotion end an open stream (`close` `revoked`); an access token that only
+  expired does not. After a demotion the app reopens it (every role may read). A stream also ends after 30 minutes at most
+  (`close` `max_age`, each a little sooner): the app reconnects within 5 s with a fresh access token and resumes by its
+  id. Without the sign-in (no token key or no Access) nobody can be signed in, so both routes answer 401, and a config with `stream` but not `auth` refuses to start. Details: [cloud.md](cloud.md#the-apps-change-log-apiv1changes-and-apiv1stream-561).
 - **Unverified:** which sources besides `radio_changes.seq` already have a monotonic sequence.
 
 ---
@@ -1124,9 +1153,9 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads` and `incoming_page` so far; each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`) and `incoming_page` (with `auth` and `push`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
-| Caps | v1's share of concurrent requests (503 busy), per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (enforced when streaming lands; none yet); in memory, no thread, no database work |
+| Caps | v1's share of concurrent requests (a signed-in request over it waits up to 0.5 s, at most 128 at once, then 503 busy), per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (enforced when streaming lands; none yet); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
 | Fail closed | `principal.py` is the resolver seam (section 1.4): a route that isn't `public` is a 401 without a person (the sign-in's resolver, #558, below) and a 403 for a deactivated one, one below its `role`, or one with no role to check (no CAD) (`handler.py`, the CAD API's rules); v1 never hands a handler a `CadApi`; a bearer is refused on `/api/cad/*`; Access is not v1's door (a cookie never makes a principal) |
 
@@ -1145,7 +1174,7 @@ person adds the Bypass and checks it with `curl` (no cookie on `/api/cad/state` 
 ### Switching on (sign-in and reads)
 
 The hub takes these from its environment (SSM parameters `/sizeup-hub/mobile-*`), each replacing the config file's key:
-`SIZEUP_MOBILE_ENABLED` (`true` | `false`), `SIZEUP_MOBILE_FEATURES` (`auth,reads`), `SIZEUP_MOBILE_CLIENTS` (the file's
+`SIZEUP_MOBILE_ENABLED` (`true` | `false`), `SIZEUP_MOBILE_FEATURES` (`auth,reads`; `auth,reads,stream` also switches on the live stream, which needs `auth`), `SIZEUP_MOBILE_CLIENTS` (the file's
 `clients`, as JSON), `SIZEUP_MOBILE_APPLE_TEAM_ID`, `SIZEUP_MOBILE_APPLE_BUNDLE_IDS`, and the key
 `SIZEUP_MOBILE_TOKEN_KEYS`. Unset or `none` leaves the file's value. A value that fails the file's checks leaves the app's
 API off, logs `mobile: off: ...` and starts the hub as usual.
@@ -1191,6 +1220,12 @@ task; no build). Off, every `/api/v1` path but `meta` is a 404.
 Settings > Users: removing them from Cloudflare Access alone doesn't end their phone's sign-in.
 
 With `reads` alone and no device push, a phone not opened for 30 days signs in again.
+
+**A long stream behind Access.** Where Access lets only the app's service token through on `/api/v1/`, every request
+carries it, and the hub gets an Access JWT of that other application with it, which `/api/v1` ignores: the device token
+is the only identity. Access checks the service token when the stream **opens**, so changing or revoking it does not by
+itself end an open stream. The next opening needs a good one, at most 30 minutes later (`max_age`). What ends one
+person's stream is the hub's own checks (revoke, sign-out, deactivation, demotion), within about 5 s.
 
 ### Device sign-in (#558): what shipped
 
@@ -1271,7 +1306,7 @@ caps and rate limits as `/api/v1`, and never reaches `CadApi`. The token and rev
   Each carries the device id, address and browser (the app's version is in the device row and the summary).
 
 **Config** (`[mobile]`, in `deploy/hub/config.hub.toml`, commented; unknown keys stay refused, so a rollback reverts the
-code and the config together): `features = ["auth"]` (the only one a config can switch on so far), `clients = [{ id, platform = "ios"|"android", redirect_uris = [...] }]` (exact strings:
+code and the config together): `features = ["auth"]` (`"stream"` may join it, never without it), `clients = [{ id, platform = "ios"|"android", redirect_uris = [...] }]` (exact strings:
 `https://host/path`, never a wildcard or http), `apple_team_id`, `apple_bundle_ids`,
 `android_package`, `android_sha256`. The apple and android values are public, not secrets.
 
@@ -1440,15 +1475,27 @@ writes. A deactivated person gets 403 `user_inactive` from the next request. `/m
 - **Chronology moves the rev.** The incident summary carries `last_event_id` (the largest chronology event id, an
   integer, null only for an incident with no events), so a note or any other event changes the incident's `rev` in
   lists, the snapshot and the detail, though the summary shows no event text.
+- **An incident's `rev` covers its detail too.** In the lists, the snapshot and the log it moves when, and only when,
+  something `GET /api/v1/incidents/{id}` returns does (its chronology, dispatches, place and aircraft facts, its radio
+  rows with their `has_audio`); a dispatch's audio and transmit state are not returned, so they move nothing. It is
+  therefore **not** the hash of the item's own fields: the app compares it and never computes it. Building notes and
+  pre-plan points edited on their own are not announced (the app re-reads an open call anyway).
+- **A clip stored after its radio row** is no CAD write: it is looked for every 5 s for 10 minutes from when the row
+  was first seen without it, however old the row.
+- **Radio rows alone announce a call at most once every 5 s** (every phone reads again on each change): the first after
+  a quiet spell at once, a change to anything else on the call always at once.
+- **A stream and the sign-in (#652).** An open stream asks every 5 s whether its device is still valid and its person
+  still allowed: revoke, sign-out, the end of the session, deactivation and demotion end it (`revoked`). An access
+  token that merely expires does not close an open stream.
 - **Source of truth.** `reads.py` and `serialize.py` define the shapes and `rev` (`rev_of` over the serialized object,
   the `rev` key itself excluded; `with_rev` adds it). The stream's `(kind, id, rev)` (PR 5) and the write answers and
   `If-Match` (PR 6) must reuse `rev_of` and `with_rev` on these same shapes. `epoch` stays null until PR 5.
 - **Freshness.** A list is rebuilt at most once a second, so after a write a list can be up to 1 s stale:
   read-your-writes is not guaranteed on lists, and a client must not treat a stale list as a conflict. The single
   incident read is uncached.
-- **Cost.** The lists come from caches keyed on `store.rev` (incidents and units at most 30 s old, alarms 1 s), rebuilt
-  by one request at a time and at most once a second (a burst of writes costs one rebuild a second; a failed build is
-  remembered for that second); role-dependent parts (premise, pre-plan, radio) are built per request for one incident
+- **Cost.** The lists come from caches keyed on `store.rev` with a 1 s rebuild floor (also rebuilt without a write when
+  an incident or unit list is 30 s old, for the closed-in-the-last-day window, and alarms after 1 s), rebuilt by one
+  request at a time (a burst of writes costs one rebuild a second; a failed build is remembered for that second); role-dependent parts (premise, pre-plan, radio) are built per request for one incident
   only. `Cad.state()` is not used: it builds the console's shared stream and must not be called from a request thread.
 
 ---
@@ -1719,7 +1766,7 @@ Tracked as a checklist in #556.
 | Change-log writes add Litestream frames and S3 cost | Batched off the request path, references only, created lazily, positions never logged |
 | Real data in the public spec or fixtures | Synthetic examples, a CI denylist from secrets, PRs grepped for exact strings |
 | No staging today, so app review hits production | Staging before the first external TestFlight build; the review account only on staging |
-| Handoffs mid-stream | 503 + Retry-After already exists. The cursor is database-backed, so a reconnect after a handoff resumes instead of resnapshotting |
+| Handoffs mid-stream | 503 + Retry-After already exists. The epoch is new at every hub start, so a reconnect after a handoff is one 409 and a resnapshot (not a silent gap after a restore) |
 
 ## Could not verify
 

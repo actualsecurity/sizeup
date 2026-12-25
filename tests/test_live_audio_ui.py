@@ -87,7 +87,7 @@ def wait(pg, js, timeout=10000):
 def armed_and_wanting(pg, site):
     listen_on(pg)
     wait(pg, "() => LivePlayer.debug.wanted.includes('fm:FG1')")
-    assert until(lambda: "fm:FG1" in site.wanted()), site.wanted()
+    assert pw_until(pg, lambda: "fm:FG1" in site.wanted()), site.wanted()
 
 
 def test_playback_starts_from_the_stream_before_the_clip_exists_and_the_clip_never_replays(browser, site):  # noqa: F811
@@ -396,7 +396,8 @@ def test_a_stop_chosen_while_live_looks_off_still_leaves_the_set_at_once(browser
     site.relay.station_live = lambda: False
     blip(pg, "off")
     pg.click({"live_off": "#lp-live", "listen_off": "#lp-off", "pause": "#lp-pp"}[act])
-    assert until(lambda: site.wanted() == [], timeout=3), site.wanted()
+    # (pw_until: the page's routes hold its requests, the [] one too, while the test only sleeps)
+    assert pw_until(pg, lambda: site.wanted() == [], timeout=3), site.wanted()
     assert [] in got, got
     assert not pg.errors, pg.errors
 
@@ -425,7 +426,8 @@ def test_a_player_fetches_only_the_streams_in_its_own_selection(browser, site): 
     assert pd in pushed and fg in pushed and '"data"' not in pushed and "chunks" not in pushed
     wait(pg, f"() => LivePlayer.debug.playing === 'live:{fg}'")
     pg.wait_for_timeout(1500)
-    assert any(fg in u for u in gets) and not any("2222" in u for u in gets), gets
+    # (the channel's own sid prefix: "2222" alone is also in another stream's millisecond id whenever the clock has it)
+    assert any(fg in u for u in gets) and not any("p25:westchester:2222:" in unquote(u) for u in gets), gets
     assert not pg.errors, pg.errors
 
 
@@ -441,7 +443,7 @@ def test_a_closed_p25_stream_plays_whole_frees_the_player_and_hands_over_at_its_
     pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
     listen_on(pg)
     wait(pg, "() => LivePlayer.debug.wanted.includes('p25:westchester:2222')")
-    assert until(lambda: "p25:westchester:2222" in site.wanted()), site.wanted()
+    assert pw_until(pg, lambda: "p25:westchester:2222" in site.wanted()), site.wanted()
     s0 = time.time()
     sid = f"c1-t{int(s0)}"
     base = {"sid": sid, "kind": "p25", "key": "p25:westchester:2222", "source": "PD Main", "system": "westchester",
@@ -625,7 +627,7 @@ def police_console(browser, site, air, script=""):  # noqa: F811
     pg = _console_without(browser, site, air, script) if script else open_console(browser, site, air)
     listen_on(pg)
     wait(pg, "() => LivePlayer.debug.wanted.includes('p25:westchester:2222')")
-    assert until(lambda: "p25:westchester:2222" in site.wanted()), site.wanted()
+    assert pw_until(pg, lambda: "p25:westchester:2222" in site.wanted()), site.wanted()
     return pg
 
 
@@ -1000,6 +1002,8 @@ def test_two_normal_streams_overlapping_the_second_waits_for_its_clip_never_its_
     push(pg)
     wait(pg, f"() => LivePlayer.debug.playing === '{second}'", timeout=8000)
     assert pg.evaluate("() => LivePlayer.debug.t") < 1.0
+    # "playing" comes before the clip's GET has left the browser: its audio running means it has
+    wait(pg, f"() => LivePlayer.debug.playing === '{second}' && LivePlayer.debug.t > 0.3")
     assert len([u for u in fetched if second in u]) == 1, fetched
     assert not pg.errors, pg.errors
 
@@ -2491,30 +2495,38 @@ def test_a_chunk_lost_mid_stream_then_a_lost_end_plays_its_same_id_clip_from_the
     assert not pg.errors, pg.errors
 
 
-def test_a_resume_whose_ring_still_reaches_where_it_stopped_has_no_hole(browser, site):  # noqa: F811
+@pytest.mark.parametrize("answers", ["at_once", "after_the_end"])
+def test_a_resume_whose_ring_still_reaches_where_it_stopped_has_no_hole(browser, site, answers):  # noqa: F811
     """#1192: a stream sent back to the queue partway (the browser refused sound: requeued) resumes from the ring with
     a new GET from where it stopped. The ring's front was trimmed meanwhile (its header's `first` 2), but it still
-    reaches that point: no chunk is missing from there, so no hole, and its clip (heard live to its end) never plays."""
+    reaches that point: no chunk is missing from there, so no hole, and its clip (heard live to its end) never plays.
+    after_the_end (#1250): the resumed GET answers only after the push said the stream ended, when the player has
+    nothing buffered yet: it still plays to its end, never cut END_WAIT_MS after the push."""
     air = Air()
     fetched = []
     pg = police_console(browser, site, air)
     pg.on("request", lambda r: fetched.append(r.url) if "/api/audio/" in r.url else None)
+    gets, held, resumed = [], [], []
+
+    def answer(route):
+        gets.append(route.request.url)
+        if len(gets) == 1:
+            route.continue_()                          # the first GET: the hub's, live
+        elif answers == "at_once":
+            fulfill(route)
+        else:
+            held.append(route)
+
+    def fulfill(route):
+        route.fulfill(status=200, body=b"\n".join(resumed) + b"\n", content_type="application/x-ndjson")
+    pg.route(lambda url: "/api/live/" in url and "/want" not in url, answer)
     s0 = time.time()
     sid = f"9999-{s0:.3f}_770000000.0-call_{int(s0) % 1000}-t0"
     pd_stream(site, sid, s0, 4.0)
     end = {"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 4.0}]}
     lines = b"".join(site.relay.listen(sid, 0, wait=False)).splitlines()
     head = json.loads(lines[0])
-    resumed = [json.dumps({**head, "first": 2}).encode(), *lines[3:], json.dumps({"end": end}).encode()]
-    gets = []
-
-    def answer(route):
-        gets.append(route.request.url)
-        if len(gets) == 1:
-            route.continue_()                          # the first GET: the hub's, live
-        else:
-            route.fulfill(status=200, body=b"\n".join(resumed) + b"\n", content_type="application/x-ndjson")
-    pg.route(lambda url: "/api/live/" in url and "/want" not in url, answer)
+    resumed += [json.dumps({**head, "first": 2}).encode(), *lines[3:], json.dumps({"end": end}).encode()]
     wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 1.0")
     pg.evaluate("""() => { const real = HTMLMediaElement.prototype.play; let once = true;
         HTMLMediaElement.prototype.play = function () {
@@ -2528,6 +2540,10 @@ def test_a_resume_whose_ring_still_reaches_where_it_stopped_has_no_hole(browser,
     wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}'", timeout=10000)
     pd_stream(site, sid, s0, 0, end=end)
     push(pg)
+    if answers == "after_the_end":
+        assert pw_until(pg, lambda: held)
+        pg.wait_for_timeout(1000)                      # the end known, nothing of the resumed GET here yet
+        fulfill(held[0])
     wait(pg, f"() => LivePlayer.seen('{sid}') && !LivePlayer.debug.playing", timeout=10000)
     assert len(gets) == 2, gets
     assert pg.evaluate(f"() => LivePlayer.hole('{sid}')") is None
@@ -2535,6 +2551,45 @@ def test_a_resume_whose_ring_still_reaches_where_it_stopped_has_no_hole(browser,
     push(pg)
     never(pg, f"() => LivePlayer.debug.playing === '{sid}'", seconds=2.0)
     assert not any(sid in unquote(u) for u in fetched), fetched
+    assert not pg.errors, pg.errors
+
+
+def test_an_end_watch_set_before_a_resume_never_cuts_the_resumed_stream(browser, site):  # noqa: F811
+    """#1250: the end came while the stream played (its watch set), then the browser refused sound and a tap resumed it
+    with a new GET. The watch set for the GET before is not the new one's: still unanswered when it runs out, the
+    resumed stream is not cut."""
+    air = Air()
+    pg = police_console(browser, site, air)
+    gets, held = [], []
+
+    def answer(route):
+        gets.append(route.request.url)
+        if len(gets) == 1:
+            route.continue_()
+        else:
+            held.append(route)
+    pg.route(lambda url: "/api/live/" in url and "/want" not in url, answer)
+    s0 = time.time()
+    sid = f"9999-{s0:.3f}_770000000.0-call_{int(s0) % 1000}-t0"
+    pd_stream(site, sid, s0, 4.0)
+    end = {"outcome": "clip", "clips": [{"id": sid, "offset_s": 0.0, "dur_s": 4.0}]}
+    wait(pg, f"() => LivePlayer.debug.playing === 'live:{sid}' && LivePlayer.debug.t > 1.0")
+    pd_stream(site, sid, s0, 0, end=end)                # its watch: the ~3 s left to play, and END_WAIT_MS
+    push(pg)
+    ended_at = time.time()
+    pg.evaluate("""() => { const real = HTMLMediaElement.prototype.play; let once = true;
+        HTMLMediaElement.prototype.play = function () {
+          if (once) { once = false; return Promise.reject(Object.assign(new Error("no"), { name: "NotAllowedError" })); }
+          return real.call(this); }; }""")
+    air.heard("fg-1", "fm:FG1", "fire", True, 1.0, "FG1")
+    push(pg)
+    wait(pg, f"() => !LivePlayer.armed && LivePlayer.debug.paused === 'live:{sid}'")
+    pg.click("#lp-on")
+    assert pw_until(pg, lambda: held)
+    pg.wait_for_timeout(max(0, ended_at + 7.0 - time.time()) * 1000)          # past when that watch runs out
+    lines = b"".join(site.relay.listen(sid, 0, wait=False))
+    held[0].fulfill(status=200, body=lines, content_type="application/x-ndjson")
+    wait(pg, f"() => LivePlayer.seen('{sid}') && !LivePlayer.debug.playing", timeout=10000)
     assert not pg.errors, pg.errors
 
 

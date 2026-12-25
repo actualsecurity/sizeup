@@ -33,7 +33,7 @@ from . import paging
 from .errors import error
 from .paging import BadRequest
 from .rev import rev_of
-from .serialize import RADIO_MAX, alarm, incident_detail, incident_summary, radio_rows, size_up, unit, with_rev
+from .serialize import RADIO_MAX, alarm, incident_detail, incident_revs, radio_rows, size_up, unit, with_rev
 
 OPEN = ("queued", "pending", "active")
 SNAPSHOT_MAX = 200                    # open incidents (rows) in the snapshot: open calls are few, this is a guard
@@ -50,6 +50,9 @@ class Unavailable(Exception):
     """The CAD could not answer (a fault the CAD itself swallowed): 503, never an empty list the app would trust."""
 
 
+AUDIO_WAIT_S = 600.0          # a radio row with no clip is looked at again this long after it was first seen without one
+
+
 class _Cached:
     """One list, rebuilt when the CAD's change counter moves or it is older than max_age, but never more often than
     every REBUILD_FLOOR_S (the last list is served meanwhile); one rebuild at a time. A failed build is remembered for
@@ -59,6 +62,11 @@ class _Cached:
         self.build, self.max_age, self.clock = build, max_age, clock
         self._lock = threading.Lock()
         self._at, self._rev, self._value, self._failed = 0.0, None, None, None
+
+    def invalidate(self) -> None:
+        """The next get() builds afresh, floor or no floor."""
+        with self._lock:
+            self._value, self._failed = None, None
 
     def get(self, rev):
         with self._lock:
@@ -88,6 +96,7 @@ class Reads:
         self._incidents = _Cached(self._build_incidents, LIST_AGE_S, self.clock)
         self._units = _Cached(self._build_units, LIST_AGE_S, self.clock)
         self._alarms = _Cached(self._build_alarms, ALARM_AGE_S, self.clock)
+        self._radio: dict[int, tuple] = {}    # call -> (its radio_key, its rows' hash, {id with no audio: first seen so})
 
     def responders(self):
         """The responder and duty service (#567, sizeup/api/v1/responding.py), or None where it isn't built."""
@@ -97,9 +106,47 @@ class Reads:
 
     def _build_incidents(self) -> list[tuple[tuple, dict]]:
         """[((created_at, id), summary with rev)], newest first: open ones however old, closed ones of the last day."""
-        out = [((i["created_at"], i["id"]), with_rev(incident_summary(i))) for i in self._cad.store.incidents()]
+        out = [((i["created_at"], i["id"]), item) for i, (item, _, _) in self.incident_parts()]
         out.sort(key=lambda kv: kv[0], reverse=True)
         return out
+
+    def incident_parts(self) -> list[tuple]:
+        """[(store row, incident_revs of it)] for every listed call, for the lists and the change log."""
+        rows = self._cad.store.incidents_lean()
+        out = [(i, incident_revs(i, self._radio_stamp(i))) for i in rows]
+        for iid in set(self._radio) - {i["id"] for i in rows}:
+            self._radio.pop(iid, None)
+        return out
+
+    def _radio_of(self, iid: int, principal) -> tuple[list[dict], list[dict]]:
+        """(the call's radio rows as stored, newest first, with has_audio; as the detail returns them)."""
+        with sourcekeys.request_context(principal):                 # a signed-in person: the console's gate
+            sees = sourcekeys.may_see_context()
+            rows = self._cad.comms.for_incidents([iid], RADIO_MAX)[iid]
+            for r in rows:                                          # (a clip check each: at most RADIO_MAX files)
+                r["has_audio"] = bool(self._cad.has_clip(r["id"]))
+        return rows, radio_rows(rows, sees)
+
+    def _radio_stamp(self, i: dict) -> str:
+        """The hash of the call's radio rows as a signed-in person gets them. Made again only when the call's radio_key
+        moved, or a recent row's clip has arrived since."""
+        iid, key = i["id"], i.get("radio_key")
+        if key is None:
+            self._radio.pop(iid, None)
+            return ""
+        hit, now = self._radio.get(iid), self.clock()
+        if hit is None or hit[0] != key or any(self._cad.has_clip(t) for t, seen in hit[2].items()
+                                               if now - seen <= AUDIO_WAIT_S):
+            rows, shown = self._radio_of(iid, True)                  # (True: a signed-in person, as every app user)
+            was = hit[2] if hit else {}               # (however old the row: one from a backlog gets its wait too)
+            waiting = {r["id"]: was.get(r["id"], now) for r in rows if not r["has_audio"]}
+            hit = self._radio[iid] = (key, rev_of(shown), waiting)
+        return hit[1]
+
+    def audio_waited_for(self) -> bool:
+        """A listed call has a radio row lately found with no clip: its arrival is no CAD commit, so look again soon."""
+        since = self.clock() - AUDIO_WAIT_S
+        return any(seen >= since for _, _, waiting in list(self._radio.values()) for seen in list(waiting.values()))
 
     def _build_units(self) -> list[tuple[tuple, dict]]:
         out = [((u.get("sort") or 0, u["id"]), with_rev(unit(u))) for u in self._cad.store.units()]
@@ -121,6 +168,16 @@ class Reads:
         out = [alarm(a, name) for a, name in rows]
         out.sort(key=lambda a: (a["at"] or 0, a["id"]), reverse=True)
         return [with_rev(a) for a in out]
+
+    def lists_changed(self) -> None:
+        """The change log is about to announce a call or a unit: as alarms_changed, for their two lists."""
+        self._incidents.invalidate()
+        self._units.invalidate()
+
+    def alarms_changed(self) -> None:
+        """The change log is about to announce an alarm (changelog.py): the app's next GET must not get the list from
+        before it."""
+        self._alarms.invalidate()
 
     def incidents_all(self):
         return self._incidents.get(self._cad.store.rev)
@@ -200,14 +257,10 @@ class Reads:
         except CadError:                                                # "no event N"
             return error(404, "not_found", "no such incident")
         may = self.may(principal)
-        with sourcekeys.request_context(principal):                     # a signed-in person: the console's gate
-            sees = sourcekeys.may_see_context()
-            rows = self._cad.comms.for_incidents([iid], RADIO_MAX)[iid]
-            for r in rows:                                              # (a clip check each: at most RADIO_MAX files)
-                r["has_audio"] = bool(self._cad.has_clip(r["id"]))
+        _, radio = self._radio_of(iid, principal)
         premise = self._safe(lambda: self._cad.premise.for_incident(full, may))
         preplan = self._safe(lambda: self._cad.preplan.for_incident(full, may))
-        body = incident_detail(full, premise, preplan, radio_rows(rows, sees), self.unit_names(),
+        body = incident_detail(full, premise, preplan, radio, self.unit_names(),
                                self.alarm_ids(iid))
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])

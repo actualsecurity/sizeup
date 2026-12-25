@@ -1252,8 +1252,8 @@ Access sends every request it lets through to the origin with a signed JWT
 * **uses the email as the operator**: every CAD write (events, notes, dispatches, unit status, run
   cards, radio IDs, Settings edits and their audit) records the signed-in person, whatever the page
   sent (`CadApi.post`). The name comes from **Settings → Users**, where an operator can have a
-  sign-in email and a callsign; someone signing in for the first time is added under their email,
-  "not named yet", for an admin to name. Recorded as `Alex <alex@example.org>` (just the email
+  sign-in email and a callsign; someone signing in for the first time is added under their email
+  as a viewer, "not named yet", for an admin to name and give a role. Recorded as `Alex <alex@example.org>` (just the email
   until named): the chronology shows "Alex" with the email as its tooltip, the audit log and CSV
   exports the whole thing.
 * **shows it**: `GET /api/cad/whoami` → `{email, name, callsign, source: "access" | "none", role,
@@ -1332,7 +1332,7 @@ on the file the old build will open), before it starts.
 **No admin yet:** until there is an *active platform admin with a sign-in email*, anyone signed in may do what
 a platform admin does, so the first person can set things up (Settings says "No admin yet: anyone signed in
 can change settings. Make someone an admin."). Someone signing in for the first time is added as a
-dispatcher. **No lockout:** once there is such an admin, the last one can't be demoted, deactivated or
+viewer (read-only), for an admin to raise in Settings > Users, where new people are listed first. **No lockout:** once there is such an admin, the last one can't be demoted, deactivated or
 have their email removed, and a settings import can't leave none (`409`, dry run included): make
 someone else an admin first.
 
@@ -1570,15 +1570,15 @@ The mobile API (`/api/v1`, [mobile-api.md](mobile-api.md)) is built on this hub,
 ```toml
 [mobile]
 enabled = false      # the master switch: off, /api/v1/* is a 404 in v1's envelope beside GET /api/v1/meta
-# max_requests = 8   # v1's share of concurrent requests (1 to 64): over it, 503 busy + Retry-After
-# max_streams = 16   # v1's share of open streams (0 to 64; 2 a device; no stream is built yet)
+# max_requests = 8   # v1's share of concurrent requests (1 to 64): over it, a 0.5 s wait, then 503 busy + Retry-After
+# max_streams = 64   # v1's share of open streams (0 to 128; 2 a device; the console's streams are not counted)
 ```
 
 - A hub (or all-in-one) key, never a station's: a station's config refuses the section, and an older release refuses
   a key it doesn't know. Unknown keys are refused. The config is read once at start: a change is one line and a restart.
 - Off: nothing reads a token key, creates a table or sends a push, and `meta.features` reports every flag false.
 - Per-feature flags (auth, reads, stream, writes, push, media, responders) are in `meta.features`, each off until its
-  pull request is proven (`[mobile] features`: `auth`, `reads` and `incoming_page` so far; a settings
+  pull request is proven (`[mobile] features`: `auth`, `reads`, `stream` (with `auth`) and `incoming_page` so far; a settings
   policy); a route whose flag is off answers as if it did not exist.
 - Rate limits are in memory per device (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`), and per
   address for requests with no device token.
@@ -1586,6 +1586,79 @@ enabled = false      # the master switch: off, /api/v1/* is a 404 in v1's envelo
   token is the only identity there), but Cloudflare Access at the edge still applies to it: **no Access Bypass for
   `/api/v1/` until #558 and #581 are merged and deployed, and the request-body fix deployed** ([mobile-api.md](mobile-api.md#sharing-the-production-hub)).
 - The app's device sign-in (`/auth/v1/*`, the token key `SIZEUP_MOBILE_TOKEN_KEYS`, Settings > Users devices, the manual steps): [mobile-api.md](mobile-api.md#device-sign-in-558-what-shipped).
+
+### The app's change log, `/api/v1/changes` and `/api/v1/stream` (#561)
+
+One append-only log of references `(seq, epoch, kind, id, rev, at)` (no payload, no position, no transcript) in
+`hub.sqlite`, behind the `stream` flag; the app's two views are the cursor read and the SSE stream
+([mobile-api.md](mobile-api.md#34-live-updates-for-mobile)).
+
+- **Tables** (`mobile_changelog`, `_head`, `_meta`) are made on first use while the flag is on (by the recorder's first
+  run, never by a GET), in `hub.sqlite` only; a start writes nothing and an older release opens the file as before
+  (`tests/test_startup_writes.py`, and a test in `tests/test_api_v1_changes.py`). With mobile or the flag off nothing creates
+  them. **The log never writes to `cad.sqlite`** (a test compares every table before and after): it only reads it.
+- **One line into the CAD:** `Store.commit_listeners`, called after each committed transaction with the CAD's lock held;
+  it only sets an Event. A thread (`v1-changelog`, started by the first poke with the flag on, no timer) waits one second
+  so a burst of commits is one transaction, serializes what the reads list (`Store.incidents_lean()`, the same scan the
+  reads use: the open and last-day-closed incidents with their assignments and the newest chronology id of each, one
+  index lookup per call, never the chronologies; and the units) and hashes it with `rev_of` outside the CAD's lock,
+  compares with the last rev it logged and appends what differs. It skips a flush when nothing the console's state is
+  built from has changed (`store.state_rev`: a transmission on no incident does not). Request threads never write. The first reader is told
+  503 `unavailable` + `Retry-After: 1` until the recorder has made the tables and the baseline (the heads of what is on the
+  board), so the first commit after the flag went on is a change. The lock order is in `changelog.py`'s docstring.
+- **Alarms** (`kind: alarm`) are the items of `GET /api/v1/alarms`, built by the reads' own function, so the ids and revs
+  are the list's: raised, acknowledged, cleared, put on a call and dropped from the list are each an entry (`rev: ""` for
+  dropped). They have their own thread (a second `v1-changelog`) with no batch window, so a mayday is never held behind the
+  unit scan: it scans on the commit, at most once per 0.2 s, and drops the reads' cached alarm list before it says
+  anything. While anything is listed it also looks every 5 s (an alarm leaves the list by time alone), and a scan that
+  fails is tried again after 1 s; a list that cannot be built is never read as empty. **The app still polls
+  `GET /api/v1/alarms` about every 30 s in the foreground**: a mayday must not depend on one path.
+- **Phones after a deploy.** Every connected phone's stream closes at once and each gets a 409. v1 serves `[mobile]
+  max_requests` (8) requests at a time; a signed-in request over that waits up to 0.5 s for a slot (at most 128 wait)
+  before 503 `busy`, so 64 phones reading at once measured none. Each phone costs a few ms of
+  CPU. **So the app waits a random 0 to 5 s before reconnecting** after `close` `stopping`, `handover`,
+  `epoch_changed` or `max_age`, a 409 or a 503 (not after its own network drop), then does it all at once: `/changes`, `/alarms`, the
+  stream, the snapshot with the `If-None-Match` it has (a 304 when nothing changed, else about 75 KB uncompressed).
+  `[mobile] max_streams` (64 by default, 128 at most) is how many phones can be connected at all; a stale
+  stream the hub has not noticed yet counts until it does.
+- **A new epoch at every start.** The epoch is a random token made when the hub process starts (held in memory), and a
+  cursor is `<epoch>-<seq>`, so a cursor from an earlier run answers 409 `epoch_changed` and the app resnapshots. This is what
+  makes a restore safe with nothing to check: after a crash failover Litestream may restore `hub.sqlite` about a second
+  behind with a lower `sqlite_sequence`, and without a new epoch the new process would number entries a stream already sent.
+  **Cost: every hub restart or deploy makes each connected app resnapshot once** (a 409 and one snapshot read). **Runbook
+  after restoring `hub.sqlite` or `cad.sqlite`: nothing to do**: the restart that follows a restore is a new epoch. Rows of
+  an earlier run stay until retention prunes them and are never served (a new epoch's cursors start above them). The heads
+  are rebuilt from the CAD at each start.
+- **After a handoff, a stream reconnects**, gets one 409 for its old cursor, takes a snapshot, and follows from the new
+  head. A drain does not write what is still waiting (no cursor could reach it: the next run is a new epoch). A fenced task answers the existing 503 and writes nothing.
+- **Retention:** 7 days and at most 100,000 rows, pruned hourly in passes of 5,000 rows; an older cursor is a 410 (`oldest`),
+  another epoch (or a cursor ahead of the log) a 409.
+- **Streams:** 2 per device (a third replaces the device's oldest, which ends with reason `superseded`: a phone that
+  changed networks leaves a stale stream open) and `[mobile] max_streams` overall (the only 429 `too_many_streams`), 15 s heartbeats, a bounded queue
+  per stream (256: a slow client is closed and resumes from the database), a 10 s write timeout, and each ends on a drain, a
+  lost lease, the flag or the switch going off, an epoch change, a revoked or signed-out device, a person deactivated,
+  demoted or no longer allowed the route, or the client closing. Every 5 s it asks `Feed.valid` and the handler's own rule
+  (`V1._forbidden`: `reads.standing`, the route's `role`); a check that fails ends the stream (`revoked`). `hello` and `change` carry the SSE id the client resumes from. Who may ask is handler.py's, by the
+  route's `need` and `role`, as for the reads (403 `user_inactive` or `forbidden`). A stream is in the
+  server's `gate.inflight` until it ends; the drain closes the feed first, so `wait_idle` does not run to its timeout.
+- **Cost** (`tests/test_api_v1_changes.py`, seeded `hub.sqlite`): WAL frames 100 changes in one batch 4, one transaction per
+  change about 3 each, first use about 10. Read cost: each flush runs a few small queries (the open incidents, their
+  assignments, the newest chronology id of each, the units), hashed outside the CAD's lock. A test counts SQLite's work
+  for 20 calls at 10 and at 2,000 chronology events each and finds it the same. On an M-series Mac with the full unit
+  list a flush is about 8 ms of CPU, nearly all of it the units (`store.units()`), at 0 or 2,000 events; the longest
+  the CAD's lock is held is about 1.5 ms. At one flush a second at most, **the hub's slower, shared CPU needs a soak and
+  CPU check (#446) before the `stream` flag is turned on.**
+- **Who may hear (#558, #652):** `Feed.visible` is the reads' rule (active, may `read`; kinds incident, unit, alarm) and
+  `Feed.valid` is `AuthService.valid`: the device not revoked, the person still theirs and active, and a refresh token
+  still good (not signed out, not idle 30 days, not 180 days old). Both only read. A demotion also ends a stream. The log's
+  references are a side channel for anything a person may not see: `visible` hides the entries but not that `head` and
+  `cursor` moved, gets the reference and not the object, and an incident's `last_event_id` moves for every chronology
+  event. Today every signed-in person reads every incident and unit, so this hides nothing yet; settle it before something
+  is hidden.
+- **Before turning `stream` on in production:** `features = ["auth", "stream"]` (`stream` without `auth` refuses to
+  start) and the soak and CPU check above.
+- **Not built:** the `wait=` long poll, `/api/v1/snapshot` (PR 4), the machine feed's view, `meta.epoch` (still null).
+- **Off / undo:** take `"stream"` out of `[mobile] features` (off by default, and in the shipped configs). The tables may stay.
 
 ## Speech-to-text per channel: whisper on the station, Amazon Transcribe on the hub
 
@@ -3688,10 +3761,82 @@ an "Unknown — TG 9211 · MAIN" card, and PD Dispatch stayed as it was. Tests: 
 - Tests: `tests/test_comms_views.py`, `tests/test_comms_changes.py` (it walks every writer of the radio log and fails
   for one that leaves no entry), `tests/test_radio_nav.py`.
 
+### Which emergency buttons are pushed
+
+The owner, 2026-12-25: *"only push pcfd emergency button pushes to the phones or rigs related to our calls"*.
+The rule decides **pushes only**. Every console and wall board shows, sounds, acknowledges and clears an alarm
+as before; one not pushed says **No push: not ours** on its card, the reason in the hover.
+
+**Always pushed, as before:** an aircraft alarm, every alarm in drill mode, and a mayday heard on one of our own
+analog channels (whoever said it).
+
+**A heard mayday on a shared channel** (any alarm phrase on a county talkgroup or the paging channel). The owner,
+2026-12-25, of another department's mayday on Fire/EMS 15 while we aren't on that call: *"for now it should
+not"*. It is pushed when any of these is true, else not (the card says **No push: not ours**):
+
+- the radio is ours (or a person named it in Settings with no unit);
+- its unit or radio is on one of our open calls;
+- the words name one of our units, our department or our towns (the same matcher as the dispatch feed: Port
+  Chester and Rye Brook). For this check it also takes a bare "PC" anywhere, numbers said as words ("Engine sixty
+  four"), the talker's alias and every transcript kept of the transmission;
+- we have an open emergency call that may be on that channel: any emergency call on the dispatch and airport
+  talkgroups and on paging; on another talkgroup, one working there or whose channel isn't known. Not for another
+  department's radio (below);
+- another department's radio: an open emergency call of ours has other departments on it, or is mutual aid.
+
+The switch: Settings > System > Alarms, **Shared-channel maydays: push only ours** (`shared_mayday_ours_only`,
+on by default). Off: every heard mayday is pushed, as before. A mayday not pushed is pushed late, once, when a
+call of ours opens, a unit of ours is put on it, the radio is named or a better transcript names us, an All clear
+given in the meantime notwithstanding (the push says who gave it). With the button and words on one alarm, either rule pushes it.
+
+**A button alone** (no alarm words heard) is pushed when:
+
+| Its radio | Pushed when |
+|---|---|
+| on one of the department's units (apparatus, chiefs, and the other codes on the main board) | always |
+| its unit or radio on an open call: assigned, in the feed's unit list, or a transmission of it linked (mutual aid and neighbours too) | always |
+| a unit of a department an open call asked for as a whole (`242_FAST`, `266_Eng`, `DPT242`) | always |
+| another department's unit, on no open call | never |
+| a radio a person named in Settings with no unit, or whose alias names us ("PC-FD 12"): a member's own, perhaps | always |
+| nothing names its unit, on our own analog channel (FG1, FG2, the PC repeater: any FM channel that isn't a paging or airband one; one taken off the Settings fire channels gives a notice, never pushed) | always |
+| nothing names its unit, on a shared channel (every county talkgroup, the paging channel) | an open call operates on it: its operating channel, or one of its units heard there. On a fire channel (the alarm channels, paging, the county's fire talkgroups) where a call's channel isn't known: any open emergency call (the dispatch and airport talkgroups: any open emergency call) |
+
+**Another department's radio** (button or mayday): every radio ID on the transmission has a talker alias that names
+a unit or a department ("E88 P1", "77A2", a chief's number, "SAMPLETOWN FD"; a town name or its initials only with
+FD, FIRE, DEPT, EMS, CHIEF, CAR or a unit number beside it, and not after an initial, rank or role, since towns are
+surnames too; not empty, the ID, a filler such as
+"Portable 1", a console's, or only a person's name, which may be one of ours), and none of them, nor a label a person
+gave, is ours. Only P25. It is pushed when it is on an open call: as above, or its alias's unit code (portable
+suffix aside) is on the call's county-feed unit list, its outside units or a unit put on it, or the alias's
+department (county mutual aid plan) is working on the call. A mayday also when the words name us, or under the
+rule above. Else the card's hover says **Another department's radio: <alias>**.
+A mutual-aid **button** whose department isn't on the call is not pushed; only a mayday is.
+
+**Any open emergency call** is one with a transmission linked, a unit status or time, or a timeline line in the
+6 hours before the alarm (or since); a call made that recently counts. With a unit of ours still assigned and not
+cleared it counts until 24 hours after its last activity. If that can't be told it counts.
+
+A call entered after the button counts too, while the button is young enough to push.
+**In doubt it pushes**: any error or missing data in the decision (logged).
+
+**Late:** one not pushed is looked at again every 5 s and on each new transcript (the CAD of record). A radio
+named, a unit assigned, a call opened or moved onto its channel, or mayday words in its transcript push it once, up to 33
+minutes after it ended or was last pressed again (`MAX_AGE_S` x `LATE_FILL_SLACK`); the push says how long after, and why. After an All
+clear only mayday words still push a button.
+
+**Acknowledged** and **All clear** pushes go only for an alarm whose alert was pushed, and **STILL OPEN** counts
+only those, plus any heard mayday. Alarms from before this have no record and behave as before.
+
+In the code: `Alarms.push_decision(id or row)` (`sizeup/cad/alarms.py`), a pure read giving
+`PushDecision(push, reason, incident_id)`; `Alarms.on_push(alarm, decision)` is called once when an alarm's
+alert becomes due, for another sender to hook. Columns `alarms.pushed` and `alarms.push_note` are ntfy's own
+record.
+
 ### Emergencies that aren't ours (#514)
 
-An emergency button on someone else's talkgroup is recorded, kept, alarmed and pushed as before
-(Settings > System > Alarms, `other`: notice, alarm or off). How loud it is **on screen** is a setting: Settings > Radios > Emergencies
+An emergency button on someone else's talkgroup is recorded, kept and alarmed as before
+(Settings > System > Alarms, `other`: notice, alarm or off); whether it is pushed:
+[Which emergency buttons are pushed](#which-emergency-buttons-are-pushed). How loud it is **on screen** is a setting: Settings > Radios > Emergencies
 (admins, audited as Radios; section `radio_emergencies`, key `prominent`).
 
 | | |
