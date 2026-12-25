@@ -977,3 +977,23 @@ def test_the_real_firehouses_each_have_an_id_of_their_own():
     from sizeup.cad.mapview import load_firehouses
     ids = [f.get("id") for f in load_firehouses()]
     assert all(ids) and len(set(ids)) == len(ids) and all(re.fullmatch(r"[a-z0-9-]{1,32}", i) for i in ids)
+
+
+def test_a_new_place_without_until_is_judged_as_of_the_tap(at):
+    """On duty for an hour; the place changed 10 minutes before the end with no signal, delivered 30 minutes after."""
+    at(place="example-1", until=T0 + 3600)
+    at.hub.clock.t = T0 + 3600 + 1800
+    got = at(place="example-2", age=1800 + 600)
+    assert got["result"] == "applied"
+    assert got["current"] == {"on": False, "since": None, "until": None, "updated_at": T0 + 3000, "place": None}
+    assert at.hub.r.duty(at.hub.id["casey"], "c1")["items"] == []                  # no new 24 h
+    stored = at.hub.mdb.db.execute("SELECT body FROM responder_changes ORDER BY id DESC LIMIT 1").fetchone()[0]
+    assert json.loads(stored)["until"] == T0 + 3600 and json.loads(stored)["place"]["id"] == "example-2"
+
+
+def test_new_hours_without_a_place_keep_it_also_one_since_taken_off_the_list(at):
+    at(place="example-1", until=T0 + 3600)
+    del at.sites[0]
+    got = at(until=T0 + 7200)["current"]
+    assert (got["since"], got["until"]) == (T0, T0 + 7200)
+    assert got["place"] == {"id": "example-1", "name": "Example Engine Co. 1"}
