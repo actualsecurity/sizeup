@@ -45,6 +45,7 @@ class Alert:
     escalation: int = 0                 # rises when it must sound again
     skip: str = ""                      # not to be sent: "late" (counted in Health), "notice" (an alarm not yet one)
     merged_into: str = ""               # this row is now part of that alert: carried over, never "Cancelled"
+    raised: float = 0.0                 # when the escalation happened, 0: not known
 
     @property
     def expires(self) -> float:
@@ -107,24 +108,35 @@ def _first_seen_late(cad, r: dict, now: float) -> bool | None:
     return bool(sent) and r["created_at"] - float(sent) > MATCH_WINDOW_S
 
 
+# The calls made since then, and the ones that became urgent since then however old: each look-up on its own index
+# (this runs every second under the CAD's lock; an OR would read every event there is).
+DISPATCH_SQL = (
+    "SELECT i.id, i.type, i.subtype, i.address, i.address_alert, i.geo_label, i.unit, i.emergency, i.source, "
+    "i.source_ref, i.status, i.disposition, i.created_at, u.at AS upgraded, p.at AS paged, p.type AS page_type, "
+    "p.subtype AS page_subtype, EXISTS (SELECT 1 FROM events e WHERE e.incident_id = i.id AND e.kind = 'feed' AND "
+    "e.text LIKE '%first seen % after its dispatch') AS old FROM incidents i "
+    "LEFT JOIN incident_upgrades u ON u.incident_id = i.id LEFT JOIN incident_page_emergencies p ON p.incident_id = i.id "
+    "WHERE i.id IN (SELECT id FROM incidents INDEXED BY incidents_created WHERE created_at >= ? "
+    "UNION ALL SELECT incident_id FROM incident_upgrades INDEXED BY incident_upgrades_at WHERE at >= ? "
+    "UNION ALL SELECT incident_id FROM incident_page_emergencies INDEXED BY incident_page_emergencies_at "
+    "WHERE at >= ?)")
+
+
 def dispatches(cad, now: float, since: float) -> list[Alert]:
-    rows = cad.store.q(                        # made since then, or become an emergency since then, however old
-        "SELECT id, type, subtype, address, address_alert, geo_label, unit, emergency, source, source_ref, status, "
-        "disposition, created_at, u.at AS upgraded, EXISTS (SELECT 1 FROM events e WHERE e.incident_id = i.id AND "
-        "e.kind = 'feed' AND e.text LIKE '%first seen % after its dispatch') AS old FROM incidents i "
-        "LEFT JOIN incident_upgrades u ON u.incident_id = i.id WHERE created_at >= ? OR (u.at >= ? AND emergency)",
-        (since, since))
+    rows = cad.store.q(DISPATCH_SQL, (since, since, since))
     out = []
     for r in rows:
-        if not (r["source"] in CALL_SOURCES or r["emergency"]):
+        paged = bool(r["paged"]) and not r["emergency"]          # an emergency page on a non-emergency event
+        emergency = bool(r["emergency"]) or paged
+        if not (r["source"] in CALL_SOURCES or emergency):
             continue
         aid, born = f"dispatch:{r['id']}", float(r["created_at"])
         survivor = _survivor(cad, r["id"])
         if survivor:
             out.append(Alert(aid, "dispatch", "", "", born, born=born, merged_into=f"dispatch:{survivor}"))
             continue
-        emergency = bool(r["emergency"])
-        upgraded = float(r["upgraded"] or 0) if emergency else 0.0       # it counts from when it happened
+        # it counts from when it happened
+        upgraded = float((r["paged"] if paged else r["upgraded"]) or 0) if emergency else 0.0
         late = False if upgraded else _first_seen_late(cad, r, now)
         if late is None:
             continue
@@ -132,11 +144,14 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
         if r["source"] == "60 Control page" and not r["geo_label"]:
             where = f"{where} (unconfirmed)" if where else NO_ADDRESS
         title, ended = _type_of(cad, r), r["status"] in ("closed", "dismissed")
+        if paged:                                                # what the page said, not the event's own type
+            title = (_type_of(cad, {"type": r["page_type"], "subtype": r["page_subtype"]}) if r["page_type"]
+                     else "Emergency page")
         if ended:
             word = "Call closed" if r["status"] == "closed" else "Cancelled"
             title, where = word, " · ".join(x for x in (title, where) if x)
         out.append(Alert(aid, "dispatch", title, where or NO_ADDRESS, max(born, upgraded), ended, str(r["id"]), born=born,
-                         quiet=NON_EMERGENCY_QUIET and not emergency, escalation=int(emergency), skip="late" if late else ""))
+                         quiet=NON_EMERGENCY_QUIET and not emergency, escalation=int(emergency), skip="late" if late else "", raised=upgraded))
     return out
 
 
@@ -168,7 +183,7 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
     """Our maydays and emergency buttons (level "alarm"), and aircraft emergency squawks."""
     rows = cad.store.q(
         "SELECT a.id, a.at, a.created_at, a.late, a.level, a.emergency, a.keywords, a.channel, a.rig, a.unit, a.drill, "
-        "a.source, a.subject, a.ack_at, a.ack_by, a.clear_at, a.incident_id, i.address, i.address_alert, i.geo_label, "
+        "a.source, a.subject, a.ack_at, a.ack_by, a.clear_at, a.updated_at, a.incident_id, i.address, i.address_alert, i.geo_label, "
         "i.unit AS place_unit FROM alarms a LEFT JOIN incidents i ON i.id = a.incident_id WHERE a.created_at >= ?",
         (since,))
     out = []
@@ -204,7 +219,7 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
             what = f"DRILL: {what}"
         out.append(Alert(f"emergency:{r['id']}", "emergency", _line(what, TITLE_MAX), _line(body, BODY_MAX), at, ended,
                          str(r["incident_id"] or ""), bool(r["drill"]), born=at, escalation=int(mayday),
-                         skip="notice" if r["level"] == "notice" else ""))
+                         raised=float(r["updated_at"] or 0), skip="notice" if r["level"] == "notice" else ""))
     return out
 
 
@@ -229,7 +244,7 @@ def airport(cad, now: float, since: float) -> list[Alert]:
         out.append(Alert(f"aircraft:{r['id']}", "aircraft", f"Ended: {title}" if ended else title,
                          "HPN · not dispatched", float(told["at"] if told else r["at"]), ended,
                          drill=bool(data.get("drill")), born=float(r["at"]),
-                         escalation=int(told["n"] if told else 0)))
+                         escalation=int(told["n"] if told else 0), raised=float(told["at"] if told else 0)))
     return out
 
 
@@ -254,7 +269,8 @@ def radio(cad, now: float, since: float) -> list[Alert]:
         where = where_text(ev) if r["precision"] != "none" else ""
         out.append(Alert(f"radio:{r['id']}", "radio", _line(title, TITLE_MAX),
                          _line(where, BODY_MAX) or "Location not heard", float(r["pushed_at"] or r["last_at"]),
-                         born=float(r["first_at"]), escalation=max(0, int(r["push_count"] or 0) - 1)))
+                         born=float(r["first_at"]), escalation=max(0, int(r["push_count"] or 0) - 1),
+                         raised=float(r["pushed_at"] or r["last_at"])))
     return out
 
 

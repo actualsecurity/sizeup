@@ -31,13 +31,15 @@ SCHEMA = (
   escalation INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, incident TEXT NOT NULL DEFAULT '',
   ended INTEGER NOT NULL, skipped TEXT NOT NULL DEFAULT '', born REAL NOT NULL, at REAL NOT NULL,
   expires REAL NOT NULL, created REAL NOT NULL)""",
-    # a phone has heard the alert once accepted_rev >= sound_rev: until then whatever is sent sounds
+    # a phone has heard the alert once accepted_rev >= sound_rev: until then whatever is sent sounds. heard_loud: it
+    # has had the call as an emergency, which it is told once. owed: an ending overtook a sound it never had
     """CREATE TABLE IF NOT EXISTS push_outbox (
   alert TEXT NOT NULL, device_id TEXT NOT NULL, push_id TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL,
   sound_rev INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, incident TEXT NOT NULL DEFAULT '',
   ended INTEGER NOT NULL DEFAULT 0, drill INTEGER NOT NULL DEFAULT 0, quiet INTEGER NOT NULL DEFAULT 0,
   test TEXT NOT NULL DEFAULT '', at REAL NOT NULL, expires REAL NOT NULL, state TEXT NOT NULL,
-  accepted_rev INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0,
+  accepted_rev INTEGER NOT NULL DEFAULT 0, heard_loud INTEGER NOT NULL DEFAULT 0, owed INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0,
   error TEXT NOT NULL DEFAULT '', updated REAL NOT NULL, PRIMARY KEY (alert, device_id))""",
     "CREATE INDEX IF NOT EXISTS push_outbox_state ON push_outbox (state, next_at)",
 )

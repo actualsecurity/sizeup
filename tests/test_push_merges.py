@@ -208,3 +208,91 @@ def test_a_dismissal_that_is_no_merge_still_says_cancelled(tmp_path, monkeypatch
     phones.tick()
     assert phones.payloads()[-1]["aps"]["alert"]["title"] == "Cancelled"
     assert rig.cad.store.q("SELECT 1 FROM incident_merges") == []
+
+
+# -- one critical sound per call, whatever the order ------------------------------------------------------------------
+
+ORDERS = [("county", "attached"), ("page", "swept"), ("county", "swept"), ("page", "merged"), ("county", "merged")]
+
+
+@pytest.mark.parametrize("looked", [True, False], ids=["looked-between", "at-once"])
+@pytest.mark.parametrize("later", [False, True], ids=["", "upgraded-later"])
+@pytest.mark.parametrize("county_em", [False, True], ids=["county-quiet", "county-emergency"])
+@pytest.mark.parametrize("page_em", [False, True], ids=["page-quiet", "page-emergency"])
+@pytest.mark.parametrize("first, how", ORDERS, ids=[f"{f}-first-{h}" for f, h in ORDERS])
+def test_exactly_one_critical_sound_when_either_side_is_an_emergency(tmp_path, monkeypatch, first, how, page_em,
+                                                                     county_em, later, looked):
+    if later and county_em:
+        pytest.skip("it is an emergency already")
+    rig, phones = rig_of(tmp_path, monkeypatch, number=how == "attached")
+    # the page reads as HAZARD (odor of gas), the county's event is INVEST: each side's urgency by its type
+    monkeypatch.setattr(rig.cad.lists, "is_emergency",
+                        lambda typ, sub="": {"HAZARD": page_em, "INVEST": county_em}.get(typ, True))
+
+    def look():
+        if looked:
+            phones.tick()
+
+    def county(where, **kw):
+        return feed_event(rig, "A1", where, ("PCFD",), typ="INVEST/GAS-ODOR", **kw)
+
+    if first == "county":
+        rig.at(20)
+        a = county(FEED_AT if how == "attached" else ELSEWHERE)
+        look()
+        rig.at(60)
+        card = rig.page("p1", PAGE)["id"]
+    else:
+        card = rig.page("p1", PAGE)["id"]
+        look()
+        rig.at(40)
+        a = county(FEED_AT if how == "swept" else ELSEWHERE, dt=-20)
+    if how == "attached":
+        assert card == a
+    elif how == "swept":
+        if first == "county":
+            look()
+            rig.at(90)
+            rig.feed.change("A1", location=FEED_AT)
+            rig.poll()
+        assert status(rig, card) == "dismissed"
+    else:
+        look()
+        rig.cad.merge(card, {"into": a, "operator": "Lt. Test"})
+    for _ in range(3):
+        phones.tick()
+    if later:
+        rig.at(200)
+        rig.cad.store.update_incident(a, {"emergency": True}, "Lt. Test")
+        for _ in range(3):
+            phones.tick()
+    loud = [p for p in phones.payloads()
+            if p["aps"].get("interruption-level") == "critical" and "sound" in p["aps"]]
+    # both emergencies and already told as two calls before anything joined them: each sounded then
+    two = page_em and county_em and looked and (how == "merged" or (first, how) == ("county", "swept"))
+    assert len(loud) == 2 if two else len(loud) == int(page_em or county_em or later), [
+        (p["aps"]["alert"]["title"], p["aps"]["interruption-level"], p["sizeup"]["phase"]) for p in phones.payloads()]
+    rig.cad.store.close(a, rig.cad.store.lists.disposition_codes[0], operator="Lt. Test") \
+        if status(rig, a) in ("pending", "active") else rig.cad.store.dismiss(a, operator="Lt. Test")
+    told = len(phones.sns.sent)
+    for _ in range(3):
+        phones.tick()
+    assert not [p for p in phones.payloads()[told:] if "sound" in p["aps"]]
+
+
+def test_an_emergency_page_on_a_quiet_county_call_says_what_the_page_said(tmp_path, monkeypatch):
+    rig, phones = rig_of(tmp_path, monkeypatch, number=True)
+    monkeypatch.setattr(rig.cad.lists, "is_emergency", lambda typ, sub="": typ != "INVEST")
+    rig.at(20)
+    a = feed_event(rig, "A1", FEED_AT, ("PCFD",), typ="INVEST/GAS-ODOR")
+    phones.tick()
+    was = rig.cad.store.incident(a)
+    quiet = phones.payloads()[0]["aps"]["alert"]["title"]
+    rig.at(60)
+    assert rig.page("p1", PAGE)["id"] == a
+    phones.tick()
+    now = rig.cad.store.incident(a)
+    said = phones.payloads()[-1]["aps"]
+    assert said["interruption-level"] == "critical" and said["alert"]["title"] != quiet
+    assert said["alert"]["title"].startswith(rig.cad.lists.name("event_types", "HAZARD"))
+    assert (now["type"], now["subtype"], now["emergency"]) == (was["type"], was["subtype"], 0)

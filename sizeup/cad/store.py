@@ -100,6 +100,16 @@ MERGE_SCHEMA = ("CREATE TABLE IF NOT EXISTS incident_merges (incident_id INTEGER
 # When an open event became an emergency by an edit (a person's, a feed's), written in the edit's transaction. Read by
 # the app's alerts: the upgrade counts from then, however old the event.
 UPGRADE_SCHEMA = "CREATE TABLE IF NOT EXISTS incident_upgrades (incident_id INTEGER PRIMARY KEY, at REAL NOT NULL)"
+
+# An emergency page that landed on an open non-emergency event (joined, swept or merged into it): the event keeps its
+# own type; the app's alerts treat it as an emergency from then, saying the page's type. Read by push alone.
+PAGE_EMERGENCY_SCHEMA = ("CREATE TABLE IF NOT EXISTS incident_page_emergencies (incident_id INTEGER PRIMARY KEY, "
+                         "at REAL NOT NULL, type TEXT NOT NULL DEFAULT '', subtype TEXT NOT NULL DEFAULT '')")
+QUIET_OPEN = "t.emergency = 0 AND t.status IN ('queued', 'pending', 'active')"
+# what the alerts' look reads by time (sizeup/push/sources.py): indexed, it runs every second under the CAD's lock
+PUSH_INDEXES = ("CREATE INDEX IF NOT EXISTS incidents_created ON incidents(created_at)",
+                "CREATE INDEX IF NOT EXISTS incident_upgrades_at ON incident_upgrades(at)",
+                "CREATE INDEX IF NOT EXISTS incident_page_emergencies_at ON incident_page_emergencies(at)")
 PLACEHOLDER_SCHEMA = """CREATE TABLE IF NOT EXISTS placeholder_releases (
     id INTEGER PRIMARY KEY, incident_id INTEGER NOT NULL, placeholder_id INTEGER NOT NULL, assignment_id INTEGER NOT NULL,
     by_unit_id INTEGER NOT NULL, at REAL NOT NULL, restored_at REAL)"""
@@ -573,6 +583,9 @@ class Store:
                 self.db.execute(stmt)
         self.db.execute(MERGE_SCHEMA)                     # which incident a card or duplicate was folded into
         self.db.execute(UPGRADE_SCHEMA)                   # when an event became an emergency
+        self.db.execute(PAGE_EMERGENCY_SCHEMA)            # an emergency page on a non-emergency event
+        for stmt in PUSH_INDEXES:
+            self.db.execute(stmt)
         self.db.execute(PLACEHOLDER_SCHEMA)               # which unit's sign-on released a placeholder (undo puts it back)
         self.db.execute(RETAG_SCHEMA)                     # a source's rows still to re-tag (settings radio_services)
         for stmt in oos_mod.SCHEMA.split(";"):            # automation refused on an out-of-service unit (oos.py)
@@ -1713,6 +1726,18 @@ class Store:
 
     def _merged(self, db, iid: int, into: int, now: float) -> None:
         db.execute("INSERT OR REPLACE INTO incident_merges (incident_id, into_id, at) VALUES (?, ?, ?)", (iid, into, now))
+        # an emergency (or one a page made so) folded into a non-emergency event: that one is urgent from now
+        db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, "
+                   f"c.type, c.subtype FROM incidents c, incidents t WHERE c.id = ? AND t.id = ? AND c.emergency AND {QUIET_OPEN}",
+                   (now, iid, into))
+        db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, "
+                   "p.type, p.subtype FROM incident_page_emergencies p, incidents t WHERE p.incident_id = ? AND t.id = ? "
+                   f"AND {QUIET_OPEN}", (now, iid, into))
+
+    def page_emergency(self, db, iid: int, typ: str, subtype: str, now: float) -> None:
+        """An emergency page is on event iid: recorded when that is an open non-emergency one (the first time)."""
+        db.execute("INSERT OR IGNORE INTO incident_page_emergencies (incident_id, at, type, subtype) SELECT t.id, ?, ?, ? "
+                   f"FROM incidents t WHERE t.id = ? AND {QUIET_OPEN}", (now, typ, subtype, iid))
 
     def dismiss(self, iid: int, operator: str = "", reason: str = "", into: int | None = None) -> dict:
         inc = self.incident(iid)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import time
 
 import pytest
@@ -1088,3 +1089,98 @@ def test_a_broken_reader_is_not_given_the_long_stretch_every_second(hub, monkeyp
         hub.tick()
     assert sum(a > sources.LOOK_S + 1 for a in asked) == 2 and len(asked) > 100
     assert hub.svc._looked["dispatches"] == hub.clock.t and hub.svc._looked["alarms"] < hub.clock.t - sources.LOOK_S           # the others move on
+
+
+def loud(hub):
+    """The critical sounds sent."""
+    return [p["aps"]["alert"]["title"] for _, p, _ in hub.sns.sent
+            if p["aps"].get("interruption-level") == "critical" and "sound" in p["aps"]]
+
+
+def flip(hub, iid, on):
+    hub.cad.store.update_incident(iid, {"emergency": on}, "x")
+
+
+def test_a_type_going_to_and_from_emergency_is_one_critical_sound(hub):
+    hub.phone()
+    iid = hub.call()
+    hub.tick()
+    for _ in range(4):
+        flip(hub, iid, False)
+        hub.cad.store.update_incident(iid, {"address": f"{hub.clock.t:.0f} Example St"}, "x")
+        hub.tick()
+        # the highest it has ever been is kept
+        assert hub.svc.store.one("SELECT escalation FROM push_alerts")["escalation"] == 1
+        flip(hub, iid, True)
+        hub.tick()
+    assert len(loud(hub)) == 1
+
+
+def test_a_card_that_sounded_merged_into_a_quiet_call_upgraded_later_is_one_critical_sound(hub):
+    hub.phone()
+    call = card_of(hub, emergency=False)
+    card = card_of(hub)
+    hub.tick()
+    raw(hub, "UPDATE incidents SET emergency = 1 WHERE id = ?", (card,))
+    hub.cad.store.dismiss(card, operator="x", into=call)
+    raw(hub, "DELETE FROM incident_page_emergencies")      # (the upgrade alone, without the merge's own record)
+    hub.tick()
+    hub.clock.t += 60
+    flip(hub, call, True)
+    hub.tick()
+    assert len(loud(hub)) == 1
+
+
+def test_a_merge_while_the_cards_send_is_on_the_wire_is_one_critical_sound(hub):
+    hub.phone()
+    call = card_of(hub, emergency=False)
+    hub.tick()
+    card = card_of(hub)
+
+    def merge():
+        hub.cad.store.dismiss(card, operator="x", into=call)
+        hub.clock.t += 1
+        hub.svc.tick()                                     # the watcher looks while the send is out
+    hub.sns.during = merge
+    for _ in range(5):
+        hub.tick(3)
+    assert len(loud(hub)) == 1
+
+
+def test_an_upgrade_the_close_overtook_is_heard_at_the_reopen(hub):
+    hub.phone()
+    card = card_of(hub, emergency=False)
+    hub.tick()
+    hub.sns.fail = [sns.SnsError("Throttling", "x")]
+    flip(hub, card, True)
+    hub.tick()                                             # the upgrade's send does not get through
+    hub.cad.store.dismiss(card, operator="x")
+    hub.tick(60)
+    assert loud(hub) == []                                 # the ending overtook it
+    hub.cad.store.reopen(card, operator="x")
+    hub.tick()
+    assert len(loud(hub)) == 1
+    for _ in range(3):
+        hub.cad.store.dismiss(card, operator="x")
+        hub.tick(20)
+        hub.cad.store.reopen(card, operator="x")
+        hub.tick(20)
+    assert len(loud(hub)) == 1
+
+
+def test_a_call_upgraded_long_ago_is_updated_silently_when_push_comes_back(hub):
+    hub.phone()
+    iid = card_of(hub, emergency=False)
+    hub.tick()
+    flip(hub, iid, True)
+    hub.clock.t += 3 * 86400                               # push was off
+    hub.tick()
+    hub.tick()
+    assert sounds(hub) == [True, False] and loud(hub) == []
+
+
+def test_the_alerts_look_reads_no_table_of_events_through(hub):
+    hub.call()
+    plan = [r["detail"] for r in hub.cad.store.q("EXPLAIN QUERY PLAN " + sources.DISPATCH_SQL, (1.0, 1.0, 1.0))]
+    assert not [p for p in plan if re.match(r"SCAN (i|u|p|e|incidents|incident_\w+|events)\b", p)], plan
+    assert any("incidents_created" in p for p in plan), plan
