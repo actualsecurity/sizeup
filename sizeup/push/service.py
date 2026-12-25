@@ -58,6 +58,8 @@ KEEP_S = 2 * 86400                                    # sends; what was composed
 DISABLED_KEEP_S = 7 * 86400                           # a rejected phone that never registered again
 WAITING = ("notice", "not_ours")           # skipped until the alarm becomes one to tell
 ASK_AGAIN_S = 5.0                          # a queued alarm that should not alert just now
+MANY_REFUSED = 3                           # this many phones refused within REFUSED_S: said as one fault
+REFUSED_S = 600
 WORKING_S = 30 * 86400                                # a registration counts as working this long (working())
 GAP_MAX_S = 7 * 86400                                 # how far back a gap in watching is counted
 LOOKED_EVERY_S = 60                                   # how often the watcher's last look is written down
@@ -175,6 +177,13 @@ class PushService:
         except Exception:  # noqa: BLE001
             pass
 
+    def _many_refused(self) -> None:
+        """Many phones refused together is the hub's push key or application, not the phones: say so (Health)."""
+        n = self.store.one("SELECT COUNT(*) AS n FROM push_phones WHERE refused > ? AND refused > COALESCE(accepted, 0)",
+                           (self.clock() - REFUSED_S,))["n"]
+        if n >= MANY_REFUSED:
+            self._fail(f"{n} registrations refused at once: check the push key and application")
+
     def _client(self) -> snsmod.Sns:
         if self.sns is None:
             self.sns = snsmod.Sns(self.apps.region(), self.apps.endpoint)
@@ -221,13 +230,14 @@ class PushService:
 
     def working(self, device_id: str) -> bool:
         """Does this device have a registration that works? Push is on; SNS has not disabled or refused it since the app
-        last registered; the phone allows notifications; and within WORKING_S the app registered it or SNS accepted a
+        last registered or a send to it was last accepted; the phone allows notifications; and within WORKING_S the app registered it or SNS accepted a
         send to it. Reads one row. It says nothing about the sign-in (which asks this, and must not be asked back)."""
         if not self.on():
             return False
         r = self.store.one("SELECT * FROM push_phones WHERE device_id = ?", (device_id,))
-        if r is None or r["disabled"] is not None or r["notifications"] == "denied" or \
-                (r["refused"] or 0) >= r["updated"]:
+        if r is None or r["disabled"] is not None or r["notifications"] == "denied":
+            return False
+        if r["refused"] and r["refused"] >= r["updated"] and not (r["accepted"] or 0) > r["refused"]:
             return False
         return self.clock() - max(r["updated"], r["accepted"] or 0) < WORKING_S
 
@@ -777,10 +787,12 @@ class PushService:
                 self.store.run("UPDATE push_phones SET disabled = COALESCE(disabled, ?), refused = ? WHERE device_id = ? "
                                "AND endpoint = ?", (self.clock(), self.clock(), phone["device_id"], phone["endpoint"]))
             self._fail(f"not accepted: {e.code}")
+            if e.code in STALE:
+                self._many_refused()
             if e.code in PERMANENT:
                 return self._set(key, "failed", e.code)
             return self._retry(key, e.code)
-        # (disabled is lifted so the phone is tried; a refusal stands until the app registers again: working())
+        # (a refusal stands until the app registers again or, as here, a later send is taken: working())
         self.store.run("UPDATE push_phones SET disabled = NULL, accepted = ? WHERE device_id = ?",
                        (self.clock(), phone["device_id"]))
         with self.store.locked():

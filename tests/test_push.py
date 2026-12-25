@@ -1557,3 +1557,25 @@ def test_a_mayday_that_becomes_ours_when_our_call_is_entered_after_it_sounds_the
     ours = [p for _, p, _ in hub.sns.sent if p["sizeup"]["kind"] == "emergency"]
     assert len(ours) == 1 and ours[0]["aps"]["interruption-level"] == "critical" and "sound" in ours[0]["aps"]
     assert f"heard {heard}" in ours[0]["aps"]["alert"]["body"]
+
+
+def test_a_send_accepted_after_a_refusal_makes_the_registration_work_again(hub):
+    hub.phone()
+    hub.sns.fail = [sns.SnsError("x", "EndpointDisabled", 400)]
+    hub.call()
+    hub.tick()
+    assert hub.svc.working("d1") is False
+    hub.clock.t += 60
+    hub.call("14 Example St")                          # the fault is gone: the next send is taken
+    hub.tick()
+    assert hub.svc.working("d1") is True
+
+
+def test_many_phones_refused_at_once_are_told_to_an_admin(hub):
+    for i in range(service.MANY_REFUSED):
+        hub.phone(f"d{i}")
+    hub.sns.fail = [sns.SnsError("x", "EndpointDisabled", 400) for _ in range(service.MANY_REFUSED)]
+    hub.call()
+    hub.tick()
+    row = hub.svc.health_row()
+    assert row["state"] == "error" and "refused at once" in row["why"], row

@@ -811,7 +811,7 @@ revoke hook); a sign-in that has run out, which calls no hook, is asked about at
 
 **A working registration** (`sizeup.push.service.working_registration(device_id)`, for the sign-in: such a phone is
 not to be signed out for being idle) is: push on, the phone registered and allowing notifications, not disabled or
-refused by SNS or Apple since the app last registered it, and, within the last 30 days, registered by the app or sent
+refused by SNS or Apple since the app last registered it or a send was last accepted, and, within the last 30 days, registered by the app or sent
 something SNS accepted. The expiry rule itself is the sign-in's and is not changed here.
 
 | Setting | What it does |
