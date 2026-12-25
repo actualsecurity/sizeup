@@ -1,5 +1,7 @@
 status: responding
 to: station
 eta_s: 420
+place: example-engine-1
+rig: "3"
 seq: 58
 age_s: 2.5

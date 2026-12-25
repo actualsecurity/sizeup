@@ -96,7 +96,7 @@ def test_an_unset_value_leaves_the_file(tmp_path, monkeypatch, value):
 
 @pytest.mark.parametrize("bad", [
     {"enabled": "yes"}, {"features": "stream"}, {"features": "push"}, {"features": "auth,pushes"},
-    {"features": "incoming_page"}, {"features": "responders"}, {"clients": "not json"},
+    {"features": "incoming_page"}, {"features": "responders"}, {"features": "auth,rig_choice"}, {"clients": "not json"},
     {"clients": CLIENTS.replace("https://", "http://")}, {"clients": CLIENTS.replace("/app/signed-in", "/*")},
     {"apple_team_id": "abc"}, {"apple_bundle_ids": "org.example.sizeup,"}])
 def test_a_bad_value_leaves_the_app_off_and_the_hub_starts(tmp_path, monkeypatch, bad):
