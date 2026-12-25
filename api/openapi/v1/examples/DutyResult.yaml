@@ -1,4 +1,4 @@
 result: applied
-current: {"on": true, since: 1767225700.0, until: 1767247200.0, updated_at: 1767225700.0}
+current: {"on": true, since: 1767225700.0, until: 1767247200.0, updated_at: 1767225700.0, place: {id: example-engine-1, name: Example Engine Co. 1}}
 last_seq: 58
 server_time: 1767225701.0

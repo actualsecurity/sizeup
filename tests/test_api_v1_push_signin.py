@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import secrets
+import socket
 import threading
 import time
 import urllib.parse
@@ -134,6 +135,31 @@ def test_a_body_that_is_no_registration_is_refused(hub):
     assert hub.register(tok)[0] == 200
     s, out = hub.api("DELETE", "/api/v1/me/push", tok)
     assert s == 200 and out["registered"] is False and hub.ring() == 0
+
+
+def test_a_sign_in_ended_while_the_body_was_arriving_registers_nothing(hub):
+    tok = hub.sign_in()
+    body = json.dumps({"token": TOKEN, "environment": "production", "notifications": "authorized",
+                       "critical": "authorized"}).encode()
+    u = urllib.parse.urlsplit(hub.url)
+    with socket.create_connection((u.hostname, u.port), timeout=10) as s:
+        s.sendall((f"PUT /api/v1/me/push HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {tok['access_token']}\r\n"
+                   f"Content-Length: {len(body)}\r\n\r\n").encode() + body[:5])
+        time.sleep(0.5)                                # the request is admitted and its body being read
+        sign_out(hub, tok)
+        s.sendall(body[5:])
+        got = b""
+        while chunk := s.recv(4096):
+            got += chunk
+    assert got.split()[1] == b"401", got
+    assert hub.push.store.q("SELECT 1 FROM push_phones") == []
+
+
+def test_a_put_has_the_cap_on_bodies_being_read(hub, monkeypatch):
+    tok = hub.sign_in()
+    monkeypatch.setattr("sizeup.api.v1.limits.DEVICE_BODIES", 0)
+    s, out = hub.register(tok)
+    assert s == 429 and out["error"]["code"] == "rate_limited", out
 
 
 def test_a_registration_stops_working(hub):

@@ -1414,9 +1414,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                     self._account()
 
         def _other_v1(self, path: str, query: str) -> None:
-            self.close_connection = True     # a body may be left unread
+            self.close_connection = True     # a refused request's body is left unread
             if self._admit(path):
-                # (main's reader, as for a POST: the app's push routes are PUT, with a body; the connection closes anyway)
                 self._v1(path, query, lambda limit: self._body(limit, APP_BODY_S))
 
         do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _other_method

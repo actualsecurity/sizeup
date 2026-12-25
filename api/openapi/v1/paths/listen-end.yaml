@@ -1,0 +1,53 @@
+get:
+  operationId: endListen
+  summary: End a listen now
+  description: >
+    Releases the lease at once, so the station stops without waiting for it to lapse. Closing the connection does the
+    same, later. Safe to repeat: an unknown or another device's listen answers the same and nothing happens.
+  parameters:
+    - name: listen_id
+      in: path
+      required: true
+      description: From the listen's first line.
+      schema: {type: string, pattern: "^[0-9a-f]{32}$"}
+  responses:
+    "200":
+      description: Ended.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ended]
+            properties:
+              ended: {type: boolean}
+          example: {ended: true}
+    "401":
+      description: "Not signed in."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "rate_limited, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "updating, busy or unavailable, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "default":
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
