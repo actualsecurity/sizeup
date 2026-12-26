@@ -297,10 +297,8 @@ def test_only_the_apps_stream_hears_of_the_area(tmp_path):
         out.append(data)
         if b"event: hello" in data:
             feed.area_changed()
-        if f"event: {AREA_PING}".encode() in data:
-            feed.close()
 
-    Body(plan, lambda: None, lambda: False).run(write)
+    Body(plan, lambda: None, lambda: False).run(write, lambda: any(f"event: {AREA_PING}".encode() in d for d in out))
     assert b"event: area\ndata: {}\n\n" in out
     assert log.head() == 0
 
