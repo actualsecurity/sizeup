@@ -2,7 +2,10 @@
 container's memory, and admins only on the hub."""
 
 import json
+import subprocess
+import sys
 import tracemalloc
+from pathlib import Path
 
 import pytest
 
@@ -34,7 +37,16 @@ def test_it_is_off_until_started_and_a_snapshot_without_it_says_so(diag):
     assert "error" in diag.snap() and not tracemalloc.is_tracing()
 
 
-def test_the_diff_names_the_growing_line_and_type_and_nothing_of_the_data(diag):
+def test_the_diff_names_the_growing_line_and_type_and_nothing_of_the_data():
+    """In a process of its own: tracemalloc sees every thread, and whatever earlier tests left running in this one can
+    allocate more than the "leak" and push it out of the first lines."""
+    r = subprocess.run([sys.executable, "-c", "from tests.test_memdiag import diff_of_a_leak; diff_of_a_leak()"],
+                       cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def diff_of_a_leak():
+    diag = MemDiag(cgroup=lambda: None)
     diag.start()
     assert diag.snap()["traced"] >= 0 and "lines" not in diag.last      # the first: nothing to diff against yet
     HOARD.extend(Leak(SECRET + str(i)) for i in range(20000))           # the "leak": this file, Leak objects

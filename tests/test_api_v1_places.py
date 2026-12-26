@@ -343,7 +343,7 @@ def test_around_and_documents_go_with_it_when_the_hub_sends_them(cad, monkeypatc
     reads, val = cad.v1.reads, resolver(hdr("val"))
     monkeypatch.setattr(cad, "around", stand_in_around(cad, lambda _, inc: asked.append(inc) or {"weather": None}),
                         raising=False)
-    monkeypatch.setattr(reads, "_documents", lambda inc, may: asked.append((inc["bldg_key"], may)) or [], raising=False)
+    monkeypatch.setattr(reads, "_documents", lambda inc, may, placed: asked.append((inc["bldg_key"], may)) or [], raising=False)
 
     def ask(**on):
         return reads.place_size_up({"id": [place["id"]]}, val, {}, **on)[1]

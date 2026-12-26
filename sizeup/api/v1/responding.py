@@ -134,15 +134,19 @@ def _list(ctx, obj: dict) -> tuple:
     return answer(ctx.headers, {**obj, "server_time": time.time(), "rev": rev}, rev)
 
 
+def _auto_answers(ctx) -> bool:
+    return ctx.features.get("auto_answers") is True
+
+
 @_handler
 def get_responders(ctx, service, person, device):
-    return _list(ctx, service.responders.responders(_incident(ctx), person, device))
+    return _list(ctx, service.responders.responders(_incident(ctx), person, device, _auto_answers(ctx)))
 
 
 @_handler
 def put_response(ctx, service, person, device):
     iid = _incident(ctx)
-    out = service.responders.set_response(person, device, iid, _body(ctx))
+    out = service.responders.set_response(person, device, iid, _body(ctx), _auto_answers(ctx))
     return 200, {**out, "server_time": time.time()}
 
 

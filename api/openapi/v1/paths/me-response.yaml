@@ -5,7 +5,9 @@ put:
     Sets the signed-in person's own answer, replacing the one before. Nothing on the incident, its units or its
     chronology changes. Safe to send again: see `seq`. One phone's changes are ordered by `seq`; two phones of one
     person by when each was tapped (`age_s`). A retry is recognised before anything else, so it answers 200 even if
-    the call has closed since.
+    the call has closed since. With the `auto_answers` feature (#1334) an
+    automation may answer (`auto`) and the person may withdraw that answer (`withdrawn`): an answer by hand always
+    wins (docs/mobile-api.md 10.3).
   parameters:
     - name: id
       in: path
@@ -30,7 +32,7 @@ put:
           example:
             $ref: ../examples/ResponseResult.yaml
     "400":
-      description: "A body that is not the schema's, or breaks a rule in it (bad_request)."
+      description: "A body that is not the schema's, or breaks a rule in it (bad_request): also `auto: true` or `withdrawn` without the `auto_answers` feature."
       content:
         application/json:
           schema:

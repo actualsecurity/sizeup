@@ -225,6 +225,15 @@
     "*/WATER": "non-emergency",
     "RESCUE/WATER": "emergency"
   },
+  "_event_notice": [
+    "Events nobody responds to: the app and the console show them apart from the calls, as Notices (#1349). Keys as",
+    "event_class (TYPE/SUBTYPE, then */SUBTYPE, then TYPE): notice | call; not matched is a call. An emergency event is",
+    "never a notice, and a rule counts only while its type is non-emergency (event_class). Only where an event is",
+    "shown: no alert and no dispatching depends on it."
+  ],
+  "event_notice": {
+    "NOTIF": "notice"
+  },
   "_unit_statuses": [
     "The department's unit status codes (PCFD code sheet, 2026-10-07), in its order, with the names it gave",
     "(in sentence case) and its colors (read from a picture of its status list: approximate, adjust in Settings).",

@@ -114,6 +114,7 @@ class FakeHub:
         self.takeback_on_hold = False            # as #651: a worker gone gaming / paused loses its pre-alert jobs
         self.conns: set = set()
         self.gen = 0                             # bumped by stop(): a long poll of the old server takes no job
+        self.clock = time.monotonic              # the leases' clock (a test's own: they run out only as it says)
         self.port = 0
         self.server = None
         self.start()
@@ -174,7 +175,7 @@ class FakeHub:
 
     def _live(self, lease: str) -> dict | None:
         lv = self.leases.get(lease)
-        return lv if lv and not lv["closed"] and time.monotonic() < lv["expires"] else None
+        return lv if lv and not lv["closed"] and self.clock() < lv["expires"] else None
 
     def send(self, req, status: int, doc, headers: dict | None = None) -> None:
         data, ctype = (doc, "audio/wav") if isinstance(doc, bytes) else (json.dumps(doc).encode(), "application/json")
@@ -224,7 +225,7 @@ class FakeHub:
                 else:
                     j = self.pending.pop(0)
                     lease = secrets.token_hex(8)
-                    now = time.monotonic()
+                    now = self.clock()
                     self.leases[lease] = {"job": j, "expires": now + j["lease_s"], "cap": now + self.cap_s,
                                           "closed": False}
                     job = {"lease": lease, "id": j["id"], "kind": "traffic", "channel": "test-channel",
@@ -247,7 +248,7 @@ class FakeHub:
                         return self.send(req, 410, {"error": "no audio for this job: it went to another engine"})
                     return self.send(req, 200, live["job"]["wav"])
                 if action == "extend":
-                    now = time.monotonic()
+                    now = self.clock()
                     if not live:
                         return self.send(req, 409, {"error": "lease lost"})
                     live["expires"] = min(now + live["job"]["lease_s"], live["cap"])
@@ -415,6 +416,25 @@ def states(hub: FakeHub) -> list[str]:
     return [r[3]["state"] for r in hub.calls("/state")]
 
 
+def held_decode(whisper: FakeWhisper) -> threading.Event:
+    """whisper-server goes on "decoding" a job until the returned event is set (its health checks answer as before)."""
+    done = threading.Event()
+    silence = len(W.silence_wav(1.0))
+    whisper.before = lambda fields: None if len(fields.get("file", b"")) == silence else done.wait(60)
+    return done
+
+
+def job_rounds(worker: W.Worker) -> list:
+    """One entry for each finished round of the worker's jobs loop (call before running it)."""
+    rounds, step = [], worker.step
+
+    def counted() -> None:
+        step()
+        rounds.append(1)
+    worker.step = counted
+    return rounds
+
+
 # --- the job path --------------------------------------------------------------------------------------------------
 
 def test_claim_fetch_whisper_complete(tmp_path, hub, whisper):
@@ -454,12 +474,27 @@ def test_claim_fetch_whisper_complete(tmp_path, hub, whisper):
 
 
 def test_extend_while_inference_is_slow(tmp_path, hub, whisper):
-    whisper.delay = 0.6
-    hub.add_job("clip-slow", tone_wav(0.5), lease_s=0.2)
-    w = W.Worker(make_cfg(tmp_path, hub, whisper), run=no_smi)
+    """The lease is extended every lease_s/2 while whisper decodes, so a decode past the first lease keeps its job.
+    The worker's and the hub's leases run on one clock only the test moves."""
+    clock = Clock()
+    hub.clock = clock
+    decoded = held_decode(whisper)
+    hub.add_job("clip-slow", tone_wav(0.5), lease_s=6.0)
+    w = W.Worker(make_cfg(tmp_path, hub, whisper), run=no_smi, clock=clock)
+
+    def renewed() -> bool:                                 # the hub's lease: its full length again from now
+        with hub.cv:
+            return any(lv["expires"] == clock.t + 6.0 for lv in hub.leases.values())
     with running(w):
+        try:
+            wait_for(whisper.jobs, what="decoding")
+            for _ in range(3):                             # 9 s in all: past the 6 s lease it was claimed with
+                clock.t += 3.0
+                wait_for(renewed, what="the lease extended")
+        finally:
+            decoded.set()
         wait_for(lambda: hub.accepted(), what="the slow job completed")
-    assert len(hub.calls("/extend")) >= 2                  # every lease_s/2 while whisper ran
+    assert len(hub.calls("/extend")) >= 3
     assert not hub.calls("/release")
 
 
@@ -613,21 +648,24 @@ def test_no_nvidia_smi_is_manual_only():
 def test_auto_gaming_stops_claims_and_keeps_the_heartbeat(tmp_path, hub, whisper):
     smi = FakeSmi()
     w = W.Worker(make_cfg(tmp_path, hub, whisper), run=smi)
+    rounds = job_rounds(w)
     with running(w):
         wait_for(lambda: "online" in states(hub), what="online")
         smi.gpu = "95, 9000, 12282"
         wait_for(lambda: states(hub)[-1] == "gaming", what="gaming")
         last = hub.calls("/state")[-1][3]
         assert "95%" in last["reason"] and last["gpu"]["util_pct"] == 95
-        time.sleep(0.25)                                     # a claim in flight when it started comes back
-        claims, beats = len(hub.calls("/claim")), len(hub.calls("/state"))
+        n = len(rounds)                                      # a claim in flight when it started comes back
+        wait_for(lambda: len(rounds) >= n + 2, what="a jobs round all in gaming")
+        claims, beats, n = len(hub.calls("/claim")), len(hub.calls("/state")), len(rounds)
         hub.add_job("clip-g", tone_wav(1.0))
-        time.sleep(0.2)
+        wait_for(lambda: len(rounds) >= n + 3, what="jobs rounds with a job waiting")
+        wait_for(lambda: len(hub.calls("/state")) > beats, what="the heartbeat going on")
         assert len(hub.calls("/claim")) == claims
-        assert len(hub.calls("/state")) > beats
         smi.gpu = "1, 1200, 12282"                           # quiet for gaming_clear_s (0.3 s here)
         wait_for(lambda: hub.accepted(), what="the job once gaming ended")
-    assert states(hub)[-1] in ("online", "paused")
+        # (the job can be done before the heartbeat that says online again)
+        wait_for(lambda: states(hub)[-1] in ("online", "paused"), what="the hub told gaming ended")
 
 
 def test_manual_gaming_and_pause_from_the_cli(tmp_path, hub, whisper, capsys):
@@ -1431,18 +1469,20 @@ def test_hub_takes_back_on_gaming_and_heartbeats_go_on_while_decoding(tmp_path, 
     lease, not an error), and it drops a worker it hasn't heard from for 12 s, so the heartbeat runs during a decode."""
     cfg = make_cfg(tmp_path, hub, whisper)
     hub.takeback_on_hold = True
-    whisper.delay = 0.8
+    decoded = held_decode(whisper)
     hub.add_job("clip-slow", tone_wav(1.5), lease_s=6.0)
     w = W.Worker(cfg, run=no_smi)
     with running(w):
-        wait_for(lambda: whisper.jobs(), what="decoding")
-        beats = len(hub.calls("/state"))
-        time.sleep(0.3)
-        assert len(hub.calls("/state")) >= beats + 3              # heartbeats while whisper-server decodes
-        W.Control(cfg.control_path).set(gaming=True)
-        wait_for(lambda: hub.calls("/release"), what="the release try")
-        # the heartbeat and the release race: the hub took it back first (409, lost) or took the release (released)
-        wait_for(lambda: w.counts["lost"] + w.counts["released"] == 1, what="handed back or lost")
+        try:
+            wait_for(lambda: whisper.jobs(), what="decoding")
+            beats = len(hub.calls("/state"))
+            wait_for(lambda: len(hub.calls("/state")) >= beats + 3, what="heartbeats while whisper-server decodes")
+            W.Control(cfg.control_path).set(gaming=True)
+            wait_for(lambda: hub.calls("/release"), what="the release try")
+            # the heartbeat and the release race: the hub took it back first (409, lost) or took the release (released)
+            wait_for(lambda: w.counts["lost"] + w.counts["released"] == 1, what="handed back or lost")
+        finally:
+            decoded.set()
     assert ("already taken the job back" in caplog.text) == (w.counts["lost"] == 1)
     assert "release failed" not in caplog.text and not hub.accepted()
 

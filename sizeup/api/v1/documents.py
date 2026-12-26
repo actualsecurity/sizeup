@@ -33,6 +33,7 @@ DIFFERENT_A_DAY = 200                          # documents one person may open i
 #                                                count; an open call's documents and thumbnails never do)
 OPEN = ("queued", "pending", "active")        # a call's statuses while it is open
 DAY_S = 86400.0
+ON_CALL_S = 5.0                                # an open call's document, once seen, is not looked for again this long
 
 
 class Pages:
@@ -47,6 +48,7 @@ class Pages:
         self._failed: dict[tuple, float] = {}
         self._opened: dict[tuple, float] = {}
         self._day: dict[str, dict[int, float]] = {}            # person: document: first opened
+        self._on_call: dict[tuple, float] = {}                 # (document, role) an open call listed: when
         self._bytes = 0
 
     def first_open(self, key: tuple) -> bool:
@@ -58,6 +60,21 @@ class Pages:
                 self._opened.clear()
             self._opened[key] = now
             return True
+
+    def on_open_call(self, cad, doc: int, may: str, log) -> bool:
+        """_on_open_call, a yes remembered for ON_CALL_S: every page and Range request asks. A no is looked up again, so a
+        new call's documents are never refused from memory. Only for the day's limit: who may see one is never cached."""
+        now = self.clock()
+        with self._lock:
+            if now - self._on_call.get((doc, may), -ON_CALL_S) < ON_CALL_S:
+                return True
+        if not _on_open_call(cad, doc, may, log):
+            return False
+        with self._lock:
+            if len(self._on_call) >= 1000:
+                self._on_call.clear()
+            self._on_call[(doc, may)] = now
+        return True
 
     def within_day(self, person: str, doc: int, on_call) -> int:
         """0: this person may open this document (and it is counted, unless on_call() says an open call lists it). Else the
@@ -115,13 +132,20 @@ def _missing():
 
 
 def _on_open_call(cad, doc: int, may: str, log) -> bool:
-    """Whether a call that is open now lists this document: those are never refused at a fire, nor counted."""
+    """Whether a call that is open now lists this document: those are never refused at a fire, nor counted. A call whose
+    documents can't be read says nothing about the others."""
     try:
         calls = cad.store.q("SELECT bldg_key, lat, lon FROM incidents WHERE status IN (?, ?, ?)", OPEN)
-        return any(d["id"] == doc for inc in calls for d in cad.preplan_docs.for_incident(inc, may))
-    except Exception as e:  # noqa: BLE001 - not known: the document is given, not counted
-        log(f"api v1: open calls' documents not read ({type(e).__name__})")
+    except Exception as e:  # noqa: BLE001 - not known at all: the document is given, not counted
+        log(f"api v1: open calls not read ({type(e).__name__})")
         return True
+    for inc in calls:
+        try:
+            if any(d["id"] == doc for d in cad.preplan_docs.for_incident(inc, may)):
+                return True
+        except Exception as e:  # noqa: BLE001 - this call's only
+            log(f"api v1: an open call's documents not read ({type(e).__name__})")
+    return False
 
 
 def _busy(why: str):
@@ -144,9 +168,9 @@ def _row(cad, raw_id: str, may: str) -> dict | None:
 
 
 def _read(cad, row: dict, into, limits) -> tuple | None:
-    """The stored file's pieces into a file object, holding one of the few store-read slots; the error to answer, else
-    None."""
-    if not limits.open_store_read():
+    """The stored file's pieces into a file object, holding one of documents' own store-read slots; the error to
+    answer, else None."""
+    if not limits.open_document_read():
         return _busy("documents are slow to read just now: try again")
     try:
         opened = cad.preplan_docs.original(row)
@@ -162,7 +186,7 @@ def _read(cad, row: dict, into, limits) -> tuple | None:
     except OSError:                                  # DocStoreError too
         return _unavailable()
     finally:
-        limits.close_store_read()
+        limits.close_document_read()
     return None
 
 
@@ -213,7 +237,7 @@ def file(cad, pages: Pages, raw_id: str, principal, may, headers, limits, alive,
     if paging.matches(headers, etag.strip('"')):
         return 304, b"", row["mime"], h
     if wait := pages.within_day(principal.email.lower(), row["id"],
-                                lambda: _on_open_call(cad, row["id"], may(principal), log)):
+                                lambda: pages.on_open_call(cad, row["id"], may(principal), log)):
         return _enough(wait)
     if not limits.open_document(principal.device):
         return _busy("too many downloads at once: try again")
@@ -283,7 +307,7 @@ def page(cad, pages: Pages, raw_id: str, raw_page: str, query: dict, principal, 
     if paging.matches(headers, etag.strip('"')):
         return 304, b"", "image/jpeg", h
     if size == "screen" and (wait := pages.within_day(principal.email.lower(), row["id"],
-                                                      lambda: _on_open_call(cad, row["id"], may(principal), log))):
+                                                      lambda: pages.on_open_call(cad, row["id"], may(principal), log))):
         return _enough(wait)
     if not limits.open_document(principal.device):
         return _busy("too many downloads at once: try again")

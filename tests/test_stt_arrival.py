@@ -145,6 +145,9 @@ def test_fire_traffic_goes_up_ahead_of_older_airband(tmp_path, monkeypatch):
 
 
 def _fire_first(st, hub):
+    # An event already waits, so the STT lane does too. A transmission's STT input is queued before its own event (which
+    # waits for its text), and the lane never holds an input for it: without this one the airband's could go up at once.
+    st.link.outbox.add("note", {"id": "waiting"})
     first = _transmission(st, "HPNATC-1790000000100", "HPN ATC", voice(1.0, seed=1), False)
     assert wait(lambda: stt_rows(st, first.id), 10)
     later = _transmission(st, "FG1-1790000000200", "FG1", voice(1.0, seed=2), True)

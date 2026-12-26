@@ -11,6 +11,7 @@ import json
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 import wave
 
@@ -330,20 +331,38 @@ def test_a_page_goes_up_at_once_and_its_voice_after_the_tones_on_its_own(tmp_pat
 
 def test_the_radio_path_never_waits_on_the_encoding(tmp_path, monkeypatch):
     """App._stt only queues a reference: a slow encoder (a 60 s page on a busy station) holds no radio thread, and the
-    transmission's event is out before its STT input exists."""
+    transmission's event is out before its STT input exists. No wall-time budget (a loaded runner is slow for reasons
+    of its own): the encoding is held until the radio path has returned, and every wait the radio thread makes meanwhile
+    is noted, so a bounded one (result-or-timeout, a poll) shows as much as an endless one."""
+    import threading
     st = offline_station(tmp_path)
-    gate, seen = __import__("threading").Event(), []
+    gate, seen, ended, waits = threading.Event(), [], [], []
     real = sttinput._blob
 
     def slow(*a):
-        seen.append(__import__("threading").current_thread().name)
-        gate.wait(10)
+        seen.append(threading.current_thread().name)
+        gate.wait(30)
+        ended.append(True)
         return real(*a)
     monkeypatch.setattr(sttinput, "_blob", slow)
+    radio, cond_wait, sleep = threading.current_thread(), threading.Condition.wait, time.sleep
+
+    def noted_wait(cond, timeout=None):
+        # (not Thread.start's own wait for the new thread: the encoder starts its threads on the first clip)
+        if threading.current_thread() is radio and sys._getframe(2).f_code is not threading.Thread.start.__code__:
+            waits.append(("wait", timeout))
+        return cond_wait(cond, timeout)
+
+    def noted_sleep(s):
+        if threading.current_thread() is radio:
+            waits.append(("sleep", s))
+        sleep(s)
     try:
-        t0 = time.monotonic()
-        t = _transmission(st, "FG1-1790000000777", "FG1", voice(2.0), True, eng="aws")
-        assert time.monotonic() - t0 < 0.5
+        with monkeypatch.context() as m:
+            m.setattr(threading.Condition, "wait", noted_wait)
+            m.setattr(time, "sleep", noted_sleep)
+            t = _transmission(st, "FG1-1790000000777", "FG1", voice(2.0), True, eng="aws")
+        assert ended == [] and waits == []                  # back while the encoding is held, having waited on nothing
         assert queued(st, "traffic", t.id) is not None and stt_rows(st, t.id) == []
         assert wait(lambda: seen == ["hub-stt-input"], 5)
         gate.set()

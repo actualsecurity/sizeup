@@ -40,6 +40,7 @@ DOWNLOADS_PER_DEVICE, DOWNLOADS = 4, 64       # clip downloads being sent at onc
 DOCUMENTS_PER_DEVICE, DOCUMENTS = 4, 16       # site documents being sent: a share of their own, never the recordings'
 STORE_READS = 3                               # clips being fetched from the store at once, each holding a request slot;
                                               # the next is told 503 at once: a slow store can't take all 8
+DOCUMENT_READS = 2                            # ... and site documents' files, counted apart: a plan never takes a clip's
 META_RATE, META_BURST = 50.0, 600.0           # `meta`, from every address together
 SIGNIN_RATE, SIGNIN_BURST = 50.0, 600.0       # anonymous sign-in requests, every address together: their own
 SIGNIN_ADDR_RATE, SIGNIN_ADDR_BURST = 2.0, 120.0          # ... one address's (IPv6: one /64)
@@ -99,6 +100,7 @@ class Limits:
         self._downloads: dict[str, int] = {}
         self._documents: dict[str, int] = {}
         self._store_reads = threading.BoundedSemaphore(STORE_READS)
+        self._document_reads = threading.BoundedSemaphore(DOCUMENT_READS)
 
     def _take(self, buckets: dict, key: str, rate: float, burst: float, now: float) -> int:
         """0: taken. Else the seconds until a token is back. Caller holds the lock."""
@@ -289,6 +291,14 @@ class Limits:
     def documents(self) -> int:
         with self._lock:
             return sum(self._documents.values())
+
+    def open_document_read(self) -> bool:
+        """A site document is about to be fetched from the store: False, without waiting, when DOCUMENT_READS are
+        already. close_document_read after."""
+        return self._document_reads.acquire(blocking=False)
+
+    def close_document_read(self) -> None:
+        self._document_reads.release()
 
     def open_store_read(self) -> bool:
         """A clip is about to be fetched from the store: False, without waiting, when STORE_READS are already.

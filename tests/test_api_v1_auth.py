@@ -950,7 +950,7 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
                 else "incoming_page" if "incoming-page" in r.path else "stream" if live
                 else "listen" if r.path.startswith("/api/v1/listen")
                 else "responders" if r.path.endswith(("/responders", "/response", "/duty"))
-                else "rigs" if "/rig" in r.path else "push" if r.path.startswith("/api/v1/me/") else "documents" if r.path.startswith("/api/v1/documents/") else "reads")
+                else "rigs" if "/rig" in r.path else "site_info" if "/site" in r.path else "push" if r.path.startswith("/api/v1/me/") else "documents" if r.path.startswith("/api/v1/documents/") else "reads")
         assert r.flag == flag, (r.method, r.path)
         assert r.role in ("read", "dispatch", "app", "platform") if r.need == "device" else r.role == "", r.path
     assert {(r.method, r.path) for r in served} == {(m, p) for m, p in AUTH_PATHS if p != "/api/v1/me"} | {
@@ -1593,7 +1593,7 @@ def test_device_active_is_false_for_a_deactivated_person_even_if_the_revoke_neve
 def test_a_public_routes_bucket_is_named_on_the_route():
     from sizeup.api.v1.routes import ROUTES
 
-    assert all(r.bucket == "" for r in ROUTES)           # meta and /api/v1 routes: the default (meta's)
+    assert all(r.bucket in ("", "upload") for r in ROUTES)   # the default (meta's); "upload": no bucket, a large body
     rig = Rig()
     assert {r.bucket for r in rig.svc.routes()} == {"signin"}
 

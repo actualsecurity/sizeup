@@ -42,7 +42,7 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
     ([§6.1](#61-rig-location-from-a-phone-1285)), kept in memory only.
 
   - for a dispatcher, an admin, or a member an admin has given **Add site information** (a permission of the person),
-    a building's pre-plan points and site documents ([§5.4](#54-site-information-from-the-app-1327-spec-only),
+    a building's pre-plan points and site documents ([§5.4](#54-site-information-from-the-app-1327),
     2026-12-25). This is the one write to the CAD's database the app makes, and only to those two kinds of record.
 
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
@@ -1181,7 +1181,8 @@ Pre-plan **points** and their notes are already in the incident's detail (`prepl
   asked, for detail the picture doesn't show. Both take `Range`, so a cut download resumes. The hub allows a write 120 s,
   as for recordings, not the console's 30 s (#1249).
 - **A share of their own.** At most 4 documents (pages and files) being sent to a device, and 16 in all; the next is 503
-  `busy`. They are counted apart from recordings, so a slow document never holds one up.
+  `busy`. They are counted apart from recordings, so a slow document never holds one up. At most 2 documents are read from the store at
+  once, apart from the recordings' reads; the next is 503 `busy` with `Retry-After`.
 - **No call is needed.** Any signed-in active person may open any document the console would show them, whether or not a
   call is open there: site information is also read with no call. Looking around that way has a limit: a person may open
   200 different documents in 24 hours; the next is 429 `rate_limited` with `Retry-After`. **A document an open call lists is
@@ -1232,11 +1233,12 @@ The slow-changing points the web map shows that the app does not ship with (`siz
 - **Not here:** what the app ships with (exits, mileposts and track numbers from OpenStreetMap), the large GIS layers
   and anything live.
 
-### 5.4 Site information from the app (#1327, spec only)
+### 5.4 Site information from the app (#1327)
 
-Adding to a building's pre-plan (#456) and site documents (#459) from a phone, at any address, with no call. **Nothing
-here is served yet** and the paths are not in `openapi.yaml` (`tests/test_api_v1_site_spec.py` holds them). Behind a
-feature of its own, `site_info` (it needs `auth` and `documents`), off by default.
+Adding to a building's pre-plan (#456) and site documents (#459) from a phone, at any address, with no call. Behind a
+feature of its own, `site_info` (off by default; it needs `documents`, which serves the files it lists:
+[§5.2](#52-site-documents-1256-spec-only)). `place` is an id of the place search (#1257, the `lookup` feature); any
+other value is 404, and the app can use `lat` and `lon`.
 
 | Endpoint | What |
 |---|---|
@@ -1258,13 +1260,21 @@ feature of its own, `site_info` (it needs `auth` and `documents`), off by defaul
   removal names it; a stale one is 409 `version_conflict` and changes nothing. A change already made is 200.
 - **Audit:** as the website's edits: the Settings audit log and the person's activity.
 - **Uploads:** JPEG, PNG or PDF by content, at most 25 MB; a picture's metadata is removed. Read to a file as it arrives,
-  outside v1's request slots and the store's lock; one at a time on the hub, apart from the console's own two, so a slow
-  phone never makes a dispatcher wait. Per person at most 100 a day (429 `daily_limit` with the seconds until one more
-  is taken, apart from ordinary throttling's `rate_limited`); per building at most 200 documents and 200 points. The
-  details header is at most 8192 characters: a full note and title in non-Latin text are about 4500 once URI-encoded.
+  outside v1's request slots and the store's lock: up to four at once, one a person; then checked and stored one at a
+  time, apart from the console's own two, so a slow phone never makes a dispatcher or another phone wait. A body must
+  come at 8 KB a second or better after its first minute, with no pause over 30 s; there is no other time limit.
+- **What the app can count on:** to a signed-in upload of at most 25 MB, every answer arrives (the body is read first,
+  even when the answer is already known), so a stored file's resend is answered as stored. A 401, a body over 25 MB, a
+  flag off, or more such answers at once than the hub reads for, may close the connection instead: the app checks its
+  token and the file's size before sending, and treats a lost connection as "send again" with a back-off. The details
+  header is at most 8192 characters: a full note and title in non-Latin text are about 4500 once URI-encoded.
+- **Limits:** per person a day, 100 files, 30 refused files and 200 points (429 `daily_limit` with the seconds until one
+  more is taken, apart from ordinary throttling's `rate_limited`); per building 200 documents and 200 points, a moved
+  point counting where it goes. A place is in our area (400 otherwise); a point, a photo's place and a move are within
+  1000 m of the building.
 - **With no signal:** `me.site_info` is what the app keeps to offer an add in a building. It is a hint: the write is
   checked again.
-- **On a call:** the size-up's documents gain optional `lat`, `lon`, `heading` and `note`.
+- **On a call:** the size-up's documents (#1256) gain optional `lat`, `lon`, `heading` and `note`.
 - **Not here:** aligning a floor plan to the building (the website), replacing a file, offline drafts on the hub.
 
 ---
@@ -1456,7 +1466,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) and `documents` (with `auth`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
@@ -1817,6 +1827,25 @@ hub works `state` out from the status's role in Settings > Lists as it is now: f
 `responding`, no role (and an unknown code) is `other`, and the other roles keep their meaning. Both are under the
 unit's `rev`.
 
+**Rigs assumed to be going.** A full department call puts its department's rigs on as dispatched, before
+anything says which went. While nothing does (no en route or on location time, and no status, person, county listing or
+page naming the rig since), the rig is assumed: the console and the app draw it lighter. A unit of a call
+(`schemas/Assignment.yaml`, wherever a call is served: list, snapshot, detail, changes) and a unit of the board
+(`schemas/Unit.yaml`) then carry `assumed: true`; the field is left out otherwise, and on a cleared row. The hub has one
+rule for it (`assumed()` in `sizeup/cad/store.py`), the console's; the app never works it out from times or statuses.
+It is under the call's and the unit's `rev`, and the change stream announces both when it changes. Neither the alert's
+words nor the push payload changes, and the lock screen card is not asked to mark these rigs.
+
+**Notices (#1349).** Settings > Lists marks event types nobody responds to (TYPE/SUBTYPE, then */SUBTYPE,
+then TYPE, as `event_class`; the Notification type is one from the start). An incident of such a type carries
+`notice: true` wherever it is served (list, snapshot, detail, changes); the field is left out otherwise. A rule counts
+only while the type itself is non-emergency. An emergency, or an event the alerts treat as one (an emergency page on it
+or nested in it, an emergency folded into it), is never a notice: a call upgraded to an emergency drops the field at once. It is under the call's `rev`, so an upgrade or a
+changed setting moves it and the change stream announces the call. A client never works it out from the type. The app
+lists notices apart from the calls, leaves them out of the number on Calls and off the widget's open call, starts no lock
+screen card for one and ends an open card when a read says its call is now a notice. The hub starts no card itself, and
+which alerts are sent, to whom, and what they say do not change.
+
 ### 10.2 The size-up as built (#1215)
 
 `GET /api/v1/incidents/{id}/size-up` answers `schemas/SizeUp.yaml`: the nearest hydrants, the building and the
@@ -2039,6 +2068,40 @@ its changes are kept 1 year like the others, so the history does show when the p
 and `ETag` also cover `mine` (never `server_time`), so as with an incident's detail the app takes an entry as "refetch"
 and does not compare the two. Expiry changes a list without a write, so the recorder also checks on a timer. A client
 ignores a kind it does not know.
+
+**Answers an automation sends (#1334).** The app can be told by an automation (Shortcuts) to answer a call.
+Behind `auto_answers`, off by default, which needs `responders`. The rule (decided 2026-12-25): **an automation never
+overrides an answer given by hand.** The app also offers it only for an open call from the last 30 minutes; the hub
+checks that the call is open.
+
+`PUT /api/v1/me/incidents/{id}/response` takes `auto: true`, and the status `withdrawn`. The hub decides, over all the
+cards of one call, as they are read together:
+
+| Write | The person's answer now | Result |
+|---|---|---|
+| `auto` | none, or automatic | ordered as any other write (`seq`, the tap) |
+| `auto` | given by hand, even one since expired; or withdrawn | `superseded` |
+| by hand | automatic | `applied`, even if tapped earlier or sent with a lower `seq` |
+| `withdrawn` | none, or automatic, expired too | `applied`: `current` is null |
+| `withdrawn` | given by hand | `superseded` |
+
+- **By hand** is every write without `auto: true`, so those of older apps too.
+- **Withdrawn** is not "not coming": the person is not listed or counted, as before they answered. No automatic answer
+  for that call applies afterwards, whenever it was tapped; an answer by hand does. It is taken when the automatic
+  answer has not arrived yet, so an Undo is never lost to the order two sends arrive in. It is never 422 and never
+  refused for a low `seq`; a call that has closed is 409 `call_closed` as for any new answer.
+- **Two cards that become one call:** an answer by hand on either is the one shown, however late the automatic one on
+  the other was tapped. A withdrawal on either holds for both.
+- **Who knows it was automatic:** the person only (`mine.auto`, `current.auto`), as for automatic duty. To others it is
+  an answer.
+- **Off:** `auto: true` and `withdrawn` are 400 `bad_request`, so nothing automatic is ever stored as given by hand.
+  `auto` is left out of answers. What was stored keeps its rules: a withdrawn answer stays gone.
+- **Going back a version** is safe in any order for what is stored: a withdrawal is kept apart from the answers, and the automatic rows it
+  takes back stop counting, so an older hub shows nothing for that person. (An older hub would fail on a status it does
+  not know, so `withdrawn` is never stored as one.) An automatic answer that was not withdrawn reads there as an
+  ordinary one.
+  A write with `auto` sent **to** an older hub is taken there as given by hand (it does not know the field), and
+  `withdrawn` is refused.
 
 **Later, not designed:** schedules (fields on `DutyEntry`), messages (their own
 resource), pushes for these, and showing them on the web console.

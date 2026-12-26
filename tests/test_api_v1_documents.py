@@ -12,7 +12,8 @@ import pytest
 
 from sizeup import docfiles, docstore
 from sizeup.api.v1 import documents
-from sizeup.api.v1.limits import DOCUMENTS, DOCUMENTS_PER_DEVICE, DOWNLOADS, DOWNLOADS_PER_DEVICE, Limits
+from sizeup.api.v1.limits import (DOCUMENT_READS, DOCUMENTS, DOCUMENTS_PER_DEVICE, DOWNLOADS, DOWNLOADS_PER_DEVICE, STORE_READS,
+                                    Limits)
 from tests.test_api_v1_reads import conforms, get, hdr, seed, v1_for
 from tests.test_preplan_docs import pdf, png
 
@@ -264,16 +265,64 @@ def call_status(cad, status: str) -> None:
 def test_an_open_calls_documents_are_never_refused_or_counted(cad, monkeypatch):
     monkeypatch.setattr(documents, "DIFFERENT_A_DAY", 1)
     api = v1(cad)
+    now = [1000.0]
+    api.reads._pages.clock = lambda: now[0]
     for doc in (cad.sheet, cad.photo):                              # more than the day's limit, on the call: none counted
         assert fetch(api, FILE.format(id=doc), who="jordan")[0] == 200
         assert fetch(api, PAGE.format(id=doc, page=1), who="jordan")[0] == 200
     call_status(cad, "closed")
+    now[0] += documents.ON_CALL_S                                   # (what was seen on the call is forgotten)
     assert fetch(api, FILE.format(id=cad.sheet), who="jordan")[0] == 200      # the first with no call
     assert fetch(api, FILE.format(id=cad.photo), who="jordan")[0] == 429
     assert fetch(api, PAGE.format(id=cad.photo, page=1), who="jordan", query="size=thumb")[0] == 200
     call_status(cad, "active")                                      # a fire there: the limit is out of the way
     assert fetch(api, FILE.format(id=cad.photo), who="jordan")[0] == 200
     assert fetch(api, PAGE.format(id=cad.photo, page=1), who="jordan")[0] == 200
+
+
+def test_one_calls_fault_does_not_take_the_others_off_the_limit(cad, monkeypatch):
+    real, broken = cad.preplan_docs.for_incident, []
+
+    def for_incident(inc, may):
+        if not broken:
+            broken.append(True)
+            raise ValueError("example")
+        return real(inc, may)
+    monkeypatch.setattr(cad.preplan_docs, "for_incident", for_incident)
+    lines = []
+    # the first call's look-up raises: the next one still lists the document, and one nobody lists is not exempt
+    assert documents._on_open_call(cad, int(cad.sheet), "view", lines.append) is True
+    broken.clear()
+    assert documents._on_open_call(cad, 999999, "view", lines.append) is False
+    assert lines == ["api v1: an open call's documents not read (ValueError)"] * 2
+
+
+def test_an_open_calls_document_is_remembered_a_few_seconds(cad, monkeypatch):
+    now, asked = [1000.0], []
+    pages = documents.Pages(clock=lambda: now[0])
+    monkeypatch.setattr(documents, "_on_open_call", lambda c, doc, may, log: asked.append(doc) or doc == 1)
+    for doc in (1, 1, 2, 2):                                        # a yes is remembered, a no is asked again
+        assert pages.on_open_call(cad, doc, "view", print) is (doc == 1)
+    assert asked == [1, 2, 2]
+    now[0] += documents.ON_CALL_S
+    assert pages.on_open_call(cad, 1, "view", print) and asked == [1, 2, 2, 1]
+
+
+def test_document_reads_have_places_of_their_own(cad):
+    lim = Limits()
+    for _ in range(STORE_READS):
+        assert lim.open_store_read()
+    for _ in range(DOCUMENT_READS):
+        assert lim.open_document_read()
+    assert not lim.open_document_read() and not lim.open_store_read()
+    api = v1(cad)
+    for _ in range(STORE_READS):                                    # clips' places all taken: a document still opens
+        assert api.limits.open_store_read()
+    assert fetch(api, FILE.format(id=cad.sheet))[0] == 200
+    for _ in range(DOCUMENT_READS):
+        assert api.limits.open_document_read()
+    status, _, headers = fetch(api, FILE.format(id=cad.photo))
+    assert status == 503 and headers["Retry-After"] == "2"
 
 
 @pytest.mark.parametrize("mime", ["image/png", "image/jpeg"])

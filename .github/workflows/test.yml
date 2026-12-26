@@ -58,11 +58,12 @@ jobs:
           set -eu
           # strategy.job-index counts from 0, the tool's shards from 1
           SHARD=$(( ${{ strategy.job-index }} + 1 ))
-          python tools/ci_shard.py "$SHARD" "${{ strategy.job-total }}" > /tmp/shard-all.txt 2>/tmp/shard-err.txt \
-            || { cat /tmp/shard-err.txt; exit 1; }
-          # the browser tests run in the `ui` job (#1093), not here
-          python tools/ci_shard.py --files | bash tools/ci_ui_files.sh > /tmp/ui-files.txt
-          grep -vxFf /tmp/ui-files.txt /tmp/shard-all.txt > /tmp/shard-files.txt || true
+          # the browser tests run in the `ui` job (#1093), not here: taken out before the split, or the shards that
+          # held them would end up with less work than the others
+          python tools/ci_shard.py --files > /tmp/all-files.txt 2>/tmp/shard-err.txt || { cat /tmp/shard-err.txt; exit 1; }
+          bash tools/ci_ui_files.sh < /tmp/all-files.txt > /tmp/ui-files.txt
+          grep -vxFf /tmp/ui-files.txt /tmp/all-files.txt > /tmp/our-files.txt
+          python tools/ci_shard.py "$SHARD" "${{ strategy.job-total }}" --from /tmp/our-files.txt > /tmp/shard-files.txt
           echo "shard $SHARD of ${{ strategy.job-total }}: $(wc -l < /tmp/shard-files.txt) test files"
       - name: "The runner before the tests (#984: what it has, so a shortage later shows against it)"
         run: bash tools/ci_resources.sh snapshot "before the tests"

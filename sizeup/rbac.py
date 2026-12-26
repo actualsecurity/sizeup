@@ -80,7 +80,7 @@ SECTION_TIER = {
     # lists and the department's data
     "event_types": "app", "event_subtypes": "app", "dispositions": "app", "received_via": "app",
     "unit_statuses": "app", "location_qualifiers": "app", "notification_kinds": "app",
-    "event_class": "app", "type_subtypes": "app", "geo_town_order": "app", "status_flow": "app",
+    "event_class": "app", "event_notice": "app", "type_subtypes": "app", "geo_town_order": "app", "status_flow": "app",
     "feed_types": "app", "places": "app", "common_places": "app", "local_addresses": "app", "units": "app",
     "department_units": "app", "runcards": "app", "notif_rules": "app",
     # dispatch wording, tones, reminders

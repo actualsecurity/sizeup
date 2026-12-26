@@ -125,12 +125,6 @@ def _nested_in(cad, r: dict, now: float) -> int:
     return int(offer["into"]) if offer.get("nest") is True else 0
 
 
-def _nested_emergency(cad, iid: int) -> dict | None:
-    """The first emergency page shown inside this call, else None."""
-    return cad.store.one("SELECT c.created_at, c.type, c.subtype FROM page_merges m JOIN incidents c ON c.id = "
-                         "m.card_id WHERE m.into_id = ? AND m.nested = 1 AND c.emergency ORDER BY c.created_at", (iid,))
-
-
 def _first_seen_late(cad, r: dict, now: float) -> bool | None:
     """A feed's event first seen long after its dispatch (an outage, a first run): the CAD's own note says so, but it is
     written after the incident is, so the feed's own time is read too. None: not known yet."""
@@ -152,10 +146,9 @@ def _first_seen_late(cad, r: dict, now: float) -> bool | None:
 # (this runs every second under the CAD's lock; an OR would read every event there is).
 DISPATCH_SQL = (
     "SELECT i.id, i.type, i.subtype, i.address, i.address_alert, i.geo_label, i.unit, i.emergency, i.source, "
-    "i.source_ref, i.status, i.disposition, i.created_at, u.at AS upgraded, p.at AS paged, p.type AS page_type, "
-    "p.subtype AS page_subtype, EXISTS (SELECT 1 FROM events e WHERE e.incident_id = i.id AND e.kind = 'feed' AND "
+    "i.source_ref, i.status, i.disposition, i.created_at, u.at AS upgraded, EXISTS (SELECT 1 FROM events e WHERE e.incident_id = i.id AND e.kind = 'feed' AND "
     "e.text LIKE '%first seen % after its dispatch') AS old FROM incidents i "
-    "LEFT JOIN incident_upgrades u ON u.incident_id = i.id LEFT JOIN incident_page_emergencies p ON p.incident_id = i.id "
+    "LEFT JOIN incident_upgrades u ON u.incident_id = i.id "
     "WHERE i.id IN (SELECT id FROM incidents INDEXED BY incidents_created WHERE created_at >= ? "
     "UNION ALL SELECT incident_id FROM incident_upgrades INDEXED BY incident_upgrades_at WHERE at >= ? "
     "UNION ALL SELECT incident_id FROM incident_page_emergencies INDEXED BY incident_page_emergencies_at "
@@ -171,12 +164,15 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
 def _dispatches(cad, now: float, since: float) -> list[Alert]:
     rows = cad.store.q(DISPATCH_SQL, (since, since, since))
     out = []
+    pages = cad.store.page_emergencies([r["id"] for r in rows if not r["emergency"]])   # (the rule notices go by too)
     for r in rows:
-        inside = None if r["emergency"] or r["paged"] else _nested_emergency(cad, r["id"])
-        if inside:                                              # as one attached to it would make it
-            r = dict(r, paged=max(inside["created_at"], r["created_at"]), page_type=inside["type"],
-                     page_subtype=inside["subtype"])
-        paged = bool(r["paged"]) and not r["emergency"]          # an emergency page on a non-emergency event
+        page = pages.get(r["id"])
+        if page:                                                 # (a nested card counts as one attached to it would)
+            r = dict(r, paged=max(page["at"], r["created_at"]) if page["nested"] else page["at"],
+                     page_type=page["type"], page_subtype=page["subtype"])
+        else:
+            r = dict(r, paged=None, page_type="", page_subtype="")
+        paged = bool(r["paged"])                                 # an emergency page on a non-emergency event
         emergency = bool(r["emergency"]) or paged
         if not (r["source"] in CALL_SOURCES or emergency):
             continue

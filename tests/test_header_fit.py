@@ -258,6 +258,28 @@ def check(m, what):
     assert m["spill"] == [], f"{what}: spills over its neighbour: {m['spill']} ({m['steps']})"                           # hh:mm:ss, whole
 
 
+def folded(m):
+    """How deep the fold is, by priority: a step later in the order outweighs all before it. Not the count of folded
+    steps: one that only hides (Zulu) may be back past the tabs' labels, so the deeper fold can have as few."""
+    order = ["tools", "brand", "title", "resign", "wx", "date", "zulu", "tabs", "chips", "dots", "links", "tight", "squeeze"]
+    return sum(1 << order.index(s) for s in m["steps"])
+
+
+# nothing stays folded that there is room for: each folded step that only hides, and the last one, taken off alone,
+# leaves less than HYST px (the spacers' width, less any overflow)
+STUCK = """() => {
+  const h = document.querySelector('body > header'), steps = HeaderFit.state().steps;
+  const hides = ['tools', 'brand', 'title', 'resign', 'wx', 'date', 'zulu'];
+  return steps.filter((s, i) => (hides.includes(s) || i === steps.length - 1)).filter((s) => {
+    h.classList.remove('fold-' + s);
+    const room = h.scrollWidth > h.clientWidth ? -1
+      : [...h.querySelectorAll(':scope > .spacer')].reduce((a, c) => a + c.getBoundingClientRect().width, 0);
+    h.classList.add('fold-' + s);
+    return room >= HeaderFit.HYST;
+  });
+}"""
+
+
 def shot(pg, name, width):
     d = os.environ.get("SIZEUP_SHOTS")
     if d:
@@ -346,7 +368,7 @@ def test_in_a_browser_it_folds_when_the_content_grows_and_comes_back_after(heade
     m1 = pg.evaluate(FITS)                                  # (after the observer's microtask: no frame in between)
     check(m1, "busy, same width")
     assert m1["runs"] - m0["runs"] <= 2, (m0["runs"], m1["runs"])                 # one change, one fit (two calls)
-    assert len(m1["steps"]) > len(m0["steps"]), (m0["steps"], m1["steps"])
+    assert folded(m1) > folded(m0), (m0["steps"], m1["steps"])
     # the source back to ok: what folded for it comes back
     header.set(QUIET)
     pg.evaluate("""(s) => {
@@ -355,7 +377,9 @@ def test_in_a_browser_it_folds_when_the_content_grows_and_comes_back_after(heade
     }""", sources(*QUIET["src"]))
     m2 = pg.evaluate(FITS)
     check(m2, "quiet again")
-    assert len(m2["steps"]) < len(m1["steps"]), (m1["steps"], m2["steps"])
+    assert folded(m2) < folded(m1), (m1["steps"], m2["steps"])
+    assert len(m2["steps"]) <= len(m0["steps"]) + 2, (m0["steps"], m2["steps"])     # (+2: as after the resizes below)
+    assert pg.evaluate(STUCK) == [], m2["steps"]
     # resizing narrower and back: never over, and back where it was
     for w in (1300, 1100, 900, 1100, 1366):
         pg.set_viewport_size({"width": w, "height": 800})

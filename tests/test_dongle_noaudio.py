@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import stat
+import threading
 import time
 from types import SimpleNamespace
 
@@ -442,6 +443,38 @@ def test_the_probe_skips_a_lent_or_held_dongle_and_a_refused_claim_is_no_try(st,
     assert app._noaudio["uhf-b"]["tries"] == 0                              # couldn't try (None): no try counted
 
 
+def probe_clock(monkeypatch, opens_after_s=0.0, stops_after_reads=None) -> list[float]:
+    """app._probe's clock and select for this thread, so what its gap and stall limits see is the dongle's script, never
+    how soon a loaded machine ran the stand-in program. The dongle gives nothing until opens_after_s of this clock, and
+    nothing after stops_after_reads reads: each such wait costs its timeout. Else the program is waited for however
+    long it takes and each read costs 0.1 s. The returned [seconds passed] is kept up to date."""
+    me, now, pipes = threading.current_thread(), [0.0], {}
+    real_select, real_time = appmod.select_mod, appmod.time
+
+    def select(r, w, x, timeout=None):
+        if threading.current_thread() is not me:
+            return real_select.select(r, w, x, timeout)
+        opened, reads = pipes.setdefault(r[0], [now[0], 0])
+        if now[0] - opened < opens_after_s or reads == stops_after_reads:
+            now[0] += timeout
+            return [], [], []
+        ready = real_select.select(r, w, x, 30.0)
+        now[0] += 0.1
+        pipes[r[0]][1] += 1
+        return ready
+
+    class Clock:
+        def monotonic(self):
+            return now[0] if threading.current_thread() is me else real_time.monotonic()
+
+        def __getattr__(self, name):
+            return getattr(real_time, name)
+
+    monkeypatch.setattr(appmod, "select_mod", SimpleNamespace(select=select))
+    monkeypatch.setattr(appmod, "time", Clock())
+    return now
+
+
 @pytest.mark.parametrize("body, ok", [("exec cat /dev/zero\n", True), ("head -c 4096 /dev/zero\nexec sleep 30\n", False)])
 def test_the_probe_wants_audio_the_whole_time_and_lets_go_only_its_own_claim(st, monkeypatch, tmp_path, body, ok):
     plugged, logs, make, resets = st
@@ -451,6 +484,7 @@ def test_the_probe_wants_audio_the_whole_time_and_lets_go_only_its_own_claim(st,
     app._sdr_arrivals()
     exe = _exe(tmp_path, body)
     monkeypatch.setattr(app, "_probe_argv", lambda idx, mhz: [exe])
+    probe_clock(monkeypatch, stops_after_reads=None if ok else 1)
     assert app._probe("uhf-b") is ok
     assert claims.holder("uhf-b") is None                                    # its own claim, let go
     claims.claim("uhf-b", "reception test")                                 # a claim of ours already there: kept
@@ -492,8 +526,8 @@ def test_a_bad_entry_that_raises_is_logged_and_skipped(st, tmp_path, monkeypatch
     assert not app._noaudio and any("entry 'uhf-b' skipped (ZeroDivisionError)" in x for x in logs)
 
 
-@pytest.mark.parametrize("body, ok", [("sleep 1.5\nexec cat /dev/zero\n", True), ("exec sleep 30\n", False)])
-def test_the_probe_gives_a_slow_dongle_its_stall_time_to_open(st, monkeypatch, tmp_path, body, ok):
+@pytest.mark.parametrize("body, opens_after_s, ok", [("exec cat /dev/zero\n", 1.5, True), ("exec sleep 30\n", 99.0, False)])
+def test_the_probe_gives_a_slow_dongle_its_stall_time_to_open(st, monkeypatch, tmp_path, body, opens_after_s, ok):
     plugged, logs, make, resets = st
     monkeypatch.setattr(appmod, "NOAUDIO_PROBE_LEN_S", 1.0)
     monkeypatch.setattr(fm, "STALL_S", 3.0)
@@ -501,9 +535,9 @@ def test_the_probe_gives_a_slow_dongle_its_stall_time_to_open(st, monkeypatch, t
     out(app, "South 2")
     exe = _exe(tmp_path, body)
     monkeypatch.setattr(app, "_probe_argv", lambda idx, mhz: [exe])
-    t0 = time.monotonic()
+    passed = probe_clock(monkeypatch, opens_after_s=opens_after_s)
     assert app._probe("uhf-b") is ok
-    assert time.monotonic() - t0 < 6
+    assert passed[0] < 6
 
 
 def test_saves_from_two_threads_never_share_a_temp_file(st, tmp_path):

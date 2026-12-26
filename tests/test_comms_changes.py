@@ -63,6 +63,7 @@ def make(tmp_path):
     c.comms.log = c.said.append
     t = clock.t
     c.inc = _event_with(c, ["E63"], clock)
+    assert c.voice.wait(30)                   # (its dispatch's voice is written on a thread of its own: done before any trace)
     c.record_traffic(tx("fg-1", t + 1, rig="E63", radio_id="4242098", text="engine 63 on location"))
     c.record_traffic(tx("fg-2", t + 2, text="a made-up key-up"))
     c.record_traffic(dict(tx("pg-1", t + 3, "South 2", text="a made-up page"), tones=[{"a_hz": 1000.0, "b_hz": 2000.0, "names": [], "ours": False}]))
@@ -386,9 +387,10 @@ def test_deferred_entries_are_written_by_the_timer_once_and_readers_see_them(tmp
         finally:
             holder.execute("ROLLBACK")
     c.store.after_commit = locked_flush
-    c.comms.retext("fg-1", "kept for later", "done")
-    assert c.comms._deferred
-    before, n = c.comms.ours_rev, len(c.comms._deferred)
+    with c.store.lock:                        # the timer writes under it: not before this thread has seen them kept
+        c.comms.retext("fg-1", "kept for later", "done")
+        assert c.comms._deferred
+        before = c.comms.ours_rev
     c.store.after_commit = flush
     deadline = time.monotonic() + 5
     while c.comms._deferred and time.monotonic() < deadline:

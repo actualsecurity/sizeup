@@ -15,6 +15,12 @@ by the tap, dated as receive time less age_s. "Thing" is one call's answer, the 
 Standing down (not coming, duty off, pause, off, out) is taken even with a low seq when it was tapped more than
 RESTART_S after everything that phone sent before: its counter started over.
 
+Automatic answers (#1334): an answer whose body has "auto" was sent by an automation. One given by hand always wins
+over it: the automatic one is not applied over it, the hand one is applied over an automatic one whatever its tap or
+seq, and of two cards read together the hand one counts. Withdrawing one (Undo) is a row of its own thing
+"withdrawn:<incident>", never a status of an answer, and the automatic rows it takes back are marked not applied: a
+version from before this, which reads only "call:" rows that applied, shows nothing for them.
+
 Two cards for one call (CadCalls.family): a page merged into, or nested in, the county's card, a page card the hub
 attached to the call (dismissed, its paging report moved there), and a feed's duplicate
 folded into the kept call. Answers stay on the card they were given on and are read together: each person counts once,
@@ -517,6 +523,10 @@ class Responders:
             if r[3] >= since[r[5]] and (until is None or r[3] <= until):
                 per[r[5]] = r
         per = {t: r for t, r in per.items() if not (cuts and t in cuts and r[2] > cuts[t])}
+        withdrawn = bool(stood or any(Responders._auto(r) for r in per.values())) and \
+            Responders._withdrawn(db, person, since, cuts)
+        if withdrawn:
+            per = {t: r for t, r in per.items() if not Responders._auto(r)}
 
         def tap(r):
             return r[2], r[0]
@@ -526,16 +536,18 @@ class Responders:
             gone |= moved or set()
             rows = [r for r in db.execute("SELECT id, device, acted_at, received_at, body, thing FROM responder_changes "
                                           "WHERE person = ? AND applied = 1 AND thing = ? ORDER BY id", (person, thing))
-                    if r[3] >= made and r[2] <= split and (until is None or r[3] <= until)]
+                    if r[3] >= made and r[2] <= split and (until is None or r[3] <= until)
+                    and not (withdrawn and Responders._auto(r))]
             if not rows or json.loads(rows[-1][4])["status"] != "not_coming":
                 continue
             if moved is None:
                 kept[thing] = rows[-1]
                 continue
             for m in moved:
-                if m in per and tap(per[m]) <= tap(rows[-1]):
+                if m in per and (tap(per[m]) <= tap(rows[-1]) or Responders._auto(per[m]) and not Responders._auto(rows[-1])):
                     replaced[m] = max(replaced.get(m, rows[-1]), rows[-1], key=tap)
-        own = any(thing not in gone for thing in per)        # they answered this call itself
+        # they answered this call itself (an automation's answer does not count against one given by hand)
+        own = any(thing not in gone and not Responders._auto(r) for thing, r in per.items())
         for m, r in replaced.items():
             del per[m]
             if not own:
@@ -543,19 +555,37 @@ class Responders:
         per.update(kept)
         if not per:
             return None
-        r = max(per.values(), key=lambda r: (r[2], r[0]))
+        by_hand = [r for r in per.values() if not Responders._auto(r)]
+        r = max(by_hand or per.values(), key=tap)
         return {"id": r[0], "device": r[1], "acted_at": r[2], "received_at": r[3], "body": json.loads(r[4]), "thing": r[5]}
+
+    @staticmethod
+    def _auto(row) -> bool:
+        """Was this stored row's answer sent by an automation."""
+        return bool(json.loads(row[4]).get("auto"))
+
+    @staticmethod
+    def _withdrawn(db, person: str, since: dict[str, float], cuts: dict[str, float] | None = None) -> bool:
+        """Has the person withdrawn an automatic answer on any of these cards (of one taken out since: before it was)."""
+        return any(db.execute("SELECT 1 FROM responder_changes WHERE person = ? AND thing = ? AND applied = 1 AND "
+                              "received_at >= ? AND acted_at <= ? LIMIT 1",
+                              (person, "withdrawn:" + thing[5:], made, (cuts or {}).get(thing, math.inf))).fetchone()
+                   for thing, made in since.items() if thing.startswith("call:"))
 
     def _change(self, db, person: str, device: str, thing: str, current: Callable[[], dict | None], since: float,
                 seq: int, digest: str, acted: float, now: float, down: bool,
-                make: Callable[[dict | None], dict], check: Callable[[], None]) -> str:
+                make: Callable[[dict | None], dict], check: Callable[[], None], auto: bool = False,
+                withdrawn: Callable[[], bool] = lambda: False) -> str:
         """Records one change -> applied | unchanged | superseded. current() -> the value now; make(current) -> the
-        value to store; check() refuses a new change (never a retry). down: it stands down."""
+        value to store; check() refuses a new change (never a retry). down: it stands down. auto: an automation sent it;
+        withdrawn(): the person has taken an automatic answer back."""
         mine = (person, device, thing, since)
         seen = db.execute("SELECT id, digest, acted_at FROM responder_changes WHERE person = ? AND device = ? AND thing = ? "
                           "AND received_at >= ? AND seq = ? ORDER BY id DESC LIMIT 1", (*mine, seq)).fetchone()
+        # (by hand: what an automation sent never stands in its way)
+        hand = "" if auto else " AND json_extract(body, '$.auto') IS NULL"
         last, tapped = db.execute("SELECT MAX(seq), MAX(CASE WHEN applied = 1 THEN acted_at END) FROM responder_changes "
-                                  "WHERE person = ? AND device = ? AND thing = ? AND received_at >= ?", mine).fetchone()
+                                  f"WHERE person = ? AND device = ? AND thing = ? AND received_at >= ?{hand}", mine).fetchone()
         restarted = down and tapped is not None and seq <= last and acted > tapped + RESTART_S
         cur = current()
         if seen is not None and not restarted:
@@ -566,6 +596,10 @@ class Responders:
         # (another phone's value, or this phone's on another card of the call: seq says nothing, the tap does)
         applied = not (last is not None and last > seq and not restarted) and not (
             cur is not None and (cur["device"], cur["thing"]) != (device, thing) and cur["acted_at"] > acted)
+        if auto:
+            applied = applied and not (cur is not None and not cur["body"].get("auto")) and not withdrawn()
+        elif cur is not None and cur["body"].get("auto"):
+            applied = True
         db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, applied, "
                    "body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (person, device, thing, seq, digest, acted, now, int(applied), json.dumps(make(cur))))
@@ -649,7 +683,7 @@ class Responders:
                     self._link(card)
                     done.update(self.calls.family(card)[1])
 
-    def _response(self, person: dict, row: dict | None, at: float) -> dict | None:
+    def _response(self, person: dict, row: dict | None, at: float, own: bool = False) -> dict | None:
         """The answer as shown, at time `at` (now; a closed call: when it closed); None: none, or expired."""
         if row is None:
             return None
@@ -659,7 +693,8 @@ class Responders:
         return {"person": person, "status": b["status"], "to": b["to"], "eta_at": b["eta_at"],
                 "updated_at": row["acted_at"],
                 **({"place": self._place(b["place"])} if b.get("place") else {}),
-                **({"rig": b["rig"]} if b.get("rig") else {})}
+                **({"rig": b["rig"]} if b.get("rig") else {}),
+                **({"auto": True} if own and b.get("auto") else {})}      # (the person is told, nobody else)
 
     def _getting(self, person: str, place, rig) -> dict:
         """{place?, rig?} as stored, of those we know; {} for a person who isn't asked. Never a refusal: that they are
@@ -680,11 +715,21 @@ class Responders:
         return {"places": sites, "rigs": [{**{k: v for k, v in r.items() if k != "station"},
                                            "place_id": at.get(r["station"])} for r in rigs]}
 
-    def set_response(self, person: str, device: str, iid: int, body: dict) -> dict:
-        """PUT /api/v1/me/incidents/{id}/response -> {result, current}."""
+    def set_response(self, person: str, device: str, iid: int, body: dict, auto_answers: bool = False) -> dict:
+        """PUT /api/v1/me/incidents/{id}/response -> {result, current}. auto_answers: that feature is on; without it
+        `auto` and `withdrawn` are refused, so that nothing automatic is stored as given by hand."""
         self._leader()
         seq, age = _order(body)
         status, to, eta = body.get("status"), body.get("to"), body.get("eta_s")
+        auto = body.get("auto", False)
+        if not isinstance(auto, bool):
+            raise Invalid("auto: true or false")
+        if (auto or status == "withdrawn") and not auto_answers:
+            raise Invalid("automatic answers are off: send only what a person did")
+        if status == "withdrawn":
+            if auto or any(body.get(k) not in (None, "") for k in ("to", "eta_s", "place", "rig")):
+                raise Invalid("withdrawn: by hand, with no other field")
+            return self._withdraw(person, device, iid, seq, age)
         if status not in ("responding", "arrived", "not_coming"):
             raise Invalid("status: responding, arrived or not_coming")
         if to not in (None, "station", "scene") or (status == "responding" and to is None) \
@@ -699,7 +744,7 @@ class Responders:
             raise Invalid("place, rig: an id")
         if getting and (status, to) != ("responding", "station"):
             raise Invalid("place, rig: only while responding to the station")
-        digest = _digest({"status": status, "to": to, "eta_s": eta, **getting})
+        digest = _digest({"status": status, "to": to, "eta_s": eta, **getting, **({"auto": True} if auto else {})})
         who = self._person(person)[person]
         getting = self._getting(person, getting.get("place"), getting.get("rig"))
         self._link(iid)
@@ -717,17 +762,60 @@ class Responders:
                 goes = cur["body"]["to"]                      # where they were responding to
             if goes == "station" and status == "arrived" and cur is not None and cur["body"]["to"] == "station":
                 has = {k: cur["body"][k] for k in ("place", "rig") if cur["body"].get(k)}      # ... and for what
-            return {"status": status, "to": goes, "eta_at": None if eta is None else acted + eta, **has}
+            return {"status": status, "to": goes, "eta_at": None if eta is None else acted + eta, **has,
+                    **({"auto": True} if auto else {})}
 
         with self._tx() as db:
             def current():
                 return self._current(db, person, scope.since, call.closed_at, scope.cuts, scope.stood)
 
             result = self._change(db, person, device, f"call:{iid}", current, scope.since[f"call:{iid}"], seq, digest,
-                                  acted, now, status == "not_coming", make, check)
+                                  acted, now, status == "not_coming", make, check, auto,
+                                  lambda: self._withdrawn(db, person, scope.since, scope.cuts))
             cur = current()
         self._changed()
-        return {"result": result, "current": self._response(who, cur, call.closed_at or now),
+        return {"result": result, "current": self._response(who, cur, call.closed_at or now, auto_answers),
+                "last_seq": self._last_seq(person, device)}
+
+    def _withdraw(self, person: str, device: str, iid: int, seq: int, age: float) -> dict:
+        """Takes back the person's automatic answers to a call, the one still on its way too. Never over an answer by
+        hand, and never refused for its seq."""
+        who = self._person(person)[person]
+        self._link(iid)
+        scope = self._call(iid)
+        call, now = scope.call, self.clock()
+        thing = f"withdrawn:{iid}"
+        with self._tx() as db:
+            def current():
+                return self._current(db, person, scope.since, call.closed_at, scope.cuts, scope.stood)
+
+            retry = db.execute("SELECT applied FROM responder_changes WHERE person = ? AND device = ? AND thing = ? AND "
+                               "received_at >= ? AND seq = ?",
+                               (person, device, thing, scope.since[f"call:{iid}"], seq)).fetchone()
+            if not retry and not call.open:
+                raise CallClosed("the call is closed")
+            cur = current()
+            if cur is not None and not cur["body"].get("auto") or retry and not retry[0]:
+                result = "superseded"                        # given by hand
+            elif retry:
+                result = "unchanged"
+            else:
+                result = "applied"
+            if not retry:
+                applied = result == "applied"
+                db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, "
+                           "applied, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}')",
+                           (person, device, thing, seq, _digest({"status": "withdrawn"}), now - age, now, int(applied)))
+                if applied:
+                    # only what counts on this call: never a card parted from it (`stood`), and of one taken out
+                    # since, only what was tapped before that
+                    for t in scope.since:
+                        db.execute("UPDATE responder_changes SET applied = 0 WHERE person = ? AND thing = ? AND "
+                                   "acted_at <= ? AND json_extract(body, '$.auto') IS NOT NULL",
+                                   (person, t, scope.cuts.get(t, math.inf)))
+                cur = current()
+        self._changed()
+        return {"result": result, "current": self._response(who, cur, call.closed_at or now, True),
                 "last_seq": self._last_seq(person, device)}
 
     def answered(self) -> bool:
@@ -739,16 +827,24 @@ class Responders:
         call, items, _counts = self._answers(iid, self.people.active())
         return call.open, items
 
-    def responders(self, iid: int, me: str, device: str) -> dict:
+    def responders(self, iid: int, me: str, device: str, auto_answers: bool = False) -> dict:
         """GET /api/v1/incidents/{id}/responders, without server_time and rev."""
         people = self.people.active()
         self._link(iid)
         call, items, counts = self._answers(iid, people)
         choice = self._rig_choice(me, iid) if call.open else None
-        return {"incident_id": str(iid), "open": call.open, "items": items, "counts": counts,
-                "mine": next((x for x in items if x["person"]["id"] == me), None),
+        mine = next((x for x in items if x["person"]["id"] == me), None)
+        if mine is not None and auto_answers and self._mine_is_auto(iid, me):
+            mine = {**mine, "auto": True}                    # (a copy: `items` never says it)
+        return {"incident_id": str(iid), "open": call.open, "items": items, "counts": counts, "mine": mine,
                 **({"rig_choice": choice} if choice is not None else {}),
                 "last_seq": self._last_seq(me, device)}
+
+    def _mine_is_auto(self, iid: int, me: str) -> bool:
+        scope = self._call(iid)
+        with self.mdb._lock:
+            row = self._current(self.mdb.db, me, scope.since, scope.call.closed_at, scope.cuts, scope.stood)
+        return row is not None and bool(row["body"].get("auto"))
 
     def _answers(self, iid: int, people: dict) -> tuple[Call, list[dict], dict]:
         """(the call, the answers as shown, their counts). Reads only."""
