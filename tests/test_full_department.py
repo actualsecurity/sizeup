@@ -902,8 +902,9 @@ def test_two_towns_a_narrowed_departments_rigs_are_never_put_back(rig):
     assert sdept(rig, iid) == sorted([*PC, "L30"])
     rig.paged(text="Port Chester Fire Department, Engine 60, respond to a fire alarm, I 999 southbound mile marker 12.6.")
     assert sdept(rig, iid) == ["E60", "L30"]
+    rig.at(300)                                                  # past the initial window
     rig.paged(text="Port Chester Fire Department, full department, respond to a fire alarm, I 999 southbound mile marker 12.6.")
-    rig.at(200)
+    rig.at(400)
     rig.tick()
     assert sdept(rig, iid) == ["E60", "L30"]
 
@@ -950,3 +951,53 @@ def test_the_sweeps_cost(rig):
     rig.tick()
     rig.cad.store.db.set_trace_callback(None)
     assert len(seen) < 60, len(seen)
+
+
+# -- the initial window: the latest reading decides -----------------------------------------------------------------
+
+PAGE_ONE_UNIT = f"Port Chester Fire Department, Engine 60, respond to a fire alarm, {ADDR}."
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_within_the_window_the_latest_reading_decides_both_ways(rig, removed):
+    full(rig)
+    assert rig.rigs() == sorted(PC)
+    rig.at(40)
+    rig.paged(text=PAGE_ONE_UNIT)
+    assert rig.rigs() == ["E60"]
+    if removed:                                              # a person takes one back off what a page put on
+        rig.person("E60", "AV")
+    rig.at(48)
+    rig.paged()
+    rig.tick()
+    rig.tick()
+    assert rig.rigs() == sorted(set(PC) - ({"E60"} if removed else set()))
+    lines = [t for t in rig.lines() if t.startswith("Full department:") or "taken off" in t]
+    assert [t.split(":")[0] for t in lines] == ["Full department", "Page", "Full department"]
+    assert len(rig.on_call()) == len(set(rig.on_call()))
+
+
+def test_after_the_window_only_a_page_saying_full_department_puts_it_back(rig):
+    full(rig)
+    rig.at(40)
+    rig.paged(text=PAGE_ONE_UNIT)
+    rig.at(170)
+    rig.paged()                                              # the first page read again, late
+    rig.paged("p2", PAGE)                                    # a later full department page, not saying it
+    rig.tick()
+    assert rig.rigs() == ["E60"]
+    rig.at(220)
+    rig.paged("p3", PAGE_SAID)
+    rig.tick()
+    assert rig.rigs() == sorted(PC)
+
+
+def test_a_repeat_within_the_window_puts_a_narrowed_set_back(rig):
+    rig.county()
+    rig.at(34)
+    rig.paged(text=PAGE_ONE_UNIT)
+    assert rig.rigs() == ["E60"]
+    rig.at(90)
+    rig.paged("p2", PAGE_SAID)
+    rig.tick()
+    assert rig.rigs() == sorted(PC)

@@ -12,9 +12,10 @@ gets, so automation puts them on, as dispatched.
             dispatch, on a call opened while 60 Control mode and the switch were on, with no rig put on by hand before.
             Never on a non-emergency event, a drill, mutual aid (the county's words or a page's) or a call with no type;
             never once the county has it over
-    pages   rigs named by the call's first page, that page read again, or a page within REPEAT_S of it take the set
-            off (the departments that page's tones or rigs are of). Any later page naming a rig adds it and takes nothing
-            off; a later full department page adds the set
+    pages   within REPEAT_S of the call's first page (that page, read again by the other speech engine, or repeated)
+            the latest reading of a department decides, both ways: rigs named take its set off, a full department puts
+            it on, back too. After that a page naming a rig adds it and takes nothing off, and only a later page that
+            says "full department" puts back a department narrowed away (any full department page adds one that wasn't)
     once    the set goes on once (auto_full). After that only a pair and the spare are looked at again (at any age)
     assumed a rig on by this rule alone that nothing says went (sizeup/cad/store.py assumed()): another call takes it
             (the county lists it, a page names it, it is heard responding there, a person, a newer full department); a
@@ -44,7 +45,7 @@ from sizeup.radio.tones import base_name
 
 SILENT_S = 90.0                  # no page this long after the run's dispatch: its placeholder alone is enough
 CREATION_S = 60.0                # a report's versions this long after its first are still the call's creation
-REPEAT_S = 120.0                 # the call's announcement said again: a page naming rigs still narrows
+REPEAT_S = 120.0                 # the initial window: the first page, its re-readings, a repeat: the latest decides
 MAX_AGE_S = 600.0                # the set goes on only this long after that dispatch
 NOT_TYPES = ("MA", "DRILL")
 UNMANNED = "UNMANNED"            # out of service, but no reason to send the spare engine
@@ -105,7 +106,7 @@ class _Snap:
         self.runs = {k: [dict(r, rigs=json.loads(r["rigs"]), holders=json.loads(r["holders"])) for r in v]
                      for k, v in per("SELECT * FROM auto_full_runs WHERE incident_id IN ({}) ORDER BY rowid").items()}
         self.pages = {k: [json.loads(r["data"]) for r in v]
-                      for k, v in per("SELECT * FROM auto_full_pages WHERE incident_id IN ({})").items()}
+                      for k, v in per("SELECT * FROM auto_full_pages WHERE incident_id IN ({}) ORDER BY rowid").items()}
         self.reports = {k: [dict(r, data=json.loads(r["data"] or "{}")) for r in v] for k, v in per(
             f"SELECT incident_id, source, ref, rank, data FROM source_reports WHERE source != '{PAGING}' AND "
             "merged_into = '' AND incident_id IN ({}) ORDER BY rank, first_seen, ref").items()}
@@ -224,12 +225,12 @@ class FullDept:
         toned = {dept_key(base_name(t)) for t in tones}
         new = {"heard": heard, "kind": kind, "full": full, "said": said, "named": named,
                "covered": sorted({dept_key(d) for d in depts} | toned), "role": sorted(toned - own),
-               "mutual": mutual_aid(" ".join(getattr(inc, "page_text", None) or []))}
+               "mutual": mutual_aid(" ".join(getattr(inc, "page_text", None) or [])), "read": self.clock()}
         r = self.store.one("SELECT data FROM auto_full_pages WHERE incident_id = ? AND page = ?", (iid, page))
         if r is not None:                        # read again: the new reading, where it has one
             old = json.loads(r["data"])
             if not kind:
-                new.update(kind=old["kind"], full=old["full"], said=old["said"], named=old["named"])
+                new.update(kind=old["kind"], full=old["full"], said=old["said"], named=old["named"], read=old["read"])
             elif kind == UNITS and not named:
                 new["named"] = old["named"]
             new.update(heard=old["heard"], covered=sorted({*old["covered"], *new["covered"]}),
@@ -239,28 +240,34 @@ class FullDept:
                        (iid, page, json.dumps(new)))
 
     def _agg(self, pages: list) -> dict | None:
-        """What the call's pages say together: the initial reading (the first page's, or the last of those naming rigs
-        within REPEAT_S of it), what later ones add, and the departments reached."""
+        """What the call's pages say together. In the initial window (within REPEAT_S of the first page) each
+        department goes by the latest reading that reached it: "units" (narrowed), or "full" ({department: said
+        outright}); "lift": those read full within the window, which may undo an earlier narrowing. "later" and
+        "later_named": what pages after the window add."""
         if not pages:
             return None
-        pages = sorted(pages, key=lambda x: x["heard"])
-        first = pages[0]
-        window = [n for n, x in enumerate(pages) if x["heard"] - first["heard"] <= REPEAT_S and x["kind"] == UNITS]
-        out = {"at": first["heard"], "kind": UNITS if window else first["kind"], "full": [] if window else first["full"],
-               "said": not window and first["said"], "named": set(), "later": {}, "later_named": set()}
-        for n, x in enumerate(pages):
-            if n in window:
-                out["named"] |= set(x["named"])
-            elif n > (window[-1] if window else 0):
+        start = min(x["heard"] for x in pages)
+        decides: dict[str, dict] = {}
+        later: dict[str, bool] = {}
+        later_named: set = set()
+        for x in sorted(pages, key=lambda x: x["read"]):      # (stable: a tie goes by the order written)
+            if x["heard"] - start <= REPEAT_S:
+                if x["kind"]:
+                    for d in {*x["covered"], *(self._dept(c) for c in x["named"])}:
+                        decides[d] = x
+            else:
                 for d in x["full"]:
-                    out["later"][d] = bool(out["later"].get(d) or x["said"])
-                out["later_named"] |= set(x["named"])
+                    later[d] = bool(later.get(d) or x["said"])
+                later_named |= set(x["named"])
+        units = {d for d, x in decides.items() if x["kind"] == UNITS}
+        full = {d: x["said"] for d, x in decides.items() if x["kind"] == FULL and d in x["full"]}
         own = {d for x in pages for d in x["covered"] if d not in x["role"]}
-        out["covered"] = {d for x in pages for d in x["covered"]}
-        out["initial"] = {d for n, x in enumerate(pages) if n == 0 or n in window for d in x["covered"]}
-        out["role"] = out["covered"] - own
-        out["mutual"] = any(x["mutual"] for x in pages)
-        return out
+        covered = {d for x in pages for d in x["covered"]}
+        return {"at": start, "units": units, "full": full, "later": later, "later_named": later_named,
+                "kind": UNITS if units else FULL if full else "",
+                "lift": {d for d in full if decides[d]["read"] - start <= REPEAT_S} | {d for d, v in later.items() if v},
+                "named": {c for d, x in decides.items() if d in units for c in x["named"]},
+                "covered": covered, "role": covered - own, "mutual": any(x["mutual"] for x in pages)}
 
     # -- the call -----------------------------------------------------------------------------------------------
 
@@ -366,14 +373,10 @@ class FullDept:
             return r is not None and d in r["rigs"]
 
         def said(d):
-            return bool(pages and ((pages["said"] and d in pages["full"]) or pages["later"].get(d)))
+            return bool(pages and (pages["full"].get(d) or pages["later"].get(d)))
 
-        def by_units(d):                         # the initial page named rigs: its tones' and its rigs' departments
-            return bool(pages and pages["kind"] == UNITS
-                        and d in pages["initial"] | {self._dept(c) for c in pages["named"]})
-
-        later = pages["later"] if pages else {}
-        gone = sorted({*away, *(d for d in self._sets() if by_units(d))} - set(later))
+        # narrowed away: the initial window's reading names rigs, or did; only "lift" puts one back
+        gone = sorted({*away, *(pages["units"] if pages else ())} - (pages["lift"] if pages else set()))
         off = [d for d in done if d in gone or (named(d) and not said(d))]
         if off:
             self._narrow(iid, off, pages)
@@ -387,8 +390,7 @@ class FullDept:
             return                               # mutual aid said on a page: we go with what is asked for
         want: dict[str, str] = {}
         if pages:
-            want.update({d: "radio" for d in pages["full"] if pages["kind"] == FULL and (not named(d) or said(d))})
-            want.update({d: "radio" for d in pages["later"] if not named(d) or said(d)})
+            want.update({d: "radio" for d in [*pages["full"], *pages["later"]] if not named(d) or said(d)})
         for d, t in self._silent(reports):
             if named(d) or d in gone or (pages and (d in pages["role"] or (pages["kind"] and d in pages["covered"]))):
                 continue
@@ -412,7 +414,7 @@ class FullDept:
             opened = []
         if opened:                               # (a report never seen open: a person's)
             src = "radio" if any(want[d] == "radio" for d in times) else "county"
-            self._add(iid, times, src, reports[0])
+            self._add(iid, times, src, reports[0], back=any(d in away for d in times))
             self._save(iid, "on", [*done, *times])
 
     def _silent(self, reports: list[dict]) -> list[tuple[str, float]]:
@@ -506,8 +508,8 @@ class FullDept:
     def _out(self, u: dict | None) -> bool:
         return u is not None and self.store.lists.role(u["status"]) == "oos" and u["status"] != UNMANNED
 
-    def _add(self, iid: int, depts: dict, src: str, data: dict) -> None:
-        """depts: department -> its dispatch time."""
+    def _add(self, iid: int, depts: dict, src: str, data: dict, back: bool = False) -> None:
+        """depts: department -> its dispatch time. back: put on again after being narrowed away (its line is now's)."""
         units, sets = self._units(), self._sets()
         pick: list[dict] = []
         at: dict[int, float] = {}
@@ -526,7 +528,8 @@ class FullDept:
         if not ids:
             return
         names = [r["name"] for r in self._assumed_q(iid) if r["aid"] in ids]
-        self.auto._step(iid, "full", src, f"{LINE}{', '.join(names)} dispatched", min(at.values()), ref=json.dumps(ids),
+        self.auto._step(iid, "full", src, f"{LINE}{', '.join(names)} dispatched",
+                        self.clock() if back else min(at.values()), ref=json.dumps(ids),
                         own_event=True, operator=op)
 
     def _choose(self, iid: int, pair: list) -> list[dict]:
@@ -730,7 +733,7 @@ class FullDept:
             s = self.snap()
             left = self._agg(s.pages.get(into, []))
             runs = s.runs.get(into, [])
-            keep = {*(left["full"] if left and left["kind"] == FULL else ()), *(left["later"] if left else ())}
+            keep = {*(left["full"] if left else ()), *(left["later"] if left else ())}
             for d in done:
                 r = self._mention(runs, d)
                 if r is not None and d in r["holders"] and d not in r["rigs"] and not (left and d in left["covered"]):

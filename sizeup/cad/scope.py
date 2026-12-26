@@ -341,10 +341,10 @@ class Scope:
         before = json.loads(r["page"]) if r is not None and r["page"] else None
         if before and before[0] == UNITS and got[0] == FULL and not upgrade(inc, before[3] if len(before) > 3 else []):
             # no evidence of an upgrade (a repeat that lost the names): the reading stands; its tones kept as seen
+            self._read(iid, inc, got)                    # (the full department rule goes by its own window)
             got = (UNITS, list(before[1]))
             units = []
             line = before[2] if len(before) > 2 else ""
-            self._read(iid, inc, got)
             return self._reading(iid, *got, note=note, line=line, tones=seen)
         self._read(iid, inc, got)
         return self._reading(iid, *got, note=note, line=page_line(heard, list(units or []), tones, typ, text=text),
