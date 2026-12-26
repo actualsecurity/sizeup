@@ -295,10 +295,16 @@ class Reads:
         """The radio IDs behind the call's alarms, for alarm_line to leave out."""
         return self._safe(lambda: self._cad.alarms.radio_ids_on(iid))
 
+    def dispatching(self) -> dict | None:
+        """Who is dispatching (#1398, automode.said), or None where the CAD has no modes. Never cached: a read made
+        because of a switch must not get the mode before it."""
+        auto = getattr(self._cad, "auto", None)
+        return None if auto is None else auto.said()
+
     # -- the reads ------------------------------------------------------------------------------------------------
 
     def snapshot(self, headers, mine=None) -> tuple:
-        """mine: what is the signed-in person's own (`my_rig`), added to the body and to its rev."""
+        """mine: the optional parts (`my_rig`, the person's own; `dispatching`), added to the body and to its rev."""
         incs = [s for _, s in self.incidents_all() if s["status"] in OPEN][:SNAPSHOT_MAX]
         units = [u for _, u in self.units_all()][:UNITS_MAX]
         alarms = self.alarms_all()
@@ -557,12 +563,18 @@ def _serve(ctx, fn):
 
 def snapshot(ctx):
     def read(r):
-        mine = None
+        mine = {}
         if (ctx.features or {}).get("rigs") and r.rigs() is not None:
             try:
-                mine = {"my_rig": rigs.my_rig(r, ctx.principal)}
+                mine["my_rig"] = rigs.my_rig(r, ctx.principal)
             except Exception as e:  # noqa: BLE001 - the rig's part never costs the calls their snapshot
                 r.log(f"api v1: my rig: {type(e).__name__}")
+        if (ctx.features or {}).get("dispatching"):
+            try:
+                if (said := r.dispatching()) is not None:
+                    mine["dispatching"] = said
+            except Exception as e:  # noqa: BLE001 - nor does this
+                r.log(f"api v1: dispatching: {type(e).__name__}")
         return r.snapshot(ctx.headers, mine)
     return _serve(ctx, read)
 

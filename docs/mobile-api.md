@@ -458,7 +458,7 @@ change, at-least-once delivery deduplicated by `(kind, id, rev)` (`rev` is compa
   phone a seq it already has. The log never writes to cad.sqlite.
 - Writes to it are batched off the request path, and none happen at startup (the startup-writes rule, PR #507).
 - **As built (#561):** `sizeup/api/v1/changelog.py` (the log, the recorder, the feed), `changes.py`, `stream.py`, `rev.py`.
-  The log lives in `hub.sqlite`; kinds are `incident`, `unit`, `alarm`, `responders`, `duty` and `incoming_page` (the radio
+  The log lives in `hub.sqlite`; kinds are `incident`, `unit`, `alarm`, `responders`, `duty`, `incoming_page` and `dispatching` (the radio
   log and positions are not logged); a deletion is a row with an empty `rev`. `410 cursor_too_old` carries `oldest` (the smallest cursor still
   served), `409 epoch_changed` the new `epoch`. Events: `hello`, `change`, `heartbeat`, `close`.
   **DEVIATION from the design:** the SSE `id` and `Last-Event-ID` carry `<epoch>-<seq>` (not a bare cursor), so
@@ -2110,6 +2110,25 @@ page naming the rig since), the rig is assumed: the console and the app draw it 
 rule for it (`assumed()` in `sizeup/cad/store.py`), the console's; the app never works it out from times or statuses.
 It is under the call's and the unit's `rev`, and the change stream announces both when it changes. Neither the alert's
 words nor the push payload changes, and the lock screen card is not asked to mark these rigs.
+
+**Who is dispatching (#1398).** The snapshot has an optional `dispatching` (`schemas/Dispatching.yaml`), behind the
+`[mobile]` feature `dispatching`, off by default: the department-wide mode of
+[#311](https://github.com/actualsecurity/sizeup/issues/311) (`sizeup/cad/automode.py`), for every signed-in person, as
+the console's header shows it to every role.
+
+- `mode` is `60control` or `pcfd`. It is a plain string: a client ignores the whole object for a mode it doesn't know.
+- `label` is the words to show: "60 Control is dispatching", "PCFD is dispatching".
+- `since` is when the mode was last switched: the time stored with the mode in the CAD's database, so it is the same
+  after a restart or a handover. Left out while there is no such record (never switched).
+- Who switched it is not said.
+- Left out with the feature off. An app shows nothing then: it never assumes 60 Control.
+- **A switch reaches an open app at once.** The snapshot's `rev` and ETag cover `dispatching`, the hub reads it for
+  each snapshot (not from a cached list, so a read made because of the change never gets the old mode), and the change
+  stream and `GET /api/v1/changes` get a kind `dispatching`, id `current`, whose `rev` is the object's. The app then reads the
+  snapshot again. The console's switch waits for none of this: the change log is written off the request's thread.
+- **An older app** ignores the new field. It doesn't know the new change kind: it ignores it, or, as the iPhone app of
+  2026-12 does, reads its lists once more.
+- The switch itself sends no alert.
 
 **Notices (#1349).** Settings > Lists marks event types nobody responds to (TYPE/SUBTYPE, then */SUBTYPE,
 then TYPE, as `event_class`; the Notification type is one from the start). An incident of such a type carries
