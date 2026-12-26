@@ -514,6 +514,77 @@ def recheck_pdf(pdf: bytes, original: int) -> None:
         raise bad
 
 
+# -- a page as a small picture, for the app (#1256) ------------------------------------------------------------------------
+# Its own child, as confined as RENDER_SRC's: the file is one the hub already stored (a PDF saved again without anything
+# active, a picture without its metadata), drawn or scaled and written as a JPEG. argv [pdf | image, page, max px,
+# address space MB]; stdin the file; stdout the JPEG.
+VIEW_S = 20.0                     # the child, at most
+VIEW_MAX_PIXELS = {"image/png": 30_000_000, "image/jpeg": 50_000_000}   # a picture with more is not drawn at all
+VIEW_WAIT_S = 1.0                 # for the render slot (uploads use it too): a phone is told to ask again
+VIEW_SRC = r"""
+import io, os, sys
+try:
+    os.nice(19)
+except OSError:
+    pass
+try:
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (15, 15))
+    resource.setrlimit(resource.RLIMIT_AS, (int(sys.argv[4]) << 20, int(sys.argv[4]) << 20))
+except (ImportError, ValueError, OSError):
+    pass
+mode, page, max_px = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+data = sys.stdin.buffer.read()
+from PIL import Image, ImageOps
+Image.MAX_IMAGE_PIXELS = 100_000_000
+if mode == "pdf":
+    import pypdfium2 as pdfium
+    p = pdfium.PdfDocument(data)[page - 1]
+    w, h = p.get_size()
+    im = p.render(scale=min(max_px / max(w, h, 1.0), 4.0), rev_byteorder=True).to_pil()
+else:
+    im = Image.open(io.BytesIO(data))
+    im.draft("RGB", (max_px, max_px))               # a big JPEG is decoded already reduced
+    im = ImageOps.exif_transpose(im)
+if "A" in im.getbands() or "transparency" in im.info:      # see-through parts white, as paper: not black
+    im = im.convert("RGBA")
+    im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im)
+im = im.convert("RGB")
+im.thumbnail((max_px, max_px), Image.LANCZOS)
+b = io.BytesIO()
+im.save(b, "JPEG", quality=80, optimize=True)
+sys.stdout.buffer.write(b.getvalue())
+"""
+
+
+class Busy(Refused):
+    """The render slot is taken: ask again."""
+
+
+def page_image(data: bytes, mime: str, page: int, max_px: int) -> bytes:
+    """One page (1-based; a picture is page 1) as a JPEG at most max_px on its longer side, never scaled up beyond a
+    PDF's 288 dpi. Busy when another file is being read; Refused when this one can't be drawn (a picture with more
+    pixels than VIEW_MAX_PIXELS before anything decodes it)."""
+    mode = "pdf" if mime == "application/pdf" else "image"
+    if mode == "image":
+        w, h = png_size(data) if mime == "image/png" else clean_jpeg(data)[1:]
+        if w * h > VIEW_MAX_PIXELS[mime]:
+            raise Refused("the picture has too many pixels to draw")
+    if not _RENDER.acquire(timeout=VIEW_WAIT_S):
+        raise Busy("Busy reading another file: try again in a moment")
+    try:
+        r = subprocess.run([sys.executable, "-I", "-c", VIEW_SRC, mode, str(int(page)), str(int(max_px)),
+                            str(RLIMIT_AS_MB)], input=data, capture_output=True, timeout=VIEW_S, check=False,
+                           env=child_env())
+    except subprocess.TimeoutExpired:
+        raise Refused("the file took too long to read") from None
+    finally:
+        _RENDER.release()
+    if r.returncode != 0 or not r.stdout.startswith(b"\xff\xd8\xff"):
+        raise Refused("the file couldn't be read")
+    return r.stdout
+
+
 def plan_image(data: bytes, max_px: int = MAX_PX) -> dict | None:
     """A plan picture (PNG / JPEG) the right way up and at most max_px a side, as a PNG: {w, h, png}; None without
     Pillow."""

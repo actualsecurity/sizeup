@@ -11,6 +11,7 @@ database (user_activity, so Litestream backs it up with everything else):
               POSTs that permit() covers), as a sentence: "Dispatched 26-000014: E60, L31"
     refused   every 403 from role enforcement (and the last-admin guard's 409)
     search    a Search page query (its first page) or its CSV, with the filters and the count (#403)
+    opened    a site document opened in the app (#1256, sizeup/api/v1/documents.py): its number
 
 and per person when they were last seen and from where (operators.last_seen / last_ip / last_ua),
 written at most once a minute each. Every row is also one line in the server log (CloudWatch).
@@ -29,7 +30,7 @@ from sizeup.fence import bookkeeping
 # search: a Search page query or its CSV (#403). The app's device sign-in (#558, sizeup/api/v1/auth.py):
 # device_enrolled, refresh (once a day per device), revoked; its refusals are "refused" (with the device id, address
 # and browser).
-KINDS = ("signin", "action", "refused", "search", "device_enrolled", "refresh", "revoked")
+KINDS = ("signin", "action", "refused", "search", "device_enrolled", "refresh", "revoked", "opened")
 KEEP_S = 90 * 86400            # rows older than this are dropped
 PRUNE_EVERY_S = 86400
 SEEN_EVERY_S = 60              # operators.last_seen: at most this often per person (no write per request)

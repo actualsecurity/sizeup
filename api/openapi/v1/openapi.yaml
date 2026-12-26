@@ -22,6 +22,10 @@ paths:
     $ref: ./paths/incident.yaml
   /api/v1/incidents/{id}/size-up:
     $ref: ./paths/size-up.yaml
+  /api/v1/documents/{id}/file:
+    $ref: ./paths/document-file.yaml
+  /api/v1/documents/{id}/pages/{page}:
+    $ref: ./paths/document-page.yaml
   /api/v1/places:
     $ref: ./paths/places.yaml
   /api/v1/places/size-up:

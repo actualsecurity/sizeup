@@ -967,7 +967,7 @@ Known limits:
 | Format | WAV (no ffmpeg in the hub image) | WAV is about 1 MB a minute. **ffmpeg in the hub image** (D11) gives AAC at 24 kbit/s, 0.18 MB a minute, before the app plays much audio on cellular. The image grows by about 40-80 MB (**unverified**) |
 | Camera live HLS | proxied, cookie, 8 streams hub-wide | a hub-signed token in the path; the hub **rewrites playlists** so every chunklist and segment URL carries it. Mobile viewers count against `STREAM_MAX` (8), so the app shows "busy" gracefully. About 26 KB/s per stream |
 | DVR / attachments HLS | `/dvr/index.m3u8`, `/attachments/<id>/index.m3u8`, audited | the same token rewriting; views still audited per person and device |
-| Site documents | streamed, no links | [§5.2](#52-site-documents-1256-spec-only): the token in a header, no signed URL, as recordings. Nothing kept past the call |
+| Site documents | streamed, no links | [§5.2](#52-site-documents-1256): the token in a header, no signed URL, as recordings. Nothing kept past the call |
 | Map | MapLibre GL JS + OpenFreeMap, style built in JS | **MapLibre Native** (iOS and Android, BSD) with the same tiles. The style moves to the server: `GET /api/v1/map/style.json`, generated from one source shared with `map-style.js`, so both clients match. OSM data is ODbL: attribution is required in the app |
 | Layers | GeoJSON with ETag | the slow ones whole, by version ([§5.3](#53-map-layers-565)). Others (large or live) are not designed yet |
 
@@ -1158,11 +1158,10 @@ Sources: Apple, [playback category](https://developer.apple.com/documentation/av
 
 ---
 
-### 5.2 Site documents (#1256, spec only)
+### 5.2 Site documents (#1256)
 
 The building's floor plans, site plans, pre-plan and inspection sheets, hazmat and contact sheets and photos (#459), as
-the console shows them beside a call. **Nothing here is served yet** and the paths are not in `openapi.yaml`
-(`tests/test_api_v1_documents_spec.py` holds them). Behind a feature of its own, `documents` (it needs `auth`), so an
+the console shows them beside a call. Behind a feature of its own, `documents` (it needs `auth`; off by default), so an
 admin can turn recordings on without these: they hold alarm, Knox and security layouts. A signed-in device, role `read`.
 Pre-plan **points** and their notes are already in the incident's detail (`preplan`).
 
@@ -1181,17 +1180,28 @@ Pre-plan **points** and their notes are already in the incident's detail (`prepl
   a few hundred KB expected for a sheet or a photo, **not measured on real documents**), and fetches the file only when
   asked, for detail the picture doesn't show. Both take `Range`, so a cut download resumes. The hub allows a write 120 s,
   as for recordings, not the console's 30 s (#1249).
+- **A share of their own.** At most 4 documents (pages and files) being sent to a device, and 16 in all; the next is 503
+  `busy`. They are counted apart from recordings, so a slow document never holds one up.
+- **No call is needed.** Any signed-in active person may open any document the console would show them, whether or not a
+  call is open there: site information is also read with no call. Looking around that way has a limit: a person may open
+  200 different documents in 24 hours; the next is 429 `rate_limited` with `Retry-After`. **A document an open call lists is
+  never refused by it and doesn't count**, nor do thumbnails or opening one again. The hub counts in memory.
 - **Pages are drawn when asked**, in the same confined child process as an upload's check (no secrets, niced, limits), one
   at a time, and kept in the hub's memory only (at most 32 MB), so a tone-out draws a page once. Nothing new is stored and
-  the console's uploads do not change. While one is being drawn another may get 503 `busy` with `Retry-After`.
+  the console's uploads do not change. While one is being drawn, a request for
+  another page not yet drawn (or the same one) is told 503 `busy` with `Retry-After` at once: no one waits holding a request
+  slot. A PNG over 30 million pixels, or a JPEG over 50 million, is not drawn (422 `no_preview`): the file still opens.
 - **What the app may keep: nothing past the call.** `Cache-Control: private, no-store`. The app may hold what it fetched
   while the call is open on the phone, in memory or in files of its own that stay out of backups. It deletes them when the
   call closes or leaves the phone, when the list no longer names the document, on sign-out, on `device_revoked` and on
   `user_inactive`, and at launch whatever was left. It offers no save, share or "open in". Keeping documents for offline
   use (D7: off by default, admins decide per kind) is not built; until the hub says otherwise the answer is no.
-- **Opening is logged** on the hub (the document's number and the device, never its title). The console also puts it in
-  the person's activity, a write to the CAD's database that the app's reads do not make ([Scope](#scope-read-only-situational-awareness));
-  adding it for the app is the owner's decision.
+- **Opening is logged**: a line in the person's activity (kind `opened`, the document's number, never its title), once for
+  a document and a phone in 10 minutes; a thumbnail in the list is not an opening, and a copy the phone already holds opened
+  again is not seen by the hub. It is the only write an app's read makes to the CAD's database
+  ([Scope](#scope-read-only-situational-awareness)). **On by default, the owner's decision still open:**
+  `LOG_OPENS = False` in `sizeup/api/v1/documents.py` turns it off.
+- **A download still being sent is cut off** when the phone's sign-in ends or the document stops being theirs to see.
 - **Not here:** the floor plan drawn on the app's map (the plan's corners), and the rest of the Search page's documents.
 
 ### 5.3 Map layers (#565)
@@ -1446,7 +1456,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) and `incoming_page` (with `auth` and `push`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) and `documents` (with `auth`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
@@ -1813,6 +1823,8 @@ unit's `rev`.
 department's earlier calls there. A device, the `reads` flag, the `read` role; the same for every role, as on the console.
 `sizeup/cad/surroundings.py` finds the parts, `serialize.size_up` shapes them.
 
+- **Site documents** ([§5.2](#52-site-documents-1256)) are in it when the `documents` feature is on, and are the one part
+  that depends on the role.
 - **Its own resource, not more fields on the detail:** the detail's rev moves with every note and radio row, this one
   rarely, so a phone that asks again gets a 304.
 - **"None" and "not known" differ.** An empty list is a fact; null is a gap; a part that could not be read is also named
