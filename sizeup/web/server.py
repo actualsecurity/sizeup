@@ -746,9 +746,10 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                           fence_ok=gate.fence.ok if gate.fence is not None else None, report=access_log,
                           alarms=alarm_follow(v1.reads), alarms_changed=v1.reads.alarms_changed,
                           lists_changed=v1.reads.lists_changed,
-                          crew=crew_follow(v1.reads, v1.switches.allows, access_log))
-        if (crew := v1.reads.responders()) is not None:    # their writes are not CAD commits: they say so themselves
-            crew.responders.on_change = v1.changes.crew_changed
+                          crew=crew_follow(v1.reads, v1.switches.allows, access_log),
+                          crew_version=None if (who := v1.reads.responders()) is None else who.responders.version)
+        if who is not None:                  # answers and duty are not CAD commits: their module says when it wrote
+            who.responders.on_change = v1.changes.crew_changed
         if mobile_auth is not None:       # without the sign-in the feed has neither check, and answers 503
             v1.changes.visible = reads_visible(v1.reads)
             v1.changes.valid = mobile_auth.valid
@@ -828,7 +829,8 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                 return
             path, code = urlsplit(self.path).path, int(code) if str(code).isdigit() else 0
             if path == "/healthz" or (code < 400 and (path in ("/api/state", "/api/cad/state", "/api/cad/whoami", "/api/cad/health",
-                                                                   "/api/cad/datasources", "/api/session", "/api/live/want")
+                                                                   "/api/cad/datasources", "/api/session", "/api/live/want",
+                                                                   "/api/cad/responders")
                                                       or path.startswith("/api/station/"))):
                 return
             h = self.headers

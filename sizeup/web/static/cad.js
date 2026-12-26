@@ -721,6 +721,8 @@ function fillQueueItem(li, inc) {
   li.replaceChildren(head, type, addr);
   const ap = airportLine(inc);
   if (ap) li.append(el("div", "qs ap-line", ap));       // the tower's facts on an airport event (#105)
+  const rl = globalThis.Responding && Responding.line(inc);   // who is coming, counted (responders.js)
+  if (rl) li.append(rl);
   const nl = globalThis.Notif && Notif.line(inc);           // a notification's hydrants OOS (notif.js)
   if (nl) li.append(nl);
   const ask = globalThis.DispatchMode && isOpen(inc) && DispatchMode.closeRow(inc, autoDeps());   // County in service: close? (#311)
@@ -904,7 +906,7 @@ function renderQueue() {
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
     i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
     i.apart && [i.apart.into, i.apart.ref],
-    nestedSig(i.id), globalThis.Notif ? Notif.sig(i) : "", queueExtra(i)]);
+    nestedSig(i.id), globalThis.Notif ? Notif.sig(i) : "", globalThis.Responding ? Responding.sig(i.id) : "", queueExtra(i)]);
   const opts = { key: (i) => String(i.id), sig, make: queueItem, fill: fillQueueItem };
   syncList($("#q-queued"), all.filter((i) => i.status === "queued").sort(byAge), { ...opts, empty: "None" });
   syncList($("#q-pending"), all.filter((i) => i.status === "pending" && i.emergency).sort(byAge),

@@ -704,10 +704,12 @@ class App:
         self.radios = self.cad.radios
         self.catchup = self._catchup_make()        # shed clips caught up later (sizeup/sttcatchup.py), from start()
         self.live = LiveTalk(resolve=self.radios.resolve, tg_name=self.tg.name, main=self.tg.main,
-                             learn=lambda src, alias, at: self._heard("p25", src, alias, at), debug=log)
+                             learn=lambda src, alias, at: self._heard("p25", src, alias, at), debug=log,
+                             known=lambda src: self.radios.learned("p25", src))
         if self.p25 is not None:        # a finished call's key-ups checked against the live grants (issue #62)
             self.p25.grants = self.live.grants
-            self.p25.alias_of = lambda src: self.live.aliases.get(src, "")
+            self.p25.alias_of = lambda src: self.live.alias(src)
+            self.p25.fill_tags = True      # the county's: a key-up sent without its tag is named too
             # the grant split (#819): the county's config.json "sizeup" {"grant_split"} (off unless it says)
             if self.recorder is not None:
                 p25_systems.wire_grant_split(self.p25, self.live, p25_systems.sizeup_block(cfg.p25_recorder_dir or "."),

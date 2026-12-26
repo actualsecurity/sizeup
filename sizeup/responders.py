@@ -477,7 +477,7 @@ class Responders:
                 raise
 
     def _changed(self) -> None:
-        """After a commit: whoever tells the apps. Never fails the write."""
+        """After a commit: whoever tells the apps. version() says what moved. Never fails the write."""
         if self.on_change is not None:
             try:
                 self.on_change()
@@ -635,8 +635,7 @@ class Responders:
                 db.executemany("INSERT OR IGNORE INTO responder_linked (card, card_made, call, call_made) VALUES "
                                "(?, ?, ?, ?)", new)
         except FencedWrite:
-            return                                           # no longer the leader: the leader writes it
-        self._changed()
+            pass                                             # no longer the leader: the leader writes it
 
     def settle(self) -> None:
         """REQUIRED: the hub calls this whenever calls change (a card nested, merged, folded), so that the cards that are
@@ -729,9 +728,29 @@ class Responders:
         return {"result": result, "current": self._response(who, cur, call.closed_at or now),
                 "last_seq": self._last_seq(person, device)}
 
-    def _items(self, scope: Scope) -> list[dict]:
-        """Who has answered for these cards, as everyone sees it."""
+    def answered(self) -> bool:
+        """Has anyone ever answered a call here."""
+        return bool(self._rows("SELECT 1 FROM responder_changes WHERE thing LIKE 'call:%' LIMIT 1"))
+
+    def shown(self, iid: int) -> tuple[bool, list[dict]]:
+        """(the call is open, who has answered) as GET lists them. Reads only, unlike responders()."""
+        call, items, _counts = self._answers(iid, self.people.active())
+        return call.open, items
+
+    def responders(self, iid: int, me: str, device: str) -> dict:
+        """GET /api/v1/incidents/{id}/responders, without server_time and rev."""
         people = self.people.active()
+        self._link(iid)
+        call, items, counts = self._answers(iid, people)
+        choice = self._rig_choice(me, iid) if call.open else None
+        return {"incident_id": str(iid), "open": call.open, "items": items, "counts": counts,
+                "mine": next((x for x in items if x["person"]["id"] == me), None),
+                **({"rig_choice": choice} if choice is not None else {}),
+                "last_seq": self._last_seq(me, device)}
+
+    def _answers(self, iid: int, people: dict) -> tuple[Call, list[dict], dict]:
+        """(the call, the answers as shown, their counts). Reads only."""
+        scope = self._call(iid)
         call = scope.call
         at = call.closed_at or self.clock()
         things = [*scope.since, *scope.stood]
@@ -745,31 +764,34 @@ class Responders:
                         for p in ids if p in people}
             items = [x for p, row in rows.items() if (x := self._response(people[p], row, at))]
         items.sort(key=lambda x: (x["updated_at"], x["person"]["id"]))
-        return items
-
-    def answered(self) -> bool:
-        """Has anyone ever answered a call here."""
-        return bool(self._rows("SELECT 1 FROM responder_changes WHERE thing LIKE 'call:%' LIMIT 1"))
-
-    def shown(self, iid: int) -> tuple[bool, list[dict]]:
-        """(the call is open, who has answered) as GET lists them. Reads only, unlike responders()."""
-        scope = self._call(iid)
-        return scope.call.open, self._items(scope)
-
-    def responders(self, iid: int, me: str, device: str) -> dict:
-        """GET /api/v1/incidents/{id}/responders, without server_time and rev."""
-        self._link(iid)
-        scope = self._call(iid)
-        call = scope.call
-        items = self._items(scope)
         counts = {"to_station": 0, "to_scene": 0, "arrived": 0, "not_coming": 0}
         for x in items:
             counts[f"to_{x['to']}" if x["status"] == "responding" else x["status"]] += 1
-        choice = self._rig_choice(me, iid) if call.open else None
-        return {"incident_id": str(iid), "open": call.open, "items": items, "counts": counts,
-                "mine": next((x for x in items if x["person"]["id"] == me), None),
-                **({"rig_choice": choice} if choice is not None else {}),
-                "last_seq": self._last_seq(me, device)}
+        return call, items, counts
+
+    # -- for a screen nobody is "me" on (the web console) ----------------------------------------------------------
+
+    def version(self) -> int:
+        """Moves with every change to an answer or to duty (none of them moves the CAD's rev)."""
+        rows = self._rows("SELECT MAX(id) FROM responder_changes")
+        return (rows[0][0] if rows else None) or 0
+
+    def glance(self, iids: list[int]) -> dict[int, dict]:
+        """{call: {items, counts}} of those calls that have an answer to show. Reads only: nothing is linked (settle()
+        does that) and nobody's rig choice or seq is looked up."""
+        if not self._rows("SELECT 1 FROM responder_changes WHERE applied = 1 AND thing >= 'call:' AND thing < 'call;' "
+                          "LIMIT 1"):
+            return {}                                     # nobody has ever answered: the CAD isn't read at all
+        people, out = self.people.active(), {}
+        with self.calls.once():
+            for iid in iids:
+                try:
+                    _call, items, counts = self._answers(iid, people)
+                except NoSuchCall:
+                    continue
+                if items:
+                    out[iid] = {"items": items, "counts": counts}
+        return out
 
     # -- duty -----------------------------------------------------------------------------------------------------
 
@@ -844,6 +866,12 @@ class Responders:
 
     def duty(self, me: str, device: str) -> dict:
         """GET /api/v1/duty, without server_time and rev: on duty now, longest first."""
+        items, all_ = self.on_duty()
+        return {"items": items, "mine": self._duty(all_.get(me)), "places": self._sites(),
+                "last_seq": self._last_seq(me, device)}
+
+    def on_duty(self) -> tuple[list[dict], dict]:
+        """(who is on duty now, longest first; everyone's newest duty row)."""
         people = self.people.active()
         rows = self._rows("SELECT person, acted_at, body FROM responder_changes WHERE id IN (SELECT MAX(id) FROM "
                           "responder_changes WHERE thing = 'duty' AND applied = 1 GROUP BY person)")
@@ -854,8 +882,7 @@ class Responders:
             if d["on"] and p in people:
                 items.append({"person": people[p], "since": d["since"], "until": d["until"], "place": d["place"]})
         items.sort(key=lambda x: (x["since"], x["person"]["id"]))
-        return {"items": items, "mine": self._duty(all_.get(me)), "places": self._sites(),
-                "last_seq": self._last_seq(me, device)}
+        return items, all_
 
     # -- in the area ----------------------------------------------------------------------------------------------
 

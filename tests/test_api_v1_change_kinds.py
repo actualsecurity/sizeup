@@ -41,7 +41,7 @@ class Real(SignIns):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.httpd.server_address[1]}"
         self.db = tmp_path / "hub" / "hub.sqlite"
-        for name, email, role in (("Riva Stone", RIVA, "admin"), ("Casey Rivera", CASEY, "dispatcher")):
+        for name, email, role in (("Lee Sample", "lee@example.org", "admin"), ("Riva Stone", RIVA, "viewer"), ("Casey Rivera", CASEY, "dispatcher")):
             self.app.cad.settings.post("users", {"action": "add", "name": name, "email": email, "role": role})
         if "incoming_page" in features:
             post(self.app.cad, "users", action="edit", id=self.app.cad.settings.known_person(CASEY)["id"], can_page=True)
@@ -160,6 +160,30 @@ def test_an_incoming_page_is_heard_however_it_changes(hub):
     hub.app.cad.create({"type": "STRU", "address": "12 Example St", "operator": "Lt. Ruiz"})
     b.hears("incoming_page", "current")
     assert b.get("/api/v1/incoming-page")["items"][0]["status"] == "matched"
+
+
+def ring(hub, mid="m1"):
+    hub.app.cad.prealert.ring({"id": mid, "topic": "example", "time": time.time(), "title": "STATION PHONE RINGING",
+                               "message": "Incoming call."})
+
+
+def test_the_phone_ringing_alone_is_heard_by_one_who_may_not_send(hub):
+    _, b = phones(hub)                                                   # (b: a viewer, no permission to send)
+    ring(hub)
+    assert b.hears("incoming_page", "current") < 2.0
+    listed = b.get("/api/v1/incoming-page")
+    assert listed["can_raise"] is False and [s["kind"] for s in listed["items"][0]["sources"]] == ["phone"]
+    time.sleep(1.1)
+    hub.app.cad.create({"type": "STRU", "address": "12 Example St", "operator": "Lt. Ruiz"})
+    b.hears("incoming_page", "current")
+    assert b.get("/api/v1/incoming-page")["items"][0]["status"] == "matched"
+    time.sleep(1.1)
+    ring(hub, "m2")
+    b.hears("incoming_page", "current")
+    time.sleep(1.1)
+    pid = int(b.get("/api/v1/incoming-page")["items"][0]["id"])
+    hub.app.cad.prealert.dismiss(pid, {"operator": "Lt. Ruiz"})
+    b.hears("incoming_page", "current")
 
 
 def test_answers_and_duty_are_heard_and_name_nobody(hub):

@@ -634,7 +634,7 @@ class DutyFollow(_Timed):
         svc = self.reads.responders()
         if svc is None or not self.on("responders"):
             return {}
-        items = svc.responders.duty("", "")["items"]
+        items = svc.responders.on_duty()[0]
         due += [x["until"] for x in items]
         return {"roster": rev_of({"items": items})}
 
@@ -691,7 +691,8 @@ class Feed:
                  heartbeat_s: float = HEARTBEAT_S, tick_s: float = TICK_S, queue: int = SUBSCRIBER_QUEUE,
                  valid: Callable[[object], bool] | None = None, version: Callable[[], int] | None = None,
                  alarms: list | None = None, alarms_changed: Callable[[], None] | None = None,
-                 lists_changed: Callable[[], None] | None = None, crew: list | None = None):
+                 lists_changed: Callable[[], None] | None = None, crew: list | None = None,
+                 crew_version: Callable[[], int] | None = None):
         self.log, self.kinds, self.visible, self.fence_ok = log, kinds, visible, fence_ok
         self.valid = valid
         self.heartbeat_s, self.tick_s, self.queue = heartbeat_s, tick_s, queue
@@ -705,12 +706,14 @@ class Feed:
         self.alarm_recorder = Recorder(log, alarms or [], active, self._notify, 0.0, report, version,
                                        gap_s=ALARM_GAP_S, expiry_s=EXPIRY_S, before=alarms_changed, publish=publish,
                                        prunes=False) if alarms else None
-        # responders, duty, incoming pages: responders and duty are written outside the CAD (crew_changed counts them)
-        self._crew_writes, self._store = 0, None
+        # responders, duty, incoming pages. Answers and duty are written outside the CAD: crew_version (their module's
+        # version()) says they moved, crew_changed() wakes the recorder
+        self._store = None
         timed = [scan.again for _, scan in crew or [] if hasattr(scan, "again")]
         self.crew_recorder = Recorder(
             log, crew, active, self._notify, CREW_BATCH_S, report,
-            lambda: (self._store.state_rev if self._store is not None else 0, self._crew_writes), gap_s=CREW_GAP_S,
+            lambda: (self._store.state_rev if self._store is not None else 0, crew_version() if crew_version else 0),
+            gap_s=CREW_GAP_S,
             publish=publish, prunes=False,
             again=lambda: min((w for fn in timed if (w := fn()) is not None), default=None)) if crew else None
         self.recorders = [r for r in (self.alarm_recorder, self.recorder, self.crew_recorder) if r is not None]
@@ -721,7 +724,6 @@ class Feed:
 
     def crew_changed(self) -> None:
         """An answer or a duty was written (not a CAD commit). Cheap and never raises."""
-        self._crew_writes += 1
         if self.crew_recorder is not None:
             self.crew_recorder.poke()
 
