@@ -1462,13 +1462,14 @@ assumed on it.
 the background start again.
 
 **"In the rig" only after the firehouse.** A phone gives a rig's place only if the hub has seen it at the firehouse on
-this call: two fixes in a row there. Neither an `arrived` answer nor a yes replaces that; a yes from a phone never seen
+this call: two fixes in a row there, at least 5 s apart. Neither an `arrived` answer nor a yes replaces that; a yes from a phone never seen
 there changes nothing. Such a person stays `on_way` (or `at_firehouse`, by their answer) until it ends, and is never
 asked. A phone that has been seen there is `in_rig` only once it is away from it, and then either:
 
-- by the hub, when it left within 3 minutes before or after the rig went out (the assignment's en route time, else on
-  scene). Not for one that got there after the rig had gone, or stayed; and not for a departure the hub didn't see
-  (more than 2 minutes without a fix, or a handover in between);
+- by the hub, when it left within 3 minutes before or after the rig went en route (the assignment's en route time
+  only: on scene with none recorded never does this by itself). Not for one that got there after the rig had gone, or
+  stayed (also when an en route time entered later shows it); and not for a departure the hub didn't see (more than 2
+  minutes without a fix, or a handover in between);
 - or by the person's own `in_rig: true`, made after being seen there and once the rig is out.
 
 **The app says so.** At the moment its phone starts to give the rig's place by the hub's own finding (`phase` `in_rig`,
@@ -1554,6 +1555,7 @@ guesses, to be set after real calls,** and the hub holds them as named constants
 | `FOLLOW_AT_M` | 150 m | at the firehouse |
 | `FOLLOW_AWAY_M` | 250 m | away from it |
 | `FOLLOW_FIXES` | 2 | fixes in a row that settle at, away or contradicted |
+| `FOLLOW_BETWEEN_S` | 5 s | the least between those fixes' times |
 | `FOLLOW_WENT_OUT_S` | 3 min | the rig going out, either side of the phone leaving |
 | `FOLLOW_GAP_S` | 2 min | the longest silence across a departure that still tells when it was |
 | `FOLLOW_ON_WAY_S` | 45 min | on the way, from the pick |
