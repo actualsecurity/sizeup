@@ -66,6 +66,20 @@ oneOf:
             id: {type: string, description: "For /api/v1/clips/{id}/audio."}
             offset_s: {type: number, description: "Where the clip starts in the stream (may be slightly negative)."}
             dur_s: {type: number, exclusiveMinimum: 0}
+  - title: recording
+    description: >
+      A finished transmission of a picked channel that this listen was not sent whole live, ended at most 60 s ago.
+      Only on a listen opened with `recordings=true`. It carries no sound: fetch /api/v1/clips/{id}/audio.
+    required: [type, channel, name, id, at, dur_s, from_s, emergency]
+    properties:
+      type: {const: recording}
+      channel: {type: string, description: "The channel's key."}
+      name: {type: string}
+      id: {type: string, description: "For /api/v1/clips/{id}/audio. Never played twice."}
+      at: {type: number, description: "Unix seconds it was keyed."}
+      dur_s: {type: number, minimum: 0, description: "Its length; 0 when not known."}
+      from_s: {type: number, minimum: 0, description: "Play from here: this much of it was already sent live."}
+      emergency: {type: boolean}
   - title: alert
     description: An alert is sounding on the person's devices. Make way for it. It carries no content of the alert.
     required: [type, kind, id, at]

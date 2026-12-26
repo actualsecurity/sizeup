@@ -11,6 +11,9 @@ get:
     streamed only while the station has room beside what the consoles hear; else it is named in `waiting`. A device has one listen: opening another ends the older one
     (`close`, `superseded`), which is how channels are changed and how a new network takes over. A person has at most 2,
     the hub at most 60 (429 `too_many_streams`). A hub short of memory refuses new listens (503 `busy`) and drops none. A HEAD opens nothing. No line for 12 seconds means the connection is dead.
+
+    With `recordings=true` (and the `listen_clips` feature on), a `recording` line names each finished transmission of a
+    picked channel that was not sent whole live: fetch it at `/api/v1/clips/{id}/audio`. Without it none is sent.
   parameters:
     - name: channel
       in: query
@@ -42,6 +45,18 @@ get:
       style: form
       explode: true
       schema: {type: array, maxItems: 16, items: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9:._ /-]{0,79}@[0-9]{1,9}$"}}
+    - name: recordings
+      in: query
+      required: false
+      description: "true: send `recording` lines. Ignored while the `listen_clips` feature is off."
+      schema: {type: boolean}
+    - name: since
+      in: query
+      required: false
+      description: >
+        With `recordings`, when reopening: the server's time (unix seconds) the last listen was last heard from.
+        Recordings of transmissions that ended after it are sent too, never ones that ended over 60 s ago.
+      schema: {type: number}
   responses:
     "200":
       description: The listen, for as long as it lasts.
@@ -56,6 +71,7 @@ get:
             {"type":"stream","sid":"Example Fire-1767225801000","channel":"fm:Example Fire","name":"Example Fire","at":1767225801.0,"emergency":false,"provisional":true}
             {"type":"audio","sid":"Example Fire-1767225801000","seq":0,"t0":1767225801.0,"ms":1,"codec":"mulaw8k","data":"//////////8="}
             {"type":"end","sid":"Example Fire-1767225801000","outcome":"clip","clips":[{"id":"Example Fire-1767225801000","offset_s":0.0,"dur_s":4.2}]}
+            {"type":"recording","channel":"p25:county:65001","name":"Example Fire Ground","id":"65001-1767225803","at":1767225803.0,"dur_s":5.1,"from_s":0,"emergency":false}
             {"type":"alert","kind":"dispatch","id":"1042","at":1767225810.0}
             {"type":"close","reason":"handover"}
     "400":

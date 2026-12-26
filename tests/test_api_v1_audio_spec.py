@@ -42,4 +42,30 @@ def test_the_line_types_are_these_and_each_is_held_to_its_shape():
     assert errors(schema, {"type": "audio", "sid": "x"}) and errors(schema, {})
     # "a line whose type the app does not know is ignored" is the app's rule; the hub sends only these
     assert {s["properties"]["type"]["const"] for s in schema["oneOf"]} == {
-        "listen", "stream", "audio", "end", "alert", "status", "close"}
+        "listen", "stream", "audio", "end", "recording", "alert", "status", "close"}
+
+
+def test_how_a_channel_is_heard_is_optional_and_open():
+    schema = load("schemas/Channel.yaml")
+    assert not {"hear", "hear_why"} & set(schema["required"])
+    # no `enum`: a generated client must not fail on a value added later
+    assert all("enum" not in schema["properties"][k] for k in ("hear", "hear_why"))
+    items = load("examples/ChannelList.yaml")["items"]
+    assert [c["hear"] for c in items] == ["live", "after", "none"]
+    old = {k: v for k, v in items[2].items() if k not in ("hear", "hear_why")}
+    later = dict(items[0], hear="later", hear_why="later")
+    for channel in (*items, old, later):
+        assert not errors(schema, channel)
+
+
+def test_a_recording_line_names_a_clip_and_only_a_listen_that_asks_gets_one():
+    get = load("paths/listen.yaml")["get"]
+    params = {p["name"]: p for p in get["parameters"]}
+    assert not params["recordings"]["required"] and not params["since"]["required"]
+    schema = load("schemas/ListenLine.yaml")
+    line = {"type": "recording", "channel": "fm:Example Fire", "name": "Example Fire", "id": "Example Fire-1767225801",
+            "at": 1767225801.0, "dur_s": 4.2, "from_s": 0, "emergency": False}
+    assert not errors(schema, line)
+    assert errors(schema, {k: v for k, v in line.items() if k != "id"})
+    assert errors(schema, dict(line, from_s=-1))
+    assert "data" not in next(s for s in schema["oneOf"] if s["title"] == "recording")["properties"]   # no sound in it
