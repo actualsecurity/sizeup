@@ -1,0 +1,13 @@
+layers:
+  - key: rail-poles
+    version: 0123456789abcdef
+    source: Example Rail GIS
+    date: "2026-01-02"
+    credit: "Data: Example Rail"
+    count: 2
+  - key: highway-mileposts
+    version: fedcba9876543210
+    source: Example Roads Department
+    date: "2026-01-02"
+    credit: "Data: Example Roads Department"
+    count: 2

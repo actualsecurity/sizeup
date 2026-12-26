@@ -1,0 +1,15 @@
+type: object
+required: [lat, lon, kind, label]
+properties:
+  lat: {type: number, minimum: -90, maximum: 90}
+  lon: {type: number, minimum: -180, maximum: 180}
+  kind:
+    type: string
+    enum: [pole, milepost, tenth]
+    description: A catenary structure, a whole milepost, or a tenth of a mile.
+  label:
+    type: string
+    maxLength: 24
+    description: What is written on it ("249", "243A", "25.3").
+  route: {type: string, maxLength: 24, description: "A highway point's route (\"I-0\"). Absent for rail."}
+  dir: {type: string, maxLength: 4, description: "A highway point's carriageway (NB, SB, EB, WB). Absent when both or rail."}

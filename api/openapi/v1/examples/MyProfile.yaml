@@ -1,0 +1,14 @@
+person:
+  id: "12"
+  name: Casey Example
+  callsign: ""
+  company: {id: example-engine-co, name: Example Engine Co.}
+  rank: {id: lieutenant, short: LT, name: Lieutenant}
+  quals:
+    - {id: ecc, short: ECC, name: Engine Company Chauffeur}
+companies:
+  - id: example-engine-co
+    name: Example Engine Co.
+    home: {id: example-engine-1, name: Example Engine Co. 1, lat: 10.0, lon: 20.0}
+  - {id: example-ladder-co, name: Example Ladder Co., home: null}
+rev: 2b3c4d5e6f708192

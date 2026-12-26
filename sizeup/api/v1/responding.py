@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Callable
 
-from sizeup.responders import Inactive, Invalid, NoSuchCall, ResponderError, Responders
+from sizeup.responders import RESPONDING_S, Inactive, Invalid, NoSuchCall, ResponderError, Responders  # noqa: F401
 
 from .errors import error
 from .paging import answer

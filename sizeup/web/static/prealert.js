@@ -66,7 +66,7 @@ window.PreAlert = (() => {
     list.replaceChildren(...items.map((p) => row(p, deps)));
   }
 
-  // p.page: the app's incoming-page button is on it (sizeup/incoming.py): {by, at, rang, cancelled}
+  // p.page: the app's incoming-page button is on it (sizeup/incoming.py): {by, at, rang, cancelled, said?}
   const pressed = (p) => p.page && !p.page.cancelled;
   // (a row the button made says so in its source, also when the feature has been switched off since)
   const what = (p) => p.test ? "Test ring" : !pressed(p) ? (p.source === "Incoming page" ? p.source : "Phone ringing") : p.page.rang ? "Phone ringing + incoming page" : "Incoming page";
@@ -79,6 +79,7 @@ window.PreAlert = (() => {
     const text = el("span", "pa-what");
     const src = !pressed(p) ? p.source : p.page.rang ? `${p.source} · ${p.page.by}` : p.page.by;
     text.append(el("b", "pa-t", what(p)), el("span", "pa-src", `${src} · ${deps.time(p.at)}`));
+    if (pressed(p) && p.page.said) text.append(el("span", "pa-said", p.page.said));    // the sender's own words
     li.append(text, ticking(el("span", "pa-age"), p.at));
     if (deps.readonly) return li;
     // the × as on the other pre-alert cards (icons.js Icon.button: named, its hover says what it does)

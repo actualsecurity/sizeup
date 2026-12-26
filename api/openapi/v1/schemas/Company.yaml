@@ -1,0 +1,11 @@
+type: object
+description: A company (or rig) from the list the admins keep.
+required: [id, name, home]
+properties:
+  id: {type: string}
+  name: {type: string}
+  home:
+    description: "Its home firehouse, the normal location of everyone in it; null if none is set."
+    oneOf:
+      - $ref: ./DutySite.yaml
+      - type: "null"
