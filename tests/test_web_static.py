@@ -105,6 +105,7 @@ def test_every_post_the_scripts_make_is_in_the_permission_map():
                                 ("/api/talkgroup", '"/api/talkgroup"', "platform"),          # (no body: the higher; Main alone is app)
                                 ("/api/talkgroup-group", '"/api/talkgroup-group"', "platform"),
                                 ("/api/mode", '"/api/mode"', "platform"),
+                                ("/api/cad/buildings/undo", "`/api/cad/buildings${path}`", "app"),           # bldg-edit.js (#1181)
                                 ("/api/cad/incident/12/link", "`/api/cad/incident/${inc.id}/link`", "dispatch"),
                                 ("/api/cad/incident/12/unlink", "`/api/cad/incident/${e.id}/unlink`", "dispatch"),
                                 ("/api/cad/settings/tones", '"/api/cad/settings/tones"', "app"),

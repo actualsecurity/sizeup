@@ -1,0 +1,1075 @@
+// "Edit buildings" (#1181): the department's own buildings over the county's, added, outlined, merged, split, retired
+// and undone by app admins on a map of their own in the Overview's place. The API: docs/buildings-api.md; the geometry
+// and the words: bldg-geom.js.
+//
+//   Open      a map's Layers box, "Edit buildings" (app admins only; nobody else sees anything new).
+//   Never in  the queue, the header and the alarms stay as they are (nothing modal). A new call, a new alarm or
+//   the way   leaving the Overview pauses it: the console is as it always is, with a bar to Resume. What is unsaved is
+//             kept (also over a reload: sessionStorage) and asked about before it is dropped.
+//   Saving    every change shows the hub's preview first, then Save. Nothing is written by drawing.
+//   409       who changed it, the building read again, and what was done here kept: "Put mine back".
+//
+// Also here, for every console (not only admins'): when buildings change (state preplan.gen moves with each) the map
+// layers are asked for again, so 2D and 3D show it at once (gislayers.js reloads a tiled layer whose rev moved).
+"use strict";
+
+window.BldgEdit = (() => {
+  const G = window.BldgGeom;
+  const KEY = "sizeup.bldgEdit";
+  const MIN_ZOOM = 15;
+  const OPEN = ["queued", "pending", "active"];
+  const FIELDS = [["name", "Name"], ["height_ft", "Height ft"], ["floors", "Floors"], ["notes", "Notes"], ["addresses", "Addresses"]];
+  const TABS = [["map", "Building"], ["provisional", "Not on map"], ["retired", "Retired"], ["decision", "County changed"], ["history", "History"]];
+  const S = { active: false, paused: false, tab: "map", work: null, preview: null, done: null, conflict: null, err: "",
+              busy: false, lists: {}, decisions: 0, map: null, ready: false, box: null, seq: 0, markers: [], labels: [], hides: {}, corner: null,
+              view: null, seen: null, gen: null, restored: false };
+  const $ = (sel) => document.querySelector(sel);
+
+  function h(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = text;
+    return n;
+  }
+  // local: nothing is sent, so a lost connection leaves it on (live.js LiveConn)
+  function button(text, cls, fn, { key = "", title = "", local = true, off = false } = {}) {
+    const b = h("button", cls, text);
+    b.type = "button";
+    if (local) b.setAttribute("data-local", "");
+    b.dataset.key = key || text;
+    if (title) b.title = title;
+    b.disabled = !!off;
+    b.addEventListener("click", (e) => { e.stopPropagation(); fn(); });
+    return b;
+  }
+  const admin = () => { try { return !!(window.canDo && canDo("app")) && !BOARD; } catch (_) { return false; } };
+  const copy = (x) => (x === undefined ? x : JSON.parse(JSON.stringify(x)));
+  const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const hhmm = (t) => (t ? new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : "");
+  const lines = (s) => String(s || "").split("\n").map((x) => x.trim()).filter(Boolean);
+  const who = () => (typeof operator === "function" ? operator() : "");
+  const newKey = () => `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+  // ---- the hub ------------------------------------------------------------------------------------------------------
+  async function call(path, body) {
+    try {
+      const r = await fetch(`/api/cad/buildings${path}`, body === undefined ? { credentials: "same-origin", cache: "no-store" }
+        : { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...body, operator: who() }) });
+      let data = null;
+      try { data = await r.json(); } catch (_) { /* not JSON */ }
+      return { ok: r.ok && !!data, status: r.status, data: data || {}, error: (data && data.error) || `${r.status} ${r.statusText}` };
+    } catch (_) {
+      return { ok: false, status: 0, data: {}, error: body === undefined ? "No connection" : "No answer: check History before saving again" };
+    }
+  }
+  const at = (ll) => call(`/at?lat=${ll[1].toFixed(7)}&lon=${ll[0].toFixed(7)}`);
+
+  // ---- what is being worked on --------------------------------------------------------------------------------------
+  function fieldsOf(b) {
+    return { name: b.name || "", height_ft: b.height_ft == null ? "" : String(b.height_ft), floors: b.floors == null ? "" : String(b.floors),
+             notes: b.notes || "", addresses: (b.addresses || []).join("\n") };
+  }
+  function work(type, info, extra) {
+    const fields = fieldsOf(info);
+    const geom = info.geometry ? copy(info.geometry) : null;
+    return { type, info, target: null, orig: fields, fields: { ...fields }, unlink: [], geom0: geom, geom: copy(geom), undo: [],
+             tool: "", draw: [], sources: [], cut: [], parts: [], mode: "line", assign: [], choice: {}, auto: null, ...extra };
+  }
+  const ofBuilding = (b) => work("building", b, { target: { id: b.id, version: b.version } });
+  const ofCounty = (c) => work("county", c, { target: { ref: c.ref } });
+  function fromAnswer(data, ll) {
+    const b = data.building;
+    if (b) return { ...ofBuilding(b), at: ll };
+    if (data.county) return { ...ofCounty(data.county), at: ll };
+    return work("empty", {}, { at: ll });
+  }
+  const dirty = (w = S.work) => !!w && (!eq(w.fields, w.orig) || !eq(w.geom, w.geom0) || w.unlink.length > 0 || w.draw.length > 0
+    || w.cut.length > 0 || w.parts.length > 0 || w.sources.length > 1);
+  const unsaved = () => dirty() || !!(S.conflict && S.conflict.mine && dirty(S.conflict.mine));
+  function title(w) {
+    const b = w.info;
+    if (w.type === "add") return "New building";
+    if (w.type === "empty") return "No building here";
+    return b.name || (b.addresses || [])[0] || (w.type === "county" ? "County building" : `Building ${b.id}`);
+  }
+  const sourceOf = (w) => ({ key: w.info.ref, target: w.target, info: w.info });
+
+  // only what was changed is sent (a county building's own addresses and height stay the county's otherwise)
+  function changed(w) {
+    const out = {};
+    for (const [k] of FIELDS) {
+      if (w.fields[k] === w.orig[k]) continue;
+      const v = w.fields[k];
+      if (k === "addresses") out[k] = lines(v);
+      else if (k === "height_ft" || k === "floors") out[k] = String(v).trim() === "" ? null : Number(v);
+      else out[k] = v.trim();
+    }
+    if (w.unlink.length) out.unlink = w.unlink;
+    return out;
+  }
+  function body(w) {
+    if (w.sources.length > 1) return { op: "merge", sources: w.sources.map((s) => s.target), ...changed(w) };
+    if (w.parts.length) {
+      const chosen = (i) => w.assign.filter((a) => w.choice[a] === String(i));
+      const parts = w.parts.map((p, i) => ({
+        geometry: p.geometry, ...(p.name.trim() ? { name: p.name.trim() } : {}),
+        ...(w.auto && chosen(i).length ? { addresses: [...(w.auto[i] || []), ...chosen(i)] } : {}),
+      }));
+      const unlink = w.assign.filter((a) => w.choice[a] === "unlink");
+      return { op: "split", source: w.target, parts, ...(unlink.length ? { unlink } : {}) };
+    }
+    if (w.type === "add") {
+      const f = Object.fromEntries(Object.entries(changed(w)).filter(([, v]) => v !== null && v !== "" && !(Array.isArray(v) && !v.length)));
+      return { op: "add", key: w.key, ...f, ...(w.geom ? { geometry: w.geom } : { lat: w.at[1], lon: w.at[0] }) };
+    }
+    return { op: "edit", ...w.target, ...changed(w), ...(eq(w.geom, w.geom0) || !w.geom ? {} : { geometry: w.geom }) };
+  }
+  const ready = (w) => {
+    if (!w) return false;
+    if (w.draw.length || w.cut.length) return false;                        // something half drawn
+    if (w.tool === "merge") return w.sources.length > 1;
+    if (w.tool === "split") return w.parts.length > 1 && w.assign.every((a) => w.choice[a]);
+    if (w.type === "add") return !!(w.geom || w.fields.name.trim() || lines(w.fields.addresses).length);
+    return dirty(w);
+  };
+
+  // ---- preview, save, undo ------------------------------------------------------------------------------------------
+  async function send(fn) {
+    if (S.busy) return;
+    S.busy = true;
+    S.err = "";
+    S.done = null;
+    render();
+    try { await fn(); } finally { S.busy = false; render(); }
+  }
+  const review = (b) => send(async () => {
+    const w = S.work;
+    const r = await call("/preview", b);
+    if (r.ok) { S.preview = { op: b.op, body: b, result: r.data }; S.conflict = null; return; }
+    if (r.status === 409) return conflict(r);
+    if (r.data.assign && b.op === "split") return ask(w, b, r.data.assign);
+    S.err = r.error;
+  });
+  // A split that can't tell whose an address is: ask. A second preview with those left out says what each part gets
+  // by itself, which the part has to keep listing once it is told any.
+  async function ask(w, b, labels) {
+    const probe = await call("/preview", { op: "split", source: b.source, unlink: labels,
+                                           parts: b.parts.map(({ addresses, ...p }) => p) });
+    if (!probe.ok) { S.err = probe.error; return; }
+    w.auto = probe.data.buildings.filter((x) => x.state === "live").map((x) => x.addresses);
+    w.assign = [...new Set([...w.assign, ...labels])];
+  }
+  const save = () => send(async () => {
+    const { op, body: b } = S.preview;
+    const { op: _drop, ...rest } = b;
+    const r = await call(`/${op}`, rest);
+    if (r.status === 409) return conflict(r);
+    if (!r.ok) { S.err = r.error; return; }
+    const made = (r.data.buildings || []).filter((x) => x.state === "live" || x.state === "provisional");
+    S.preview = null;
+    S.conflict = null;
+    S.work = made.length === 1 ? ofBuilding(made[0]) : null;
+    const moved = G.counts(r.data.moved || {});
+    S.done = { change: r.data.change, text: moved ? `Saved · ${moved} moved` : "Saved" };
+    reload();
+  });
+  const undo = (change) => send(async () => {
+    const r = await call("/undo", { change });
+    if (!r.ok) { S.err = r.error; reload(); return; }
+    S.preview = null;
+    S.work = dirty() ? S.work : null;
+    S.done = { text: r.data.left ? `Undone · ${r.data.left} left as changed since` : "Undone" };
+    reload();
+  });
+
+  // the target as it stands now: {target, info} (a county building may have become one of ours)
+  async function fresh(target, info) {
+    if (target.id) {
+      const r = await call(`/${target.id}`);
+      return r.ok ? { target: { id: r.data.building.id, version: r.data.building.version }, info: r.data.building, type: "building" } : null;
+    }
+    const polys = G.polysOf(info.geometry);
+    const r = await at(G.centre(polys[0][0]));
+    if (r.ok && r.data.building) return { target: { id: r.data.building.id, version: r.data.building.version }, info: r.data.building, type: "building" };
+    return r.ok && r.data.county ? { target: { ref: r.data.county.ref }, info: r.data.county, type: "county" } : null;
+  }
+  async function conflict(r) {
+    const mine = copy(S.work);
+    S.preview = null;
+    if (!mine || mine.type === "add") { S.err = r.error; return; }
+    const olds = mine.sources.length ? mine.sources : [sourceOf(mine)];
+    const got = await Promise.all(olds.map((s) => fresh(s.target, s.info)));
+    const i = olds.findIndex((s, k) => got[k] && (!eq(got[k].target, s.target) || got[k].info.id === r.data.id));
+    const moved = got[Math.max(0, i)];
+    const by = moved && moved.info.updated_by;
+    const note = by ? `Changed by ${by} · ${hhmm(moved.info.updated_at)}` : "Changed since it was read";
+    if (got.some((g) => !g)) { S.conflict = { note, mine: null }; S.work = null; S.err = r.error; return; }
+    mine.sources = mine.sources.map((s, k) => ({ key: got[k].info.ref, target: got[k].target, info: got[k].info }));
+    const own = got[Math.max(0, olds.findIndex((s) => eq(s.target, mine.target)))];
+    S.conflict = { note, mine, now: { target: own.target, info: own.info, type: own.type } };
+    S.work = own.type === "building" ? ofBuilding(own.info) : ofCounty(own.info);
+    reload();
+  }
+  // what was done here, over the building as it is now: what I did not change takes the new value
+  function putBack() {
+    const { mine, now } = S.conflict;
+    const base = now.type === "building" ? ofBuilding(now.info) : ofCounty(now.info);
+    const fields = { ...base.fields };
+    for (const [k] of FIELDS) if (mine.fields[k] !== mine.orig[k]) fields[k] = mine.fields[k];
+    S.work = { ...base, fields, unlink: mine.unlink, geom: eq(mine.geom, mine.geom0) ? base.geom : mine.geom, undo: mine.undo,
+               tool: mine.tool, sources: mine.sources, parts: mine.parts, mode: mine.mode, assign: mine.assign, choice: mine.choice,
+               auto: mine.auto, at: mine.at };
+    S.conflict = null;
+    render();
+  }
+
+  // ---- choosing -----------------------------------------------------------------------------------------------------
+  async function letGo(text = "Discard unsaved changes?") {
+    if (!unsaved()) return true;
+    return UI.confirm(text, { ok: "Discard", cancel: "Keep editing" });
+  }
+  async function choose(w) {
+    if (S.busy || !(await letGo())) return false;
+    S.work = w;
+    S.preview = S.conflict = S.done = null;
+    S.err = "";
+    S.corner = null;
+    S.tab = "map";
+    render();
+    return true;
+  }
+  async function pick(ll) {
+    const r = await at(ll);
+    if (!r.ok) { S.err = r.error; render(); return; }
+    const w = S.work;
+    if (w && w.tool === "merge") {
+      const got = fromAnswer(r.data, ll);
+      if (got.type === "empty" || got.info.state === "retired" || !got.info.geometry) return;
+      const i = w.sources.findIndex((s) => s.key === got.info.ref);
+      if (i > 0) w.sources.splice(i, 1);                                     // the first stays: it is the one selected
+      else if (i < 0 && w.sources.length < 16) w.sources.push(sourceOf(got));
+      S.preview = null;
+      render();
+      return;
+    }
+    await choose(fromAnswer(r.data, ll));
+  }
+
+  // ---- the tools ----------------------------------------------------------------------------------------------------
+  function step(w) {
+    w.undo.push(copy({ geom: w.geom, draw: w.draw, cut: w.cut, parts: w.parts, tool: w.tool }));
+    if (w.undo.length > 60) w.undo.shift();
+    S.preview = null;
+  }
+  function undoStep() {
+    const w = S.work;
+    if (!w || !w.undo.length) return;
+    const was = w.parts.length;
+    Object.assign(w, w.undo.pop());
+    if (w.parts.length !== was) { w.assign = []; w.choice = {}; w.auto = null; }
+    S.preview = null;
+    S.corner = null;
+    render();
+  }
+  function tool(name) {
+    const w = S.work;
+    S.preview = null;
+    S.err = "";
+    S.corner = null;
+    w.undo = [];
+    w.tool = name === "outline" && !w.geom ? "draw" : name;
+    w.draw = [];
+    w.cut = [];
+    w.parts = [];
+    w.assign = [];
+    w.choice = {};
+    w.auto = null;
+    w.sources = name === "merge" ? [sourceOf(w)] : [];
+    render();
+    toMap();
+  }
+  function toMap() {
+    const box = $("#be-root .be-mapbox");
+    if (box && window.matchMedia("(max-width: 1100px)").matches) box.scrollIntoView({ block: "start" });
+  }
+  const endTool = () => tool("");
+  function deleteCorner() {
+    const w = S.work, c = S.corner;
+    if (!w || !c || w.tool !== "outline") return;
+    const polys = G.polysOf(w.geom);
+    const ring = polys[c.poly][c.ring];
+    if (ring.length <= 3) return;
+    step(w);
+    ring.splice(c.i, 1);
+    w.geom = G.geomOf(polys);
+    S.corner = null;
+    render();
+  }
+  function closeDraw() {
+    const w = S.work;
+    if (w.draw.length < 3) return;
+    const geometry = G.geomOf([[w.draw]]);
+    step(w);
+    w.draw = [];
+    if (w.tool === "split") {
+      w.parts.push({ geometry, name: "" });
+      w.assign = [];
+      w.choice = {};
+      w.auto = null;
+    } else {
+      w.geom = geometry;
+      w.tool = "outline";
+    }
+    render();
+  }
+  function cut() {
+    const w = S.work;
+    const out = G.splitByLine(w.geom0, w.cut);
+    if (out.error) { S.err = out.error; render(); return; }
+    step(w);
+    w.parts = out.parts.map((geometry) => ({ geometry, name: "" }));
+    w.cut = [];
+    S.err = "";
+    render();
+  }
+  function mapClick(e) {
+    if (S.busy) return;
+    const t = e.originalEvent && e.originalEvent.target;
+    if (t && t.closest && t.closest(".be-corner")) return;
+    const ll = G.round([e.lngLat.lng, e.lngLat.lat]);
+    const w = S.work, tol = window.matchMedia("(pointer: coarse)").matches ? 22 : 10;
+    if (w && (w.tool === "draw" || (w.tool === "split" && w.mode === "parts"))) {
+      if (w.draw.length >= 3) {
+        const p = S.map.project(w.draw[0]);
+        if (Math.hypot(p.x - e.point.x, p.y - e.point.y) <= tol * 1.4) return closeDraw();
+      }
+      step(w);
+      w.draw.push(ll);
+      return render();
+    }
+    if (w && w.tool === "split") {
+      if (w.parts.length) return;
+      step(w);
+      w.cut.push(ll);
+      return render();
+    }
+    if (w && w.tool === "outline") {
+      const polys = G.polysOf(w.geom);
+      const hit = G.nearestEdge(polys, e.point, (x) => S.map.project(x), (p) => S.map.unproject(p).toArray(), tol);
+      if (!hit) return;
+      step(w);
+      polys[hit.poly][hit.ring].splice(hit.edge + 1, 0, hit.ll);
+      w.geom = G.geomOf(polys);
+      S.corner = { poly: hit.poly, ring: hit.ring, i: hit.edge + 1 };
+      return render();
+    }
+    pick(ll);
+  }
+
+  // ---- the map ------------------------------------------------------------------------------------------------------
+  const fc = (features) => ({ type: "FeatureCollection", features });
+  const feat = (geometry, props = {}) => ({ type: "Feature", geometry, properties: props });
+  function token(name, fallback) {
+    try { return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback; } catch (_) { return fallback; }
+  }
+  function makeMap(box) {
+    const sc = cad.scene;
+    const view = S.view || { center: sc.home.center, zoom: 17 };
+    const map = new maplibregl.Map({ container: box, style: buildMapStyle(sc), center: view.center, zoom: Math.max(view.zoom, 18),
+                                     attributionControl: { compact: true }, maxPitch: 0, dragRotate: false, fadeDuration: 0 });
+    map.touchZoomRotate.disableRotation();
+    map.doubleClickZoom.disable();
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+    S.map = map;
+    S.ready = false;
+    S.box = null;
+    map.on("load", () => {
+      if (map !== S.map) return;
+      if (map.getLayer("building")) map.setLayoutProperty("building", "visibility", "none");   // OpenStreetMap's: not ours to edit
+      const own = token("--info", "#6AA6E8"), county = token("--dim", "#9AA3AD"), sel = token("--accent-text", "#EE6475");
+      const warn = token("--warn", "#E0A030"), ok = token("--ok", "#3FB86B");
+      const paint = (id, color, { fill = 0, width = 1.5, dash = null, filter = null } = {}) => {
+        map.addSource(id, { type: "geojson", data: fc([]), ...(id === "be-bldg" ? { attribution: "Westchester County GIS" } : {}) });
+        if (fill) map.addLayer({ id: `${id}-fill`, type: "fill", source: id, paint: { "fill-color": color, "fill-opacity": fill } });
+        map.addLayer({ id: `${id}-line`, type: "line", source: id, ...(filter ? { filter } : {}), layout: { "line-join": "round" },
+                       paint: { "line-color": color, "line-width": width, ...(dash ? { "line-dasharray": dash } : {}) } });
+      };
+      paint("be-bldg", ["case", ["boolean", ["get", "own"], false], own, county], { fill: 0.22 });
+      paint("be-sel", sel, { width: 3 });
+      paint("be-county", warn, { width: 3, dash: [2, 1.5] });
+      paint("be-part", ok, { fill: 0.18, width: 2.5 });
+      paint("be-draft", ok, { fill: 0.25, width: 2.5 });
+      paint("be-pen", warn, { width: 2.5, dash: [2, 1.5] });
+      map.addLayer({ id: "be-pen-pt", type: "circle", source: "be-pen", filter: ["==", ["geometry-type"], "Point"],
+                     paint: { "circle-color": warn, "circle-radius": 5, "circle-stroke-color": "#15181B", "circle-stroke-width": 1.5 } });
+      S.ready = true;
+      tiles();
+      draw();
+    });
+    map.on("click", mapClick);
+    map.on("moveend", () => tiles());
+    const canvas = map.getCanvas();
+    canvas.setAttribute("aria-label", "Buildings map. Enter: the building at the centre");
+    canvas.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      const c = map.getCenter();
+      mapClick({ lngLat: c, point: map.project(c), originalEvent: e });
+    });
+  }
+  // the buildings in view (the merged layer), asked for again when the map leaves the box or something was changed
+  function tiles(again) {
+    const map = S.map;
+    if (!map || !S.ready) return;
+    const zoomed = map.getZoom() >= MIN_ZOOM;
+    const zoom = $("#be-zoom");
+    if (zoom) zoom.hidden = zoomed;
+    if (!zoomed) return;
+    const b = map.getBounds();
+    const [w, s, e, n] = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+    if (!again && S.box && w >= S.box[0] && s >= S.box[1] && e <= S.box[2] && n <= S.box[3]) return;
+    const dx = (e - w) * 0.35, dy = (n - s) * 0.35;
+    const box = [w - dx, s - dy, e + dx, n + dy].map((x) => Math.round(x * 1e5) / 1e5);
+    const seq = ++S.seq;
+    fetch(`/api/cad/gis/buildings?bbox=${box.join(",")}`, { credentials: "same-origin", cache: "no-cache" })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))))
+      .then((d) => {
+        if (seq !== S.seq || map !== S.map) return;
+        S.box = box;
+        const src = map.getSource("be-bldg");
+        if (src) src.setData(fc(d.features.map((f) => feat(f.geometry, { own: String(f.id).startsWith("own-") }))));
+      })
+      .catch((e2) => console.error("buildings", e2));
+  }
+  function draw() {
+    const map = S.map;
+    if (!map || !S.ready) return;
+    const set = (id, features) => { const src = map.getSource(id); if (src) src.setData(fc(features)); };
+    const w = S.work, p = S.preview;
+    const geoms = (list) => list.filter((x) => x && x.geometry).map((x) => feat(x.geometry));
+    set("be-sel", w ? (w.sources.length ? geoms(w.sources.map((s) => s.info)) : w.geom0 ? [feat(w.geom0)] : []) : []);
+    set("be-county", w && w.info.decision ? geoms(w.info.decision.now) : []);
+    set("be-part", p ? geoms(p.result.buildings.filter((x) => x.state === "live")) : w ? geoms(w.parts) : []);
+    set("be-draft", w && w.geom && !p && (w.tool === "outline" || !eq(w.geom, w.geom0)) ? [feat(w.geom)] : []);
+    const pen = w ? (w.draw.length ? w.draw : w.cut) : [];
+    numbers(p ? (p.op === "split" ? p.result.buildings.filter((x) => x.state === "live") : []) : w ? w.parts : []);
+    set("be-pen", [...(pen.length > 1 ? [feat({ type: "LineString", coordinates: pen })] : []),
+                   ...pen.map((c) => feat({ type: "Point", coordinates: c }))]);
+    corners();
+  }
+  function numbers(parts) {
+    for (const m of S.labels) m.remove();
+    S.labels = parts.map((x, i) => new maplibregl.Marker({ element: h("div", "be-num", String(i + 1)) })
+      .setLngLat(G.centre(G.polysOf(x.geometry)[0][0])).addTo(S.map));
+  }
+  function corners() {
+    const focused = document.activeElement && document.activeElement.classList.contains("be-corner");
+    for (const m of S.markers) m.remove();
+    S.markers = [];
+    const w = S.work;
+    if (!S.map || !w || w.tool !== "outline" || S.preview) return;
+    let n = 0;
+    G.polysOf(w.geom).forEach((poly, p) => poly.forEach((ring, r) => ring.forEach((ll, i) => {
+      const on = !!S.corner && S.corner.poly === p && S.corner.ring === r && S.corner.i === i;
+      const el = h("button", "be-corner" + (on ? " sel" : ""));
+      el.type = "button";
+      el.setAttribute("data-local", "");
+      el.setAttribute("aria-pressed", String(on));
+      const label = `Corner ${++n}`;
+      const marker = new maplibregl.Marker({ element: el, draggable: true }).setLngLat(ll).addTo(S.map);
+      el.setAttribute("aria-label", label);                                   // (after addTo, which names it itself)
+      const choose1 = () => {
+        S.corner = { poly: p, ring: r, i };
+        for (const m of S.markers) m.getElement().classList.toggle("sel", m === marker);
+        const del = $("#be-del");
+        if (del) del.disabled = ring.length <= 3;
+      };
+      el.addEventListener("click", (ev) => { ev.stopPropagation(); choose1(); });
+      el.addEventListener("focus", choose1);
+      marker.on("dragstart", () => { choose1(); step(w); });
+      marker.on("drag", () => {
+        const polys = G.polysOf(w.geom);
+        polys[p][r][i] = G.round(marker.getLngLat().toArray());
+        w.geom = G.geomOf(polys);
+        const src = S.map.getSource("be-draft");
+        if (src) src.setData(fc([feat(w.geom)]));
+      });
+      marker.on("dragend", () => render());
+      S.markers.push(marker);
+      if (on && focused) el.focus({ preventScroll: true });
+    })));
+  }
+  function fly(ll, zoom = 18) {
+    if (S.map) S.map.jumpTo({ center: ll, zoom: Math.max(S.map.getZoom(), zoom) });
+  }
+
+  // ---- the page -----------------------------------------------------------------------------------------------------
+  function mount() {
+    if ($("#be-root")) return;
+    const ov = $("#overview");
+    const bar = h("div", "be-bar notice");
+    bar.id = "be-bar";
+    bar.hidden = true;
+    const root = h("section", "be");
+    root.id = "be-root";
+    root.hidden = true;
+    root.setAttribute("aria-label", "Edit buildings");
+    const head = h("div", "be-head");
+    const tabs = h("div", "tabs be-tabs");
+    tabs.id = "be-tabs";
+    head.append(h("span", "be-flag", "Editing buildings"), tabs, h("span", "spacer"),
+                button("Exit", "sm", exit, { title: "Back to the Overview" }));
+    const main = h("div", "be-body");
+    const mapbox = h("div", "be-mapbox");
+    const canvas = h("div", "be-map");
+    const tools = h("div", "be-tools");
+    tools.id = "be-tools";
+    const zoom = h("div", "be-zoom", "Zoom in");
+    zoom.id = "be-zoom";
+    zoom.hidden = true;
+    mapbox.append(canvas, tools, zoom);
+    const side = h("aside", "be-side");
+    side.id = "be-side";
+    side.setAttribute("aria-live", "polite");
+    main.append(mapbox, side);
+    root.append(head, main);
+    ov.prepend(bar, root);
+  }
+  function show() {
+    mount();
+    S.paused = false;
+    $("#overview").classList.add("be-on");
+    $("#be-root").hidden = false;
+    $("#be-bar").hidden = true;
+    if (!S.map && window.maplibregl && cad.scene && cad.scene.home) makeMap($("#be-root .be-map"));
+    else if (S.map) { S.map.resize(); tiles(true); }
+    render();
+    reload();
+  }
+  function pause() {
+    if (!S.active || S.paused) return;
+    S.paused = true;
+    $("#overview").classList.remove("be-on");
+    $("#be-root").hidden = true;
+    render();
+    if (window.CadMap) CadMap.overview(cad.mode === "none" && !cad.radio);     // its map, sized and framed again
+  }
+  function resume() {
+    S.paused = true;                                 // (the Overview draws first: not a reason to pause)
+    $("#overview-open").click();
+    S.active = true;
+    show();
+    const tab = $("#be-tabs [aria-selected=true]");
+    if (tab) tab.focus({ preventScroll: true });
+  }
+  function start(from) {
+    if (!admin()) return;
+    if (!S.active && from) S.view = { center: from.getCenter().toArray(), zoom: from.getZoom() };
+    if (window.CadMap) CadMap.closeBig();
+    mount();
+    resume();
+  }
+  function stop() {                                  // off the page (the draft stays in the store)
+    for (const m of [...S.markers, ...S.labels]) m.remove();
+    S.markers = [];
+    S.labels = [];
+    if (S.map) S.map.remove();
+    S.map = null;
+    S.ready = false;
+    S.active = S.paused = false;
+    const ov = $("#overview");
+    ov.classList.remove("be-on");
+    for (const sel of ["#be-root", "#be-bar"]) { const n = $(sel); if (n) n.remove(); }
+  }
+  async function exit() {
+    if (!(await letGo())) return;
+    S.work = S.preview = S.conflict = S.done = null;
+    S.err = "";
+    S.tab = "map";
+    persist();
+    stop();
+    if (window.CadMap) CadMap.overview(cad.mode === "none" && !cad.radio);
+  }
+
+  function persist() {
+    try {
+      if (unsaved()) {
+        const view = S.map ? { center: S.map.getCenter().toArray(), zoom: S.map.getZoom() } : S.view;
+        sessionStorage.setItem(KEY, JSON.stringify({ work: S.work, conflict: S.conflict, view }));
+      } else sessionStorage.removeItem(KEY);
+    } catch (_) { /* not kept over a reload */ }
+  }
+  function restore() {
+    let saved = null;
+    try { saved = JSON.parse(sessionStorage.getItem(KEY) || "null"); } catch (_) { /* none */ }
+    if (!saved || !saved.work || !saved.work.fields) return;
+    S.work = saved.work;
+    S.conflict = saved.conflict || null;
+    S.view = saved.view;
+    S.active = S.paused = true;
+    mount();
+    render();
+  }
+
+  // ---- the panel ----------------------------------------------------------------------------------------------------
+  function render() {
+    if (!S.active) return;
+    persist();
+    const bar = $("#be-bar");
+    bar.hidden = !S.paused;
+    if (S.paused) {
+      const sig = String(unsaved());
+      if (bar.dataset.sig !== sig) {
+        bar.dataset.sig = sig;
+        bar.replaceChildren(h("span", "", unsaved() ? "Editing buildings paused · unsaved" : "Editing buildings paused"), h("span", "spacer"),
+                            button("Resume", "sm", resume), button("Exit", "sm quiet", exit));
+      }
+      return;
+    }
+    delete bar.dataset.sig;
+    const side = $("#be-side"), tabs = $("#be-tabs"), tools = $("#be-tools");
+    const a = document.activeElement;
+    const inside = a && $("#be-root").contains(a) && !a.classList.contains("be-corner");
+    const key = inside ? a.dataset.key || "" : "";
+    const caret = key && typeof a.selectionStart === "number" ? [a.selectionStart, a.selectionEnd] : null;
+    const scroll = side.scrollTop;
+    tabs.setAttribute("role", "tablist");
+    tabs.replaceChildren(...TABS.map(([k, label]) => {
+      const n = k === "decision" ? S.decisions : k === "provisional" && S.lists.provisional
+        ? S.lists.provisional.buildings.length + S.lists.provisional.spots.length : 0;
+      const b = button(n ? `${label} ${n}` : label, "tab", () => { S.tab = k; render(); reload(); }, { key: `tab-${k}` });
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", String(S.tab === k));
+      return b;
+    }));
+    const kids = [];
+    if (S.err) { const e = h("div", "error", S.err); e.setAttribute("role", "alert"); kids.push(e); }
+    if (S.conflict) kids.push(conflictBox());
+    if (S.done) kids.push(doneBox());
+    kids.push(...(S.tab === "map" ? buildingPanel() : listPanel()));
+    side.replaceChildren(...kids);
+    tools.replaceChildren(...toolbar());
+    side.scrollTop = scroll;
+    if (key) {
+      const el = $("#be-root").querySelector(`[data-key="${CSS.escape(key)}"]`);
+      if (el && !el.disabled) {
+        el.focus({ preventScroll: true });
+        if (caret) { try { el.setSelectionRange(...caret); } catch (_) { /* a number field */ } }
+      }
+    }
+    draw();
+  }
+  function conflictBox() {
+    const box = h("div", "notice be-conflict");
+    box.setAttribute("role", "alert");
+    box.append(h("div", "", S.conflict.note));
+    if (S.conflict.mine) {
+      const row = h("div", "row");
+      row.append(button("Put mine back", "sm", putBack, { title: "Your changes over the building as it is now" }),
+                 button("Drop mine", "sm quiet", () => { S.conflict = null; render(); }));
+      box.append(row);
+    }
+    return box;
+  }
+  function doneBox() {
+    const box = h("div", "be-done");
+    box.append(h("span", "", S.done.text), h("span", "spacer"));
+    if (S.done.change) box.append(button("Undo", "sm", () => undo(S.done.change), { local: false, off: S.busy }));
+    return box;
+  }
+
+  function toolbar() {
+    const w = S.work;
+    if (!w || !w.tool || S.preview || S.tab !== "map") return [];
+    const step1 = () => button("Undo step", "sm", undoStep, { off: !w.undo.length, title: "Ctrl / ⌘ Z" });
+    if (w.tool === "outline") {
+      const c = S.corner, polys = G.polysOf(w.geom);
+      const del = button("Delete corner", "sm", deleteCorner, { off: !c || !polys[c.poly] || polys[c.poly][c.ring].length <= 3, title: "Delete key" });
+      del.id = "be-del";
+      return [del, step1(), button("Redraw", "sm", () => { step(w); w.tool = "draw"; S.corner = null; render(); },
+                                   { title: "A new outline in place of this one" }),
+              button("Done", "sm primary", () => { w.tool = ""; S.corner = null; render(); },
+                                   { title: "Drag a corner; click an edge to add one" })];
+    }
+    if (w.tool === "draw") {
+      return [step1(), button("Close outline", "sm primary", closeDraw, { off: w.draw.length < 3, title: "Or click the first corner" }),
+              button("Cancel", "sm", endTool)];
+    }
+    if (w.tool === "merge") return [h("span", "be-hint", `Merge ${w.sources.length}`), button("Cancel", "sm", endTool)];
+    const modes = h("div", "seg");
+    for (const [k, label, tip] of [["line", "Line", "Draw a line across it"], ["parts", "Parts", "Draw each part's outline"]]) {
+      const b = button(label, "sm", () => { tool("split"); S.work.mode = k; render(); }, { key: `mode-${k}`, title: tip });
+      b.setAttribute("aria-pressed", String(w.mode === k));
+      modes.append(b);
+    }
+    const act = w.mode === "parts"
+      ? button("Add part", "sm primary", closeDraw, { off: w.draw.length < 3, title: "Or click the first corner" })
+      : button("Cut", "sm primary", cut, { off: w.cut.length < 2 });
+    return [modes, step1(), act, button("Cancel", "sm", endTool)];
+  }
+
+  function field(w, k, label) {
+    const lab = h("label", "field");
+    const many = k === "notes" || k === "addresses";
+    const input = h(many ? "textarea" : "input");
+    if (many) input.rows = k === "notes" ? 2 : 3;
+    else input.type = k === "name" ? "text" : "number";
+    if (k === "floors") input.step = "1";
+    input.value = w.fields[k];
+    input.dataset.key = `f-${k}`;
+    input.readOnly = S.busy;
+    if (k === "addresses") input.title = "One a line, the first is the building's: 12 Example Ave, Town";
+    input.addEventListener("input", () => {
+      w.fields[k] = input.value;
+      S.done = null;
+      if (S.preview) { S.preview = null; render(); return; }
+      persist();
+      const go = $("#be-review");
+      if (go) go.disabled = !ready(w) || S.busy;
+      if (!w.tool) for (const b of document.querySelectorAll("#be-side [data-alone]")) b.disabled = dirty(w);
+    });
+    lab.append(label, input);
+    return lab;
+  }
+  function facts(rows) {
+    const dl = h("dl", "be-facts");
+    for (const [k, v] of rows) dl.append(h("dt", "", k), h("dd", "", v));
+    return dl;
+  }
+  function headRow(w) {
+    const row = h("div", "be-title");
+    const b = w.info;
+    const kind = w.type === "county" ? "County" : w.type !== "building" ? "" : b.state === "provisional" ? "Not on map"
+      : b.state === "retired" ? "Retired" : "Ours";
+    row.append(h("h3", "", title(w)));
+    if (kind) row.append(h("span", "chip", kind));
+    return row;
+  }
+
+  function buildingPanel() {
+    const w = S.work;
+    if (!w) return [h("div", "empty", "Pick a building, or empty ground")];
+    if (w.type === "empty") {
+      return [headRow(w), button("Add building", "primary", addHere)];
+    }
+    if (S.preview) return previewPanel(w);
+    const out = [headRow(w)];
+    const b = w.info;
+    if (b.state === "retired") {
+      const row = h("div", "be-actions");
+      row.append(button("Restore", "primary", () => review({ op: "restore", ...w.target }), { local: false, off: S.busy }),
+                 button("Add building", "", addHere, { title: "A new one where it stood" }));
+      out.push(facts([["Addresses", (b.addresses || []).join(" · ") || "none"]]), row);
+      return out;
+    }
+    if (b.decision) out.push(decisionBox(w));
+    if (w.tool === "merge") {
+      const list = h("ul", "be-list");
+      for (const [i, s] of w.sources.entries()) {
+        const li = h("li", "item");
+        li.append(h("span", "txt", title({ type: s.info.id ? "building" : "county", info: s.info })), h("span", "spacer"));
+        if (i) li.append(button("Remove", "sm quiet", () => { w.sources.splice(i, 1); render(); }, { key: `rm-${s.key}` }));
+        list.append(li);
+      }
+      out.push(list);
+    }
+    if (w.tool === "split") return [...out, ...splitPanel(w)];
+    for (const [k, label] of FIELDS) {
+      if (w.tool === "merge" && k === "addresses") continue;           // the hub's preview lists what they make together
+      out.push(field(w, k, label));
+    }
+    if (w.tool !== "merge") out.push(...unlinks(w));
+    if (!w.tool || w.tool === "outline") {
+      const row = h("div", "be-actions");
+      if (!w.tool) row.append(button(w.geom ? "Outline" : "Draw outline", "sm", () => tool("outline")));
+      if (!w.tool && w.type !== "add" && b.geometry) {
+        row.append(button("Merge", "sm", () => tool("merge"), { title: "Then click the others", off: dirty(w) }),
+                   button("Split", "sm", () => tool("split"), { off: dirty(w) }));
+      }
+      if (!w.tool && w.type !== "add") {
+        row.append(button("Retire", "sm danger-quiet", () => review({ op: "retire", ...w.target }),
+                          { local: false, off: S.busy || dirty(w), title: "Gone: hidden, kept in History" }));
+      }
+      for (const x of row.children) if (["Merge", "Split", "Retire"].includes(x.textContent)) x.setAttribute("data-alone", "");
+      if (row.children.length) out.push(row);
+    }
+    out.push(footer(w));
+    return out;
+  }
+  function footer(w) {
+    const row = h("div", "be-actions");
+    const go = button("Review", "primary", () => { w.listed = null; review(body(w)); }, { local: false, off: !ready(w) || S.busy, title: "What it moves, before Save" });
+    go.id = "be-review";
+    row.append(go);
+    if (dirty(w) || w.tool) {
+      row.append(button("Discard", "quiet", () => {
+        S.work = w.type === "county" ? ofCounty(w.info) : w.type === "building" ? ofBuilding(w.info) : null;
+        S.corner = null;
+        S.err = "";
+        render();
+      }));
+    }
+    return row;
+  }
+  // addresses no longer listed still lead here unless unlinked
+  function unlinks(w) {
+    const listed = new Set(lines(w.fields.addresses));
+    const gone = [...new Set([...(w.info.former || []), ...(w.info.addresses || []).filter((a) => !listed.has(a))])]
+      .filter((a) => !listed.has(a));
+    if (!gone.length) return [];
+    const box = h("fieldset", "be-former");
+    box.append(h("legend", "dim small", "Also leads here"));
+    box.title = "Old addresses still find this building. Unlink: they no longer do";
+    for (const a of gone) {
+      const lab = h("label", "check");
+      const cb = h("input");
+      cb.type = "checkbox";
+      cb.checked = w.unlink.includes(a);
+      cb.dataset.key = `un-${a}`;
+      cb.addEventListener("change", () => { w.unlink = cb.checked ? [...w.unlink, a] : w.unlink.filter((x) => x !== a); S.preview = null; render(); });
+      lab.append(cb, h("span", "", `Unlink ${a}`));
+      box.append(lab);
+    }
+    return [box];
+  }
+  function splitPanel(w) {
+    const out = [];
+    if (!w.parts.length) out.push(h("div", "dim small", w.mode === "line" ? "Line across the building" : "Parts 0"));
+    for (const [i, p] of w.parts.entries()) {
+      const lab = h("label", "field");
+      const input = h("input");
+      input.type = "text";
+      input.value = p.name;
+      input.placeholder = w.info.name || "Name";
+      input.dataset.key = `part-${i}`;
+      input.addEventListener("input", () => { p.name = input.value; persist(); });
+      lab.append(`Part ${i + 1} name`, input);
+      out.push(lab);
+    }
+    for (const a of w.assign) {
+      const lab = h("label", "field");
+      const sel = h("select");
+      sel.dataset.key = `as-${a}`;
+      for (const [v, t] of [["", "Which part?"], ...w.parts.map((_p, i) => [String(i), `Part ${i + 1}`]), ["unlink", "Unlink"]]) {
+        const o = h("option", "", t);
+        o.value = v;
+        sel.append(o);
+      }
+      sel.value = w.choice[a] || "";
+      sel.addEventListener("change", () => { w.choice[a] = sel.value; render(); });
+      lab.append(a, sel);
+      out.push(lab);
+    }
+    out.push(footer(w));
+    return out;
+  }
+  function decisionBox(w) {
+    const box = h("div", "notice be-decision");
+    const d = w.info.decision;
+    box.append(h("div", "", `County changed: ${G.many(d.now.length, "outline")} now`));
+    const hides = h("div", "be-hides small", d.now.length ? "Keep ours hides: …" : "");
+    box.append(hides);
+    // the neighbours it would hide, by their addresses
+    const key = d.now.map((o) => o.ref).join(" ");
+    S.hides[key] = S.hides[key] || Promise.all(d.now.map((o) => call(`/at?ref=${encodeURIComponent(o.ref)}`)));
+    S.hides[key].then((got) => {
+      const names = got.map((r, i) => (r.ok && r.data.county && r.data.county.addresses.join(", ")) || d.now[i].ref.replace("buildings/", ""));
+      if (names.length) hides.textContent = `Keep ours hides: ${names.join(" · ")}`;
+    });
+    const row = h("div", "be-actions");
+    for (const [take, label, tip] of [["ours", "Keep ours", "Ours stays; the county's outlines there are hidden"],
+                                       ["theirs", "Take county's", "Ours is put away; the county's are shown"]]) {
+      row.append(button(label, "sm", () => review({ op: "decide", ...w.target, take }), { local: false, off: S.busy, title: tip }));
+    }
+    box.append(row);
+    return box;
+  }
+  function previewPanel(w) {
+    const p = S.preview;
+    const out = [headRow(w)];
+    const verb = { add: "Add", edit: "Change", retire: "Retire", restore: "Restore", merge: "Merge", split: "Split",
+                   decide: p.body.take === "ours" ? "Keep ours" : "Take county's" }[p.op];
+    out.push(h("h3", "", verb));
+    const made = p.result.buildings.filter((x) => x.state === "live" || x.state === "provisional");
+    for (const [i, b] of made.entries()) {
+      const rows = [["Addresses", b.addresses.join(" · ") || "none"]];
+      if (b.name) rows.unshift(["Name", b.name]);
+      if (b.height_ft != null) rows.push(["Height", `${b.height_ft} ft`]);
+      if (b.floors != null) rows.push(["Floors", String(b.floors)]);
+      if (b.state === "provisional") rows.push(["Map", "no outline"]);
+      if (made.length > 1) out.push(h("div", "dim small", `Part ${i + 1}`));
+      out.push(facts(rows));
+      if (p.op === "merge" && (b.addresses.length > 1 || (w.listed || []).length > 1)) out.push(...mergeAddresses(w, b));
+    }
+    const moves = facts(G.moveWords(p.result));
+    moves.classList.add("be-moves");
+    moves.title = "Move: points and documents re-pointed. At its addresses: notes and earlier calls read from them";
+    out.push(moves);
+    const row = h("div", "be-actions");
+    row.append(button("Save", "primary", save, { local: false, off: S.busy }),
+               button("Back", "quiet", () => { S.preview = null; render(); }));
+    out.push(row);
+    return out;
+  }
+  // a merge's address list: what the hub says they make together, each one kept on the list or not
+  function mergeAddresses(w, b) {
+    const all = w.listed && w.listed.length >= b.addresses.length ? w.listed : (w.listed = b.addresses.slice());
+    const box = h("fieldset", "be-former");
+    box.append(h("legend", "dim small", "Address list"));
+    box.title = "Unticked addresses still lead here";
+    for (const a of all) {
+      const lab = h("label", "check");
+      const cb = h("input");
+      cb.type = "checkbox";
+      cb.checked = b.addresses.includes(a);
+      cb.dataset.key = `ma-${a}`;
+      cb.addEventListener("change", () => {
+        const keep = all.filter((x) => (x === a ? cb.checked : b.addresses.includes(x)));
+        b.addresses = keep;                          // shown as asked while the hub answers
+        review({ ...S.preview.body, addresses: keep });
+      });
+      lab.append(cb, h("span", "", a));
+      box.append(lab);
+    }
+    return [box];
+  }
+  function addHere() {
+    const ll = S.work.at;
+    S.work = work("add", {}, { at: ll, key: newKey(), tool: "draw" });
+    S.done = null;
+    render();
+    toMap();
+  }
+
+  // ---- the lists ----------------------------------------------------------------------------------------------------
+  async function reload() {
+    if (!S.active || S.paused) return;
+    tiles(true);
+    const tab = S.tab;
+    const [first, mine] = await Promise.all([call("?state=provisional"),
+                                              tab === "history" ? call("/history") : tab === "map" || tab === "provisional" ? null : call(`?state=${tab}`)]);
+    if (!S.active) return;
+    if (first.ok) { S.lists.provisional = first.data; S.decisions = first.data.decisions; }
+    if (tab === "history" && mine.ok) {
+      const all = await call("?state=all");
+      S.lists.history = { changes: mine.data.changes, names: Object.fromEntries(((all.data || {}).buildings || []).map((b) => [b.id, b])) };
+    } else if (mine && mine.ok) S.lists[tab] = mine.data;
+    if (S.tab !== "map") render();
+    else if (first.ok) renderCounts();
+  }
+  function renderCounts() {                        // the tabs' numbers alone: a field being typed in is left be
+    const set = (k, text) => { const n = $(`#be-tabs [data-key="tab-${k}"]`); if (n) n.textContent = text; };
+    const p = S.lists.provisional, n = p ? p.buildings.length + p.spots.length : 0;
+    set("provisional", n ? `Not on map ${n}` : "Not on map");
+    set("decision", S.decisions ? `County changed ${S.decisions}` : "County changed");
+  }
+  function row(key, text, meta, fn, extra) {
+    const li = h("li", "item be-row");
+    const b = button("", "quiet be-pick", fn, { key });
+    b.append(h("span", "txt", text), h("span", "dim small", meta));
+    li.append(b);
+    if (extra) li.append(extra);
+    return li;
+  }
+  async function open(b) {
+    if (!(await choose(ofBuilding(b)))) return;
+    fly([b.lon, b.lat]);
+    if (S.work) S.work.at = [b.lon, b.lat];
+  }
+  function listPanel() {
+    const d = S.lists[S.tab];
+    if (!d) return [h("div", "loading", "Loading")];
+    const list = h("ul", "be-list");
+    const label = (b) => b.name || b.addresses[0] || `Building ${b.id}`;
+    if (S.tab === "history") {
+      for (const c of d.changes) {
+        const names = c.buildings.map((id) => (d.names[id] ? label(d.names[id]) : `Building ${id}`));
+        const meta = [c.by, hhmm(c.at), G.counts(c.moved) && `${G.counts(c.moved)} moved`, c.undone_at && "undone"].filter(Boolean).join(" · ");
+        const li = h("li", "item be-row");
+        const text = h("div", "be-pick");
+        text.append(h("span", "txt", `${c.op[0].toUpperCase()}${c.op.slice(1)} · ${names.join(", ")}`), h("span", "dim small", meta));
+        li.append(text);
+        if (c.can_undo) li.append(button("Undo", "sm", () => undo(c.id), { key: `undo-${c.id}`, local: false, off: S.busy }));
+        list.append(li);
+      }
+    } else {
+      for (const b of d.buildings) {
+        list.append(row(`b-${b.id}`, label(b), [b.updated_by, hhmm(b.updated_at)].filter(Boolean).join(" · "), () => open(b)));
+      }
+      for (const [i, s] of (S.tab === "provisional" ? d.spots : []).entries()) {
+        const ll = [s.lon, s.lat];
+        list.append(row(`spot-${i}`, "Added in the app", G.counts({ points: s.points, documents: s.documents }), async () => {
+          if (await choose(work("empty", {}, { at: ll }))) fly(ll);
+        }));
+      }
+    }
+    return list.children.length ? [list] : [h("div", "empty", "None")];
+  }
+
+  // ---- with the console ---------------------------------------------------------------------------------------------
+  // every push: buildings changed (the maps ask again), and whether something needs the screen
+  function watch() {
+    const st = typeof cad !== "undefined" && cad.state;
+    if (!st) return;
+    const gen = st.preplan ? st.preplan.gen : null;
+    const moved = S.gen !== null && gen !== S.gen;
+    S.gen = gen;
+    if (moved) {
+      if (window.GisLayers) GisLayers.load(true);
+      if (S.active && !S.paused && !S.busy) reload();
+    }
+    const now = [...(st.incidents || []).filter((i) => OPEN.includes(i.status)).map((i) => `i${i.id}`),
+                 ...((st.alarms && st.alarms.open) || []).map((a) => `a${a.id}`)];
+    const fresh1 = !!S.seen && now.some((k) => !S.seen.has(k));
+    S.seen = new Set([...(S.seen || []), ...now]);
+    if (!S.restored && cad.scene && admin()) { S.restored = true; restore(); }
+    if (!S.active) return;
+    if (!admin()) return stop();
+    if (!S.paused && (fresh1 || !$("#be-root").getClientRects().length)) pause();
+  }
+
+  function keys(e) {
+    if (!S.active || S.paused || e.defaultPrevented) return;
+    if ((window.UI && UI.dialog.isOpen()) || $(".alarm-overlay:not([hidden])")) return;
+    const a = document.activeElement;
+    const typing = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+    const w = S.work;
+    if (e.key === "Escape") {
+      if (typing) return a.blur();
+      if (S.preview) { S.preview = null; render(); } else if (w && w.tool === "outline") { w.tool = ""; S.corner = null; render(); }
+      else if (w && w.tool) endTool();
+      else if (w) choose(null);
+      else return;
+      e.preventDefault();
+    } else if (!typing && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      undoStep();
+    } else if (!typing && (e.key === "Delete" || e.key === "Backspace") && S.corner) {
+      e.preventDefault();
+      deleteCorner();
+    }
+  }
+
+  if (window.MapLayers) {
+    MapLayers.addGroup({
+      attach: (control) => ({
+        keys: () => [],
+        panel: () => {
+          if (!admin()) return null;
+          const box = h("div", "ml-group be-entry");
+          box.append(button("Edit buildings", "sm", () => { control.close(); start(control.map); }, { title: "Our own outlines over the county's" }));
+          return box;
+        },
+      }),
+    });
+  }
+  if (typeof cad !== "undefined" && cad.hooks) {
+    cad.hooks.push(watch);
+    document.addEventListener("keydown", keys);
+    window.addEventListener("beforeunload", (e) => { if (S.active && unsaved()) { e.preventDefault(); e.returnValue = ""; } });
+    if (window.StaleTab) StaleTab.editing("buildings", () => S.active && unsaved());
+  }
+
+  return { start, exit, state: S };
+})();
