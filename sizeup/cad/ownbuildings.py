@@ -51,6 +51,7 @@ from sizeup.cad.settings import Editor
 from sizeup.cad.store import CadError
 from sizeup.geo.normalize import street_key
 from sizeup.gis import contains, geometry_bbox
+from sizeup.logerr import kind as errkind
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS own_buildings (
@@ -441,7 +442,7 @@ class OwnBuildings:
             try:
                 first = self._build(self._rows(), (None, None, {}))
             except Exception as e:  # noqa: BLE001 - the county alone
-                self._log(f"not built ({type(e).__name__}: {e})")
+                self._log(f"not built ({errkind(e)})")
                 first = Snap()
             if self._snap is None:
                 self._snap = ((self.gen, "first"), first)
@@ -477,7 +478,7 @@ class OwnBuildings:
                     built = self._build(self._rows(), self._grid(key[1]))
                 except Exception as e:  # noqa: BLE001 - the last good one serves on
                     self._failed = key
-                    self._log(f"not built ({type(e).__name__}: {e})")
+                    self._log(f"not built ({errkind(e)})")
                     self._read_again()
                     return
                 self._snap = (key, built)
