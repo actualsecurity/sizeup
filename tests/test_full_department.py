@@ -1001,3 +1001,78 @@ def test_a_repeat_within_the_window_puts_a_narrowed_set_back(rig):
     rig.paged("p2", PAGE_SAID)
     rig.tick()
     assert rig.rigs() == sorted(PC)
+
+
+# -- the words name the department; another town's fire ------------------------------------------------------------
+
+RB = ("Rye Brook FD",)
+
+
+def toned(rig, text, depts=RB, location=ADDR):
+    rig.county(location=location)
+    rig.at(34)
+    rig.paged(text=text, depts=depts)
+    rig.tick()
+
+
+@pytest.mark.parametrize("text", [f"Port Chester, full department response, {ADDR}.",
+                                  f"Port Chester Fire Department, full department, respond to a fire alarm, {ADDR}."])
+def test_full_department_said_of_us_counts_whatever_the_tones(rig, text):
+    toned(rig, text)
+    assert set(PC) <= set(rig.rigs())
+
+
+def test_a_department_only_mentioned_is_not_paged(rig):
+    toned(rig, f"Rye Brook Fire Department, full department, respond to a fire alarm, {ADDR}, near the Port Chester line.")
+    assert rig.rigs() == ["L30"]
+
+
+OTHERS = ("Port Chester FD", "Rye Brook FD")
+
+
+def test_another_towns_fire_gets_no_set_and_no_fallback(rig):
+    toned(rig, f"Rye, full response. Rye Brook, one engine. Larchmont, one engine, {ADDR}.", depts=OTHERS)
+    rig.at(200)
+    rig.tick()
+    assert rig.rigs() == []
+
+
+@pytest.mark.parametrize("asked", ["one engine", "a ladder", "an engine and a rescue"])
+def test_asked_for_a_number_of_rigs_we_are_mutual_aid(rig, asked):
+    toned(rig, f"Port Chester, {asked}, {ADDR}.", depts=("Port Chester FD",))
+    rig.at(200)
+    rig.tick()
+    assert rig.rigs() == []
+
+
+def test_the_set_already_on_comes_off_when_the_page_asks_for_one_engine(rig):
+    rig.county()
+    rig.at(100)
+    rig.tick()
+    assert rig.rigs() == sorted(PC)
+    rig.paged(text=f"Rye, full response. Port Chester, one engine, {ADDR}.")
+    rig.tick()
+    assert rig.rigs() == []
+
+
+@pytest.mark.parametrize("text", [f"Port Chester Fire Department, respond to a fire alarm, {ADDR}, a rescue from Purchase.",
+                                  f"Port Chester Fire Department, full department, a ladder from Rye, {ADDR}."])
+def test_mutual_aid_toned_with_us_on_our_own_call_changes_nothing(rig, text):
+    toned(rig, text, depts=("Port Chester FD", "Purchase FD"))
+    assert set(PC) - {"TL2"} <= set(rig.rigs())
+
+
+@pytest.mark.parametrize("location", ["412 Sample Road, Larchmont", "I-999 SB MM 12.6 GREENWICH"])
+def test_a_call_in_another_town_gets_no_set(rig, location):
+    toned(rig, f"Port Chester Fire Department, respond to a fire alarm, {location}.", depts=("Port Chester FD",),
+          location=location)
+    rig.at(200)
+    rig.tick()
+    assert rig.rigs() == []
+
+
+@pytest.mark.parametrize("location", ["5 Harrison Ave", "100 Rye Road", "412 Sample Road, Port Chester", "940 King St, Rye Brook"])
+def test_our_towns_and_streets_named_for_others_still_get_it(rig, location):
+    toned(rig, f"Port Chester Fire Department, respond to a fire alarm, {location}.", depts=("Port Chester FD",),
+          location=location)
+    assert set(PC) <= set(rig.rigs())

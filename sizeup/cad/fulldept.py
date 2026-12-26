@@ -34,11 +34,12 @@ gets, so automation puts them on, as dispatched.
 from __future__ import annotations
 
 import json
+import re
 
 from sizeup.cad.lists import HOME_DEPARTMENT
 from sizeup.cad.oos import cause as oos_cause
 from sizeup.cad.pagematch import mutual_aid
-from sizeup.cad.scope import FULL, UNITS, all_call, dept_key, latest_units, said_full
+from sizeup.cad.scope import FULL_WORDS, FILLER, FULL, UNITS, all_call, dept_key, latest_units, said_full
 from sizeup.cad.sources import PAGING, is_placeholder
 from sizeup.cad.store import CadError, OosLocked, assumed
 from sizeup.radio.tones import base_name
@@ -72,6 +73,45 @@ CREATE TABLE IF NOT EXISTS auto_full_pages (  -- each page that reached the call
   incident_id INTEGER NOT NULL, page TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (incident_id, page)
 );
 """
+
+
+# A number of rigs asked of a department ("one engine", "an engine and a rescue"): it is mutual aid
+_RIG = r"(?:tower ladder|engine|ladder|truck|rescue|tower|tanker)(?: company| companies|s)?\b"
+_ASKED = r"(?:one|two|three|four|a|an|[1-4]) " + _RIG
+_BETWEEN = r"[\s,:-]+(?:(?:respond|send|with|requesting|we need)\b[\s,]*(?:with )?)?"
+_STREET = (r"(?!\s+(?:road|rd|street|st|avenue|ave|av|lane|ln|drive|dr|place|pl|boulevard|blvd|turnpike|parkway|pkwy|"
+           r"ridge|court|way|hill|terrace|circle|park)\b)")
+
+
+def said_of(text: str, ours, others) -> tuple[set, set, bool]:
+    """What a page's words say of each department, by name: (ours paged in full: "Port Chester, full department
+    response", whatever the tones; ours asked for a number of rigs; another town's department paged for its own full
+    response). ours / others: department keys ("port chester"). Only a name said right before counts."""
+    from sizeup.dispatch import _norm
+    t = _norm(str(text or ""))
+    names = sorted({*ours, *others}, key=len, reverse=True)
+    found = list(re.finditer(rf"\b({'|'.join(map(re.escape, names))})\b{_STREET}", t))
+    full, asked, other = set(), set(), False
+    for m in found:
+        name, rest = m.group(1), t[m.end():]
+        lead = re.match(FILLER + _BETWEEN, rest)
+        if lead is None:
+            continue
+        rest = rest[lead.end():]
+        hit = FULL_WORDS.match(rest)
+        if hit or (name in ours and re.match(r"full\b", rest) and said_full(t[m.start():], [name])
+                   and not FULL_WORDS.search(t)):
+            if name in ours:
+                full.add(name)
+            else:
+                other = True
+        elif name in ours and re.match(_ASKED, rest):
+            asked.add(name)
+    for m in re.finditer(rf"\b{_ASKED}(?: and {_ASKED})* (?:from|out of) ", t):
+        hit = re.match(rf"(?:the )?({'|'.join(map(re.escape, names))})\b{_STREET}", t[m.end():])
+        if hit and hit.group(1) in ours:
+            asked.add(hit.group(1))
+    return full, asked - full, other and not full
 
 
 class _Snap:
@@ -216,21 +256,27 @@ class FullDept:
         own = {dept_key(base_name(d)) for d in all_call(tones)}              # a role's tones alone: not the department
         full = [dept_key(d) for d in depts if dept_key(d) in own] if kind == FULL else []
         text = (list(getattr(inc, "page_text", None) or []) or [""])[-1]
+        sets = self._sets()
+        by_name, asked, other = said_of(text, set(sets), self._other_towns())
         said = kind == FULL and said_full(text, [*depts, *tones])
+        if by_name and kind != UNITS:            # named in the words with "full department": whatever the tones
+            kind, said = FULL, True
+            full = sorted({*full, *by_name})
         ours, named = self.auto._ours(), []
         if kind == UNITS:
             for n in latest_units(inc, self.cad.scope.roster()):
                 if (u := ours.get(self._key(n))) is not None:
                     named.append(u["name"])
         toned = {dept_key(base_name(t)) for t in tones}
-        new = {"heard": heard, "kind": kind, "full": full, "said": said, "named": named,
-               "covered": sorted({dept_key(d) for d in depts} | toned), "role": sorted(toned - own),
+        new = {"heard": heard, "kind": kind, "full": full, "said": said, "named": named, "asked": sorted(asked),
+               "other": other, "covered": sorted({dept_key(d) for d in depts} | toned | by_name),
+               "role": sorted(toned - own - by_name),
                "mutual": mutual_aid(" ".join(getattr(inc, "page_text", None) or [])), "read": self.clock()}
         r = self.store.one("SELECT data FROM auto_full_pages WHERE incident_id = ? AND page = ?", (iid, page))
         if r is not None:                        # read again: the new reading, where it has one
             old = json.loads(r["data"])
-            if not kind:
-                new.update(kind=old["kind"], full=old["full"], said=old["said"], named=old["named"], read=old["read"])
+            if not kind and not asked and not other:
+                new.update({k: old[k] for k in ("kind", "full", "said", "named", "asked", "other", "read")})
             elif kind == UNITS and not named:
                 new["named"] = old["named"]
             new.update(heard=old["heard"], covered=sorted({*old["covered"], *new["covered"]}),
@@ -238,6 +284,24 @@ class FullDept:
         with self.store.tx() as db:
             db.execute("INSERT OR REPLACE INTO auto_full_pages (incident_id, page, data) VALUES (?, ?, ?)",
                        (iid, page, json.dumps(new)))
+
+    def _other_towns(self) -> set[str]:
+        """Departments and towns that are not ours, as a page may name them."""
+        L, ours = self.store.lists, set(self._sets())
+        names = {*L.geo_town_aliases, *(dept_key(L.department_of(c)) for c in L.units)}
+        return {n for n in names if n and n not in ours and not re.search(r"\b(?:ems|airport)\b", n)}
+
+    def _out_of_town(self, inc: dict) -> bool:
+        """The call's town is known and neither of ours: its map point's, else one the location ends with (a street
+        named for a town is no town; the "Town of Rye" holds our villages)."""
+        L = self.store.lists
+        if inc.get("lat") is not None and "," in (inc.get("geo_label") or ""):
+            town = L.town_of(inc["geo_label"].rsplit(",", 1)[1])
+        else:
+            where = " " + re.sub(r"[^a-z0-9]+", " ", str(inc.get("address_raw") or inc.get("address") or "").lower()).strip()
+            alias = next((a for a in sorted(L.geo_town_aliases, key=len, reverse=True) if where.endswith(f" {a}")), None)
+            town = "" if alias is None or where.endswith(" town of rye") else L.geo_town_aliases[alias]
+        return town in L.geo_town_aliases.values() and dept_key(town) not in self._sets()
 
     def _agg(self, pages: list) -> dict | None:
         """What the call's pages say together. In the initial window (within REPEAT_S of the first page) each
@@ -250,12 +314,17 @@ class FullDept:
         decides: dict[str, dict] = {}
         later: dict[str, bool] = {}
         later_named: set = set()
+        later_asked: set = set()
+        window, other = None, False
         for x in sorted(pages, key=lambda x: x["read"]):      # (stable: a tie goes by the order written)
             if x["heard"] - start <= REPEAT_S:
-                if x["kind"]:
-                    for d in {*x["covered"], *(self._dept(c) for c in x["named"])}:
+                if x["kind"] or x["asked"] or x["other"]:
+                    window = x
+                    for d in {*x["covered"], *x["asked"], *(self._dept(c) for c in x["named"])}:
                         decides[d] = x
             else:
+                later_asked |= set(x["asked"])
+                other = other or x["other"]
                 for d in x["full"]:
                     later[d] = bool(later.get(d) or x["said"])
                 later_named |= set(x["named"])
@@ -265,6 +334,8 @@ class FullDept:
         covered = {d for x in pages for d in x["covered"]}
         return {"at": start, "units": units, "full": full, "later": later, "later_named": later_named,
                 "kind": UNITS if units else FULL if full else "",
+                "asked": {d for d, x in decides.items() if d in x["asked"]} | {d for d in later_asked if not later.get(d)},
+                "other": other or bool(window and window["other"]),
                 "lift": {d for d in full if decides[d]["read"] - start <= REPEAT_S} | {d for d, v in later.items() if v},
                 "named": {c for d, x in decides.items() if d in units for c in x["named"]},
                 "covered": covered, "role": covered - own, "mutual": any(x["mutual"] for x in pages)}
@@ -376,17 +447,22 @@ class FullDept:
             return bool(pages and (pages["full"].get(d) or pages["later"].get(d)))
 
         # narrowed away: the initial window's reading names rigs, or did; only "lift" puts one back
-        gone = sorted({*away, *(pages["units"] if pages else ())} - (pages["lift"] if pages else set()))
-        off = [d for d in done if d in gone or (named(d) and not said(d))]
+        aid = set()                              # another town's fire, or asked for a number of rigs: mutual aid
+        if pages:
+            aid = set(self._sets()) if pages["other"] else pages["asked"]
+        gone = sorted({*away, *(pages["units"] if pages else ())} - (pages["lift"] if pages else set()) | aid)
+        away_from = self._out_of_town(inc)
+        off = [d for d in done if away_from or d in gone or (named(d) and not said(d))]
         if off:
-            self._narrow(iid, off, pages)
+            why = "Out of town" if away_from else "Mutual aid" if set(off) & aid else ""
+            self._narrow(iid, off, pages, why)
             done = [d for d in done if d not in off]
         if off or gone != away:
             self._save(iid, "on" if done else "narrowed", done, gone)
         if done:
             self._pairs(iid, done)
             self._spare(iid, done)
-        if pages and pages["mutual"]:
+        if away_from or (pages and pages["mutual"]):
             return                               # mutual aid said on a page: we go with what is asked for
         want: dict[str, str] = {}
         if pages:
@@ -619,7 +695,7 @@ class FullDept:
             self.auto._step(iid, "swap", "county", text, self.clock(), unit=off, ref=str(other["id"]), own_event=True,
                             operator="Full department · auto")
 
-    def _narrow(self, iid: int, depts: list, pages: dict | None) -> None:
+    def _narrow(self, iid: int, depts: list, pages: dict | None, reason: str = "") -> None:
         """The rigs still assumed here of those departments come off, never one a page named (on_page may not have
         put it there yet: it is really on it)."""
         keep = {*(pages or {}).get("named", ()), *(pages or {}).get("later_named", ())}
@@ -631,7 +707,7 @@ class FullDept:
                     and self.store.full_off(iid, r["id"], "Paging · auto", "specific units", "scope"):
                 off.append(r["name"])
         if off:
-            why = "Page: specific units" if pages and pages["kind"] == UNITS else "Specific units"
+            why = reason or ("Page: specific units" if pages and pages["kind"] == UNITS else "Specific units")
             with self.store.tx() as db:
                 self.store._event(db, iid, "auto", f"{why}: {', '.join(off)} taken off", "Paging · auto")
 
