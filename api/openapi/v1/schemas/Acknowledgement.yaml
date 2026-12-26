@@ -4,4 +4,4 @@ required: [person, at]
 properties:
   person:
     $ref: ./Person.yaml
-  at: {type: number, description: "When the person tapped, hub clock: the first tap, if they tapped more than once."}
+  at: {type: number, description: "When the person tapped, hub clock: the earliest tap, if they tapped more than once."}

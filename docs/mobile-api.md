@@ -777,7 +777,8 @@ critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
 | collapse id | the alert's `id` | the same | the same |
 | expiry | the table above | what is left of it, at least 2 min | the same |
 
-**Answering from the alert** (#1268). `aps.category` is `"call"` on a `dispatch` of an open call, on the new alert and on
+**Answering from the alert** (#1268). `aps.category` is `"call"` on a `dispatch` of an open call (`"notice"` where that
+event is a notice, with Acknowledge instead: §10.3), on the new alert and on
 each change (a change replaces the notification, and its buttons with it). It is absent on an ending, a drill, a test
 alert and every other kind, and on everything while the `responders` feature is off, so nobody gets a button the hub
 would refuse. Every account that can be sent a call may answer it (the `read` role).
@@ -1825,10 +1826,15 @@ name), for every account with the `read` role, the person taken from the token.
 
 - **A kind of its own.** Never among `responders`: not in its items or counts, not in the console's Responding, not in the
   `responders` change kind. An app that knows nothing of it ignores the new field and shows the notice as before.
-- **Once.** The first tap is kept (dated receive time less `age_s`); a retry, a second press or another phone answers
-  `unchanged` with that time. There is no taking it back.
+- **Once.** A tap is dated receive time less `age_s`; a retry, a second press or another phone answers `unchanged`.
+  The earliest tap counts: a second phone's earlier one that arrives later moves the time back to it, as long as it is
+  sent within 24 h of the tap. There is no taking it back.
 - **Refused** with 409 `call_closed` once the event is closed or dismissed, and 409 `not_notice` when it is no notice now
-  (an emergency or one the alerts treat as such, an emergency type, or a changed rule). The app drops a queued one then. A retry of one already recorded is 200.
+  (an emergency or one the alerts treat as such, an emergency type, or a changed rule). The app drops a queued one then
+  and, as for answers from an alert, tells the person: it wasn't recorded, and for `not_notice`, that this is now a call,
+  with the answer buttons. A retry of one already recorded is 200.
+- **Answers on a notice** are still accepted while it is open, as older apps send them: listed and counted among the
+  responders as on any call, the console's Responding included. They are not acknowledgements.
 - **Served** as `acknowledged` on the incident, wherever a notice is served: each person (as `Person`, never an email)
   with their time, the reader included, the same for everyone signed in. `Me.person_id` says which one is the reader.
   Under the incident's `rev`; the change stream announces the incident. Left out while it is not a notice: earlier
@@ -1840,8 +1846,9 @@ name), for every account with the `read` role, the person taken from the token.
   conditions: new or changed, not an ending, a drill or a test, `responders` on). The app registers the category `notice`
   with one action, Acknowledge, which works on a locked phone and does not open the app. An app that does not know the
   category shows a plain alert. Upgraded to an emergency, the next change of the alert has `call`, and its buttons.
-- **No signal.** The app keeps it, shows the notice as not yet acknowledged to the hub, and sends it later until a 200,
-  a 409 or a 404.
+- **No signal.** The app keeps it, shows it as not sent, and sends it later until a 200, a 400, a 404 or a 409. It
+  drops one older than 24 h, which the hub would refuse with 400 for ever; the notice then shows as not acknowledged
+  again.
 
 ### 10.2 The size-up as built (#1215)
 

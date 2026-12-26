@@ -12,4 +12,4 @@ properties:
     type: number
     minimum: 0
     maximum: 86400
-    description: "Seconds from the person's tap to this send, worked out again for every retry (as ResponseWrite.age_s)."
+    description: "Seconds from the person's tap to this send, worked out again for every retry (as ResponseWrite.age_s). Over 24 h is refused: the app drops it."
