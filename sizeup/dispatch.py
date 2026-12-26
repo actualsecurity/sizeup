@@ -515,6 +515,16 @@ def _unit_norm(u: str) -> str:
         "".join(p for p in parts if p.isdigit())
 
 
+# A unit's number read out digit by digit ("Engine 6-2, 6-4", "Rescue 4-1"): one number, not Engine 6
+UNIT_DIGITS = re.compile(rf"\b(?:{'|'.join(UNIT_WORDS)}|car|chief)s?\s+\d(?:-\d){{1,3}}(?![-\d])"
+                         r"(?:\s*(?:,|and\b|,\s*and\b)\s*\d(?:-\d){1,3}(?![-\d]))*", re.I)
+
+
+def _unit_digits(text: str) -> str:
+    """"Engine 6-2, 6-4" -> "Engine 62, 64" (a house number after them read so too: "4-1-2 Sample Road" is 412)."""
+    return UNIT_DIGITS.sub(lambda m: re.sub(r"(?<=\d)-(?=\d)", "", m.group(0)), text)
+
+
 def _unit_slash(text: str, known=None) -> str:
     """"Engine 59/63" -> "Engine 59, Engine 63", only when every number after the first is a configured unit of that
     kind (known: the roster, as written anywhere) and no street word follows ("Engine 61 / 25 Example Street": a unit,
@@ -592,6 +602,7 @@ def parse(text: str, known=None, qualifiers=None) -> Dispatch:
     """known: the configured apparatus (the station's roster), for "Engine 59/63" (_unit_slash). qualifiers: the
     location qualifiers as said -> their codes ({"across from": "ACROSS"}; None: the CAD's defaults)."""
     d = Dispatch(text)
+    text = _unit_digits(text)
     # "16-10-191-22": 60 Control's run number, not engines (the normalising below turns "-" into spaces).
     t = _spoken_digits(_norm(_unit_slash(re.sub(r"\b\d{1,3}(?:\s*-\s*\d{1,3}){3,}(?=\s*[,.])", " , ", text), known)))
     t = re.sub(r"\b(\d+)(?:\s+\1\b)+", r"\1", t)          # "42 42 stratton road": a repeat, not two numbers
