@@ -1,0 +1,3 @@
+result: saved
+document: {id: "7", kind: photo, title: Rear stairs, floor: "1", content_type: image/jpeg, bytes: 120000, pages: 1, page_images: true, plan_page: null, admin_only: false, nearby: false, updated_at: 1764547200.0, lat: 41.5001, lon: -73.5001, heading: 270, note: Door at the far end., version: 1, can_change: true}
+server_time: 1767225800.0

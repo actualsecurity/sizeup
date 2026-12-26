@@ -203,7 +203,7 @@ from typing import Callable
 from sizeup.logerr import kind as errkind
 from sizeup.cad import feedtypes, pagematch, pagenest
 from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, snap
-from sizeup.cad.store import OPEN, TZ, CadError
+from sizeup.cad.store import OPEN, TZ, CadError, assumed
 from sizeup.dispatch import addresses, highway, near_marker, parse, same_marker, split_joined
 from sizeup.fence import FencedWrite
 from sizeup import addrunit
@@ -2019,7 +2019,7 @@ class Sources:
     def _units_of(self, iid: int) -> list[str]:
         """The units on an incident now: assignments not cleared, and the units its reports name."""
         out = [r["name"] for r in self.store.q("SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
-                                               "WHERE a.incident_id = ? AND a.cleared_at IS NULL", (iid,))]
+                                               f"WHERE a.incident_id = ? AND a.cleared_at IS NULL AND NOT {assumed('a')}", (iid,))]
         for r in self.store.q("SELECT data FROM source_reports WHERE incident_id = ? AND merged_into = ''", (iid,)):
             out += list(json.loads(r["data"] or "{}").get("units") or [])
         return out
@@ -2936,9 +2936,21 @@ class Sources:
             if dismiss:
                 self.store.dismiss(old, operator=label, reason=f"merged into {_ref(self.store.incident(iid))}", into=iid)
             if fold:
+                self._full_hook("fold", old, iid, now)        # the full department's state, after the merge's write
                 self.cad.radiolog.units_soon(iid)            # the units moved: their radio since dispatch here
             if (dismiss or fold) and pages:
                 self.cad.comms.link_pages(iid, pages)
+
+    def _full_hook(self, name: str, *args) -> None:
+        """A full department rule hook (sizeup/cad/fulldept.py), after the write it follows: its fault is logged and
+        nothing else."""
+        full = getattr(getattr(self.cad, "auto", None), "full", None)
+        if full is None:
+            return
+        try:
+            getattr(full, name)(*args)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: full department {name}: {type(e).__name__}")
 
     def _attached(self, inc: dict, source: str, label: str, rank: int, seen: float) -> None:
         """A note on the incident: this source has it too, how long after (or before) the one that made it."""
@@ -4529,6 +4541,8 @@ class Sources:
                                (card, PAGING, m["ref"], m["into_id"]))
             undo = json.loads(m["undo"] or "{}")
             self._put_back(t, undo)
+            rep = self._report(PAGING, m["ref"])
+            self._full_hook("unmerged", card, m["into_id"], json.loads(rep["data"] or "{}").get("pages") or [] if rep else [])
             with self.store.tx() as db:
                 db.execute("UPDATE page_merges SET merged_at = NULL, merged_by = '', undone_at = ?, undone_by = ? "
                            "WHERE card_id = ? AND into_id = ?", (now, operator or "", card, m["into_id"]))
@@ -4705,6 +4719,13 @@ class Sources:
                 self.log(f"incident sources: {type(e).__name__}")
             self._expire()
             self._settle()
+            self._full_rigs()
+
+    def _full_rigs(self) -> None:
+        """Full department rigs (sizeup/cad/fulldept.py): no page yet, a restart, a unit gone out of service."""
+        auto = getattr(self.cad, "auto", None)
+        if auto is not None and self.cad.may_write():
+            auto.sweep()
 
     def _settle(self) -> None:
         """Active events with no unit left on them back to pending (Cad.settle_unstaffed, from the stored assignments)."""
@@ -5039,7 +5060,7 @@ class Sources:
                 return None                                  # dispatch answering, not opening the call
             busy = {r["name"] for r in self.store.q("SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
                                                     "JOIN incidents i ON i.id = a.incident_id WHERE a.cleared_at IS NULL "
-                                                    "AND i.status IN ('pending', 'active')")}
+                                                    f"AND i.status IN ('pending', 'active') AND NOT {assumed('a')}")}
             if why in busy:
                 return None                                  # a unit already on a call: traffic about it
         said = t["text"].strip()

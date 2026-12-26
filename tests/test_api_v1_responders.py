@@ -281,6 +281,7 @@ def rigs(api):
     for col in {"rank", "quals"} - have:                                                       # (#1273 adds them)
         store.db.execute(f"ALTER TABLE operators ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
     api.hub.r.rigs = CadRigs(api.cad)
+    api.cad.profiles = True
     homes = {"E60": "Example Engine Co. 1", "L31": "Example Ladder Co. 2"}
     real = store.units
     store.units = lambda: [{**u, "station": homes.get(u["name"], "")} for u in real()]
@@ -400,6 +401,14 @@ def test_who_is_asked_goes_by_the_profile(rigs):
                    (json.dumps([{"id": "ecc", "short": "ECC", "name": "Engine", "driver": False},
                                 {"id": "boat", "short": "BOAT", "name": "Marine", "driver": True}]),))
     assert asked(quals="boat") and not asked(quals="ecc") and asked(quals="lcc")      # (the list's word first)
+
+
+def test_titles_count_for_nothing_while_profiles_are_off(rigs):
+    iid = rigs.hub.call()
+    rigs.cad.profiles = False
+    assert "rig_choice" not in listed(rigs, iid)
+    rigs.cad.profiles = True                                          # what was stored counts again
+    assert "rig_choice" in listed(rigs, iid)
 
 
 def test_nobody_is_asked_with_it_off_or_once_closed(rigs):

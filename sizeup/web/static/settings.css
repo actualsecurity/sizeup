@@ -86,6 +86,9 @@
   .s-row.on { background: var(--hover); }
   .s-email { flex: 1 1 14rem; min-inline-size: 9rem; }
   .s-callsign { inline-size: 6.5rem; }
+  .s-home { display: flex; align-items: center; min-block-size: var(--ctl); }
+  .s-quals { display: flex; flex-wrap: wrap; gap: var(--s-3); border: 0; margin: 0; padding: 0; min-inline-size: 0; }
+  .s-quals .check { min-block-size: var(--ctl); }
 
   .chip.s-state.default { --c: var(--dim); }
   .chip.s-state.edited { --c: var(--ok); }
@@ -228,6 +231,9 @@
     display: grid; align-items: center; column-gap: var(--s-3); min-block-size: var(--ctl-lg); padding-inline: var(--s-1);
     grid-template-columns: minmax(8rem, 2fr) minmax(0, 0.8fr) 7.5rem 5rem 5rem 8rem 10rem;
     color: var(--text); text-decoration: none;
+  }
+  .s-person-row.titled {
+    grid-template-columns: minmax(8rem, 2fr) minmax(0, 0.6fr) minmax(0, 1.6fr) minmax(0, 7.5rem) minmax(0, 4rem) minmax(0, 5rem) minmax(0, 8rem) minmax(0, 10rem);
   }
   .s-person-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; }
   .s-person-row:hover { background: var(--hover); }
@@ -503,14 +509,17 @@
   .chip.ds-st.run { --c: var(--info); }
   .chip.ds-st.off { --c: var(--dim); }
 
-  @container (width < 40rem) {
-    .s-code { min-inline-size: 0; }
-    .s-row select { max-inline-size: 100%; flex: 1 1 10rem; }
-    .s-said, .s-title, .s-dept, .s-name, .s-email { flex: 1 1 100%; }
-    .s-act-row { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "t kind ip" "who who who" "sum sum sum"; }
-    .s-act.one .s-act-row { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "t kind ip" "sum sum sum"; }
-    .s-act-ip { justify-self: end; }
-    .s-person-row { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 0; padding-block: var(--s-1); }
+  /* Users: a list too narrow for a column each. Titles (#1273) go on a second line first; then every part stacks */
+  @container (width < 72rem) {
+    .s-person-row.titled {
+      grid-template-columns: minmax(8rem, 2fr) minmax(0, 0.8fr) 7.5rem 5rem 5rem 8rem 10rem;
+      row-gap: 0; padding-block: var(--s-1);
+    }
+    .s-person-row.titled .s-p-title { grid-area: 2 / 1 / auto / -1; }
+  }
+  @container (width < 52rem) {
+    .s-person-row, .s-person-row.titled { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 0; padding-block: var(--s-1); }
+    .s-person-row.titled .s-p-title { grid-area: auto / 1 / auto / -1; }
     .s-p-name { grid-column: 1; }
     .s-p-call { grid-column: 2; }
     .s-p-state { grid-column: 3; }
@@ -520,6 +529,15 @@
     .s-p-seen { grid-column: 2 / 4; }
     .s-person-row > span:empty { display: none; }
     .s-p-state { justify-self: end; }
+  }
+
+  @container (width < 40rem) {
+    .s-code { min-inline-size: 0; }
+    .s-row select { max-inline-size: 100%; flex: 1 1 10rem; }
+    .s-said, .s-title, .s-dept, .s-name, .s-email { flex: 1 1 100%; }
+    .s-act-row { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "t kind ip" "who who who" "sum sum sum"; }
+    .s-act.one .s-act-row { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "t kind ip" "sum sum sum"; }
+    .s-act-ip { justify-self: end; }
     .sm-lab, .sm-url { flex: 1 1 100%; max-inline-size: none; }
     /* Tones: a card a pair (name first, then its tones and marks, its actions at the end) */
     .s-tones thead { display: none; }

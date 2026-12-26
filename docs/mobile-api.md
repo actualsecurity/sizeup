@@ -41,6 +41,10 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
   - for a person an admin has **tied to a unit**, that rig's location while it is on a call, or that they are not in it
     ([§6.1](#61-rig-location-from-a-phone-1285)), kept in memory only.
 
+  - for a dispatcher, an admin, or a member an admin has given **Add site information** (a permission of the person),
+    a building's pre-plan points and site documents ([§5.4](#54-site-information-from-the-app-1327-spec-only),
+    2026-12-25). This is the one write to the CAD's database the app makes, and only to those two kinds of record.
+
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
 - **Also written: the activity log.** The app's sign-ins and refusals are lines in the person's activity, and so is each
   place they look up ([§10.2.1](#1021-look-up-a-size-up-with-no-call-1257-spec-only)).
@@ -965,7 +969,7 @@ Known limits:
 | DVR / attachments HLS | `/dvr/index.m3u8`, `/attachments/<id>/index.m3u8`, audited | the same token rewriting; views still audited per person and device |
 | Site documents | streamed, no links | [§5.2](#52-site-documents-1256-spec-only): the token in a header, no signed URL, as recordings. Nothing kept past the call |
 | Map | MapLibre GL JS + OpenFreeMap, style built in JS | **MapLibre Native** (iOS and Android, BSD) with the same tiles. The style moves to the server: `GET /api/v1/map/style.json`, generated from one source shared with `map-style.js`, so both clients match. OSM data is ODbL: attribution is required in the app |
-| Layers | GeoJSON with ETag | the slow ones whole, by version ([§5.3](#53-map-layers-565-spec-only)). Others (large or live) are not designed yet |
+| Layers | GeoJSON with ETag | the slow ones whole, by version ([§5.3](#53-map-layers-565)). Others (large or live) are not designed yet |
 
 **Unverified:** OpenFreeMap's terms for app traffic and offline packs (free, keyless, no SLA; confirm before shipping
 offline maps, or self-host PMTiles of the response area); the camera sources' terms for redistribution to mobile viewers.
@@ -1190,11 +1194,10 @@ Pre-plan **points** and their notes are already in the incident's detail (`prepl
   adding it for the app is the owner's decision.
 - **Not here:** the floor plan drawn on the app's map (the plan's corners), and the rest of the Search page's documents.
 
-### 5.3 Map layers (#565, spec only)
+### 5.3 Map layers (#565)
 
-The slow-changing points the web map shows that the app does not ship with. **Nothing here is served yet** and the
-paths are not in `openapi.yaml` (`tests/test_api_v1_layers_spec.py` holds them). Behind `reads`: every signed-in active
-person.
+The slow-changing points the web map shows that the app does not ship with (`sizeup/api/v1/layers.py`). Behind
+`reads`: every signed-in active person.
 
 | Endpoint | What |
 |---|---|
@@ -1204,8 +1207,8 @@ person.
 | Key | Points | Kinds | The hub's copy | About |
 |---|---|---|---|---|
 | `rail-poles` | catenary structure numbers | `pole` | the rail assets copy (`[trains]`, `sizeup/railassets.py`) | 450 points, 28 KB, 5 KB gzipped |
-| `rail-mileposts` | rail mileposts and tenths | `milepost`, `tenth` | the same | 220 points, 14 KB, 3 KB gzipped |
-| `highway-mileposts` | highway reference markers and tenth-mileposts, with `route` and `dir` | `milepost`, `tenth` | the gazetteer's mile markers in the `[roads]` area | 780 points, 71 KB, 9 KB gzipped |
+| `rail-mileposts` | rail mileposts and tenths | `milepost`, `tenth` | the same | 220 points, 15 KB, 3 KB gzipped |
+| `highway-mileposts` | highway reference markers and tenth-mileposts, with `route` and `dir` | `milepost`, `tenth` | the gazetteer's mile markers in the `[roads]` area | 780 points, 68 KB, 9 KB gzipped |
 
 - **The app keeps its own copy** of each layer. It reads the list (at sign-in and now and then), then only the layers
   whose version differs from its copy's. A layer no longer listed is not a reason to drop the copy.
@@ -1218,6 +1221,41 @@ person.
 - **Credit** is shown with the layer. No data file is kept in the repository.
 - **Not here:** what the app ships with (exits, mileposts and track numbers from OpenStreetMap), the large GIS layers
   and anything live.
+
+### 5.4 Site information from the app (#1327, spec only)
+
+Adding to a building's pre-plan (#456) and site documents (#459) from a phone, at any address, with no call. **Nothing
+here is served yet** and the paths are not in `openapi.yaml` (`tests/test_api_v1_site_spec.py` holds them). Behind a
+feature of its own, `site_info` (it needs `auth` and `documents`), off by default.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/me` | gains `site_info`: whether this person may add, and the kinds they may use, with no place |
+| `GET /api/v1/site?place= \| lat=&lon=` | the building's points, documents and photos; what may be added, and by this person |
+| `PUT /api/v1/me/site-points/{key}` | add a point |
+| `PUT`, `DELETE /api/v1/me/site/points/{id}` | change or remove one |
+| `PUT /api/v1/me/site-documents/{key}` | add a photo, plan or document: the file is the body, its details a header |
+| `PUT`, `DELETE /api/v1/me/site/documents/{id}` | change its details, place and direction, or remove it |
+
+- **Finding the building** is the place search of #1257 (`/api/v1/places`), or a point on the app's map. There is no
+  second search.
+- **Who may read:** every active member, as on the console. **Who may write:** dispatchers and admins (what the website
+  lets them edit), and a person given **Add site information** (Settings > Users, the person's page, off by default), who
+  changes and removes only what they added. The permission gives nothing on the website. A kind or document a person may
+  not see is for them not there at all.
+- **A retry never adds twice:** a new item is a `PUT` under a UUID the app makes, per person.
+- **Nobody overwrites anybody:** every item has a `version`, raised by every change, the website's too. A change or
+  removal names it; a stale one is 409 `version_conflict` and changes nothing. A change already made is 200.
+- **Audit:** as the website's edits: the Settings audit log and the person's activity.
+- **Uploads:** JPEG, PNG or PDF by content, at most 25 MB; a picture's metadata is removed. Read to a file as it arrives,
+  outside v1's request slots and the store's lock; one at a time on the hub, apart from the console's own two, so a slow
+  phone never makes a dispatcher wait. Per person at most 100 a day (429 `daily_limit` with the seconds until one more
+  is taken, apart from ordinary throttling's `rate_limited`); per building at most 200 documents and 200 points. The
+  details header is at most 8192 characters: a full note and title in non-Latin text are about 4500 once URI-encoded.
+- **With no signal:** `me.site_info` is what the app keeps to offer an add in a building. It is a hint: the write is
+  checked again.
+- **On a call:** the size-up's documents gain optional `lat`, `lon`, `heading` and `note`.
+- **Not here:** aligning a floor plan to the building (the website), replacing a file, offline drafts on the hub.
 
 ---
 
@@ -1882,11 +1920,11 @@ changed. A write is a `PUT` of the whole value with `seq` and `age_s`.
 
 **Which rig (`rig_choice`, off by default, with `responders`).** A driver or an officer who is going to the station also
 says which firehouse and which rig, so that everyone sees who is getting what. It goes by their profile (#1273), not by a
-permission role: any rank is an officer, a driving qualification (ECC, LCC, RCC, or one the list marks `driver`) a
+permission role: any rank is an officer, a driving qualification (ECC, LCC or RCC; one the admins add does not count) a
 driver, and someone can be both. For everyone else "to the station" stays one tap.
 
 - `ResponseList.rig_choice` is there only for the people asked, and only while the call is open. No `rig_choice` (the
-  feature off, an older hub, no profiles stored yet): the app asks nothing.
+  feature off, `profiles` off, an older hub, no profiles stored yet): the app asks nothing.
 - **What is offered:** the department's apparatus that is available or in quarters and on no call, or dispatched to this
   call and not out yet (a page assigns the due rigs before anyone is in them). Never a chief's car, a placeholder or
   another agency's unit. A rig with no home firehouse set (Settings > Units) has `place_id` null and shows under every one.

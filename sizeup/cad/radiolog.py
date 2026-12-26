@@ -56,6 +56,7 @@ from sizeup.cad.comms import AUTO_UNSURE, OPCHANNEL
 from sizeup.cad.feed import unit_forms
 from sizeup.cad.sources import (ABBR, INTERSECTION, NOISE, PAGING, SUFFIXES, _street, match_address, place_key, same_place,
                                 street_part)
+from sizeup.cad.store import assumed
 from sizeup.geo.houserange import same_number
 
 LEAD_S = 120.0
@@ -285,7 +286,7 @@ class RadioLog:
             marks = ",".join("?" * len(part))
             for r in self.store.q(f"SELECT a.incident_id, a.assigned_at, a.cleared_at, u.name, (a.enroute_at IS NOT NULL OR "
                                   f"a.onscene_at IS NOT NULL) AS worked FROM assignments a JOIN units u "
-                                  f"ON u.id = a.unit_id WHERE a.incident_id IN ({marks}) AND a.assigned_at IS NOT NULL", part):
+                                  f"ON u.id = a.unit_id WHERE a.incident_id IN ({marks}) AND a.assigned_at IS NOT NULL AND NOT {assumed('a')}", part):
                 assigns.setdefault(r["incident_id"], []).append(r)
             for r in self.store.q(f"SELECT incident_id, data FROM source_reports WHERE incident_id IN ({marks}) AND source != ? "
                                   f"AND merged_into = '' ORDER BY rank, first_seen", (*part, PAGING)):
@@ -509,7 +510,7 @@ class RadioLog:
         unit off (an undone dispatch: manual_edits); department entries never."""
         out = {r["name"] for r in self.store.q(
             "SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE a.incident_id = ? AND "
-            "(a.cleared_at IS NULL OR a.enroute_at IS NOT NULL OR a.onscene_at IS NOT NULL)", (iid,))}
+            f"(a.cleared_at IS NULL OR a.enroute_at IS NOT NULL OR a.onscene_at IS NOT NULL) AND NOT {assumed('a')}", (iid,))}
         off = {r["field"][5:] for r in self.store.q(
             "SELECT field FROM manual_edits WHERE incident_id = ? AND field LIKE 'unit:%'", (iid,))} - out
         listed = set()
