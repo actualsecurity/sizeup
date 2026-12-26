@@ -331,3 +331,25 @@ def test_the_precision_log(tmp_path):
     assert sorted((r["Unit"], r["Suggested"], r["Was"], r["Outcome"], r["Who"]) for r in rows) == [
         ("E62", "OL", "DP", "dismissed", "named"), ("E64", "OL", "DP", "accepted", "named")]
     assert rows[0]["Incident #"] == inc["number"] and rows[0]["Phrase"] == "on location"
+
+
+@pytest.mark.parametrize("text,units", [
+    ("Rescue 40, you can go back in service.", ["R40"]),
+    ("Rescue 40 and Engine 60, you can go back in service.", ["R40", "E60"]),
+    ("Rescue 40, Engine 60 can go back in service.", ["E60"]),               # said to one about the other
+    ("Rescue 40, stand by. Engine 60, you can go back in service.", ["E60"]),
+    ("Rescue 40, return to quarters, 1412.", ["R40"]),
+    ("Rescue 40, you can go back in service when you're clear.", []),
+    ("Rescue 40, can you go back in service?", []),
+    ("Rescue 40, don't go back in service.", []),
+])
+def test_60_control_clearing_units_by_name(text, units):
+    """#1385: read only in a dispatcher's words (consider)."""
+    assert [u for f in P.cleared(text) for u in f.units] == units
+
+
+@pytest.mark.parametrize("text", ["Rescue 40 available to respond", "Rescue 40 available if needed",
+                                  "Rescue 40 available for the next one", "Rescue 40 returning to 412 Sample Road",
+                                  "Rescue 40 returning to the scene"])
+def test_available_to_and_returning_to_a_place_free_nobody(text):
+    assert [f for f in P.find(text) if f.intent == "free"] == []

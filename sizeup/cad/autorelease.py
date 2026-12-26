@@ -340,7 +340,11 @@ class AutoRelease:
             "SELECT data FROM auto_full_pages WHERE incident_id = ?", (iid,))]
         if max([page["t"] or 0.0, *heard]) > off:
             return None                                  # paged again since: we may be going
-        waits = self._waits(iid)
+        queued = self.store.one("SELECT MAX(i.created_at) AS t FROM auto_possibly p JOIN incidents i ON i.id = p.other_id "
+                                "WHERE p.incident_id = ? AND i.status = 'queued'", (iid,))["t"]
+        if queued is not None and queued > off:
+            return None                                  # ... as a queued page possibly the same as this call
+        waits = queued is not None or self._waits(iid)
         if self.auto.ma.for_us(inc) and self.auto.ma.whole(inc):
             return {"due": off + MA_CLOSE_S, "off": off, "ma": True, "ask": waits or not self.auto.ma.surely(inc)}
         if self.store.one("SELECT 1 AS x FROM outside_assignments WHERE incident_id = ? AND cleared_at IS NULL AND "
@@ -377,8 +381,12 @@ class AutoRelease:
         return j is not None and j["ma"] and not j["ask"]
 
     def still_asks(self, iid: int) -> bool:
-        """The question of a "close?" of this module still stands: no unit on the call."""
-        return not self.auto._blocking(iid, skip_assumed=True)
+        """The question of a "close?" of this module still stands: no unit on the call. Never raises (the state push)."""
+        try:
+            return not self.auto._blocking(iid, skip_assumed=True)
+        except Exception as e:  # noqa: BLE001 - the console is shown whatever this does
+            self.auto.log(f"CAD: automatic close: {type(e).__name__}")
+            return False
 
     def sweep(self) -> None:
         """Under AutoDispatch's lock, on the sources' ticker and after anything that may change a call."""

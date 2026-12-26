@@ -2453,9 +2453,9 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
   dispatching. It is never exported and is kept through an import. The wall board (`/monitor`) shows it as a read-only
   pill.
 - **60 Control dispatching:** a feed incident first reported while queued in this mode is tracked. One already accepted
-  at the feed's first report (from before the deploy, or a page a person took first) stays manual: that report is only
-  its baseline. When another feed's report starts to rule an incident, its times and statuses are the new baseline;
-  its listed units are still dispatched and its in service still closes the call.
+  at the feed's first report stays manual (that report is only its baseline), except a 60 Control page a person accepted
+  in this mode before that report: tracked like any other (#1385). When another feed's report starts to rule an incident, its times
+  and statuses are the new baseline; its listed units are still dispatched and its in service still closes the call.
   - It is accepted only when the feed lists one of our units (exact board codes, spoken names or the data file's
     `feed_unit_aliases`) or a page attached, and never while it is "possibly the same as" an open accepted incident.
     When a person accepts one that waited, the units the feed lists then are dispatched (no times replayed).
@@ -2464,14 +2464,26 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     back a unit that was on the call and cleared. The radio places a unit on no call only by a "responding" said on
     its own identified rig (never 60 Control or another rig), when exactly one incident is open from the last 20
     minutes and it is tracked.
-  - The feed's in service releases the units it lists that no person marked, then closes the call when none is left;
-    otherwise "County in service: close?" with one click.
+  - The feed's in service releases the units it lists, also one a person marked when the news is newer than what the
+    person did, then closes the call when none is left; otherwise "County in service: close?" with one click.
+  - Released by themselves (#1385, `sizeup/cad/autorelease.py`, `mareturn.py`), each step with its undo: a unit that says
+    it is returning, in service or available, one 60 Control clears by name, one the feed gives an in-service time or
+    has taken off its list (still off in a report or poll 25 s later; an empty list takes nobody off), and, when
+    all mutual aid is sent back, our units still dispatched or responding. One on location then is asked: "Mutual aid
+    returned: release R40?". News older than a person's last action on the unit, and an undone release, never count.
+  - Closed by themselves, Complete, with one undo: a mutual aid call 2 minutes after our last unit came off; our own call
+    the county never put in service, 10 minutes after the radio or the feed freed the last unit and the last thing said
+    about it. "All units back · close?" is asked instead when a person cleared the last unit of our own call, or when
+    it isn't sure. Never with a unit on it, a call that had none of ours, one a person reopened, one paged again since, a
+    notice, or in the first 30 s after a start. A unit the county sends again goes back on, and reopens a call its
+    timer closed.
   - Only a feed whose report was seen open here at least once releases units or closes a call. A report first seen
     closed, or more than 20 min after its dispatch, records its times and asks "close?" (one click), never closing it.
   - Each step is an `auto_steps` row with its source (county, radio) and a one-click undo
     (`POST /api/cad/incident/<id>/auto-undo`); undoing a close puts back the units it released.
 - **A person wins:** a unit a person touches on an incident (marked before the change), and an incident a person reopens,
-  are left alone by automation from then on (`manual_edits`, `unit:<code>` / `close`).
+  are left alone by automation from then on (`manual_edits`, `unit:<code>` / `close`), but for a release newer than what
+  the person did with the unit (above).
 - **PCFD dispatching:** feed incidents are queued only. A switch affects only what comes after it.
 - **Out of service is a person's to end (`sizeup/cad/oos.py`).** Every unit status write and every put-on-a-call goes
   through the store's gate (`set_unit_status`, `set_unit_status_on`, `assign`, `return_to_incident`), which says who

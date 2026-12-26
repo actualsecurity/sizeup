@@ -403,6 +403,7 @@ def test_our_own_call_last_cleared_by_hand_is_asked(rig):
 
 
 def test_an_outside_unit_on_our_own_call_keeps_it_open(rig):
+    rig.cad.outside._county = ({"E9901": "Sampleville FD"}, {})
     iid = own_call(rig, units=("R40", "E60", "E9901"))
     freed_by_radio(rig)
     wait(rig, 1500)
@@ -429,6 +430,7 @@ def test_never_closed_by_the_timer(rig, why):
     if why == "paged again":
         rig.at(330)
         rig.paged("p2")
+        assert rig.cad.store.one("SELECT COUNT(*) AS n FROM incidents WHERE status = 'queued'")["n"] == 1
     if why == "notice":
         rig.cad.update(iid, {"type": "NOTIF", "subtype": "", **WHO})
     if why == "a unit it lists isn't here":

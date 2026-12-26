@@ -10,9 +10,10 @@ record (the hub, or all-in-one), on top of the incident sources (sizeup/cad/sour
                when that report shows the call open and recent, no mode switch came since the event was made and it is
                not "possibly the same as" an open one. Any other first reported in PCFD mode or already accepted (an
                incident from before this code, one a person typed in: theirs, with no page or feed behind it) stays
-               manual for good: that report is only its baseline. A switch affects only what comes after it: every feed report is remembered as processed (auto_incidents.
-               seen, with whose report it was: seen_src) in either mode, and automation applies only the change from
-               the last report processed, so nothing reported while in PCFD mode is replayed after switching back.
+               manual for good: that report is only its baseline. A switch affects only what comes after it: every
+               feed report is remembered as processed (auto_incidents.seen, with whose report it was: seen_src) in either mode,
+               and automation applies only the change from the last report processed, so nothing reported while in PCFD mode
+               is replayed after switching back.
                When another feed's report starts to rule the incident, its times and statuses become the baseline (not
                replayed); its listed units are still dispatched and its in service still closes the call
     60 Control (a tracked incident, while in 60 Control mode):
