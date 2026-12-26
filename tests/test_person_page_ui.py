@@ -240,6 +240,35 @@ def test_add_opens_the_new_person(site, browser):  # noqa: F811
     pg.context.close()
 
 
+def test_add_opens_the_new_person_while_the_settings_are_being_read(site, browser):  # noqa: F811
+    people(site)
+    pg = open_page(browser, site, "/cad#settings/app/users/people", PLATFORM, [])
+    pg.wait_for_selector("#s-users form.s-add")
+    pg.wait_for_function("!S.loading")
+    held = []
+
+    def hold(route):                        # the first read answers as things were before the save, and only after it
+        if route.request.method == "GET" and not held:
+            held.append((route, route.fetch()))
+        else:
+            route.continue_()
+    pg.route("**/api/cad/settings", hold)
+    pg.evaluate("void sLoad()")
+    for _ in range(100):
+        if held:
+            break
+        pg.wait_for_timeout(50)
+    pg.fill("#s-users form.s-add input[aria-label=Name]", "Robin Sample")
+    with pg.expect_response("**/api/cad/settings/users"):
+        pg.click("#s-users form.s-add button")
+    pg.wait_for_timeout(200)
+    held[0][0].fulfill(response=held[0][1])
+    pg.wait_for_function("/#settings\\/app\\/users\\/\\d+$/.test(location.hash)", timeout=10000)
+    assert pg.input_value("#s-users input[aria-label=Name]") == "Robin Sample"
+    assert pg.errors == []
+    pg.context.close()
+
+
 def test_revoke_posts_the_phone_and_reads_again(site, browser):  # noqa: F811
     ids = people(site)
     pg = open_page(browser, site, f"/cad#settings/app/users/{ids[JORDAN]}", APP, sample_phones())
