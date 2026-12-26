@@ -740,7 +740,7 @@ under `/api/v1/me/`. It needs the `push` and `auth` features.
 
 | Kind | What raises it | Default | Expires after | Updates and end (silent) |
 |---|---|---|---|---|
-| `dispatch` | a new call: from the county feed, a 60 Control page, or an emergency event typed in | critical; a non-emergency event ordinary | 10 min | corrected type or address; Call closed; Cancelled |
+| `dispatch` | a new call: from the county feed, a 60 Control page, or a call typed in (emergency or not) | critical; a non-emergency event ordinary | 10 min | corrected type or address; Call closed; Cancelled |
 | `prealert` | the station phone ringing; the incoming-page button once built (#1229) | critical | 5 min | The call is in; Dismissed; No call came |
 | `emergency` | an emergency button or a mayday that is ours (below; a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
 | `aircraft` | an HPN airport pre-alert the alerts topic gets (or would), an aircraft emergency squawk | ordinary | 15 min | changed details; Ended; Dismissed |
@@ -945,7 +945,7 @@ alerts" row while the feature is on: how many phones, who has not allowed critic
 - After a gap (the hub down, or push off), calls older than 4 hours are read once, not sent, and counted in Health, back
   to 7 days. Health is also not ok for calls that closed before they could be sent. A reader that fails keeps its own
   place, and is asked for a stretch longer than 4 hours only every 5 minutes.
-- A non-emergency feed or page event sounds, never critically: `NON_EMERGENCY_QUIET` in `sizeup/push/sources.py`.
+- A non-emergency call (from the feed, a page or typed in; never a notice typed in) sounds, never critically: `NON_EMERGENCY_QUIET` in `sizeup/push/sources.py`.
 
 Known limits:
 

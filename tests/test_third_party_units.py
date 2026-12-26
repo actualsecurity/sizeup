@@ -351,5 +351,5 @@ def test_add_unit_buttons_and_suggestions(ev, tmp_path):
 def test_the_other_agencies_card_is_gone():
     js, html = (STATIC / "cad.js").read_text(), (STATIC / "cad.html").read_text()
     assert '"Other agencies"' not in js and 'u.response === "agency"' not in js[js.index("function renderAttach"):][:600]
-    assert 'show($("#d-attach"), open && inc.status !== "queued" && !inc.emergency);' in js
+    assert 'show($("#d-attach"), open && inc.status !== "queued" && !!inc.notice);' in js
     assert '<h2 id="a-title">Attach</h2>' in html

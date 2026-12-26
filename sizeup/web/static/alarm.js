@@ -622,7 +622,7 @@ window.Alarm = (() => {
     sIn.checked = d.shared_mayday_ours_only !== false;
     sIn.addEventListener("change", () => save("shared_mayday_ours_only", sIn.checked));
     shared.append(sIn, mk("span", "", "Shared-channel maydays: push only ours"));
-    const sharedWhat = "Pushed when our unit or a unit on our call, when the words name us, or with an open emergency call "
+    const sharedWhat = "Pushed when our unit or a unit on our call, when the words name us, or with an open call "
       + "of ours. Off: every heard mayday. Our own channels and the screens: always all";
     shared.title = sharedWhat;
     if (window.Help && Help.info) shared.append(" ", Help.info(sharedWhat, "Shared-channel maydays"));
