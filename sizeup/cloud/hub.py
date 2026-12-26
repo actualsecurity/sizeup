@@ -388,6 +388,12 @@ class Hub:
             self.relay.station_live = lambda: self.connected() and liveaudio.station_has(self.status)
             self.relay.name_of = self._live_name
 
+    def end_worker_polls(self) -> None:
+        """Draining (WebServer.drain): the GPU workers' claims and watches return now (#1377)."""
+        for pool in (getattr(self.app, "sttpool", None), getattr(self.app, "infer_lane", None)):
+            if pool is not None:
+                pool.end_polls()
+
     def _live_name(self, channel: str) -> str:
         """A live channel key's display name for the logs: its label, a talkgroup's name when the station lists one."""
         got = None if channel.startswith(("fm:", "airband:")) else sourcekeys.parse(channel)
