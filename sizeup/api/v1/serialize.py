@@ -137,7 +137,12 @@ def with_rev(obj: dict) -> dict:
 def _assignment(a: dict) -> dict:
     return {"unit_id": sid(a.get("unit_id")), "name": a.get("name") or "", "status": a.get("status") or "",
             "dispatched_at": a.get("dispatched_at"), "enroute_at": a.get("enroute_at"),
-            "onscene_at": a.get("onscene_at"), "cleared_at": a.get("cleared_at")}
+            "onscene_at": a.get("onscene_at"), "cleared_at": a.get("cleared_at"), **_assumed(a)}
+
+
+def _assumed(row: dict) -> dict:
+    """`assumed: true` as the store says it (store.assumed(), the console's rule), else no key at all."""
+    return {"assumed": True} if row.get("assumed") else {}
 
 
 def incident_summary(i: dict) -> dict:
@@ -273,17 +278,47 @@ BUILDING = ("at_point", "height_ft", "height_as_of", "year_built", "living_area_
             "record_as_of")
 
 
-def size_up(inc: dict, parts: dict, failed: list[str]) -> dict:
-    """What is around a call (sizeup/cad/surroundings.py's three parts, no rev yet). A part is null when it is not known, or
-    could not be read (named in `failed`): never an empty one."""
+def site_document(d: dict, page_images: bool, placed: bool = False) -> dict:
+    """A site document of the console's list (preplan_docs.for_incident). Its title and floor as typed; never who
+    uploaded or aligned it, its building's keys or its corners. placed (`site_info`): where someone put it on the map, the way
+    it faces and its note."""
+    pdf = d.get("mime") == "application/pdf"
+    return {"id": sid(d["id"]), "kind": d.get("kind") or "other", "title": d.get("title") or "", "floor": d.get("floor"),
+            "content_type": d.get("mime") or "", "bytes": d.get("bytes") or 0, "pages": d.get("pages") or 1,
+            "page_images": page_images, "plan_page": d.get("page") if pdf else None,
+            "admin_only": bool(d.get("admin_only")), "nearby": bool(d.get("nearby")), "updated_at": d.get("updated_at"),
+            **({"lat": d.get("at_lat"), "lon": d.get("at_lon"), "heading": d.get("heading"), "note": d.get("note") or ""}
+               if placed else {})}
+
+
+def _around(parts: dict) -> dict:
+    """sizeup/cad/surroundings.py's three parts, for a call and for a place looked up. A part is null when it is not known,
+    or could not be read (the caller's `failed`): never an empty one."""
     water, building, past = parts["hydrants"], parts["building"], parts["history"]
-    return {"incident_id": sid(inc["id"]),
-            "hydrants": water and {k: [_hydrant(h) for h in water[k]] for k in ("near", "out_of_service")},
+    return {"hydrants": water and {k: [_hydrant(h) for h in water[k]] for k in ("near", "out_of_service")},
             "building": building and {k: building[k] for k in BUILDING},
             "history": past and {
                 "total": past["total"], "recent": [_past_call(r) for r in past["recent"]],
                 "past_year": {"total": past["year"]["n"], "false_alarms": past["false_alarms"]["n"],
-                              "by_type": [{"type": t["type"], "total": t["n"]} for t in past["year"]["by_type"]]}},
+                              "by_type": [{"type": t["type"], "total": t["n"]} for t in past["year"]["by_type"]]}}}
+
+
+def size_up(inc: dict, parts: dict, failed: list[str]) -> dict:
+    """What is around a call (no rev yet)."""
+    documents = {"documents": parts["documents"]} if "documents" in parts else {}     # absent: the feature is off
+    return {"incident_id": sid(inc["id"]), **_around(parts), **documents, "failed": failed}
+
+
+def place(p: dict, pid: str) -> dict:
+    """A search result (sizeup/cad/lookup.py)."""
+    return {"id": pid, **{k: p[k] for k in ("kind", "label", "detail", "town", "lat", "lon", "approximate")}}
+
+
+def place_size_up(found: dict, premise: list | None, preplan: list | None, parts: dict, failed: list[str],
+                  more: dict) -> dict:
+    """A place's notes, points and surroundings (no rev yet). premise / preplan: null when they could not be read."""
+    return {"place": found, "premise": None if premise is None else [_premise(n) for n in premise],
+            "preplan": None if preplan is None else [_preplan(p) for p in preplan], **_around(parts), **more,
             "failed": failed}
 
 
@@ -301,7 +336,7 @@ def unit(u: dict, lists) -> dict:
             "board": u.get("board") or "", "response": u.get("response") or "", "status": u.get("status") or "",
             "status_at": u.get("status_at"), "out_of_service": u.get("out_of_service") or "",
             "spare": bool(u.get("spare")), "mutual_aid": bool(u.get("mutual_aid")),
-            "incident_ids": [str(i) for i in ids], "incident_number": u.get("incident_number"),
+            "incident_ids": [str(i) for i in ids], "incident_number": u.get("incident_number"), **_assumed(u),
             "state": UNIT_STATES.get(lists.role(u.get("status") or ""), "other"),
             "status_name": lists.label(u.get("status") or "", u.get("name") or "", u.get("board"))}
 

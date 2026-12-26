@@ -603,7 +603,8 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
         </form>
       </div>
 
-      <!-- who is coming (responders.js): the phone app's answers; only on a hub with responder status on -->
+      <!-- who is coming (responders.js): the phone app's answers; only on a hub with responder status on. On a wide page
+           they are in the right column instead (#coming) -->
       <div id="d-resp" class="card" hidden>
         <div class="card-head"><h2 title="Members' answers from the phone app">Responding</h2><span id="d-resp-counts" class="dim small"></span>
           <span class="spacer"></span><span id="d-resp-stale" class="chip resp-stale" title="The hub hasn't answered lately: this may be old" hidden>Not updating</span></div>
@@ -760,6 +761,12 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
     <section class="board-only b-sec"><h2>Units</h2><div id="b-units" class="b-strip"></div></section>
     <!-- the wall board's marine block (weather.js, #132): the tide at Rye Beach, Kings Point's gauge, marine alerts -->
     <section id="b-marine" class="board-only b-sec b-marine" hidden aria-label="Marine"><h2>Marine</h2><div class="wx-tides-body"></div></section>
+    <!-- who is coming (responders.js), beside the call on a wide page: the incident's, or every open call's on the Overview -->
+    <section id="coming" class="duty-sec console-only" aria-labelledby="coming-h" hidden>
+      <div class="q-head"><h2 id="coming-h" title="Members' answers from the phone app">Responding</h2><span id="coming-n" class="dim sum" title="Coming"></span>
+        <span class="spacer"></span><span id="coming-stale" class="chip resp-stale" title="The hub hasn't answered lately: this may be old" hidden>Not updating</span></div>
+      <div id="coming-list" class="coming-list"></div>
+    </section>
     <!-- members on duty (responders.js): only on a hub with responder status on -->
     <section id="duty" class="duty-sec console-only" hidden>
       <div class="q-head">

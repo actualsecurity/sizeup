@@ -389,10 +389,26 @@ def test_a_trickled_answer_gives_up_at_the_whole_reads_deadline(servers, monkeyp
     monkeypatch.setattr(A, "CONNECT_S", 0.5)
     monkeypatch.setattr(A, "READ_S", 1.0)
     fake = servers(Fake, [(kind, 0.3)])
+    # only the whole read's deadline can end this read: a loaded machine that stalls the server's thread for a second
+    # between two bytes would trip the per-recv timeout first, so that one is put out of reach
+    opened, timer, delays = KeepAlive._open, threading.Timer, []
+
+    def patient(self, u, origin):
+        c = opened(self, u, origin)
+        c.sock.settimeout(600.0)
+        return c
+
+    def deadline(after, fn):
+        delays.append(after)
+        return timer(after, fn)
+    monkeypatch.setattr(KeepAlive, "_open", patient)
+    monkeypatch.setattr(A.threading, "Timer", deadline)
     t0 = time.monotonic()
     with pytest.raises(URLError) as e:
         KeepAlive()(fake.url("/x"), A.TIMEOUT_S, A.MAX_FEED_BYTES)
-    assert time.monotonic() - t0 < 3.0 and "no whole answer within 1.5 s" in str(e.value.reason)
+    assert "no whole answer within 1.5 s" in str(e.value.reason)          # cut by the deadline, the answer unfinished
+    assert len(delays) == 1 and 0 < delays[0] <= 1.5                       # and set for connect + read, no later
+    assert time.monotonic() - t0 < 100          # and it did cut: the server goes on for 300 s (0.3 s x 1000 bytes)
 
 
 def test_the_emergency_watch_moves_off_a_trickling_primary_and_alarms_from_the_other_feed(servers, monkeypatch):

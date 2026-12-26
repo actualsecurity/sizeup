@@ -187,6 +187,32 @@ def test_the_command_line_prints_the_files_of_one_shard():
     assert mine == ci.shards(real_files(), ci.load_durations(), 3)[1] and mine
 
 
+def test_the_command_line_splits_only_the_files_it_is_given(tmp_path):
+    """CI takes the browser tests out BEFORE the split: every other file is in exactly one shard, and none of them."""
+    given = tmp_path / "files.txt"
+    files = real_files()[::2]
+    given.write_text("\n".join(files) + "\n")
+    got = []
+    for i in (1, 2, 3):
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "ci_shard.py"), str(i), "3", "--from", str(given)],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        got.append(r.stdout.split())
+    assert got == ci.shards(files, ci.load_durations(), 3) and sorted(sum(got, [])) == files
+
+
+def test_a_list_with_nothing_in_it_is_a_mistake_not_a_pass(tmp_path):
+    (tmp_path / "none.txt").write_text("")
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "ci_shard.py"), "1", "2", "--from",
+                        str(tmp_path / "none.txt")], capture_output=True, text=True)
+    assert r.returncode == 1 and not r.stdout
+
+
+def test_the_workflow_takes_the_browser_tests_out_before_the_split():
+    wf = (ROOT / ".github" / "workflows" / "test.yml").read_text()
+    assert wf.index("ci_ui_files.sh <") < wf.index('ci_shard.py "$SHARD"') and "--from /tmp/our-files.txt" in wf
+
+
 def test_refresh_sums_pytests_duration_lines_per_file(tmp_path):
     report = tmp_path / "durations.txt"
     report.write_text(

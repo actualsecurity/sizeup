@@ -8,8 +8,8 @@ Same rules as the console, for the person the device token names (principal.py):
     read here is the least role, "read", so a viewer gets all of it, and what a role may not see is left out where
     the console leaves it out: premise notes and pre-plan points by category/kind (`for_incident(inc, may)`), another
     P25 system's radio rows unless sourcekeys.may_see_context (the thread's request context is the person's);
-  - site documents (admin only in the console) and the radio log itself are not served here at all, nor is anything
-    the console's ADMIN_READS keeps to admins; nothing a viewer could not see is built into the shared caches: the
+  - site documents (documents.py, #1256) by the console's rule: an admin-only one to admins; the radio log itself is
+    not served here at all, nor is anything the console's ADMIN_READS keeps to admins; nothing a viewer could not see is built into the shared caches: the
     cached objects are the role-independent ones (summaries, units, alarms), the role-dependent parts (premise,
     pre-plan, radio) are built per request, for one incident only.
 
@@ -29,13 +29,20 @@ from sizeup import sourcekeys
 from sizeup import rbac
 from sizeup.cad.store import CadError         # the CAD's own exception for no such row or a refusal, nothing else
 
-from . import audio, paging, rigs
+from . import audio, documents, listen, paging, rigs
 from .errors import error
+from .limits import Lookups
 from .paging import BadRequest
 from .rev import rev_of
-from .serialize import RADIO_MAX, alarm, incident_detail, incident_revs, incident_summary, radio_row, radio_rows, size_up, unit, with_rev
+from .serialize import (RADIO_MAX, alarm, incident_detail, incident_revs, incident_summary, place, place_size_up,
+                        radio_row, radio_rows,
+                         site_document, size_up, unit, with_rev)
 
 OPEN = ("queued", "pending", "active")
+QUERY_MIN, QUERY_MAX = 3, 80         # a place search's text (characters)
+PLACES_DEFAULT, PLACES_MAX = 8, 10   # ... and its results
+LOOKING_AT_ONCE = 2                  # places being sized up at once: the app's other request slots stay for the calls
+RECORD_LOOKUPS = True                # places looked up are lines in the person's activity; False: none are (not decided yet)
 SNAPSHOT_MAX = 200                    # open incidents (rows) in the snapshot: open calls are few, this is a guard
 UNITS_DEFAULT, UNITS_MAX = 100, 500  # units (rows) a page by default and at most; a board larger than UNITS_MAX has its
 #                                       first UNITS_MAX units in the snapshot and the rest from /units (cursor pages)
@@ -97,12 +104,20 @@ class Reads:
         self._incidents = _Cached(self._build_incidents, LIST_AGE_S, self.clock)
         self._units = _Cached(self._build_units, LIST_AGE_S, self.clock)
         self._alarms = _Cached(self._build_alarms, ALARM_AGE_S, self.clock)
+        self._pages = documents.Pages()                             # drawn document pages (documents.py)
+        self.listens = listen.Listens()                      # the app's live listens (listen.py)
+        self.lookups = Lookups(self.clock)                      # the limits on looking places up (#1257)
+        self._looking = threading.BoundedSemaphore(LOOKING_AT_ONCE)
         self._places = _Cached(self._build_places, PLACES_AGE_S, self.clock)
         self._radio: dict[int, tuple] = {}    # call -> (its radio_key, its rows' hash, {id with no audio: first seen so})
 
     def responders(self):
         """The responder and duty service (#567, sizeup/api/v1/responding.py), or None where it isn't built."""
         return getattr(self._cad, "responders", None)
+
+    def site(self):
+        """Site information (#1327, sizeup/cad/siteinfo.py): its writes are pre-plan points and site documents only."""
+        return getattr(self._cad, "siteinfo", None)
 
     def rigs(self):
         """Rig location from a phone (#1285, sizeup/cad/rigs.py); its writes are its own, never a call or a unit."""
@@ -294,24 +309,139 @@ class Reads:
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
-    def size_up(self, raw_id: str, headers) -> tuple:
-        """The same for every role: hydrants, county records and past calls are open to anyone signed in on the console."""
+    def size_up(self, raw_id: str, principal, headers, with_around: bool = False, with_documents: bool = False,
+                placed: bool = False) -> tuple:
+        """Hydrants, county records and past calls are the same for every role, as anyone signed in sees them on the
+        console; the site documents (sent only with the `documents` feature) are by role: admin-only ones to admins."""
         if not re.fullmatch(r"[0-9]{1,12}", raw_id):
             return error(404, "not_found", "no such incident")
         try:
             inc = self._cad.store.incident(int(raw_id))
         except CadError:                                                # "no event N"
             return error(404, "not_found", "no such incident")
-        around, parts, failed = self._cad.surroundings, {}, []
-        for name, read in (("hydrants", around.hydrants), ("building", around.building), ("history", around.history)):
-            try:
-                parts[name] = read(inc)
-            except Exception as e:  # noqa: BLE001 - one part never costs the others; the class only, as every line here
-                self.log(f"api v1: size-up {name}: {type(e).__name__}")
-                parts[name] = None
-                failed.append(name)
-        body = with_rev(size_up(inc, parts, failed))
+        failed: list[str] = []
+        parts = self._surroundings(self._cad.surroundings, inc, failed)
+        if with_documents:
+            parts["documents"] = self._part("documents", lambda i: self._documents(i, self.may(principal), placed), inc, failed)
+        body = size_up(inc, parts, failed)
+        if with_around:                                                 # (flag off: the answer as it was)
+            body["around"] = self._part("around", self._cad.around.read, inc, failed)
+        body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
+
+    def _documents(self, inc: dict, may: str, placed: bool = False) -> list[dict] | None:
+        """The building's site documents as the console lists them for this role; None with no document storage."""
+        docs = self._cad.preplan_docs
+        if docs.store is None:
+            return None
+        return [site_document(d, documents.drawable(d["mime"]), placed) for d in docs.for_incident(inc, may)]
+
+    def document_file(self, did: str, principal, headers, limits, alive) -> tuple:
+        return documents.file(self._cad, self._pages, did, principal, self.may, headers, limits, alive, self.log)
+
+    def document_page(self, did: str, number: str, query: dict, principal, headers, limits, alive) -> tuple:
+        return documents.page(self._cad, self._pages, did, number, query, principal, self.may, headers, limits, alive,
+                              self.log)
+
+    def _surroundings(self, around, inc: dict, failed: list[str]) -> dict:
+        return {name: self._part(name, read, inc, failed) for name, read in
+                (("hydrants", around.hydrants), ("building", around.building), ("history", around.history))}
+
+    def _part(self, name: str, read, inc: dict, failed: list[str]):
+        """One part of a size-up: None and named in failed when it could not be read."""
+        try:
+            return read(inc)
+        except Exception as e:  # noqa: BLE001 - one part never costs the others; the class only, as every line here
+            self.log(f"api v1: size-up {name}: {type(e).__name__}")
+            failed.append(name)
+            return None
+
+    # -- looking a place up (#1257) -------------------------------------------------------------------------------
+
+    def places(self, query: dict, principal, headers) -> tuple:
+        q = " ".join(paging.one(query, "q").split())
+        if not QUERY_MIN <= len(q) <= QUERY_MAX:
+            raise BadRequest("bad_request", f"q: {QUERY_MIN} to {QUERY_MAX} characters")
+        limit = paging.limit_of(query, PLACES_DEFAULT, PLACES_MAX)
+        near = _near(paging.one(query, "near"), self._cad.lookup.in_area)
+        if wait := self.lookups.search(principal.email.lower()):
+            return error(429, "rate_limited", "too many searches: slow down", wait)
+        try:
+            got = self._cad.lookup.search(q, near, limit)
+        except Exception as e:  # noqa: BLE001 - never what was typed, which an exception's message may hold
+            self.log(f"api v1: place search: {type(e).__name__}")
+            return error(503, "unavailable", "the search failed: try again", 2)
+        if got is None:
+            return error(503, "unavailable", "the hub cannot search places now", 30)
+        found, number_needed = got
+        items = [place(p, self._cad.lookup.place_id(p)) for p in found]
+        return 200, {"items": items, "number_needed": number_needed, "server_time": self.clock()}
+
+    def place_size_up(self, query: dict, principal, headers, with_around: bool = False,
+                      with_documents: bool = False, placed: bool = False) -> tuple:
+        """A place's notes, points and surroundings; `around` (#1262) and the site `documents` (#1256) as an incident's
+        size-up has them, when the hub sends those."""
+        pid = paging.one(query, "id")
+        p = self._cad.lookup.place_of(pid)
+        if p is None:
+            return error(404, "not_found", "no such place: search again")
+        if not self._looking.acquire(blocking=False):           # nothing counted: it was not looked up
+            return error(503, "unavailable", "busy with other look-ups: try again", 1)
+        try:
+            return self._size_up_place(pid, p, principal, headers, with_around, with_documents, placed)
+        finally:
+            self._looking.release()
+
+    def _size_up_place(self, pid: str, p: dict, principal, headers, with_around: bool, with_documents: bool,
+                       placed: bool) -> tuple:
+        may, failed = self.may(principal), []
+        try:
+            inc = self._cad.lookup.subject(p)
+        except Exception as e:  # noqa: BLE001 - which building is not known: its notes and calls are not "none"
+            self.log(f"api v1: place key: {type(e).__name__}")
+            inc = None
+        # counted and recorded by what is read: the building; with none, the map point and its street
+        person, building = principal.email.lower(), (inc or {}).get("bldg_key") or ""
+        read = building or f"{p['lat']:.5f},{p['lon']:.5f}|{(inc or {}).get('addr_street') or ''}"
+        wait, record = self.lookups.open(person, read)
+        if wait:
+            if record:
+                self._activity(principal, "refused", "App place look-ups: limit reached", ok=False)
+            return error(429, "rate_limited", "too many places looked up: try again later", wait)
+        if record:
+            where = (building and inc.get("addr_label")) or ", ".join(x for x in (p["label"], p["detail"], p["town"]) if x)
+            self._activity(principal, "search", f"App look-up: {where}", logged="Looked up a place")
+        premise = preplan = None
+        if inc is None:
+            failed += ["premise", "preplan", "history"]
+            inc = {"lat": p["lat"], "lon": p["lon"], "address": p["label"], "place_address": p["detail"]}
+            parts = {"history": None, "hydrants": self._part("hydrants", self._cad.lookup.surroundings.hydrants, inc, failed),
+                     "building": self._part("building", self._cad.lookup.surroundings.building, inc, failed)}
+        else:
+            premise = self._part("premise", lambda i: self._cad.premise.for_incident(i, may), inc, failed)
+            preplan = self._part("preplan", lambda i: self._cad.preplan.for_incident(i, may), inc, failed)
+            parts = self._surroundings(self._cad.lookup.surroundings, inc, failed)
+        more = {}
+        if with_around:                        # the map point and the street are enough for it, keyed or not
+            more["around"] = self._part("around", self._cad.lookup.around, inc, failed)
+        if with_documents:                     # which building's: not known without its key
+            if "history" in failed and inc.get("bldg_key") is None:
+                more["documents"] = None
+                failed.append("documents")
+            else:
+                more["documents"] = self._part("documents", lambda i: self._documents(i, may, placed), inc, failed)
+        body = with_rev(place_size_up(place(p, pid), premise, preplan, parts, failed, more))
+        return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
+
+    def _activity(self, principal, kind: str, summary: str, ok: bool = True, logged: str | None = None) -> None:
+        """A line in the person's activity (sizeup/cad/activity.py), as a console search has: never in the way of the
+        answer, and the hub's log never holds the place."""
+        if not RECORD_LOOKUPS:
+            return
+        try:
+            self._cad.activity.record(principal.email, kind, "GET /api/v1/places/size-up", summary, ok=ok, logged=logged)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"api v1: look-up not recorded ({type(e).__name__})")
 
     def units(self, query: dict, headers) -> tuple:
         limit = paging.limit_of(query, UNITS_DEFAULT, UNITS_MAX)
@@ -329,10 +459,20 @@ class Reads:
         rev = paging.list_rev([a["rev"] for a in items], None)
         return paging.answer(headers, {"items": items, "next": None, "server_time": self.clock(), "rev": rev}, rev)
 
+    # -- live listening (listen.py) --------------------------------------------------------------------------------
+    def listen_open(self, query: dict, principal, alive, features: dict, method: str) -> tuple:
+        return self.listens.open(self, self._cad, query, principal, alive, features, method)
+
+    def listen_keep(self, listen_id: str, principal) -> tuple:
+        return self.listens.keep(self._cad, listen_id, principal)
+
+    def listen_end(self, listen_id: str, principal) -> tuple:
+        return self.listens.end(self._cad, listen_id, principal)
+
     # -- radio recordings (audio.py) -------------------------------------------------------------------------------
 
-    def channels(self, principal, headers) -> tuple:
-        return audio.channels(self._cad, principal, headers, self.clock)
+    def channels(self, principal, headers, listening: bool = False) -> tuple:
+        return audio.channels(self._cad, principal, headers, self.clock, listening)
 
     def recordings(self, key: str, query: dict, principal, headers) -> tuple:
         return audio.recordings(self._cad, key, query, principal, headers, self.clock, radio_row)
@@ -348,6 +488,19 @@ class Reads:
         except Exception as e:  # noqa: BLE001
             self.log(f"api v1: part of a call: {type(e).__name__}")
             return []
+
+
+def _near(text: str, in_area):
+    """?near=lat,lon, or None."""
+    if not text:
+        return None
+    try:
+        lat, lon = (float(x) for x in text.split(","))
+    except ValueError:
+        raise BadRequest("bad_request", "near: lat,lon") from None
+    if not in_area(lat, lon):
+        raise BadRequest("bad_request", "near: lat,lon in the area")
+    return lat, lon
 
 
 # -- the route handlers (routes.py) ---------------------------------------------------------------------------------
@@ -386,7 +539,19 @@ def incident(ctx):
 
 
 def size_up_of(ctx):
-    return _serve(ctx, lambda r: r.size_up(ctx.params["id"], ctx.headers))
+    on = ctx.features or {}
+    return _serve(ctx, lambda r: r.size_up(ctx.params["id"], ctx.principal, ctx.headers, on.get("around") is True,
+                                           on.get("documents") is True, on.get("site_info") is True))
+
+
+def places(ctx):
+    return _serve(ctx, lambda r: r.places(ctx.query, ctx.principal, ctx.headers))
+
+
+def place_size_up_of(ctx):
+    on = ctx.features or {}
+    return _serve(ctx, lambda r: r.place_size_up(ctx.query, ctx.principal, ctx.headers, on.get("around") is True,
+                                                 on.get("documents") is True, on.get("site_info") is True))
 
 
 def units(ctx):
@@ -397,8 +562,20 @@ def alarms(ctx):
     return _serve(ctx, lambda r: r.alarms(ctx.headers))
 
 
+def listen_open(ctx):
+    return _serve(ctx, lambda r: r.listen_open(ctx.query, ctx.principal, ctx.alive, ctx.features or {}, ctx.method))
+
+
+def listen_keep(ctx):
+    return _serve(ctx, lambda r: r.listen_keep(ctx.params["listen_id"], ctx.principal))
+
+
+def listen_end(ctx):
+    return _serve(ctx, lambda r: r.listen_end(ctx.params["listen_id"], ctx.principal))
+
+
 def channels(ctx):
-    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers))
+    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers, bool((ctx.features or {}).get("listen"))))
 
 
 def recordings_of(ctx):
@@ -407,3 +584,13 @@ def recordings_of(ctx):
 
 def clip_audio(ctx):
     return _serve(ctx, lambda r: r.clip(ctx.params["id"], ctx.query, ctx.principal, ctx.headers, ctx.limits, ctx.alive))
+
+
+
+def document_file(ctx):
+    return _serve(ctx, lambda r: r.document_file(ctx.params["id"], ctx.principal, ctx.headers, ctx.limits, ctx.alive))
+
+
+def document_page(ctx):
+    return _serve(ctx, lambda r: r.document_page(ctx.params["id"], ctx.params["page"], ctx.query, ctx.principal,
+                                                 ctx.headers, ctx.limits, ctx.alive))

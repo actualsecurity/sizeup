@@ -1,6 +1,4 @@
-"""The site information spec (#1327), agreed before its handlers: its paths are not in openapi.yaml yet (a test keeps that
-and the served routes the same set), so they are added to a copy here. The handler's pull request moves them into
-openapi.yaml."""
+"""The site information spec (#1327): its paths are served (tests/test_api_v1_site.py), and hold to these rules."""
 from __future__ import annotations
 
 import yaml
@@ -10,13 +8,8 @@ from openapi_spec_validator import validate
 from sizeup.cad import preplan, preplan_docs
 from tests import openapi_spec as oas
 
-PENDING = {
-    "/api/v1/site": "site",
-    "/api/v1/me/site-points/{key}": "me-site-point",
-    "/api/v1/me/site/points/{id}": "me-site-point-item",
-    "/api/v1/me/site-documents/{key}": "me-site-document",
-    "/api/v1/me/site/documents/{id}": "me-site-document-item",
-}
+PATHS = ("/api/v1/site", "/api/v1/me/site-points/{key}", "/api/v1/me/site/points/{id}", "/api/v1/me/site-documents/{key}",
+         "/api/v1/me/site/documents/{id}")
 
 
 def load(rel: str):
@@ -28,12 +21,10 @@ def errors(schema, value) -> list[str]:
     return [e.message for e in Draft202012Validator(schema).iter_errors(value)]
 
 
-def test_the_pending_paths_are_valid_their_examples_fit_and_writes_are_the_persons_own():
+def test_the_paths_are_valid_their_examples_fit_and_writes_are_the_persons_own():
     doc = oas.spec()
-    assert not set(PENDING) & set(doc["paths"])
-    doc["paths"].update({path: load(f"paths/{name}.yaml") for path, name in PENDING.items()})
     validate(doc)
-    for path in PENDING:
+    for path in PATHS:
         for method, op in doc["paths"][path].items():
             assert "security" not in op, path                     # the document's: a device's token
             assert method == "get" or path.startswith("/api/v1/me/"), (method, path)
@@ -63,7 +54,7 @@ def test_the_limits_are_the_hubs():
         preplan.LABEL_MAX, preplan.NOTE_MAX, preplan.LEVEL_MAX)
     assert (doc["title"]["maxLength"], doc["floor"]["maxLength"]) == (preplan_docs.TITLE_MAX, preplan_docs.FLOOR_MAX)
     example = load("examples/Site.yaml")
-    assert all(p["kind"] in preplan.KINDS for p in example["points"] if p["kind"] != "stairs")
+    assert all(p["kind"] in preplan.KINDS for p in example["points"])
     assert all(d["kind"] in preplan_docs.KINDS for d in example["documents"])
 
 

@@ -2497,42 +2497,44 @@ function sChannels(c) {
 }
 
 // ---- companies and titles (#1273) -----------------------------------------------------------------
-// The admins' three lists (who has what: the person's page). The server checks every change (sizeup/cad/settings.py _profiles_op).
-const S_APP_ROLES = [["firefighter", "Firefighter"], ["chauffeur", "Chauffeur"], ["officer", "Officer"]];
-
-// The app role a title suggests: a chauffeur qualification "chauffeur", a rank "officer" (not one listed below
-// Lieutenant). Only ever higher than what they have; the admin confirms, and titles themselves give nothing.
+// The admins' four lists (who has what: the person's page). The server checks every change (sizeup/cad/settings.py _profiles_op).
+// The app role a title suggests (its list says which). Only ever one listed after what they have; the admin confirms,
+// and titles themselves give nothing.
 function sSuggest(p, person, { rank, qual }) {
-  const level = (r) => S_APP_ROLES.findIndex(([k]) => k === r);
-  let to = "";
-  if (rank) {
-    const lt = p.ranks.findIndex((r) => r.id === "lieutenant"), at = p.ranks.findIndex((r) => r.id === rank);
-    if (at >= 0 && (lt < 0 || at <= lt)) to = "officer";
-  }
-  if (qual && /chauffeur/i.test((p.quals.find((q) => q.id === qual) || {}).name || "")) to = "chauffeur";
+  const level = (r) => p.app_roles.findIndex((x) => x.id === r);
+  const to = ((rank ? p.ranks.find((r) => r.id === rank) : p.quals.find((q) => q.id === qual)) || {}).suggest || "";
   return level(to) > level(person.app_role) ? to : "";
 }
 
 function sTitleList(p, list, title, help) {
-  const rows = p[list], co = list === "companies";
+  const rows = p[list], co = list === "companies", roles = list === "app_roles", titled = !co && !roles;
+  const suggest = [["", "No suggestion"], ...p.app_roles.map((r) => [r.id, `Suggest ${r.name}`])];
   const send = (body, done) => sPost("profiles", { list, ...body }, done);
   const houses = [["", "No firehouse"], ...p.sites.map((s) => [s.id, s.name])];
   const ol = el("ol", "s-rows");
   rows.forEach((x, i) => {
     const li = el("li", "s-row");
-    const label = co ? x.name : x.short;
-    if (!co) li.append(sInput(x.short, 8, "Short", (v) => { if (v && v !== x.short) send({ action: "edit", id: x.id, short: v }); }, "s-callsign"));
+    const label = titled ? x.short : x.name;
+    if (titled) li.append(sInput(x.short, 8, "Short", (v) => { if (v && v !== x.short) send({ action: "edit", id: x.id, short: v }); }, "s-callsign"));
     li.append(sInput(x.name, 60, "Name", (v) => { if (v && v !== x.name) send({ action: "edit", id: x.id, name: v }); }, "s-name"));
     if (co) li.append(sSelect(houses, x.firehouse || "", (v) => send({ action: "edit", id: x.id, firehouse: v }), `${label}: firehouse`));
+    if (titled) li.append(sSelect(suggest, x.suggest, (v) => send({ action: "edit", id: x.id, suggest: v }), `${label}: suggested app role`));
+    if (list === "quals") {
+      const [tick, box] = sCheck("Driver", x.driver, "Counts as a driver");
+      box.setAttribute("aria-label", `${label}: counts as a driver`);
+      box.addEventListener("change", () => send({ action: "edit", id: x.id, driver: box.checked }));
+      li.append(tick);
+    }
     li.append(el("span", "spacer"));
     if (i) li.append(sBtn("Up", `Move ${label} up`, () => send({ action: "move", id: x.id, up: true })));
-    li.append(sBtn("Remove", "", () => sAsk(`Remove ${label}? It comes off everyone who has it.`,
+    if (roles && x.id === S_APP_DEFAULT) li.append(el("span", "chip s-state added", "default"));
+    else li.append(sBtn("Remove", "", () => sAsk(roles ? sRemoveRole(p, x) : `Remove ${label}? It comes off everyone who has it.`,
       () => send({ action: "remove", id: x.id }, `${label} removed`), "Remove")));
     ol.append(li);
   });
   if (!rows.length) ol.append(el("li", "empty", "None"));
   const f = el("form", "row s-add");
-  const short = co ? null : sInput("", 8, "Short", null, "s-callsign");
+  const short = titled ? sInput("", 8, "Short", null, "s-callsign") : null;
   const name = sInput("", 60, "Name", null, "s-name");
   const house = co ? sSelect(houses, "", null, "Firehouse") : null;
   const add = el("button", "primary", "Add");
@@ -2543,7 +2545,7 @@ function sTitleList(p, list, title, help) {
   f.addEventListener("submit", async (e) => {
     e.preventDefault();
     const sent = [...f.querySelectorAll("input, select")].map((x) => x.value);
-    if (!await send({ action: "add", name: name.value.trim(), ...(co ? { firehouse: house.value } : { short: short.value.trim() }) },
+    if (!await send({ action: "add", name: name.value.trim(), ...(co ? { firehouse: house.value } : titled ? { short: short.value.trim() } : {}) },
       `${name.value.trim()} added`)) return;
     // added: the form as it is now (a redraw may have carried the text over) is emptied, but for what was typed since
     $(`#s-users form.s-add[data-list="${list}"]`)?.querySelectorAll("input, select").forEach((x, i) => {
@@ -2554,12 +2556,20 @@ function sTitleList(p, list, title, help) {
   return sCard(sCardHead(title, "", help ? sHelp(help) : null), ol, f);
 }
 
+const S_APP_DEFAULT = "firefighter";     // rbac.APP_DEFAULT: everyone's until set, and it stays
+
+function sRemoveRole(p, role) {
+  const n = S.data.operators.filter((o) => o.app_role === role.id).length;
+  const other = p.app_roles.find((r) => r.id === S_APP_DEFAULT).name;
+  return n ? `Remove ${role.name}? ${n} ${n === 1 ? "person becomes" : "people become"} ${other}.` : `Remove ${role.name}? Nobody has it.`;
+}
+
 // The lists only: who has what is set on each person's page (#settings/app/users/<id>).
 function sTitles(panel, p) {
   panel.replaceChildren(...sHead("Companies and titles", "Companies and titles show beside names and give no access. "
       + "Set a person's on their page under People."),
     sTitleList(p, "companies", "Companies"), sTitleList(p, "ranks", "Ranks", "Highest first."),
-    sTitleList(p, "quals", "Qualifications"));
+    sTitleList(p, "quals", "Qualifications"), sTitleList(p, "app_roles", "App roles", "Lowest first."));
 }
 
 // a person's line: rank and company, short
@@ -2759,6 +2769,16 @@ function sPersonPage(panel, o) {
       () => { box.checked = !!now().can_page; }));
     access.append(label);
   }
+  if (S.data.site_info) {
+    // "Add site information" (sizeup/api/v1/site.py): from the app, for someone who is not a dispatcher or admin
+    const [label, box] = sCheck("Add site information", !!o.can_site,
+      "Add points, photos and documents to buildings from the app. Dispatchers and admins already can.");
+    box.disabled = !o.can_site && !(o.active && o.email);
+    keyed(box, "can-site");
+    box.addEventListener("change", () => edit({ can_site: box.checked }, `${who}: ${box.checked ? "can" : "cannot"} add site information`,
+      () => { box.checked = !!now().can_site; }));
+    access.append(label);
+  }
 
   const phones = sCard(null);
   phones.id = "s-phones";
@@ -2780,7 +2800,7 @@ function sProfileFields(o, who, { person, access, change, now, keyed, field }) {
     if (!await assign(body, done, back)) return;
     const to = sSuggest(p, now(), title);
     if (!to || S.person !== String(o.id)) return;
-    const word = S_APP_ROLES.find(([k]) => k === to)[1];
+    const word = p.app_roles.find((r) => r.id === to).name;
     if (await UI.confirm(`Also make ${who}'s app role ${word}?`, { ok: word, cancel: "No", danger: false })) {
       assign({ app_role: to }, `${who}: ${word}`);
     }
@@ -2794,7 +2814,7 @@ function sProfileFields(o, who, { person, access, change, now, keyed, field }) {
   const co = p.companies.find((c) => c.id === o.company), house = co && p.sites.find((s) => s.id === co.firehouse);
   person.append(field("Home firehouse", el("output", "s-home", house ? house.name : "None")));
   // (the hub tells app roles to admins, and each person their own)
-  if (o.app_role !== undefined) access.append(pick("app_role", "App role", S_APP_ROLES, o.app_role,
+  if (o.app_role !== undefined) access.append(pick("app_role", "App role", p.app_roles.map((r) => [r.id, r.name]), o.app_role,
     (v, back) => assign({ app_role: v }, `${who}: app role saved`, back)));
   access.append(pick("rank", "Rank", [["", "No rank"], ...p.ranks.map((r) => [r.id, r.name])], o.rank,
     (v, back) => give({ rank: v }, `${who}: rank saved`, back, { rank: v })));

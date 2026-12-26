@@ -30,7 +30,9 @@ window.Preplan = (() => {
   const KINDS = { knox_box: "Knox box", fdc: "FDC", standpipe_riser: "Standpipe riser", sprinkler_valve: "Sprinkler valve",
                   alarm_panel: "Alarm panel", gas_shutoff: "Gas shutoff", electric_shutoff: "Electric shutoff",
                   water_shutoff: "Water shutoff", elevator: "Elevator", roof_access: "Roof access", gate_access: "Gate access",
-                  hazmat_storage: "Hazmat storage", solar_disconnect: "Solar disconnect", other: "Other" };
+                  hazmat_storage: "Hazmat storage", solar_disconnect: "Solar disconnect", stairs: "Stairs", entrance: "Entrance",
+                  electrical_room: "Electrical room", utility_room: "Utility room", standpipe_connection: "Standpipe connection",
+                  hazard: "Hazard", other: "Other" };
   const PRIO = { 1: "High", 2: "Normal", 3: "Low" };
   const LINK = { inside: "in footprint", nearest: "nearest footprint", call: "call's building", point: "map point only" };
   const PREF_KEY = "sizeup.preplanLayer";
@@ -130,6 +132,31 @@ window.Preplan = (() => {
       g.lineWidth = 2.2; g.beginPath();
       for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; g.moveTo(18 + 8 * Math.cos(a), 18 + 8 * Math.sin(a)); g.lineTo(18 + 12 * Math.cos(a), 18 + 12 * Math.sin(a)); }
       g.stroke();
+    },
+    stairs: (g) => {                                     // a flight of steps
+      g.lineWidth = 2.6; g.beginPath(); g.moveTo(7, 29); g.lineTo(13, 29); g.lineTo(13, 23); g.lineTo(19, 23); g.lineTo(19, 17);
+      g.lineTo(25, 17); g.lineTo(25, 11); g.lineTo(30, 11); g.stroke();
+    },
+    entrance: (g) => {                                   // an arrow in through a doorway
+      g.lineWidth = 2.6; g.beginPath(); g.moveTo(20, 7); g.lineTo(28, 7); g.lineTo(28, 29); g.lineTo(20, 29); g.stroke();
+      g.beginPath(); g.moveTo(7, 18); g.lineTo(21, 18); g.moveTo(16, 12.5); g.lineTo(21.5, 18); g.lineTo(16, 23.5); g.stroke();
+    },
+    electrical_room: (g) => {                            // a panel with a bolt
+      g.lineWidth = 2.2; g.strokeRect(9, 6, 18, 24);
+      g.beginPath(); g.moveTo(20, 9); g.lineTo(13.5, 19); g.lineTo(18, 19); g.lineTo(16, 27); g.lineTo(23, 16); g.lineTo(18.5, 16);
+      g.closePath(); g.fill();
+    },
+    utility_room: (g) => {                               // a wrench
+      g.lineWidth = 4; g.beginPath(); g.moveTo(11, 27); g.lineTo(21, 17); g.stroke();
+      g.lineWidth = 3.4; g.beginPath(); g.arc(24, 13, 5.5, -0.1 * Math.PI, 1.6 * Math.PI); g.stroke();
+    },
+    standpipe_connection: (g) => {                       // a hose outlet: the pipe, its cap
+      g.fillRect(8, 6, 4, 24); g.fillRect(12, 15, 9, 6);
+      g.beginPath(); g.arc(25, 18, 6, 0, 2 * Math.PI); g.fill();
+    },
+    hazard: (g) => {                                     // a warning triangle
+      g.lineWidth = 2.4; g.beginPath(); g.moveTo(18, 6); g.lineTo(31, 29); g.lineTo(5, 29); g.closePath(); g.stroke();
+      g.fillRect(16.5, 14, 3, 8); g.beginPath(); g.arc(18, 25.5, 1.8, 0, 2 * Math.PI); g.fill();
     },
     other: (g) => {                                      // a ringed dot
       g.lineWidth = 2.4; g.beginPath(); g.arc(18, 18, 8, 0, 2 * Math.PI); g.stroke();
@@ -542,6 +569,7 @@ window.Preplan = (() => {
       if (!e.at) { setText(err, "Tap the map to place it"); return; }
       const body = { kind: e.kind, label: label.value, note: note.value, level: level.value, priority: Number(prio.value),
                      review_by: review.value || null, operator: operator() };
+      if (p) body.version = p.version;                  // never over someone else's change made meanwhile
       const moved = !p || p.lon !== e.at[0] || p.lat !== e.at[1] || e.link !== "auto";
       if (moved) Object.assign(body, { lat: e.at[1], lon: e.at[0], link: e.link });
       try {

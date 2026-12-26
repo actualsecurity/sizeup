@@ -360,7 +360,7 @@ CREATE TABLE IF NOT EXISTS operators (  -- who works the console
   company TEXT NOT NULL DEFAULT '',          -- their profile (#1273, profiles.py): ids from the admins' lists
   rank TEXT NOT NULL DEFAULT '',
   quals TEXT NOT NULL DEFAULT '',            -- comma-joined
-  app_role TEXT NOT NULL DEFAULT ''          -- the phone app's (rbac.APP_ROLES, '' is firefighter): no website access
+  app_role TEXT NOT NULL DEFAULT ''          -- the phone app's (an app role's id, '' is rbac.APP_DEFAULT): no website access
 );
 """
 
@@ -766,6 +766,7 @@ class Store:
             self.migrated.append(f"operators.role: {n} admin -> platform_admin")
         for col, decl in (("last_seen", "REAL"), ("last_ip", "TEXT NOT NULL DEFAULT ''"), ("last_ua", "TEXT NOT NULL DEFAULT ''"),
                           ("can_page", "INTEGER NOT NULL DEFAULT 0"),      # "can send incoming page" (#1229)
+                          ("can_site", "INTEGER NOT NULL DEFAULT 0"),      # "add site information", from the app (#1327)
                           ("rig_unit", "TEXT NOT NULL DEFAULT ''"),        # whose rig their device is (#1285, cad/rigs.py)
                           ("rig_phone", "TEXT NOT NULL DEFAULT ''"),       # ... the one device chosen (its id)
                           ("rig_out", "TEXT NOT NULL DEFAULT ''")):        # ... the call it said "not in the rig" on
@@ -2353,13 +2354,22 @@ class Store:
                              f"audio_state = 'pending' AND id IN ({','.join('?' * len(pending))})", [why] + pending)
             return cur.rowcount
 
+    @staticmethod
+    def _mark_assumed(a: dict) -> dict:
+        """An assignment row with `assumed: True` while only the full department rule has it on the call (assumed()),
+        else without the key: what the console and the app draw lighter."""
+        if a.pop("assumed", None):
+            a["assumed"] = True
+        return a
+
     def _attach(self, rows: list[dict], max_events: int = 300) -> list[dict]:
         """Each event with its assignments, chronology and dispatch log."""
         if not rows:
             return rows
         ids = [r["id"] for r in rows]
         marks = ",".join("?" * len(ids))
-        assigns = self.q(f"SELECT a.*, u.name, u.kind, u.status, u.board FROM assignments a JOIN units u ON u.id = a.unit_id "
+        assigns = self.q(f"SELECT a.*, u.name, u.kind, u.status, u.board, a.cleared_at IS NULL AND {assumed('a')} AS assumed "
+                         f"FROM assignments a JOIN units u ON u.id = a.unit_id "
                          f"WHERE a.incident_id IN ({marks}) ORDER BY a.id", ids)
         events = self.q(f"SELECT * FROM events WHERE incident_id IN ({marks}) ORDER BY at, id", ids)
         disp = self.q(f"SELECT id, incident_id, at, operator, kind, text, unit_ids, audio_path != '' AS has_audio, audio_note, "
@@ -2372,6 +2382,7 @@ class Store:
             latest[(a["incident_id"], a["unit_id"])] = a["id"]
         back = list(self.return_statuses())
         for a in assigns:
+            self._mark_assumed(a)
             a["next"] = [] if a["cleared_at"] else list(self.lists.next_statuses(a["status"], a["name"], a["board"]))
             a["status_set"] = self.lists.agency_set(a["name"], a["board"])    # another agency's (#219): its labels
             # A cleared unit, now free, on a call that is still open: it can go back to it (an agency's: in its set).
@@ -2430,9 +2441,10 @@ class Store:
               for r in rows}
         self._mark_notices(list(by.values()))
         for a in self.q("SELECT a.incident_id, a.unit_id, a.dispatched_at, a.enroute_at, a.onscene_at, a.cleared_at, "
-                        "u.name, u.status FROM assignments a JOIN units u ON u.id = a.unit_id "
+                        f"u.name, u.status, a.cleared_at IS NULL AND {assumed('a')} AS assumed "
+                        "FROM assignments a JOIN units u ON u.id = a.unit_id "
                         "WHERE a.incident_id IN (SELECT value FROM json_each(?)) ORDER BY a.id", (ids,)):
-            by[a["incident_id"]]["assignments"].append(a)
+            by[a["incident_id"]]["assignments"].append(self._mark_assumed(a))
         for e in self.q("SELECT j.value AS incident_id, (SELECT MAX(id) FROM events WHERE incident_id = j.value) "
                         "AS newest FROM json_each(?) j", (ids,)):
             if e["newest"] is not None:
