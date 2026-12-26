@@ -1,0 +1,14 @@
+type: object
+description: >
+  Which building: a result of `/api/v1/places` (`place`), or a point on the map (`lat` and `lon`). The app sends back
+  what it opened `/api/v1/site` with.
+oneOf:
+  - required: [place]
+    not: {anyOf: [{required: [lat]}, {required: [lon]}]}
+  - required: [lat, lon]
+    not: {required: [place]}
+additionalProperties: false
+properties:
+  place: {type: string, maxLength: 600}
+  lat: {type: number, minimum: -90, maximum: 90}
+  lon: {type: number, minimum: -180, maximum: 180}

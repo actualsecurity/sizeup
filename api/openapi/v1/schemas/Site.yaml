@@ -1,0 +1,49 @@
+type: object
+required: [building, points, documents, kinds, may, failed, server_time, rev]
+properties:
+  building:
+    type: object
+    description: What the hub took the place to be.
+    required: [label, lat, lon]
+    properties:
+      label: {type: string, description: "Its address; empty when the hub knows none there."}
+      lat: {type: number}
+      lon: {type: number}
+  points:
+    type: [array, "null"]
+    description: By priority, then kind. Null only when they could not be read (`points` is then in `failed`).
+    items:
+      $ref: ./SitePoint.yaml
+  documents:
+    type: [array, "null"]
+    description: >
+      Photos and documents, by kind, floor and title. Files and page pictures are those of `/api/v1/documents/{id}`
+      (#1256). Null: the hub has no document storage, or could not read them (then in `failed`).
+    items:
+      $ref: ./SiteEntry.yaml
+  kinds:
+    type: object
+    description: What may be added, by this person, in the order to offer it.
+    required: [points, documents]
+    properties:
+      points:
+        type: array
+        items:
+          $ref: ./SiteKind.yaml
+      documents:
+        type: array
+        items:
+          $ref: ./SiteKind.yaml
+  may:
+    type: object
+    required: [add, change_any, admin_only]
+    properties:
+      add: {type: boolean, description: "Show the add buttons."}
+      change_any: {type: boolean, description: "A dispatcher or admin: what others added too."}
+      admin_only: {type: boolean, description: "An admin: may mark a document admin-only."}
+  failed:
+    type: array
+    items: {type: string, description: "points | documents"}
+  server_time: {type: number}
+  rev:
+    $ref: ./Rev.yaml

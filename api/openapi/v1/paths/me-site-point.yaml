@@ -1,0 +1,79 @@
+put:
+  operationId: putMySitePoint
+  summary: Add a point
+  description: >
+    A Knox box, a stairway, a shutoff and so on, where it is. For dispatchers, admins and a person with the permission
+    "Add site information". The same key always gets the point it made, as it now is, and never makes a second one,
+    however late the retry. Feature `site_info`.
+  parameters:
+    - name: key
+      in: path
+      required: true
+      description: >
+        A UUID the app makes for one new point and keeps until it knows the outcome. Per person.
+      schema: {type: string, format: uuid, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/SitePointAdd.yaml
+        example:
+          $ref: ../examples/SitePointAdd.yaml
+  responses:
+    "200":
+      description: Saved.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/SitePointResult.yaml
+          example:
+            $ref: ../examples/SitePointResult.yaml
+    "400":
+      description: "A body or key that is not the schema's, or a kind the person may not use (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "Not allowed to add site information (forbidden), or deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "409":
+      description: "site_full: this building has as many points as it may."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After: send the same request again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

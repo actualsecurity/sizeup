@@ -7391,6 +7391,7 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
     make_responders(cfg, app, mobile, log)                       # responder status and duty (#567)
     if cfg.cloud_role == "hub" and (short := backlog_note()):
         log(short)                              # (said once, so a deploy shows what the task allows)
+    app.cad.profiles = cfg.mobile_enabled and "profiles" in cfg.mobile_features      # the website's part (#1273)
     server = WebServer(cfg.host, cfg.port, app.scene(), app.state, app.clip, app.set_mode,
                        app.set_talkgroup, app.set_talkgroup_group, app.retranscribe, cad=CadApi(app.cad),
                        station=getattr(app, "hub", None), health=health_info(cfg), access=access,

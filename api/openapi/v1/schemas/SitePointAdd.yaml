@@ -1,0 +1,14 @@
+type: object
+required: [kind, lat, lon]
+additionalProperties: false
+properties:
+  kind: {type: string, description: "From `kinds.points`."}
+  lat: {type: number, minimum: -90, maximum: 90}
+  lon: {type: number, minimum: -180, maximum: 180}
+  site:
+    description: The building it belongs to. Without it the hub takes the building at the point, or the nearest one.
+    $ref: ./SiteRef.yaml
+  label: {type: string, maxLength: 60}
+  note: {type: string, maxLength: 300}
+  level: {type: [string, "null"], maxLength: 20}
+  priority: {type: integer, enum: [1, 2, 3]}

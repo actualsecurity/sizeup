@@ -132,6 +132,7 @@ import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from email.utils import formatdate, parsedate_to_datetime
 from functools import lru_cache
+from datetime import date
 from pathlib import Path
 from typing import Callable
 from urllib.error import HTTPError, URLError
@@ -1533,6 +1534,30 @@ def _segment_duration(chunklist: bytes, name: str) -> float:
     return 0.0
 
 
+MARKER_SOURCE = "NYSDOT and NYS Thruway Authority"           # who the gazetteer's mile markers are from
+MARKER_CREDIT = "Data: NYSDOT; NYS Thruway Authority"
+
+
+def places_date(path: str | Path | None) -> str:
+    """The day the gazetteer's places were built (its meta table; else the file's own date), "" with no file."""
+    from sizeup.geo.gazetteer import DEFAULT_DB
+    p = Path(path) if path else DEFAULT_DB
+    if not p.is_file():
+        return ""
+    try:
+        db = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+        try:
+            row = db.execute("SELECT value FROM meta WHERE key IN ('places_built', 'built') "
+                             "ORDER BY key = 'places_built' DESC LIMIT 1").fetchone()
+        finally:
+            db.close()
+        if row:
+            return date.fromisoformat(str(row[0])[:10]).isoformat()
+    except (sqlite3.Error, ValueError):
+        pass
+    return date.fromtimestamp(p.stat().st_mtime).isoformat()
+
+
 def highway_places(path: str | Path | None, bbox=DEFAULT_BBOX) -> dict:
     """The mile markers and exits in the gazetteer's places table (#67: NYSDOT reference markers, OSM
     motorway junctions), in our area. {} when that table isn't there yet (before #67)."""
@@ -1923,6 +1948,7 @@ class Roads:
         self._thread: threading.Thread | None = None
         self.dvr = None                               # the camera DVR (#277, sizeup/dvr.py), when the app makes one
         self.places = highway_places(gazetteer, self.bbox)
+        self.places_built = places_date(gazetteer)
         self._load()
 
     @classmethod
