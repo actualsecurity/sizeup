@@ -823,8 +823,9 @@ def test_every_field_served_is_in_the_schema_and_every_one_always_served_is_requ
     det_schema = oas.response_schema(DOC, "GET", "/api/v1/incidents/{id}", 200)
     for obj, schema in ((snap["incidents"][0], inc_schema), (snap["units"][0], unit_schema),
                         (snap["alarms"][0], alarm_schema)):
-        later = {"state", "status_name"} if schema is unit_schema else set()     # (#1237: in the spec, not served yet)
-        assert set(obj) == set(schema["properties"]) - later == set(schema["required"])
+        later = {"assumed"} if schema is unit_schema else set()                    # (in the spec, not served yet)
+        optional = {"state", "status_name"} if schema is unit_schema else set()     # (an older hub sends neither)
+        assert set(obj) == set(schema["properties"]) - later and set(obj) - optional == set(schema["required"])
     props = {**det_schema["allOf"][0]["properties"], **det_schema["allOf"][1]["properties"]}
     required = set(det_schema["allOf"][0]["required"]) | set(det_schema["allOf"][1]["required"])
     assert set(det) - {"rev"} <= set(props) and set(det) == required
@@ -1073,7 +1074,7 @@ def test_an_incident_with_no_events_has_a_null_last_event_id():
 
 
 def test_what_a_units_status_means_is_optional_and_a_list_an_app_can_group_by():
-    """#1237, spec only: an older hub sends neither field."""
+    """#1237: an older hub sends neither field."""
     import yaml
     rel = oas.SPEC_DIR / "schemas" / "Unit.yaml"
     schema = oas.bundle(yaml.safe_load(rel.read_text()), rel)
@@ -1084,3 +1085,26 @@ def test_what_a_units_status_means_is_optional_and_a_list_an_app_can_group_by():
     assert schema["properties"]["state"]["enum"] == ["available", "dispatched", "responding", "on_scene",
                                                      "out_of_service", "other"]
     assert not ok({**example, "state": "free"})
+
+
+def test_a_units_state_and_name_follow_settings_and_move_its_rev(cad):
+    """#1237: the hub says what the status means now, so the app keeps no list of codes."""
+    def first(v1):
+        return get(v1, "/api/v1/units")[1]["items"][0]
+    u = first(v1_for(cad))
+    assert (u["status"], u["state"], u["status_name"]) == ("AV", "available", "Available")
+    by_role = {"AQ": "available", "DP": "dispatched", "RS": "responding", "OL": "on_scene", "OS": "out_of_service",
+               "ST": "other", "NOT_A_CODE": "other"}
+
+    def set_status(code):
+        with cad.store.tx() as db:
+            db.execute("UPDATE units SET status = ? WHERE id = ?", (code, int(u["id"])))
+    for code, state in by_role.items():
+        set_status(code)
+        got = first(v1_for(cad))
+        assert (got["status"], got["state"]) == (code, state), code
+    set_status("ST")
+    before = first(v1_for(cad))
+    post(cad, "unit_statuses", action="edit", code="ST", item={"name": "Staged nearby", "role": "enroute"})
+    after = first(v1_for(cad))
+    assert (after["state"], after["status_name"]) == ("responding", "Staged nearby") and after["rev"] != before["rev"]

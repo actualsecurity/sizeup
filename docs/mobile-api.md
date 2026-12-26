@@ -1794,11 +1794,20 @@ nested ("Same call?", [#1228](https://github.com/actualsecurity/sizeup/pull/1228
 more. Serving it must put the list under the call's `rev`: nesting, Separate and Merge change it without touching the
 call's own row, and the change stream (#561) has to announce the call.
 
-**What a unit's status means (#1237, spec only).** A unit gains an optional `state` (`available | dispatched |
+**What a unit's status means (#1237).** A unit has an optional `state` (`available | dispatched |
 responding | on_scene | out_of_service | other`) and `status_name`, so the app keeps no list of codes of its own. The
 hub works `state` out from the status's role in Settings > Lists as it is now: free is `available`, enroute is
 `responding`, no role (and an unknown code) is `other`, and the other roles keep their meaning. Both are under the
 unit's `rev`.
+
+**Rigs assumed to be going (spec only).** A full department call puts its department's rigs on as dispatched, before
+anything says which went. While nothing does (no en route or on location time, and no status, person, county listing or
+page naming the rig since), the rig is assumed: the console and the app draw it lighter. A unit of a call
+(`schemas/Assignment.yaml`, wherever a call is served: list, snapshot, detail, changes) and a unit of the board
+(`schemas/Unit.yaml`) then carry `assumed: true`; the field is left out otherwise, and on a cleared row. The hub has one
+rule for it (`assumed()` in `sizeup/cad/store.py`), the console's; the app never works it out from times or statuses.
+It is under the call's and the unit's `rev`, and the change stream announces both when it changes. Neither the alert's
+words nor the push payload changes, and the lock screen card is not asked to mark these rigs.
 
 ### 10.2 The size-up as built (#1215)
 
