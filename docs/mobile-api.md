@@ -1074,7 +1074,7 @@ more hub code, a signed URL), or Apple's PushToTalk framework (unverified for re
 
 #### When live doesn't reach the phone (#1394, feature `listen_clips`)
 
-Designed, not built. A picked channel, or one transmission on it, can be silent in a listen: its receiver isn't there; it
+Built. A picked channel, or one transmission on it, can be silent in a listen: its receiver isn't there; it
 was left out for room (the station streams 8 at once, all systems together, the consoles' included); its P25 system's
 live switch is off; a stream was cut or lost, or never made. With live on for a system, its recordings are the fallback,
 not the usual way. `[mobile] features` `"listen_clips"` (only with `"listen"`) adds two things. It goes on with the update that brings it; off is only the hub's fallback. The
@@ -1100,9 +1100,8 @@ posts to `/api/station/state`. The first row that fits:
 - **A talkgroup's row** is its system's: the one whose `system` is the system's name; the county's is the one whose
   `label` is `P25_MODE`, with no `system`.
 - **A system's live switch** is `live_audio.p25.systems`: the systems with `live` and `per_tx` on. No `p25` there (no
-  system is on, or the station is older): no talkgroup streams. The handler's PR writes this key into
-  `contracts/schemas/station-state.schema.json`.
-- A channel whose `hear` is not `live` is not asked of the station for a phone, so it takes none of the phones' room and
+  system is on, or the station is older): no talkgroup streams (`contracts/schemas/station-state.schema.json`).
+- A channel whose `hear` is `after` or `none` is not asked of the station for a phone, so it takes none of the phones' room and
   is not in `waiting`.
 - Both fields are plain strings, not `enum`s, so a generated client does not fail on a later value.
 - **Last heard** is `last_heard_at`, which the list already has: nothing to add on the hub.

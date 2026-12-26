@@ -5,7 +5,10 @@ console's live lane (#986, sizeup/cloud/liveaudio.py): the same relay and ring, 
 The listen's demand is kept apart from the consoles' (Want.phone): the station is asked for a channel only phones want
 only while there is room beside the consoles' (liveaudio.STATION_STREAMS); the rest are named in `waiting`. A listen
 holds no v1 request slot. It ends when its lease lapses, at once on `end` or a newer listen of the same phone, and
-within seconds of a sign-out or deactivation."""
+within seconds of a sign-out or deactivation.
+
+With `listen_clips` (#1394) a channel that can't stream is not asked of the station, and a listen opened with
+`recordings=true` also names the finished transmissions it was not sent whole live (listenclips.py)."""
 from __future__ import annotations
 
 import json
@@ -17,7 +20,7 @@ import time
 from sizeup import sourcekeys
 from sizeup.cloud import liveaudio
 
-from . import audio, paging
+from . import audio, listenclips, paging
 from .errors import error
 from .paging import BadRequest
 
@@ -34,6 +37,7 @@ MEMORY_PCT = 80.0                              # past it no new listen: none alr
 MAX_CHANNELS, MAX_HAVE = 32, 16
 HAVE = re.compile(r"([A-Za-z0-9][A-Za-z0-9:._ /-]{0,79})@([0-9]{1,9})")
 CODECS = ("mulaw8k", "pcm16_8k")
+SINCE = re.compile(r"[0-9]{1,10}(\.[0-9]{1,6})?")
 NDJSON = "application/x-ndjson"
 OPEN_CALLS = ("queued", "pending", "active")
 
@@ -68,13 +72,16 @@ class Listen:
         self.channels: dict[str, dict] = {}    # the station's channel -> {key, name, first}: what may be heard now
         self.until = 0.0                       # the lease (time.monotonic)
         self.why = ""                          # the close line's reason, once someone else decided it
+        self.clips = False                     # the listen_clips feature, as it opened
+        self.sent: listenclips.Sent | None = None   # ... and, asked for recordings, what it has had
 
 
 class Listens:
     """The open listens of one hub, in memory."""
 
-    def __init__(self, memory=memory_pct, mono=time.monotonic):
-        self.memory, self.mono = memory, mono
+    def __init__(self, memory=memory_pct, mono=time.monotonic, clock=time.time):
+        self.memory, self.mono, self.clock = memory, mono, clock
+        self.fresh = listenclips.Fresh(mono, clock)
         self._lock = threading.Lock()
         self._open: dict[str, Listen] = {}
         self._alerts: tuple[float, list] = (-1e9, [])
@@ -133,9 +140,13 @@ class Listens:
     @staticmethod
     def _want(cad, listen: Listen) -> None:
         relay = cad.live_relay
-        if relay is not None:
-            relay.want.phone(listen.id, listen.channels,
-                             [c for c, v in listen.channels.items() if v["first"]], LEASE_S)
+        if relay is None:
+            return
+        channels = listen.channels
+        if listen.clips:                       # (#1394) one that can't stream takes none of the station's room
+            how = audio.Hearing(cad)
+            channels = {c: v for c, v in channels.items() if how.of(c)[0] not in audio.NOT_LIVE}
+        relay.want.phone(listen.id, channels, [c for c, v in channels.items() if v["first"]], LEASE_S)
 
     @staticmethod
     def _drop(cad, listen: Listen) -> None:
@@ -157,10 +168,20 @@ class Listens:
             raise BadRequest("bad_request", f"channel: 1 to {MAX_CHANNELS}")
         if codec not in CODECS or len(have) > MAX_HAVE or not all(have):
             raise BadRequest("bad_request", "codec or have")
+        clips = features.get("listen_clips") is True
+        recordings, since = paging.one(query, "recordings") if clips else None, None
+        if recordings not in (None, "", "true", "false"):
+            raise BadRequest("bad_request", "recordings: true or false")
+        if recordings == "true" and (since := paging.one(query, "since")) and not SINCE.fullmatch(since):
+            raise BadRequest("bad_request", "since: unix seconds")
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
         if method == "HEAD":                                       # opens nothing
             return 200, b"", NDJSON, headers
         listen = Listen(secrets.token_hex(16), principal, asked, codec, {m[1]: int(m[2]) for m in have})
+        listen.clips = clips
+        if recordings == "true":
+            now = self.clock()
+            listen.sent = listenclips.Sent(max(float(since), now - listenclips.FRESH_S) if since else now)
         listen.channels = self._heard(cad, listen)
         if not listen.channels:
             return error(404, "no_channel", "no such channel")
@@ -317,6 +338,7 @@ class Body:
                      "live_available": status[0], "channels": [v["key"] for v in listen.channels.values()],
                      "refused": self.refused, "waiting": status[1], "server_time": time.time()})
         told, opening, first = set(), True, True
+        named = -1e9                                          # when the fresh rows were last looked at
         while True:
             why = self._closing(began)
             if not why and mono() - checked >= CHECK_S:
@@ -338,6 +360,10 @@ class Body:
                         self.seen.add((kind, ident))
                         out.append((None, _line({"type": "alert", "kind": kind, "id": ident, "at": at})))
             first = False
+            rows = None                        # (#1394) read before the streams are followed: a row's stream is older
+            if listen.sent is not None and mono() - named >= listenclips.LOOK_S:
+                named = mono()
+                rows = self.listens.fresh.rows(self.cad, self.reads.log)
             if relay is None:
                 if not out:
                     time.sleep(1.0)
@@ -346,10 +372,16 @@ class Body:
                 channels = listen.channels
                 with relay.cond:
                     events = relay.follow(channels, marks, told, listen.have)
+                    if listen.sent is not None:               # (#1394) what of the air time it now has
+                        for sid, st, *_ in events:
+                            if st is not None:
+                                listen.sent.stream(sid, st.channel, st.start, st.until)
                     if not events and not out and not opening:
                         relay.cond.wait(1.0)
                 opening = False
                 out += self._lines(events, channels)
+            if rows:
+                out += self._recordings(relay, rows)
             if out:
                 wrote = mono()
                 if (yield from self._send(out, began)):
@@ -373,6 +405,30 @@ class Body:
                 out.append((channel, head + ln[1:]))
             if end is not None:
                 out.append((channel, _line({"type": "end", "sid": sid, "outcome": end["outcome"], "clips": end["clips"]})))
+        return out
+
+    def _recordings(self, relay, rows: list) -> list:
+        """(#1394) The `recording` lines due now among the fresh rows."""
+        listen, sent, cad = self.listen, self.listen.sent, self.cad
+        skew = getattr(cad, "station_skew", None)
+
+        def sending(sid: str) -> bool:
+            st = relay.streams.get(sid) if relay is not None else None
+            return st is not None and st.end is None and not st.closed
+
+        sent.prune(self.listens.clock(), float(skew()) if skew is not None else 0.0, sending)
+        channels = {v["key"]: (c, v["name"]) for c, v in listen.channels.items()}
+        out = []
+        for row in rows:
+            if row["source"] not in channels:
+                continue
+            channel, name = channels[row["source"]]
+            start = sent.from_s(row, channel, sending)
+            if start is not None:
+                out.append((channel, _line({
+                    "type": "recording", "channel": row["source"], "name": name, "id": row["id"],
+                    "at": round(row["start"], 3), "dur_s": round(row["stop"] - row["start"], 2), "from_s": start,
+                    "emergency": row["emergency"]})))
         return out
 
     def close(self) -> None:

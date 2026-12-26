@@ -387,6 +387,9 @@ class Cad:
         # Our calls = the county's Main (main_tg) + other systems' Main switches [(system, tg)]: nothing else reads these
         self.ours_others: Callable[[], list] = lambda: []
         self.live_relay = None               # the hub's live-audio relay (cloud/liveaudio.py), for the app's listens (#564)
+        # the hub's: the station's last status (None: none yet) and its clock's distance from ours (#1394)
+        self.station_report: Callable[[], dict | None] | None = None
+        self.station_skew: Callable[[], float] | None = None
         # The Radio page's source tree (#415, comms_sources): every known talkgroup as the monitor's state lists it
         # ([{source, system, name, group, service, tier, ours, encrypted, department, last}], App.talkgroups_state; the
         # hub: the station's), and each P25 system's label ({name: label}). Without them: what the log itself says.

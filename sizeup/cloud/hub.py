@@ -1554,6 +1554,8 @@ class HubApp(SecondReading, App):
         # the app's recordings (#564): a store that can't be read now is an error, never "no such clip"
         self.cad.clip_audio = lambda cid: self.audio.get(cid, strict=True) if self.has_clip(cid) else None
         self.cad.station_here = self.hub.connected
+        self.cad.station_report = lambda: self.hub.status           # how each channel can be heard (#1394)
+        self.cad.station_skew = lambda: self.hub.skew
         self.cad.audio_keep_days = cfg.audio_keep_hours / 24          # Settings > System > Audio retention (#414)
         self.cad.audio_event_days = cfg.audio_keep_event_days
         self.cad.preview_blob_keep_s = cfg.audio_keep_hours * 3600     # unused dispatch previews: as long as the clips
