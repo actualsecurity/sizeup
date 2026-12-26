@@ -1,0 +1,8 @@
+description: A site document as `/api/v1/site` lists it.
+allOf:
+  - $ref: ./SiteDocument.yaml
+  - type: object
+    required: [version, can_change, lat, lon, heading, note]
+    properties:
+      version: {type: integer, minimum: 1, description: "Goes up with every change, wherever it was made."}
+      can_change: {type: boolean}

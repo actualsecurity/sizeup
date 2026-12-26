@@ -1,0 +1,17 @@
+type: object
+description: A pre-plan point (#456), as this person may see it.
+required: [id, kind, label, note, lat, lon, level, priority, review_due, nearby, version, can_change, updated_at]
+properties:
+  id: {type: string}
+  kind: {type: string, description: "One of `kinds.points`; a kind the app does not know is shown as other."}
+  label: {type: string}
+  note: {type: string}
+  lat: {type: number}
+  lon: {type: number}
+  level: {type: [string, "null"], description: 'The floor, as typed: "1", "B1", "Roof".'}
+  priority: {type: integer, description: "1 high, 2 normal, 3 low."}
+  review_due: {type: boolean}
+  nearby: {type: boolean, description: "Matched by place, not by the building, so it may be a neighbour's."}
+  version: {type: integer, minimum: 1, description: "Goes up with every change, wherever it was made. Send it back with one."}
+  can_change: {type: boolean, description: "This person may change or remove it."}
+  updated_at: {type: number}

@@ -397,8 +397,10 @@ def test_a_department_entry_and_a_page_accept(rig):
     assert rig.inc()["status"] == "queued"
     rig.at(20)
     rig.page(text=FULL_PAGE)                                           # our tones heard
+    assert rig.inc()["status"] == "active"                             # a full department: its rigs put on (fulldept.py)
+    assert {"E60", "TL2"} <= {a["name"] for a in rig.inc()["assignments"]}
     rig.change(comments=((T0 + 25, "units requested"),))
-    assert rig.inc()["status"] == "pending"
+    assert rig.inc()["status"] == "active"
 
 
 def test_a_department_entry_is_never_a_board_units_code(rig):

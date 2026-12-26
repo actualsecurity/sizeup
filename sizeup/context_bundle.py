@@ -58,7 +58,7 @@ from datetime import datetime
 
 from sizeup import radionames, sourcekeys
 from sizeup.cad import addrkey
-from sizeup.cad.store import TZ, CadError
+from sizeup.cad.store import TZ, CadError, assumed
 from sizeup.intel.events import VOTE_ROWS
 from sizeup.intel.model import lowest
 
@@ -288,7 +288,8 @@ def _site_calls(cad, key: dict, lat, lon, airport: bool, place_name: str, at: fl
             extra.setdefault(r["id"], {})["remarks"] = _clip(r["remarks"])
         units: dict[int, list[str]] = {}
         for a in cad.store.q(f"SELECT a.incident_id, u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
-                             f"WHERE a.incident_id IN ({marks}) ORDER BY a.id", ids):
+                             f"WHERE a.incident_id IN ({marks}) AND NOT (a.cleared_at IS NOT NULL AND {assumed('a')}) "
+                             "ORDER BY a.id", ids):
             lst = units.setdefault(a["incident_id"], [])
             if a["name"] not in lst:
                 lst.append(a["name"])

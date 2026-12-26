@@ -313,7 +313,6 @@ critical_alerts = false
 # features: what is switched on. "auth": the app's sign-in. "push": alerts to the app; needs "auth". "incoming_page":
 # the app's button that warns a call is coming (docs/mobile-api.md section 4.1); needs "auth" and "push" here too, and
 # [prealert]: phones must get alerts. Who may press it: Settings > Users.
-# "around" (#1262): weather, road closures, rail and highways in the app's size-up; only with "reads".
 # features = []
 # max_requests = 8
 # max_streams = 128
@@ -327,8 +326,11 @@ critical_alerts = false
 # apple_* and android_* fill the /.well-known/ association files (public values).
 # features = ["auth", "reads"]   # what a config can switch on: "auth", "reads" (the app's read-only screens),
 #                                  # "stream" (live changes, only with "auth"), "responders" (below), "rigs" (below),
-#                                  # "incoming_page", "media" (radio recordings, only with "auth"; off until proven)
-#                                  # and "around" (weather, road closures, rail and highways in the size-up)
+#                                  # "incoming_page" and "media" (radio recordings, only with "auth"; off until proven)
+#                                  # "around" (weather, closures, rail and highways in the size-up; only with "reads"),
+#                                  # "documents" (a call's site documents) and "lookup" (an address or place with no
+#                                  # call), both only with "auth"; "listen" (live radio), only with "media"
+# "profiles" (#1273) switches on the website's part: companies, titles and app roles in Settings > Users, and My profile.
 # clients = [{ id = "sizeup-ios", platform = "ios", redirect_uris = ["https://hub.example.org/app/signed-in"] }]
 # apple_team_id = "ABCDE12345"
 # apple_bundle_ids = ["org.example.sizeup"]

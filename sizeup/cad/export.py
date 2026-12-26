@@ -18,7 +18,7 @@ from datetime import datetime
 
 from sizeup.cad import airport
 from sizeup.addrunit import shown as shown_address
-from sizeup.cad.store import TZ, Store, event_number, local_year
+from sizeup.cad.store import TZ, Store, assumed, event_number, local_year
 
 # The sheet's columns, then "Airport" (#105): an Airport event's facts in one line, "" on any other event.
 INCIDENT_COLUMNS = ["Incident #", "Unused", "Event Type", "Event Sub-Type", "Location", "Municipality", "Received",
@@ -80,7 +80,8 @@ def _incidents(store: Store, closed_only: bool) -> list[dict]:
         "SELECT incident_id, MIN(dispatched_at) AS dispatched, MIN(enroute_at) AS enroute, MIN(onscene_at) AS onscene "
         "FROM assignments GROUP BY incident_id")}
     units: dict[int, list[str]] = {}
-    for a in store.q("SELECT a.incident_id, u.name FROM assignments a JOIN units u ON u.id = a.unit_id ORDER BY a.id"):
+    for a in store.q("SELECT a.incident_id, u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
+                     f"WHERE NOT (a.cleared_at IS NOT NULL AND {assumed('a')}) ORDER BY a.id"):   # (never went)
         lst = units.setdefault(a["incident_id"], [])
         if a["name"] not in lst:
             lst.append(a["name"])

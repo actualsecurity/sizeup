@@ -1,0 +1,14 @@
+type: object
+description: Only what is sent is changed. `lat` and `lon` go together.
+required: [version]
+additionalProperties: false
+dependentRequired: {lat: [lon], lon: [lat]}
+properties:
+  version: {type: integer, minimum: 1}
+  kind: {type: string}
+  lat: {type: number, minimum: -90, maximum: 90}
+  lon: {type: number, minimum: -180, maximum: 180}
+  label: {type: string, maxLength: 60}
+  note: {type: string, maxLength: 300}
+  level: {type: [string, "null"], maxLength: 20}
+  priority: {type: integer, enum: [1, 2, 3]}

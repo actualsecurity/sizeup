@@ -363,7 +363,9 @@ class CadRigs:
     def may(self, person: str) -> bool:
         """Is this person asked: an officer (any rank on their profile, #1273) or a driver (a driving qualification), or
         both. No permission role, of the website or the app, is looked at. A CAD from before profiles has no such
-        columns: nobody is."""
+        columns: nobody is. Profiles off: nobody either (what is stored stays, and counts again when they are on)."""
+        if not self.cad.profiles:
+            return False
         try:
             r = self.store.one("SELECT rank, quals FROM operators WHERE id = ? AND active = 1", (person,))
         except sqlite3.OperationalError as e:
@@ -389,14 +391,15 @@ class CadRigs:
 
     def available(self, cards: set[int]) -> list[dict]:
         """Those still there to be taken: available or in quarters and on no call, or dispatched to this one (cards: its
-        incidents) and not out yet. The due ones first, spares last."""
+        incidents) and not out yet. One on another call only by the full department rule (Store.units "assumed") is
+        offered too. The due ones first, spares last."""
         lists = self.store.lists
         ready = {lists.status_for("free"), self.store.quarters_status()}
         out = []
         for u in self.ours():
             on = set(u["incident_ids"])
             due = bool(on & cards) and (lists.role(u["status"]) == "dispatched" or u["status"] in WAITING)
-            if due or not on and u["status"] in ready and not u["out_of_service"]:
+            if due or (u.get("assumed") and not on & cards or not on and u["status"] in ready) and not u["out_of_service"]:
                 out.append({"id": str(u["id"]), "name": u["name"], "title": u["title"] or "", "kind": u["kind"],
                             "spare": u["spare"], "due": due, "station": u["station"]})
         return sorted(out, key=lambda u: (not u["due"], u["spare"]))
