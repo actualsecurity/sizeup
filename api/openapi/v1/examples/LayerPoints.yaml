@@ -1,0 +1,5 @@
+key: highway-mileposts
+version: fedcba9876543210
+points:
+  - {lat: 10.0, lon: 20.0, kind: milepost, label: "3.0", route: I-0, dir: NB}
+  - {lat: 10.001, lon: 20.001, kind: tenth, label: "3.1", route: I-0, dir: NB}
