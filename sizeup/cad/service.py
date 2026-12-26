@@ -43,6 +43,7 @@ from sizeup.cad.surroundings import Surroundings
 from sizeup.cad.lookup import Lookup
 from sizeup.cad.notif import Notif
 from sizeup.cad.footprints import Footprints
+from sizeup.cad import streetspot
 from sizeup.cad.preplan import Preplan
 from sizeup.cad.preplan_docs import PreplanDocs
 from sizeup.cad.reminders import Reminders
@@ -400,6 +401,7 @@ class Cad:
         # The probable path of each responding rig (#360, sizeup/cad/routes.py): the app sets it when the road graph
         # is on (sizeup/roadgraph.py); None: no routes, the maps draw the straight line and estimates stay straight-line.
         self.routes = None
+        self.parking = streetspot.Parking()      # where rigs on location park on the street (the maps only)
         # [cloud] role = "hub" (sizeup/cloud/hub.py): the voice is Amazon Polly's, rendered here
         # (tts_engine "polly"), else the station's: remote_voice(job) -> (WAV bytes, "Voice: ...") or
         # AudioUnavailable, also Polly's fallback; audio_blobs keeps the dispatch audio in SQLite (the
@@ -971,6 +973,10 @@ class Cad:
         out = mapview.map_slice(units, incs, self.lists.role, self.firehouses, pos, now, joint=lambda c: tags.get(c, ""),
                                 clears=self.clears(now), params=self.eta, display=self.map_display, lists=self.lists)
         if self.routes is not None:
+            try:        # before for_map: an arrived rig's route, the way it came, is still there
+                self.parking.apply(out, incs, self.routes.graph(), self.routes.call_of, self.routes.path_of)
+            except Exception as e:  # noqa: BLE001 - the ring round the pin then
+                self.log(f"CAD: parking: {errkind(e)}")
             try:
                 out.update(self.routes.for_map(out["markers"], now, incs))     # routes, trails (#360)
             except Exception as e:  # noqa: BLE001 - routing's trouble never breaks the console

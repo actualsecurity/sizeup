@@ -611,7 +611,7 @@ window.CadMap = (() => {
         if (far !== this.far) { this.far = far; opts.host.classList.toggle("cm-far", far); this.setBand(); this.draw(); }
       });
       // #376: laid out again only if the band changed; moveend too: a drag takes the map off its automatic frame
-      const settle = () => { this.scaleNow(); if (this.setBand() | this.setGrow()) this.draw(); else this.placeLabels(); };
+      const settle = () => { this.scaleNow(); if (this.setBand() | this.setGrow() | this.parkStale()) this.draw(); else this.placeLabels(); };
       map.on("zoomend", settle);
       map.on("moveend", settle);
     }
@@ -667,13 +667,21 @@ window.CadMap = (() => {
       if (!this.ready || !this.data || !this.data.map) return;
       const M = this.data.map, lists = this.data.lists;
       if (this.opts.pins) this.drawPins(M.incidents || [], lists);
-      const ms = withEst(drawable(M), M);                // #453: the rigs moved by the estimate
+      const ms = this.parked(withEst(drawable(M), M), M);   // #453: the rigs moved by the estimate; on location: parked
       this.drawChips(ms, lists);
       this.drawLines(ms, lists);
       if (this.unsetBox) this.drawUnset(M.unset || []);
       this.followTick(true);
       animate();
     }
+
+    // the rigs on location parked on the street (streetpark.js), sized as drawn here
+    parked(ms, M) {
+      if (!window.StreetPark) return ms;
+      const ppm = pxPerM(this.map);
+      return StreetPark.park(ms, M, ppm, (icon) => vehPx(icon, ppm, this.far), this.park || (this.park = {}));
+    }
+    parkStale() { return !!(window.StreetPark && this.park && StreetPark.stale(this.park, pxPerM(this.map))); }
 
     // where a rig's chip goes now: a live fix drawn on by the follower (fixWhere), else where the hub put it
     where(m) {
@@ -866,7 +874,7 @@ window.CadMap = (() => {
       const wOf = (m) => (size(m) === "dot" ? DOT_W : CHIP_W * k);
       const groups = new Map();
       for (const m of markers) {
-        if (size(m) === "folded") continue;
+        if (size(m) === "folded" || m.spot) continue;                 // (parked: on its spot, not fanned)
         if (!groups.has(m.group)) groups.set(m.group, [[], []]);
         groups.get(m.group)[m.ring ? 1 : 0].push(m);
       }
@@ -935,7 +943,7 @@ window.CadMap = (() => {
         const age = fx && fx.stale ? agoS(fx.age) : "";
         const sig = JSON.stringify([m.est ? 0 : m.lon, m.est ? 0 : m.lat, off, m.look, m.ring, m.place, st.bg, talk, m.tag, m.station,
           m.incident_number, m.returning_from, onFocus, !!this.focus, this.far, age, fx && Math.round(fx.fade * 20), lit, m.source, sz,
-          cl, m.icon, m.heading, !!m.est, late]);
+          cl, m.icon, m.heading, !!m.est, late, !!m.spot]);
         let rec = this.chips.get(m.unit);
         if (!rec) {
           const e = h("button", "cm-rig");
@@ -952,7 +960,7 @@ window.CadMap = (() => {
           this.chips.set(m.unit, rec);
         }
         // #453: a new place (not a live fix's: that is at once) glides there from where it was drawn
-        const pk = `${m.place}|${m.group}`;
+        const pk = `${m.place}|${m.group}${m.spot ? "|parked" : ""}`;
         // (a live fix taking over from an estimate glides too; a live fix to another live fix: glide.js)
         if (rec.pk && rec.pk !== pk && !rec.pk.startsWith("position|")) {
           const ll = rec.marker.getLngLat();
@@ -977,7 +985,7 @@ window.CadMap = (() => {
           + (m.look === "dispatched" || m.look === "responding" ? " enroute" : "")      // #427: not there yet, at any place
           + (cl === "act" ? " act" : "") + (sz === "dot" ? " rig-dot" : sz === "folded" ? " folded" : "")
           + (this.focus && m.incident_id && !onFocus ? " other" : "") + (onFocus ? " mine" : "")
-          + (SOLO.has(m.place) ? " solo" : "")                                       // #473: not fanned: a full target
+          + (SOLO.has(m.place) || m.spot ? " solo" : "")                             // #473: not fanned: a full target
           + (fx && fx.stale ? " stale" : "") + (lit[0] ? " hl" : "") + (lit[1] ? " hot" : "") + (lit[2] ? " followed" : "")
           + (m.est ? " est" : "") + (late ? " overdue" : "");                        // #453: an estimate, not a fix
         e.style.setProperty("--c", st.bg || "#9AA3AD");
@@ -1008,6 +1016,7 @@ window.CadMap = (() => {
                    fx ? `${fx.stale ? "last fix" : "live"} ${agoS(fx.age)} ago${m.source ? ` (${m.source === "rig-login" ? "rig's device" : m.source})` : ""}` : "",
                    m.place === "returning" ? (m.returning_from ? `returning from ${m.returning_from}` : "returning") + (m.est ? "" : " (est. position)") : "",
                    m.est ? "Estimated from the route and status times, not a real position" : "",
+                   m.spot && m.spot.estimated ? "Parking spot estimated, not a real position" : "",
                    late ? "overdue: past its estimated arrival, not on location yet" : "",
                    m.station ? `home ${m.station}` : (m.fire ? "no home station" : ""),
                    m.incident_number ? `on ${m.incident_number}` : "",
