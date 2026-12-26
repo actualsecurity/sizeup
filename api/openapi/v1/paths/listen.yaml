@@ -65,7 +65,7 @@ get:
           schema:
             $ref: ../schemas/Error.yaml
     "404":
-      description: "no_channel: none of the channels asked for may be played (or the media feature is off: not_found)."
+      description: "no_channel: none of the channels asked for may be played (or the listen feature is off: not_found)."
       content:
         application/json:
           schema:
