@@ -1182,7 +1182,8 @@ Pre-plan **points** and their notes are already in the incident's detail (`prepl
   asked, for detail the picture doesn't show. Both take `Range`, so a cut download resumes. The hub allows a write 120 s,
   as for recordings, not the console's 30 s (#1249).
 - **A share of their own.** At most 4 documents (pages and files) being sent to a device, and 16 in all; the next is 503
-  `busy`. They are counted apart from recordings, so a slow document never holds one up.
+  `busy`. They are counted apart from recordings, so a slow document never holds one up. At most 2 documents are read from the store at
+  once, apart from the recordings' reads; the next is 503 `busy` with `Retry-After`.
 - **No call is needed.** Any signed-in active person may open any document the console would show them, whether or not a
   call is open there: site information is also read with no call. Looking around that way has a limit: a person may open
   200 different documents in 24 hours; the next is 429 `rate_limited` with `Retry-After`. **A document an open call lists is

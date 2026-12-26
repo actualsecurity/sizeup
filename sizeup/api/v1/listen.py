@@ -51,17 +51,14 @@ def _line(obj: dict) -> bytes:
     return json.dumps(obj, separators=(",", ":")).encode() + b"\n"
 
 
-def _pieces(lines: list):
-    """Whole lines, at most PIECE_BYTES at once (a longer line by itself)."""
-    piece, size = [], 0
-    for line in lines:
-        if piece and size + len(line) > PIECE_BYTES:
-            yield b"".join(piece)
-            piece, size = [], 0
-        piece.append(line)
+def _piece(lines: list) -> int:
+    """How many of the (channel, line)s go in one piece: whole lines, at most PIECE_BYTES (a longer line by itself)."""
+    size = 0
+    for n, (_, line) in enumerate(lines):
         size += len(line)
-    if piece:
-        yield b"".join(piece)
+        if n and size > PIECE_BYTES:
+            return n
+    return len(lines)
 
 
 class Listen:
@@ -278,6 +275,38 @@ class Body:
             return "lapsed"
         return "expired" if mono - began > MAX_S else ""
 
+    def _close_line(self, why: str) -> bytes:
+        if why == "revoked":
+            self.listens._drop(self.cad, self.listen)
+        return _line({"type": "close", "reason": why})
+
+    def _recorded(self, channel: str) -> bool:
+        try:
+            return bool(self.cad.live_relay.want.record_ok(liveaudio.record_key(channel)))
+        except Exception:  # noqa: BLE001 - a switch that can't be read is off
+            return False
+
+    def _send(self, out: list, began: float):
+        """The (channel or None, line)s in pieces. A client may take a while over each, so before every further piece the
+        listen is looked at again (ended, replaced, lapsed, the hub closing, signed out or access withdrawn) and before
+        every piece each channel's Record switch and the listen's channels: after a stop only the closing line is sent."""
+        first = True
+        while out:
+            if not first:
+                why = self._closing(began)
+                if not why and not self.alive():
+                    why = self.listen.why = "revoked"
+                if why:
+                    yield self._close_line(why)
+                    return True
+            heard = {c: c in self.listen.channels and self._recorded(c) for c in {c for c, _ in out} if c is not None}
+            out = [x for x in out if x[0] is None or heard[x[0]]]
+            if out:
+                n = _piece(out)
+                yield b"".join(line for _, line in out[:n])
+                out, first = out[n:], False
+        return False
+
     def __iter__(self):
         listen, relay, mono = self.listen, self.cad.live_relay, self.listens.mono
         began = wrote = checked = looked = mono()
@@ -295,9 +324,7 @@ class Body:
                 if not self.alive():
                     why = listen.why = "revoked"
             if why:
-                if why == "revoked":
-                    self.listens._drop(self.cad, listen)
-                yield _line({"type": "close", "reason": why})
+                yield self._close_line(why)
                 return
             out = []
             if not first and mono() - looked >= 1.0:
@@ -305,11 +332,11 @@ class Body:
                 now = self._status()
                 if now != status:
                     status = now
-                    out.append(_line({"type": "status", "live_available": now[0], "waiting": now[1]}))
+                    out.append((None, _line({"type": "status", "live_available": now[0], "waiting": now[1]})))
                 for kind, ident, at in self.listens._sounding(self.reads, listen.principal, self.features):
                     if (kind, ident) not in self.seen:
                         self.seen.add((kind, ident))
-                        out.append(_line({"type": "alert", "kind": kind, "id": ident, "at": at}))
+                        out.append((None, _line({"type": "alert", "kind": kind, "id": ident, "at": at})))
             first = False
             if relay is None:
                 if not out:
@@ -325,7 +352,8 @@ class Body:
                 out += self._lines(events, channels)
             if out:
                 wrote = mono()
-                yield from _pieces(out)
+                if (yield from self._send(out, began)):
+                    return
             elif mono() - wrote >= QUIET_LINE_S:
                 wrote = mono()
                 yield b"\n"
@@ -333,17 +361,18 @@ class Body:
     def _lines(self, events: list, channels: dict) -> list:
         out = []
         for sid, st, due, chunks, end in events:
+            channel = None if st is None else st.channel          # None: a stream that is gone (its closing line only)
             if due:
-                out.append(_line({"type": "stream", "sid": sid, "channel": channels[st.channel]["key"],
-                                  "name": channels[st.channel]["name"], "at": round(st.start, 3),
-                                  "emergency": st.emergency, "provisional": st.provisional}))
+                out.append((channel, _line({"type": "stream", "sid": sid, "channel": channels[st.channel]["key"],
+                                            "name": channels[st.channel]["name"], "at": round(st.start, 3),
+                                            "emergency": st.emergency, "provisional": st.provisional})))
             head = b'{"type":"audio","sid":' + json.dumps(sid).encode() + b","
             for ln in chunks:                 # the ring's own line, named: nothing is decoded or copied twice
                 if self.listen.codec == "mulaw8k":
                     ln = liveaudio.to_mulaw(ln)
-                out.append(head + ln[1:])
+                out.append((channel, head + ln[1:]))
             if end is not None:
-                out.append(_line({"type": "end", "sid": sid, "outcome": end["outcome"], "clips": end["clips"]}))
+                out.append((channel, _line({"type": "end", "sid": sid, "outcome": end["outcome"], "clips": end["clips"]})))
         return out
 
     def close(self) -> None:
