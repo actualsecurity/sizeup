@@ -263,7 +263,7 @@ def radio_rows(rows: list[dict], sees_context: bool) -> list[dict]:
 
 
 def incident_detail(full: dict, premise: list, preplan: list, radio: list, units=frozenset(),
-                    radio_ids=(), pages=()) -> dict:
+                    radio_ids=(), pages=None) -> dict:
     """One incident with its chronology, dispatches and what the person's role may see on its building (no rev yet).
     units: the board's unit names; radio_ids: the call's alarms' (alarm_line)."""
     out = incident_summary(full)
@@ -272,7 +272,7 @@ def incident_detail(full: dict, premise: list, preplan: list, radio: list, units
         "events": [_event(e, units, radio_ids) for e in (full.get("events") or [])[-EVENT_MAX:]],
         "dispatches": [_dispatch(d) for d in (full.get("dispatches") or [])[-DISPATCH_MAX:]],
         "premise": [_premise(n) for n in premise], "preplan": [_preplan(p) for p in preplan], "radio": radio,
-        "pages": call_pages(list(pages))})
+        **({} if pages is None else {"pages": call_pages(pages)})})           # (None: the hub could not say)
     return out
 
 

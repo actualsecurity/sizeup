@@ -1801,6 +1801,10 @@ time, type, channel and words of each 60 Control page on the call, oldest first,
 nested ("Same call?", [#1228](https://github.com/actualsecurity/sizeup/pull/1228)): what the console's call shows, no
 more. The list is under the call's `rev`: nesting, Separate and Merge change it without touching the call's own row,
 and the change stream (#561) announces the call.
+A page clip on the call is listed however it was linked: one whose words named the call's address before the page was
+processed counts. A dismissed or merged card lists the page clips still linked to it, as any call does (`opened` only
+while the card still holds the report of the page that made it). If the hub cannot read the pages, `pages` is left out,
+not empty.
 
 **What a unit's status means (#1237).** A unit has an optional `state` (`available | dispatched |
 responding | on_scene | out_of_service | other`) and `status_name`, so the app keeps no list of codes of its own. The

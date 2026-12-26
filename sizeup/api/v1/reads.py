@@ -133,12 +133,21 @@ class Reads:
         """[(store row, incident_revs of it)] for every listed call, for the lists and the change log."""
         rows = self._cad.store.incidents_lean()
         self._acknowledged(rows)
-        with sourcekeys.request_context(True):                     # (as _radio_stamp: a signed-in person)
-            pages = self._cad.sources.call_pages([i["id"] for i in rows])
+        pages = self._pages([i["id"] for i in rows], True) or {}   # (True as _radio_stamp: a signed-in person)
         out = [(i, incident_revs(i, self._radio_stamp(i), pages.get(i["id"], []))) for i in rows]
         for iid in set(self._radio) - {i["id"] for i in rows}:
             self._radio.pop(iid, None)
         return out
+
+    def _pages(self, ids: list[int], principal) -> dict | None:
+        """{id: the call's pages} (#1271), None when they could not be read: then `pages` is left out, and the calls
+        and their change scan go on."""
+        try:
+            with sourcekeys.request_context(principal):
+                return self._cad.sources.call_pages(ids)
+        except Exception as e:  # noqa: BLE001 - the class only
+            self.log(f"api v1: pages: {type(e).__name__}")
+            return None
 
     def _acknowledged(self, rows: list[dict]) -> None:
         """Puts on each notice who has acknowledged it (#1349; `responders`). Never costs the calls their list."""
@@ -320,8 +329,8 @@ class Reads:
         _, radio = self._radio_of(iid, principal)
         premise = self._safe(lambda: self._cad.premise.for_incident(full, may))
         preplan = self._safe(lambda: self._cad.preplan.for_incident(full, may))
-        with sourcekeys.request_context(principal):
-            pages = self._cad.sources.call_pages([iid]).get(iid, [])
+        said = self._pages([iid], principal)
+        pages = None if said is None else said.get(iid, [])
         body = incident_detail(full, premise, preplan, radio, self.unit_names(),
                                self.alarm_ids(iid), pages)
         body = with_rev(body)

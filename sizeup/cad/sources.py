@@ -4660,36 +4660,60 @@ class Sources:
         if not rows:
             return {}
         holders = sorted({r["incident_id"] for r in rows})
+        marks = ",".join("?" * len(holders))
         heard: dict[str, str] = {}                           # clip -> the kind of call its page said
         first: dict[int, set] = {}                           # call -> the clips of the page that made it
+        reported: dict[int, set] = {}                        # event -> the clips its paging reports hold
         made = {r["id"]: r["source_ref"] for r in self.store.q(
-            f"SELECT id, source_ref FROM incidents WHERE source = ? AND id IN ({','.join('?' * len(holders))})",
-            (PAGE_SOURCE, *holders))}
+            f"SELECT id, source_ref FROM incidents WHERE source = ? AND id IN ({marks})", (PAGE_SOURCE, *holders))}
         for r in self.store.q(f"SELECT incident_id, data FROM source_reports WHERE +source = ? AND incident_id IN "
-                              f"({','.join('?' * len(holders))}) ORDER BY first_seen", (PAGING, *holders)):
+                              f"({marks}) ORDER BY first_seen", (PAGING, *holders)):
             d = json.loads(r["data"] or "{}")
             said = str((d.get("f") or {}).get("type") or "") if d.get("type_heard") not in ("", None, "Unknown") else ""
             clips = [str(x) for x in d.get("pages") or ()]
             for x in clips:
                 heard[x] = said or heard.get(x, "")
+            reported.setdefault(r["incident_id"], set()).update(clips)
             if made.get(r["incident_id"]) and d.get("ref") == made[r["incident_id"]]:
                 first[r["incident_id"]] = set(clips)
+
+        def its_own(r) -> bool:                              # put on it as a page, or by a person, or in its report
+            return r["why"] in ("page", "manual") or r["id"] in reported.get(r["incident_id"], ())
+
+        # linked some other way only (the words named its address): not listed where the clip is another event's page
+        loose = sorted({r["id"] for r in rows if r["incident_id"] not in inside and not its_own(r)})
+        elsewhere: dict[str, set] = {}
+        if loose:
+            given = json.dumps(loose)
+            for r in self.store.q(
+                    "SELECT traffic_id AS clip, incident_id FROM radio_links WHERE why = 'page' AND traffic_id IN "
+                    "(SELECT value FROM json_each(?)) UNION SELECT j.value, s.incident_id FROM source_reports s, "
+                    "json_each(s.data, '$.pages') j WHERE s.source = ? AND s.incident_id IS NOT NULL AND j.value IN "
+                    "(SELECT value FROM json_each(?))", (given, PAGING, given)):
+                elsewhere.setdefault(str(r["clip"]), set()).add(r["incident_id"])
+
+        def rank(r) -> int:                                  # which of two links of one clip is told
+            return 1 if r["incident_id"] in inside else 0 if its_own(r) else 2
+
         out: dict[int, list] = {}
         seen: set = set()
-        for r in sorted(rows, key=lambda r: (r["incident_id"] in inside, r["start"], r["id"])):   # its own first
+        for r in sorted(rows, key=lambda r: (rank(r), r["start"], r["id"])):
             card = r["incident_id"] if r["incident_id"] in inside else None
             call = inside.get(r["incident_id"], r["incident_id"])
-            if (call, r["id"]) in seen:
+            if (call, r["id"]) in seen or (rank(r) == 2 and elsewhere.get(r["id"], set()) - {call}):
                 continue
             seen.add((call, r["id"]))
-            opened = card is None and r["id"] in first.get(call, ())
-            if opened:
-                first[call] = set()                          # one page made it: its first clip
             out.setdefault(call, []).append({
                 "at": r["start"], "type": heard.get(r["id"], ""), "channel": r.get("channel") or "",
-                "text": r.get("text") or "", "opened": opened, "nested": card is not None, "incident_id": card})
-        for pages in out.values():
-            pages.sort(key=lambda p: p["at"])
+                "text": r.get("fixed_text") or r.get("text") or "", "opened": False, "nested": card is not None,
+                "incident_id": card, "clip": r["id"]})
+        for call, pages in out.items():
+            pages.sort(key=lambda p: (p["at"], p["clip"]))
+            opener = next((p for p in pages if not p["nested"] and p["clip"] in first.get(call, ())), None)
+            if opener is not None:
+                opener["opened"] = True
+            for p in pages:
+                del p["clip"]
         return out
 
     def merge_state(self, incs: list[dict]) -> None:
