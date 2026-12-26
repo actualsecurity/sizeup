@@ -1466,7 +1466,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
@@ -2068,6 +2068,40 @@ its changes are kept 1 year like the others, so the history does show when the p
 and `ETag` also cover `mine` (never `server_time`), so as with an incident's detail the app takes an entry as "refetch"
 and does not compare the two. Expiry changes a list without a write, so the recorder also checks on a timer. A client
 ignores a kind it does not know.
+
+**Answers an automation sends (#1334).** The app can be told by an automation (Shortcuts) to answer a call.
+Behind `auto_answers`, off by default, which needs `responders`. The rule (decided 2026-12-25): **an automation never
+overrides an answer given by hand.** The app also offers it only for an open call from the last 30 minutes; the hub
+checks that the call is open.
+
+`PUT /api/v1/me/incidents/{id}/response` takes `auto: true`, and the status `withdrawn`. The hub decides, over all the
+cards of one call, as they are read together:
+
+| Write | The person's answer now | Result |
+|---|---|---|
+| `auto` | none, or automatic | ordered as any other write (`seq`, the tap) |
+| `auto` | given by hand, even one since expired; or withdrawn | `superseded` |
+| by hand | automatic | `applied`, even if tapped earlier or sent with a lower `seq` |
+| `withdrawn` | none, or automatic, expired too | `applied`: `current` is null |
+| `withdrawn` | given by hand | `superseded` |
+
+- **By hand** is every write without `auto: true`, so those of older apps too.
+- **Withdrawn** is not "not coming": the person is not listed or counted, as before they answered. No automatic answer
+  for that call applies afterwards, whenever it was tapped; an answer by hand does. It is taken when the automatic
+  answer has not arrived yet, so an Undo is never lost to the order two sends arrive in. It is never 422 and never
+  refused for a low `seq`; a call that has closed is 409 `call_closed` as for any new answer.
+- **Two cards that become one call:** an answer by hand on either is the one shown, however late the automatic one on
+  the other was tapped. A withdrawal on either holds for both.
+- **Who knows it was automatic:** the person only (`mine.auto`, `current.auto`), as for automatic duty. To others it is
+  an answer.
+- **Off:** `auto: true` and `withdrawn` are 400 `bad_request`, so nothing automatic is ever stored as given by hand.
+  `auto` is left out of answers. What was stored keeps its rules: a withdrawn answer stays gone.
+- **Going back a version** is safe in any order for what is stored: a withdrawal is kept apart from the answers, and the automatic rows it
+  takes back stop counting, so an older hub shows nothing for that person. (An older hub would fail on a status it does
+  not know, so `withdrawn` is never stored as one.) An automatic answer that was not withdrawn reads there as an
+  ordinary one.
+  A write with `auto` sent **to** an older hub is taken there as given by hand (it does not know the field), and
+  `withdrawn` is refused.
 
 **Later, not designed:** schedules (fields on `DutyEntry`), messages (their own
 resource), pushes for these, and showing them on the web console.
