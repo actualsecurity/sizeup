@@ -10,6 +10,17 @@ properties:
   system_label: {type: string}
   service: {type: string, description: "fire, ems, police, air ...: a value the app does not know is read as other."}
   ours: {type: boolean, description: "One of the department's own."}
-  live: {type: boolean, description: "It can be listened to live now. False: its recordings only."}
+  live: {type: boolean, description: "A transmission on it is streaming live now. Not whether it can stream: that is `hear`."}
   busy: {type: [boolean, "null"], description: "A hint: someone is transmitting now. Null: not known (the station is away)."}
   last_heard_at: {type: [number, "null"], description: "Unix seconds of the last transmission."}
+  hear:
+    type: string
+    description: >
+      How it can be heard now: `live` (from the key-up), `after` (each transmission's recording, when it ends) or `none`.
+      An open set: a value the app does not know is read as the field left out. Left out: the hub does not know, or
+      does not offer it. It says nothing of the room for a given listen: that is the listen's `waiting`.
+  hear_why:
+    type: string
+    description: >
+      Only with `hear` `none`: `no_receiver` (nothing at the station receives it now) or `station_away`. An open set: a
+      value the app does not know is read as `none` with no reason.
