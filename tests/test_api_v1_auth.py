@@ -949,9 +949,10 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
                  else "lookup" if r.path.startswith("/api/v1/places")
                 else "incoming_page" if "incoming-page" in r.path else "stream" if live
                 else "listen" if r.path.startswith("/api/v1/listen")
+                else "area" if r.path.startswith(("/api/v1/area", "/api/v1/me/area"))
                 else "responders" if r.path.endswith(("/responders", "/response", "/duty", "/acknowledgement"))
                 else "rigs" if "/rig" in r.path else "site_info" if "/site" in r.path
-                else "push" if r.path.startswith("/api/v1/me/")
+                else "profiles" if r.path.endswith("/profile") else "push" if r.path.startswith("/api/v1/me/")
                 else "documents" if r.path.startswith("/api/v1/documents/") else "reads")
         assert r.flag == flag, (r.method, r.path)
         assert r.role in ("read", "dispatch", "app", "platform") if r.need == "device" else r.role == "", r.path

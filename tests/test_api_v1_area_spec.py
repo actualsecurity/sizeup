@@ -6,15 +6,8 @@ import pytest
 
 from tests.test_api_v1_responders_spec import PENDING, check, errors, load
 
-AREA = {
-    "/api/v1/area": "area",
-    "/api/v1/me/area/sharing": "me-area-sharing",
-    "/api/v1/me/area": "me-area",
-}
-
-
 def test_the_area_spec_is_valid_beside_the_responder_spec_and_its_examples_fit():
-    check({**PENDING, **AREA})
+    check(PENDING)
 
 
 @pytest.mark.parametrize("name, required, optional", [

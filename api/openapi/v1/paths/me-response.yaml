@@ -56,7 +56,7 @@ put:
           schema:
             $ref: ../schemas/Error.yaml
     "409":
-      description: "The call is closed or dismissed (call_closed): drop it, nothing was recorded."
+      description: "The call is closed or dismissed (call_closed), or this automatic answer is not taken for it (auto_not_allowed): drop it, nothing was recorded."
       content:
         application/json:
           schema:
