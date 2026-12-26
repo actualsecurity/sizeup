@@ -72,6 +72,8 @@ record (the hub, or all-in-one), on top of the incident sources (sizeup/cad/sour
       source   every automatic step is an auto_steps row with its source (county | radio) and its timeline entry; each
                (but accept) is undone with one click (POST /api/cad/incident/<id>/auto-undo {step}), which marks the
                unit (or the close) as a person's
+    full dept  a full department call with no rig named: the department's rigs put on, assumed until something says
+               they went (sizeup/cad/fulldept.py)
     manual     a person's change wins: a unit a person dispatched, attached, set a status on, returned or had a radio
                suggestion accepted for, on that incident (manual_edits field "unit:<code>", #304's table), and an
                incident a person reopened ("close"), are left alone by automation from then on. A person can always
@@ -93,9 +95,10 @@ from string import ascii_uppercase
 
 import re
 
+from sizeup.cad.fulldept import FullDept
 from sizeup.cad.sources import FEED_SOURCE, PAGING, is_placeholder
 from sizeup.cad.oos import cause as oos_cause
-from sizeup.cad.store import OPEN, PERSON, TZ, CadError, OosLocked
+from sizeup.cad.store import OPEN, PERSON, TZ, CadError, OosLocked, assumed
 
 MODES = {"60control": "60 Control dispatching", "pcfd": "PCFD dispatching"}
 SHORT = {"60control": "60 Control", "pcfd": "PCFD"}
@@ -122,7 +125,8 @@ CREATE TABLE IF NOT EXISTS auto_incidents (
                                         -- they may release units or close it automatically
   paged_at REAL,
   started_at REAL,                      -- automation first took it while pending / active (units listed before: new then)
-  held TEXT NOT NULL DEFAULT ''         -- why it was left queued for a person (said once)
+  held TEXT NOT NULL DEFAULT '',        -- why it was left queued for a person (said once)
+  full_ok INTEGER                       -- 1: opened in 60 Control mode with the full department switch on (fulldept.py)
 );
 CREATE TABLE IF NOT EXISTS auto_steps (
   id INTEGER PRIMARY KEY,
@@ -180,6 +184,9 @@ class AutoDispatch:
                 self.store.db.execute("ALTER TABLE auto_incidents ADD COLUMN seen_src TEXT NOT NULL DEFAULT ''")
             if "open_srcs" not in have:
                 self.store.db.execute("ALTER TABLE auto_incidents ADD COLUMN open_srcs TEXT NOT NULL DEFAULT '[]'")
+            if "full_ok" not in have:
+                self.store.db.execute("ALTER TABLE auto_incidents ADD COLUMN full_ok INTEGER")
+        self.full = FullDept(self)
 
     # -- the mode --------------------------------------------------------------------------------------------------
 
@@ -281,6 +288,8 @@ class AutoDispatch:
                 first = self._on_feed(iid)
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
+        self._note_reports(iid)                          # the creation's version of each report (fulldept.py)
+        self.sweep()                                     # full department rigs (fulldept.py)
         if first:                                        # the radio log's backfill: after, outside the lock (M3)
             self.cad.radiolog.backfill_soon(iid)
         self.cad.radiolog.units_soon(iid)                # units it lists now: their radio since dispatch (#370)
@@ -307,9 +316,12 @@ class AutoDispatch:
                     db.execute("INSERT OR IGNORE INTO auto_incidents (incident_id, tracked_at, seen, seen_src) "
                                "VALUES (?, NULL, ?, ?)", (iid, seen, src))
                 return True
+            since = self._row()
+            full = auto and getattr(self.cad, "full_dept_rigs", True) \
+                and not (since and self.store.incident(iid)["created_at"] < since["updated_at"])
             with self.store.tx() as db:
-                db.execute("INSERT OR IGNORE INTO auto_incidents (incident_id, tracked_at, seen, seen_src) VALUES (?, ?, '{}', ?)",
-                           (iid, self.clock() if auto else None, src))
+                db.execute("INSERT OR IGNORE INTO auto_incidents (incident_id, tracked_at, seen, seen_src, full_ok) "
+                           "VALUES (?, ?, '{}', ?, ?)", (iid, self.clock() if auto else None, src, 1 if full else None))
             row = self._tracking(iid)
         elif row["seen_src"] and row["seen_src"] != src:
             # another feed's report rules it now (a better-ranked one attached, or the old one merged away): its times
@@ -432,6 +444,7 @@ class AutoDispatch:
                                              if at else "dispatched (named on the page)")
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
+        self.sweep()
         self.cad.outside.sync(iid)                       # accepted by the page: the feed's outside units (mutual aid)
 
     def _aliases(self) -> dict[str, str]:
@@ -447,11 +460,11 @@ class AutoDispatch:
         from sizeup.radio.tones import base_name
         return base_name(name) in set(self.cad.s.monitor_departments) | set(self.cad.monitor_names)
 
-    def _ours(self) -> dict[str, dict]:
+    def _ours(self, everyone: list[dict] | None = None) -> dict[str, dict]:
         """A feed's unit code as written -> our board unit (the fire response: PCFD and the joint response): the board
         code or its spoken name, exactly (spaces, dashes and case aside), or an alias. Nothing looser (M1). Never a
         department entry (#370)."""
-        units = [u for u in self.store.units() if u["response"] == "fire" and u["board"]]
+        units = [u for u in (self.store.units() if everyone is None else everyone) if u["response"] == "fire" and u["board"]]
         out: dict[str, dict] = {}
         for u in units:
             for k in (_key(u["name"]), _key(u["spoken"])):
@@ -605,6 +618,23 @@ class AutoDispatch:
                     self._dispatch_listed(iid)
         except Exception as e:  # noqa: BLE001 - the accept stands whatever this does
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
+        self.sweep()
+
+    def _note_reports(self, iid: int) -> None:
+        try:
+            with self._lock:
+                self.full.note_reports(iid)
+        except Exception as e:  # noqa: BLE001 - the report stands whatever this does
+            self.log(f"CAD: full department: {type(e).__name__}")
+
+    def sweep(self) -> None:
+        """The full department rigs looked at again (fulldept.py): after anything that may change them, and on the
+        sources' ticker (no page yet; a restart). Never raises."""
+        try:
+            with self._lock:
+                self.full.sweep()
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: full department: {type(e).__name__}")
 
     def _ruler_changed(self, iid: int, data: dict, label: str, live: bool) -> None:
         """A new feed rules a tracked incident: queued, it is taken as any first report; pending or active, its listed
@@ -753,14 +783,17 @@ class AutoDispatch:
         ph = L.placeholder(u["name"])
         if ph:                                           # not a rig: may be on several calls at once (only this one counts)
             u = dict(u, incident_id=iid if self._on_here(iid, u["id"]) else None)
+        if u["incident_id"] == iid and not ph:
+            self.store.full_firm(iid, u["id"])           # listed or named: really on it
         if self._manual(iid, f"unit:{u['name']}") or u["incident_id"] == iid:
             return u["incident_id"] == iid
         if ph and self.store.dept_signed_on(iid, u["name"]):
             return False                                 # its department's unit signed on here (ever): nothing to hold
         if self.store.one("SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ?", (iid, u["id"])):
-            if not (ph and again):                       # a placeholder re-listed (dept_signed_on checked above)
+            if not (ph and again) and not self.store.full_dropped(iid, u["id"]):
+                # (a placeholder re-listed: dept_signed_on checked above; a rig the full department rule took off)
                 return False                             # was on it and cleared: never put back by automation (H1)
-        if u["incident_id"]:
+        if u["incident_id"] and not u.get("assumed"):    # (a rig only assumed there moves to where it is wanted)
             other = self.store.incident(u["incident_id"])
             if other["status"] in OPEN:
                 with self.store.tx() as db:
@@ -843,7 +876,11 @@ class AutoDispatch:
         ours = self._ours()
         L = self.store.lists
         keys = {_key(n) for n in listed or []}
-        released = []
+        try:                                             # full department rigs never heard from never hold it
+            released, broke = self.full.release(iid, t, op, label), False
+        except Exception as e:  # noqa: BLE001 - the county's in service goes on whatever this does
+            self.log(f"CAD: full department: {type(e).__name__}")
+            released, broke = [], True                   # (its rigs then hold nothing: the close releases them)
         for r in self.store.q("SELECT u.id, u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
                               "WHERE a.incident_id = ? AND a.cleared_at IS NULL ORDER BY a.id", (iid,)):
             on_list = any(ours.get(k, {}).get("id") == r["id"] for k in keys)
@@ -861,7 +898,7 @@ class AutoDispatch:
                     released.append(sid)
         if self._hydrants_hold(iid, t, op, label):      # the units it lists released; the call itself stays open
             return
-        blocking = self._blocking(iid)
+        blocking = self._blocking(iid, skip_assumed=broke)
         if blocking:
             if not self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND kind = 'close?' AND ref = ?",
                                   (iid, str(t))):
@@ -870,10 +907,10 @@ class AutoDispatch:
             return
         self._do_close(iid, t, op, label, released)
 
-    def _blocking(self, iid: int) -> list[str]:
+    def _blocking(self, iid: int, skip_assumed: bool = False) -> list[str]:
         return [r["name"] for r in self.store.q(
             "SELECT u.name FROM assignments a JOIN units u ON u.id = a.unit_id WHERE a.incident_id = ? AND a.cleared_at IS NULL "
-            "ORDER BY a.id", (iid,))]
+            + (f"AND NOT {assumed('a')} " if skip_assumed else "") + "ORDER BY a.id", (iid,))]
 
     def _do_close(self, iid: int, t: float, op: str, label: str, released=()) -> None:
         """Closed; the step remembers the units the close released and those this in service released (released: their
@@ -963,6 +1000,17 @@ class AutoDispatch:
 
     # -- the radio's status hints -------------------------------------------------------------------------------------
 
+    def _own_rig(self, h: dict, u: dict) -> bool:
+        """The words came from that unit's own identified radio."""
+        t = self.store.one("SELECT rig, dispatcher FROM radio_traffic WHERE id = ?", (h["traffic_id"],))
+        rigs = {_key(x) for x in str((t or {}).get("rig") or "").split(",") if x.strip()}
+        return bool(t) and not t["dispatcher"] and rigs == {_key(u["name"])}
+
+    def _just_opened(self) -> list[int]:
+        """The open calls opened in the last ASSIGN_WINDOW_S."""
+        return [r["id"] for r in self.store.q("SELECT id FROM incidents WHERE status IN ('pending', 'active') "
+                                              "AND created_at >= ?", (self.clock() - ASSIGN_WINDOW_S,))]
+
     def on_hints(self, made: list[dict]) -> None:
         """Suggestions just made from a transcript: in 60 Control mode, taken at once for a tracked incident's unit."""
         if not made:
@@ -975,6 +1023,7 @@ class AutoDispatch:
                     self._hint(h)
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: dispatch mode: {type(e).__name__}")
+        self.sweep()
 
     def _hint(self, h: dict) -> None:
         if h.get("outcome", "pending") != "pending" or h["intent"] not in HINT_INTENTS:
@@ -985,6 +1034,12 @@ class AutoDispatch:
         if u["response"] != "fire":
             return
         on = u["incident_id"]
+        was_assumed = bool(u.get("assumed"))
+        if on is not None and was_assumed and h["intent"] in ("enroute", "onscene", "staging"):
+            # assumed there (fulldept.py): with another call just opened it may be going to that one. Not tied to the
+            # first: placed as a unit on no call is (below), else left a suggestion
+            if any(c != on and not self._notif_held(c) for c in self._just_opened()):
+                on = None
         if on is not None:                               # on a call: its status, on that call only (H4)
             iid = on
             if not self.tracked(iid):
@@ -992,14 +1047,10 @@ class AutoDispatch:
         else:                                            # on no call: placed only by its own "responding", one call open
             if h["intent"] != "enroute" or h["who"] not in ("talker", "named"):
                 return
-            t = self.store.one("SELECT rig, dispatcher FROM radio_traffic WHERE id = ?", (h["traffic_id"],))
-            rigs = {_key(x) for x in str((t or {}).get("rig") or "").split(",") if x.strip()}
-            if not t or t["dispatcher"] or rigs != {_key(u["name"])}:
+            if not self._own_rig(h, u):
                 return                                   # only that unit's own identified rig saying it: never 60 Control
                                                          # sending it, a radio nobody named, or another rig (#163, L1)
-            since = self.clock() - ASSIGN_WINDOW_S
-            cands = [r["id"] for r in self.store.q("SELECT id FROM incidents WHERE status IN ('pending', 'active') "
-                                                   "AND created_at >= ?", (since,))]
+            cands = self._just_opened()
             if len(cands) != 1 or not self.tracked(cands[0]):
                 return                                   # none, or which? (any open call counts, tracked or not)
             iid = cands[0]
@@ -1007,7 +1058,8 @@ class AutoDispatch:
                 return                                   # a notification (non-emergency): never put on by itself
         if self.store.incident(iid)["status"] not in ("pending", "active"):
             return
-        if on is None and self.store.one("SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ?", (iid, u["id"])):
+        if on is None and not self.store.full_dropped(iid, u["id"]) and self.store.one(
+                "SELECT 1 AS x FROM assignments WHERE incident_id = ? AND unit_id = ?", (iid, u["id"])):
             return                                       # it was on this one and cleared: a person puts it back
         if self._manual(iid, f"unit:{u['name']}"):
             return
@@ -1019,6 +1071,8 @@ class AutoDispatch:
             db.execute("UPDATE status_hints SET incident_id = ? WHERE id = ?", (iid, h["id"]))
         if self._manual(iid, f"unit:{u['name']}"):
             return                                       # re-checked just before the write (L4)
+        if was_assumed and h["intent"] in ("free", "quarters") and self._own_rig(h, u):
+            self.store.full_firm(iid, u["id"])           # heard going back: it went, and the record keeps it
         try:
             self.cad.hints.accept(h["id"], "Radio · auto", by="radio")   # out of service: OosLocked, a notice
         except CadError:
@@ -1026,6 +1080,9 @@ class AutoDispatch:
         if h["intent"] in ("free", "quarters"):
             self.recheck_close([iid])                    # the last unit off: a pending close goes ahead (N1)
         a = self._on_here(iid, u["id"]) or a
+        if was_assumed and h["intent"] not in ("free", "quarters"):
+            with self.store.tx() as db:                  # assumed until now: the words that placed it are the call's
+                self.cad.comms._auto(db, h["traffic_id"], iid, "unit", u["name"])
         if fresh and a is not None:
             with self.store.tx() as db:
                 db.execute(f"UPDATE assignments SET {col} = ? WHERE id = ? AND {col} IS NOT NULL", (h["heard_at"], a["id"]))
@@ -1053,7 +1110,20 @@ class AutoDispatch:
                 at = self._marked_at(iid, f"unit:{s['unit']}")
                 if at is not None and at > s["made_at"]:
                     raise CadError(f"{s['unit']} was changed by hand since: set its status")   # L2
-            if s["kind"] == "close":
+            if s["kind"] in ("full", "swap") and inc["status"] in ("closed", "dismissed"):
+                raise CadError("the call is closed: undo the close first")
+            if s["kind"] == "full":
+                self.full.undo(iid, s, operator)
+            elif s["kind"] == "swap":                    # the rig taken off goes back: a person's now
+                u = self.store.unit(s["unit_id"])
+                if u["incident_id"] not in (None, iid) and not u["assumed"]:
+                    raise CadError(f"{u['name']} is on another call now")
+                if L.role(u["status"]) == "oos":
+                    raise CadError(f"{u['name']} is {L.status_phrase(u['status'])} now: set its status")
+                self.mark_units(iid, [u["name"]], operator)
+                self.store.assign(iid, [u["id"]], operator, verb="dispatched", by=PERSON)
+                self.cad.radiolog.units_soon(iid)
+            elif s["kind"] == "close":
                 if inc["status"] != "closed":
                     raise CadError(f"event is {inc['status']}")
                 self.store.reopen(iid, operator)
@@ -1150,6 +1220,7 @@ class AutoDispatch:
                 continue
             with self.store.tx() as db:
                 db.execute("UPDATE assignments SET cleared_at = NULL WHERE id = ?", (a["id"],))
+                self.store._firm(db, a["id"], now)       # put back by a person: really on it
                 db.execute("UPDATE units SET status = ?, status_at = ?, out_of_service = '' WHERE id = ?", (r["prev"], now, u["id"]))
                 self.store._history(db, u["id"], u["status"], r["prev"], iid, operator, now, "automatic close undone")
                 self.store._event(db, iid, "status", f"{u['name']} back on this call ({L.status_phrase(r['prev'], u['name'], u['board'])})",
