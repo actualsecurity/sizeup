@@ -18,6 +18,12 @@ get:
             role: dispatcher
             tier: dispatch
             device_id: dv0123456789abcdef
+            site_info:
+              add: true
+              point_kinds:
+                - {kind: elevator, label: Elevator}
+              document_kinds:
+                - {kind: photo, label: Photo}
     default:
       description: An error.
       content:

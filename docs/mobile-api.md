@@ -1201,6 +1201,7 @@ feature of its own, `site_info` (it needs `auth` and `documents`), off by defaul
 
 | Endpoint | What |
 |---|---|
+| `GET /api/v1/me` | gains `site_info`: whether this person may add, and the kinds they may use, with no place |
 | `GET /api/v1/site?place= \| lat=&lon=` | the building's points, documents and photos; what may be added, and by this person |
 | `PUT /api/v1/me/site-points/{key}` | add a point |
 | `PUT`, `DELETE /api/v1/me/site/points/{id}` | change or remove one |
@@ -1219,7 +1220,11 @@ feature of its own, `site_info` (it needs `auth` and `documents`), off by defaul
 - **Audit:** as the website's edits: the Settings audit log and the person's activity.
 - **Uploads:** JPEG, PNG or PDF by content, at most 25 MB; a picture's metadata is removed. Read to a file as it arrives,
   outside v1's request slots and the store's lock; one at a time on the hub, apart from the console's own two, so a slow
-  phone never makes a dispatcher wait. Per person at most 100 a day; per building at most 200 documents and 200 points.
+  phone never makes a dispatcher wait. Per person at most 100 a day (429 `daily_limit` with the seconds until one more
+  is taken, apart from ordinary throttling's `rate_limited`); per building at most 200 documents and 200 points. The
+  details header is at most 8192 characters: a full note and title in non-Latin text are about 4500 once URI-encoded.
+- **With no signal:** `me.site_info` is what the app keeps to offer an add in a building. It is a hint: the write is
+  checked again.
 - **On a call:** the size-up's documents gain optional `lat`, `lon`, `heading` and `note`.
 - **Not here:** aligning a floor plan to the building (the website), replacing a file, offline drafts on the hub.
 

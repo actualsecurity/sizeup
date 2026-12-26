@@ -20,8 +20,8 @@ put:
       in: header
       required: true
       description: >
-        The details as a URI-encoded JSON object (`schemas/SiteDocumentAdd.yaml`), at most 4096 characters.
-      schema: {type: string, maxLength: 4096}
+        The details as a URI-encoded JSON object (`schemas/SiteDocumentAdd.yaml`), at most 8192 characters.
+      schema: {type: string, maxLength: 8192}
   requestBody:
     required: true
     content:
@@ -83,7 +83,7 @@ put:
           schema:
             $ref: ../schemas/Error.yaml
     "429":
-      description: "Too many requests or too many uploads today (rate_limited), with Retry-After."
+      description: "Too many requests (rate_limited), or this person's uploads for the day are used up (daily_limit: `retry_after_s` is how long until one more is taken). With Retry-After."
       content:
         application/json:
           schema:

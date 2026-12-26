@@ -20,7 +20,8 @@ properties:
           `epoch`), cursor_too_old (410, with `oldest`), too_many_streams (429: the hub's cap on all streams). With the
           responder writes (#567, not served yet): call_closed (409), seq_reused (422). With in-the-area (not served yet):
           area_off and other_device (409).
-          Site information (not served yet): version_conflict (409, with `version`), site_full (409), bad_file (422).
+          Site information (not served yet): version_conflict (409, with `version`), site_full (409), bad_file (422),
+          daily_limit (429: a person's uploads for the day are used up, with `retry_after_s` until one more is taken).
           Radio audio (#564): no_channel (404); live listening adds listen_ended (404) and too_many_streams (429).
           Sign-in (#558), all 401: token_expired (refresh silently), device_revoked and
           user_inactive (wipe local data, sign in again). /auth/v1/token's own errors are OAuth's
