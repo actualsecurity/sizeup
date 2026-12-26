@@ -64,10 +64,20 @@ jobs:
         timeout-minutes: 25
         env:
           PYTHONFAULTHANDLER: "1"
+        # four workers, one per CPU of the runner (the next steps print its load and keep each test's time)
         run: |
           set -o pipefail
-          python -m pytest -q -p no:cacheprovider -n 2 --dist loadfile -rs \
+          python -m pytest -q -p no:cacheprovider -n 4 --dist loadfile -rs \
             --junitxml=/tmp/ui-junit.xml -o junit_family=xunit1 $(cat /tmp/ui-files.txt) | tee /tmp/ui-out.txt
       - name: "Skips and counts"
         if: always()
-        run: tail -n 3 /tmp/ui-out.txt || true
+        run: |
+          tail -n 3 /tmp/ui-out.txt || true
+          echo "cpus $(nproc), load $(cut -d' ' -f1-3 /proc/loadavg), peak memory $(( $(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo 0) / 1048576 )) MB of $(awk '$1 == "MemTotal:" {print int($2 / 1024)}' /proc/meminfo) MB"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: /tmp/ui-junit.xml
+          retention-days: 14
+          if-no-files-found: ignore
