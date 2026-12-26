@@ -4569,6 +4569,13 @@ class Editor:
             if not isinstance(v, list) or not all(isinstance(x, str) and x in {q["id"] for q in have["quals"]} for x in v):
                 raise CadError("quals: not on the list")
             new["quals"] = [q["id"] for q in have["quals"] if q["id"] in v]
+        for field in ("add_qual", "remove_qual"):      # one tick, applied to what is stored (the page posts these)
+            if field in want:
+                v = want[field]
+                if v not in [q["id"] for q in have["quals"]]:
+                    raise CadError(f"{field}: not on the list")
+                held = set(new["quals"]) | {v} if field == "add_qual" else set(new["quals"]) - {v}
+                new["quals"] = [q["id"] for q in have["quals"] if q["id"] in held]
         if "app_role" in want:
             if want["app_role"] not in [r["id"] for r in have["app_roles"]]:
                 raise CadError("app_role: not on the list")
@@ -4588,7 +4595,7 @@ class Editor:
             return self._profiles_locked(action, body, op, actor)
 
     def _profiles_locked(self, action: str, body: dict, op: str, actor: str | None) -> dict:
-        """assign {id, company?, rank?, quals?, app_role?} (a person) | add {list, name, short? | firehouse?} | edit {list, id, ...}
+        """assign {id, company?, rank?, quals?, add_qual?, remove_qual?, app_role?} (a person) | add {list, name, short? | firehouse?} | edit {list, id, ...}
         | remove {list, id} (off everyone who had it; an app role's people get the default, which stays) | move
         {list, id, up}. A rank or qualification also takes suggest (an app role's id or ""), a qualification driver
         (bool). Admins (app and platform). An app admin
@@ -4601,7 +4608,8 @@ class Editor:
                 raise CadError("id: a person")
             if by_app and rbac.role_of(rows[0]["role"]) == "platform_admin":
                 raise TierRefused(f"{rbac.TITLE['platform']} (a platform admin's account; you: {actor})", "platform", actor)
-            self._assign(oid, {k: body[k] for k in ("company", "rank", "quals", "app_role") if k in body}, op)
+            self._assign(oid, {k: body[k] for k in ("company", "rank", "quals", "add_qual", "remove_qual", "app_role")
+                              if k in body}, op)
             return {"ok": True}
         name = body.get("list")
         if name not in profiles.LISTS:
