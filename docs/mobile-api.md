@@ -2073,6 +2073,12 @@ stays, for a client built before this.
 - **Live updates:** a stream event `area` with no data and no `id`, never in the change log. The app refetches, and also
   refetches when it comes to the foreground. It drops a row at its `expires_at` by itself.
 - **Switch:** its own feature flag, `area`, apart from `responders`.
+- **Area circles.** The hub works them out: it takes the smallest municipal boundary (else fire district) around the
+  first firehouse of its list and covers it with what is left of the 20 after the firehouses, each circle reaching at
+  most about 80 m past the edge. With no such layer only the firehouses are watched. `boundary` is null.
+- **Storage setup.** `SIZEUP_AREA_BUCKET` names the bucket (versioning never enabled; the hub asks before first use and
+  refuses one that keeps versions), object `area/current.json`; the task needs get and put on it and
+  `s3:GetBucketVersioning`. Without it the three routes answer 503.
 
 ---
 

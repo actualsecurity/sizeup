@@ -752,6 +752,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                           crew_version=None if (who := v1.reads.responders()) is None else who.responders.version)
         if who is not None:                  # answers and duty are not CAD commits: their module says when it wrote
             who.responders.on_change = v1.changes.crew_changed
+            who.responders.on_area = v1.changes.area_changed
         if mobile_auth is not None:       # without the sign-in the feed has neither check, and answers 503
             v1.changes.visible = reads_visible(v1.reads)
             v1.changes.valid = mobile_auth.valid

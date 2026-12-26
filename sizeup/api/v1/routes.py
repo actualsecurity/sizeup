@@ -130,6 +130,10 @@ ROUTES: list[Route] = [
     Route("PUT", "/api/v1/me/incidents/{id}/response", responding.put_response, "device", "responders", "read"),
     Route("GET", "/api/v1/duty", responding.get_duty, "device", "responders", "read"),
     Route("PUT", "/api/v1/me/duty", responding.put_duty, "device", "responders", "read"),
+    # in the area (#1223, #1275): the signed-in person's own yes and finding; everyone signed in sees who is in
+    Route("GET", "/api/v1/area", responding.get_area, "device", "area", "read"),
+    Route("PUT", "/api/v1/me/area/sharing", responding.put_area_sharing, "device", "area", "read"),
+    Route("PUT", "/api/v1/me/area", responding.put_area, "device", "area", "read"),
     # rig location from a phone (#1285): only the person tied to a unit has anything to write, which cad/rigs.py asks
     Route("PUT", "/api/v1/me/rig/position", rigs.put_position, "device", "rigs", "read"),
     Route("PUT", "/api/v1/me/rig/phone", rigs.put_phone, "device", "rigs", "read"),

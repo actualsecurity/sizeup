@@ -135,7 +135,7 @@ def test_only_the_apps_api_uses_it():
     users = sorted(p.name for p in root.rglob("*.py")
                    if re.search(r"from sizeup\.responders import|import sizeup\.responders|from sizeup import .*\bresponders\b",
                                 p.read_text()))
-    assert users == ["responding.py", "wire.py"]         # behind the `responders` flag, off (test_api_v1_responders.py)
+    assert users == ["area_blob.py", "responding.py", "wire.py"]         # behind the `responders` and `area` flags, off
 
 
 def test_reading_and_constructing_make_no_table(hub):

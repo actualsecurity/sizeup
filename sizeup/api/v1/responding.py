@@ -21,6 +21,7 @@ from .rev import rev_of
 
 SETTLE_EVERY_S = 0.5             # how soon after a CAD change settle() runs
 SWEEP_EVERY_S = 3600.0           # history older than a year goes
+RECONCILE_EVERY_S = 10.0         # automatic duty: how soon an arrival's 5 minutes are seen
 MAX_BODY = 1024
 CONSOLE_FRESH_S = 5.0            # the console's answer is made again this long after, though nothing changed (expiry)
 CONSOLE_CALLS = 200              # open calls looked at, newest first
@@ -33,6 +34,8 @@ class ResponderService:
         self.responders, self.cad, self.leader, self.log, self.clock = responders, cad, leader, log, clock
         self._settled = None             # the CAD rev settle() last saw
         self._swept = None
+        self._reconciled = None
+        self.consoled = True             # False: a hub with `area` alone, whose console shows nothing of this
         self._failed = ""                # said once, until it works again
         self._console: tuple[tuple, dict] | None = None      # (what it was made from, the console's answer)
 
@@ -68,11 +71,13 @@ class ResponderService:
             if not self.leader():
                 self._settled = None     # a task that takes over settles at once
                 return
-            rev = self.cad.store.rev
+            rev, now = self.cad.store.rev, self.clock()
+            if rev != self._settled or self._reconciled is None or now - self._reconciled >= RECONCILE_EVERY_S:
+                self._reconciled = now
+                self.responders.reconcile()
             if rev != self._settled:
                 self.responders.settle()
                 self._settled = rev
-            now = self.clock()
             if self._swept is None or now - self._swept >= SWEEP_EVERY_S:
                 self._swept = now
                 self.responders.sweep()
@@ -154,4 +159,21 @@ def get_duty(ctx, service, person, device):
 @_handler
 def put_duty(ctx, service, person, device):
     out = service.responders.set_duty(person, device, _body(ctx))
+    return 200, {**out, "server_time": time.time()}
+
+
+@_handler
+def get_area(ctx, service, person, device):
+    return _list(ctx, service.responders.area(person, device))
+
+
+@_handler
+def put_area_sharing(ctx, service, person, device):
+    out = service.responders.set_sharing(person, device, _body(ctx))
+    return 200, {**out, "server_time": time.time()}
+
+
+@_handler
+def put_area(ctx, service, person, device):
+    out = service.responders.report_area(person, device, _body(ctx))
     return 200, {**out, "server_time": time.time()}

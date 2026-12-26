@@ -23,6 +23,9 @@ properties:
     required: [server_time]
     properties:
       server_time: {type: number}
+  area:
+    type: object
+    description: Who is in the area changed (served with the `area` feature). Empty, and no id; refetch GET /api/v1/area.
   close:
     type: object
     required: [reason, server_time]
