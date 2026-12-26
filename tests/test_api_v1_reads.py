@@ -827,7 +827,7 @@ def test_every_field_served_is_in_the_schema_and_every_one_always_served_is_requ
         assert set(obj) == set(schema["properties"]) - later == set(schema["required"])
     props = {**det_schema["allOf"][0]["properties"], **det_schema["allOf"][1]["properties"]}
     required = set(det_schema["allOf"][0]["required"]) | set(det_schema["allOf"][1]["required"])
-    assert set(det) - {"rev"} <= set(props) and set(det) == required
+    assert set(det) - {"rev"} <= set(props) and set(det) - {"pages"} == required          # (pages: an older hub has none)
     for key, row in (("events", det["events"][0]), ("dispatches", det["dispatches"][0]), ("premise", det["premise"][0]),
                      ("preplan", det["preplan"][0]), ("radio", det["radio"][0])):
         item = props[key]["items"]

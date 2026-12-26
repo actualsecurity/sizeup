@@ -1305,7 +1305,7 @@ class Comms:
         same context gate and with the words as for_incidents gives them (the app's list of a call's pages, #1271)."""
         if not ids:
             return []
-        rows = self.store.q(f"SELECT t.*, l.incident_id FROM radio_links l JOIN radio_traffic t ON t.id = l.traffic_id "
+        rows = self.store.q(f"SELECT t.*, l.incident_id FROM radio_links l CROSS JOIN radio_traffic t ON t.id = l.traffic_id "  # (from the calls' links, never a walk of the log)
                             f"WHERE l.why = 'page' AND l.incident_id IN ({','.join('?' * len(ids))}) "
                             + ("" if self._sees_context() else f"AND t.system IN {sources.OURS_SQL} ")
                             + "ORDER BY t.start, t.id", list(ids))

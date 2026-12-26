@@ -4665,7 +4665,7 @@ class Sources:
         made = {r["id"]: r["source_ref"] for r in self.store.q(
             f"SELECT id, source_ref FROM incidents WHERE source = ? AND id IN ({','.join('?' * len(holders))})",
             (PAGE_SOURCE, *holders))}
-        for r in self.store.q(f"SELECT incident_id, data FROM source_reports WHERE source = ? AND incident_id IN "
+        for r in self.store.q(f"SELECT incident_id, data FROM source_reports WHERE +source = ? AND incident_id IN "
                               f"({','.join('?' * len(holders))}) ORDER BY first_seen", (PAGING, *holders)):
             d = json.loads(r["data"] or "{}")
             said = str((d.get("f") or {}).get("type") or "") if d.get("type_heard") not in ("", None, "Unknown") else ""
