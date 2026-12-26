@@ -25,3 +25,21 @@ properties:
       The person's role in the app, set by an admin, apart from `role` (the website's). It comes with the `profiles`
       feature; read a missing or unknown value as firefighter. Chauffeur and officer may do nothing more than
       firefighter yet.
+  site_info:
+    type: object
+    description: >
+      What this person may add as site information (#1327) with no place read first, for an app to keep for a building
+      without signal. Absent while the `site_info` feature is off: read that as `add` false. Only what this person may
+      use is listed, and both lists are empty when `add` is false. A write is checked again, so a permission taken away
+      is refused (403) whatever the app has kept.
+    required: [add, point_kinds, document_kinds]
+    properties:
+      add: {type: boolean, description: "May add points, photos and documents."}
+      point_kinds:
+        type: array
+        items:
+          $ref: ./SiteKind.yaml
+      document_kinds:
+        type: array
+        items:
+          $ref: ./SiteKind.yaml

@@ -1,0 +1,5 @@
+type: object
+required: [kind, label]
+properties:
+  kind: {type: string}
+  label: {type: string, description: "What the app shows."}

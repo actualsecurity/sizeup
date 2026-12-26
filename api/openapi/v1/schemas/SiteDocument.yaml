@@ -26,3 +26,11 @@ properties:
     type: boolean
     description: True when it is matched by place, not by the call's building, so it may be a neighbour's.
   updated_at: {type: number, description: "Unix seconds: last changed (title, kind, floor, page)."}
+  lat:
+    type: [number, "null"]
+    description: >
+      Where on the map someone put it (a photo: where it was taken), with `lon`; null when nobody did. Optional: a hub
+      without `site_info` does not send it, nor the next three.
+  lon: {type: [number, "null"]}
+  heading: {type: [number, "null"], description: "The way a photo faces, degrees clockwise from true north."}
+  note: {type: string}
