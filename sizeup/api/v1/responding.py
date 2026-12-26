@@ -1,0 +1,157 @@
+"""/api/v1 responder status and duty (#567, docs/mobile-api.md section 10.3), behind the `responders` feature. The
+rules are sizeup/responders.py's; this only translates: the person and the device are the signed-in device's (never a
+body's), one method is called, `server_time` and `rev` are added.
+
+ResponderService also keeps that module's one requirement: settle() right after calls change, on the leader. It runs on
+a thread of its own that looks at the CAD's change counter, so no CAD write waits for it or fails with it."""
+from __future__ import annotations
+
+import functools
+import json
+import re
+import threading
+import time
+from typing import Callable
+
+from sizeup.responders import RESPONDING_S, Inactive, Invalid, NoSuchCall, ResponderError, Responders  # noqa: F401
+
+from .errors import error
+from .paging import answer
+from .rev import rev_of
+
+SETTLE_EVERY_S = 0.5             # how soon after a CAD change settle() runs
+SWEEP_EVERY_S = 3600.0           # history older than a year goes
+MAX_BODY = 1024
+CONSOLE_FRESH_S = 5.0            # the console's answer is made again this long after, though nothing changed (expiry)
+CONSOLE_CALLS = 200              # open calls looked at, newest first
+IID = re.compile(r"[0-9]{1,12}")
+
+
+class ResponderService:
+    def __init__(self, responders: Responders, cad, leader: Callable[[], bool], log: Callable[[str], None] = print,
+                 clock: Callable[[], float] = time.monotonic):
+        self.responders, self.cad, self.leader, self.log, self.clock = responders, cad, leader, log, clock
+        self._settled = None             # the CAD rev settle() last saw
+        self._swept = None
+        self._failed = ""                # said once, until it works again
+        self._console: tuple[tuple, dict] | None = None      # (what it was made from, the console's answer)
+
+    def person(self, email: str) -> str:
+        """The signed-in person as the module knows them (operators.id)."""
+        row = self.cad.settings.known_person(email)
+        if row is None:
+            raise Inactive("this account is not active")
+        return str(row["id"])
+
+    def console(self, asked: int | None = None) -> dict:
+        """GET /api/cad/responders (sizeup/cad/api.py): the answers to the open calls (and `asked`, a closed one being
+        looked at) and who is on duty, names only: no person or device id, no email, nothing of "in the area". Made
+        once for every console until an answer or duty changes, the CAD's rev moves or CONSOLE_FRESH_S passes."""
+        r = self.responders
+        key = (self.cad.store.rev, r.version(), int(r.clock() // CONSOLE_FRESH_S))
+        kept = self._console
+        if kept is None or kept[0] != key:
+            ids = [x["id"] for x in self.cad.store.q(
+                "SELECT id FROM incidents WHERE status NOT IN ('closed', 'dismissed') ORDER BY id DESC LIMIT ?",
+                (CONSOLE_CALLS,))]
+            duty = [{**_name(x["person"]), "place": x["place"]["name"] if x["place"] else None,
+                     "since": x["since"], "until": x["until"]} for x in r.on_duty()[0]]
+            kept = self._console = (key, {"duty": duty, "calls": _shown(r.glance(ids))})
+        out = kept[1]
+        if asked is not None and str(asked) not in out["calls"]:
+            out = {**out, "calls": {**out["calls"], **_shown(r.glance([asked]))}}
+        return out
+
+    def turn(self) -> None:
+        """One look: settle() if the CAD changed since the last, and now and then the sweep. Never raises."""
+        try:
+            if not self.leader():
+                self._settled = None     # a task that takes over settles at once
+                return
+            rev = self.cad.store.rev
+            if rev != self._settled:
+                self.responders.settle()
+                self._settled = rev
+            now = self.clock()
+            if self._swept is None or now - self._swept >= SWEEP_EVERY_S:
+                self._swept = now
+                self.responders.sweep()
+            self._failed = ""
+        except Exception as e:  # noqa: BLE001 - the class only: tried again at the next turn
+            if type(e).__name__ != self._failed:
+                self._failed = type(e).__name__
+                self.log(f"responders: {self._failed}")
+
+    def run(self, stop: threading.Event) -> None:
+        while not stop.wait(SETTLE_EVERY_S):
+            self.turn()
+
+
+def _name(person: dict) -> dict:
+    return {"name": person["name"], "callsign": person["callsign"] or ""}
+
+
+def _shown(calls: dict) -> dict:
+    """Responders.glance() as the console gets it."""
+    return {str(iid): {"counts": c["counts"], "items": [
+        {**_name(x["person"]), "status": x["status"], "to": x["to"], "eta_at": x["eta_at"], "at": x["updated_at"],
+         "station": (x.get("place") or {}).get("name"), "rig": (x.get("rig") or {}).get("name")}
+        for x in c["items"]]} for iid, c in calls.items()}
+
+
+def _handler(fn):
+    """fn(ctx, service, person, device) with the module's refusals as v1's errors."""
+    @functools.wraps(fn)
+    def handle(ctx):
+        service = ctx.reads.responders() if ctx.reads is not None else None
+        if service is None:
+            return error(503, "unavailable", "responder status is not set up on this hub", 30)
+        try:
+            return fn(ctx, service, service.person(ctx.principal.email), ctx.principal.device)
+        except ResponderError as e:
+            return error(e.status, e.code, str(e), 30 if e.status == 503 else None)
+    return handle
+
+
+def _incident(ctx) -> int:
+    if not IID.fullmatch(ctx.params["id"]):
+        raise NoSuchCall("no such incident")
+    return int(ctx.params["id"])
+
+
+def _body(ctx):
+    raw = ctx.read(MAX_BODY) if ctx.read is not None else None
+    if raw is None:                                  # no length, or over the cap
+        raise Invalid(f"a body of at most {MAX_BODY} bytes, with its Content-Length")
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError):
+        raise Invalid("a JSON object") from None
+
+
+def _list(ctx, obj: dict) -> tuple:
+    rev = rev_of(obj)                                # (all but the time of asking)
+    return answer(ctx.headers, {**obj, "server_time": time.time(), "rev": rev}, rev)
+
+
+@_handler
+def get_responders(ctx, service, person, device):
+    return _list(ctx, service.responders.responders(_incident(ctx), person, device))
+
+
+@_handler
+def put_response(ctx, service, person, device):
+    iid = _incident(ctx)
+    out = service.responders.set_response(person, device, iid, _body(ctx))
+    return 200, {**out, "server_time": time.time()}
+
+
+@_handler
+def get_duty(ctx, service, person, device):
+    return _list(ctx, service.responders.duty(person, device))
+
+
+@_handler
+def put_duty(ctx, service, person, device):
+    out = service.responders.set_duty(person, device, _body(ctx))
+    return 200, {**out, "server_time": time.time()}

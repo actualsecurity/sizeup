@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-from sizeup.api.v1 import limits
+from sizeup.api.v1 import limits, reads as v1_reads
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.limits import Lookups
 from sizeup.api.v1.switches import Switches
@@ -316,3 +316,16 @@ def test_a_look_ups_drive_in_has_a_worker_of_its_own_and_lets_a_live_calls_go_fi
     assert ran.wait(5)
     cad.lookup.around({})
     assert len(began) == 1                                  # one reader, kept
+
+
+def test_one_line_decides_whether_look_ups_are_written_to_the_activity_log(cad, monkeypatch):
+    def lines():
+        return sqlite3.connect(cad.store.path).execute("SELECT COUNT(*) FROM user_activity").fetchone()[0]
+    assert v1_reads.RECORD_LOOKUPS is True
+    before = lines()
+    monkeypatch.setattr(v1_reads, "RECORD_LOOKUPS", False)
+    size_up(cad, first(cad, "100 example ave"), "casey")
+    assert lines() == before
+    monkeypatch.setattr(v1_reads, "RECORD_LOOKUPS", True)
+    size_up(cad, first(cad, "example school"), "casey")
+    assert lines() == before + 1

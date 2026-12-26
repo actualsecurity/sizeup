@@ -83,6 +83,7 @@
   .pa-what { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pa-t { color: var(--text); }
   .pa-src { display: block; color: var(--text-2); font-size: var(--fs-xs); line-height: var(--lh-xs); overflow: hidden; text-overflow: ellipsis; }
+  .pa-said { display: block; color: var(--text); white-space: normal; overflow-wrap: anywhere; }   /* what the sender of an incoming page said */
   .pa-age { font-weight: 700; }
   /* the airport pre-alert (airport-alerts.js, #233): HPN ATC heard something that could become a call for us */
   .aa {
@@ -639,6 +640,24 @@
   form.pick > span { flex: 1 1 100%; }
   form.pick select { flex: 1 1 100%; text-overflow: ellipsis; }
   @container (width < 21rem) { .ulist .utitle { display: none; } }
+  /* who is coming and who is on duty (responders.js): one line each, wrapping in a narrow column */
+  .resp-line { color: var(--ok-text); }
+  .resp-n { white-space: nowrap; }
+  .resp-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-0) var(--s-2); min-block-size: var(--ctl-sm); }
+  .resp-who { min-inline-size: 9rem; overflow-wrap: anywhere; }
+  .resp-what { min-inline-size: 0; overflow-wrap: anywhere; }
+  .resp-eta { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+  .resp-row.no .resp-who, .resp-row.no .resp-st { color: var(--dim); }
+  .resp-stale { color: var(--warn); border-color: var(--warn); }
+  .duty-sec { flex: none; }
+  .duty-sec.open .sec-toggle .caret { transform: rotate(90deg); }
+  .duty-list { max-block-size: calc(7 * var(--ctl)); overflow-y: auto; font-size: var(--fs-sm); line-height: var(--lh-sm); }
+  .duty-row { display: flex; align-items: baseline; gap: var(--s-2); min-inline-size: 0; }
+  .duty-who, .duty-at { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .duty-who { flex: 0 1 auto; font-weight: 700; }
+  .duty-at { flex: 1 1 0; }
+  .duty-end { flex: none; margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+
   /* who is talking: the rig's row, its chips */
   .ulist > li.urow.talking { outline: 2px solid var(--ok); outline-offset: -1px; background: color-mix(in srgb, var(--ok) 10%, transparent);
     animation: urowpulse var(--pulse) ease-in-out infinite; }

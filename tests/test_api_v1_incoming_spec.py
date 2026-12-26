@@ -1,4 +1,4 @@
-"""The incoming-page spec (#1229): its three paths are served (tests/test_incoming.py), and hold to these rules."""
+"""The incoming-page spec (#1229): its paths are served (tests/test_incoming.py), and hold to these rules."""
 from __future__ import annotations
 
 import yaml
@@ -7,7 +7,8 @@ from openapi_spec_validator import validate
 
 from tests import openapi_spec as oas
 
-PATHS = ("/api/v1/incoming-page", "/api/v1/me/incoming-pages/{key}", "/api/v1/me/incoming-pages/{key}/cancellation")
+PATHS = ("/api/v1/incoming-page", "/api/v1/me/incoming-pages/{key}", "/api/v1/me/incoming-pages/{key}/cancellation",
+         "/api/v1/me/incoming-pages/{key}/details")
 
 
 def load(rel: str):
@@ -39,7 +40,7 @@ def test_no_answer_can_claim_delivery():
 
 def test_a_press_names_nobody_and_cannot_go_without_its_age():
     schema = load("schemas/IncomingPageRaise.yaml")
-    assert set(schema["properties"]) == {"age_s", "another_call"} and schema["required"] == ["age_s"]
+    assert set(schema["properties"]) == {"age_s", "another_call", "type", "note"} and schema["required"] == ["age_s"]
     assert errors(schema, {}) and errors(schema, {"age_s": -1})
 
 

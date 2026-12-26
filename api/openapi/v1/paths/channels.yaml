@@ -2,7 +2,8 @@ get:
   operationId: listChannels
   summary: The channels the person may play
   description: >
-    Channels and talkgroups under the console's rules, with a busy hint. Ask while the list is on screen (every 5 to
+    Channels and talkgroups under the console's rules, with a busy hint. `live` and `live_available` are false until
+    live listening is served. Ask while the list is on screen (every 5 to
     10 seconds, with `If-None-Match`), not in the background. Served only while the `media` feature is on.
   parameters:
     - $ref: ../parameters/IfNoneMatch.yaml

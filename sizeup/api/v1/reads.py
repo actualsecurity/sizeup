@@ -29,17 +29,18 @@ from sizeup import sourcekeys
 from sizeup import rbac
 from sizeup.cad.store import CadError         # the CAD's own exception for no such row or a refusal, nothing else
 
-from . import paging
+from . import audio, paging, rigs
 from .errors import error
 from .limits import Lookups
 from .paging import BadRequest
 from .rev import rev_of
-from .serialize import (RADIO_MAX, alarm, incident_detail, incident_summary, place, place_size_up, radio_rows, size_up,
-                        unit, with_rev)
+from .serialize import (RADIO_MAX, alarm, incident_detail, incident_revs, incident_summary, place, place_size_up,
+                        radio_row, radio_rows, size_up, unit, with_rev)
 
 OPEN = ("queued", "pending", "active")
 QUERY_MIN, QUERY_MAX = 3, 80         # a place search's text (characters)
 PLACES_DEFAULT, PLACES_MAX = 8, 10   # ... and its results
+RECORD_LOOKUPS = True                # places looked up are lines in the person's activity; False: none are (not decided yet)
 SNAPSHOT_MAX = 200                    # open incidents (rows) in the snapshot: open calls are few, this is a guard
 UNITS_DEFAULT, UNITS_MAX = 100, 500  # units (rows) a page by default and at most; a board larger than UNITS_MAX has its
 #                                       first UNITS_MAX units in the snapshot and the rest from /units (cursor pages)
@@ -47,11 +48,15 @@ LIST_AGE_S = 30.0                     # incidents and units: the longest a list 
 #                                       in the last day" window moves with time, a unit's board with a settings edit)
 ALARM_AGE_S = 1.0                     # alarms age out by the clock (notices, the just acknowledged): the console's 1 s
 REBUILD_FLOOR_S = 1.0                 # the shortest time between two rebuilds of a list, so a burst of writes (a voice
+PLACES_AGE_S = 2.0                    # the map's places: a fix moves no counter, so by age
 #                                       render, radio rows) costs one rebuild a second, not one per poll (#446)
 
 
 class Unavailable(Exception):
     """The CAD could not answer (a fault the CAD itself swallowed): 503, never an empty list the app would trust."""
+
+
+AUDIO_WAIT_S = 600.0          # a radio row with no clip is looked at again this long after it was first seen without one
 
 
 class _Cached:
@@ -63,6 +68,11 @@ class _Cached:
         self.build, self.max_age, self.clock = build, max_age, clock
         self._lock = threading.Lock()
         self._at, self._rev, self._value, self._failed = 0.0, None, None, None
+
+    def invalidate(self) -> None:
+        """The next get() builds afresh, floor or no floor."""
+        with self._lock:
+            self._value, self._failed = None, None
 
     def get(self, rev):
         with self._lock:
@@ -93,14 +103,67 @@ class Reads:
         self._units = _Cached(self._build_units, LIST_AGE_S, self.clock)
         self._alarms = _Cached(self._build_alarms, ALARM_AGE_S, self.clock)
         self.lookups = Lookups(self.clock)                      # the limits on looking places up (#1257)
+        self._places = _Cached(self._build_places, PLACES_AGE_S, self.clock)
+        self._radio: dict[int, tuple] = {}    # call -> (its radio_key, its rows' hash, {id with no audio: first seen so})
+
+    def responders(self):
+        """The responder and duty service (#567, sizeup/api/v1/responding.py), or None where it isn't built."""
+        return getattr(self._cad, "responders", None)
+
+    def rigs(self):
+        """Rig location from a phone (#1285, sizeup/cad/rigs.py); its writes are its own, never a call or a unit."""
+        return getattr(self._cad, "rigs", None)
+
+    def leads(self) -> bool:
+        """Whether this is the hub's writer: False for a standby during a handover."""
+        return bool(self._cad.may_write())
 
     # -- the cached, role-independent lists ---------------------------------------------------------------------
 
     def _build_incidents(self) -> list[tuple[tuple, dict]]:
         """[((created_at, id), summary with rev)], newest first: open ones however old, closed ones of the last day."""
-        out = [((i["created_at"], i["id"]), with_rev(incident_summary(i))) for i in self._cad.store.incidents()]
+        out = [((i["created_at"], i["id"]), item) for i, (item, _, _) in self.incident_parts()]
         out.sort(key=lambda kv: kv[0], reverse=True)
         return out
+
+    def incident_parts(self) -> list[tuple]:
+        """[(store row, incident_revs of it)] for every listed call, for the lists and the change log."""
+        rows = self._cad.store.incidents_lean()
+        out = [(i, incident_revs(i, self._radio_stamp(i))) for i in rows]
+        for iid in set(self._radio) - {i["id"] for i in rows}:
+            self._radio.pop(iid, None)
+        return out
+
+    def _radio_of(self, iid: int, principal) -> tuple[list[dict], list[dict]]:
+        """(the call's radio rows as stored, newest first, with the audio fields; as the detail returns them)."""
+        with sourcekeys.request_context(principal):                 # a signed-in person: the console's gate
+            sees = sourcekeys.may_see_context()
+            rows = self._cad.comms.for_incidents([iid], RADIO_MAX)[iid]
+            heard = audio.Heard(self._cad)                          # (only what the person may play, #564)
+            for r in rows:                                          # (a clip check each: at most RADIO_MAX files)
+                r.update(audio.row_audio(r, heard, self._cad.has_clip))
+        return rows, radio_rows(rows, sees)
+
+    def _radio_stamp(self, i: dict) -> str:
+        """The hash of the call's radio rows as a signed-in person gets them. Made again only when the call's radio_key
+        moved, or a recent row's clip has arrived since."""
+        iid, key = i["id"], i.get("radio_key")
+        if key is None:
+            self._radio.pop(iid, None)
+            return ""
+        hit, now = self._radio.get(iid), self.clock()
+        if hit is None or hit[0] != key or any(self._cad.has_clip(t) for t, seen in hit[2].items()
+                                               if now - seen <= AUDIO_WAIT_S):
+            rows, shown = self._radio_of(iid, True)                  # (True: a signed-in person, as every app user)
+            was = hit[2] if hit else {}               # (however old the row: one from a backlog gets its wait too)
+            waiting = {r["id"]: was.get(r["id"], now) for r in rows if not r["has_audio"] and r["channel_key"]}
+            hit = self._radio[iid] = (key, rev_of(shown), waiting)
+        return hit[1]
+
+    def audio_waited_for(self) -> bool:
+        """A listed call has a radio row lately found with no clip: its arrival is no CAD commit, so look again soon."""
+        since = self.clock() - AUDIO_WAIT_S
+        return any(seen >= since for _, _, waiting in list(self._radio.values()) for seen in list(waiting.values()))
 
     def _build_units(self) -> list[tuple[tuple, dict]]:
         out = [((u.get("sort") or 0, u["id"]), with_rev(unit(u))) for u in self._cad.store.units()]
@@ -122,6 +185,32 @@ class Reads:
         out = [alarm(a, name) for a, name in rows]
         out.sort(key=lambda a: (a["at"] or 0, a["id"]), reverse=True)
         return [with_rev(a) for a in out]
+
+    def _build_places(self) -> list[dict]:
+        """The console map's own markers (Cad.map_places)."""
+        out = []
+        for m in self._cad.map_places():
+            live = m["place"] == "position"
+            out.append({"unit_id": str(m["id"]), "name": m["unit"], "lat": m["lat"], "lon": m["lon"], "live": live,
+                        "at": m["at"] if live else None, "stale": bool(live and m.get("stale")),
+                        "heading": m.get("heading") if live else None})
+        out.sort(key=lambda p: (p["name"], p["unit_id"]))
+        return out
+
+    def rig_places(self, headers) -> tuple:
+        items = self._places.get(self._cad.store.state_rev)
+        rev = rev_of(items)
+        return paging.answer(headers, {"items": items, "server_time": self.clock(), "rev": rev}, rev)
+
+    def lists_changed(self) -> None:
+        """The change log is about to announce a call or a unit: as alarms_changed, for their two lists."""
+        self._incidents.invalidate()
+        self._units.invalidate()
+
+    def alarms_changed(self) -> None:
+        """The change log is about to announce an alarm (changelog.py): the app's next GET must not get the list from
+        before it."""
+        self._alarms.invalidate()
 
     def incidents_all(self):
         return self._incidents.get(self._cad.store.rev)
@@ -164,15 +253,16 @@ class Reads:
 
     # -- the reads ------------------------------------------------------------------------------------------------
 
-    def snapshot(self, headers) -> tuple:
+    def snapshot(self, headers, mine=None) -> tuple:
+        """mine: what is the signed-in person's own (`my_rig`), added to the body and to its rev."""
         incs = [s for _, s in self.incidents_all() if s["status"] in OPEN][:SNAPSHOT_MAX]
         units = [u for _, u in self.units_all()][:UNITS_MAX]
         alarms = self.alarms_all()
         rev = rev_of({"incidents": [i["rev"] for i in incs], "units": [u["rev"] for u in units],
-                      "alarms": [a["rev"] for a in alarms]})
+                      "alarms": [a["rev"] for a in alarms], **(mine or {})})
         # epoch: the change log's (#561, PR 5): null until there is one
         body = {"incidents": incs, "units": units, "alarms": alarms, "server_time": self.clock(), "epoch": None,
-                "rev": rev}
+                "rev": rev, **(mine or {})}
         return paging.answer(headers, body, rev)
 
     def incidents(self, query: dict, headers) -> tuple:
@@ -201,14 +291,10 @@ class Reads:
         except CadError:                                                # "no event N"
             return error(404, "not_found", "no such incident")
         may = self.may(principal)
-        with sourcekeys.request_context(principal):                     # a signed-in person: the console's gate
-            sees = sourcekeys.may_see_context()
-            rows = self._cad.comms.for_incidents([iid], RADIO_MAX)[iid]
-            for r in rows:                                              # (a clip check each: at most RADIO_MAX files)
-                r["has_audio"] = bool(self._cad.has_clip(r["id"]))
+        _, radio = self._radio_of(iid, principal)
         premise = self._safe(lambda: self._cad.premise.for_incident(full, may))
         preplan = self._safe(lambda: self._cad.preplan.for_incident(full, may))
-        body = incident_detail(full, premise, preplan, radio_rows(rows, sees), self.unit_names(),
+        body = incident_detail(full, premise, preplan, radio, self.unit_names(),
                                self.alarm_ids(iid))
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
@@ -307,6 +393,8 @@ class Reads:
     def _activity(self, principal, kind: str, summary: str, ok: bool = True, logged: str | None = None) -> None:
         """A line in the person's activity (sizeup/cad/activity.py), as a console search has: never in the way of the
         answer, and the hub's log never holds the place."""
+        if not RECORD_LOOKUPS:
+            return
         try:
             self._cad.activity.record(principal.email, kind, "GET /api/v1/places/size-up", summary, ok=ok, logged=logged)
         except Exception as e:  # noqa: BLE001
@@ -327,6 +415,17 @@ class Reads:
         items = self.alarms_all()
         rev = paging.list_rev([a["rev"] for a in items], None)
         return paging.answer(headers, {"items": items, "next": None, "server_time": self.clock(), "rev": rev}, rev)
+
+    # -- radio recordings (audio.py) -------------------------------------------------------------------------------
+
+    def channels(self, principal, headers) -> tuple:
+        return audio.channels(self._cad, principal, headers, self.clock)
+
+    def recordings(self, key: str, query: dict, principal, headers) -> tuple:
+        return audio.recordings(self._cad, key, query, principal, headers, self.clock, radio_row)
+
+    def clip(self, cid: str, query: dict, principal, headers, limits, alive) -> tuple:
+        return audio.clip(self._cad, cid, query, principal, headers, limits, alive)
 
     def _safe(self, fn) -> list:
         """What a building's notes/points add (or the names an alarm's line needs) never breaks the call (the console's own rule); a fault is logged by
@@ -367,7 +466,15 @@ def _serve(ctx, fn):
 
 
 def snapshot(ctx):
-    return _serve(ctx, lambda r: r.snapshot(ctx.headers))
+    def read(r):
+        mine = None
+        if (ctx.features or {}).get("rigs") and r.rigs() is not None:
+            try:
+                mine = {"my_rig": rigs.my_rig(r, ctx.principal)}
+            except Exception as e:  # noqa: BLE001 - the rig's part never costs the calls their snapshot
+                r.log(f"api v1: my rig: {type(e).__name__}")
+        return r.snapshot(ctx.headers, mine)
+    return _serve(ctx, read)
 
 
 def incidents(ctx):
@@ -398,3 +505,15 @@ def units(ctx):
 
 def alarms(ctx):
     return _serve(ctx, lambda r: r.alarms(ctx.headers))
+
+
+def channels(ctx):
+    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers))
+
+
+def recordings_of(ctx):
+    return _serve(ctx, lambda r: r.recordings(ctx.params["key"], ctx.query, ctx.principal, ctx.headers))
+
+
+def clip_audio(ctx):
+    return _serve(ctx, lambda r: r.clip(ctx.params["id"], ctx.query, ctx.principal, ctx.headers, ctx.limits, ctx.alive))

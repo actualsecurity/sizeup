@@ -3,6 +3,7 @@ on, a v1 failure never reaches the console, v1 is capped, and the app's door is 
 responses are pinned in test_console_pin.py. The values here are invented."""
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import socket
@@ -18,6 +19,7 @@ import pytest
 
 from sizeup import rbac
 from sizeup.api.v1 import handler as v1_handler
+from sizeup.api.v1 import limits as limits_mod
 from sizeup.api.v1.errors import JSON
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.limits import Limits
@@ -159,7 +161,7 @@ def test_every_route_declares_its_flag_its_role_and_who_may_call_it():
         else:
             assert r.need == "device" and r.flag in FEATURES, (r.method, r.path)   # the flag it needs
             assert r.role in ROLES, (r.method, r.path)                              # and the least role
-    assert set(FEATURES) == {"auth", "reads", "stream", "push", "media", "responders", "incoming_page", "lookup"}
+    assert set(FEATURES) == {"auth", "reads", "stream", "push", "media", "responders", "incoming_page", "rigs", "rig_choice", "lookup"}
 
 
 # -- the catch-all ----------------------------------------------------------------------------------------------
@@ -424,8 +426,11 @@ def concrete(route) -> str:
     return re.sub(r"\{\w+\}", "1", route.path)
 
 
-def test_every_route_that_is_not_public_is_a_401_without_a_person_over_http():
+def test_every_route_that_is_not_public_is_a_401_without_a_person_over_http(monkeypatch):
+    from sizeup.api.v1 import limits
     from tests.test_api_v1 import serve
+    # one address asks every route at once, more than its burst: this is about who is asking, not how often
+    monkeypatch.setattr(limits, "ANON_BURST", float(len(GUARDED) + 1))
 
     class Access:
         def identify(self, headers):
@@ -448,10 +453,11 @@ def test_a_need_that_is_not_public_wants_a_person(need):
 
 
 def signed_in(tmp_path, routes, email, admin=True):
-    """v1 over a CAD with test_roles' people, as `email`."""
-    cad = make_cad(tmp_path)
+    """v1 over a CAD with test_roles' people, as `email`: each request from another phone of theirs (the table has more
+    writes than one phone may send at once)."""
+    cad, n = make_cad(tmp_path), itertools.count(1)
     people(cad, admin=admin)
-    return cad, V1(routes, switches=ALL_ON, resolver=lambda h: Principal("dev-1", email), cad=cad)
+    return cad, V1(routes, switches=ALL_ON, resolver=lambda h: Principal(f"dev-{next(n)}", email), cad=cad)
 
 
 def test_every_route_that_is_not_public_refuses_a_deactivated_person(tmp_path):
@@ -576,14 +582,17 @@ def test_other_methods_are_gated_fenced_and_counted(monkeypatch, method):
     monkeypatch.setattr(web_server, "V1", lambda **kw: V1(routes, **{**kw, "switches": ALL_ON}))
     srv, url = serve(role="hub", perf=perf)
     try:
+        def counted(n):                                      # the accounting is after the answer is sent
+            deadline = time.monotonic() + 5
+            while perf.request.call_count < n and time.monotonic() < deadline:
+                time.sleep(0.01)
         assert http(url, "/api/v1/things", method)[0] == 200 and inflight == [1]     # a drain waits for it
+        counted(1)                                           # before the next one's, or the two can swap
         fail.append(True)
         status, headers, body = http(url, "/api/v1/things", method)
         assert status == 503 and json.loads(body)["error"]["code"] == "updating" and headers["Retry-After"] == "2"
         assert srv.gate.wait_idle(5)
-        deadline = time.monotonic() + 5                  # the accounting is after the answer is sent
-        while perf.request.call_count < 2 and time.monotonic() < deadline:
-            time.sleep(0.01)
+        counted(2)
         assert [c.args[:3] for c in perf.request.call_args_list] == [(method, "/api/v1/things", 200),
                                                                      (method, "/api/v1/things", 503)]
     finally:
@@ -688,11 +697,11 @@ def conf(tmp_path, text: str):
 def test_mobile_is_off_without_a_section_and_the_shipped_configs_say_off():
     assert load(ROOT / "config.example.toml").mobile_enabled is False
     hub = load(ROOT / "deploy" / "hub" / "config.hub.toml")
-    assert hub.mobile_enabled is False and (hub.mobile_max_requests, hub.mobile_max_streams) == (8, 16)
+    assert hub.mobile_enabled is False and (hub.mobile_max_requests, hub.mobile_max_streams) == (8, 128)
     assert "[mobile]" not in (ROOT / "deploy" / "station" / "config.station.toml").read_text()
 
 
-@pytest.mark.parametrize("requests, streams", [(4, 0), (1, 64), (64, 64), (8, 16)])
+@pytest.mark.parametrize("requests, streams", [(4, 0), (1, 128), (64, 64), (8, 16)])
 def test_mobile_section_enables_and_accepts_the_bounds(tmp_path, requests, streams):
     c = conf(tmp_path, f'[cloud]\nrole = "hub"\n[mobile]\nenabled = true\nmax_requests = {requests}\n'
                        f'max_streams = {streams}\n')
@@ -705,7 +714,7 @@ def test_mobile_defaults_and_no_section(tmp_path):
 
 
 @pytest.mark.parametrize("body", ["enabled = 1", 'enabled = "true"', "max_requests = 0", "max_requests = 65",
-                                  "max_requests = 2.5", "max_requests = true", "max_streams = -1", "max_streams = 65",
+                                  "max_requests = 2.5", "max_requests = true", "max_streams = -1", "max_streams = 129",
                                   "enabeld = true", "token = 'x'"])
 def test_mobile_bad_values_and_unknown_keys_are_refused(tmp_path, body):
     with pytest.raises(ConfigError, match="mobile"):
@@ -754,3 +763,91 @@ def test_the_server_hands_its_resolver_to_v1_so_the_sign_in_work_needs_no_server
         assert seen == [None, "Bearer fake-device-token"]
     finally:
         srv.shutdown()
+
+
+# -- a short wait for a request slot (every phone reads at once after a change) ------------------------------------
+
+def waiter(lim: Limits, got: list) -> threading.Thread:
+    t = threading.Thread(target=lambda: got.append(lim.enter()))
+    t.start()
+    return t
+
+
+def until(cond) -> None:
+    end = time.monotonic() + 5
+    while not cond():
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+def test_a_request_over_the_cap_waits_for_a_slot_and_gets_the_one_that_frees(monkeypatch):
+    monkeypatch.setattr(limits_mod, "WAIT_S", 5.0)
+    lim, got = Limits(max_requests=1), []
+    assert lim.enter()
+    t = waiter(lim, got)
+    until(lambda: lim.waiting() == 1)
+    lim.leave()
+    t.join(2)
+    assert got == [True] and lim.waiting() == 0
+    lim.leave()
+    assert lim.enter()                                                          # nothing leaked
+
+
+def test_the_wait_ends_in_a_refusal_and_only_so_many_wait(monkeypatch):
+    monkeypatch.setattr(limits_mod, "MAX_WAITING", 2)
+    monkeypatch.setattr(limits_mod, "WAIT_S", 0.4)
+    lim, got = Limits(max_requests=1), []
+    assert lim.enter()
+    t0 = time.monotonic()
+    ts = [waiter(lim, got) for _ in range(2)]
+    until(lambda: lim.waiting() == 2)
+    t1 = time.monotonic()
+    assert not lim.enter() and time.monotonic() - t1 < 0.2                      # a third waiter: refused at once
+    assert not lim.enter(wait=False)
+    for t in ts:
+        t.join(2)
+    assert got == [False, False] and time.monotonic() - t0 >= 0.4 and lim.waiting() == 0
+    lim.leave()
+    assert lim.enter()
+
+
+def test_only_a_signed_in_request_waits(monkeypatch):
+    asked = []
+    lim = Limits(clock=Clock())
+    monkeypatch.setattr(lim, "enter", lambda wait=True: asked.append(wait) or False)
+    v1 = V1(table([]), switches=Box(reads=True).switches(), limits=lim,
+            resolver=lambda h: Principal("d1", "who@example.org"))
+    assert v1.respond("GET", "/api/v1/things", "", {})[0] == 503
+    assert v1.respond("GET", "/api/v1/meta", "", {})[0] == 503
+    assert asked == [True, False]
+
+
+def test_an_alerts_burst_waits_for_a_slot_and_none_is_turned_away():
+    """A hundred phones, five reads each, in one instant (tools/mobile_burst.py): all wait their turn."""
+    limits = Limits()
+    got, start = [], threading.Barrier(500)
+
+    def read():
+        start.wait()
+        ok = limits.enter()
+        if ok:
+            time.sleep(0.005)
+            limits.leave()
+        got.append(ok)
+
+    threads = [threading.Thread(target=read) for _ in range(500)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert got.count(True) == 500
+
+
+def test_a_port_queue_the_kernel_would_cut_is_said_at_start(tmp_path):
+    f = tmp_path / "somaxconn"
+    f.write_text("128\n")
+    assert "128" in web_server.backlog_note(str(f)) and str(web_server.LISTEN_BACKLOG) in web_server.backlog_note(str(f))
+    for enough in ("512\n", "4096\n", "not a number"):
+        f.write_text(enough)
+        assert web_server.backlog_note(str(f)) == ""
+    assert web_server.backlog_note(str(tmp_path / "absent")) == ""

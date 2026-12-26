@@ -49,7 +49,7 @@ from sizeup.cad.feed import Feed
 from sizeup.cad.newids import NewIds
 from sizeup.cad.oos import OosNotices
 from sizeup.cad.statushints import StatusHints
-from sizeup.cad.sources import PAGING, PAGING_RANK, Sources, proper_case
+from sizeup.cad.sources import PAGING, PAGING_RANK, Sources, match_address, proper_case, same_place
 from sizeup.cad.radiolog import RadioLog
 from sizeup.cad.opchannel import OpChannels
 from sizeup.cad.outside import OutsideUnits
@@ -57,6 +57,7 @@ from sizeup.cad import scope as scope_mod
 from sizeup.cad.scope import Scope
 from sizeup.cad import radios as radios_mod
 from sizeup.cad.radios import OTHER_P25, Registry, RadioError, is_pcfd
+from sizeup.cad.rigs import Rigs
 from sizeup.cad import settings as settings_mod
 from sizeup.cad import lists as lists_mod
 from sizeup.cad.dispatcher import AudioUnavailable
@@ -208,6 +209,16 @@ def services_rev(m: dict | None) -> str:
 STATE_CLOCK_S = 60.0   # Cad.state / clears: rebuilt at least this often, a write or not (what ages with the clock)
 
 
+def _readings(v) -> list[dict]:
+    """An event's geo_alts, as its row (JSON) or a listed event (a list) has it."""
+    if not isinstance(v, list):
+        try:
+            v = json.loads(v or "[]")
+        except ValueError:
+            return []
+    return [a for a in v if isinstance(a, dict)] if isinstance(v, list) else []
+
+
 class Cad:
     @property
     def may_write(self) -> Callable[[], bool]:
@@ -298,6 +309,7 @@ class Cad:
         # edit there reloads the Radio pages' rows and rebuilds the state (_radio_labels_changed)
         self.radios.say = self.log
         self.comms.talkers = self.radios.show_talkers
+        self.comms.named = self.radios.named_talker
         self.radios.on_change(self._radio_labels_changed)
         self.comms.prune()
         self._comms_cache: dict = {}       # GET /api/cad/comms answers by (filters, revs), COMMS_CACHE_S (#284)
@@ -359,6 +371,12 @@ class Cad:
         self.live_audio: Callable[[], dict] | None = None
         self.paging: Callable[[], list[dict]] = lambda: []      # a page going out now (sizeup/radio/livepage.py)
         self.has_clip: Callable[[str], bool] = lambda cid: False
+        # the app's recordings (#564, sizeup/api/v1/audio.py), set by the app: a clip's bytes (OSError: not readable
+        # now), a channel's Record switch and whether the station is there. Unset: nothing is played
+        self.clip_audio: Callable[[str], bytes | None] = lambda cid: None
+        self.clip_local: Callable[[str], bytes | None] = lambda cid: None     # ... only if no store need be asked
+        self.channel_record: Callable[[str], bool] = lambda label: False
+        self.station_here: Callable[[], bool] = lambda: False
         # Is this talkgroup "Main" (the station's switch, Settings > Radios)? The app sets it; alone: the incident talkgroups.
         self.main_tg: Callable[[int], bool] = lambda tg: tg in s.incident_talkgroups
         # Our calls = the county's Main (main_tg) + other systems' Main switches [(system, tg)]: nothing else reads these
@@ -371,11 +389,10 @@ class Cad:
         self.rows_reported: Callable[[], bool] = lambda: True
         self.source_systems: Callable[[], dict[str, str]] = lambda: {}
         self.source_freqs: Callable[[], dict[str, str]] = lambda: {}      # an FM / airband channel's MHz, by its label
-        # The maps (sizeup/cad/mapview.py): live unit positions {code: {lat, lon, at, heading?, speed?, source?}}
-        # from a future AVL feed (IamResponding, Red Alert, an iPad app; #358). The single input: no provider sets
-        # it yet (the source isn't chosen); _feed_position() feeds fixes in the ingest shape for tests and dev.
-        self.positions: Callable[[], dict[str, dict]] = lambda: {}
-        self._fed: dict[str, dict] = {}
+        # The maps (sizeup/cad/mapview.py): live unit positions {code: {lat, lon, at, heading?, speed?, source?}}.
+        # The single input (#358): sizeup/cad/rigs.py, a rig's signed-in device (#1285) and any other source.
+        self.rigs = Rigs(self)
+        self.positions: Callable[[], dict[str, dict]] = self.rigs.positions
         # The probable path of each responding rig (#360, sizeup/cad/routes.py): the app sets it when the road graph
         # is on (sizeup/roadgraph.py); None: no routes, the maps draw the straight line and estimates stay straight-line.
         self.routes = None
@@ -591,7 +608,9 @@ class Cad:
         st = self._state[1]
         now = self.clock()
         pos = self._positions(now)
-        units = [dict(u, position=pos[u["name"]]) if u["name"] in pos else u for u in st["units"]] if pos else st["units"]
+        # a sign-in's fix is on its map marker only: on the units too, every fix would send every page the unit list again
+        shown = {k: v for k, v in pos.items() if v.get("source") != mapview.RIG_LOGIN}
+        units = [dict(u, position=shown[u["name"]]) if u["name"] in shown else u for u in st["units"]] if shown else st["units"]
         # comms_rev: what GET /api/cad/comms calls its rev; the Radio view and the board ask again only when it moves (#137)
         return dict(st, units=units, map=self.map_slice(units, st["incidents"], pos, now), time=now, rev=rev,
                     comms_rev=self.comms.rev_for(),
@@ -938,11 +957,8 @@ class Cad:
 
     def _feed_position(self, fix: dict) -> None:
         """Tests and local dev only (#358): one fix in mapview's ingest shape {unit, lat, lon, at, heading?,
-        speed?, source}, kept as that unit's latest and handed to the maps through Cad.positions, the single
-        input. Not a provider: nothing in the app calls it."""
-        code, pos = mapview.ingest(fix)
-        self._fed[code] = pos
-        self.positions = lambda: dict(self._fed)
+        speed?, source}, as another source's (Rigs.put). Not a provider: nothing in the app calls it."""
+        self.rigs.put(*mapview.ingest(fix))
 
     def map_slice(self, units: list[dict], incs: list[dict], pos: dict, now: float) -> dict:
         tags = {c: j["tag"] for j in self.lists.joint_response.values() for c in j["units"]}
@@ -955,19 +971,39 @@ class Cad:
                 self.log(f"CAD: routes: {errkind(e)}")
         return out
 
+    def map_places(self) -> list[dict]:
+        """The maps' unit markers for the app (GET /api/v1/rigs), and nothing written: state() keys addresses and
+        decorates calls as it builds, which a phone asking every few seconds must not do. Where state["map"] has a rig,
+        with the trips home by road as far as the console's own builds have worked them out (_with_trips)."""
+        now = self.clock()
+        incs = self.store.q("SELECT id, number, status, lat, lon FROM incidents WHERE status IN ('queued', 'pending', 'active')")
+        markers = mapview.map_slice(self.store.units(), incs, self.lists.role, self.firehouses, self._positions(now), now,
+                                    clears=self.clears(now), params=self.eta, lists=self.lists)["markers"]
+        if self.routes is None:
+            return markers
+        trips = self._with_trips({m["unit"]: {"where": m["place"], "ll": [m["lon"], m["lat"]], "station": m["station"],
+                                              "label": ""}
+                                  for m in markers if m["place"] in ("returning", "station")}, now)
+        return [dict(m, place=t["where"], lon=t["ll"][0], lat=t["ll"][1]) if (t := trips.get(m["unit"])) else m
+                for m in markers]
+
     def clears(self, now: float) -> dict[int, dict]:
         """Each unit's latest cleared call (a returning rig's start), re-read only when something changed."""
         key = (self.store.state_rev, int(now // STATE_CLOCK_S))   # (and the minute: a clear ages out with no write)
         if self._clears is None or self._clears[0] != key:
             self._clears = (key, self.store.recent_clears(now - mapview.RECENT_S))
-        return self._clears[1]
+        # not the trips home a rig's own device has ended (rigs.py): it is at its station, not on an estimate
+        return {k: c for k, c in self._clears[1].items() if not self.rigs.arrived(k, c["cleared_at"])}
 
     def locations(self, units: list[dict] | None = None, now: float | None = None) -> dict[str, dict | None]:
         """unit code -> where it is now, estimated (mapview.locate): AVL, on a call, returning, its station."""
         now = self.clock() if now is None else now
         units = self.store.units() if units is None else units
         incs = self.store.q("SELECT id, number, status, lat, lon FROM incidents WHERE status IN ('queued', 'pending', 'active')")
-        out = mapview.locations(units, incs, self.lists.role, self.firehouses, self._positions(now), now,
+        # a sign-in's fix gone quiet (stale) places nothing for the recommendation: the estimate is the safer guess
+        pos = {k: v for k, v in self._positions(now).items()
+               if v.get("source") != mapview.RIG_LOGIN or not mapview.stale_position(v, now)}
+        out = mapview.locations(units, incs, self.lists.role, self.firehouses, pos, now,
                                 self.clears(now), self.eta, lists=self.lists)
         return self._with_trips(out, now) if self.routes is not None else out
 
@@ -2687,8 +2723,8 @@ class Cad:
             raise CadError(r["error"])
         return dict(r, incident_id=iid, number=inc["number"])
 
-    def rigs(self) -> dict:
-        """The board units for the alert settings (PCFD's own flagged)."""
+    def rig_list(self) -> dict:
+        """GET /api/cad/rigs: the board units for the alert settings (PCFD's own flagged)."""
         return {"units": [{"name": u["name"], "kind": u["kind"], "pcfd": is_pcfd(u), "department": u["department"]}
                           for u in self.store.units() if u["board"]]}
     # -- settings (sizeup/cad/settings.py) ---------------------------------------------------------
@@ -3141,21 +3177,71 @@ class Cad:
         auth = self.sources.authority(old["id"])
         if auth is not None and auth < PAGING_RANK:    # a feed's fields rule it: the page's repeat changes nothing
             return old
+        # the page's other reading was chosen (sizeup/pagepick.py): its own card, still as the page made it, takes its
+        # confirmed place
+        corrected = bool(getattr(inc, "picked", False) and sure and old["source_ref"] == ref
+                         and not self.sources._touched_page(old["id"], ref))
         fill = {k: v for k, v in f.items() if k == "remarks" or
                 (k not in ("type", "subtype", "type_note", "geo_alts") and v not in (None, "") and old[k] in (None, ""))}
         if "address" not in fill:                      # the text an address came from goes only with that address
             fill.pop("address_raw", None)
             fill.pop("location_qualifier", None)       # ... and where at it (as heard with it)
             fill.pop("unit", None)                     # ... and its apartment
-        if old["geo_alts"] and sure:                   # the repeat confirmed what the first reading couldn't (#176)
+        if corrected and f["address"] != old["address"]:    # the wrong reading's apartment goes with its address
+            fill["unit"] = f["unit"]
+        if corrected or (old["geo_alts"] and sure and old["lat"] is None):   # the repeat confirmed it (#176)
             fill.update(address=f["address"], address_raw=f["address_raw"], cross_street=f["cross_street"], lat=f["lat"], lon=f["lon"],
                         location_qualifier=f.get("location_qualifier", ""),
                         geo_label=f["geo_label"], geo_alts="")
-        elif old["geo_alts"] and alts:                 # still unconfirmed: the readings as they stand now
+        elif old["geo_alts"] and alts and old["lat"] is None:     # still unconfirmed: the readings as they stand now
             fill["geo_alts"] = f["geo_alts"]
         if not old["type"] and typ:                    # the repeat said what it is
             fill.update(type=typ, subtype=sub, type_note=note)
+        kept = [a for a in _readings(old["geo_alts"]) if a.get("second")]    # "Also heard" outlives the page's repeats
+        if kept and ("geo_alts" in fill or "address" in fill or "lat" in fill):
+            now = fill.get("address") or old["address"]
+            kept = [a for a in kept if not (now and same_place(a["label"], now))]
+            fill["geo_alts"] = json.dumps(json.loads(fill.get("geo_alts") or "[]") + kept) if kept \
+                or fill.get("geo_alts") else ""
         return self.store.update_incident(old["id"], fill, log=False)
+
+    def page_card(self, monitor_id: str, pages) -> dict | None:
+        """The event a monitor incident's page is on (from_monitor's ways of finding it), None for none."""
+        old = self.store.by_source_ref(f"monitor:{monitor_id}")
+        got = self.sources.paging_incident(str(monitor_id))
+        if got is None and old is None:
+            got = self.sources.page_incident(pages)
+        if got and (old is None or (old["status"] == "dismissed" and got != old["id"])):
+            old = self.store.incident(got)
+        return old
+
+    def page_card_fixed(self, card: dict) -> bool:
+        """Its address is never changed by a second reading: accepted or later, a feed's, or worked on by anyone."""
+        return (card["status"] != "queued" or self.sources._has_feed(card["id"])
+                or "location" in self.sources.manual(card["id"])
+                or (str(card["source_ref"] or "").startswith("monitor:")
+                    and self.sources._touched_page(card["id"], card["source_ref"])))
+
+    def page_other_address(self, card: dict, alt: dict, heard: str = "") -> bool:
+        """A reading of its page named another place than the card shows: offered on it (geo_alts, "second": True)
+        beside the address it keeps, two at most; lat None: not on the map. heard: the reading's own words. Never on
+        a finished one, a feed's, or one whose location a person set."""
+        if (card["status"] not in ("queued", "pending", "active") or self.sources._has_feed(card["id"])
+                or "location" in self.sources.manual(card["id"])):
+            return False
+        have = _readings(card.get("geo_alts"))
+        seconds = [a for a in have if a.get("second")]
+        shown = [match_address(card), card.get("address"), card.get("geo_label"),
+                 *(a.get("label") for a in seconds)]
+        if len(seconds) >= 2 or any(x and (x == n or same_place(x, n))
+                                    for x in shown for n in (alt["label"], heard) if n):
+            return False
+        have = [a for a in have if not a.get("second")][:4] + seconds + [dict(alt, second=True)]
+        self.store.update_incident(card["id"], {"geo_alts": json.dumps(have)}, operator="Paging", log=False)
+        said = alt["label"] + ("" if alt.get("lat") is not None else " (not on the map)")
+        with self.store.tx() as db:
+            self.store._event(db, card["id"], "tones", f"Second reading heard: {said}", "Paging", at=self.clock())
+        return True
 
     def _page_finished_on(self, iid: int, inc, lines: list[str]) -> bool:
         """A page on an incident already closed or dismissed (it aired before the call ended, processed after: an outage's
@@ -3224,10 +3310,13 @@ class Cad:
         cur = self.store.incident(iid)
         have = {e["text"] for e in self.store.q("SELECT text FROM events WHERE incident_id = ? AND kind = 'tones'", (iid,))}
         new = [x for x in dict.fromkeys(lines) if x not in have]
-        if new:
+        urgent = card.get("emergency") and not cur["emergency"]
+        if new or urgent:
             with self.store.tx() as db:
                 for x in new:
                     self.store._event(db, iid, "tones", x, "Paging", at=self.clock())
+                if urgent:
+                    self.store.page_emergency(db, iid, card.get("type") or "", card.get("subtype") or "", self.clock())
         cross = (card.get("cross_street") or "").strip()
         if (cross and not (cur["cross_street"] or "").strip() and cur["status"] in ("queued", "pending", "active")
                 and "location" not in self.sources.manual(iid)):
@@ -3267,10 +3356,14 @@ class Cad:
         if base and not any(x == base or x.startswith(base + " · feed: ") for x in have):   # once per reading
             texts.append(base + (f" · feed: {feed}" if feed else ""))   # (feed: "" when that disagreement is said)
         new = [x for x in dict.fromkeys(texts) if x not in have]
-        if new:
+        # as its own card would be: an emergency unless its type says otherwise
+        urgent = not cur["emergency"] and self.lists.is_emergency(f.get("type") or "", f.get("subtype") or "")
+        if new or urgent:
             with self.store.tx() as db:
                 for x in new:
                     self.store._event(db, iid, "tones", x, "Paging", at=self.clock())
+                if urgent:
+                    self.store.page_emergency(db, iid, f.get("type") or "", f.get("subtype") or "", self.clock())
         cross = (f.get("cross_street") or "").strip()
         if (cross and not (cur["cross_street"] or "").strip() and cur["status"] in ("queued", "pending", "active")
                 and "location" not in self.sources.manual(iid)):          # a person's location: theirs, cross too

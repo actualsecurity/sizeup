@@ -5,13 +5,15 @@ made-up token and with the real sign-in (#558) as a made-up person.
     python tools/mobile_hub.py                       http://127.0.0.1:8090, its own empty state in state/mobile-dev
     python tools/dev_seed.py --building              in a second shell: invented calls, and a building with a size-up
     curl -H "Authorization: Bearer dev-local" http://127.0.0.1:8090/api/v1/snapshot
+    curl -N -H "Authorization: Bearer dev-local" http://127.0.0.1:8090/api/v1/stream
 
 The sign-in (#558) is the real one: /auth/v1/authorize, /auth/v1/token and /auth/v1/revoke, client `sizeup-ios`, redirect
 `org.example.sizeup:/callback` (or --redirect yours). Only Cloudflare Access is stood in for: every authorize is the
 made-up person phone@example.org. Its token key is made on first start and kept in the state folder.
 
-The `reads` flag, which no config key turns on, the dev token and the stand-in for Access are injected here, from
-outside, through the seams web/server.py already has (WebServer's `mobile`, `mobile_resolver` and `mobile_auth`).
+The `reads` flag, which no config key turns on, `stream`, the dev token and the stand-in for Access are injected here, from
+outside, through the seams web/server.py already has (WebServer's `mobile`, `mobile_resolver` and `mobile_auth`), and the change log's two checks are widened on the handler's `v1.changes` for the
+dev token.
 Nothing in sizeup/ knows of this file, so no deployed hub or station can answer this token.
 
 Only ever on this machine: all-in-one, bound to 127.0.0.1, no radios, no camera recording, and a state folder of its own (never
@@ -29,6 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "dev-local"                       # no secret: it opens invented data on this machine only
 EMAIL = "phone@example.org"
+DEVICE = "dev-phone"
 HOST = "127.0.0.1"
 CLIENT, REDIRECT = "sizeup-ios", "org.example.sizeup:/callback"
 
@@ -36,12 +39,24 @@ CLIENT, REDIRECT = "sizeup-ios", "org.example.sizeup:/callback"
 def resolver(headers):
     """The one device there is: the dev token. Anything else is nobody (a 401), as on a real hub."""
     from sizeup.api.v1.principal import Principal
-    return Principal("dev-phone", EMAIL) if headers.get("Authorization") == f"Bearer {TOKEN}" else None
+    return Principal(DEVICE, EMAIL) if headers.get("Authorization") == f"Bearer {TOKEN}" else None
 
 
 def mobile():
     from sizeup.api.v1.switches import Switches
-    return Switches(lambda: True, lambda: {"reads": True, "auth": True, "lookup": True})
+    return Switches(lambda: True, lambda: {"reads": True, "auth": True, "stream": True, "lookup": True})
+
+
+def fake_device_too(server) -> None:
+    """The change log asks sign-in what a device may see and whether it is still signed in. The dev token's device was
+    never signed in: here it sees every reference and stays valid. Every other device is asked of the sign-in (with no
+    state folder there is none: nothing else is valid)."""
+    feed = server.httpd.RequestHandlerClass.v1.changes
+    if feed is None:
+        raise SystemExit("no change log on this server: fix this tool")
+    visible, valid = feed.visible, feed.valid
+    feed.visible = lambda p, change: p.device == DEVICE or bool(visible and visible(p, change))
+    feed.valid = lambda p: p.device == DEVICE or bool(valid and valid(p))
 
 
 class MadeUpAccess:
@@ -119,7 +134,9 @@ def local_only(web_server, state: Path | None = None, redirects=(REDIRECT,)):
         if state is not None and kw.get("cad") is not None:
             svc = sign_in(kw["cad"].cad, state, switches, redirects)
             kw.update(mobile_auth=svc, mobile_resolver=lambda h: resolver(h) or svc.resolve(h))
-        return web_server(HOST, port, *a, **kw)
+        server = web_server(HOST, port, *a, **kw)
+        fake_device_too(server)
+        return server
     return make
 
 

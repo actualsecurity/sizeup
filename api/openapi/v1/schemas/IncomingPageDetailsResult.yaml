@@ -1,0 +1,15 @@
+type: object
+required: [result, page, server_time]
+properties:
+  result:
+    type: string
+    enum: [saved, already_ended, not_raised]
+    description: >
+      saved: the page says this now, and the phones that have the alert are updated without a sound. already_ended:
+      cancelled, matched, dismissed or expired first; nothing changed. not_raised: the hub has no page of theirs from
+      this key. Read an unknown value as "not saved".
+  page:
+    oneOf:
+      - $ref: ./IncomingPage.yaml
+      - type: "null"
+  server_time: {type: number}

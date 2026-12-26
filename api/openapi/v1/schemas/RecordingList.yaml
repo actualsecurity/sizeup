@@ -1,0 +1,9 @@
+type: object
+required: [items, server_time, rev]
+properties:
+  items:
+    type: array
+    items:
+      $ref: ./RadioRow.yaml
+  server_time: {type: number}
+  rev: {type: string}
