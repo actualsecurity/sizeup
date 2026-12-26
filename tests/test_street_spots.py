@@ -484,3 +484,19 @@ def test_zoomed_out_keeps_the_ring_and_the_limit_does_not_flicker(tmp_path):
         e60, e61 = o["markers"]
         assert bool(e60.get("spot")) == o["on"]
         assert not e61.get("spot") and (e61["lon"], e61["lat"]) == (rig("x")["lon"], rig("x")["lat"])
+
+
+def test_a_call_that_cannot_be_read_keeps_the_ring_and_the_others_park():
+    g, parking = town().graph(), sp.Parking()
+    good, bad = call("12 Sample St", 2, 0.15), call("14 Sample St", 2, 0.15, id=8)
+    bad["lon"] = float("inf")
+    markers = [{"unit": u, "place": "incident", "ring": 0, "incident_id": i} for u, i in (("E1", 8), ("E2", 7))]
+
+    def apply():
+        out = {"markers": [dict(m) for m in markers]}
+        parking.apply(out, [good, bad], g)
+        return out
+    out = apply()
+    assert set(out["parking"]) == {"7"} and "park" not in out["markers"][0]
+    assert parking.calls[8]["lines"] == []                                # not searched for again
+    assert set(apply()["parking"]) == {"7"}

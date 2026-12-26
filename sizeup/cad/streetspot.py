@@ -362,6 +362,14 @@ class Parking:
         self.calls: dict[int, dict] = {}              # incident id -> {key, lines}
         self.came: dict[tuple[int, str], int] = {}    # (incident id, unit) -> heading_on its route
 
+    @staticmethod
+    def _lines(g, inc: dict, call) -> list[dict]:
+        """find_lines; none for a call it cannot read: that one keeps the ring, the others still park."""
+        try:
+            return find_lines(g, inc, call)
+        except Exception:  # noqa: BLE001 - kept as none, so not searched for again on every refresh
+            return []
+
     def apply(self, out: dict, incidents: list[dict], g, call_of=lambda inc: None, path_of=lambda unit, iid: None,
               history=lambda ids: []) -> None:
         """state["map"] (mapview.map_slice's): adds "parking", and park / park_dir to the markers on a line.
@@ -387,7 +395,7 @@ class Parking:
                 key = (id(g), inc.get("lat"), inc.get("lon"), inc.get("address"), call_of(inc))
                 c = self.calls.get(iid)
                 if c is None or c["key"] != key:
-                    c = self.calls[iid] = {"key": key, "lines": find_lines(g, inc, key[4])}
+                    c = self.calls[iid] = {"key": key, "lines": self._lines(g, inc, key[4])}
                 if not c["lines"]:
                     continue
                 at, slots = places(stored.get(iid, []), rigs)

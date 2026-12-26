@@ -679,7 +679,12 @@ window.CadMap = (() => {
     parked(ms, M) {
       if (!window.StreetPark) return ms;
       const ppm = pxPerM(this.map);
-      return StreetPark.park(ms, M, ppm, (icon) => vehPx(icon, ppm, this.far), this.park || (this.park = {}));
+      try {
+        return StreetPark.park(ms, M, ppm, (icon) => vehPx(icon, ppm, this.far), this.park || (this.park = {}));
+      } catch (e) {                                       // the ring then: the rigs are always drawn
+        console.warn("parking:", e);
+        return ms;
+      }
     }
     parkStale() { return !!(window.StreetPark && this.park && StreetPark.stale(this.park, pxPerM(this.map))); }
 
