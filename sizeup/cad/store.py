@@ -2112,8 +2112,8 @@ class Store:
         default the dispatched status ("E63 dispatched").
         status (a responding / on-location code): on the event with no dispatch in that status, its
         time stamped and Disp left empty ("2395 added responding (not dispatched)").
-        rule (the full department's set, fulldept.py): {"at": {unit id: its dispatch time}, "stands_for": unit id |
-        None}: assumed, in this same write; no line per unit (the caller writes one for the set), and one line on each
+        rule (the full department's set, fulldept.py): {"at": {unit id: its dispatch time}}: assumed, in this same
+        write; no line per unit (the caller writes one for the set), and one line on each
         call they are taken from."""
         now = self.clock()
         dispatched = self.lists.status_for("dispatched")

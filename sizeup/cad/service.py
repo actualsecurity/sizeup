@@ -309,6 +309,7 @@ class Cad:
         # edit there reloads the Radio pages' rows and rebuilds the state (_radio_labels_changed)
         self.radios.say = self.log
         self.comms.talkers = self.radios.show_talkers
+        self.comms.named = self.radios.named_talker
         self.radios.on_change(self._radio_labels_changed)
         self.comms.prune()
         self._comms_cache: dict = {}       # GET /api/cad/comms answers by (filters, revs), COMMS_CACHE_S (#284)

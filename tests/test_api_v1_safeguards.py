@@ -3,6 +3,7 @@ on, a v1 failure never reaches the console, v1 is capped, and the app's door is 
 responses are pinned in test_console_pin.py. The values here are invented."""
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import socket
@@ -452,10 +453,11 @@ def test_a_need_that_is_not_public_wants_a_person(need):
 
 
 def signed_in(tmp_path, routes, email, admin=True):
-    """v1 over a CAD with test_roles' people, as `email`."""
-    cad = make_cad(tmp_path)
+    """v1 over a CAD with test_roles' people, as `email`: each request from another phone of theirs (the table has more
+    writes than one phone may send at once)."""
+    cad, n = make_cad(tmp_path), itertools.count(1)
     people(cad, admin=admin)
-    return cad, V1(routes, switches=ALL_ON, resolver=lambda h: Principal("dev-1", email), cad=cad)
+    return cad, V1(routes, switches=ALL_ON, resolver=lambda h: Principal(f"dev-{next(n)}", email), cad=cad)
 
 
 def test_every_route_that_is_not_public_refuses_a_deactivated_person(tmp_path):

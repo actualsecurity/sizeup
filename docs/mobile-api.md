@@ -313,8 +313,8 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 | Refresh token | A new one on every use; **30 days idle, 180 days absolute** (idle: [see below](#how-long-a-session-lasts-1252)) | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
 | Reuse detection | A refresh token presented after it is dead **revokes the device** | When one may be sent again: [below](#device-sign-in-558-what-shipped) |
 | Per-request check | The device is active and the user is active; role from `standing()` | Cached by settings rev, so a revoke or deactivation takes effect on the **next request**, not at token expiry |
-| Revoke (admin) | Settings > Users > the person's devices > Revoke | Deletes refresh tokens and the push endpoint, writes the audit log. The app's next call gets `401 device_revoked` and the app wipes its cache |
-| Revoke (self) | The app's "Sign out", or "My devices" on the web | the same |
+| Revoke (admin) | Settings > Users > the person > Phones > Revoke | Deletes refresh tokens and the push endpoint, writes the audit log. The app's next call gets `401 device_revoked` and the app wipes its cache |
+| Revoke (self) | The app's "Sign out", or one's own page in Settings > Users on the web | the same |
 | Deactivate a user | Revokes all their devices | This is how a member is removed: taking them out of Cloudflare Access does **not** end the app's sign-in |
 | Logout | `POST /auth/v1/revoke` (RFC 7009) for the device's tokens and push endpoint | No Access logout needed: the ephemeral sheet kept no Access cookie |
 | Audit | `activity.py` gets `device_enrolled`, `refresh` (once a day, not each), `revoked`, `refused`, with device id, app version, IP, UA | |
@@ -343,7 +343,7 @@ Decided by the admin on 2026-12-24. A phone that exists to be alerted stays sign
 - **What the hub cannot see:** iOS reports neither a deleted app nor alerts turned off in iOS Settings. The hub learns of
   the first when Apple refuses a send, and of the second when the app next runs. Until then the registration counts as
   working; the 180 days still apply.
-- **The admin's device list** (Settings > Users) shows when each phone was last used and when its session ends if it is
+- **A person's phone list** (Settings > Users > the person) shows when each phone was last used and when its session ends if it is
   not used again: the 180-day date with a working registration, else the idle date when that is sooner. A session that
   has ended is not listed as active. A phone that should no longer have access is revoked there.
 
@@ -544,6 +544,7 @@ publishes to the phone ring device's topic or its status topic.
 | `GET /api/v1/incoming-page` | every member | what is open or just ended, may I raise |
 | `PUT /api/v1/me/incoming-pages/{key}` | a member with **can send incoming page** | one press |
 | `PUT /api/v1/me/incoming-pages/{key}/cancellation` | whoever pressed | cancel it |
+| `PUT /api/v1/me/incoming-pages/{key}/details` | whoever pressed, while they may still send | say what it may be |
 
 **Audience (decided 2026-12-24).** Every active member with the app signed in, on by default. A person changes it with
 their push choice for `prealert` (`PUT /api/v1/me/push-choices`, section 4.3, #1236): `critical` (the default),
@@ -567,7 +568,7 @@ sent, and by whom, not "Phone ringing".
   may be a second call.
 - A press that joins sends nothing new when the call is already in, and the answer says which. A sender who says it is
   **another call** (`another_call`, a new key) always gets a pre-alert of its own, which alerts: past an open incoming
-  page, an unmatched ring or a call already in. Only the cooldown holds it.
+  page, an unmatched ring or a call already in.
 - A dismissed, cancelled or expired one is never joined. A test ring is never joined, and a test or late ring alerts
   nobody.
 - One matched call takes one press: a second without `another_call` is `already_raised`.
@@ -621,10 +622,20 @@ left of it and at least 2 minutes. A match does not replace the dispatch alert i
 **A retry cannot alert twice.** The app makes a `key` for each press. The hub keeps each key's outcome (24 h at least)
 and looks it up before anything else.
 
-**Cooldown.** While an incoming page is open, another press by anyone without `another_call` raises nothing: `already_raised`, showing who
+**No wait.** While an incoming page is open, another press by anyone without `another_call` raises nothing: `already_raised`, showing who
 raised it and when, and what is known of the alerts. A second sender cannot cancel it from the app (it is not
-theirs); a dispatcher or admin can dismiss it at the console, as with a ring. After a cancel, presses raise nothing for 30 s
-(`cooling_down`).
+theirs); a dispatcher or admin can dismiss it at the console, as with a ring. Whoever may send
+may press again at once after a cancel, their own or anyone's (decided 2026-12-25): `cooldown_until` is always null.
+
+**Details (decided 2026-12-25).** The sender may say what the call may be: an event type (one tap, from the list's
+`types`) and a note of up to 200 characters. Both are optional, with the press or after it while the page is open, and
+never hold up or refuse a press: a type the hub no longer has is left out, a long note is cut. Unconfirmed.
+
+- The **type** leads the notification's body ("Structure fire · Incoming page"). Given after the press, it changes the
+  notification in place without a sound.
+- The **note** is the sender's own words, so it is never in a notification: only in the app and at the console.
+- Both go with a cancel, and are kept in the event log and the CSV export.
+- An older hub has no `types`: the app then offers and sends none.
 
 **Cancel.** Only one's own press, from any of one's phones (`my_key`). It tells the same phones that were alerted.
 
@@ -643,6 +654,12 @@ pre-alerts are (90 days, in the CSV export).
 **What it writes.** The pre-alert tables in `cad.sqlite` and their event-log lines, plus the line a match puts on the
 incident as for a ring. No incident, unit, note or alarm is created or changed. This is one of the app's few allowed
 writes (see Scope).
+
+**What `delivery` answers**, read from section 4.3's outbox, never waiting for a send:
+
+- `queued`: a message is still going to `phones` phones (`null`: not worked out yet).
+- `handed_off`: the push service took one for `phones` phones. A phone it refused, or one still being tried again, is not counted.
+- `none` (`phones` is `null`): no phone has one or is going to: push is off, no phone is registered, everyone chose off, the push service refused them all, or it has taken nothing 30 s after the hub took the press. What was answered `handed_off` stays so (the phone may sign out after), and a read that fails never answers `none`.
 
 **Delivery** is section 4.3's, built. The `incoming_page` feature flag is off until it is switched on, and needs `[prealert]` and the `push` and `auth` features on.
 
@@ -1393,7 +1410,7 @@ In this order. `<hub host>` is the hub's hostname.
 task; no build). Off, every `/api/v1` path but `meta` is a 404.
 
 **`off` is a pause, not a sign-out.** Switching on again revives every session. To end a phone for good, revoke it
-(Settings > Users > its device) or deactivate the person, **while it is on**. A person who leaves must be deactivated in
+(Settings > Users > the person > Phones) or deactivate the person, **while it is on**. A person who leaves must be deactivated in
 Settings > Users: removing them from Cloudflare Access alone doesn't end their phone's sign-in.
 
 With `reads` alone and no device push, a phone not opened for 30 days signs in again.
@@ -1474,8 +1491,10 @@ caps and rate limits as `/api/v1`, and never reaches `CadApi`. The token and rev
   Another task's cache (a task draining across a handoff) can be at most 5 seconds stale. A task that lost the lease
   writes nothing, so a code or refresh token sent to it is not spent. `/api/v1` accepts an access token up to 30 seconds
   past its `exp`.
-- `/api/cad/devices` (GET, POST `{action: revoke, id}`) is the console's side (Settings > Users: devices, and "My devices"
-  for anyone). App admins see and revoke everyone's; a platform admin's device only a platform admin (or its owner). `AuthService.add_revoke_hook(fn(device))` registers a hook called when a device is revoked (a failing hook is
+- `/api/cad/devices` (GET, POST `{action: revoke, id}`) is the console's side (Settings > Users: each person's phones,
+  and one's own for anyone). Each row also says `rig` (the phone chosen for the person's rig) and, for an active one
+  where push is on, `alerts`: `ok` (registered, nothing has refused it), `none`, `denied` (turned off on the phone) or
+  `failing`. No push address or token. App admins see and revoke everyone's; a platform admin's device only a platform admin (or its owner). `AuthService.add_revoke_hook(fn(device))` registers a hook called when a device is revoked (a failing hook is
   logged and ignored): the push pull request removes the device's SNS endpoint there, and uses
   `AuthService.device_active(id)` before it sends (true only for a non-revoked device of an ACTIVE person, read from
   Settings now, so a deactivation counts even if the revoke that follows it failed).

@@ -219,8 +219,29 @@
   body.ro-settings #settings .s-content :is(input, select, textarea)[data-ro] { opacity: 0.7; }
 
   /* Users > Activity (settings.js sActivity): one line a row, wrapping in a narrow page */
-  .s-seen { white-space: nowrap; }
-  .s-rig { gap: var(--s-1); flex-wrap: wrap; }
+  .s-rig { gap: var(--s-2); flex-wrap: wrap; }
+
+  /* Users: the list (one line a person, the whole line opens them) and a person's page */
+  .s-person { border-block-end: var(--bw) solid var(--line); }
+  .s-person:last-child { border-block-end: 0; }
+  .s-person-row {
+    display: grid; align-items: center; column-gap: var(--s-3); min-block-size: var(--ctl-lg); padding-inline: var(--s-1);
+    grid-template-columns: minmax(8rem, 2fr) minmax(0, 0.8fr) 7.5rem 5rem 5rem 8rem 10rem;
+    color: var(--text); text-decoration: none;
+  }
+  .s-person-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; }
+  .s-person-row:hover { background: var(--hover); }
+  .s-p-name { font-weight: 600; }
+  .s-person.retired .s-person-row > span:not(.s-p-state) { opacity: 0.62; }
+  .s-allusers { align-self: start; display: inline-flex; align-items: center; min-block-size: var(--ctl); }
+  .s-phone { column-gap: var(--s-3); }
+  .s-p-alerts { justify-self: start; }
+  .s-seen { margin-block: 0 var(--s-2); }
+  .s-person-page { display: flex; flex-direction: column; gap: var(--gutter); }
+  .s-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr)); gap: var(--s-3); align-items: end; }
+  .s-fields :is(input[type=text], select) { flex: none; inline-size: 100%; max-inline-size: none; min-block-size: var(--ctl); }
+  .s-fields .check { min-block-size: var(--ctl); }
+  .s-rig-line { margin-block: var(--s-2) 0; }
   .s-act { max-block-size: none; }
   .s-act-row {
     display: grid; gap: var(--s-0) var(--s-3); align-items: baseline; padding-block: var(--s-1); border-block-end: var(--bw) solid var(--line);
@@ -489,7 +510,16 @@
     .s-act-row { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "t kind ip" "who who who" "sum sum sum"; }
     .s-act.one .s-act-row { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "t kind ip" "sum sum sum"; }
     .s-act-ip { justify-self: end; }
-    .s-seen { white-space: normal; flex: 1 1 100%; }
+    .s-person-row { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 0; padding-block: var(--s-1); }
+    .s-p-name { grid-column: 1; }
+    .s-p-call { grid-column: 2; }
+    .s-p-state { grid-column: 3; }
+    .s-p-role { grid-column: 1; }
+    .s-p-rig { grid-column: 2 / 4; }
+    .s-p-phones { grid-column: 1; }
+    .s-p-seen { grid-column: 2 / 4; }
+    .s-person-row > span:empty { display: none; }
+    .s-p-state { justify-self: end; }
     .sm-lab, .sm-url { flex: 1 1 100%; max-inline-size: none; }
     /* Tones: a card a pair (name first, then its tones and marks, its actions at the end) */
     .s-tones thead { display: none; }

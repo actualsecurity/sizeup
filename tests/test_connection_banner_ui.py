@@ -265,7 +265,7 @@ def test_the_banner_fits_a_phone(p):
 HELD = {"new-ver", "sv-go", "il-refresh", "pi-reload", "new-create", "d-accept", "d-dismiss", "d-close", "d-reopen", "c-close",
         "d-here-note", "note-add", "note-premise", "edit-save", "a-add", "r-refresh", "r-preview", "r-dispatch",
         "u-recommend", "u-preview", "u-send", "rc-delete", "rc-save", "sv-note-add", "sv-pp-add"}
-LOCAL = {"overview-open", "dispatch-open", "runcards-open", "lp-on", "sound", "fullscreen", "new-incident", "q-closed-toggle",
+LOCAL = {"overview-open", "dispatch-open", "runcards-open", "lp-on", "sound", "fullscreen", "new-incident", "q-closed-toggle", "duty-toggle",
          "map", "cameras", "side", "stacked", "ov-swap", "rv-nav", "rn-vedit", "rn-fold", "rn-folds", "rn-edit", "rn-open", "rn-back",
          "rn-ours", "rn-older", "rv-clear", "rv-other-toggle", "calls", "notes", "preplan", "hydrants", "sv-intel", "sv-clear",
          "sv-prev", "sv-next", "24h", "7d", "30d", "all", "il-map-btn", "il-review", "il-clear", "il-prev", "il-next",

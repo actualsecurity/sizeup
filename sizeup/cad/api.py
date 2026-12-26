@@ -46,6 +46,10 @@ GET  /api/cad/places?q=287 eb mm 10&near=lat,lon&iid=&limit=
 GET  /api/cad/places/map                  the maps' Common places layer: the department's located place names as
                                           GeoJSON, one point per spot (a site at its primary, all its addresses);
                                           ETag (304), the state's places_rev moves with them; read only: viewers too
+GET  /api/cad/responders[?call=<id>]      only on a hub with responder status on (else 404; whoami says "responders"):
+                                          {duty: [{name, callsign, place, since, until}], calls: {<id>: {counts, items:
+                                          [{name, callsign, status, to, eta_at, at, station, rig}]}}}: the open calls
+                                          (and `call`, a closed one) with an answer; signed in, active; ETag (304)
 GET  /api/cad/runcards                    run cards
 GET  /api/cad/airport                     the Airport map layer (#87): data/khpn_airport.geojson, with "airport" (where the
                                           field is) and "sources"; {} when the file isn't there
@@ -495,6 +499,7 @@ POST /api/cad/settings/alert_mutes        {action: mute {key: a health alert kin
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import datetime
@@ -1392,6 +1397,21 @@ class CadApi:
         except CadError:
             return False
 
+    def _responders(self, service, query: str, who) -> tuple:
+        """GET /api/cad/responders[?call=<id>]: who is coming to the open calls (and to `call`, one that is closed) and
+        who is on duty (ResponderService.console), for any signed-in person whose account is active: the levels of
+        sizeup/rbac.py, looked up without writing. 304 with the ETag of what they already have."""
+        try:
+            ok = who is not None and bool(who.email) and rbac.allows(self.cad.settings.standing_readonly(who.email), "active")
+        except CadError:
+            ok = False
+        if not ok:
+            return _json(403, {"error": f"{rbac.TITLE['active']}: who is responding"})
+        asked = (parse_qs(query).get("call") or [""])[0]
+        out = service.console(int(asked) if re.fullmatch(r"\d{1,12}", asked, re.ASCII) else None)
+        body = json.dumps(out, separators=(",", ":"), sort_keys=True).encode()
+        return 200, body, JSON, {"ETag": f'"{hashlib.sha256(body).hexdigest()[:16]}"', "Cache-Control": "private, no-cache"}
+
     def _notify(self, who) -> tuple[int, bytes, str]:
         """GET /api/cad/notify: Settings > System > Push notifications, admins only (ADMIN_READS: a topic's name is its
         only secret)."""
@@ -1492,7 +1512,9 @@ class CadApi:
         may = self.cad.settings.standing(who.email)["may"]
         admin = rbac.reaches(may, rbac.SECTION_TIER["users"])          # devices are the people's: the users tier
         if body is None:
-            return _json(200, devadmin.listing(svc, who.email, admin))
+            chosen = {r["rig_phone"] for r in self.cad.store.q(
+                "SELECT rig_phone FROM operators WHERE rig_unit != '' AND rig_phone != ''")}
+            return _json(200, devadmin.listing(svc, who.email, admin, chosen, self._alert_setups()))
         did = body.get("id")
         if (admin and may != "platform_admin" and isinstance(did, str)
                 and self._platform_device(svc, did, who.email)):    # an app admin never touches a platform admin
@@ -1505,6 +1527,18 @@ class CadApi:
             return _json(403, {"error": str(e)})
         except ValueError as e:
             return _json(400, {"error": str(e)})
+
+    def _alert_setups(self) -> dict | None:
+        """Which phones have alerts set up, or None where the hub can't say (no push, off, or its file not readable)."""
+        from sizeup.push import service as push
+        service = push.installed()
+        if service is None:
+            return None
+        try:
+            return service.setups()
+        except Exception as e:  # noqa: BLE001 - the list and Revoke don't wait on this
+            self.cad.log(f"CAD: users: phones' alert state not read ({type(e).__name__})")
+            return None
 
     def _platform_device(self, svc, did: str, actor: str) -> bool:
         """Is this another person's device, and they a platform admin?"""
@@ -1590,10 +1624,14 @@ class CadApi:
                 return self._datasources(parse_qs(query), who)
             if path == "/api/cad/notify":
                 return self._notify(who)
+            if path == "/api/cad/responders" and getattr(self.cad, "responders", None) is not None:
+                return self._responders(self.cad.responders, query, who)
             if path == "/api/cad/whoami":
                 out = self.cad.settings.whoami(who.email if who is not None else "")
                 if getattr(self.cad, "devices", None) is not None:      # the app's sign-in is on: its devices card
                     out["app_signin"] = True
+                if getattr(self.cad, "responders", None) is not None:   # responder status is on: the page asks for it
+                    out["responders"] = True
                 return _json(200, out)
             if path in ("/api/cad/activity", "/api/cad/export/activity.csv"):
                 return self._activity(parse_qs(query), who, csv=path.endswith(".csv"))

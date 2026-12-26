@@ -1368,8 +1368,24 @@ without Access record nothing here: the chronology and the settings audit are un
 `GET /api/cad/activity?email=&kind=&since=&limit=` (newest first) and
 `GET /api/cad/export/activity.csv`: an admin reads anyone's (no `email`: everyone's) and exports
 it; anyone else reads only their own (`403` for someone else's, and for the CSV). **Settings → Users**
-shows "last seen 3 min ago · 203.0.113.9" on each row and an **Activity** list (a kind filter, *All
-users* and CSV for admins; *My activity* for everyone else).
+has an **Activity** list (a kind filter, *All users* and CSV for platform admins; *My activity* for everyone else),
+and each person's page shows their last five lines and the address they were last seen from, to who may read them.
+
+### Settings → Users
+
+The list is one line a person (name, callsign, role, rig, phones signed in, last seen, new or inactive); a new
+sign-in is on top. A line says *Alerts not set up* when none of the person's signed-in phones has its alerts set up.
+A line opens that person's page (`#settings/app/users/<id>`): name, email, callsign, role,
+activate / deactivate, *Incoming page*, their rig, their phones and their recent activity. **Add** opens the new
+person's page. A part the viewer may not see is left out: phones are everyone's for an app admin and above, else
+one's own; activity is anyone's for a platform admin, else one's own.
+
+- **Rig:** "No phone signed in", "Their phone isn't chosen for this rig yet. It is chosen on the phone.", or "Rig
+  phone: <its name>". An admin can clear the choice, never make it.
+- **Phones:** name, app version, last seen, when the sign-in ends, Revoke, and what the hub knows of its alerts:
+  *set up* (registered and nothing has refused it, which is not proof that an alert arrives), *not set up*, *turned
+  off on the phone* or *failing*. No word where push is off.
+- A phone whose sign-in email is on nobody listed is under the list, to revoke.
 
 ### Your own choices: map layers (#823)
 

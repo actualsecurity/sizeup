@@ -1136,6 +1136,30 @@ def test_a_reading_that_joins_shows_the_page_inside_until_it_is_gone(tmp_path):
     assert out and ("queued", None) not in out
 
 
+@pytest.mark.parametrize("how", ["merge", "reading"])
+def test_a_state_read_just_before_the_join_was_done_shows_the_page_inside(tmp_path, how):
+    rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
+    src_, before = rig.cad.sources, [rig.cad.store.incident(p), rig.cad.store.incident(a)]    # the cards, read ...
+    if how == "merge":
+        src_.merge_page(p, a, "Lt. Test", nested=True)
+    else:
+        rep = rig.cad.store.one("SELECT * FROM source_reports WHERE source = 'paging' AND incident_id = ?", (p,))
+        data = json.loads(rep["data"])
+        src_.rematch_page(rep["ref"], p, data["at"], "47 Sampleford Avenue", data["units"], data)
+    assert before[0]["status"] == "queued" and rig.cad.store.incident(p)["status"] == "dismissed"
+    src_.merge_state(before)                                                                  # ... then decorated
+    assert before[0]["nested_in"]["into"] == a
+
+
+def test_a_separated_page_dismissed_meanwhile_is_never_shown_inside(tmp_path):
+    rig, a, p = came_out(tmp_path)
+    rig.cad.sources.separate_page(p, "Lt. Test")
+    before = [rig.cad.store.incident(p), rig.cad.store.incident(a)]
+    rig.cad.store.dismiss(p, operator="Lt. Test")
+    rig.cad.sources.merge_state(before)
+    assert "nested_in" not in before[0]
+
+
 def test_a_merge_that_fails_part_way_is_a_full_card_again(tmp_path, monkeypatch):
     rig, a, p = scene(tmp_path, "47 Dummerford Avenue")
     rev = None

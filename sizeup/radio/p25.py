@@ -268,7 +268,8 @@ def talker_name(src: str, tag: str, aliases: dict[str, str]) -> str:
 
 
 def parse_call(meta_path: Path, labels: dict[int, str], aliases: dict[str, str] | None = None,
-               record_all: bool = False) -> Call | None:
+               record_all: bool = False, alias_of: Callable[[str], str] | None = None) -> Call | None:
+    """alias_of (the county's only): the alias already known for a radio ID, for a key-up sent without its tag."""
     try:
         d = json.loads(meta_path.read_text())
     except (OSError, ValueError):
@@ -285,7 +286,7 @@ def parse_call(meta_path: Path, labels: dict[int, str], aliases: dict[str, str] 
         stop = float(d["stop_time_ms"]) / 1000.0
     length = _num(d.get("call_length_ms"))
     length = length / 1000.0 if length is not None else _num(d.get("call_length"))
-    turns = _turns(d, aliases)
+    turns = _turns(d, aliases, alias_of)
     _place(turns, start if _num(d.get("start_time_ms")) else None,
            stop if _num(d.get("stop_time_ms")) else None, length)
     units: list[str] = []
@@ -319,7 +320,7 @@ def _slot(v) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
 
 
-def _turns(d: dict, aliases: dict[str, str]) -> list[Turn]:
+def _turns(d: dict, aliases: dict[str, str], alias_of: Callable[[str], str] | None = None) -> list[Turn]:
     """One Turn per srcList entry (= per transmission), in audio order. A freqList entry (5.x: one
     per transmission, with "len") at a position no srcList entry has is a key-up too, talker unknown."""
     freqs: dict[float, dict] = {}
@@ -335,6 +336,8 @@ def _turns(d: dict, aliases: dict[str, str]) -> list[Turn]:
         src = str(s.get("src", "")).strip()
         src = "" if src in UNKNOWN_SRC else src
         tag = str(s.get("tag") or "").strip() if src else ""
+        if src and not tag and alias_of is not None:
+            tag = alias_of(src) or ""
         f = freqs.get(pos) or {}
         turns.append(Turn(pos, talker_name(src, tag, aliases) if src else "", src, tag, _num(f.get("len")),
                           _num(s.get("time")), int(_num(f.get("error_count"), 0) or 0),
@@ -896,6 +899,7 @@ class CallIngest:
         # JSON alone says who talked.
         self.grants: Callable[[str, int, float, float], list[tuple[float, str]]] | None = None
         self.alias_of: Callable[[str], str] = lambda src: ""
+        self.fill_tags = False      # alias_of for the call JSON's own untagged key-ups too (the county's)
         # The grant split (#819): its mode, the events of a live call (LiveTalk.cut_events) and of one from while sizeup
         # was down (LogEvents.events: trunk-recorder's log), and where its cuts are counted. Set by the app.
         self.grant_split = GrantSplit()
@@ -1071,7 +1075,8 @@ class CallIngest:
             self._seen.add(k)
             late = k in self._late
             self._late.discard(k)
-            call = parse_call(meta, self.labels, self.aliases, record_all=self.record_all)
+            call = parse_call(meta, self.labels, self.aliases, record_all=self.record_all,
+                              alias_of=self.alias_of if self.fill_tags else None)
             if call is None:
                 continue
             call.late = late

@@ -22,6 +22,8 @@ from .rev import rev_of
 SETTLE_EVERY_S = 0.5             # how soon after a CAD change settle() runs
 SWEEP_EVERY_S = 3600.0           # history older than a year goes
 MAX_BODY = 1024
+CONSOLE_FRESH_S = 5.0            # the console's answer is made again this long after, though nothing changed (expiry)
+CONSOLE_CALLS = 200              # open calls looked at, newest first
 IID = re.compile(r"[0-9]{1,12}")
 
 
@@ -32,6 +34,7 @@ class ResponderService:
         self._settled = None             # the CAD rev settle() last saw
         self._swept = None
         self._failed = ""                # said once, until it works again
+        self._console: tuple[tuple, dict] | None = None      # (what it was made from, the console's answer)
 
     def person(self, email: str) -> str:
         """The signed-in person as the module knows them (operators.id)."""
@@ -39,6 +42,25 @@ class ResponderService:
         if row is None:
             raise Inactive("this account is not active")
         return str(row["id"])
+
+    def console(self, asked: int | None = None) -> dict:
+        """GET /api/cad/responders (sizeup/cad/api.py): the answers to the open calls (and `asked`, a closed one being
+        looked at) and who is on duty, names only: no person or device id, no email, nothing of "in the area". Made
+        once for every console until an answer or duty changes, the CAD's rev moves or CONSOLE_FRESH_S passes."""
+        r = self.responders
+        key = (self.cad.store.rev, r.version(), int(r.clock() // CONSOLE_FRESH_S))
+        kept = self._console
+        if kept is None or kept[0] != key:
+            ids = [x["id"] for x in self.cad.store.q(
+                "SELECT id FROM incidents WHERE status NOT IN ('closed', 'dismissed') ORDER BY id DESC LIMIT ?",
+                (CONSOLE_CALLS,))]
+            duty = [{**_name(x["person"]), "place": x["place"]["name"] if x["place"] else None,
+                     "since": x["since"], "until": x["until"]} for x in r.on_duty()[0]]
+            kept = self._console = (key, {"duty": duty, "calls": _shown(r.glance(ids))})
+        out = kept[1]
+        if asked is not None and str(asked) not in out["calls"]:
+            out = {**out, "calls": {**out["calls"], **_shown(r.glance([asked]))}}
+        return out
 
     def turn(self) -> None:
         """One look: settle() if the CAD changed since the last, and now and then the sweep. Never raises."""
@@ -63,6 +85,18 @@ class ResponderService:
     def run(self, stop: threading.Event) -> None:
         while not stop.wait(SETTLE_EVERY_S):
             self.turn()
+
+
+def _name(person: dict) -> dict:
+    return {"name": person["name"], "callsign": person["callsign"] or ""}
+
+
+def _shown(calls: dict) -> dict:
+    """Responders.glance() as the console gets it."""
+    return {str(iid): {"counts": c["counts"], "items": [
+        {**_name(x["person"]), "status": x["status"], "to": x["to"], "eta_at": x["eta_at"], "at": x["updated_at"],
+         "station": (x.get("place") or {}).get("name"), "rig": (x.get("rig") or {}).get("name")}
+        for x in c["items"]]} for iid, c in calls.items()}
 
 
 def _handler(fn):
