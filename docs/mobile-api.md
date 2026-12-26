@@ -1820,7 +1820,7 @@ nested ("Same call?", [#1228](https://github.com/actualsecurity/sizeup/pull/1228
 more. Serving it must put the list under the call's `rev`: nesting, Separate and Merge change it without touching the
 call's own row, and the change stream (#561) has to announce the call.
 
-**What a unit's status means (#1237, spec only).** A unit gains an optional `state` (`available | dispatched |
+**What a unit's status means (#1237).** A unit has an optional `state` (`available | dispatched |
 responding | on_scene | out_of_service | other`) and `status_name`, so the app keeps no list of codes of its own. The
 hub works `state` out from the status's role in Settings > Lists as it is now: free is `available`, enroute is
 `responding`, no role (and an unknown code) is `other`, and the other roles keep their meaning. Both are under the
