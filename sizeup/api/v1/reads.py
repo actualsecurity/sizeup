@@ -138,10 +138,29 @@ class Reads:
     def incident_parts(self) -> list[tuple]:
         """[(store row, incident_revs of it)] for every listed call, for the lists and the change log."""
         rows = self._cad.store.incidents_lean()
+        self._acknowledged(rows)
         out = [(i, incident_revs(i, self._radio_stamp(i))) for i in rows]
         for iid in set(self._radio) - {i["id"] for i in rows}:
             self._radio.pop(iid, None)
         return out
+
+    def _acknowledged(self, rows: list[dict]) -> None:
+        """Puts on each notice who has acknowledged it (#1349; `responders`). Never costs the calls their list."""
+        service = self.responders()
+        if service is None:
+            return
+        try:
+            got = service.responders.acknowledged([i["id"] for i in rows if i.get("notice")])
+        except Exception as e:  # noqa: BLE001 - the class only
+            self.log(f"api v1: acknowledged: {type(e).__name__}")
+            return
+        for i in rows:
+            if i["id"] in got:
+                i["acknowledged"] = got[i["id"]]
+
+    def _ack_rev(self) -> int:
+        service = self.responders()
+        return 0 if service is None else service.responders.ack_rev
 
     def _radio_of(self, iid: int, principal) -> tuple[list[dict], list[dict]]:
         """(the call's radio rows as stored, newest first, with the audio fields; as the detail returns them)."""
@@ -223,7 +242,7 @@ class Reads:
         self._alarms.invalidate()
 
     def incidents_all(self):
-        return self._incidents.get(self._cad.store.rev)
+        return self._incidents.get((self._cad.store.rev, self._ack_rev()))
 
     def units_all(self):
         return self._units.get(self._cad.store.rev)
@@ -300,6 +319,7 @@ class Reads:
             full = self._cad.store.full(iid)
         except CadError:                                                # "no event N"
             return error(404, "not_found", "no such incident")
+        self._acknowledged([full])
         may = self.may(principal)
         _, radio = self._radio_of(iid, principal)
         premise = self._safe(lambda: self._cad.premise.for_incident(full, may))
