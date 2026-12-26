@@ -1293,13 +1293,18 @@ checked in `CadApi.post` and, for the monitor's own POSTs, in `server.py`):
 | deactivated (any role) | look only, "Your account is deactivated" |
 
 **Profiles** (#1273, `[mobile] features` with `"profiles"`, off by default): each person has a company (with its home
-firehouse), at most one rank, qualifications and an **app role** (firefighter, the default; chauffeur; officer). App
+firehouse), at most one rank, qualifications and an **app role** (Firefighter, the default; Chauffeur and Officer to
+start with). App
 admins and up set them on the person's page ([Settings → Users](#settings--users)), and keep the lists under Settings >
-Users > Companies and titles. Only a platform admin sets a platform admin's titles, and an app admin cannot remove a
-company, rank or qualification that a platform admin has. Renaming and reordering a list entry is fine for an app admin.
+Users > Companies and titles: companies, ranks, qualifications and app roles. Each qualification has a tick for whether
+it counts as a driver (ECC, LCC and RCC to start with), and each rank and qualification may name an app role to suggest
+(to start with: Lieutenant and up, Officer; a chauffeur qualification, Chauffeur), only one listed after what the person
+has, and an admin confirms. Removing an app role puts its people on Firefighter, which can be renamed, not removed.
+What a role may do is in the code (`rbac.APP_MAY`), by id: a role an admin adds does only what every member does.
+Only a platform admin sets a platform admin's titles, and an app admin cannot remove a
+company, rank, qualification or app role that a platform admin has. Renaming and reordering a list entry is fine for an app admin.
 Each person a removal clears gets their own line in the audit log. Company, rank and qualifications show to everyone
-signed in; app roles only to admins, and each person their own. For who counts as a driver only ECC, LCC and RCC do: a
-qualification the admins add does not. Each signed-in person picks their own
+signed in; app roles only to admins, and each person their own. Each signed-in person picks their own
 company in the profile menu > My profile (`/api/cad/profile`). A title or an app role gives no website access. The
 settings export carries none of it, and an import keeps what is there. **Off**, none of this shows: no tab, no fields,
 nothing on the list's lines; the hub refuses writes to it, and titles stored earlier count for nothing (nobody is asked

@@ -3,6 +3,7 @@ role, and who may write each. Every name, company and firehouse is invented."""
 
 import json
 import sqlite3
+import threading
 
 import pytest
 
@@ -209,12 +210,14 @@ def test_app_roles_are_the_admins_and_each_persons_own(api):
 
 
 def test_the_app_role_check_denies_by_default():
-    for role in rbac.APP_ROLES + ("", "chief", None):
+    for role in (*rbac.APP_MAY, "", "chief", None):
         assert rbac.app_allows({"active": True, "app_role": role}, "member")
         assert not rbac.app_allows({"active": False, "app_role": role}, "member")
         assert not rbac.app_allows({"active": True, "app_role": role}, "mark_a_call")
-    assert rbac.app_role_of("chief") == "firefighter"
-    assert not set(rbac.APP_ROLES) & set(rbac.ROLES)
+    assert rbac.app_allows({"active": True, "app_role": "probationary"}, "member")    # a role the admins added
+    assert not rbac.app_allows({"active": True, "app_role": "probationary"}, "mark_a_call")
+    assert not set(rbac.APP_MAY) & set(rbac.ROLES)
+    assert [r["id"] for r in profiles.DEFAULTS["app_roles"]] == list(rbac.APP_MAY)
 
 
 def test_the_columns_are_added_to_an_older_file(tmp_path):
@@ -230,3 +233,127 @@ def test_the_columns_are_added_to_an_older_file(tmp_path):
         assert {"company", "rank", "quals", "app_role"} <= {r["name"] for r in store.db.execute("PRAGMA table_info(operators)")}
         assert not [m for m in store.migrated if "operators" in m]       # (that would refill the run cards)
         store.db.close()
+
+
+def roles(api):
+    return api.cad.settings.profile_lists()["app_roles"]
+
+
+def test_the_admins_keep_the_app_roles_and_ids_stay(api):
+    assert [r["name"] for r in roles(api)] == ["Firefighter", "Chauffeur", "Officer"]
+    assert admin(api, VAL, action="add", list="app_roles", name="Probationary")[0] == 403
+    assert admin(api, AMY, action="add", list="app_roles", name="Probationary")[0] == 200
+    assert admin(api, AMY, action="edit", list="app_roles", id="chauffeur", name="Driver")[0] == 200
+    assert admin(api, AMY, action="move", list="app_roles", id="added-probationary", up=True)[0] == 200
+    assert [(r["id"], r["name"]) for r in roles(api)] == [
+        ("firefighter", "Firefighter"), ("chauffeur", "Driver"), ("added-probationary", "Probationary"), ("officer", "Officer")]
+    assert admin(api, AMY, action="assign", id=api.ids["Jordan"], app_role="added-probationary")[0] == 200
+    mine = get(api, "/api/cad/profile", JORDAN)[1]
+    assert (mine["app_role"], mine["app_role_name"]) == ("added-probationary", "Probationary")
+    log = api.cad.store.q("SELECT key FROM settings_audit WHERE key = 'app_roles/added-probationary'")
+    assert log
+
+
+def test_removing_an_app_role_puts_its_people_on_the_default(api):
+    admin(api, action="add", list="app_roles", name="Probationary")
+    admin(api, action="edit", list="quals", id="ecc", suggest="added-probationary")
+    admin(api, action="assign", id=api.ids["Jordan"], app_role="added-probationary")
+    assert admin(api, action="remove", list="app_roles", id="firefighter")[0] == 400       # the default stays
+    assert admin(api, action="remove", list="app_roles", id="added-probationary")[0] == 200
+    assert person(api, "Jordan")["app_role"] == "firefighter"
+    assert api.cad.settings.profile_lists()["quals"][0]["suggest"] == ""
+
+
+def test_an_added_roles_id_is_one_no_code_lists(api):
+    admin(api, action="remove", list="app_roles", id="officer")
+    assert api.cad.settings.profile_lists()["ranks"][0]["suggest"] == ""
+    for name_ in ("Officer", "Chief", "!!", "??"):
+        assert admin(api, action="add", list="app_roles", name=name_)[0] == 200
+    assert [r["id"] for r in roles(api)][-4:] == ["added-officer", "added-chief", "added-item", "added-item-2"]
+    assert not any(k.startswith(profiles.ADDED_ROLE) for k in rbac.APP_MAY)
+
+
+def test_an_app_admin_cannot_remove_the_app_role_a_platform_admin_has(api):
+    admin(api, action="assign", id=api.ids["Casey"], app_role="officer")
+    assert admin(api, AMY, action="remove", list="app_roles", id="officer")[0] == 403
+    assert admin(api, action="remove", list="app_roles", id="officer")[0] == 200
+
+
+def test_drivers_and_suggestions_start_as_before_and_are_the_admins(api):
+    have = api.cad.settings.profile_lists()
+    assert [(r["id"], r["suggest"]) for r in have["ranks"]] == [(r, "officer") for r in (
+        "chief", "assistant-chief", "captain", "lieutenant")]
+    assert [(q["driver"], q["suggest"]) for q in have["quals"]] == [(True, "chauffeur")] * 3
+    assert admin(api, action="edit", list="quals", id="ecc", driver=False, suggest="")[0] == 200
+    assert admin(api, action="add", list="quals", short="BOAT", name="Boat Chauffeur", driver=True)[0] == 200
+    assert admin(api, action="add", list="ranks", short="SGT", name="Sergeant")[0] == 200
+    have = api.cad.settings.profile_lists()
+    assert [q["driver"] for q in have["quals"]] == [False, True, True, True]
+    assert have["quals"][-1]["suggest"] == have["ranks"][-1]["suggest"] == ""
+    assert admin(api, action="edit", list="quals", id="ecc", suggest="nobody")[0] == 400
+    assert admin(api, action="edit", list="quals", id="ecc", driver="yes")[0] == 400
+
+
+def test_what_others_see_of_a_title_is_its_names_only(api):
+    have = api.cad.settings.profile_lists()
+    got = profiles.person_fields({"rank": "captain", "quals": "ecc"}, have)
+    assert set(got["rank"]) == set(got["quals"][0]) == {"id", "short", "name"}
+
+
+def test_the_audit_log_shows_others_nothing_of_an_app_role_not_even_that_it_changed(api):
+    admin(api, action="add", list="app_roles", name="Probationary")
+    admin(api, action="assign", id=api.ids["Jordan"], app_role="added-probationary")
+    admin(api, action="assign", id=api.ids["Val"], app_role="chauffeur", rank="captain")
+    admin(api, action="remove", list="app_roles", id="added-probationary")
+
+    def rows(email):
+        return [(r["key"], r["old"], r["new"]) for r in get(api, "/api/cad/settings/audit", email)[1]["audit"]
+                if r["section"] == "users" and r["key"] in ("Jordan", "Val")]
+
+    of = lambda email, name_: [(old, new) for k, old, new in rows(email) if k == name_]
+    assert sum("app_role" in new for _, new in of(AMY, "Jordan")) == 2                    # given, then taken away
+    assert len(of(VAL, "Jordan")) == len(of(AMY, "Jordan")) - 2                           # neither row for another
+    assert ("{}", "{}") not in of(VAL, "Jordan") and any("app_role" in new for _, new in of(VAL, "Val"))    # own: whole
+    assert any("captain" in new for _, new in of(JORDAN, "Val"))                          # the rank stays
+    assert all("app_role" not in old + new for old, new in of(JORDAN, "Val"))
+
+
+@pytest.mark.parametrize("first", ["list", "person"])
+def test_two_writes_at_once_lose_neither(api, monkeypatch, first):
+    """The first is held between its read and its write; the second waits for it."""
+    admin(api, action="add", list="app_roles", name="Probationary")
+    s = api.cad.settings
+    reading, go = threading.Event(), threading.Event()
+    real = profiles.stored if first == "person" else profiles.new_id
+
+    def slow(*args):
+        monkeypatch.undo()
+        out = real(*args)
+        reading.set()
+        go.wait(5)
+        return out
+
+    monkeypatch.setattr(mapview, "load_firehouses", lambda *a: HOUSES)
+    jordan = api.ids["Jordan"]
+    if first == "person":
+        a = {"action": "assign", "id": jordan, "app_role": "added-probationary"}
+        b = {"action": "remove", "list": "app_roles", "id": "added-probationary"}
+        monkeypatch.setattr(profiles, "stored", slow)
+    else:
+        a = {"action": "add", "list": "quals", "short": "ONE", "name": "One"}
+        b = {"action": "add", "list": "quals", "short": "TWO", "name": "Two"}
+        monkeypatch.setattr(profiles, "new_id", slow)
+    one = threading.Thread(target=s.post, args=("profiles", a))
+    two = threading.Thread(target=s.post, args=("profiles", b))
+    one.start()
+    assert reading.wait(5)
+    two.start()
+    two.join(0.3)
+    assert two.is_alive()
+    go.set()
+    one.join(5)
+    two.join(5)
+    if first == "person":
+        assert s.store.one("SELECT app_role FROM operators WHERE id = ?", (jordan,))["app_role"] == ""
+    else:
+        assert [q["short"] for q in s.profile_lists()["quals"]][-2:] == ["ONE", "TWO"]
