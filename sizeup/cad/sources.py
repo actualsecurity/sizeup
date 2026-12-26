@@ -4635,6 +4635,87 @@ class Sources:
                     and self.store.one("SELECT 1 AS x FROM source_reports WHERE incident_id = ? AND source = ? LIMIT 1",
                                        (t["id"], PAGING)) is None)
 
+    def call_pages(self, ids: list[int]) -> dict[int, list[dict]]:
+        """{incident id: its 60 Control pages, oldest first} for those of `ids` that have one (#1271), as the console
+        shows them on the call: the clips linked to it (opened by one, or attached or merged into it), and the clips of
+        each page card shown inside it as "Same call?" (merge_state's own rule). {at, type, channel, text, opened,
+        nested, incident_id (a nested one's own card)}. The words are as heard: the caller scrubs them."""
+        if not ids:
+            return {}
+        marks = ",".join("?" * len(ids))
+        inside: dict[int, int] = {}                          # a nested page's card -> the call it is shown in
+        cards = []
+        for r in self.store.q(f"SELECT DISTINCT card_id FROM page_merges WHERE nested = 1 AND into_id IN ({marks})",
+                              list(ids)):
+            try:
+                cards.append(self.store.incident(r["card_id"]))
+            except CadError:
+                continue
+        self.merge_state(cards)
+        for c in cards:
+            into = (c.get("nested_in") or {}).get("into")
+            if into in ids:
+                inside[c["id"]] = into
+        rows = self.cad.comms.page_rows([*ids, *inside])
+        if not rows:
+            return {}
+        holders = sorted({r["incident_id"] for r in rows})
+        marks = ",".join("?" * len(holders))
+        heard: dict[str, str] = {}                           # clip -> the kind of call its page said
+        first: dict[int, set] = {}                           # call -> the clips of the page that made it
+        reported: dict[int, set] = {}                        # event -> the clips its paging reports hold
+        made = {r["id"]: r["source_ref"] for r in self.store.q(
+            f"SELECT id, source_ref FROM incidents WHERE source = ? AND id IN ({marks})", (PAGE_SOURCE, *holders))}
+        for r in self.store.q(f"SELECT incident_id, data FROM source_reports WHERE +source = ? AND incident_id IN "
+                              f"({marks}) ORDER BY first_seen", (PAGING, *holders)):
+            d = json.loads(r["data"] or "{}")
+            said = str((d.get("f") or {}).get("type") or "") if d.get("type_heard") not in ("", None, "Unknown") else ""
+            clips = [str(x) for x in d.get("pages") or ()]
+            for x in clips:
+                heard[x] = said or heard.get(x, "")
+            reported.setdefault(r["incident_id"], set()).update(clips)
+            if made.get(r["incident_id"]) and d.get("ref") == made[r["incident_id"]]:
+                first[r["incident_id"]] = set(clips)
+
+        def its_own(r) -> bool:                              # put on it as a page, or by a person, or in its report
+            return r["why"] in ("page", "manual") or r["id"] in reported.get(r["incident_id"], ())
+
+        # linked some other way only (the words named its address): not listed where the clip is another event's page
+        loose = sorted({r["id"] for r in rows if r["incident_id"] not in inside and not its_own(r)})
+        elsewhere: dict[str, set] = {}
+        if loose:
+            given = json.dumps(loose)
+            for r in self.store.q(
+                    "SELECT traffic_id AS clip, incident_id FROM radio_links WHERE why = 'page' AND traffic_id IN "
+                    "(SELECT value FROM json_each(?)) UNION SELECT j.value, s.incident_id FROM source_reports s, "
+                    "json_each(s.data, '$.pages') j WHERE s.source = ? AND s.incident_id IS NOT NULL AND j.value IN "
+                    "(SELECT value FROM json_each(?))", (given, PAGING, given)):
+                elsewhere.setdefault(str(r["clip"]), set()).add(r["incident_id"])
+
+        def rank(r) -> int:                                  # which of two links of one clip is told
+            return 1 if r["incident_id"] in inside else 0 if its_own(r) else 2
+
+        out: dict[int, list] = {}
+        seen: set = set()
+        for r in sorted(rows, key=lambda r: (rank(r), r["start"], r["id"])):
+            card = r["incident_id"] if r["incident_id"] in inside else None
+            call = inside.get(r["incident_id"], r["incident_id"])
+            if (call, r["id"]) in seen or (rank(r) == 2 and elsewhere.get(r["id"], set()) - {call}):
+                continue
+            seen.add((call, r["id"]))
+            out.setdefault(call, []).append({
+                "at": r["start"], "type": heard.get(r["id"], ""), "channel": r.get("channel") or "",
+                "text": r.get("fixed_text") or r.get("text") or "", "opened": False, "nested": card is not None,
+                "incident_id": card, "clip": r["id"]})
+        for call, pages in out.items():
+            pages.sort(key=lambda p: (p["at"], p["clip"]))
+            opener = next((p for p in pages if not p["nested"] and p["clip"] in first.get(call, ())), None)
+            if opener is not None:
+                opener["opened"] = True
+            for p in pages:
+                del p["clip"]
+        return out
+
     def merge_state(self, incs: list[dict]) -> None:
         """Each page card's merge (decorate): merge_offer {into, ref, address, why} on a queued one the score offered
         it for (the incident still open), merged_into {into, ref} on one a person merged (its undo), apart {into, ref}

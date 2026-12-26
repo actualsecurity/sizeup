@@ -138,10 +138,40 @@ class Reads:
     def incident_parts(self) -> list[tuple]:
         """[(store row, incident_revs of it)] for every listed call, for the lists and the change log."""
         rows = self._cad.store.incidents_lean()
-        out = [(i, incident_revs(i, self._radio_stamp(i))) for i in rows]
+        self._acknowledged(rows)
+        pages = self._calls_pages([i["id"] for i in rows], True) or {}   # (True as _radio_stamp: a signed-in person)
+        out = [(i, incident_revs(i, self._radio_stamp(i), pages.get(i["id"], []))) for i in rows]
         for iid in set(self._radio) - {i["id"] for i in rows}:
             self._radio.pop(iid, None)
         return out
+
+    def _calls_pages(self, ids: list[int], principal) -> dict | None:
+        """{id: the call's pages} (#1271), None when they could not be read: then `pages` is left out, and the calls
+        and their change scan go on."""
+        try:
+            with sourcekeys.request_context(principal):
+                return self._cad.sources.call_pages(ids)
+        except Exception as e:  # noqa: BLE001 - the class only
+            self.log(f"api v1: pages: {type(e).__name__}")
+            return None
+
+    def _acknowledged(self, rows: list[dict]) -> None:
+        """Puts on each notice who has acknowledged it (#1349; `responders`). Never costs the calls their list."""
+        service = self.responders()
+        if service is None:
+            return
+        try:
+            got = service.responders.acknowledged([i["id"] for i in rows if i.get("notice")])
+        except Exception as e:  # noqa: BLE001 - the class only
+            self.log(f"api v1: acknowledged: {type(e).__name__}")
+            return
+        for i in rows:
+            if i["id"] in got:
+                i["acknowledged"] = got[i["id"]]
+
+    def _ack_rev(self) -> int:
+        service = self.responders()
+        return 0 if service is None else service.responders.ack_rev
 
     def _radio_of(self, iid: int, principal) -> tuple[list[dict], list[dict]]:
         """(the call's radio rows as stored, newest first, with the audio fields; as the detail returns them)."""
@@ -223,7 +253,7 @@ class Reads:
         self._alarms.invalidate()
 
     def incidents_all(self):
-        return self._incidents.get(self._cad.store.rev)
+        return self._incidents.get((self._cad.store.rev, self._ack_rev()))
 
     def units_all(self):
         return self._units.get(self._cad.store.rev)
@@ -300,12 +330,15 @@ class Reads:
             full = self._cad.store.full(iid)
         except CadError:                                                # "no event N"
             return error(404, "not_found", "no such incident")
+        self._acknowledged([full])
         may = self.may(principal)
         _, radio = self._radio_of(iid, principal)
         premise = self._safe(lambda: self._cad.premise.for_incident(full, may))
         preplan = self._safe(lambda: self._cad.preplan.for_incident(full, may))
+        said = self._calls_pages([iid], principal)
+        pages = None if said is None else said.get(iid, [])
         body = incident_detail(full, premise, preplan, radio, self.unit_names(),
-                               self.alarm_ids(iid))
+                               self.alarm_ids(iid), pages)
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
