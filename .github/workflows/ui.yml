@@ -57,7 +57,7 @@ jobs:
         run: |
           set -eu
           python tools/ci_shard.py --files | bash tools/ci_ui_files.sh > /tmp/ui-all.txt
-          awk -v s=${{ matrix.shard }} 'NR % 2 == s % 2' /tmp/ui-all.txt > /tmp/ui-files.txt
+          python tools/ci_shard.py ${{ matrix.shard }} 2 --from /tmp/ui-all.txt > /tmp/ui-files.txt
           echo "ui shard ${{ matrix.shard }}/2: $(wc -l < /tmp/ui-files.txt) of $(wc -l < /tmp/ui-all.txt) files"
           test -s /tmp/ui-files.txt
       - name: pytest (browser tests)
