@@ -1464,9 +1464,12 @@ the background start again.
 **"In the rig" only after the firehouse.** A phone gives a rig's place only if the hub has seen it at the firehouse on
 this call: two fixes in a row there. Neither an `arrived` answer nor a yes replaces that; a yes from a phone never seen
 there changes nothing. Such a person stays `on_way` (or `at_firehouse`, by their answer) until it ends, and is never
-asked. A phone that has been seen there is `in_rig` by the person's own `in_rig: true`, or by the hub, only when it is
-now away and the rig went out within 3 minutes before or after it moved away (the assignment's en route time, else on
-scene).
+asked. A phone that has been seen there is `in_rig` only once it is away from it, and then either:
+
+- by the hub, when it left within 3 minutes before or after the rig went out (the assignment's en route time, else on
+  scene). Not for one that got there after the rig had gone, or stayed; and not for a departure the hub didn't see
+  (more than 2 minutes without a fix, or a handover in between);
+- or by the person's own `in_rig: true`, made after being seen there and once the rig is out.
 
 **The app says so.** At the moment its phone starts to give the rig's place by the hub's own finding (`phase` `in_rig`,
 `reason` not `standby`, no tap of theirs), the app raises a notification of its own, "You're shown as <rig>", with a
@@ -1538,12 +1541,13 @@ the answers (10.3), the sharing yes or no, the person's own in-the-rig taps, and
 **Handover.** Choices, taps and two marks survive, "seen at the firehouse" and "in the rig" (person, phone, rig, call,
 since when); places do not. A deploy during a call does not ask the crew again: a phone marked in the rig is `in_rig`
 and gives the rig's place at its next fix, and the guards above apply as before. One marked only as seen at the
-firehouse is `left` or `at_firehouse` again by its next fixes. A standby answers writes with 503 and the app sends the
+firehouse is `left` or `at_firehouse` again by its next fixes, and its departure, if the hub had seen it, is kept with
+the mark (a time, no place). A standby answers writes with 503 and the app sends the
 next fix.
 
 **Limits.** As 6.1: every 5 to 10 s moving, 30 s stopped, at most 10 fixes a request, nothing older than 300 s or less
 accurate than 100 m, at most one in 2 s for a phone, a jump refused once. The numbers of this section are **first
-guesses, to be set after real calls,** and the hub holds them as named constants in one place:
+guesses, to be set after real calls,** and the hub holds them as named constants in one place (6.1 uses the same):
 
 | Constant | Value | What |
 |---|---|---|
@@ -1551,6 +1555,7 @@ guesses, to be set after real calls,** and the hub holds them as named constants
 | `FOLLOW_AWAY_M` | 250 m | away from it |
 | `FOLLOW_FIXES` | 2 | fixes in a row that settle at, away or contradicted |
 | `FOLLOW_WENT_OUT_S` | 3 min | the rig going out, either side of the phone leaving |
+| `FOLLOW_GAP_S` | 2 min | the longest silence across a departure that still tells when it was |
 | `FOLLOW_ON_WAY_S` | 45 min | on the way, from the pick |
 | `FOLLOW_PICK_S` | 60 min | a pick that never reached "in the rig" |
 | `FOLLOW_ASK_S` | 15 min | an unanswered question after leaving |
