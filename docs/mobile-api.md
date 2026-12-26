@@ -1072,6 +1072,57 @@ more hub code, a signed URL), or Apple's PushToTalk framework (unverified for re
   gap, or `lost`, play the clip from where live stopped.
 - **Station away.** `live_available` is false and nothing streams. Recordings still work.
 
+#### A channel that can't stream (#1394, feature `listen_clips`)
+
+Designed, not built. A picked channel is silent in a listen when its P25 system doesn't stream live at the station, when
+the station has no receiver on it, or when it was left out for room. `[mobile] features` `"listen_clips"` (only with
+`"listen"`; off by default) adds two things. The station does not change, and the console neither.
+
+**`hear` in `GET /api/v1/channels`** (and `hear_why`), under the list's `rev`. All of it is in what the station already
+posts to `/api/station/state`. The first row that fits:
+
+| `hear` | `hear_why` | When | Read from |
+|---|---|---|---|
+| left out | | the station has not reported to this hub process yet (a restart) | `Hub.status` is None |
+| `none` | `station_away` | the station is not connected | `cad.station_here()` |
+| `none` | `no_receiver` | its receiver's row says `off`, `absent`, `ambiguous` or `down` | `status.radios[]` |
+| left out | | its receiver's row is missing or says anything else but `ok` | `status.radios[]` |
+| `live` | | the station streams, and for a talkgroup its system does | `relay.station_live()` (`status.caps` has `live_audio`); `status.live_audio.p25.systems` |
+| `after` | | otherwise: recordings only | |
+
+- **An FM or airband channel's row** is one whose `label` is the channel's. One dongle may carry several airband
+  channels: a row whose `freqs[]` has the label, not `elsewhere`, counts too. Any such row `ok` is a receiver.
+- **A talkgroup's row** is its system's: the one whose `system` is the system's name; the county's is the one whose
+  `label` is `P25_MODE`, with no `system`.
+- **A system's live switch** is `live_audio.p25.systems`: the systems with `live` and `per_tx` on. No `p25` there (no
+  system is on, or the station is older): no talkgroup streams. The handler's PR writes this key into
+  `contracts/schemas/station-state.schema.json`.
+- A channel whose `hear` is not `live` is not asked of the station for a phone, so it takes none of the phones' room and
+  is not in `waiting`.
+- Both fields are plain strings, not `enum`s, so a generated client does not fail on a later value.
+- **Last heard** is `last_heard_at`, which the list already has: nothing to add on the hub.
+
+**`recording` lines** in a listen opened with `recordings=true`. The line names the clip and the app fetches it as any
+recording: the token in the header, the same checks, `Range`, mu-law. Sound in the line would have the listen read and
+encode each clip for each listener, and hold live audio behind it.
+
+- **Which.** A transmission on a channel of the listen whose audio the hub has, where at some time since it was keyed the
+  channel could not stream for this listen (`hear` `after`, or in `waiting`).
+- **Never twice.** One id is sent once in a listen. Where part of it went live (the channel lost its room midway),
+  `from_s` says where live stopped; all of it heard live, no line. The app also keeps the ids it has played, over
+  reconnects, and skips a `recording` for a clip an `end` named.
+- **Nothing old.** Only one that ended at most 60 s ago, and after the listen opened (or after `since`). The app drops one
+  still waiting 60 s after it ended, an emergency's excepted.
+- **One queue.** The app puts it in the live queue by the same order (an emergency, then our fire and EMS, then air
+  time): one sound at a time. An alert goes first: a recording is paused for it and resumed.
+- **Fetching.** After a short random wait (under 1 s: many phones hear of one clip together); on 503 again after
+  `Retry-After`, while it is still fresh.
+- **Hub work.** The radio log is read at most every 2 s for all listens together, by its start index, the newest rows of
+  the last few minutes (bounded), and only while some listen with `recordings` has a channel that can't stream. Nothing
+  per channel, nothing added to the station's posts, no write. A listen remembers a bounded number of sent ids and live
+  spans. Who may hear each is checked as for the listen's channels.
+- **Older apps** don't ask, so get none; their parser skips a line type it does not know.
+
 #### Cost and limits
 
 Measured on 2026-12-24 on a development Mac over loopback (no TLS, no tunnel), with the real relay and ring, one
