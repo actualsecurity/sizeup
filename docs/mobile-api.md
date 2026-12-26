@@ -450,8 +450,8 @@ change, at-least-once delivery deduplicated by `(kind, id, rev)` (`rev` is compa
   phone a seq it already has. The log never writes to cad.sqlite.
 - Writes to it are batched off the request path, and none happen at startup (the startup-writes rule, PR #507).
 - **As built (#561):** `sizeup/api/v1/changelog.py` (the log, the recorder, the feed), `changes.py`, `stream.py`, `rev.py`.
-  The log lives in `hub.sqlite`; kinds so far are `incident`, `unit` and `alarm` (the radio log, incoming pages and
-  positions are not logged); a deletion is a row with an empty `rev`. `410 cursor_too_old` carries `oldest` (the smallest cursor still
+  The log lives in `hub.sqlite`; kinds are `incident`, `unit`, `alarm`, `responders`, `duty` and `incoming_page` (the radio
+  log and positions are not logged); a deletion is a row with an empty `rev`. `410 cursor_too_old` carries `oldest` (the smallest cursor still
   served), `409 epoch_changed` the new `epoch`. Events: `hello`, `change`, `heartbeat`, `close`.
   **DEVIATION from the design:** the SSE `id` and `Last-Event-ID` carry `<epoch>-<seq>` (not a bare cursor), so
   EventSource's automatic resume gets epoch validation; the plain `after` + `epoch` form still works, and a seq with no
@@ -1757,7 +1757,7 @@ It holds what changes how a crew arrives or works, and nothing else:
 
 To replace IamResponding in the app. **Served behind the `responders` feature, off by default:** `[mobile] features` with
 `auth` and `responders` (the hub refuses to start with `responders` and no `auth`). The web console shows none of it
-yet, and the app polls until the live kinds below are built.
+yet. The app hears of changes by the kinds below, and polls too.
 
 | Endpoint | What |
 |---|---|
@@ -1883,7 +1883,7 @@ still be that one.
 **Kept.** A waiting arrival is in the area's overwritten object (10.4), not in `hub.sqlite`. An automatic duty is a duty:
 its changes are kept 1 year like the others, so the history does show when the person was on at which firehouse.
 
-**Live updates (#561, not merged yet: #653).** Two new change kinds, both visible to every signed-in person: `responders`
+**Live updates (#561).** Two change kinds, both visible to every signed-in person: `responders`
 (id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`
 and `ETag` also cover `mine` (never `server_time`), so as with an incident's detail the app takes an entry as "refetch"
 and does not compare the two. Expiry changes a list without a write, so the recorder also checks on a timer. A client

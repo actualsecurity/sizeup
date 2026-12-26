@@ -173,7 +173,7 @@ from sizeup import fence as fence_mod
 from sizeup import memdiag
 from sizeup import sourcekeys
 from sizeup.api.v1 import errors as v1_errors
-from sizeup.api.v1.changelog import STREAM_WRITE_S, ChangeLog, Feed, alarm_follow, cad_follow, reads_visible
+from sizeup.api.v1.changelog import STREAM_WRITE_S, ChangeLog, Feed, alarm_follow, cad_follow, crew_follow, reads_visible
 from sizeup.api.v1.handler import V1
 from sizeup.cad import prefs as prefs_mod
 from sizeup import rbac
@@ -745,7 +745,11 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                           cad_follow(v1.reads), lambda: v1.switches.allows("stream"),
                           fence_ok=gate.fence.ok if gate.fence is not None else None, report=access_log,
                           alarms=alarm_follow(v1.reads), alarms_changed=v1.reads.alarms_changed,
-                          lists_changed=v1.reads.lists_changed)
+                          lists_changed=v1.reads.lists_changed,
+                          crew=crew_follow(v1.reads, v1.switches.allows, access_log),
+                          crew_version=None if (who := v1.reads.responders()) is None else who.responders.version)
+        if who is not None:                  # answers and duty are not CAD commits: their module says when it wrote
+            who.responders.on_change = v1.changes.crew_changed
         if mobile_auth is not None:       # without the sign-in the feed has neither check, and answers 503
             v1.changes.visible = reads_visible(v1.reads)
             v1.changes.valid = mobile_auth.valid
