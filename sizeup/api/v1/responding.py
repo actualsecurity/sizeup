@@ -21,6 +21,8 @@ from .rev import rev_of
 
 SETTLE_EVERY_S = 0.5             # how soon after a CAD change settle() runs
 SWEEP_EVERY_S = 3600.0           # history older than a year goes
+RECONCILE_EVERY_S = 10.0         # automatic duty: how soon an arrival's 5 minutes are seen
+RECONCILE_MIN_S = 3.0            # ... and no oftener than this, however often calls change
 MAX_BODY = 1024
 CONSOLE_FRESH_S = 5.0            # the console's answer is made again this long after, though nothing changed (expiry)
 CONSOLE_CALLS = 200              # open calls looked at, newest first
@@ -33,6 +35,8 @@ class ResponderService:
         self.responders, self.cad, self.leader, self.log, self.clock = responders, cad, leader, log, clock
         self._settled = None             # the CAD rev settle() last saw
         self._swept = None
+        self._reconciled = None          # (when, the CAD rev)
+        self.consoled = True             # False: a hub with `area` alone, whose console shows nothing of this
         self._failed = ""                # said once, until it works again
         self._console: tuple[tuple, dict] | None = None      # (what it was made from, the console's answer)
 
@@ -63,24 +67,42 @@ class ResponderService:
         return out
 
     def turn(self) -> None:
-        """One look: settle() if the CAD changed since the last, and now and then the sweep. Never raises."""
+        """One look: settle() if the CAD changed since the last, now and then the sweep, then the area's. Never raises,
+        and one that fails holds up none before it: the area's store is last."""
         try:
             if not self.leader():
                 self._settled = None     # a task that takes over settles at once
                 return
-            rev = self.cad.store.rev
-            if rev != self._settled:
-                self.responders.settle()
-                self._settled = rev
-            now = self.clock()
-            if self._swept is None or now - self._swept >= SWEEP_EVERY_S:
-                self._swept = now
-                self.responders.sweep()
-            self._failed = ""
-        except Exception as e:  # noqa: BLE001 - the class only: tried again at the next turn
-            if type(e).__name__ != self._failed:
-                self._failed = type(e).__name__
-                self.log(f"responders: {self._failed}")
+        except Exception:  # noqa: BLE001
+            return
+        failed = ""
+        for step in (self._settle, self._sweep, self.responders.work_out_circles, self._reconcile):
+            try:
+                step()
+            except Exception as e:  # noqa: BLE001 - the class only: tried again at the next turn
+                failed = type(e).__name__
+                if failed != self._failed:
+                    self.log(f"responders: {failed}")
+        self._failed = failed
+
+    def _settle(self) -> None:
+        rev = self.cad.store.rev
+        if rev != self._settled:
+            self.responders.settle()
+            self._settled = rev
+
+    def _sweep(self) -> None:
+        now = self.clock()
+        if self._swept is None or now - self._swept >= SWEEP_EVERY_S:
+            self._swept = now
+            self.responders.sweep()
+
+    def _reconcile(self) -> None:
+        now, rev = self.clock(), self.cad.store.rev
+        since = None if self._reconciled is None else now - self._reconciled[0]
+        if since is None or since >= RECONCILE_EVERY_S or (rev != self._reconciled[1] and since >= RECONCILE_MIN_S):
+            self._reconciled = (now, rev)
+            self.responders.reconcile()
 
     def run(self, stop: threading.Event) -> None:
         while not stop.wait(SETTLE_EVERY_S):
@@ -109,7 +131,7 @@ def _handler(fn):
         try:
             return fn(ctx, service, service.person(ctx.principal.email), ctx.principal.device)
         except ResponderError as e:
-            return error(e.status, e.code, str(e), 30 if e.status == 503 else None)
+            return error(e.status, e.code, str(e), getattr(e, "retry_after_s", 30) if e.status == 503 else None)
     return handle
 
 
@@ -151,6 +173,13 @@ def put_response(ctx, service, person, device):
 
 
 @_handler
+def put_acknowledgement(ctx, service, person, device):
+    iid = _incident(ctx)
+    out = service.responders.acknowledge(person, device, iid, _body(ctx), service.cad.store.notice(iid))
+    return 200, {**out, "server_time": time.time()}
+
+
+@_handler
 def get_duty(ctx, service, person, device):
     return _list(ctx, service.responders.duty(person, device))
 
@@ -158,4 +187,21 @@ def get_duty(ctx, service, person, device):
 @_handler
 def put_duty(ctx, service, person, device):
     out = service.responders.set_duty(person, device, _body(ctx))
+    return 200, {**out, "server_time": time.time()}
+
+
+@_handler
+def get_area(ctx, service, person, device):
+    return _list(ctx, service.responders.area(person, device))
+
+
+@_handler
+def put_area_sharing(ctx, service, person, device):
+    out = service.responders.set_sharing(person, device, _body(ctx))
+    return 200, {**out, "server_time": time.time()}
+
+
+@_handler
+def put_area(ctx, service, person, device):
+    out = service.responders.report_area(person, device, _body(ctx))
     return 200, {**out, "server_time": time.time()}

@@ -12,10 +12,12 @@ passes it; a deployed hub takes https app links."""
 from __future__ import annotations
 
 import os
+import os
 import threading
 import time
 from typing import Mapping
 
+from sizeup.area_blob import S3AreaBlob
 from sizeup.responders import CadCalls, CadPeople, CadRigs, Responders
 
 from .auth import AuthConfig, AuthService, Client
@@ -65,17 +67,34 @@ def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | No
     return svc
 
 
-def make_responders(cfg, app, switches, log=print) -> ResponderService | None:
-    """Responder status and duty (#567): None unless this is the hub with `responders` on. Its thread stops with the
-    app; building it writes nothing."""
-    if getattr(cfg, "cloud_role", "") != "hub" or not switches.allows("responders"):
+def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderService | None:
+    """Responder status and duty (#567) and "in the area" (#1223, #1275): None unless this is the hub with `responders`
+    or `area` on. Its thread stops with the app; building it writes nothing."""
+    answers, area = switches.allows("responders"), switches.allows("area")
+    if getattr(cfg, "cloud_role", "") != "hub" or not (answers or area):
         return None
     mdb, cad = getattr(app, "mdb", None), getattr(app, "cad", None)
     if mdb is None or cad is None:
         return None
-    responders = Responders(mdb, CadPeople(cad.store), CadCalls(cad.store), places=lambda: cad.firehouses,
-                            rigs=CadRigs(cad) if switches.allows("rig_choice") else None)
+    bucket = os.environ.get("SIZEUP_AREA_BUCKET", "").strip()
+    calls, fleet = CadCalls(cad.store), CadRigs(cad)
+
+    def district() -> list[dict]:
+        """The municipal boundaries, else the fire districts: the module takes the one around our first firehouse."""
+        gis = getattr(app, "gis", None)
+        for layer in ("municipalities", "fire_districts") if gis is not None else ():
+            if shapes := [f["geometry"] for f in gis.features(layer) if f.get("geometry")]:
+                return shapes
+        return []
+
+    responders = Responders(mdb, CadPeople(cad.store, cad), calls, blob=S3AreaBlob(bucket) if area and bucket else None,
+                            places=lambda: cad.firehouses, rigs=CadRigs(cad) if switches.allows("rig_choice") else None,
+                            auto=lambda: switches.allows("area") and switches.allows("responders"), district=district,
+                            department=lambda since: calls.department(since, [u["id"] for u in fleet.ours()]))
     service = ResponderService(responders, cad, lambda: mdb.may_write(), log)
+    service.consoled = answers
     cad.responders = service
+    if auth is not None and area:
+        auth.add_revoke_hook(lambda d: responders.device_revoked(d["id"]))
     threading.Thread(target=service.run, args=(app._stopping,), name="responders", daemon=True).start()
     return service

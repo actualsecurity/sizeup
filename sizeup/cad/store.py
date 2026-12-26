@@ -1902,6 +1902,12 @@ class Store:
             out.setdefault(r.pop("id"), r)
         return out
 
+    def notice(self, iid: int) -> bool:
+        """Is the event a notice now (#1349)."""
+        rows = self.q("SELECT id, type, subtype, emergency FROM incidents WHERE id = ?", (iid,))
+        self._mark_notices(rows)
+        return bool(rows and rows[0]["notice"])
+
     def _mark_notices(self, events: list[dict]) -> None:
         """`notice` on each event (#1349): a type marked so, and no emergency by the event or by a page on it."""
         for r in events:

@@ -3,7 +3,7 @@ get:
   summary: Live changes (Server-Sent Events)
   description: >
     The change log as `text/event-stream`, for an app in the foreground. Events: `hello` (epoch, head, server_time; its SSE `id` is `<epoch>-<seq>`, the cursor the stream starts from), `change`
-    (a Change with `server_time`; its SSE `id` is `<epoch>-<seq>`), `heartbeat` (every 15 s when idle, no id) and `close`
+    (a Change with `server_time`; its SSE `id` is `<epoch>-<seq>`), `heartbeat` (every 15 s when idle, no id), `area` (empty, no id: refetch GET /api/v1/area) and `close`
     (reason: stopping, handover, slow, epoch_changed, revoked, superseded, max_age; then the connection ends and the app reconnects). Resume with
     `Last-Event-ID` (EventSource sends it itself) or `after` and `epoch` (a seq without its epoch is a 400 `bad_cursor`);
     with neither the stream starts at the head. The epoch is new at every start of the hub. A

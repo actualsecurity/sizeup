@@ -62,6 +62,8 @@ paths:
     $ref: ./paths/me-push-choices.yaml
   /api/v1/me/push-tests/{key}:
     $ref: ./paths/me-push-test.yaml
+  /api/v1/me/profile:
+    $ref: ./paths/me-profile.yaml
   /api/v1/incoming-page:
     $ref: ./paths/incoming-page.yaml
   /api/v1/me/incoming-pages/{key}:
@@ -74,10 +76,18 @@ paths:
     $ref: ./paths/responders.yaml
   /api/v1/me/incidents/{id}/response:
     $ref: ./paths/me-response.yaml
+  /api/v1/me/incidents/{id}/acknowledgement:
+    $ref: ./paths/me-acknowledgement.yaml
   /api/v1/duty:
     $ref: ./paths/duty.yaml
   /api/v1/me/duty:
     $ref: ./paths/me-duty.yaml
+  /api/v1/area:
+    $ref: ./paths/area.yaml
+  /api/v1/me/area/sharing:
+    $ref: ./paths/me-area-sharing.yaml
+  /api/v1/me/area:
+    $ref: ./paths/me-area.yaml
   /api/v1/me/rig/position:
     $ref: ./paths/me-rig-position.yaml
   /api/v1/me/rig/phone:

@@ -750,9 +750,13 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                           alarms=alarm_follow(v1.reads), alarms_changed=v1.reads.alarms_changed,
                           lists_changed=v1.reads.lists_changed,
                           crew=crew_follow(v1.reads, v1.switches.allows, access_log),
-                          crew_version=None if (who := v1.reads.responders()) is None else who.responders.version)
+                          crew_version=None if (who := v1.reads.responders()) is None else who.responders.version,
+                          # (an acknowledgement moves a call's rev with no CAD commit)
+                          version=None if who is None else
+                          lambda: (cad.cad.store.state_rev, who.responders.ack_rev))
         if who is not None:                  # answers and duty are not CAD commits: their module says when it wrote
-            who.responders.on_change = v1.changes.crew_changed
+            who.responders.on_change = v1.changes.poke
+            who.responders.on_area = v1.changes.area_changed
         if mobile_auth is not None:       # without the sign-in the feed has neither check, and answers 503
             v1.changes.visible = reads_visible(v1.reads)
             v1.changes.valid = mobile_auth.valid

@@ -5,7 +5,7 @@ properties:
   person:
     $ref: ./Person.yaml
   since: {type: number}
-  until: {type: [number, "null"], description: "Hub clock. Null: no end set."}
+  until: {type: [number, "null"], description: "Hub clock. Null: no end set, or an automatic duty, whose end is the person's own."}
   place:
     description: "Where they are on duty; null: not at a firehouse. Not required."
     oneOf:

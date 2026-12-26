@@ -1640,7 +1640,7 @@ class CadApi:
                 return self._datasources(parse_qs(query), who)
             if path == "/api/cad/notify":
                 return self._notify(who)
-            if path == "/api/cad/responders" and getattr(self.cad, "responders", None) is not None:
+            if path == "/api/cad/responders" and getattr(getattr(self.cad, "responders", None), "consoled", False):
                 return self._responders(self.cad.responders, query, who)
             if path == "/api/cad/whoami":
                 out = self.cad.settings.whoami(who.email if who is not None else "")
@@ -1648,7 +1648,7 @@ class CadApi:
                     out["app_signin"] = True
                 if self.cad.profiles and out["source"] == "access":
                     out["profile"] = True            # the profile menu's "My profile"
-                if getattr(self.cad, "responders", None) is not None:   # responder status is on: the page asks for it
+                if getattr(getattr(self.cad, "responders", None), "consoled", False):   # responder status is on: the page asks for it
                     out["responders"] = True
                 return _json(200, out)
             if path in ("/api/cad/activity", "/api/cad/export/activity.csv"):

@@ -588,6 +588,9 @@ class LastAdmin(CadError):
     Settings again). Only checked where roles are enforced (the hub with Cloudflare Access)."""
 
 
+COMPANY_CHANGES_A_DAY = 20          # from the app, a person (#1273)
+
+
 def _has_title(row, list_name: str, item: str) -> bool:
     """Does this operators row have the item of a profiles list (#1273)?"""
     if list_name == "quals":
@@ -4559,6 +4562,62 @@ class Editor:
     def _profile_rows(self, where: str = "", args: tuple = ()) -> list[dict]:
         return self.store.q(f"SELECT id, name, email, role, active, company, rank, quals, app_role FROM operators{where} "
                             "ORDER BY name COLLATE NOCASE", args)
+
+    # -- the app's (/api/v1, sizeup/api/v1/profiles.py): the person is the signed-in device's, on the list and active
+
+    def app_profile(self, email: str) -> dict | None:
+        """schemas/MyProfile.yaml without `rev`: {person, companies: [{id, name, home: DutySite | None}]}. None: not on
+        the list, or deactivated."""
+        row = self._app_row(email)
+        if row is None:
+            return None
+        have, homes = self.profile_lists(), {s["id"]: s for s in profiles.sites()}
+        return {"person": {"id": str(row["id"]), "name": "" if "@" in row["name"] else row["name"],
+                           "callsign": row["callsign"] or "", **profiles.person_fields(row, have)},
+                "companies": [{"id": c["id"], "name": c["name"], "home": homes.get(c.get("firehouse"))}
+                              for c in have["companies"]]}
+
+    def app_set_company(self, email: str, company: str) -> bool | float | None:
+        """The person's own company ("": none), nothing else of theirs. False: no such company; None: not on the list,
+        or deactivated; a number: COMPANY_CHANGES_A_DAY changes made, and that many seconds until one more is taken.
+        None of those changes anything."""
+        row = self._app_row(email)
+        if row is None:
+            return None
+        email = self.standing(email)["email"]
+        by = self.recorded(row["name"], email)[:OPERATOR_MAX]      # (as the website names them)
+        if company != profiles.stored(row, self.profile_lists())["company"]:
+            wait = self._company_wait(row["name"], by)
+            if wait:
+                return wait
+        try:        # (the website's write, with its checks and its locking: no lock of ours around it)
+            self.set_my_company(email, {"company": company, "operator": by})
+        except CadError:
+            return None if self._app_row(email) is None else False      # (deactivated meanwhile: not the company)
+        return True
+
+    def _company_wait(self, name: str, by: str) -> float:
+        """Seconds until this person may change their own company again from the app (0: now): every change rebuilds
+        what everyone is shown, so a phone in a loop is stopped. Counted on the audit log."""
+        now = self.store.clock()
+        rows = self.store.q("SELECT at FROM settings_audit WHERE at > ? AND section = 'users' AND key = ? AND operator = ? "
+                            "AND new LIKE '%\"company\"%' ORDER BY at DESC LIMIT ?",
+                            (now - 86400, name, by, COMPANY_CHANGES_A_DAY))
+        return max(1.0, rows[-1]["at"] + 86400 - now) if len(rows) >= COMPANY_CHANGES_A_DAY else 0
+
+    def app_role_fields(self, email: str) -> dict:
+        """{app_role, app_role_name} of the person ("firefighter" until an admin says otherwise), for them alone."""
+        row = self.known_person(email)
+        rows = self._profile_rows(" WHERE id = ?", (row["id"],)) if row else []
+        have = self.profile_lists()
+        role = profiles.stored(rows[0] if rows else {}, have)["app_role"]
+        name = next((r["name"] for r in have.get("app_roles", ()) if r["id"] == role), None)    # (the admins' list, #1337)
+        return {"app_role": role, "app_role_name": name or role.capitalize()}     # (before #1337: the three)
+
+    def _app_row(self, email: str) -> dict | None:
+        who = self.known_person(email)                               # (never adds anyone: not person())
+        return who and self.store.one("SELECT id, name, callsign, company, rank, quals, app_role FROM operators "
+                                      "WHERE id = ? AND active = 1", (who["id"],))
 
     def profiles_page(self) -> dict:
         have = self.profile_lists()

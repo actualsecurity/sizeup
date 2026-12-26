@@ -35,7 +35,7 @@ import threading
 import time
 from typing import Callable
 
-from .changelog import BACKLOG_ROWS, MAX_AGE_SPREAD, RETRY_MS, VALID_EVERY_S, ChangeLogClosed, Feed, public
+from .changelog import AREA_PING, BACKLOG_ROWS, MAX_AGE_SPREAD, RETRY_MS, VALID_EVERY_S, ChangeLogClosed, Feed, public
 from .changes import one, parse_cursor, unavailable
 
 MIN_WAIT_S = 0.01              # never a zero wait: a loop with nothing to wait for would spin
@@ -158,6 +158,11 @@ class Body:
         last, why = self._backlog(write, last, epoch, stop, sub)             # what the cursor missed: from the database
         while not why:                                                        # then only what the recorder announces
             for c in sub.get(self._next_wait(beat)):
+                if c.kind == AREA_PING:
+                    if feed.visible is not None and feed.visible(self.plan.principal, c):
+                        write(event(AREA_PING, {}))
+                        beat = time.monotonic()
+                    continue
                 if c.seq > last and c.kind in feed.kinds:         # (the backlog read may have had it already)
                     last = c.seq
                     if self._tell(write, c, epoch):
