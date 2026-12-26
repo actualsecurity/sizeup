@@ -56,3 +56,13 @@ def test_the_limits_are_the_hubs():
     example = load("examples/Site.yaml")
     assert all(p["kind"] in preplan.KINDS for p in example["points"])
     assert all(d["kind"] in preplan_docs.KINDS for d in example["documents"])
+
+
+def test_me_says_what_may_be_added_and_the_header_fits_a_full_note():
+    me = load("schemas/Me.yaml")
+    assert "site_info" not in me["required"]                                          # absent while the feature is off
+    site = me["properties"]["site_info"]
+    assert not errors(site, {"add": False, "point_kinds": [], "document_kinds": []})
+    assert errors(site, {"add": True})
+    header = load("paths/me-site-document.yaml")["put"]["parameters"][1]
+    assert header["schema"]["maxLength"] == 8192

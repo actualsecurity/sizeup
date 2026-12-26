@@ -211,7 +211,9 @@ def test_the_upload_is_judged_by_content_loses_its_metadata_and_is_limited(v1, c
     monkeypatch.setattr(site, "DOCS_A_BUILDING", 1)
     assert add_doc(v1)[1]["error"]["code"] == "site_full"
     monkeypatch.setattr(site, "UPLOADS_A_DAY", 1)
-    assert add_doc(v1)[0] == 429
+    status, out = add_doc(v1)
+    assert status == 429 and out["error"]["code"] == "daily_limit"
+    assert 86000 < out["error"]["retry_after_s"] <= 86400
     monkeypatch.undo()
     assert site.UPLOAD_SLOT.acquire(blocking=False)
     try:
@@ -274,7 +276,18 @@ def test_over_the_real_server_a_file_goes_up_a_stall_frees_the_slot_and_delete_w
         assert status == 200, out
         status, out = send("DELETE", f"/api/v1/me/site/documents/{out['document']['id']}?version=1")
         assert status == 200 and out["result"] == "removed", out
+        # a full title and note in emoji: past 4096 characters encoded, and near the most allowed
+        meta = {"kind": "photo", "title": "\U0001F6AA" * ppd.TITLE_MAX, "note": "\U0001F692" * ppd.NOTE_MAX, "site": AT}
+        head = quote(json.dumps(meta, ensure_ascii=False))
+        assert len(head) > 4096
+        head += "%20" * ((site.MAX_HEADER - len(head)) // 3)                    # (JSON ignores trailing spaces)
+        status, out = send("PUT", f"/api/v1/me/site-documents/{uuid.uuid4()}", png(), {"X-Sizeup-Doc": head})
+        assert status == 200 and out["document"]["note"] == meta["note"] and len(head) > 8100, out
+        status, out = send("PUT", f"/api/v1/me/site-documents/{uuid.uuid4()}", png(),
+                           {"X-Sizeup-Doc": head + "%20" * 40})
+        assert status == 400, out
         monkeypatch.setattr(cad.siteinfo, "upload_read_s", 0.3)
+        meta = {"X-Sizeup-Doc": quote(json.dumps({"kind": "photo", "title": "Side door", "site": AT}))}
         with socket.create_connection(("127.0.0.1", srv.httpd.server_address[1]), timeout=10) as s:
             s.sendall((f"PUT /api/v1/me/site-documents/{uuid.uuid4()} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer tok-jordan\r\n"
                        f"X-Sizeup-Doc: {meta['X-Sizeup-Doc']}\r\nContent-Length: 5000\r\n\r\n").encode() + b"\x89PNG")
@@ -291,3 +304,27 @@ def test_a_database_from_before_gets_the_columns(tmp_path):
     for _ in range(2):
         add_columns(db, "t", (("version", "INTEGER NOT NULL DEFAULT 1"), ("client_key", "TEXT")))
     assert [r[1] for r in db.execute("PRAGMA table_info(t)")] == ["id", "version", "client_key"]
+
+
+def test_me_says_what_may_be_added_and_a_permission_taken_away_is_refused_at_the_write(v1, cad):
+    signed = V1(switches=Switches(lambda: True, lambda: {"auth": True, "reads": True, "site_info": True}), resolver=resolver,
+                cad=cad, limits=Limits(clock=lambda: float(next(TICK))))
+
+    def me(who, on=signed):
+        status, out = req(on, "GET", "/api/v1/me", who, template="/api/v1/me")
+        assert status == 200, out
+        return out
+
+    assert me("val")["site_info"] == {"add": False, "point_kinds": [], "document_kinds": []}
+    post(cad, "premise_visibility", action="set", key="knox_box", value="dispatcher")
+    allow(cad, VAL)
+    mine = me("val")["site_info"]
+    assert mine["add"] and "knox_box" not in [k["kind"] for k in mine["point_kinds"]]
+    assert "photo" in [k["kind"] for k in mine["document_kinds"]]
+    assert "knox_box" in [k["kind"] for k in me("jordan")["site_info"]["point_kinds"]]
+    allow(cad, VAL, False)                                   # the app may still hold what it was told
+    assert add_point(v1, "val")[0] == 403 and add_doc(v1, "val")[0] == 403
+    assert me("val")["site_info"]["add"] is False
+    off = V1(switches=Switches(lambda: True, lambda: {"auth": True, "reads": True}), resolver=resolver, cad=cad,
+             limits=Limits(clock=lambda: float(next(TICK))))
+    assert "site_info" not in me("val", off)

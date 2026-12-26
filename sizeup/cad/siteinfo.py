@@ -11,6 +11,7 @@ item's version. The sends that write are recorded as the console's are (the Sett
 from __future__ import annotations
 
 import functools
+import math
 import re
 import threading
 
@@ -19,7 +20,7 @@ from sizeup.cad import preplan as pp
 from sizeup.cad import preplan_docs as pd
 from sizeup.cad.store import CadError
 
-MAX_HEADER = 4096
+MAX_HEADER = 8192                                    # a full note and title, URI-encoded
 KEY = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 POINTS_A_BUILDING, DOCS_A_BUILDING = 200, 200
 UPLOADS_A_DAY = 100                                  # a person
@@ -165,6 +166,19 @@ class SiteInfo:
 
     # -- what the app is told -----------------------------------------------------------------------------------------------
 
+    def _kinds(self, who: dict) -> dict:
+        visible = self.cad.preplan.visible()
+        return {"points": [{"kind": k, "label": v} for k, v in pp.KINDS.items() if pp.may_see(k, who["may"], visible)],
+                "documents": [{"kind": k, "label": v} for k, v in pd.KINDS.items()]}
+
+    def offer(self, principal) -> dict:
+        """GET /api/v1/me's `site_info`: what this person may add with no place read first. A hint the app keeps: every
+        write is checked again (writer)."""
+        who = self.person(principal)
+        kinds = self._kinds(who) if who["add"] else {"points": [], "documents": []}
+        return {"add": who["add"], "point_kinds": kinds["points"],
+                "document_kinds": kinds["documents"] if self.cad.preplan_docs.store is not None else []}
+
     def _mine(self, who: dict, row: dict) -> bool:
         return who["add"] and (who["editor"] or row.get("author") == who["email"])
 
@@ -212,12 +226,9 @@ class SiteInfo:
             except Exception as e:  # noqa: BLE001
                 self.log(f"api v1: site documents: {type(e).__name__}")
                 failed.append("documents")
-        visible = preplan.visible()
         return {"building": {"label": at["label"] or "", "lat": at["lat"], "lon": at["lon"]},
                 "points": points, "documents": documents,
-                "kinds": {"points": [{"kind": k, "label": v} for k, v in pp.KINDS.items()
-                                     if pp.may_see(k, who["may"], visible)],
-                          "documents": [{"kind": k, "label": v} for k, v in pd.KINDS.items()]},
+                "kinds": self._kinds(who),
                 "may": {"add": who["add"], "change_any": who["editor"], "admin_only": who["may"] == "admin"},
                 "failed": failed}
 
@@ -325,11 +336,18 @@ class SiteInfo:
             raise bad("kind, title, site")
         if meta.get("admin_only") and who["may"] != "admin":
             raise Refusal(403, "forbidden", "admin only: admins")
-        today = self.cad.store.one("SELECT COUNT(*) AS n FROM preplan_docs WHERE author = ? AND created_at > ?",
-                                   (who["email"], self.cad.clock() - 86400))["n"]
-        if today >= UPLOADS_A_DAY:
-            raise Refusal(429, "rate_limited", "too many uploads today", 3600)
+        self._within_the_day(who["email"])
         return who, meta, None
+
+    def _within_the_day(self, email: str) -> None:
+        now = self.cad.clock()
+        since = (email, now - 86400)
+        n = self.cad.store.one("SELECT COUNT(*) AS n FROM preplan_docs WHERE author = ? AND created_at > ?", since)["n"]
+        if n >= UPLOADS_A_DAY:
+            # one more is taken when the oldest of the last UPLOADS_A_DAY is a day old
+            oldest = self.cad.store.one("SELECT created_at FROM preplan_docs WHERE author = ? AND created_at > ? "
+                                        "ORDER BY created_at LIMIT 1 OFFSET ?", (*since, n - UPLOADS_A_DAY))["created_at"]
+            raise Refusal(429, "daily_limit", "no more uploads today", max(1, math.ceil(oldest + 86400 - now)))
 
     @_answered
     def upload(self, who: dict, key: str, meta: dict, data: bytes) -> dict:

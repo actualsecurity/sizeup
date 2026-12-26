@@ -84,8 +84,14 @@ def me(ctx: Ctx) -> tuple[int, dict]:
     hides what the role may not do (role and tier: /api/cad/whoami's `may` and `tier`)."""
     p = ctx.principal
     may = (ctx.reads.standing(p) if ctx.reads is not None else reads.NOBODY)["may"]
-    return 200, {"email": p.email, "name": p.name or p.email, "role": may, "tier": rbac.tier_of(may),
-                 "device_id": p.device}
+    out = {"email": p.email, "name": p.name or p.email, "role": may, "tier": rbac.tier_of(may), "device_id": p.device}
+    site = ctx.reads.site() if ctx.reads is not None and ctx.features.get("site_info") else None
+    if site is not None:
+        try:
+            out["site_info"] = site.offer(p)
+        except Exception as e:  # noqa: BLE001 - who this is answers without it
+            site.log(f"api v1: me: site_info: {type(e).__name__}")
+    return 200, out
 
 
 ROUTES: list[Route] = [
