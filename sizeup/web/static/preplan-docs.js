@@ -199,6 +199,27 @@ window.PreplanDocs = (() => {
     for (const m of maps) m.sync();
   }
 
+  // ---- where a document is: a photo marked on the map, with the way it faces --------------------------------------------
+  // the heading as the person reads it: degrees from true north and the compass point ("270° W")
+  const POINTS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  const facing = (h) => (h == null ? "" : `${Math.round(h) % 360}° ${POINTS[Math.round(h / 45) % 8]}`);
+  // the direction from a to b ([lon, lat]), degrees clockwise from true north
+  const bearing = (a, b) => { const [x, y] = toM(a, b); return (Math.atan2(x, y) * 180 / Math.PI + 360) % 360; };
+  function placedMark(d) {
+    const e = el("button", "ppd-at");
+    e.type = "button";
+    e.title = [d.title, levelOf(d.floor), d.heading == null ? "" : `faces ${facing(d.heading)}`].filter(Boolean).join(" · ");
+    e.setAttribute("aria-label", e.title);
+    if (d.heading != null) {
+      const arrow = el("span", "ppd-dir");
+      arrow.style.transform = `rotate(${d.heading}deg)`;
+      e.append(arrow);
+    }
+    e.append(el("span", "ppd-dot"));
+    e.addEventListener("click", (ev) => { ev.stopPropagation(); view(d); });
+    return e;
+  }
+
   // ---- the call's box: "Site docs (3)", the plan's floors and opacity, a row per document --------------------------------
   function card(inc, opts = {}) {
     if (!st.inc || st.inc.id !== inc.id) { if (st.align && st.align.ctx.inc) cancelAlign(); st.docs = null; st.key = ""; }
@@ -265,6 +286,7 @@ window.PreplanDocs = (() => {
     go.addEventListener("click", () => view(d));
     li.append(go);
     if (d.floor) li.append(el("span", "dim small", levelOf(d.floor)));
+    if (d.heading != null) li.append(el("span", "dim small", facing(d.heading)));
     if (OVERLAY.includes(d.kind) && !d.corners && !readonly) li.append(el("span", "chip warn", "Align"));
     if (d.admin_only) li.append(el("span", "chip", "Admin"));
     if (!readonly && window.UI && UI.menu) li.append(UI.menu.button(`Site doc: ${d.title}`, () => [
@@ -327,7 +349,7 @@ window.PreplanDocs = (() => {
   function view(d) {
     if (!viewer) buildViewer();
     setText(viewer.title, d.title);
-    setText(viewer.sub, [KINDS[d.kind], levelOf(d.floor), d.pages > 1 ? `${d.pages} pages` : "", `${d.by || "?"} ${day(d.created_at)}`]
+    setText(viewer.sub, [KINDS[d.kind], levelOf(d.floor), d.note, d.heading == null ? "" : `faces ${facing(d.heading)}`, d.pages > 1 ? `${d.pages} pages` : "", `${d.by || "?"} ${day(d.created_at)}`]
       .filter(Boolean).join(" · "));
     viewer.open.href = fileUrl(d);
     viewer.dl.href = fileUrl(d, true);
@@ -357,6 +379,7 @@ window.PreplanDocs = (() => {
   // opts: {ctx: {inc} | {where}, host, doc?: edit it}
   function form(opts) {
     cancelAlign();
+    cancelSpot();
     const d = opts.doc || null, host = opts.host;
     if (!host) return;
     const f = el("form", "pp-form card");
@@ -385,6 +408,9 @@ window.PreplanDocs = (() => {
     adminCb.checked = !!(d && d.admin_only);
     admin.append(adminCb, el("span", "", "Admin only"));
     admin.title = "Only admins see it";
+    const note = Object.assign(el("input"), { type: "text", maxLength: 300, placeholder: "Note", value: d ? d.note || "" : "" });
+    note.setAttribute("aria-label", "Note");
+    const spot = spotFields(opts, d);
     const fields = el("div", "row pp-fields");
     fields.append(kind, floor, page);
     if (canDo("app")) fields.append(admin);
@@ -401,20 +427,21 @@ window.PreplanDocs = (() => {
     save.type = "submit";
     const cancel = el("button", "", "Cancel");
     cancel.type = "button";
-    cancel.addEventListener("click", () => { host.replaceChildren(); show(host, false); });
+    cancel.addEventListener("click", () => { cancelSpot(); host.replaceChildren(); show(host, false); });
     const foot = el("div", "row");
     foot.append(err, el("span", "spacer"), cancel, save);
-    f.append(head, ...(d ? [] : [file]), title, fields, foot);
+    f.append(head, ...(d ? [] : [file]), title, note, fields, ...(spot ? [spot.row] : []), foot);
     sync();
     f.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       setText(err, "");
-      const meta = { title: title.value, kind: kind.value, floor: floor.value };
+      const meta = { title: title.value, kind: kind.value, floor: floor.value, note: note.value };
+      if (spot) Object.assign(meta, spot.value());
       if (pdfPlan() && page.value) meta.page = Number(page.value);
       if (canDo("app")) meta.admin_only = adminCb.checked;
       try {
         if (d) {
-          const body = { ...meta, operator: operator() };
+          const body = { ...meta, version: d.version, operator: operator() };
           if (d.page && body.page === d.page) delete body.page;
           if (!canDo("app")) delete body.admin_only;
           await api("POST", `/api/cad/preplan/docs/${d.id}`, body);
@@ -427,6 +454,7 @@ window.PreplanDocs = (() => {
           await UI.busy(upload(fl, meta), save);
           UI.toast("Uploaded");
         }
+        cancelSpot();
         host.replaceChildren();
         show(host, false);
         refetch();
@@ -435,6 +463,79 @@ window.PreplanDocs = (() => {
     host.replaceChildren(f);
     show(host, true);
     (d ? title : file).focus({ preventScroll: true });
+  }
+  // "On map": a tap places it, a drag adjusts; "Faces" is typed, or set by dragging the round handle. value(): what to send
+  // (nothing when it was not touched).
+  function spotFields(opts, d) {
+    const pm = opts.ctx.inc ? callMap() : searchPlanMap();
+    if (!pm) return null;
+    const map = pm.map;
+    const s = { at: d && d.at_lat != null ? [d.at_lon, d.at_lat] : null, touched: false, mk: null, dir: null, onClick: null };
+    const row = el("div", "row pp-fields");
+    const set = el("button", "sm", "");
+    set.type = "button";
+    const off = el("button", "sm quiet", "Off map");
+    off.type = "button";
+    const head = Object.assign(el("input", "pp-level"), { type: "number", min: "0", max: "359", step: "1", placeholder: "Faces °",
+                                                          value: d && d.heading != null ? String(Math.round(d.heading)) : "" });
+    head.setAttribute("aria-label", "Faces, degrees from true north");
+    head.title = "The way the camera faced: degrees clockwise from true north (90 is east)";
+    const said = el("span", "dim small");
+    row.append(set, off, head, said);
+    const draw = () => {
+      setText(set, s.at ? "Move on map" : "Place on map");
+      show(off, !!s.at);
+      show(head, !!s.at);
+      setText(said, s.at && head.value !== "" ? facing(Number(head.value)) : "");
+      if (!s.at) {
+        for (const k of ["mk", "dir"]) if (s[k]) { s[k].remove(); s[k] = null; }
+        return;
+      }
+      const mark = (cls, title) => {
+        const e = el("div", `ppd-h ${cls}`);
+        e.title = title;
+        return new maplibregl.Marker({ element: e, draggable: true, anchor: "center" }).setLngLat(s.at).addTo(map);
+      };
+      if (!s.mk) {
+        s.mk = mark("mid", "Drag to move");
+        s.mk.on("drag", () => { s.at = s.mk.getLngLat().toArray(); s.touched = true; tip(); });
+        s.dir = mark("rot", "Drag to where the camera faced");
+        s.dir.on("drag", () => {
+          head.value = String(Math.round(bearing(s.at, s.dir.getLngLat().toArray())) % 360);
+          s.touched = true;
+          setText(said, facing(Number(head.value)));
+        });
+        s.dir.on("dragend", () => tip());
+      }
+      s.mk.setLngLat(s.at);
+      tip();
+    };
+    const tip = () => {                                  // the handle 12 m out the way it faces (none yet: north)
+      const h = (head.value === "" ? 0 : Number(head.value)) * Math.PI / 180;
+      s.dir.setLngLat(fromM(s.at, [12 * Math.sin(h), 12 * Math.cos(h)]));
+    };
+    const stop = () => { if (s.onClick) { map.off("click", s.onClick); s.onClick = null; map.getCanvas().style.cursor = ""; } };
+    set.addEventListener("click", () => {
+      stop();
+      s.onClick = (ev) => { s.at = [ev.lngLat.lng, ev.lngLat.lat]; s.touched = true; stop(); draw(); };
+      map.on("click", s.onClick);
+      map.getCanvas().style.cursor = "crosshair";
+      setText(said, "Tap the map");
+    });
+    off.addEventListener("click", () => { stop(); s.at = null; s.touched = true; head.value = ""; draw(); });
+    head.addEventListener("input", () => { s.touched = true; if (s.at) { setText(said, head.value === "" ? "" : facing(Number(head.value))); tip(); } });
+    st.spot = () => { stop(); s.at = null; draw(); };
+    draw();
+    const value = () => {
+      if (!s.touched || (!d && !s.at)) return {};
+      return { at_lat: s.at ? s.at[1] : null, at_lon: s.at ? s.at[0] : null,
+               heading: s.at && head.value !== "" ? Number(head.value) % 360 : null };
+    };
+    return { row, value };
+  }
+  function cancelSpot() {
+    if (st.spot) st.spot();
+    st.spot = null;
   }
   async function upload(fl, meta) {
     const r = await fetch("/api/cad/preplan/docs", {
@@ -456,6 +557,8 @@ window.PreplanDocs = (() => {
       this.map = control.map;
       this.drawn = null;                                   // {id, url, corners, opacity}
       this.tries = 0;
+      this.marks = [];                                     // the placed photos' marks, and what they were made from
+      this.marked = "";
       this.map.on("error", (e) => { if (e && (e.sourceId === SRC || (e.source && e.source.id === SRC))) this.retry(); });
       maps.add(this);
       this.sync();
@@ -476,7 +579,23 @@ window.PreplanDocs = (() => {
       const d = id ? docs.find((x) => x.id === id) : null;
       return d && d.corners ? { d, corners: d.corners, opacity: st.opacity } : null;
     }
+    // the documents placed on the map (a photo: where it was taken and the way it faces): DOM marks, over every layer
+    placed() {
+      let docs = null;
+      if (this.control.profile === "search") docs = st.search && st.search.docs;
+      else if (this.isCall() && st.inc && this.control.focused && this.control.focused.id === st.inc.id) docs = st.docs;
+      return (docs || []).filter((d) => d.at_lat != null);
+    }
+    syncMarks() {
+      const docs = window.maplibregl ? this.placed() : [];
+      const sig = JSON.stringify(docs.map((d) => [d.id, d.version]));
+      if (sig === this.marked) return;
+      this.marked = sig;
+      for (const mk of this.marks) mk.remove();
+      this.marks = docs.map((d) => new maplibregl.Marker({ element: placedMark(d), anchor: "center" }).setLngLat([d.at_lon, d.at_lat]).addTo(this.map));
+    }
     sync() {
+      this.syncMarks();
       if (!this.ready()) {
         if (!this.waiting) { this.waiting = true; this.map.once("idle", () => { this.waiting = false; this.sync(); }); }
         return;
