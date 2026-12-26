@@ -23,6 +23,11 @@ similar, else weak (one of the above alone).
     one call    exactly one open county call passes both: live, on its feed's list, dispatched within 5 minutes of
                 the page, with no page of its own and no other page nested in it.
 
+A call the county gives no street at all has one more tie, for nesting only: every unit the page names (UNITS_OTHER
+at least) is on it, the page says no house number, and it says a word of the call's place or line name
+(Sources._units_tie; a strong tie; our own department's name, misheard, is no "fire", and in a rescue "man down" and
+EMS asked for are its own call's words, as is "pain" but "chest pain" in the phrase of the person down).
+
 One way. It is decided when the page's card is made, or when its county call arrives within ARRIVE_S (by the clock) of
 that card. Once a card has been a full card for any reason (two calls, popped out, Separate, a merge undone, Reopen, the
 call closed, reopened or off its feed's list, a person touching it) it is kept so (page_full, with why: a write that
@@ -152,6 +157,35 @@ EMERGENCY = tuple((kind, re.compile(rf"\b(?:{words})\b"), covered) for kind, wor
 ))
 
 
+# The few phrases that are plainly another call than the one whose rigs and street a page shares (another_call): a fire,
+# smoke, gas, wires, an elevator or EMS on scene are most likely that call with more detail, and are not here
+_PERSON = r"(?:man|male|woman|female|person|party|subject|patient|victim|individual|teenager|boy|girl|child)"
+
+
+def _patient(t: str, s: str) -> bool:
+    """A patient is part of these calls too: a fire, a rescue, a crash, carbon monoxide."""
+    return t in ("STRU", "RESCUE", "MVA", "MVF") or s.startswith("CO-") or _EMS(t, s)
+
+
+ANOTHER = tuple((re.compile(rf"\b(?:{words})\b"), covered) for words, covered in (
+    (r"cardiac arrest|not breathing|unconscious|(?<!panel )(?<!alarm )(?<!system )(?<!elevator )unresponsive", _patient),
+    # ("flames are shooting", "Shot Rock Road": only of a person, or said as the call itself)
+    (rf"stabbed|stabbing|{_PERSON}(?: (?:is|was|been|has been))? shot|shots fired|gunshot|"
+     r"(?:a|reported|possible) shooting|(?<=[,.] )shooting(?= ?(?:[,.]|$))|overdose|childbirth", _EMS),
+    (r"drowning", lambda t, s: t == "RESCUE" or _EMS(t, s)),
+    (r"motor vehicle accident|car accident|mva|m v a", lambda t, s: t in ("MVA", "MVF", "RESCUE", "HAZARD", "STRU")),
+))
+NEGATED = re.compile(r"\b(?:no|not|nobody|negative|without|denies|prior|previous)(?: [a-z]+){0,2} $")
+
+
+def another_call(lines, typ: str, sub: str) -> bool:
+    """The page's words have one of those phrases, not negated, that the county's type does not cover."""
+    t = _norm(" . ".join(transcript(lines)))
+    typ, sub = str(typ or "").upper(), str(sub or "").upper()
+    return any(not covered(typ, sub) and any(not NEGATED.search(t[:m.start()]) for m in words.finditer(t))
+               for words, covered in ANOTHER)
+
+
 # The words of each kind of call as 60 Control pages it (on normalised text), for a weak tie
 PHRASES = {name: re.compile(rf"\b(?:{words})\b") for name, words in {
     "alarm": r"(?:(?:activated|automatic|general|commercial|residential) )*(?:(?:(?:smoke(?: and (?:carbon monoxide|co))?|"
@@ -177,6 +211,8 @@ TOWNS_SAID = re.compile(r"\b(?:port chester|rye brook)(?: village)?(?: fire (?:d
 PLAIN = frozenset("""full response respond responding all units unit please a an the at in on of to for and or between
 cross street streets corner near across from rear front side time out hours reported report caller states sounding
 district village town apt engines ladders company companies""".split())
+# "parking" is only that before these: "outlet parking" is a "sparking" misheard
+PARKING = re.compile(r"\bparking(?= (?:garage|lot|deck|level|area|structure)\b)")
 _DIRECTION = {"n", "s", "e", "w", "north", "south", "east", "west"}
 _SUFFIX = re.compile(SUFFIX)
 
@@ -226,6 +262,7 @@ def explained(text: str, typ: str, sub: str, is_unit, streets=(), names=()) -> t
     """(the words have a phrase of the county type's own, the words left that nothing accounts for): a weak tie nests
     only on True; the words left are read for near misses of emergency words (emergency). streets: the known and the call's streets (name words); names: the call's place."""
     t, _ = _without_units(text, is_unit)
+    t = PARKING.sub(" , ", t)
     t = APPARATUS_SAID.sub(" , ", AGENCY.sub(" , ", TOWNS_SAID.sub(" , ", t)))
     t = _without_streets(t, set(streets))
     for n in names:
@@ -265,16 +302,16 @@ def _off(a: str, b: str, most: int) -> bool:
     return d[-1][-1] <= most
 
 
-def emergency(text: str, typ: str, sub: str, is_unit, streets=()) -> str:
+def emergency(text: str, typ: str, sub: str, is_unit, streets=(), also=()) -> str:
     """The first kind of emergency the page's words have that the county's type (typ, sub) does not already cover, ''
     none. Read from the words, so also for a page with no address or a blank parsed type; a word the call's own phrases
     and the streets don't account for is also read one letter off (two, from five letters). A veto only: a weak tie
-    needs explained()."""
+    needs explained(). also: kinds the caller knows are covered."""
     t, _ = _without_units(text, is_unit)
     t = re.sub(r"\bc p r\b", "cpr", t)
     t = APPARATUS_SAID.sub(" , ", AGENCY.sub(" , ", ALARMS.sub(" , ", t)))
     typ, sub = str(typ or "").upper(), str(sub or "").upper()
-    covered = {kind: ok(typ, sub) for kind, _, ok in EMERGENCY}
+    covered = {kind: ok(typ, sub) or kind in also for kind, _, ok in EMERGENCY}
     for kind, words, _ in EMERGENCY:
         if words.search(t) and not covered[kind]:
             return kind
