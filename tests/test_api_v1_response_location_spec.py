@@ -43,3 +43,13 @@ def test_a_person_on_the_way_is_no_unit():
     assert not errors(places, {**load("examples/RigPlaces.yaml"), "people": [person]})
     assert not errors(places, {**load("examples/RigPlaces.yaml"),
                               "people": [{**person, "state": "on_way", "lat": 0.001, "lon": 0.002, "at": 1.0}]})
+
+
+def test_no_place_is_served_of_someone_at_the_firehouse():
+    person = {"person": {"id": "7", "name": "Alex Sample", "callsign": ""}, "rig": {"id": "3", "name": "E99"},
+              "incident_id": "1042", "place": {"id": "example-engine-1", "name": "Example Engine Co. 1"},
+              "state": "at_firehouse", "lat": None, "lon": None, "at": None, "stale": False}
+    schema = load("schemas/RigPerson.yaml")
+    assert not errors(schema, person)
+    for field in ("lat", "lon", "at"):
+        assert errors(schema, {**person, field: 0.001}), field

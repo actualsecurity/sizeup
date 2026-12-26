@@ -17,3 +17,12 @@ properties:
   lon: {type: [number, "null"]}
   at: {type: [number, "null"], description: "When the place was true, hub clock; null with no place."}
   stale: {type: boolean, description: "A place over 60 s old."}
+allOf:
+  - if:
+      properties:
+        state: {const: at_firehouse}
+    then:
+      properties:
+        lat: {type: "null"}
+        lon: {type: "null"}
+        at: {type: "null"}
