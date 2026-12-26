@@ -142,6 +142,72 @@ def test_off_nothing_shows_and_nothing_is_written(api):
     assert call(api, "/api/cad/profile", {"company": ""}, CASEY)[0] == 404
 
 
+def test_off_the_section_is_refused_like_an_unknown_one(api):
+    api.cad.profiles = False
+    for email, body in ((AMY, {"action": "assign", "id": api.ids["Jordan"], "rank": "captain"}),
+                        (CASEY, {"action": "add", "list": "quals", "name": "Driver", "short": "DRV"})):
+        code, got = admin(api, email, **body)
+        assert code == 400 and "no settings section" in got["error"]
+    assert api.cad.settings.section("profiles") == {}
+    assert api.cad.store.one("SELECT rank FROM operators WHERE id = ?", (api.ids["Jordan"],))["rank"] == ""
+
+
+def test_an_app_admin_takes_nothing_from_a_platform_admin_through_the_lists(api):
+    cid, casey, jordan = company(api), api.ids["Casey"], api.ids["Jordan"]
+    assert admin(api, action="assign", id=casey, company=cid, rank="captain", quals=["ecc"])[0] == 200
+    assert admin(api, action="assign", id=jordan, rank="lieutenant")[0] == 200
+    for body in ({"list": "companies", "id": cid}, {"list": "ranks", "id": "captain"}, {"list": "quals", "id": "ecc"}):
+        code, got = admin(api, AMY, action="remove", **body)
+        assert code == 403 and "platform admin has to remove" in got["error"] and "Casey" not in got["error"], body
+    got = person(api, "Casey")
+    assert (got["company"], got["rank"], got["quals"]) == (cid, "captain", ["ecc"])
+    # renaming and reordering are an app admin's, and so is removing what no platform admin has
+    assert admin(api, AMY, action="edit", list="ranks", id="captain", name="Company Captain")[0] == 200
+    assert admin(api, AMY, action="move", list="ranks", id="captain", up=True)[0] == 200
+    assert admin(api, AMY, action="remove", list="ranks", id="lieutenant")[0] == 200
+    assert admin(api, CASEY, action="remove", list="ranks", id="captain")[0] == 200
+
+
+def test_each_person_a_removal_clears_has_an_audit_line(api):
+    cid = company(api)
+    for name in ("Jordan", "Val"):
+        admin(api, action="assign", id=api.ids[name], company=cid, quals=["ecc", "lcc"])
+    before = len(api.cad.settings.audit_log("users"))
+    assert admin(api, action="remove", list="quals", id="ecc")[0] == 200
+    assert admin(api, action="remove", list="companies", id=cid)[0] == 200
+    new = api.cad.settings.audit_log("users")[:len(api.cad.settings.audit_log("users")) - before]
+    got = {(r["key"], r["old"], r["new"]) for r in new if r["key"] in ("Jordan", "Val")}
+    assert got == {(n, json.dumps(a, separators=(",", ":")), json.dumps(b, separators=(",", ":")))
+                   for n in ("Jordan", "Val") for a, b in (({"quals": ["ecc", "lcc"]}, {"quals": ["lcc"]}),
+                                                           ({"company": cid}, {"company": ""}))}
+
+
+def test_their_own_company_needs_the_company_said(api):
+    cid = company(api)
+    call(api, "/api/cad/profile", {"company": cid}, VAL)
+    assert call(api, "/api/cad/profile", {}, VAL)[0] == 400
+    assert person(api, "Val")["company"] == cid
+
+
+def test_app_roles_are_the_admins_and_each_persons_own(api):
+    admin(api, action="assign", id=api.ids["Jordan"], app_role="officer", rank="captain")
+    admin(api, action="assign", id=api.ids["Val"], app_role="chauffeur")
+
+    def roles(email):
+        return {p["name"]: p["app_role"] for p in get(api, "/api/cad/settings", email)[1]["operators"] if "app_role" in p}
+
+    def audited(email):
+        return " ".join(f"{r['old']}{r['new']}" for r in get(api, "/api/cad/settings/audit", email)[1]["audit"])
+
+    for email in (CASEY, AMY):
+        assert len(roles(email)) == 5 and roles(email)["Jordan"] == "officer" and "officer" in audited(email)
+    assert roles(VAL) == {"Val": "chauffeur"} and "officer" not in audited(VAL) and "chauffeur" in audited(VAL)
+    assert roles(JORDAN) == {"Jordan": "officer"} and "chauffeur" not in audited(JORDAN)
+    assert roles(DEE) == {"Dee": "firefighter"}
+    seen = {p["name"]: p for p in get(api, "/api/cad/settings", VAL)[1]["operators"]}
+    assert seen["Jordan"]["rank"] == "captain"
+
+
 def test_the_app_role_check_denies_by_default():
     for role in rbac.APP_ROLES + ("", "chief", None):
         assert rbac.app_allows({"active": True, "app_role": role}, "member")

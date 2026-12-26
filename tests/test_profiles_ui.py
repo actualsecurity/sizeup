@@ -129,6 +129,69 @@ def test_a_narrow_screen_fits_the_titles(on, browser):
         pg.context.close()
 
 
+def test_the_add_forms_empty_after_an_add_and_keep_the_text_after_a_refusal(on, browser):
+    pg = open_page(browser, on, "/cad#settings/app/users/titles", PLATFORM, [])
+    for n, (short, name) in enumerate(((None, "Example Engine Co."), ("SGT", "Sergeant"), ("DRV", "Driver"))):
+        form = pg.locator("#s-users form.s-add").nth(n)
+        boxes = form.locator("input")
+        if short:
+            boxes.first.fill(short)
+        boxes.last.fill(name)
+        if n % 2:
+            boxes.last.press("Enter")                       # (the field keeps the focus: the redraw waits)
+        else:
+            form.locator("button").click()
+        pg.wait_for_function("""([n, text]) => S.data.profiles[["companies", "ranks", "quals"][n]]
+            .some((x) => x.name === text)""", arg=[n, name])
+        pg.wait_for_function("""(n) => [...document.querySelectorAll('#s-users form.s-add')[n].querySelectorAll('input, select')]
+            .every((x) => !x.value)""", arg=n, timeout=5000)
+        pg.wait_for_function("(name) => [...document.querySelectorAll('#s-users .s-rows input')].some((x) => x.value === name)",
+                             arg=name, timeout=5000)
+    form = pg.locator("#s-users form.s-add").first
+    form.locator("input").fill("Example Engine Co.")          # already there: refused
+    form.locator("button").click()
+    pg.wait_for_function("document.querySelector('#s-msg').textContent.includes('already')")
+    assert form.locator("input").input_value() == "Example Engine Co."
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_no_app_role_field_where_the_hub_tells_none(on, browser):
+    def without(route):
+        got = route.fetch().json()
+        for o in got["operators"]:
+            o.pop("app_role", None)
+        route.fulfill(json=got)
+
+    pg = open_page(browser, on, "/cad#settings/app/users/people", PLATFORM, [])
+    pg.route(on.base + "/api/cad/settings", without)
+    pg.evaluate(f"sLoad().then(() => {{ location.hash = '#settings/app/users/{jordan(on)}'; }})")
+    pg.get_by_label("Rank").wait_for()
+    assert pg.get_by_label("App role").count() == 0 and pg.errors == []
+    pg.unroute_all(behavior="ignoreErrors")
+    pg.context.close()
+
+
+@pytest.mark.parametrize("profiles_on", [True, False])
+def test_the_list_stays_readable_between_phone_and_desktop(site, on, browser, profiles_on):  # noqa: F811
+    cad = on.cad
+    cad.settings.post("profiles", {"action": "add", "list": "companies", "name": "Example Engine Co.", "operator": "JD"})
+    cid = cad.settings.profile_lists()["companies"][0]["id"]
+    cad.settings_post("users", {"action": "edit", "id": jordan(on), "callsign": "C-123"})
+    cad.settings.post("profiles", {"action": "assign", "id": jordan(on), "company": cid, "rank": "captain", "operator": "JD"})
+    cad.profiles = profiles_on
+    for width in (700, 800, 900, 1024, 1200, 1280, 1400):
+        pg = open_page(browser, on, "/cad#settings/app/users/people", PLATFORM, [], width=width)
+        pg.wait_for_selector("#s-users ol.users .s-p-call", state="attached")
+        pg.wait_for_timeout(300)
+        shot(pg, f"profiles-list-{width}-{'on' if profiles_on else 'off'}")
+        got = pg.evaluate("""() => [...document.querySelectorAll('#s-users ol.users > li span:is(.s-p-call, .s-p-title)')]
+            .filter((n) => n.textContent).map((n) => [n.className, n.textContent, n.clientWidth, n.scrollWidth])""")
+        assert got and all(w >= s for _, _, w, s in got), (width, got)        # nothing cut off
+        assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        pg.context.close()
+
+
 def test_off_there_is_nothing_of_it(site, browser):  # noqa: F811
     site.cad.settings_post("users", {"action": "add", "name": "Jordan Sample", "email": "jordan@example.org"})
     pg = open_page(browser, site, f"/cad#settings/app/users/{jordan(site)}", PLATFORM, [])

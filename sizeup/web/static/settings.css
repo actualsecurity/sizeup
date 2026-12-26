@@ -509,15 +509,17 @@
   .chip.ds-st.run { --c: var(--info); }
   .chip.ds-st.off { --c: var(--dim); }
 
-  @container (width < 40rem) {
-    .s-code { min-inline-size: 0; }
-    .s-row select { max-inline-size: 100%; flex: 1 1 10rem; }
-    .s-said, .s-title, .s-dept, .s-name, .s-email { flex: 1 1 100%; }
-    .s-act-row { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "t kind ip" "who who who" "sum sum sum"; }
-    .s-act.one .s-act-row { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "t kind ip" "sum sum sum"; }
-    .s-act-ip { justify-self: end; }
+  /* Users: a list too narrow for a column each. Titles (#1273) go on a second line first; then every part stacks */
+  @container (width < 72rem) {
+    .s-person-row.titled {
+      grid-template-columns: minmax(8rem, 2fr) minmax(0, 0.8fr) 7.5rem 5rem 5rem 8rem 10rem;
+      row-gap: 0; padding-block: var(--s-1);
+    }
+    .s-person-row.titled .s-p-title { grid-area: 2 / 1 / auto / -1; }
+  }
+  @container (width < 52rem) {
     .s-person-row, .s-person-row.titled { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 0; padding-block: var(--s-1); }
-    .s-p-title { grid-column: 1 / -1; }
+    .s-person-row.titled .s-p-title { grid-area: auto / 1 / auto / -1; }
     .s-p-name { grid-column: 1; }
     .s-p-call { grid-column: 2; }
     .s-p-state { grid-column: 3; }
@@ -527,6 +529,15 @@
     .s-p-seen { grid-column: 2 / 4; }
     .s-person-row > span:empty { display: none; }
     .s-p-state { justify-self: end; }
+  }
+
+  @container (width < 40rem) {
+    .s-code { min-inline-size: 0; }
+    .s-row select { max-inline-size: 100%; flex: 1 1 10rem; }
+    .s-said, .s-title, .s-dept, .s-name, .s-email { flex: 1 1 100%; }
+    .s-act-row { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "t kind ip" "who who who" "sum sum sum"; }
+    .s-act.one .s-act-row { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "t kind ip" "sum sum sum"; }
+    .s-act-ip { justify-self: end; }
     .sm-lab, .sm-url { flex: 1 1 100%; max-inline-size: none; }
     /* Tones: a card a pair (name first, then its tones and marks, its actions at the end) */
     .s-tones thead { display: none; }

@@ -510,7 +510,7 @@ from urllib.parse import parse_qs, unquote
 
 from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys
-from sizeup.cad import airport
+from sizeup.cad import airport, profiles
 from sizeup.cad import hydrants as hydrants_mod
 from sizeup.cad.activity import CSV_MAX_ROWS, KINDS, MAX_ROWS
 from sizeup.cad.service import Cad
@@ -1344,6 +1344,17 @@ class CadApi:
         except CadError:
             return "viewer"
 
+    def _app_roles_of(self, who) -> str | None:
+        """Whose app role the viewer may read (#1273): None, everyone's (an admin, or nothing is checked); else their
+        own email ("" : nobody's)."""
+        if who is None or not who.email:
+            return None
+        try:
+            st = self.cad.settings.standing(who.email)
+        except CadError:
+            return ""
+        return None if rbac.reaches(st["may"], "app") else st["email"]
+
     def read_refused(self, path: str, who) -> tuple[int, bytes, str] | None:
         """A GET in ADMIN_READS from someone below its tier (READ_TIER): the 403; else None (nothing is checked without
         a verified person, as with the POSTs)."""
@@ -1647,11 +1658,22 @@ class CadApi:
                     return _json(403, {"error": "Sign in"})
                 return _json(200, self.cad.settings.my_profile(who.email))
             if path == "/api/cad/settings":
-                return _json(200, self.cad.settings_get())
+                out = self.cad.settings_get()
+                mine = self._app_roles_of(who)
+                if mine is not None:           # app roles (#1273): the admins see everyone's, anyone else their own
+                    for o in out["operators"]:
+                        if o["email"] != mine:
+                            o.pop("app_role", None)
+                return _json(200, out)
             if path == "/api/cad/settings/export":
                 return _json(200, self.cad.settings_export())
             if path == "/api/cad/settings/audit":
-                return _json(200, self.cad.settings_audit_log(parse_qs(query), self._may(who)))
+                out = self.cad.settings_audit_log(parse_qs(query), self._may(who))
+                mine = self._app_roles_of(who)
+                if mine is not None:
+                    profiles.redact_app_roles(out["audit"], {o["name"] for o in self.cad.settings.operators()
+                                                             if o["email"] == mine})
+                return _json(200, out)
             if path == "/api/cad/stt":
                 return _json(200, self.cad.settings.stt_page())
             if path == "/api/cad/streetview":

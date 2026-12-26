@@ -2489,10 +2489,18 @@ function sTitleList(p, list, title, help) {
   const add = el("button", "primary", "Add");
   add.type = "submit";
   f.append(...[short, name, house, add].filter(Boolean));
-  f.addEventListener("submit", (e) => {
+  f.dataset.list = list;
+  [short, name].filter(Boolean).forEach((x, i) => { x.dataset.key = `title-add-${list}-${i}`; });   // (kept as rows come)
+  f.addEventListener("submit", async (e) => {
     e.preventDefault();
-    send({ action: "add", name: name.value.trim(), ...(co ? { firehouse: house.value } : { short: short.value.trim() }) },
-      `${name.value.trim()} added`);
+    const sent = [...f.querySelectorAll("input, select")].map((x) => x.value);
+    if (!await send({ action: "add", name: name.value.trim(), ...(co ? { firehouse: house.value } : { short: short.value.trim() }) },
+      `${name.value.trim()} added`)) return;
+    // added: the form as it is now (a redraw may have carried the text over) is emptied, but for what was typed since
+    $(`#s-users form.s-add[data-list="${list}"]`)?.querySelectorAll("input, select").forEach((x, i) => {
+      if (x.value === sent[i]) x.value = x._base = "";
+    });
+    if (S.deferred && S.section === "users") sRender(true, true);      // (added with Enter: the new row shows now)
   });
   return sCard(sCardHead(title, "", help ? sHelp(help) : null), ol, f);
 }
@@ -2736,9 +2744,10 @@ function sProfileFields(o, who, { person, access, change, now, keyed, field }) {
     (v, back) => assign({ company: v }, `${who}: company saved`, back)));
   const co = p.companies.find((c) => c.id === o.company), house = co && p.sites.find((s) => s.id === co.firehouse);
   person.append(field("Home firehouse", el("output", "s-home", house ? house.name : "None")));
-  access.append(pick("app_role", "App role", S_APP_ROLES, o.app_role,
-    (v, back) => assign({ app_role: v }, `${who}: app role saved`, back)),
-  pick("rank", "Rank", [["", "No rank"], ...p.ranks.map((r) => [r.id, r.name])], o.rank,
+  // (the hub tells app roles to admins, and each person their own)
+  if (o.app_role !== undefined) access.append(pick("app_role", "App role", S_APP_ROLES, o.app_role,
+    (v, back) => assign({ app_role: v }, `${who}: app role saved`, back)));
+  access.append(pick("rank", "Rank", [["", "No rank"], ...p.ranks.map((r) => [r.id, r.name])], o.rank,
     (v, back) => give({ rank: v }, `${who}: rank saved`, back, { rank: v })));
   const quals = el("fieldset", "s-quals");
   quals.append(el("legend", "", "Qualifications"));

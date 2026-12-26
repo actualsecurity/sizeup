@@ -585,6 +585,13 @@ class LastAdmin(CadError):
     Settings again). Only checked where roles are enforced (the hub with Cloudflare Access)."""
 
 
+def _has_title(row, list_name: str, item: str) -> bool:
+    """Does this operators row have the item of a profiles list (#1273)?"""
+    if list_name == "quals":
+        return item in (row["quals"] or "").split(",")
+    return row["company" if list_name == "companies" else "rank"] == item
+
+
 class TierRefused(CadError):
     """A write above the actor's tier (403): the route's level is in need, the actor's role in role. CadApi.permit
     refuses these first; this is the same check again where the write happens (defence in depth)."""
@@ -1895,7 +1902,7 @@ class Editor:
         if section in LIST_SECTIONS:
             return self._list_op(section, action, body, op)
         fn = self.ops().get(section)
-        if fn is None:
+        if fn is None or (section == profiles.SECTION and not self.cad.profiles):     # off: no such section
             raise CadError(f"no settings section {section!r}")
         if section in ("users", "import", RIG_SECTION, profiles.SECTION):
             return fn(action, body, op, guard, actor)
@@ -4513,6 +4520,8 @@ class Editor:
         is the verified sign-in's) and nothing else of theirs. A deactivated person: refused."""
         if set(body) - {"company", "operator"}:
             raise CadError("company only")
+        if "company" not in body:                  # ("" clears it; nothing said does not)
+            raise CadError("company: required")
         st = self.standing(email)
         if not (st["active"] or st["bootstrap"]):
             raise TierRefused(f"{rbac.TITLE['active']} (your company)", "active", st["role"])
@@ -4555,14 +4564,14 @@ class Editor:
     def _profiles_op(self, action: str, body: dict, op: str, guard: bool = False, actor: str | None = None) -> dict:
         """assign {id, company?, rank?, quals?, app_role?} (a person) | add {list, name, short? | firehouse?} | edit {list, id, ...}
         | remove {list, id} (off everyone who had it) | move {list, id, up}: admins (app and platform). An app admin
-        assigns nothing to a platform admin, as with the rest of their row."""
+        assigns nothing to a platform admin, as with the rest of their row, and removes nothing a platform admin has."""
+        by_app = actor is not None and rbac.role_of(actor) != "platform_admin"
         if action == "assign":
             oid = body.get("id")
             rows = self._profile_rows(" WHERE id = ?", (oid,)) if type(oid) is int else []
             if not rows:
                 raise CadError("id: a person")
-            if actor is not None and rbac.role_of(actor) != "platform_admin" \
-                    and rbac.role_of(rows[0]["role"]) == "platform_admin":
+            if by_app and rbac.role_of(rows[0]["role"]) == "platform_admin":
                 raise TierRefused(f"{rbac.TITLE['platform']} (a platform admin's account; you: {actor})", "platform", actor)
             self._assign(rows[0], {k: body[k] for k in ("company", "rank", "quals", "app_role") if k in body}, op)
             return {"ok": True}
@@ -4597,6 +4606,10 @@ class Editor:
             else:
                 items[i] = item
         elif action == "remove":
+            if by_app and any(rbac.role_of(r["role"]) == "platform_admin" and _has_title(r, name, old["id"])
+                              for r in self._profile_rows()):
+                raise TierRefused(f"{rbac.TITLE['platform']} (a platform admin has to remove this one; you: {actor})",
+                                  "platform", actor)
             item = None
             del items[i]
         elif action == "move":
@@ -4612,14 +4625,15 @@ class Editor:
             if action != "remove":
                 return
             now = self.store.clock()
-            if name == "quals":
-                for r in db.execute("SELECT id, quals FROM operators WHERE quals != ''").fetchall():
-                    kept = [q for q in r["quals"].split(",") if q != old["id"]]
-                    if len(kept) != len(r["quals"].split(",")):
-                        db.execute("UPDATE operators SET quals = ?, updated_at = ? WHERE id = ?", (",".join(kept), now, r["id"]))
-            else:
-                col = "company" if name == "companies" else "rank"
-                db.execute(f"UPDATE operators SET {col} = '', updated_at = ? WHERE {col} = ?", (now, old["id"]))
+            col = {"companies": "company", "ranks": "rank", "quals": "quals"}[name]
+            for r in db.execute("SELECT id, name, company, rank, quals FROM operators").fetchall():
+                if not _has_title(r, name, old["id"]):
+                    continue
+                was = r[col].split(",") if name == "quals" else r[col]
+                kept = [q for q in was if q != old["id"]] if name == "quals" else ""
+                db.execute(f"UPDATE operators SET {col} = ?, updated_at = ? WHERE id = ?",
+                           (",".join(kept) if name == "quals" else kept, now, r["id"]))
+                self._audit(db, now, op, "users", r["name"], {col: was}, {col: kept})
 
         return self._commit([(profiles.SECTION, name, items)], op,
                             [("users", f"{name}/{(item or old)['id']}", old, item)], extra_sql=clear)

@@ -7,6 +7,7 @@ A title gives no permission: nothing here is read by sizeup/rbac.py.
 
 from __future__ import annotations
 
+import json
 import re
 
 from sizeup import rbac
@@ -71,3 +72,17 @@ def person_fields(row: dict, have: dict) -> dict:
     if got["quals"]:
         out["quals"] = [dict(q) for q in have["quals"] if q["id"] in got["quals"]]
     return out
+
+
+def redact_app_roles(rows: list[dict], own: set[str]) -> None:
+    """The Settings audit log for someone who is not an admin: nobody's app role but their own."""
+    for r in rows:
+        if r["section"] != "users" or r["key"] in own:
+            continue
+        for side in ("old", "new"):
+            try:
+                v = json.loads(r[side])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(v, dict) and v.pop("app_role", None) is not None:
+                r[side] = json.dumps(v)
