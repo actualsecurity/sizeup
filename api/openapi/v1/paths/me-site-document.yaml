@@ -65,7 +65,7 @@ put:
           schema:
             $ref: ../schemas/Error.yaml
     "409":
-      description: "site_full: this building has as many documents as it may."
+      description: "site_full: this building has as many documents as it may. building_changed: `site.choice` is not one the hub offers there now; read `/api/v1/site` again."
       content:
         application/json:
           schema:

@@ -583,14 +583,26 @@ def test_a_pre_alert_job_gets_the_stt_input_that_comes_in_time_and_never_waits_2
     hub = HubRun(hub_cfg(tmp_path, **aws_cfg(fake)))
     hub.app.hub.status = {"stt_input": {"wake_on_ack": True}}       # (the station's last status, #678)
     waits = _waits(hub)
+    # the pool's clock stands still: no budget or lease runs out because the runner is slow (the input once came over
+    # 0.75 s after its job, and the listening clip went: 16 kHz and as long as the input, told apart only by its stamp)
+    hub.app.sttpool.clock = lambda now=hub.app.sttpool.clock(): now
+    waiting, cond_wait = threading.Event(), hub.app._stt_cond.wait_for
+
+    def wait_for(pred, timeout=None):
+        if waiting.is_set():                                     # the second job: its budget, for real
+            return cond_wait(pred, timeout)
+        waiting.set()
+        return cond_wait(pred, 60.0)                             # the first: its input's arrival ends it
+    hub.app._stt_cond.wait_for = wait_for
     token = hub.app.hub.workers.add("gpu-1", "Test box")
     w = FakeWorker(hub.url, token, wait_s=LONG_POLL_S).start()
     try:
         auto(hub, "FG1")                                   # (a GPU worker first: Auto, #896)
         assert wait(lambda: hub.app.sttpool.ready_forced(URGENT)[0], 5)
         item, samples = _stt_item(1, "FG1-30")
-        threading.Timer(0.3, lambda: call(hub.url + "/api/station/stt", "POST", {"v": 1, "items": [item]})).start()
         send(hub, pending_event("FG1-30"))
+        assert waiting.wait(30)                                  # the worker's fetch waits for the input ...
+        assert call(hub.url + "/api/station/stt", "POST", {"v": 1, "items": [item]})[0] == 200    # ... which comes now
         assert wait(lambda: row(hub, "FG1-30").get("text") == GPU_TEXT, 30), row(hub, "FG1-30")
         with wave.open(io.BytesIO(w.audio[0][1])) as f:          # the station's own input, padded 0.5 s each side
             assert f.getframerate() == 16000 and f.getnframes() == samples + 16000
@@ -601,7 +613,7 @@ def test_a_pre_alert_job_gets_the_stt_input_that_comes_in_time_and_never_waits_2
         assert wait(lambda: row(hub, "FG1-31").get("text") == GPU_TEXT, 30), row(hub, "FG1-31")
         assert wait(lambda: hub.app.stt_runs.of("FG1-31"), 5)
         assert hub.app.stt_runs.of("FG1-31")[0]["input"] == "listening-8k"
-        assert len(waits) == 2 and all(0.0 <= x <= 0.75 for x in waits), waits    # the budget, never the old 2.0 s
+        assert waits == [0.75, 0.75], waits                      # the class's budget, never the old 2.0 s
     finally:
         w.stop_after_hub(hub)
         fake.close()

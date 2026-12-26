@@ -45,6 +45,7 @@ class QuietNtfy:
         self.closed = threading.Event()
         self.lock = threading.Lock()
         self.paths: list[str] = []
+        self.keepalives = 0
         self.conns: list[socket.socket] = []
         threading.Thread(target=self._accept, daemon=True).start()
 
@@ -74,6 +75,8 @@ class QuietNtfy:
                       b"Transfer-Encoding: chunked\r\n\r\n")
             self._send(c, {"id": "op3n", "time": int(time.time()), "event": "open"})
             while not self.closed.wait(self.keepalive_s):
+                with self.lock:
+                    self.keepalives += 1                          # (counted first: a reader it wakes finds it)
                 self._send(c, {"id": "k33p", "time": int(time.time()), "event": "keepalive"})
         except OSError:
             return
@@ -309,20 +312,30 @@ def test_prealerts_with_outbound_off_stop_at_once(tmp_path):
 # -- the hub's stop: the drain's share of a deploy ------------------------------------------------------------
 
 
-def test_the_hub_stop_is_quick_with_both_pre_alert_streams_connected(tmp_path, quiet):
+def test_the_hub_stop_is_quick_with_both_pre_alert_streams_connected(tmp_path, quiet, monkeypatch):
+    """A connected stream never holds the hub's stop (it took 19-27 s in production): PreAlerts.stop() returns, and both
+    readers end, without ntfy saying another word, which is what a stop waiting on a stream would wait for (never, when
+    silent; 45 s with keepalives). No limit on how long the rest of the stop takes: that is the machine's speed."""
+    # past STOP_LAYERS_S the hub goes on without a step: long enough for a starved runner, shorter than a keepalive
+    monkeypatch.setattr(hub_mod, "STOP_LAYERS_S", 30.0)
     hub = HubRun(hub_cfg(tmp_path, prealert_enabled=True, prealert_ring_topic=RING, prealert_status_topic=STATUS,
                          prealert_server=quiet.url))
     pa = hub.app.prealert
     assert wait(lambda: pa.ring_stream.connected and pa.status_stream.connected)
     time.sleep(0.1)
+    heard, real_stop = [], pa.stop
+
+    def stop() -> None:
+        real_stop()
+        heard.append(quiet.keepalives)                         # what ntfy had said by the time it returned
+    pa.stop = stop
     lines = []
     hub.app.hub.log = lines.append
-    took = timed(hub.close)
-    timing = next(x for x in lines if x.startswith("stop timing:"))
-    layers = float(timing.split("layers ", 1)[1].split(" s", 1)[0])
-    assert layers < 2.0, timing                                # was 19-27 s in production
-    assert "sync" in timing and took < 5.0, (took, timing)
-    assert not [x for x in lines if "still stopping" in x]
+    hub.close()
+    assert not [x for x in lines if "still stopping" in x], lines
+    assert heard == [0]                                        # returned, with nothing from ntfy to wake it
+    assert pa.ring_stream.join(10) and pa.status_stream.join(10)
+    assert any(x.startswith("stop timing:") and "sync" in x for x in lines)
     assert quiet.connections() == 2
 
 

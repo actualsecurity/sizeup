@@ -304,6 +304,7 @@ class Pool:
         self._fb_q: deque = deque()
         self._fb_cv = threading.Condition()
         self._stop = threading.Event()
+        self._ending = False             # draining: the long polls (claim, watch) return now
         self._threads: list[threading.Thread] = []
 
     # -- the threads ------------------------------------------------------------------------------------------------
@@ -332,6 +333,13 @@ class Pool:
         with self._fb_cv:
             self._fb_cv.notify_all()
         return len(jobs)
+
+    def end_polls(self) -> None:
+        """Draining: every claim and watch returns now, and no job is leased from here on. A worker's long poll is a
+        request in flight: left waiting, it held the web server's drain its whole DRAIN_S at every deploy (#1377)."""
+        with self._cv:
+            self._ending = True
+            self._cv.notify_all()
 
     def _run(self) -> None:
         while not self._stop.wait(TICK_S):
@@ -677,7 +685,7 @@ class Pool:
                 if self._held(wid, lease) is None:
                     return False
                 left = end - time.monotonic()
-                if left <= 0 or self._stop.is_set():
+                if left <= 0 or self._stop.is_set() or self._ending:
                     return True
                 self._cv.wait(min(left, 1.0))
 
@@ -938,7 +946,7 @@ class Pool:
         with self._cv:
             w.polling += 1
             try:
-                while not self._stop.is_set():
+                while not (self._stop.is_set() or self._ending):
                     now = self.clock()
                     w.seen = now
                     if wid not in self.workers:          # revoked meanwhile

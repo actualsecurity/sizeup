@@ -515,6 +515,7 @@ def test_complete_after_the_lease_is_lost_is_dropped(tmp_path, hub, whisper, cap
 
 def test_whisper_failure_releases_then_pauses_and_resumes(tmp_path, hub, whisper):
     w = W.Worker(make_cfg(tmp_path, hub, whisper, whisper_check_s=0.2), run=no_smi)
+    rounds = job_rounds(w)
     with running(w):
         wait_for(lambda: "online" in states(hub), what="online")
         whisper.fail = 500
@@ -524,10 +525,10 @@ def test_whisper_failure_releases_then_pauses_and_resumes(tmp_path, hub, whisper
         assert all("500" in r[3]["why"] for r in hub.calls("/release"))
         wait_for(lambda: states(hub)[-1] == "paused", what="paused")
         assert "whisper-server" in hub.calls("/state")[-1][3]["reason"]
-        claims, beats = len(hub.calls("/claim")), len(hub.calls("/state"))
-        time.sleep(0.4)
-        assert len(hub.calls("/claim")) == claims                # no new jobs while whisper-server fails ...
-        assert len(hub.calls("/state")) > beats                  # ... and the heartbeat goes on
+        claims, beats, seen = len(hub.calls("/claim")), len(hub.calls("/state")), len(rounds)
+        wait_for(lambda: len(rounds) >= seen + 3, what="rounds of the jobs loop while paused")
+        wait_for(lambda: len(hub.calls("/state")) > beats, what="the heartbeat goes on")
+        assert len(hub.calls("/claim")) == claims                # no new jobs while whisper-server fails
         whisper.fail = None                                      # the health check sees it answer again
         wait_for(lambda: states(hub)[-1] == "online", what="online again")
         hub.add_job("clip-ok", tone_wav(1.0))
@@ -674,18 +675,25 @@ def test_manual_gaming_and_pause_from_the_cli(tmp_path, hub, whisper, capsys):
     conf.write_text(json.dumps({"hub_url": hub.url, "state_dir": cfg.state_dir, "whisper_url": whisper.url}))
     cli = lambda *a: W.main([*a, "-c", str(conf)])           # noqa: E731
     w = W.Worker(cfg, run=no_smi)
+    rounds = job_rounds(w)
+
+    def more_rounds(n: int) -> None:
+        seen = len(rounds)
+        wait_for(lambda: len(rounds) >= seen + n, what="rounds of the jobs loop")
     with running(w):
         wait_for(lambda: "online" in states(hub), what="online")
         assert cli("gaming", "on") == 0
         wait_for(lambda: states(hub)[-1] == "gaming", what="gaming")
         assert hub.calls("/state")[-1][3]["reason"] == "manual"
-        time.sleep(0.25)
-        claims, beats = len(hub.calls("/claim")), len(hub.calls("/state"))
+        more_rounds(2)                                       # a claim begun before the switch is over
+        claims = len(hub.calls("/claim"))
         hub.add_job("clip-m", tone_wav(1.0))
         assert cli("pause") == 0
         wait_for(lambda: states(hub)[-1] == "paused", what="paused")
-        time.sleep(0.2)
-        assert len(hub.calls("/claim")) == claims and len(hub.calls("/state")) > beats
+        beats = len(hub.calls("/state"))
+        more_rounds(3)
+        wait_for(lambda: len(hub.calls("/state")) > beats, what="the heartbeat goes on")
+        assert len(hub.calls("/claim")) == claims
         capsys.readouterr()
         assert cli("status") == 0
         out = capsys.readouterr().out

@@ -41,6 +41,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import select as select_mod
 import json
 import math
@@ -7640,5 +7641,17 @@ def serve(cfg: Config, fence=None, phases=None, early=None) -> int:
         if push_service.installed() is not None:
             push_service.installed().close()      # what is being published records its answer before the lease goes
         app.stop()
-        log(f"sizeup: stopped in {time.monotonic() - t0:.1f} s")
+        _log_exit(time.monotonic() - t0)
     return 0
+
+
+def _log_exit(stopped_s: float) -> None:
+    """"stopped in" is not the end: the process still joins its pool threads and tears down, and the supervisor's
+    "drain timing: app" counts that too (#1377). Said here: how long the stop took, the threads still running, and
+    (at exit, after the pools are joined) how long that took."""
+    done = time.monotonic()
+    left = sorted(t.name for t in threading.enumerate()
+                  if t is not threading.current_thread() and not t.daemon and t.is_alive())
+    log(f"sizeup: stopped in {stopped_s:.1f} s" + (f"; threads still running: {', '.join(left)}" if left else ""))
+    if threading.current_thread() is threading.main_thread():
+        atexit.register(lambda: log(f"sizeup: exiting, {time.monotonic() - done:.1f} s after the stop"))

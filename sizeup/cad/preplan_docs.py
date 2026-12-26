@@ -44,7 +44,7 @@ from sizeup.logerr import kind as errkind
 from sizeup import docfiles
 from sizeup.cad import addrkey
 from sizeup.cad.premise import who
-from sizeup.cad.preplan import Conflict, Full, add_columns, cell_of, cells, footprint, version_of
+from sizeup.cad.preplan import BY_SPOT, NEAR_M, Conflict, Full, add_columns, cell_of, cells, footprint, version_of
 from sizeup.cad.settings import Editor
 from sizeup.cad.store import CadError
 
@@ -613,8 +613,13 @@ class PreplanDocs:
         ctx = meta.get("_ctx") or self.cad.preplan._ctx({"incident_id": meta.get("incident_id"), "where": meta.get("where")})
         if ctx is None or not (ctx["bldg_key"] or ctx["lat"] is not None):
             raise CadError("incident_id or where: a building the map knows")
-        if ctx["lat"] is not None:
-            a = self.cad.preplan.associate(ctx["lat"], ctx["lon"], ctx, "call" if ctx["bldg_key"] else "auto")
+        if ctx.get("spot"):                        # the app's: no building, or only the nearest one
+            a = BY_SPOT
+        elif ctx["lat"] is not None:
+            a = self.cad.preplan.associate(ctx["lat"], ctx["lon"], ctx, "call" if ctx["bldg_key"] else "auto",
+                                           0.0 if meta.get("_inside") else NEAR_M)
+            if ctx.get("ref"):
+                a = {**a, "building_ref": ctx["ref"]}
         else:
             a = {"bldg_key": ctx["bldg_key"], "addr_key": ctx["addr_key"], "addr_label": ctx["label"], "link": "call",
                  "building_ref": None}
