@@ -2,6 +2,7 @@
 """Split the test files into parallel continuous integration (CI) shards.
 
     python tools/ci_shard.py INDEX TOTAL        the test files of shard INDEX (1..TOTAL), one per line
+    python tools/ci_shard.py INDEX TOTAL --from LIST   the same, of only the files LIST names (one per line)
     python tools/ci_shard.py --files            every test file pytest collects here, one per line
     python tools/ci_shard.py --refresh REPORT...   rewrite tools/ci_shard_durations.json from pytest's own reports
 
@@ -188,14 +189,16 @@ def main(argv: list[str]) -> int:
         print(f"{len(refresh([Path(a) for a in argv[1:]]))} files written to {DURATIONS.relative_to(ROOT)}",
               file=sys.stderr)
         return 0
-    if len(argv) != 2 or not all(a.isdigit() for a in argv):
+    given = argv[3] if len(argv) == 4 and argv[2] == "--from" else None
+    if len(argv) != (2 if given is None else 4) or not all(a.isdigit() for a in argv[:2]):
         print(__doc__, file=sys.stderr)
         return 2
     index, total = int(argv[0]), int(argv[1])
     if not 1 <= index <= total:
         print(f"INDEX must be 1..{total}", file=sys.stderr)
         return 2
-    mine = shards(collect_files(), load_durations(), total)[index - 1]
+    files = collect_files() if given is None else sorted(set(Path(given).read_text().split()))
+    mine = shards(files, load_durations(), total)[index - 1]
     if not mine:
         print("no test files for this shard", file=sys.stderr)
         return 1                                    # a shard with nothing to run is a mistake, not a pass
