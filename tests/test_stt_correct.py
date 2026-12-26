@@ -585,13 +585,14 @@ def test_before_the_first_build_the_raw_text_is_stored_and_pending(tmp_path, mon
     from tests.test_stt_terms import write
     monkeypatch.delenv("LITESTREAM_BUCKET", raising=False)
     write(tmp_path / "terms", county_fire=FIRE, places=PLACES)
+    # the matcher not built yet: no build at all, from before the hub starts (patched after, the start's own read, on its
+    # thread, could be building already and land after a clear)
+    monkeypatch.setattr(stt_correct.Corrector, "warm", lambda self, keys=(): None)
     hub = HubRun(hub_cfg(tmp_path, p25_talkgroups={307: "Fire/EMS 15"}, stt_terms_whisper=True,
                          stt_terms_dir=str(tmp_path / "terms"), stt_correct_towns=TOWNS))
     try:
         app = hub.app
-        app.stt_terms.refresh()
-        monkeypatch.setattr(app.stt_correct, "warm", lambda keys=(): None)      # (the matcher not built yet)
-        app.stt_correct._vocab.clear()
+        app.stt_terms.refresh()                                                  # (the lists read: the list is there)
         tid = "307-1700000002_1"
         text = "Engine ninety seven responding"
         assert call(hub.url + "/api/station/events", "POST",

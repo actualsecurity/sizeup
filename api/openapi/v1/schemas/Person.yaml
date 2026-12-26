@@ -1,7 +1,17 @@
 type: object
-description: A member as others see them. Never an email. Later fields (qualifications) are added here.
+description: A member as others see them. Never an email. company, rank and quals come with the `profiles` feature and are left out when there is nothing to say.
 required: [id, name, callsign]
 properties:
   id: {type: string, description: "The hub's id for the person, stable across their phones."}
   name: {type: string, description: "As set in Settings > Users; empty if nobody has named them yet."}
   callsign: {type: string, description: "Empty for none."}
+  company:
+    $ref: ./CompanyRef.yaml
+  rank:
+    $ref: ./Title.yaml
+  quals:
+    type: array
+    minItems: 1
+    description: Qualifications, in the admins' order. Show the short forms.
+    items:
+      $ref: ./Title.yaml

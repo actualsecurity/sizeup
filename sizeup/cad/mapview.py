@@ -29,12 +29,12 @@ Home station: units[code].station in data/cad_lists.json, with the Settings unit
 it (set from the map's picker or Settings > Units; sizeup/cad/settings.py), else not set. The department hasn't said which apparatus is
 housed where, so nothing is set by default.
 
-Live positions (future AVL: IamResponding, Red Alert, an iPad app; #358): Cad.positions is the
+Live positions (#358; sizeup/cad/rigs.py: a rig's signed-in device, #1285): Cad.positions is the
 single input. It returns {unit code: {"lat", "lon", "at", "heading"?, "speed"?, "source"?}}; one no
 older than POSITION_MAX_AGE_S overrides where the unit is drawn (place "position"), keeping its look
 and its line to the incident. Older than POSITION_STALE_S it is still drawn there, marked stale (the
 page draws it hollow and faded, with its age); older than POSITION_MAX_AGE_S it is ignored and the
-unit is placed by its status again. No provider feeds it yet (the source isn't chosen).
+unit is placed by its status again.
 
 The ingest shape a future provider hands in, one fix per unit (ingest() checks it):
 
@@ -83,6 +83,7 @@ POSITION_MAX_AGE_S = 300.0      # an AVL fix older than this is ignored (the uni
 POSITION_STALE_S = 60.0         # ... older than this: still drawn at the fix, but stale (hollow, faded, its age)
 POSITION_HORIZON_S = 8.0        # the page draws a moving rig on from its fix this long at most (about the AVL interval)
 POSITION_FUTURE_S = 60.0        # a fix this far ahead of our clock is wrong (skew is taken up to this)
+RIG_LOGIN = "rig-login"          # the source of a rig's signed-in device (cad/rigs.py): no track is kept of it
 MAX_SPEED_MS = 100.0            # m/s; faster is no fire apparatus (360 km/h): ingest refuses it, fresh_position drops it
 EPOCH_MIN, EPOCH_MAX = 1e9, 1e10   # plausible epoch seconds (2001-2286): milliseconds (1.7e12) are refused
 RECENT_S = 6 * 3600.0           # cleared calls looked at for a return trip (the longest window allowed)
@@ -171,7 +172,8 @@ def display_limits(key: str) -> tuple[float, float]:
 
 
 def load_firehouses(path: str | Path | None = None) -> list[dict]:
-    """data/firehouses.json: [{name, address, ll: [lon, lat], short?, egress?, ingress?}]; [] if it can't be read.
+    """data/firehouses.json: [{name, address, ll: [lon, lat], id?, short?, egress?, ingress?}]; [] if it can't be read.
+    id: the station's own, which stays when its name is reworded (where someone is on duty, #1254).
     egress / ingress: {lat, lon, street, via?}, the bay-door apron and the street the rigs pull out onto (and back in
     from: ingress, the same as egress unless given; via "lot": back in through a lot); a bad one is left out (sizeup/cad/routes.py: the address's
     street then)."""
@@ -180,6 +182,7 @@ def load_firehouses(path: str | Path | None = None) -> list[dict]:
     except (OSError, ValueError, KeyError, TypeError):
         return []
     return [{"name": str(f["name"]), "address": str(f.get("address") or ""), "ll": [float(f["ll"][0]), float(f["ll"][1])],
+             **({"id": str(f["id"])[:32]} if f.get("id") else {}),
              **({"short": str(f["short"])[:12]} if f.get("short") else {}),      # a short name (#376)
              **{k: g for k in ("egress", "ingress") if (g := _gate(f.get(k))) is not None}}
             for f in fh if isinstance(f, dict) and f.get("name") and isinstance(f.get("ll"), list) and len(f["ll"]) == 2]
@@ -314,7 +317,7 @@ def locate(unit: dict, role: str, station: dict | None = None, incident: dict | 
     if pos:
         ll = [pos["lon"], pos["lat"]]
         in_quarters = home is not None and eta.haversine_km(ll, home) <= AT_HOME_KM
-        return dict(base, where="position", ll=ll, on_road=not in_quarters,
+        return dict(base, where="position", ll=ll, on_road=not in_quarters, at=pos["at"], source=pos.get("source", ""),
                     label=f"in quarters ({station['name']}, live)" if in_quarters else "live position")
     inc_ll = _ll(incident)
     if incident is not None and role == "onscene" and inc_ll:
@@ -398,9 +401,11 @@ def place(unit: dict, role: str, station: dict | None = None, incident: dict | N
     if loc and loc["where"] == "position":
         fix = fresh_position(position, now)
         extra = {k: fix[k] for k in ("heading", "speed", "source") if k in fix}
+        # no "age" for a sign-in's fix: it would change the pushed map every second (the page works it out from "at")
+        if fix.get("source") != RIG_LOGIN:
+            extra["age"] = round(max(0.0, now - fix["at"]), 1)
         return dict(spec, place="position", group=f"unit:{unit['name']}", lon=loc["ll"][0], lat=loc["ll"][1],
-                    line_to=inc_ll if going else None, at=fix["at"], age=round(max(0.0, now - fix["at"]), 1),
-                    stale=stale_position(fix, now), **extra)
+                    line_to=inc_ll if going else None, at=fix["at"], stale=stale_position(fix, now), **extra)
     if incident is not None and inc_ll is not None and (role == "onscene" or station is None or not fire):
         # on location; or on an event with no home station to start from (EMS, PD, a fire unit not set yet)
         return dict(spec, place="incident", group=f"incident:{incident['id']}", lon=inc_ll[0], lat=inc_ll[1],

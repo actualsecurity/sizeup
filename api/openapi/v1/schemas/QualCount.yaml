@@ -1,0 +1,10 @@
+type: object
+description: >
+  Of those coming to a call, how many have one qualification. 0 says that nobody coming is marked with it.
+required: [id, short, name, coming, to_station]
+properties:
+  id: {type: string}
+  short: {type: string}
+  name: {type: string}
+  coming: {type: integer, minimum: 0, description: "Items that are responding or arrived, with this qualification."}
+  to_station: {type: integer, minimum: 0, description: "Of those, the ones whose `to` is station."}

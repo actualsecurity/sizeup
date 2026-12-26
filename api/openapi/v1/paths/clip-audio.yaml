@@ -4,7 +4,9 @@ get:
   description: >
     The complete recording: a row of a call's radio with `has_audio`, or a clip a listen's `end` named. Fetch it with
     the token, keep the file and play it from there: seeking is then local. A clip never changes. No signed or public
-    URL exists for it. A clip the person may not hear answers as one that does not exist.
+    URL exists for it. A clip of a channel the person may not play (encrypted, Record off, tier off or activity only)
+    answers as one that does not exist. At most 4 downloads a device at once (503 `busy`). A download may be cut short
+    (a deploy, a phone that takes nothing for 2 minutes): resume it with `Range` and `If-Range`.
   parameters:
     - name: id
       in: path
@@ -22,6 +24,11 @@ get:
       in: header
       required: false
       description: "One byte range, to resume a download."
+      schema: {type: string}
+    - name: If-Range
+      in: header
+      required: false
+      description: "The ETag of the part already held: a different clip is sent whole."
       schema: {type: string}
     - $ref: ../parameters/IfNoneMatch.yaml
   responses:

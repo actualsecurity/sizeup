@@ -560,8 +560,9 @@ def test_an_admin_dismisses_a_stuck_page_from_health_and_it_is_audited(tmp_path)
     try:
         st = station(station_cfg(tmp_path, hub.url), {})
         ob = st.link.outbox
-        ob.add("page", page(1), None)
-        q = ob.quarantine(ob.batch(meta=True)[0], "http_400", "bad request")
+        # straight into the quarantine: the station's link is running, and an event put in the outbox first may be sent
+        # before it is quarantined here (the hub cannot apply this short page, so the link would keep a second copy)
+        q = ob.quarantine({"seq": 0, "type": "page", "data": page(1), "audio": None}, "http_400", "bad request")
         ob.db.execute("UPDATE quarantine SET state = 'stuck', next_at = NULL WHERE id = ?", (q["id"],))
         st.link._status_now = True
         st.link._live_wake.set()

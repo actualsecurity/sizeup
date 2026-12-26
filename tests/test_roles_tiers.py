@@ -493,7 +493,9 @@ def test_the_content_readers_see_an_app_admin_as_an_admin(api):
 def test_the_v1_routes_name_a_tier_and_the_reads_give_both_admins_the_admin_content(api):
     assert ROLES == {"read", "dispatch", "app", "platform"}
     assert all(r.role in ROLES for r in ROUTES if r.need != "public")
-    assert {r.role for r in ROUTES if r.need != "public"} == {"read"}             # every v1 route is a read
+    # every v1 route is a read's floor, one's own phone and choices included; the test alert is an app admin's
+    assert {(r.method, r.path, r.role) for r in ROUTES if r.need != "public" and r.role != "read"} == {
+        ("PUT", "/api/v1/me/push-tests/{key}", "app")}
     reads = Reads(api.cad)
     got = {e: reads.may(Principal("dev", e)) for e in (CASEY, AMY, JORDAN, VAL, DEE, "nobody@example.org")}
     assert got == {CASEY: "admin", AMY: "admin", JORDAN: "dispatcher", VAL: "viewer", DEE: "viewer", "nobody@example.org": "viewer"}

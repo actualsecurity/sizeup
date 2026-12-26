@@ -22,7 +22,7 @@ With no `[cloud]` section it runs all-in-one, for local development.
 | CAD | Events, units and status boards, run cards and recommendations, dispatch text and voice, dispatch modes, CSV export |
 | Incident sources | External CAD feeds first, paging as the backup; reports matched to one incident; pre-alerts never create an incident |
 | Radio log | Every transmission with its rig, radio ID, channel and events; views per service; re-run a transcript |
-| Alarms | The radio emergency button (P25, MDC, FleetSync) and mayday keywords, acknowledged at the console and pushed |
+| Alarms | The radio emergency button (P25, MDC, FleetSync) and mayday keywords, acknowledged at the console and pushed (a button alone: only when it is ours or on one of our calls) |
 | Pre-alerts | The headquarters phone ringing (read only; its topics are set in Settings), airport alerts from ATC and ADS-B, radio-intelligence rule packs with an optional LLM stage behind them (off by default, capped) and a Listen link on the push |
 | Maps | Rigs and their probable routes, aircraft near HPN, Metro-North trains, vessels (AIS), highway cameras and DVR, road closures, county GIS, weather |
 | Buildings | Address history, premise notes, pre-plan points and site documents (floor plans on the map), incident attachments |

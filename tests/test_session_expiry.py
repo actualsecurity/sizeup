@@ -1019,6 +1019,13 @@ def _navigations(ctx):
     return out
 
 
+def _page_errors(pg):
+    """The console's errors, less the browser's own report (WebKit) of a request sent to the team's login: between
+    /reauth/start dropping the cookie and the new one, whatever the console asks then (its stream opening late on a
+    slow runner) is redirected there, as at Cloudflare's edge; session.js is built for it."""
+    return [e for e in pg.errors if not ("/cdn-cgi/access/login/" in e and e.endswith("due to access control checks."))]
+
+
 def _renewed(pg):
     pg.wait_for_function("SessionWatch.state().level === '' && SessionWatch.state().until > Date.now() + 23 * 3600e3")
 
@@ -1039,7 +1046,7 @@ def test_in_a_browser_re_sign_in_goes_straight_to_reauth_start_and_closes(edged)
     trip = iter(edge.log)
     assert all(step in trip for step in ["/reauth/start", "login /reauth", "authorized", "/reauth"]), edge.log
     _renewed(pg)
-    assert ctx.pages == [pg] and pg.errors == []                          # no window left behind
+    assert ctx.pages == [pg] and _page_errors(pg) == []                   # no window left behind
 
 
 def test_in_a_browser_a_blocked_popup_opens_a_tab_that_still_renews(edged):
@@ -1066,7 +1073,7 @@ def test_in_a_browser_a_blocked_popup_opens_a_tab_that_still_renews(edged):
             # (_renewed); and the edge saw the whole round trip: the login, the authorization, and the return to /reauth
             # with the new cookie (the page that says "Signed in")
             assert "authorized" in edge.log and edge.log[-1] == "/reauth", edge.log
-    assert pg.errors == []
+    assert _page_errors(pg) == []
 
 
 def test_in_a_browser_a_slow_login_is_never_cut_short(slow_edged):

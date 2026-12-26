@@ -34,8 +34,12 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
     ([§10.3](#103-responder-status-and-duty-567-spec-only)), and in or out of the area with the choice to share it
     ([§10.4](#104-in-the-area-d5-decided-2026-12-24)), and which firehouse their phone is at, which may set their duty
     ([§10.3](#103-responder-status-and-duty-567-spec-only), 2026-12-25). Every active member may set theirs;
+  - a member's **own** company on their profile ([§10.5](#105-profiles-and-titles-1273-spec-only)), never their rank,
+    qualifications or app role;
   - for a member an admin has allowed to (**can send incoming page**, a permission of the person, not a role),
-    **raising an incoming page** (a warning that a call is coming), and cancelling their own.
+    **raising an incoming page** (a warning that a call is coming), and cancelling their own;
+  - for a person an admin has **tied to a unit**, that rig's location while it is on a call, or that they are not in it
+    ([§6.1](#61-rig-location-from-a-phone-1285)), kept in memory only.
 
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
 - **Also written: the activity log.** The app's sign-ins and refusals are lines in the person's activity, and so is each
@@ -313,8 +317,8 @@ app can use **AppAuth-iOS / AppAuth-Android** instead of hand-rolled code.
 | Refresh token | A new one on every use; **30 days idle, 180 days absolute** (idle: [see below](#how-long-a-session-lasts-1252)) | Stored hashed. At the absolute limit the person signs in through Access again (one PIN email) |
 | Reuse detection | A refresh token presented after it is dead **revokes the device** | When one may be sent again: [below](#device-sign-in-558-what-shipped) |
 | Per-request check | The device is active and the user is active; role from `standing()` | Cached by settings rev, so a revoke or deactivation takes effect on the **next request**, not at token expiry |
-| Revoke (admin) | Settings > Users > the person's devices > Revoke | Deletes refresh tokens and the push endpoint, writes the audit log. The app's next call gets `401 device_revoked` and the app wipes its cache |
-| Revoke (self) | The app's "Sign out", or "My devices" on the web | the same |
+| Revoke (admin) | Settings > Users > the person > Phones > Revoke | Deletes refresh tokens and the push endpoint, writes the audit log. The app's next call gets `401 device_revoked` and the app wipes its cache |
+| Revoke (self) | The app's "Sign out", or one's own page in Settings > Users on the web | the same |
 | Deactivate a user | Revokes all their devices | This is how a member is removed: taking them out of Cloudflare Access does **not** end the app's sign-in |
 | Logout | `POST /auth/v1/revoke` (RFC 7009) for the device's tokens and push endpoint | No Access logout needed: the ephemeral sheet kept no Access cookie |
 | Audit | `activity.py` gets `device_enrolled`, `refresh` (once a day, not each), `revoked`, `refused`, with device id, app version, IP, UA | |
@@ -343,7 +347,7 @@ Decided by the admin on 2026-12-24. A phone that exists to be alerted stays sign
 - **What the hub cannot see:** iOS reports neither a deleted app nor alerts turned off in iOS Settings. The hub learns of
   the first when Apple refuses a send, and of the second when the app next runs. Until then the registration counts as
   working; the 180 days still apply.
-- **The admin's device list** (Settings > Users) shows when each phone was last used and when its session ends if it is
+- **A person's phone list** (Settings > Users > the person) shows when each phone was last used and when its session ends if it is
   not used again: the 180-day date with a working registration, else the idle date when that is sooner. A session that
   has ended is not listed as active. A phone that should no longer have access is revoked there.
 
@@ -429,10 +433,10 @@ declared type. So: **foreground stream + background push + cursor resume.**
 
 | State | Mechanism |
 |---|---|
-| App in foreground | `GET /api/v1/stream?after=<cursor>` (SSE). Typed events `{kind: incident\|unit\|alarm\|prealert\|…, id, rev, op: upsert\|delete, data}`, each with `id: <cursor>`; resume with `Last-Event-ID`. A heartbeat comment every 15 s (not 1 s state pushes). Filtered per principal (role, sourcekeys) |
+| App in foreground | `GET /api/v1/stream?after=<seq>&epoch=<e>` (SSE). Events `change` = a reference `{seq, epoch, kind: incident\|unit\|alarm, id, rev, at, server_time}` (no payload, no `op`: a deletion, or an alarm no longer listed, is an empty `rev`), each with `id: <epoch>-<seq>` (`hello` has one too: the cursor the stream starts from); resume with `Last-Event-ID`. An `event: heartbeat` every 15 s (not 1 s state pushes). Filtered per principal (incidents, units and alarms, by the reads' role rule; 503 without the sign-in) |
 | Backgrounded or killed | APNs/FCM ([§4](#4-pushes-to-the-app)). The push carries a reference (kind, id), not the object |
 | Back to foreground | `GET /api/v1/changes?after=<cursor>&limit=500`, then reopen the stream. `410 {oldest}` means the cursor is too old: resnapshot with `GET /api/v1/snapshot` (active incidents, units, open alarms) |
-| Bad network | The same `changes` endpoint as a long poll (`&wait=25`, under Cloudflare's 100 s) |
+| Bad network | The same `changes` endpoint as a long poll (`&wait=25`, under Cloudflare's 100 s) (planned, not in #561) |
 
 **Why not reuse the console's `Broadcaster`:** its ids reset on every handoff; it holds no history; its payload is the
 UI blob, the same for every viewer; and it pushes every second even when idle, which costs a phone radio wake-ups.
@@ -440,13 +444,42 @@ UI blob, the same for every viewer; and it pushes every second even when idle, w
 **Why not WebSockets:** nothing needs client-to-server streaming, SSE already passes the Cloudflare Tunnel in
 production, and native SSE clients are small (URLSession bytes, OkHttp-sse).
 
-**One change log** (`sizeup/changes.py`), built once and shared with the planned `/api/feed/v1`: references
-`(seq, at, kind, id)` hydrated at read time, an epoch, 7-day retention, 410 when a cursor is too old, 409 on an epoch
-change, at-least-once delivery deduplicated by `(kind, id, rev)`. `/api/feed/v1/events`, `/api/v1/changes` and
+**One change log** (`sizeup/api/v1/changelog.py`), built once and shared with the planned `/api/feed/v1`: references
+`(seq, epoch, kind, id, rev, at)` hydrated at read time, an epoch, 7-day retention, 410 when a cursor is too old, 409 on an epoch
+change, at-least-once delivery deduplicated by `(kind, id, rev)` (`rev` is compared, never computed: below). `/api/feed/v1/events`, `/api/v1/changes` and
 `/api/v1/stream` are three views of it with different scopes and hydrators.
 
-- The epoch lives in the database, not the process, so it survives handoffs.
+- The epoch is new at every start of the hub (a random token held in memory): a cursor from an earlier run answers 409
+  and the app resnapshots once, so a restore (Litestream may give back a hub.sqlite a second behind) can never hand a
+  phone a seq it already has. The log never writes to cad.sqlite.
 - Writes to it are batched off the request path, and none happen at startup (the startup-writes rule, PR #507).
+- **As built (#561):** `sizeup/api/v1/changelog.py` (the log, the recorder, the feed), `changes.py`, `stream.py`, `rev.py`.
+  The log lives in `hub.sqlite`; kinds are `incident`, `unit`, `alarm`, `responders`, `duty` and `incoming_page` (the radio
+  log and positions are not logged); a deletion is a row with an empty `rev`. `410 cursor_too_old` carries `oldest` (the smallest cursor still
+  served), `409 epoch_changed` the new `epoch`. Events: `hello`, `change`, `heartbeat`, `close`.
+  **DEVIATION from the design:** the SSE `id` and `Last-Event-ID` carry `<epoch>-<seq>` (not a bare cursor), so
+  EventSource's automatic resume gets epoch validation; the plain `after` + `epoch` form still works, and a seq with no
+  epoch (`after=57`, `Last-Event-ID: 57`) is a 400 `bad_cursor`. A device over its two streams gets the newest: its oldest is
+  closed with reason `superseded`, also at the global cap, and its connection is shut if it does not end at once (the only
+  429 is the global cap with no stream of the device's own).
+  `rev` is a hash of the whole row: a confirmation oracle only for a row someone could already guess, no practical attack.
+  The log's `rev` equals the reads' `rev`: `cad_follow` hashes the output of the reads' serializers
+  (`Reads.incident_parts`, `unit` through `rev_of`), never a raw row, so a log entry's `(kind, id, rev)` is the `rev` of that
+  object in `GET /api/v1/incidents` (list items and the snapshot) and `GET /api/v1/units`. A column the API does not show
+  (a unit's notes, a caller's name) is not a change. The single-incident GET serves a bigger object (chronology, building
+  notes, the person's role view), so its `rev` is its own: the app treats a log entry as "refetch the detail" and never
+  compares revs across the two. The summary carries the newest chronology event's id (`last_event_id`), so a note or any
+  other event on a call is a log entry for that incident. The reads' lists have a 1 s rebuild floor, so the log can
+  announce a change up to about a second before a list GET shows it: a client that gets a change event refetches the
+  single object (the detail GET is not cached; a list refetch may be one rebuild late).
+  **Not built:** the `wait=` long poll, `/api/v1/snapshot` (PR 4), the machine feed's view (the log takes kinds per
+  consumer for it), `meta.epoch` (still null). **Who may hear** is the sign-in's (#558): `Feed.visible` is the reads' own
+  rule (the person is active and may `read`, asked of Settings; incidents, units and alarms) and `Feed.valid` is
+  `AuthService.valid` (the device still signed in, asked every 5 s). A revoke, a sign-out, the end of the sign-in (30 days
+  idle, 180 in all), a deactivation and a demotion end an open stream (`close` `revoked`); an access token that only
+  expired does not. After a demotion the app reopens it (every role may read). A stream also ends after 30 minutes at most
+  (`close` `max_age`, each a little sooner): the app reconnects within 5 s with a fresh access token and resumes by its
+  id. Without the sign-in (no token key or no Access) nobody can be signed in, so both routes answer 401, and a config with `stream` but not `auth` refuses to start. Details: [cloud.md](cloud.md#the-apps-change-log-apiv1changes-and-apiv1stream-561).
 - **Unverified:** which sources besides `radio_changes.seq` already have a monotonic sequence.
 
 ---
@@ -462,7 +495,8 @@ change, at-least-once delivery deduplicated by `(kind, id, rev)`. `/api/feed/v1/
 - **Cost:** SNS mobile push is free for the first 1M publishes a month, then about $0.50 per million (**from memory,
   check**). APNs and FCM are free. Apple Developer Program $99 a year; Google Play $25 once.
 - **Unverified:** that SNS passes the APNs `interruption-level` / critical `sound` dictionary and
-  `apns-push-type`/`apns-priority` through unchanged. Prove it in the first push PR.
+  `apns-push-type`/`apns-priority` through unchanged, and the FCM v1 message shape (see 4.1: still unproven after PR 7;
+  prove it on a real sandbox build and an Android device).
 
 **Critical alerts.**
 
@@ -514,6 +548,7 @@ publishes to the phone ring device's topic or its status topic.
 | `GET /api/v1/incoming-page` | every member | what is open or just ended, may I raise |
 | `PUT /api/v1/me/incoming-pages/{key}` | a member with **can send incoming page** | one press |
 | `PUT /api/v1/me/incoming-pages/{key}/cancellation` | whoever pressed | cancel it |
+| `PUT /api/v1/me/incoming-pages/{key}/details` | whoever pressed, while they may still send | say what it may be |
 
 **Audience (decided 2026-12-24).** Every active member with the app signed in, on by default. A person changes it with
 their push choice for `prealert` (`PUT /api/v1/me/push-choices`, section 4.3, #1236): `critical` (the default),
@@ -537,7 +572,7 @@ sent, and by whom, not "Phone ringing".
   may be a second call.
 - A press that joins sends nothing new when the call is already in, and the answer says which. A sender who says it is
   **another call** (`another_call`, a new key) always gets a pre-alert of its own, which alerts: past an open incoming
-  page, an unmatched ring or a call already in. Only the cooldown holds it.
+  page, an unmatched ring or a call already in.
 - A dismissed, cancelled or expired one is never joined. A test ring is never joined, and a test or late ring alerts
   nobody.
 - One matched call takes one press: a second without `another_call` is `already_raised`.
@@ -550,6 +585,10 @@ sent, and by whom, not "Phone ringing".
 stopgap levels, the APNs headers and the offline behaviour. One notification per pre-alert, id and collapse id
 `prealert:<id>`, updated in place. It sounds once, when the pre-alert first alerts. It names the source, never a person;
 who pressed is on the screen it opens.
+
+A press matched to a call at once still warns: silently on a phone that has already sounded critically for that call,
+critically otherwise. A press sent as **another call** sounds either way (the hub records that on the press). One person's presses sound critically once in 2 minutes on a phone; each further one still
+arrives, with the ordinary sound. The station phone's ring is never held back.
 
 | State | Title | Body | `phase` | Level and sound |
 |---|---|---|---|---|
@@ -587,10 +626,20 @@ left of it and at least 2 minutes. A match does not replace the dispatch alert i
 **A retry cannot alert twice.** The app makes a `key` for each press. The hub keeps each key's outcome (24 h at least)
 and looks it up before anything else.
 
-**Cooldown.** While an incoming page is open, another press by anyone without `another_call` raises nothing: `already_raised`, showing who
+**No wait.** While an incoming page is open, another press by anyone without `another_call` raises nothing: `already_raised`, showing who
 raised it and when, and what is known of the alerts. A second sender cannot cancel it from the app (it is not
-theirs); a dispatcher or admin can dismiss it at the console, as with a ring. After a cancel, presses raise nothing for 30 s
-(`cooling_down`).
+theirs); a dispatcher or admin can dismiss it at the console, as with a ring. Whoever may send
+may press again at once after a cancel, their own or anyone's (decided 2026-12-25): `cooldown_until` is always null.
+
+**Details (decided 2026-12-25).** The sender may say what the call may be: an event type (one tap, from the list's
+`types`) and a note of up to 200 characters. Both are optional, with the press or after it while the page is open, and
+never hold up or refuse a press: a type the hub no longer has is left out, a long note is cut. Unconfirmed.
+
+- The **type** leads the notification's body ("Structure fire · Incoming page"). Given after the press, it changes the
+  notification in place without a sound.
+- The **note** is the sender's own words, so it is never in a notification: only in the app and at the console.
+- Both go with a cancel, and are kept in the event log and the CSV export.
+- An older hub has no `types`: the app then offers and sends none.
 
 **Cancel.** Only one's own press, from any of one's phones (`my_key`). It tells the same phones that were alerted.
 
@@ -610,8 +659,13 @@ pre-alerts are (90 days, in the CSV export).
 incident as for a ring. No incident, unit, note or alarm is created or changed. This is one of the app's few allowed
 writes (see Scope).
 
-**Delivery is later work** (#563, section 4.3). The `incoming_page` feature flag stays off until pushes work, so nobody
-is ever given a button that only reaches the console. It needs `[prealert]` and the `push` and `auth` features on.
+**What `delivery` answers**, read from section 4.3's outbox, never waiting for a send:
+
+- `queued`: a message is still going to `phones` phones (`null`: not worked out yet).
+- `handed_off`: the push service took one for `phones` phones. A phone it refused, or one still being tried again, is not counted.
+- `none` (`phones` is `null`): no phone has one or is going to: push is off, no phone is registered, everyone chose off, the push service refused them all, or it has taken nothing 30 s after the hub took the press. What was answered `handed_off` stays so (the phone may sign out after), and a read that fails never answers `none`.
+
+**Delivery** is section 4.3's, built. The `incoming_page` feature flag is off until it is switched on, and needs `[prealert]` and the `push` and `auth` features on.
 
 **Live updates** (#561): a change kind `incoming_page` (id `current`); the app refetches the GET.
 
@@ -661,10 +715,9 @@ throughout, so turning the new path off (revoke the credential) returns to today
 
 **Needed first:** push delivery proven (#563), and a firmware release in the device's own repository.
 
-### 4.3 Device push: the contract (#563, spec only)
+### 4.3 Device push: the contract (#563)
 
-**Nothing is served or sent yet**, and these paths are not in `openapi.yaml` (a test keeps served routes and spec paths
-the same set). The app is to replace ntfy for responders and runs **beside it** until the admin says otherwise. ntfy
+**Served, and nothing is sent until it is switched on** (4.4). The app is to replace ntfy for responders and runs **beside it** until the admin says otherwise. ntfy
 does not change. Every alert's id, sound and text are below; **critical alerts are the requirement**, time-sensitive is
 only the stopgap until Apple approves the entitlement.
 
@@ -685,7 +738,7 @@ under `/api/v1/me/`. It needs the `push` and `auth` features.
 |---|---|---|---|---|
 | `dispatch` | a new call: from the county feed, a 60 Control page, or an emergency event typed in | critical; a non-emergency event ordinary | 10 min | corrected type or address; Call closed; Cancelled |
 | `prealert` | the station phone ringing; the incoming-page button once built (#1229) | critical | 5 min | The call is in; Dismissed; No call came |
-| `emergency` | an emergency button or a mayday on our radios (a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
+| `emergency` | an emergency button or a mayday that is ours (below; a drill is ordinary) | critical | 15 min | location linked; Acknowledged; Ended; All clear |
 | `aircraft` | an HPN airport pre-alert the alerts topic gets (or would), an aircraft emergency squawk | ordinary | 15 min | changed details; Ended; Dismissed |
 | `radio` | a radio pre-alert the pre-alert policy pushes, whether or not ntfy took it | **off** | 10 min | none |
 
@@ -706,7 +759,7 @@ critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
 ```json
 {"aps": {"alert": {"title": "Structure fire", "body": "12 Example St"},
          "sound": {"critical": 1, "name": "default", "volume": 1.0},
-         "interruption-level": "critical", "thread-id": "dispatch"},
+         "interruption-level": "critical", "thread-id": "dispatch", "content-available": 1},
  "sizeup": {"v": 1, "kind": "dispatch", "id": "dispatch:412", "rev": 1, "phase": "new", "incident": "412",
             "at": 1767225600.0, "expires_at": 1767226200.0, "drill": false, "test": false}}
 ```
@@ -719,6 +772,10 @@ critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
 | APNs priority | 10 | 10 | 5 |
 | collapse id | the alert's `id` | the same | the same |
 | expiry | the table above | what is left of it, at least 2 min | the same |
+
+`content-available: 1` goes with every `dispatch`, `emergency` and `aircraft` push, changes and ends too: iOS then also
+wakes the app, which reads the call again for its lock screen card. iOS doesn't after a force-quit or with Background App
+Refresh off, and may hold it back. The push type stays `alert`.
 
 **What a push may say:** the call's type and its address, unit ids for an emergency, the channel. **Never** comments or
 notes, a caller, patient details, a dispatcher's or anyone's name, or what was heard on the radio. An address is only
@@ -733,8 +790,13 @@ pre-alert is "Airport pre-alert", "Airport alert level 2" or "Aircraft emergency
   that failed or waited keeps its sound, however often the words change first, for as long as the call is news (the
   "keeps for" time, counted again from an upgrade, a new mayday or a reopening).
 - **An open mayday keeps longer.** While nobody has pressed All clear (acknowledged is still open; a drill keeps the
-  ordinary times), it sounds critically on a phone that has not heard it until 4 hours after it was heard on the radio,
-  and its text says when that was ("heard 19:00"). After the 4 hours it is shown without a sound.
+  ordinary times), an alert started in time and not delivered may be tried again, critically, until 4 hours after it was
+  heard, and its text says when that was ("heard 19:00"). A critical one waiting at Apple expires then too. After the 4
+  hours it is shown without a sound.
+- **A first alert of a radio alarm** starts no later than ntfy's would (`first_alert_until`, about 33 minutes after the
+  alarm ended or was last pressed). One first due after the All clear is still sent when alarm words were heard: an
+  ordinary alert, never critical, "Already cleared: MAYDAY ...". A button resolved with no words heard is not. The All
+  clear is read again before every try, and an All clear has the same collapse id as the alert it replaces.
 - A send whose outcome is not known (timed out, a server error) may be on the phone: later changes and the end are sent
   to that phone too.
 - After 10 changes to one alert, further ones go only to phones that have heard less than it now calls for. An end is
@@ -814,6 +876,70 @@ mute switch on and a Focus active: it sounds; a second test a moment later is a 
 alerts**, phones the push service rejects, sends that failed or expired, and calls not sent (too old or first seen late,
 over a cap, switched off, over before they could be sent), for the last 24 hours, kept across restarts.
 
+### 4.4 Device push: as built (#563)
+
+The hub side of 4.3 is `sizeup/push/`, started from #656 by @bentdoug. It is idle until ALL of: the app's sign-in is
+on (#558), a platform application variable is set, `[mobile] enabled` with `features = ["auth", "push"]` (push without
+auth does not start), and this hub is the leader. Tests use a fake SNS only: nothing here has met real SNS or Apple.
+
+A registration belongs to the signed-in device. Sign-out, a revoke and a deactivation remove it at once (the sign-in's
+revoke hook); a sign-in that has run out, which calls no hook, is asked about at every send, and gets nothing.
+
+**A working registration** (`sizeup.push.service.working_registration(device_id)`, for the sign-in: such a phone is
+not to be signed out for being idle) is: push on, the phone registered and allowing notifications, not disabled or
+refused by SNS or Apple since the app last registered it or a send was last accepted, and, within the last 30 days, registered by the app or sent
+something SNS accepted. The expiry rule itself is the sign-in's and is not changed here.
+
+| Setting | What it does |
+|---|---|
+| `SIZEUP_SNS_APNS_SANDBOX_ARN` | the APNs sandbox platform application (debug builds) |
+| `SIZEUP_SNS_APNS_ARN` | the APNs production platform application (TestFlight, store) |
+| `[mobile] critical_alerts`, or `SIZEUP_MOBILE_CRITICAL_ALERTS` on the hub | Apple approved the entitlement: critical instead of time-sensitive. Default false; a value in the environment that is not `true` means false (unset or `none`: the file's) |
+| Settings `notify.devices` | `off` (all kinds), and per kind `on`, `per_hour`; `radio.min_role` (default admin) |
+
+The hub's task role needs `sns:CreatePlatformEndpoint` on the two platform applications, and `sns:Publish`,
+`sns:SetEndpointAttributes` and `sns:DeleteEndpoint` on those applications and their endpoints: never `"*"`. AWS's
+reference names topics as SNS's only resource type ("Actions, resources, and condition keys for Amazon SNS"), but SNS's
+refusals name the platform application, for calls on an endpoint too. That is from other people's reports, not AWS's
+documentation (read 2026-12-25; one report each for the three endpoint actions), so the first test alert has to prove it:
+a refusal is in the hub's log as `push: ...: AuthorizationError`.
+
+A thread ("push-watch", about once a second) reads what the CAD recorded and compares it with what was already composed
+(`push_alerts` in hub.sqlite), so no dispatch, console or ntfy code calls push. Settings > Station > Health has a "Phone
+alerts" row while the feature is on: how many phones, who has not allowed critical alerts, and what was not sent.
+
+- When the CAD folds a page's card or a feed's duplicate into another incident it records it (`incident_merges` in
+  cad.sqlite, in the same transaction as the dismissal; a reopen takes it off). Push reads that, not the timeline.
+- An upgrade to emergency is recorded the same way (`incident_upgrades`), so it counts from when it happened.
+- An emergency page on a non-emergency open event is recorded in `incident_page_emergencies`, in the transaction that
+  puts the page on it; undoing that page's merge takes the record off again.
+- What each phone has been given is kept per call (`push_given`), written only when SNS accepted a send; the rule that
+  reads it is `sizeup/push/rule.py`. While a send to a phone is on the wire, that phone's next send of the same call (a
+  merged card's included) waits; other phones do not.
+- A page shown inside a county call ("Same call?") is that call: one alert, and no second sound unless an emergency
+  page is in a non-emergency call. Taken out as maybe another call, it is told as its own; taken out only because the
+  call is over, it is not.
+- A heard alarm is open until its All clear (`held_until_clear`, sizeup/cad/alarms.py). Whether one of our radio alarms
+  alerts is the CAD's rule (`Alarms.push_decision`; [which ones](cloud.md#which-emergency-buttons-are-pushed)), the
+  same as for ntfy: our own units and fireground, a radio on one of our open calls, a mayday that names us. Not another
+  department's button, nor its mayday on a shared channel (also when only its talker alias says it is theirs) unless one
+  of those holds; in doubt it alerts. It is asked when the alert is composed and before a phone's first send; a later
+  yes alerts then, with its sound, within the limit on a first alert above. A yes the CAD has acted on
+  (`Alarms.on_push`) is kept by push and not taken back.
+- After a gap (the hub down, or push off), calls older than 4 hours are read once, not sent, and counted in Health, back
+  to 7 days. Health is also not ok for calls that closed before they could be sent. A reader that fails keeps its own
+  place, and is asked for a stretch longer than 4 hours only every 5 minutes.
+- A non-emergency feed or page event sounds, never critically: `NON_EMERGENCY_QUIET` in `sizeup/push/sources.py`.
+
+Known limits:
+
+- A hub that dies between SNS accepting a send and recording it sends again: one notification, possibly two sounds.
+- A call that reaches the CAD twice as two incidents (a page and a later feed record that are not joined) alerts twice.
+- Publishing is 16 at once, and 8 more for emergencies only; the next is chosen by urgency each time one ends.
+- iOS only. Tokens are not stored, only the SNS endpoint.
+- Not verified: that SNS passes `interruption-level` and the critical sound object through (its documentation names
+  neither), and the wording of its "already exists" error for a token it knows.
+
 ---
 
 ## 5. Audio, video and maps
@@ -821,23 +947,25 @@ over a cap, switched off, over before they could be sent), for the last 24 hours
 | Media | Today | For the app |
 |---|---|---|
 | Clip / dispatch WAV | `GET /api/audio/<id>.wav`, `/api/cad/dispatch/<id>.wav` with the cookie | `GET /api/v1/media/clip/<id>` with a bearer returns `{url, expires_at}`: an **S3 presigned URL** (clips already in S3) or a **hub-signed media URL** (`/m/<token>`, HMAC, 5 min, bound to the device and the object). AVPlayer and ExoPlayer can't reliably send `Authorization` on streamed media, hence URLs |
-| Live radio and clips | console only | [§5.1](#51-radio-audio-live-and-recorded-564-spec-only): the token in a header, no signed URL |
+| Live radio and clips | console only | [§5.1](#51-radio-audio-live-and-recorded-564): the token in a header, no signed URL |
 | Listen | presigned S3, 20 min, random key | reused as is |
 | Format | WAV (no ffmpeg in the hub image) | WAV is about 1 MB a minute. **ffmpeg in the hub image** (D11) gives AAC at 24 kbit/s, 0.18 MB a minute, before the app plays much audio on cellular. The image grows by about 40-80 MB (**unverified**) |
 | Camera live HLS | proxied, cookie, 8 streams hub-wide | a hub-signed token in the path; the hub **rewrites playlists** so every chunklist and segment URL carries it. Mobile viewers count against `STREAM_MAX` (8), so the app shows "busy" gracefully. About 26 KB/s per stream |
 | DVR / attachments HLS | `/dvr/index.m3u8`, `/attachments/<id>/index.m3u8`, audited | the same token rewriting; views still audited per person and device |
 | Site documents | streamed, no links | [§5.2](#52-site-documents-1256-spec-only): the token in a header, no signed URL, as recordings. Nothing kept past the call |
 | Map | MapLibre GL JS + OpenFreeMap, style built in JS | **MapLibre Native** (iOS and Android, BSD) with the same tiles. The style moves to the server: `GET /api/v1/map/style.json`, generated from one source shared with `map-style.js`, so both clients match. OSM data is ODbL: attribution is required in the app |
-| Layers | GeoJSON with ETag | v1 wrappers (`/api/v1/layers/<key>?bbox=`), the same caching |
+| Layers | GeoJSON with ETag | the slow ones whole, by version ([§5.3](#53-map-layers-565-spec-only)). Others (large or live) are not designed yet |
 
 **Unverified:** OpenFreeMap's terms for app traffic and offline packs (free, keyless, no SLA; confirm before shipping
 offline maps, or self-host PMTiles of the response area); the camera sources' terms for redistribution to mobile viewers.
 
-### 5.1 Radio audio: live and recorded (#564, spec only)
+### 5.1 Radio audio: live and recorded (#564)
 
 A responder on the way hears the channel, on cellular, with the phone locked, often in a car. Speech-to-text mishears;
-the recording is the truth. **Nothing here is served yet** and the paths are not in `openapi.yaml`
-(`tests/test_api_v1_audio_spec.py` holds them). Behind the `media` feature, a signed-in device, role `read`.
+the recording is the truth. **The recordings are built** (the list, a channel's newest transmissions, a clip's audio and
+the rows' new fields), behind the `media` feature, which is off. **Live listening is not**: its paths are not in
+`openapi.yaml` (`tests/test_api_v1_audio_spec.py` holds them), and it waits for a test on a real phone. All need a
+signed-in device with role `read`.
 
 | Endpoint | What |
 |---|---|
@@ -845,16 +973,21 @@ the recording is the truth. **Nothing here is served yet** and the paths are not
 | `GET /api/v1/listen?channel=…` | listen live: one long NDJSON answer |
 | `GET /api/v1/listen/{listen_id}/keep` | still listening |
 | `GET /api/v1/listen/{listen_id}/end` | stop now |
+| `GET /api/v1/channels/{key}/recordings` | a channel's newest transmissions (`limit`, `since`) |
 | `GET /api/v1/clips/{id}/audio` | a recording |
 
 All are GETs. A listen is a lease in the hub's memory: it changes no dispatch data and writes no database. The call's
-transmissions are already in `GET /api/v1/incidents/{id}` (`radio`: id, channel, time, text, `has_audio`). It does
-**not** send their length today: the handler adds `duration_s`, `channel_key` and `voice_at_s` (`schemas/RadioAudio.yaml`).
+transmissions are already in `GET /api/v1/incidents/{id}` (`radio`), each with `has_audio`, `duration_s`, `channel_key` and, for a page, `voice_at_s`.
 
-**Who may hear what** is the console's rules, checked on the hub for the list, for every new transmission of a listen
-and for every clip: other P25 systems only for a signed-in person (a device always is one), then the relay's `may_hear`
-hook. Encrypted, Record off, and tier off or activity-only channels are not listed and never streamed. A recording made
-before Record was turned off stays playable, as on the console.
+**Who may hear what** is checked on the hub at each request, for the list, a channel's recordings, a call's rows, every
+clip by its own id (and, when built, every new transmission of a listen). Encrypted, Record off, and tier off or
+activity-only channels are refused: not listed, `has_audio` false, `channel_key` null, the clip a 404. So is a
+talkgroup the station has not listed, since nothing says it may be played. After a hub restart the last talkgroup rows
+the station sent are used until it reports again (#1248), so what was playable stays so with the station away; one
+turned off from the hub meanwhile is refused at once. One turned off at the station itself while it can't reach the hub
+is not known here until its next report. Another P25 system's traffic is
+for signed-in people, and a device always is one. **One difference from the console:** its `/api/audio` still plays a
+clip recorded before Record was turned off; the app does not.
 
 **The live rules** (#986): the station streams a channel only while some listen or console listener holds it. Live
 chunks are never stored, never shown as a recording, never sent to speech-to-text. The recording is the clip.
@@ -947,6 +1080,20 @@ which replaces the signed media URL above for clips (cameras and HLS still need 
 - **Fetch** what the person taps, and at most the next few. Not a whole call unasked. Honour Low Data Mode.
 - **Cache.** `Cache-Control: private, max-age=86400`, with an ETag. Files stay out of backups and are deleted on sign-out
   and on `device_revoked`.
+- **A slow phone** holds no v1 request slot and no lock, and about 32 KB of memory, not the file: the clip is put in an
+  unnamed temporary file and sent in pieces, the mu-law form converted as it goes. Downloads have their own cap (4 a
+  device, 64 on the hub: 503 `busy`). One that takes nothing for 120 s, or is still going at a deploy, is closed; the
+  app resumes with `Range` and `If-Range`. Why 120 s: a socket reports room again only after much of its buffer has
+  drained, and a phone reading steadily at 16 KB/s left one write waiting 35 s. Measured on a development Mac over
+  localhost, 20 phones at once at 16 KB/s each, a 2-minute clip (1.9 MB; 0.96 MB as mu-law): all 20 whole; process
+  memory up 6 to 8 MB in either form; `/api/v1/channels` answered in 1 to 9 ms meanwhile. The request slots (8) are held
+  while the clip is read from the store, not while it is sent: of 20 asking in the same instant one got 503 `busy`, and
+  none when spread over half a second. At most 3 clips are
+  fetched from the store at once, so a slow store can't take all 8: the next is told 503 `busy` with `Retry-After`
+  at once. A clip the hub already has (memory, its database or its disk cache) is not counted. Phones asking together
+  for a clip it does not have each fetch it, so all but three are told to come back.
+- **A download already running** asks again every 5 s, between pieces, whether the app's switch, the phone's sign-in,
+  the person and the channel still allow it, and is cut if not.
 
 #### Alerts, lock screen, CarPlay
 
@@ -965,8 +1112,8 @@ which replaces the signed media URL above for clips (cameras and HLS still need 
 
 The station does not change. On the hub: a reader that follows the streams of several channels, and a lease per
 listener (today a fixed 6 s); a streaming answer in `/api/v1` (its handlers return whole bodies today), which holds no
-request slot; `alert` lines; the five handlers; the three row fields. About 600 lines and as much again of tests, in
-two PRs (recordings first: they are small and useful alone). All of it waits for device sign-in (#558).
+request slot; `alert` lines; the four listen and list handlers' live half. The recordings are built. Both use device sign-in (#558):
+`[mobile] features` takes `"media"` only together with `"auth"`, and the hub refuses to start otherwise.
 
 Sources: Apple, [playback category](https://developer.apple.com/documentation/avfaudio/avaudiosession/category-swift.struct/playback),
 [HLS authoring specification](https://developer.apple.com/documentation/http-live-streaming/hls-authoring-specification-for-apple-devices),
@@ -1015,6 +1162,35 @@ Pre-plan **points** and their notes are already in the incident's detail (`prepl
   adding it for the app is the owner's decision.
 - **Not here:** the floor plan drawn on the app's map (the plan's corners), and the rest of the Search page's documents.
 
+### 5.3 Map layers (#565, spec only)
+
+The slow-changing points the web map shows that the app does not ship with. **Nothing here is served yet** and the
+paths are not in `openapi.yaml` (`tests/test_api_v1_layers_spec.py` holds them). Behind `reads`: every signed-in active
+person.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/layers` | the layers the hub has: key, version, source, date, credit, count (`schemas/LayerList.yaml`) |
+| `GET /api/v1/layers/{key}` | every point of one layer: lat, lon, kind, label (`schemas/LayerPoints.yaml`) |
+
+| Key | Points | Kinds | The hub's copy | About |
+|---|---|---|---|---|
+| `rail-poles` | catenary structure numbers | `pole` | the rail assets copy (`[trains]`, `sizeup/railassets.py`) | 450 points, 28 KB, 5 KB gzipped |
+| `rail-mileposts` | rail mileposts and tenths | `milepost`, `tenth` | the same | 220 points, 14 KB, 3 KB gzipped |
+| `highway-mileposts` | highway reference markers and tenth-mileposts, with `route` and `dir` | `milepost`, `tenth` | the gazetteer's mile markers in the `[roads]` area | 780 points, 71 KB, 9 KB gzipped |
+
+- **The app keeps its own copy** of each layer. It reads the list (at sign-in and now and then), then only the layers
+  whose version differs from its copy's. A layer no longer listed is not a reason to drop the copy.
+- **Nothing about the phone.** No bbox, address or call number in either request: a layer is read whole.
+- **Version and ETag.** The version is made from the points alone, in a fixed order, so a restart, a deploy hand-over or
+  a re-read of the same data does not change it. The layer's ETag is that version. The list has its own ETag. Both
+  answer `304` to `If-None-Match`, say `Cache-Control: private, max-age=3600` and are gzipped when accepted.
+- **No new work.** The hub builds each layer from what it already holds in memory or ships, once per change: no fetch
+  from a source, nothing under the store's lock. No data for a layer: it is not listed and its read is `404`.
+- **Credit** is shown with the layer. No data file is kept in the repository.
+- **Not here:** what the app ships with (exits, mileposts and track numbers from OpenStreetMap), the large GIS layers
+  and anything live.
+
 ---
 
 ## 6. Location from phones
@@ -1025,10 +1201,8 @@ person's location.
 
 **Two different features.**
 
-1. **Rig AVL from a device in the rig.** A device enrolled *as a unit* (an admin binds a device to a unit code) posts
-   `POST /api/v1/units/{code}/position {lat, lon, at, heading?, speed?, accuracy}` every 5 s while moving. It goes
-   straight into `Cad.positions` through `mapview.ingest`, **in memory** (as aircraft and vessels do). At most a
-   downsampled track is persisted (one fix every 30 s, kept with the incident). Useful even if a vendor API never comes.
+1. **Rig location from a phone signed in as that rig** (#1285; behind the `rigs` feature, off). Specified
+   in [§6.1](#61-rig-location-from-a-phone-1285).
 2. **Responder status ("I'm responding").** A new `responders` domain:
    - `POST /api/v1/incidents/{id}/responding {to: station|scene, eta_s?}` (with `Idempotency-Key`), plus cancel and
      arrived.
@@ -1052,6 +1226,86 @@ which replaces point 2 above and takes no location.
 
 **Overlap (D4):** IamResponding or another vendor may already do (2) for the department (#43, [cad-plan.md](cad-plan.md)).
 Building it duplicates a tool members may already use.
+
+### 6.1 Rig location from a phone (#1285)
+
+A stopgap until a vendor's feed (#43) or a login of each rig's own: a phone (later an iPad mounted in the rig) shows
+where that rig is, on the console's map and in the app.
+
+**Served behind the `rigs` feature, off by default:** `[mobile] features` with `auth` and `rigs`. Nothing is shared
+until an admin also turns the master switch on in Settings and ties a person to a unit.
+
+**What replaces the older design.** This section proposed a device enrolled as a unit, a `POST` naming the unit, and a
+track point every 30 s. Now: an admin ties one signed-in **person** to one unit in Settings (nobody by default, one person
+a unit, taken away with one click); the request names no unit; and **no track is kept**. It is also the one exception to
+D5's "no position from a member's phone": a person tied to a unit, while that rig is on a call. **A person not tied to a
+unit never sends a location.**
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/snapshot` | optional `my_rig`: my unit and whether to share now |
+| `PUT /api/v1/me/rig/position` | my rig's newest fixes; the answer says whether to go on |
+| `PUT /api/v1/me/rig/phone` | use this phone for my rig, or "not in the rig" |
+| `GET /api/v1/rigs` | where each unit is now, live or estimated |
+
+**When to share** is the hub's decision (`share`): from the moment the unit is put on a call until it is back in
+quarters. After it cleared, the return ends at the first of: the in-quarters status (not one set with the release itself,
+#453), two fixes in a row at its own station, the estimated drive home plus a margin, or 60 min. A share while on a call
+ends 6 h after the assignment, and a call closed later than that doesn't start one again. A cancelled rig is on its way
+back like any other, except one taken off within 5 minutes that never responded, which doesn't share. A unit out of
+service doesn't either. Taking the tie away, turning off the master switch (in Settings, off by default, apart from the
+feature), deactivating the person or revoking the phone ends it at once.
+
+**One phone.** Fixes count only from the one phone chosen to stand in for the rig, by a tap on that phone
+(`in_rig: true`). A second phone on the same sign-in is refused and says so ("Another phone is sending this rig's
+location"), however long the first has been quiet; moving the rig over is the same deliberate tap on the new phone.
+Signing the chosen phone out or revoking it frees the choice, and the hub forgets the place it gave. With none chosen, no
+phone sends. `my_rig.this_phone` tells a phone which it is. The chosen phone and "not in the rig" are kept across a hub
+restart; a tap that isn't allowed changes nothing.
+
+**Only what was taken while sharing.** A fix counts only if it was taken after the unit was put on the call (for a
+return, the call it is returning from), after the person's last tap, either way, and after the master switch was last
+turned on, with 5 s of margin. An earlier one,
+such as a place a phone had cached, is answered like any old one (`kept` false, go on). The hub keeps the times of the
+last tap and of the switch, never a place, so this holds across a handover. An app drops such a location itself rather than send it.
+
+**A phone not in its rig matters.** Dispatch recommendations use these places, so a phone tied to a rig and somewhere
+else could get the wrong unit sent. While sharing, the app says which rig the phone is acting as and that it must be in
+it, with a large **Not in the rig** button. That stops it at once for this call and tells the hub (`in_rig: false`),
+which forgets the place this phone gave rather than let it stand for 300 s. The app never starts silently: on each call
+it says so plainly the first time.
+
+**Starting.** The app learns `my_rig` from the snapshot it already reads, and each answer to a fix repeats `share`. It
+starts only while the app is open (from the dispatch alert, say): iOS does not let an app with "While Using" permission
+start location by itself while closed. Once started it goes on with the screen locked, with iOS's location indicator
+showing, until `share` is false or the person stops it.
+
+**Sending.** Every 5 to 10 s while moving and every 30 s when stopped (a place is drawn stale after 60 s). `age_s`, not a
+phone time. After a dead spot, the last few (at most 10) in one request; only the newest is used, and one older than
+300 s is not kept, nor one less accurate than 100 m, nor one arriving under 2 s after the last for the unit, nor one
+farther from the last than a rig could have gone (a second that agrees with it is taken). With nothing reaching the hub the place goes stale, then (300 s) the unit is drawn by its status
+again, as today.
+
+**Refusals are answers.** A fix the hub won't use is a 200: stop (`share` false: not tied, not sharing, not this phone)
+or drop it and go on (`kept` false: too old, too inaccurate, too often, an impossible jump). A negative heading or speed is dropped from the
+fix, not the fix.
+
+**On the hub.** The newest fix of the request goes into `Cad.positions`, in memory, on the leader; a handover loses it
+until the next one. Nothing is written to SQLite per fix (no last-seen, no audit, no change-log entry). Which phone is
+chosen is kept, and that a trip home ended; where it is, never. A standby hub answers a tap with 503. A request's body is never logged or put in the activity log: only the route, and the body is read before a slot is taken, so a slow phone holds up no read. A vendor's feed, when
+there is one, feeds the same place; which wins is decided then.
+
+**Who sees it.** Everyone who sees the console's map: `GET /api/v1/rigs` is that map's units, no more. Never in a push or
+a machine feed.
+
+**Where the places come from.** The console map's own placing, worked out without writing anything (`Cad.map_places`).
+A rig on its way home is drawn along the road only once the console's own builds have routed that trip; else by the
+straight-line estimate.
+
+**The app's map.** It asks for places only while a map of an open call is on screen, about every 5 s with
+`If-None-Match`. Places are in no other answer, so a moving rig changes neither the snapshot's `rev` nor a call's.
+
+**Not verified:** anything on a real phone: background delivery, battery, and App Review.
 
 ---
 
@@ -1126,9 +1380,9 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts only `auth` so far; each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `rig_choice` (with `responders`) and `incoming_page` (with `auth` and `push`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
-| Caps | v1's share of concurrent requests (503 busy), per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (enforced when streaming lands; none yet); in memory, no thread, no database work |
+| Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
 | Fail closed | `principal.py` is the resolver seam (section 1.4): a route that isn't `public` is a 401 without a person (the sign-in's resolver, #558, below) and a 403 for a deactivated one, one below its `role`, or one with no role to check (no CAD) (`handler.py`, the CAD API's rules); v1 never hands a handler a `CadApi`; a bearer is refused on `/api/cad/*`; Access is not v1's door (a cookie never makes a principal) |
 
@@ -1143,6 +1397,62 @@ person adds the Bypass and checks it with `curl` (no cookie on `/api/cad/state` 
 
 `tests/test_api_v1_safeguards.py` walks the route table: every route that isn't public is a 401 without a person and a
 403 for a deactivated one, and roles are refused as the CAD API refuses them, so a new route is covered as it lands.
+
+### Switching on (sign-in and reads)
+
+The hub takes these from its environment (SSM parameters `/sizeup-hub/mobile-*`), each replacing the config file's key:
+`SIZEUP_MOBILE_ENABLED` (`true` | `false`), `SIZEUP_MOBILE_FEATURES` (`auth,reads`; `auth,reads,stream` also switches on the live stream, which needs `auth`), `SIZEUP_MOBILE_CLIENTS` (the file's
+`clients`, as JSON), `SIZEUP_MOBILE_APPLE_TEAM_ID`, `SIZEUP_MOBILE_APPLE_BUNDLE_IDS`, and the key
+`SIZEUP_MOBILE_TOKEN_KEYS`. Unset or `none` leaves the file's value. A value that fails the file's checks leaves the app's
+API off, logs `mobile: off: ...` and starts the hub as usual.
+
+In this order. `<hub host>` is the hub's hostname.
+
+1. **Parameters.** `bash 35-mobile.sh` (in `sizeup-aws`). It asks for the hostname, the Apple Team ID and the bundle ID,
+   makes the signing key and leaves the switch at `false`.
+2. **Merge** the pull request that reads these variables, then the one that names the parameters in
+   `deploy/aws/taskdef.json`. Wait for the deploy.
+3. **Cloudflare.** First the rate rule on `/api/v1/` and `/auth/v1/token` (#580). Then one more Access application on `<hub host>`, policy **Bypass**, Everyone, with these paths:
+   `/api/v1/`, `/auth/v1/token`, `/auth/v1/revoke`, `/.well-known/`. Not `/auth/v1/authorize`.
+4. **Check, still off** (no cookie: plain `curl -si`):
+
+   | `https://<hub host>` + | must answer |
+   |---|---|
+   | `/api/cad/state` | 302 to Cloudflare Access's login |
+   | `/auth/v1/authorize` | 302 to Cloudflare Access's login |
+   | `/api/v1/meta` | 200, every feature `false` |
+   | `/api/v1/snapshot` | 404 `not_found` |
+   | `/.well-known/apple-app-site-association` | 401 (the hub's "Sign in through Cloudflare Access") |
+
+   If either of the first two is not Access's login, delete the Bypass application and stop.
+5. **Switch on.** `bash 35-mobile.sh on`. The log must say `mobile sign-in: on`.
+6. **Check, on:**
+
+   | `https://<hub host>` + | must answer |
+   |---|---|
+   | `/api/cad/state`, `/auth/v1/authorize` | 302 to Cloudflare Access's login, as before |
+   | `/api/v1/meta` | 200, `auth` and `reads` `true`, the rest `false` |
+   | `/api/v1/me`, `/api/v1/snapshot` | 401 `unauthorized` |
+   | `/.well-known/apple-app-site-association` | 200, JSON naming `<team id>.<bundle id>` |
+   | `curl -si -d grant_type=refresh_token -d refresh_token=x https://<hub host>/auth/v1/token` | 400 `invalid_grant` |
+
+7. **The phone.** Install from TestFlight now, not earlier (iOS reads the association file when an app is installed),
+   and sign in. The person must be on Settings > Users.
+
+**To close it fast:** delete the Bypass application first, then `bash 35-mobile.sh off` (the parameter and a new hub
+task; no build). Off, every `/api/v1` path but `meta` is a 404.
+
+**`off` is a pause, not a sign-out.** Switching on again revives every session. To end a phone for good, revoke it
+(Settings > Users > the person > Phones) or deactivate the person, **while it is on**. A person who leaves must be deactivated in
+Settings > Users: removing them from Cloudflare Access alone doesn't end their phone's sign-in.
+
+With `reads` alone and no device push, a phone not opened for 30 days signs in again.
+
+**A long stream behind Access.** Where Access lets only the app's service token through on `/api/v1/`, every request
+carries it, and the hub gets an Access JWT of that other application with it, which `/api/v1` ignores: the device token
+is the only identity. Access checks the service token when the stream **opens**, so changing or revoking it does not by
+itself end an open stream. The next opening needs a good one, at most 30 minutes later (`max_age`). What ends one
+person's stream is the hub's own checks (revoke, sign-out, deactivation, demotion), within about 5 s.
 
 ### Device sign-in (#558): what shipped
 
@@ -1214,8 +1524,10 @@ caps and rate limits as `/api/v1`, and never reaches `CadApi`. The token and rev
   Another task's cache (a task draining across a handoff) can be at most 5 seconds stale. A task that lost the lease
   writes nothing, so a code or refresh token sent to it is not spent. `/api/v1` accepts an access token up to 30 seconds
   past its `exp`.
-- `/api/cad/devices` (GET, POST `{action: revoke, id}`) is the console's side (Settings > Users: devices, and "My devices"
-  for anyone). App admins see and revoke everyone's; a platform admin's device only a platform admin (or its owner). `AuthService.add_revoke_hook(fn(device))` registers a hook called when a device is revoked (a failing hook is
+- `/api/cad/devices` (GET, POST `{action: revoke, id}`) is the console's side (Settings > Users: each person's phones,
+  and one's own for anyone). Each row also says `rig` (the phone chosen for the person's rig) and, for an active one
+  where push is on, `alerts`: `ok` (registered, nothing has refused it), `none`, `denied` (turned off on the phone) or
+  `failing`. No push address or token. App admins see and revoke everyone's; a platform admin's device only a platform admin (or its owner). `AuthService.add_revoke_hook(fn(device))` registers a hook called when a device is revoked (a failing hook is
   logged and ignored): the push pull request removes the device's SNS endpoint there, and uses
   `AuthService.device_active(id)` before it sends (true only for a non-revoked device of an ACTIVE person, read from
   Settings now, so a deactivation counts even if the revoke that follows it failed).
@@ -1223,7 +1535,7 @@ caps and rate limits as `/api/v1`, and never reaches `CadApi`. The token and rev
   Each carries the device id, address and browser (the app's version is in the device row and the summary).
 
 **Config** (`[mobile]`, in `deploy/hub/config.hub.toml`, commented; unknown keys stay refused, so a rollback reverts the
-code and the config together): `features = ["auth"]` (the only one a config can switch on so far), `clients = [{ id, platform = "ios"|"android", redirect_uris = [...] }]` (exact strings:
+code and the config together): `features = ["auth"]` (`"stream"` may join it, never without it), `clients = [{ id, platform = "ios"|"android", redirect_uris = [...] }]` (exact strings:
 `https://host/path`, never a wildcard or http), `apple_team_id`, `apple_bundle_ids`,
 `android_package`, `android_sha256`. The apple and android values are public, not secrets.
 
@@ -1392,18 +1704,36 @@ writes. A deactivated person gets 403 `user_inactive` from the next request. `/m
 - **Chronology moves the rev.** The incident summary carries `last_event_id` (the largest chronology event id, an
   integer, null only for an incident with no events), so a note or any other event changes the incident's `rev` in
   lists, the snapshot and the detail, though the summary shows no event text.
+- **An incident's `rev` covers its detail too.** In the lists, the snapshot and the log it moves when, and only when,
+  something `GET /api/v1/incidents/{id}` returns does (its chronology, dispatches, place and aircraft facts, its radio
+  rows with their `has_audio`); a dispatch's audio and transmit state are not returned, so they move nothing. It is
+  therefore **not** the hash of the item's own fields: the app compares it and never computes it. Building notes and
+  pre-plan points edited on their own are not announced (the app re-reads an open call anyway).
+- **A clip stored after its radio row** is no CAD write: it is looked for every 5 s for 10 minutes from when the row
+  was first seen without it, however old the row.
+- **Radio rows alone announce a call at most once every 5 s** (every phone reads again on each change): the first after
+  a quiet spell at once, a change to anything else on the call always at once.
+- **A stream and the sign-in (#652).** An open stream asks every 5 s whether its device is still valid and its person
+  still allowed: revoke, sign-out, the end of the session, deactivation and demotion end it (`revoked`). An access
+  token that merely expires does not close an open stream.
 - **Source of truth.** `reads.py` and `serialize.py` define the shapes and `rev` (`rev_of` over the serialized object,
   the `rev` key itself excluded; `with_rev` adds it). The stream's `(kind, id, rev)` (PR 5) and the write answers and
   `If-Match` (PR 6) must reuse `rev_of` and `with_rev` on these same shapes. `epoch` stays null until PR 5.
 - **Freshness.** A list is rebuilt at most once a second, so after a write a list can be up to 1 s stale:
   read-your-writes is not guaranteed on lists, and a client must not treat a stale list as a conflict. The single
   incident read is uncached.
-- **Cost.** The lists come from caches keyed on `store.rev` (incidents and units at most 30 s old, alarms 1 s), rebuilt
-  by one request at a time and at most once a second (a burst of writes costs one rebuild a second; a failed build is
-  remembered for that second); role-dependent parts (premise, pre-plan, radio) are built per request for one incident
+- **Cost.** The lists come from caches keyed on `store.rev` with a 1 s rebuild floor (also rebuilt without a write when
+  an incident or unit list is 30 s old, for the closed-in-the-last-day window, and alarms after 1 s), rebuilt by one
+  request at a time (a burst of writes costs one rebuild a second; a failed build is remembered for that second); role-dependent parts (premise, pre-plan, radio) are built per request for one incident
   only. `Cad.state()` is not used: it builds the console's shared stream and must not be called from a request thread.
 
 ---
+
+**A call's pages (#1271, spec only).** The call detail gains an optional `pages` list (`schemas/IncidentDetail.yaml`):
+time, type, channel and words of each 60 Control page on the call, oldest first, which one made it, and which are only
+nested ("Same call?", [#1228](https://github.com/actualsecurity/sizeup/pull/1228)): what the console's call shows, no
+more. Serving it must put the list under the call's `rev`: nesting, Separate and Merge change it without touching the
+call's own row, and the change stream (#561) has to announce the call.
 
 ### 10.2 The size-up as built (#1215)
 
@@ -1480,17 +1810,16 @@ default), the `read` role.
   admins, kept 90 days, as a console search is. Keystrokes are not recorded, and the logs never hold an address.
 - **The one write by a read** is that activity line (`user_activity`, beside the sign-in's lines). Nothing else changes.
 
+### 10.3 Responder status and duty (#567)
 
-### 10.3 Responder status and duty (#567, spec only)
-
-To replace IamResponding in the app. **Nothing is served yet.** The paths are in `api/openapi/v1/paths/`
-(`responders`, `me-response`, `duty`, `me-duty`) but not in `openapi.yaml`, because a test requires the served routes
-and the spec's paths to be the same set: each goes in with its handler.
+To replace IamResponding in the app. **Served behind the `responders` feature, off by default:** `[mobile] features` with
+`auth` and `responders` (the hub refuses to start with `responders` and no `auth`). The web console shows none of it
+yet. The app hears of changes by the kinds below, and polls too.
 
 | Endpoint | What |
 |---|---|
 | `GET /api/v1/incidents/{id}/responders` | who has answered for a call |
-| `PUT /api/v1/me/incidents/{id}/response` | my answer: responding (to the station or the scene, with an optional ETA), arrived, not coming |
+| `PUT /api/v1/me/incidents/{id}/response` | my answer: responding (to the station or the scene, with an optional ETA; to the station, also which firehouse and rig), arrived, not coming |
 | `GET /api/v1/duty` | who is on duty now |
 | `PUT /api/v1/me/duty` | my duty: on (optionally until a time) or off |
 
@@ -1523,6 +1852,24 @@ changed. A write is a `PUT` of the whole value with `seq` and `age_s`.
   sends the change again, once: the same `seq` with a new `age_s`.
   **Known limit:** until that phone's app next runs, a "not coming" the restore lost still shows the member as coming.
 
+**Which rig (`rig_choice`, off by default, with `responders`).** A driver or an officer who is going to the station also
+says which firehouse and which rig, so that everyone sees who is getting what. It goes by their profile (#1273), not by a
+permission role: any rank is an officer, a driving qualification (ECC, LCC, RCC, or one the list marks `driver`) a
+driver, and someone can be both. For everyone else "to the station" stays one tap.
+
+- `ResponseList.rig_choice` is there only for the people asked, and only while the call is open. No `rig_choice` (the
+  feature off, an older hub, no profiles stored yet): the app asks nothing.
+- **What is offered:** the department's apparatus that is available or in quarters and on no call, or dispatched to this
+  call and not out yet (a page assigns the due rigs before anyone is in them). Never a chief's car, a placeholder or
+  another agency's unit. A rig with no home firehouse set (Settings > Units) has `place_id` null and shows under every one.
+- The answer's `PUT` takes optional `place` and `rig` with responding to the station. The app sends "to the station" at
+  the first tap and again, with a new `seq`, as each is picked: a choice not finished never costs the answer.
+- **Two people on one rig** are both kept: a driver and an officer ride together. The app shows who already has a rig.
+- An unknown id, or one from a person who isn't asked, is left out and the answer stands. A rig that left after the tap
+  still counts. `arrived` keeps both; to the scene and not coming drop them.
+- `Response.place` and `Response.rig` go to everyone who reads the list. Nothing changes the unit, its status or the
+  call's units.
+
 **Clocks.** No phone time is ever sent. `age_s` and `eta_s` are durations; `until` is picked on the phone and converted
 to the hub's clock with `server_time`.
 
@@ -1535,15 +1882,20 @@ online or last-seen indicator.
 A reopened call (a wrong close undone) shows the answers again, less those since expired.
 
 **Two cards of one call.** An answer stays on the card it was given on. A page merged into or nested in the county's
-card, and a feed's duplicate, are read with that call: each person once, by their latest tap on either card. A person
+card, a page card the hub attached to the call (dismissed, its page moved there), and a feed's duplicate, are read with
+that call: each person once, by their latest tap on either card. A person
 saying it is another call (Separate, or undoing a merge) parts them: each card then has the answers given on it. A nested
 page taken back out for any other reason (the call was over, someone worked on the card, it may be another call, or no
 reason recorded) keeps what was shown: an answer **tapped** while the two were one keeps counting on both, so nobody
 vanishes, until that person next answers on the card it was given on; an answer tapped after it was taken out counts on
-its own card only. If they become one call again, the latest tap counts on both. A closed call reads as at its close.
-**The handlers' PR must** have the hub call `settle()` right after calls change, on the leader, so that the pair is on
-record even when nobody had answered or looked, and test this against nesting's real code (#1228) before the routes go
-live.
+its own card only. If they become one call again, the latest tap counts on both. A card that then moves to another call
+(a person merges it there, or the hub attaches its page there) is that call's: it and the call it was in before no longer
+read each other's answers. **Nobody who stood down shows as responding again:** however two cards are split, a
+`not_coming` tapped before the split still counts on the call the card left, until that person taps a newer answer there
+(and on the card itself it replaces an older answer given on that card,
+never one given on the call the card went to: that one counts there). A closed call reads as at its close.
+The pair is on record even when nobody had answered or looked: the leader calls `settle()` within half a second of a
+change to the CAD, on a thread of its own, so no CAD write waits for it.
 
 **Duty.** An `until` may be at most 7 days after the tap. With no `until` it ends 24 h after the tap that set it (decided 2026-12-24), so a forgotten one does not stay on the list.
 
@@ -1582,19 +1934,19 @@ absence under 10 minutes as the same stay, so a wandering fix at the edge is not
 **Who sees it.** The person: `mine.auto` is true. To others on duty is on duty: `DutyEntry` does not say how.
 
 **Two firehouses close together.** The phone decides which it sends: the one a fix clearly picks; else the person's home
-firehouse (#1273) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
+firehouse (#1273, [§10.5](#105-profiles-and-titles-1273-spec-only): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
 still be that one.
 
 **Kept.** A waiting arrival is in the area's overwritten object (10.4), not in `hub.sqlite`. An automatic duty is a duty:
 its changes are kept 1 year like the others, so the history does show when the person was on at which firehouse.
 
-**Live updates (#561, not merged yet: #653).** Two new change kinds, both visible to every signed-in person: `responders`
+**Live updates (#561).** Two change kinds, both visible to every signed-in person: `responders`
 (id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`
 and `ETag` also cover `mine` (never `server_time`), so as with an incident's detail the app takes an entry as "refetch"
 and does not compare the two. Expiry changes a list without a write, so the recorder also checks on a timer. A client
 ignores a kind it does not know.
 
-**Later, not designed:** qualifications (fields on `Person`), schedules (fields on `DutyEntry`), messages (their own
+**Later, not designed:** schedules (fields on `DutyEntry`), messages (their own
 resource), pushes for these, and showing them on the web console.
 
 ### 10.4 In the area (D5, decided 2026-12-24)
@@ -1642,6 +1994,46 @@ stays, for a client built before this.
 
 ---
 
+### 10.5 Profiles and titles (#1273, spec only)
+
+Everyone who signs in has a profile: the person in Settings > Users, with four more things.
+
+- **Company** (or rig), from a list the admins keep. The person picks their own; an admin can set or correct it. A
+  company has a home firehouse from duty's list (10.3, `DutySite`, same ids): that is the person's normal location.
+  Choosing a company puts nobody on duty. Automatic duty (10.3, #1275) uses the home firehouse only to choose between
+  two that are close together; the app reads it from `GET /api/v1/me/profile` (the `home` of the company whose id is
+  `person.company.id`). No company, no home, or `profiles` off: as with no home firehouse.
+- **Rank**, at most one (Chief, Assistant Chief, Captain, Lieutenant to start with).
+- **Qualifications**, any number (ECC, LCC, RCC to start with: engine, ladder and rescue company chauffeur).
+- **App role:** firefighter (everyone's until an admin says otherwise), chauffeur or officer.
+
+**Two roles, apart.** `role` is website access (platform admin, app admin, dispatcher, viewer), unchanged. `app_role`
+is what someone is in the app, so that a member who also dispatches can be an officer, and more members can be added
+without handing out website roles. Every active member does in the app what is already decided: read calls, set their
+own status and duty. Chauffeur may do the same as firefighter for now, and so may officer, until it is decided what an
+officer may mark on a call. The server checks an app role in one place (`sizeup/rbac.py`, `app_allows`), deny by
+default. "Can send incoming page" stays its own permission.
+
+Only admins set ranks, qualifications and app roles, and edit the two title lists (short form and full name).
+**A title gives no permission.** When an admin gives one, the website suggests the app role that goes with it
+(a chauffeur qualification: chauffeur; Lieutenant and up: officer), and the admin confirms.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/me/profile` | my company, rank and qualifications, and the companies to choose from |
+| `PUT /api/v1/me/profile` | my company, or none |
+
+`GET /api/v1/me` also says `app_role`.
+
+**Feature `profiles`,** with `auth`, the `read` role. Wherever a person is listed (`Person`), `company`, `rank` and
+`quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
+`ResponseList` also gets `qual_counts`: of those coming, how many have each qualification, and how many of them are
+going to the station. Older apps ignore all of it. With no company and no title, everything is as before.
+
+The paths are in `api/openapi/v1/paths/me-profile.yaml`, not yet in `openapi.yaml`: they go in with the handler.
+
+---
+
 ## 11. Decisions
 
 Tracked as a checklist in #556.
@@ -1685,13 +2077,16 @@ Tracked as a checklist in #556.
 | Change-log writes add Litestream frames and S3 cost | Batched off the request path, references only, created lazily, positions never logged |
 | Real data in the public spec or fixtures | Synthetic examples, a CI denylist from secrets, PRs grepped for exact strings |
 | No staging today, so app review hits production | Staging before the first external TestFlight build; the review account only on staging |
-| Handoffs mid-stream | 503 + Retry-After already exists. The cursor is database-backed, so a reconnect after a handoff resumes instead of resnapshotting |
+| Handoffs mid-stream | 503 + Retry-After already exists. The epoch is new at every hub start, so a reconnect after a handoff is one 409 and a resnapshot (not a silent gap after a restore) |
 
 ## Could not verify
 
 - The hub's CPU split today (DVR versus the rest); `perf.py` in production has the answer.
 - Exact Fargate, SNS and image-size numbers (list prices from memory).
-- SNS passthrough of iOS critical and time-sensitive fields.
+- SNS passthrough of iOS `interruption-level`, the critical `sound` dictionary and the `AWS.SNS.MOBILE.APNS.*` message
+  attributes (PUSH_TYPE, PRIORITY, TTL), and the FCM v1 wrapper's shape in `sizeup/push/content.py` `fcm()` (from memory:
+  a wrong key means Android silently receives nothing): all unproven until tried on a real sandbox iOS build and an
+  Android device (#563).
 - OpenFreeMap's terms for native and offline use; the camera sources' redistribution terms.
 - Cloudflare plan features (WAF rate limiting, Access for SaaS); Access path precedence with a Bypass application beside
   the main one (test on staging); whether Access for SaaS OIDC allows public clients and app-link redirect URIs.

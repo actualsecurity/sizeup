@@ -1,3 +1,5 @@
+import pytest
+
 from sizeup.dispatch import parse
 
 
@@ -80,3 +82,44 @@ def test_run_number_is_not_read_as_engines():
               "kind of done seen. 16-10-191-22, 22 Locust Avenue, between Mead Place and H aviland Lane, "
               "outside order of gas, 1506-615.")
     assert d.numbers == [] and d.units == [] and d.location == "22 locust avenue"
+
+
+@pytest.mark.parametrize("said", [
+    "60 Control, Port Chester, a full department response, 412, 412 Sample Road, commercial alarm.",
+    "60 Control Port Chester with a full department response, 412 Sample Road, commercial alarm.",
+    "60 to Port Chester, full department response, 412 Sample Road, commercial alarm.",
+    "60-0 Port Chester, full department response, 412 Sample Road, commercial alarm.",
+    "Port Chester, EMS assist, a 60 year old male, 412 Sample Road.",
+    "Port Chester, a full department response to 12,412 Sample Road, commercial alarm.",
+])
+def test_the_dispatchers_own_name_an_age_and_the_house_number_are_no_engines(said):
+    """Every page opens with "60 Control": it put Engine 60 on calls it was never sent to."""
+    d = parse(said)
+    assert d.numbers == [] and d.units == [] and d.location == "412 sample road"
+
+
+@pytest.mark.parametrize("said, numbers, units", [
+    ("60 Control, 60, 63, Ladder 31, 412 Sample Road, commercial alarm.", [60, 63], ["Ladder 31"]),
+    ("60, 63, Ladder 31, respond to 412 Sample Road, commercial alarm.", [60, 63], ["Ladder 31"]),
+    ("60 and 63, respond to 412 Sample Road, commercial alarm.", [60, 63], []),
+    ("Port Chester, 60, 12, 412 Sample Road, commercial alarm.", [60, 12], []),
+    ("60, respond to 412 Sample Road, commercial alarm.", [60], []),
+    ("60 Control, Port Chester with 62 and 64, 412 Sample Road, wires down.", [62, 64], []),
+    ("60 Control, Engine 60, Rescue 41, 412 Sample Road, commercial alarm.", [], ["Engine 60", "Rescue 41"]),
+])
+def test_engines_said_without_the_word_are_still_read(said, numbers, units):
+    d = parse(said)
+    assert d.numbers == numbers and d.units == units
+
+
+@pytest.mark.parametrize("text, units, numbers, where", [
+    ("Port Chester Fire Department, Engine 6-2, Engine 6-4 with Tower Ladder 2, 20 Sample Lane, a residential CO alarm.",
+     ["Engine 62", "Engine 64", "Tower Ladder 2"], [], "20 sample lane"),
+    ("Engine 6-2, 6-4 and 6-0, 4-1-2 Sample Road, a fire alarm", ["Engine 62"], [64, 60], "412 sample road"),
+    ("Rescue 4-1 and Ladder 3-1, 12 Sample Road", ["Rescue 41", "Ladder 31"], [], "12 sample road"),
+    ("16-10-191-22, Engine 60, 5 Sample Road", ["Engine 60"], [], "5 sample road"),          # the run number: no unit
+    ("Engine 6-2-20 Sample Road", ["Engine 6"], [2], "20 sample road"),                        # not digit by digit: as before
+])
+def test_a_units_number_read_digit_by_digit_is_one_number(text, units, numbers, where):
+    d = parse(text)
+    assert (d.units, d.numbers, d.location) == (units, numbers, where) and d.text == text

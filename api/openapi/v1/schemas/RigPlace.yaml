@@ -1,0 +1,16 @@
+type: object
+description: Where one unit is on the console's map now.
+required: [unit_id, name, lat, lon, live, at, stale, heading]
+properties:
+  unit_id: {type: string}
+  name: {type: string, description: "The board code, E60."}
+  lat: {type: number}
+  lon: {type: number}
+  live:
+    type: boolean
+    description: >
+      True: a fix from the rig. False: estimated from its status (at its station, at the call, or on the way back), and
+      a client must show it as such.
+  at: {type: [number, "null"], description: "Live: when the fix was true, hub clock. Estimated: null."}
+  stale: {type: boolean, description: "A live place over 60 s old. False for an estimated one."}
+  heading: {type: [number, "null"], description: "Degrees true; only a live place."}

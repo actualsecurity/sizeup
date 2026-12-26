@@ -1,0 +1,6 @@
+type: object
+description: A person's company (or rig).
+required: [id, name]
+properties:
+  id: {type: string, description: "Stable: it does not change when the company is renamed."}
+  name: {type: string}

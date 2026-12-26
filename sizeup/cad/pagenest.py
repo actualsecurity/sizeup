@@ -29,7 +29,8 @@ call closed, reopened or off its feed's list, a person touching it) it is kept s
 fails is still full) and never nested again. A console keeps the full card a dispatcher has open, or is playing, until
 they leave it (cad.js isNested). A nested
 card pops out when any of the above stops holding, and on new words in a repeat of its page. A person's Separate also
-keeps every automatic step from joining the page into that call.
+keeps every automatic step from joining the page into that call. It can also be said after the card came back out
+(maybe another call), queued or accepted, so that nothing that counts people reads the two as maybe one.
 
 Pure decisions here; Sources gathers the incidents (Sources._nest_candidates)."""
 

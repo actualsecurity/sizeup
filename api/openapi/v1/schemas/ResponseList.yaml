@@ -22,11 +22,23 @@ properties:
       to_scene: {type: integer, minimum: 0, description: responding to the scene}
       arrived: {type: integer, minimum: 0}
       not_coming: {type: integer, minimum: 0}
+  qual_counts:
+    type: array
+    description: >
+      One entry for each qualification that some active member has, in the admins' order, counted over `items`. Left out
+      without the `profiles` feature, and when no member has a qualification.
+    items:
+      $ref: ./QualCount.yaml
   mine:
     description: The signed-in person's own answer; null if none.
     oneOf:
       - $ref: ./Response.yaml
       - type: "null"
+  rig_choice:
+    description: >
+      Only for a driver or an officer (a driving qualification or a rank on their profile), with the `rig_choice` feature, while the call is open: what to
+      ask them after "to the station". Left out for everyone else, who answers with one tap.
+    $ref: ./RigChoice.yaml
   last_seq:
     type: [integer, "null"]
     description: >
