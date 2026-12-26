@@ -25,6 +25,7 @@ const S = {
   pushSeq: 0, pushErr: {},                           // Push notifications: the newest read; a refusal, by field
   dsFocus: "",                                       // #settings/platform/data/<key>: that row
   stab: "", stationShown: false,                     // the station panel's part (health, logs, stations, ...)
+  person: "", pact: null, pactAt: 0,                 // Users: whose page (an operator's id), and their last activity
 };
 // Two groups, App (the CAD as the department runs it) and Platform (the machines under it: platform_admin only), each a list
 // of sections, a section with sub-tabs a list of them. A place (a section or a sub-tab) is {p: the panel (#s-<p>), rtab:
@@ -98,6 +99,7 @@ function sFind(path) {
   if (!sec || !sSecOk(g, sec)) return null;
   const subs = sSubs(sec);
   if (!subs) return [g, sec, null, [sub, ...rest].filter(Boolean).join("/")];
+  if (k === "users" && /^\d+$/.test(sub || "")) return [g, sec, subs[0], sub];       // a person's page (People's)
   const want = subs.find((x) => x[0] === sub && sSubOk(g, sec, x));
   const kept = store(`sizeup.cad.settings.sub.${g}.${k}`);
   return [g, sec, want || subs.find((x) => x[0] === kept && sSubOk(g, sec, x)) || subs.find((x) => sSubOk(g, sec, x)), ""];
@@ -413,9 +415,10 @@ function sSigs(d, sec) {           // [the section's settings, those and what mo
   return [quiet.join("\n"), live.join("\n")];
 }
 async function sLoad(opts = {}) {
-  if (S.loading) {
+  if (S.loading) {          // (what is on its way may be older than a save just made: done once it is read again)
     S.again = { must: !!((S.again && S.again.must) || opts.must), fresh: !!((S.again && S.again.fresh) || opts.fresh) };
-    return;
+    S.againRead = S.againRead || new Promise((done) => { S.againDone = done; });
+    return S.againRead;
   }
   S.loading = true;
   if (cad.state) S.seenSettingsRev = cad.state.settings_rev;       // (sHook: read again when it moves)
@@ -437,7 +440,11 @@ async function sLoad(opts = {}) {
     sMsg(`Load failed: ${e.message}`);
   } finally {
     S.loading = false;
-    if (S.again) { const again = S.again; S.again = null; sLoad(again); }
+    if (S.again) {
+      const again = S.again, done = S.againDone;
+      S.again = S.againRead = S.againDone = null;
+      sLoad(again).then(done, done);
+    }
   }
 }
 // No redraw (nothing in the section's settings changed, or it waits for a field): what is read apart from the settings
@@ -448,7 +455,11 @@ function sRefresh() {
   if (document.hidden) return;              // (not shown: its cards catch up once it is, sHook)
   if (sPressing()) { S.refreshDue = true; return; }          // (a row could change under the press: once it is over)
   S.refreshDue = false;
-  if (S.section === "users") { sActivity(); sDevices(); }
+  if (S.section === "users") {
+    if (S.person) sPersonActivity(); else sActivity();
+    sDevices();
+    sPeopleFill();
+  }
   if (S.section !== "system") return;
   sCounts();
   sAudit();
@@ -461,12 +472,12 @@ function sRefresh() {
   if (wall && S.data.camera_wall) sCardSwap(wall, sCameraWall(S.data.camera_wall));
 }
 
-async function sPost(section, body, done) {
+async function sPost(section, body, done, stay) {      // stay: a refusal redraws nothing (the caller puts its control back)
   const op = operator();
   if (!op) {
     sMsg("Enter operator name (top right)");
     ($("#operator-pick").hidden ? $("#operator") : $("#operator-pick")).focus();
-    sRender(true, true);
+    if (!stay) sRender(true, true);
     return null;
   }
   try {
@@ -478,7 +489,7 @@ async function sPost(section, body, done) {
     return r;
   } catch (e) {
     sMsg(e.message);
-    sRender(true, true);          // the switches go back to what is saved; what was typed stays
+    if (!stay) sRender(true, true);          // the switches go back to what is saved; what was typed stays
     return null;
   }
 }
@@ -522,9 +533,12 @@ function sRoute() {
   if (!hit) { hit = sFind(S_FIRST); q = ""; }          // (the query was the lost place's)
   const [g, sec, sub, rest] = hit;
   const place = sub ? sub[2] : sec[2];
-  const want = `#settings/${g}/${sec[0]}${sub ? `/${sub[0]}` : ""}${place.p === "data" && rest ? `/${rest}` : ""}${q}`;
+  const person = place.p === "users" && place.part === "people" ? rest : "";
+  const want = person ? `#settings/${g}/${sec[0]}/${person}${q}`
+    : `#settings/${g}/${sec[0]}${sub ? `/${sub[0]}` : ""}${place.p === "data" && rest ? `/${rest}` : ""}${q}`;
   if (location.hash !== want) history.replaceState(null, "", want);
-  Object.assign(S, { grp: g, nsec: sec[0], sub: sub ? sub[0] : "", place, section: place.p, rtab: place.rtab || "", rpart: place.rpart || "",
+  const moved = person !== S.person;
+  Object.assign(S, { person, grp: g, nsec: sec[0], sub: sub ? sub[0] : "", place, section: place.p, rtab: place.rtab || "", rpart: place.rpart || "",
     stab: place.stab || "", dsFocus: place.p === "data" ? rest : "" });
   if (g === "app") store("sizeup.cad.settings", `${g}/${sec[0]}`);
   if (sub) store(`sizeup.cad.settings.sub.${g}.${sec[0]}`, sub[0]);
@@ -544,6 +558,7 @@ function sRoute() {
     [S.sig, S.sigLive] = sSigs(S.data, S.section);          // (drawn as it is: the load that follows redraws only what is new)
     S.sigSec = S.section;
   }
+  if (moved) { $("#settings .s-content").scrollTop = 0; window.scrollTo(0, 0); }       // another person: from the top
   sLoad();
 }
 
@@ -2431,72 +2446,70 @@ function sChannels(c) {
 
 // ---- users ----------------------------------------------------------------------------------------
 
-// "Can send incoming page" (sizeup/incoming.py): a permission of the person, whatever their role
-function sCanPage(o, who) {
-  const [label, box] = sCheck("Incoming page", !!o.can_page,
-    "Can send incoming page: warn every member from the app that a call is coming");
-  box.disabled = !o.can_page && !(o.active && o.email);
-  box.addEventListener("change", () => sPost("users", { action: "edit", id: o.id, can_page: box.checked },
-    `${who}: ${box.checked ? "can" : "cannot"} send incoming page`));
-  return label;
+// A list, one line a person, and a page per person (#settings/app/users/<id>: S.person). What the page shows of the app's
+// phones and of activity is what GET /api/cad/devices and /api/cad/activity give this viewer: a part they can't see is
+// left out, not shown empty.
+const sNoName = (o) => !!o.email && o.name.toLowerCase() === o.email;      // signed in, not named yet (settings.py person())
+const sWho = (o) => (sNoName(o) ? o.email : o.name);
+const sPerson = (id) => S.data.operators.find((o) => String(o.id) === String(id));
+const sRoleName = (k) => (S_OP_ROLES.find((r) => r[0] === k) || [k, k])[1];
+const sSignedIn = (d) => d.active && !d.ended;
+
+// this person's phones, or null: not this viewer's to see, or not read yet
+function sPhonesOf(o) {
+  if (!S.dev || !(S.dev.all || sActMine(o.email))) return null;
+  return o.email ? S.dev.devices.filter((d) => d.email === o.email) : [];
 }
 
-// Rig location (#1285): whose rig a person's signed-in device is, and the switch over all of them
-function sRig(o, who) {
-  const r = S.data.rig_location, tied = r.ties[o.id] || "";
-  if (!tied && !(r.on && o.active && o.email)) return null;
-  const tie = (unit) => sPost("rig_location", unit ? { action: "tie", id: o.id, unit } : { action: "untie", id: o.id },
-    unit ? `${who}: rig ${unit}` : `${who}: rig removed`);
-  const box = el("span", "row s-rig");
-  box.append(sSelect([["", "No rig"], ...[...new Set([...r.units, ...(tied ? [tied] : [])])].map((u) => [u, u])], tied, tie, "Rig"));
-  if (tied) {
-    const phone = !!r.phones[o.id];
-    box.append(el("span", `chip s-state ${phone ? "added" : "pending"}`, phone ? "Phone chosen" : "No phone yet"));
-    if (phone) box.append(sBtn("Clear phone", "No phone stands in for this rig until one is chosen on it",
-      () => sPost("rig_location", { action: "clear_phone", id: o.id }, `${who}: phone cleared`)));
-    box.append(sBtn("Remove rig", "Stop using this person's device as the rig's location", () => tie("")));
-  }
-  return box;
+function sLastSeen(o) {
+  const v = o.email ? sSeen(o.email) : null;
+  return Math.max((v && v.last_seen) || 0, ...(sPhonesOf(o) || []).map((d) => d.last_seen || 0));
+}
+
+// added at a first sign-in and not named yet: on top, so an admin finds them to name and give a role
+const sFresh = (o) => o.active && sNoName(o);
+
+function sPersonRow(o) {
+  const li = el("li", "s-person" + (o.active ? "" : " retired"));
+  li.dataset.id = o.id;
+  const a = el("a", "s-person-row");
+  a.href = `#settings/app/users/${o.id}`;
+  const rig = S.data.rig_location.ties[o.id];
+  const state = el("span", "s-p-state");
+  if (sNoName(o)) state.append(el("span", "chip s-state pending", "new"));
+  if (!o.active) state.append(el("span", "chip s-state retired", "inactive"));
+  const quiet = Object.assign(el("span", "chip s-state pending s-p-alerts", "Alerts not set up"),
+    { hidden: true, title: "None of their signed-in phones has alerts set up" });
+  state.append(quiet);
+  a.append(Object.assign(el("span", "s-p-name", sWho(o)), { title: sWho(o) }), el("span", "s-p-call", o.callsign),
+    el("span", "s-p-role", sRoleName(o.role)), el("span", "s-p-rig", rig ? `Rig ${rig}` : ""),
+    el("span", "s-p-phones dim"), el("span", "s-p-seen dim"), state);
+  li.append(a);
+  return li;
 }
 
 function sUsers(panel) {
-  const ops = S.data.operators;
-  const ol = el("ol", "s-rows users");
-  // added at a first sign-in and not named yet: on top, so an admin finds them to name and give a role
-  const fresh = (o) => o.active && !!o.email && o.name.toLowerCase() === o.email;
-  const added = ops.filter(fresh).length;
-  for (const o of [...ops].sort((a, b) => fresh(b) - fresh(a))) {
-    // Signed in through Cloudflare Access and not named yet: added under their email (sizeup/cad/settings.py person())
-    const unnamed = !!o.email && o.name.toLowerCase() === o.email;
-    const who = unnamed ? o.email : o.name;
-    const li = el("li", "s-row" + (o.active ? "" : " retired"));
-    li.append(sInput(unnamed ? "" : o.name, 60, unnamed ? `Name for ${o.email}` : "Name",
-        (v) => { if (v && v !== o.name) sPost("users", { action: "edit", id: o.id, name: v }, `${who} renamed ${v}`); }, "s-name"),
-      sInput(o.email, 254, "Sign-in email", (v) => {
-        if (v.toLowerCase() !== o.email) sPost("users", { action: "edit", id: o.id, email: v }, v ? `${who}: ${v}` : `${who}: email removed`);
-      }, "s-email"),
-      sInput(o.callsign, 20, "Callsign", (v) => {
-        if (v !== o.callsign) sPost("users", { action: "edit", id: o.id, callsign: v }, `${who}: callsign ${v || "removed"}`);
-      }, "s-callsign"),
-      sSelect(o.role === "platform_admin" ? S_OP_ROLES : sRoleChoices(), o.role, (v) => sPost("users", { action: "edit", id: o.id, role: v }, `${who}: ${v}`), "Role"),
-      unnamed ? el("span", "chip s-state pending", "new") : null,
-      S.data.incoming_page ? sCanPage(o, who) : null,
-      sRig(o, who),
-      el("span", `chip s-state ${o.active ? "added" : "retired"}`, o.active ? "active" : "inactive"),
-      cad.who && o.email ? Object.assign(el("span", "s-seen dim small", sSeenText(o.email)), { title: sSeenTip(o.email) }) : null,
-      el("span", "spacer"),
-      cad.who && o.email && (sActAll() || sActMine(o.email)) ? sBtn("Activity", `${who}: sign-ins, actions, refusals`, () => {
-        S.actEmail = o.email;
-        location.hash = "#settings/app/users/activity";
-      }, "ro-ok") : null,
-      o.active ? sBtn("Deactivate", "Off the picker; name kept on records",
-        () => sPost("users", { action: "deactivate", id: o.id }, `${who} deactivated`))
-        : sBtn("Activate", "", () => sPost("users", { action: "activate", id: o.id }, `${who} activated`)));
-    [...li.childNodes].forEach((n) => { if (n.nodeType === 3) n.remove(); });   // the nulls above
-    if (o.role === "platform_admin") li.dataset.tier = "platform";     // an app admin may not touch it (locked in cad.js roLockAll)
-    for (const sp of li.querySelectorAll(".s-seen")) sp.dataset.email = o.email;
-    ol.append(li);
+  if (S.place.part === "activity" && cad.who) {      // signed in through Cloudflare Access: there is activity to show
+    const card = sCard(null);
+    card.id = "s-activity";
+    panel.replaceChildren(...sHead("Activity"), card);
+    sActivityRender();
+    sActivity(true);
+    return;
   }
+  if (S.person) sPersonPage(panel, sPerson(S.person));
+  else sPeopleList(panel);
+  sPeopleFill();
+  if (cad.who && cad.who.app_signin) sDevices(true);       // the app's sign-in is on: its phones (else no request)
+  if (S.person) sPersonActivity(true);
+  else if (cad.who) sActivity();                           // (who was seen when)
+}
+
+function sPeopleList(panel) {
+  const ops = S.data.operators;
+  const added = ops.filter(sFresh).length;
+  const ol = el("ol", "s-rows users");
+  for (const o of [...ops].sort((a, b) => sFresh(b) - sFresh(a))) ol.append(sPersonRow(o));
   if (!ops.length) ol.append(el("li", "empty", "None"));
   const f = el("form", "row s-add");
   const name = sInput("", 60, "Name", null, "s-name");
@@ -2506,10 +2519,13 @@ function sUsers(panel) {
   const add = el("button", "primary", "Add");
   add.type = "submit";
   f.append(name, email, callsign, role, add);
-  f.addEventListener("submit", (e) => {
+  f.addEventListener("submit", async (e) => {
     e.preventDefault();
-    sPost("users", { action: "add", name: name.value.trim(), email: email.value.trim(), callsign: callsign.value.trim(),
-      role: role.value }, `${name.value.trim()} added`);
+    const n = name.value.trim();
+    const r = await sPost("users", { action: "add", name: n, email: email.value.trim(), callsign: callsign.value.trim(),
+      role: role.value }, `${n} added`);
+    const made = r && S.data.operators.find((o) => o.id === r.id);
+    if (made) location.hash = `#settings/app/users/${made.id}`;
   });
   const signedIn = cad.who
     ? `Signed in with Cloudflare Access as ${cad.who.email}: that is the operator on everything you do here, named from `
@@ -2521,73 +2537,225 @@ function sUsers(panel) {
       + "platform admin with a sign-in email, anyone signed in can change everything; after that the last one can't be demoted or deactivated."
     : "Roles are recorded here, not enforced. On the hub (Cloudflare Access) they are: platform admin everything, app admin "
       + "the department's Settings, dispatcher runs calls, viewer read-only.";
-  const act = S.place.part === "activity";
-  if (act && cad.who) {                  // signed in through Cloudflare Access: there is activity to show
-    const card = sCard(null);
-    card.id = "s-activity";
-    panel.replaceChildren(...sHead("Activity"), card);
-    sActivityRender();
-    sActivity(true);
-    return;
-  }
   const [rigLabel, rigOn] = sCheck("Rig location", S.data.rig_location.on,
     "A rig tied to a person's device shows where that device is, only while the rig is on a call or returning. "
       + "Only the one phone that person chooses in the app counts.");
   rigOn.addEventListener("change", () => sPost("rig_location", { action: "set", key: "on", value: rigOn.checked },
     `Rig location ${rigOn.checked ? "on" : "off"}`));
+  const orphans = sCard(null);          // phones whose sign-in is nobody listed here: still to be revoked
+  orphans.id = "s-devices";
+  orphans.hidden = true;
   panel.replaceChildren(...sHead("Users", `${signedIn}\n${roles}\nOnce there is an operator, the Operator field becomes a picker of the active ones.`),
-    sCard(sCardHead("Operators", `${ops.filter((o) => o.active).length} active${added ? ` · ${added} new` : ""}`), rigLabel, ol, f));
-  if (cad.who && cad.who.app_signin) {      // the app's sign-in is on: its devices (else no card and no request)
-    const devs = sCard(null);
-    devs.id = "s-devices";
-    devs.hidden = true;                     // until the list is here
-    panel.append(devs);
-    sDevicesRender();
-    sDevices(true);
-  }
-  if (cad.who) sActivity();              // (who was seen when: the rows' "Seen ...")
+    sCard(sCardHead("Operators", `${ops.filter((o) => o.active).length} active${added ? ` · ${added} new` : ""}`), rigLabel, ol, f),
+    orphans);
 }
 
-// The app's devices (#558, sizeup/api/v1/devadmin.py): one line a device, Revoke signs it out (its next call is a 401).
-// An app admin sees everyone's; anyone else their own ("My devices"). Only where whoami says the sign-in is on
-// (app_signin: the hub, switched on).
+// One person, a card a subject: who they are, what they may do, their rig, their phones, what they did lately
+function sPersonPage(panel, o) {
+  const back = el("a", "nav ro-ok s-allusers", "‹ All users");
+  back.href = "#settings/app/users/people";
+  if (!o) { panel.replaceChildren(back, sCard(null, el("p", "empty", "No such person"))); return; }
+  const who = sWho(o), unnamed = sNoName(o), page = el("div", "s-person-page");
+  if (o.role === "platform_admin") page.dataset.tier = "platform";   // an app admin may not touch it (locked in cad.js roLockAll)
+  // A field someone else is typing in is never redrawn under them (a redraw would also send what they have so far): a
+  // refusal only puts back the control that was sent, and a saved change waits for them to leave the field (sRender).
+  const change = async (section, body, done, back) => {
+    const from = (document.activeElement && document.activeElement.dataset.key) || "";
+    const r = await sPost(section, body, done, true);
+    if (String(o.id) !== S.person || S.section !== "users") return;
+    if (!r) { if (back) back(); sLoad(); return; }
+    const a = document.activeElement;
+    if (a && page.contains(a) && a.matches(S_TEXTY) && a.value !== a._base) return;
+    const key = (a && a.dataset.key) || (a === document.body ? from : "");
+    sRender(true, false);
+    const again = key && $("#s-users").querySelector(`[data-key="${key}"]`);
+    if (again) again.focus({ preventScroll: true });
+  };
+  const edit = (body, done, back) => change("users", { action: "edit", id: o.id, ...body }, done, back);
+  const now = () => sPerson(o.id) || o;        // (the person as the hub has them: a redraw may be waiting)
+  const keyed = (n, key) => { n.dataset.key = `person-${o.id}-${key}`; return n; };
+  const field = (label, control) => {
+    const l = el("label", "field", label);
+    l.append(control);
+    return l;
+  };
+  // apply(v, back): back puts the saved value in place of v after a refusal (unless something else was typed since)
+  const text = (label, key, value, max, apply) => {
+    const i = keyed(sInput(value, max, label, (v) => {
+      const typed = i.value;
+      apply(v, () => { if (i.value === typed) i.value = i._base ?? value; });
+    }, `s-${key}`), key);
+    return field(label, i);
+  };
+
+  const state = el("span", "row");
+  if (unnamed) state.append(el("span", "chip s-state pending", "new"));
+  state.append(el("span", `chip s-state ${o.active ? "added" : "retired"}`, o.active ? "active" : "inactive"));
+  const onOff = o.active
+    ? sBtn("Deactivate", "Off the picker; name kept on records",
+      () => change("users", { action: "deactivate", id: o.id }, `${who} deactivated`))
+    : sBtn("Activate", "", () => change("users", { action: "activate", id: o.id }, `${who} activated`));
+  const head = sHead(who, "", state, onOff);
+  if (page.dataset.tier) head[0].dataset.tier = page.dataset.tier;
+
+  const person = el("div", "s-fields");
+  const shownName = () => (sNoName(now()) ? "" : now().name);
+  person.append(
+    text("Name", "name", shownName(), 60, (v, back) => {
+      if (!v) person.querySelector(".s-name").value = shownName();           // a name is never removed
+      else if (v !== now().name) edit({ name: v }, `${who} renamed ${v}`, back);
+    }),
+    text("Email", "email", o.email, 254, (v, back) => {
+      if (v.toLowerCase() !== now().email) edit({ email: v }, v ? `${who}: ${v}` : `${who}: email removed`, back);
+    }),
+    text("Callsign", "callsign", o.callsign, 20, (v, back) => {
+      if (v !== now().callsign) edit({ callsign: v }, `${who}: callsign ${v || "removed"}`, back);
+    }));
+
+  const access = el("div", "s-fields");
+  const role = sSelect(o.role === "platform_admin" ? S_OP_ROLES : sRoleChoices(), o.role,
+    (v) => edit({ role: v }, `${who}: ${sRoleName(v)}`, () => { role.value = now().role; }), "Role");
+  access.append(field("Role", keyed(role, "role")));
+  if (S.data.incoming_page) {
+    // "Can send incoming page" (sizeup/incoming.py): a permission of the person, whatever their role
+    const [label, box] = sCheck("Incoming page", !!o.can_page,
+      "Can send incoming page: warn every member from the app that a call is coming");
+    box.disabled = !o.can_page && !(o.active && o.email);
+    keyed(box, "can-page");
+    box.addEventListener("change", () => edit({ can_page: box.checked }, `${who}: ${box.checked ? "can" : "cannot"} send incoming page`,
+      () => { box.checked = !!now().can_page; }));
+    access.append(label);
+  }
+
+  const phones = sCard(null);
+  phones.id = "s-phones";
+  phones.hidden = true;
+  const act = sCard(null);
+  act.id = "s-person-act";
+  act.hidden = true;
+  page.append(...[sCard(sCardHead("Person", ""), person), sCard(sCardHead("Access", ""), access), sRigCard(o, who, change, keyed),
+    phones, act].filter(Boolean));
+  panel.replaceChildren(back, ...head, page);
+}
+
+// Rig location (#1285): whose rig a person's signed-in phone is. The phone is chosen on the phone: an admin only clears it.
+function sRigCard(o, who, change, keyed) {
+  const r = S.data.rig_location, tied = r.ties[o.id] || "";
+  if (!tied && !(r.on && o.active && o.email)) return null;
+  const tie = (unit) => change("rig_location", unit ? { action: "tie", id: o.id, unit } : { action: "untie", id: o.id },
+    unit ? `${who}: rig ${unit}` : `${who}: rig removed`, () => { pick.value = S.data.rig_location.ties[o.id] || ""; });
+  const row = el("div", "row s-rig");
+  const pick = sSelect([["", "No rig"], ...[...new Set([...r.units, ...(tied ? [tied] : [])])].map((u) => [u, u])], tied, tie, "Rig");
+  row.append(keyed(pick, "rig"));
+  if (tied && r.phones[o.id]) row.append(sBtn("Clear phone", "No phone stands in for this rig until one is chosen on it",
+    () => change("rig_location", { action: "clear_phone", id: o.id }, `${who}: phone cleared`)));
+  if (tied) row.append(sBtn("Remove rig", "Stop using this person's phone as the rig's location", () => tie("")));
+  const line = el("p", "s-rig-line");
+  line.id = "s-rig-line";
+  line.hidden = !tied;
+  return sCard(sCardHead("Rig", r.on ? "" : "rig location off", sHelp("A rig tied to a person shows where their chosen phone is, "
+    + "only while it is on a call or returning.")), row, line);
+}
+
+function sRigLine() {
+  const line = $("#s-rig-line"), o = line && sPerson(S.person);
+  if (!o || line.hidden) return;
+  const phones = sPhonesOf(o);
+  if (S.data.rig_location.phones[o.id]) {
+    const d = phones && phones.find((x) => x.rig);
+    setText(line, d ? `Rig phone: ${d.name || d.id}` : "Rig phone chosen");
+  } else if (phones && !phones.some(sSignedIn)) setText(line, "No phone signed in");
+  else setText(line, "Their phone isn't chosen for this rig yet. It is chosen on the phone.");
+}
+
+// The app's phones (#558, sizeup/api/v1/devadmin.py): one line each, Revoke signs it out (its next call is a 401). An app
+// admin is given everyone's; anyone else their own. Only where whoami says the sign-in is on (app_signin).
 const S_DEV_TTL_MS = 15000;         // GET /api/cad/devices again no sooner than this
 async function sDevices(force) {
   if (!cad.who || !cad.who.app_signin || S.section !== "users") return;
   if (!force && Date.now() - (S.devAt || 0) < S_DEV_TTL_MS) return;
   S.devAt = Date.now();
   try { S.dev = await api("GET", "/api/cad/devices"); } catch (e) { S.dev = null; }
-  sDevicesRender();
+  sPeopleFill();
 }
 function sDay(unix) { return new Date(unix * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric" }); }
-function sDevicesRender() {
-  const card = $("#s-devices");
-  if (!card) return;
-  card.hidden = !S.dev;
-  if (!S.dev) return;
-  const all = S.dev.all, rows = S.dev.devices, live = rows.filter((d) => d.active).length,
-    open = rows.filter((d) => d.active && !d.ended).length;
-  const ol = el("ol", "s-rows");
-  for (const d of rows) {
-    const li = el("li", "s-row" + (d.active ? "" : " retired"));
-    const what = Object.assign(el("strong", "", d.name || d.id), { title: d.id });
-    // Revoke keeps working for a viewer or dispatcher (ro-ok): the hub lets anyone revoke their own
-    const revoke = sBtn("Revoke", "Signs this device out of the app", () => sAsk(`Revoke ${d.name || d.id}${all ? ` (${d.email})` : ""}?`, async () => {
-      try { await api("POST", "/api/cad/devices", { action: "revoke", id: d.id }); sMsg(`${d.name || d.id} revoked`, true); } catch (e) { sMsg(e.message); }
+
+// what the hub knows of a phone's alerts: registered and accepted, never that one arrived
+const S_ALERTS = { ok: ["Alerts set up", "added"], none: ["Alerts not set up", "pending"],
+  denied: ["Alerts turned off on the phone", "pending"], failing: ["Alerts failing", "deleted"] };
+
+function sPhoneRow(d, { owner, revoke }) {
+  const li = el("li", "s-row s-phone" + (d.active ? "" : " retired"));
+  const name = d.name || d.id;
+  const alerts = d.active && S_ALERTS[d.alerts];
+  // Revoke keeps working for a viewer or dispatcher (ro-ok): the hub lets anyone revoke their own
+  const act = !d.active ? el("span", "chip s-state retired", `revoked ${sAgo(d.revoked_at)}`)
+    : revoke ? sBtn("Revoke", "Signs this phone out of the app", () => sAsk(`Revoke ${name}${S.dev.all ? ` (${d.email})` : ""}?`, async () => {
+      try { await api("POST", "/api/cad/devices", { action: "revoke", id: d.id }); sMsg(`${name} revoked`, true); } catch (e) { sMsg(e.message); }
+      sLoad({ must: true });
       sDevices(true);
-    }, "Revoke"), "ro-ok");
-    li.append(...[what, el("span", "dim small", `${d.platform} ${d.app_version}`.trim()), all ? el("span", "dim small", d.email) : null,
-      d.active ? el("span", "dim small", `Seen ${sAgo(d.last_seen)}`) : null,
-      d.active && !d.ended ? el("span", "dim small", `Ends ${sDay(d.ends_at)}`) : null,
-      d.ended ? el("span", "chip s-state retired", "ended") : null, el("span", "spacer"),
-      d.active ? revoke : el("span", "chip s-state retired", `revoked ${sAgo(d.revoked_at)}`)].filter(Boolean));
-    ol.append(li);
+    }, "Revoke"), "ro-ok") : null;
+  li.append(...[Object.assign(el("strong", "", name), { title: d.id }), el("span", "dim small", `${d.platform} ${d.app_version}`.trim()),
+    owner ? el("span", "dim small", d.email) : null,
+    d.active ? el("span", "dim small", `Seen ${sAgo(d.last_seen)}`) : null,
+    sSignedIn(d) ? el("span", "dim small", `Ends ${sDay(d.ends_at)}`) : null,
+    d.ended ? el("span", "chip s-state retired", "ended") : null,
+    alerts ? el("span", `chip s-state ${alerts[1]}`, alerts[0]) : null,
+    d.rig ? el("span", "chip s-state edited", "Rig phone") : null,
+    el("span", "spacer"), act].filter(Boolean));
+  return li;
+}
+
+// (only when what it shows changed: a button under a finger or the keyboard's focus stays)
+function sPut(card, ...kids) {
+  const next = el("div");
+  next.append(...kids);
+  if (card.innerHTML !== next.innerHTML) card.replaceChildren(...next.childNodes);
+}
+
+const sPhonesHelp = () => sHelp("The app's sign-ins: a phone signs in through Cloudflare Access once, then renews itself; "
+  + "Ends is when it signs out if not used again. Revoke signs it out at its next request. At most "
+  + `${S.dev.max} per person; revoked ones stay listed for 30 days. Alerts set up means the phone registered for alerts `
+  + "and nothing has refused it, not that one arrived. Removing someone from Cloudflare Access doesn't end the app's "
+  + "sign-in: deactivate them here.");
+
+// what reports, in place: the list's phones and last seen; a person's rig, phones and activity; phones of nobody listed
+function sPeopleFill() {
+  if (!S.data || S.section !== "users" || S.place.part === "activity") return;
+  for (const li of document.querySelectorAll("#settings ol.users > li[data-id]")) {
+    const o = sPerson(li.dataset.id);
+    if (!o) continue;
+    const phones = sPhonesOf(o), n = phones ? phones.filter(sSignedIn).length : null, seen = sLastSeen(o);
+    setText(li.querySelector(".s-p-phones"), n === null ? "" : n ? `${n} phone${n > 1 ? "s" : ""}` : "No phone");
+    setText(li.querySelector(".s-p-seen"), seen ? `Seen ${sAgo(seen)}` : "");
+    const on = (phones || []).filter(sSignedIn);      // (no "alerts" on them: push is off, or the hub can't say)
+    li.querySelector(".s-p-alerts").hidden = !(o.active && on.some((d) => d.alerts) && !on.some((d) => d.alerts === "ok"));
   }
-  if (!rows.length) ol.append(el("li", "empty", "None"));
-  card.replaceChildren(sCardHead(all ? "Devices" : "My devices", all ? `${open} active` : `${live} of ${S.dev.max}`, sHelp("The app's sign-ins: a device signs "
-      + "in through Cloudflare Access once, then renews itself; Ends is when it signs out if not used again. Revoke signs it out at its next request. At most "
-      + `${S.dev.max} per person; revoked ones stay listed for 30 days.`)),
-    ...(all ? [el("p", "dim small", "Removing someone from Cloudflare Access doesn't end the app's sign-in: deactivate them here.")] : []), ol);
+  const orphans = $("#s-devices");
+  if (orphans) {
+    const listed = new Set(S.data.operators.map((o) => o.email).filter(Boolean));
+    const rows = S.dev ? S.dev.devices.filter((d) => !listed.has(d.email)) : [];
+    orphans.hidden = !rows.length;
+    if (rows.length) {
+      const ol = el("ol", "s-rows");
+      ol.append(...rows.map((d) => sPhoneRow(d, { owner: true, revoke: true })));
+      sPut(orphans, sCardHead("Phones with no person listed", `${rows.filter(sSignedIn).length} signed in`, sPhonesHelp()), ol);
+    }
+  }
+  const card = $("#s-phones");
+  if (card) {
+    const o = sPerson(S.person), rows = o && sPhonesOf(o);
+    card.hidden = !rows;
+    if (rows) {
+      const mine = sActMine(o.email), revoke = mine || o.role !== "platform_admin" || canDo("platform");
+      const ol = el("ol", "s-rows");
+      ol.append(...rows.map((d) => sPhoneRow(d, { owner: false, revoke })));
+      if (!rows.length) ol.append(el("li", "empty", "No phone signed in"));
+      sPut(card, sCardHead("Phones", `${rows.filter(sSignedIn).length} signed in`, sPhonesHelp()), ol);
+    }
+  }
+  sRigLine();
+  sPersonActivityRender();
 }
 
 // Per-person activity on the hub (user, 2026-10-08: "lets add some per user logging too";
@@ -2608,13 +2776,52 @@ function sAgo(unix) {
   return `${Math.floor(s / 86400)} d ago`;
 }
 function sSeen(email) { return ((S.act && S.act.seen) || []).find((x) => x.email === email); }
-function sSeenText(email) {
-  const v = sSeen(email);
-  return v && v.last_seen ? `Seen ${sAgo(v.last_seen)}` + (v.last_ip ? ` ${v.last_ip}` : "") : "";
+
+// A person's page: their last few lines, and when and from where they were last seen. A platform admin's view of anyone,
+// anyone else's of themselves (GET /api/cad/activity): otherwise the card isn't there.
+const S_PERSON_ACT = 5;
+async function sPersonActivity(force) {
+  const o = S.section === "users" && S.data && sPerson(S.person);
+  if (!o || !o.email || !(sActAll() || sActMine(o.email))) return;
+  if (!force && Date.now() - (S.pactAt || 0) < 15000) return;
+  S.pactAt = Date.now();
+  let r;
+  try { r = await api("GET", "/api/cad/activity?" + new URLSearchParams({ email: o.email, limit: S_PERSON_ACT })); } catch (e) { return; }
+  S.pact = { ...r, key: o.email };
+  S.act = { ...(S.act || { rows: [], key: "" }), seen: r.seen };
+  sPeopleFill();
 }
-function sSeenTip(email) {
-  const v = sSeen(email);
-  return v && v.last_seen ? `${fmtRecv(v.last_seen)}${v.last_ua ? `, ${v.last_ua}` : ""}` : "";
+function sPersonActivityRender() {
+  const card = $("#s-person-act");
+  if (!card) return;
+  const o = sPerson(S.person);
+  const may = !!(o && o.email && cad.who && (sActAll() || sActMine(o.email)));
+  const got = may && S.pact && S.pact.key === o.email ? S.pact : null;
+  card.hidden = !got;
+  if (!got) return;
+  const v = got.seen.find((x) => x.email === o.email);
+  const all = sBtn("All activity", "Sign-ins, actions, refusals", () => {
+    S.actEmail = o.email;
+    location.hash = "#settings/app/users/activity";
+  }, "ro-ok");
+  const seen = v && v.last_seen ? el("p", "s-seen", `Last seen ${sAgo(v.last_seen)}${v.last_ip ? ` from ${v.last_ip}` : ""}`) : null;
+  if (seen) seen.title = `${fmtRecv(v.last_seen)}${v.last_ua ? `, ${v.last_ua}` : ""}`;
+  const ol = el("ol", "s-rows s-act one");
+  ol.append(...got.rows.map((r) => sActRow(r, false)));
+  if (!got.rows.length) ol.append(el("li", "empty", "None"));
+  sPut(card, ...[sCardHead("Activity", "", all), seen, ol].filter(Boolean));
+}
+
+function sActRow(r, who) {
+  const li = el("li", "s-act-row" + (r.ok ? "" : " no"));
+  const t = el("span", "s-act-t", fmtRecv(r.at));
+  t.title = `${fmtTime(r.at, true)}`;
+  li.append(t);
+  if (who) li.append(Object.assign(el("span", "s-act-who", r.name && r.name !== r.email ? r.name : r.email), { title: r.email }));
+  li.append(el("span", `chip s-kind ${r.kind}`, { signin: "sign-in", action: "action", refused: "refused", search: "search", device_enrolled: "device", refresh: "refresh", revoked: "revoked" }[r.kind] || r.kind));
+  li.append(Object.assign(el("span", "s-act-sum", r.summary), { title: r.route }));
+  li.append(Object.assign(el("span", "s-act-ip dim", r.ip || "—"), { title: r.ua || "" }));
+  return li;
 }
 
 async function sActivity(force) {
@@ -2634,10 +2841,7 @@ async function sActivity(force) {
     return;
   }
   sActivityRender();
-  for (const sp of document.querySelectorAll(".s-seen[data-email]")) {
-    setText(sp, sSeenText(sp.dataset.email));
-    sp.title = sSeenTip(sp.dataset.email);
-  }
+  sPeopleFill();
 }
 
 function sActivityRender() {
@@ -2663,17 +2867,7 @@ function sActivityRender() {
   const fresh = S.act && S.act.key === `${email}|${S.actKind}`;
   const rows = fresh ? S.act.rows : [];
   const ol = el("ol", "s-rows s-act" + (email ? " one" : ""));
-  for (const r of rows) {
-    const li = el("li", "s-act-row" + (r.ok ? "" : " no"));
-    const t = el("span", "s-act-t", fmtRecv(r.at));
-    t.title = `${fmtTime(r.at, true)}`;
-    li.append(t);
-    if (!email) li.append(Object.assign(el("span", "s-act-who", r.name && r.name !== r.email ? r.name : r.email), { title: r.email }));
-    li.append(el("span", `chip s-kind ${r.kind}`, { signin: "sign-in", action: "action", refused: "refused", search: "search", device_enrolled: "device", refresh: "refresh", revoked: "revoked" }[r.kind] || r.kind));
-    li.append(Object.assign(el("span", "s-act-sum", r.summary), { title: r.route }));
-    li.append(Object.assign(el("span", "s-act-ip dim", r.ip || "—"), { title: r.ua || "" }));
-    ol.append(li);
-  }
+  ol.append(...rows.map((r) => sActRow(r, !email)));
   if (!rows.length) ol.append(el("li", "empty", fresh ? "None" : "Loading"));
   const n = fresh ? `${rows.length}${rows.length >= S_ACT_LIMIT ? "+" : ""}` : "";
   card.replaceChildren(sCardHead(title, n, sHelp("Each sign-in (once per login), change and refusal, newest first, with the "

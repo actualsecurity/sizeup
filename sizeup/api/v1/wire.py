@@ -16,7 +16,7 @@ import threading
 import time
 from typing import Mapping
 
-from sizeup.responders import CadCalls, CadPeople, Responders
+from sizeup.responders import CadCalls, CadPeople, CadRigs, Responders
 
 from .auth import AuthConfig, AuthService, Client
 from .devices import DeviceDb
@@ -72,7 +72,8 @@ def make_responders(cfg, app, switches, log=print) -> ResponderService | None:
     mdb, cad = getattr(app, "mdb", None), getattr(app, "cad", None)
     if mdb is None or cad is None:
         return None
-    responders = Responders(mdb, CadPeople(cad.store), CadCalls(cad.store), places=lambda: cad.firehouses)
+    responders = Responders(mdb, CadPeople(cad.store), CadCalls(cad.store), places=lambda: cad.firehouses,
+                            rigs=CadRigs(cad) if switches.allows("rig_choice") else None)
     service = ResponderService(responders, cad, lambda: mdb.may_write(), log)
     cad.responders = service
     threading.Thread(target=service.run, args=(app._stopping,), name="responders", daemon=True).start()

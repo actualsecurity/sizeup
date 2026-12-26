@@ -59,6 +59,8 @@ RESTART_S = 30.0                   # a stand-down tapped this long after the pho
 AREA_S = 12 * 3600.0               # an in / out value is forgotten this long after the phone found it
 AGE_MAX_S = 86400.0
 ETA_MAX_S = 7200
+DRIVES = ("ecc", "lcc", "rcc")      # the qualifications (#1273) that make a driver, unless the list itself says (`driver`)
+WAITING = ("AK",)                  # beside the "dispatched" ones: told of the call, not left yet
 SETTLE_S = 2 * 86400.0             # settle() looks at cards made this recently
 BLOB_RELOAD_S = 30.0               # the area object read again after this long (another task may have written it)
 BLOB_TRIES = 3
@@ -351,6 +353,55 @@ class CadPeople:
                                "callsign": r["callsign"]} for r in rows}
 
 
+class CadRigs:
+    """The rigs a driver or an officer can be getting, read from the CAD (never written)."""
+
+    def __init__(self, cad):
+        self.cad, self.store = cad, cad.store
+        self._units: tuple[int, list[dict]] | None = None        # (the CAD's rev, ours(): 60 phones ask for one board)
+
+    def may(self, person: str) -> bool:
+        """Is this person asked: an officer (any rank on their profile, #1273) or a driver (a driving qualification), or
+        both. No permission role, of the website or the app, is looked at. A CAD from before profiles has no such
+        columns: nobody is."""
+        try:
+            r = self.store.one("SELECT rank, quals FROM operators WHERE id = ? AND active = 1", (person,))
+        except sqlite3.OperationalError as e:
+            if "no such column" in str(e):
+                return False
+            raise
+        if r is None:
+            return False
+        said = {q["id"]: q["driver"] is True for q in self.cad.settings.section("profiles").get("quals", []) if "driver" in q}
+        return bool(r["rank"]) or any(said.get(q, q in DRIVES) for q in (r["quals"] or "").split(","))
+
+    def ours(self) -> list[dict]:
+        """The department's apparatus, in the board's order: no chief's car, placeholder or other agency's unit."""
+        rev, kept = self.store.rev, self._units
+        if kept is None or kept[0] != rev:
+            no = {k["id"] for k in self.store.lists.unit_kinds if k.get("by_name") or k.get("attach_only")} | {"chief"}
+            kept = self._units = (rev, [u for u in self.store.units() if u["board"] == "main" and u["response"] == "fire"
+                                        and u["kind"] not in no and not u["placeholder"]])
+        return kept[1]
+
+    def find(self, rig: str) -> dict | None:
+        return next(({"id": str(u["id"]), "name": u["name"]} for u in self.ours() if str(u["id"]) == rig), None)
+
+    def available(self, cards: set[int]) -> list[dict]:
+        """Those still there to be taken: available or in quarters and on no call, or dispatched to this one (cards: its
+        incidents) and not out yet. The due ones first, spares last."""
+        lists = self.store.lists
+        ready = {lists.status_for("free"), self.store.quarters_status()}
+        out = []
+        for u in self.ours():
+            on = set(u["incident_ids"])
+            due = bool(on & cards) and (lists.role(u["status"]) == "dispatched" or u["status"] in WAITING)
+            if due or not on and u["status"] in ready and not u["out_of_service"]:
+                out.append({"id": str(u["id"]), "name": u["name"], "title": u["title"] or "", "kind": u["kind"],
+                            "spare": u["spare"], "due": due, "station": u["station"]})
+        return sorted(out, key=lambda u: (not u["due"], u["spare"]))
+
+
 def _int(v, what: str, lo: int, hi: int | None = None) -> int:
     if not isinstance(v, int) or isinstance(v, bool) or v < lo or (hi is not None and v > hi):
         raise Invalid(f"{what}: a whole number, {lo} or more" + (f", at most {hi}" if hi is not None else ""))
@@ -382,11 +433,13 @@ def _digest(value: dict) -> str:
 
 class Responders:
     def __init__(self, mdb, people, calls, blob: AreaBlob | None = None, clock: Callable[[], float] = time.time,
-                 places: Callable[[], list[dict]] = list):
+                 places: Callable[[], list[dict]] = list, rigs: CadRigs | None = None):
         """mdb: the hub's MonitorDb (hub.sqlite). blob: the area object (None: in the area is unavailable). Lock order:
         the area lock, then mdb's; the CAD and the object are never read or written under mdb's lock."""
         self.mdb, self.people, self.calls, self.blob, self.clock = mdb, people, calls, blob, clock
         self.places = places            # the firehouses as the maps load them (cad.mapview.load_firehouses)
+        self.rigs = rigs                # None: nobody is asked which rig they are getting (`rig_choice` off)
+        self.on_change: Callable[[], None] | None = None               # an answer or a duty was written
         self._area_lock = threading.RLock()
         self._cache: tuple[dict, str | None, float] | None = None       # (people's values, tag, read at)
 
@@ -422,6 +475,14 @@ class Responders:
                 if db.in_transaction:
                     db.execute("ROLLBACK")
                 raise
+
+    def _changed(self) -> None:
+        """After a commit: whoever tells the apps. version() says what moved. Never fails the write."""
+        if self.on_change is not None:
+            try:
+                self.on_change()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _person(self, person: str) -> dict:
         people = self.people.active()
@@ -586,8 +647,7 @@ class Responders:
                     self._link(card)
                     done.update(self.calls.family(card)[1])
 
-    @staticmethod
-    def _response(person: dict, row: dict | None, at: float) -> dict | None:
+    def _response(self, person: dict, row: dict | None, at: float) -> dict | None:
         """The answer as shown, at time `at` (now; a closed call: when it closed); None: none, or expired."""
         if row is None:
             return None
@@ -595,7 +655,28 @@ class Responders:
         if b["status"] == "responding" and at >= max(row["acted_at"], b["eta_at"] or 0) + RESPONDING_S:
             return None
         return {"person": person, "status": b["status"], "to": b["to"], "eta_at": b["eta_at"],
-                "updated_at": row["acted_at"]}
+                "updated_at": row["acted_at"],
+                **({"place": self._place(b["place"])} if b.get("place") else {}),
+                **({"rig": b["rig"]} if b.get("rig") else {})}
+
+    def _getting(self, person: str, place, rig) -> dict:
+        """{place?, rig?} as stored, of those we know; {} for a person who isn't asked. Never a refusal: that they are
+        coming matters more. A rig that has left since the tap still counts (the tap may have waited for a signal)."""
+        if self.rigs is None or not (place or rig) or not self.rigs.may(person):
+            return {}
+        where = next(({"id": s["id"], "name": s["name"]} for s in self._sites() if s["id"] == place), None)
+        what = self.rigs.find(rig) if rig else None
+        return {**({"place": where} if where else {}), **({"rig": what} if what else {})}
+
+    def _rig_choice(self, person: str, iid: int) -> dict | None:
+        """What this person is asked after "to the station"; None: they aren't."""
+        if self.rigs is None or not self.rigs.may(person):
+            return None
+        sites = [{"id": s["id"], "name": s["name"]} for s in self._sites()]
+        at = {s["name"]: s["id"] for s in sites}
+        rigs = self.rigs.available({iid, *self.calls.family(iid)[1]})
+        return {"places": sites, "rigs": [{**{k: v for k, v in r.items() if k != "station"},
+                                           "place_id": at.get(r["station"])} for r in rigs]}
 
     def set_response(self, person: str, device: str, iid: int, body: dict) -> dict:
         """PUT /api/v1/me/incidents/{id}/response -> {result, current}."""
@@ -611,8 +692,14 @@ class Responders:
             raise Invalid("eta_s: only while responding")
         if eta is not None:
             eta = _int(eta, "eta_s", 0, ETA_MAX_S)
-        digest = _digest({"status": status, "to": to, "eta_s": eta})
+        getting = {k: body[k] for k in ("place", "rig") if body.get(k) not in (None, "")}
+        if not all(isinstance(v, str) for v in getting.values()):
+            raise Invalid("place, rig: an id")
+        if getting and (status, to) != ("responding", "station"):
+            raise Invalid("place, rig: only while responding to the station")
+        digest = _digest({"status": status, "to": to, "eta_s": eta, **getting})
         who = self._person(person)[person]
+        getting = self._getting(person, getting.get("place"), getting.get("rig"))
         self._link(iid)
         scope = self._call(iid)
         call, now = scope.call, self.clock()
@@ -623,10 +710,12 @@ class Responders:
                 raise CallClosed("the call is closed")
 
         def make(cur):
-            goes = to
+            goes, has = to, getting
             if goes is None and status == "arrived" and cur is not None:
                 goes = cur["body"]["to"]                      # where they were responding to
-            return {"status": status, "to": goes, "eta_at": None if eta is None else acted + eta}
+            if goes == "station" and status == "arrived" and cur is not None and cur["body"]["to"] == "station":
+                has = {k: cur["body"][k] for k in ("place", "rig") if cur["body"].get(k)}      # ... and for what
+            return {"status": status, "to": goes, "eta_at": None if eta is None else acted + eta, **has}
 
         with self._tx() as db:
             def current():
@@ -635,13 +724,32 @@ class Responders:
             result = self._change(db, person, device, f"call:{iid}", current, scope.since[f"call:{iid}"], seq, digest,
                                   acted, now, status == "not_coming", make, check)
             cur = current()
+        self._changed()
         return {"result": result, "current": self._response(who, cur, call.closed_at or now),
                 "last_seq": self._last_seq(person, device)}
+
+    def answered(self) -> bool:
+        """Has anyone ever answered a call here."""
+        return bool(self._rows("SELECT 1 FROM responder_changes WHERE thing LIKE 'call:%' LIMIT 1"))
+
+    def shown(self, iid: int) -> tuple[bool, list[dict]]:
+        """(the call is open, who has answered) as GET lists them. Reads only, unlike responders()."""
+        call, items, _counts = self._answers(iid, self.people.active())
+        return call.open, items
 
     def responders(self, iid: int, me: str, device: str) -> dict:
         """GET /api/v1/incidents/{id}/responders, without server_time and rev."""
         people = self.people.active()
         self._link(iid)
+        call, items, counts = self._answers(iid, people)
+        choice = self._rig_choice(me, iid) if call.open else None
+        return {"incident_id": str(iid), "open": call.open, "items": items, "counts": counts,
+                "mine": next((x for x in items if x["person"]["id"] == me), None),
+                **({"rig_choice": choice} if choice is not None else {}),
+                "last_seq": self._last_seq(me, device)}
+
+    def _answers(self, iid: int, people: dict) -> tuple[Call, list[dict], dict]:
+        """(the call, the answers as shown, their counts). Reads only."""
         scope = self._call(iid)
         call = scope.call
         at = call.closed_at or self.clock()
@@ -659,9 +767,31 @@ class Responders:
         counts = {"to_station": 0, "to_scene": 0, "arrived": 0, "not_coming": 0}
         for x in items:
             counts[f"to_{x['to']}" if x["status"] == "responding" else x["status"]] += 1
-        return {"incident_id": str(iid), "open": call.open, "items": items, "counts": counts,
-                "mine": next((x for x in items if x["person"]["id"] == me), None),
-                "last_seq": self._last_seq(me, device)}
+        return call, items, counts
+
+    # -- for a screen nobody is "me" on (the web console) ----------------------------------------------------------
+
+    def version(self) -> int:
+        """Moves with every change to an answer or to duty (none of them moves the CAD's rev)."""
+        rows = self._rows("SELECT MAX(id) FROM responder_changes")
+        return (rows[0][0] if rows else None) or 0
+
+    def glance(self, iids: list[int]) -> dict[int, dict]:
+        """{call: {items, counts}} of those calls that have an answer to show. Reads only: nothing is linked (settle()
+        does that) and nobody's rig choice or seq is looked up."""
+        if not self._rows("SELECT 1 FROM responder_changes WHERE applied = 1 AND thing >= 'call:' AND thing < 'call;' "
+                          "LIMIT 1"):
+            return {}                                     # nobody has ever answered: the CAD isn't read at all
+        people, out = self.people.active(), {}
+        with self.calls.once():
+            for iid in iids:
+                try:
+                    _call, items, counts = self._answers(iid, people)
+                except NoSuchCall:
+                    continue
+                if items:
+                    out[iid] = {"items": items, "counts": counts}
+        return out
 
     # -- duty -----------------------------------------------------------------------------------------------------
 
@@ -731,10 +861,17 @@ class Responders:
             result = self._change(db, person, device, "duty", current, 0.0, seq, _digest(asked), acted, now, not on,
                                   make, check)
             cur = current()
+        self._changed()
         return {"result": result, "current": self._duty(cur), "last_seq": self._last_seq(person, device)}
 
     def duty(self, me: str, device: str) -> dict:
         """GET /api/v1/duty, without server_time and rev: on duty now, longest first."""
+        items, all_ = self.on_duty()
+        return {"items": items, "mine": self._duty(all_.get(me)), "places": self._sites(),
+                "last_seq": self._last_seq(me, device)}
+
+    def on_duty(self) -> tuple[list[dict], dict]:
+        """(who is on duty now, longest first; everyone's newest duty row)."""
         people = self.people.active()
         rows = self._rows("SELECT person, acted_at, body FROM responder_changes WHERE id IN (SELECT MAX(id) FROM "
                           "responder_changes WHERE thing = 'duty' AND applied = 1 GROUP BY person)")
@@ -745,8 +882,7 @@ class Responders:
             if d["on"] and p in people:
                 items.append({"person": people[p], "since": d["since"], "until": d["until"], "place": d["place"]})
         items.sort(key=lambda x: (x["since"], x["person"]["id"]))
-        return {"items": items, "mine": self._duty(all_.get(me)), "places": self._sites(),
-                "last_seq": self._last_seq(me, device)}
+        return items, all_
 
     # -- in the area ----------------------------------------------------------------------------------------------
 

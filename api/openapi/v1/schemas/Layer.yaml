@@ -1,0 +1,19 @@
+type: object
+description: One layer the hub has.
+required: [key, version, source, date, credit, count]
+properties:
+  key:
+    type: string
+    pattern: "^[a-z0-9-]{1,40}$"
+    description: >
+      Which layer: rail-poles, rail-mileposts or highway-mileposts. More may be added: ignore a key you do not draw.
+  version:
+    type: string
+    pattern: "^[0-9a-f]{16}$"
+    description: >
+      Of the points alone: the same points give the same version, whenever they were read and whichever hub task
+      answers.
+  source: {type: string, description: Who publishes the data.}
+  date: {type: string, format: date, description: The day the hub's copy was read from its source.}
+  credit: {type: string, description: The line to show with the layer.}
+  count: {type: integer, minimum: 1, description: How many points it has.}

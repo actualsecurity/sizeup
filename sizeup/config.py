@@ -635,6 +635,8 @@ def _mobile(data: dict, role: str) -> dict:
         raise ConfigError(f"mobile.features: a list of {', '.join(MOBILE_FEATURES)}")
     if "media" in features and "auth" not in features:
         raise ConfigError('mobile.features: "media" (recordings) needs "auth", the app\'s sign-in')
+    if "listen" in features and "media" not in features:
+        raise ConfigError('mobile.features: "listen" (live radio) needs "media"')
     if "push" in features and "auth" not in features:       # an alert goes only to a signed-in phone
         raise ConfigError("mobile.features: push needs auth")
     if "stream" in features and "auth" not in features:
@@ -647,7 +649,7 @@ def _mobile(data: dict, role: str) -> dict:
 
 
 # the features a config can switch on; the others (switches.FEATURES) wait for the pull request that proves them
-MOBILE_FEATURES = ("auth", "reads", "stream", "push", "incoming_page", "responders", "media")
+MOBILE_FEATURES = ("auth", "reads", "stream", "push", "incoming_page", "responders", "media", "rigs", "rig_choice", "listen")
 MOBILE_CLIENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MOBILE_HTTPS_URI = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^\s#*?]*")    # an app link: no wildcard, no query
 MOBILE_STRINGS = {"apple_team_id": re.compile(r"[A-Z0-9]{10}"),
@@ -700,6 +702,10 @@ def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
             raise ConfigError('mobile.features "incoming_page" needs "auth" and "push" there, and [prealert]')
         if "responders" in features and "auth" not in features:
             raise ConfigError('mobile.features "responders" needs "auth" there')
+        if "rigs" in features and "auth" not in features:
+            raise ConfigError('mobile.features "rigs" needs "auth" there')
+        if "rig_choice" in features and "responders" not in features:
+            raise ConfigError('mobile.features "rig_choice" needs "responders" there')
         return mobile
     mobile = checked(data)
     if role != "hub":

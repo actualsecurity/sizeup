@@ -77,7 +77,7 @@ from typing import Callable
 from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys as sources
 from sizeup.cad import airport
-from sizeup.cad.radios import audit as audit_row, is_dispatcher
+from sizeup.cad.radios import Registry, audit as audit_row, is_dispatcher
 from sizeup.cad.store import TZ
 
 TURN = re.compile(r"^(?P<call>.+)-t(?P<k>\d+)(?:c\d+)?$")    # (#986: "-t<k>c<j>", a transmission's cut piece: turn k)
@@ -266,6 +266,8 @@ class Comms:
         # (Registry.show_talkers), at read time like display: a label added, changed or removed shows on every row
         # already logged. Set by the CAD; None: as stored
         self.talkers = None
+        # (radio IDs, talker) -> the talker with its bare county IDs named (Registry.named_talker); set by the CAD
+        self.named = None
         self.names_ours = None  # text -> [our unit codes] (the feed's matcher, #115): a page not ours naming them
         self.on_text = None     # traffic id -> None: a transcript arrived or changed (status suggestions, #37)
         # {talkgroup, channel, system} -> whether the console's state shows such a row whatever its links (the 60 Control
@@ -344,6 +346,13 @@ class Comms:
         p25 = t.get("talkgroup") is not None
         call_id, turn = split_call(tid, p25)
         talker = t.get("unit") or ""
+        if talker and self.named is not None and Registry.row_system(t) == "p25":
+            try:                                # (a station that didn't know the name sends the bare radio ID)
+                named = self.named(t.get("radio_id") or "", talker)
+                if named != talker:
+                    talker, t = named, dict(t, unit=named)
+            except Exception as e:  # noqa: BLE001 - the transmission is logged as sent
+                self.log(f"CAD: talker name: {type(e).__name__}")
         disp = int(p25 and bool(talker) and all(is_dispatcher(x) for x in talker.split(",")))
         now = self.clock()
         start = float(t["start"])

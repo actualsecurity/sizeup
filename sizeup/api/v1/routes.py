@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import API_VERSION, changes, incoming, push, reads, responding, stream
+from . import API_VERSION, changes, incoming, push, reads, responding, rigs, stream
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -103,10 +103,10 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/clips/{id}/audio", reads.clip_audio, "device", "media", "read"),
     Route("GET", "/api/v1/changes", changes.handle, "device", "stream", "read"),
     Route("GET", "/api/v1/stream", stream.handle, "device", "stream", "read"),
-    # live listening (#564): reads with a lease
-    Route("GET", "/api/v1/listen", reads.listen_open, "device", "media", "read"),
-    Route("GET", "/api/v1/listen/{listen_id}/keep", reads.listen_keep, "device", "media", "read"),
-    Route("GET", "/api/v1/listen/{listen_id}/end", reads.listen_end, "device", "media", "read"),
+    # live listening (#564): reads with a lease; the "listen" flag, off until tried on a phone
+    Route("GET", "/api/v1/listen", reads.listen_open, "device", "listen", "read"),
+    Route("GET", "/api/v1/listen/{listen_id}/keep", reads.listen_keep, "device", "listen", "read"),
+    Route("GET", "/api/v1/listen/{listen_id}/end", reads.listen_end, "device", "listen", "read"),
     # alerts to the app (#563): the token's own phone and person
     Route("GET", "/api/v1/me/push", push.get_push, "device", "push", "read"),
     Route("PUT", "/api/v1/me/push", push.put_push, "device", "push", "read"),
@@ -117,6 +117,7 @@ ROUTES: list[Route] = [
     # raise itself (sizeup/incoming.py)
     Route("GET", "/api/v1/incoming-page", incoming.get_pages, "device", "incoming_page", "read"),
     Route("PUT", "/api/v1/me/incoming-pages/{key}", incoming.put_page, "device", "incoming_page", "read"),
+    Route("PUT", "/api/v1/me/incoming-pages/{key}/details", incoming.put_details, "device", "incoming_page", "read"),
     Route("PUT", "/api/v1/me/incoming-pages/{key}/cancellation", incoming.put_cancellation, "device", "incoming_page",
           "read"),
     # responder status and duty (#567): everyone signed in reads, and writes their own only
@@ -124,4 +125,8 @@ ROUTES: list[Route] = [
     Route("PUT", "/api/v1/me/incidents/{id}/response", responding.put_response, "device", "responders", "read"),
     Route("GET", "/api/v1/duty", responding.get_duty, "device", "responders", "read"),
     Route("PUT", "/api/v1/me/duty", responding.put_duty, "device", "responders", "read"),
+    # rig location from a phone (#1285): only the person tied to a unit has anything to write, which cad/rigs.py asks
+    Route("PUT", "/api/v1/me/rig/position", rigs.put_position, "device", "rigs", "read"),
+    Route("PUT", "/api/v1/me/rig/phone", rigs.put_phone, "device", "rigs", "read"),
+    Route("GET", "/api/v1/rigs", rigs.get_places, "device", "rigs", "read"),
 ]

@@ -1,0 +1,68 @@
+put:
+  operationId: putMyRigPosition
+  summary: Where my rig is
+  description: >
+    From a person an admin tied to a unit, on the phone chosen for it, only while the hub says to share: every 5 to 10 s
+    while moving, every 30 s when stopped. Another phone gets share false (other_phone, or no_phone) and its fixes are
+    not kept. The hub keeps the newest fix of the unit, in memory: no track, nothing written to a database. A retry
+    is harmless. Don't queue for long: after a dead spot send the last few once. A fix the hub won't use is not an error:
+    the answer says to stop (share false) or to go on without it (kept false).
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/RigFixes.yaml
+        example:
+          $ref: ../examples/RigFixes.yaml
+  responses:
+    "200":
+      description: Whether to go on. A person tied to no unit gets share false.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/RigFixResult.yaml
+          example:
+            $ref: ../examples/RigFixResult.yaml
+    "400":
+      description: "A body that is not the schema's (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

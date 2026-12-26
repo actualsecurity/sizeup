@@ -68,4 +68,4 @@ def test_a_write_cannot_go_without_what_orders_it(name):
 def test_nobody_is_named_in_a_write_and_nobody_is_shown_by_email():
     for name in ("ResponseWrite", "DutyWrite"):
         assert not {"person", "person_id", "email", "unit_id"} & set(load(f"schemas/{name}.yaml")["properties"])
-    assert set(load("schemas/Person.yaml")["properties"]) == {"id", "name", "callsign"}
+    assert not {"email", "role"} & set(load("schemas/Person.yaml")["properties"])      # a title is no role

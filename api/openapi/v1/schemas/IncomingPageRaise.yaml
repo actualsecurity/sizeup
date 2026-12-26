@@ -14,3 +14,9 @@ properties:
     description: >
       Set when the sender says this is a different call from the one the hub showed (an open incoming page, a ring,
       or a call already in): it gets a pre-alert of its own, which alerts. A new key.
+  type:
+    type: [string, "null"]
+    description: "What the sender thinks it is: a code from IncomingPageList.types. One the hub no longer has is left out."
+  note:
+    type: [string, "null"]
+    description: "The sender's own words, 200 characters at most (longer is cut). Shown in the app and at the console, never in a notification."

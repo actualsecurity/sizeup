@@ -84,14 +84,14 @@ def row_audio(row: dict, heard: Heard, has_clip) -> dict:
             "voice_at_s": round(float(voice), 2) if isinstance(voice, (int, float)) and voice > 0 else None}
 
 
-def channels(cad, principal, headers, clock) -> tuple:
+def channels(cad, principal, headers, clock, listening: bool) -> tuple:
     """The console's source tree (Cad.comms_sources: names, services, another system's gate), only what may be played."""
     with sourcekeys.request_context(principal):
         tree = cad.comms_sources(None)
     heard = Heard(cad)
     here = bool(cad.station_here())
     on_air = set(tree.get("live") or ())
-    relay = cad.live_relay
+    relay = cad.live_relay if listening else None            # (the `listen` feature off: nothing is live for the app)
     available = here and relay is not None and bool(relay.station_live())
     streaming = relay.on_air_channels() if available else set()
     items = [{"key": s["key"], "name": s["name"], "group": s["group"], "system_label": s["system_label"],

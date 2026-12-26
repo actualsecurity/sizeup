@@ -1,0 +1,7 @@
+type: object
+description: What the sender said the call may be. Unconfirmed.
+required: [type, type_name, note]
+properties:
+  type: {type: [string, "null"]}
+  type_name: {type: [string, "null"], description: "The type as the department names it."}
+  note: {type: string, description: "\"\" when there is none."}

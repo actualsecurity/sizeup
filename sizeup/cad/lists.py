@@ -548,10 +548,19 @@ class Lists:
         c = re.sub(r"[\s-]+", "", str(code or ""))
         return bool(self._placeholder and c and self._placeholder.fullmatch(c))
 
+    def placeholder_unit(self, code: str) -> str:
+        """The listed placeholder a feed's code stands for when it writes letters after it ("DPT123B": DPT123, the same
+        department's), '' for any other code (one listed as written stands for itself)."""
+        c = re.sub(r"[\s-]+", "", str(code or "")).upper()
+        base = re.sub(r"(?<=\d)[A-Z]+$", "", c)
+        return base if base != c and c not in self.units and base in self.units and self.placeholder(c) \
+            and self.placeholder(base) else ""
+
     def department_of(self, code: str) -> str:
         """Whose unit it is: its "department", else its joint-response town, else the home department for a "fire"
         unit that is neither (the data file's definition of PCFD's own apparatus: see the module doc); '' for a
         mutual-aid or agency unit that names none, which never releases a placeholder (no_department lists them)."""
+        code = self.placeholder_unit(code) or code
         u = self.units.get(code, {})
         return u.get("department") or self.joint_town(code) or (HOME_DEPARTMENT if self.response(code) == "fire" else "")
 

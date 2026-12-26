@@ -325,8 +325,9 @@ critical_alerts = false
 # apple_bundle_ids; android_sha256 at most 8 certificates, UPPERCASE hex pairs joined by colons (32 pairs).
 # apple_* and android_* fill the /.well-known/ association files (public values).
 # features = ["auth", "reads"]   # what a config can switch on: "auth", "reads" (the app's read-only screens),
-#                                  # "stream" (live changes, only with "auth"), "responders" (below), "incoming_page" and
-#                                  # "media" (radio recordings and listening, only with "auth"; off until proven)
+#                                  # "stream" (live changes, only with "auth"), "responders" (below), "rigs" (below),
+#                                  # "incoming_page", "media" (radio recordings, only with "auth") and "listen" (live
+#                                  # radio, only with "media"; off until tried on a phone)
 # clients = [{ id = "sizeup-ios", platform = "ios", redirect_uris = ["https://hub.example.org/app/signed-in"] }]
 # apple_team_id = "ABCDE12345"
 # apple_bundle_ids = ["org.example.sizeup"]
@@ -334,6 +335,9 @@ critical_alerts = false
 # android_sha256 = ["AA:BB:...:FF"]   # the signing certificate's SHA-256: 32 uppercase hex pairs, colon-separated
 # "responders" in `features` (with "auth"): who is coming to a call and who is on duty, from the app (#567,
 # docs/mobile-api.md section 10.3). Kept in hub.sqlite; nothing of the CAD changes.
+# "rigs" in `features` (with "auth"): a phone says where its rig is while it is on a call, and the app's map draws the
+# rigs (#1285, docs/mobile-api.md section 6.1). Also needs the switch and a tie in Settings.
+# "rig_choice" (with "responders"): drivers and officers going to the station say which firehouse and which rig.
 
 # [prealert]: the phone pre-alert. Tapout (an ESP32 on the PCFD headquarters phone line, repo
 # firehouse-ring-alerter) posts to ntfy.sh when the station's phone rings; the CAD shows each ring

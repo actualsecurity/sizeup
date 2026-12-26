@@ -66,6 +66,16 @@ class Listens:
         self._lock = threading.Lock()
         self._open: dict[str, Listen] = {}
         self._alerts: tuple[float, list] = (-1e9, [])
+        self._swept = -1e9
+
+    def sweep(self, relay) -> None:
+        """The relay's housekeeping (streams that went quiet end), at most once a second for all the listens together."""
+        with self._lock:
+            now = self.mono()
+            if now - self._swept < 1.0:
+                return
+            self._swept = now
+        relay.sweep()
 
     def count(self) -> int:
         with self._lock:
@@ -236,7 +246,7 @@ class Body:
 
     def __iter__(self):
         listen, relay, mono = self.listen, self.cad.live_relay, self.listens.mono
-        began = wrote = checked = swept = looked = mono()
+        began = wrote = checked = looked = mono()
         status = self._status()
         # a transmission over before the listen is not replayed (unless `have` asks); one ending from here on is sent
         marks = relay.over(listen.have) if relay is not None else {}
@@ -271,9 +281,7 @@ class Body:
                 if not out:
                     time.sleep(1.0)
             else:
-                if mono() - swept >= 1.0:
-                    swept = mono()
-                    relay.sweep()
+                self.listens.sweep(relay)
                 channels = listen.channels
                 with relay.cond:
                     events = relay.follow(channels, marks, told, listen.have)

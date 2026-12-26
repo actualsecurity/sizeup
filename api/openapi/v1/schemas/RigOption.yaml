@@ -1,0 +1,13 @@
+type: object
+description: A rig that can be taken now.
+required: [id, name, title, kind, spare, due, place_id]
+properties:
+  id: {type: string, description: "The unit's id."}
+  name: {type: string, description: "Its board code, E60."}
+  title: {type: string, description: "Empty for none."}
+  kind: {type: string, description: "As a unit's."}
+  spare: {type: boolean}
+  due: {type: boolean, description: "Dispatched to this call."}
+  place_id:
+    type: [string, "null"]
+    description: "Its home firehouse; null when none is set for it: show it under every firehouse, marked as such."

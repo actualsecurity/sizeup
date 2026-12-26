@@ -19,6 +19,7 @@ from sizeup.api.v1.responding import ResponderService
 from sizeup.api.v1.switches import Switches
 from sizeup.api.v1.tokens import ENV as TOKEN_KEYS
 from sizeup.config import ConfigError, load
+from sizeup.responders import CadRigs
 from tests.test_api_v1_auth import CLIENT, LINK, SECRET, FakeAccess, fields
 from tests.test_api_v1_auth import http as web
 from tests.test_api_v1_readonly import resolver
@@ -268,3 +269,153 @@ def test_with_the_real_sign_in_and_server(signed_in):
     cad.devices.revoke_device(cad.devices.db.devices("val@example.org")[0]["id"], "Casey")
     status, got = put("/api/v1/me/duty", {"on": False, "seq": 2, "age_s": 0})
     assert (status, got["error"]["code"]) == (401, "device_revoked")
+
+
+# -- which rig (`rig_choice`) ----------------------------------------------------------------------------------------
+
+@pytest.fixture
+def rigs(api):
+    """Val drives, Jordan has no title. The board is the data file's; two rigs are given a made-up home."""
+    store = api.cad.store
+    have = {r["name"] for r in store.q("PRAGMA table_info(operators)")}
+    for col in {"rank", "quals"} - have:                                                       # (#1273 adds them)
+        store.db.execute(f"ALTER TABLE operators ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+    api.hub.r.rigs = CadRigs(api.cad)
+    homes = {"E60": "Example Engine Co. 1", "L31": "Example Ladder Co. 2"}
+    real = store.units
+    store.units = lambda: [{**u, "station": homes.get(u["name"], "")} for u in real()]
+    profile(api, "val", quals="ecc")
+    api.unit = lambda name: next(str(u["id"]) for u in store.units() if u["name"] == name)
+    return api
+
+
+def profile(api, who, rank="", quals=""):
+    with api.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rank = ?, quals = ? WHERE id = ?", (rank, quals, api.hub.id[who]))
+        api.cad.store.rev += 1
+
+
+def listed(api, iid, who=VAL):
+    status, got, _ = api.call("GET", f"/api/v1/incidents/{iid}/responders", who)
+    assert status == 200
+    fits("ResponseList", got)
+    return got
+
+
+def offered(api, iid):
+    return {r["name"]: r for r in listed(api, iid)["rig_choice"]["rigs"]}
+
+
+def test_a_driver_picks_a_firehouse_and_a_rig_and_everyone_sees_it(rigs):
+    iid = rigs.hub.call()
+    choice = listed(rigs, iid)["rig_choice"]
+    assert [p["id"] for p in choice["places"]] == ["example-1", "example-2"]
+    e60 = next(r for r in choice["rigs"] if r["name"] == "E60")
+    assert (e60["place_id"], e60["due"]) == ("example-1", False)
+    mine = f"/api/v1/me/incidents/{iid}/response"
+    before = rigs.cad.store.unit(int(e60["id"]))
+    assert rigs.call("PUT", mine, body=answer(1))[0] == 200                               # the first tap, alone
+    status, got, _ = rigs.call("PUT", mine, body=answer(2, place="example-1", rig=e60["id"]))
+    assert status == 200 and got["result"] == "applied"
+    fits("ResponseResult", got)
+    seen = listed(rigs, iid, JORDAN)
+    assert "rig_choice" not in seen                                                        # no title: one tap
+    assert seen["items"][0]["rig"] == {"id": e60["id"], "name": "E60"}
+    assert seen["items"][0]["place"] == {"id": "example-1", "name": "Example Engine Co. 1"}
+    assert rigs.cad.store.unit(int(e60["id"])) == before                                   # nothing of the unit
+    got = rigs.call("PUT", mine, body={"status": "arrived", "seq": 3, "age_s": 0})[1]["current"]
+    assert (got["to"], got["rig"]["name"], got["place"]["id"]) == ("station", "E60", "example-1")
+    got = rigs.call("PUT", mine, body=answer(4, to="scene"))[1]["current"]
+    assert "rig" not in got and "place" not in got
+
+
+def test_the_rigs_offered_go_by_their_status(rigs):
+    iid, other = rigs.hub.call(1), rigs.hub.call(2)
+    store = rigs.cad.store
+    first = offered(rigs, iid)
+    assert {"E60", "E61", "L31", "R40"} <= set(first)
+    assert not {"2391", "DPT239", "239EOC", "77A1", "E191"} & set(first)      # a chief's car, a placeholder, others' units
+    assert list(first)[-1] in ("E59", "R41") and first["E61"]["place_id"] is None
+
+    def put(name, status, on=None):
+        with store.tx() as db:
+            uid = int(rigs.unit(name))
+            db.execute("UPDATE assignments SET cleared_at = 1 WHERE unit_id = ?", (uid,))
+            db.execute("UPDATE units SET status = ? WHERE id = ?", (status, uid))
+            if on:
+                db.execute("INSERT INTO assignments (incident_id, unit_id, assigned_at) VALUES (?, ?, ?)",
+                           (on, uid, rigs.hub.clock()))
+            store.rev += 1
+
+    put("E61", "DP", iid)                    # dispatched to this call, nobody in it yet
+    put("E62", "DP", other)                  # ... to another
+    put("E63", "OS")
+    put("E64", "AQ")
+    put("L31", "FR")                         # free of its call, but it failed to respond
+    got = offered(rigs, iid)
+    assert next(iter(got)) == "E61" and got["E61"]["due"] and not got["E64"]["due"]
+    assert not {"E62", "E63", "L31"} & set(got)
+    put("E61", "RS", iid)                    # it left
+    assert "E61" not in offered(rigs, iid)
+
+
+def test_two_can_have_one_rig(rigs):
+    iid = rigs.hub.call()
+    profile(rigs, "jordan", rank="lieutenant")
+    for who in (VAL, JORDAN):
+        rigs.call("PUT", f"/api/v1/me/incidents/{iid}/response", who, answer(1, place="example-1", rig=rigs.unit("E60")))
+        rigs.hub.clock.t += 1
+    assert [(x["person"]["name"], x["rig"]["name"]) for x in listed(rigs, iid)["items"]] == [("Val", "E60"), ("Jordan", "E60")]
+
+
+def test_the_answer_stands_whatever_is_wrong_with_the_rig(rigs):
+    iid = rigs.hub.call()
+    mine = f"/api/v1/me/incidents/{iid}/response"
+    chief = rigs.unit("2391")
+    for seq, (who, extra) in enumerate(((VAL, {"place": "nowhere", "rig": "999999"}), (VAL, {"rig": chief}),
+                                        (JORDAN, {"place": "example-1", "rig": rigs.unit("E60")})), 1):
+        status, got, _ = rigs.call("PUT", mine, who, answer(seq, **extra))
+        assert status == 200 and got["current"]["to"] == "station"
+        assert "rig" not in got["current"] and "place" not in got["current"], extra
+    for bad in (answer(9, rig=7), answer(9, to="scene", rig="1"), {"status": "not_coming", "rig": "1", "seq": 9, "age_s": 0}):
+        assert rigs.call("PUT", mine, body=bad)[0] == 400, bad
+    # the same seq with another rig is another change, not a retry
+    assert rigs.call("PUT", mine, body=answer(10, rig=rigs.unit("E60")))[1]["result"] == "applied"
+    assert rigs.call("PUT", mine, body=answer(10, rig=rigs.unit("E60"), eta_s=None))[1]["result"] == "unchanged"
+    assert rigs.call("PUT", mine, body=answer(10, rig=rigs.unit("L31")))[0] == 422
+
+
+def test_who_is_asked_goes_by_the_profile(rigs):
+    iid = rigs.hub.call()
+
+    def asked(who=VAL, name="val", **titles):
+        profile(rigs, name, **titles)
+        return "rig_choice" in listed(rigs, iid, who)
+
+    assert asked(quals="lcc") and asked(rank="captain") and asked(rank="captain", quals="ecc,rcc")       # one, or both
+    assert not asked() and not asked(quals="emt")
+    assert not asked({"Authorization": "Bearer t-admin"}, "casey")                    # the website's role says nothing
+    with rigs.cad.store.tx() as db:
+        db.execute("INSERT INTO settings_overrides (section, key, value, updated_at, operator) VALUES ('profiles', 'quals', ?, 0, '')",
+                   (json.dumps([{"id": "ecc", "short": "ECC", "name": "Engine", "driver": False},
+                                {"id": "boat", "short": "BOAT", "name": "Marine", "driver": True}]),))
+    assert asked(quals="boat") and not asked(quals="ecc") and asked(quals="lcc")      # (the list's word first)
+
+
+def test_nobody_is_asked_with_it_off_or_once_closed(rigs):
+    iid = rigs.hub.call()
+    assert "rig_choice" in listed(rigs, iid)
+    rigs.hub.set_status(iid, "closed")
+    assert "rig_choice" not in listed(rigs, iid)
+    rigs.hub.set_status(iid, "active")
+    rigs.hub.r.rigs = None
+    assert "rig_choice" not in listed(rigs, iid)
+    got = rigs.call("PUT", f"/api/v1/me/incidents/{iid}/response", body=answer(1, rig=rigs.unit("E60")))
+    assert got[0] == 200 and "rig" not in got[1]["current"]
+
+
+def test_a_hub_with_no_profiles_stored_asks_nobody(api):
+    if "quals" in {r["name"] for r in api.cad.store.q("PRAGMA table_info(operators)")}:
+        pytest.skip("profiles are stored now")
+    api.hub.r.rigs = CadRigs(api.cad)
+    assert "rig_choice" not in listed(api, api.hub.call())

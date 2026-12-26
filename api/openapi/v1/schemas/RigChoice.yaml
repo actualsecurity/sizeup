@@ -1,0 +1,16 @@
+type: object
+description: The firehouses, and the rigs still there to be taken.
+required: [places, rigs]
+properties:
+  places:
+    type: array
+    description: In the order to show them. One with no rig in `rigs` can still be gone to.
+    items:
+      $ref: ./DutyPlace.yaml
+  rigs:
+    type: array
+    description: >
+      The department's apparatus that is available or in quarters and on no call, or dispatched to this call and not
+      out yet; those first, spares last. Who else is getting one is in `items`.
+    items:
+      $ref: ./RigOption.yaml

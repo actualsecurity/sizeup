@@ -426,14 +426,13 @@ class Want:
         self.channels()
 
     def phone_only(self) -> frozenset:
-        """The channels streaming now for phones alone."""
-        self.channels()
+        """The channels streaming now for phones alone, as channels() last decided (it computes nothing: the console's
+        push asks this)."""
         with self._lock:
             return self._phone_only
 
     def waiting(self, channels) -> list[str]:
-        """Those of `channels` only phones want that have no room on the station now."""
-        self.channels()
+        """Those of `channels` only phones want that have no room on the station now (as channels() last decided)."""
         with self._lock:
             return sorted(self._waiting & frozenset(channels))
 
@@ -1348,7 +1347,12 @@ class Relay:
                     out.append((st.sid, None, False, [], {"outcome": "lost", "clips": []}))
                 continue
             seq = have.get(st.sid, 0) if mark is None else mark
-            lines = [ln for n, ln, _, _ in st.chunks if n >= seq]
+            lines = []
+            for n, ln, _, _ in reversed(st.chunks):      # (the new ones only: every phone asks after every chunk, cond held)
+                if n < seq:
+                    break
+                lines.append(ln)
+            lines.reverse()
             if lines:
                 seq = st.chunks[-1][0] + 1
             due = st.sid not in told

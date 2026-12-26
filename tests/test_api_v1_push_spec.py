@@ -4,6 +4,7 @@ from __future__ import annotations
 import yaml
 from jsonschema import Draft202012Validator
 
+from sizeup.push import payload
 from tests import openapi_spec as oas
 
 PAYLOADS = sorted((oas.SPEC_DIR / "examples").glob("PushPayload*.yaml"))
@@ -27,6 +28,7 @@ def test_every_payload_example_fits_and_only_a_critical_one_has_the_critical_sou
         aps, info = p["aps"], p["sizeup"]
         assert isinstance(aps.get("sound"), dict) == (aps["interruption-level"] == "critical"), f.name
         assert ("sound" in aps) == (info["phase"] == "new"), f.name          # updates and endings are silent
+        assert ("content-available" in aps) == (info["kind"] in payload.WAKES), f.name
         assert len(info["id"].encode()) <= 64                                # APNs' collapse id limit
 
 

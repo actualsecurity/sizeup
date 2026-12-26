@@ -204,7 +204,7 @@ from sizeup.logerr import kind as errkind
 from sizeup.cad import feedtypes, pagematch, pagenest
 from sizeup.cad.fuzzy import SNAP_MARGIN, STREET_SIM, fold, misread, name_sim, snap
 from sizeup.cad.store import OPEN, TZ, CadError
-from sizeup.dispatch import highway, near_marker, parse, same_marker, split_joined
+from sizeup.dispatch import addresses, highway, near_marker, parse, same_marker, split_joined
 from sizeup.fence import FencedWrite
 from sizeup import addrunit
 from sizeup.geo import houserange
@@ -3190,6 +3190,43 @@ class Sources:
         r = self._report(PAGING, ref)
         return r["incident_id"] if r else None
 
+    def _reading(self, at: float, location: str, units, typ: str, data: dict, exclude: int | None = None) -> str:
+        """The address to match a page on: as read (its first), or another its own words also say, when that one is an
+        open county call's and the first is no open incident's. 60 Control says the address twice, and speech-to-text may
+        garble one of them. Two readings of one address only: said in the same page, on a like street or with the same
+        number. The county's number exactly, the same kind of call, and every rule a join has (match_all or the score's
+        "strong", the time window, the veto); two calls it could be: as read."""
+        kp = place_key(location)
+        if kp is None or kp[0] != "addr" or not kp[1]:
+            return location
+        others = []
+        for line in pagenest.transcript(data.get("lines")):
+            said = addresses(line)
+            if any(same_place(location, x) for x in said):
+                others += [x for x in said if not same_place(location, x)]
+        others = [x for x in dict.fromkeys(others) if (k := place_key(x)) is not None and k[0] == "addr"
+                  and (k[1] == kp[1] or self._like_street(k[4], kp[4]))]
+        if not others:
+            return location
+        for inc in self.store.q(f"SELECT * FROM incidents WHERE status IN ({','.join('?' * len(OPEN))}) AND created_at "
+                                "BETWEEN ? AND ?", (*OPEN, at - MATCH_WINDOW_S, at + MATCH_WINDOW_S)):
+            if inc["id"] != exclude and any(place_key(x) is not None and same_place(location, x) for x in
+                                            (match_address(inc), inc["place_address"], inc["geo_label"])):
+                return location                              # an open incident at the address as read
+        found = {}
+        for x in others:
+            rec = dict(data, location=x, units=list(units or []), at=at)
+            inc, _ = self.match_all(PAGING, at, x, units, typ, exclude=exclude, towns=data.get("towns") or ())
+            if inc is None or not self._has_feed(inc["id"]):
+                ev = self.page_feed(at, x, rec, exclude=exclude)
+                inc = ev.inc if ev is not None and ev.decision == "strong" else None
+            if inc is None or not self._page_same_call(inc, at, typ) or self._vetoed(inc, x, rec):
+                continue
+            best = self._best_feed(inc["id"])
+            if self._number_fit_of(inc, json.loads(best["data"] or "{}"), x) == "exact" and self._kind_fits(inc, typ):
+                found.setdefault(inc["id"], x)
+        return next(iter(found.values())) if len(found) == 1 else location
+
     def page(self, ref: str, at: float, location: str, units, data: dict) -> tuple[str, list[dict] | int]:
         """A page for us that made no incident yet: ("attached", id) to the incident a feed has for it, else
         ("create", the incidents it may be the same as, nearest first): the caller makes it now, then
@@ -3204,6 +3241,7 @@ class Sources:
             if known is not None:                            # this very page is on an incident already (its monitor
                 return "attached", known                     # incident gone: a restart, a failover, an hour later)
             typ = str((data.get("f") or {}).get("type") or "")
+            location = rec["location"] = self._reading(at, location, units, typ, data)
             inc, similar = self.match_all(PAGING, at, location, units, typ, towns=data.get("towns") or ())
             open_hit = inc is not None
             if inc is not None and self._has_feed(inc["id"]) and not self._page_same_call(inc, at, typ):
@@ -3431,6 +3469,7 @@ class Sources:
             if rep is None or rep["incident_id"] != iid or own["status"] != "queued" or self._has_feed(iid):
                 return "own", None
             typ = str((data.get("f") or {}).get("type") or "")
+            location = rec["location"] = self._reading(at, location, units, typ, data, exclude=iid)
             inc, similar = self.match_all(PAGING, at, location, units, typ, exclude=iid, towns=data.get("towns") or ())
             open_hit = inc is not None
             if inc is not None and self._has_feed(inc["id"]) and not self._page_same_call(inc, at, typ):
@@ -3502,8 +3541,10 @@ class Sources:
                     continue                                 # possibly another open call: a person decides
                 d = json.loads(rep["data"] or "{}")
                 typ = str((d.get("f") or {}).get("type") or p["type"] or "")
-                best, _ = self.match_all(PAGING, rep["first_seen"], d.get("location") or match_address(p),
-                                         d.get("units") or [], typ, exclude=p["id"], towns=d.get("towns") or ())
+                where = self._reading(rep["first_seen"], d.get("location") or match_address(p), d.get("units") or [], typ, d,
+                                      exclude=p["id"])
+                best, _ = self.match_all(PAGING, rep["first_seen"], where, d.get("units") or [], typ,
+                                         exclude=p["id"], towns=d.get("towns") or ())
                 if best is not None and best["id"] == iid and self._page_same_call(best, rep["first_seen"], typ):
                     out.append(p)
                 elif inc["source"] == ALERT_SOURCE:          # the airport alert level's incident (#369): as page() joins it
@@ -3514,7 +3555,7 @@ class Sources:
                         out.append(p)
                 elif (best is None or not self._has_feed(best["id"])) and inc["source"] != ALERT_SOURCE:
                     rec = dict(d, at=rep["first_seen"])      # scored (pagematch), as page() does
-                    ev = self.page_feed(rep["first_seen"], d.get("location") or match_address(p), rec, exclude=p["id"])
+                    ev = self.page_feed(rep["first_seen"], where, rec, exclude=p["id"])
                     if ev is not None and ev.inc["id"] == iid:
                         if ev.decision == "strong":
                             out.append(dict(p, _scored=ev))
@@ -4607,10 +4648,21 @@ class Sources:
                     and not said:
                 card["merge_offer"] = {"into": t["id"], "ref": _ref(t), "address": t["address"] or "", "why": r["why"]}
             if self._shown_nested(card, r, t) or (
-                    card["status"] == "queued" and self.__dict__.get("_joins", {}).get(card["id"]) == t["id"]):
+                    card["status"] == "queued" and (self.__dict__.get("_joins", {}).get(card["id"]) == t["id"]
+                                                     or self._just_joined(card, r))):
                 card["nested_in"] = {"into": t["id"], "ref": _ref(t), "address": t["address"] or "", "why": r["why"]}
             elif card["status"] == "dismissed" and r["merged_at"] is not None and r["undone_at"] is None:
                 card["merged_into"] = {"into": t["id"], "ref": _ref(t)}
+
+    def _just_joined(self, card: dict, m: dict) -> bool:
+        """A state being made read this card as queued just before the merge that dismissed it was done: it is still
+        inside the call in that state, not for one push a card of its own."""
+        if m["separate_at"] is not None or not self._full(card["id"]):
+            return False
+        try:
+            return self.store.incident(card["id"])["status"] == "dismissed"
+        except CadError:
+            return False
 
     def _apart_state(self, incs: list[dict]) -> None:
         by = {i["id"]: i for i in incs

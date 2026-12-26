@@ -943,12 +943,13 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
         if (r.method, r.path) == ("GET", "/api/v1/meta"):
             continue
         assert (r.need == "public") == (not r.path.startswith("/api/v1/")), (r.method, r.path)
-        media = r.path.startswith(("/api/v1/channels", "/api/v1/clips/", "/api/v1/listen"))     # the radio (#564)
+        media = r.path.startswith(("/api/v1/channels", "/api/v1/clips/"))     # the radio (#564)
         live = r.path in ("/api/v1/changes", "/api/v1/stream")
         flag = ("auth" if r in served or r.path == "/api/v1/me" else "media" if media
+                else "listen" if r.path.startswith("/api/v1/listen")
                 else "incoming_page" if "incoming-page" in r.path else "stream" if live
                 else "responders" if r.path.endswith(("/responders", "/response", "/duty"))
-                else "push" if r.path.startswith("/api/v1/me/") else "reads")
+                else "rigs" if "/rig" in r.path else "push" if r.path.startswith("/api/v1/me/") else "reads")
         assert r.flag == flag, (r.method, r.path)
         assert r.role in ("read", "dispatch", "app", "platform") if r.need == "device" else r.role == "", r.path
     assert {(r.method, r.path) for r in served} == {(m, p) for m, p in AUTH_PATHS if p != "/api/v1/me"} | {
@@ -1603,7 +1604,7 @@ def test_a_viewers_revoke_stays_enabled_because_settings_keeps_ro_ok():
     keep = [ln for ln in (static / "cad.js").read_text().splitlines() if ln.startswith("const RO_SETTINGS_KEEP")]
     assert keep and ".ro-ok" in keep[0] and ".ro-ok *" in keep[0]
     js = (static / "settings.js").read_text()
-    assert 'sBtn("Revoke", "Signs this device out of the app"' in js and '}, "Revoke"), "ro-ok")' in js
+    assert 'sBtn("Revoke", "Signs this phone out of the app"' in js and '}, "Revoke"), "ro-ok")' in js
 
 
 # -- mid-session, restarts, clocks and a deploy's hand-off, on the real console's Settings and a real CAD ------------

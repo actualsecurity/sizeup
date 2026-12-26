@@ -1875,13 +1875,15 @@ def test_a_held_radio_change_goes_out_with_no_further_commit(tmp_path, monkeypat
     r = Rig(tmp_path, live=True)
     try:
         r.feed.prepare()
+        sub, got = r.feed.subscribe(), []               # first: the recorder may tell the call while it is made
         inc = r.incident(("E63",))
-        sub, got = r.feed.subscribe(), []
 
         def calls():
             got.extend(c for c in sub.get(0.05) if c.kind == "incident" and c.id == str(inc["id"]))
             return len(got)
         wait_for(calls)
+        time.sleep(0.2)                                  # (the dispatch's own change too, before the radio's)
+        calls()
         for k in (1, 2):
             seen = len(got)
             r.cad.comms.record(radio_tx(f"fg-{k}", r.clock.t + k, rig="E63", text=f"made-up words {k}"))
@@ -1918,7 +1920,7 @@ def test_at_the_global_cap_a_device_still_replaces_its_own_stream(tmp_path):
 def test_a_device_opening_streams_it_never_reads_holds_no_threads(hub, monkeypatch):
     monkeypatch.setattr(stream_mod, "PAD", b":" + b" " * (8 * 1024 * 1024) + b"\n\n")     # a write that blocks
     hub.v1.limits.admit = lambda *a, **k: 0                             # (not the rate limit's test)
-    before, socks = threading.active_count(), []
+    socks = []
     try:
         for _ in range(12):
             s = socket.socket()
@@ -1927,7 +1929,8 @@ def test_a_device_opening_streams_it_never_reads_holds_no_threads(hub, monkeypat
             s.sendall(b"GET /api/v1/stream HTTP/1.1\r\nHost: x\r\nX-Test-Device: dev-9\r\n\r\n")
             assert s.recv(15) == b"HTTP/1.1 200 OK"
             socks.append(s)
-        wait_for(lambda: threading.active_count() - before <= 2, 3.0)     # its two, far inside STREAM_WRITE_S
+        # its two, far inside STREAM_WRITE_S (the requests' threads only: a hub's own may start late and count as one more)
+        wait_for(lambda: sum("process_request_thread" in t.name for t in threading.enumerate()) == 2, 3.0)
     finally:
         for s in socks:
             s.close()

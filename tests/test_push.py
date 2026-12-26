@@ -176,6 +176,8 @@ def test_a_correction_and_the_close_replace_it_silently(hub):
     assert ended["aps"]["interruption-level"] == "passive" and ended["aps"]["alert"]["title"] == "Call closed"
     assert a3["AWS.SNS.MOBILE.APNS.PRIORITY"] == "5"
     assert [p["sizeup"]["rev"] for p in (first, changed, ended)] == [1, 2, 3]
+    # each one also wakes the app, to change or take off the call on the lock screen
+    assert all(p["aps"]["content-available"] == 1 for p in (first, changed, ended))
 
 
 def test_critical_needs_the_config_the_phone_and_the_persons_choice(hub, tmp_path):
@@ -271,6 +273,7 @@ def test_the_phone_ringing_then_the_call(hub):
     (_, ring, _), (_, gone, _) = hub.sns.sent
     assert ring["aps"]["alert"] == {"title": "Possible call", "body": "Station phone ringing"}
     assert ring["aps"]["interruption-level"] == "critical"
+    assert "content-available" not in ring["aps"]                       # no call yet: nothing to read again
     assert gone["aps"]["alert"]["title"] == "Dismissed" and "sound" not in gone["aps"]
     assert "Jordan" not in json.dumps(gone) and "sales" not in json.dumps(gone)
 
@@ -1824,3 +1827,19 @@ def test_closing_is_not_held_up_by_a_locked_hub_sqlite(hub, tmp_path):
     finally:
         other.close()
     assert hub.svc.store.one("PRAGMA busy_timeout") == {"timeout": 5000}
+
+
+def test_settings_is_told_each_phones_alert_setup_in_one_read(hub, monkeypatch):
+    for d in ("ok", "off", "gone", "old"):
+        hub.phone(d, f"{d}@example.org")
+    hub.svc.store.run("UPDATE push_phones SET notifications = 'denied' WHERE device_id = 'off'")
+    hub.svc.store.run("UPDATE push_phones SET disabled = ? WHERE device_id = 'gone'", (hub.clock(),))
+    hub.svc.store.run("UPDATE push_phones SET updated = 0 WHERE device_id = 'old'")
+    asked, q = [], hub.svc.store.q
+    monkeypatch.setattr(hub.svc.store, "q", lambda sql, *a: asked.append(sql) or q(sql, *a))
+    got = hub.svc.setups()
+    assert got == {"ok": "ok", "off": "denied", "gone": "failing", "old": "failing"}
+    assert len(asked) == 1 and "endpoint" not in asked[0]
+    assert [hub.svc.working(d) for d in ("ok", "off", "gone", "old")] == [True, False, False, False]
+    hub.svc.active = lambda: False
+    assert hub.svc.setups() is None

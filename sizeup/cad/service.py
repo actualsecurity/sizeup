@@ -308,6 +308,7 @@ class Cad:
         # edit there reloads the Radio pages' rows and rebuilds the state (_radio_labels_changed)
         self.radios.say = self.log
         self.comms.talkers = self.radios.show_talkers
+        self.comms.named = self.radios.named_talker
         self.radios.on_change(self._radio_labels_changed)
         self.comms.prune()
         self._comms_cache: dict = {}       # GET /api/cad/comms answers by (filters, revs), COMMS_CACHE_S (#284)
@@ -968,6 +969,22 @@ class Cad:
             except Exception as e:  # noqa: BLE001 - routing's trouble never breaks the console
                 self.log(f"CAD: routes: {errkind(e)}")
         return out
+
+    def map_places(self) -> list[dict]:
+        """The maps' unit markers for the app (GET /api/v1/rigs), and nothing written: state() keys addresses and
+        decorates calls as it builds, which a phone asking every few seconds must not do. Where state["map"] has a rig,
+        with the trips home by road as far as the console's own builds have worked them out (_with_trips)."""
+        now = self.clock()
+        incs = self.store.q("SELECT id, number, status, lat, lon FROM incidents WHERE status IN ('queued', 'pending', 'active')")
+        markers = mapview.map_slice(self.store.units(), incs, self.lists.role, self.firehouses, self._positions(now), now,
+                                    clears=self.clears(now), params=self.eta, lists=self.lists)["markers"]
+        if self.routes is None:
+            return markers
+        trips = self._with_trips({m["unit"]: {"where": m["place"], "ll": [m["lon"], m["lat"]], "station": m["station"],
+                                              "label": ""}
+                                  for m in markers if m["place"] in ("returning", "station")}, now)
+        return [dict(m, place=t["where"], lon=t["ll"][0], lat=t["ll"][1]) if (t := trips.get(m["unit"])) else m
+                for m in markers]
 
     def clears(self, now: float) -> dict[int, dict]:
         """Each unit's latest cleared call (a returning rig's start), re-read only when something changed."""

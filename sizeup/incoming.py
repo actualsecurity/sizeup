@@ -7,7 +7,8 @@ Built only when the hub's `incoming_page` feature is on (PreAlerts.page); withou
 pre-alert is as it was. No thread and no feed of its own. Writes go through the CAD store's write fence.
 
     prealerts            the pre-alert, as for a ring; one made by a press has ntfy_id "button:<person>:<key>"
-    incoming_pages       the press on a pre-alert (who, when, cancelled), the ring's time, the newest source's time
+    incoming_pages       the press on a pre-alert (who, when, cancelled, what the sender says it is), the ring's time, the
+                         newest source's time
     incoming_page_keys   what each press's key got, so a retry can never alert twice
 
 The phones are not told here: the push service reads the pre-alerts (words() says what the button changes) and may set
@@ -23,12 +24,15 @@ SOURCE = "Incoming page"
 MAX_AGE_S = 60.0               # a key not seen before, pressed longer ago than this: too_old
 JOIN_S = 120.0                 # a ring and a press are one pre-alert only when this close in time
 UNUSED_KEYS = 20               # of a person's keys that raised nothing, the newest this many are kept
-COOLDOWN_S = 30.0              # after a cancel, a press raises nothing
 ENDED_LIST_S = 600.0           # GET lists the ones ended this recently beside the open ones
+NOTE_MAX = 200                 # characters of the sender's own words; longer is cut, never a reason to refuse a press
+TYPES_FIRST = ("ALARM", "STRU", "MVA", "INVEST", "HAZARD", "RESCUE")       # the event types the app offers in one tap
+TYPES_NEVER = ("DRILL", "NOTIF", "RECALL")                                 # not a call to warn of
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS incoming_pages (prealert_id INTEGER PRIMARY KEY, ring_at REAL, paged_at REAL NOT NULL, "
     "person_id INTEGER NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL, callsign TEXT NOT NULL DEFAULT '', "
-    "cancelled_at REAL, last_at REAL NOT NULL, another_call INTEGER NOT NULL DEFAULT 0)",
+    "cancelled_at REAL, last_at REAL NOT NULL, another_call INTEGER NOT NULL DEFAULT 0, "
+    "type TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '')",
     "CREATE TABLE IF NOT EXISTS incoming_page_keys (person_id INTEGER NOT NULL, key TEXT NOT NULL, prealert_id INTEGER, "
     "result TEXT NOT NULL, accepted_at REAL, at REAL NOT NULL, cancel TEXT, PRIMARY KEY (person_id, key))",
 )
@@ -40,18 +44,26 @@ class IncomingError(Exception):
         self.status, self.code, self.message = status, code, message
 
 
-def words(store, pid: int) -> tuple[str, float] | None:
+def words(store, pid: int, type_name: Callable[[str], str] | None = None) -> tuple[str, float] | None:
     """For whoever tells the phones about pre-alert `pid`: (the notification's body, when its newest source was) when
-    the button is on it; None: the phone alone, as before. Reads only."""
+    the button is on it; None: the phone alone, as before. type_name (code -> name) puts the call's type first when the
+    sender gave one. Never their note: a notification is read on a locked phone. Reads only."""
     try:
-        r = store.one("SELECT ring_at, cancelled_at, last_at FROM incoming_pages WHERE prealert_id = ?", (pid,))
+        r = store.one("SELECT * FROM incoming_pages WHERE prealert_id = ?", (pid,))
     except sqlite3.OperationalError:              # the feature has never been on here
         return None
     if r is None:
         return None
-    if r["ring_at"] is None:
-        return SOURCE, r["last_at"]
-    return ("Station phone ringing" if r["cancelled_at"] else "Station phone ringing and incoming page"), r["last_at"]
+    if r["ring_at"] is not None and r["cancelled_at"]:             # (withdrawn, and what its sender said with it)
+        return "Station phone ringing", r["last_at"]
+    body = SOURCE if r["ring_at"] is None else "Station phone ringing and incoming page"
+    kind = type_name(r["type"]) if type_name is not None and r.get("type") else ""     # (no column: from before it)
+    return (f"{kind} · {body}" if kind else body), r["last_at"]
+
+
+def _line(text: str) -> str:
+    """The sender's words as one line of printable text."""
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())[:NOTE_MAX].rstrip()
 
 
 def _shown(name: str) -> str:
@@ -68,8 +80,10 @@ class IncomingPages:
             for stmt in SCHEMA:
                 self.store.db.execute(stmt)
             have = {r[1] for r in self.store.db.execute("PRAGMA table_info(incoming_pages)")}
-            if "another_call" not in have:         # a table from before the press recorded it: not said, so 0
-                self.store.db.execute("ALTER TABLE incoming_pages ADD COLUMN another_call INTEGER NOT NULL DEFAULT 0")
+            for col, kind in (("another_call", "INTEGER NOT NULL DEFAULT 0"), ("type", "TEXT NOT NULL DEFAULT ''"),
+                              ("note", "TEXT NOT NULL DEFAULT ''")):       # a table from before the press recorded it
+                if col not in have:
+                    self.store.db.execute(f"ALTER TABLE incoming_pages ADD COLUMN {col} {kind}")
 
     def may_send(self, email: str) -> dict | None:
         """The person's operators row when they may send an incoming page now, else None. Anything unclear is None."""
@@ -80,6 +94,21 @@ class IncomingPages:
 
     def row(self, pid: int) -> dict | None:
         return self.store.one("SELECT * FROM incoming_pages WHERE prealert_id = ?", (pid,))
+
+    def types(self) -> list[dict]:
+        """The event types a sender may pick, the usual ones first: {code, name}."""
+        have = {t["code"]: t["name"] for t in self.pa.cad.lists.event_types if not t.get("retired")}
+        order = [c for c in TYPES_FIRST if c in have] + [c for c in have if c not in TYPES_FIRST + TYPES_NEVER]
+        return [{"code": c, "name": have[c]} for c in order]
+
+    def _details(self, kind: str, note: str) -> tuple[str, str]:
+        """What a sender said, as it is kept. A type not on the list (changed since the app read it) is left out: it is
+        never a reason to refuse a press."""
+        return (kind if any(t["code"] == kind for t in self.types()) else ""), _line(note)
+
+    def _said(self, r: dict) -> str:
+        """"Structure fire, smoke showing" for the console's own lines, "" when nothing was said."""
+        return ", ".join(x for x in (self.pa.cad.lists.name("event_types", r["type"]) if r["type"] else "", r["note"]) if x)
 
     # -- what PreAlerts asks ----------------------------------------------------------------------------------------
 
@@ -122,12 +151,16 @@ class IncomingPages:
                 by = _shown(r["name"]) + (f" ({r['callsign']})" if r["callsign"] else "")
                 p["page"] = {"by": by, "at": r["paged_at"], "rang": r["ring_at"] is not None,
                              "cancelled": r["cancelled_at"] is not None}
+                if said := self._said(r):
+                    p["page"]["said"] = said
 
     def csv_note(self, pid: int) -> str:
         r = self.row(pid)
         if r is None:
             return ""
-        return f"incoming page: {_shown(r['name'])}{' (cancelled)' if r['cancelled_at'] else ''}"
+        said = self._said(r)
+        return (f"incoming page: {_shown(r['name'])}{' (cancelled)' if r['cancelled_at'] else ''}"
+                + (f": {said}" if said else ""))
 
     def prune(self, cutoff: float) -> None:
         with self.store.tx() as db:
@@ -143,18 +176,22 @@ class IncomingPages:
         status = p["status"]
         if status == "open" and last < now - self.pa.expire_s:
             status = "expired"                     # (a read writes nothing: the next tick records it)
-        sources = []
+        sources, details = [], None
         if r is None or r["ring_at"] is not None:
             sources.append({"kind": "phone", "at": r["ring_at"] if r else p["at"], "by": None, "cancelled_at": None})
         if r is not None:
             by = {"id": str(r["person_id"]), "name": "" if "@" in r["name"] else r["name"], "callsign": r["callsign"]}
             sources.append({"kind": "button", "at": r["paged_at"], "by": by, "cancelled_at": r["cancelled_at"]})
+            if (r["type"] or r["note"]) and r["cancelled_at"] is None:
+                name = self.pa.cad.lists.name("event_types", r["type"]) if r["type"] else None
+                details = {"type": r["type"] or None, "type_name": name, "note": r["note"]}
         sources.sort(key=lambda s: s["at"])
         mine = r is not None and r["person_id"] == me and r["cancelled_at"] is None
         inc = p["incident_id"]
         return {"id": str(p["id"]), "status": status, "at": sources[0]["at"], "expires_at": last + self.pa.expire_s,
                 "sources": sources, "incident_id": None if inc is None else str(inc),
                 "incident_number": p.get("incident_number") or None, "my_key": r["key"] if mine else None,
+                "details": details,
                 "delivery": self.delivery(p["id"])}
 
     def _page(self, pid: int | None, me: int | None) -> dict | None:
@@ -163,11 +200,6 @@ class IncomingPages:
         rows = self.pa._rows("p.id = ?", (pid,))
         return self._view(rows[0], me, self.pa.clock()) if rows else None
 
-    def _cooldown(self, now: float) -> float | None:
-        r = self.store.one("SELECT MAX(cancelled_at) AS at FROM incoming_pages")
-        until = (r["at"] or 0) + COOLDOWN_S
-        return until if until > now else None
-
     def listing(self, email: str) -> dict:
         """GET /api/v1/incoming-page, without server_time and rev. Writes nothing."""
         now = self.pa.clock()
@@ -175,14 +207,16 @@ class IncomingPages:
         rows = self.pa._rows("p.test = 0 AND p.note != 'received late' AND (p.status = 'open' OR p.outcome_at >= ?)",
                              (now - ENDED_LIST_S,), 50)
         return {"items": [self._view(p, who and who["id"], now) for p in rows],
-                "can_raise": self.may_send(email) is not None, "cooldown_until": self._cooldown(now)}
+                "can_raise": self.may_send(email) is not None, "cooldown_until": None,     # (no wait; the app reads the field)
+                "types": self.types()}
 
     # -- the press and its cancel ------------------------------------------------------------------------------------
 
-    def raise_page(self, email: str, key: str, age_s: float, another_call: bool = False) -> dict:
+    def raise_page(self, email: str, key: str, age_s: float, another_call: bool = False, kind: str = "",
+                   note: str = "") -> dict:
         """PUT /api/v1/me/incoming-pages/{key}, without server_time. IncomingError 403, 409."""
         try:
-            out, changed = self._raise(email, key, age_s, another_call)
+            out, changed = self._raise(email, key, age_s, another_call, kind, note)
         except IncomingError as e:
             self._note(email, "refused", f"Incoming page refused: {e.code}", False)
             raise
@@ -195,10 +229,8 @@ class IncomingPages:
 
     def _answer(self, result: str, pid: int | None, me: int, accepted: float | None) -> dict:
         retry = None
-        if result == "cooling_down":
-            now = self.pa.clock()
-            until = self._cooldown(now)
-            retry, pid = max(0, int(until - now + 0.999)) if until else 0, None
+        if result == "cooling_down":               # its cancel came first: nothing was raised, and there is no wait
+            retry, pid = 0, None
         return {"result": result, "page": self._page(pid, me), "retry_after_s": retry, "accepted_at": accepted}
 
     def _keep(self, db, me: int, key: str, pid: int | None, result: str, accepted: float | None, now: float) -> None:
@@ -212,7 +244,7 @@ class IncomingPages:
                    "rowid FROM incoming_page_keys WHERE person_id = ? AND accepted_at IS NULL ORDER BY at DESC, rowid DESC "
                    "LIMIT ?)", (me, me, UNUSED_KEYS))
 
-    def _raise(self, email: str, key: str, age_s: float, another_call: bool) -> tuple[dict, bool]:
+    def _raise(self, email: str, key: str, age_s: float, another_call: bool, kind: str, note: str) -> tuple[dict, bool]:
         """(the answer, whether a pre-alert changed)."""
         too_old = IncomingError(409, "too_old", "pressed too long ago: nothing was raised")
         pa = self.pa
@@ -234,11 +266,11 @@ class IncomingPages:
                     self._keep(db, who["id"], key, None, "too_old", None, now)
                 raise too_old
             at = now - age_s
-            result, pid = self._decide(another_call, at, now)
+            result, pid = self._decide(another_call, at)
             accepted = now if result in ("raised", "joined") else None
             with self.store.tx() as db:
                 if accepted is not None:
-                    pid = self._add(db, pid, who, key, at, now, another_call)
+                    pid = self._add(db, pid, who, key, at, now, another_call, *self._details(kind, note))
                 self._keep(db, who["id"], key, pid, result, accepted, now)
             if result == "raised":
                 pa._match_recent(pid, at)          # a call made just before it, as for a ring
@@ -246,10 +278,8 @@ class IncomingPages:
                 self._note(email, "action", "Sent an incoming page")
             return self._answer(result, pid, who["id"], accepted), accepted is not None
 
-    def _decide(self, another_call: bool, at: float, now: float) -> tuple[str, int | None]:
+    def _decide(self, another_call: bool, at: float) -> tuple[str, int | None]:
         """What a new press does: (result, the pre-alert it is about; None for a new one)."""
-        if self._cooldown(now) is not None:
-            return "cooling_down", None
         if another_call:                 # the sender says it is not the one shown: its own pre-alert, which alerts
             return "raised", None
         is_open = self.store.one("SELECT p.id FROM incoming_pages i JOIN prealerts p ON p.id = i.prealert_id WHERE "
@@ -266,7 +296,8 @@ class IncomingPages:
             return "already_raised", hit["id"]
         return "joined", hit["id"]
 
-    def _add(self, db, pid: int | None, who: dict, key: str, at: float, now: float, another_call: bool) -> int:
+    def _add(self, db, pid: int | None, who: dict, key: str, at: float, now: float, another_call: bool, kind: str,
+             note: str) -> int:
         shown, ring_at, last = _shown(who["name"]), None, at
         if pid is None:
             pid = db.execute("INSERT INTO prealerts (ntfy_id, topic, at, received_at, source, title, message, test, status, "
@@ -278,10 +309,42 @@ class IncomingPages:
             ring_at = p[1] if p[1] is not None else p[0]       # no press row yet: the row is the ring's
             last = max(at, ring_at)
         db.execute("INSERT OR REPLACE INTO incoming_pages (prealert_id, ring_at, paged_at, person_id, key, name, callsign, "
-                   "cancelled_at, last_at, another_call) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
-                   (pid, ring_at, at, who["id"], key, who["name"], who["callsign"], last, int(another_call)))
-        self.pa._log(db, f"Incoming page sent by {shown}", operator=self.settings.recorded(who["name"], who["email"]), at=at)
+                   "cancelled_at, last_at, another_call, type, note) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)",
+                   (pid, ring_at, at, who["id"], key, who["name"], who["callsign"], last, int(another_call), kind,
+                    note))
+        said = self._said({"type": kind, "note": note})
+        self.pa._log(db, f"Incoming page sent by {shown}" + (f": {said}" if said else ""), operator=self.settings.recorded(who["name"], who["email"]), at=at)
         return pid
+
+    def describe(self, email: str, key: str, kind: str, note: str) -> dict:
+        """PUT /api/v1/me/incoming-pages/{key}/details, without server_time: what the sender now says of their own open
+        page, all of it (nothing given: taken back). Phones that have the alert are updated without a sound.
+        IncomingError 403."""
+        pa, changed = self.pa, False
+        with pa._lock:
+            pa.tick()
+            who = self.may_send(email)
+            if who is None:
+                raise IncomingError(403, "forbidden", "you may not send an incoming page")
+            r = self.store.one("SELECT i.*, p.status FROM incoming_pages i JOIN prealerts p ON p.id = i.prealert_id WHERE "
+                               "i.person_id = ? AND i.key = ?", (who["id"], key))
+            if r is None:
+                return {"result": "not_raised", "page": None}
+            pid = r["prealert_id"]
+            if r["status"] != "open" or r["cancelled_at"] is not None:
+                return {"result": "already_ended", "page": self._page(pid, who["id"])}
+            kind, note = self._details(kind, note)
+            if (kind, note) != (r["type"], r["note"]):
+                said, changed = self._said({"type": kind, "note": note}), True
+                with self.store.tx() as db:
+                    db.execute("UPDATE incoming_pages SET type = ?, note = ? WHERE prealert_id = ?", (kind, note, pid))
+                    pa._log(db, f"Incoming page details from {_shown(r['name'])}: {said or 'taken back'}",
+                            operator=self.settings.recorded(r["name"], who["email"]), at=pa.clock())
+                self._note(email, "action", "Changed their incoming page's details")
+            out = {"result": "saved", "page": self._page(pid, who["id"])}
+        if changed:
+            pa.on_change()
+        return out
 
     def cancel(self, email: str, key: str) -> dict:
         """PUT /api/v1/me/incoming-pages/{key}/cancellation, without server_time. A person's own, whatever their
