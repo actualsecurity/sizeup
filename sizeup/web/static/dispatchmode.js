@@ -6,7 +6,8 @@
 //   DispatchMode.pill(node, st)                the wall board's (/monitor) read-only pill: "60 Control dispatching"
 //   DispatchMode.eventChip(inc, e, deps)       a Timeline entry an automatic step made: its source, ✕ undoes it
 //   DispatchMode.unitChip(inc, a, deps)        a unit on the incident whose status automation set: the same
-//   DispatchMode.closeRow(inc, deps)           the queue card's "County in service · close?" or "All units back · close?"
+//   DispatchMode.closeRow(inc, deps)           the queue card's "County in service · close?", "All units back · close?" or
+//                                              "Units heard are back · close?"
 //                                              (one click), while pending
 //   DispatchMode.releaseRow(inc, deps)         "Mutual aid returned: release R40?" (Release, ✕), while pending
 //   DispatchMode.sig(inc, key)                 what to redraw on (the step's undo state)
@@ -180,7 +181,7 @@ window.DispatchMode = (() => {
     const s = inc.auto && inc.auto.close_pending;
     if (!s) return null;
     const row = el("div", "qs warn auto-close");
-    row.append(el("span", "", s.source === "units" ? "All units back · close?" : "County in service · close?"));
+    row.append(el("span", "", s.source === "units" ? `${s.text.startsWith("Units heard") ? "Units heard are back" : "All units back"} · close?` : "County in service · close?"));
     row.title = s.text;
     const w = askClose(inc, s, deps);
     const btn = w.querySelector && w.querySelector("button");

@@ -2468,15 +2468,17 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     person did, then closes the call when none is left; otherwise "County in service: close?" with one click.
   - Released by themselves (#1385, `sizeup/cad/autorelease.py`, `mareturn.py`), each step with its undo: a unit that says
     it is returning, in service or available, one 60 Control clears by name, one the feed gives an in-service time or
-    has taken off its list (still off in a report or poll 25 s later; an empty list takes nobody off), and, when
+    has taken off its list (still off in a report or poll 25 s later; a list with no apparatus takes nobody off), and, when
     all mutual aid is sent back, our units still dispatched or responding. One on location then is asked: "Mutual aid
     returned: release R40?". News older than a person's last action on the unit, and an undone release, never count.
-  - Closed by themselves, Complete, with one undo: a mutual aid call 2 minutes after our last unit came off; our own call
-    the county never put in service, 10 minutes after the radio or the feed freed the last unit and the last thing said
-    about it. "All units back · close?" is asked instead when a person cleared the last unit of our own call, or when
-    it isn't sure. Never with a unit on it, a call that had none of ours, one a person reopened, one paged again since, a
-    notice, or in the first 30 s after a start. A unit the county sends again goes back on, and reopens a call its
-    timer closed.
+  - Closed by themselves, Complete, with one undo, only when every rig that was on the call is accounted for: a mutual aid
+    call 2 minutes after our last unit came off; our own call the county never put in service, 10 minutes after the radio
+    or the feed freed the last unit and the last thing said about it. Asked instead ("All units back · close?") after the
+    same time: an open county report still lists one of our units with no in-service time, only assumed rigs or a
+    placeholder are left ("Units heard are back · close?"), a person cleared the last unit of our own call, it was paged
+    again since, automation reopened it before, or it was empty since before the last mode switch or the first start of
+    this version. Never with a unit on it, a call that had none of ours, one a person reopened, a notice, or in the first
+    30 s after a start. A unit the county sends again goes back on, and reopens a call its timer closed, once.
   - Only a feed whose report was seen open here at least once releases units or closes a call. A report first seen
     closed, or more than 20 min after its dispatch, records its times and asks "close?" (one click), never closing it.
   - Each step is an `auto_steps` row with its source (county, radio) and a one-click undo

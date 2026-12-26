@@ -41,7 +41,7 @@ class Site(Console):
 
 @pytest.fixture
 def site(keys, hub, tmp_path, monkeypatch):  # noqa: F811
-    for k in ("SETTLE_S", "MA_CLOSE_S", "OWN_CLOSE_S"):
+    for k in ("SETTLE_S", "MA_CLOSE_S", "OWN_CLOSE_S", "CONFIRM_S"):
         monkeypatch.setattr(autorelease, k, 0.0)                         # (the waits: tests/test_auto_release.py)
     s = Site(keys, hub, tmp_path)
     s.cad.dispatch_mode({"mode": "60control", "operator": "JD"})
@@ -116,12 +116,28 @@ def test_all_units_back_close(browser, site):  # noqa: F811
     pg.context.close()
 
 
+def test_only_assumed_rigs_left_is_asked_in_other_words(browser, site):  # noqa: F811
+    iid = site.county(kind="ALARM/COMM", units=("DPT239", "E60"))
+    site.cad.unit_status(uid(site.cad, "E60"), {"status": "AV", "operator": "JD"})
+    assert site.on(iid) == ["DPT239"]
+    site.timer()
+    pg = opened(browser, site, iid)
+    row = pg.locator(f"li.qi[data-key='{iid}'] .auto-close")
+    row.wait_for()
+    assert "Units heard are back · close?" in row.inner_text()
+    shot(pg, "6-close-ask-assumed")
+    assert site.on(iid) == ["DPT239"] and pg.errors == []
+    pg.context.close()
+
+
 def test_a_call_that_closed_itself_reopens_with_one_undo(browser, site):  # noqa: F811
     iid = site.county()
     pg = opened(browser, site, iid)
     pg.click("#d-events-toggle")                                         # (the timeline starts folded)
     for n in ("R40", "2393"):
         site.cad.unit_status(uid(site.cad, n), {"status": "AV", "operator": "JD"})
+    site.county(units=("E9901",))                                        # the county has them off as well
+    site.county(units=("E9901", "E9902"))
     site.timer()
     assert site.cad.store.incident(iid)["status"] == "closed"
     x = pg.locator("button.auto-undo[aria-label^='Undo Closed: all units back']").first

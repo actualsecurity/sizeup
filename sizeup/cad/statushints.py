@@ -145,9 +145,25 @@ PHRASES: list[tuple[str, re.Pattern]] = [(i, re.compile(p, re.I)) for i, p in (
                 r"[\w'-]+\s+){0,3}?command\b(?!\s+(?:post|channel|frequency|vehicle|van|bus|unit|staff|board|officer|"
                 r"center|centre|level|structure|is|will)\b)"),
 )]
+# "in service", "returning", "available" of a unit at work or not yet back: "in service at the hydrant", "returning for
+# more hose", "in service, with a line", "available shortly". A missed one costs a click; a false one frees a rig at work.
+_OWN = (r"(?:(?:the|our|your|my)\s+)?(?:quarters|(?:fire\s?)?(?:house|station)|hq|headquarters|service|base|district|"
+        r"village|town|city)\b")
+_AT_CLOCK = r"(?:[01]\d|2[0-3]):?[0-5]\d\b(?!\s*[a-z])"
+WORKING = re.compile(rf"[\s,.;-]*(?:(?:right|just|over|here|up|down|out|back)[\s,]+)*(?:"
+                     rf"at\b(?!\s+(?:this\s+time|{_AT_CLOCK}|{_OWN}))|to\b(?!\s+{_OWN})|in\b(?!\s+(?:service|{_OWN}))|"
+                     r"(?:on|with|for|by|near|behind|inside|outside|when|once|after|until|as\s+soon|if|shortly|soon|"
+                     r"momentarily)\b)", re.I)
+FREE_TAIL = re.compile(rf"\s*(?:$|[.,;!-]|{_AT_CLOCK}|(?:now|again|at|to|in|from|back|sixty|60|control|thanks?|out|over|"
+                       r"copy|returning|available|clear|engine|ladder|tower|rescue|chief|car)\b|"
+                       r"and\s+(?:is\s+|are\s+|we're\s+)?(?:now\s+)?(?:returning|available|back|clear|in\s+(?:service|quarters)|"
+                       r"(?:heading|going)\s+back|responding|en[\s-]?route)\b)", re.I)
+NOT_YET = re.compile(r"(?<![\w])(?:(?:will|shall|gonna|(?:going|about)\s+to)|\w+'ll)(?:\s+\w+){0,2}\s*$|"
+                     r"(?<![\w])going\s*$", re.I)    # "will be in service", "going in service"
 # 60 Control sending units of ours back by name ("Rescue 40, you can go back in service"): the whole rest of the
 # sentence, nothing else in it ("... when you're ready", "... on scene": not this). THEY: said about the last named.
-_BACK = r"(?:(?:go|return|head|get|be)\s+(?:back\s+)?(?:in[\s-]+service|(?:in)?to\s+(?:your\s+)?(?:quarters|station|service)))"
+_BACK = (r"(?:(?:go|return)\s+(?:back\s+)?in[\s-]+service|(?:head|get|be)\s+back\s+in[\s-]+service|"
+         r"(?:go|return|head|get|be)\s+(?:back\s+)?(?:in)?to\s+(?:your\s+)?(?:quarters|station|service))")
 _CLEARED_END = (r"(?:[\s,]+(?:now|again|at\s+this\s+time|thank\s+you|thanks|(?:sixty|60)(?:\s+control)?(?:\s+out)?|"
                 r"(?:[01]\d|2[0-3]):?[0-5]\d))*[\s,]*")
 CLEARED_YOU = re.compile(rf"[\s,]*(?:(?:okay|ok|copy|received|roger|10-4)[\s,]+)?(?:you(?:\s+(?:guys|all|both))?\s+"
@@ -361,6 +377,11 @@ class Phrases:
                 near = bool(NEAR.match(clause[s:e]))
                 if near and (near_not or not NEAR_AFTER.match(clause[e:])):
                     continue                                    # "back in the area", "in the area if you need us"
+                if intent == "free" and not re.match("clear", clause[s:e], re.I) and (
+                        WORKING.match(text, m.start() + e) or not FREE_TAIL.match(clause[e:])
+                        or not re.match("back", clause[s:e], re.I) and NOT_YET.search(clause[last_end:s])
+                        or re.search(r"(?:\bwill|'ll)\b", clause[last_end:s], re.I)):
+                    continue                                    # at work, or not yet
                 f = self._one(clause, s, e, intent, named, last_end)
                 if f is not None:
                     f.at, f.near, f.addressee = m.start() + s, near, list(called)
@@ -402,7 +423,7 @@ class Phrases:
                         units.insert(0, a[2])
             elif not CLEARED_YOU.fullmatch(s):
                 units = []
-            if units and not s.endswith("?"):
+            if units and not s.endswith("?") and not re.match(r"\s*(?:when|once|after|until|as\s+soon|if)\b", text[m.end():], re.I):
                 said = " ".join(s.split())[:SAID_MAX]
                 out.append(Found("free", "back in service", said, list(dict.fromkeys(units)), lead="unit", at=m.start()))
         return out

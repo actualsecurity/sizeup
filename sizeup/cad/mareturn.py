@@ -8,7 +8,7 @@ click: "Mutual aid returned: release R40?".
               of town call. Our own call that other departments came to is none of these. Looked at again before every
               release, offer and answer: a call the county types as ours since is ours
     words     a plain order to all of them, or said of all of them, with nothing else in the sentence that places, sends
-              or keeps anyone (said_returned)
+              or keeps anyone (said_returned). "Mutual aid companies are in service" is no return: they may be at work
     whose     a county comment is its own report's. 60 Control's words: the call they are linked to, or its operating
               channel's, or the call whose street they name. On our own channel with no street, for the one such call
               open: asked only. Another street named: not this call's
@@ -42,8 +42,8 @@ _POST = rf"(?:[\s,-]+(?:now|at\s+this\s+time|thank\s+you|thanks|(?:(?:per|by)\s+
 _SAID = [re.compile(_PRE + p + _HOME + _POST, re.I) for p in (     # the whole sentence, nothing else in it
     rf"return(?:ing|ed)?\s+{_ALL}{_MA}\s+{_NOUN}(?![\w'])",
     rf"{_ALL}{_MA}\s+{_NOUN}(?:[\s,]+(?:are|is|have|has|been|being|be|now|all|you|can|may|to|and|please))*[\s,]+"
-    r"(?:returned|returning|released|return|go(?:ing)?\s+(?:back\s+)?in[\s-]+service|go(?:ing)?\s+back|"
-    r"(?:back\s+)?in[\s-]+service)\b",
+    r"(?:returned|returning|released|return|go\s+(?:back\s+)?in[\s-]+service|go(?:ing)?\s+back(?:\s+in[\s-]+service)?|"
+    r"back\s+in[\s-]+service)\b",
 )]
 # a later comment about mutual aid that is no order back: held, needed again
 _TAKEN_BACK = re.compile(rf"\b{_MA}\b.*\b(?:hold|remain\w*|stay\w*|respond\w*|continue|proceed|needed|scene)\b|"
