@@ -12,3 +12,9 @@ properties:
   place: {type: string, maxLength: 600}
   lat: {type: number, minimum: -90, maximum: 90}
   lon: {type: number, minimum: -180, maximum: 180}
+  choice:
+    type: string
+    maxLength: 40
+    description: >
+      The id of one of `building.choices` as `/api/v1/site` gave them for this same `place` or point. Without it the
+      building found is taken, or the spot alone when there is none or only the nearest one.

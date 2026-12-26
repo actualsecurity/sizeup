@@ -4,11 +4,35 @@ properties:
   building:
     type: object
     description: What the hub took the place to be.
-    required: [label, lat, lon]
+    required: [label, lat, lon, match, outline, choices]
     properties:
       label: {type: string, description: "Its address; empty when the hub knows none there."}
       lat: {type: number}
       lon: {type: number}
+      match:
+        type: string
+        enum: [address, inside, nearest, none]
+        description: >
+          How the building was found. address: the place's address, its outline as the hub's maps light it. inside: the
+          point is in the outline. nearest: the point is in no outline and this is the closest, which may be the
+          neighbour's: something added with no `choice` is then filed by its spot alone. none: no outline.
+      outline:
+        type: [object, "null"]
+        description: "A GeoJSON Polygon or MultiPolygon (several buildings of one address), [lon, lat]; null with none."
+        required: [type, coordinates]
+        properties:
+          type: {type: string, enum: [Polygon, MultiPolygon]}
+          coordinates: {type: array}
+      choices:
+        type: array
+        description: Where something added here can be filed, to show before saving. Never empty.
+        items:
+          type: object
+          required: [id, label, spot]
+          properties:
+            id: {type: string, description: "Sent back as `site.choice`. Opaque: never read or kept beyond the add."}
+            label: {type: string}
+            spot: {type: boolean, description: "True: filed by the spot alone, with no building (\"Not on the map\")."}
   points:
     type: [array, "null"]
     description: By priority, then kind. Null only when they could not be read (`points` is then in `failed`).
@@ -43,7 +67,7 @@ properties:
       admin_only: {type: boolean, description: "An admin: may mark a document admin-only."}
   failed:
     type: array
-    items: {type: string, description: "points | documents"}
+    items: {type: string, description: "building | points | documents. building: its outline could not be read (match none)."}
   server_time: {type: number}
   rev:
     $ref: ./Rev.yaml

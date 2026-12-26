@@ -1251,6 +1251,12 @@ other value is 404, and the app can use `lat` and `lon`.
 
 - **Finding the building** is the place search of #1257 (`/api/v1/places`), or a point on the app's map. There is no
   second search.
+- **Which building it was** (`building` of `GET /api/v1/site`): `match` (`address`, `inside`, `nearest`, `none`), its
+  `outline` to draw before anything is saved, and `choices`: the building found, and "Not on the map". An add may name
+  one in `site.choice`. With none named, the building found is taken; a point in no outline is filed by its spot alone,
+  never under the nearest building's address. A point moved from the app stays filed where it was. A choice the hub no
+  longer offers there is 409 `building_changed`. The
+  outlines are read in one place (`sizeup/cad/buildings.py`), where our own buildings (#1181) go.
 - **Who may read:** every active member, as on the console. **Who may write:** dispatchers and admins (what the website
   lets them edit), and a person given **Add site information** (Settings > Users, the person's page, off by default), who
   changes and removes only what they added. The permission gives nothing on the website. A kind or document a person may
@@ -1265,8 +1271,10 @@ other value is 404, and the app can use `lat` and `lon`.
   come at 8 KB a second or better after its first minute, with no pause over 30 s; there is no other time limit.
 - **What the app can count on:** to a signed-in upload of at most 25 MB, every answer arrives (the body is read first,
   even when the answer is already known), so a stored file's resend is answered as stored. A 401, a body over 25 MB, a
-  flag off, or more such answers at once than the hub reads for, may close the connection instead: the app checks its
-  token and the file's size before sending, and treats a lost connection as "send again" with a back-off. The details
+  flag off, or more such answers at once than the hub reads for (four, one a person), may close the connection instead,
+  and so may an `updating` or other answer while the hub is being replaced. The app checks the file's size and that it
+  still holds a token before sending, and treats a lost connection as "send again" with a back-off; before every
+  resend it asks `GET /api/v1/me` (401: sign in again; no `site_info.add`: stop). The details
   header is at most 8192 characters: a full note and title in non-Latin text are about 4500 once URI-encoded.
 - **Limits:** per person a day, 100 files, 30 refused files and 200 points (429 `daily_limit` with the seconds until one
   more is taken, apart from ordinary throttling's `rate_limited`); per building 200 documents and 200 points, a moved

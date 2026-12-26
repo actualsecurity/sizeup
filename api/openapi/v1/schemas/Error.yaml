@@ -21,6 +21,7 @@ properties:
           responder writes (#567, not served yet): call_closed (409), seq_reused (422). With in-the-area (not served yet):
           area_off and other_device (409).
           Site information (#1327): version_conflict (409, with `version`), site_full (409), bad_file (422), incomplete_body (408),
+          building_changed (409: `site.choice` is not one of that place's choices now),
           daily_limit (429: a person's uploads for the day are used up, with `retry_after_s` until one more is taken).
           Radio audio (#564): no_channel (404); live listening adds listen_ended (404) and too_many_streams (429).
           Sign-in (#558), all 401: token_expired (refresh silently), device_revoked and
