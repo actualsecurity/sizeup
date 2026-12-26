@@ -743,6 +743,12 @@ class Routes:
         except Exception as e:  # noqa: BLE001 - not kept this time: tried again next build
             self.log(f"routes: trips not kept ({errkind(e)})")
 
+    def path_of(self, unit: str, incident_id: int) -> list | None:
+        """The road path the unit's route to a call last had (streetspot: the way it came), or None."""
+        with self._lock:
+            e = self.cache.get((unit, incident_id))
+            return list(e["coords"]) if e and e.get("by") == "road" else None
+
     # -- the recommendation -----------------------------------------------------------------------------------
 
     def to_one(self, origins: dict, to, inc: dict | None = None, quarters: dict | None = None) -> dict:

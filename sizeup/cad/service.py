@@ -44,6 +44,7 @@ from sizeup.cad.surroundings import Surroundings
 from sizeup.cad.lookup import Lookup
 from sizeup.cad.notif import Notif
 from sizeup.cad.footprints import Footprints
+from sizeup.cad import streetspot
 from sizeup.cad.preplan import Preplan
 from sizeup.cad.preplan_docs import PreplanDocs
 from sizeup.cad.reminders import Reminders
@@ -401,6 +402,8 @@ class Cad:
         # The probable path of each responding rig (#360, sizeup/cad/routes.py): the app sets it when the road graph
         # is on (sizeup/roadgraph.py); None: no routes, the maps draw the straight line and estimates stay straight-line.
         self.routes = None
+        self.parking = streetspot.Parking()      # where rigs on location park on the street (the maps only)
+        self._parked_rows = None
         # [cloud] role = "hub" (sizeup/cloud/hub.py): the voice is Amazon Polly's, rendered here
         # (tts_engine "polly"), else the station's: remote_voice(job) -> (WAV bytes, "Voice: ...") or
         # AudioUnavailable, also Polly's fallback; audio_blobs keeps the dispatch audio in SQLite (the
@@ -973,11 +976,25 @@ class Cad:
         out = mapview.map_slice(units, incs, self.lists.role, self.firehouses, pos, now, joint=lambda c: tags.get(c, ""),
                                 clears=self.clears(now), params=self.eta, display=self.map_display, lists=self.lists)
         if self.routes is not None:
+            try:        # before for_map: an arrived rig's route, the way it came, is still there
+                self.parking.apply(out, incs, self.routes.graph(), self.routes.call_of, self.routes.path_of,
+                                   self._on_location)
+            except Exception as e:  # noqa: BLE001 - the ring round the pin then
+                self.log(f"CAD: parking: {errkind(e)}")
             try:
                 out.update(self.routes.for_map(out["markers"], now, incs))     # routes, trails (#360)
             except Exception as e:  # noqa: BLE001 - routing's trouble never breaks the console
                 self.log(f"CAD: routes: {errkind(e)}")
         return out
+
+    def _on_location(self, ids: list[int]) -> list[dict]:
+        """Store.on_location with each rig's icon, re-read only when something changed."""
+        key = (self.store.state_rev, tuple(ids))
+        if self._parked_rows is None or self._parked_rows[0] != key:
+            self._parked_rows = (key, [dict(r, icon=mapview.icon_of({"name": r["unit"], "kind": r["kind"]}, self.lists))
+                                       for r in self.store.on_location(ids)
+                                       if not mapview.is_placeholder(r["unit"], self.lists)])
+        return self._parked_rows[1]
 
     def map_places(self) -> list[dict]:
         """The maps' unit markers for the app (GET /api/v1/rigs), and nothing written: state() keys addresses and
