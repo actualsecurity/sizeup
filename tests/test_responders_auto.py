@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from sizeup import config
 from sizeup import responders as R
 from sizeup.api.v1.switches import Switches
 from sizeup.config import ConfigError, load
@@ -166,8 +165,7 @@ def test_the_routes_take_it_only_with_the_feature(tmp_path):
     fits("ResponseResult", got)
 
 
-def test_it_needs_responders(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "MOBILE_FEATURES", ("auth", "responders", "auto_answers"))      # (named at the PR)
+def test_it_needs_responders(tmp_path):
     f = tmp_path / "config.toml"
     f.write_text('[cloud]\nrole = "hub"\n\n[mobile]\nenabled = true\nfeatures = ["auth", "auto_answers"]\n')
     with pytest.raises(ConfigError, match='needs "responders"'):

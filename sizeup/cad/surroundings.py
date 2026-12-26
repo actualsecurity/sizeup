@@ -194,8 +194,9 @@ class Surroundings:
     # -- earlier calls ----------------------------------------------------------------------------------------------
 
     def history(self, inc: dict) -> dict | None:
-        """AddressHistory.past: {total, recent, year, false_alarms}."""
-        return self._cad.addrs.past(inc)
+        """AddressHistory.past: {total, recent, year, false_alarms}. A row with no created_at is a place looked up with
+        no call (sizeup/cad/lookup.py): every call there."""
+        return self._cad.addrs.past(inc, before=inc.get("created_at") is not None)
 
 
 def _number(v) -> float | None:

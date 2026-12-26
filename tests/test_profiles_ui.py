@@ -74,6 +74,36 @@ def test_an_admin_adds_a_company_and_gives_titles_on_the_persons_page(on, browse
     pg.context.close()
 
 
+def test_an_admin_keeps_app_roles_and_ticks_drivers(on, browser):
+    pg = open_page(browser, on, "/cad#settings/app/users/titles", PLATFORM, [])
+    cards = pg.locator("#s-users .s-card")
+    roles = cards.filter(has=pg.locator("form[data-list=app_roles]"))
+    roles.locator("form input").fill("Probationary")
+    roles.locator("form button").click()
+    pg.wait_for_function("S.data.profiles.app_roles.length === 4")
+    assert roles.locator("li").first.get_by_role("button", name="Remove").count() == 0         # the default
+    pg.get_by_label("ECC: counts as a driver").uncheck()
+    pg.wait_for_function("S.data.profiles.quals[0].driver === false")
+    pg.get_by_label("LCC: suggested app role").select_option("added-probationary")
+    pg.wait_for_function("S.data.profiles.quals[1].suggest === 'added-probationary'")
+    shot(pg, "profiles-lists-desktop")
+    on.cad.settings.post("profiles", {"action": "assign", "id": jordan(on), "app_role": "added-probationary", "operator": "JD"})
+    pg.evaluate("sLoad()")
+    pg.wait_for_function("S.data.operators.some((o) => o.app_role === 'added-probationary')")
+    roles.locator("li").last.get_by_role("button", name="Remove").click()
+    ask = pg.get_by_role("alertdialog")
+    assert "1 person becomes Firefighter." in ask.inner_text()
+    ask.get_by_role("button", name="Remove").click()
+    pg.wait_for_function("S.data.profiles.app_roles.length === 3")
+    assert stored(on)["app_role"] == "firefighter" and pg.errors == []
+    pg.context.close()
+    pg = open_page(browser, on, "/cad#settings/app/users/titles", PLATFORM, [], width=390)
+    pg.wait_for_selector("#s-users form[data-list=app_roles]")
+    shot(pg, "profiles-lists-narrow")
+    assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    pg.context.close()
+
+
 def test_a_refused_title_puts_the_control_back(on, browser):
     pg = open_page(browser, on, f"/cad#settings/app/users/{jordan(on)}", PLATFORM, [])
     pg.route(on.base + "/api/cad/settings/profiles",
@@ -202,7 +232,7 @@ def test_off_there_is_nothing_of_it(site, browser):  # noqa: F811
 
 
 def test_my_profile_picks_a_company(on, browser):
-    mine = {"company": "", "rank": {"id": "captain", "short": "CPT", "name": "Captain"}, "quals": [], "app_role": "firefighter",
+    mine = {"company": "", "rank": {"id": "captain", "short": "CPT", "name": "Captain"}, "quals": [], "app_role": "firefighter", "app_role_name": "Firefighter",
             "companies": [{"id": "example", "name": "Example Engine Co.", "home": "Example Firehouse 1"}]}
     sent = []
     pg = page(browser, on, who=WHO)

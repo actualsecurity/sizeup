@@ -577,7 +577,7 @@ def cad_follow(reads) -> list[tuple[str, Callable[[dict], dict]]]:
     Incidents are the ones the reads list (open, and closed in the last day), from the same scan the reads use:
     the rows come from the store under its lock and are serialized and hashed after it is released."""
     def units(heads: dict) -> dict:
-        out = {str(u["id"]): rev_of(unit(u)) for u in reads._cad.store.units()}
+        out = {str(u["id"]): rev_of(unit(u, reads._cad.store.lists)) for u in reads._cad.store.units()}
         for i in heads:
             out.setdefault(i, "")                        # it was followed and is gone
         return out

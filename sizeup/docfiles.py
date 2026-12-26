@@ -44,6 +44,12 @@ MAX_SIDE = 20000                 # an image's width or height, at most
 MAX_PIXELS = 100_000_000         # and its pixels (a browser decoding a bomb)
 MAX_PX = 4096                    # a plan's longer side, rendered or scaled (every iPad's WebGL takes 4096)
 RENDER_S = 45.0                  # the child process, at most
+# a picture's parts, at most (photos, scans and progressive JPEGs have tens; a PNG of 64 MB in 8 KB chunks has 8,192)
+MAX_SEGMENTS = 4000
+MAX_CHUNKS = 65_536
+FILL = re.compile(rb"\xff+")
+SCAN_END = re.compile(rb"\xff(?=[^\x00\xd0-\xd7\xff])")        # the next marker after a scan's data
+TOO_MANY = "image: too many parts in the file: save it again as a plain JPEG or PNG"
 
 
 class Refused(ValueError):
@@ -107,13 +113,13 @@ def clean_jpeg(data: bytes) -> tuple[bytes, int, int]:
     if data[:2] != b"\xff\xd8":
         raise Refused("not a JPEG")
     out, i, n = [b"\xff\xd8"], 2, len(data)
+    view, parts = memoryview(data), 0               # what is kept is a view of the file, not a copy
     size, orient, scanned, ended = None, 1, False, False
     after_app0 = 1                                      # where the orientation block goes: after JFIF, else after SOI
     while i < n:
         if data[i] != 0xFF:
             raise Refused("not a whole JPEG")
-        while i < n and data[i] == 0xFF:                # fill bytes
-            i += 1
+        i = FILL.match(data, i).end()                   # fill bytes
         if i >= n:
             break
         m = data[i]
@@ -122,16 +128,18 @@ def clean_jpeg(data: bytes) -> tuple[bytes, int, int]:
             out.append(b"\xff\xd9")
             ended = True
             break
-        if 0xD0 <= m <= 0xD7 or m == 0x01:              # standalone markers
-            out.append(bytes((0xFF, m)))
-            continue
+        parts += 1
+        if parts > MAX_SEGMENTS:
+            raise Refused(TOO_MANY)
+        if 0xD0 <= m <= 0xD8 or m in (0x00, 0x01):      # markers with no length belong inside a scan only
+            raise Refused("not a whole JPEG")
         if i + 2 > n:
             raise Refused("not a whole JPEG")
         (ln,) = struct.unpack(">H", data[i:i + 2])
         if ln < 2 or i + ln > n:
             raise Refused("not a whole JPEG")
-        seg = data[i + 2:i + ln]
-        whole = bytes((0xFF, m)) + data[i:i + ln]
+        seg = bytes(view[i + 2:i + ln])                 # (at most 64 KB)
+        whole = view[i - 2:i + ln]                      # the marker and its segment
         i += ln
         if m in SOF and len(seg) >= 5:
             h, w = struct.unpack(">HH", seg[1:5])
@@ -154,18 +162,11 @@ def clean_jpeg(data: bytes) -> tuple[bytes, int, int]:
         out.append(whole)
         if m == 0xDA:                                   # a scan: its entropy-coded data, to the next real marker
             scanned = True
-            j = i
-            while True:
-                j = data.find(b"\xff", j)
-                if j < 0 or j + 1 >= n:
-                    raise Refused("not a whole JPEG")
-                nb = data[j + 1]
-                if nb == 0x00 or 0xD0 <= nb <= 0xD7 or nb == 0xFF:
-                    j += 1 if nb == 0xFF else 2
-                    continue
-                break
-            out.append(data[i:j])
-            i = j
+            end = SCAN_END.search(data, i)
+            if end is None:
+                raise Refused("not a whole JPEG")
+            out.append(view[i:end.start()])
+            i = end.start()
     if not (ended and scanned and size):
         raise Refused("not a whole JPEG")
     _check_size(*size)
@@ -184,24 +185,27 @@ def clean_png(data: bytes) -> tuple[bytes, int, int]:
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise Refused("not a PNG")
     out, i, n, size, first = [data[:8]], 8, len(data), None, True
+    view, parts = memoryview(data), 0
     while True:
+        parts += 1
+        if parts > MAX_CHUNKS:
+            raise Refused(TOO_MANY)
         if i + 12 > n:
             raise Refused("not a whole PNG")
         (ln,) = struct.unpack(">I", data[i:i + 4])
         typ = data[i + 4:i + 8]
         if ln > n or i + 12 + ln > n:
             raise Refused("not a whole PNG")
-        body = data[i + 8:i + 8 + ln]
         (crc,) = struct.unpack(">I", data[i + 8 + ln:i + 12 + ln])
-        if zlib.crc32(typ + body) != crc:
+        if zlib.crc32(view[i + 4:i + 8 + ln]) != crc:       # the type and the body
             raise Refused("not a whole PNG (a damaged chunk)")
         if first and (typ != b"IHDR" or ln != 13):
             raise Refused("not a PNG")
         if first:
-            size = struct.unpack(">II", body[:8])
+            size = struct.unpack(">II", data[i + 8:i + 16])
             first = False
         if typ in PNG_KEEP:
-            out.append(data[i:i + 12 + ln])
+            out.append(view[i:i + 12 + ln])
         i += 12 + ln
         if typ == b"IEND":
             break                                       # anything after IEND: dropped
@@ -508,6 +512,77 @@ def recheck_pdf(pdf: bytes, original: int) -> None:
         _RENDER.release()
     if r.returncode != 0 or r.stdout != b"ok":
         raise bad
+
+
+# -- a page as a small picture, for the app (#1256) ------------------------------------------------------------------------
+# Its own child, as confined as RENDER_SRC's: the file is one the hub already stored (a PDF saved again without anything
+# active, a picture without its metadata), drawn or scaled and written as a JPEG. argv [pdf | image, page, max px,
+# address space MB]; stdin the file; stdout the JPEG.
+VIEW_S = 20.0                     # the child, at most
+VIEW_MAX_PIXELS = {"image/png": 30_000_000, "image/jpeg": 50_000_000}   # a picture with more is not drawn at all
+VIEW_WAIT_S = 1.0                 # for the render slot (uploads use it too): a phone is told to ask again
+VIEW_SRC = r"""
+import io, os, sys
+try:
+    os.nice(19)
+except OSError:
+    pass
+try:
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (15, 15))
+    resource.setrlimit(resource.RLIMIT_AS, (int(sys.argv[4]) << 20, int(sys.argv[4]) << 20))
+except (ImportError, ValueError, OSError):
+    pass
+mode, page, max_px = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+data = sys.stdin.buffer.read()
+from PIL import Image, ImageOps
+Image.MAX_IMAGE_PIXELS = 100_000_000
+if mode == "pdf":
+    import pypdfium2 as pdfium
+    p = pdfium.PdfDocument(data)[page - 1]
+    w, h = p.get_size()
+    im = p.render(scale=min(max_px / max(w, h, 1.0), 4.0), rev_byteorder=True).to_pil()
+else:
+    im = Image.open(io.BytesIO(data))
+    im.draft("RGB", (max_px, max_px))               # a big JPEG is decoded already reduced
+    im = ImageOps.exif_transpose(im)
+if "A" in im.getbands() or "transparency" in im.info:      # see-through parts white, as paper: not black
+    im = im.convert("RGBA")
+    im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im)
+im = im.convert("RGB")
+im.thumbnail((max_px, max_px), Image.LANCZOS)
+b = io.BytesIO()
+im.save(b, "JPEG", quality=80, optimize=True)
+sys.stdout.buffer.write(b.getvalue())
+"""
+
+
+class Busy(Refused):
+    """The render slot is taken: ask again."""
+
+
+def page_image(data: bytes, mime: str, page: int, max_px: int) -> bytes:
+    """One page (1-based; a picture is page 1) as a JPEG at most max_px on its longer side, never scaled up beyond a
+    PDF's 288 dpi. Busy when another file is being read; Refused when this one can't be drawn (a picture with more
+    pixels than VIEW_MAX_PIXELS before anything decodes it)."""
+    mode = "pdf" if mime == "application/pdf" else "image"
+    if mode == "image":
+        w, h = png_size(data) if mime == "image/png" else clean_jpeg(data)[1:]
+        if w * h > VIEW_MAX_PIXELS[mime]:
+            raise Refused("the picture has too many pixels to draw")
+    if not _RENDER.acquire(timeout=VIEW_WAIT_S):
+        raise Busy("Busy reading another file: try again in a moment")
+    try:
+        r = subprocess.run([sys.executable, "-I", "-c", VIEW_SRC, mode, str(int(page)), str(int(max_px)),
+                            str(RLIMIT_AS_MB)], input=data, capture_output=True, timeout=VIEW_S, check=False,
+                           env=child_env())
+    except subprocess.TimeoutExpired:
+        raise Refused("the file took too long to read") from None
+    finally:
+        _RENDER.release()
+    if r.returncode != 0 or not r.stdout.startswith(b"\xff\xd8\xff"):
+        raise Refused("the file couldn't be read")
+    return r.stdout
 
 
 def plan_image(data: bytes, max_px: int = MAX_PX) -> dict | None:

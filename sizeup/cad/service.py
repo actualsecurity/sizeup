@@ -38,7 +38,9 @@ from sizeup.cad.premise import Premise
 from sizeup.cad.sttfix import SttCorrections
 from sizeup.cad.hydrants import KEY_RE as HYDRANT_KEY
 from sizeup.cad.hydrants import Hydrants
+from sizeup.cad.around import Around
 from sizeup.cad.surroundings import Surroundings
+from sizeup.cad.lookup import Lookup
 from sizeup.cad.notif import Notif
 from sizeup.cad.footprints import Footprints
 from sizeup.cad.preplan import Preplan
@@ -382,6 +384,7 @@ class Cad:
         self.main_tg: Callable[[int], bool] = lambda tg: tg in s.incident_talkgroups
         # Our calls = the county's Main (main_tg) + other systems' Main switches [(system, tg)]: nothing else reads these
         self.ours_others: Callable[[], list] = lambda: []
+        self.live_relay = None               # the hub's live-audio relay (cloud/liveaudio.py), for the app's listens (#564)
         # The Radio page's source tree (#415, comms_sources): every known talkgroup as the monitor's state lists it
         # ([{source, system, name, group, service, tier, ours, encrypted, department, last}], App.talkgroups_state; the
         # hub: the station's), and each P25 system's label ({name: label}). Without them: what the log itself says.
@@ -501,6 +504,8 @@ class Cad:
         # class ...): the gis serves the layer through it (the app sets gis.overlays), each open call gets its nearest
         self.hydrants = Hydrants(self)
         self.surroundings = Surroundings(self)     # what a size-up shows around a call (sizeup/cad/surroundings.py)
+        self.around = Around(self)                 # weather, road closures, rail and highways around it (#1262)
+        self.lookup = Lookup(self)                 # an address or place looked up with no call (#1257)
         # A notification's sub-type and the hydrants out of service it names (sizeup/cad/notif.py): the admins' rules
         # over its comments; a hydrant linked to it keeps it open until back in service
         self.notif = Notif(self)

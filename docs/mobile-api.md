@@ -47,7 +47,7 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
 
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
 - **Also written: the activity log.** The app's sign-ins and refusals are lines in the person's activity, and so is each
-  place they look up ([§10.2.1](#1021-look-up-a-size-up-with-no-call-1257-spec-only)).
+  place they look up ([§10.2.1](#1021-look-up-a-size-up-with-no-call-1257)).
 - A read must not write either: `tests/test_api_v1_readonly.py` fingerprints every table of `cad.sqlite` around every
   read route and fails if one changes (for example, a person not yet on the user list is never added by a read).
 
@@ -967,7 +967,7 @@ Known limits:
 | Format | WAV (no ffmpeg in the hub image) | WAV is about 1 MB a minute. **ffmpeg in the hub image** (D11) gives AAC at 24 kbit/s, 0.18 MB a minute, before the app plays much audio on cellular. The image grows by about 40-80 MB (**unverified**) |
 | Camera live HLS | proxied, cookie, 8 streams hub-wide | a hub-signed token in the path; the hub **rewrites playlists** so every chunklist and segment URL carries it. Mobile viewers count against `STREAM_MAX` (8), so the app shows "busy" gracefully. About 26 KB/s per stream |
 | DVR / attachments HLS | `/dvr/index.m3u8`, `/attachments/<id>/index.m3u8`, audited | the same token rewriting; views still audited per person and device |
-| Site documents | streamed, no links | [§5.2](#52-site-documents-1256-spec-only): the token in a header, no signed URL, as recordings. Nothing kept past the call |
+| Site documents | streamed, no links | [§5.2](#52-site-documents-1256): the token in a header, no signed URL, as recordings. Nothing kept past the call |
 | Map | MapLibre GL JS + OpenFreeMap, style built in JS | **MapLibre Native** (iOS and Android, BSD) with the same tiles. The style moves to the server: `GET /api/v1/map/style.json`, generated from one source shared with `map-style.js`, so both clients match. OSM data is ODbL: attribution is required in the app |
 | Layers | GeoJSON with ETag | the slow ones whole, by version ([§5.3](#53-map-layers-565)). Others (large or live) are not designed yet |
 
@@ -977,10 +977,10 @@ offline maps, or self-host PMTiles of the response area); the camera sources' te
 ### 5.1 Radio audio: live and recorded (#564)
 
 A responder on the way hears the channel, on cellular, with the phone locked, often in a car. Speech-to-text mishears;
-the recording is the truth. **The recordings are built** (the list, a channel's newest transmissions, a clip's audio and
-the rows' new fields), behind the `media` feature. **Live listening is not yet**: its paths are not in
-`openapi.yaml` (`tests/test_api_v1_audio_spec.py` holds them). It has its own feature, `listen`, which needs `media`
-and stays off until it has been tried on a real phone (the spike below). All need a signed-in device with role `read`.
+the recording is the truth. **Both halves are built, each behind its own feature:** the recordings (the list, a
+channel's newest transmissions, a clip's audio and the rows' new fields) behind `media`, and live listening
+(`sizeup/api/v1/listen.py`, over the console's live lane) behind `listen`, which needs `media`. `listen` is off until it
+has been tried on a real phone (the spike below). All need a signed-in device with role `read`.
 
 | Endpoint | What |
 |---|---|
@@ -1028,6 +1028,14 @@ servers for progressive media, and we found no Apple document of a live use of i
 
 **Battery.** A live listen keeps the cellular radio and the audio hardware awake in every option. That is the price of
 listening, so the app ends the listen whenever nothing can be heard.
+
+**What the app does.** It reads `listen` from `meta`; off, it offers no live listening. It opens one listen for all
+its channels and reads the answer line by line as it arrives (`URLSession`, the bearer header), ignoring a line type it
+does not know. It plays `audio` (mu-law 8 kHz, base64) through `AVAudioEngine`, one transmission at a time, Priority
+first then in air-time order; calls `keep` every `keep_every_s` while the person can hear, and `end` or closes when they
+cannot; on 12 s without a line or a new network path it opens again with `have=sid@seq`; says "Not live right now" for a
+channel in `waiting` and when `live_available` is false; lowers live audio for an `alert` line; after an `end` with every
+chunk heard, does not play that clip again. It needs the `audio` background mode.
 
 **The spike that decides it, before `listen` is switched on.** On a real iPhone, locked, on cellular and in CarPlay, for
 an hour with long quiet stretches: does the app stay running and receive, with the `audio` background mode, a `.playback`
@@ -1134,9 +1142,8 @@ which replaces the signed media URL above for clips (cameras and HLS still need 
 
 #### Hub work
 
-The station does not change. On the hub: a reader that follows the streams of several channels, and a lease per
-listener (today a fixed 6 s); a streaming answer in `/api/v1` (its handlers return whole bodies today), which holds no
-request slot; `alert` lines; the four listen and list handlers' live half. The recordings are built. Both use device sign-in (#558):
+The station does not change. On the hub: a reader that follows the streams of several channels, a lease per
+listener, a streaming answer that holds no request slot, and `alert` lines. Both use device sign-in (#558):
 `[mobile] features` takes `"media"` only together with `"auth"`, and `"listen"` only together with `"media"`, and the
 hub refuses to start otherwise.
 
@@ -1151,11 +1158,10 @@ Sources: Apple, [playback category](https://developer.apple.com/documentation/av
 
 ---
 
-### 5.2 Site documents (#1256, spec only)
+### 5.2 Site documents (#1256)
 
 The building's floor plans, site plans, pre-plan and inspection sheets, hazmat and contact sheets and photos (#459), as
-the console shows them beside a call. **Nothing here is served yet** and the paths are not in `openapi.yaml`
-(`tests/test_api_v1_documents_spec.py` holds them). Behind a feature of its own, `documents` (it needs `auth`), so an
+the console shows them beside a call. Behind a feature of its own, `documents` (it needs `auth`; off by default), so an
 admin can turn recordings on without these: they hold alarm, Knox and security layouts. A signed-in device, role `read`.
 Pre-plan **points** and their notes are already in the incident's detail (`preplan`).
 
@@ -1174,17 +1180,28 @@ Pre-plan **points** and their notes are already in the incident's detail (`prepl
   a few hundred KB expected for a sheet or a photo, **not measured on real documents**), and fetches the file only when
   asked, for detail the picture doesn't show. Both take `Range`, so a cut download resumes. The hub allows a write 120 s,
   as for recordings, not the console's 30 s (#1249).
+- **A share of their own.** At most 4 documents (pages and files) being sent to a device, and 16 in all; the next is 503
+  `busy`. They are counted apart from recordings, so a slow document never holds one up.
+- **No call is needed.** Any signed-in active person may open any document the console would show them, whether or not a
+  call is open there: site information is also read with no call. Looking around that way has a limit: a person may open
+  200 different documents in 24 hours; the next is 429 `rate_limited` with `Retry-After`. **A document an open call lists is
+  never refused by it and doesn't count**, nor do thumbnails or opening one again. The hub counts in memory.
 - **Pages are drawn when asked**, in the same confined child process as an upload's check (no secrets, niced, limits), one
   at a time, and kept in the hub's memory only (at most 32 MB), so a tone-out draws a page once. Nothing new is stored and
-  the console's uploads do not change. While one is being drawn another may get 503 `busy` with `Retry-After`.
+  the console's uploads do not change. While one is being drawn, a request for
+  another page not yet drawn (or the same one) is told 503 `busy` with `Retry-After` at once: no one waits holding a request
+  slot. A PNG over 30 million pixels, or a JPEG over 50 million, is not drawn (422 `no_preview`): the file still opens.
 - **What the app may keep: nothing past the call.** `Cache-Control: private, no-store`. The app may hold what it fetched
   while the call is open on the phone, in memory or in files of its own that stay out of backups. It deletes them when the
   call closes or leaves the phone, when the list no longer names the document, on sign-out, on `device_revoked` and on
   `user_inactive`, and at launch whatever was left. It offers no save, share or "open in". Keeping documents for offline
   use (D7: off by default, admins decide per kind) is not built; until the hub says otherwise the answer is no.
-- **Opening is logged** on the hub (the document's number and the device, never its title). The console also puts it in
-  the person's activity, a write to the CAD's database that the app's reads do not make ([Scope](#scope-read-only-situational-awareness));
-  adding it for the app is the owner's decision.
+- **Opening is logged**: a line in the person's activity (kind `opened`, the document's number, never its title), once for
+  a document and a phone in 10 minutes; a thumbnail in the list is not an opening, and a copy the phone already holds opened
+  again is not seen by the hub. It is the only write an app's read makes to the CAD's database
+  ([Scope](#scope-read-only-situational-awareness)). **On by default, the owner's decision still open:**
+  `LOG_OPENS = False` in `sizeup/api/v1/documents.py` turns it off.
+- **A download still being sent is cut off** when the phone's sign-in ends or the document stops being theirs to see.
 - **Not here:** the floor plan drawn on the app's map (the plan's corners), and the rest of the Search page's documents.
 
 ### 5.3 Map layers (#565)
@@ -1439,7 +1456,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `rig_choice` (with `responders`) and `incoming_page` (with `auth` and `push`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, auto_answers (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |
@@ -1794,12 +1811,20 @@ nested ("Same call?", [#1228](https://github.com/actualsecurity/sizeup/pull/1228
 more. Serving it must put the list under the call's `rev`: nesting, Separate and Merge change it without touching the
 call's own row, and the change stream (#561) has to announce the call.
 
+**What a unit's status means (#1237).** A unit has an optional `state` (`available | dispatched |
+responding | on_scene | out_of_service | other`) and `status_name`, so the app keeps no list of codes of its own. The
+hub works `state` out from the status's role in Settings > Lists as it is now: free is `available`, enroute is
+`responding`, no role (and an unknown code) is `other`, and the other roles keep their meaning. Both are under the
+unit's `rev`.
+
 ### 10.2 The size-up as built (#1215)
 
 `GET /api/v1/incidents/{id}/size-up` answers `schemas/SizeUp.yaml`: the nearest hydrants, the building and the
 department's earlier calls there. A device, the `reads` flag, the `read` role; the same for every role, as on the console.
 `sizeup/cad/surroundings.py` finds the parts, `serialize.size_up` shapes them.
 
+- **Site documents** ([§5.2](#52-site-documents-1256)) are in it when the `documents` feature is on, and are the one part
+  that depends on the role.
 - **Its own resource, not more fields on the detail:** the detail's rev moves with every note and radio row, this one
   rarely, so a phone that asks again gets a 304.
 - **"None" and "not known" differ.** An empty list is a fact; null is a gap; a part that could not be read is also named
@@ -1822,15 +1847,15 @@ department's earlier calls there. A device, the `reads` flag, the `read` role; t
   the call moves or the data changes (64 answers at most). A request waits 3 s at most for another's answer, then says
   `failed`. An answer whose hose lays faulted is not kept.
 
-#### Around the address (#1262, spec)
+#### Around the address (#1262)
 
-An optional `around` on the same answer (`schemas/Around.yaml`), behind the `[mobile]` flag `around` as well as `reads`.
+`sizeup/cad/around.py`. An optional `around` on the same answer (`schemas/Around.yaml`), behind the `[mobile]` flag `around` as well as `reads`.
 It holds what changes how a crew arrives or works, and nothing else:
 
 | Part | What | From | Not known when |
 |---|---|---|---|
 | `weather` | wind and gust with the direction it blows from, temperature (flagged at 32 F or colder, 85 F or warmer), rain, snow, ice or fog | the hub's NWS station | the observation is over 2 h old; over 25 km from the hub's area |
-| `alerts` | NWS alerts in force, at most 3 | our county's zones | not read for 15 min and none in force; outside the county |
+| `alerts` | NWS alerts in force or starting within 6 h (with the start), at most 3 | our county's zones | not read for 15 min and none in force; outside the county |
 | `roads` | closures and road works in effect now, at most 3 | 511NY and Thruway events, the road projects list | 511NY's events not read for 30 min and nothing to show; outside the county |
 | `rail` | a railroad within 100 m | the county's layer | the layer is not loaded; outside the county |
 | `highways` | a highway, parkway or ramp within 100 m | the road graph | no graph; off its area |
@@ -1838,6 +1863,9 @@ It holds what changes how a crew arrives or works, and nothing else:
 - **Near** for a road item: within 300 m of the map point, or on the call's own street within 1.5 km (as the console's
   incident line), or along the usual drive from one of our firehouses, for items within 3 km of the call. The drive is
   worked out on the road graph without regard to the closure, so what is closed on the way a crew would take shows up.
+- **The drive in is worked out off the request.** The first answer for a new call may say `way_in_checked: false`;
+  the app asks again, as it does anyway. It stays `false` until every firehouse has its route; a drive that missed
+  one is tried again after a minute.
 - **No new outside request.** A phone asking reads what the hub has in memory and does not wake a source that is read only
   while someone looks. Such a source's items count only when it was read in the last hour.
 - **What is thin.** The road feeds are mostly about state roads; a village street closed for local work is usually in none.
@@ -1845,7 +1873,7 @@ It holds what changes how a crew arrives or works, and nothing else:
 - **Not in it:** trains approaching (the MTA feed is read only while someone looks), village road notices and project
   lists (no dates), tides, vessels, aircraft, cameras, and the other GIS hazards of #797.
 
-### 10.2.1 Look-up: a size-up with no call (#1257, spec only)
+### 10.2.1 Look-up: a size-up with no call (#1257)
 
 For a call that comes in by phone or radio before it is in the system, for a wrong address, and for learning buildings.
 `GET /api/v1/places?q=` searches; `GET /api/v1/places/size-up?id=` gives one result's notes, pre-plan points, hydrants,
@@ -1866,7 +1894,14 @@ default), the `read` role.
 - **Address history is sensitive.** Per person, over all their devices: 30 different places in 10 minutes, 150 in a day
   (the numbers are the admin's to change); a place already opened that day is free. Each place opened is a line in the
   person's activity (kind `search`, at most once in 10 minutes for the same place), readable by them and the platform
-  admins, kept 90 days, as a console search is. Keystrokes are not recorded, and the logs never hold an address.
+  admins, kept 90 days, as a console search is. Keystrokes are not recorded, and the logs never hold an address. Reaching
+  a limit is a `refused` line. The limits are counted by the running hub.
+- **Cost:** a search is one pass of the index in memory, a few milliseconds of one core with about a thousand place
+  names; one that finds nothing may cost a few tens of milliseconds while the misspelt word is looked for (4 a
+  second per person at most). A place's size-up costs what an incident's does, and its hydrants and building are kept
+  apart from the calls' (64 answers), so browsing never pushes out what a tone-out's phones are reading. With `around`,
+  the drive in is worked out on a background worker of the look-up's own, never the one a live call waits on. At most 2
+  places are sized up at once (503, ask again), so look-ups leave the app's other request slots to the calls.
 - **The one write by a read** is that activity line (`user_activity`, beside the sign-in's lines). Nothing else changes.
 
 ### 10.3 Responder status and duty (#567)
@@ -2098,25 +2133,31 @@ Everyone who signs in has a profile: the person in Settings > Users, with four m
   `person.company.id`). No company, no home, or `profiles` off: as with no home firehouse.
 - **Rank**, at most one (Chief, Assistant Chief, Captain, Lieutenant to start with).
 - **Qualifications**, any number (ECC, LCC, RCC to start with: engine, ladder and rescue company chauffeur).
-- **App role:** firefighter (everyone's until an admin says otherwise), chauffeur or officer.
+- **App role**, one, from a list the admins keep: Firefighter (the default: everyone's until an admin says otherwise),
+  Chauffeur and Officer to start with. Admins add, rename, reorder and remove them; the default stays, and removing
+  another puts its people on the default. An id stays when a role is renamed.
 
 **Two roles, apart.** `role` is website access (platform admin, app admin, dispatcher, viewer), unchanged. `app_role`
 is what someone is in the app, so that a member who also dispatches can be an officer, and more members can be added
-without handing out website roles. Every active member does in the app what is already decided: read calls, set their
+without handing out website roles. What a role may do is in the server's code, never in the list: a role gets nothing by
+its name or by being new. Every active member does in the app what is already decided: read calls, set their
 own status and duty. Chauffeur may do the same as firefighter for now, and so may officer, until it is decided what an
 officer may mark on a call. The server checks an app role in one place (`sizeup/rbac.py`, `app_allows`), deny by
 default. "Can send incoming page" stays its own permission.
 
-Only admins set ranks, qualifications and app roles, and edit the two title lists (short form and full name).
-**A title gives no permission.** When an admin gives one, the website suggests the app role that goes with it
-(a chauffeur qualification: chauffeur; Lieutenant and up: officer), and the admin confirms.
+Only admins set ranks, qualifications and app roles, and edit the lists (ranks and qualifications: short form and full
+name). Each qualification says whether it counts as a driver (ECC, LCC and RCC do to start with).
+**A title gives no permission.** A rank or a qualification may name the app role to suggest with it (to start with:
+a chauffeur qualification, Chauffeur; Lieutenant and up, Officer); the website suggests it when an admin gives the
+title, and only the admin changes the role.
 
 | Endpoint | What |
 |---|---|
 | `GET /api/v1/me/profile` | my company, rank and qualifications, and the companies to choose from |
 | `PUT /api/v1/me/profile` | my company, or none |
 
-`GET /api/v1/me` also says `app_role`.
+`GET /api/v1/me` also says `app_role` (the role's id, an open string) and `app_role_name` (what to show). A client
+treats an id it does not know as a role with no powers beyond a member's, and shows the name.
 
 **Feature `profiles`,** with `auth`, the `read` role. Wherever a person is listed (`Person`), `company`, `rank` and
 `quals` are added, each left out when there is nothing to say. The app shows the short forms beside the name. A call's
