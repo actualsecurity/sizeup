@@ -144,6 +144,11 @@ def test_an_incoming_page_is_heard_however_it_changes(hub):
     assert b.hears("incoming_page", "current") < 2.0
     assert b.get("/api/v1/incoming-page")["items"][0]["status"] == "open"
     time.sleep(1.1)
+    a.put(f"/api/v1/me/incoming-pages/{key}/details", {"note": "smoke showing"})            # ... its note said
+    b.hears("incoming_page", "current")
+    assert b.get("/api/v1/incoming-page")["items"][0]["details"]["note"] == "smoke showing"
+    assert "smoke showing" not in json.dumps(b.seen)
+    time.sleep(1.1)
     a.put(f"/api/v1/me/incoming-pages/{key}/cancellation")
     b.hears("incoming_page", "current")
     assert b.get("/api/v1/incoming-page")["items"][0]["status"] == "cancelled"

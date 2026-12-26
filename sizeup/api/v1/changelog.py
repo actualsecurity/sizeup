@@ -640,8 +640,9 @@ class DutyFollow(_Timed):
 
 
 class IncomingPageFollow(_Timed):
-    """The warnings of a call: raised, joined by the ring, cancelled, tied to a call, dismissed, run out. The rev is
-    over their ids, states and times: no name, and not what became of the phone messages."""
+    """The warnings of a call: raised, joined by the ring, its type or note said, cancelled, tied to a call, dismissed,
+    run out. The rev is over their ids, states, times, type and note: no name, and not what became of the phone
+    messages."""
     kind = "incoming_page"
 
     def look(self, heads: dict, due: list) -> dict:
@@ -649,7 +650,7 @@ class IncomingPageFollow(_Timed):
         if page is None or not self.on("incoming_page"):
             return {}
         rows = page.store.q("SELECT p.id, p.status, p.incident_id, p.at, i.ring_at, i.paged_at, i.cancelled_at, "
-                            "i.last_at FROM prealerts p LEFT JOIN incoming_pages i ON i.prealert_id = p.id WHERE "
+                            "i.last_at, i.type, i.note FROM prealerts p LEFT JOIN incoming_pages i ON i.prealert_id = p.id WHERE "
                             "p.test = 0 AND p.note != 'received late' ORDER BY p.id DESC LIMIT ?", (PAGES_SEEN,))
         now = self.clock()
         for r in rows:
