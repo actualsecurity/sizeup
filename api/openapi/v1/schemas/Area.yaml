@@ -8,12 +8,12 @@ properties:
     type: array
     items:
       type: object
-      required: [person, reported_at, expires_at]
+      required: [person]
       properties:
         person:
           $ref: ./Person.yaml
-        reported_at: {type: number, description: "Show the age."}
-        expires_at: {type: number, description: "The app drops the row at this time by itself."}
+        reported_at: {type: number, description: "Only on the asking person's own row."}
+        expires_at: {type: number, description: "Only on the asking person's own row; others go by the next fetch."}
   mine:
     $ref: ./AreaMine.yaml
   boundary:

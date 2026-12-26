@@ -34,14 +34,16 @@ the same id (a restored database): ignored.
 REQUIRED of whoever serves this: call settle() whenever calls change. Without it, two cards that were one call only
 while nobody answered or looked are not known to have been. Right after the CAD's change, on the leader, is enough.
 
-Automatic duty (#1275): a report may say at which firehouse the phone is; reconcile() turns that into duty rows marked
-"auto". Where a phone is now is only in the area object; the rows say what duty was.
+Automatic duty (#1275): a report may say at which firehouse the phone is, and the report and reconcile() turn that into
+a duty. All of it, where the phone is and the duty that follows, is in the area object only, as it is now: hub.sqlite
+(and so its replicas and backups) gets nothing of it, so there is no history of anyone's movements.
 
 "In the area" keeps only current values: who shares, and from which phone, in hub.sqlite; in or out in one object
 (AreaBlob: an S3 object in a bucket WITHOUT versioning, overwritten), never in SQLite, whose replicas keep old pages.
 The object is written with a compare-and-swap, so an old leader and a new one can't undo each other."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -73,7 +75,7 @@ ETA_MAX_S = 7200
 WAITING = ("AK",)                  # beside the "dispatched" ones: told of the call, not left yet
 SETTLE_S = 2 * 86400.0             # settle() looks at cards made this recently
 BLOB_RELOAD_S = 30.0               # the area object read again after this long (another task may have written it)
-BLOB_TRIES = 3
+BLOB_TRIES = 5
 
 SCHEMA = (
     # every distinct change to an answer or to duty, applied or not (audit, and what a retry is recognised by).
@@ -189,13 +191,15 @@ class CadCalls:
 
     def department(self, since: float, units: list) -> list[tuple[float, float | None]]:
         """[(made, closed or None while open)] of the department's calls open at some time after `since`: our page's,
-        and those one of these units is on."""
+        those our page joined (a paging report on a county call), and those one of these units is on."""
+        paged = {r["incident_id"] for r in self._q("SELECT incident_id FROM source_reports WHERE source = 'paging'", ())}
         ids = ",".join("?" * len(units))
         on = f" OR EXISTS (SELECT 1 FROM assignments a WHERE a.incident_id = i.id AND a.unit_id IN ({ids}))" if units else ""
-        rows = self.store.q(f"SELECT i.created_at, i.status, i.closed_at FROM incidents i WHERE i.status != 'dismissed' "
-                            f"AND (i.status != 'closed' OR i.closed_at > ?) AND (i.source_ref LIKE 'monitor:%'{on})",
-                            (since, *units))
-        return [(r["created_at"], r["closed_at"] if r["status"] == "closed" else None) for r in rows]
+        ours = "i.source_ref LIKE 'monitor:%'"
+        rows = self.store.q(f"SELECT i.id, i.created_at, i.status, i.closed_at, ({ours}{on}) AS mine FROM incidents i WHERE "
+                            f"i.status != 'dismissed' AND (i.status != 'closed' OR i.closed_at > ?)", (*units, since))
+        return [(r["created_at"], r["closed_at"] if r["status"] == "closed" else None) for r in rows
+                if r["mine"] or r["id"] in paged]
 
     def made(self, iid: int) -> float | None:
         r = self.store.one("SELECT created_at FROM incidents WHERE id = ?", (iid,))
@@ -456,21 +460,23 @@ def _digest(value: dict) -> str:
 
 class Responders:
     def __init__(self, mdb, people, calls, blob: AreaBlob | None = None, clock: Callable[[], float] = time.time,
-                 places: Callable[[], list[dict]] = list, rigs: CadRigs | None = None, auto: bool = False,
+                 places: Callable[[], list[dict]] = list, rigs: CadRigs | None = None,
+                 auto: Callable[[], bool] = lambda: False,
                  district: Callable[[], list[dict]] = list,
                  department: Callable[[float], list[tuple[float, float | None]]] = lambda since: []):
-        """mdb: the hub's MonitorDb (hub.sqlite). blob: the area object (None: in the area is unavailable). Lock order:
-        the area lock, then mdb's; the CAD and the object are never read or written under mdb's lock."""
+        """mdb: the hub's MonitorDb (hub.sqlite). blob: the area object (None: in the area is unavailable). auto: is
+        automatic duty on now. No lock is held while the CAD or the object is read or written."""
         self.mdb, self.people, self.calls, self.blob, self.clock = mdb, people, calls, blob, clock
         self.places = places            # the firehouses as the maps load them (cad.mapview.load_firehouses)
         self.rigs = rigs                # None: nobody is asked which rig they are getting (`rig_choice` off)
         self.on_change: Callable[[], None] | None = None               # an answer or a duty was written
         self.on_area: Callable[[], None] | None = None                 # who is listed as in the area may have changed
-        self.auto = auto                # automatic duty (#1275): a hub with both `area` and `responders`
+        self.auto = auto                # automatic duty (#1275): both `area` and `responders`, asked at every look
         self.district, self.department = district, department
-        self._circles: tuple[list, list] | None = None
-        self._area_lock = threading.RLock()
-        self._cache: tuple[dict, str | None, float] | None = None       # (people's values, tag, read at)
+        self._circles: tuple[list | None, list[dict]] = (None, [])     # (made from, the area circles)
+        self._moves = 0                 # moves when automatic duty does (it has no row for version() to see)
+        self._cache_lock = threading.Lock()                            # the copy only: never held over a store call
+        self._cache: tuple[dict, str | None, float] | None = None       # (the area object, tag, read at)
 
     # -- the database ---------------------------------------------------------------------------------------------
 
@@ -573,14 +579,11 @@ class Responders:
         r = max(per.values(), key=lambda r: (r[2], r[0]))
         return {"id": r[0], "device": r[1], "acted_at": r[2], "received_at": r[3], "body": json.loads(r[4]), "thing": r[5]}
 
-    @staticmethod
-    def _hand(db, person: str) -> dict | None:
-        """The person's last duty statement of their own (not automatic duty's)."""
-        for r in db.execute("SELECT id, device, acted_at, body, thing FROM responder_changes WHERE person = ? AND thing = "
-                            "'duty' AND applied = 1 ORDER BY id DESC", (person,)):
-            if not (body := json.loads(r[3])).get("auto"):
-                return {"id": r[0], "device": r[1], "acted_at": r[2], "body": body, "thing": r[4]}
-        return None
+    def _hand(self, person: str) -> dict | None:
+        """The person's last duty statement: every duty row is their own (automatic duty has none)."""
+        r = self._rows("SELECT id, acted_at, body FROM responder_changes WHERE person = ? AND thing = 'duty' AND applied "
+                       "= 1 ORDER BY id DESC LIMIT 1", (person,))
+        return {"id": r[0][0], "acted_at": r[0][1], "body": json.loads(r[0][2])} if r else None
 
     def _change(self, db, person: str, device: str, thing: str, current: Callable[[], dict | None], since: float,
                 seq: int, digest: str, acted: float, now: float, down: bool,
@@ -600,11 +603,8 @@ class Responders:
             return "unchanged" if cur is not None and cur["id"] == seen[0] else "superseded"
         check()
         # (another phone's value, or this phone's on another card of the call: seq says nothing, the tap does)
-        rival = cur
-        if cur is not None and cur["body"].get("auto"):          # by hand wins: only another hand's tap can be later
-            rival = self._hand(db, person)
         applied = not (last is not None and last > seq and not restarted) and not (
-            rival is not None and (rival["device"], rival["thing"]) != (device, thing) and rival["acted_at"] > acted)
+            cur is not None and (cur["device"], cur["thing"]) != (device, thing) and cur["acted_at"] > acted)
         db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, applied, "
                    "body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (person, device, thing, seq, digest, acted, now, int(applied), json.dumps(make(cur))))
@@ -813,9 +813,9 @@ class Responders:
     # -- for a screen nobody is "me" on (the web console) ----------------------------------------------------------
 
     def version(self) -> int:
-        """Moves with every change to an answer or to duty (none of them moves the CAD's rev)."""
+        """Moves with every change to an answer or to duty, automatic duty's too (none of them moves the CAD's rev)."""
         rows = self._rows("SELECT MAX(id) FROM responder_changes")
-        return (rows[0][0] if rows else None) or 0
+        return ((rows[0][0] if rows else None) or 0) + self._moves
 
     def glance(self, iids: list[int]) -> dict[int, dict]:
         """{call: {items, counts}} of those calls that have an answer to show. Reads only: nothing is linked (settle()
@@ -848,14 +848,31 @@ class Responders:
         now = next((s["name"] for s in self._sites() if s["id"] == stored["id"]), None)
         return {"id": stored["id"], "name": now or stored["name"]}
 
-    def _duty(self, row: dict | None) -> dict:
+    def _auto_of(self, person: str) -> dict | None:
+        """Their automatic duty as of now, from the copy in memory (no store call). It stands only while automatic duty
+        is on, under the same yes to sharing, and until they say anything of their duty themselves."""
+        if not self.auto() or self._cache is None:
+            return None
+        record = self._cache[0]["auto"].get(person)
+        if record is None or record["until"] <= self.clock():
+            return None
+        consent, hand = self._sharing(person), self._hand(person)
+        if not consent or consent["sharing"] != "on" or consent["gen"] != record["gen"] \
+                or (hand["id"] if hand else 0) != record["hand"]:
+            return None
+        return record
+
+    def _duty(self, row: dict | None, record: dict | None = None) -> dict:
+        """The person's own duty; record: their automatic one, which stands over the last thing they said."""
+        if record is not None:
+            return {"on": True, "since": record["since"], "until": record["until"], "updated_at": record["changed"],
+                    "place": self._place(record["place"]), "auto": True}
         if row is None:
             return {"on": False, "since": None, "until": None, "updated_at": None, "place": None}
         b = row["body"]
         on = b["on"] and b["until"] > self.clock()
         return {"on": on, "since": b["since"] if on else None, "until": b["until"] if on else None,
-                "updated_at": row["acted_at"], "place": self._place(b.get("place")) if on else None,
-                **({"auto": True} if on and b.get("auto") else {})}
+                "updated_at": row["acted_at"], "place": self._place(b.get("place")) if on else None}
 
     def set_duty(self, person: str, device: str, body: dict) -> dict:
         """PUT /api/v1/me/duty -> {result, current}. until is on the hub's clock."""
@@ -882,6 +899,8 @@ class Responders:
             if until is not None and not acted < until <= acted + DUTY_MAX_S:
                 raise Invalid("until: after the tap, and at most 7 days after it")
 
+        record = self._auto_of(person)                    # (not under the database's lock)
+
         def make(cur):
             if not on:
                 return {"on": False, "since": None, "until": None, "place": None}
@@ -890,11 +909,14 @@ class Responders:
             ends = until
             if ends is None:                                  # only the place changed: the duty runs as it did
                 # (an automatic one may be on its way out: made their own, it runs as any other)
-                ends = was["until"] if said and running and not was.get("auto") else acted + DUTY_S
+                ends = was["until"] if said and running and record is None else acted + DUTY_S
             where = was.get("place") if running else None
+            since = was["since"] if running else acted
+            if record is not None:
+                where, since = record["place"], record["since"]
             if said:                                          # (an id we don't know: no place, the duty stands)
                 where = next(({"id": s["id"], "name": s["name"]} for s in self._sites() if s["id"] == place), None)
-            return {"on": True, "since": was["since"] if running else acted, "until": ends, "place": where}
+            return {"on": True, "since": since, "until": ends, "place": where}
 
         with self._tx() as db:
             def current():
@@ -905,23 +927,28 @@ class Responders:
                                   make, check)
             cur = current()
         self._changed()
-        return {"result": result, "current": self._duty(cur), "last_seq": self._last_seq(person, device)}
+        return {"result": result, "current": self._duty(cur, self._auto_of(person)), "last_seq": self._last_seq(person, device)}
 
     def duty(self, me: str, device: str) -> dict:
         """GET /api/v1/duty, without server_time and rev: on duty now, longest first."""
         items, all_ = self.on_duty()
-        return {"items": items, "mine": self._duty(all_.get(me)), "places": self._sites(),
+        return {"items": items, "mine": self._duty(all_.get(me), self._auto_of(me)), "places": self._sites(),
                 "last_seq": self._last_seq(me, device)}
 
     def on_duty(self) -> tuple[list[dict], dict]:
-        """(who is on duty now, longest first; everyone's newest duty row)."""
+        """(who is on duty now, longest first; everyone's newest duty row). An automatic duty is listed with no end:
+        when it ends would tell others when the person left."""
         people = self.people.active()
         rows = self._rows("SELECT person, acted_at, body FROM responder_changes WHERE id IN (SELECT MAX(id) FROM "
                           "responder_changes WHERE thing = 'duty' AND applied = 1 GROUP BY person)")
         all_ = {p: {"acted_at": at, "body": json.loads(b)} for p, at, b in rows}
         items = []
-        for p, row in all_.items():
-            d = self._duty(row)
+        automatic = self._cache[0]["auto"] if self._cache is not None else {}
+        for p in {*all_, *automatic}:
+            record = self._auto_of(p)
+            d = self._duty(all_.get(p), record)
+            if record is not None:
+                d["until"] = None
             if d["on"] and p in people:
                 items.append({"person": people[p], "since": d["since"], "until": d["until"], "place": d["place"]})
         items.sort(key=lambda x: (x["since"], x["person"]["id"]))
@@ -929,39 +956,53 @@ class Responders:
 
     # -- in the area ----------------------------------------------------------------------------------------------
 
-    def _load(self, fresh: bool = False) -> tuple[dict, str | None]:
-        """(area lock held) {person: {inside, at, device, gen, seq, house, house_since}} and the object's tag. house:
-        the firehouse's id, "" at none, None not said."""
+    def _read(self) -> tuple[dict, str | None]:
+        """The area object now: {n, people: {person: {inside, at, device, gen, seq, house, house_since}}, auto: {person:
+        {gen, hand, since, arrived, place, left, until, changed}}} and its tag. house: the firehouse's id, "" at none,
+        absent: not said. auto: each running automatic duty as it is now, never what it was. n: counts the writes."""
         if self.blob is None:
             raise Unavailable("in the area is not set up on this hub")
-        if not fresh and self._cache is not None and self.clock() - self._cache[2] < BLOB_RELOAD_S:
-            return self._cache[0], self._cache[1]
         try:
             data, tag = self.blob.get()
-            values = json.loads(data)["people"] if data else {}
+            stored = json.loads(data) if data else {}
+            return {"n": stored.get("n", 0), "people": stored.get("people", {}), "auto": stored.get("auto", {})}, tag
         except Exception as e:  # noqa: BLE001 - whatever the store raised: never the values in the message
-            self._cache = None
             raise Unavailable(f"the area could not be read ({type(e).__name__})") from None
-        self._cache = (values, tag, self.clock())
-        return values, tag
+
+    def _keep(self, state: dict, tag: str | None) -> None:
+        with self._cache_lock:
+            if self._cache is None or state["n"] >= self._cache[0]["n"]:     # (not over a later write's)
+                self._cache = (state, tag, self.clock())
+
+    def _state(self) -> dict:
+        """The object as last seen, read again after BLOB_RELOAD_S. Not to be changed."""
+        kept = self._cache
+        if kept is None or self.clock() - kept[2] >= BLOB_RELOAD_S:
+            self._keep(*self._read())
+        return self._cache[0]
 
     def _save(self, edit: Callable[[dict], None]) -> None:
-        """(area lock held) edit(values) applied and written by compare-and-swap; expired values go with every write."""
+        """edit(state) applied and written by compare-and-swap; expired values and ended duties go with every write."""
         self._leader()
         for _ in range(BLOB_TRIES):
-            values, tag = self._load(fresh=True)    # never a cached copy: it can lack what must now go
-            new = {p: v for p, v in values.items() if v["at"] + AREA_S > self.clock()}
+            old, tag = self._read()                 # never the copy: it can lack what must now go
+            now = self.clock()
+            new = {"n": old["n"], "people": {p: v for p, v in old["people"].items() if v["at"] + AREA_S > now},
+                   "auto": {p: r for p, r in old["auto"].items() if r["until"] > now}}
             edit(new)
-            if new == values:
-                return
+            if new == old:
+                return self._keep(old, tag)
+            new["n"] += 1
             try:
-                tag = self.blob.put(json.dumps({"v": 1, "people": new}, sort_keys=True).encode(), tag)
+                tag = self.blob.put(json.dumps({"v": 1, **new}, sort_keys=True).encode(), tag)
             except BlobChanged:
                 continue
             except Exception as e:  # noqa: BLE001
-                self._cache = None
                 raise Unavailable(f"the area could not be written ({type(e).__name__})") from None
-            self._cache = (new, tag, self.clock())
+            self._keep(new, tag)
+            if new["auto"] != old["auto"]:
+                self._moves += 1
+                self._changed()
             return
         raise Unavailable("the area is being written elsewhere: try again")
 
@@ -980,7 +1021,7 @@ class Responders:
         c = self._sharing(person)
         v = None
         if c and c["sharing"] == "on":
-            v = self._value(c, self._load()[0].get(person))
+            v = self._value(c, self._state()["people"].get(person))
         return {"sharing": c["sharing"] if c else "off", "this_device": bool(c) and c["device"] == device,
                 "inside": v["inside"] if v else None, "reported_at": v["at"] if v else None,
                 "expires_at": v["at"] + AREA_S if v else None, "updated_at": c["acted_at"] if c else None}
@@ -997,49 +1038,53 @@ class Responders:
             raise Invalid("sharing (on, paused or off), seq and age_s only")
         digest = _digest({"sharing": sharing})
         self._person(person)
-        with self._area_lock:
-            listed = self._listed()
-            now = self.clock()
-            acted = now - age
-            with self._tx() as db:
-                cur = db.execute("SELECT sharing, device, acted_at, changed_by, gen FROM responder_sharing WHERE person = ?",
-                                 (person,)).fetchone()
-                mark = db.execute("SELECT seq, digest, acted_at FROM responder_sharing_seq WHERE person = ? AND device = ?",
-                                  (person, device)).fetchone()
-                restarted = bool(mark) and sharing != "on" and seq <= mark[0] and acted > mark[2] + RESTART_S
-                if mark and seq == mark[0] and digest != mark[1] and not restarted:
-                    raise SeqReused("this seq was used for something else")
-                gen = None
-                if mark and seq <= mark[0] and not restarted:
-                    result = "unchanged" if seq == mark[0] and cur and cur[0] == sharing else "superseded"
+        listed = self._listed()
+        now = self.clock()
+        acted = now - age
+        with self._tx() as db:
+            cur = db.execute("SELECT sharing, device, acted_at, changed_by, gen FROM responder_sharing WHERE person = ?",
+                             (person,)).fetchone()
+            mark = db.execute("SELECT seq, digest, acted_at FROM responder_sharing_seq WHERE person = ? AND device = ?",
+                              (person, device)).fetchone()
+            restarted = bool(mark) and sharing != "on" and seq <= mark[0] and acted > mark[2] + RESTART_S
+            if mark and seq == mark[0] and digest != mark[1] and not restarted:
+                raise SeqReused("this seq was used for something else")
+            gen = None
+            if mark and seq <= mark[0] and not restarted:
+                result = "unchanged" if seq == mark[0] and cur and cur[0] == sharing else "superseded"
+            else:
+                db.execute("INSERT OR REPLACE INTO responder_sharing_seq (person, device, seq, digest, acted_at) VALUES "
+                           "(?, ?, ?, ?, ?)", (person, device, seq, digest, acted))
+                if cur and cur[3] != device and cur[2] > acted:       # another phone's later tap
+                    result = "superseded"
                 else:
-                    db.execute("INSERT OR REPLACE INTO responder_sharing_seq (person, device, seq, digest, acted_at) VALUES "
-                               "(?, ?, ?, ?, ?)", (person, device, seq, digest, acted))
-                    if cur and cur[3] != device and cur[2] > acted:       # another phone's later tap
-                        result = "superseded"
-                    else:
-                        result = "applied"
-                        phone = device if sharing == "on" or cur is None else cur[1]
-                        # on while already on, from the same phone: the same switch-on, its value still counts
-                        same = bool(cur) and sharing == "on" and cur[0] == "on" and cur[1] == device
-                        gen = None if same else secrets.token_hex(8)
-                        db.execute("INSERT OR REPLACE INTO responder_sharing (person, sharing, device, acted_at, gen, "
-                                   "changed_by) VALUES (?, ?, ?, ?, ?, ?)",
-                                   (person, sharing, phone, acted, cur[4] if same else gen, device))
-            if self._sharing(person) and self._sharing(person)["sharing"] != "on":
-                self._end_auto(person)
-                self._save(lambda v: v.pop(person, None))
-            elif gen is not None:
-                try:
-                    self._save(lambda v: v.pop(person, None))        # the old switch-on's value: not this one's
-                except Unavailable:
-                    pass                                             # (its gen no longer matches: never shown)
-            self._area_changed(listed)
-            return {"result": result, "current": self._mine(person, device), "last_seq": self._area_seq(person, device)}
+                    result = "applied"
+                    phone = device if sharing == "on" or cur is None else cur[1]
+                    # on while already on, from the same phone: the same switch-on, its value still counts
+                    same = bool(cur) and sharing == "on" and cur[0] == "on" and cur[1] == device
+                    gen = None if same else secrets.token_hex(8)
+                    db.execute("INSERT OR REPLACE INTO responder_sharing (person, sharing, device, acted_at, gen, "
+                               "changed_by) VALUES (?, ?, ?, ?, ?, ?)",
+                               (person, sharing, phone, acted, cur[4] if same else gen, device))
+        def forget(state):
+            state["people"].pop(person, None)
+            state["auto"].pop(person, None)
+
+        if self._sharing(person) and self._sharing(person)["sharing"] != "on":
+            self._moves += 1                             # (an automatic duty under the old yes no longer stands)
+            self._changed()
+            self._save(forget)
+        elif gen is not None:
+            try:
+                self._save(forget)                       # the old switch-on's: not this one's
+            except Unavailable:
+                pass                                     # (its gen no longer matches: never shown)
+        self._area_changed(listed)
+        return {"result": result, "current": self._mine(person, device), "last_seq": self._area_seq(person, device)}
 
     def _area_seq(self, person: str, device: str) -> int | None:
         """_last_seq, and the reports' (kept with the value, not in the database)."""
-        v = self._load()[0].get(person) if self.blob is not None else None
+        v = self._state()["people"].get(person) if self.blob is not None else None
         seqs = [self._last_seq(person, device), v["seq"] if v and v["device"] == device else None]
         return max((x for x in seqs if x is not None), default=None)
 
@@ -1060,88 +1105,94 @@ class Responders:
             if not isinstance(at, str) or len(at) > 64 or not 0 <= for_s <= FOR_MAX_S:
                 raise Invalid(f"at: a firehouse's id or empty; for_s: 0 to {FOR_MAX_S:.0f}")
         self._person(person)
-        with self._area_lock:
-            consent = self._sharing(person)
-            if consent is None or consent["sharing"] != "on":
-                raise AreaOff("sharing is off or paused")
-            if consent["device"] != device:
-                raise OtherDevice("another of your phones reports")
-            house = None if at is None else at if inside and any(s["id"] == at for s in self._sites()) else ""
-            listed = self._listed()
-            out = {"result": "applied"}
+        consent = self._sharing(person)
+        if consent is None or consent["sharing"] != "on":
+            raise AreaOff("sharing is off or paused")
+        if consent["device"] != device:
+            raise OtherDevice("another of your phones reports")
+        house = None if at is None else at if inside and any(s["id"] == at for s in self._sites()) else ""
+        listed = self._listed()
+        out = {"result": "applied"}
 
-            def edit(values):
-                out["result"] = "applied"
-                old = values.get(person)
-                old = old if old and old["gen"] == consent["gen"] else None
-                if old:
-                    restarted = not inside and seq <= old["seq"] and self.clock() - age > old["at"] + RESTART_S
-                    if old["seq"] == seq and not restarted:
-                        if old["inside"] != inside or (house is not None and old.get("house") != house):
-                            raise SeqReused("this seq was used for something else")
-                        out["result"] = "unchanged"
-                        return
-                    if old["seq"] > seq and not restarted:
-                        out["result"] = "superseded"
-                        return
-                if age >= AREA_S:
+        def edit(state):
+            out["result"] = "applied"
+            values = state["people"]
+            old = values.get(person)
+            old = old if old and old["gen"] == consent["gen"] else None
+            if old:
+                restarted = not inside and seq <= old["seq"] and self.clock() - age > old["at"] + RESTART_S
+                if old["seq"] == seq and not restarted:
+                    if old["inside"] != inside or (house is not None and old.get("house") != house):
+                        raise SeqReused("this seq was used for something else")
+                    out["result"] = "unchanged"
+                    return
+                if old["seq"] > seq and not restarted:
                     out["result"] = "superseded"
                     return
-                entry = {"inside": inside, "at": self.clock() - age, "device": device, "gen": consent["gen"], "seq": seq}
-                if house is not None:
-                    since = self.clock() - for_s
-                    if old and old.get("house") == house and abs(old["house_since"] - since) <= SAME_S:
-                        since = old["house_since"]
-                    entry.update(house=house, house_since=since)
-                elif old and inside and "house" in old:          # says nothing of firehouses: what was said stands
-                    entry.update(house=old["house"], house_since=old["house_since"])
-                values[person] = entry
-
-            self._save(edit)
+            if age >= AREA_S:
+                out["result"] = "superseded"
+                return
+            entry = {"inside": inside, "at": self.clock() - age, "device": device, "gen": consent["gen"], "seq": seq}
             if house is not None:
-                self._reconcile(person)
-            self._area_changed(listed)
-            return {"result": out["result"], "current": self._mine(person, device),
-                    "last_seq": self._area_seq(person, device)}
+                since = self.clock() - for_s
+                if old and old.get("house") == house and abs(old["house_since"] - since) <= SAME_S:
+                    since = old["house_since"]
+                entry.update(house=house, house_since=since)
+            elif not inside:                                 # out of the area: at no firehouse either
+                gone = old and old.get("house") == ""
+                entry.update(house="", house_since=old["house_since"] if gone else entry["at"])
+            elif old and "house" in old:                     # says nothing of firehouses: what was said stands
+                entry.update(house=old["house"], house_since=old["house_since"])
+            values[person] = entry
+            if self.auto():
+                self._step(state, person, self._calls())
+
+        self._save(edit)
+        self._area_changed(listed)
+        return {"result": out["result"], "current": self._mine(person, device),
+                "last_seq": self._area_seq(person, device)}
 
     def area(self, me: str, device: str) -> dict:
-        """GET /api/v1/area, without server_time and rev: who is in, my own sharing, what to watch."""
+        """GET /api/v1/area, without server_time and rev: who is in, my own sharing, what to watch. When someone was
+        found is told to that person only."""
         people = self.people.active()
-        regions = self.regions()                 # (not under the lock: the first time takes a moment)
-        with self._area_lock:
-            values = self._load()[0]
-            items = []
-            for p, entry in values.items():
-                v = self._value(self._sharing(p), entry)
-                if v and v["inside"] and p in people:
-                    items.append({"person": people[p], "reported_at": v["at"], "expires_at": v["at"] + AREA_S})
-            items.sort(key=lambda x: x["person"]["id"])
-            return {"items": items, "mine": self._mine(me, device), "boundary": None, "regions": regions,
-                    "last_seq": self._area_seq(me, device)}
+        items = []
+        for p, entry in self._state()["people"].items():
+            v = self._value(self._sharing(p), entry)
+            if v and v["inside"] and p in people:
+                own = {"reported_at": v["at"], "expires_at": v["at"] + AREA_S} if p == me else {}
+                items.append({"person": people[p], **own})
+        items.sort(key=lambda x: x["person"]["id"])
+        return {"items": items, "mine": self._mine(me, device), "boundary": None, "regions": self.regions(),
+                "last_seq": self._area_seq(me, device)}
+
+    def _houses(self) -> list[dict]:
+        return [{"id": s["id"], "kind": "firehouse", "lat": s["lat"], "lon": s["lon"], "radius_m": FIREHOUSE_M}
+                for s in self._sites()[:REGIONS]] if self.auto() else []
 
     def regions(self) -> list[dict]:
-        """The circles a phone watches: each firehouse (where the hub does automatic duty), then the district of the
-        first one covered in what is left of iOS's 20."""
-        sites = self._sites()
-        houses = [{"id": s["id"], "kind": "firehouse", "lat": s["lat"], "lon": s["lon"], "radius_m": FIREHOUSE_M}
-                  for s in sites[:REGIONS]] if self.auto else []
-        shapes = self.district()
-        if self._circles is None or self._circles[0] != [shapes, sites[:1], len(houses)]:
-            home = area_circles.around(shapes, sites[0]["lon"], sites[0]["lat"]) if sites else None
-            found = area_circles.cover(home, REGIONS - len(houses)) if home else []
-            self._circles = ([shapes, sites[:1], len(houses)],
-                             [{"id": f"area-{i}", "kind": "area", "lat": lat, "lon": lon, "radius_m": r}
-                              for i, (lat, lon, r) in enumerate(found, 1)])
-        return houses + self._circles[1]
+        """The circles a phone watches: each firehouse (where the hub does automatic duty), then the area's, as
+        work_out_circles() last made them."""
+        houses = self._houses()
+        return houses + self._circles[1][:REGIONS - len(houses)]
+
+    def work_out_circles(self) -> None:
+        """The district of the first firehouse covered with what is left of iOS's 20. Takes a second or two, so it is
+        done in the background, again only when the shapes or the firehouses change."""
+        sites, shapes, room = self._sites(), self.district(), REGIONS - len(self._houses())
+        made_from = [shapes, sites[:1], room]
+        if self._circles[0] == made_from:
+            return
+        home = area_circles.around(shapes, sites[0]["lon"], sites[0]["lat"]) if sites else None
+        self._circles = (made_from, [{"id": f"area-{i}", "kind": "area", "lat": lat, "lon": lon, "radius_m": r}
+                                     for i, (lat, lon, r) in enumerate(area_circles.cover(home, room) if home else [], 1)])
 
     def _listed(self) -> frozenset | None:
-        """(area lock held) Who is in, to tell whether that changed."""
-        if self.blob is None:
+        """Who is in, as far as the copy in memory knows, to tell whether that changed."""
+        if self._cache is None:
             return None
-        try:
-            return frozenset(p for p, e in self._load()[0].items() if (v := self._value(self._sharing(p), e)) and v["inside"])
-        except Unavailable:
-            return None
+        return frozenset(p for p, e in self._cache[0]["people"].items()
+                         if (v := self._value(self._sharing(p), e)) and v["inside"])
 
     def _area_changed(self, before: frozenset | None) -> None:
         if self.on_area is not None and (before is None or self._listed() != before):
@@ -1152,149 +1203,124 @@ class Responders:
 
     # -- automatic duty (#1275, docs/mobile-api.md section 10.3) --------------------------------------------------
 
-    _DUTY_ROW = ("SELECT body FROM responder_changes WHERE person = ? AND thing = 'duty' AND applied = 1 ORDER BY id DESC "
-                 "LIMIT 1")
+    def _calls(self) -> Callable[[float], list]:
+        """department(), each time asked for once."""
+        return functools.cache(self.department)
 
-    def _duty_row(self, person: str, db=None) -> dict | None:
-        """db: inside a transaction (the database's lock is held, and is not one to take twice)."""
-        r = db.execute(self._DUTY_ROW, (person,)).fetchall() if db else self._rows(self._DUTY_ROW, (person,))
-        return json.loads(r[0][0]) if r else None
-
-    def _auto_row(self, db, person: str, body: dict, now: float) -> None:
-        """A change of automatic duty: a duty row of no phone, so it moves no phone's seq."""
-        db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, applied, "
-                   "body) VALUES (?, '', 'duty', 0, '', ?, ?, 1, ?)", (person, now, now, json.dumps(body)))
-
-    def _end_auto(self, person: str) -> None:
-        """Sharing off or paused, the phone revoked, the person deactivated: an automatic duty ends at once."""
-        row = self._duty_row(person)
-        if not row or not row.get("auto") or not row["on"]:
-            return
-        with self._tx() as db:
-            self._auto_row(db, person, {"on": False, "since": None, "until": None, "place": None, "auto": True,
-                                        "stay": row["stay"]}, self.clock())
-        self._changed()
-
-    def _leave_end(self, left: float, arrived: float) -> float:
+    def _leave_end(self, left: float, arrived: float, calls) -> float:
         """When the duty of someone who left then ends: LEAVE_S after, or after the close of a department call open in
         that time, never more than HOLD_S after leaving."""
         end, cap = left + LEAVE_S, left + HOLD_S
-        calls = self.department(left)
+        rows = calls(left)
         more = True
         while more:
             more = False
-            for made, closed in calls:
+            for made, closed in rows:
                 if made < end and (closed is None or closed > left):
                     until = cap if closed is None else min(cap, closed + LEAVE_S)
                     if until > end:
                         end, more = until, True
         return min(end, arrived + DUTY_S)
 
-    def _reconcile(self, person: str) -> None:
-        """(area lock held) Automatic duty brought up to what the person's phone last said, and to the calls. Duty set
-        by hand is never changed."""
-        if not self.auto or person not in self.people.active():
-            return
-        value = self._value(self._sharing(person), self._load()[0].get(person))
+    def _step(self, state: dict, person: str, calls) -> None:
+        """state["auto"][person] brought up to what their phone last said, and to the calls. A duty that has ended is
+        dropped, and nothing brings it back. Duty set by hand is never changed."""
+        record = state["auto"].pop(person, None)
+        consent, hand, now = self._sharing(person), self._hand(person), self.clock()
+        hand_id = hand["id"] if hand else 0
+        if record and not (consent and consent["sharing"] == "on" and consent["gen"] == record["gen"]
+                           and hand_id == record["hand"] and record["until"] > now):
+            record = None
+        value = self._value(consent, state["people"].get(person))
         house = value.get("house") if value else None
-        row = self._duty_row(person)
-        auto = row if row and row.get("auto") else None
-        if not house and not (auto and auto["on"]):
-            return
-        now = self.clock()
         since = value["house_since"] if house is not None else None
-        place = next(({"id": s["id"], "name": s["name"]} for s in self._sites() if s["id"] == house), None)             if house else None
-        with self._tx() as db:
-            hand = self._hand(db, person)
-        # a stay counts only if it began after the last hand statement, and where that was "on", after it ended
+        place = next(({"id": s["id"], "name": s["name"]} for s in self._sites() if s["id"] == house), None) \
+            if house else None
+        # a stay counts only if it began after their last statement, and where that was "on", after it ended
         after = -math.inf if hand is None else hand["body"]["until"] if hand["body"]["on"] else hand["acted_at"]
         arrived = bool(place) and now - since >= ARRIVE_S and since > after
-        new = None
-        if auto and auto["on"]:
-            left, until = auto["left"], auto["until"]
-            if left is not None:
-                until = self._leave_end(left, auto["arrived"])
-            live = until > now or auto["until"] > now
-            if live:
-                if house == auto["place"]["id"] and (left is None or since <= auto["until"]):
-                    new = {**auto, "stay": since, "left": None, "until": auto["arrived"] + DUTY_S}
-                elif arrived and since > auto["arrived"]:        # another firehouse
-                    new = {**auto, "place": place, "arrived": since, "stay": since, "left": None, "until": since + DUTY_S}
-                else:
-                    if left is None and house is not None and house != auto["place"]["id"]:
-                        left = max(since, auto["arrived"])
-                        until = self._leave_end(left, auto["arrived"])
-                    if left is not None:
-                        short = left - auto["arrived"] < ARRIVE_S                  # a short visit: at once
-                        new = {**auto, "left": left, "until": min(now, auto["until"]) if short else until}
-        if (new is None or new["until"] <= now) and arrived and since + DUTY_S > now \
-                and (auto is None or abs(since - auto["stay"]) > SAME_S) and not (auto and auto["on"] and auto["until"] > now):
-            new = {"on": True, "since": since, "until": since + DUTY_S, "place": place, "auto": True, "arrived": since,
-                   "stay": since, "left": None}
-        if new is None or new == row:
-            return
-        with self._tx() as db:
-            if self._duty_row(person, db) != row:                    # their own hand got in between: theirs
-                return
-            self._auto_row(db, person, new, now)
-        self._changed()
+        if record:
+            if house == record["place"]["id"]:
+                if record["left"] is not None:                     # back before it ended: it carries on
+                    record = {**record, "left": None, "until": record["arrived"] + DUTY_S, "changed": now}
+            elif arrived and since > record["arrived"]:            # another firehouse
+                record = {**record, "place": place, "arrived": since, "left": None, "until": since + DUTY_S,
+                          "changed": now}
+            else:
+                left = record["left"]
+                if left is None and house is not None:
+                    left = max(since, record["arrived"])
+                if left is not None:
+                    short = left - record["arrived"] < ARRIVE_S    # a short visit: at once
+                    until = now if short else self._leave_end(left, record["arrived"], calls)
+                    if until <= now:
+                        record = None
+                    elif (left, until) != (record["left"], record["until"]):
+                        record = {**record, "left": left, "until": until, "changed": now}
+        elif arrived and since + DUTY_S > now:
+            record = {"gen": consent["gen"], "hand": hand_id, "since": since, "arrived": since, "place": place,
+                      "left": None, "until": since + DUTY_S, "changed": now}
+        if record:
+            state["auto"][person] = record
 
     def reconcile(self) -> None:
-        """REQUIRED with `auto`: called every few seconds and when calls change, on the leader. Nothing else turns a
-        waiting arrival into duty, or moves the end of a held one."""
-        if not self.auto or self.blob is None:
+        """REQUIRED with `area`: called every few seconds, on the leader. What no longer counts leaves the object, and
+        nothing else turns a waiting arrival into duty or moves the end of a held one."""
+        if self.blob is None:
             return
         self._leader()
-        with self._area_lock:
-            people = set(self._load()[0])
-            people |= {p for p, b in self._rows("SELECT person, body FROM responder_changes WHERE id IN (SELECT MAX(id) "
-                                                "FROM responder_changes WHERE thing = 'duty' AND applied = 1 GROUP BY "
-                                                "person)") if '"auto": true' in b}
-            for p in sorted(people):
-                self._reconcile(p)
+        listed = self._listed()
+
+        def edit(state):
+            active, calls = self.people.active(), self._calls()
+            for p in list(state["people"]):
+                if p not in active or self._value(self._sharing(p), state["people"][p]) is None:
+                    del state["people"][p]
+            for p in sorted({*state["people"], *state["auto"]}):
+                if p not in active:
+                    state["auto"].pop(p, None)
+                elif self.auto():
+                    self._step(state, p, calls)
+                else:
+                    state["auto"].pop(p, None)               # automatic duty off: none is left to come back
+
+        self._save(edit)
+        self._area_changed(listed)
 
     # -- what the hub calls ---------------------------------------------------------------------------------------
 
     def _off(self, where: str, args: tuple) -> None:
-        """(area lock held) Sharing turned off for these rows, and their values forgotten."""
+        """Sharing turned off for these rows. Their values and automatic duty stop counting with that; reconcile()
+        takes them out of the object, so that signing out waits for no store."""
         gone = [r[0] for r in self._rows(f"SELECT person FROM responder_sharing WHERE {where}", args)]
         if not gone:
             return
+        listed = self._listed()
         with self._tx() as db:
             for p in gone:
                 db.execute("UPDATE responder_sharing SET sharing = 'off', acted_at = ?, gen = ?, changed_by = '' WHERE "
                            "person = ? AND sharing != 'off'", (self.clock(), secrets.token_hex(8), p))
-        for p in gone:
-            self._end_auto(p)
-        if self.blob is not None:
-            listed = self._listed()
-            self._save(lambda v: [v.pop(p, None) for p in gone])
-            self._area_changed(listed)
+        self._moves += 1
+        self._changed()
+        self._area_changed(listed)
 
     def forget(self, person: str) -> None:
-        """A person was deactivated: sharing off, in or out forgotten. Their answers and duty stay for the history and
-        are hidden while they are inactive (every read asks who is active)."""
+        """A person was deactivated: sharing off. Their answers and duty stay for the history and are hidden while they
+        are inactive (every read asks who is active)."""
         self._leader()
-        with self._area_lock:
-            self._off("person = ?", (person,))
+        self._off("person = ?", (person,))
 
     def device_revoked(self, device: str) -> None:
         self._leader()
-        with self._area_lock:
-            self._off("device = ?", (device,))
+        self._off("device = ?", (device,))
 
     def sweep(self) -> None:
-        """Now and then, on the leader: inactive people forgotten, expired values dropped from the object (it is
-        otherwise rewritten only by a report), and history older than a year deleted."""
+        """Now and then, on the leader: inactive people's sharing off and history older than a year deleted."""
         self._leader()
         active = self.people.active()
-        with self._area_lock:
-            for (p,) in self._rows("SELECT person FROM responder_sharing WHERE sharing != 'off'"):
-                if p not in active:
-                    self._off("person = ?", (p,))
-            if self.blob is not None:                        # nothing left of anyone who is not sharing
-                self._save(lambda v: [v.pop(p) for p in list(v)
-                                      if p not in active or self._value(self._sharing(p), v[p]) is None])
+        for (p,) in self._rows("SELECT person FROM responder_sharing WHERE sharing != 'off'"):
+            if p not in active:
+                self._off("person = ?", (p,))
         now = self.clock()
         if not self._rows("SELECT 1 FROM responder_changes WHERE received_at < ? LIMIT 1", (now - KEEP_S,)):
             return

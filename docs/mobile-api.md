@@ -2059,8 +2059,10 @@ absence under 10 minutes as the same stay, so a wandering fix at the edge is not
 firehouse (#1273, [§10.5](#105-profiles-and-titles-1273-spec-only): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
 still be that one.
 
-**Kept.** A waiting arrival is in the area's overwritten object (10.4), not in `hub.sqlite`. An automatic duty is a duty:
-its changes are kept 1 year like the others, so the history does show when the person was on at which firehouse.
+**Kept (changed 2026-12-26).** An automatic duty, like a waiting arrival, is only in the area's overwritten object
+(10.4), as it is now. Nothing of it is in `hub.sqlite`: there is no history of when anyone came or went. Duty set by
+hand is kept 1 year as before. **What others see** of an automatic duty: that the person is on duty and where, with
+`until` null; when it ends is told to that person only (`mine`).
 
 **Live updates (#561).** Two change kinds, both visible to every signed-in person: `responders`
 (id: the incident's) and `duty` (id: `roster`). The entry's `rev` hashes what everyone sees (the items); the GET's `rev`
@@ -2103,7 +2105,8 @@ stays, for a client built before this.
   not sent, and the others may still see the old value until it arrives or expires.
 - **What can be relied on.** iOS wakes the app for a region, usually within minutes, with no promise. Do not rely on it
   after a force-quit, or after a restart until the phone is unlocked and the app has run. Not verified on a phone.
-- **What others see:** only who is in. Out, paused, off and expired are the same: not listed.
+- **What others see:** only who is in. Out, paused, off and expired are the same: not listed. When a person was found
+  there (`reported_at`, `expires_at`) is told to that person only.
 - **Kept:** the current value only (in or out, the firehouse and since when), overwritten. No audit row, no change-log entry, and the value is never in
   `hub.sqlite`, whose replicas keep earlier versions. So that a deploy does not empty the list, it is one S3 object
   overwritten in place, in a bucket with versioning off (the handler's PR must check it). The choice to

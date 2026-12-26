@@ -253,6 +253,7 @@ def test_a_deactivated_person_drops_off_and_their_rows_stay(hub):
         db.execute("UPDATE operators SET active = 0 WHERE id = ?", (int(hub.id["val"]),))
     assert hub.listed(iid) == [] and hub.r.duty(hub.id["casey"], "p1")["items"] == [] and hub.inside() == []
     hub.r.sweep()
+    hub.r.reconcile()
     assert b"inside" not in hub.blob.data
     assert hub.mdb.db.execute("SELECT sharing FROM responder_sharing").fetchone()[0] == "off"
     assert hub.mdb.db.execute("SELECT COUNT(*) FROM responder_changes").fetchone()[0] == 2
@@ -634,8 +635,10 @@ def test_area_store_down_is_a_503_and_the_retry_finishes_the_pause(hub):
     hub.blob.fail = True
     with pytest.raises(R.Unavailable):
         hub.share("paused", seq=3)
+    assert hub.inside() == []                                  # the pause is already known
+    hub.clock.t += R.BLOB_RELOAD_S
     with pytest.raises(R.Unavailable):
-        hub.inside()                                           # never a guess while the store is down
+        hub.inside()                                           # never an old guess while the store is down
     hub.blob.fail = False
     assert hub.inside() == []                                  # hidden, even before the object is rewritten
     assert hub.share("paused", seq=3)["result"] == "unchanged"
@@ -887,14 +890,14 @@ def test_revoking_a_phone_turns_off_only_its_owner(hub):
     assert hub.inside() == ["Casey"]
 
 
-def test_a_revoke_the_store_missed_is_finished_by_the_next(hub):
+def test_a_revoke_waits_for_no_store(hub):
     hub.share()
     hub.report()
     hub.blob.fail = True
-    with pytest.raises(R.Unavailable):
-        hub.r.device_revoked("p1")
-    hub.blob.fail = False
     hub.r.device_revoked("p1")
+    assert hub.inside() == []
+    hub.blob.fail = False
+    hub.r.reconcile()
     assert json.loads(hub.blob.data)["people"] == {}
 
 

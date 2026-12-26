@@ -18,7 +18,8 @@ class Auto(Hub):
     def __init__(self, tmp_path):
         super().__init__(tmp_path)
         self.r.places = lambda: SITES
-        self.r.auto = True
+        self.on = True
+        self.r.auto = lambda: self.on
         self.r.department = lambda since: R.CadCalls(self.cad.store).department(since, [])
         self.pinged = []
         self.r.on_area = lambda: self.pinged.append(1)
@@ -223,7 +224,7 @@ def test_an_older_hand_tap_from_another_phone_still_loses_to_the_newer_hand(hub)
 
 
 def test_without_both_flags_nothing_is_set(hub):
-    hub.r.auto = False
+    hub.on = False
     hub.at()
     hub.wait(H)
     assert not hub.mine()["on"]
@@ -246,14 +247,87 @@ def test_an_unknown_firehouse_is_none_and_nothing_else_can_be_sent(hub):
             hub.r.report_area(hub.id["val"], "p1", {**body, "seq": 99, "age_s": 0})
 
 
-def test_where_a_phone_is_stays_out_of_hub_sqlite(hub):
+def test_hub_sqlite_holds_nothing_of_anyones_comings_and_goings(hub):
+    """After a day of them, and after switching off: no firehouse, no time of arriving or leaving, not one duty row."""
+    for _ in range(4):
+        hub.at("two")
+        hub.wait(H)
+        hub.at("")
+        hub.wait(2 * H)
     hub.at("two")
-    dump = "\n".join(hub.mdb.db.iterdump())
-    assert "Station 2" not in dump and '"two"' not in dump
-    assert json.loads(hub.blob.data)["people"][hub.id["val"]]["house"] == "two"
+    hub.wait(H)
+    assert hub.mine()["auto"]
+
+    def nothing():
+        dump = "\n".join(hub.mdb.db.iterdump())
+        assert "Station 2" not in dump and '"two"' not in dump and "arrived" not in dump
+        assert hub.mdb.db.execute("SELECT COUNT(*) FROM responder_changes").fetchone()[0] == 0
+
+    nothing()
+    assert json.loads(hub.blob.data)["auto"][hub.id["val"]]["place"]["id"] == "two"
+    hub.share("off")
+    nothing()
+    stored = json.loads(hub.blob.data)
+    assert stored["auto"] == {} and stored["people"] == {} and "two" not in hub.blob.data.decode()
+
+
+def test_others_are_told_neither_when_it_ends_nor_when_they_were_found(hub):
+    arrived(hub)
+    hub.at("")
+    items = hub.r.duty(hub.id["casey"], "c1")["items"]
+    assert items[0]["until"] is None and items[0]["place"]["id"] == "one" and hub.mine()["until"] == hub.clock() + 30 * MIN
+    hub.at()
+    assert set(hub.r.area(hub.id["casey"], "c1")["items"][0]) == {"person"}
+    assert set(hub.r.area(hub.id["val"], "p1")["items"][0]) == {"person", "reported_at", "expires_at"}
+
+
+def test_switching_area_off_hides_it_at_once_and_ends_it(hub):
+    arrived(hub)
+    hub.on = False
+    assert not hub.mine()["on"] and hub.r.duty(hub.id["casey"], "c1")["items"] == []
+    hub.wait(MIN)
+    assert json.loads(hub.blob.data)["auto"] == {}
+
+
+def test_out_of_the_area_ends_it_like_leaving(hub):
+    arrived(hub)
+    hub.report(inside=False)
+    assert hub.mine()["until"] == hub.clock() + 30 * MIN
+
+
+def test_a_county_call_our_page_joined_holds_it(hub):
+    arrived(hub)
+    iid = hub.call()
+    calls = R.CadCalls(hub.cad.store)
+    joined = calls._q
+    calls._q = lambda sql, args: [{"incident_id": iid}] if "source_reports" in sql else joined(sql, args)
+    hub.r.department = lambda since: calls.department(since, [])
+    left = hub.clock()
+    hub.at("")
+    assert hub.mine()["until"] == left + 4 * H
+
+
+def test_an_ended_duty_does_not_come_back(hub):
+    arrived(hub)
+    hub.at("")
+    hub.page()
+    hub.r.department = lambda since: []
+    hub.wait(31 * MIN)
+    assert not hub.mine()["on"]
+    hub.r.department = lambda since: R.CadCalls(hub.cad.store).department(since, [])
+    hub.wait(MIN)
+    assert not hub.mine()["on"]
+
+
+def test_signing_out_and_reading_wait_for_no_store(hub):
+    arrived(hub)
+    hub.blob.fail = True
+    hub.r.device_revoked("p1")
+    assert not hub.mine()["on"]
 
 
 def test_the_apps_are_told_when_who_is_in_changes(hub):
+    hub.pinged.clear()
     hub.at()
     hub.at()
     assert len(hub.pinged) == 1
@@ -270,6 +344,8 @@ def square(lat, lon, size):
 def test_the_circles_cover_the_district_around_the_first_firehouse_only(hub):
     home, county = square(9.99, 19.99, 0.02), square(9.0, 19.0, 3.0)
     hub.r.district = lambda: [county, home]
+    assert [r["kind"] for r in hub.r.regions()] == ["firehouse", "firehouse"]      # worked out in the background
+    hub.r.work_out_circles()
     regions = hub.r.regions()
     assert len(regions) <= 20 and [r["id"] for r in regions[:2]] == ["one", "two"]
     circles = [r for r in regions if r["kind"] == "area"]
@@ -333,3 +409,15 @@ def test_the_s3_object_is_written_by_compare_and_swap_and_never_in_a_versioned_b
         blob.put(b"{}", "old")
     with pytest.raises(RuntimeError):
         S3AreaBlob("example", S3("Enabled")).get()
+    with pytest.raises(RuntimeError):
+        S3AreaBlob("example", S3("Suspended")).get()
+
+
+def test_a_store_that_is_down_holds_up_nothing_else_of_the_hubs_look(hub):
+    from sizeup.api.v1.responding import ResponderService
+    logs, settled = [], []
+    hub.r.settle = lambda: settled.append(1)
+    hub.blob.fail = True
+    service = ResponderService(hub.r, hub.cad, lambda: True, logs.append)
+    service.turn()
+    assert settled == [1] and logs == ["responders: Unavailable"]

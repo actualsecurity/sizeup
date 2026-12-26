@@ -15,9 +15,11 @@ class S3AreaBlob:
     def _s3(self):
         if self._client is None:
             import boto3
-            self._client = boto3.client("s3")
+            from botocore.config import Config
+            # short: a phone waits on its own report, and a store that is down must not hold the hub's look up
+            self._client = boto3.client("s3", config=Config(connect_timeout=2, read_timeout=3, retries={"max_attempts": 2}))
         if not self._checked:
-            if self._client.get_bucket_versioning(Bucket=self.bucket).get("Status") == "Enabled":
+            if self._client.get_bucket_versioning(Bucket=self.bucket).get("Status") in ("Enabled", "Suspended"):     # (suspended still has old ones)
                 raise RuntimeError("the bucket keeps old versions")
             self._checked = True
         return self._client

@@ -99,7 +99,7 @@ const Responding = (() => {
     show(box, on() && !!data);
     if (!on() || !data) return;
     const now = serverNow();
-    const items = data.duty.filter((d) => d.until > now);
+    const items = data.duty.filter((d) => d.until === null || d.until > now);     // (null: automatic duty)
     const open = box.classList.contains("open");
     setText($("#duty-n"), `· ${items.length}`);
     show($("#duty-stale"), stale);
@@ -115,8 +115,8 @@ const Responding = (() => {
       who.title = [nameOfPerson(d), d.name && d.callsign, `on since ${fmtTime(d.since)}`].filter(Boolean).join(" · ");
       const at = el("span", "duty-at dim", d.place || "");
       at.title = d.place || "";
-      const end = el("span", "duty-end", `to ${fmtTime(d.until)}`);
-      end.title = "On duty until";
+      const end = el("span", "duty-end", d.until === null ? "" : `to ${fmtTime(d.until)}`);
+      if (d.until !== null) end.title = "On duty until";
       li.append(who, at, end);
       return li;
     }));
