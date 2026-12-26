@@ -453,7 +453,7 @@ def test_every_device_route_is_a_401_for_every_bad_credential(rig):
     tok = rig.sign_in(CASEY)
     cases = bad_credentials(rig, tok["access_token"])
     for route in device_routes(rig):
-        path = route.path.replace("{id}", "x").replace("{key}", "x")
+        path = route.path.replace("{id}", "x").replace("{key}", "x").replace("{page}", "1")
         for name, (headers, want) in cases.items():
             s, body = rig.api(path, headers=headers, method=route.method)
             assert (s, body["error"]["code"]) == (401, want), (route.path, name)
@@ -467,7 +467,7 @@ def test_a_revoked_device_and_a_deactivated_user_are_a_401_on_every_device_route
     rig.dir.set(OTIS, active=0)
     first = True
     for route in device_routes(rig):
-        path = route.path.replace("{id}", "x").replace("{key}", "x")
+        path = route.path.replace("{id}", "x").replace("{key}", "x").replace("{page}", "1")
         was = rig.api(path, revoked["access_token"], method=route.method)
         assert was[1]["error"]["code"] == "device_revoked"
         # the first call after the deactivation says why, and revokes the device; from then on it is a revoked one
@@ -951,7 +951,7 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
                 else "listen" if r.path.startswith("/api/v1/listen")
                 else "area" if r.path.startswith(("/api/v1/area", "/api/v1/me/area"))
                 else "responders" if r.path.endswith(("/responders", "/response", "/duty"))
-                else "rigs" if "/rig" in r.path else "push" if r.path.startswith("/api/v1/me/") else "reads")
+                else "rigs" if "/rig" in r.path else "push" if r.path.startswith("/api/v1/me/") else "documents" if r.path.startswith("/api/v1/documents/") else "reads")
         assert r.flag == flag, (r.method, r.path)
         assert r.role in ("read", "dispatch", "app", "platform") if r.need == "device" else r.role == "", r.path
     assert {(r.method, r.path) for r in served} == {(m, p) for m, p in AUTH_PATHS if p != "/api/v1/me"} | {

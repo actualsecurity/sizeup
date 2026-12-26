@@ -273,6 +273,16 @@ BUILDING = ("at_point", "height_ft", "height_as_of", "year_built", "living_area_
             "record_as_of")
 
 
+def site_document(d: dict, page_images: bool) -> dict:
+    """A site document of the console's list (preplan_docs.for_incident). Its title and floor as typed; never who
+    uploaded or aligned it, its building's keys or its corners."""
+    pdf = d.get("mime") == "application/pdf"
+    return {"id": sid(d["id"]), "kind": d.get("kind") or "other", "title": d.get("title") or "", "floor": d.get("floor"),
+            "content_type": d.get("mime") or "", "bytes": d.get("bytes") or 0, "pages": d.get("pages") or 1,
+            "page_images": page_images, "plan_page": d.get("page") if pdf else None,
+            "admin_only": bool(d.get("admin_only")), "nearby": bool(d.get("nearby")), "updated_at": d.get("updated_at")}
+
+
 def _around(parts: dict) -> dict:
     """sizeup/cad/surroundings.py's three parts, for a call and for a place looked up. A part is null when it is not known,
     or could not be read (the caller's `failed`): never an empty one."""
@@ -287,7 +297,8 @@ def _around(parts: dict) -> dict:
 
 def size_up(inc: dict, parts: dict, failed: list[str]) -> dict:
     """What is around a call (no rev yet)."""
-    return {"incident_id": sid(inc["id"]), **_around(parts), "failed": failed}
+    documents = {"documents": parts["documents"]} if "documents" in parts else {}     # absent: the feature is off
+    return {"incident_id": sid(inc["id"]), **_around(parts), **documents, "failed": failed}
 
 
 def place(p: dict, pid: str) -> dict:
@@ -303,15 +314,23 @@ def place_size_up(found: dict, premise: list | None, preplan: list | None, parts
             "failed": failed}
 
 
-def unit(u: dict) -> dict:
-    """A unit (no rev yet). `notes` and the console's status sets stay out."""
+# what a status's role (Settings > Lists) means to the app; no role, or a code the lists don't have: "other"
+UNIT_STATES = {"free": "available", "dispatched": "dispatched", "enroute": "responding", "onscene": "on_scene",
+               "oos": "out_of_service"}
+
+
+def unit(u: dict, lists) -> dict:
+    """A unit (no rev yet). `notes` and the console's status sets stay out. lists: the CAD's lists as they are now
+    (what the status means, and its name)."""
     ids = u.get("incident_ids") or ([u["incident_id"]] if u.get("incident_id") else [])
     return {"id": sid(u["id"]), "name": u.get("name") or "", "kind": u.get("kind") or "",
             "title": u.get("title") or "", "station": u.get("station") or "", "department": u.get("department") or "",
             "board": u.get("board") or "", "response": u.get("response") or "", "status": u.get("status") or "",
             "status_at": u.get("status_at"), "out_of_service": u.get("out_of_service") or "",
             "spare": bool(u.get("spare")), "mutual_aid": bool(u.get("mutual_aid")),
-            "incident_ids": [str(i) for i in ids], "incident_number": u.get("incident_number")}
+            "incident_ids": [str(i) for i in ids], "incident_number": u.get("incident_number"),
+            "state": UNIT_STATES.get(lists.role(u.get("status") or ""), "other"),
+            "status_name": lists.label(u.get("status") or "", u.get("name") or "", u.get("board"))}
 
 
 def alarm(a: dict, state: str) -> dict:

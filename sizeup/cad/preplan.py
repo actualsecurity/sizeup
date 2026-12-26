@@ -61,6 +61,7 @@ LINKS = ("inside", "nearest", "call", "point")
 LABEL_MAX, NOTE_MAX, LEVEL_MAX = 60, 300, 20
 NEAR_M = 30.0                        # outside every footprint: the nearest one this close is the building
 CELL_DEG = 0.002                     # the geo cell (about 220 m x 170 m here)
+MAX_CELLS = 5000                     # cells() of one box, at most (BBOX_MAX_DEG a side is under 700)
 BBOX_MAX_DEG = 0.05                  # the layer's viewport at most this a side (zoom 16 on a wide screen, padded)
 SECTION = "preplan"                  # the Settings audit log's section
 LAYER = "buildings"                  # the county's footprints (sizeup/gis.py DEFAULT_LAYERS)
@@ -100,9 +101,13 @@ def cell_of(lat: float, lon: float) -> str:
 
 
 def cells(w: float, s: float, e: float, n: float) -> list[str]:
-    """Every cell a box touches."""
+    """Every cell a box touches; none for a box of more than MAX_CELLS (far bigger than any a map or a building asks for)."""
+    if not all(map(math.isfinite, (w, s, e, n))):
+        return []
     y0, y1 = math.floor(s / CELL_DEG), math.floor(n / CELL_DEG)
     x0, x1 = math.floor(w / CELL_DEG), math.floor(e / CELL_DEG)
+    if (y1 - y0 + 1) * (x1 - x0 + 1) > MAX_CELLS:
+        return []
     return [f"{y}:{x}" for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
 
 
