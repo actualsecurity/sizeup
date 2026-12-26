@@ -1818,7 +1818,9 @@ window.CadMap = (() => {
     const emerg = ov.filter((o) => o.emergency && o.status !== "queued")
       .sort((a, b) => (ACTIVE_FIRST[a.status] - ACTIVE_FIRST[b.status]) || (a.created_at - b.created_at));
     const pages = ov.filter((o) => o.status === "queued" && (BOARD || !o.nested || (cad.fullSeen && cad.fullSeen.has(o.id))));   // (the board has no queue: it lists them)
-    const ne = ov.filter((o) => !o.emergency && o.status !== "queued");
+    const noticeIds = new Set(incidents().filter(openNotice).map((i) => i.id));   // (#1349: a line of their own)
+    const notices = ov.filter((o) => noticeIds.has(o.id)).length;
+    const ne = ov.filter((o) => !o.emergency && o.status !== "queued" && !noticeIds.has(o.id));
     const n = (k) => emerg.filter((o) => o.status === k).length;
     const counts = [["Active", n("active")], ["Pending", n("pending")], ["Non-emerg", ne.length], ...(pages.length ? [["Pages", pages.length]] : [])];
     const csig = JSON.stringify(counts), cbox = $("#ov-counts");
@@ -1863,6 +1865,10 @@ window.CadMap = (() => {
       fill: cardFill,
       empty: "None",
     });
+    show($("#ov-ne-h"), ne.length > 0);
+    show($("#ov-nonemerg"), ne.length > 0);
+    show($("#ov-notices"), BOARD && notices > 0);
+    setText($("#ov-notices"), `Notices · ${notices}`);
     if (BOARD) syncList($("#ov-nonemerg"), ne, {
       key: (o) => String(o.id), sig: (o) => JSON.stringify([o.number, o.type, o.subtype, o.address, o.location_qualifier, o.units.map((u) => u.name), o.notif]),
       make: () => {

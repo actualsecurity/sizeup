@@ -94,9 +94,19 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
       <h2>Active</h2>
       <ol id="q-active" class="list q"></ol>
     </section>
-    <section>
+    <section id="q-nonemerg-sec" hidden>
       <h2 title="Logged, no dispatch, open until closed or its Until passes">Non-emergency</h2>
       <ol id="q-nonemerg" class="list q"></ol>
+    </section>
+    <!-- notices (#1349): under every open call. Not acknowledged: a full row; the rest folded into the head's line -->
+    <section id="q-notice-sec" class="q-fold" hidden>
+      <div class="q-head">
+        <button id="q-notice-toggle" class="sec-toggle" type="button" aria-expanded="false" aria-controls="q-notices">
+          <span class="caret" aria-hidden="true">▸</span><span class="h2">Notices</span><span id="q-notice-n" class="dim sum"></span>
+        </button>
+      </div>
+      <ol id="q-notice-new" class="list q" aria-label="New notices"></ol>
+      <ol id="q-notices" class="list q" hidden></ol>
     </section>
     <!-- folded to start, with the count (#89); the choice is remembered per browser (cad.js closedFold) -->
     <section id="q-closed-sec" class="q-fold">
@@ -144,8 +154,9 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
         <div class="ov-side board-only">
           <div id="ov-cams" class="ml-cams ml-cams-small" hidden aria-label="Cameras"></div>
           <ol id="ov-cards" class="ov-cards"></ol>
-          <h3 class="ov-sub">Non-emergency</h3>
+          <h3 id="ov-ne-h" class="ov-sub">Non-emergency</h3>
           <ol id="ov-nonemerg" class="list ov-nelist"></ol>
+          <h3 id="ov-notices" class="ov-sub" title="Open notices" hidden></h3>
         </div>
       </div>
     </div>
@@ -450,6 +461,7 @@ if (location.pathname.replace(/\/+$/, "") === "/monitor") document.documentEleme
         </div>
 
         <div id="d-apart" class="qmerge" hidden></div>
+        <div id="d-acks" class="d-acks" hidden></div>
 
         <div id="d-queued" class="warnbox notice" hidden>
           <div id="d-qhead">60 Control page: set type, then Accept or Dismiss</div>

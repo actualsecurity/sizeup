@@ -1,0 +1,223 @@
+"""Notices on the web console (#1349): their group under the calls, and each person's acknowledgement, stored as the
+app's is (sizeup/responders.py). A real hub with Cloudflare Access (made-up keys); the page half runs in headless
+Chromium and Firefox (skipped where Playwright isn't installed). Everything here is invented.
+
+SIZEUP_SHOTS=<dir>: screenshots of an invented board."""
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from tests.test_access import hub, jwks, keys  # noqa: F401 - fixtures
+from tests.test_api_v1_reads import get, v1_for
+from tests.test_console_responders import Console, browser, open_page  # noqa: F401 - browser: a fixture
+from tests.test_roles import CASEY, DEE, JORDAN, VAL
+
+SHOTS = os.environ.get("SIZEUP_SHOTS")
+
+
+class Site(Console):
+    def notice(self, address="200 Example Ave", **kw):
+        return self.cad.create({"type": "NOTIF", "address": address, "operator": "JD", **kw})["id"]
+
+    def ack(self, iid, email=VAL, body=None):
+        h = {"Content-Type": "application/json", **(self.headers(email) if email else {})}
+        req = urllib.request.Request(f"{self.hub.url}/api/cad/notice/{iid}/acknowledge",
+                                     data=json.dumps(body or {}).encode(), headers=h, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            return e.code, json.loads(raw) if raw.startswith(b"{") else raw
+
+    def app_ack(self, iid, who="Val"):
+        self.seq += 1
+        return self.r.acknowledge(self.ids[who], f"phone-{who}", iid, {"seq": self.seq, "age_s": 0},
+                                  self.cad.store.notice(iid))
+
+    def acks(self, iid):
+        return [a["name"] for a in self.cad.state()["notice_acks"].get(str(iid), [])]
+
+
+@pytest.fixture
+def site(keys, hub, tmp_path):  # noqa: F811
+    return Site(keys, hub, tmp_path)
+
+
+# -- the route and the state --------------------------------------------------------------------------------------
+
+def test_the_signed_in_persons_own_and_the_phones_see_it_at_once(site):
+    a = site.notice()
+    assert site.cad.state()["notice_acks"] == {}
+    rev = site.r.ack_rev
+    code, out = site.ack(a, VAL, {"person": site.ids["Jordan"], "operator": "Jordan"})       # a body names nobody
+    assert code == 200 and out["result"] == "applied"
+    assert site.r.ack_rev == rev + 1                                     # what moves the apps' list and their stream
+    assert [x["person"]["id"] for x in site.r.acknowledged([a])[a]] == [site.ids["Val"]]
+    (got,) = site.cad.state()["notice_acks"][str(a)]
+    assert got == {"person": site.ids["Val"], "name": "Val", "callsign": got["callsign"], "at": out["at"]}
+    listed = next(i for i in get(v1_for(site.cad), "/api/v1/incidents")[1]["items"] if i["id"] == str(a))
+    assert [x["person"]["id"] for x in listed["acknowledged"]] == [site.ids["Val"]]           # what the phones list
+    assert site.ack(a)[1]["result"] == "unchanged" and site.acks(a) == ["Val"]
+    assert site.read(VAL, "/api/cad/whoami")["person"] == site.ids["Val"]
+
+
+def test_the_phones_acknowledgement_is_in_the_console_state(site):
+    a = site.notice()
+    first = site.cad.state()["notice_acks"]
+    assert site.cad.state()["notice_acks"] is first                      # unchanged: the same object, not made again
+    rev = site.cad.store.rev
+    site.app_ack(a, "Jordan")
+    assert site.cad.store.rev == rev and site.acks(a) == ["Jordan"]      # no CAD write, and it is there
+
+
+def test_who_may_and_what_may_be_acknowledged(site):
+    a, call = site.notice(), site.call()
+    assert site.ack(a, CASEY)[0] == 200                                  # any signed-in, active person
+    assert site.ack(a, DEE)[0] == 403                                    # deactivated
+    assert site.ack(a, None)[0] == 401
+    code, out = site.ack(call)
+    assert code == 409 and "notice" in out["error"]
+    assert site.ack(999999)[0] == 404
+    assert site.acks(call) == []
+
+
+def test_an_emergency_and_back_keeps_the_earlier_ones(site):
+    a = site.notice()
+    site.ack(a)
+    with site.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET emergency = 1 WHERE id = ?", (a,))
+    st = site.cad.state()
+    assert not next(i for i in st["incidents"] if i["id"] == a)["notice"] and st["notice_acks"] == {}
+    with site.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET emergency = 0 WHERE id = ?", (a,))
+    assert site.acks(a) == ["Val"]
+
+
+def test_without_the_feature_no_acks_and_no_route(keys, hub, tmp_path):  # noqa: F811
+    site = Site(keys, hub, tmp_path, feature=False)
+    a = site.notice()
+    assert "notice_acks" not in site.cad.state()
+    assert site.ack(a)[0] == 404
+    assert "person" not in site.read(VAL, "/api/cad/whoami")
+
+
+# -- the page -----------------------------------------------------------------------------------------------------
+
+NEW, FOLDED = "#q-notice-new > li.qi", "#q-notices > li.qi"
+
+
+def board(site):
+    """One call, one notice nobody here has acknowledged and two this person has."""
+    call = site.call("412 Sample Road")
+    old = [site.notice("9 Example Lane"), site.notice("77 Sample Road")]
+    new = site.notice("200 Example Ave")
+    for iid in old:
+        site.app_ack(iid, "Jordan")
+    site.app_ack(old[0], "Val")
+    return call, old, new
+
+
+def keys_of(pg, sel):
+    return [int(x) for x in pg.eval_on_selector_all(sel, "(n) => n.map((e) => e.dataset.key)")]
+
+
+def shot(pg, name):
+    if SHOTS:
+        Path(SHOTS).mkdir(parents=True, exist_ok=True)
+        pg.screenshot(path=str(Path(SHOTS) / f"{name}.png"))
+
+
+def test_a_new_notice_is_a_row_under_the_calls_and_folds_when_acknowledged(browser, site):  # noqa: F811
+    call, old, new = board(site)
+    pg = open_page(browser, site)                                        # Jordan
+    pg.wait_for_selector(NEW)
+    assert keys_of(pg, NEW) == [new] and pg.inner_text("#q-notice-n") == "· 2"
+    assert not pg.is_visible("#q-notices") and not pg.is_visible("#q-nonemerg-sec")
+    below = pg.locator(f"#q-pending li[data-key='{call}']").bounding_box()
+    assert below["y"] + below["height"] < pg.locator("#q-notice-sec").bounding_box()["y"]
+    shot(pg, f"{browser.browser_type.name}-1-new-folded")
+    pg.click("#q-notice-toggle")
+    pg.wait_for_selector(FOLDED)
+    assert sorted(keys_of(pg, FOLDED)) == sorted(old) and pg.locator(f"#q-notices .q-ack").count() == 0
+    shot(pg, f"{browser.browser_type.name}-2-new-unfolded")
+    pg.reload()                                                          # as it was left
+    pg.wait_for_selector(FOLDED)
+    pg.click("#q-notice-toggle")
+    assert not pg.is_visible("#q-notices")
+    pg.focus(f"{NEW} .q-ack")                                            # by keyboard
+    pg.keyboard.press("Enter")
+    pg.wait_for_function("document.querySelector('#q-notice-n').textContent === '· 3'")
+    assert pg.locator(NEW).count() == 0 and site.acks(new) == ["Jordan"]
+    assert pg.evaluate("document.activeElement.id") == "q-notice-toggle"
+    assert pg.evaluate("cad.sel") is None                                # the button, not the row under it
+    shot(pg, f"{browser.browser_type.name}-3-all-folded")
+    pg.keyboard.press("Enter")                                           # the line unfolds; a notice opens
+    pg.click(f"#q-notices li[data-key='{old[0]}']")
+    pg.wait_for_selector("#d-acks:visible .d-ack")
+    text = pg.inner_text("#d-acks")
+    assert "Jordan" in text and "Val" in text, text
+    shot(pg, f"{browser.browser_type.name}-4-opened")
+    pg.click(f"#q-pending li[data-key='{call}']")
+    pg.wait_for_selector("#d-acks", state="hidden")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_it_is_live_and_an_emergency_is_a_call_at_once(browser, site):  # noqa: F811
+    a = site.notice()
+    pg = open_page(browser, site, VAL)
+    pg.wait_for_selector(NEW)
+    assert not pg.is_visible("#q-notice-n") or pg.inner_text("#q-notice-n") == ""
+    assert pg.is_disabled("#q-notice-toggle")
+    site.app_ack(a, "Val")                                               # on the phone: folded at the desk
+    pg.wait_for_function("document.querySelector('#q-notice-n').textContent === '· 1'")
+    assert pg.locator(NEW).count() == 0
+    with site.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET emergency = 1 WHERE id = ?", (a,))
+    pg.wait_for_selector(f"#q-pending li[data-key='{a}']")
+    assert not pg.is_visible("#q-notice-sec")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_the_wall_board_has_the_line_and_no_button(browser, site):  # noqa: F811
+    board(site)
+    pg = open_page(browser, site, path="/monitor")
+    pg.wait_for_selector("#ov-notices:visible")
+    assert pg.inner_text("#ov-notices").lower() == "notices · 3"
+    assert not pg.is_visible(".q-ack") and not pg.is_visible("#ov-nonemerg")
+    shot(pg, f"{browser.browser_type.name}-5-wall-board")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_phone_width(browser, site):  # noqa: F811
+    board(site)
+    pg = open_page(browser, site, width=390, height=844)
+    pg.wait_for_selector(f"{NEW} .q-ack")
+    pg.click("#q-notice-toggle")
+    pg.wait_for_selector(FOLDED)
+    assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    pg.locator("#q-notice-sec").scroll_into_view_if_needed()
+    shot(pg, f"{browser.browser_type.name}-6-phone")
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_without_the_feature_all_folded_and_no_button(browser, keys, hub, tmp_path):  # noqa: F811
+    site = Site(keys, hub, tmp_path, feature=False)
+    site.notice()
+    pg = open_page(browser, site)
+    pg.wait_for_function("document.querySelector('#q-notice-n').textContent === '· 1'")
+    pg.click("#q-notice-toggle")
+    pg.wait_for_selector(FOLDED)
+    assert pg.locator(".q-ack").count() == 0 and not pg.is_visible("#q-notice-new")
+    assert pg.errors == []
+    pg.context.close()

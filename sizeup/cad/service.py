@@ -628,9 +628,22 @@ class Cad:
                     talking=self._talking(), paging=self.paging(), cloud=self.cloud(), prealert=self.prealert_state(now),
                     airport_alerts=self.airport_alerts_state(now), intel=self.intel_state(now),
                     status_hints=self.status_hints(), oos_notices=self.oos_notices(), alarms=self.alarms_state(now), radio_ids=self.radio_ids(now),
+                    **self._notice_acks(st["incidents"]),
                     dongle_swaps=self.dongle_swaps(), sources=self.sources_state(now), trains_rev=self._trains_rev(),
                     build=os.environ.get("SIZEUP_BUILD", "").strip(),   # #1042: a tab on another build offers a reload
                     update=self.update_notice.current())               # "update coming" (sizeup/updatenotice.py)
+
+    def _notice_acks(self, incidents: list[dict]) -> dict:
+        """{"notice_acks": who has acknowledged each notice (#1349)}, {} on a hub that keeps none: the console then folds
+        every notice, with no button (a fault too: it never breaks the console)."""
+        service = getattr(self, "responders", None)
+        if service is None:
+            return {}
+        try:
+            return {"notice_acks": service.notice_acks(incidents)}
+        except Exception as e:  # noqa: BLE001
+            self.log(f"CAD: acknowledgements: {errkind(e)}")
+            return {}
 
     def _trains_rev(self) -> int | None:
         try:

@@ -506,7 +506,8 @@ def test_the_incident_card_and_the_hydrants_on_the_map_in_a_browser(tmp_path):
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(base + "/cad")
         pg.fill("#operator", "JD")
-        card = f"#q-nonemerg li[data-key='{iid}']"
+        card = f"#q-notices li[data-key='{iid}']"
+        pg.click("#q-notice-toggle")                          # a notification is a notice (#1349): folded
         pg.wait_for_selector(card)
         assert "Notification · Hydrants OOS" in pg.inner_text(f"{card} .qt")          # the sub-type after the type
         assert "4 hydrants OOS proposed" in pg.inner_text(card)

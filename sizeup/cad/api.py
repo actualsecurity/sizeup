@@ -291,6 +291,9 @@ POST /api/cad/hint/<id>/accept            {operator?, confirm?}  a unit status s
                                           (heard 14:32:10 “...”)" in the chronology; dispatchers and admins; a unit out of
                                           service (oos: true): 400 unless confirm: true (sizeup/cad/oos.py)
 POST /api/cad/hint/<id>/dismiss           {operator?}  not so: that transmission never suggests it again
+POST /api/cad/notice/<id>/acknowledge     a notice (#1349) seen by the signed-in person, for themselves only (no body is
+                                          read): as the app's (sizeup/responders.py acknowledge). Signed in, not
+                                          deactivated; 404 where responder status is off. Who has: the state's notice_acks.
 POST /api/cad/oos-notice/<id>/service   {operator?}  an automation refused on an out-of-service unit (the state's
                                           oos_notices; sizeup/cad/oos.py): the unit back in service (its free status);
                                           /dismiss: left out of service. Dispatchers and admins; 400 once it lapsed
@@ -557,6 +560,7 @@ INTEL_NOTE = re.compile(r"/api/cad/intel/notes/(\d{1,9})(/done|/alias)?")       
 INTEL_EXPORT = re.compile(r"/api/cad/intel/export\.(csv|jsonl)")
 INCIDENT_INTEL = re.compile(r"/api/cad/incident/(\d{1,9})/intel")                # its linked intel events' notes
 ALARM_ACK = re.compile(r"/api/cad/alarm/(\d{1,9})/ack")
+NOTICE_ACK = re.compile(r"/api/cad/notice/(\d{1,9})/acknowledge")        # a notice seen: one's own (#1349)
 ALARM_CLEAR = re.compile(r"/api/cad/alarm/(\d{1,9})/clear")
 REMINDER_ACK = re.compile(r"/api/cad/reminders/ack")                             # a reminder OK'd (reminders.py)
 DISPATCH_MODE = re.compile(r"/api/cad/dispatch-mode")
@@ -619,6 +623,7 @@ WRITES = (
     (re.compile(r"/api/cad/intel/notes/\d{1,9}/done"), "app"),              # ... a note acted on (the review queue)
     (re.compile(r"/api/cad/intel/notes/\d{1,9}/alias"), "app"),             # ... its heard words a common place's alias
     (re.compile(r"/api/cad/intel/notes/\d{1,9}"), "active"),                 # ... its edit: the author or an app admin (notes.py)
+    (NOTICE_ACK, "active"),                                                 # a notice seen, one's own: anyone signed in
     (ALARM_ACK, "dispatch"),                                                # an emergency alarm seen (#128)
     (ALARM_CLEAR, "dispatch"),                                              # ... and resolved: its window closed
     (REMINDER_ACK, "dispatch"),                                             # a reminder OK'd: quiet for everyone
@@ -946,6 +951,7 @@ DOES = (
     (OOS_NOTICE, lambda m, b, o, c: ((f"Put {o.get('name', '')} in service" if m.group(2) == "service"
                                       else f"Kept {o.get('name', '')} out of service")
                                      + f" ({_clip(o.get('what'), 60)})", "")),
+    (NOTICE_ACK, lambda m, b, o, c: (f"Acknowledged notice {_number(c, m.group(1))}", _number(c, m.group(1)))),
     (ALARM_ACK, lambda m, b, o, c: (f"Acknowledged the emergency alarm: {_clip(o.get('who'), 30)} {o.get('what', '')} "
                                     f"on {o.get('channel', '')}".rstrip(), o.get("incident_number") or "")),
     (REMINDER_ACK, lambda m, b, o, c: None if o.get("already") else (f"Reminder OK: {_clip(o.get('text'), 60)}",
@@ -1650,6 +1656,8 @@ class CadApi:
                     out["profile"] = True            # the profile menu's "My profile"
                 if getattr(self.cad, "responders", None) is not None:   # responder status is on: the page asks for it
                     out["responders"] = True
+                    if who is not None and who.email and (me := self.cad.settings.known_person(who.email)):
+                        out["person"] = str(me["id"])                   # to find oneself in the state's notice_acks
                 return _json(200, out)
             if path in ("/api/cad/activity", "/api/cad/export/activity.csv"):
                 return self._activity(parse_qs(query), who, csv=path.endswith(".csv"))
@@ -1835,6 +1843,14 @@ class CadApi:
                 if not signed:                     # whose it would be is the sign-in's, never the body's
                     return _json(403, {"error": "Sign in"})
                 out = c.settings.set_my_company(who.email, body)
+            elif (m := NOTICE_ACK.fullmatch(path)) and getattr(c, "responders", None) is not None:
+                if not signed:                     # the sign-in's own person, never one the body names
+                    return _json(403, {"error": "Sign in"})
+                from sizeup.api.v1.responding import ResponderError
+                try:
+                    out = c.responders.console_acknowledge(who.email, int(m.group(1)))
+                except ResponderError as e:
+                    return _json(e.status, {"error": str(e)})
             else:
                 out = self._write(path, body, signed, st["may"] if signed else None)
         except TierRefused as e:               # the write itself refused it (defence in depth, Settings.post / _users_op)

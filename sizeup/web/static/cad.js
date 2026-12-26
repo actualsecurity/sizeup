@@ -921,8 +921,10 @@ function renderQueue() {
   syncList($("#q-pending"), all.filter((i) => i.status === "pending" && i.emergency).sort(byAge),
     { ...opts, empty: "None" });
   syncList($("#q-active"), all.filter((i) => i.status === "active" && i.emergency), { ...opts, empty: "None" });
-  syncList($("#q-nonemerg"), all.filter((i) => (i.status === "pending" || i.status === "active") && !i.emergency).sort(byAge),
-    { ...opts, empty: "None" });
+  const nonEmerg = all.filter((i) => (i.status === "pending" || i.status === "active") && !i.emergency && !i.notice).sort(byAge);
+  show($("#q-nonemerg-sec"), nonEmerg.length > 0);
+  syncList($("#q-nonemerg"), nonEmerg, { ...opts, empty: "" });
+  renderNotices(all.filter(openNotice).sort(byAge), opts);
   // Closed 24h: folded to start, the count in its header; a click unfolds it (#89). Its hours from the hub.
   const closed = all.filter((i) => i.status === "closed" || i.status === "dismissed");
   const sec = $("#q-closed-sec"), tog = $("#q-closed-toggle"), box = $("#q-closed");
@@ -941,6 +943,77 @@ function closedFold(open) {
   cad.closedOpen = open;
   store("sizeup.cad.closedOpen", open ? "1" : "0");
   renderQueue();
+}
+// Notices (#1349): the events the hub marks `notice`, never worked out here from the type. Who has acknowledged each
+// comes in the state (notice_acks), which a hub that keeps none leaves out.
+const openNotice = (i) => i.notice === true && (i.status === "pending" || i.status === "active");
+const noticeAcks = (id) => ((cad.state && cad.state.notice_acks) || {})[String(id)] || [];
+// Not yet acknowledged by whoever is signed in here. Nobody signed in, a deactivated account: never "new" (no button).
+function newNotice(i) {
+  const me = cad.who && cad.who.person;
+  return !BOARD && !!me && !!(cad.state && cad.state.notice_acks) && canDo("active") && !noticeAcks(i.id).some((a) => a.person === me);
+}
+// Something on its row waits for an answer (a page that may be this call, "County in service: close?"): never folded.
+const noticeAsks = (i) => nestedPages(i.id).length > 0 || !!(i.auto && i.auto.close_pending);
+function renderNotices(all, opts) {
+  const full = all.filter((i) => newNotice(i) || noticeAsks(i)), folded = all.filter((i) => !full.includes(i));
+  const fresh = $("#q-notice-new"), box = $("#q-notices"), tog = $("#q-notice-toggle");
+  show($("#q-notice-sec"), all.length > 0);
+  const at = document.activeElement, pressed = !!at && at.classList.contains("q-ack") && fresh.contains(at);
+  show(fresh, full.length > 0);
+  syncList(fresh, full, { ...opts, sig: (i) => opts.sig(i) + newNotice(i), fill: fillNewNotice, empty: "" });
+  const open = cad.noticesOpen && folded.length > 0;
+  $("#q-notice-sec").classList.toggle("open", open);
+  tog.disabled = !folded.length;
+  tog.setAttribute("aria-expanded", String(open));
+  tog.title = folded.length ? (full.length ? "Acknowledged, still open" : "Open notices") : "";
+  setText($("#q-notice-n"), folded.length ? `· ${folded.length}` : "");
+  show(box, open);
+  syncList(box, folded, { ...opts, empty: "" });
+  if (pressed && !at.isConnected && !tog.disabled) tog.focus();     // acknowledged by keyboard: on to the line it went into
+}
+function fillNewNotice(li, inc) {
+  fillQueueItem(li, inc);
+  if (!newNotice(inc)) return;
+  const b = el("button", "wide q-ack", "Acknowledge");
+  b.type = "button";
+  b.title = "Seen: folds it for you, here and on your phone. Nobody is counted as responding";
+  b.addEventListener("click", (e) => { e.stopPropagation(); acknowledgeNotice(inc.id, b); });
+  li.append(b);
+}
+async function acknowledgeNotice(iid, b) {      // (not disabled while it goes: that would drop the keyboard's focus)
+  if (b.getAttribute("aria-busy")) return;
+  b.setAttribute("aria-busy", "true");
+  try {
+    await api("POST", `/api/cad/notice/${iid}/acknowledge`, {});
+  } catch (e) {
+    UI.toast(e.message, "err");
+  }
+  b.removeAttribute("aria-busy");
+}
+// The fold, remembered per browser like Closed 24h: "1" open, else folded.
+function noticeFold(open) {
+  if (open === undefined) return store("sizeup.cad.noticesOpen") === "1";
+  cad.noticesOpen = open;
+  store("sizeup.cad.noticesOpen", open ? "1" : "0");
+  renderQueue();
+}
+// A notice's card: who has acknowledged it, and when. Only for one the state carries (an older one: not asked).
+function noticeCard(inc) {
+  const box = $("#d-acks");
+  const on = inc.notice === true && !!(cad.state && cad.state.notice_acks) && incidents().some((i) => i.id === inc.id);
+  show(box, on);
+  if (!on) { box._sig = ""; return; }
+  const acks = noticeAcks(inc.id);
+  const sig = JSON.stringify([inc.id, acks, acks.map((a) => fmtTime(a.at))]);
+  if (box._sig === sig) return;
+  box._sig = sig;
+  const who = acks.map((a) => {
+    const n = el("span", "d-ack");
+    n.append(el("b", "", a.name || a.callsign || "Unnamed"), ` ${fmtTime(a.at)}`);
+    return n;
+  });
+  box.replaceChildren(el("span", "dim", "Acknowledged"), ...(who.length ? who : [el("span", "dim", "None")]));
 }
 // The closed row's "⋯" (the queue, Records): Reopen (#89)
 function closedMenuItems(inc) {
@@ -1065,6 +1138,7 @@ function renderDetail() {
   $("#d-edit").title = open ? "" : "Edit the record without reopening: marked “after close”";
   if (!(inc.status === "pending" || inc.status === "active")) show($("#close-form"), false);
   show($("#d-queued"), inc.status === "queued");
+  noticeCard(inc);
   const apart = $("#d-apart"), asig = offersApart(inc) ? JSON.stringify([inc.id, inc.apart]) : "";
   if (apart._sig !== asig) {
     apart._sig = asig;
@@ -4589,6 +4663,7 @@ $("#d-close").addEventListener("click", () => {
 });
 $("#d-reopen").addEventListener("click", () => { const inc = selected(); if (inc) reopenIncident(inc.id); });
 $("#q-closed-toggle").addEventListener("click", () => closedFold(!cad.closedOpen));
+$("#q-notice-toggle").addEventListener("click", () => noticeFold(!cad.noticesOpen));
 $("#d-events-toggle").addEventListener("click", () => timelineFold(!cad.timelineOpen));
 $("#c-cancel").addEventListener("click", () => show($("#close-form"), false));
 $("#close-form").addEventListener("submit", closeIncident);
@@ -4899,6 +4974,7 @@ async function boot() {
   }
   await loadWho();
   cad.closedOpen = closedFold();
+  cad.noticesOpen = noticeFold();
   cad.timelineOpen = timelineFold();
   cad.commentsAll = commentsAll();
   // The first route() opens the view a deep link names (#radio, #search, #intel, #peek): its script must have run. The
