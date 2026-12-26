@@ -79,6 +79,7 @@ class V1:
         self._streams: dict[str, list] = {}        # device -> its open streams, oldest first (newest wins, #561)
         self._streams_mu = threading.RLock()
         self.changes = changes            # the change log's Feed (#561): /changes and /stream; None: not on this host
+        self.layers = None                # the map layers (#565, layers.Layers), None: the hub has none
 
     def handles(self, path: str) -> bool:
         if path.startswith(PREFIX):
@@ -170,7 +171,7 @@ class V1:
                 return refused
             ctx = Ctx(parse_qs(query), headers, params, principal, features=self.switches.features(), reads=self.reads,
                       limits=self.limits, method=method, peer=peer, read=read,
-                      changes=self.changes, alive=lambda: self._still(route, principal))
+                      changes=self.changes, layers=self.layers, alive=lambda: self._still(route, principal))
             # a handler answers (status, object), (status, object, headers) (object None: no body, a 304, #560) or a
             # finished (status, body, content type, headers), which is what errors.error() makes
             res = route.handler(ctx)
@@ -274,9 +275,10 @@ class V1:
             self.limits.leave_signin()
 
     def _still(self, route: Route, principal) -> bool:
-        """Whether an answer still being sent may go on: the switches and the sign-in, as they are now."""
+        """Whether a request that stays open may go on: the switches, the sign-in and the person, as they are now."""
         return (self.switches.enabled() and self.switches.allows(route.flag) and principal is not None
-                and (self.auth is None or self.auth.valid(principal)))
+                and (self.auth is None or self.auth.valid(principal))
+                and self._forbidden(route, principal) is None)
 
     def _who(self, headers) -> tuple:
         """(principal, None) for a signed-in person's device, else (None, the reasoned Refusal or None)."""

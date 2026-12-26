@@ -36,6 +36,7 @@ import re
 import sqlite3
 from dataclasses import dataclass
 
+from . import spelling
 from .localaddr import split_address
 from .normalize import DIRECTION_WORDS, STREET_TYPES
 
@@ -471,6 +472,15 @@ class PlaceIndex:
         if q in self._names:
             return True
         return any(q == tuple(norm_tokens(n)) for r in (extra or ()) for n in [r.get("name") or "", *(r.get("aliases") or [])])
+
+    def readings(self, text: str, extra: list[dict] = ()) -> list[str]:
+        """text with its misspelt words put right against every word a search can find (spelling.readings): for a
+        search that found nothing. The console's search does not use it."""
+        vocab = getattr(self, "_vocab", None)
+        if vocab is None:
+            vocab = self._vocab = sorted({*self.street_ix.vocab, *self.place_ix.vocab, *self.named_ix.vocab})
+        local = self._local_index(extra)[1].vocab
+        return spelling.readings(norm_tokens(text), sorted({*vocab, *local}) if local else vocab)
 
     # -------------------------------------------------------------------------- search
 

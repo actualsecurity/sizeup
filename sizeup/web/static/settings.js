@@ -44,7 +44,8 @@ const S_NAV = [
       ["alerts", "Alerts", { p: "system", cards: ["alarms", "intel", "atc"] }],
       ["records", "Records", { p: "system", cards: ["records", "stt_fix", "audit"] }]]],
     ["users", "Users", [
-      ["people", "People", { p: "users", part: "people" }], ["activity", "Activity", { p: "users", part: "activity", need: "who" }]]]]],
+      ["people", "People", { p: "users", part: "people" }], ["titles", "Companies and titles", { p: "users", part: "titles", need: "profiles" }],
+      ["activity", "Activity", { p: "users", part: "activity", need: "who" }]]]]],
   ["platform", "Platform", [
     ["health", "Health", [
       ["health", "Health", { p: "station", stab: "health", need: "hub" }], ["logs", "Logs", { p: "station", stab: "logs", need: "hub" }]]],
@@ -87,6 +88,8 @@ const sSubs = (sec) => (Array.isArray(sec[2]) ? sec[2] : null);
 function sPlaceOk(g, place) {
   if (g === "platform" && !canDo("platform")) return false;
   if (place.need === "who") return !!cad.who;
+  // member profiles (#1273): only where the hub has them on (before the settings are here: only a link straight to it)
+  if (place.need === "profiles") return S.data ? !!S.data.profiles : location.hash.includes("/users/titles");
   if (place.need && cad.state) return sIsHub() === (place.need === "hub");
   return true;
 }
@@ -2143,6 +2146,7 @@ function sDispatch(panel) {
     sCard(sCardHead("Transmit", "", sHelp(`${d.transmit.note}. Read-only here.`)),
       el("span", "pill tx-off", d.transmit.enabled ? "Transmit on" : "Transmit off"), el("p", "dim small", "No radio interface")),
     d.weather_speak ? sWeatherSpeak(d.weather_speak) : null,
+    d.full_department ? sFullDept(d.full_department) : null,
     S.data.reminders ? sReminders(S.data.reminders) : null);
   sPreview();
 }
@@ -2204,6 +2208,17 @@ function sReminders(r) {
     edited ? sBtn("Reset all", "", () => sAsk("Reset the reminders to their defaults?",
       () => sPost("reminders", { action: "reset_section" }, "Reminders reset"), "Reset"), "danger-quiet") : null),
   rows);
+}
+
+// Whether 60 Control mode puts a full department's rigs on by itself (sizeup/cad/fulldept.py). On by default.
+function sFullDept(f) {
+  const [lab, cb] = sCheck("Add full department rigs", f.value,
+    "60 Control mode: a full department call with no rig named gets the department's engines, a ladder and a rescue");
+  cb.addEventListener("change", () => sPost("dispatch", { action: "set", key: "full_department", value: cb.checked },
+    `Full department rigs ${cb.checked ? "on" : "off"}`));
+  return sCard(sCardHead("Full department", f.value ? "on" : "off",
+    sHelp("A full department call with no rig named in the page or the county's first entry: its rigs go on as dispatched. "
+      + "One that has not moved is taken off when its pair responds, and stays free for another call.")), lab);
 }
 
 // A National Weather Service warning said once by the dispatch voice (weather.js, #132): played where a console is
@@ -2444,6 +2459,80 @@ function sChannels(c) {
     sHelp("The labels the dispatch box offers. Logged with each dispatch; nothing transmits.")), rows, tools);
 }
 
+// ---- companies and titles (#1273) -----------------------------------------------------------------
+// The admins' three lists (who has what: the person's page). The server checks every change (sizeup/cad/settings.py _profiles_op).
+const S_APP_ROLES = [["firefighter", "Firefighter"], ["chauffeur", "Chauffeur"], ["officer", "Officer"]];
+
+// The app role a title suggests: a chauffeur qualification "chauffeur", a rank "officer" (not one listed below
+// Lieutenant). Only ever higher than what they have; the admin confirms, and titles themselves give nothing.
+function sSuggest(p, person, { rank, qual }) {
+  const level = (r) => S_APP_ROLES.findIndex(([k]) => k === r);
+  let to = "";
+  if (rank) {
+    const lt = p.ranks.findIndex((r) => r.id === "lieutenant"), at = p.ranks.findIndex((r) => r.id === rank);
+    if (at >= 0 && (lt < 0 || at <= lt)) to = "officer";
+  }
+  if (qual && /chauffeur/i.test((p.quals.find((q) => q.id === qual) || {}).name || "")) to = "chauffeur";
+  return level(to) > level(person.app_role) ? to : "";
+}
+
+function sTitleList(p, list, title, help) {
+  const rows = p[list], co = list === "companies";
+  const send = (body, done) => sPost("profiles", { list, ...body }, done);
+  const houses = [["", "No firehouse"], ...p.sites.map((s) => [s.id, s.name])];
+  const ol = el("ol", "s-rows");
+  rows.forEach((x, i) => {
+    const li = el("li", "s-row");
+    const label = co ? x.name : x.short;
+    if (!co) li.append(sInput(x.short, 8, "Short", (v) => { if (v && v !== x.short) send({ action: "edit", id: x.id, short: v }); }, "s-callsign"));
+    li.append(sInput(x.name, 60, "Name", (v) => { if (v && v !== x.name) send({ action: "edit", id: x.id, name: v }); }, "s-name"));
+    if (co) li.append(sSelect(houses, x.firehouse || "", (v) => send({ action: "edit", id: x.id, firehouse: v }), `${label}: firehouse`));
+    li.append(el("span", "spacer"));
+    if (i) li.append(sBtn("Up", `Move ${label} up`, () => send({ action: "move", id: x.id, up: true })));
+    li.append(sBtn("Remove", "", () => sAsk(`Remove ${label}? It comes off everyone who has it.`,
+      () => send({ action: "remove", id: x.id }, `${label} removed`), "Remove")));
+    ol.append(li);
+  });
+  if (!rows.length) ol.append(el("li", "empty", "None"));
+  const f = el("form", "row s-add");
+  const short = co ? null : sInput("", 8, "Short", null, "s-callsign");
+  const name = sInput("", 60, "Name", null, "s-name");
+  const house = co ? sSelect(houses, "", null, "Firehouse") : null;
+  const add = el("button", "primary", "Add");
+  add.type = "submit";
+  f.append(...[short, name, house, add].filter(Boolean));
+  f.dataset.list = list;
+  [short, name].filter(Boolean).forEach((x, i) => { x.dataset.key = `title-add-${list}-${i}`; });   // (kept as rows come)
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const sent = [...f.querySelectorAll("input, select")].map((x) => x.value);
+    if (!await send({ action: "add", name: name.value.trim(), ...(co ? { firehouse: house.value } : { short: short.value.trim() }) },
+      `${name.value.trim()} added`)) return;
+    // added: the form as it is now (a redraw may have carried the text over) is emptied, but for what was typed since
+    $(`#s-users form.s-add[data-list="${list}"]`)?.querySelectorAll("input, select").forEach((x, i) => {
+      if (x.value === sent[i]) x.value = x._base = "";
+    });
+    if (S.deferred && S.section === "users") sRender(true, true);      // (added with Enter: the new row shows now)
+  });
+  return sCard(sCardHead(title, "", help ? sHelp(help) : null), ol, f);
+}
+
+// The lists only: who has what is set on each person's page (#settings/app/users/<id>).
+function sTitles(panel, p) {
+  panel.replaceChildren(...sHead("Companies and titles", "Companies and titles show beside names and give no access. "
+      + "Set a person's on their page under People."),
+    sTitleList(p, "companies", "Companies"), sTitleList(p, "ranks", "Ranks", "Highest first."),
+    sTitleList(p, "quals", "Qualifications"));
+}
+
+// a person's line: rank and company, short
+function sTitleShort(o) {
+  const p = S.data.profiles;
+  if (!p) return "";
+  return [(p.ranks.find((r) => r.id === o.rank) || {}).short, (p.companies.find((c) => c.id === o.company) || {}).name]
+    .filter(Boolean).join(" · ");
+}
+
 // ---- users ----------------------------------------------------------------------------------------
 
 // A list, one line a person, and a page per person (#settings/app/users/<id>: S.person). What the page shows of the app's
@@ -2472,7 +2561,7 @@ const sFresh = (o) => o.active && sNoName(o);
 function sPersonRow(o) {
   const li = el("li", "s-person" + (o.active ? "" : " retired"));
   li.dataset.id = o.id;
-  const a = el("a", "s-person-row");
+  const a = el("a", "s-person-row" + (S.data.profiles ? " titled" : ""));
   a.href = `#settings/app/users/${o.id}`;
   const rig = S.data.rig_location.ties[o.id];
   const state = el("span", "s-p-state");
@@ -2481,14 +2570,17 @@ function sPersonRow(o) {
   const quiet = Object.assign(el("span", "chip s-state pending s-p-alerts", "Alerts not set up"),
     { hidden: true, title: "None of their signed-in phones has alerts set up" });
   state.append(quiet);
-  a.append(Object.assign(el("span", "s-p-name", sWho(o)), { title: sWho(o) }), el("span", "s-p-call", o.callsign),
+  const title = sTitleShort(o);
+  a.append(...[Object.assign(el("span", "s-p-name", sWho(o)), { title: sWho(o) }), el("span", "s-p-call", o.callsign),
+    S.data.profiles ? Object.assign(el("span", "s-p-title", title), { title }) : null,
     el("span", "s-p-role", sRoleName(o.role)), el("span", "s-p-rig", rig ? `Rig ${rig}` : ""),
-    el("span", "s-p-phones dim"), el("span", "s-p-seen dim"), state);
+    el("span", "s-p-phones dim"), el("span", "s-p-seen dim"), state].filter(Boolean));
   li.append(a);
   return li;
 }
 
 function sUsers(panel) {
+  if (S.place.part === "titles" && S.data.profiles) return sTitles(panel, S.data.profiles);
   if (S.place.part === "activity" && cad.who) {      // signed in through Cloudflare Access: there is activity to show
     const card = sCard(null);
     card.id = "s-activity";
@@ -2562,14 +2654,15 @@ function sPersonPage(panel, o) {
   const change = async (section, body, done, back) => {
     const from = (document.activeElement && document.activeElement.dataset.key) || "";
     const r = await sPost(section, body, done, true);
-    if (String(o.id) !== S.person || S.section !== "users") return;
-    if (!r) { if (back) back(); sLoad(); return; }
+    if (String(o.id) !== S.person || S.section !== "users") return r;
+    if (!r) { if (back) back(); sLoad(); return r; }
     const a = document.activeElement;
-    if (a && page.contains(a) && a.matches(S_TEXTY) && a.value !== a._base) return;
+    if (a && page.contains(a) && a.matches(S_TEXTY) && a.value !== a._base) return r;
     const key = (a && a.dataset.key) || (a === document.body ? from : "");
     sRender(true, false);
     const again = key && $("#s-users").querySelector(`[data-key="${key}"]`);
     if (again) again.focus({ preventScroll: true });
+    return r;
   };
   const edit = (body, done, back) => change("users", { action: "edit", id: o.id, ...body }, done, back);
   const now = () => sPerson(o.id) || o;        // (the person as the hub has them: a redraw may be waiting)
@@ -2613,9 +2706,12 @@ function sPersonPage(panel, o) {
     }));
 
   const access = el("div", "s-fields");
+  const p = S.data.profiles;           // companies and titles (#1273): only where the hub has them on
+  const roleLabel = p ? "Website role" : "Role";
   const role = sSelect(o.role === "platform_admin" ? S_OP_ROLES : sRoleChoices(), o.role,
-    (v) => edit({ role: v }, `${who}: ${sRoleName(v)}`, () => { role.value = now().role; }), "Role");
-  access.append(field("Role", keyed(role, "role")));
+    (v) => edit({ role: v }, `${who}: ${sRoleName(v)}`, () => { role.value = now().role; }), roleLabel);
+  access.append(field(roleLabel, keyed(role, "role")));
+  if (p) sProfileFields(o, who, { person, access, change, now, keyed, field });
   if (S.data.incoming_page) {
     // "Can send incoming page" (sizeup/incoming.py): a permission of the person, whatever their role
     const [label, box] = sCheck("Incoming page", !!o.can_page,
@@ -2646,6 +2742,49 @@ function sPersonPage(panel, o) {
   page.append(...[sCard(sCardHead("Person", ""), person), sCard(sCardHead("Access", ""), access), sRigCard(o, who, change, keyed),
     phones, act].filter(Boolean));
   panel.replaceChildren(back, ...head, page);
+}
+
+// Company, app role, rank (at most one) and qualifications, on the person's page. Each is saved by itself; a title saved
+// offers the app role that goes with it, which the admin confirms (titles give nothing by themselves).
+function sProfileFields(o, who, { person, access, change, now, keyed, field }) {
+  const p = S.data.profiles;
+  const assign = (body, done, back) => change("profiles", { action: "assign", id: o.id, ...body }, done, back);
+  const give = async (body, done, back, title) => {
+    if (!await assign(body, done, back)) return;
+    const to = sSuggest(p, now(), title);
+    if (!to || S.person !== String(o.id)) return;
+    const word = S_APP_ROLES.find(([k]) => k === to)[1];
+    if (await UI.confirm(`Also make ${who}'s app role ${word}?`, { ok: word, cancel: "No", danger: false })) {
+      assign({ app_role: to }, `${who}: ${word}`);
+    }
+  };
+  const pick = (key, label, items, value, send) => {
+    const s = keyed(sSelect(items, value, (v) => send(v, () => { s.value = now()[key] || ""; }), label), key);
+    return field(label, s);
+  };
+  person.append(pick("company", "Company", [["", "No company"], ...p.companies.map((c) => [c.id, c.name])], o.company,
+    (v, back) => assign({ company: v }, `${who}: company saved`, back)));
+  const co = p.companies.find((c) => c.id === o.company), house = co && p.sites.find((s) => s.id === co.firehouse);
+  person.append(field("Home firehouse", el("output", "s-home", house ? house.name : "None")));
+  // (the hub tells app roles to admins, and each person their own)
+  if (o.app_role !== undefined) access.append(pick("app_role", "App role", S_APP_ROLES, o.app_role,
+    (v, back) => assign({ app_role: v }, `${who}: app role saved`, back)));
+  access.append(pick("rank", "Rank", [["", "No rank"], ...p.ranks.map((r) => [r.id, r.name])], o.rank,
+    (v, back) => give({ rank: v }, `${who}: rank saved`, back, { rank: v })));
+  const quals = el("fieldset", "s-quals");
+  quals.append(el("legend", "", "Qualifications"));
+  for (const q of p.quals) {
+    const [label, box] = sCheck(q.short, o.quals.includes(q.id), q.name);
+    box.value = q.id;
+    box.setAttribute("aria-label", q.name);
+    keyed(box, `qual-${q.id}`);
+    // (all the ticked boxes: a second tick before the first is saved keeps both)
+    box.addEventListener("change", () => give({ quals: [...quals.querySelectorAll("input:checked")].map((x) => x.value) },
+      `${who}: ${q.short} ${box.checked ? "added" : "removed"}`, () => { box.checked = now().quals.includes(q.id); },
+      { qual: box.checked ? q.id : "" }));
+    quals.append(label);
+  }
+  if (p.quals.length) access.append(quals);
 }
 
 // Rig location (#1285): whose rig a person's signed-in phone is. The phone is chosen on the phone: an admin only clears it.

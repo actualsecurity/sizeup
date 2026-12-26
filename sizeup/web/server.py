@@ -176,6 +176,7 @@ from sizeup import sourcekeys
 from sizeup.api.v1 import errors as v1_errors
 from sizeup.api.v1.changelog import STREAM_WRITE_S, ChangeLog, Feed, alarm_follow, cad_follow, crew_follow, reads_visible
 from sizeup.api.v1.handler import V1
+from sizeup.api.v1.layers import Layers
 from sizeup.cad import prefs as prefs_mod
 from sizeup import rbac
 from sizeup.web import bundle as bundle_mod
@@ -738,6 +739,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
     # /api/v1: the mobile app's versioned API (sizeup/api/v1, #557), before /api/cad/. mobile: its switches (#619)
     # mobile_auth: the app's sign-in (sizeup/api/v1/auth.py, #558): its routes and its resolver unless one is injected
     v1 = V1(switches=mobile, resolver=mobile_resolver, log=access_log, cad=getattr(cad, "cad", None), auth=mobile_auth)
+    v1.layers = Layers(trains, roads, log=access_log)      # the app's map layers (#565), from what these already hold
     if cad is not None and role != "station" and getattr(getattr(cad.cad, "store", None), "path", ":memory:") != ":memory:":
         # the change log (#561): hub.sqlite beside the CAD's database, made on first use while the `stream` flag is on;
         # one line into the CAD (its commits poke the recorder, which does nothing with the flag off)

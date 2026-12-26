@@ -955,6 +955,8 @@ class App:
         _mark("providers")
         self.weather.speak_on = lambda: bool(getattr(self.cad, "weather_speak", False))
         self.weather.speaker = self._weather_voice
+        # the app's size-up (#1262): what these already hold, around a call
+        self.cad.around.connect(weather=self.weather, roads=self.roads, roadwork=self.roadwork)
         if cfg.prealert_enabled:
             from sizeup.prealert import PreAlerts
             # the topics: env over Settings (the DB) over the config file (Pushes.prealert_topics); none set: the feed is off
@@ -7393,6 +7395,7 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
         app.cad.site_info = True            # Settings > Users offers "Add site information" (#1327)
     if cfg.cloud_role == "hub" and (short := backlog_note()):
         log(short)                              # (said once, so a deploy shows what the task allows)
+    app.cad.profiles = cfg.mobile_enabled and "profiles" in cfg.mobile_features      # the website's part (#1273)
     server = WebServer(cfg.host, cfg.port, app.scene(), app.state, app.clip, app.set_mode,
                        app.set_talkgroup, app.set_talkgroup_group, app.retranscribe, cad=CadApi(app.cad),
                        station=getattr(app, "hub", None), health=health_info(cfg), access=access,

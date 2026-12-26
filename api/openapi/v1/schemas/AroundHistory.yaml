@@ -1,0 +1,27 @@
+type: object
+description: >
+  The department's calls at this building. For an incident, only those made before it (duplicate cards of a call, this one's
+  too, are left out); for a looked-up place, every one, open ones too.
+required: [total, recent, past_year]
+properties:
+  total: {type: integer}
+  recent:
+    type: array
+    description: The last 5, newest first.
+    items:
+      $ref: ./PastCall.yaml
+  past_year:
+    type: object
+    required: [total, false_alarms, by_type]
+    properties:
+      total: {type: integer}
+      false_alarms: {type: integer}
+      by_type:
+        type: array
+        description: Most frequent first.
+        items:
+          type: object
+          required: [type, total]
+          properties:
+            type: {type: string, description: "The event type code (ALARM)."}
+            total: {type: integer}

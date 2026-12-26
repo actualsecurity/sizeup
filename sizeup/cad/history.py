@@ -48,7 +48,7 @@ from sizeup.logerr import kind as errkind
 from sizeup import sourcekeys
 from sizeup.addrunit import shown as shown_address
 from sizeup.cad import addrkey
-from sizeup.cad.store import TZ, CadError
+from sizeup.cad.store import TZ, CadError, assumed
 from sizeup.geo import houserange
 
 ADDR_COLUMNS = ("addr_key", "bldg_key", "addr_street", "addr_how", "addr_label")
@@ -585,7 +585,8 @@ class AddressHistory:
         for i in range(0, len(ids), 500):
             part = ids[i:i + 500]
             for a in read(f"SELECT a.incident_id, u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
-                          f"WHERE a.incident_id IN ({','.join('?' * len(part))}) ORDER BY a.id", part):
+                          f"WHERE a.incident_id IN ({','.join('?' * len(part))}) AND NOT (a.cleared_at IS NOT NULL AND "
+                          f"{assumed('a')}) ORDER BY a.id", part):
                 lst = names.setdefault(a["incident_id"], [])
                 if a["name"] not in lst:
                     lst.append(a["name"])
@@ -608,9 +609,9 @@ class AddressHistory:
             out["notes"] = notes.for_incident(inc, may)
         return out
 
-    def past(self, inc: dict) -> dict | None:
+    def past(self, inc: dict, before: bool = True) -> dict | None:
         """here()'s counts and last calls for an incident row, writing nothing (the phone app's reads, #1215), and only the
-        calls before it: created earlier, not a duplicate card (disposition DUPLICATE, or one still open created within the
+        calls before it (before=False, for a place looked up with no call: every one, open ones too): created earlier, not a duplicate card (disposition DUPLICATE, or one still open created within the
         feed's same-call window before this one: this same call, on two cards). None: the call has neither an address nor a
         point, so which building is not known.
 
@@ -634,9 +635,12 @@ class AddressHistory:
             now_here = [q["id"] for q in queued if q["id"] in moved and self._is_at(inc, moved[q["id"]]["bldg_key"], q["lat"], q["lon"])]
             rows = [r for r in rows if r["id"] not in moved] + self._rows(now_here)
             rows.sort(key=lambda r: (-r["created_at"], -r["id"]))
-        mine = (inc["created_at"], inc["id"])
-        return self._summed([r for r in rows if (r["created_at"], r["id"]) < mine and r["disposition"] != "DUPLICATE"
-                             and not (r["status"] in OPEN and r["created_at"] >= inc["created_at"] - SAME_CALL_S)])
+        rows = [r for r in rows if r["disposition"] != "DUPLICATE"]
+        if before:
+            mine = (inc["created_at"], inc["id"])
+            rows = [r for r in rows if (r["created_at"], r["id"]) < mine
+                    and not (r["status"] in OPEN and r["created_at"] >= inc["created_at"] - SAME_CALL_S)]
+        return self._summed(rows)
 
     def _key_now(self, inc: dict) -> dict:
         """key_of() as it would be stored, remembered while the location is the same (a standby's queue stays, and every
@@ -889,7 +893,8 @@ class AddressHistory:
             conds.append("disposition = ?")
             args.append(f["disposition"])
         if f.get("unit"):
-            conds.append("id IN (SELECT a.incident_id FROM assignments a JOIN units u ON u.id = a.unit_id WHERE u.name = ?)")
+            conds.append("id IN (SELECT a.incident_id FROM assignments a JOIN units u ON u.id = a.unit_id WHERE u.name = ? "
+                         f"AND NOT (a.cleared_at IS NOT NULL AND {assumed('a')}))")
             args.append(f["unit"])
         if f.get("text"):
             ids = self._text_ids(f["text"])

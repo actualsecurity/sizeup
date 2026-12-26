@@ -103,9 +103,6 @@ class SiteInfo:
 
     def __init__(self, cad):
         self.cad = cad
-        # (#1257) a place-search result's id -> (lat, lon), else None: set by the place search when it is served
-        self.resolve_place = lambda place_id: None
-
     @property
     def upload_slot(self):
         return UPLOAD_SLOT
@@ -151,10 +148,15 @@ class SiteInfo:
         if not isinstance(ref, dict) or set(ref) not in ({"place"}, {"lat", "lon"}):
             raise bad("site: a place, or lat and lon")
         if "place" in ref:
-            at = self.resolve_place(str(ref["place"])[:600])
-            if at is None:
+            # (#1257) a place-search result: only place_of reads an id (it checks that this hub gave it out)
+            found = self.cad.lookup.place_of(ref["place"] if isinstance(ref["place"], str) else "")
+            if found is None:
                 raise Refusal(404, "not_found", "no such place: search again")
-            lat, lon = at
+            k = self.cad.lookup.subject(found)
+            if k.get("bldg_key"):                    # the building that address is, as its look-up reads it
+                return {"bldg_key": k["bldg_key"], "addr_key": k["addr_key"], "label": k["addr_label"],
+                        "lat": found["lat"], "lon": found["lon"]}
+            lat, lon = found["lat"], found["lon"]
         else:
             lat, lon = ref["lat"], ref["lon"]
         try:

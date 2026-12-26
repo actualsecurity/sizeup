@@ -156,7 +156,7 @@ def candidates(cfg: dict, incs: list[dict], units: list[dict], lists) -> list[di
     if dp_on or os_on:
         tp_only = set(lists.third_party_only)
         for u in units:
-            if not u.get("incident_id") or u.get("placeholder") or not in_scope(u, cfg["units"]):
+            if not u.get("incident_id") or u.get("placeholder") or u.get("assumed") or not in_scope(u, cfg["units"]):
                 continue
             role = lists.role(u["status"])
             # a third party: only in its Dispatch other (requested of another agency); its plain Dispatched never

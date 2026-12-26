@@ -139,7 +139,7 @@ from sizeup import aircraft as aircraft_mod
 from sizeup import channels as channels_mod
 from sizeup import radionames, tz
 from sizeup.cad import alarms as alarms_mod
-from sizeup.cad import commonplaces, dispatcher, eta, feedtypes, mapview, radiofolders, radioviews, reminders, rigs, runcards, tonelist
+from sizeup.cad import commonplaces, dispatcher, eta, feedtypes, mapview, profiles, radiofolders, radioviews, reminders, rigs, runcards, tonelist
 from sizeup.cad import lists as lists_mod
 from sizeup.cad import notif as notif_mod
 from sizeup import rbac
@@ -229,7 +229,10 @@ PAGE_SECTION[NOTIFY_SECTION] = "system"
 # through an import, like the push topics.
 MODE_SECTION = "dispatch_mode"
 PAGE_SECTION[MODE_SECTION] = "dispatch"
-KEPT_SECTIONS = (NOTIFY_SECTION, MODE_SECTION)
+# Member profiles (#1273, sizeup/cad/profiles.py): the companies, ranks and qualifications: Settings > Users > Companies
+# and titles, audited as Users. Never exported, kept through an import (the file carries nobody's company or title).
+PAGE_SECTION[profiles.SECTION] = "users"
+KEPT_SECTIONS = (NOTIFY_SECTION, MODE_SECTION, profiles.SECTION)
 # Radio pre-alerts (sizeup/intel, #411): Settings > System > Intel, audited as System (sizeup/intel/admin.py).
 INTEL_SECTIONS = ("intel", "intel_packs", "intel_rules")
 PAGE_SECTION.update({k: "system" for k in INTEL_SECTIONS})
@@ -582,6 +585,13 @@ class LastAdmin(CadError):
     Settings again). Only checked where roles are enforced (the hub with Cloudflare Access)."""
 
 
+def _has_title(row, list_name: str, item: str) -> bool:
+    """Does this operators row have the item of a profiles list (#1273)?"""
+    if list_name == "quals":
+        return item in (row["quals"] or "").split(",")
+    return row["company" if list_name == "companies" else "rank"] == item
+
+
 class TierRefused(CadError):
     """A write above the actor's tier (403): the route's level is in need, the actor's role in role. CadApi.permit
     refuses these first; this is the same check again where the write happens (defence in depth)."""
@@ -733,6 +743,7 @@ class Editor:
             self.cad.s.speed = float(d.get("speed", self.config_voice[1]))
         self.cad.eta = eta.Params().with_overrides(d)
         self.cad.weather_speak = bool(d.get("weather_speak", False))     # sizeup/weather.py (#132): off by default
+        self.cad.full_dept_rigs = bool(d.get("full_department", True))    # sizeup/cad/fulldept.py: on by default
         a = ov.get(ATC_SECTION) or {}
         self.cad.atc_identify = bool(a.get("identify", True))           # sizeup/atc_talkers.py (#252): on by default
         self.cad.atc_map = bool(a.get("map", True))
@@ -950,7 +961,14 @@ class Editor:
             held = {r["id"] for r in self.store.q("SELECT id FROM operators WHERE can_site = 1")}
             for o in out["operators"]:
                 o["can_site"] = o["id"] in held
+        if self.cad.profiles:            # each person's company, titles and app role, with the lists they are from
+            have = self.profile_lists()
+            mine = {r["id"]: profiles.stored(r, have) for r in self._profile_rows()}
+            for o in out["operators"]:
+                o.update(mine[o["id"]])
         out["operator_roles"] = list(OPERATOR_ROLES)
+        if self.cad.profiles:
+            out["profiles"] = self.profiles_page()
         out["tiers"] = self.tiers()
         out["system"] = self._system(ov, places=len(self._places_cached()[2]))      # (ov is without them)
         out["tones"] = self.tones_page()
@@ -1828,6 +1846,8 @@ class Editor:
                           "fallback": getattr(self.cad.s, "fallback_voice", ""), "repeat": getattr(self.cad.s, "repeat", 0)},
                 "transmit": {"enabled": self.cad.transmitter.enabled, "note": "Transmit off: logged, played here only"},
                 "weather_speak": {"value": bool(d.get("weather_speak", False)), "default": False, "edited": "weather_speak" in d},
+                "full_department": {"value": bool(d.get("full_department", True)), "default": True,
+                                    "edited": "full_department" in d},
                 "department": self.cad.s.department,
                 "eta": self._eta_page(L, d)}
 
@@ -1868,7 +1888,7 @@ class Editor:
         """Every settings section that is not a list: its op (post() below). tests/test_roles.py checks each has a tier
         in rbac.SECTION_TIER."""
         return {"event_class": self._class_op, "status_flow": self._flow_op, "type_subtypes": self._map_op, "geo_town_order": self._towns_op, "units": self._units_op,
-              "dispatch": self._dispatch_op, "users": self._users_op, "runcards": self._cards_op,
+              "dispatch": self._dispatch_op, "users": self._users_op, profiles.SECTION: self._profiles_op, "runcards": self._cards_op,
               "import": self._import_op, "channels": self._channels_op, "stt": self._stt_op,
               channels_mod.SQUELCH_SECTION: self._squelch_op,
               "places": self._places_op, COMMON_SECTION: self._common_op, ADDR_SECTION: self._addresses_op, TONES_SECTION: self._tones_op, WALL_SECTION: self._wall_op, DS_SECTION: self._ds_op,
@@ -1890,9 +1910,9 @@ class Editor:
         if section in LIST_SECTIONS:
             return self._list_op(section, action, body, op)
         fn = self.ops().get(section)
-        if fn is None:
+        if fn is None or (section == profiles.SECTION and not self.cad.profiles):     # off: no such section
             raise CadError(f"no settings section {section!r}")
-        if section in ("users", "import", RIG_SECTION):
+        if section in ("users", "import", RIG_SECTION, profiles.SECTION):
             return fn(action, body, op, guard, actor)
         return fn(action, body, op)
 
@@ -2944,6 +2964,15 @@ class Editor:
                 return self._commit([("dispatch", key, v if v else REMOVE)], op, [("dispatch", key, cur, v)])
             if action == "reset":
                 return self._commit([("dispatch", key, REMOVE)], op, [("dispatch", key, cur, False)])
+        elif key == "full_department":                # full department rigs put on by themselves (fulldept.py)
+            cur = bool((ov.get("dispatch") or {}).get(key, True))
+            if action == "set":
+                v = body.get("value")
+                if not isinstance(v, bool):
+                    raise CadError("full_department: true or false")
+                return self._commit([("dispatch", key, REMOVE if v else v)], op, [("dispatch", key, cur, v)])
+            if action == "reset":
+                return self._commit([("dispatch", key, REMOVE)], op, [("dispatch", key, cur, True)])
         elif key in ("tones", "channels"):
             cur = tone_groups(self.cad.s.tones) if key == "tones" else list(self.cad.s.channels)
             dflt = self.config_tones if key == "tones" else list(self.config_channels)
@@ -2954,7 +2983,7 @@ class Editor:
                 return self._commit([("dispatch", key, REMOVE)], op, [("dispatch", key, cur, dflt)])
         else:
             raise CadError(f"key: a template ({', '.join(k for k, _ in WORDING)}), tones, tones/<town>, "
-                           f"lead_in_joint_only/<town>, channels, voice, speed, weather_speak or {', '.join(eta.KEYS)}")
+                           f"lead_in_joint_only/<town>, channels, voice, speed, weather_speak, full_department or {', '.join(eta.KEYS)}")
         raise CadError("action: set, reset, reset_section, preview or voice_preview")
 
     def _voice_ids(self) -> list[str]:
@@ -4508,6 +4537,155 @@ class Editor:
         r["active"] = bool(r["active"])
         return r
 
+    # -- profiles (#1273) -----------------------------------------------------------------------------------
+
+    def profile_lists(self) -> dict:
+        return profiles.lists(self.section(profiles.SECTION))
+
+    def _profile_rows(self, where: str = "", args: tuple = ()) -> list[dict]:
+        return self.store.q(f"SELECT id, name, email, role, active, company, rank, quals, app_role FROM operators{where} "
+                            "ORDER BY name COLLATE NOCASE", args)
+
+    def profiles_page(self) -> dict:
+        have = self.profile_lists()
+        return {**have, "sites": [{"id": s["id"], "name": s["name"]} for s in profiles.sites()]}
+
+    def my_profile(self, email: str) -> dict:
+        """GET /api/cad/profile: the signed-in person's own, and the companies (home: the firehouse's name, or '')."""
+        email = self.person(email)["email"]
+        have = self.profile_lists()
+        rows = self._profile_rows(" WHERE email = ?", (email,))
+        row = rows[0] if rows else {}                                  # (a fenced task, an email not added yet)
+        homes = {s["id"]: s["name"] for s in profiles.sites()}
+        got = profiles.person_fields(row, have)
+        return {"company": got.get("company", {}).get("id", ""), "rank": got.get("rank"), "quals": got.get("quals", []),
+                "app_role": profiles.stored(row, have)["app_role"],
+                "companies": [{"id": c["id"], "name": c["name"], "home": homes.get(c.get("firehouse"), "")}
+                              for c in have["companies"]]}
+
+    def set_my_company(self, email: str, body: dict) -> dict:
+        """POST /api/cad/profile {company: id | ""}: the signed-in person's own company, never anyone else's (the email
+        is the verified sign-in's) and nothing else of theirs. A deactivated person: refused."""
+        if set(body) - {"company", "operator"}:
+            raise CadError("company only")
+        if "company" not in body:                  # ("" clears it; nothing said does not)
+            raise CadError("company: required")
+        st = self.standing(email)
+        if not (st["active"] or st["bootstrap"]):
+            raise TierRefused(f"{rbac.TITLE['active']} (your company)", "active", st["role"])
+        rows = self._profile_rows(" WHERE email = ?", (st["email"],))
+        if not rows:
+            raise CadError("not on the user list yet: try again")
+        self._assign(rows[0], {"company": body.get("company")}, str(body.get("operator") or "")[:OPERATOR_MAX])
+        return self.my_profile(email)
+
+    def _assign(self, row: dict, want: dict, op: str) -> None:
+        """One person's company / rank / quals / app_role, those want names, checked; audited as Users."""
+        have = self.profile_lists()
+        cur = profiles.stored(row, have)
+        new = dict(cur)
+        for field, lst in (("company", "companies"), ("rank", "ranks")):
+            if field in want:
+                v = want[field] or ""
+                if not isinstance(v, str) or v and v not in {x["id"] for x in have[lst]}:
+                    raise CadError(f"{field}: not on the list")
+                new[field] = v
+        if "quals" in want:
+            v = want["quals"]
+            if not isinstance(v, list) or not all(isinstance(x, str) and x in {q["id"] for q in have["quals"]} for x in v):
+                raise CadError("quals: not on the list")
+            new["quals"] = [q["id"] for q in have["quals"] if q["id"] in v]
+        if "app_role" in want:
+            if want["app_role"] not in rbac.APP_ROLES:
+                raise CadError(f"app_role: one of {', '.join(rbac.APP_ROLES)}")
+            new["app_role"] = want["app_role"]
+        diff = [k for k in new if new[k] != cur[k]]
+        if not diff:
+            return
+        now = self.store.clock()
+        with self.store.tx() as db:
+            db.execute("UPDATE operators SET company = ?, rank = ?, quals = ?, app_role = ?, updated_at = ? WHERE id = ?",
+                       (new["company"], new["rank"], ",".join(new["quals"]), new["app_role"], now, row["id"]))
+            self._audit(db, now, op, "users", row["name"], {k: cur[k] for k in diff}, {k: new[k] for k in diff})
+            self.store.rev += 1
+
+    def _profiles_op(self, action: str, body: dict, op: str, guard: bool = False, actor: str | None = None) -> dict:
+        """assign {id, company?, rank?, quals?, app_role?} (a person) | add {list, name, short? | firehouse?} | edit {list, id, ...}
+        | remove {list, id} (off everyone who had it) | move {list, id, up}: admins (app and platform). An app admin
+        assigns nothing to a platform admin, as with the rest of their row, and removes nothing a platform admin has."""
+        by_app = actor is not None and rbac.role_of(actor) != "platform_admin"
+        if action == "assign":
+            oid = body.get("id")
+            rows = self._profile_rows(" WHERE id = ?", (oid,)) if type(oid) is int else []
+            if not rows:
+                raise CadError("id: a person")
+            if by_app and rbac.role_of(rows[0]["role"]) == "platform_admin":
+                raise TierRefused(f"{rbac.TITLE['platform']} (a platform admin's account; you: {actor})", "platform", actor)
+            self._assign(rows[0], {k: body[k] for k in ("company", "rank", "quals", "app_role") if k in body}, op)
+            return {"ok": True}
+        name = body.get("list")
+        if name not in profiles.LISTS:
+            raise CadError(f"list: one of {', '.join(profiles.LISTS)}")
+        items = self.profile_lists()[name]
+        i = next((n for n, x in enumerate(items) if x["id"] == body.get("id")), None)
+        if action != "add" and i is None:
+            raise CadError("id: not on the list")
+        old = None if i is None else dict(items[i])
+        if action in ("add", "edit"):
+            item = dict(old or {})
+            if action == "add" or "name" in body:
+                item["name"] = _text(body.get("name"), "name", profiles.NAME_MAX)
+            if name == "companies":
+                if action == "add" or "firehouse" in body:
+                    house = body.get("firehouse") or ""
+                    if house and (not isinstance(house, str) or house not in {s["id"] for s in profiles.sites()}):
+                        raise CadError("firehouse: not on the list")
+                    item["firehouse"] = house
+            elif action == "add" or "short" in body:
+                item["short"] = _text(body.get("short"), "short", profiles.SHORT_MAX)
+            field = "name" if name == "companies" else "short"
+            if any(x[field].lower() == item[field].lower() for n, x in enumerate(items) if n != i):
+                raise CadError(f"{item[field]} is already on the list")
+            if action == "add":
+                if len(items) >= profiles.MAX_ITEMS:
+                    raise CadError(f"at most {profiles.MAX_ITEMS}")
+                item = {"id": profiles.new_id(item[field], {x["id"] for x in items}), **item}
+                items.append(item)
+            else:
+                items[i] = item
+        elif action == "remove":
+            if by_app and any(rbac.role_of(r["role"]) == "platform_admin" and _has_title(r, name, old["id"])
+                              for r in self._profile_rows()):
+                raise TierRefused(f"{rbac.TITLE['platform']} (a platform admin has to remove this one; you: {actor})",
+                                  "platform", actor)
+            item = None
+            del items[i]
+        elif action == "move":
+            j = i - 1 if body.get("up") is True else i + 1
+            if not 0 <= j < len(items):
+                return {"ok": True}
+            items[i], items[j] = items[j], items[i]
+            item = old
+        else:
+            raise CadError("action: assign, add, edit, remove or move")
+
+        def clear(db):                   # a removed item: off everyone who had it, so its id can be used again
+            if action != "remove":
+                return
+            now = self.store.clock()
+            col = {"companies": "company", "ranks": "rank", "quals": "quals"}[name]
+            for r in db.execute("SELECT id, name, company, rank, quals FROM operators").fetchall():
+                if not _has_title(r, name, old["id"]):
+                    continue
+                was = r[col].split(",") if name == "quals" else r[col]
+                kept = [q for q in was if q != old["id"]] if name == "quals" else ""
+                db.execute(f"UPDATE operators SET {col} = ?, updated_at = ? WHERE id = ?",
+                           (",".join(kept) if name == "quals" else kept, now, r["id"]))
+                self._audit(db, now, op, "users", r["name"], {col: was}, {col: kept})
+
+        return self._commit([(profiles.SECTION, name, items)], op,
+                            [("users", f"{name}/{(item or old)['id']}", old, item)], extra_sql=clear)
+
     # -- export / import ------------------------------------------------------------------------------------
 
     def export(self) -> dict:
@@ -4543,8 +4721,11 @@ class Editor:
             self._tones(d["tones"])
         if "channels" in d:
             self._channels(d["channels"])
-        if set(d) - {"tones", "channels", "voice", "speed", "weather_speak", *eta.KEYS}:
-            raise CadError(f"overrides.dispatch: tones, channels, voice, speed, weather_speak and {', '.join(eta.KEYS)} only")
+        if set(d) - {"tones", "channels", "voice", "speed", "weather_speak", "full_department", *eta.KEYS}:
+            raise CadError("overrides.dispatch: tones, channels, voice, speed, weather_speak, full_department and "
+                           f"{', '.join(eta.KEYS)} only")
+        if "full_department" in d and not isinstance(d["full_department"], bool):
+            raise CadError("overrides.dispatch.full_department: true or false")
         if "weather_speak" in d and not isinstance(d["weather_speak"], bool):
             raise CadError("overrides.dispatch.weather_speak: true or false")
         for k, v in (ov.get(channels_mod.SECTION) or {}).items():
@@ -4834,8 +5015,8 @@ class Editor:
                     "note": "Nothing changed yet. Operators not in the file are kept; run cards and edits are replaced."}
         now = self.store.clock()
         with self.store.tx() as db:
-            db.execute("DELETE FROM settings_overrides WHERE section NOT IN (?, ?) AND NOT (section = 'places' AND "
-                       "key LIKE ?)", (*KEPT_SECTIONS, commonplaces.KEY_PREFIX + "%"))
+            db.execute(f"DELETE FROM settings_overrides WHERE section NOT IN ({','.join('?' * len(KEPT_SECTIONS))}) "
+                       "AND NOT (section = 'places' AND key LIKE ?)", (*KEPT_SECTIONS, commonplaces.KEY_PREFIX + "%"))
             for sec, kv in ov.items():
                 for k, v in kv.items():
                     db.execute("INSERT INTO settings_overrides (section, key, value, updated_at, operator) VALUES (?, ?, ?, ?, ?)",

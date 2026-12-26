@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import API_VERSION, changes, incoming, push, reads, responding, rigs, site, stream
+from . import API_VERSION, changes, incoming, layers, push, reads, responding, rigs, site, stream
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -59,9 +59,10 @@ class Ctx(NamedTuple):
     peer: str = ""                              # the client address (Cf-Connecting-Ip behind the tunnel)
     read: Callable | None = None                # read(limit) -> the request body, None when missing or too big: only
                                                 # after the request is admitted (the sign-in's POSTs, /auth/v1/token)
-    alive: Callable | None = None                 # alive(): the switches and the sign-in still good (a long answer)
+    alive: Callable | None = None                 # alive(): the person and device are still good (an answer that stays open)
 
     changes: object = None       # the change log's Feed (#561), None where there is none
+    layers: object = None        # layers.Layers (#565), None where the hub has none
 
 
 class Raw(NamedTuple):
@@ -101,8 +102,12 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/incidents", reads.incidents, "device", "reads", "read"),
     Route("GET", "/api/v1/incidents/{id}", reads.incident, "device", "reads", "read"),
     Route("GET", "/api/v1/incidents/{id}/size-up", reads.size_up_of, "device", "reads", "read"),
+    Route("GET", "/api/v1/places", reads.places, "device", "lookup", "read"),
+    Route("GET", "/api/v1/places/size-up", reads.place_size_up_of, "device", "lookup", "read"),
     Route("GET", "/api/v1/units", reads.units, "device", "reads", "read"),
     Route("GET", "/api/v1/alarms", reads.alarms, "device", "reads", "read"),
+    Route("GET", "/api/v1/layers", layers.get_layers, "device", "reads", "read"),       # map layers (#565)
+    Route("GET", "/api/v1/layers/{key}", layers.get_layer, "device", "reads", "read"),
     Route("GET", "/api/v1/me", me, "device", "auth", "read"),
     # radio recordings (#564): the "media" flag, off until proven
     Route("GET", "/api/v1/channels", reads.channels, "device", "media", "read"),
@@ -110,6 +115,10 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/clips/{id}/audio", reads.clip_audio, "device", "media", "read"),
     Route("GET", "/api/v1/changes", changes.handle, "device", "stream", "read"),
     Route("GET", "/api/v1/stream", stream.handle, "device", "stream", "read"),
+    # live listening (#564): reads with a lease; the "listen" flag, off until tried on a phone
+    Route("GET", "/api/v1/listen", reads.listen_open, "device", "listen", "read"),
+    Route("GET", "/api/v1/listen/{listen_id}/keep", reads.listen_keep, "device", "listen", "read"),
+    Route("GET", "/api/v1/listen/{listen_id}/end", reads.listen_end, "device", "listen", "read"),
     # alerts to the app (#563): the token's own phone and person
     Route("GET", "/api/v1/me/push", push.get_push, "device", "push", "read"),
     Route("PUT", "/api/v1/me/push", push.put_push, "device", "push", "read"),
@@ -132,6 +141,9 @@ ROUTES: list[Route] = [
     Route("PUT", "/api/v1/me/rig/position", rigs.put_position, "device", "rigs", "read"),
     Route("PUT", "/api/v1/me/rig/phone", rigs.put_phone, "device", "rigs", "read"),
     Route("GET", "/api/v1/rigs", rigs.get_places, "device", "rigs", "read"),
+    # site documents (#1256): the "documents" flag, off until proven; the list is in the size-up, with the same flag
+    Route("GET", "/api/v1/documents/{id}/file", reads.document_file, "device", "documents", "read"),
+    Route("GET", "/api/v1/documents/{id}/pages/{page}", reads.document_page, "device", "documents", "read"),
     # site information (#1327): everyone signed in reads; who may write is asked of the person by the service
     Route("GET", "/api/v1/site", site.get_site, "device", "site_info", "read"),
     Route("PUT", "/api/v1/me/site-points/{key}", site.put_point, "device", "site_info", "read"),

@@ -25,6 +25,7 @@ from sizeup.docstore import FsDocStore
 from tests import openapi_spec as oas
 from tests.test_api_v1 import serve
 from tests.test_api_v1_reads import LAT, LON, TICK, hdr, resolver, seed
+from tests.test_api_v1_places import with_places
 from tests.test_preplan_docs import jpeg_with_gps, png
 from tests.test_roles import CASEY, JORDAN, VAL, call
 from tests.test_settings import post
@@ -328,3 +329,23 @@ def test_me_says_what_may_be_added_and_a_permission_taken_away_is_refused_at_the
     off = V1(switches=Switches(lambda: True, lambda: {"auth": True, "reads": True}), resolver=resolver, cad=cad,
              limits=Limits(clock=lambda: float(next(TICK))))
     assert "site_info" not in me("val", off)
+
+
+def test_a_place_of_the_search_is_the_building_its_look_up_reads(cad, tmp_path):
+    with_places(cad, tmp_path / "gaz.sqlite")
+    cad.addrs.catch_up()
+    v1 = V1(switches=Switches(lambda: True, lambda: {"reads": True, "documents": True, "lookup": True, "site_info": True}),
+            resolver=resolver, cad=cad, limits=Limits(clock=lambda: float(next(TICK))))
+    found = req(v1, "GET", "/api/v1/places", query="q=106+example+ave")[1]["items"][0]
+    at = {"place": found["id"]}
+    status, out = add_point(v1, lat=found["lat"], lon=found["lon"], site=at)
+    assert status == 200, out
+    status, out = add_doc(v1, site=at, lat=found["lat"], lon=found["lon"], heading=90, note="Far end")
+    assert status == 200, out
+    status, got = req(v1, "GET", "/api/v1/site", "val", query=f"place={found['id']}", template="/api/v1/site")
+    assert status == 200 and len(got["points"]) == 1 and len(got["documents"]) == 1, got
+    looked = req(v1, "GET", "/api/v1/places/size-up", "val", query=f"id={found['id']}")[1]
+    assert [d["id"] for d in looked["documents"]] == [got["documents"][0]["id"]]
+    assert (looked["documents"][0]["heading"], looked["documents"][0]["note"]) == (90.0, "Far end")
+    assert req(v1, "GET", "/api/v1/site", query=f"place={found['id'][:-2]}xx")[0] == 404
+

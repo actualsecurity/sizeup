@@ -39,7 +39,9 @@ from sizeup.cad.sttfix import SttCorrections
 from sizeup.cad.siteinfo import SiteInfo
 from sizeup.cad.hydrants import KEY_RE as HYDRANT_KEY
 from sizeup.cad.hydrants import Hydrants
+from sizeup.cad.around import Around
 from sizeup.cad.surroundings import Surroundings
+from sizeup.cad.lookup import Lookup
 from sizeup.cad.notif import Notif
 from sizeup.cad.footprints import Footprints
 from sizeup.cad.preplan import Preplan
@@ -233,9 +235,11 @@ class Cad:
     def __init__(self, s: Settings, geocoder: Callable[[str], list[dict] | None] | None = None,
                  log: Callable[[str], None] = print, clock: Callable[[], float] = time.time):
         self.s, self.geocoder, self.log, self.clock = s, geocoder, log, clock
+        self.profiles = False        # member profiles (#1273): [mobile] features "profiles", set by app.make_server
         self.update_notice = updatenotice.Notice()     # "update coming" on the consoles (sizeup/updatenotice.py)
         self.lists = lists_mod.load(s.lists or None)          # ListsError: the file says what's wrong
         self.store = Store(s.db or ":memory:", clock=clock, lists=self.lists)
+        self.store.log = log
         for m in self.store.migrated:
             log(f"CAD: {m}")
         if s.audio_dir:
@@ -381,6 +385,7 @@ class Cad:
         self.main_tg: Callable[[int], bool] = lambda tg: tg in s.incident_talkgroups
         # Our calls = the county's Main (main_tg) + other systems' Main switches [(system, tg)]: nothing else reads these
         self.ours_others: Callable[[], list] = lambda: []
+        self.live_relay = None               # the hub's live-audio relay (cloud/liveaudio.py), for the app's listens (#564)
         # The Radio page's source tree (#415, comms_sources): every known talkgroup as the monitor's state lists it
         # ([{source, system, name, group, service, tier, ours, encrypted, department, last}], App.talkgroups_state; the
         # hub: the station's), and each P25 system's label ({name: label}). Without them: what the log itself says.
@@ -501,6 +506,8 @@ class Cad:
         # class ...): the gis serves the layer through it (the app sets gis.overlays), each open call gets its nearest
         self.hydrants = Hydrants(self)
         self.surroundings = Surroundings(self)     # what a size-up shows around a call (sizeup/cad/surroundings.py)
+        self.around = Around(self)                 # weather, road closures, rail and highways around it (#1262)
+        self.lookup = Lookup(self)                 # an address or place looked up with no call (#1257)
         # A notification's sub-type and the hydrants out of service it names (sizeup/cad/notif.py): the admins' rules
         # over its comments; a hydrant linked to it keeps it open until back in service
         self.notif = Notif(self)
@@ -802,6 +809,7 @@ class Cad:
         out = self.hints.accept(hid, op, by=PERSON)
         self._by_hand(out.get("incident_id"), [out["id"]], op)
         self.auto.recheck_close([was] if h is not None else [])   # a unit off a call that waits to close (#311 N1)
+        self.auto.sweep()
         return out
 
     def oos_notices(self) -> list[dict]:
@@ -1953,6 +1961,7 @@ class Cad:
             moved += self.store.assign(iid, ids, op, status=st, by=PERSON)
             out.update({u["name"]: st for u in units if u["id"] in ids})
         self._recheck_from(iid, units)
+        self.auto.sweep()
         return {"ok": True, "moved": moved, "as": out, **({"status": status} if status else {})}
 
     def _agency_start(self, u: dict, status: str) -> str:
@@ -2020,7 +2029,9 @@ class Cad:
             raise CadError("unit_id: required") from None
         op = _text(body, "operator", OPERATOR_MAX)
         self._by_hand(iid, [uid], op)
-        return self.store.return_to_incident(iid, uid, _text(body, "status", 40, required=True), op, by=PERSON)
+        out = self.store.return_to_incident(iid, uid, _text(body, "status", 40, required=True), op, by=PERSON)
+        self.auto.sweep()
+        return out
 
     def unit_status(self, uid: int, body: dict) -> dict:
         status = _text(body, "status", 40, required=True)
@@ -2043,6 +2054,7 @@ class Cad:
             self._by_hand(i, [uid], op)
         if was and out.get("incident_id") != was:
             self.auto.recheck_close([was])               # the last unit off a call that waits to close (#311 N1)
+        self.auto.sweep()                                # a rig's pair on a full department call (fulldept.py)
         return out
 
     def _placeholder_status(self, u: dict, status: str, body: dict, op: str) -> dict:

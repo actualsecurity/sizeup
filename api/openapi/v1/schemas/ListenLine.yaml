@@ -19,6 +19,12 @@ oneOf:
         type: array
         description: Asked for and not given. Why is not said (no such channel and not yours look the same).
         items: {type: string}
+      waiting:
+        type: array
+        description: >
+          Channels of `channels` that are not streaming now because dispatch needs the capacity: say "Not live right
+          now". Their recordings come as usual. Optional: absent means the hub does not say.
+        items: {type: string}
       server_time: {type: number}
   - title: stream
     description: A transmission begins (or is on the air when the listen opens).
@@ -69,10 +75,12 @@ oneOf:
       id: {type: string}
       at: {type: number}
   - title: status
+    description: Sent when either changes.
     required: [type, live_available]
     properties:
       type: {const: status}
       live_available: {type: boolean}
+      waiting: {type: array, description: "As on the `listen` line; [] when nothing waits any more.", items: {type: string}}
   - title: close
     description: The last line, when the hub ends the listen itself.
     required: [type, reason]

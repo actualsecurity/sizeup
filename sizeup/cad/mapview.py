@@ -311,6 +311,9 @@ def locate(unit: dict, role: str, station: dict | None = None, incident: dict | 
     if is_placeholder(unit, lists):
         return None                                  # a department placeholder: nowhere, whatever its status (#384)
     p = params or eta.Params()
+    if unit.get("assumed") and role != "oos":
+        # on its call only by the full department rule (Store.units): still where it was, as though on none
+        incident, role, unit = None, "free", dict(unit, status=unit.get("assumed_from") or "")
     home = list(station["ll"]) if station else None
     base = {"station": station["name"] if station else "", "home": home}
     pos = fresh_position(position, now)
@@ -396,7 +399,10 @@ def place(unit: dict, role: str, station: dict | None = None, incident: dict | N
             "incident_id": incident["id"] if incident else None,
             "incident_number": (incident or {}).get("number") or "",
             "line_to": None, "station": station["name"] if station else "", "home_line": False}
-    going = incident is not None and role != "onscene" and inc_ll is not None   # a line to where it's going
+    held = bool(unit.get("assumed"))             # the full department rule's, not moved: no line, route or ETA
+    if held:
+        spec["assumed"] = True
+    going = incident is not None and role != "onscene" and inc_ll is not None and not held   # a line to where it's going
     loc = locate(unit, role, station, incident, position, now, clear, params, lists)
     if loc and loc["where"] == "position":
         fix = fresh_position(position, now)
@@ -406,7 +412,7 @@ def place(unit: dict, role: str, station: dict | None = None, incident: dict | N
             extra["age"] = round(max(0.0, now - fix["at"]), 1)
         return dict(spec, place="position", group=f"unit:{unit['name']}", lon=loc["ll"][0], lat=loc["ll"][1],
                     line_to=inc_ll if going else None, at=fix["at"], stale=stale_position(fix, now), **extra)
-    if incident is not None and inc_ll is not None and (role == "onscene" or station is None or not fire):
+    if incident is not None and inc_ll is not None and not held and (role == "onscene" or station is None or not fire):
         # on location; or on an event with no home station to start from (EMS, PD, a fire unit not set yet)
         return dict(spec, place="incident", group=f"incident:{incident['id']}", lon=inc_ll[0], lat=inc_ll[1],
                     ring=0 if role == "onscene" else 1)

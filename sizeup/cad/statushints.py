@@ -65,7 +65,7 @@ from sizeup.cad.feed import load_cfg, unit_forms
 from sizeup.cad.lists import ListsError
 from sizeup.cad.statusrepair import repair
 from sizeup.cad.oos import cause as oos_cause
-from sizeup.cad.store import AUTO, TZ, CadError
+from sizeup.cad.store import AUTO, TZ, CadError, assumed
 
 EXPIRE_S = 300
 SAID_MAX = 120
@@ -588,7 +588,7 @@ class StatusHints:
         """May "<code> is fine" be its en route: dispatched now on an open call (a welfare "fine" is said on scene)."""
         L = self._lists()
         u = self.store.one("SELECT u.status FROM units u JOIN assignments a ON a.unit_id = u.id AND a.cleared_at IS NULL "
-                           "JOIN incidents i ON i.id = a.incident_id AND i.status IN ('pending', 'active') WHERE u.name = ?",
+                           f"JOIN incidents i ON i.id = a.incident_id AND i.status IN ('pending', 'active') WHERE u.name = ? AND NOT {assumed('a')}",
                            (code,))
         return u is not None and L.role(u["status"]) == "dispatched"
 
