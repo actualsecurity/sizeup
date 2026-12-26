@@ -85,7 +85,8 @@ def me(ctx: Ctx) -> tuple[int, dict]:
     hides what the role may not do (role and tier: /api/cad/whoami's `may` and `tier`)."""
     p = ctx.principal
     may = (ctx.reads.standing(p) if ctx.reads is not None else reads.NOBODY)["may"]
-    out = {"email": p.email, "name": p.name or p.email, "role": may, "tier": rbac.tier_of(may), "device_id": p.device}
+    out = {"email": p.email, "name": p.name or p.email, "role": may, "tier": rbac.tier_of(may),
+           "device_id": p.device, **_person_id(ctx)}
     site = ctx.reads.site() if ctx.reads is not None and ctx.features.get("site_info") else None
     if site is not None:
         try:
@@ -96,6 +97,17 @@ def me(ctx: Ctx) -> tuple[int, dict]:
     if settings is not None:
         out.update(settings.app_role_fields(p.email))
     return 200, out
+
+
+def _person_id(ctx: Ctx) -> dict:
+    """{person_id} with `responders`, so the app finds itself among who acknowledged; {} where there is none to give."""
+    service = ctx.reads.responders() if ctx.reads is not None and (ctx.features or {}).get("responders") else None
+    if service is None:
+        return {}
+    try:
+        return {"person_id": service.person(ctx.principal.email)}
+    except responding.ResponderError:
+        return {}
 
 
 ROUTES: list[Route] = [
@@ -138,6 +150,7 @@ ROUTES: list[Route] = [
     # responder status and duty (#567): everyone signed in reads, and writes their own only
     Route("GET", "/api/v1/incidents/{id}/responders", responding.get_responders, "device", "responders", "read"),
     Route("PUT", "/api/v1/me/incidents/{id}/response", responding.put_response, "device", "responders", "read"),
+    Route("PUT", "/api/v1/me/incidents/{id}/acknowledgement", responding.put_acknowledgement, "device", "responders", "read"),
     Route("GET", "/api/v1/duty", responding.get_duty, "device", "responders", "read"),
     Route("PUT", "/api/v1/me/duty", responding.put_duty, "device", "responders", "read"),
     # profiles (#1273): one's own, and the company is all that is written
