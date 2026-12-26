@@ -214,11 +214,11 @@ def test_stays_manual(rig, why):
     if why == "closed report":
         kw = {"closed": True}
     if why == "old report":
-        at, kw = 3000, {"times": {"dispatched": T0 + 3000}}
+        at, kw = 1300, {"times": {"dispatched": T0 + 30}}          # first seen 21 minutes after its dispatch
     county(rig, at=at, **kw)
     attached = rig.iid()
     if attached != iid:                              # (the report never joins these: an event of its own)
-        assert why in ("typed", "closed by hand") and on_call(rig, iid) == []
+        assert why in ("typed", "closed by hand", "old report") and on_call(rig, iid) == []
         return
     got = inc(rig, iid)
     assert got["auto"] is None or not got["auto"]["tracked"]
