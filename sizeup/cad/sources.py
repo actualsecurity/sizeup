@@ -188,6 +188,7 @@ sizeup/sources/runner.py (they come here as "source_event" / "source_health" thr
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import re
@@ -215,6 +216,7 @@ from sizeup.sources import EXTRA_SHOWN, HEALTH_STATES, SOURCE_ID, TIME_KEYS, Fee
 
 PAGING, PAGING_RANK, PAGING_LABEL = "paging", 1000, "Paging"
 PAGE_REPORT_S = 3600.0      # a paging report's clips aired this close to its first_seen (incidents.REPEAT_S, with room)
+LOOSE_CACHE = 5000          # call_pages' answers kept, one per clip and incident (the least lately asked go)
 FEED_SOURCE = "CAD feed"               # incidents.source of one an external feed made
 DUPLICATE = "DUPLICATE"                # the disposition an incident a feed merged away closes with (_merge)
 PAGE_SOURCE = "60 Control page"
@@ -1759,6 +1761,9 @@ class Sources:
                 if col.split()[0] not in have:
                     self.store.db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
         self._towns_for = None
+        self._loose: OrderedDict = OrderedDict()     # (clip, incident) -> (digest of what was weighed, the answer)
+        self._loose_env: tuple = ()                  # ... and the lists it was weighed with
+        self._loose_lock = threading.Lock()
         self._seen_cache: tuple = (None, [])        # feed_types_seen: (what it was worked out from, the rows)
         self._acting_logged: tuple | None = None   # (source, label) of the acting primary last logged
         self._started = clock()                    # a row silent since before this: unknown, not bad (on_health)
@@ -4837,15 +4842,26 @@ class Sources:
         elsewhere: dict[str, set] = {}
         if loose:
             given, timed = json.dumps(list(loose)), json.dumps(list(loose.items()))
-            for r in self.store.q(                           # (only the reports of that clip's own time, by index)
-                    "SELECT traffic_id AS clip, incident_id FROM radio_links WHERE why = 'page' AND traffic_id IN "
-                    "(SELECT value FROM json_each(?)) UNION SELECT j.value, s.incident_id FROM json_each(?) c CROSS "
-                    "JOIN source_reports s INDEXED BY source_reports_paged ON s.source = 'paging' AND s.first_seen BETWEEN "
-                    "json_extract(c.value, '$[1]') - ? AND json_extract(c.value, '$[1]') + ? CROSS JOIN "
-                    "json_each(CASE WHEN json_valid(s.data) THEN s.data ELSE '{}' END, '$.pages') j WHERE "
-                    "s.incident_id IS NOT NULL AND j.value = json_extract(c.value, '$[0]')",
-                    (given, timed, PAGE_REPORT_S, PAGE_REPORT_S)):
+            sql = ("SELECT traffic_id AS clip, incident_id FROM radio_links WHERE why = 'page' AND traffic_id IN "
+                   "(SELECT value FROM json_each(?)) UNION SELECT j.value, s.incident_id FROM json_each(?) c CROSS "
+                   "JOIN source_reports s {index} ON s.source = 'paging' AND s.first_seen BETWEEN "
+                   "json_extract(c.value, '$[1]') - ? AND json_extract(c.value, '$[1]') + ? CROSS JOIN "
+                   "json_each(CASE WHEN json_valid(s.data) THEN s.data ELSE '{{}}' END, '$.pages') j WHERE "
+                   "s.incident_id IS NOT NULL AND j.value = json_extract(c.value, '$[0]')")
+            args = (given, timed, PAGE_REPORT_S, PAGE_REPORT_S)
+            try:                                             # (only the reports of that clip's own time, by index)
+                found = self.store.q(sql.format(index="INDEXED BY source_reports_paged"), args)
+            except sqlite3.OperationalError as e:            # no such index: slower, the same answer
+                self.log(f"incident sources: call pages: {errkind(e)}")
+                found = self.store.q(sql.format(index=""), args)
+            for r in found:
                 elsewhere.setdefault(str(r["clip"]), set()).add(r["incident_id"])
+
+        own: dict[int, set] = {}                             # incident -> our tones' names on its own pages
+        for r in rows:
+            if its_own(r):
+                own.setdefault(r["incident_id"], set()).update(self._our_tones(r["tones"]))
+        holding: dict = {}                                   # what the weighing reads, read once a build
 
         def listed(r, call: int) -> bool:
             if its_own(r):
@@ -4853,7 +4869,7 @@ class Sources:
             if elsewhere.get(r["id"], set()) - {call, r["incident_id"]}:
                 return False
             try:
-                return self._loose_page_fits(r, rows)
+                return self._loose_page_fits(r, rows, own.get(r["incident_id"], set()), holding)
             except Exception as e:  # noqa: BLE001 - it can't be told: left out, the others listed
                 self.log(f"incident sources: call pages: {errkind(e)}")
                 return False
@@ -4882,12 +4898,18 @@ class Sources:
                 del p["clip"]
         return out
 
-    def _loose_page_fits(self, r: dict, rows: list[dict]) -> bool:
+    @staticmethod
+    def _our_tones(tones: list[dict]) -> list[str]:
+        """The names of our departments a page's tones carry (an earlier page's in the same recording aside)."""
+        return sorted({str(n) for t in tones if t.get("ours") and not t.get("other_page") for n in t.get("names") or ()})
+
+    def _loose_page_fits(self, r: dict, rows: list[dict], own: set, holding: dict) -> bool:
         """A page row (comms.page_rows) on an incident by its words alone: is it that incident's page? As paging
         decides it: ours is by the tones only (#80), and another town is another call (_vetoed; the tones' towns:
         _nest_different). Our tones: unless its words say another call. Tones nobody named: only when its words put
         it in the call's own town. No tones: talk, not a page. The voice half of our tones-only page on the incident
-        (app.py SPLIT_PAGE_S) is our page."""
+        (app.py SPLIT_PAGE_S) is our page. own: our tones' names on the incident's own pages (a repeat with those,
+        saying no town, is one of them, wherever the call is). The weighing is kept (_weigh)."""
         iid = r["incident_id"]
         ours = r["page"] == "ours"
         tones = r["tones"]
@@ -4899,13 +4921,41 @@ class Sources:
                 ours, tones = True, half["tones"]
             elif r["page"] != "unknown":
                 return False
-        self._towns()
-        inc = self.store.incident(iid)
-        best = self._best_feed(iid)
-        d = json.loads(best["data"] or "{}") if best else {}
+        if None not in holding:                              # (once a build, not a clip: it reads files and Settings)
+            self._towns()
+            fn = getattr(getattr(self.cad, "settings", None), "places_rev", None)
+            holding[None] = env = (self.cad.lists, STREETS, TOWNS, fn() if fn is not None else "")
+            with self._loose_lock:
+                if env != self._loose_env:
+                    self._loose.clear()
+                    self._loose_env = env
+        env = holding[None]
+        if iid not in holding:
+            best = self._best_feed(iid)
+            inc, feed = self.store.incident(iid), (best["data"] if best else "") or "{}"
+            holding[iid] = inc, feed, repr((sorted(inc.items()), feed, sorted(own))).encode()
+        inc, feed, call = holding[iid]
         text = r.get("fixed_text") or r.get("text") or ""
+        names = self._our_tones(tones) if ours else []
+        key = (r["id"], iid)
+        said = hashlib.blake2b(call + repr((text, ours, names)).encode(), digest_size=16).digest()
+        with self._loose_lock:
+            kept = self._loose.get(key)
+            if kept is not None and kept[0] == said:
+                self._loose.move_to_end(key)
+                return kept[1]
+        fits = self._weigh(inc, json.loads(feed), text, ours, names, own)
+        with self._loose_lock:
+            if env == self._loose_env:
+                self._loose[key] = said, fits
+                self._loose.move_to_end(key)
+                while len(self._loose) > LOOSE_CACHE:
+                    self._loose.popitem(last=False)
+        return fits
+
+    def _weigh(self, inc: dict, d: dict, text: str, ours: bool, names: list[str], own: set) -> bool:
+        """_loose_page_fits' weighing of one clip's words and tones against one incident and its feed's data."""
         location = parse(text).location or ""
-        names = [n for t in tones if ours and t.get("ours") and not t.get("other_page") for n in t.get("names") or ()]
         towns = self.cad._page_towns(SimpleNamespace(tone_departments=names)) if names else ()
         rec = {"lines": [text], "towns": list(towns), "units": [], "f": {}}
         if self._says_another(self._evidence(inc, d, location, rec, cross=False)):
@@ -4916,7 +4966,9 @@ class Sources:
         if not ours:
             return bool(ft) and said == {ft}
         mine = {str(t).lower() for t in towns}
-        return not (ft and mine and ft not in mine and ft not in said)   # a town our tones aren't for, unsaid
+        if not (ft and mine and ft not in mine and ft not in said):
+            return True
+        return not said and bool(own & set(names))       # a town our tones aren't for, unsaid: as the call's own page
 
     def merge_state(self, incs: list[dict]) -> None:
         """Each page card's merge (decorate): merge_offer {into, ref, address, why} on a queued one the score offered

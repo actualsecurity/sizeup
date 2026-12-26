@@ -255,3 +255,71 @@ def test_the_other_event_check_does_not_grow_with_history(tmp_path, towns):
                        "VALUES ('paging', ?, 1000, ?, ?, ?, ?)",
                        [(f"old{i}", a + 999, old - i, old, '{"pages": ["y"]}') for i in range(3000)])
     assert work() <= before + 5
+
+
+def elsewhere_call(tmp_path, towns):
+    """A call of ours in another town (mutual aid), its page processed: no town said."""
+    rig = Rig(tmp_path)
+    towns(rig)
+    a = feed_event(rig, "A1", "47 SAMPLEFORD AVE, SAMPLETON", ("PCFD",), typ="ALARM/COMM")
+    rig.at(70)
+    assert page(rig, "p1", THERE.format("")) == a
+    return rig, a
+
+
+def test_repeats_of_the_calls_own_page_on_a_call_out_of_town_are_listed(tmp_path, towns):
+    rig, a = elsewhere_call(tmp_path, towns)
+    for n, pid in ((130, "p2"), (190, "p3")):
+        rig.at(n)
+        page(rig, pid, THERE.format(""))
+    assert len(pages_of(rig, a)[0]) == 3
+    rig.at(220)
+    heard(rig, "x1", "Engine company, 47 Sampleford Avenue, cross of Modelton Street.", OURS)
+    assert why(rig, "x1", a) == "mention" and len(pages_of(rig, a)[0]) == 4
+    heard(rig, "x2", THERE.format(", Port Chester"), OURS)      # another town said
+    rye = [dict(OURS[0], names=["Rye Brook FD"])]
+    heard(rig, "x3", THERE.format(""), rye)                    # other tones than the call's own page had
+    assert why(rig, "x2", a) == why(rig, "x3", a) == "mention" and len(pages_of(rig, a)[0]) == 4
+
+
+def test_a_clip_is_weighed_once_until_something_it_depends_on_changes(tmp_path, towns, monkeypatch):
+    rig, a = call(tmp_path, towns)
+    heard(rig, "x1", THERE.format(", Port Chester"), UNNAMED)
+    weighed, real = [], rig.cad.sources._evidence
+
+    def counting(*args, **kw):
+        weighed.append(1)
+        return real(*args, **kw)
+    monkeypatch.setattr(rig.cad.sources, "_evidence", counting)
+
+    def listed() -> bool:
+        return bool(rig.cad.sources.call_pages([a]))
+    assert listed() and listed() and len(weighed) == 1
+    with rig.cad.store.tx() as db:                             # the clip's words
+        db.execute("UPDATE radio_traffic SET text = ? WHERE id = 'x1'", (THERE.format(" in Sampleton"),))
+    assert not listed() and not listed() and len(weighed) == 2
+    with rig.cad.store.tx() as db:                             # the call, and its feed's report
+        db.execute("UPDATE incidents SET address = ?, address_raw = ? WHERE id = ?", ("47 Sampleford Ave, Sampleton",) * 2 + (a,))
+        db.execute("UPDATE source_reports SET data = replace(data, 'PORT CHESTER', 'SAMPLETON') WHERE source = 'county'")
+    assert listed() and len(weighed) == 3
+    with rig.cad.store.tx() as db:
+        db.execute("UPDATE radio_traffic SET text = ? WHERE id = 'x1'", (THERE.format(", Sampleton, to Farwell"),))
+    assert listed() and listed() and len(weighed) == 4
+    src.set_towns(["Port Chester", "Rye Brook", "Sampleton", "Farwell"])      # the lists
+    assert not listed() and len(weighed) == 5
+
+
+def test_the_kept_answers_are_bounded(tmp_path, towns, monkeypatch):
+    monkeypatch.setattr(src, "LOOSE_CACHE", 2)
+    rig, a = call(tmp_path, towns)
+    for n in range(4):
+        heard(rig, f"x{n}", THERE.format(""), OURS)
+    assert len(rig.cad.sources.call_pages([a])[a]) == 4 and len(rig.cad.sources._loose) == 2
+
+
+def test_without_the_index_the_pages_are_still_listed(tmp_path, towns):
+    rig, a = call(tmp_path, towns)
+    heard(rig, "x1", THERE.format(""), OURS)
+    with rig.cad.store.tx() as db:
+        db.execute("DROP INDEX source_reports_paged")
+    assert len(rig.cad.sources.call_pages([a])[a]) == 1
