@@ -131,7 +131,7 @@ POST /api/cad/profile                     {company: id | ""}: the signed-in pers
 GET  /api/cad/settings/export             every setting as one JSON file (edits, run cards, operators)
 GET  /api/cad/settings/audit?section=     every Settings change (who, section, key, old -> new), newest first
 POST /api/cad/settings/<section>          {action, ..., operator?}: event_types | event_subtypes | dispositions |
-                                          received_via | unit_statuses | event_class | type_subtypes | geo_town_order | units |
+                                          received_via | unit_statuses | event_class | event_notice | type_subtypes | geo_town_order | units |
                                           places {action: set, name, aliases?, place: {label, lat, lon, sub?}, note?} |
                                           {action: delete, key}: the department's own place names (#67) |
                                           local_addresses {action: set, address ("189-1/2 Example St"), lat,
@@ -1811,8 +1811,10 @@ class CadApi:
             return _json(400, {"error": "the body must be a JSON object"})
         c = self.cad
         signed = who is not None and bool(who.email)
-        body.pop("_may", None)                     # never the page's: what the person may read (premise notes, #403)
-        body.pop("_email", None)                   # ... nor who wrote an intel note (notes.py: the sign-in's)
+        # "_..." is the server's own, never the page's: what the person may read (_may, premise notes #403), who wrote an
+        # intel note (_email, notes.py), the app's site adds (_author, _key, _ctx, #1327)
+        for k in [k for k in body if k.startswith("_")]:
+            del body[k]
         if path in ("/api/cad/stations", "/api/cad/stt-workers") and not signed:
             return _json(403, {"error": "Platform admins only: sign in"})     # a station's keys: never without a verified admin
         try:

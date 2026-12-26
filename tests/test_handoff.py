@@ -1066,9 +1066,9 @@ def test_a_retake_confirms_litestream_at_its_own_release_before_the_app(world, t
 # -- a migration that fails on the new image never takes the hub down -----------------------------------------------
 
 def test_a_taker_whose_migration_fails_before_writing_is_taken_back_from_the_old_leaders_files(world, tmp_path):
-    a = Task(world, "A", tmp_path).start()
-    until(lambda: a.sup.role == "active")
-    b = Task(world, "B", tmp_path).start()
+    a = Task(world, "A", tmp_path, lease=ROOMY_LEASE).start()      # no lease runs out here: a starved runner must not
+    until(lambda: a.sup.role == "active")                          # fence a task (A did, in its second drain)
+    b = Task(world, "B", tmp_path, lease=ROOMY_LEASE).start()
     until(lambda: b.sup.role == "standby" and b.sup.warm())
     world.init_fails["B"] = 0                                 # B's migration raises at once: nothing written
     a.sup.on_term()

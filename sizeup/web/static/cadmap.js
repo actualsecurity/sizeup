@@ -1779,7 +1779,7 @@ window.CadMap = (() => {
     const chips = el("div", "chips ov-units");
     if (o.units.length) {
       for (const u of o.units) {
-        const c = statusChip(u.status, `${u.name} ${u.status}`);
+        const c = lighter(statusChip(u.status, `${u.name} ${u.status}`), u);
         c.dataset.remUnit = u.name;                       // flashes with its reminder (reminders.js)
         const t = Radio.talkingFor(u.name);
         if (t && !t.ended) c.classList.add("talking");
