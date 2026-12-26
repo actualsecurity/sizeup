@@ -397,9 +397,11 @@ class Lists:
 
     def is_notice(self, typ: str, subtype: str = "", emergency: bool = False) -> bool:
         """An event nobody responds to, shown apart from the calls (#1349): TYPE/SUBTYPE, then */SUBTYPE, then TYPE in
-        event_notice; not listed = a call. Never an emergency event, whatever its type says. Only where it is shown:
+        event_notice; not listed = a call. Never an emergency event, whatever its type says, and never a type that is
+        itself an emergency now (event_class): Settings shows the tick off for those, so a rule stored earlier waits,
+        unused, until the type is non-emergency again. Only where it is shown:
         nothing about dispatching or alerting reads this (is_notification is another thing)."""
-        if emergency:
+        if emergency or self.is_emergency(typ, subtype):
             return False
         for k in ([key(typ, subtype), f"*/{subtype}"] if subtype else []) + [typ]:
             if k in self.event_notice:

@@ -1811,8 +1811,9 @@ words nor the push payload changes, and the lock screen card is not asked to mar
 
 **Notices (#1349).** Settings > Lists marks event types nobody responds to (TYPE/SUBTYPE, then */SUBTYPE,
 then TYPE, as `event_class`; the Notification type is one from the start). An incident of such a type carries
-`notice: true` wherever it is served (list, snapshot, detail, changes); the field is left out otherwise. An emergency is
-never a notice: a call upgraded to an emergency drops the field at once. It is under the call's `rev`, so an upgrade or a
+`notice: true` wherever it is served (list, snapshot, detail, changes); the field is left out otherwise. A rule counts
+only while the type itself is non-emergency. An emergency, or an event the alerts treat as one (an emergency page on it
+or nested in it, an emergency folded into it), is never a notice: a call upgraded to an emergency drops the field at once. It is under the call's `rev`, so an upgrade or a
 changed setting moves it and the change stream announces the call. A client never works it out from the type. The app
 lists notices apart from the calls, leaves them out of the number on Calls and off the widget's open call, starts no lock
 screen card for one and ends an open card when a read says its call is now a notice. The hub starts no card itself, and
