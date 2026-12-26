@@ -40,7 +40,8 @@ properties:
   alerts:
     type: [object, "null"]
     description: >
-      National Weather Service alerts in force for our county's zones, marine ones left out. Null when they have not been
+      National Weather Service alerts for our county's zones that are in force or start within 6 hours, marine ones left
+      out. Null when they have not been
       read for 15 minutes and none read before is still in force, and for a call outside the county.
     required: [checked_at, items]
     properties:
@@ -49,7 +50,7 @@ properties:
         description: When the hub last read them, rounded down to 15 minutes so that an unchanged answer stays a 304.
       items:
         type: array
-        description: At most 3, the most serious first.
+        description: At most 3, those in effect first, then the most serious.
         items:
           type: object
           required: [event, level, until]
@@ -57,6 +58,7 @@ properties:
             event: {type: string, description: "As NWS words it (Flood Warning)."}
             level: {type: string, description: "warning | watch | advisory | statement; tolerate others."}
             until: {type: [number, "null"], description: "Unix seconds; null when NWS gives no end."}
+            starts: {type: [number, "null"], description: "Unix seconds it takes effect, when that is still ahead; else null."}
   roads:
     type: [object, "null"]
     description: >
@@ -70,7 +72,8 @@ properties:
       checked_at:
         type: [number, "null"]
         description: >
-          The oldest of the listed sources' last reads, rounded down to 15 minutes; null when only kept items are left.
+          The oldest of the listed sources' last reads, rounded down to 15 minutes; when none of them was read lately, the
+          oldest of the feeds the items came from. The app shows its age when it is old.
       sources:
         type: array
         description: The feeds read lately (511NY, Thruway), for "none reported by ...".
@@ -78,8 +81,9 @@ properties:
       way_in_checked:
         type: boolean
         description: >
-          False when the drive from the firehouses could not be worked out (yet): ask again. Then only the address and
-          its street were looked at.
+          False when the drive from some firehouse could not be worked out (yet): ask again. Then what is on that drive is
+          not known, beside the address and
+          its street.
       items:
         type: array
         description: At most 3, full closures first, then the nearest.

@@ -44,7 +44,8 @@ def resolver(headers):
 
 def mobile():
     from sizeup.api.v1.switches import Switches
-    return Switches(lambda: True, lambda: {"reads": True, "auth": True, "stream": True, "documents": True})
+    return Switches(lambda: True, lambda: {"reads": True, "auth": True, "stream": True, "around": True,
+                                            "lookup": True, "documents": True})
 
 
 def fake_device_too(server) -> None:

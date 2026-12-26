@@ -283,18 +283,34 @@ def site_document(d: dict, page_images: bool) -> dict:
             "admin_only": bool(d.get("admin_only")), "nearby": bool(d.get("nearby")), "updated_at": d.get("updated_at")}
 
 
-def size_up(inc: dict, parts: dict, failed: list[str]) -> dict:
-    """What is around a call (sizeup/cad/surroundings.py's three parts, no rev yet). A part is null when it is not known, or
-    could not be read (named in `failed`): never an empty one."""
+def _around(parts: dict) -> dict:
+    """sizeup/cad/surroundings.py's three parts, for a call and for a place looked up. A part is null when it is not known,
+    or could not be read (the caller's `failed`): never an empty one."""
     water, building, past = parts["hydrants"], parts["building"], parts["history"]
-    documents = {"documents": parts["documents"]} if "documents" in parts else {}     # absent: the feature is off
-    return {**documents, "incident_id": sid(inc["id"]),
-            "hydrants": water and {k: [_hydrant(h) for h in water[k]] for k in ("near", "out_of_service")},
+    return {"hydrants": water and {k: [_hydrant(h) for h in water[k]] for k in ("near", "out_of_service")},
             "building": building and {k: building[k] for k in BUILDING},
             "history": past and {
                 "total": past["total"], "recent": [_past_call(r) for r in past["recent"]],
                 "past_year": {"total": past["year"]["n"], "false_alarms": past["false_alarms"]["n"],
-                              "by_type": [{"type": t["type"], "total": t["n"]} for t in past["year"]["by_type"]]}},
+                              "by_type": [{"type": t["type"], "total": t["n"]} for t in past["year"]["by_type"]]}}}
+
+
+def size_up(inc: dict, parts: dict, failed: list[str]) -> dict:
+    """What is around a call (no rev yet)."""
+    documents = {"documents": parts["documents"]} if "documents" in parts else {}     # absent: the feature is off
+    return {"incident_id": sid(inc["id"]), **_around(parts), **documents, "failed": failed}
+
+
+def place(p: dict, pid: str) -> dict:
+    """A search result (sizeup/cad/lookup.py)."""
+    return {"id": pid, **{k: p[k] for k in ("kind", "label", "detail", "town", "lat", "lon", "approximate")}}
+
+
+def place_size_up(found: dict, premise: list | None, preplan: list | None, parts: dict, failed: list[str],
+                  more: dict) -> dict:
+    """A place's notes, points and surroundings (no rev yet). premise / preplan: null when they could not be read."""
+    return {"place": found, "premise": None if premise is None else [_premise(n) for n in premise],
+            "preplan": None if preplan is None else [_preplan(p) for p in preplan], **_around(parts), **more,
             "failed": failed}
 
 
