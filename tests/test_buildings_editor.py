@@ -436,14 +436,47 @@ def test_keep_ours_is_refused_where_the_county_reaches_beyond(browser, site):
     pg.wait_for_selector("#be-side .be-moves")
     press(pg, "Save")
     saved(pg)
-    assert len(site.ours()) == 1
-    # the server still lists a decision (the outline it was made from is gone), now one that "Keep ours" takes
-    assert [b["decision"]["disappear"] for b in site.ours("decision")] == [[]]
+    assert site.ours("decision") == [] and len(site.ours()) == 1            # the merge settles it
+    assert pg.errors == []
+    pg.context.close()
+
+
+def drag_corner(pg, i, to):
+    x, y = px(pg, work(pg, f"geom.coordinates[0][{i}]"))
+    pg.mouse.move(x, y)
+    pg.mouse.down()
+    pg.mouse.move(*px(pg, to), steps=6)
+    pg.mouse.up()
+    pg.wait_for_timeout(100)
+
+
+@pytest.mark.parametrize("all_the_way", [True, False])
+def test_draw_out_settles_the_decision_only_when_it_takes_the_county_in(browser, site, all_the_way):
+    site.act("edit", ref="buildings/7100", name="Sample Hall")
+    county_redraws(site, square(lat_of(100), LON + 0.00012, 0.000038, 0.00021))     # reaches east, past no address
+    assert site.ours("decision")[0]["decision"]["disappear"] == []
+    pg = county_changed(browser, site)
+    assert pg.locator(".be-hides").count() == 0
     press(pg, "Keep ours")
+    pg.wait_for_selector("#be-side .be-refused")
+    assert "county ground beyond ours" in pg.inner_text(".be-hides")        # why, with no list
+    press(pg, "Draw out")
+    pg.wait_for_selector(".be-corner")
+    east = 0.000345 if all_the_way else 0.00018
+    ring = work(pg, "geom.coordinates[0]")
+    for i, (lon, lat) in enumerate(ring[:-1]):
+        if lon > LON:
+            drag_corner(pg, i, [LON + east, lat + (0.000002 if lat > lat_of(100) else -0.000002)])
+    shot(pg, "21-draw-out" if all_the_way else "21-drawn-part-way")
+    press(pg, "Done")
+    press(pg, "Review")
     pg.wait_for_selector("#be-side .be-moves")
     press(pg, "Save")
     saved(pg)
-    assert site.ours("decision") == [] and len(site.ours()) == 1
+    if all_the_way:
+        assert site.ours("decision") == [] and pg.locator(".be-decision").count() == 0
+    else:
+        assert len(site.ours("decision")) == 1 and pg.locator(".be-decision").count() == 1
     assert pg.errors == []
     pg.context.close()
 
@@ -1038,3 +1071,12 @@ def test_a_point_inside_any_outline():
     shapes = [ell(), ell(True), BOX]
     out = geom(f"""console.log(JSON.stringify({json.dumps(shapes)}.map((g) => G.inside(G.polysOf(g), G.within(g)))))""")
     assert out == [True, True, True]
+
+
+def test_a_notice_takes_no_screen(browser, site):
+    pg = start_typing(browser, site)
+    site.cad.store.create_incident(type="NOTIF", address="106 Example Ave", lat=lat_of(106), lon=LON, emergency=False)
+    pg.wait_for_function("cad.state.incidents.some((i) => i.notice)")
+    pg.wait_for_timeout(500)
+    assert pg.is_visible("#be-root") and not pg.is_visible("#be-bar")
+    pg.context.close()

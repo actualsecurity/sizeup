@@ -1067,7 +1067,9 @@ window.BldgEdit = (() => {
     const box = h("div", "notice be-decision");
     const d = w.info.decision;
     box.append(h("div", "", `County changed: ${G.many(d.now.length, "outline")} now`));
-    if (d.disappear.length) box.append(h("div", "be-hides small", `Keep ours would hide: ${d.disappear.join(" · ")}`));
+    // (no list where what would go has no address the hub knows: the refusal is still explained)
+    const hidden = d.disappear.length ? d.disappear.join(" · ") : w.refused ? "county ground beyond ours" : "";
+    if (hidden) box.append(h("div", "be-hides small", `Keep ours would hide: ${hidden}`));
     const row = h("div", "be-actions");
     for (const [take, label, tip] of [["ours", "Keep ours", "Ours stays; the county's outlines there are hidden"],
                                        ["theirs", "Take county's", "Ours is put away; the county's are shown"]]) {
@@ -1228,7 +1230,8 @@ window.BldgEdit = (() => {
       if (S.active && !S.paused && !S.busy) reload();
     }
     // what takes the screen: a call (new or reopened), a page on an open one, an alarm (the button, a mayday)
-    const open = (st.incidents || []).filter((i) => OPEN.includes(i.status));
+    // (not a notice: nobody goes to one. One that turns into a call is news then)
+    const open = (st.incidents || []).filter((i) => OPEN.includes(i.status) && !i.notice);
     const now = [...open.map((i) => `i${i.id}`),
                  ...open.flatMap((i) => (i.radio || []).filter((t) => t.why === "page").map((t) => `p${i.id}:${t.id}`)),
                  ...((st.alarms && st.alarms.open) || []).map((a) => `a${a.id}`)];
