@@ -8,8 +8,8 @@ Same rules as the console, for the person the device token names (principal.py):
     read here is the least role, "read", so a viewer gets all of it, and what a role may not see is left out where
     the console leaves it out: premise notes and pre-plan points by category/kind (`for_incident(inc, may)`), another
     P25 system's radio rows unless sourcekeys.may_see_context (the thread's request context is the person's);
-  - site documents (admin only in the console) and the radio log itself are not served here at all, nor is anything
-    the console's ADMIN_READS keeps to admins; nothing a viewer could not see is built into the shared caches: the
+  - site documents (documents.py, #1256) by the console's rule: an admin-only one to admins; the radio log itself is
+    not served here at all, nor is anything the console's ADMIN_READS keeps to admins; nothing a viewer could not see is built into the shared caches: the
     cached objects are the role-independent ones (summaries, units, alarms), the role-dependent parts (premise,
     pre-plan, radio) are built per request, for one incident only.
 
@@ -29,13 +29,14 @@ from sizeup import sourcekeys
 from sizeup import rbac
 from sizeup.cad.store import CadError         # the CAD's own exception for no such row or a refusal, nothing else
 
-from . import audio, paging, rigs
+from . import audio, documents, listen, paging, rigs
 from .errors import error
 from .limits import Lookups
 from .paging import BadRequest
 from .rev import rev_of
 from .serialize import (RADIO_MAX, alarm, incident_detail, incident_revs, incident_summary, place, place_size_up,
-                        radio_row, radio_rows, size_up, unit, with_rev)
+                        radio_row, radio_rows,
+                         site_document, size_up, unit, with_rev)
 
 OPEN = ("queued", "pending", "active")
 QUERY_MIN, QUERY_MAX = 3, 80         # a place search's text (characters)
@@ -103,6 +104,8 @@ class Reads:
         self._incidents = _Cached(self._build_incidents, LIST_AGE_S, self.clock)
         self._units = _Cached(self._build_units, LIST_AGE_S, self.clock)
         self._alarms = _Cached(self._build_alarms, ALARM_AGE_S, self.clock)
+        self._pages = documents.Pages()                             # drawn document pages (documents.py)
+        self.listens = listen.Listens()                      # the app's live listens (listen.py)
         self.lookups = Lookups(self.clock)                      # the limits on looking places up (#1257)
         self._looking = threading.BoundedSemaphore(LOOKING_AT_ONCE)
         self._places = _Cached(self._build_places, PLACES_AGE_S, self.clock)
@@ -168,7 +171,8 @@ class Reads:
         return any(seen >= since for _, _, waiting in list(self._radio.values()) for seen in list(waiting.values()))
 
     def _build_units(self) -> list[tuple[tuple, dict]]:
-        out = [((u.get("sort") or 0, u["id"]), with_rev(unit(u))) for u in self._cad.store.units()]
+        out = [((u.get("sort") or 0, u["id"]), with_rev(unit(u, self._cad.store.lists)))
+               for u in self._cad.store.units()]
         out.sort(key=lambda kv: kv[0])
         return out
 
@@ -301,8 +305,9 @@ class Reads:
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
-    def size_up(self, raw_id: str, headers, with_around: bool = False) -> tuple:
-        """The same for every role: hydrants, county records and past calls are open to anyone signed in on the console."""
+    def size_up(self, raw_id: str, principal, headers, with_around: bool = False, with_documents: bool = False) -> tuple:
+        """Hydrants, county records and past calls are the same for every role, as anyone signed in sees them on the
+        console; the site documents (sent only with the `documents` feature) are by role: admin-only ones to admins."""
         if not re.fullmatch(r"[0-9]{1,12}", raw_id):
             return error(404, "not_found", "no such incident")
         try:
@@ -310,11 +315,28 @@ class Reads:
         except CadError:                                                # "no event N"
             return error(404, "not_found", "no such incident")
         failed: list[str] = []
-        body = size_up(inc, self._surroundings(self._cad.surroundings, inc, failed), failed)
+        parts = self._surroundings(self._cad.surroundings, inc, failed)
+        if with_documents:
+            parts["documents"] = self._part("documents", lambda i: self._documents(i, self.may(principal)), inc, failed)
+        body = size_up(inc, parts, failed)
         if with_around:                                                 # (flag off: the answer as it was)
             body["around"] = self._part("around", self._cad.around.read, inc, failed)
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
+
+    def _documents(self, inc: dict, may: str) -> list[dict] | None:
+        """The building's site documents as the console lists them for this role; None with no document storage."""
+        docs = self._cad.preplan_docs
+        if docs.store is None:
+            return None
+        return [site_document(d, documents.drawable(d["mime"])) for d in docs.for_incident(inc, may)]
+
+    def document_file(self, did: str, principal, headers, limits, alive) -> tuple:
+        return documents.file(self._cad, self._pages, did, principal, self.may, headers, limits, alive, self.log)
+
+    def document_page(self, did: str, number: str, query: dict, principal, headers, limits, alive) -> tuple:
+        return documents.page(self._cad, self._pages, did, number, query, principal, self.may, headers, limits, alive,
+                              self.log)
 
     def _surroundings(self, around, inc: dict, failed: list[str]) -> dict:
         return {name: self._part(name, read, inc, failed) for name, read in
@@ -431,10 +453,20 @@ class Reads:
         rev = paging.list_rev([a["rev"] for a in items], None)
         return paging.answer(headers, {"items": items, "next": None, "server_time": self.clock(), "rev": rev}, rev)
 
+    # -- live listening (listen.py) --------------------------------------------------------------------------------
+    def listen_open(self, query: dict, principal, alive, features: dict, method: str) -> tuple:
+        return self.listens.open(self, self._cad, query, principal, alive, features, method)
+
+    def listen_keep(self, listen_id: str, principal) -> tuple:
+        return self.listens.keep(self._cad, listen_id, principal)
+
+    def listen_end(self, listen_id: str, principal) -> tuple:
+        return self.listens.end(self._cad, listen_id, principal)
+
     # -- radio recordings (audio.py) -------------------------------------------------------------------------------
 
-    def channels(self, principal, headers) -> tuple:
-        return audio.channels(self._cad, principal, headers, self.clock)
+    def channels(self, principal, headers, listening: bool = False) -> tuple:
+        return audio.channels(self._cad, principal, headers, self.clock, listening)
 
     def recordings(self, key: str, query: dict, principal, headers) -> tuple:
         return audio.recordings(self._cad, key, query, principal, headers, self.clock, radio_row)
@@ -501,7 +533,9 @@ def incident(ctx):
 
 
 def size_up_of(ctx):
-    return _serve(ctx, lambda r: r.size_up(ctx.params["id"], ctx.headers, ctx.features.get("around") is True))
+    on = ctx.features or {}
+    return _serve(ctx, lambda r: r.size_up(ctx.params["id"], ctx.principal, ctx.headers, on.get("around") is True,
+                                           on.get("documents") is True))
 
 
 def places(ctx):
@@ -522,8 +556,20 @@ def alarms(ctx):
     return _serve(ctx, lambda r: r.alarms(ctx.headers))
 
 
+def listen_open(ctx):
+    return _serve(ctx, lambda r: r.listen_open(ctx.query, ctx.principal, ctx.alive, ctx.features or {}, ctx.method))
+
+
+def listen_keep(ctx):
+    return _serve(ctx, lambda r: r.listen_keep(ctx.params["listen_id"], ctx.principal))
+
+
+def listen_end(ctx):
+    return _serve(ctx, lambda r: r.listen_end(ctx.params["listen_id"], ctx.principal))
+
+
 def channels(ctx):
-    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers))
+    return _serve(ctx, lambda r: r.channels(ctx.principal, ctx.headers, bool((ctx.features or {}).get("listen"))))
 
 
 def recordings_of(ctx):
@@ -532,3 +578,13 @@ def recordings_of(ctx):
 
 def clip_audio(ctx):
     return _serve(ctx, lambda r: r.clip(ctx.params["id"], ctx.query, ctx.principal, ctx.headers, ctx.limits, ctx.alive))
+
+
+
+def document_file(ctx):
+    return _serve(ctx, lambda r: r.document_file(ctx.params["id"], ctx.principal, ctx.headers, ctx.limits, ctx.alive))
+
+
+def document_page(ctx):
+    return _serve(ctx, lambda r: r.document_page(ctx.params["id"], ctx.params["page"], ctx.query, ctx.principal,
+                                                 ctx.headers, ctx.limits, ctx.alive))
