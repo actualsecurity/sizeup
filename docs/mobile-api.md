@@ -773,6 +773,17 @@ critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
 | collapse id | the alert's `id` | the same | the same |
 | expiry | the table above | what is left of it, at least 2 min | the same |
 
+**Answering from the alert** (#1268). `aps.category` is `"call"` on a `dispatch` of an open call, on the new alert and on
+each change (a change replaces the notification, and its buttons with it). It is absent on an ending, a drill, a test
+alert and every other kind, and on everything while the `responders` feature is off, so nobody gets a button the hub
+would refuse. Every account that can be sent a call may answer it (the `read` role).
+
+The app registers the category `call` with three actions, To station, To scene and Not coming, which work on the lock
+screen and on an Apple Watch. Each sends `PUT /api/v1/me/incidents/{sizeup.incident}/response` (section on responder
+status): no other write. So the app must be able to read its token while the phone is locked. A call that closed
+meanwhile answers `409 call_closed`; the app says the answer was not recorded. An answer that could not be sent is said
+so too, never dropped silently. An app without the category shows the alert as before.
+
 `content-available: 1` goes with every `dispatch`, `emergency` and `aircraft` push, changes and ends too: iOS then also
 wakes the app, which reads the call again for its lock screen card. iOS doesn't after a force-quit or with Background App
 Refresh off, and may hold it back. The push type stays `alert`.
@@ -963,9 +974,9 @@ offline maps, or self-host PMTiles of the response area); the camera sources' te
 
 A responder on the way hears the channel, on cellular, with the phone locked, often in a car. Speech-to-text mishears;
 the recording is the truth. **The recordings are built** (the list, a channel's newest transmissions, a clip's audio and
-the rows' new fields), behind the `media` feature, which is off. **Live listening is not**: its paths are not in
-`openapi.yaml` (`tests/test_api_v1_audio_spec.py` holds them), and it waits for a test on a real phone. All need a
-signed-in device with role `read`.
+the rows' new fields), behind the `media` feature. **Live listening is not yet**: its paths are not in
+`openapi.yaml` (`tests/test_api_v1_audio_spec.py` holds them). It has its own feature, `listen`, which needs `media`
+and stays off until it has been tried on a real phone (the spike below). All need a signed-in device with role `read`.
 
 | Endpoint | What |
 |---|---|
@@ -1014,7 +1025,7 @@ servers for progressive media, and we found no Apple document of a live use of i
 **Battery.** A live listen keeps the cellular radio and the audio hardware awake in every option. That is the price of
 listening, so the app ends the listen whenever nothing can be heard.
 
-**The spike that decides it, before any handler is written.** On a real iPhone, locked, on cellular and in CarPlay, for
+**The spike that decides it, before `listen` is switched on.** On a real iPhone, locked, on cellular and in CarPlay, for
 an hour with long quiet stretches: does the app stay running and receive, with the `audio` background mode, a `.playback`
 session and the engine rendering zeros between transmissions? Apple's developer forum says playing silence to stay
 alive is not a supported technique (read only as a search excerpt), and we found nothing on whether a quiet radio
@@ -1055,6 +1066,15 @@ stream talking, mu-law, a thread per listener: 10 and 40 listeners added **0.3 t
 120 s ring added 48 MB, **0.8 MB each**, since a listener joining late is sent what the ring holds. CPU was about
 **0.03 % of a core each** (1.8 % at 60). The audio ring is shared and already capped at 32 MB. Not measured: the Fargate
 task (ARM, slower cores), kernel socket buffers behind `cloudflared`, `pcm16_8k`, the multi-channel reader (not built).
+
+**Dispatch first on the station.** The station streams only so many transmissions at once (`sizeup/cloud/livelane.py`
+`MAX_STREAMS`, read from there) and cannot tell a phone's channel from a console's. So the hub asks for a channel that
+only phones want only while the whole set stays within that number, and drops it as the consoles take more. Channels a
+console hears are never changed by phones, and count no phone's Priority. When not all phone-only channels fit: our fire
+and EMS dispatch and fireground first, then the channel with the most listeners, then the one that has streamed longest,
+so it does not flip back and forth. One left out is in `waiting` on the `listen` and `status` lines: the app says "Not
+live right now", and its recordings come as usual. If the consoles often hold that many, the later improvement is a
+station change (#1291): it ranks phone-only channels below Normal, so phones use any idle room and always lose to a console.
 
 Caps: **1 listen per device, 2 per person, 60 on the hub**, apart from the console's 40. Sixty is meant to hold a large
 fire. **Memory needed: budget 2 MB a listen, 120 MB at the cap** (of the task's 3 GB), and the handler sends a joiner's
@@ -1113,7 +1133,8 @@ which replaces the signed media URL above for clips (cameras and HLS still need 
 The station does not change. On the hub: a reader that follows the streams of several channels, and a lease per
 listener (today a fixed 6 s); a streaming answer in `/api/v1` (its handlers return whole bodies today), which holds no
 request slot; `alert` lines; the four listen and list handlers' live half. The recordings are built. Both use device sign-in (#558):
-`[mobile] features` takes `"media"` only together with `"auth"`, and the hub refuses to start otherwise.
+`[mobile] features` takes `"media"` only together with `"auth"`, and `"listen"` only together with `"media"`, and the
+hub refuses to start otherwise.
 
 Sources: Apple, [playback category](https://developer.apple.com/documentation/avfaudio/avaudiosession/category-swift.struct/playback),
 [HLS authoring specification](https://developer.apple.com/documentation/http-live-streaming/hls-authoring-specification-for-apple-devices),

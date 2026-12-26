@@ -40,3 +40,17 @@ def test_only_the_three_loud_kinds_can_be_critical():
     assert loud == set(base)
     for kind, allowed in (("dispatch", True), ("prealert", True), ("emergency", True), ("aircraft", False), ("radio", False)):
         assert (not errors(schema, {**base, kind: "critical"})) is allowed, kind
+
+
+def test_only_an_open_calls_dispatch_can_be_answered_from_the_alert():
+    schema = load("schemas/PushPayload.yaml")
+    good = yaml.safe_load((oas.SPEC_DIR / "examples" / "PushPayloadDispatch.yaml").read_text())
+    assert good["aps"]["category"] == "call" and not errors(schema, good)
+    for change in ({"kind": "prealert"}, {"phase": "ended"}, {"drill": True}, {"test": True}):
+        assert errors(schema, {**good, "sizeup": {**good["sizeup"], **change}}), change
+    assert errors(schema, {**good, "sizeup": {k: v for k, v in good["sizeup"].items() if k != "incident"}})
+    assert errors(schema, {**good, "aps": {**good["aps"], "category": "other"}})
+    for f in PAYLOADS:
+        p = yaml.safe_load(f.read_text())
+        if p["sizeup"]["kind"] != "dispatch" or p["sizeup"]["phase"] == "ended":
+            assert "category" not in p["aps"], f.name
