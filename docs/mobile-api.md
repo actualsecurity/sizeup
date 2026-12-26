@@ -2005,6 +2005,38 @@ and `ETag` also cover `mine` (never `server_time`), so as with an incident's det
 and does not compare the two. Expiry changes a list without a write, so the recorder also checks on a timer. A client
 ignores a kind it does not know.
 
+**Answers an automation sends (#1334, spec only).** The app can be told by an automation (Shortcuts) to answer a call.
+Behind `auto_answers`, off by default, which needs `responders`. The rule (decided 2026-12-25): **an automation never
+overrides an answer given by hand.** The app also offers it only for an open call from the last 30 minutes; the hub
+checks that the call is open.
+
+`PUT /api/v1/me/incidents/{id}/response` takes `auto: true`, and the status `withdrawn`. The hub decides, over all the
+cards of one call, as they are read together:
+
+| Write | The person's answer now | Result |
+|---|---|---|
+| `auto` | none, or automatic | ordered as any other write (`seq`, the tap) |
+| `auto` | given by hand, even one since expired; or withdrawn | `superseded` |
+| by hand | automatic | `applied`, even if tapped earlier or sent with a lower `seq` |
+| `withdrawn` | none, or automatic, expired too | `applied`: `current` is null |
+| `withdrawn` | given by hand | `superseded` |
+
+- **By hand** is every write without `auto: true`, so those of older apps too.
+- **Withdrawn** is not "not coming": the person is not listed or counted, as before they answered. No automatic answer
+  for that call applies afterwards, whenever it was tapped; an answer by hand does. It is taken when the automatic
+  answer has not arrived yet, so an Undo is never lost to the order two sends arrive in. It is never 422 and never
+  refused for a low `seq`; a call that has closed is 409 `call_closed` as for any new answer.
+- **Two cards that become one call:** an answer by hand on either is the one shown, however late the automatic one on
+  the other was tapped. A withdrawal on either holds for both.
+- **Who knows it was automatic:** the person only (`mine.auto`, `current.auto`), as for automatic duty. To others it is
+  an answer.
+- **Off:** `auto: true` and `withdrawn` are 400 `bad_request`, so nothing automatic is ever stored as given by hand.
+  `auto` is left out of answers. What was stored keeps its rules: a withdrawn answer stays gone.
+- **Going back a version** is safe in any order: a withdrawal is kept apart from the answers, and the automatic rows it
+  takes back stop counting, so an older hub shows nothing for that person. (An older hub would fail on a status it does
+  not know, so `withdrawn` is never stored as one.) An automatic answer that was not withdrawn reads there as an
+  ordinary one.
+
 **Later, not designed:** schedules (fields on `DutyEntry`), messages (their own
 resource), pushes for these, and showing them on the web console.
 

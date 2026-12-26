@@ -2,7 +2,18 @@ type: object
 description: The signed-in person's answer for one call. Who it is comes from the token, never from the body.
 required: [status, seq, age_s]
 properties:
-  status: {type: string, enum: [responding, arrived, not_coming]}
+  status:
+    type: string
+    enum: [responding, arrived, not_coming, withdrawn]
+    description: >
+      withdrawn takes back an automatic answer (Undo): by hand only, with no `auto`, `to`, `eta_s`, `place` or `rig`.
+      It is not "not coming": the person is then not listed or counted. It and `auto` come with the `auto_answers`
+      feature (#1334, not served yet) and are refused (400) without it.
+  auto:
+    type: boolean
+    description: >
+      True: an automation sent this, not the person's hand. Left out or false: by hand. It is part of what a `seq` stood
+      for. An automatic answer never replaces one given by hand.
   to:
     type: string
     enum: [station, scene]
