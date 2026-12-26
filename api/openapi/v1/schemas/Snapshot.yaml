@@ -19,11 +19,19 @@ properties:
       $ref: ./Alarm.yaml
   my_rig:
     description: >
-      The signed-in person's unit (#1285); null when they are tied to none. Only with the `rigs` feature on, and not
-      required. The one part of the snapshot that is the person's own: `rev` and the ETag cover it.
+      The signed-in person's unit (#1285), or the rig they picked while that is shared (#1380); null when neither. Only
+      with the `rigs` feature on, and not required. With `rig_sharing` it is the person's own part of the snapshot:
+      `rev` and the ETag cover both.
     oneOf:
       - $ref: ./MyRig.yaml
       - type: "null"
+  rig_sharing:
+    type: string
+    enum: [unasked, "on", "off"]
+    description: >
+      Whether this phone shares its location while its person is responding to a rig they picked (#1380). Left out for
+      a person who is not asked which rig or is tied to one, and without the `response_location` feature. unasked: ask
+      once, after the first pick. Read an unknown value as off.
   dispatching:
     description: >
       Who is dispatching (#1398). Only with the `dispatching` feature on, and not required: a hub that doesn't say

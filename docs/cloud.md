@@ -2287,7 +2287,7 @@ same header badge and the open pre-alerts, read-only, above its 60 Control feed.
 
 | outcome | when |
 |---|---|
-| matched | a 60 Control page for Port Chester (`Cad.from_monitor`) or a new emergency event (`Cad.create`) is made while it is open (within `expire_min`), or up to 2 min before the ring. Every open pre-alert is linked to that event, whose chronology says "Phone pre-alert 14:03:21 matched: Tapout HQ phone rang 95 s before this event (60 Control page)". Non-emergency events don't match. |
+| matched | a 60 Control page for Port Chester (`Cad.from_monitor`) or a new emergency event (`Cad.create`) is made while it is open (within `expire_min`), or up to 2 min before the ring. Every open pre-alert is linked to that event, whose chronology says "Phone pre-alert 14:03:21 matched: Tapout HQ phone rang 95 s before this event (60 Control page)". Notices don't match. |
 | dismissed | `POST /api/cad/prealert/<id>/dismiss {reason?}`: dispatchers and admins (hub with Access: enforced, the person's activity says "Dismissed the phone pre-alert of 14:03:21") |
 | expired | nothing within `expire_min` (5) |
 
@@ -3834,10 +3834,10 @@ not"*. It is pushed when any of these is true, else not (the card says **No push
 - the words name one of our units, our department or our towns (the same matcher as the dispatch feed: Port
   Chester and Rye Brook). For this check it also takes a bare "PC" anywhere, numbers said as words ("Engine sixty
   four"), the talker's alias and every transcript kept of the transmission;
-- we have an open emergency call that may be on that channel: any emergency call on the dispatch and airport
+- we have an open call (emergency or not, never a notice) that may be on that channel: any on the dispatch and airport
   talkgroups and on paging; on another talkgroup, one working there or whose channel isn't known. Not for another
   department's radio (below);
-- another department's radio: an open emergency call of ours has other departments on it, or is mutual aid.
+- another department's radio: an open call of ours has other departments on it, or is mutual aid.
 
 The switch: Settings > System > Alarms, **Shared-channel maydays: push only ours** (`shared_mayday_ours_only`,
 on by default). Off: every heard mayday is pushed, as before. A mayday not pushed is pushed late, once, when a
@@ -3854,7 +3854,7 @@ given in the meantime notwithstanding (the push says who gave it). With the butt
 | another department's unit, on no open call | never |
 | a radio a person named in Settings with no unit, or whose alias names us ("PC-FD 12"): a member's own, perhaps | always |
 | nothing names its unit, on our own analog channel (FG1, FG2, the PC repeater: any FM channel that isn't a paging or airband one; one taken off the Settings fire channels gives a notice, never pushed) | always |
-| nothing names its unit, on a shared channel (every county talkgroup, the paging channel) | an open call operates on it: its operating channel, or one of its units heard there. On a fire channel (the alarm channels, paging, the county's fire talkgroups) where a call's channel isn't known: any open emergency call (the dispatch and airport talkgroups: any open emergency call) |
+| nothing names its unit, on a shared channel (every county talkgroup, the paging channel) | an open call operates on it: its operating channel, or one of its units heard there. On a fire channel (the alarm channels, paging, the county's fire talkgroups) where a call's channel isn't known: any open call (the dispatch and airport talkgroups: any open call) |
 
 **Another department's radio** (button or mayday): every radio ID on the transmission has a talker alias that names
 a unit or a department ("E88 P1", "77A2", a chief's number, "SAMPLETOWN FD"; a town name or its initials only with
@@ -3867,7 +3867,7 @@ department (county mutual aid plan) is working on the call. A mayday also when t
 rule above. Else the card's hover says **Another department's radio: <alias>**.
 A mutual-aid **button** whose department isn't on the call is not pushed; only a mayday is.
 
-**Any open emergency call** is one with a transmission linked, a unit status or time, or a timeline line in the
+**Any open call** (not a notice) is one with a transmission linked, a unit status or time, or a timeline line in the
 6 hours before the alarm (or since); a call made that recently counts. With a unit of ours still assigned and not
 cleared it counts until 24 hours after its last activity. If that can't be told it counts.
 

@@ -2,7 +2,8 @@
   "ver": 2,
   "sizeup": {
     "split": "on",
-    "per_tx": "on"
+    "per_tx": "on",
+    "live": "on"
   },
   "sources": [
     {
