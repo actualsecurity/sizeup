@@ -47,7 +47,7 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
 
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
 - **Also written: the activity log.** The app's sign-ins and refusals are lines in the person's activity, and so is each
-  place they look up ([§10.2.1](#1021-look-up-a-size-up-with-no-call-1257-spec-only)).
+  place they look up ([§10.2.1](#1021-look-up-a-size-up-with-no-call-1257)).
 - A read must not write either: `tests/test_api_v1_readonly.py` fingerprints every table of `cad.sqlite` around every
   read route and fails if one changes (for example, a person not yet on the user list is never added by a read).
 
@@ -1828,15 +1828,15 @@ department's earlier calls there. A device, the `reads` flag, the `read` role; t
   the call moves or the data changes (64 answers at most). A request waits 3 s at most for another's answer, then says
   `failed`. An answer whose hose lays faulted is not kept.
 
-#### Around the address (#1262, spec)
+#### Around the address (#1262)
 
-An optional `around` on the same answer (`schemas/Around.yaml`), behind the `[mobile]` flag `around` as well as `reads`.
+`sizeup/cad/around.py`. An optional `around` on the same answer (`schemas/Around.yaml`), behind the `[mobile]` flag `around` as well as `reads`.
 It holds what changes how a crew arrives or works, and nothing else:
 
 | Part | What | From | Not known when |
 |---|---|---|---|
 | `weather` | wind and gust with the direction it blows from, temperature (flagged at 32 F or colder, 85 F or warmer), rain, snow, ice or fog | the hub's NWS station | the observation is over 2 h old; over 25 km from the hub's area |
-| `alerts` | NWS alerts in force, at most 3 | our county's zones | not read for 15 min and none in force; outside the county |
+| `alerts` | NWS alerts in force or starting within 6 h (with the start), at most 3 | our county's zones | not read for 15 min and none in force; outside the county |
 | `roads` | closures and road works in effect now, at most 3 | 511NY and Thruway events, the road projects list | 511NY's events not read for 30 min and nothing to show; outside the county |
 | `rail` | a railroad within 100 m | the county's layer | the layer is not loaded; outside the county |
 | `highways` | a highway, parkway or ramp within 100 m | the road graph | no graph; off its area |
@@ -1844,6 +1844,9 @@ It holds what changes how a crew arrives or works, and nothing else:
 - **Near** for a road item: within 300 m of the map point, or on the call's own street within 1.5 km (as the console's
   incident line), or along the usual drive from one of our firehouses, for items within 3 km of the call. The drive is
   worked out on the road graph without regard to the closure, so what is closed on the way a crew would take shows up.
+- **The drive in is worked out off the request.** The first answer for a new call may say `way_in_checked: false`;
+  the app asks again, as it does anyway. It stays `false` until every firehouse has its route; a drive that missed
+  one is tried again after a minute.
 - **No new outside request.** A phone asking reads what the hub has in memory and does not wake a source that is read only
   while someone looks. Such a source's items count only when it was read in the last hour.
 - **What is thin.** The road feeds are mostly about state roads; a village street closed for local work is usually in none.
@@ -1851,7 +1854,7 @@ It holds what changes how a crew arrives or works, and nothing else:
 - **Not in it:** trains approaching (the MTA feed is read only while someone looks), village road notices and project
   lists (no dates), tides, vessels, aircraft, cameras, and the other GIS hazards of #797.
 
-### 10.2.1 Look-up: a size-up with no call (#1257, spec only)
+### 10.2.1 Look-up: a size-up with no call (#1257)
 
 For a call that comes in by phone or radio before it is in the system, for a wrong address, and for learning buildings.
 `GET /api/v1/places?q=` searches; `GET /api/v1/places/size-up?id=` gives one result's notes, pre-plan points, hydrants,
@@ -1872,7 +1875,14 @@ default), the `read` role.
 - **Address history is sensitive.** Per person, over all their devices: 30 different places in 10 minutes, 150 in a day
   (the numbers are the admin's to change); a place already opened that day is free. Each place opened is a line in the
   person's activity (kind `search`, at most once in 10 minutes for the same place), readable by them and the platform
-  admins, kept 90 days, as a console search is. Keystrokes are not recorded, and the logs never hold an address.
+  admins, kept 90 days, as a console search is. Keystrokes are not recorded, and the logs never hold an address. Reaching
+  a limit is a `refused` line. The limits are counted by the running hub.
+- **Cost:** a search is one pass of the index in memory, a few milliseconds of one core with about a thousand place
+  names; one that finds nothing may cost a few tens of milliseconds while the misspelt word is looked for (4 a
+  second per person at most). A place's size-up costs what an incident's does, and its hydrants and building are kept
+  apart from the calls' (64 answers), so browsing never pushes out what a tone-out's phones are reading. With `around`,
+  the drive in is worked out on a background worker of the look-up's own, never the one a live call waits on. At most 2
+  places are sized up at once (503, ask again), so look-ups leave the app's other request slots to the calls.
 - **The one write by a read** is that activity line (`user_activity`, beside the sign-in's lines). Nothing else changes.
 
 ### 10.3 Responder status and duty (#567)

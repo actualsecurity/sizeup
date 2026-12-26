@@ -31,11 +31,17 @@ from sizeup.cad.store import CadError         # the CAD's own exception for no s
 
 from . import audio, paging, rigs
 from .errors import error
+from .limits import Lookups
 from .paging import BadRequest
 from .rev import rev_of
-from .serialize import RADIO_MAX, alarm, incident_detail, incident_revs, incident_summary, radio_row, radio_rows, size_up, unit, with_rev
+from .serialize import (RADIO_MAX, alarm, incident_detail, incident_revs, incident_summary, place, place_size_up,
+                        radio_row, radio_rows, size_up, unit, with_rev)
 
 OPEN = ("queued", "pending", "active")
+QUERY_MIN, QUERY_MAX = 3, 80         # a place search's text (characters)
+PLACES_DEFAULT, PLACES_MAX = 8, 10   # ... and its results
+LOOKING_AT_ONCE = 2                  # places being sized up at once: the app's other request slots stay for the calls
+RECORD_LOOKUPS = True                # places looked up are lines in the person's activity; False: none are (not decided yet)
 SNAPSHOT_MAX = 200                    # open incidents (rows) in the snapshot: open calls are few, this is a guard
 UNITS_DEFAULT, UNITS_MAX = 100, 500  # units (rows) a page by default and at most; a board larger than UNITS_MAX has its
 #                                       first UNITS_MAX units in the snapshot and the rest from /units (cursor pages)
@@ -97,6 +103,8 @@ class Reads:
         self._incidents = _Cached(self._build_incidents, LIST_AGE_S, self.clock)
         self._units = _Cached(self._build_units, LIST_AGE_S, self.clock)
         self._alarms = _Cached(self._build_alarms, ALARM_AGE_S, self.clock)
+        self.lookups = Lookups(self.clock)                      # the limits on looking places up (#1257)
+        self._looking = threading.BoundedSemaphore(LOOKING_AT_ONCE)
         self._places = _Cached(self._build_places, PLACES_AGE_S, self.clock)
         self._radio: dict[int, tuple] = {}    # call -> (its radio_key, its rows' hash, {id with no audio: first seen so})
 
@@ -293,7 +301,7 @@ class Reads:
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
-    def size_up(self, raw_id: str, headers) -> tuple:
+    def size_up(self, raw_id: str, headers, with_around: bool = False) -> tuple:
         """The same for every role: hydrants, county records and past calls are open to anyone signed in on the console."""
         if not re.fullmatch(r"[0-9]{1,12}", raw_id):
             return error(404, "not_found", "no such incident")
@@ -301,16 +309,111 @@ class Reads:
             inc = self._cad.store.incident(int(raw_id))
         except CadError:                                                # "no event N"
             return error(404, "not_found", "no such incident")
-        around, parts, failed = self._cad.surroundings, {}, []
-        for name, read in (("hydrants", around.hydrants), ("building", around.building), ("history", around.history)):
-            try:
-                parts[name] = read(inc)
-            except Exception as e:  # noqa: BLE001 - one part never costs the others; the class only, as every line here
-                self.log(f"api v1: size-up {name}: {type(e).__name__}")
-                parts[name] = None
-                failed.append(name)
-        body = with_rev(size_up(inc, parts, failed))
+        failed: list[str] = []
+        body = size_up(inc, self._surroundings(self._cad.surroundings, inc, failed), failed)
+        if with_around:                                                 # (flag off: the answer as it was)
+            body["around"] = self._part("around", self._cad.around.read, inc, failed)
+        body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
+
+    def _surroundings(self, around, inc: dict, failed: list[str]) -> dict:
+        return {name: self._part(name, read, inc, failed) for name, read in
+                (("hydrants", around.hydrants), ("building", around.building), ("history", around.history))}
+
+    def _part(self, name: str, read, inc: dict, failed: list[str]):
+        """One part of a size-up: None and named in failed when it could not be read."""
+        try:
+            return read(inc)
+        except Exception as e:  # noqa: BLE001 - one part never costs the others; the class only, as every line here
+            self.log(f"api v1: size-up {name}: {type(e).__name__}")
+            failed.append(name)
+            return None
+
+    # -- looking a place up (#1257) -------------------------------------------------------------------------------
+
+    def places(self, query: dict, principal, headers) -> tuple:
+        q = " ".join(paging.one(query, "q").split())
+        if not QUERY_MIN <= len(q) <= QUERY_MAX:
+            raise BadRequest("bad_request", f"q: {QUERY_MIN} to {QUERY_MAX} characters")
+        limit = paging.limit_of(query, PLACES_DEFAULT, PLACES_MAX)
+        near = _near(paging.one(query, "near"), self._cad.lookup.in_area)
+        if wait := self.lookups.search(principal.email.lower()):
+            return error(429, "rate_limited", "too many searches: slow down", wait)
+        try:
+            got = self._cad.lookup.search(q, near, limit)
+        except Exception as e:  # noqa: BLE001 - never what was typed, which an exception's message may hold
+            self.log(f"api v1: place search: {type(e).__name__}")
+            return error(503, "unavailable", "the search failed: try again", 2)
+        if got is None:
+            return error(503, "unavailable", "the hub cannot search places now", 30)
+        found, number_needed = got
+        items = [place(p, self._cad.lookup.place_id(p)) for p in found]
+        return 200, {"items": items, "number_needed": number_needed, "server_time": self.clock()}
+
+    def place_size_up(self, query: dict, principal, headers, with_around: bool = False,
+                      with_documents: bool = False) -> tuple:
+        """A place's notes, points and surroundings; `around` (#1262) and the site `documents` (#1256) as an incident's
+        size-up has them, when the hub sends those."""
+        pid = paging.one(query, "id")
+        p = self._cad.lookup.place_of(pid)
+        if p is None:
+            return error(404, "not_found", "no such place: search again")
+        if not self._looking.acquire(blocking=False):           # nothing counted: it was not looked up
+            return error(503, "unavailable", "busy with other look-ups: try again", 1)
+        try:
+            return self._size_up_place(pid, p, principal, headers, with_around, with_documents)
+        finally:
+            self._looking.release()
+
+    def _size_up_place(self, pid: str, p: dict, principal, headers, with_around: bool, with_documents: bool) -> tuple:
+        may, failed = self.may(principal), []
+        try:
+            inc = self._cad.lookup.subject(p)
+        except Exception as e:  # noqa: BLE001 - which building is not known: its notes and calls are not "none"
+            self.log(f"api v1: place key: {type(e).__name__}")
+            inc = None
+        # counted and recorded by what is read: the building; with none, the map point and its street
+        person, building = principal.email.lower(), (inc or {}).get("bldg_key") or ""
+        read = building or f"{p['lat']:.5f},{p['lon']:.5f}|{(inc or {}).get('addr_street') or ''}"
+        wait, record = self.lookups.open(person, read)
+        if wait:
+            if record:
+                self._activity(principal, "refused", "App place look-ups: limit reached", ok=False)
+            return error(429, "rate_limited", "too many places looked up: try again later", wait)
+        if record:
+            where = (building and inc.get("addr_label")) or ", ".join(x for x in (p["label"], p["detail"], p["town"]) if x)
+            self._activity(principal, "search", f"App look-up: {where}", logged="Looked up a place")
+        premise = preplan = None
+        if inc is None:
+            failed += ["premise", "preplan", "history"]
+            inc = {"lat": p["lat"], "lon": p["lon"], "address": p["label"], "place_address": p["detail"]}
+            parts = {"history": None, "hydrants": self._part("hydrants", self._cad.lookup.surroundings.hydrants, inc, failed),
+                     "building": self._part("building", self._cad.lookup.surroundings.building, inc, failed)}
+        else:
+            premise = self._part("premise", lambda i: self._cad.premise.for_incident(i, may), inc, failed)
+            preplan = self._part("preplan", lambda i: self._cad.preplan.for_incident(i, may), inc, failed)
+            parts = self._surroundings(self._cad.lookup.surroundings, inc, failed)
+        more = {}
+        if with_around:                        # the map point and the street are enough for it, keyed or not
+            more["around"] = self._part("around", self._cad.lookup.around, inc, failed)
+        if with_documents:                     # which building's: not known without its key
+            if "history" in failed and inc.get("bldg_key") is None:
+                more["documents"] = None
+                failed.append("documents")
+            else:
+                more["documents"] = self._part("documents", lambda i: self._documents(i, may), inc, failed)
+        body = with_rev(place_size_up(place(p, pid), premise, preplan, parts, failed, more))
+        return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
+
+    def _activity(self, principal, kind: str, summary: str, ok: bool = True, logged: str | None = None) -> None:
+        """A line in the person's activity (sizeup/cad/activity.py), as a console search has: never in the way of the
+        answer, and the hub's log never holds the place."""
+        if not RECORD_LOOKUPS:
+            return
+        try:
+            self._cad.activity.record(principal.email, kind, "GET /api/v1/places/size-up", summary, ok=ok, logged=logged)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"api v1: look-up not recorded ({type(e).__name__})")
 
     def units(self, query: dict, headers) -> tuple:
         limit = paging.limit_of(query, UNITS_DEFAULT, UNITS_MAX)
@@ -349,6 +452,19 @@ class Reads:
             return []
 
 
+def _near(text: str, in_area):
+    """?near=lat,lon, or None."""
+    if not text:
+        return None
+    try:
+        lat, lon = (float(x) for x in text.split(","))
+    except ValueError:
+        raise BadRequest("bad_request", "near: lat,lon") from None
+    if not in_area(lat, lon):
+        raise BadRequest("bad_request", "near: lat,lon in the area")
+    return lat, lon
+
+
 # -- the route handlers (routes.py) ---------------------------------------------------------------------------------
 
 def _serve(ctx, fn):
@@ -385,7 +501,17 @@ def incident(ctx):
 
 
 def size_up_of(ctx):
-    return _serve(ctx, lambda r: r.size_up(ctx.params["id"], ctx.headers))
+    return _serve(ctx, lambda r: r.size_up(ctx.params["id"], ctx.headers, ctx.features.get("around") is True))
+
+
+def places(ctx):
+    return _serve(ctx, lambda r: r.places(ctx.query, ctx.principal, ctx.headers))
+
+
+def place_size_up_of(ctx):
+    on = ctx.features or {}
+    return _serve(ctx, lambda r: r.place_size_up(ctx.query, ctx.principal, ctx.headers, on.get("around") is True,
+                                                 on.get("documents") is True))
 
 
 def units(ctx):

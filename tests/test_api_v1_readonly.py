@@ -60,7 +60,8 @@ def make_v1(cad):
     cad.responders = ResponderService(Responders(MonitorDb(":memory:"), CadPeople(cad.store), CadCalls(cad.store)),
                                       cad, lambda: True)
     # (stream on too: the change log's routes then reach their own fail-closed 503, not a flag-off 404)
-    flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True}
+    flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True,
+             "around": True, "documents": True, "listen": True, "lookup": True}
     return V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
 
@@ -110,6 +111,8 @@ def test_the_writes_flag_does_not_exist():
 def cad(tmp_path):
     c, ids = seed(tmp_path, calls=4)
     c.ids = ids
+    from tests.test_api_v1_places import with_places
+    with_places(c, tmp_path / "gaz.sqlite")
     link_radio(c, ids[0], "FG1-ours", "", "Engine 60 on scene")
     c.premise.create({"incident_id": ids[0], "text": "Knox box at the side door", "category": "access",
                       "operator": "Casey"})
@@ -131,6 +134,7 @@ def all_gets(cad):
     """Every GET route of the table, as a (path, query) to call."""
     paths = {"/api/v1/snapshot": "", "/api/v1/incidents": "limit=2", "/api/v1/units": "limit=5", "/api/v1/alarms": "",
              "/api/v1/incoming-page": "", "/api/v1/me": "", "/api/v1/duty": "", "/api/v1/channels": "",
+             "/api/v1/places": "q=example+school",
              "/api/v1/changes": "", "/api/v1/stream": "", "/api/v1/rigs": "",
              "/api/v1/layers": ""}
     # a recording to read (#564): a row on a channel with Record on, and its audio
@@ -140,7 +144,9 @@ def all_gets(cad):
     out = []
     for r in ROUTES:
         # (/me/push reads hub.sqlite, never the CAD's tables: tests/test_push.py shows a read creates nothing there)
-        if r.method != "GET" or r.path in ("/api/v1/meta", "/api/v1/me/push"):
+        # a place's size-up writes its line in the person's activity, the one read that may (tests/test_api_v1_places.py
+        # holds it to that table)
+        if r.method != "GET" or r.path in ("/api/v1/meta", "/api/v1/me/push", "/api/v1/places/size-up"):
             continue
         if r.path == "/api/v1/clips/{id}/audio":
             out += [(r.path.replace("{id}", i), "") for i in ("FG1-clip", "999999")]
