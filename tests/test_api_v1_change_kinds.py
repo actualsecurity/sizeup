@@ -293,3 +293,62 @@ def test_an_answer_that_runs_out_is_announced(tmp_path):
     assert follow.again() == pytest.approx(changelog.RESPONDING_S, abs=5)
     rig.clock.t += changelog.RESPONDING_S + 1
     assert look() == {str(county)} and follow.again() is None
+
+
+# -- the recorder behind them ----------------------------------------------------------------------------------------
+
+class Looks(changelog._Timed):
+    """A follower with one thing, whose rev and next due time the test sets; `broken` makes a look raise."""
+
+    def __init__(self, kind, clock):
+        super().__init__(None, lambda f: True, clock=clock)
+        self.kind, self.rev, self.until, self.broken = kind, "a", None, False
+
+    def look(self, heads, due):
+        if self.broken:
+            raise OSError("no")
+        if self.until is not None:
+            due.append(self.until)
+        return {"x": "expired" if self.until is not None and self.clock() >= self.until else self.rev}
+
+
+def recorded(tmp_path, *follows, version, again=None):
+    r = changelog.Recorder(changelog.ChangeLog(tmp_path / "hub.sqlite"), [(f.kind, f) for f in follows], lambda: True,
+                           lambda out: None, version=lambda: version[0], prunes=False, again=again)
+    r.flush()                                                            # the baseline
+    return r
+
+
+def kinds_of(changes) -> list:
+    return [c.kind for c in changes]
+
+
+def test_a_failed_look_is_made_again_and_holds_nothing_else_up(tmp_path):
+    version = [1]
+    duty, page = Looks("duty", lambda: 0.0), Looks("incoming_page", lambda: 0.0)
+    r = recorded(tmp_path, duty, page, version=version)
+    duty.rev, duty.broken, page.rev, version[0] = "b", True, "b", 2
+    assert kinds_of(r.flush()) == ["incoming_page"]
+    assert r._next_wait() is not None                                    # a retry is set, with no further commit
+    duty.broken = False
+    assert kinds_of(r.flush(timed=True)) == ["duty"] and r._next_wait() is None
+
+
+def test_a_failed_looks_change_goes_out_with_the_next_commit_that_moves_nothing(tmp_path):
+    version = [1]
+    duty = Looks("duty", lambda: 0.0)
+    r = recorded(tmp_path, duty, version=version)
+    duty.rev, duty.broken, version[0] = "b", True, 2
+    assert r.flush() == []
+    duty.broken = False
+    assert kinds_of(r.flush()) == ["duty"]
+
+
+def test_a_time_that_has_come_is_looked_at_on_a_commits_flush(tmp_path):
+    now, version = [0.0], [1]
+    duty = Looks("duty", lambda: now[0])
+    duty.until = 10.0
+    r = recorded(tmp_path, duty, version=version, again=duty.again)
+    assert r.flush() == []                                               # not yet: nothing moved, nothing looked at
+    now[0] = 11.0
+    assert kinds_of(r.flush()) == ["duty"]                               # a poke, the version where it was
