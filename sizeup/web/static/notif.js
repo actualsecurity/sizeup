@@ -8,7 +8,7 @@
 //                where and how far, Show on map), + Add (not in the hydrant list: place it on the call's map). Apply
 //                does every one that needs no choice. Linked ones: Back in service. Admins only (hydrant edits);
 //                everyone sees it.
-//   Held open    "2 hydrants OOS" on the queue card (and the Non-emergency list); the county's in service and an Until
+//   Held open    "2 hydrants OOS" on the queue card (and the wall board's Notices line); the county's in service and an Until
 //                never close it; Close asks first. All back: "All back in service" with Close.
 // Uses cad.js's helpers (el, $, show, setText, api, operator, canDo, UI, cad, BOARD): loaded after it and hydrants.js.
 "use strict";

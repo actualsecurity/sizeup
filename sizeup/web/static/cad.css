@@ -1176,6 +1176,7 @@
   .chip.edited { --c: var(--ok); }
   .chip.confirmed { --c: var(--info); }         /* the department's own card (#105) */
   .chip.joint { --c: var(--info); }
+  .chip.non-em { --c: var(--info); }
   .chip.scope { --c: var(--dim); }            /* full department / specific units (#370) */
   .chip.live { --c: var(--err); }
 
@@ -1185,7 +1186,7 @@
   html.board .cad-main { --zoom: 1.25; }
   @media (min-width: 1101px) { html.board .cad-main { grid-template-columns: minmax(0, 1fr) var(--side-w); } }
   html.board :is(.queue, #d-body, #new-form, #d-empty, #radio-view, .role-banner) { display: none !important; }
-  html.board :is(.ov-card, .ov-ne, .ov-page) { cursor: default; }
+  html.board :is(.ov-card, .ov-page) { cursor: default; }
   html.board .ov-page .dim { display: none; }          /* "Accept / Dismiss": the console's, not the board's */
   html.board :is(.feed-more, .menu-btn) { display: none; }
   html.board .menu-btn.me-btn { display: inline-flex; }       /* but the profile (#818): its sign-in */

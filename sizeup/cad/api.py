@@ -185,7 +185,7 @@ POST /api/cad/incident/<id>/accept        {type?, subtype?, operator?}  a 60 Con
 POST /api/cad/incident/<id>/dismiss       {operator?, reason?}   a 60 Control page nobody takes
 POST /api/cad/incident/<id>/close         {disposition, operator?}  units cleared
 POST /api/cad/incident/<id>/reopen        {operator?}  a closed or dismissed event back on the boards, its number kept
-                                          (#89): closed -> pending, no unit on it (a non-emergency one: open again;
+                                          (#89): closed -> pending, no unit on it (a notice: shown open again;
                                           a unit put on it: active), the disposition cleared into the chronology;
                                           dismissed -> queued (60 Control, to accept or dismiss); no unit comes back
                                           by itself. 400 for an open event; dispatchers and admins
@@ -224,7 +224,7 @@ POST /api/cad/incident/<id>/dispatch      {unit_ids, operator, channel?, full?, 
                                           failed, has_audio, audio_note) brings it: GET /api/cad/dispatch/<id>.wav
 POST /api/cad/incident/<id>/upgrade       {type?, subtype?, info?, remarks?, unit_ids?, full?, operator, channel?, preview?}
                                           like dispatch; preview: true is the text only (audio: true renders it too)
-POST /api/cad/incident/<id>/attach        {unit_ids, operator?}  units on a non-emergency event, no dispatch;
+POST /api/cad/incident/<id>/attach        {unit_ids, operator?}  units on a notice, no dispatch;
                                           another agency's unit (any event): on it Dispatched (its set's first
                                           status), then its statuses (#219); status DP (DO: a third party's) puts
                                           it on as that. A third-party unit (keyholder, utility, police) whatever

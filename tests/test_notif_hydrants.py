@@ -258,7 +258,7 @@ def test_apply_marks_them_oos_with_the_notification_as_the_reason_and_audits(cad
     inc = state_inc(cad, iid)
     assert inc["notif"]["oos"] == 2 and inc["notif"]["linked"] == ["c990001", "c990002"]
     assert inc["hydrants"]["linked"] == ["c990001", "c990002"]                    # (c) the call's list marks them
-    ov = next(o for o in cad.state()["overview"] if o["id"] == iid)               # the wall board's Non-emergency list
+    ov = next(o for o in cad.state()["overview"] if o["id"] == iid)               # the console's overview
     assert ov["notif"] == {"kind_name": "Hydrants OOS", "oos": 2}
     assert {r["number"]: r["state"] for r in inc["notif"]["rows"]} == {"9001": "linked", "9002": "linked", "9099": "proposed"}
     t = texts(cad, iid)

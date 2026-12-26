@@ -146,7 +146,7 @@ function toLocalInput(unix) {
 }
 // An event's Until, as shown on its card and its facts: the day too when it isn't today or the day the event began;
 // flagged when it is before the event was created (a wrong day) or has passed while the event is still open (a
-// non-emergency one closes by itself once no unit is on it: sizeup/cad/store.py expire_until). -> {text, warn, tip} | null
+// notice closes by itself once no unit is on it: sizeup/cad/store.py expire_until). -> {text, warn, tip} | null
 function untilInfo(inc, now = serverNow()) {
   const u = inc.until_at;
   if (!u) return null;
@@ -156,8 +156,8 @@ function untilInfo(inc, now = serverNow()) {
   const before = !!inc.created_at && u < inc.created_at - 60, passed = !before && u <= now && isOpen(inc);
   const flag = before ? "before created" : passed ? "passed" : "";
   const tip = before ? `Until ${fmtRecv(u)} is before the event was created (${fmtRecv(inc.created_at)}): check the day`
-    : passed ? (inc.emergency ? "Until has passed" : "Until has passed: closes once no unit is on it")
-    : inc.emergency ? fmtRecv(u) : `${fmtRecv(u)}: closes by itself then (Expired)`;
+    : passed ? (inc.notice ? "Until has passed: closes once no unit is on it" : "Until has passed")
+    : inc.notice ? `${fmtRecv(u)}: closes by itself then (Expired)` : fmtRecv(u);
   return { text: flag ? `${text} · ${flag}` : text, warn: !!flag, tip };
 }
 function fromLocalInput(v) {
@@ -425,7 +425,7 @@ function statusLabel(u, code) {
 }
 function eventStatus(inc) {         // Pending / Open / Active / Closed, with the data file's color
   const es = L().event_statuses || {};
-  const k = inc.status === "pending" && !inc.emergency ? "open" : inc.status;
+  const k = inc.status === "pending" && inc.notice ? "open" : inc.status;
   if (k === "queued" && inc.feed) return { ...(es[k] || {}), name: inc.feed.label };   // a CAD feed's, not 60 Control's (#297)
   return es[k] || { name: inc.status };
 }
@@ -697,12 +697,18 @@ function queueItem() {
   li.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === li) selectIncident(Number(li.dataset.key)); });
   return li;
 }
+// A non-emergency call among the others (queue, wall board): marked, otherwise a call like any.
+function nonEmergencyChip() {
+  const c = el("span", "chip non-em", "Non-emergency");
+  c.title = "A call: run card and dispatch as any. Phone alerts never critical";
+  return c;
+}
 // The queue's card is the one list of calls on the console (#217: the Overview's own cards went; the wall board, with
 // no queue, keeps them). From them: who is talking on the call now (the card lit, a TX line, the rig's chip ringed) and,
 // on the Overview, its newest transmission and note (.q-last).
 function fillQueueItem(li, inc) {
   const o = isOpen(inc) ? callSummary(inc.id) : null, live = callLive(o);
-  li.className = `qi item ${inc.status}` + (inc.emergency ? "" : " nonemerg") + (inc.id === cad.sel ? " sel" : "") + (live.length ? " live" : "");
+  li.className = `qi item ${inc.status}` + (inc.notice ? " nonemerg" : "") + (inc.id === cad.sel ? " sel" : "") + (live.length ? " live" : "");
   if (isOpen(inc)) { li.dataset.remInc = String(inc.id); li.dataset.remChip = ""; li.dataset.remSlot = ".qtl"; }   // reminders.js
   else { delete li.dataset.remInc; delete li.dataset.remChip; delete li.dataset.rem; }
   if (inc.id === cad.sel) li.setAttribute("aria-current", "true"); else li.removeAttribute("aria-current");
@@ -719,6 +725,7 @@ function fillQueueItem(li, inc) {
   if (inc.type) t.style.setProperty("--c", typeColor(inc.type) || "#9AA3AD");
   else t.classList.add("warn");
   type.append(t);
+  if (!inc.emergency && !inc.notice) type.append(nonEmergencyChip());
   if (inc.joint_call) type.append(el("span", "chip joint", inc.joint_call));
   if (inc.scope) {                    // full department or specific units (#370)
     const sc = el("span", "chip scope", inc.scope.short);
@@ -910,7 +917,7 @@ function renderQueue() {
   const full = (cad.fullSeen ||= new Set());
   for (const i of incidents()) if (i.status === "queued" && !isNested(i)) full.add(i.id); else full.delete(i.id);
   const byAge = (a, b) => a.created_at - b.created_at;        // oldest first
-  const sig = (i) => JSON.stringify([i.nested_in && i.nested_in.into, i.status, i.number, i.type, i.subtype, i.address, i.unit, i.location_qualifier, i.id === cad.sel, i.emergency,
+  const sig = (i) => JSON.stringify([i.nested_in && i.nested_in.into, i.status, i.number, i.type, i.subtype, i.address, i.unit, i.location_qualifier, i.id === cad.sel, i.emergency, i.notice,
     i.until_at, untilInfo(i)?.text, i.disposition, i.type_note, unconfirmed(i), otherHeard(i).map((a) => a.label), i.joint_call, openAssignments(i).map((a) => [a.name, a.status, txNow(a.name), a.assumed]),
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
     i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
@@ -918,12 +925,9 @@ function renderQueue() {
     nestedSig(i.id), globalThis.Notif ? Notif.sig(i) : "", globalThis.Responding ? Responding.sig(i.id) : "", queueExtra(i)]);
   const opts = { key: (i) => String(i.id), sig, make: queueItem, fill: fillQueueItem };
   syncList($("#q-queued"), all.filter((i) => i.status === "queued").sort(byAge), { ...opts, empty: "None" });
-  syncList($("#q-pending"), all.filter((i) => i.status === "pending" && i.emergency).sort(byAge),
+  syncList($("#q-pending"), all.filter((i) => i.status === "pending" && !i.notice).sort(byAge),
     { ...opts, empty: "None" });
-  syncList($("#q-active"), all.filter((i) => i.status === "active" && i.emergency), { ...opts, empty: "None" });
-  const nonEmerg = all.filter((i) => (i.status === "pending" || i.status === "active") && !i.emergency && !i.notice).sort(byAge);
-  show($("#q-nonemerg-sec"), nonEmerg.length > 0);
-  syncList($("#q-nonemerg"), nonEmerg, { ...opts, empty: "" });
+  syncList($("#q-active"), all.filter((i) => i.status === "active" && !i.notice), { ...opts, empty: "None" });
   renderNotices(all.filter(openNotice).sort(byAge), opts);
   // Closed 24h: folded to start, the count in its header; a click unfolds it (#89). Its hours from the hub.
   const closed = all.filter((i) => i.status === "closed" || i.status === "dismissed");
@@ -995,7 +999,7 @@ function refocusNotice(iid) {
   if (noticeAcks(iid).some((a) => a.person === (cad.who && cad.who.person))) $("#q-notice-toggle").focus();
 }
 function focusCallRow(iid) {
-  const row = document.querySelector(["queued", "pending", "active", "nonemerg"].map((q) => `#q-${q} > li[data-key="${iid}"]`).join(", "));
+  const row = document.querySelector(["queued", "pending", "active"].map((q) => `#q-${q} > li[data-key="${iid}"]`).join(", "));
   if (row) row.focus();
 }
 function fillNewNotice(li, inc) {
@@ -1254,9 +1258,9 @@ function renderDetail() {
   if (window.Hydrants) Hydrants.card(inc);                       // its nearest hydrants, the out-of-service ones (#799)
   renderOnUnits(inc);
   renderAddUnit(inc);
-  // Attach: a non-emergency event's own units, no dispatch. Other agencies (EMS, PD, utilities, keyholders) are added from
+  // Attach: a notice's own units, no dispatch. Other agencies (EMS, PD, utilities, keyholders) are added from
   // Assigned > Add unit, on any event (PCFD, 2026-11-17): no Other agencies card; the ones on it show in Assigned.
-  show($("#d-attach"), open && inc.status !== "queued" && !inc.emergency);
+  show($("#d-attach"), open && inc.status !== "queued" && !!inc.notice);
   renderAttach(inc);
   renderDispatchCard(inc, open);
   renderRadio(inc);
@@ -2693,7 +2697,7 @@ function renderComments(inc) {
 
 const DISPATCH_KINDS = { dispatch: "dispatch", "add-on": "add-on", upgrade: "upgrade" };
 function renderDispatches(inc) {
-  show($("#d-dispatches-card"), (!!inc.emergency && handDispatch()) || (inc.dispatches || []).length > 0);
+  show($("#d-dispatches-card"), (!inc.notice && handDispatch()) || (inc.dispatches || []).length > 0);
   syncList($("#d-dispatches"), (inc.dispatches || []).slice().reverse(), {
     key: (d) => String(d.id),
     sig: (d) => `${d.id}|${d.audio || ""}|${d.has_audio}|${d.audio_note || ""}|${d.transmitted}`,   // its voice comes after it (#426)
@@ -2741,7 +2745,7 @@ function handRefused(msg) {
 function renderDispatchCard(inc, open) {
   const hand = handDispatch();
   if (!hand) show($("#upgrade-form"), false);
-  show($("#d-dispatch"), open && !!inc.emergency && hand);
+  show($("#d-dispatch"), open && !inc.notice && hand);
   if (hand && cad.hand === false) setTimeout(() => recommend(), 0);   // switched to PCFD: the run card
   cad.hand = hand;
   renderDispatchBox(inc);
@@ -2752,7 +2756,7 @@ async function recommend(typ, sub) {
   // By id, not from the last push: a just-created incident isn't in the state yet.
   const iid = cad.sel, inc = selected();
   if (!handDispatch()) { cad.rec = null; return; }
-  if (iid === null || (inc && (!isOpen(inc) || !inc.emergency))) { cad.rec = null; if (inc) renderDispatchBox(inc); return; }
+  if (iid === null || (inc && (!isOpen(inc) || inc.notice))) { cad.rec = null; if (inc) renderDispatchBox(inc); return; }
   const body = typ ? { type: typ, subtype: sub || "" } : {};
   const prev = cad.rec && cad.rec.iid === iid ? cad.rec : null;
   const seq = cad.recSeq = (cad.recSeq || 0) + 1;
@@ -2820,7 +2824,7 @@ function syncRemarks(inc) {
 }
 
 function renderDispatchBox(inc) {
-  if (!inc || !isOpen(inc) || !inc.emergency || !handDispatch()) return;
+  if (!inc || !isOpen(inc) || inc.notice || !handDispatch()) return;
   syncRemarks(inc);
   show($("#r-pending"), inc.status === "queued");
   $("#r-dispatch").disabled = inc.status === "queued";
@@ -3413,10 +3417,10 @@ async function placeAsLocation(inc, p) {
   }
 }
 
-// ---- non-emergency: attach units --------------------------------------------------------------
+// ---- a notice: attach units --------------------------------------------------------------------
 
 function renderAttach(inc) {
-  if (!inc || !isOpen(inc) || inc.emergency) return;
+  if (!inc || !isOpen(inc) || !inc.notice) return;
   // Our units only: other agencies' go on from Assigned > Add unit (Dispatched; a third party never Responding)
   const others = units().filter((u) => !onCall(u, inc.id) && (u.board || u.incident_id) && u.response !== "agency");
   const sig = JSON.stringify([others.map((u) => [u.id, u.status, u.incident_number])]);
@@ -4083,7 +4087,7 @@ function openEdit() {
   for (const id of ["#e-unit", "#e-phone"]) $(id).dispatchEvent(new Event("input"));    // (the check, for what was filled)
   $("#e-via").value = inc.received_via || "";
   $("#e-emergency").checked = !!inc.emergency;
-  show($("#e-until-w"), !inc.emergency);               // an Until is a non-emergency event's (it closes it)
+  show($("#e-until-w"), !inc.emergency);               // non-emergency only (it closes a notice, never a call)
   $("#e-until").value = toLocalInput(inc.until_at);
   $("#e-remarks").value = inc.remarks || "";
   airportForm("e", inc);

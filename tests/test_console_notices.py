@@ -163,7 +163,7 @@ def test_a_new_notice_is_a_row_under_the_calls_and_folds_when_acknowledged(brows
     pg = open_page(browser, site)                                        # Jordan
     pg.wait_for_selector(NEW)
     assert keys_of(pg, NEW) == [new] and pg.inner_text("#q-notice-n") == "· 2 acknowledged"
-    assert not pg.is_visible("#q-notices") and not pg.is_visible("#q-nonemerg-sec")
+    assert not pg.is_visible("#q-notices")
     below = pg.locator(f"#q-pending li[data-key='{call}']").bounding_box()
     assert below["y"] + below["height"] < pg.locator("#q-notice-sec").bounding_box()["y"]
     shot(pg, f"{browser.browser_type.name}-1-new-folded")
@@ -216,7 +216,7 @@ def test_the_wall_board_has_the_line_and_no_button(browser, site):  # noqa: F811
     pg = open_page(browser, site, path="/monitor")
     pg.wait_for_selector("#ov-notices:visible")
     assert pg.inner_text("#ov-notices").lower() == "notices · 3"
-    assert not pg.is_visible(".q-ack") and not pg.is_visible("#ov-nonemerg")
+    assert not pg.is_visible(".q-ack") and pg.locator("#ov-cards .ov-card").count() == 1
     shot(pg, f"{browser.browser_type.name}-5-wall-board")
     assert pg.errors == []
     pg.context.close()
@@ -436,3 +436,125 @@ def test_the_wall_boards_line_says_the_hydrants_held_and_proposed(browser, site)
     shot(pg, f"{browser.browser_type.name}-9-wall-board-hydrants")
     assert pg.errors == []
     pg.context.close()
+
+
+# -- calls and notices together (with "A service water call is a call") ------------------------------------------------
+
+def everywhere(pg, iid):
+    """The queue's lists a card of this event is in."""
+    return pg.evaluate("(id) => [...document.querySelectorAll(`.queue .q > li.qi[data-key='${id}']`)].map((n) => n.parentElement.id)", iid)
+
+
+def test_a_service_water_call_is_a_call_beside_a_notice(browser, site):  # noqa: F811
+    water = site.call("5 Sample Road", type="SERVICE", subtype="WATER", emergency=False)
+    note = site.notice()
+    pg = open_page(browser, site)
+    pg.wait_for_selector(f"{NEW}[data-key='{note}']")
+    assert everywhere(pg, water) == ["q-pending"] and everywhere(pg, note) == ["q-notice-new"]
+    assert "Non-emergency" in pg.inner_text(f"#q-pending li[data-key='{water}']")
+    assert pg.locator("#q-nonemerg, #ov-nonemerg").count() == 0 and "Non-emerg " not in pg.inner_text("#ov-counts")
+    assert "Pending 1" in pg.inner_text("#ov-counts")
+    board_page = open_page(browser, site, path="/monitor")
+    board_page.wait_for_selector("#ov-notices:visible")
+    assert board_page.locator("#ov-cards .ov-card").count() == 1 and "5 Sample Road" in board_page.inner_text("#ov-cards")
+    assert board_page.inner_text("#ov-notices").lower() == "notices · 1"
+    assert pg.errors == board_page.errors == []
+    pg.context.close()
+    board_page.context.close()
+
+
+def test_a_notice_made_a_call_and_back_with_the_page_open_is_in_one_place(browser, site):  # noqa: F811
+    a = site.notice()
+    site.app_ack(a, "Jordan")
+    pg = open_page(browser, site)
+    board_page = open_page(browser, site, path="/monitor")
+    pg.wait_for_function("document.querySelector('#q-notice-n').textContent === '· 1'")
+
+    def rule(value):
+        site.cad.settings.post("event_notice", {"action": "set", "key": "NOTIF", "value": value, "operator": "Casey"})
+
+    rule("call")
+    pg.wait_for_selector(f"#q-pending li[data-key='{a}']")
+    board_page.wait_for_selector("#ov-cards .ov-card")
+    assert everywhere(pg, a) == ["q-pending"] and not pg.is_visible("#q-notice-sec")
+    assert not board_page.is_visible("#ov-notices")
+    rule("notice")
+    pg.wait_for_function("document.querySelector('#q-notice-n').textContent === '· 1'")
+    board_page.wait_for_selector("#ov-notices:visible")
+    assert everywhere(pg, a) == ["q-notices"] and board_page.locator("#ov-cards .ov-card").count() == 0
+    assert pg.errors == board_page.errors == []
+    pg.context.close()
+    board_page.context.close()
+
+
+def test_a_notice_with_an_emergency_page_on_it_is_a_call(browser, site):  # noqa: F811
+    a, b = site.notice(), site.notice("9 Example Lane")
+    with site.cad.store.tx() as db:
+        site.cad.store.page_emergency(db, a, "STRU", "", site.cad.clock())
+    pg = open_page(browser, site)
+    pg.wait_for_selector(f"{NEW}[data-key='{b}']")
+    assert everywhere(pg, a) == ["q-pending"] and everywhere(pg, b) == ["q-notice-new"]
+    board_page = open_page(browser, site, path="/monitor")
+    board_page.wait_for_selector("#ov-notices:visible")
+    assert board_page.locator("#ov-cards .ov-card").count() == 1
+    assert board_page.inner_text("#ov-notices").lower() == "notices · 1"
+    assert pg.errors == board_page.errors == []
+    pg.context.close()
+    board_page.context.close()
+
+
+def test_the_keyboard_and_a_link_reach_rows_in_every_group(browser, site):  # noqa: F811
+    pending = site.call()
+    water = site.call("5 Sample Road", type="SERVICE", subtype="WATER", emergency=False)
+    active = site.call("7 Sample Road", type="SERVICE", subtype="WATER", emergency=False)
+    site.cad.attach(active, {"unit_ids": [uid(site.cad, "E60")], "operator": "JD"})
+    seen, new = site.notice("9 Example Lane"), site.notice()
+    site.app_ack(seen, "Jordan")
+    pg = open_page(browser, site)
+    pg.wait_for_selector(f"{NEW}[data-key='{new}']")
+    pg.click("#q-notice-toggle")
+    pg.wait_for_selector(f"#q-notices li[data-key='{seen}']")
+    for want in (pending, water, active, new, seen):                     # J: down the queue, through every group
+        pg.keyboard.press("j")
+        pg.wait_for_function("(id) => cad.sel === id && document.activeElement.dataset.key === String(id)", arg=want)
+    pg.keyboard.press("k")
+    pg.wait_for_function("(id) => cad.sel === id", arg=new)
+    for want in (water, seen):                                           # Enter on a row; and a link to one, read only
+        pg.focus(f".queue li.qi[data-key='{want}']")
+        pg.keyboard.press("Enter")
+        pg.wait_for_function("(id) => cad.sel === id", arg=want)
+        number = site.cad.store.incident(want)["number"]
+        pg.evaluate("(id) => { location.hash = `#peek/${id}`; }", want)
+        pg.wait_for_function("(n) => [...document.querySelectorAll('[role=dialog]')].some((d) => d.textContent.includes(n))",
+                             arg=number)
+        pg.keyboard.press("Escape")
+        pg.evaluate("history.replaceState(null, '', '/cad')")
+    assert pg.errors == []
+    pg.context.close()
+
+
+@pytest.mark.parametrize("size", [(1600, 1000), (390, 844)])
+def test_pictures_of_one_of_each(browser, site, size):  # noqa: F811
+    site.call()
+    site.call("5 Sample Road", type="SERVICE", subtype="WATER", emergency=False)
+    old = [site.notice("9 Example Lane"), site.notice("77 Sample Road")]
+    new = site.notice()
+    for iid in old:
+        site.app_ack(iid, "Jordan")
+    pg = open_page(browser, site, width=size[0], height=size[1])
+    pg.wait_for_selector(f"{NEW}[data-key='{new}']")
+    name = "phone" if size[0] < 500 else "queue"
+    shot(pg, f"final-{browser.browser_type.name}-{name}")
+    pg.click("#q-notice-toggle")
+    pg.wait_for_selector(FOLDED)
+    assert len(keys_of(pg, "#q-pending > li.qi")) == 2 and len(keys_of(pg, FOLDED)) == 2
+    assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    pg.locator("#q-notice-sec").scroll_into_view_if_needed()
+    shot(pg, f"final-{browser.browser_type.name}-{name}-unfolded")
+    pg.context.close()
+    if size[0] > 500:
+        board_page = open_page(browser, site, path="/monitor")
+        board_page.wait_for_selector("#ov-notices:visible")
+        assert board_page.locator("#ov-cards .ov-card").count() == 2
+        shot(board_page, f"final-{browser.browser_type.name}-wall-board")
+        board_page.context.close()
