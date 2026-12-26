@@ -1,0 +1,102 @@
+put:
+  operationId: putMySiteDocument
+  summary: Add a photo, a plan or another document
+  description: >
+    The body is the file itself: a JPEG, PNG or PDF of at most 25 MB, judged by its content, never its name (a phone's
+    HEIC is refused: the app sends a JPEG). Its details are in the header `X-Sizeup-Doc`. The hub stores a picture
+    without its metadata (where and on what it was taken; only its right way up is kept), and a PDF saved again with
+    only its pages: a picture inside a PDF keeps its own metadata. The only place kept is `lat` and `lon` as sent. For
+    dispatchers, admins and a person with "Add site information". The same key always gets the document it made and
+    never stores a second one. One upload at a time from a person, and the hub takes one at a time: the app sends them
+    one after another, with a long timeout, and retries with the same key.
+  parameters:
+    - name: key
+      in: path
+      required: true
+      description: >
+        A UUID the app makes for one new document and keeps until it knows the outcome. Per person.
+      schema: {type: string, format: uuid, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+    - name: X-Sizeup-Doc
+      in: header
+      required: true
+      description: >
+        The details as a URI-encoded JSON object (`schemas/SiteDocumentAdd.yaml`), at most 4096 characters.
+      schema: {type: string, maxLength: 4096}
+  requestBody:
+    required: true
+    content:
+      image/jpeg:
+        schema: {type: string, contentMediaType: image/jpeg}
+      image/png:
+        schema: {type: string, contentMediaType: image/png}
+      application/pdf:
+        schema: {type: string, contentMediaType: application/pdf}
+  responses:
+    "200":
+      description: Saved.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/SiteDocumentResult.yaml
+          example:
+            $ref: ../examples/SiteDocumentResult.yaml
+    "400":
+      description: "A key or header that is not the schema's, or no Content-Length (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "Not allowed to add site information, or `admin_only` from someone not an admin (forbidden); or deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "409":
+      description: "site_full: this building has as many documents as it may."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "413":
+      description: "Over 25 MB (body_too_large)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "422":
+      description: "bad_file: not a JPEG, PNG or PDF, damaged, or a PDF the hub refuses. The message says which; do not send it again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Too many requests or too many uploads today (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable, with Retry-After: send the same request again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

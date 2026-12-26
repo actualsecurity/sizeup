@@ -20,6 +20,7 @@ properties:
           `epoch`), cursor_too_old (410, with `oldest`), too_many_streams (429: the hub's cap on all streams). With the
           responder writes (#567, not served yet): call_closed (409), seq_reused (422). With in-the-area (not served yet):
           area_off and other_device (409).
+          Site information (not served yet): version_conflict (409, with `version`), site_full (409), bad_file (422).
           Radio audio (#564): no_channel (404); live listening adds listen_ended (404) and too_many_streams (429).
           Sign-in (#558), all 401: token_expired (refresh silently), device_revoked and
           user_inactive (wipe local data, sign in again). /auth/v1/token's own errors are OAuth's
@@ -29,6 +30,7 @@ properties:
         description: Human text.
       oldest: {type: integer, description: "cursor_too_old: the smallest cursor still served."}
       epoch: {type: string, description: "epoch_changed: the log's current epoch."}
+      version: {type: integer, description: "version_conflict: the item's version now."}
       retry_after_s:
         type: integer
         description: Try again after this many seconds (also the Retry-After header).

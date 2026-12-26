@@ -1,0 +1,16 @@
+building: {label: "100 Example Ave, Exampleton", lat: 41.5, lon: -73.5}
+points:
+  - {id: "3", kind: knox_box, label: Front door, note: Left of the door., lat: 41.5, lon: -73.5, level: null, priority: 2, review_due: false, nearby: false, version: 1, can_change: true, updated_at: 1764547200.0}
+documents:
+  - {id: "7", kind: photo, title: Rear stairs, floor: "1", content_type: image/jpeg, bytes: 120000, pages: 1, page_images: true, plan_page: null, admin_only: false, nearby: false, updated_at: 1764547200.0, lat: 41.5001, lon: -73.5001, heading: 270, note: Door at the far end., version: 1, can_change: true}
+kinds:
+  points:
+    - {kind: knox_box, label: Knox box}
+    - {kind: stairs, label: Stairs}
+  documents:
+    - {kind: photo, label: Photo}
+    - {kind: floor_plan, label: Floor plan}
+may: {add: true, change_any: false, admin_only: false}
+failed: []
+server_time: 1767225800.0
+rev: 0f1e2d3c4b5a6978

@@ -41,6 +41,10 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
   - for a person an admin has **tied to a unit**, that rig's location while it is on a call, or that they are not in it
     ([§6.1](#61-rig-location-from-a-phone-1285)), kept in memory only.
 
+  - for a dispatcher, an admin, or a member an admin has given **Add site information** (a permission of the person),
+    a building's pre-plan points and site documents ([§5.4](#54-site-information-from-the-app-1327-spec-only),
+    2026-12-25). This is the one write to the CAD's database the app makes, and only to those two kinds of record.
+
   Nothing else on the hub. No write changes a unit, an incident, a note or an alarm.
 - A read must not write either: `tests/test_api_v1_readonly.py` fingerprints every table of `cad.sqlite` around every
   read route and fails if one changes (for example, a person not yet on the user list is never added by a read).
@@ -1188,6 +1192,36 @@ person.
 - **Credit** is shown with the layer. No data file is kept in the repository.
 - **Not here:** what the app ships with (exits, mileposts and track numbers from OpenStreetMap), the large GIS layers
   and anything live.
+
+### 5.4 Site information from the app (#1327, spec only)
+
+Adding to a building's pre-plan (#456) and site documents (#459) from a phone, at any address, with no call. **Nothing
+here is served yet** and the paths are not in `openapi.yaml` (`tests/test_api_v1_site_spec.py` holds them). Behind a
+feature of its own, `site_info` (it needs `auth` and `documents`), off by default.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/site?place= \| lat=&lon=` | the building's points, documents and photos; what may be added, and by this person |
+| `PUT /api/v1/me/site-points/{key}` | add a point |
+| `PUT`, `DELETE /api/v1/me/site/points/{id}` | change or remove one |
+| `PUT /api/v1/me/site-documents/{key}` | add a photo, plan or document: the file is the body, its details a header |
+| `PUT`, `DELETE /api/v1/me/site/documents/{id}` | change its details, place and direction, or remove it |
+
+- **Finding the building** is the place search of #1257 (`/api/v1/places`), or a point on the app's map. There is no
+  second search.
+- **Who may read:** every active member, as on the console. **Who may write:** dispatchers and admins (what the website
+  lets them edit), and a person given **Add site information** (Settings > Users, the person's page, off by default), who
+  changes and removes only what they added. The permission gives nothing on the website. A kind or document a person may
+  not see is for them not there at all.
+- **A retry never adds twice:** a new item is a `PUT` under a UUID the app makes, per person.
+- **Nobody overwrites anybody:** every item has a `version`, raised by every change, the website's too. A change or
+  removal names it; a stale one is 409 `version_conflict` and changes nothing. A change already made is 200.
+- **Audit:** as the website's edits: the Settings audit log and the person's activity.
+- **Uploads:** JPEG, PNG or PDF by content, at most 25 MB; a picture's metadata is removed. Read to a file as it arrives,
+  outside v1's request slots and the store's lock; one at a time on the hub, apart from the console's own two, so a slow
+  phone never makes a dispatcher wait. Per person at most 100 a day; per building at most 200 documents and 200 points.
+- **On a call:** the size-up's documents gain optional `lat`, `lon`, `heading` and `note`.
+- **Not here:** aligning a floor plan to the building (the website), replacing a file, offline drafts on the hub.
 
 ---
 
