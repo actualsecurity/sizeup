@@ -823,7 +823,7 @@ def test_every_field_served_is_in_the_schema_and_every_one_always_served_is_requ
     det_schema = oas.response_schema(DOC, "GET", "/api/v1/incidents/{id}", 200)
     for obj, schema in ((snap["incidents"][0], inc_schema), (snap["units"][0], unit_schema),
                         (snap["alarms"][0], alarm_schema)):
-        later = {"assumed"} if schema is unit_schema else set()                    # (in the spec, not served yet)
+        later = {"assumed"} if schema is unit_schema else {"acknowledged"} if schema is inc_schema else set()  # (not served yet)
         optional = ({"state", "status_name"} if schema is unit_schema               # (an older hub sends none of these)
                     else {"notice"} if schema is inc_schema else set())             # (notice: only when true)
         assert set(obj) - optional == set(schema["required"]) and set(obj) - optional == set(schema["properties"]) - later - optional

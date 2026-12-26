@@ -1818,6 +1818,30 @@ lists notices apart from the calls, leaves them out of the number on Calls and o
 screen card for one and ends an open card when a read says its call is now a notice. The hub starts no card itself, and
 which alerts are sent, to whom, and what they say do not change.
 
+**Acknowledging a notice (#1349, spec only).** A person says they have seen a notice:
+`PUT /api/v1/me/incidents/{id}/acknowledgement` with `seq` and `age_s`, under the `responders` feature (no new feature
+name), for every account with the `read` role, the person taken from the token.
+
+- **A kind of its own.** Never among `responders`: not in its items or counts, not in the console's Responding, not in the
+  `responders` change kind. An app that knows nothing of it ignores the new field and shows the notice as before.
+- **Once.** The first tap is kept (dated receive time less `age_s`); a retry, a second press or another phone answers
+  `unchanged` with that time. There is no taking it back.
+- **Refused** with 409 `call_closed` once the event is closed or dismissed, and 409 `not_notice` when it is no notice now
+  (an emergency, or the type's rule changed). The app drops a queued one then. A retry of one already recorded is 200.
+- **Served** as `acknowledged` on the incident, wherever a notice is served: each person (as `Person`, never an email)
+  with their time, the reader included, the same for everyone signed in. `Me.person_id` says which one is the reader.
+  Under the incident's `rev`; the change stream announces the incident. Left out while it is not a notice: earlier
+  acknowledgements are kept, and show again if it goes back to one.
+- **Two cards of one call** are read together, as answers are: each person once, the earliest time.
+- **Kept** as answers are: in `hub.sqlite`, never `cad.sqlite`, every write kept for audit for 1 year. So, like an
+  answer, it is not a line in the event's chronology.
+- **From the alert.** A `dispatch` of an open notice has `aps.category` `"notice"` where a call's has `"call"` (same
+  conditions: new or changed, not an ending, a drill or a test, `responders` on). The app registers the category `notice`
+  with one action, Acknowledge, which works on a locked phone and does not open the app. An app that does not know the
+  category shows a plain alert. Upgraded to an emergency, the next change of the alert has `call`, and its buttons.
+- **No signal.** The app keeps it, shows the notice as not yet acknowledged to the hub, and sends it later until a 200,
+  a 409 or a 404.
+
 ### 10.2 The size-up as built (#1215)
 
 `GET /api/v1/incidents/{id}/size-up` answers `schemas/SizeUp.yaml`: the nearest hydrants, the building and the

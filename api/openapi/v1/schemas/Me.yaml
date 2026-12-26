@@ -15,6 +15,11 @@ properties:
     type: string
     enum: [platform, app, dispatch, read]
     description: The highest level the role reaches.
+  person_id:
+    type: string
+    description: >
+      This person's id as others see them (`Person.id`), to find themselves in a list such as `Incident.acknowledged`.
+      With the `responders` feature. Not served yet.
   device_id:
     type: string
     description: This device's id (also `did` in the access token and `device_id` of the token response).

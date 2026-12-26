@@ -1,0 +1,7 @@
+type: object
+description: One member has acknowledged a notice. It says nothing of coming; it is never one of the call's answers.
+required: [person, at]
+properties:
+  person:
+    $ref: ./Person.yaml
+  at: {type: number, description: "When the person tapped, hub clock: the first tap, if they tapped more than once."}

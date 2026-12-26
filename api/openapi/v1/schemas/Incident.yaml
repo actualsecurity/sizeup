@@ -37,6 +37,15 @@ properties:
       The largest id in the incident's chronology (a note or any other event raises it, so the incident's rev moves
       with the chronology); null only for an incident with no events. An id, never a count: the chronology keeps its
       last 300 events.
+  acknowledged:
+    type: array
+    minItems: 1
+    description: >
+      Who has acknowledged this notice, earliest first, the reader included (match `person.id` with `Me.person_id`). Only
+      on a notice, left out when nobody has, and without the `responders` feature. Nobody here is counted as coming. Not
+      served yet.
+    items:
+      $ref: ./Acknowledgement.yaml
   units:
     type: array
     items:
